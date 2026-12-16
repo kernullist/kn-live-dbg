@@ -8589,13 +8589,58 @@ contract. A job's service can include a triggered sweep manifest, while its
 file/journal milestones still describe that job's own artifacts.
 
 `--self-test publication-scheduler` runs the actual writer with owned files,
-native owned page/bundle reads and synthetic image/IRP inputs. It removes the
+native owned page/bundle reads and synthetic image/IRP inputs. The mixed case removes the
 original memory/reference before publication, observes completion before
 requesting writer stop, and checks failed shutdown and raw-file-only outcomes.
 The core picker tests and independent Python model exercise fixed, growing and
 cleared/reused queues. These checks do not establish native workload SLOs,
 complete source coverage, generic pipeline deadlines or whole-collection
 durability under power loss.
+
+## Page read and publication timing
+
+For a captured page, join `coverage.capture` to
+`coverage.publication.page_io_json` by `capture_collection_id` and
+`capture_id:chunk_offset` within the session. The private `kn.page_io.v1`
+receipt carries the collection ID, job ID, byte count and source digest when
+available. A digest alone proves neither a file write nor a unique page.
+Repeated content can occur at several offsets. File success requires an exact
+write, a successful flush and a successful close. A failure at any of those
+steps leaves the published path empty and releases the byte reservation.
+Cleanup of an incomplete file is best effort.
+
+The receipt uses one local monotonic clock in integer microseconds. Read
+endpoints bracket the call supplying the accepted bytes. A fallback records
+its own call. The broader capture window can include identity checks,
+translation or earlier attempts. For a composite reader the interval covers
+the reader call as a whole. Previously retained bytes have no read endpoints.
+Do not subtract these timestamps from the millisecond acquisition or provider
+clocks, or compare their origins across sessions.
+
+The enqueue timestamp immediately precedes the queue operation. Dispatch
+immediately precedes the persistence method. Their difference includes queue
+operations and scheduling. Dispatch to write includes directory and file
+setup. Separate intervals cover the write, the gap before flush, the flush
+and the interval from flush return through close. The writer can spend more
+time hashing or reporting the result after close. A close timestamp records
+a returned call even on failure. Only a successful timeline with a known
+origin yields `read_end_to_close_us`.
+
+`coverage.pipeline.page_publication_json` summarizes finished page writer
+attempts in `kn.page_publication.v1`. Either a capture begun during shutdown
+or a writer dispatched during shutdown moves the page into the shutdown
+population. The two counters can overlap. The existing family report still
+classifies by writer dispatch alone. Successful histograms use the same
+qualified pages throughout. Known failures contribute only the elapsed time
+from read end to failed return. Missing origins and inconsistent timelines
+remain counted. A zero sample count means no estimate. Percentiles are log2
+bucket upper bounds and maxima are exact.
+
+Inspect acquisition failures, admission rejections, pending work and event
+loss separately. Live summaries and receipt delivery can advance at different
+times. A completed page file has no page journal entry. This measurement
+does not establish recovery after power loss, collection closure or an
+end-to-end source deadline.
 
 ## Collection publication timing
 

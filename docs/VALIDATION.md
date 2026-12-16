@@ -14025,6 +14025,71 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Captured page publication on 2026-12-16
+
+**Queue wait was the longest interval after the read on 1,018 of 1,024
+normal pages.** It accounted for 96.4% of summed page latency with the
+writer started first and 95.5% with deferred writing. These sums count
+each waiting page separately. Several pages can wait at the same time.
+
+On one AMD64 host running Windows build 28000, 16 consecutive runs of
+`KnLiveDbg.exe --self-test publication-scheduler` used the x64 Release
+build with SHA-256 prefix `8d0355d7459c`. This is a local build of the
+current code. Each run read 32 distinct 4 KiB pages of the test process
+with the writer thread started first (`concurrent`), then a fresh set
+of 32 with the writer started after release of the source memory
+(`deferred`). All 16 runs in both conditions had enqueued the last page
+by first dispatch. The runs show no overlap between source reads and
+persistence. The writer polls empty queues and the condition order was
+fixed. The difference between columns cannot establish a speedup.
+
+Each cell gives P50 / P95 / P99 / maximum in **microseconds** over 512
+pages. The [page receipts](ARCHITECTURE.md#page-read-and-publication-timing)
+supply each interval directly. These are nearest ranks in the pooled raw
+data. Runtime histogram percentiles are bucket upper bounds.
+
+| Interval | Writer started first | Deferred |
+| --- | ---: | ---: |
+| Source call | 1 / 2 / 4 / 7 | 1 / 2 / 5 / 57 |
+| Read end to enqueue | 2 / 2 / 4 / 84 | 2 / 2 / 4 / 28 |
+| Enqueue to dispatch | 44,942 / 79,393 / 91,237 / 100,697 | 38,300 / 81,695 / 101,643 / 109,120 |
+| Dispatch to write | 616 / 1,320 / 2,466 / 7,805 | 637 / 1,407 / 2,409 / 13,604 |
+| Write call | 62 / 192 / 721 / 1,661 | 61 / 187 / 692 / 1,423 |
+| Write end to flush | 0 / 0 / 1 / 1 | 0 / 0 / 1 / 1 |
+| Flush call | 512 / 1,366 / 5,723 / 8,849 | 606 / 1,947 / 6,657 / 12,129 |
+| Flush end through close | 68 / 459 / 948 / 9,098 | 73 / 590 / 872 / 4,881 |
+| Read start through close | 46,628 / 81,945 / 93,579 / 102,464 | 40,183 / 84,403 / 103,070 / 110,711 |
+| Read end through close | 46,627 / 81,944 / 93,577 / 102,462 | 40,182 / 84,402 / 103,069 / 110,710 |
+
+Per-run read-end-to-close medians ranged from 32,380 to 67,141 µs with
+the writer started first and from 24,317 to 81,663 µs with deferred
+writing. Each per-run P99 is the maximum of 32. The seven consecutive
+intervals after each read summed to that page's latency. The file check
+reopened all 1,024 normal pages and 32 shutdown pages after memory release
+and matched the bytes for each offset. No page receipt was missing in
+these trials. An additional 32 blocked-directory attempts and 32
+budget failures had no published path or success latency. Median time
+from read end to failed return was 906 and 1,078 µs respectively.
+The original mixed fixture also kept 16 retained byte buffers with unknown
+read times separate from 16 reads during producer shutdown.
+
+The core scheduling suite passed 539 checks, including injected write,
+flush and close failures, missing and reversed timestamps, tick zero and
+reset. The writer passed 187 checks. The
+[independent model](../tools/test-publication-scheduling.py) passed 3,159
+checks against the core and product. The earlier binary passed its old
+checks and lacked the new page report. Separate negative controls rejected
+18 altered outputs. The public-content tests passed 148 cases and the
+scanner flagged 156 private fragments with and without schema tags.
+The capture, image scheduling and command checks passed 23, 968 and
+3,111 checks respectively. Existing compiler warnings and linker warning
+C4744 remained in both builds.
+
+This is a bounded `ReadProcessMemory` and local file test. No driver was
+loaded. Files were checked after close in the same test process. Other
+reader paths, overlap under sustained load, storage recovery after a crash,
+journaled artifacts, other hosts and service objectives remain open.
+
 ## Module coverage across exit requests on 2026-12-16
 
 For the 192 originals in 16 changing jobs, the median gap across

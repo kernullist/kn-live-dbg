@@ -1,6 +1,7 @@
 """Independent family rotation and actual publication timing checks."""
 import argparse
 from collections import deque
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -156,6 +157,117 @@ def contract(oracle, report):
     return {row["family"]: row for row in report["families"]}
 
 
+PAGE_STAGES = {
+    "read_call": ("read_start_us", "read_end_us"),
+    "read_end_to_queue": ("read_end_us", "queued_us"),
+    "queue_wait": ("queued_us", "dispatched_us"),
+    "dispatch_to_write": ("dispatched_us", "write_start_us"),
+    "write_call": ("write_start_us", "write_end_us"),
+    "write_end_to_flush": ("write_end_us", "flush_start_us"),
+    "flush_call": ("flush_start_us", "flush_end_us"),
+    "flush_end_to_close": ("flush_end_us", "close_end_us"),
+    "read_start_to_close": ("read_start_us", "close_end_us"),
+    "read_end_to_close": ("read_end_us", "close_end_us"),
+}
+PAGE_CLOCKS = list(dict.fromkeys(key for pair in PAGE_STAGES.values() for key in pair)) + ["writer_return_us"]
+
+
+def page_histogram(values):
+    ordered = sorted(values)
+    result = {"samples": str(len(values)), "max_us": str(max(values, default=0))}
+    for percent in (50, 95, 99):
+        rank = (len(ordered) * percent + 99) // 100
+        sample = ordered[rank - 1] if rank else 0
+        result[f"p{percent}_upper_us"] = str((1 << sample.bit_length()) - 1)
+    return result
+
+
+def page_summary(oracle, summary, rows):
+    oracle.check(summary["schema"] == "kn.page_publication.v1" and summary["clock_domain"] == "collector_steady_us" and
+                 summary["scope"] == "finished_page_writer_attempts" and summary["completion"] == "full_write_flush_and_close"
+                 and summary["percentiles"] == "log2_bucket_upper_bounds", "page scope, completion and units")
+    for phase in ("normal", "shutdown"):
+        members = [r for r in rows if (r["capture_shutdown"] or r["writer_shutdown"]) == (phase == "shutdown")]
+        actual = summary[phase]
+        known = [r for r in members if r["read_source"] is not None]
+        completed = [r for r in known if r["outcome"] == "published"]
+        failed = [r for r in known if r["outcome"] != "published"]
+        oracle.check(actual["attempts"] == str(len(members)) and actual["invalid_timelines"] == "0" and
+                     actual["no_read_origin"] == str(len(members) - len(known)) and
+                     all(actual[k] == str(sum(r[k] for r in members)) for k in ("capture_shutdown", "writer_shutdown")),
+                     f"{phase} page denominators")
+        outcomes = ("exception", "budget_exhausted", "create_failed", "write_failed", "flush_failed", "close_failed", "published")
+        oracle.check(actual["outcomes"] == {k: str(sum(r["outcome"] == k for r in members)) for k in outcomes},
+                     f"{phase} page outcomes")
+        for key, (start, end) in PAGE_STAGES.items():
+            values = [int(r[end]) - int(r[start]) for r in completed]
+            oracle.check(actual[key] == page_histogram(values), f"{phase} {key} recomputed from raw timestamps")
+        values = [int(r["writer_return_us"]) - int(r["read_end_us"]) for r in failed]
+        oracle.check(actual["read_end_to_failed_return"] == page_histogram(values), f"{phase} failed return latency")
+
+
+def page_row(oracle, row, summary, content, source, capture_stop, writer_stop, outcome, previous):
+    digest = hashlib.sha256(content).hexdigest()
+    published = outcome == "published"
+    oracle.check(row["schema"] == "kn.page_io.v1" and row["clock_domain"] == "collector_steady_us" and
+                 row["collection_id"] == summary["collection_id"] and int(row["collection_id"]) > 0 and
+                 row["content_sha256"] == digest and row["bytes"] == str(len(content)), "page identity and source bytes")
+    oracle.check(row["read_source"] == source and row["capture_shutdown"] is capture_stop and
+                 row["writer_shutdown"] is writer_stop and row["outcome"] == outcome and
+                 all(row[k] is published for k in ("write_ok", "flush_ok", "close_ok")), "read provenance and file outcome")
+    # Only open failures and exhausted reservations occur in the product failure fixtures.
+    missing = set() if source else {"read_start_us", "read_end_us"}
+    if not published:
+        missing.update(("write_start_us", "write_end_us", "flush_start_us", "flush_end_us", "close_end_us"))
+    oracle.check(all(row[k] is None if k in missing else str(int(row[k])) == row[k] and int(row[k]) >= 0
+                     for k in PAGE_CLOCKS), "required clocks are decimal and unobserved stages are null")
+    clocks = [int(row[k]) for k in PAGE_CLOCKS if k not in missing]
+    oracle.check(clocks == sorted(clocks) and previous <= int(row["dispatched_us"]), "per-page order and serial writer")
+    latency = str(int(row["close_end_us"]) - int(row["read_end_us"])) if source and published else None
+    oracle.check(row["read_end_to_close_us"] == latency, "only the full path can report a read-to-close sample")
+    return int(row["writer_return_us"])
+
+
+def product_pages(oracle, data):
+    initial = data["initial_pages"]
+    receipts = [r for r in data["receipts"] if r["family"] == "captured_page"]
+    oracle.check(len(receipts) == len(data["initial_io"]) == 2 and
+                 initial["collection_id"] == data["collection"]["collection_id"], "mixed page collection")
+    previous = 0
+    for row, receipt, size in zip(data["initial_io"], receipts, (4096, 2)):
+        native = size == 4096
+        oracle.check(row["id"] == receipt["id"] and native == (receipt["acquisition_start_ms"] is not None),
+                     "page and writer receipts agree on job and origin")
+        previous = page_row(oracle, row, initial, b"1" * size, "ReadProcessMemory" if native else None,
+                            native, False, "published", previous)
+    page_summary(oracle, initial, data["initial_io"])
+
+    expected = {"concurrent": (32, "published"), "deferred": (32, "published"), "drain": (2, "published"),
+                "blocked": (2, "create_failed"), "budget": (2, "budget_exhausted")}
+    oracle.check([run["name"] for run in data["page_runs"]] == list(expected), "all page scenarios executed once")
+    for run in data["page_runs"]:
+        name = run["name"]
+        count, outcome = expected[name]
+        drain = name not in ("concurrent", "deferred")
+        rows, summary, files = run["io"], run["summary"], run["captures"]
+        oracle.check(len(rows) == len(files) == count, f"{name} full denominator")
+        capture = rows[0]["id"].split(":")[0]
+        oracle.check(int(capture) > 0, "known capture id")
+        previous = 0
+        last_queue = 0
+        for index, (row, file) in enumerate(zip(rows, files)):
+            content = bytes([0x41 + index]) * 4096
+            oracle.check(row["id"] == file["id"] == f"{capture}:{index * 4096}" and
+                         file["sha256"] == hashlib.sha256(content).hexdigest() and
+                         file["persisted"] is (outcome == "published"), f"{name} capture offset, bytes and published state")
+            previous = page_row(oracle, row, summary, content, "ReadProcessMemory", drain, drain, outcome, previous)
+            oracle.check(last_queue <= int(row["read_start_us"]), f"{name} sequential source reads")
+            last_queue = int(row["queued_us"])
+        if name != "concurrent":
+            oracle.check(last_queue <= int(rows[0]["dispatched_us"]), f"{name} dispatch follows the last enqueue")
+        page_summary(oracle, summary, rows)
+
+
 def product(oracle, exe):
     data = run_json(exe, "--self-test", "publication-scheduler")
     oracle.check(data["schema"] == "kn.publication_writer_test.v1" and data["passed"] and not data["driver_loaded"],
@@ -194,6 +306,7 @@ def product(oracle, exe):
             first, last = int(receipt["acquisition_start_ms"]), int(receipt["acquisition_end_ms"])
             oracle.check(first <= last <= queued, "explicit acquisition window precedes admission")
     product_collection(oracle, data)
+    product_pages(oracle, data)
     invalid = subprocess.run([str(exe), "--self-test", "publication-scheduler", "extra"],
                              capture_output=True, text=True, encoding="utf-8", timeout=30)
     oracle.check(invalid.returncode == 2 and not invalid.stdout.strip() and "usage:" in invalid.stderr, "strict CLI grammar")

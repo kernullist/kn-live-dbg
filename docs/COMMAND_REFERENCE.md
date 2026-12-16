@@ -1606,6 +1606,17 @@ file/journal outcomes. Per-job `coverage.publication` receipts link those clocks
 to the original job ID. Unknown historical acquisition times stay unknown. See
 [publication scheduling](ARCHITECTURE.md#publication-scheduling-and-completion-timing).
 
+The same test also reads 32 distinct pages of its own memory with the writer
+started first, then repeats with the writer started after memory release.
+It reopens each successful file and compares its bytes. Two-page controls
+exercise shutdown, a blocked directory and a depleted writer budget.
+`initial_io` and `initial_pages` cover the original mixed workload.
+`page_runs` contains each additional run's capture descriptors, raw receipts
+and summary. Keep this output private. The independent checks in
+[`test-publication-scheduling.py`](../tools/test-publication-scheduling.py)
+accept `--exe` with the path to this binary. See
+[page clocks and eligibility](ARCHITECTURE.md#page-read-and-publication-timing).
+
 `KnLiveDbg.exe --self-test layout-scheduler` checks an owned native layout sweep
 and mapping qualification, including a guard page, stale identity, original
 expiry, a fresh observation retained for retry, and shutdown separation. Its

@@ -690,6 +690,8 @@ private:
         uint64_t FirstDelayMs = 0;
         uint64_t RequestAgeAtReadStartMs = 0;
         uint64_t ReadDurationMs = 0;
+        KmonPageIo Io;
+        std::wstring PublishedHash;
         uint64_t RootCr3 = 0;
         ObservationContext Context;
         std::wstring Role;
@@ -781,7 +783,7 @@ private:
     std::atomic<uint64_t> ImageSliceClaimsWritten{0}, ImageSliceClaimsUnavailable{0};
     std::atomic<uint64_t> ImageSweepClaimsWritten{0}, ImageSweepClaimsUnavailable{0};
     KmonPublicationResult PersistEvidenceBundle(const CapturedEvidence& evidence) noexcept;
-    KmonPublicationResult PersistCapturedPage(const CapturedPage& page) noexcept;
+    KmonPublicationResult PersistCapturedPage(CapturedPage& page) noexcept;
     std::array<KmonPublicationPending, KmonPublicationFamilies> PublicationPending(uint64_t now) const;
     bool PublicationDrainComplete() const;
     KmonPublicationTimings PublicationTimings;

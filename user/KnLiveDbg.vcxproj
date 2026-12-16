@@ -429,6 +429,7 @@
     <ClInclude Include="KmonCaptureScheduling.h" />
     <ClInclude Include="KmonReferenceScheduling.h" />
     <ClInclude Include="KmonImageScheduling.h" />
+    <ClInclude Include="KmonPagePublication.h" />
     <ClInclude Include="KmonPublicationScheduling.h" />
     <ClInclude Include="KmonAnalysisScheduling.h" />
     <ClInclude Include="KmonDiscoveryScheduling.h" />

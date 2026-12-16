@@ -1357,7 +1357,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
     if (!GetTempPathW(MAX_PATH, temporary) || !GetTempFileNameW(temporary, L"knw", 0, unique)) { return false; }
     if (!DeleteFileW(unique) || !CreateDirectoryW(unique, nullptr)) { return false; }
     const std::filesystem::path root = std::filesystem::absolute(unique);
-    std::wstring normal = L"null", stopped = L"null", receipts;
+    std::wstring normal = L"null", stopped = L"null", receipts, pageRuns, initialPages = L"null", initialIo;
     std::wstring collection = L"null", failedCollection = L"null", openCollection = L"null", emptyCollection = L"null";
     std::wstring closedWithFailure = L"null", noFilesCollection = L"null";
     std::wstring auxiliaryCollection = L"null";
@@ -1438,6 +1438,10 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
         monitor.DrainPipelineEvents(true);
         for (const auto& event : monitor.Ring)
         {
+            const auto pageSummary = event.Evidence.find(L"page_publication_json");
+            if (pageSummary != event.Evidence.end()) { initialPages = pageSummary->second; }
+            const auto pageTime = event.Evidence.find(L"page_io_json");
+            if (pageTime != event.Evidence.end()) { if (!initialIo.empty()) { initialIo += L","; } initialIo += pageTime->second; }
             const auto summary = event.Evidence.find(L"publication_scheduling_json");
             if (summary != event.Evidence.end()) { normal = summary->second; }
             const auto closure = event.Evidence.find(L"collection_timing_json");
@@ -1470,6 +1474,134 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
             check((bytes.size() == 4096 || bytes.size() == 2) && std::all_of(bytes.begin(), bytes.end(), [](uint8_t value) { return value == 0x31; }),
                 "durable-page-bytes-survive-original-memory-removal");
         }
+
+        // Each offset has its own content. Check the actual files against
+        // those bytes after giving up the original virtual memory.
+        const auto pages = [&](const wchar_t* name, bool concurrent, bool drain, bool block, bool budget)
+        {
+            const auto pageOwner = std::make_unique<KernelMonitor>();
+            auto& run = *pageOwner;
+            const auto directory = root / name;
+            run.Options.LogDirectory = directory.wstring();
+            std::filesystem::create_directories(directory);
+            if (block && !Write(directory / L"captures", {0x41})) { throw std::runtime_error("page blocker"); }
+            const size_t count = drain ? 2 : 32;
+            std::unique_ptr<uint8_t, decltype(release)> bytes(static_cast<uint8_t*>(VirtualAlloc(nullptr,
+                count * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)), release);
+            if (!bytes) { throw std::runtime_error("page allocation"); }
+            for (size_t i = 0; i < count; ++i)
+            { std::fill_n(bytes.get() + i * 4096, 4096, static_cast<uint8_t>(0x41 + i)); }
+            if (!run.QueueCapture(L"owned_page_publication", reinterpret_cast<uint64_t>(bytes.get()),
+                count * 4096, identity, 0, nullptr)) { throw std::runtime_error("page request"); }
+
+            const auto waitUntil = [](auto completed)
+            {
+                const auto until = GetTickCount64() + 15000;
+                while (!completed() && GetTickCount64() < until) { std::this_thread::yield(); }
+                return completed();
+            };
+            if (concurrent) { run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run); }
+            bool acquired = false;
+            try
+            {
+                if (drain)
+                {
+                    run.CaptureStopping.store(true);
+                    run.CaptureLoop();
+                    acquired = run.CaptureTraversed.load() == 1;
+                }
+                else
+                {
+                    run.CaptureWorker = std::thread(&KernelMonitor::CaptureLoop, &run);
+                    acquired = waitUntil([&] { return run.CaptureTraversed.load() == 1; });
+                    run.CaptureStopping.store(true);
+                    run.CaptureWorker.join();
+                }
+            }
+            catch (...)
+            {
+                run.CaptureStopping.store(true);
+                if (run.CaptureWorker.joinable()) { run.CaptureWorker.join(); }
+                run.WriterStopping.store(true);
+                if (run.CaptureWriter.joinable()) { run.CaptureWriter.join(); }
+                throw;
+            }
+            bytes.reset();
+            const bool queued = acquired && run.CaptureReadBytes.load() == count * 4096 &&
+                (concurrent || run.CapturedPages.Size() == count);
+            bool finished = false;
+            if (drain)
+            {
+                // Simulate a competing reservation after admission, before dispatch.
+                if (budget) { run.CapturedBytes = 256ull * 1024 * 1024; }
+                run.WriterStopping.store(true);
+                run.CaptureWriterLoop();
+                finished = run.PublicationTimings.Snapshot(KmonPublicationFamily::Page, true).Attempts == count;
+            }
+            else
+            {
+                if (!concurrent) { run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run); }
+                finished = waitUntil([&]
+                { return run.PublicationTimings.Snapshot(KmonPublicationFamily::Page).Attempts == count; });
+                run.WriterStopping.store(true);
+                run.CaptureWriter.join();
+            }
+            check(queued && finished && run.CaptureWriterDone.load() && run.CapturedPages.Size() == 0,
+                "page-work-observed-and-drained");
+            run.DrainPipelineEvents(true);
+            std::wstring io, summary = L"null", files;
+            size_t witnesses = 0, captures = 0;
+            const bool expected = !block && !budget;
+            for (const auto& event : run.Ring)
+            {
+                const auto& fields = event.Evidence;
+                const auto totals = fields.find(L"page_publication_json");
+                if (totals != fields.end()) { summary = totals->second; }
+                const auto timing = fields.find(L"page_io_json");
+                if (timing != fields.end())
+                {
+                    if (!io.empty()) { io += L","; }
+                    io += timing->second;
+                    ++witnesses;
+                }
+                if (event.Kind != L"coverage.capture" || fields.count(L"capture_path") == 0) { continue; }
+                ++captures;
+                const auto& path = fields.at(L"capture_path");
+                const auto& offset = fields.at(L"chunk_offset");
+                const auto index = std::stoull(offset) / 4096;
+                const auto id = fields.at(L"capture_id") + L":" + offset;
+                const std::vector<uint8_t> original(4096, static_cast<uint8_t>(0x41 + index));
+                const auto hash = ContentHash::Bytes(original);
+                check(index < count && hash.size() == 64 && hash == fields.at(L"capture_sha256") &&
+                    fields.at(L"capture_collection_id") == std::to_wstring(run.EvidenceCollectionEpoch.load()) &&
+                    fields.at(L"persistence") == (expected ? L"complete" : L"failed") && path.empty() != expected,
+                    "page-identity-content-and-outcome");
+                if (expected)
+                {
+                    std::ifstream input(path, std::ios::binary);
+                    const std::vector<uint8_t> actual((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+                    check(input.is_open() && !input.bad() && actual == original, "reopened-page-matches-original-offset");
+                }
+                if (!files.empty()) { files += L","; }
+                files += L"{\"id\":" + mcpjson::Quote(id) + L",\"sha256\":" + mcpjson::Quote(hash) +
+                    L",\"persisted\":" + (path.empty() ? L"false" : L"true") + L"}";
+            }
+            check(summary != L"null" && witnesses == count && captures == count &&
+                run.CapturedFiles.size() == (expected ? count : 0) && run.CollectionLost.load() == 0 &&
+                run.CapturedBytes == (budget ? 256ull * 1024 * 1024 : expected ? count * 4096 : 0) &&
+                run.CaptureFailed.load() == (expected ? 0 : count) &&
+                (!budget || std::filesystem::is_empty(directory / L"captures")) &&
+                (!block || std::filesystem::is_regular_file(directory / L"captures")),
+                "page-events-and-files-reconcile");
+            if (!pageRuns.empty()) { pageRuns += L","; }
+            pageRuns += L"{\"name\":" + mcpjson::Quote(name) + L",\"summary\":" + summary +
+                L",\"io\":[" + io + L"],\"captures\":[" + files + L"]}";
+        };
+        pages(L"concurrent", true, false, false, false);
+        pages(L"deferred", false, false, false, false);
+        pages(L"drain", false, true, false, false);
+        pages(L"blocked", false, true, true, false);
+        pages(L"budget", false, true, false, true);
 
         const auto failedOwner = std::make_unique<KernelMonitor>();
         auto& failed = *failedOwner;
@@ -1570,6 +1702,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
             L",\"normal\":" + normal + L",\"shutdown\":" + stopped + L",\"receipts\":[" + receipts + L"],\"collection\":" + collection +
             L",\"open_collection\":" + openCollection + L",\"failed_collection\":" + failedCollection + L",\"empty_collection\":" + emptyCollection +
             L",\"closed_with_failure\":" + closedWithFailure + L",\"no_files_collection\":" + noFilesCollection +
+            L",\"initial_pages\":" + initialPages + L",\"initial_io\":[" + initialIo + L"],\"page_runs\":[" + pageRuns + L"]" +
             L",\"auxiliary_collection\":" + auxiliaryCollection +
             L",\"recovered_closed\":" + (recoveredClosed ? L"true" : L"false") + L"}";
     }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "KmonCaptureScheduling.h"
+#include "KmonPagePublication.h"
 #include <memory>
 
 enum class KmonPublicationFamily : size_t { Image, Evidence, Irp, Page, None };
@@ -116,9 +117,13 @@ public:
         State->Active = family; State->ActiveStamp = stamp; State->ActiveSince = now; State->ActiveShutdown = shutdown; State->Loans = loans;
     }
     void Finish(KmonPublicationFamily family, const KmonPublicationStamp& stamp, uint64_t started, uint64_t ended,
-        bool shutdown, const KmonPublicationResult& result)
+        bool shutdown, const KmonPublicationResult& result, const KmonPageIo* page = nullptr)
     {
         std::lock_guard<std::mutex> lock(Mutex);
+        if (family == KmonPublicationFamily::Page && page)
+        {
+            State->Pages[shutdown || page->CaptureShutdown ? 1 : 0].Record(*page, shutdown, result.Complete);
+        }
         auto& samples = State->Families[static_cast<size_t>(family)][shutdown ? 1 : 0];
         auto& counts = samples.Count;
         ++counts.Attempts;
@@ -256,6 +261,14 @@ public:
             L",\"irp_unavailable\":" + n(c.Totals.IrpUnavailable) + L",\"auxiliary_publication_successes\":" + n(c.Totals.AuxiliaryPublications) +
             L",\"phases\":[" + phases + L"]}";
     }
+    std::wstring PageJson(uint64_t collection) const
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        return L"{\"schema\":\"kn.page_publication.v1\",\"collection_id\":" + mcpjson::Quote(std::to_wstring(collection)) +
+            L",\"clock_domain\":\"collector_steady_us\",\"scope\":\"finished_page_writer_attempts\","
+            L"\"completion\":\"full_write_flush_and_close\",\"percentiles\":\"log2_bucket_upper_bounds\","
+            L"\"normal\":" + State->Pages[0].Json() + L",\"shutdown\":" + State->Pages[1].Json() + L"}";
+    }
     Counts Snapshot(KmonPublicationFamily family, bool shutdown = false) const
     {
         std::lock_guard<std::mutex> lock(Mutex);
@@ -333,6 +346,7 @@ private:
     struct Data
     {
         CollectionData Collection;
+        std::array<KmonPageIoStats, 2> Pages;
         std::array<std::array<Samples, 2>, KmonPublicationFamilies> Families;
         std::array<uint64_t, KmonPublicationFamilies> Admitted{}, Rejected{};
         KmonPublicationFamily Active = KmonPublicationFamily::None;

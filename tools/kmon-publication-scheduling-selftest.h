@@ -46,6 +46,64 @@ inline bool KmonPublicationSchedulingSelfTest()
     timing.Finish(KmonPublicationFamily::Page, {{50, 40, true}, 30, true}, 40, 60, false, {true, false, true, 70, 0});
     timing.Finish(KmonPublicationFamily::Page, {}, 40, 39, false, {});
     check(timing.Snapshot(KmonPublicationFamily::Page).InvalidClocks == 3, "invalid acquisition, milestone and service clocks do not underflow");
+    using Outcome = KmonPageWriteOutcome;
+    KmonPageIoStats faults;
+    for (const auto fault : {Outcome::Write, Outcome::Flush, Outcome::Close, Outcome::Published})
+    {
+        KmonPageIo io;
+        check(!io.Observe(L"failed", [] { return false; }) && !io.Source && !io.ReadStart && !io.ReadEnd &&
+            io.Observe(L"fixture", [] { return true; }), "only a successful read supplies an origin");
+        io.Queued = io.Dispatched = KmonPageNowUs();
+        unsigned sequence = 0;
+        const bool complete = io.Store([&] { sequence = sequence * 10 + 1; return fault != Outcome::Write; },
+            [&] { sequence = sequence * 10 + 2; return fault != Outcome::Flush; },
+            [&] { sequence = sequence * 10 + 3; return fault != Outcome::Close; });
+        io.Returned = KmonPageNowUs();
+        check(sequence == (fault == Outcome::Write ? 13u : 123u) && complete == (fault == Outcome::Published) &&
+            io.Outcome == fault && io.Ordered() && io.Eligible(complete) == complete,
+            "failed write skips flush, every open handle closes once and failed close cannot publish");
+        const auto row = io.Json(7, L"1:0", 1, {}, false, complete);
+        check(mcpjson::ValidateDocument(row) &&
+            (row.find(L"\"read_end_to_close_us\":null") == std::wstring::npos) == complete,
+            "failed storage never emits read-to-close latency");
+        faults.Record(io, false, complete);
+    }
+    check(faults.Attempts == 4 && faults.FailedReturn.Samples == 3 && faults.Invalid == 0 &&
+        faults.EndToClose.Samples == 1 && faults.Flush.Samples == 1, "successful and failed denominators stay separate");
+
+    KmonPageIo page;
+    page.Source = L"fixture";
+    page.ReadStart = 0; page.ReadEnd = 3; page.Queued = 7; page.Dispatched = 14; page.WriteStart = 25;
+    page.WriteEnd = 38; page.FlushStart = 41; page.FlushEnd = 60; page.Closed = 83; page.Returned = 95;
+    page.WriteOk = page.FlushOk = page.CloseOk = true;
+    page.Outcome = Outcome::Published;
+    KmonPageIoStats phases;
+    phases.Record(page, false, true);
+    check(page.Eligible(true) && phases.Read.MaximumMs == 3 && phases.ToQueue.MaximumMs == 4 &&
+        phases.QueueWait.MaximumMs == 7 && phases.BeforeWrite.MaximumMs == 11 && phases.Write.MaximumMs == 13 &&
+        phases.ToFlush.MaximumMs == 3 && phases.Flush.MaximumMs == 19 && phases.AfterFlush.MaximumMs == 23 &&
+        phases.StartToClose.MaximumMs == 83 && phases.EndToClose.MaximumMs == 80 &&
+        phases.EndToClose.UpperPercentile(99) == 127, "tick zero is valid and writer return is later than close");
+    auto bad = page;
+    bad.ReadEnd = 8;
+    phases.Record(bad, false, true);
+    check(!bad.Eligible(true), "read after enqueue cannot wrap");
+    bad = page; bad.Closed = 59;
+    phases.Record(bad, false, true);
+    bad = page; bad.FlushStart.reset();
+    phases.Record(bad, false, true);
+    bad = page; bad.CloseOk = false;
+    phases.Record(bad, false, true);
+    phases.Record(page, false, false);
+    bad = page; bad.Source = nullptr; bad.ReadStart.reset(); bad.ReadEnd.reset();
+    phases.Record(bad, false, true);
+    check(phases.Attempts == 7 && phases.Invalid == 5 && phases.NoRead == 1 && !bad.Eligible(true) &&
+        phases.EndToClose.Samples == 1 && phases.FailedReturn.Samples == 0,
+        "contradictions, incomplete clocks and retained bytes do not contribute durations");
+    const auto emptyPages = timing.PageJson(7);
+    timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, true, {true, false, true, 50, 0}, &page);
+    check(timing.PageJson(7) != emptyPages && timing.PageJson(7).find(L"\"writer_shutdown\":\"1\"") != std::wstring::npos,
+        "writer-only drain is visible");
     std::atomic<bool> done{false};
     std::atomic<bool> valid{true};
     std::atomic<bool> readerReady{false}, observedMiddle{false};
@@ -54,6 +112,7 @@ inline bool KmonPublicationSchedulingSelfTest()
         while (!done.load())
         {
             if (!mcpjson::ValidateDocument(timing.Json({}, 1000)) ||
+                !mcpjson::ValidateDocument(timing.PageJson(7)) ||
                 !mcpjson::ValidateDocument(timing.CollectionJson(L"synthetic:overlap", 1000))) { valid.store(false); }
             readerReady.store(true);
             const auto attempts = timing.Snapshot(KmonPublicationFamily::Irp).Attempts;
@@ -69,14 +128,21 @@ inline bool KmonPublicationSchedulingSelfTest()
     };
     const bool started = observed(readerReady);
     for (unsigned i = 0; i < 100; ++i)
-    { timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90}); }
+    {
+        timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90});
+        timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, false, {true, false, true, 50, 0}, &page);
+    }
     const bool overlapped = observed(observedMiddle);
     for (unsigned i = 100; i < 200; ++i)
-    { timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90}); }
+    {
+        timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90});
+        timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, false, {true, false, true, 50, 0}, &page);
+    }
     done.store(true); reader.join();
     check(started && overlapped && valid.load() && timing.Snapshot(KmonPublicationFamily::Irp).Complete == 200,
         "observed reader overlap cannot tear histogram state");
     timing.Reset();
+    check(timing.PageJson(7) == emptyPages, "session reset clears both page populations");
     check(timing.Snapshot(KmonPublicationFamily::Irp).Attempts == 0, "session reset clears histograms");
     std::cout << "[publication.scheduler] checks=" << checks << " failed=" << failures << "\n";
     return failures == 0;

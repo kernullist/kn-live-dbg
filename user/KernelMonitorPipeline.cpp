@@ -554,6 +554,7 @@ uint64_t KernelMonitor::QueueCapturedBytes(const std::wstring& role, uint64_t ad
     const uint64_t id = page.Id;
     // These bytes can be historical. Admission cannot establish acquisition time.
     page.Publication = {{}, GetTickCount64(), true};
+    page.Io.Queued = KmonPageNowUs();
     if (!CapturedPages.Push(std::move(page)))
     {
         CaptureFailed.fetch_add(1);
@@ -708,6 +709,7 @@ void KernelMonitor::CaptureLoop()
             attempted = true;
             attemptStarted = page.Context.MonotonicMs;
             shutdownAttempt = CaptureStopping.load();
+            page.Io.CaptureShutdown = shutdownAttempt || StopRequested.load();
             page.RequestAgeAtReadStartMs = page.Context.MonotonicMs - work.SubmittedMs;
             page.Context.Coverage.Attempted = true;
             bool processRegionQueryAttempted = false;
@@ -738,8 +740,9 @@ void KernelMonitor::CaptureLoop()
                 // The reader already brackets its physical read with the full
                 // page-table identity check. Return that evidence instead of
                 // issuing two redundant translations around the same read.
-                success = known && ReadOrphanRootMemory(*device, work.RootCr3, page.Address, count,
-                    &page.Bytes, &detail, false, &capturedMapping) && page.Bytes.size() == count &&
+                success = known && page.Io.Observe(L"root_reader", [&]
+                { return ReadOrphanRootMemory(*device, work.RootCr3, page.Address, count, &page.Bytes, &detail, false, &capturedMapping); }) &&
+                    page.Bytes.size() == count &&
                     (root.ProcessId == 0 || (readIdentity(&afterProcess) &&
                         beforeProcess == afterProcess));
                 if (success)
@@ -760,7 +763,8 @@ void KernelMonitor::CaptureLoop()
                 PhysicalTranslationInfo after = {};
                 const bool translated = device != nullptr && device->TranslateVirtual(0, page.Address, 1, &before, nullptr);
                 success = device != nullptr && page.Address >= 0xFFFF800000000000ull &&
-                    device->ReadMemory(page.Address, count, &page.Bytes, &detail) && page.Bytes.size() == count;
+                    page.Io.Observe(L"kernel_reader", [&]
+                    { return device->ReadMemory(page.Address, count, &page.Bytes, &detail); }) && page.Bytes.size() == count;
                 if (success && work.Offset == 0 && work.Role == L"driver_image")
                 {
                     work.KernelImageHeader = page.Bytes;
@@ -833,8 +837,15 @@ void KernelMonitor::CaptureLoop()
                     }
                     page.Bytes.resize(count);
                     SIZE_T read = 0;
-                    success = ReadProcessMemory(process, reinterpret_cast<LPCVOID>(page.Address), page.Bytes.data(), count, &read) && read == count;
-                    if (!success) { detail += L" ReadProcessMemory=" + std::to_wstring(GetLastError()); }
+                    DWORD readError = ERROR_SUCCESS;
+                    success = page.Io.Observe(L"ReadProcessMemory", [&]
+                    {
+                        const bool exact = ReadProcessMemory(process, reinterpret_cast<LPCVOID>(page.Address),
+                            page.Bytes.data(), count, &read) && read == count;
+                        if (!exact) { readError = GetLastError(); }
+                        return exact;
+                    });
+                    if (!success) { detail += L" ReadProcessMemory=" + std::to_wstring(readError); }
                 }
                 if (!success && !fatal && !inaccessible && device != nullptr && symbols != nullptr)
                 {
@@ -849,8 +860,11 @@ void KernelMonitor::CaptureLoop()
                     {
                         if (work.Identity.Eprocess == 0) { work.Identity.Eprocess = context.Eprocess; }
                         std::wstring driverError;
-                        success = device->ReadProcessVirtual(work.Identity.ProcessId, work.Identity.Eprocess,
-                            work.Identity.CreateTime, page.Address, count, &page.Bytes, &driverError) && page.Bytes.size() == count;
+                        success = page.Io.Observe(L"process_virtual_reader", [&]
+                        {
+                            return device->ReadProcessVirtual(work.Identity.ProcessId, work.Identity.Eprocess,
+                                work.Identity.CreateTime, page.Address, count, &page.Bytes, &driverError);
+                        }) && page.Bytes.size() == count;
                         detail += L" driver=" + driverError;
                         if (success) { CaptureFallbackPages.fetch_add(1); }
                     }
@@ -886,6 +900,7 @@ void KernelMonitor::CaptureLoop()
                 page.Context.Coverage.Reason = L"bytes_captured_not_integrity_verified";
                 page.Context.Identity = work.Identity;
                 page.Publication = {{page.Context.MonotonicMs, now, true}, GetTickCount64(), true};
+                page.Io.Queued = KmonPageNowUs();
                 success = CapturedPages.Push(std::move(page));
                 PublicationTimings.Admission(KmonPublicationFamily::Page, success);
                 if (success)
@@ -1855,7 +1870,7 @@ KmonPublicationResult KernelMonitor::CloseEvidenceCollection() noexcept
     return result;
 }
 
-KmonPublicationResult KernelMonitor::PersistCapturedPage(const CapturedPage& page) noexcept
+KmonPublicationResult KernelMonitor::PersistCapturedPage(CapturedPage& page) noexcept
 {
     KmonPublicationResult result;
     try
@@ -1886,18 +1901,18 @@ KmonPublicationResult KernelMonitor::PersistCapturedPage(const CapturedPage& pag
             }
         }
         bool written = false;
+        page.Io.Outcome = allowed ? KmonPageWriteOutcome::Create : KmonPageWriteOutcome::Budget;
         if (allowed)
         {
             HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (file != INVALID_HANDLE_VALUE)
             {
-                DWORD count = 0;
-                written = WriteFile(file, page.Bytes.data(), static_cast<DWORD>(page.Bytes.size()), &count, nullptr) && count == page.Bytes.size();
-                if (written)
+                written = page.Io.Store([&]
                 {
-                    written = FlushFileBuffers(file) != FALSE;
-                }
-                CloseHandle(file);
+                    DWORD count = 0;
+                    return WriteFile(file, page.Bytes.data(), static_cast<DWORD>(page.Bytes.size()), &count, nullptr) &&
+                        count == page.Bytes.size();
+                }, [&] { return FlushFileBuffers(file) != FALSE; }, [&] { return CloseHandle(file) != FALSE; });
                 if (written) { result.FilePublished = result.Complete = true; result.FileMs = GetTickCount64(); }
                 if (!written)
                 {
@@ -1910,7 +1925,8 @@ KmonPublicationResult KernelMonitor::PersistCapturedPage(const CapturedPage& pag
             std::lock_guard<std::mutex> lock(CapturesMutex);
             CapturedBytes -= page.Bytes.size();
         }
-        const std::wstring hash = ContentHash::Bytes(page.Bytes);
+        page.PublishedHash = ContentHash::Bytes(page.Bytes);
+        const auto& hash = page.PublishedHash;
         if (page.Role == L"modified_code" || (page.Context.Coverage.InventoryAvailable &&
             (page.Role == L"kernel_exec_candidate" || page.Role == L"user_exec_candidate")))
         {
@@ -1937,6 +1953,7 @@ KmonPublicationResult KernelMonitor::PersistCapturedPage(const CapturedPage& pag
         }
         event.Evidence[L"capture_path"] = written ? path : L"";
         event.Evidence[L"capture_sha256"] = hash;
+        event.Evidence[L"capture_collection_id"] = std::to_wstring(EvidenceCollectionEpoch.load());
         event.Evidence[L"capture_bytes"] = std::to_wstring(page.Bytes.size());
         event.Evidence[L"requested_bytes"] = std::to_wstring(page.RequestedBytes);
         event.Evidence[L"address"] = std::to_wstring(page.Address);
@@ -2009,26 +2026,29 @@ void KernelMonitor::CaptureWriterLoop()
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
-        const auto persist = [&](const auto& item, auto method, auto id, const ObservationIdentity& identity)
+        const auto persist = [&](auto& item, auto method, auto id, const ObservationIdentity& identity, CapturedPage* page = nullptr)
         {
             const auto started = GetTickCount64();
             const bool shutdown = WriterStopping.load() || StopRequested.load();
             PublicationTimings.Begin(family, item.Publication, started, shutdown, picker.DebtLoans());
+            if (page) { page->Io.Dispatched = KmonPageNowUs(); }
             const auto result = (this->*method)(item);
+            if (page) { page->Io.Returned = KmonPageNowUs(); }
             const auto ended = GetTickCount64();
-            PublicationTimings.Finish(family, item.Publication, started, ended, shutdown, result);
+            PublicationTimings.Finish(family, item.Publication, started, ended, shutdown, result, page ? &page->Io : nullptr);
             try
             {
                 const auto n = [](uint64_t value) { return mcpjson::Quote(std::to_wstring(value)); };
                 const auto& stamp = item.Publication;
                 const auto& acquisition = stamp.Acquisition;
+                const auto jobId = id();
                 KmonEvent event;
                 event.Kind = L"coverage.publication"; event.ProcessId = identity.ProcessId;
                 event.Observation.Identity = identity;
                 event.Summary = result.Complete ? L"required publication completed" :
                     result.FilePublished || result.JournalCommitted ? L"publication incomplete with preserved files or journal" : L"publication failed";
                 event.Evidence[L"publication_timing_json"] = L"{\"schema\":\"kn.publication_timing.v1\",\"family\":" +
-                    mcpjson::Quote(KmonPublicationFamilyName(static_cast<size_t>(family))) + L",\"id\":" + mcpjson::Quote(id()) +
+                    mcpjson::Quote(KmonPublicationFamilyName(static_cast<size_t>(family))) + L",\"id\":" + mcpjson::Quote(jobId) +
                     L",\"clock_domain\":\"GetTickCount64_ms\",\"queued_ms\":" + (stamp.QueuedKnown ? n(stamp.Queued) : L"null") +
                     L",\"acquisition_start_ms\":" + (acquisition.Known ? n(acquisition.Started) : L"null") +
                     L",\"acquisition_end_ms\":" + (acquisition.Known ? n(acquisition.Finished) : L"null") +
@@ -2036,6 +2056,11 @@ void KernelMonitor::CaptureWriterLoop()
                     L",\"file_ms\":" + (result.FilePublished ? n(result.FileMs) : L"null") +
                     L",\"journal_ms\":" + (result.JournalCommitted ? n(result.JournalMs) : L"null") +
                     L",\"complete\":" + (result.Complete ? L"true" : L"false") + L",\"shutdown\":" + (shutdown ? L"true" : L"false") + L"}";
+                if (page)
+                {
+                    event.Evidence[L"page_io_json"] = page->Io.Json(EvidenceCollectionEpoch.load(), jobId,
+                        page->Bytes.size(), page->PublishedHash, shutdown, result.Complete);
+                }
                 if (!PipelineEvents.Push(std::move(event))) { CollectionLost.fetch_add(1); }
             }
             catch (...) { CollectionLost.fetch_add(1); }
@@ -2060,7 +2085,7 @@ void KernelMonitor::CaptureWriterLoop()
         {
             CapturedPage item;
             if (CapturedPages.Pop(&item)) { persist(item, &KernelMonitor::PersistCapturedPage,
-                [&] { return std::to_wstring(item.Id) + L":" + std::to_wstring(item.Offset); }, item.Context.Identity); }
+                [&] { return std::to_wstring(item.Id) + L":" + std::to_wstring(item.Offset); }, item.Context.Identity, &item); }
         }
     }
     const auto close = [&](KmonCollectionClosePhase phase, auto method, bool required = true)
@@ -2277,6 +2302,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         event.Evidence[L"image_work_items"] = std::to_wstring(ImageWork.size());
         event.Evidence[L"image_scheduling_json"] = ImageSchedulingJson(now);
         event.Evidence[L"publication_scheduling_json"] = PublicationTimings.Json(PublicationPending(now), now);
+        event.Evidence[L"page_publication_json"] = PublicationTimings.PageJson(EvidenceCollectionEpoch.load());
         event.Evidence[L"collection_timing_json"] = PublicationTimings.CollectionJson(std::to_wstring(EvidenceCollectionEpoch.load()), now);
         event.Evidence[L"image_work_capacity"] = std::to_wstring(ImageWorkCapacity);
         event.Evidence[L"image_watch_reserved_slots"] = std::to_wstring(ImageWatchReserve);
