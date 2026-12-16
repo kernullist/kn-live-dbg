@@ -7730,6 +7730,54 @@ log2 bucket upper bounds. Invalid clock order halts the turn without wrapped
 durations. These are runtime stage diagnostics, not a durable timing journal,
 per-item acquisition times, native API latency or whole-source unobserved bounds.
 
+### Requesting file content during a diagnostic drain
+
+A recorded image comparison can encounter a pending metadata ticket.
+When the path, image base, process identity and known session fields
+match, the analysis worker remembers the ticket number. Metadata-only
+lookups and comparisons without a recording route do not set this
+request. Rediscovering the image cannot duplicate the ticket.
+
+A diagnostic drain already consumes completed metadata before removing
+events. When it applies a successful result for the requested ticket
+and current work episode, the same analysis worker may submit the
+file content request there. The following conditions apply.
+
+- The sweep is due, the content retry delay has elapsed and no content
+  request belongs to that image.
+- The content pool is open and has no queued, running or ready entry.
+  A busy pool keeps its ordinary admission order. The analysis worker
+  is the sole producer and the queue still checks admission under lock.
+- The routine recording lane has space and the diagnostic callback
+  has time left at the check. Checking capacity does not reserve space.
+  Submission itself can overrun the remaining time.
+- Shutdown and final drains cannot initiate this work. Replacing an
+  image or stopping the monitor clears the pending request.
+
+The drain neither consumes the file lease nor advances the image turn.
+The next comparison still checks the file, ticket, episode and target.
+It can also request content through the ordinary path after a deferral.
+The [existing content pool](#asynchronous-image-reference-content-preparation)
+retains its limits, expiry and cancellation semantics. A ready lease
+can exclude file writers earlier, until the comparison or cleanup.
+
+The private `coverage.pipeline` field `image_content_handoff_json`
+counts successful, requested metadata completions applied in normal
+diagnostic drains. Each `candidates` entry has one outcome.
+
+| Counter | Meaning |
+| --- | --- |
+| `queued` | Content request admitted, with no target read implied |
+| `busy` | Existing ticket, occupied pool or closing pool |
+| `no_slot` | Routine recording lane full at the check |
+| `not_due` | Sweep or retry time has yet to arrive |
+| `no_budget` | No diagnostic time left before submission |
+| `refused`, `faults` | No ticket returned, or an exception in the optional step |
+
+The [controlled comparison](COMMAND_REFERENCE.md#compare-content-submission-times)
+checks each request against the poll and diagnostic preparation
+timestamps. Older timer and signal recordings do not carry these counters.
+
 ### File notifications under mixed load
 
 The [idle-load self-test](COMMAND_REFERENCE.md#compare-notifications-under-load)

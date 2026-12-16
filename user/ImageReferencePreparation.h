@@ -61,6 +61,7 @@ public:
     bool Contains(uint64_t id);
     bool IsReady(uint64_t id);
     bool HasReady();
+    bool IdleForHandoff() const;
     void Disposition(const Result& result, bool applied, uint64_t now = GetTickCount64());
     void Abandon(uint64_t id);
     void RequestStop();

@@ -103,6 +103,16 @@ def core(check, exe):
 def product(check, exe):
     data = run(exe, "--self-test", "image-preparation")
     check(data["schema"] == "kn.image_preparation_test.v1" and data["passed"] and not data["driver_loaded"], "actual monitor integration")
+    handoff, worker = data["handoff"], data["worker_handoff"]
+    for report in (handoff, worker):
+        check(report["schema"] == "kn.image_content_handoff.v1" and
+              report["faults"] == report["refused"] == "0", "bounded file handoff without faults")
+    check(handoff == dict(schema="kn.image_content_handoff.v1", candidates="6", queued="1", busy="1",
+                          no_slot="1", not_due="2", no_budget="1", refused="0", faults="0"),
+          "only the initial routed request qualifies in the controlled drain")
+    check(worker["candidates"] == "1" and worker["busy"] == worker["not_due"] == worker["no_slot"] == "0" and
+          (worker["queued"], worker["no_budget"]) in (("1", "0"), ("0", "1")),
+          "real unbound worker either requested the file or exhausted the callback budget")
     for name in ("pending", "completed", "before_stop", "stopped"):
         contract(check, data[name])
     check(data["pending"]["running"] == data["pending"]["ready"] == "1", "another subject prepared while first worker held")

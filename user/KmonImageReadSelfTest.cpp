@@ -880,7 +880,7 @@ bool KmonImagePreparationIntegrationSelfTest(std::wstring* diagnostics)
     if (!DeleteFileW(unique) || !CreateDirectoryW(unique, nullptr)) { return false; }
     const std::filesystem::path root = std::filesystem::absolute(unique);
     std::wstring pending, beforeStop, stopped, completed;
-    std::wstring contentPending, contentCompleted, contentBeforeStop, contentStopped;
+    std::wstring contentPending, contentCompleted, contentBeforeStop, contentStopped, handoff, workerHandoff;
     try
     {
         Source source(L"synthetic:reference-preparation");
@@ -1106,6 +1106,125 @@ bool KmonImagePreparationIntegrationSelfTest(std::wstring* diagnostics)
         check(contentTokensCleared && contentActive.load() == 2 && Text(contentStopped, L"resident") == L"0" &&
             Text(contentStopped, L"cancelled_queued") == L"6" && Text(Raw(contentStopped, L"shutdown"), L"cancelled") == L"2",
             "content-stop-leaves-no-owners-tickets-or-late-restart");
+
+        // Only an explicitly routed comparison may ask a later diagnostic
+        // drain to overlap file I/O. Observe worker entry before racing other
+        // submissions, and keep its cancellation gate alive through teardown.
+        using Prep = ImageReferencePreparation;
+        const auto path = (root / L"handoff.exe").wstring();
+        Source local(L"synthetic:handoff");
+        auto owned = Fixture(&local.Bytes);
+        if (!check(Write(path, owned), "handoff-file")) { throw std::runtime_error("write"); }
+        ObservationReadRouting localRoute;
+        localRoute.Primary = &local; localRoute.TargetId = L"synthetic:handoff";
+        localRoute.AddressSpaceId = L"synthetic:handoff:user";
+        const auto issue = [&](KernelMonitor& run, uint32_t pid, bool recorded = true)
+            -> KernelMonitor::ImageVerificationWork&
+        {
+            auto subject = identity;
+            subject.ProcessId = pid;
+            const auto result = run.ScanExecutableImage(path, Base, subject, {}, 1, recorded ? &localRoute : nullptr);
+            if (result != CodeOwnership::OwnedUnverified) { throw std::runtime_error("first admission"); }
+            for (auto& entry : run.ImageWork)
+            {
+                auto& work = entry.second;
+                if (work.Identity.ProcessId != pid) { continue; }
+                const auto pendingId = work.PreparationId;
+                if (!check(pendingId && work.ContentForMetadata == (recorded ? pendingId : 0) &&
+                    wait([&] { return run.ImageReferences->IsReady(pendingId); }), "exact-pending-metadata-intent"))
+                { throw std::runtime_error("pending"); }
+                return work;
+            }
+            throw std::runtime_error("admitted image");
+        };
+        std::atomic<bool> started{false}, allow{false};
+        const auto earlyOwner = std::make_unique<KernelMonitor>();
+        auto& early = *earlyOwner;
+        early.ImageContents = std::make_unique<Prep>(Prep::Kind::Content,
+            [&](const auto& request, const auto& cancel, auto& value, auto& error)
+            {
+                started.store(true);
+                while (!allow.load() && !cancel.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+                return Prep::LoadContent(request, cancel, value, error);
+            });
+        const auto drain = [&](uint64_t budget = UINT64_MAX)
+        { early.DispatchAnalysisStage(KmonAnalysisStage::Events, budget, L"owned_handoff"); };
+        auto& a = issue(early, 180);
+        const auto priorTurn = a.LastSweepMs;
+        drain();
+        const auto id = a.ContentPreparationId;
+        check(id && a.Loaded && !a.ContentForMetadata && wait([&] { return started.load(); }) &&
+            !a.Scheduling.Attempted && !a.Scheduling.Successful && a.LastSweepMs == priorTurn &&
+            !early.SelectImageSweepWork(GetTickCount64()), "drain-queues-lease-without-selecting-or-reading");
+        auto& b = issue(early, 181);
+        drain();
+        drain();
+        check(b.Loaded && !b.ContentPreparationId && !b.ContentForMetadata && early.ContentHandoff.Busy == 1 &&
+            a.ContentPreparationId == id && early.SelectImageSweepWork(GetTickCount64()) == &b &&
+            local.Calls.empty(), "occupied-pool-keeps-ordinary-image-turn");
+        allow.store(true);
+        check(wait([&] { return early.ImageContents->IsReady(id); }), "early-lease-ready");
+        check(early.ScanExecutableImage(path, Base, a.Identity, {}, 1, &localRoute, false) == CodeOwnership::OwnedVerified &&
+            a.LastContentPreparationId == id && !a.ContentPreparationId && !local.Calls.empty() &&
+            early.ImageReadsQueued.load() == 1, "only-ordinary-comparison-consumes-early-lease");
+        const auto observed = local.Calls.size();
+        KmonImageTestAccess::PrepareContent(early, b);
+        check(early.ScanExecutableImage(path, Base, b.Identity, {}, 1, &localRoute, false) == CodeOwnership::OwnedVerified &&
+            local.Calls.size() > observed && early.ImageReadsQueued.load() == 2,
+            "deferred-content-uses-existing-comparison");
+        auto& full = issue(early, 182);
+        drain();
+        check(!early.ImageRetention.RoutineSlotAvailable() && full.Loaded && !full.ContentPreparationId &&
+            early.ContentHandoff.NoSlot == 1, "no-lease-against-full-routine-lane");
+        KernelMonitor::CapturedImageReads popped;
+        check(early.CapturedImageReadSets.Pop(&popped), "release-routine-ticket");
+        popped.Retention.reset();
+        check(early.CapturedImageReadSets.Pop(&popped), "release-second-routine-ticket");
+        popped.Retention.reset();
+        auto& later = issue(early, 183);
+        later.NextSweepDueMs = UINT64_MAX;
+        drain();
+        auto& cooldown = issue(early, 184);
+        cooldown.ContentRetryAfterMs = UINT64_MAX;
+        drain();
+        auto& spent = issue(early, 185);
+        drain(0);
+        auto& plain = issue(early, 186, false);
+        drain();
+        auto& stale = issue(early, 187);
+        ++stale.RetentionEpisode;
+        drain();
+        check(!plain.ContentPreparationId && plain.Loaded && !stale.Loaded && !later.ContentPreparationId &&
+            !cooldown.ContentPreparationId && !spent.ContentPreparationId && early.ContentHandoff.NotDue == 2 &&
+            early.ContentHandoff.NoBudget == 1 && early.ContentHandoff.Candidates == 6 &&
+            early.ContentHandoff.Queued == 1 && early.ImageContents->IdleForHandoff(),
+            "no-handoff-on-metadata-only-stale-future-retry-or-exhausted-budget");
+        handoff = early.ContentHandoff.Json();
+        auto& closing = issue(early, 188);
+        early.DrainPipelineEvents(true);
+        check(!closing.ContentPreparationId && early.ContentHandoff.Candidates == 6,
+            "final-drain-never-starts-content");
+        early.Stop(nullptr);
+        early.ResetPipeline();
+        check(!early.ContentHandoff.Candidates && !early.ContentHandoff.Queued, "handoff-session-reset");
+
+        // Exercise the real worker with an unbound image and a due diagnostic
+        // callback. A loaded host can exhaust its 25 ms allowance at entry.
+        // Observe the first completed interval before joining and reading state.
+        const auto liveOwner = std::make_unique<KernelMonitor>();
+        auto& live = *liveOwner;
+        auto& waiting = issue(live, 190);
+        KmonEvent marker; marker.Kind = L"coverage.owned_handoff_control";
+        check(live.PipelineEvents.Push(std::move(marker)), "worker-diagnostic-marker");
+        const auto readsBefore = local.Calls.size();
+        live.Worker = std::thread(&KernelMonitor::WorkerLoop, &live);
+        check(wait([&] { return live.AnalysisIdle->Read().Completed != 0; }), "observe-worker-cycle");
+        check(live.Stop(nullptr) && !live.Worker.joinable() && live.ContentHandoff.Candidates == 1 &&
+            live.ContentHandoff.Queued + live.ContentHandoff.NoBudget == 1 &&
+            !waiting.ContentForMetadata && !waiting.ContentPreparationId && !waiting.Scheduling.Successful &&
+            local.Calls.size() == readsBefore && !live.ImageReadsQueued.load() &&
+            Text(live.ImageContents->Json(), L"resident") == L"0", "worker-does-not-authorize-unbound-source");
+        workerHandoff = live.ContentHandoff.Json();
     }
     catch (...) { check(false, "fixture-exception"); }
     std::error_code cleanupError;
@@ -1120,6 +1239,8 @@ bool KmonImagePreparationIntegrationSelfTest(std::wstring* diagnostics)
             L",\"content_pending\":" + (contentPending.empty() ? L"null" : contentPending) +
             L",\"content_completed\":" + (contentCompleted.empty() ? L"null" : contentCompleted) +
             L",\"content_before_stop\":" + (contentBeforeStop.empty() ? L"null" : contentBeforeStop) +
+            L",\"handoff\":" + (handoff.empty() ? L"null" : handoff) +
+            L",\"worker_handoff\":" + (workerHandoff.empty() ? L"null" : workerHandoff) +
             L",\"content_stopped\":" + (contentStopped.empty() ? L"null" : contentStopped) + L"}";
     }
     std::fprintf(stderr, "[image.preparation] checks=%u failed=%u\n", checks, failures);
@@ -2624,7 +2745,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!list.empty()) { list += L","; } list += row; };
     const auto require = [](bool ok, const char* stage)
     { if (!ok) { throw std::runtime_error(stage); } };
-    const bool idleLoad = imageMode == L"timer" || imageMode == L"signal";
+    const bool handoff = imageMode == L"handoff";
+    const bool idleLoad = handoff || imageMode == L"timer" || imageMode == L"signal";
     const bool preparationLoad = idleLoad || imageMode == L"blocking" || imageMode == L"overlap";
     const bool analysisLoad = preparationLoad || imageMode == L"rotation" || imageMode == L"peers";
     std::wstring runs;
@@ -2889,7 +3011,22 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                             if (overlap)
                             {
                                 KernelMonitor::ImageVerificationWork* work = nullptr;
-                                run.FindImageWork(reference.native(), Base, waveIdentity(wave), nullptr, &work);
+                                if (idle)
+                                {
+                                    ObservationReadRouting route;
+                                    route.Primary = &source;
+                                    route.TargetId = L"synthetic:42:" + std::to_wstring(wave + 1);
+                                    route.AddressSpaceId = route.TargetId + L":user";
+                                    const auto reads = source.Calls.size();
+                                    require(run.ScanExecutableImage(reference.native(), Base, waveIdentity(wave), {}, 1,
+                                        &route) == CodeOwnership::OwnedUnverified && source.Calls.size() == reads,
+                                        "no-read-at-metadata-admission");
+                                    work = &waveWork(wave);
+                                    require(work->ContentForMetadata == wave + 1, "routed-metadata-request");
+                                    // In both controls defer content to the original polling path.
+                                    if (!handoff) { work->ContentForMetadata = 0; }
+                                }
+                                else { run.FindImageWork(reference.native(), Base, waveIdentity(wave), nullptr, &work); }
                                 require(work && work->PreparationId == wave + 1, "load-metadata-submit");
                             }
                             else if (preparation)
@@ -3115,7 +3252,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     journal.CommittedSegments == images * 2 + 1, "recovered-load-journal");
                 recovered = journal.CommittedSegments;
             }
-            std::wstring jobs, sweeps, files, status, analysisReport, preparationReport, idleReport;
+            std::wstring jobs, sweeps, files, status, analysisReport, preparationReport, idleReport, handoffReport;
             size_t pagesSeen = 0, filesSeen = 0, bundlesSeen = 0, imagesSeen = 0, replays = 0;
             for (const auto& event : run.Ring)
             {
@@ -3126,7 +3263,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     if (rotation)
                     {
                         analysisReport = fields.at(L"analysis_scheduling_json");
-                        if (idle) { idleReport = fields.at(L"analysis_idle_json"); }
+                        if (idle)
+                        {
+                            idleReport = fields.at(L"analysis_idle_json");
+                            handoffReport = fields.at(L"image_content_handoff_json");
+                        }
                     }
                     if (preparation)
                     {
@@ -3194,7 +3335,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 if (idle)
                 {
                     require(!idleReport.empty(), "final-idle-report");
-                    studyJson += L",\"idle_report\":" + idleReport;
+                    require(!handoffReport.empty(), "final-handoff-report");
+                    studyJson += L",\"idle_report\":" + idleReport + L",\"content_handoff\":" + handoffReport;
                 }
                 if (preparation)
                 {

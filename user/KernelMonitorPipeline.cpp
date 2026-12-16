@@ -264,6 +264,7 @@ void KernelMonitor::ResetPipeline()
     ImageRemainingPages.store(0);
     ImageLastCompleteMs.store(0);
     ImageTimings.Reset();
+    ContentHandoff = {};
     ImageWorkEvicted = ImageDebtPriorityTurns = 0;
     ImageOrdinaryTurns = {};
     ImageSweepProcessCursors[0] = {};
@@ -2316,7 +2317,8 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
     batch.Final = finalDrain;
     batch.Shutdown = finalDrain || StopRequested.load() || WriterStopping.load();
     batch.BudgetMs = budgetMs;
-    ApplyImageReferenceResults();
+    if (batch.Shutdown) { ApplyImageReferenceResults(); }
+    else { ApplyImageReferenceResults(begin, budgetMs); }
     if (includeRegions) { DrainCapturedRegions(finalDrain ? 2048 : 512, budgetMs); }
     batch.Prepared = ObservationPublicationNowUs();
     KmonEvent pending;
@@ -2445,6 +2447,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         event.Evidence[L"reference_scheduling_json"] = ExecutionReferences.Json(GetTickCount64());
         event.Evidence[L"image_reference_preparation_json"] = ImageReferences->Json(now);
         event.Evidence[L"image_content_preparation_json"] = ImageContents->Json(now);
+        event.Evidence[L"image_content_handoff_json"] = ContentHandoff.Json();
         event.Evidence[L"reference_scan_cursors"] = std::to_wstring(ReferenceScanCursors.size());
         event.Evidence[L"reference_cursor_evicted"] = std::to_wstring(ReferenceCursorEvicted);
         event.Evidence[L"reference_scan_policy"] = L"rotating static sources: IAT/table 16, kernel tables 64; not complete path coverage";

@@ -9230,6 +9230,7 @@ bool KernelMonitor::Stop(std::wstring* error, bool finalShutdown)
     ImageContents->Join();
     for (auto& item : ImageWork)
     {
+        item.second.ContentForMetadata = 0;
         if (item.second.PreparationId != 0)
         { item.second.PreparationId = 0; item.second.PreparationCancelled = true; }
         if (item.second.ContentPreparationId != 0)

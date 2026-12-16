@@ -109,6 +109,52 @@ def controls(oracle):
     oracle.check(r.choose(0, dict(choose, allowance_ms="25")) == M["IMAGES"], "next ordinary turn recovers")
 
 
+def handoff_controls(oracle):
+    def batch(first, end, spent=False):
+        return dict(drain_start_us=str(first), prepared_us=str(end), shutdown=False,
+                    exit_reason="budget" if spent else "empty", removals=[])
+
+    def wave(take, submit):
+        return dict(metadata=dict(taken_us=str(take)), content=dict(queued_us=str(submit)),
+                    eligible_us=str(submit + 20))
+
+    report = dict(schema="kn.image_content_handoff.v1", candidates="3", queued="1", busy="0", no_slot="1",
+                  no_budget="1", not_due="0", refused="0", faults="0")
+    trial = dict(content_handoff=report, preparation_waves=[{}, wave(10, 11), wave(40, 54), wave(80, 92)],
+                 drain_batches=[batch(9, 13), batch(38, 45), batch(79, 88, True)],
+                 sweeps=[dict(manifest_end_us="50"), dict(manifest_end_us="76")])
+    polls = [(51, 55), (90, 95)]
+
+    def run(mode="handoff"):
+        return M["content_handoff"](oracle, trial, mode, polls)
+
+    result = run()
+    oracle.check(result["content_origins"] == ["drain", "later_poll", "later_poll"] and
+                 result["drain_to_request_us"]["sum_us"] == 27, "immediate submission and two bounded deferrals")
+    reject(oracle, lambda: run("signal"), "unexpected early work")
+    mutations(oracle, run, [
+        (report, "candidates", "2"), (report, "queued", "2"), (report, "busy", "1"),
+        (report, "queued", True), (report, "faults", "1"), (report, "schema", ""),
+        (trial["drain_batches"][0], "shutdown", True), (trial["drain_batches"][0], "prepared_us", "10"),
+        (trial["drain_batches"][2], "removals", [1]), (trial["sweeps"][0], "manifest_end_us", "39"),
+        (trial["preparation_waves"][1]["content"], "queued_us", "8"),
+        (trial["preparation_waves"][2]["content"], "queued_us", "47")])
+    # Both possible explanations fall on wave two. They cannot also
+    # account for wave three, which has neither pressure nor a spent budget.
+    trial["drain_batches"][1]["exit_reason"] = "budget"
+    trial["drain_batches"][2]["exit_reason"] = "empty"
+    reject(oracle, run, "one stalled interval counted as two deferrals")
+    trial["drain_batches"][1]["exit_reason"] = "empty"
+    trial["drain_batches"][2]["exit_reason"] = "budget"
+    report.update(candidates="0", queued="0", no_slot="0", no_budget="0")
+    trial["preparation_waves"][1] = wave(10, 21)
+    polls.append((20, 22))
+    oracle.check(run("signal")["content_origins"] == ["later_poll"] * 3, "ordinary poll fallback")
+    trial["preparation_waves"][1] = wave(21, 21)
+    oracle.check(run("timer")["content_origins"][0] == "same_poll", "same poll at equal timestamps")
+    reject(oracle, run, "handoff mode requires counts even when nothing queued")
+
+
 def native(oracle, path):
     raw = path.read_bytes()
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=M["GAP"]["LOAD"]["unique_object"])
@@ -151,10 +197,30 @@ def native(oracle, path):
                      costs["ready_to_read_us"] == image - int(wave["content"]["ready_us"]) and
                      costs["between_phases_us"] == int(wave["content"]["queued_us"]) - int(wave["metadata"]["taken_us"]),
                      "owned read, phase handoff and actual turn")
+    if "content_handoff" in t:
+        stats = timing["content_handoff"]
+        queued = pickup = 0
+        for i, wave in enumerate(t["preparation_waves"][1:]):
+            take, submit = int(wave["metadata"]["taken_us"]), int(wave["content"]["queued_us"])
+            batches = t["drain_batches"]
+            in_drain = lambda at: any(int(b["drain_tail"]["consumer_entry_us"]) <= at <= int(b["prepared_us"])
+                                      for b in batches if not b["shutdown"])
+            origin = "drain" if in_drain(submit) else "later_poll" if in_drain(take) else "same_poll"
+            oracle.check(origin == stats["content_origins"][i], "actual metadata and content caller")
+            pickup += in_drain(take)
+            queued += in_drain(submit)
+        oracle.check(queued == stats["queued"] and pickup == stats["metadata_in_drain"],
+                     "handoff counters use actual transfers")
+        mutations(oracle, lambda: M["analyze"](data),
+                  [(t["content_handoff"], "candidates", "4"), (t["content_handoff"], "queued", "4")])
+        if data["mode"] == "handoff":
+            saved = t.pop("content_handoff")
+            reject(oracle, lambda: M["analyze"](data), "missing handoff ledger")
+            t["content_handoff"] = saved
     original = deepcopy(waits)
     first = waits[0]
     mutations(oracle, lambda: M["analyze"](data), [
-        (data, "mode", "timer" if data["mode"] == "signal" else "signal"),
+        (data, "mode", "signal" if data["mode"] == "timer" else "timer"),
         (data, "schema", "kn.preparation_load_test.v1"), (t, "idle_windows", waits[:-1]),
         (first, "after_turn", "0"), (first, "start_us", "0"), (first, "return_ms", first["start_ms"]),
         (ledger, "interrupted", "1"),
@@ -171,6 +237,7 @@ def main():
     args = parser.parse_args()
     oracle = Oracle()
     controls(oracle)
+    handoff_controls(oracle)
     replay = sum(native(oracle, path) for path in args.input)
     print(f"idle load controls={oracle.checks} replay_checks={replay} files={len(args.input)}")
 

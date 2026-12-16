@@ -910,7 +910,7 @@ private:
         uint64_t LastUsedMs = 0;
         uint64_t LastReferenceCheckMs = 0;
         uint64_t PreparationId = 0, PreparationQueuedMs = 0, ReferenceRetryAfterMs = 0;
-        uint64_t LastPreparationId = 0;
+        uint64_t LastPreparationId = 0, ContentForMetadata = 0;
         uint64_t PreparationFinishedMs = 0, PreparationSuccessMs = 0, PreparationSuccessEpisode = 0;
         bool PreparationFailed = false, PreparationCancelled = false;
         ImageReferencePreparation::Outcome PreparationOutcome = ImageReferencePreparation::Outcome::Cancelled;
@@ -941,8 +941,15 @@ private:
         const ObservationIdentity& identity, bool* referenceUnavailable = nullptr,
         ImageVerificationWork** admitted = nullptr, bool discovery = true);
     std::wstring ImageSchedulingJson(uint64_t now) const;
-    void ApplyImageReferenceResults();
-    void QueueImageReferenceContent(ImageVerificationWork& work);
+    struct ImageContentHandoff
+    {
+        uint64_t Candidates = 0, Queued = 0, Busy = 0, NoSlot = 0;
+        uint64_t NotDue = 0, NoBudget = 0, Refused = 0, Faults = 0;
+        std::wstring Json() const;
+    } ContentHandoff;
+    void StartRequestedContent(ImageVerificationWork& work, uint64_t begin, uint64_t budgetMs);
+    void ApplyImageReferenceResults(uint64_t drainStarted = UINT64_MAX, uint64_t drainBudget = 0);
+    void QueueImageReferenceContent(ImageVerificationWork& work, bool handoff = false);
     std::unique_ptr<ImageReferencePreparation> ImageReferences = std::make_unique<ImageReferencePreparation>(
         ImageReferencePreparation::Kind::Metadata, ImageReferencePreparation::Loader{}, AnalysisIdle);
     std::unique_ptr<ImageReferencePreparation> ImageContents = std::make_unique<ImageReferencePreparation>(

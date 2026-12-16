@@ -160,6 +160,7 @@ int wmain(int argc, wchar_t** argv)
             };
             const auto idle = std::make_shared<KmonAnalysisIdle>();
             Engine engine(Engine::Kind::Content, Engine::Loader{}, idle);
+            check(engine.IdleForHandoff(), "new content pool has no work");
             uint64_t staleCount = 0;
             const auto stale = [&]
             {
@@ -175,6 +176,7 @@ int wmain(int argc, wchar_t** argv)
             auto work = Work(404, 0x140000000ull); work.Path = path;
             const auto first = engine.Submit(work);
             check(first.Status == Engine::Admission::Queued && Wait([&] { return engine.IsReady(first.Id); }), "native content ready");
+            check(!engine.IdleForHandoff(), "active lease reserves the pool against early admission");
             check(!engine.Take(first.Id + 1) && engine.Contains(first.Id) && !writable(), "exact-ticket take preserves neighbor and source lease");
             check(!engine.LastDeliveryForTest().Id, "wrong ticket and ready-only result never transfer");
             auto result = engine.Take(first.Id);
@@ -198,6 +200,7 @@ int wmain(int argc, wchar_t** argv)
             check(Wait([&] { return engine.IsReady(aging.Id); }) && !writable(), "unconsumed content owns bounded ready lease");
             check(Wait(writable) && !engine.Contains(aging.Id), "idle dispatcher expiry closes file without consumer query or stop");
             expired = engine.Json();
+            check(engine.IdleForHandoff(), "expired content no longer blocks early admission");
             stale();
             check(engine.LastDeliveryForTest().Id == first.Id, "expiry cannot overwrite last transferred ticket");
             const auto large = CreateFileW(path, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -213,7 +216,10 @@ int wmain(int argc, wchar_t** argv)
                 snapshot.CaptureStatus == L"retention_unavailable", "oversized file preserves explicit unretained source lease");
             if (result) { engine.Disposition(*result, true); }
             result.reset(); content = engine.Json();
-            engine.RequestStop(); engine.Join(); engine.Reset();
+            engine.RequestStop(); engine.Join();
+            check(!engine.IdleForHandoff(), "closed pool cannot take early work");
+            engine.Reset();
+            check(engine.IdleForHandoff(), "reset opens a fresh pool");
             check(engine.LastDeliveryForTest().Id == 0 && Text(engine.Json(), L"phase") == L"content" && Text(engine.Json(), L"resident") == L"0", "content mode survives owner reset");
             check(DeleteFileW(path) != FALSE, "all owned content handles released before fixture cleanup");
         }

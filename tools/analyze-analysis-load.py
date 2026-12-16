@@ -161,7 +161,7 @@ def stream(trial):
 
 PREP = runpy.run_path(str(Path(__file__).with_name("test-image-reference-preparation.py")))
 LOAD_MODES = ("blocking", "overlap")
-IDLE_MODES = ("timer", "signal")
+IDLE_MODES = ("timer", "signal", "handoff")
 TRACE_KEYS = ("queued_us", "started_us", "finished_us", "ready_us", "taken_us")
 COSTS = ("queue_us", "worker_us", "publish_us", "ready_to_take_us")
 
@@ -258,7 +258,10 @@ def preparation(oracle, t, mode):
             oracle.check(w["eligible_us"] is None and w["slot_checks"] == [], "bootstrap with empty writer")
         if asynchronous:
             oracle.check(admits[i - 1][0] <= mq <= admits[i - 1][1] <= mt and
-                         any(a <= cq <= b for a, b in polls), "submit once, poll for content, then dispatch")
+                         (any(a <= cq <= b for a, b in polls) or
+                          (mode == "handoff" and any(not b["shutdown"] and
+                           u(b["drain_start_us"]) <= mt <= cq <= u(b["prepared_us"]) for b in t["drain_batches"]))),
+                         "one admission followed by an authorized content request")
         else:
             oracle.check(start <= mq, "blocking preparation inside image call")
         # Closed time bounds at microsecond resolution. Overlap with a
@@ -275,6 +278,55 @@ def preparation(oracle, t, mode):
     for phase in ("metadata", "content"):
         check_phase(oracle, t[phase + "_preparation"], phase, [row[phase] for row in rows])
     return rows
+
+
+def content_handoff(oracle, trial, mode, polls):
+    """Locate each pickup and submission on the single consumer's clock."""
+    check = oracle.check
+    enabled = mode == "handoff"
+    report = trial["content_handoff"]
+    fields = ("candidates", "queued", "busy", "no_slot", "not_due", "no_budget", "refused", "faults")
+    check(set(report) == {"schema", *fields} and report["schema"] == "kn.image_content_handoff.v1",
+          "complete diagnostic handoff counters")
+    counts = {k: u(report[k]) for k in fields}
+    check(counts["candidates"] == sum(counts[k] for k in fields[1:]) and
+          not any(counts[k] for k in ("busy", "not_due", "refused", "faults")),
+          "one outstanding file at most in this fixed workload")
+    calls = [(u(b["drain_start_us"]), u(b["prepared_us"]), b)
+             for b in trial["drain_batches"] if not b["shutdown"]]
+    pickups = submitted = spent = full = 0
+    intervals, origins = [], []
+    for i, wave in enumerate(trial["preparation_waves"][1:], 1):
+        taken = u(wave["metadata"]["taken_us"])
+        queued = u(wave["content"]["queued_us"])
+        eligible = u(wave["eligible_us"])
+        drains = [(a, b, batch) for a, b, batch in calls if a <= taken <= b]
+        same = any(a <= taken <= queued <= b for a, b in polls)
+        check(taken <= queued <= eligible and (len(drains) == 1) != same and len(drains) <= 1,
+              "one diagnostic preparation or the same poll owns the metadata pickup")
+        early = False
+        if drains:
+            pickups += 1
+            a, b, batch = drains[0]
+            early = queued <= b
+            if early:
+                check(enabled and b <= eligible, "content can start in a diagnostic drain only on request")
+                submitted += 1
+            else:
+                check(any(b <= x <= queued <= y for x, y in polls), "deferred content needs a later poll")
+                if enabled:
+                    budget_possible = batch["exit_reason"] == "budget" and not batch["removals"]
+                    slot_possible = i >= 2 and taken <= u(trial["sweeps"][i - 2]["manifest_end_us"])
+                    check(budget_possible or slot_possible, "every deferral needs its own possible cause")
+                    spent += budget_possible
+                    full += slot_possible
+            intervals.append(queued - taken)
+        origins.append("drain" if early else "later_poll" if drains else "same_poll")
+    check(counts["candidates"] == (pickups if enabled else 0) and counts["queued"] == submitted and
+          counts["no_budget"] <= spent and counts["no_slot"] <= full,
+          "handoff disposition agrees with diagnostic times, recording slots and drain budget")
+    return dict(**counts, metadata_in_drain=pickups, content_origins=origins,
+                drain_to_request_us=dist(intervals))
 
 
 def idle_plan(oracle, trial, mode, polls):
@@ -316,7 +368,7 @@ def idle_plan(oracle, trial, mode, polls):
         resumed[after - 1] = resume
         limit = polls[after][0] if extra else end
         checks = wait["checks"]
-        check(isinstance(checks, list) and (mode == "signal" or not checks), "timer has no file notices")
+        check(isinstance(checks, list) and (mode != "timer" or not checks), "timer has no file notices")
         uninterrupted += not checks
         current = False
         last = start + 50
@@ -357,7 +409,7 @@ def idle_plan(oracle, trial, mode, polls):
             late += current
         after = next_poll + 1
 
-    signals = 4 if mode == "signal" else 0  # Includes the ordinary bootstrap.
+    signals = 0 if mode == "timer" else 4  # Includes the ordinary bootstrap.
     expected = dict(windows=len(waits), completed=len(waits), interrupted=0, suppressed=0,
                     turns=len(offered), claims=claims, stale=stale, late=late, cancelled=0, faults=0,
                     metadata_signals=signals, content_signals=signals)
@@ -420,6 +472,8 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
         polls = [(a, b) for task, a, b in ops[index:] if task == "poll"]
         offered, resumed, timing = idle_plan(oracle, t, idle_mode, polls)
         timing.update(extra_pops=0, extra_images=0, extra_peers=0)
+        if "content_handoff" in t:
+            timing["content_handoff"] = content_handoff(oracle, t, idle_mode, polls)
     for ordinal, turn in enumerate(turns):
         extra = ordinal in offered
         while ops[index + 1][0] == "sleep":
@@ -547,6 +601,10 @@ def analyze(data):
         extra = {"analysis_report", "analysis_turns", "peer_ingested", "peer_dropped"}
         keys = {"preparation_waves", "metadata_preparation", "content_preparation"}
         windows = {"idle_report", "idle_windows"}
+        if mode == "handoff" or "content_handoff" in run:
+            windows.add("content_handoff")
+            if "content_handoff" in run and (not idle or run["name"] != "mixed"):
+                raise ValueError("handoff outside the mixed idle trial")
         oracle.check(windows.intersection(run) == (windows if idle and run["name"] == "mixed" else set()) and
                      keys.intersection(run) == (keys if preparing and run["name"] == "mixed" else set()) and
                      "io" not in run and extra.intersection(run) == (extra if run["name"] == "mixed" else set()) and

@@ -14025,6 +14025,124 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Content requests during drains on 2026-12-16
+
+**The median time from page return to first image read fell from
+1,055.303 to 696.233 ms. The longest gap between ordinary polls
+grew from 714.381 to 1,154.674 ms.** Handoff shortened the median
+page-to-read interval in five of eight pairs and the individual
+interval in 14 of 24 comparisons matched by pair and image order.
+
+We compared two [file request policies](COMMAND_REFERENCE.md#compare-content-submission-times)
+on one AMD64 host running Windows build 28000. The same x64 Release
+binary (SHA-256 prefix `f460baddd30d`) ran eight pairs. Signal went first in
+odd pairs and handoff in even pairs. The pilots, examples and regression
+runs are separate. None loaded a driver.
+
+Both conditions used the [mixed workload](#file-notifications-under-load-on-2026-12-16)
+with file notifications, 200 ms idle intervals and a 50 ms earliest
+wake. Each run reopened 1,024 owned pages and replayed a bootstrap
+image and three subsequent comparisons. The writer's returns from
+pages 128, 256 and 384 mark the start of the three page intervals.
+Admission still waits for a regular poll and the previous comparison.
+Each admission used the same recording route with a synthetic image.
+
+The signal control cleared the request to prepare content early.
+Handoff kept the [ordinary diagnostic behavior](ARCHITECTURE.md#requesting-file-content-during-a-diagnostic-drain).
+Both could still request content in a poll. A submission just asks
+the file worker to start. The ordinary comparison takes the result,
+validates it and initiates the first read.
+
+### Where the file request started
+
+- Signal took metadata during a diagnostic call 17 times and queued
+  content at a later poll each time. The median time between those
+  steps was 299.751 ms. The other seven requests used one poll for both.
+- Handoff took metadata during a diagnostic call 13 times. Eleven
+  calls submitted content before returning, with delays from 0.526 to
+  15.171 ms. Two calls ran out of time and deferred to a poll for
+  315.591 and 514.246 ms. The median over all 13 was 12.261 ms. The
+  other eleven requests used one poll for both steps.
+- Across these diagnostic pickups the median time to first read was
+  368.818 ms with signal and 328.638 ms with handoff. The two groups
+  cover different subsets of the scheduled images. No comparison
+  failed its initial recording slot check.
+
+| Interval in ms | Signal P50 | Handoff P50 | Signal max | Handoff max |
+| --- | ---: | ---: | ---: | ---: |
+| Metadata queued to worker start | 0.012 | 0.018 | 79.519 | 159.923 |
+| Metadata ready to pickup | 1.137 | 1.002 | 85.703 | 715.890 |
+| Metadata pickup to content request | 261.612 | 2.652 | 593.599 | 514.246 |
+| Content queued to worker start | 1.383 | 0.013 | 402.110 | 707.134 |
+| Content ready to pickup | 96.906 | 134.938 | 504.351 | 457.033 |
+| Content ready to first read | 98.377 | 138.250 | 705.784 | 457.062 |
+| Admission to first read | 371.145 | 276.610 | 1028.247 | 895.978 |
+| Page return to admission | 272.782 | 366.931 | 1766.843 | 1556.255 |
+| Page return to first read | 1055.303 | 696.233 | 2238.601 | 1878.438 |
+| Page return to manifest completion | 1346.731 | 956.973 | 2449.732 | 2066.110 |
+| First read to next ordinary poll | 216.467 | 217.262 | 462.433 | 764.569 |
+| Ordinary turn end to next ordinary poll | 224.088 | 216.828 | 613.969 | 1024.859 |
+| Ordinary poll to next ordinary poll | 263.948 | 239.843 | 714.381 | 1154.674 |
+
+The first eleven rows use all 24 scheduled images per condition.
+The last two use the 109 signal and 96 handoff wait intervals.
+Percentiles use nearest ranks on pooled samples. Admission and file
+preparation can vary independently. The median from metadata request
+to content ready fell from 279.238 to 66.170 ms. Both admission after
+page return and first read after content became ready took longer at
+the median.
+
+### Regular polls, event backlog and file close
+
+The P95 gap between ordinary polls rose from 593.905 to 596.402 ms.
+In the longest handoff gap, 323.448 ms elapsed before the idle
+interval began. The extra turn ended 79.798 ms into that interval.
+Another 751.428 ms elapsed before the wait returned. The timestamps
+do not identify what delayed the return. The file request in that
+gap came 5.724 ms after metadata pickup.
+
+Signal ran 12 extra turns and handoff ran 20. These turns removed
+1,109 and 2,498 diagnostic events and compared five and ten images,
+respectively. Two signal turns and one handoff turn exceeded their
+deadline. Each condition removed all 16,552 events without drops.
+The number left for the final drain grew from 1,315 to 1,720.
+The longest gap between removals with a backlog at successive
+observations fell from 1,049.806 ms across 39 intervals to 637.765 ms
+across 28. The queue can empty and refill between observations.
+
+Across 8,192 pages per condition, the median from read end to file
+close fell from 1,219.074 to 1,100.007 ms and P99 fell from 2,686.705
+to 2,458.082 ms. Total writer time waiting for diagnostic capacity
+fell from 3.650 to 2.605 seconds.
+
+### Controls and limits
+
+A separate monitor test held the content worker after submission.
+It observed no target reads or completed comparison at that point.
+An occupied pool left the second image eligible for the ordinary
+path. Both comparisons subsequently succeeded. The test also covered
+full recording slots, a future due time, retry delay, exhausted
+diagnostic time, a metadata-only lookup, an obsolete work episode,
+a final drain and a reset. In six additional runs the actual analysis
+worker submitted the request, made no unbound target read and left
+no resident content after stop.
+
+We verified the binary and recording hashes, run order and all 16
+file replays (1,640,952 checks). A separate calculation used the
+publication clock to locate each transfer, read and removal, and
+the scheduler clock to check allowances. The reader rejected eight
+altered files, including a reclassification of an observed submission
+as a budget deferral. It accepted the original before and after those
+checks. It also reproduced all 16 earlier timer and signal reports.
+A fixed test rejects counting one stalled call as two deferrals.
+
+The handoff pilot deferred its only diagnostic pickup for lack of time. Six
+of the eight measured handoff runs submitted content early. The
+starting order alternated, but the opportunity to submit depended
+on scheduling. These short runs do not establish a delay bound or
+predict the effect on live discovery, concurrent logging, external
+file writers, another device or sustained overload.
+
 ## File notifications under load on 2026-12-16
 
 **The median delay from page return to the next image read fell

@@ -345,6 +345,11 @@ bool ImageReferencePreparation::Contains(uint64_t id)
     s.ExpireReady(GetTickCount64());
     return s.Entries.count(id) != 0;
 }
+bool ImageReferencePreparation::IdleForHandoff() const
+{
+    auto& s = *Data; std::lock_guard<std::mutex> lock(s.Mutex);
+    return s.Mode == Kind::Content && !s.Closing && s.Entries.empty();
+}
 bool ImageReferencePreparation::HasReady()
 {
     auto& s = *Data; std::lock_guard<std::mutex> lock(s.Mutex);

@@ -226,7 +226,43 @@ size_t KernelMonitor::ImageWorkAdmissionLimit(uint32_t pid, bool* watched)
     return ImageWorkCapacity - (ImageWatchReserve - occupied);
 }
 
-void KernelMonitor::ApplyImageReferenceResults()
+std::wstring KernelMonitor::ImageContentHandoff::Json() const
+{
+    const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+    return L"{\"schema\":\"kn.image_content_handoff.v1\",\"candidates\":" + n(Candidates) +
+        L",\"queued\":" + n(Queued) + L",\"busy\":" + n(Busy) + L",\"no_slot\":" + n(NoSlot) +
+        L",\"not_due\":" + n(NotDue) + L",\"no_budget\":" + n(NoBudget) +
+        L",\"refused\":" + n(Refused) + L",\"faults\":" + n(Faults) + L"}";
+}
+
+void KernelMonitor::StartRequestedContent(ImageVerificationWork& work, uint64_t begin, uint64_t budgetMs)
+{
+    // The analysis worker alone submits content. Preserve queue capacity
+    // for ordinary turns and never use this shortcut to consume a result.
+    auto& stats = ContentHandoff;
+    ++stats.Candidates;
+    try
+    {
+        const auto now = GetTickCount64();
+        if (now < work.NextSweepDueMs || now < work.ContentRetryAfterMs)
+        { ++stats.NotDue; return; }
+        if (work.ContentPreparationId || !ImageContents->IdleForHandoff())
+        { ++stats.Busy; return; }
+        if (!ImageRetention.RoutineSlotAvailable()) { ++stats.NoSlot; return; }
+        if (GetTickCount64() - begin >= budgetMs) { ++stats.NoBudget; return; }
+        QueueImageReferenceContent(work, true);
+        if (work.ContentPreparationId) { ++stats.Queued; }
+        else { ++stats.Refused; }
+    }
+    catch (...)
+    {
+        // A preparation failure must not interrupt the event drain. A
+        // subsequent image turn still has its ordinary admission path.
+        ++stats.Faults;
+    }
+}
+
+void KernelMonitor::ApplyImageReferenceResults(uint64_t drainStarted, uint64_t drainBudget)
 {
     while (auto result = ImageReferences->Take())
     {
@@ -240,6 +276,8 @@ void KernelMonitor::ApplyImageReferenceResults()
         ImageReferences->Disposition(*result, current && !StopRequested.load());
         if (!current) { continue; }
         auto& work = found->second;
+        const bool requested = work.ContentForMetadata == result->Id;
+        work.ContentForMetadata = 0;
         work.PreparationId = 0;
         if (StopRequested.load()) { work.PreparationCancelled = true; continue; }
         work.PreparationOutcome = result->Status; work.PreparationCancelled = false;
@@ -252,6 +290,8 @@ void KernelMonitor::ApplyImageReferenceResults()
             work.Sweep = std::move(result->Value->Sweep);
             work.Loaded = true; work.LastReferenceCheckMs = 0; work.ReferenceRetryAfterMs = 0;
             work.PreparationSuccessMs = result->Finished; work.PreparationSuccessEpisode = work.RetentionEpisode;
+            if (requested && drainStarted != UINT64_MAX && !StopRequested.load())
+            { StartRequestedContent(work, drainStarted, drainBudget); }
         }
         else
         {
@@ -267,7 +307,7 @@ void KernelMonitor::ApplyImageReferenceResults()
     }
 }
 
-void KernelMonitor::QueueImageReferenceContent(ImageVerificationWork& work)
+void KernelMonitor::QueueImageReferenceContent(ImageVerificationWork& work, bool handoff)
 {
     if (StopRequested.load()) { return; }
     if (work.ContentPreparationId != 0 && !ImageContents->Contains(work.ContentPreparationId))
@@ -281,7 +321,8 @@ void KernelMonitor::QueueImageReferenceContent(ImageVerificationWork& work)
     request.Key = ImageKey(work.Path, work.Base, work.Identity); request.Path = work.Path; request.Identity = work.Identity;
     request.Base = work.Base; request.Episode = work.RetentionEpisode; request.FirstSeen = work.Scheduling.FirstSeen;
     const auto now = GetTickCount64();
-    work.LastSweepMs = now; // Rotate admission attempts without renewing observation debt.
+    // An early file request must not spend the work item's scheduling turn.
+    if (!handoff) { work.LastSweepMs = now; }
     const auto ticket = ImageContents->Submit(std::move(request), now);
     if (ticket.Status == ImageReferencePreparation::Admission::Queued)
     {
@@ -417,6 +458,7 @@ KernelMonitor::ImageVerificationWork* KernelMonitor::FindImageWork(const std::ws
             ImageReferences->Abandon(work.PreparationId);
             ImageContents->Abandon(work.ContentPreparationId);
             work.ContentPreparationId = 0; work.ContentRetryAfterMs = 0;
+            work.ContentForMetadata = 0;
             work.PreparationId = 0; work.ReferenceRetryAfterMs = 0; work.PreparationFailed = false;
             work.ManifestChecked = false;
             work.ManifestMatches = false;
@@ -478,6 +520,17 @@ CodeOwnership KernelMonitor::ScanExecutableImage(const std::wstring& path, uint6
     auto work = FindImageWork(path, base, identity, nullptr, &admitted, discovery);
     if (work == nullptr)
     {
+        // Only a routed comparison requests a retained file. Bind the
+        // request to this exact pending metadata ticket. An alias or a
+        // changed optional identity can still use the ordinary path.
+        if (routing && pageBudget && budgetMs && admitted && admitted->PreparationId &&
+            admitted->Path == path && admitted->Base == base && admitted->Identity.SameCanonicalKey(identity) &&
+            admitted->Identity.Eprocess == identity.Eprocess &&
+            admitted->Identity.SessionKnown == identity.SessionKnown &&
+            (!identity.SessionKnown || admitted->Identity.SessionId == identity.SessionId) && !StopRequested.load())
+        {
+            admitted->ContentForMetadata = admitted->PreparationId;
+        }
         outcome = admitted == nullptr ? KmonImageAttemptOutcome::NotAdmitted :
             admitted->PreparationFailed ? KmonImageAttemptOutcome::ReferenceUnavailable : KmonImageAttemptOutcome::ReferencePending;
         return CodeOwnership::OwnedUnverified;

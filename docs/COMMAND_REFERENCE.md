@@ -2090,6 +2090,41 @@ and queueing the recording. The writer can publish later. Use
 `scheduled_images` for the full delay from page return to first read
 and manifest completion. See [measurements](VALIDATION.md#image-preparation-on-2026-12-16).
 
+### Compare content submission times
+
+Use the current main x64 Release executable. The owned workload uses
+temporary files, synthetic image input and local page capture. It
+does not load a driver. Keep the raw files and reports private.
+
+```powershell
+$dir = Join-Path $env:TEMP ("kn-handoff-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $dir | Out-Null
+$files = @()
+foreach ($mode in 'timer','signal','handoff') {
+    $file = Join-Path $dir "$mode.json"
+    & .\x64\Release\KnLiveDbg.exe --self-test idle-load $mode | Set-Content -LiteralPath $file -Encoding utf8
+    if ($LASTEXITCODE -ne 0) { throw "$mode failed" }
+    python tools/analyze-analysis-load.py --input $file
+    if ($LASTEXITCODE -ne 0) { throw "$mode replay failed" }
+    $files += $file
+}
+python tools/test-idle-load.py --input $files
+if ($LASTEXITCODE -ne 0) { throw "idle load controls failed" }
+```
+
+Both `signal` and `handoff` use file notifications. After admission
+the signal control clears the request for early content preparation.
+The handoff condition leaves the [normal drain policy](ARCHITECTURE.md#requesting-file-content-during-a-diagnostic-drain)
+in effect. The timer control also disconnects notifications. These
+controls apply only to the self-test.
+
+In `idle_timing.content_handoff`, `content_origins` follows the three
+scheduled images in order. `same_poll` puts both transfers in one
+poll. `later_poll` and `drain` mean that a diagnostic call took the
+metadata. The content request then came in a subsequent poll or in
+that diagnostic call, respectively. `drain_to_request_us` covers
+only the last two cases. See the [measurements and limitations](VALIDATION.md#content-requests-during-drains-on-2026-12-16).
+
 ### Compare notifications under load
 
 Use the current main x64 Release executable from the repository root.
