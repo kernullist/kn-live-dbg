@@ -23,7 +23,7 @@ METRICS = ("poll_gap_us", "page_to_read_us", "writer_wait_us", "shutdown_pops")
 MAX_BYTES = 16 * 1024 * 1024
 MAX_ATTEMPTS = 32
 TIMEOUT = 300
-VERSIONS = {4: "kn.idle_load_plan.v1", 5: "kn.idle_load_plan.v2"}
+VERSIONS = {4: "kn.idle_load_plan.v1", 5: "kn.idle_load_plan.v2", 6: "kn.idle_load_plan.v3"}
 OUTCOMES = ("recorded", "binary_mismatch", "unavailable", "timed_out", "failed", "invalid_size")
 
 
@@ -85,7 +85,7 @@ def validate_plan(plan):
     return plan
 
 
-def create(directory, exe, attempts, limits, version=5):
+def create(directory, exe, attempts, limits, version=6):
     check(type(version) is int and version in VERSIONS, "unsupported receipt version")
     plan = validate_plan(dict(schema=VERSIONS[version], campaign_id=uuid.uuid4().hex,
                               binary_sha256=binary(exe), controller=controller(), command=COMMAND,
@@ -216,7 +216,7 @@ def measurements(load, trial, report):
         check(u(trace["wave"]) == timing["wave"] == image["wave"], "wave mismatch")
         waves.append(dict(wave=image["wave"], content_ready_phase=phase_at(ready, spans),
                           ready_to_read_us=timing["ready_to_read_us"], page_to_read_us=image["page_to_read_us"]))
-        if report.get("schema") == "kn.idle_load_analysis.v5":
+        if report.get("schema") in ("kn.idle_load_analysis.v5", "kn.idle_load_analysis.v6"):
             intervals = image["admission_intervals_us"]
             check(sum(intervals.values()) == image["page_to_read_us"] and
                   intervals["ready_to_first_read_us"] == timing["ready_to_read_us"] and
@@ -237,7 +237,7 @@ def replay(load, raw, plan):
     values, waves = measurements(load, data["runs"][1], report)
     # Reformatting the same JSON cannot make it a second observation.
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
-    return sha(canonical), values, waves
+    return sha(canonical), values, waves, report.get("shutdown_timing")
 
 
 def summary(values, limit=None):
@@ -301,7 +301,7 @@ def evaluate(directory, plan, rows):
             item["outcome"] = "digest_mismatch"
             continue
         try:
-            identity, values, waves = replay(load, raw, plan)
+            identity, values, waves, shutdown = replay(load, raw, plan)
         except (AssertionError, IndexError, KeyError, TypeError, ValueError, AttributeError, ArithmeticError,
                 RecursionError, StopIteration):
             item["outcome"] = "invalid"
@@ -311,6 +311,8 @@ def evaluate(directory, plan, rows):
             continue
         seen.add(identity)
         item.update(outcome="observed", idle_measurements=values, idle_image_waves=waves)
+        if shutdown is not None:
+            item["shutdown_timing"] = shutdown
     return aggregate(results, plan["idle_load_limits"])
 
 
@@ -327,8 +329,8 @@ def main():
             command.add_argument("--exe", type=Path, required=True, help="trusted local KnLiveDbg executable")
         if name == "create":
             command.add_argument("--attempts", type=int, required=True, help="1 to 32 sequential runs")
-            command.add_argument("--receipt-version", type=int, choices=tuple(VERSIONS), default=5,
-                                 help="native recording version, 5 by default or 4 for the previous build")
+            command.add_argument("--receipt-version", type=int, choices=tuple(VERSIONS), default=6,
+                                 help="native recording version, 6 by default or 4/5 for earlier builds")
             for key in METRICS:
                 command.add_argument("--max-" + key.replace("_", "-"), type=int, required=True)
         else:
@@ -356,7 +358,7 @@ def main():
         return 0
     rows = read_snapshot(root, plan, digest, opt.snapshot_sha256)
     report = evaluate(root, plan, rows)
-    schema = "kn.idle_load_evaluation.v2" if plan["schema"] == VERSIONS[5] else "kn.idle_load_evaluation.v1"
+    schema = plan["schema"].replace("_plan.", "_evaluation.")
     report.update(schema=schema, plan_sha256=digest, snapshot_sha256=opt.snapshot_sha256,
                   binary_sha256=plan["binary_sha256"])
     print(json.dumps(report, separators=(",", ":")))

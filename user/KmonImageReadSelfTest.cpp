@@ -3070,6 +3070,15 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 });
                 return mark;
             };
+            const auto point = [&](const Observation& mark)
+            {
+                return L"{\"after_drains\":" + number(mark.Calls) + L",\"depth\":" + number(mark.Depth) +
+                    L",\"pops\":" + number(mark.Pops) + L",\"at_us\":" + number(mark.Tick) + L"}";
+            };
+            // The sole consumer overwrites the two ordinary-turn samples
+            // until publication completes. No additional drain or wakeup.
+            Observation servicePoll{}, beforeIdle{}, lastEventReturn{}, completionPoll{};
+            Observation captureJoined{}, writerJoined{}, afterDrain{};
             std::vector<std::pair<Observation, Observation>> opportunities;
             std::vector<size_t> waitDepths;
             std::array<PreparationWave, 4> timings{};
@@ -3189,6 +3198,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         pages = pageCount();
                         const bool pending = run.CollectedLive.Size() || run.CollectedTi.Size();
                         ready = wave == images && !pending && publicationFinished();
+                        if (idle && until == UINT64_MAX)
+                        {
+                            if (ready) { completionPoll = snapshot(); }
+                            else { servicePoll = snapshot(); }
+                        }
                         if (ready) { return; }
                         require(GetTickCount64() < deadline, "analysis-load-progress");
                         submit = until == UINT64_MAX && !admitted && wave < images && pages >= wave * 128;
@@ -3303,6 +3317,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         {
                             const auto before = run.ContentHandoff.NoBudget;
                             run.DispatchAnalysisStage(stage, allowance, L"owned_rotation", &drainTrace);
+                            if (idle) { lastEventReturn = snapshot(); }
                             if (run.ContentHandoff.NoBudget != before)
                             {
                                 require(handoff && admitted && wave < images && !timings.at(wave).HandoffNoBudget &&
@@ -3326,6 +3341,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 while (!step(UINT64_MAX, 0))
                 {
                     if (!idle) { continue; }
+                    beforeIdle = snapshot();
                     auto& interval = waits.emplace_back();
                     interval.AfterTurn = turns.size();
                     interval.StartUs = ObservationPublicationNowUs();
@@ -3426,9 +3442,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     }
                     run.CaptureStopping.store(true);
                     if (run.CaptureWorker.joinable()) { caller.Measure(L"worker_join", [&] { run.CaptureWorker.join(); }); }
+                    if (idle) { captureJoined = snapshot(); }
                     run.WriterStopping.store(true);
                 }
                 caller.Measure(L"writer_join", [&] { run.CaptureWriter.join(); });
+                if (idle) { writerJoined = snapshot(); }
             }
             catch (...)
             {
@@ -3446,6 +3464,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             if (images) { require(DeleteFileW(reference.c_str()) != FALSE, "release-input"); }
             source.Bytes.clear();
             run.DrainPipelineEvents(true, UINT64_MAX, true, &drainTrace);
+            if (idle) { afterDrain = snapshot(); }
             require(run.CaptureWriterDone.load() && (!live || run.CaptureWorkerDone.load()) &&
                 run.PublicationDrainComplete() && run.CapturedFiles.size() == count &&
                 run.PipelineEvents.Size() == 0 && run.ImageSweepManifestPending.load() == 0 &&
@@ -3454,11 +3473,6 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             std::wstring studyJson;
             if (study)
             {
-                const auto point = [&](const Observation& mark)
-                {
-                    return L"{\"after_drains\":" + number(mark.Calls) + L",\"depth\":" + number(mark.Depth) +
-                        L",\"pops\":" + number(mark.Pops) + L",\"at_us\":" + number(mark.Tick) + L"}";
-                };
                 std::wstring waves, depths;
                 for (const auto& pair : opportunities)
                 {
@@ -3491,8 +3505,18 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             }
             std::wstring jobs, sweeps, files, status, analysisReport, preparationReport, idleReport, handoffReport;
             size_t pagesSeen = 0, filesSeen = 0, bundlesSeen = 0, imagesSeen = 0, replays = 0;
+            uint64_t captureResult = 0, lastReceipt = 0;
             for (const auto& event : run.Ring)
             {
+                // Attempts and traversal can be counted before the two
+                // producers post their final records. Identify them by FIFO
+                // position even when a poll and a removal share a clock tick.
+                if (idle && event.Kind == L"coverage.capture_result")
+                {
+                    require(!captureResult, "one-capture-result");
+                    captureResult = event.Sequence;
+                }
+                if (idle && event.Kind == L"coverage.publication") { lastReceipt = event.Sequence; }
                 const auto& fields = event.Evidence;
                 if (event.Kind == L"coverage.pipeline")
                 {
@@ -3573,7 +3597,17 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 {
                     require(!idleReport.empty(), "final-idle-report");
                     require(!handoffReport.empty(), "final-handoff-report");
-                    studyJson += L",\"idle_report\":" + idleReport + L",\"content_handoff\":" + handoffReport;
+                    require(captureResult && lastReceipt && lastEventReturn.Calls && !afterDrain.Depth &&
+                        writerJoined.Depth == drainTrace.back().Count &&
+                        writerJoined.Pops + writerJoined.Depth == afterDrain.Pops, "shutdown-queue-accounting");
+                    studyJson += L",\"idle_report\":" + idleReport + L",\"content_handoff\":" + handoffReport +
+                        L",\"shutdown_queue\":{\"capture_result_sequence\":" + number(captureResult) +
+                        L",\"last_receipt_sequence\":" + number(lastReceipt) +
+                        L",\"last_service_poll\":" + point(servicePoll) + L",\"before_idle\":" + point(beforeIdle) +
+                        L",\"last_event_return\":" + point(lastEventReturn) +
+                        L",\"completion_poll\":" + point(completionPoll) +
+                        L",\"capture_joined\":" + point(captureJoined) + L",\"writer_joined\":" + point(writerJoined) +
+                        L",\"after_drain\":" + point(afterDrain) + L"}";
                 }
                 if (preparation)
                 {
@@ -3615,7 +3649,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
-        idleLoad ? L"\"schema\":\"kn.idle_load_test.v5\",\"mode\":" + mcpjson::Quote(imageMode) :
+        idleLoad ? L"\"schema\":\"kn.idle_load_test.v6\",\"mode\":" + mcpjson::Quote(imageMode) :
         preparationLoad ? L"\"schema\":\"kn.preparation_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         analysisLoad ? L"\"schema\":\"kn.analysis_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         L"\"schema\":\"kn.image_drain_test.v1\",\"mode\":" + mcpjson::Quote(imageMode);

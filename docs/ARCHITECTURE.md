@@ -7956,8 +7956,8 @@ stops the corresponding command.
 
 The evaluator checks both supplied hashes and replays each recorded
 slot against its raw digest and the [reader](../tools/analyze-analysis-load.py)
-for the registered version. A v1 plan expects v4 and a v2 plan expects
-v5. A valid recording of the other version leaves a missing observation.
+for the registered version. Plans v1, v2 and v3 expect recordings v4,
+v5 and v6 respectively. A version mismatch leaves that slot unobserved.
 A failed process, missing file, invalid replay or repeated observation
 leaves that slot unobserved. Only the first valid copy of identical JSON
 counts, irrespective of object order, spacing or a UTF-8 byte order mark.
@@ -7986,6 +7986,42 @@ A [stop-only wait](#stop-only-waits) ends at wake, before the return
 to shared state. Equal boundary timestamps stay separate. All other
 times fall in `other`. These intervals locate publication relative to
 consumer activity. They cannot tell how long either thread had the CPU.
+
+### Diagnostic events at shutdown
+
+In the [owned pressure fixture](BENCHMARK_CORPUS.md#register-mixed-load-limits)
+the last ordinary turn can finish with an empty queue. The writer can
+still refill it during the following idle interval. The page writer
+checks the throttle **before** posting the capture event. It posts a
+separate timing receipt afterwards. A last pair can leave 384 events
+without another page to encounter the throttle.
+
+The completion poll sees traversal, job counts and sweep completion.
+The capture worker can still owe its traversal record. The writer can
+still owe the last job receipt. The consumer samples depth, removal
+count, completed drain count and time under the queue lock. It does
+this inside each ordinary poll, after each event callback, before each
+idle interval, after each join and after the final drain. Only the last
+sample of each kind and the completion poll are kept. The samples add
+no service opportunity. The consumer performs no removals between the
+completion poll and the final drain in this fixture.
+
+The [reader](../tools/analyze-analysis-load.py) checks the samples
+against the caller and scheduler records. In this lossless FIFO, the
+number of arrivals at any sample is removals plus depth. A pop carries
+the depth before removal. These counts order equal clock readings.
+The writer posts each job result followed by its receipt. A manifest
+follows its image and any intervening job. The traversal record is the
+only event from the other producer. Its ring sequence locates the
+corresponding pop. The reader checks the final receipt's sequence,
+each page's depth at insertion and the possible time of every enqueue.
+Only the two outstanding records can follow the completion sample.
+Neither can arrive after its producer has joined.
+
+The [reported intervals](COMMAND_REFERENCE.md#inspect-analysis-waits)
+describe the fixture's shutdown. A running monitor can also drain
+events while waiting for its workers to finish. Its stop latency needs
+separate measurement.
 
 ### Analysis work during idle waits
 

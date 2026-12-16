@@ -1067,10 +1067,168 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
                 read_end_to_close=dist(u(p["close_end_us"]) - u(p["read_end_us"]) for p in pages))
 
 
+def diagnostic_arrivals(oracle, trial, rows, worker_end, writer_end, complete):
+    """Bounds on each enqueue in removal order, for the owned no-loss workload."""
+    check = oracle.check
+    jobs = trial["jobs"]
+    # The single writer emits a result and receipt per job. A manifest
+    # follows its image, with at most one verified intervening job.
+    manifests = {}
+    sweeps = iter(trial["sweeps"])
+    for i, job in enumerate(jobs):
+        if job.get("family") == "image_reads":
+            sweep = next(sweeps, None)
+            check(sweep is not None and sweep["trigger_read_set_id"] == job["id"], "image and manifest order")
+            manifests[i + int(sweep["interleaved_family"] is not None)] = sweep
+
+    bounds = []
+    last_page = receipt = None
+    for i, job in enumerate(jobs):
+        start, end = u(job["dispatched_us"]), u(job["writer_return_us"])
+        check(end <= complete, "job completed before observing the publication barrier")
+        if job["schema"] == "kn.page_io.v1":
+            page = job["reporting"]
+            bounds.append((u(page["push_start_us"]), u(page["push_end_us"]), u(page["capture_depth_before"])))
+            last_page = u(job["queued_us"])
+        else:
+            bounds.append((start, end, None))
+        following = u(jobs[i + 1]["dispatched_us"]) if i + 1 < len(jobs) else writer_end
+        manifest = manifests.get(i)
+        receipt = len(bounds)
+        bounds.append((end, u(manifest["manifest_start_us"]) if manifest else following, None))
+        if manifest:
+            bounds.append((u(manifest["manifest_end_us"]), min(complete, following), None))
+
+    # The only concurrent producer is the single request's traversal
+    # result. The two counters tested in the completion poll can advance
+    # before this event and before the writer's last receipt respectively.
+    queue = trial["shutdown_queue"]
+    capture = u(queue["capture_result_sequence"])
+    sequence = [u(row["record_cost"]["event_sequence"]) for row in rows]
+    check(last_page is not None and len(bounds) + 1 == len(rows) and capture in sequence, "one queued capture result")
+    worker = sequence.index(capture)
+    bounds.insert(worker, (last_page, worker_end, None))
+    receipt += worker <= receipt
+    check(u(queue["last_receipt_sequence"]) == sequence[receipt], "last publication receipt in FIFO order")
+    return bounds, worker, receipt
+
+
+def check_admissions(oracle, trial, rows, bounds, points):
+    # At pop i exactly i + depth items have arrived. This fixes the
+    # relative order of every push, pop and locked observation, even at
+    # tied timestamps. Do not substitute the writer's return for a push.
+    check = oracle.check
+    observations = [(i + u(row["depth_before_pop"]), i, u(row["removed_us"]), True)
+                    for i, row in enumerate(rows)]
+    observations.extend((pops + depth, pops, tick, False) for pops, depth, tick in points.values())
+    # A plausible depth between adjacent pops can still contradict
+    # either the writer's locked wait ledger or a consumer notice check.
+    for start, wait in writer_waits(trial):
+        for prefix, tick in (("wait", start), ("resume", u(wait["resumed_us"]))):
+            pops, depth = u(wait[prefix + "_pops"]), u(wait[prefix + "_depth"])
+            observations.append((pops + depth, pops, tick, False))
+    for window in trial["idle_windows"]:
+        for claim in window["checks"]:
+            if "writer_check" in claim:
+                row = claim["writer_check"]
+                pops = u(row["pops"])
+                observations.append((pops + u(row["depth"]), pops, u(row["checked_us"]), False))
+    arrived = removed = clock = 0
+    for count, pops, tick, popping in sorted(observations):
+        check(arrived <= count <= len(bounds) and removed == pops and clock <= tick, "ordered queue observations")
+        for i in range(arrived, count):
+            begin, end, depth = bounds[i]
+            clock = max(begin, clock)
+            check(clock <= min(end, tick) and (depth is None or depth == i - removed),
+                  "enqueue between adjacent observations at the locked depth")
+        # A row describes the state before a removal. Account for that
+        # pop before a subsequent insertion, even at the same timestamp.
+        arrived, removed, clock = count, pops + popping, tick
+
+
+def shutdown_timing(oracle, trial, backlog):
+    check = oracle.check
+    batches, turns = trial["drain_batches"], trial["analysis_turns"]
+    queue = trial["shutdown_queue"]
+    window = trial["idle_windows"][-1]
+    actions = trial["consumer_activities"]
+    polls = [a for a in actions if a["task"] == "poll"]
+    service, done = polls[-2 if window["deadline_ms"] is None else -3], polls[-1]
+    worker, writer = actions[-2:]
+    ordinary = u(window["after_turn"]) - 1
+    drains = [0]
+    rows = []
+    for batch in batches:
+        rows.extend(batch["removals"])
+        drains.append(len(rows))
+    points = {}
+
+    def mark(key, calls, begin, end=None):
+        sample = queue[key]
+        check(set(sample) == {"after_drains", "pops", "depth", "at_us"}, "locked queue sample")
+        pops, depth, tick = (u(sample[k]) for k in ("pops", "depth", "at_us"))
+        check(u(sample["after_drains"]) == calls and pops == drains[calls] and depth <= 512 and
+              begin <= tick and (end is None or tick <= end), "queue observation at the recorded consumer boundary")
+        points[key] = pops, depth, tick
+
+    normal = len(batches) - 1
+    n = u(service["after_drains"])
+    turn = turns[ordinary]
+    before = n + sum(d["selected"] == STAGES[EVENTS] for d in turn["decisions"])
+    mark("last_service_poll", n, u(service["begin_us"]), u(service["end_us"]))
+    mark("before_idle", before, u(turn["end_us"]), u(window["start_us"]))
+    mark("completion_poll", normal, u(done["begin_us"]), u(done["end_us"]))
+    mark("capture_joined", normal, u(worker["end_us"]), u(writer["begin_us"]))
+    final = batches[-1]["drain_tail"]
+    mark("writer_joined", normal, u(writer["end_us"]), u(final["consumer_entry_us"]))
+    status = u(final["post_drain_ends_us"]["status_record"])
+    mark("after_drain", normal + 1, status)
+    ordered = list(points)
+    # The last event callback can be earlier than the last ordinary
+    # turn, inside that turn, or inside the optional extra turn.
+    prior = batches[-2]["drain_tail"]["post_drain_ends_us"]
+    limits = [u(t["decisions"][j + 1]["at_us"]) if j + 1 < len(t["decisions"]) else u(t["end_us"])
+              for t in turns for j, d in enumerate(t["decisions"]) if d["selected"] == STAGES[EVENTS]]
+    mark("last_event_return", normal, u(prior.get("status_record", prior["drain_accounting"])), limits[-1])
+    check(set(queue) == set(points) | {"capture_result_sequence", "last_receipt_sequence"},
+          "exact shutdown queue fields")
+    position = 0 if n == normal else 1 if before == normal else 2
+    ordered.insert(position, "last_event_return")
+    complete = points["completion_poll"][2]
+    bounds, capture, receipt = diagnostic_arrivals(oracle, trial, rows, u(worker["end_us"]), u(writer["end_us"]), complete)
+    check_admissions(oracle, trial, rows, bounds, points)
+    counts = {key: pops + depth for key, (pops, depth, _) in points.items()}
+    check(all(points[a][2] <= points[b][2] and counts[a] <= counts[b] for a, b in zip(ordered, ordered[1:])),
+          "locked snapshots follow consumer order")
+    check(counts["capture_joined"] > capture and
+          all(i in (capture, receipt) for i in range(counts["completion_poll"], len(rows))) and
+          counts["writer_joined"] == counts["after_drain"] == len(rows) and
+          points["writer_joined"][1] == backlog and points["after_drain"][1] == 0,
+          "only the last result and receipt can follow completion, neither can outlive its producer")
+
+    def interval(a, b):
+        return dict(arrivals=counts[b] - counts[a], removals=points[b][0] - points[a][0],
+                    elapsed_us=points[b][2] - points[a][2])
+
+    return dict(queue_depths={name: point[1] for name, point in points.items()},
+                last_ordinary_turn=interval("last_service_poll", "before_idle"),
+                final_idle_window=interval("before_idle", "completion_poll"),
+                through_capture_join=interval("completion_poll", "capture_joined"),
+                through_writer_join=interval("capture_joined", "writer_joined"),
+                final_cleanup=interval("writer_joined", "after_drain"),
+                after_last_callback=interval("last_event_return", "completion_poll"),
+                late_capture_result=capture >= counts["completion_poll"],
+                late_writer_receipt=receipt >= counts["completion_poll"],
+                capture_join_us=u(worker["end_us"]) - u(worker["begin_us"]),
+                writer_join_us=u(writer["end_us"]) - u(writer["begin_us"]),
+                completion_to_status_us=status - u(done["begin_us"]))
+
+
 def analyze(data):
     oracle = SCHED["Oracle"]()
     mode = data["mode"]
-    deferred = data["schema"] == "kn.idle_load_test.v5"
+    shutdown = data["schema"] == "kn.idle_load_test.v6"
+    deferred = shutdown or data["schema"] == "kn.idle_load_test.v5"
     separate = deferred or data["schema"] == "kn.idle_load_test.v4"
     split = separate or data["schema"] == "kn.idle_load_test.v3"
     traced = split or data["schema"] == "kn.idle_load_test.v2"
@@ -1085,6 +1243,8 @@ def analyze(data):
         extra = {"analysis_report", "analysis_turns", "peer_ingested", "peer_dropped"}
         keys = {"preparation_waves", "metadata_preparation", "content_preparation"}
         windows = {"idle_report", "idle_windows"}
+        if ("shutdown_queue" in run) != (shutdown and run["name"] == "mixed"):
+            raise ValueError("shutdown queue observations belong only to the v6 mixed workload")
         if traced or mode in ("handoff", "pressure") or "content_handoff" in run:
             windows.add("content_handoff")
             if "content_handoff" in run and (not idle or run["name"] != "mixed"):
@@ -1129,6 +1289,8 @@ def analyze(data):
     result = replay(oracle, trial, rotation, ready_ticks, mode if idle else None)
     if deferred:
         image_admission_intervals(oracle, trial, result["scheduled_images"])
+    if shutdown:
+        extra["shutdown_timing"] = shutdown_timing(oracle, trial, result["shutdown_pops"])
     return dict(schema=schema, mode=mode, checks=oracle.checks + prior["checks"], **extra,
                 events_popped=mixed["events_popped"], diagnostic_drops=mixed["diagnostic_drops"],
                 writer_wait=mixed["wait_decomposition"]["wait_to_resume"],

@@ -487,6 +487,111 @@ def deferred_controls(oracle):
     oracle.check(intervals()["deferred_metadata_claim"] == "unclaimed", "no claim does not create a turn")
 
 
+def shutdown_controls(oracle):
+    def mark(calls, pops, depth, tick):
+        return dict(after_drains=str(calls), pops=str(pops), depth=str(depth), at_us=str(tick))
+
+    def pop(sequence, depth, tick):
+        return dict(record_cost=dict(event_sequence=str(sequence)), depth_before_pop=str(depth), removed_us=str(tick))
+
+    def action(task, begin, end, calls):
+        return dict(task=task, begin_us=str(begin), end_us=str(end), after_drains=str(calls))
+
+    # Both final counters become visible *before* their events. Two
+    # identical clock readings do not erase either intervening arrival.
+    q = dict(last_service_poll=mark(0, 0, 2, 12), before_idle=mark(1, 3, 0, 18),
+             last_event_return=mark(1, 3, 0, 17), completion_poll=mark(1, 3, 1, 31),
+             capture_joined=mark(1, 3, 2, 31), writer_joined=mark(1, 3, 3, 39),
+             after_drain=mark(2, 6, 0, 55), capture_result_sequence="8", last_receipt_sequence="9")
+    a = [action("poll", 11, 12, 0), action("poll", 30, 31, 1),
+         action("worker_join", 31, 31, 1), action("writer_join", 31, 38, 1)]
+    page = dict(schema="kn.page_io.v1", queued_us="8", dispatched_us="20", writer_return_us="30",
+                reporting=dict(push_start_us="27", push_end_us="28", capture_depth_before="0", consumer_wait=None))
+    image = dict(schema="kn.artifact_io.v1", family="image_reads", id="10", dispatched_us="5", writer_return_us="10")
+    sweep = dict(trigger_read_set_id="10", interleaved_family=None, manifest_start_us="12", manifest_end_us="13")
+    normal = dict(drain_tail=dict(post_drain_ends_us=dict(drain_accounting="16")),
+                  removals=[pop(3, 2, 13), pop(4, 2, 14), pop(5, 1, 15)])
+    final = dict(drain_tail=dict(consumer_entry_us="40", post_drain_ends_us=dict(status_record="54")),
+                 removals=[pop(7, 3, 41), pop(8, 2, 42), pop(9, 1, 43)])
+    turn = dict(end_us="17", decisions=[dict(selected="pipeline_events")])
+    check = dict(pops="3", depth="0", checked_us="20")
+    window = dict(start_us="19", after_turn="1", deadline_ms=None, checks=[dict(writer_check=check)])
+    t = dict(shutdown_queue=q, consumer_activities=a, jobs=[image, page], sweeps=[sweep],
+             analysis_turns=[turn], idle_windows=[window], drain_batches=[normal, final])
+
+    def verify():
+        return M["shutdown_timing"](oracle, t, 3)
+
+    result = verify()
+    oracle.check(result["late_capture_result"] and result["late_writer_receipt"] and
+                 result["last_ordinary_turn"] == dict(arrivals=1, removals=3, elapsed_us=6) and
+                 result["final_idle_window"] == dict(arrivals=1, removals=0, elapsed_us=13) and
+                 result["through_capture_join"] == dict(arrivals=1, removals=0, elapsed_us=0) and
+                 result["through_writer_join"] == dict(arrivals=1, removals=0, elapsed_us=8) and
+                 result["completion_to_status_us"] == 24, "late events in distinct join intervals")
+    mutations(oracle, verify, [
+        (q, "last_receipt_sequence", "8"), (q, "capture_result_sequence", "9"),
+        (q["capture_joined"], "depth", "1"), (q["completion_poll"], "depth", "0"),
+        (q["before_idle"], "depth", "1"), (q["completion_poll"], "at_us", "29"),
+        (q["last_event_return"], "at_us", "18"), (q["writer_joined"], "pops", "4"),
+        (q["after_drain"], "at_us", "53"), (q["after_drain"], "depth", "1"),
+        (q["last_service_poll"], "after_drains", "1"), (q["last_service_poll"], "depth", True),
+        (page["reporting"], "capture_depth_before", "1"), (page, "writer_return_us", "32"),
+        (sweep, "manifest_end_us", "18"), (q, "completion_poll", dict(q["completion_poll"], extra=1))])
+    reject(oracle, lambda: M["shutdown_timing"](oracle, t, 2), "backlog omits a late event")
+    # At 20 the previous drain is over and the next push cannot start
+    # until 27. The pop prefix alone permits the impossible depth of one.
+    mutations(oracle, verify, [(check, "depth", "1")])
+    window["checks"] = []
+    # An extra turn can drain a full last batch during the wait.
+    t["analysis_turns"].insert(0, dict(end_us="12", decisions=[]))
+    a.insert(1, action("poll", 12, 12, 0))
+    window.update(start_us="12", deadline_ms="1")
+    q["before_idle"] = mark(0, 0, 2, 12)
+    q["completion_poll"]["depth"] = q["capture_joined"]["depth"] = "3"
+    extra = verify()
+    oracle.check(not extra["late_capture_result"] and not extra["late_writer_receipt"] and
+                 extra["final_idle_window"] == dict(arrivals=4, removals=3, elapsed_us=19) and
+                 extra["after_last_callback"]["arrivals"] == 3, "optional turn consumes existing work")
+    mutations(oracle, verify, [(q["before_idle"], "depth", "1"), (q["capture_joined"], "depth", "2")])
+    # Already empty at writer join. No shutdown pop is invented.
+    normal["removals"].extend([pop(7, 3, 31), pop(8, 2, 31), pop(9, 1, 31)])
+    final["removals"] = []
+    normal["drain_tail"]["post_drain_ends_us"]["drain_accounting"] = turn["end_us"] = "31"
+    a[2]["begin_us"] = "31"
+    for key, tick in (("last_event_return", 31), ("completion_poll", 31), ("capture_joined", 31), ("writer_joined", 39)):
+        q[key] = mark(1, 6, 0, tick)
+    empty = M["shutdown_timing"](oracle, t, 0)
+    oracle.check(empty["final_cleanup"]["removals"] == empty["through_writer_join"]["arrivals"] == 0,
+                 "empty shutdown retains its timing")
+
+
+def native_shutdown(oracle, data, report):
+    trial = data["runs"][1]
+    samples = trial["shutdown_queue"]
+    tail = report["shutdown_timing"]
+    batches, actions = trial["drain_batches"], trial["consumer_activities"]
+    last = int(batches[-1]["drain_tail"]["post_drain_ends_us"]["status_record"])
+    count = len(batches[-1]["removals"])
+    late = count - int(samples["completion_poll"]["depth"])
+    oracle.check(tail["completion_to_status_us"] == last - int(actions[-3]["begin_us"]) and
+                 tail["final_cleanup"]["removals"] == count and
+                 sum(tail[k]["arrivals"] for k in ("through_capture_join", "through_writer_join")) == late ==
+                 tail["late_capture_result"] + tail["late_writer_receipt"], "actual shutdown spans and events")
+    for name in tail["queue_depths"]:
+        row = samples[name]
+        removed = sum(len(b["removals"]) for b in batches[:int(row["after_drains"])])
+        oracle.check(tail["queue_depths"][name] == int(row["depth"]) and int(row["pops"]) == removed,
+                     "snapshot depth and drain prefix")
+    mutations(oracle, lambda: M["analyze"](data), [
+        (data, "schema", "kn.idle_load_test.v5"), (samples, "capture_result_sequence", "0"),
+        (samples, "last_receipt_sequence", "0"), (samples["completion_poll"], "depth", "513"),
+        (samples["capture_joined"], "at_us", "0"), (samples["after_drain"], "pops", "2068")])
+    saved = trial.pop("shutdown_queue")
+    reject(oracle, lambda: M["analyze"](data), "absent queue evidence")
+    trial["shutdown_queue"] = saved
+
+
 def native(oracle, path):
     raw = path.read_bytes()
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=M["GAP"]["LOAD"]["unique_object"])
@@ -519,7 +624,9 @@ def native(oracle, path):
                 mutations(oracle, lambda: M["analyze"](data), [
                     (c["writer_check"], "crossings", "5000"), (c["writer_check"], "depth", "513"),
                     (c["writer_check"], "raised_us", "0"), (c["writer_check"], "checked_us", "0")])
-    if data["schema"] == "kn.idle_load_test.v5":
+    if data["schema"] == "kn.idle_load_test.v6":
+        native_shutdown(oracle, data, report)
+    if data["schema"] in ("kn.idle_load_test.v5", "kn.idle_load_test.v6"):
         waves = t["preparation_waves"]
         probes = [(data, "schema", "kn.idle_load_test.v4"), (waves[0], "handoff_no_budget", True),
                   (waves[1], "handoff_no_budget", not waves[1]["handoff_no_budget"])]
@@ -538,7 +645,7 @@ def native(oracle, path):
                 probes.append((c, "deferred_metadata_ticket", "0" if int(c["deferred_metadata_ticket"]) else "5"))
                 break
         mutations(oracle, lambda: M["analyze"](data), probes)
-    if data["schema"] in ("kn.idle_load_test.v4", "kn.idle_load_test.v5"):
+    if data["schema"] in ("kn.idle_load_test.v4", "kn.idle_load_test.v5", "kn.idle_load_test.v6"):
         step = timing["wait_breakdown"]
         rows = [r for w in waits for r in w["wait_requests"] if r["reason"] == "end" and r["wake"] != "expired"]
         before = [int(r["end_wake_us"]) - int(r["entry_us"]) for r in rows]
@@ -557,7 +664,7 @@ def native(oracle, path):
             probes.extend([(rows[0], "end_wake_us", str(int(rows[0]["deadline_us"]) - 1)),
                            (rows[0], "end_wake_us", str(int(rows[0]["return_us"]) + 1))])
         mutations(oracle, lambda: M["analyze"](data), probes)
-    if data["schema"] in ("kn.idle_load_test.v3", "kn.idle_load_test.v4", "kn.idle_load_test.v5"):
+    if data["schema"] in ("kn.idle_load_test.v3", "kn.idle_load_test.v4", "kn.idle_load_test.v5", "kn.idle_load_test.v6"):
         step = timing["wait_breakdown"]
         parts = wake["writer_wait_parts"]
         oracle.check(sum(sum(v.values()) for v in parts.values()) == sum(overlaps) and
@@ -578,7 +685,7 @@ def native(oracle, path):
                         probes.append((d, "images", "1"))
                         break
         mutations(oracle, lambda: M["analyze"](data), probes)
-    if data["schema"] in ("kn.idle_load_test.v2", "kn.idle_load_test.v3", "kn.idle_load_test.v4", "kn.idle_load_test.v5"):
+    if data["schema"] in ("kn.idle_load_test.v2", "kn.idle_load_test.v3", "kn.idle_load_test.v4", "kn.idle_load_test.v5", "kn.idle_load_test.v6"):
         step = timing["wait_breakdown"]
         rows = [r for w in waits for r in w["wait_requests"]]
         durations = [int(r["return_us"]) - int(r["entry_us"]) for r in rows if r["wake"] != "expired"]
@@ -686,6 +793,7 @@ def main():
     controls(oracle)
     handoff_controls(oracle)
     deferred_controls(oracle)
+    shutdown_controls(oracle)
     pressure_controls(oracle)
     wait_controls(oracle)
     notice_controls(oracle)

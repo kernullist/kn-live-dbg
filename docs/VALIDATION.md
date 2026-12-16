@@ -14025,6 +14025,137 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Diagnostic queue at shutdown on 2026-12-16
+
+**All 2,860 events removed at shutdown were already queued at the
+completion poll.** Across 16 runs the collector observed no arrivals
+or removals between that sample and either join. Eight runs exceeded
+at least one limit. Six exceeded the shutdown limit of 256 events.
+
+### How the previous run reached 384
+
+In [run 14 of the v5 series](#metadata-notices-after-budget-exhaustion-on-2026-12-16),
+the last ordinary turn saw 832 completed pages. It drained 305
+events and observed an empty queue. All 192 remaining page results
+went into the queue during one condition wait. The depths just before
+these insertions were 0, 2, 4 and so on through 382. Each page also
+produced a receipt. No more events came out until the final drain.
+
+Only 38 of those page insertions had finished by the requested
+deadline. Page 961 saw 256 queued events. Its insertion started
+272.728 ms **after** that deadline and ended 213.222 ms **before**
+the completion poll. The final page saw 382 events and its insertion
+ended 11.887 ms before the poll. At least 383 of the 384 were already
+queued by then. This recording cannot locate the last receipt on
+either side of the poll.
+
+The consumer returned from the wait 485.949 ms past the deadline.
+The writer never had to wait for space on these 192 pages. With no
+next page, no subsequent throttle check could wake the consumer.
+Changing the threshold to 256 would still have encountered the
+backlog after the scheduled window. The clocks cannot tell why the
+wait returned late or predict how a different policy would behave.
+
+### Registered measurements with queue samples
+
+We registered the [same four limits](BENCHMARK_CORPUS.md#register-mixed-load-limits)
+and 16 attempts with the v6 x64 Release executable
+(`c33490af1104`, SHA-256 prefix). All attempts replayed on the same
+AMD64 Windows build 28000 host. Each mixed trial used the fixture's
+own files and synthetic inputs with 1,024 pages and four images.
+Each removed 2,069 queued events without drops. No driver was loaded.
+The table uses nearest ranks. Times are in milliseconds. The last
+row counts events per run.
+
+| Measure | Limit | Samples | Over limit | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1000 | 218 | 1 | 246.330 | 647.473 | 832.174 | 1218.176 |
+| Page return to first image read | 2000 | 48 | 3 | 657.756 | 2006.795 | 2800.036 | 2800.036 |
+| Writer wait to resume | 250 | 55 | 1 | 30.044 | 165.925 | 370.591 | 370.591 |
+| Events at shutdown | 256 | 16 | 6 | 118 | 350 | 350 | 350 |
+
+Run 1 had no writer wait. Run 8 exceeded the ordinary poll limit.
+Its last ordinary turn took 980.650 ms between queue samples. Of
+that time 789.586 ms elapsed from the snapshot copy to the end of
+status JSON construction. The following extra turn removed 384
+events. Another 80 arrived before completion.
+
+The three late image reads occurred in runs 9 and 10. Their
+[admission intervals](COMMAND_REFERENCE.md#inspect-analysis-waits)
+show that all three spent over a second before admission. None had
+a deferred content request. The longest took 2,800.036 ms, including
+1,646.007 ms through the preceding bundle callback and 442.579 ms
+more until admission. Run 10 also contained the longest writer wait.
+It overlapped an image callback for 242.727 ms.
+
+### Where pending work accumulated
+
+The [queue measurements](ARCHITECTURE.md#diagnostic-events-at-shutdown)
+below cover five consecutive intervals per run. The first begins at
+the last ordinary poll that led to a turn. The second includes any
+extra turn and ends at the completion sample. Each join interval ends
+at a sample taken after the call. Final cleanup includes releasing
+fixture inputs, the last drain and recording status.
+
+| Interval | Arrivals | Removals | Sum in ms | Max in ms |
+| --- | ---: | ---: | ---: | ---: |
+| Last ordinary turn | 1078 | 2220 | 1749.244 | 980.650 |
+| Idle interval to completion poll | 1529 | 1165 | 3817.452 | 553.844 |
+| Through capture worker join | 0 | 0 | 303.680 | 106.006 |
+| Through writer join | 0 | 0 | 924.057 | 123.839 |
+| Final cleanup | 0 | 2860 | 215.573 | 75.271 |
+
+The runs began these intervals with 3,638 events pending in total.
+The last ordinary turns left 2,496. The final idle intervals added
+364 net events. The two join intervals left the count unchanged.
+All queues were empty after cleanup.
+
+A separate sample after the **last event callback**, including an
+extra turn if it served events, explains the six shutdown excesses.
+
+- Runs 4 and 14 already had 333 and 342 events pending when the
+  callback exhausted its budget. No more arrived. In run 4 a single
+  record took 102.216 ms, including 102.169 ms in classification.
+  In run 14 the last ring insertion interval took 24.702 ms. The
+  thread CPU counters around each whole record showed no increment.
+  This does not identify the cause of the elapsed time.
+- Runs 10, 12 and 15 exhausted their budgets with 264, 258 and 194
+  events pending. Another 86, 70 and 138 arrived respectively. Within
+  those callbacks the longest intervals from removal to the start
+  of the CPU sample were 43.857, 19.967 and 41.626 ms.
+- In run 13 an extra turn removed 384 and the callback returned with
+  an empty queue. Another 300 arrived in the next 301.473 ms before
+  completion. The idle interval had already used its one extra turn.
+
+From the start of the completion poll through recording final status,
+the median was 76.851 ms and the maximum 167.582 ms. The previous
+series measured 71.255 and 261.756 ms at the same endpoints. Both
+the shutdown count and the writer wait distribution varied across
+series. The results do not establish a speed change.
+
+### Checks and limits
+
+The [reader](../tools/analyze-analysis-load.py) used the ordered
+removals, job and manifest intervals, page insertion depths and the
+two final record sequences to check each locked observation. A fixed
+example placed one arrival in each join interval, with equal clock
+readings for completion and the capture join. A second schedule
+included an extra turn. A third finished with an empty queue.
+
+One altered queue check reported a pending event after an empty drain
+but before the next possible insertion. Checking adjacent removals
+alone accepted it. Replaying the locked writer observations with the
+insertion intervals rejected it. Tests also covered missing samples,
+an impossible receipt position, incorrect batch counts, a post-join
+arrival and an altered shutdown count.
+
+The v4 and v5 series of 16 runs each reproduced their saved reports.
+The new samples add queue lock acquisitions. No extra service or wait
+was introduced. These short trials do not isolate that measurement
+cost or establish a latency guarantee. The running monitor can drain
+events while waiting for workers. Its stop times, concurrent logging,
+other hosts and sustained load still need direct measurements.
+
 ## Metadata notices after budget exhaustion on 2026-12-16
 
 **The new build reused the original metadata notification twice

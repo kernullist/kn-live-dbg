@@ -2167,7 +2167,7 @@ if ($LASTEXITCODE -ne 0) { throw "handoff analysis failed" }
 The [file controls](#compare-content-submission-times) and
 [writer mode](#check-page-writer-wakeups) support this report. Keep the
 recordings and reports private. Version 2 added `wait_requests` and
-`idle_timing.wait_breakdown`. The reader still accepts versions 1 through 4
+`idle_timing.wait_breakdown`. The reader still accepts versions 1 through 5
 with their original timing rules.
 
 After [registering mixed load limits](BENCHMARK_CORPUS.md#register-mixed-load-limits),
@@ -2176,8 +2176,28 @@ hashes to check the whole series. The [counting rules](ARCHITECTURE.md#registere
 cover results missing from the individual recordings and runs without
 a writer wait.
 
-Current main writes `kn.idle_load_test.v5` and reports
-`kn.idle_load_analysis.v5`. In each scheduled image inspect
+Current main writes `kn.idle_load_test.v6` and reports
+`kn.idle_load_analysis.v6`. Inspect `shutdown_timing` for the
+[queue samples](ARCHITECTURE.md#diagnostic-events-at-shutdown)
+in the mixed trial.
+
+- `queue_depths` gives the number pending at each boundary.
+  `last_ordinary_turn` runs from the last poll that started work to
+  the sample before the idle interval. `final_idle_window` ends at
+  the completion poll and includes any extra turn.
+- `through_capture_join`, `through_writer_join` and `final_cleanup`
+  continue from sample to sample. Each interval counts arrivals,
+  removals and elapsed microseconds. `after_last_callback` overlaps
+  these measurements before completion. Use it separately to see
+  how much work arrived after the last regular or extra event callback.
+- `late_capture_result` and `late_writer_receipt` indicate enqueue
+  after the completion sample. `shutdown_pops` counts all removals
+  during final cleanup, including these late arrivals.
+- `completion_to_status_us` runs from the start of the completion
+  poll through recording final status. `capture_join_us` and
+  `writer_join_us` measure the two join calls inside that span.
+
+For recordings from version 5 onward, in each scheduled image inspect
 `admission_intervals_us`. Its seven entries sum to `page_to_read_us`.
 
 - `prior_bundle_us` covers any time from page return until the preceding
