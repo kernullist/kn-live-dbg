@@ -2120,7 +2120,8 @@ class PublicContentTests(unittest.TestCase):
                     b'\0journal page{"schema":"kn.owned_module_plan.v8",',
                     b'\0journal page{"schema":"kn.owned_module_plan.v9",',
                     b'\0journal page{"schema":"kn.owned_module_plan.v10",',
-                    b'\0journal page{"schema":"kn.owned_module_plan.v11",'):
+                    b'\0journal page{"schema":"kn.owned_module_plan.v11",',
+                    b'\0journal page{"schema":"kn.owned_module_plan.v12",'):
             self.assertIn("private-benchmark-campaign", {f["rule"] for f in AUDIT.inspect("renamed.db", raw)})
         self.assertFalse(AUDIT.inspect("ordinary.db", head + bytes(4)))
 
@@ -2133,7 +2134,8 @@ class PublicContentTests(unittest.TestCase):
                      "benchmark.v7", "truth.v7", "evaluation.v7", "campaign_evaluation.v7", "plan.v8",
                      "benchmark.v8", "truth.v8", "evaluation.v8", "campaign_evaluation.v8", "plan.v9",
                      "benchmark.v9", "truth.v9", "evaluation.v9", "campaign_evaluation.v9", "plan.v10",
-                     "benchmark.v10", "truth.v10", "evaluation.v10", "campaign_evaluation.v10", "plan.v11"):
+                     "benchmark.v10", "truth.v10", "evaluation.v10", "campaign_evaluation.v10", "plan.v11",
+                     "benchmark.v11", "truth.v11", "evaluation.v11", "campaign_evaluation.v11", "plan.v12", "worker_failure.v2"):
             schema = f"kn.owned_module_{kind}"
             complete = json.dumps({"run_id": "synthetic", "schema": schema})
             cut = "worker output\n" + json.dumps({"schema": schema, "record": ["sample"]}, indent=2)[:-6]
@@ -2664,6 +2666,13 @@ class PublicContentTests(unittest.TestCase):
                     dict(admission_schedule=1), dict(admission_campaign=1), dict(admission_rounds=1),
                     dict(admission_batch_size=1), dict(batch_censuses=1), dict(admission_batches=1),
                     dict(first_before_full=1), dict(early_success_intersections=1), dict(newcomer_rank_deltas=1),
+                    dict(removal_schedule=1), dict(removal_campaign=1), dict(removal_rounds=1),
+                    dict(exit_witnesses=1), dict(stop_request_event=1), dict(drain_to_request_ms=1),
+                    dict(request_to_ack_ms=1), dict(ack_to_confirmation_ms=1), dict(drain_to_last_sent_ms=1),
+                    dict(drain_to_last_ack_ms=1), dict(drain_to_last_confirmation_ms=1), dict(confirmation_to_roster_ms=1),
+                    dict(removal_overlap=1), dict(previous_to_drain_ms=1), dict(workload_controller_line=1),
+                    dict(kind="stop_request", key=[5, "6"], request=1, sent=2, begin_qpc=3, end_qpc=4),
+                    dict(kind="exit", key=[5, "6"], request=1, ack=2, wait_start=3, received=4, confirmed=5),
                     dict(marker_to_first_batch_ms=1), dict(full_census_reply=1), dict(before_full_selection=1),
                     dict(kind="image_begin", begin_qpc=5, end_qpc=9, start=2, end=3),
                     dict(cpu_sample_qpc=6), dict(cpu_method_offset=7), dict(eventpipe_ordinal=9),

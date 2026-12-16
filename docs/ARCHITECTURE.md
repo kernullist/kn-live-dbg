@@ -8090,6 +8090,12 @@ active processes confirms cleanup. A worker without an acknowledged
 publication gets no extra wait. Forced termination remains a failed attempt
 even if later accounting reaches zero.
 
+Worker failure v2 adds a positive line number in the pinned controller.
+The worker reports the deepest controller call site, skipping generic
+assertion and native-error helpers. This also covers an exception
+rethrown after joining a launcher. The receipt omits paths, traceback
+text and exception messages. Replay accepts v1 without a location.
+
 ### Timing the initial module census
 
 In a [startup study](BENCHMARK_CORPUS.md#compare-child-startup-and-census-spacing),
@@ -8405,6 +8411,43 @@ before full admission even when their millisecond clocks tie.
 Per-generation differences cover the originals. For newcomers the
 reader subtracts group percentiles at the same rank. A missing
 population leaves the difference unknown.
+
+### Removing owned process groups
+
+The [removal study](BENCHMARK_CORPUS.md#compare-serial-and-batched-exit-requests)
+uses plan v12 and v11 of the package, truth and evaluation formats.
+Both waves admit children four at a time under the same 256-census
+preparation limit across both waves. Both require evidence of early
+service while a later child starts and the image worker compares data.
+
+At the drain marker the controller stops issuing censuses. It closes
+each incoming child's private input pipe in admission order. Serial
+removal collects the acknowledgement and waits for the process after
+each close. Batched removal closes all writers before the first wait.
+Each process handle and reader stays owned until cleanup. Partial
+failure unwinds the remaining peers under the supervisor job.
+
+[Replay](../tools/owned_module_removal.py) binds each request and exit
+to the same process generation. A child can acknowledge while the
+controller closes another writer. The acknowledgement must follow its
+own request and precede receipt. Confirmation requires a zero process
+exit code. The controller's request and wait intervals advance in
+order. Only those disjoint intervals count toward roster change time.
+The last acknowledgement uses the maximum child timestamp.
+
+After the final confirmation the controller checks the actual job
+membership. Recovery begins with the first exact match to the original
+12 processes. The next census must include those same generations.
+The changing job must also have a measured image comparison overlapping
+each drain. A missing overlap withholds the comparison. The fixed job
+has no exit witnesses and reports null exit latencies.
+
+For each original, the last successful dispatch in the pressure phase
+and the first in recovery bound the gap across removal. A missing
+endpoint leaves the crossing unknown. The report splits a measured gap
+into time before drain, removal through roster confirmation and time
+until the next success. It compares the same original across waves.
+Full-lifetime limits also include gaps outside these windows.
 
 ## Layout collection and verification scheduling
 

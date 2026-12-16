@@ -101,7 +101,7 @@ BENCHMARK_RECORD_SCHEMAS = frozenset(ETL_COMPARISON_SCHEMAS) | frozenset(
     for version, kinds in (
         ("v1", ("benchmark", "truth", "evaluation", "plan", "campaign", "campaign_evaluation",
                 "attempt", "attempt_receipt", "watch", "worker_failure")),
-        ("v2", ("benchmark", "truth", "plan", "evaluation", "campaign_evaluation")),
+        ("v2", ("benchmark", "truth", "plan", "evaluation", "campaign_evaluation", "worker_failure")),
         ("v3", ("plan", "benchmark", "truth", "evaluation", "campaign_evaluation")),
         ("v4", ("plan", "benchmark", "truth", "evaluation", "campaign_evaluation")),
         ("v5", ("plan", "benchmark", "truth", "evaluation", "campaign_evaluation")),
@@ -110,7 +110,8 @@ BENCHMARK_RECORD_SCHEMAS = frozenset(ETL_COMPARISON_SCHEMAS) | frozenset(
         ("v8", ("plan", "benchmark", "truth", "evaluation", "campaign_evaluation")),
         ("v9", ("plan", "benchmark", "truth", "evaluation", "campaign_evaluation")),
         ("v10", ("plan", "benchmark", "truth", "evaluation", "campaign_evaluation")),
-        ("v11", ("plan",)),
+        ("v11", ("plan", "benchmark", "truth", "evaluation", "campaign_evaluation")),
+        ("v12", ("plan",)),
     )
     for kind in kinds
 )
@@ -1547,6 +1548,12 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"admission_schedule"', '"admission_campaign"', '"admission_rounds"',
                     '"admission_batch_size"', '"batch_censuses"', '"admission_batches"',
                     '"first_before_full"', '"early_success_intersections"', '"newcomer_rank_deltas"',
+                    '"removal_schedule"', '"removal_campaign"', '"removal_rounds"',
+                    '"exit_witnesses"', '"stop_request_event"', '"drain_to_request_ms"',
+                    '"request_to_ack_ms"', '"ack_to_confirmation_ms"', '"drain_to_last_sent_ms"',
+                    '"drain_to_last_ack_ms"', '"drain_to_last_confirmation_ms"', '"confirmation_to_roster_ms"',
+                    '"removal_overlap"', '"previous_to_drain_ms"', '"workload_controller_line"',
+                    '"sent"', '"wait_start"', '"received"',
                     '"marker_to_first_batch_ms"', '"full_census_reply"', '"before_full_selection"',
                     '"cpu_profile_ordinal"', '"cpu_sample_qpc"', '"cpu_method_offset"',
                     '"eventpipe_ordinal"', '"eventpipe_qpc"', '"eventpipe_method_offset"',
@@ -1751,6 +1758,13 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("admission_schedule",), ("admission_campaign",), ("admission_rounds",),
     ("admission_batch_size",), ("batch_censuses",), ("admission_batches",),
     ("first_before_full",), ("early_success_intersections",), ("newcomer_rank_deltas",),
+    ("removal_schedule",), ("removal_campaign",), ("removal_rounds",),
+    ("exit_witnesses",), ("stop_request_event",), ("drain_to_request_ms",),
+    ("request_to_ack_ms",), ("ack_to_confirmation_ms",), ("drain_to_last_sent_ms",),
+    ("drain_to_last_ack_ms",), ("drain_to_last_confirmation_ms",), ("confirmation_to_roster_ms",),
+    ("removal_overlap",), ("previous_to_drain_ms",), ("workload_controller_line",),
+    ("kind", "key", "request", "sent", "begin_qpc", "end_qpc"),
+    ("kind", "key", "request", "ack", "wait_start", "received", "confirmed"),
     ("marker_to_first_batch_ms",), ("full_census_reply",), ("before_full_selection",),
     ("kind", "begin_qpc", "end_qpc", "start", "end"),
     ("cpu_profile_ordinal",), ("cpu_sample_qpc",), ("cpu_method_offset",),
@@ -2044,6 +2058,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                                                          b'{"schema":"kn.owned_module_plan.v9",',
                                                          b'{"schema":"kn.owned_module_plan.v10",',
                                                          b'{"schema":"kn.owned_module_plan.v11",',
+                                                         b'{"schema":"kn.owned_module_plan.v12",',
                                                          b'{"schema":"kn.owned_module_attempt_receipt.v1",')))):
         add("private-benchmark-campaign")
         return findings

@@ -42,7 +42,7 @@ def cli(args, expected=0):
             failure = end["worker_failure"] or {}
             raise AssertionError((end["outcome"], end["worker_exit"], end["error_code"], end["forced_cleanup"],
                                   (end["job"] or {}).get("active"), failure.get("phase"), failure.get("domain"),
-                                  failure.get("code")))
+                                  failure.get("code"), failure.get("workload_controller_line")))
         raise AssertionError((args[0], result.returncode, result.stderr[-1000:]))
     if expected == 2:
         assert result.stdout == b"" and b"Traceback" not in result.stderr

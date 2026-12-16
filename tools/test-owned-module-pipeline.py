@@ -403,6 +403,8 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual((end["outcome"], end["worker_exit"]), ("worker_error", 3))
             self.assertEqual((end["worker_failure"]["phase"], end["worker_failure"]["domain"]),
                              ("changing", "assertion" if exhaust else "runtime"))
+            diagnostic = source.splitlines()[end["worker_failure"]["workload_controller_line"]-1]
+            self.assertIn("preparation census limit reached" if exhaust else "raise RuntimeError('partial launch')", diagnostic)
             self.assertEqual((end["job"]["active"], end["accounting_error"], end["error_code"]), (0, None, None))
             self.assertFalse(campaign.passed(end))
             self.assertFalse(list(directory.glob("*.knbench")))

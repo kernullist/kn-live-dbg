@@ -818,6 +818,10 @@ T17의 [묶음별 편입 시험](BENCHMARK_CORPUS.md#compare-whole-and-increment
 
 [재생 도구](ARCHITECTURE.md#incremental-admission-of-owned-children)는 각 묶음의 최초 조사와 구성원을 확인한다. 먼저 편입된 대상의 첫 성공이 뒤이은 자식 준비 및 이미지 비교와 겹치는지 검증한다. 기존 대상은 같은 세대의 최장 공백과 미선택을 대조한다. 신규 대상은 집단별 대기 시간 분포를 비교한다. [평가 결과](VALIDATION.md#incremental-module-admission-on-2026-12-16)에서 최초 편입과 전체 편입, 집단 제거 전후의 공백과 전체 수명 기준을 구분한다.
 
+T17의 [신규 집단 종료 시험](BENCHMARK_CORPUS.md#compare-serial-and-batched-exit-requests)은 두 구간 모두 신규 대상을 4개씩 편입한 뒤 종료 순서만 바꾼다. 순차 방식은 자식 하나를 종료하고 확인한 뒤 다음 자식에 요청한다. 일괄 방식은 모두에게 요청한 뒤 차례로 확인한다. 초기 12개 세대의 제거 전 마지막 성공과 복귀 후 첫 성공을 대조한다.
+
+[재생 도구](ARCHITECTURE.md#removing-owned-process-groups)는 요청한 세대와 자식의 응답, 프로세스 종료 확인, 작업 개체의 실제 구성 복귀를 차례로 검증한다. 일부만 종료했거나 이미지 비교와 제거 구간이 겹친 근거가 없으면 비교를 보류한다. [실측 결과](VALIDATION.md#module-coverage-across-exit-requests-on-2026-12-16)는 종료 전후의 공백과 전체 수명 중 최장 공백을 구분한다.
+
 <a id="s14"></a>
 ## 14. 은닉 커널 코드 탐지 설계
 

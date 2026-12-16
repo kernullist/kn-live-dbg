@@ -111,6 +111,11 @@ if ($LASTEXITCODE -ne 0)
 {
     throw "pipeline workload validation failed: $LASTEXITCODE"
 }
+& python (Join-Path $PSScriptRoot 'test-owned-module-removal.py') --core-exe $exe
+if ($LASTEXITCODE -ne 0)
+{
+    throw "removal workload validation failed: $LASTEXITCODE"
+}
 & python (Join-Path $PSScriptRoot 'test-discovery-scheduling.py') --core-exe $exe
 if ($LASTEXITCODE -ne 0)
 {

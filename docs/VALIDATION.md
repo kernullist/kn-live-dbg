@@ -14025,6 +14025,91 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Module coverage across exit requests on 2026-12-16
+
+For the 192 originals in 16 changing jobs, the median gap across
+removal was **390 ms with serial requests and 218 ms with batched
+requests**. Of those originals, 173 had a shorter gap with batched
+requests, four tied and 15 had a longer gap. The median of the paired
+differences was −187 ms. The largest increase was 110 ms.
+
+This [removal study](BENCHMARK_CORPUS.md#compare-serial-and-batched-exit-requests)
+used one AMD64 host with Windows build 28000, Python 3.12.10 and the
+x64 Release validation core with SHA-256 prefix `ea4a4e1d7cd7`. Each
+slot included a fixed job and a changing job. Each kept its own 12
+original generations. Both waves of a changing job admitted fresh
+children in batches of four during image comparisons. Each phase had
+16 scheduled censuses at 25 ms minimum spacing. Preparation added
+1,937 censuses across the changing jobs. The registered lifetime
+threshold was 1,000 ms.
+
+| Measurement | Samples per mode | Serial median | Serial P99 | Batched median | Batched P99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Drain start to last writer close | 16 | 297 | 1375 | 78 | 156 |
+| Drain start to last child acknowledgement | 16 | 297 | 1375 | 63 | 140 |
+| Drain start to last process confirmation | 16 | 312 | 1484 | 140 | 250 |
+| Drain start to original roster | 16 | 312 | 1484 | 140 | 250 |
+| Gap across removal in changing job | 192 | 390 | 1797 | 218 | 485 |
+| Corresponding gap in fixed job | 192 | 62 | 141 | 62 | 156 |
+
+All times are milliseconds. Percentiles use nearest ranks. A child can
+acknowledge while the controller is still closing writers. In the
+batched waves 253 of 288 acknowledgements preceded the last request's
+start tick. The original roster was present on the first membership
+query after each final confirmation. These two checks shared the same
+millisecond tick in all changing waves. The timer cannot resolve their
+exact separation.
+
+Each row below gives the first removal mode, duration through roster
+confirmation and maximum gap across removal for the same 12 originals.
+
+| Slot | Added | MiB | First | Serial duration | Serial max gap | Batched duration | Batched max gap |
+| ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | 12 | 4 | batch | 141 | 250 | 78 | 219 |
+| 2 | 24 | 32 | serial | 609 | 859 | 140 | 375 |
+| 3 | 12 | 32 | batch | 500 | 703 | 125 | 203 |
+| 4 | 24 | 4 | serial | 359 | 516 | 141 | 344 |
+| 5 | 24 | 4 | batch | 375 | 547 | 250 | 485 |
+| 6 | 12 | 32 | serial | 297 | 422 | 109 | 203 |
+| 7 | 24 | 32 | batch | 1062 | 1391 | 172 | 297 |
+| 8 | 12 | 4 | serial | 250 | 344 | 78 | 172 |
+| 9 | 12 | 4 | batch | 203 | 360 | 110 | 297 |
+| 10 | 24 | 32 | serial | 1484 | 1797 | 203 | 375 |
+| 11 | 12 | 32 | batch | 172 | 312 | 204 | 390 |
+| 12 | 24 | 4 | serial | 312 | 515 | 157 | 406 |
+| 13 | 24 | 4 | batch | 343 | 515 | 140 | 375 |
+| 14 | 12 | 32 | serial | 235 | 422 | 78 | 188 |
+| 15 | 24 | 32 | batch | 1250 | 1437 | 171 | 328 |
+| 16 | 12 | 4 | serial | 188 | 250 | 141 | 235 |
+
+All 36 gaps over 1,000 ms in the changing jobs' originals spanned
+serial removal in slots 7, 10 and 15. The longest gap included 1,484 ms
+of removal in a 1,797 ms interval. No original in a fixed job exceeded
+the limit. Newcomers took more than 1,000 ms from readiness to first
+success in three of 288 cases before batched removal and seven of 288
+before serial removal. These delays preceded the exit requests. The
+incoming groups differed in tier mix in every slot. The controller
+still pauses censuses during removal. This single-host comparison
+cannot establish a service guarantee.
+
+**Checks.** All 16 registered slots passed with zero active processes
+and no forced cleanup. The campaign took 262,563 ms including time
+between slots. All 32 changing-job drains overlapped verified image
+work. An independent calculation from the original replies and events
+reconstructed rosters, successful visits, crossings, paired deltas,
+disjoint controller intervals and image overlap. It matched both the
+individual and campaign reports.
+
+[Removal tests](../tools/test-owned-module-removal.py) replayed
+altered requests, acknowledgements, timing, exit status and membership.
+Removing just the comparison coverage of one drain withheld the
+comparison. Injected failures after two requests and after two
+confirmations each left all 12 incoming children closed, zero active
+processes and no package. Both attempts stayed in their plans. The
+v2 worker diagnostics identified the injected lines. The [earlier
+worker assertion](#incremental-module-admission-on-2026-12-16) has no
+such location and its cause remains unknown.
+
 ## Incremental module admission on 2026-12-16
 
 In the [admission study](BENCHMARK_CORPUS.md#compare-whole-and-incremental-admission)

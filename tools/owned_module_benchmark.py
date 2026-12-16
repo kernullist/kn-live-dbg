@@ -25,6 +25,7 @@ IMAGE_SCHEMA = "kn.owned_module_benchmark.v7"
 BURST_SCHEMA = "kn.owned_module_benchmark.v8"
 PIPELINE_SCHEMA = "kn.owned_module_benchmark.v9"
 ADMISSION_SCHEMA = "kn.owned_module_benchmark.v10"
+REMOVAL_SCHEMA = "kn.owned_module_benchmark.v11"
 IO_FIELDS = ("read_operations", "write_operations", "other_operations", "read_bytes", "written_bytes", "other_bytes")
 COST_COUNTERS = ("user_100ns", "kernel_100ns", *IO_FIELDS)
 COST_METRICS = ("roundtrip_ns", "native_service_ns", *COST_COUNTERS, "working_set_change_bytes")
@@ -341,20 +342,36 @@ def admission_schedule(rounds, cadence, burst, mib, first_entry, first_workload)
                 admission_batch_size=4, max_preparation_censuses=256)
 
 
+def removal_schedule(rounds, cadence, burst, mib, first_exit, first_workload):
+    check(first_exit in ("serial_exit", "batch_exit"), "unknown removal order")
+    schedule = admission_schedule(rounds, cadence, burst, mib, "incremental", first_workload)
+    schedule["removal_rounds"] = schedule.pop("admission_rounds")
+    schedule["entry_order"] = [first_exit, "serial_exit" if first_exit == "batch_exit" else "batch_exit"]
+    return schedule
+
+
 def validate_admission(schedule):
-    fields(schedule, "startup cadence_ms warmup_rounds steady_rounds admission_rounds burst image_mib "
+    return validate_batched(schedule, "admission_rounds", admission_schedule)
+
+
+def validate_removal(schedule):
+    return validate_batched(schedule, "removal_rounds", removal_schedule)
+
+
+def validate_batched(schedule, width, build):
+    fields(schedule, f"startup cadence_ms warmup_rounds steady_rounds {width} burst image_mib "
            "entry_order first_workload admission_batch_size max_preparation_censuses", "admission schedule")
     order = schedule["entry_order"]
     check(type(order) is list and len(order) == 2, "missing admission order")
-    expected = admission_schedule(schedule["admission_rounds"], schedule["cadence_ms"], schedule["burst"],
-                                  schedule["image_mib"], order[0], schedule["first_workload"])
+    expected = build(schedule[width], schedule["cadence_ms"], schedule["burst"],
+                     schedule["image_mib"], order[0], schedule["first_workload"])
     check(all(type(schedule[k]) is type(v) and schedule[k] == v for k, v in expected.items()),
           "unrecognized admission schedule")
     return expected["warmup_rounds"] + expected["steady_rounds"]
 
 
 def validate_batches(schedule, batches):
-    fields(batches, "whole incremental", "batch census offsets")
+    fields(batches, " ".join(schedule["entry_order"]), "batch census offsets")
     limit = schedule["max_preparation_censuses"]
     for mode, offsets in batches.items():
         expected = 1 if mode == "whole" else schedule["burst"] // schedule["admission_batch_size"]
@@ -375,6 +392,8 @@ def world_rounds(manifest, name):
 
 
 def study_condition(manifest):
+    if manifest["schema"] == REMOVAL_SCHEMA:
+        return manifest["removal_schedule"]
     if manifest["schema"] == ADMISSION_SCHEMA:
         return manifest["admission_schedule"]
     if manifest["schema"] == PIPELINE_SCHEMA:
@@ -424,7 +443,8 @@ def read_bundle(path, expected, decode):
     steady = type(manifest) is dict and manifest.get("schema") == STEADY_SCHEMA
     recovery = type(manifest) is dict and manifest.get("schema") == RECOVERY_SCHEMA
     entry = type(manifest) is dict and manifest.get("schema") == ENTRY_SCHEMA
-    batches = type(manifest) is dict and manifest.get("schema") == ADMISSION_SCHEMA
+    removal = type(manifest) is dict and manifest.get("schema") == REMOVAL_SCHEMA
+    batches = removal or (type(manifest) is dict and manifest.get("schema") == ADMISSION_SCHEMA)
     pipeline = batches or (type(manifest) is dict and manifest.get("schema") == PIPELINE_SCHEMA)
     burst = pipeline or (type(manifest) is dict and manifest.get("schema") == BURST_SCHEMA)
     image = burst or (type(manifest) is dict and manifest.get("schema") == IMAGE_SCHEMA)
@@ -432,7 +452,8 @@ def read_bundle(path, expected, decode):
            (" qpc_hz" if paired else "") + (" startup paired_costs" if study else "") +
            (" steady_schedule" if steady else "") + (" recovery_schedule" if recovery else "") +
            (" entry_schedule" if entry else "") +
-           (" admission_schedule batch_censuses" if batches else
+           (" removal_schedule batch_censuses" if removal else
+            " admission_schedule batch_censuses" if batches else
             " pipeline_schedule preparation_censuses" if pipeline else
             " burst_schedule" if burst else " image_schedule" if image else "") +
            (" qpc_hz sweep_fixture_sha256 sweep_file_id" if image else ""), "manifest")
@@ -445,7 +466,7 @@ def read_bundle(path, expected, decode):
     if image:
         schedule = study_condition(manifest)
         if batches:
-            rounds = validate_admission(schedule)
+            rounds = validate_removal(schedule) if removal else validate_admission(schedule)
             validate_batches(schedule, manifest["batch_censuses"])
         elif pipeline:
             rounds = validate_pipeline(schedule)
@@ -464,7 +485,8 @@ def read_bundle(path, expected, decode):
         rounds = validate(schedule)
         cadences = (schedule["cadence_ms"],)
     check(manifest["schema"] in ("kn.owned_module_benchmark.v1", PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA,
-                                 RECOVERY_SCHEMA, ENTRY_SCHEMA, IMAGE_SCHEMA, BURST_SCHEMA, PIPELINE_SCHEMA, ADMISSION_SCHEMA) and
+                                 RECOVERY_SCHEMA, ENTRY_SCHEMA, IMAGE_SCHEMA, BURST_SCHEMA, PIPELINE_SCHEMA,
+                                 ADMISSION_SCHEMA, REMOVAL_SCHEMA) and
           manifest["clock"] == "GetTickCount64_ms" and uint(manifest["rounds"]) == rounds and
           uint(manifest["cadence_ms"]) in cadences, "unknown acquisition contract")
     check(isinstance(manifest["run_id"], str) and re.fullmatch("[0-9a-f]{32}", manifest["run_id"]), "invalid run identity")
@@ -700,7 +722,8 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
     if name == "fixed" and is_paired(manifest):
         costs = PairedCosts(manifest["run_id"], collector, decimal(manifest["qpc_hz"]))
     ready = replies.take("ready")
-    pipeline = manifest.get("admission_schedule") or manifest.get("pipeline_schedule")
+    removal = manifest.get("removal_schedule")
+    pipeline = removal or manifest.get("admission_schedule") or manifest.get("pipeline_schedule")
     burst = pipeline or manifest.get("burst_schedule")
     image = burst or manifest.get("image_schedule")
     if not image:
@@ -713,7 +736,10 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
     event_limit = 256 + 10*expected_rounds if steady else 256
     check(type(events) is list and 1 <= len(events) <= event_limit, "invalid controller journal size")
     study = None
-    if pipeline:
+    if removal:
+        from owned_module_removal import Removal
+        study = Removal(events, name, manifest, collector, ready)
+    elif pipeline:
         from owned_module_pipeline import Pipeline
         study = Pipeline(events, name, manifest, collector, ready)
     elif burst:
@@ -760,7 +786,10 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
                 source_reply = replies.index
         if burst and (kind == "attach" or (kind == "ready" and event.get("role") in burst["entry_order"])):
             event = study.arrival(event)
-        if pipeline and kind == "handoff":
+        if removal and kind == "stop_request":
+            check(not selected, "exit request with pending dispatches")
+            previous = study.request_exit(event, previous, index, population, live)
+        elif pipeline and kind == "handoff":
             check(not selected, "handoff with pending dispatches")
             previous = study.handoff(event, previous, index, rounds, replies.index)
         elif image and kind in ("image_begin", "image_end", "cooldown"):
@@ -811,11 +840,14 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
                                    last_end=None, attempts=0, admitted=False, first_qualified_reply=None,
                                    first_error_reply=None, last_reply=None, exit_boundary=None)
         elif kind == "exit":
-            fields(event, "kind key request ack confirmed code", "child exit")
-            key = identity(event["key"])
-            check(key in live and uint(event["code"]) == 0, "missing or repeated child exit")
-            previous = bracket(event, previous, "request", "ack", "confirmed")
+            key = identity(event.get("key"))
+            check(key in live and uint(event.get("code")) == 0, "missing or repeated child exit")
             row = population[key]
+            if removal and row["role"] in removal["entry_order"]:
+                previous = study.confirm_exit(event, previous, index, key)
+            else:
+                fields(event, "kind key request ack confirmed code", "child exit")
+                previous = bracket(event, previous, "request", "ack", "confirmed")
             if cutoff is not None:
                 row["exit_boundary"] = "workload_cutoff"
             elif rounds == 0 and row["role"] == "exit_before_census":
@@ -969,12 +1001,14 @@ def verified_run(path, pin, decode, *, intervals=False, bounds=None):
     fields(truth, "schema run_id worlds owner_loss", "controller truth")
     paired = is_paired(manifest)
     study = study_condition(manifest) is not None
-    pipeline = manifest.get("admission_schedule") or manifest.get("pipeline_schedule")
+    removal = manifest.get("removal_schedule")
+    pipeline = removal or manifest.get("admission_schedule") or manifest.get("pipeline_schedule")
     burst = pipeline or manifest.get("burst_schedule")
     image = burst or manifest.get("image_schedule")
     entry = burst or manifest.get("entry_schedule")
     recovery = entry or manifest.get("recovery_schedule")
-    version = (10 if "admission_schedule" in manifest else 9 if pipeline else 8 if burst else 7 if image else
+    version = (11 if removal else 10 if "admission_schedule" in manifest else
+               9 if pipeline else 8 if burst else 7 if image else
                6 if entry else 5 if recovery else 4 if manifest["schema"] == STEADY_SCHEMA else
                3 if study else 2 if paired else 1)
     check(truth["schema"] == f"kn.owned_module_truth.v{version}" and truth["run_id"] == manifest["run_id"] and

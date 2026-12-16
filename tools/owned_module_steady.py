@@ -120,9 +120,16 @@ class Sustained(Study):
             if event["kind"] == "finish":
                 break
             # Overlapping background launches are measured separately.
-            if event["kind"] == "ready" and event["role"] in ("concurrent", "incremental", "whole"):
+            if event["kind"] == "ready" and event["role"] in ("concurrent", "incremental", "whole",
+                                                              "serial_exit", "batch_exit"):
                 continue
-            if event["kind"] in ("ready", "exit"):
+            # Count each controller interval once even when multiple
+            # children are responding to EOF at the same time.
+            if event["kind"] == "stop_request":
+                changes.append((event["request"], event["sent"]))
+            elif event["kind"] == "exit" and "wait_start" in event:
+                changes.append((event["wait_start"], event["confirmed"]))
+            elif event["kind"] in ("ready", "exit"):
                 begin = event["launch"] if event["kind"] == "ready" else event["request"]
                 changes.append((begin, event["confirmed"]))
         self.spans = dict(startup_ms=[(start, self.admission)], roster_change_ms=changes,

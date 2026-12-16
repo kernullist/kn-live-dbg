@@ -258,10 +258,12 @@ class BenchmarkCapture:
         from owned_module_benchmark import ENTRY_SCHEMA, encoded, validate_entry, validate_steady, validate_recovery, write_bundle
         from owned_module_benchmark import PIPELINE_SCHEMA, validate_pipeline
         from owned_module_benchmark import ADMISSION_SCHEMA, validate_admission, validate_batches
+        from owned_module_benchmark import REMOVAL_SCHEMA, validate_removal
         from owned_module_benchmark import BURST_SCHEMA, IMAGE_SCHEMA, validate_burst, validate_image
         version = 2 if self.paired_costs else 1
         if self.study:
-            version = (10 if "admission_rounds" in self.study else 9 if "pipeline_rounds" in self.study else
+            version = (11 if "removal_rounds" in self.study else 10 if "admission_rounds" in self.study else
+                       9 if "pipeline_rounds" in self.study else
                        8 if "burst_rounds" in self.study else 7 if self.fixture else
                        6 if "entry_rounds" in self.study else 5 if "phase_rounds" in self.study else
                        4 if "steady_rounds" in self.study else 3)
@@ -273,8 +275,12 @@ class BenchmarkCapture:
                         rounds=ROUNDS, cadence_ms=CADENCE_MS, collector_file_id=self.file_ids['collector.bin'],
                         target_file_id=self.file_ids['target.bin'],
                         environment=dict(os_build=str(sys.getwindowsversion().build), architecture=arch))
-        if version in (7, 8, 9, 10):
-            if version == 10:
+        if version in (7, 8, 9, 10, 11):
+            if version == 11:
+                validate_batches(self.study, self.batch_censuses)
+                manifest.update(schema=REMOVAL_SCHEMA, removal_schedule=self.study, rounds=validate_removal(self.study),
+                                batch_censuses=self.batch_censuses)
+            elif version == 10:
                 validate_batches(self.study, self.batch_censuses)
                 manifest.update(schema=ADMISSION_SCHEMA, admission_schedule=self.study, rounds=validate_admission(self.study),
                                 batch_censuses=self.batch_censuses)
@@ -477,7 +483,7 @@ class Population:
         # children while they are outside the collector's nested job.
         peer, row = self.children[key], self.rows[key]
         require(row['role'] in ('serial', 'prepared', 'with_image', 'without_image', 'blocking', 'concurrent',
-                                'whole', 'incremental') and not row['member'] and row['exit'] is None,
+                                'whole', 'incremental', 'serial_exit', 'batch_exit') and not row['member'] and row['exit'] is None,
                 'unexpected deferred child')
         handle = int(peer.proc._handle)
         start = tick()
@@ -494,17 +500,39 @@ class Population:
     def live(self):
         return {key for key, row in self.rows.items() if row['member'] and row['exit'] is None}
 
-    def stop(self, key):
+    def request_exit(self, key, measured=False):
         peer, row = self.children[key], self.rows[key]
-        require(row['exit'] is None, 'duplicate child stop')
-        requested = tick()
+        require(row['exit'] is None and 'exit_request' not in row, 'duplicate child stop')
+        if measured:
+            before = performance_value(performance_counter)
+        row['exit_request'] = tick()
         peer.proc.stdin.close()
+        if measured:
+            self.capture.event('stop_request', key=key, request=row['exit_request'], sent=tick(),
+                               begin_qpc=before, end_qpc=performance_value(performance_counter))
+
+    def confirm_exit(self, key, measured=False):
+        peer, row = self.children[key], self.rows[key]
+        require('exit_request' in row and row['exit'] is None, 'missing request or repeated confirmation')
+        requested = row['exit_request']
+        if measured:
+            before = performance_value(performance_counter)
+            start = tick()
         ended = peer.receive('exit')['tick']
+        received = tick()
         code = peer.close()
-        require(code == 0 and requested <= ended <= tick(), 'child exit acknowledgement and OS process termination')
-        row['exit_request'], row['exit'], row['exit_confirmed'] = requested, ended, tick()
+        confirmed = tick()
+        require(code == 0 and requested <= ended <= received <= confirmed,
+                'child exit acknowledgement and OS process termination')
+        row['exit'], row['exit_confirmed'] = ended, confirmed
         if self.capture is not None:
-            self.capture.event('exit', key=key, request=requested, ack=ended, confirmed=row['exit_confirmed'], code=code)
+            details = dict(wait_start=start, received=received, begin_qpc=before,
+                           end_qpc=performance_value(performance_counter)) if measured else {}
+            self.capture.event('exit', key=key, request=requested, ack=ended, confirmed=confirmed, code=code, **details)
+
+    def stop(self, key):
+        self.request_exit(key)
+        self.confirm_exit(key)
 
 
 def exact(times):
@@ -709,7 +737,7 @@ def prepare_group(population, mode, count, limit, observe, batch_size=None):
     # batch. Only the foreground touches the measured job and its journal.
     from copy import copy
     capture = population.capture
-    size = batch_size if mode == 'incremental' and count else count
+    size = batch_size if mode in ('incremental', 'batch_exit', 'serial_exit') and count else count
     require(not count or size and count % size == 0, 'incomplete admission batch')
     cancel = threading.Event()
     errors, keys, offsets = [], [], []
@@ -790,8 +818,25 @@ def prepare_group(population, mode, count, limit, observe, batch_size=None):
         return keys
 
 
+def remove_group(population, rotating, mode):
+    # Close only our own writers. EOF releases the child, but an exit
+    # requires its acknowledgement and a successful process wait.
+    capture = population.capture
+    capture.event('drain', begin_qpc=performance_value(performance_counter), at=tick())
+    for key in rotating:
+        population.request_exit(key, measured=True)
+        if mode == 'serial_exit':
+            population.confirm_exit(key, measured=True)
+    if mode == 'batch_exit':
+        for key in rotating:
+            population.confirm_exit(key, measured=True)
+    recovery = confirm_recovery(population.job, population.live(), rotating)
+    capture.event('recovered', **recovery, end_qpc=performance_value(performance_counter))
+    rotating.clear()
+
+
 def pipeline_boundary(population, peer, schedule, changing, rotating, offset, observe):
-    width = schedule.get('admission_rounds') or schedule['pipeline_rounds']
+    width = schedule.get('removal_rounds') or schedule.get('admission_rounds') or schedule['pipeline_rounds']
     if offset < 0 or offset % width:
         return
     capture = population.capture
@@ -805,6 +850,8 @@ def pipeline_boundary(population, peer, schedule, changing, rotating, offset, ob
         remaining = schedule['max_preparation_censuses'] - capture.preparation_censuses
         rotating.extend(prepare_group(population, mode, schedule['burst'] if changing else 0,
                                       remaining, observe, schedule.get('admission_batch_size')))
+    elif 'removal_rounds' in schedule:
+        remove_group(population, rotating, schedule['entry_order'][phase//2-1])
     else:
         capture.event('drain', at=tick())
         for key in rotating:
@@ -863,7 +910,7 @@ def world(exe, changing, trace, capture=None):
         rounds = steady['warmup_rounds']+steady['steady_rounds'] if steady else ROUNDS
         entry = steady and 'entry_rounds' in steady
         image = steady and 'image_rounds' in steady
-        pipeline = steady and ('pipeline_rounds' in steady or 'admission_rounds' in steady)
+        pipeline = steady and ('pipeline_rounds' in steady or 'admission_rounds' in steady or 'removal_rounds' in steady)
         burst = steady and 'burst_rounds' in steady
         prepared = []
         if entry and changing:
@@ -1109,7 +1156,7 @@ def supervised_attempt(args):
                         stack.callback(remove_sweep_fixture, fixture)
                         stack.enter_context(leased_file(fixture))
                         if "entry_order" in condition:
-                            flag = next(k for k in ("admission", "pipeline", "burst") if k+"_rounds" in condition)
+                            flag = next(k for k in ("removal", "admission", "pipeline", "burst") if k+"_rounds" in condition)
                             argv.extend(["--study-"+flag, str(condition[flag+"_rounds"]), str(condition["burst"]),
                                          str(condition["image_mib"]), condition["entry_order"][0],
                                          condition["first_workload"], str(fixture)])
@@ -1221,10 +1268,11 @@ def run_workload(args, ticket):
         with ExitStack() as stack:
             study = dict(startup=args.study_startup, cadence_ms=args.study_cadence_ms) if args.study_startup else None
             fixture = None
-            if args.study_admission or args.study_pipeline or args.study_burst:
-                from owned_module_benchmark import admission_schedule, pipeline_schedule, burst_schedule
-                settings = args.study_admission or args.study_pipeline or args.study_burst
-                build = admission_schedule if args.study_admission else pipeline_schedule if args.study_pipeline else burst_schedule
+            if args.study_removal or args.study_admission or args.study_pipeline or args.study_burst:
+                from owned_module_benchmark import removal_schedule, admission_schedule, pipeline_schedule, burst_schedule
+                settings, build = next((value, builder) for value, builder in (
+                    (args.study_removal, removal_schedule), (args.study_admission, admission_schedule),
+                    (args.study_pipeline, pipeline_schedule), (args.study_burst, burst_schedule)) if value)
                 width, count, mib, mode, first_workload, fixture = settings
                 study = build(int(width), args.study_cadence_ms, int(count), int(mib), mode, first_workload)
             elif args.study_image:
@@ -1273,7 +1321,16 @@ def run_workload(args, ticket):
             domain = "timeout"
         else:
             domain = "runtime" if isinstance(exc, RuntimeError) else "invalid_data"
-        print(json.dumps(dict(schema="kn.owned_module_worker_failure.v1", ticket=ticket, phase=phase, domain=domain, code=code)))
+        # Use the deepest controller call site, including a rethrown launcher
+        # failure. The plan pins its source. Never serialize exception text.
+        trace = exc.__traceback__
+        while trace:
+            frame = trace.tb_frame
+            if frame.f_globals is globals() and frame.f_code not in (native.__code__, require.__code__):
+                line = trace.tb_lineno
+            trace = trace.tb_next
+        print(json.dumps(dict(schema="kn.owned_module_worker_failure.v2", ticket=ticket, phase=phase,
+                              domain=domain, code=code, workload_controller_line=line)))
         return 3
 
 
@@ -1300,6 +1357,7 @@ if __name__ == '__main__':
     parser.add_argument('--study-recovery', nargs=4, help=argparse.SUPPRESS)
     parser.add_argument('--study-entry', nargs=4, help=argparse.SUPPRESS)
     parser.add_argument('--study-image', nargs=5, help=argparse.SUPPRESS)
+    parser.add_argument('--study-removal', nargs=6, help=argparse.SUPPRESS)
     parser.add_argument('--study-admission', nargs=6, help=argparse.SUPPRESS)
     parser.add_argument('--study-pipeline', nargs=6, help=argparse.SUPPRESS)
     parser.add_argument('--study-burst', nargs=6, help=argparse.SUPPRESS)
@@ -1312,7 +1370,8 @@ if __name__ == '__main__':
             args.campaign_worker and args.study_startup and args.study_cadence_ms):
         parser.error('startup conditions require a registered study worker')
     timed = sum(v is not None for v in (args.study_steady_rounds, args.study_recovery, args.study_entry,
-                                         args.study_image, args.study_burst, args.study_pipeline, args.study_admission))
+                                         args.study_image, args.study_burst, args.study_pipeline, args.study_admission,
+                                         args.study_removal))
     if timed:
         if args.study_startup != 'batch' or args.paired_costs or timed > 1:
             parser.error('steady runs require an unpaired batch worker')

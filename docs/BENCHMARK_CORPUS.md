@@ -1076,7 +1076,7 @@ continues to describe the state at its own cutoff.
 | Unadmitted | The original plan contains the ticket and the frozen registry has no admission |
 | Admitted | The supervisor commits the slot, its own process generation and its clock before checking the executable inputs |
 | Worker bound | Windows assigned the waiting worker to the supervisor's kill-on-close job. Its original PID and creation time are recorded before the supervisor grants it the ticket |
-| Supervisor terminal receipt | The receipt binds to the preceding transition and records the worker's OS exit, cleanup, resource accounting and any acknowledged package pin. Structured worker failures also retain their phase, error domain and available native code |
+| Supervisor terminal receipt | The receipt binds to the preceding transition and records the worker's OS exit, cleanup, resource accounting and any acknowledged package pin. Structured worker failures retain the phase, error domain and available native code. Version 2 adds the failing controller line |
 | Observed owner loss | An independent observer pinned both original processes while live, saw both handles signal and recorded their exit codes while the slot still lacked a terminal receipt |
 | Unresolved | An admission lacks both a terminal receipt and an owner-loss witness. Its process-level truth and final job costs are unknown |
 
@@ -1711,6 +1711,59 @@ withholds the comparison. The planned denominator includes failures.
   incremental. Assess the full lifetime limit separately.
 
 See the [measurements and limits](VALIDATION.md#incremental-module-admission-on-2026-12-16).
+
+## Compare serial and batched exit requests
+
+Use `--removal-rounds` to measure the gap between successful observations
+of an original process when other processes leave the job. Both waves
+[admit four at a time](#compare-whole-and-incremental-admission) while
+image comparisons continue. Each original stays in the job for both
+waves. The fixed job goes through the same phases without arrivals.
+
+Use the [x64 Release validation core](../tools/validate-kmon-core.ps1).
+Register 8, 16, 24 or 32 sequential slots. Each block of eight crosses
+12 or 24 incoming children with 4 or 32 MiB images and both removal
+orders. The second block reverses job order. Choose 16, 32 or 48
+censuses per phase at minimum spacing of 25 to 125 ms (default 100).
+Run each slot once. Keep the directory, pins and receipts private.
+
+```powershell
+$core = '.build/kmon-core/Release/kmon-core-Release.exe'
+$series = Join-Path '.build' ('module-removal-' + [guid]::NewGuid().ToString('N'))
+$plan = (python tools/owned_module_campaign.py create --directory $series --core-exe $core --attempts 16 --removal-rounds 16 --cadence-ms 25 --max-gap-ms 1000 | ConvertFrom-Json).plan_sha256
+if ($LASTEXITCODE -ne 0 -or !$plan) { throw 'No registered plan' }
+foreach ($slot in 1..16) {
+    $receipt = python tools/test-user-module-workload.py --campaign $series --plan-sha256 $plan --slot $slot --core-exe $core
+    if ($LASTEXITCODE -ne 0) { Write-Warning "Inspect slot $slot in the snapshot" }
+}
+$snapshot = Join-Path $series 'results.knruns'
+$pin = (python tools/owned_module_campaign.py snapshot --directory $series --plan-sha256 $plan --out $snapshot | ConvertFrom-Json).snapshot_sha256
+if ($LASTEXITCODE -ne 0 -or !$pin) { throw 'No frozen snapshot' }
+$lines = python tools/evaluate-corpus.py --owned-module-campaign $snapshot --sha256 $pin --plan-sha256 $plan
+if ($LASTEXITCODE -ne 0) { throw 'Replay failed' }
+$result = $lines | ConvertFrom-Json
+$result.counts | Format-List
+$result.removal_campaign.conditions | Format-Table image_mib,burst,planned,verified
+$result.removal_campaign.comparisons | Format-Table slot,withheld
+foreach ($pair in $result.removal_campaign.comparisons) {
+    if ($pair.withheld) { continue }
+    $pair.by_workload.changing | Select-Object removal_ms,drain_crossing_ms,added_tiers_equal
+}
+```
+
+For each eligible slot inspect `phase_measurements.entries` in both jobs.
+In `serial_exit` the controller waits for each exit before sending the
+next request. In `batch_exit` it sends every request before waiting.
+The reported differences subtract serial from batched. A negative
+`removal_ms` means the original roster returned sooner. A negative
+`drain_crossing_ms` for a particular original means its gap shrank.
+
+Check `removal.exit_witnesses` and `removal.membership_rechecks` for
+the [exit and recovery evidence](ARCHITECTURE.md#removing-owned-process-groups).
+Review missing comparisons and the registered lifetime limit separately.
+When a worker reports `workload_controller_line`, look up that line in
+the controller matching the plan's `controller.py` hash. The location
+alone cannot establish the cause. See the [measured trade-offs](VALIDATION.md#module-coverage-across-exit-requests-on-2026-12-16).
 
 ## Measure paired collector costs
 

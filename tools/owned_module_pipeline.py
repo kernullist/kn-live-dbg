@@ -1,5 +1,5 @@
 """Replay foreground censuses while a separate launcher prepares owned children."""
-from owned_module_benchmark import bracket, check, fields, uint
+from owned_module_benchmark import bracket, check, fields, study_condition, uint
 from owned_module_burst import Burst, difference
 from owned_module_entry import Entry, entry_gap
 from owned_module_image import intersect, sweep_report
@@ -9,8 +9,8 @@ from owned_module_recovery import phase_campaign, selection_summary
 
 class Pipeline(Burst):
     def __init__(self, events, name, manifest, collector, ready):
-        self.batched = "admission_schedule" in manifest
-        settings = manifest["admission_schedule" if self.batched else "pipeline_schedule"]
+        self.batched = "batch_censuses" in manifest
+        settings = study_condition(manifest)
         self.bind_image(manifest, collector, ready)
         self.mib = settings["image_mib"]
         order = settings["entry_order"]
@@ -24,9 +24,12 @@ class Pipeline(Burst):
         else:
             self.offsets = {"concurrent": [manifest["preparation_censuses"]], "blocking": [0]}
         extra = [self.offsets[mode][-1] for mode in order]
-        width = settings["admission_rounds" if self.batched else "pipeline_rounds"]
+        width = settings.get("removal_rounds") or settings.get("admission_rounds") or settings["pipeline_rounds"]
         schedule = dict(settings, entry_rounds=width, steady_rounds=settings["steady_rounds"]+sum(extra))
         Entry.__init__(self, events, name, schedule, preparation=extra)
+
+    def removal_events(self, mode):
+        return ["exit"]*self.size
 
     def schedule_events(self, name, schedule):
         census = ["pace", "inventory"]
@@ -44,7 +47,7 @@ class Pipeline(Burst):
                 if size:
                     self.births[start, mode] = size
                     slots.extend([start]*size)
-            expected += period + ["drain"] + ["exit"]*self.size + ["recovered"] + period
+            expected += period + ["drain"] + self.removal_events(mode) + ["recovered"] + period
             if self.size:
                 self.departures[start+self.width, "pressure_removed"] = self.size
         return expected + ["image_end"]
@@ -126,6 +129,7 @@ class Pipeline(Burst):
             check(all(len(v) == self.size for v in arrivals.values()), "incomplete preparation")
             pressure, drain = self.markers[3*wave:3*wave+2]
             handoff = self.handoffs[mode]
+            incremental = mode in ("incremental", "serial_exit", "batch_exit")
             staged, resident, incoming, simultaneous, early = [], [], [], [], []
             for row in members:
                 for reply, _ in row.get("hits", []):
@@ -143,7 +147,7 @@ class Pipeline(Burst):
                             resident.append(limits)
                     elif row["role"] == mode and reply == row["first_qualified_reply"]:
                         incoming.append(limits)
-                        if mode == "incremental" and reply <= handoff[1]:
+                        if incremental and reply <= handoff[1]:
                             early.extend(self.launch_intersections(arrivals, limits))
             launch = intersect(arrivals["ready"], slices)
             first = intersect(incoming, slices)
@@ -155,7 +159,7 @@ class Pipeline(Burst):
             result[mode] = dict(launch=launch, assignment=intersect(arrivals["attach"], slices),
                                 preparation_success=intersect(staged, slices), resident_success=after,
                                 first_success=first, launch_dispatch_intersections=during, verified=verified)
-            if mode == "incremental":
+            if incremental:
                 early_overlap = intersect(early, slices)
                 result[mode]["early_success_intersections"] = early_overlap
                 if self.size and not early_overlap["overlapping_ticks"]:
