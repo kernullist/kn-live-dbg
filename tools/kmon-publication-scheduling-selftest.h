@@ -264,6 +264,7 @@ inline bool KmonPublicationSchedulingSelfTest()
         using Cost = KmonRecordCost;
         KmonRecordTotals recorded;
         Cost item;
+        item.Boundaries.fill(0);
         for (size_t i = 0; i <= Cost::Filter; ++i) { item.End[i] = i; }
         item.End[Cost::Return] = 20;
         recorded.Add(item, 0, 20);
@@ -316,6 +317,41 @@ inline bool KmonPublicationSchedulingSelfTest()
         check(recorded.Invalid == Cost::Stages + 4 && recorded.Samples[Cost::Return] == 6 &&
             recorded.Elapsed[Cost::Write] == 2 && mcpjson::ValidateDocument(recorded.Json()),
             "reversed, incomplete or out-of-range clocks cannot add duration");
+
+        Cost timed;
+        timed.Boundaries = {10, 12, 12, 15};
+        for (size_t i = 0; i <= Cost::Filter; ++i) { timed.End[i] = 16 + i; }
+        timed.End[Cost::Return] = 24;
+        timed.Cpu = Cost::ThreadSample{7, 27, 100, 123};
+        KmonRecordTotals split, extra;
+        split.Add(timed, 8, 24);
+        timed.Cpu->After = 100;
+        extra.Add(timed, 8, 24);
+        timed.Cpu->Before.reset();
+        extra.Add(timed, 8, 24);
+        split.Merge(extra);
+        check(!split.Invalid && split.Elapsed[Cost::Prepare] == 24 &&
+            split.PrepareUs == std::array<uint64_t, Cost::Parts>{6, 6, 0, 9, 3} &&
+            split.Measured == 2 && split.Unavailable == 1 && split.ThreadTicks == 23 && split.BracketUs == 60 &&
+            mcpjson::ValidateDocument(timed.Json()) && mcpjson::ValidateDocument(split.Json()),
+            "merged wall costs partition preparation and missing CPU differs from zero");
+        for (size_t i = 0; i < Cost::WatchWrite; ++i)
+        {
+            auto incomplete = timed;
+            incomplete.Boundaries[i].reset();
+            split.Add(incomplete, 8, 24);
+            incomplete.Boundaries[i] = 17;
+            split.Add(incomplete, 8, 24);
+        }
+        timed.Cpu = Cost::ThreadSample{9, 27, 100, 123};
+        split.Add(timed, 8, 24);
+        timed.Cpu = Cost::ThreadSample{7, 23, 100, 123};
+        split.Add(timed, 8, 24);
+        timed.Cpu = Cost::ThreadSample{7, 27, 100, 99};
+        split.Add(timed, 8, 24);
+        check(split.Invalid == 11 && split.Samples[Cost::Prepare] == 3 && split.Measured == 2 &&
+            split.Unavailable == 1 && split.PrepareUs[Cost::DisplayPolicy] == 9 && split.ThreadTicks == 23,
+            "no partial timings for invalid CPU brackets or preparation order");
     }
     {
         using Tail = KmonDiagnosticTail;

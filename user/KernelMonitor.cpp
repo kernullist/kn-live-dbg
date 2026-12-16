@@ -21463,10 +21463,14 @@ void KernelMonitor::RecordEvent(KmonEvent&& event, KmonRecordCost* cost)
         // Historical events cannot borrow the identity of a reused live PID.
         event.Observation.Source = event.Observation.Source.empty() ? L"event" : event.Observation.Source;
     }
+    using Cost = KmonRecordCost;
+    if (cost) { cost->Split(Cost::Identity); }
     AppendObservationEvidence(event.Observation, &event.Evidence);
+    if (cost) { cost->Split(Cost::Evidence); }
     event.Evidence[L"event_category"] = KmonEventCategory(event.Kind);
     event.Evidence[L"maliciousness"] = L"not_established";
     event.Evidence[L"assessment_policy"] = L"evidence_v1";
+    if (cost) { cost->Split(Cost::Classification); }
     const bool quietOverlay = event.Kind == L"hook.window" &&
         KmonLooksLikeOverlayRuntimeDll(KmonBasenameLower(event.Image));
     const bool quietFile = event.Kind == L"driver.handle" &&
@@ -21484,9 +21488,8 @@ void KernelMonitor::RecordEvent(KmonEvent&& event, KmonRecordCost* cost)
     {
         event.Evidence[L"display_suppressed"] = L"true";
     }
+    if (cost) { cost->Split(Cost::DisplayPolicy); }
     NoteWatchTiWriteIfNeeded(event);
-
-    using Cost = KmonRecordCost;
     if (cost) { cost->Mark(Cost::Prepare); }
     KmonOptions options;
     {

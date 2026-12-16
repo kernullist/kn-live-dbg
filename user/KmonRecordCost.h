@@ -24,6 +24,31 @@ struct KmonRecordCost
         L"filtered", L"inactive", L"closed", L"failed", L"written"
     };
     std::array<std::optional<uint64_t>, Stages> End{};
+    // These intervals partition Prepare. WatchWrite ends at Prepare
+    // itself so neither the outer timeline nor the gap to StateLock moves.
+    enum Part : size_t { Identity, Evidence, Classification, DisplayPolicy, WatchWrite, Parts };
+    inline static constexpr const wchar_t* PartNames[Parts] = {
+        L"identity", L"observation", L"classification", L"display_policy", L"watch_write"
+    };
+    std::array<std::optional<uint64_t>, WatchWrite> Boundaries{};
+    void Split(Part part) noexcept
+    {
+        if (part < WatchWrite) { Boundaries[part] = ObservationPublicationNowUs(); }
+    }
+    const std::optional<uint64_t>& PartEnd(size_t i) const noexcept
+    {
+        return i == WatchWrite ? End[Prepare] : Boundaries[i];
+    }
+
+    // Only an owned trace samples the consumer thread. The CPU readings
+    // bracket the whole call. Their extra wall time is recorded separately.
+    struct ThreadSample
+    {
+        uint64_t StartUs = 0, FinishUs = 0;
+        std::optional<uint64_t> Before, After;
+    };
+    std::optional<ThreadSample> Cpu;
+
     Result Outcome = Filtered;
     uint64_t Sequence = 0;
     bool Printed = false, FlushOk = false;
@@ -32,7 +57,15 @@ struct KmonRecordCost
 
     bool Ordered(uint64_t begin, uint64_t end) const noexcept
     {
+        if (Cpu && (Cpu->StartUs > begin || Cpu->FinishUs < end ||
+            (Cpu->Before && Cpu->After && *Cpu->After < *Cpu->Before))) { return false; }
         uint64_t last = begin;
+        for (size_t i = 0; i < Parts; ++i)
+        {
+            const auto& point = PartEnd(i);
+            if (!point || *point < last) { return false; }
+            last = *point;
+        }
         for (size_t i = 0; i < Stages; ++i)
         {
             if (End[i])
@@ -66,10 +99,27 @@ struct KmonRecordCost
             if (!ticks.empty()) { ticks += L","; }
             ticks += mcpjson::Quote(Names[i]) + L":" + mcpjson::Quote(std::to_wstring(*End[i]));
         }
+        std::wstring parts;
+        for (size_t i = 0; i < Parts; ++i)
+        {
+            if (!PartEnd(i)) { continue; }
+            if (!parts.empty()) { parts += L","; }
+            parts += mcpjson::Quote(PartNames[i]) + L":" + mcpjson::Quote(std::to_wstring(*PartEnd(i)));
+        }
+        std::wstring counter;
+        if (Cpu)
+        {
+            const auto tick = [](const std::optional<uint64_t>& x) -> std::wstring
+            { return x ? mcpjson::Quote(std::to_wstring(*x)) : L"null"; };
+            counter = L",\"record_thread_cpu\":{\"start_us\":" + mcpjson::Quote(std::to_wstring(Cpu->StartUs)) +
+                L",\"finish_us\":" + mcpjson::Quote(std::to_wstring(Cpu->FinishUs)) +
+                L",\"before_100ns\":" + tick(Cpu->Before) + L",\"after_100ns\":" + tick(Cpu->After) + L"}";
+        }
         return L"{\"log_state\":" + mcpjson::Quote(Outcomes[Outcome]) +
             L",\"event_sequence\":" + mcpjson::Quote(std::to_wstring(Sequence)) +
             L",\"print_queued\":" + (Printed ? L"true" : L"false") +
             L",\"flush_succeeded\":" + (End[Flush] ? (FlushOk ? L"true" : L"false") : L"null") +
+            L",\"prepare_ends_us\":{" + parts + L"}" + counter +
             L",\"record_stage_ends_us\":{" + ticks + L"}}";
     }
 };
@@ -79,6 +129,8 @@ struct KmonRecordTotals
     using Cost = KmonRecordCost;
     std::array<uint64_t, Cost::Stages> Samples{}, Elapsed{};
     std::array<uint64_t, Cost::Results> Outcomes{};
+    std::array<uint64_t, Cost::Parts> PrepareUs{};
+    uint64_t Measured = 0, Unavailable = 0, ThreadTicks = 0, BracketUs = 0;
     uint64_t Invalid = 0, Printed = 0, Flushed = 0;
 
     void Add(const Cost& c, uint64_t begin, uint64_t end)
@@ -87,6 +139,23 @@ struct KmonRecordTotals
         ++Outcomes[c.Outcome];
         Printed += c.Printed;
         Flushed += c.FlushOk;
+        if (c.Cpu)
+        {
+            BracketUs += c.Cpu->FinishUs - c.Cpu->StartUs;
+            if (c.Cpu->Before && c.Cpu->After)
+            {
+                ++Measured;
+                ThreadTicks += *c.Cpu->After - *c.Cpu->Before;
+            }
+            else { ++Unavailable; }
+        }
+        uint64_t prior = begin;
+        for (size_t i = 0; i < Cost::Parts; ++i)
+        {
+            const auto point = *c.PartEnd(i);
+            PrepareUs[i] += point - prior;
+            prior = point;
+        }
         uint64_t last = begin;
         for (size_t i = 0; i < Cost::Stages; ++i)
         {
@@ -102,6 +171,11 @@ struct KmonRecordTotals
         Invalid += other.Invalid;
         Printed += other.Printed;
         Flushed += other.Flushed;
+        Measured += other.Measured;
+        Unavailable += other.Unavailable;
+        ThreadTicks += other.ThreadTicks;
+        BracketUs += other.BracketUs;
+        for (size_t i = 0; i < Cost::Parts; ++i) { PrepareUs[i] += other.PrepareUs[i]; }
         for (size_t i = 0; i < Cost::Results; ++i) { Outcomes[i] += other.Outcomes[i]; }
         for (size_t i = 0; i < Cost::Stages; ++i)
         {
@@ -113,12 +187,21 @@ struct KmonRecordTotals
     std::wstring Json() const
     {
         const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
-        std::wstring result = L"{\"schema\":\"kn.record_cost.v1\",\"invalid_timelines\":" + n(Invalid) +
+        std::wstring result = L"{\"schema\":\"kn.record_cost.v2\",\"invalid_timelines\":" + n(Invalid) +
             L",\"print_queued\":" + n(Printed) + L",\"flush_succeeded\":" + n(Flushed) + L",\"log_states\":{";
         for (size_t i = 0; i < Cost::Results; ++i)
         {
             if (i) { result += L","; }
             result += mcpjson::Quote(Cost::Outcomes[i]) + L":" + n(Outcomes[i]);
+        }
+        result += L"},\"record_cpu_samples\":{\"measured\":" + n(Measured) +
+            L",\"unavailable\":" + n(Unavailable) + L",\"elapsed_100ns\":" + n(ThreadTicks) +
+            L",\"bracket_us\":" + n(BracketUs) + L"},\"prepare_parts\":{";
+        for (size_t i = 0; i < Cost::Parts; ++i)
+        {
+            if (i) { result += L","; }
+            result += mcpjson::Quote(Cost::PartNames[i]) + L":{\"samples\":" + n(Samples[Cost::Prepare]) +
+                L",\"elapsed_us\":" + n(PrepareUs[i]) + L"}";
         }
         result += L"},\"record_stages\":{";
         for (size_t i = 0; i < Cost::Stages; ++i)

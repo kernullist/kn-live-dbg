@@ -24,6 +24,19 @@
 
 namespace
 {
+    // Only requested by a private drain trace. Query both endpoints on
+    // this consumer thread and preserve a failed reading as missing.
+    std::optional<uint64_t> RecordThreadTicks() noexcept
+    {
+        FILETIME created{}, exited{}, kernel{}, user{};
+        if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) { return {}; }
+        const auto ticks = [](const FILETIME& t)
+        {
+            return (static_cast<uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+        };
+        return ticks(kernel) + ticks(user);
+    }
+
     constexpr size_t EvidenceReceiptBudget = 8 * 1024 * 1024;
 
     std::wstring ImageReadArchiveJson(const std::wstring& originalPayload, const ExecutableSweepReference* reference,
@@ -2349,9 +2362,20 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
             batch.Reason = KmonDiagnosticBatch::Exit::Empty;
             break;
         }
+        if (trace)
+        {
+            auto& sample = removal.Cost.Cpu.emplace();
+            sample.StartUs = ObservationPublicationNowUs();
+            sample.Before = RecordThreadTicks();
+        }
         removal.Begin = ObservationPublicationNowUs();
         RecordEvent(std::move(pending), &removal.Cost);
         removal.End = ObservationPublicationNowUs();
+        if (trace)
+        {
+            removal.Cost.Cpu->After = RecordThreadTicks();
+            removal.Cost.Cpu->FinishUs = ObservationPublicationNowUs();
+        }
         removal.Cost.End[KmonRecordCost::Return] = removal.End;
         batch.Add(removal, trace != nullptr);
     }

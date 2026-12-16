@@ -53,6 +53,26 @@ def sample():
 
 
 def controls(oracle):
+    # A partial first record, a gap, a clipped second record and an
+    # endpoint tie. Thread query time outside RecordEvent stays outside.
+    def event(base):
+        return dict(record_begin_us=str(base), record_end_us=str(base + 18),
+                    record_cost=dict(prepare_ends_us=dict(identity=str(base + 2), observation=str(base + 6),
+                                                          classification=str(base + 6), display_policy=str(base + 8),
+                                                          watch_write=str(base + 11))))
+
+    source = dict(drain_batches=[dict(removals=[event(10)]), dict(removals=[event(40)])])
+    windows = [(12, 22), (25, 44), (58, 60)]
+    expected = dict(identity=[0, 2, 0], observation=[4, 2, 0], classification=[0, 0, 0],
+                    display_policy=[2, 0, 0], watch_write=[3, 0, 0], after_prepare=[1, 3, 0])
+    overlap = M["wait_during_record"]
+    actual = overlap(oracle, source, windows, {"recording": dist([10, 7, 0])})
+    oracle.check(actual == {k: dist(v) for k, v in expected.items()}, "clip each wait at every record stage")
+    reject(oracle, lambda: overlap(Oracle(), source, windows, {"recording": dist([10, 6, 1])}),
+           "the same sum hides a different distribution of waits")
+    oracle.check(all(not d["samples"] for d in overlap(oracle, source, [], {"recording": dist([])}).values()),
+                 "no waits give empty distributions")
+
     trial = sample()
     calls, spans, groups = M["consumer"](oracle, trial, False)
     oracle.check(groups["normal"]["caller"] == dist([1, 2]) and

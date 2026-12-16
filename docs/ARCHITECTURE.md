@@ -9092,7 +9092,7 @@ include counts and the unobserved portions of the workload.
 The queue consumer times each call to `RecordEvent` with the same
 `collector_steady_us` clock as the drain. Each normal and shutdown group
 in `kn.diagnostic_drain.v1` adds a bounded `record_cost` summary
-(`kn.record_cost.v1`). Other callers of `RecordEvent` do not contribute.
+(`kn.record_cost.v2`). Other callers of `RecordEvent` do not contribute.
 Only the private [self-tests](COMMAND_REFERENCE.md#measure-event-recording)
 retain individual stage endpoints.
 
@@ -9112,6 +9112,32 @@ a separate count and contribute no stage duration.
 | `encode`, `log_lock`, `log_open` | Build and encode one JSON line, acquire the log lock, check or open the file and rotate if needed |
 | `write`, `flush`, `log_return` | File write, any scheduled flush, accounting and return from the logging call |
 | `output`, `return` | Optional print queue attempt and remaining work through return to the consumer |
+
+Within `prepare`, the collector measures five consecutive parts. These
+are subdivisions of the existing interval. Adding them to the outer
+stages would count preparation twice.
+
+| Part | Ends after |
+| --- | --- |
+| `identity` | Filling absent timestamps and event identity |
+| `observation` | Adding observation evidence while keeping producer values |
+| `classification` | Assigning the event category and assessment fields |
+| `display_policy` | Deciding whether to suppress display |
+| `watch_write` | Updating write tracking for watched processes, when applicable |
+
+Each valid call contributes all five samples, including a zero if the
+clock did not advance. The final point is the original `prepare` endpoint.
+The `prepare_parts` totals cover normal and shutdown work separately.
+
+When a private trace is requested, the same consumer reads its own
+kernel and user CPU counters before and after `RecordEvent`. The trace
+stores the two sums in 100 ns units. The wall interval from before the
+first query through the second includes the recording call. Neither
+query belongs to the five parts. The production path skips these
+queries. A failed reading leaves the pair unavailable. A measured zero
+means the reported sum did not advance. The counter can advance in
+coarse steps, so a single delta cannot assign CPU time to a particular
+part or establish how long the thread waited for a resource.
 
 Lock intervals include surrounding work and time off CPU. The output
 interval ends at the queue, before any terminal rendering. A long event

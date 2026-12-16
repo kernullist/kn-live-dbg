@@ -379,6 +379,23 @@ def native(oracle, path):
         saved = ledger.pop("blocking_waits")
         reject(oracle, lambda: M["analyze"](data), "missing final wait summary")
         ledger["blocking_waits"] = saved
+    if "record_preparation" in report:
+        phases = report["record_preparation"]
+        oracle.check(set(phases) == {"normal", "shutdown"} and
+                     sum(v["prepare_part_metrics"]["identity"]["samples"] for v in phases.values()) == 2069,
+                     "every recorded event has one preparation stage sequence")
+        raw = [r for b in t["drain_batches"] for r in b["removals"]]
+        parts = report["wait_during_record"]
+        windows = [(a, int(c["resumed_us"])) for a, c in M["writer_waits"](t)]
+        for name, start, end in [("observation", "identity", "observation"),
+                                 ("after_prepare", "watch_write", None)]:
+            spans = [(int(r["record_cost"]["prepare_ends_us"][start]),
+                      int(r["record_cost"]["prepare_ends_us"][end] if end else r["record_end_us"])) for r in raw]
+            expected = [sum(max(0, min(b, d) - max(a, c)) for c, d in spans) for a, b in windows]
+            oracle.check(M["dist"](expected) == parts[name], "independent writer overlap with " + name)
+        mutations(oracle, lambda: M["analyze"](data), [
+            (raw[0]["record_cost"], "prepare_ends_us", {}), (raw[-1]["record_cost"], "record_thread_cpu", {}),
+            (t["drain_summary"]["normal"]["record_cost"], "record_cpu_samples", {})])
     # Classify callbacks by containment in the publication clock. Do not
     # use the scheduler or the reported after_turn/deadline to assign them.
     def within(at):

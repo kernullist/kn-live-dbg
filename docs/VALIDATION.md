@@ -14025,6 +14025,91 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Event preparation on 2026-12-16
+
+**The earlier 862.158 ms preparation interval did not recur.** The
+longest preparation took 94.470 ms on the previous build and 11.424 ms
+on the current one. Adding observation evidence accounted for
+11.421 ms of the 11.424 ms interval. The writer was not waiting during this event.
+These new endpoints cannot explain the [earlier delay](#page-writer-pressure-on-2026-12-16).
+
+We ran eight pairs of the same [pressure workload](COMMAND_REFERENCE.md#check-page-writer-wakeups)
+on one AMD64 Windows build 28000 host. The x64 Release executables had
+SHA-256 prefixes `4fc8ac5d8b60` and `d73537f232db`. We alternated
+which ran first in each pair and ran the processes one at a time.
+Both used file and writer notices. Each mixed run reopened 1,024 pages,
+replayed four images and removed 2,069 diagnostic events without drops.
+The inputs were synthetic and the files belonged to the test. No
+driver was loaded. Each build recorded 16,552 events and 31 writer waits.
+
+The table pools samples by build and uses nearest ranks. Image timing
+excludes the initial read. Event timing includes the final drain.
+
+| Interval in ms | Build | Samples | P50 | P95 | P99 | Max |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Prepare | Previous | 16552 | 0.004 | 0.009 | 0.072 | 94.470 |
+| Prepare | Current | 16552 | 0.004 | 0.008 | 0.045 | 11.424 |
+| Whole recording call | Previous | 16552 | 0.007 | 0.043 | 0.205 | 327.459 |
+| Whole recording call | Current | 16552 | 0.007 | 0.038 | 0.111 | 149.045 |
+| Writer wait | Previous | 31 | 30.882 | 125.056 | 198.500 | 198.500 |
+| Writer wait | Current | 31 | 28.829 | 134.872 | 172.907 | 172.907 |
+| Page return to first image read | Previous | 24 | 354.743 | 925.243 | 1604.187 | 1604.187 |
+| Page return to first image read | Current | 24 | 474.810 | 1131.893 | 1164.988 | 1164.988 |
+| Ordinary poll to next ordinary poll | Previous | 78 | 263.007 | 494.946 | 656.554 | 656.554 |
+| Ordinary poll to next ordinary poll | Current | 72 | 264.832 | 431.670 | 777.323 | 777.323 |
+
+The first five rows below partition the current build's 181.137 ms of
+preparation. The last row covers the rest of the calls. Writer overlap
+counts only time inside both a resolved wait and the indicated interval.
+
+| Recording interval | Total ms | P99 ms | Max ms | Writer overlap ms |
+| --- | ---: | ---: | ---: | ---: |
+| identity | 0.665 | 0.001 | 0.088 | 0.289 |
+| observation | 162.823 | 0.042 | 11.421 | 38.047 |
+| classification | 14.223 | 0.002 | 3.149 | 4.514 |
+| display_policy | 1.999 | 0.001 | 1.189 | 0.344 |
+| watch_write | 1.427 | 0.001 | 0.883 | 0.296 |
+| after_prepare | 491.268 | 0.063 | 149.042 | 65.118 |
+
+All three current recording calls longer than 25 ms spent the most time
+in `ring_store`. The longest spent 149.041 of 149.045 ms there. This
+interval covers sequence assignment, possible eviction, insertion and
+lock release. It excludes acquiring the ring lock. On the previous
+build, seven of eleven such calls spent the most time in `ring_store`
+and four in preparation.
+
+The current trace bracketed every call with two consumer CPU readings.
+All pairs were available. The reported sum was unchanged in 16,536
+pairs, including the longest preparation and longest call. The counters
+advanced by 250 ms in total. The brackets covered 698.959 ms, including
+672.405 ms in recording calls and 26.554 ms outside them. These
+[coarse readings](ARCHITECTURE.md#recording-a-diagnostic-event) cannot
+separate CPU work, blocking and scheduling delays within a single call.
+
+**The writer waited longer in five pairs.** Total wait rose from
+1,285.573 to 1,665.142 ms. Overlap with preparation fell from 62.911 to
+43.490 ms and overlap with whole recording calls fell from 170.891 to
+108.608 ms. Only 9.517 ms of current writer wait overlapped the time
+inside the CPU brackets but outside the calls.
+
+Overlap with analysis condition waits rose from 871.757 to 1,191.433 ms.
+In the current runs, 795.290 ms overlapped waits for the due time,
+272.509 ms overlapped waits for a notice and 123.634 ms overlapped
+waits for the end of the interval after an extra turn. Those figures
+include time past the requested deadlines. The worker made 105 ordinary
+or extra drain calls on the previous build and 94 on the current build.
+The number of events left for the final drain rose from 845 to 1,816,
+with more in seven pairs. These observations do not isolate the cost
+of the instrumentation from variation in work arrival and scheduling.
+
+All 16 private inputs passed 2,053,734 replay checks. Separate calculations
+from the raw clocks verified call boundaries, per-part totals, overlaps,
+CPU readings and the two tables. [Recording tests](COMMAND_REFERENCE.md#measure-event-recording)
+also preserved saved event bytes and log outcomes across 12 cases.
+The new reader reproduced the earlier reports for 64 mixed inputs.
+Longer runs, logging under mixed load, live collection and other hosts
+remain open.
+
 ## Page writer pressure on 2026-12-16
 
 **The page writer spent less time waiting in seven of eight pairs.**

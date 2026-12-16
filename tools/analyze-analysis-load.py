@@ -890,6 +890,10 @@ def analyze(data):
         rows = preparation(oracle, trial, mode)
         extra = {"bootstrap": rows[0], "preparation_waves": rows[1:]}
         ready_ticks = [u(w["eligible_us"]) for w in trial["preparation_waves"][1:]]
+    if "wait_during_record" in mixed:
+        detail = {p: {k: mixed[p][k] for k in ("prepare_part_metrics", "record_cpu_samples", "longest_prepare")}
+                  for p in ("normal", "shutdown")}
+        extra.update(record_preparation=detail, wait_during_record=mixed["wait_during_record"])
     result = replay(oracle, trial, rotation, ready_ticks, mode if idle else None)
     return dict(schema=schema, mode=mode, checks=oracle.checks + prior["checks"], **extra,
                 events_popped=mixed["events_popped"], diagnostic_drops=mixed["diagnostic_drops"],

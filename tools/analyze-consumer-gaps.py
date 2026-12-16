@@ -220,6 +220,28 @@ def outside(oracle, windows, loops, spans, prior):
     return {k: distribution(v) for k, v in parts.items()}
 
 
+def wait_during_record(oracle, trial, windows, prior):
+    """Split only the portion of each writer wait inside RecordEvent."""
+    spans = {key: [] for key in (*RECORD["PARTS"], "after_prepare")}
+    calls = []
+    for b in trial["drain_batches"]:
+        for row in b["removals"]:
+            start, finish = unsigned(row["record_begin_us"]), unsigned(row["record_end_us"])
+            calls.append((start, finish))
+            ends = row["record_cost"]["prepare_ends_us"]
+            for key in RECORD["PARTS"]:
+                end = unsigned(ends[key])
+                spans[key].append((start, end))
+                start = end
+            spans["after_prepare"].append((start, finish))
+    covered = LOAD["covered"]
+    columns = {key: covered(windows, items) for key, items in spans.items()}
+    expected = covered(windows, calls)
+    oracle.check([sum(parts) for parts in zip(*columns.values())] == expected and
+                 distribution(expected) == prior["recording"], "writer overlap conserved at every record boundary")
+    return {key: distribution(v) for key, v in columns.items()}
+
+
 def analyze(data, *, image_mode=None, analysis_budgets=None):
     result = RECORD["analyze"](data, analysis_budgets=analysis_budgets)
     oracle = CHECK["Oracle"]()
@@ -242,6 +264,8 @@ def analyze(data, *, image_mode=None, analysis_budgets=None):
                 windows.append((unsigned(r["first_wait_us"]), unsigned(r["consumer_wait"]["resumed_us"])))
         loops = [(b["start"], b["end"]) for b in calls]
         parts = outside(oracle, windows, loops, {**spans, **actions}, report["wait_decomposition"])
+        if "prepare_part_metrics" in report["normal"]:
+            report["wait_during_record"] = wait_during_record(oracle, trial, windows, report["wait_decomposition"])
         report.update(wait_outside_stages=parts, observation_delays=delays,
                       caller_metrics={k: distribution(b - a for a, b in v) for k, v in actions.items()})
     result.update(schema="kn.consumer_gap_analysis.v1", checks=result["checks"] + oracle.checks)

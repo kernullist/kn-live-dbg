@@ -1884,6 +1884,24 @@ distribution gives sample count, total, maximum and nearest-rank
 percentiles in microseconds. Missing intervals have zero samples and
 null percentiles. See [recording boundaries](ARCHITECTURE.md#recording-a-diagnostic-event).
 
+With `kn.record_cost.v2`, inspect `prepare_part_metrics` and
+`longest_prepare` in each phase. The latter identifies the first
+longest preparation by removal number. It gives the duration of each
+part, the whole call, the time including both CPU queries and the
+counter change for that call. An empty phase has no longest event.
+`record_cpu_samples` distinguishes unavailable pairs from measured
+pairs with no change. Multiply `elapsed_100ns` by 0.1 to express the
+sum in microseconds.
+
+For the [mixed writer workload](#check-page-writer-wakeups), read
+`record_preparation` in the load report. Both the load report and
+[consumer gap report](#replay-time-between-drains) include
+`wait_during_record` for worker trials. It measures the overlap of
+each resolved writer wait with each part and with the rest of the
+recording call. A wait spanning two calls can include both. See the
+[paired results](VALIDATION.md#event-preparation-on-2026-12-16).
+Version 1 record costs replay without this detail.
+
 `--exe` runs just `record-events` and hashes the executable. Both input
 modes hash the raw recording. A successful analysis exits 0. Adding
 `--require-complete` returns 3 with the report if page receipts are

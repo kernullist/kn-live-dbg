@@ -61,17 +61,95 @@ def stages(oracle, row):
     return elapsed
 
 
+PARTS = ("identity", "observation", "classification", "display_policy", "watch_write")
+
+
+def detailed(trial):
+    summaries = [trial["drain_summary"][phase]["record_cost"] for phase in ("normal", "shutdown")]
+    versions = {s["schema"] for s in summaries}
+    if versions == {"kn.record_cost.v2"}:
+        return True
+    if versions != {"kn.record_cost.v1"} or any("prepare_parts" in s or "record_cpu_samples" in s for s in summaries):
+        raise ValueError("inconsistent record cost schemas")
+    return False
+
+
+def preparation(oracle, row, limit, last_tick):
+    cost = row["record_cost"]
+    ends = cost["prepare_ends_us"]
+    cpu = cost["record_thread_cpu"]
+    check = oracle.check
+    check(isinstance(ends, dict) and set(ends) == set(PARTS) and isinstance(cpu, dict) and
+          set(cpu) == {"start_us", "finish_us", "before_100ns", "after_100ns"},
+          "complete preparation and consumer thread sample")
+    cursor = unsigned(row["record_begin_us"])
+    entry, exit_us = unsigned(cpu["start_us"]), unsigned(cpu["finish_us"])
+    check(unsigned(row["removed_us"]) <= entry <= cursor <= unsigned(row["record_end_us"]) <= exit_us <= limit,
+          "CPU readings bracket only one recording within the drain")
+    before, after = (None if cpu[k] is None else unsigned(cpu[k]) for k in ("before_100ns", "after_100ns"))
+    for tick in (before, after):
+        if tick is not None:
+            check(tick >= last_tick, "consumer CPU readings stay ordered across drain calls")
+            last_tick = tick
+    delta = after - before if before is not None and after is not None else None
+    parts = {}
+    for key in PARTS:
+        end = unsigned(ends[key])
+        check(end >= cursor, "preparation boundaries cannot move backwards")
+        parts[key] = end - cursor
+        cursor = end
+    check(ends["watch_write"] == cost["record_stage_ends_us"]["prepare"],
+          "preparation ends at the outer endpoint")
+    return parts, delta, exit_us - entry, last_tick
+
+
+def preparation_metrics(oracle, calls, summary, total, last_tick=0):
+    durations = {key: [] for key in PARTS}
+    ticks, brackets = [], []
+    longest = None
+    for batch in calls:
+        rows = batch["removals"]
+        for i, row in enumerate(rows):
+            limit = unsigned(rows[i + 1]["removed_us"] if i + 1 < len(rows) else batch["drain_end_us"])
+            parts, cpu, wall, last_tick = preparation(oracle, row, limit, last_tick)
+            for key, us in parts.items():
+                durations[key].append(us)
+            if cpu is not None:
+                ticks.append(cpu)
+            brackets.append(wall)
+            elapsed = sum(parts.values())
+            if longest is None or elapsed > longest["prepare_us"]:
+                longest = dict(pop=unsigned(row["pop_number"]), prepare_us=elapsed, parts_us=parts,
+                               record_us=unsigned(row["record_end_us"]) - unsigned(row["record_begin_us"]),
+                               bracket_us=wall, thread_100ns=cpu)
+    expected = {k: dict(samples=str(len(v)), elapsed_us=str(sum(v))) for k, v in durations.items()}
+    oracle.check(summary["prepare_parts"] == expected and sum(map(sum, durations.values())) == total,
+                 "preparation parts exactly partition each phase")
+    totals = dict(measured=len(ticks), unavailable=len(brackets) - len(ticks), elapsed_100ns=sum(ticks),
+                  bracket_us=sum(brackets))
+    oracle.check(summary["record_cpu_samples"] == {k: str(v) for k, v in totals.items()},
+                 "missing CPU readings excluded from measured totals")
+    return dict(prepare_part_metrics={k: distribution(v) for k, v in durations.items()},
+                record_cpu_samples=dict(**totals, zero_delta=ticks.count(0)),
+                longest_prepare=longest), last_tick
+
+
 def recording(oracle, trial, fixture):
+    split = detailed(trial)
     # Periodic status and captured-region records can take intervening
     # ring slots. Only the private, prefilled queue has contiguous slots.
     previous = 0
     for batch in trial["drain_batches"]:
         for row in batch["removals"]:
+            if not split and ("prepare_ends_us" in row["record_cost"] or "record_thread_cpu" in row["record_cost"]):
+                raise ValueError("detail requires record cost v2")
             sequence = unsigned(row["record_cost"]["event_sequence"])
             if sequence:
                 oracle.check(sequence > previous, "consumer ring sequences increase across batches")
                 previous = sequence
     results = {}
+    # One owned consumer issues all calls, including the final drain.
+    last_tick = 0
     for phase in ("normal", "shutdown"):
         calls = [b for b in trial["drain_batches"] if b["shutdown"] == (phase == "shutdown")]
         rows = [r for b in calls for r in b["removals"]]
@@ -95,7 +173,7 @@ def recording(oracle, trial, fixture):
             lengths.append(sum(costs.values()))
         group = trial["drain_summary"][phase]
         summary = group["record_cost"]
-        oracle.check(summary["schema"] == "kn.record_cost.v1" and unsigned(summary["invalid_timelines"]) == 0 and
+        oracle.check(unsigned(summary["invalid_timelines"]) == 0 and
                      unsigned(group["events_popped"]) == len(rows) and
                      unsigned(group["record_elapsed_us"]) == sum(lengths) and
                      unsigned(summary["print_queued"]) == printed and unsigned(summary["flush_succeeded"]) == flushed and
@@ -110,6 +188,9 @@ def recording(oracle, trial, fixture):
                               record_time=distribution(lengths), ten_ms_calls=len(timed),
                               over_ten_ms=sum(t > 10000 for t in timed),
                               long_records=sum(t > 10000 for t in lengths))
+        if split:
+            values, last_tick = preparation_metrics(oracle, calls, summary, sum(metrics["prepare"]), last_tick)
+            results[phase].update(values)
     return results
 
 
@@ -224,6 +305,8 @@ def analyze(data, *, analysis_budgets=None):
         result = DRAIN["analyze"](data, analysis_budgets=analysis_budgets)
         trials = data["runs" if data["schema"] == "kn.publication_load_test.v1" else "trials"]
     oracle.check(len(trials) == len(result["trials"]), "every workload contributes one report")
+    if len({detailed(trial) for trial in trials}) != 1:
+        raise ValueError("one record format per executable run")
     for trial, out in zip(trials, result["trials"]):
         out.update(recording(oracle, trial, fixture))
     result.update(schema="kn.record_events_analysis.v1", checks=result["checks"] + oracle.checks)

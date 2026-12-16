@@ -23,7 +23,72 @@ def reject(oracle, fn, message):
         raise AssertionError(f"accepted {message}")
 
 
+def preparation_controls(oracle):
+    # Four event calls. A missing counter on either side differs from a
+    # measured zero, and the clock is allowed to advance in coarse ticks.
+    def record(i, before, after):
+        a = 20 * i
+        cpu = dict(start_us=str(a + 1), finish_us=str(a + 19),
+                   before_100ns=before, after_100ns=after)
+        parts = dict(identity=str(a + 5), observation=str(a + 8), classification=str(a + 8),
+                     display_policy=str(a + 9), watch_write=str(a + 12))
+        cost = dict(record_thread_cpu=cpu, prepare_ends_us=parts, record_stage_ends_us={"prepare": str(a + 12)})
+        return dict(removed_us=str(a), record_begin_us=str(a + 3), record_end_us=str(a + 17),
+                    record_cost=cost, pop_number=str(i + 1))
+
+    rows = [record(0, "0", "0"), record(1, "1", "200"), record(2, None, "202"), record(3, "204", None)]
+    calls = [dict(removals=rows, drain_end_us="79")]
+    expected = dict(identity=2, observation=3, classification=0, display_policy=1, watch_write=3)
+    parts = {k: dict(samples="4", elapsed_us=str(v * 4)) for k, v in expected.items()}
+    counters = dict(measured="2", unavailable="2", elapsed_100ns="199", bracket_us="72")
+    summary = dict(prepare_parts=parts, record_cpu_samples=counters)
+
+    def verify():
+        return M["preparation_metrics"](Oracle(), calls, summary, 36)[0]
+
+    result = verify()
+    oracle.check(result["record_cpu_samples"] == dict(measured=2, unavailable=2, elapsed_100ns=199,
+                                                      bracket_us=72, zero_delta=1) and
+                 result["longest_prepare"] == dict(pop=1, prepare_us=9, parts_us=expected, record_us=14,
+                                                   bracket_us=18, thread_100ns=0),
+                 "missing, equal, and nonzero thread readings with first longest tie")
+    oracle.check(result["prepare_part_metrics"] == {k: M["distribution"]([v] * 4) for k, v in expected.items()},
+                 "independently partitioned preparation with an instantaneous component")
+    detail = rows[1]["record_cost"]
+    ends, cpu = detail["prepare_ends_us"], detail["record_thread_cpu"]
+    for obj in (ends, cpu, parts, counters):
+        for key in list(obj):
+            original = obj.pop(key)
+            reject(oracle, verify, "missing " + key)
+            obj[key] = original
+        obj["invented"] = "0"
+        reject(oracle, verify, "extra nested field")
+        del obj["invented"]
+    for obj, key, bad in ((cpu, "start_us", "19"), (cpu, "start_us", "24"), (cpu, "finish_us", "36"),
+                          (cpu, "finish_us", "41"), (cpu, "after_100ns", "0"), (cpu, "before_100ns", 1),
+                          (cpu, "after_100ns", None), (ends, "identity", "22"), (ends, "observation", "24"),
+                          (ends, "watch_write", "33"), (counters, "elapsed_100ns", "0"),
+                          (parts["identity"], "samples", "1"), (parts["observation"], "elapsed_us", "13")):
+        original, obj[key] = obj[key], bad
+        reject(oracle, verify, "invalid " + key)
+        obj[key] = original
+    # Keep all deltas and summaries identical while moving one bracket
+    # across the next removal, or moving the CPU clock backwards.
+    cpu.update(start_us="23", finish_us="41")
+    reject(oracle, verify, "measurement runs into an adjacent record")
+    cpu.update(start_us="21", finish_us="39")
+    rows[2]["record_cost"]["record_thread_cpu"]["after_100ns"] = "199"
+    reject(oracle, verify, "a partial counter still follows the preceding sample")
+    calls[:] = [dict(removals=rows[:2], drain_end_us="39"), dict(removals=rows[2:], drain_end_us="79")]
+    reject(oracle, verify, "a new drain cannot reset the same thread's CPU clock")
+    rows[2]["record_cost"]["record_thread_cpu"]["after_100ns"] = "202"
+    reject(oracle, lambda: M["preparation_metrics"](Oracle(), calls, summary, 36, 1),
+           "the last reading of the previous phase bounds the first shutdown reading")
+    oracle.check(verify() == result, "all original values restored")
+
+
 def controls(oracle):
+    preparation_controls(oracle)
     keys = M["STAGES"]
     prefix = list(keys[:6])
     base = prefix + ["ring_lock", "ring_store"]
@@ -101,6 +166,35 @@ def replay(oracle, path):
         oracle.check(sum(times) == sum(out[p]["record_time"]["sum_us"] for p in ("normal", "shutdown")),
                      "raw record time reconciles across phases")
         first = rows[0]
+        if M["detailed"](trial):
+            for phase in ("normal", "shutdown"):
+                selected = [r for b in trial["drain_batches"] if b["shutdown"] == (phase == "shutdown")
+                            for r in b["removals"]]
+                view = out[phase]
+                parts = view["prepare_part_metrics"]
+                totals = view["record_cpu_samples"]
+                oracle.check(sum(v["sum_us"] for v in parts.values()) == view["record_stage_metrics"]["prepare"]["sum_us"]
+                             and totals["measured"] + totals["unavailable"] == len(selected)
+                             and totals["bracket_us"] >= view["record_time"]["sum_us"], "all native costs accounted for")
+                longest = view["longest_prepare"]
+                if not selected:
+                    oracle.check(longest is None, "no call in this phase")
+                    continue
+
+                def span(r):
+                    return int(r["record_cost"]["record_stage_ends_us"]["prepare"]) - int(r["record_begin_us"])
+
+                row = max(selected, key=span)
+                oracle.check(int(row["pop_number"]) == longest["pop"] and span(row) == longest["prepare_us"],
+                             "longest preparation comes from the right phase")
+            summary = trial["drain_summary"]["normal"]["record_cost"]
+            for obj, key, bad in ((first["record_cost"], "prepare_ends_us", {}),
+                                  (first["record_cost"], "record_thread_cpu", {}),
+                                  (summary, "schema", "kn.record_cost.v1"), (summary, "prepare_parts", {}),
+                                  (summary, "record_cpu_samples", {})):
+                original, obj[key] = obj[key], bad
+                reject(oracle, lambda: M["recording"](Oracle(), trial, fixture), "malformed " + key)
+                obj[key] = original
         for obj, key, bad in ((first, "pop_number", "2"), (first, "record_cost", {}),
                               (first["record_cost"], "event_sequence", "1" if trial["name"] == "filtered" else "0"),
                               (first["record_cost"]["record_stage_ends_us"], "return", "0"),
