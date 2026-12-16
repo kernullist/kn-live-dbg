@@ -658,10 +658,14 @@ bool KmonImageReadIntegrationSelfTest()
         for (unsigned i = 0; i < 9; ++i) { pressure.QueueImageReadSet(set, identity, L"synthetic", Base, &retained.Reference); }
         check(pressure.ImageReadsQueued.load() == 2 && pressure.ImageReadsDropped.load() == 7 &&
             pressure.CapturedImageReadSets.Size() == 2, "queue-pressure-counts-rejected-original-set");
-        KmonImageTestAccess::Scan(pressure, reference.wstring(), Base, identity, {}, 16, &routing);
+        check(!pressure.ImageRetention.RoutineSlotAvailable(), "routine-slots-held-before-rejected-scan");
+        const auto pressured = KmonImageTestAccess::Scan(pressure, reference.wstring(), Base, identity, {}, 16, &routing);
+        check(pressured == CodeOwnership::OwnedVerified && pressure.ImageReadsQueued.load() == 2,
+            "verified-comparison-can-lose-recording-under-pressure");
         check(pressure.ImageSweepsStarted.load() == 1 && pressure.ImageSweepTerminalsObserved.load() == 1 &&
             pressure.ImageReadsDropped.load() == 8, "entirely-dropped-sweep-remains-in-session-denominators");
         pressure.WriterStopping.store(true); pressure.CaptureWriterLoop();
+        check(pressure.ImageRetention.RoutineSlotAvailable(), "routine-capacity-released-by-writer");
         check(pressure.ImageReadsWritten.load() == 2 && pressure.ImageReadsFailed.load() == 0 &&
             pressure.CapturedImageReadSets.Size() == 0, "shutdown-drains-full-image-read-queue");
         check(pressure.ImageReferenceBlobsCreated.load() == 1 && pressure.ImageReferenceBlobsReused.load() == 1 &&
@@ -2065,6 +2069,47 @@ struct AnalysisLoadTurn
     }
 };
 
+// Only the single consumer in the fixed fixture reads these clocks.
+struct PreparationWave
+{
+    ImageReferencePreparation::Delivery Metadata, Content;
+    uint64_t EligibleUs = 0, CompareStartUs = 0, CompareEndUs = 0;
+    struct Slot { uint64_t Begin, End; bool Available; };
+    std::vector<Slot> SlotChecks;
+
+    bool Offer(const ImageRetentionPolicy& policy)
+    {
+        const auto begin = ObservationPublicationNowUs();
+        const bool available = policy.RoutineSlotAvailable();
+        const auto end = ObservationPublicationNowUs();
+        SlotChecks.push_back({begin, end, available});
+        if (available) { EligibleUs = end; }
+        return available;
+    }
+
+    std::wstring Json(size_t wave) const
+    {
+        const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+        const auto trace = [&](const ImageReferencePreparation::Delivery& d)
+        {
+            return L"{\"ticket\":" + n(d.Id) + L",\"episode\":" + n(d.Episode) +
+                L",\"queued_us\":" + n(d.QueuedUs) + L",\"started_us\":" + n(d.StartedUs) +
+                L",\"finished_us\":" + n(d.FinishedUs) + L",\"ready_us\":" + n(d.ReadyUs) +
+                L",\"taken_us\":" + n(d.TakenUs) + L"}";
+        };
+        std::wstring slots;
+        for (const auto& check : SlotChecks)
+        {
+            if (!slots.empty()) { slots += L","; }
+            slots += L"{\"begin_us\":" + n(check.Begin) + L",\"end_us\":" + n(check.End) +
+                L",\"available\":" + (check.Available ? L"true" : L"false") + L"}";
+        }
+        return L"{\"wave\":" + n(wave) + L",\"slot_checks\":[" + slots + L"],\"metadata\":" + trace(Metadata) +
+            L",\"content\":" + trace(Content) + L",\"eligible_us\":" + (EligibleUs ? n(EligibleUs) : L"null") +
+            L",\"compare_start_us\":" + n(CompareStartUs) + L",\"compare_end_us\":" + n(CompareEndUs) + L"}";
+    }
+};
+
 // These spans describe the private fixture's own calling thread only.
 // The batch count disambiguates actions and drain calls at equal ticks.
 class DiagnosticCallerTrace
@@ -2380,7 +2425,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!list.empty()) { list += L","; } list += row; };
     const auto require = [](bool ok, const char* stage)
     { if (!ok) { throw std::runtime_error(stage); } };
-    const bool analysisLoad = imageMode == L"rotation" || imageMode == L"peers";
+    const bool preparationLoad = imageMode == L"blocking" || imageMode == L"overlap";
+    const bool analysisLoad = preparationLoad || imageMode == L"rotation" || imageMode == L"peers";
     std::wstring runs;
     bool passed = false;
     try
@@ -2448,7 +2494,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 require(run.HuntIndex.Observe(target, GetTickCount64(), &bundle.Receipt) != 0, "bundle-origin");
             }
             const bool rotation = mixed && analysisLoad;
-            const bool peers = rotation && imageMode == L"peers";
+            const bool preparation = mixed && preparationLoad;
+            const bool overlap = preparation && imageMode == L"overlap";
+            const bool peers = rotation && (preparation || imageMode == L"peers");
             const bool study = mixed && !analysisLoad && !imageMode.empty();
             const bool notify = study && (imageMode == L"notify" || imageMode == L"both");
             const bool preDrain = study && (imageMode == L"drain" || imageMode == L"both");
@@ -2468,17 +2516,65 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             };
             std::vector<std::pair<Observation, Observation>> opportunities;
             std::vector<size_t> waitDepths;
+            std::array<PreparationWave, 4> timings{};
+            const auto waveIdentity = [](size_t wave)
+            {
+                ObservationIdentity subject;
+                subject.BootId = L"synthetic:load:boot"; subject.ProcessId = 42; subject.CreateTime = wave + 1;
+                return subject;
+            };
+            // Never hold an ImageWork pointer across a scheduler boundary.
+            const auto waveWork = [&](size_t wave) -> KernelMonitor::ImageVerificationWork&
+            {
+                const auto subject = waveIdentity(wave);
+                for (auto& item : run.ImageWork)
+                {
+                    auto& work = item.second;
+                    if (work.Base == Base && work.Path == reference.native() &&
+                        work.Identity.SameCanonicalKey(subject)) { return work; }
+                }
+                throw std::runtime_error("missing-wave");
+            };
             const auto publishWave = [&](size_t wave, uint64_t allowance = KmonImageTurnBudgetMs)
             {
                 caller.Measure(L"image", [&]
                 {
-                    ObservationIdentity subject;
-                    subject.BootId = L"synthetic:load:boot"; subject.ProcessId = 42; subject.CreateTime = wave + 1;
+                    const auto subject = waveIdentity(wave);
                     ObservationReadRouting route;
                     route.Primary = &source; route.TargetId = L"synthetic:42:" + std::to_wstring(subject.CreateTime);
                     route.AddressSpaceId = route.TargetId + L":user";
-                    require(KmonImageTestAccess::Scan(run, reference.wstring(), Base, subject, {}, 1, &route, true, allowance) == CodeOwnership::OwnedVerified &&
-                        run.ImageReadsQueued.load() == wave + 1, "load-image-admission");
+                    if (!preparation)
+                    {
+                        require(KmonImageTestAccess::Scan(run, reference.wstring(), Base, subject, {}, 1, &route, true, allowance) == CodeOwnership::OwnedVerified &&
+                            run.ImageReadsQueued.load() == wave + 1, "load-image-admission");
+                        return;
+                    }
+                    // Both modes use the same synchronous bootstrap before starting the writer.
+                    if (!overlap || !wave)
+                    {
+                        auto work = KmonImageTestAccess::Find(run, reference.native(), Base, subject);
+                        require(work && GetTickCount64() >= work->NextSweepDueMs, "load-prepare-metadata");
+                        KmonImageTestAccess::PrepareContent(run, *work);
+                    }
+                    auto& trace = timings.at(wave);
+                    trace.CompareStartUs = ObservationPublicationNowUs();
+                    const auto result = run.ScanExecutableImage(reference.native(), Base, subject, {}, 1, &route, false, allowance);
+                    trace.CompareEndUs = ObservationPublicationNowUs();
+                    if (result != CodeOwnership::OwnedVerified || run.ImageReadsQueued.load() != wave + 1)
+                    {
+                        std::fprintf(stderr, "[preparation.load] wave=%zu verified=%d queued=%llu dropped=%llu\n",
+                            wave, result == CodeOwnership::OwnedVerified, run.ImageReadsQueued.load(), run.ImageReadsDropped.load());
+                        require(result == CodeOwnership::OwnedVerified, "prepared-image-verification");
+                        throw std::runtime_error("prepared-image-recording");
+                    }
+                    trace.Metadata = run.ImageReferences->LastDeliveryForTest();
+                    trace.Content = run.ImageContents->LastDeliveryForTest();
+                    const auto& work = waveWork(wave);
+                    require(work.Loaded && work.RetentionEpisode && work.RetentionEpisode == work.PreparationSuccessEpisode &&
+                        work.RetentionEpisode == work.ContentSuccessEpisode && trace.Metadata.Episode == work.RetentionEpisode &&
+                        trace.Content.Episode == work.RetentionEpisode && work.LastPreparationId == trace.Metadata.Id &&
+                        work.LastContentPreparationId == trace.Content.Id && trace.Content.Id == wave + 1 &&
+                        trace.Metadata.Id == wave + 1, "wave-ticket-mismatch");
                 });
                 if (mixed)
                 {
@@ -2526,7 +2622,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 using Stage = KmonAnalysisStage;
                 const auto deadline = GetTickCount64() + 90000;
                 size_t wave = 1;
-                bool admitted = false;
+                bool admitted = false, eligible = false;
                 for (;;)
                 {
                     uint64_t pages = 0;
@@ -2539,7 +2635,27 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         if (ready) { return; }
                         require(GetTickCount64() < deadline, "analysis-load-progress");
                         submit = !admitted && wave < images && pages >= wave * 128;
-                        service = submit || admitted || pending || run.PipelineEvents.Size() >= 32;
+                        if (overlap && admitted && !eligible)
+                        {
+                            run.ApplyImageReferenceResults();
+                            auto& work = waveWork(wave);
+                            require(work.Loaded || work.PreparationId, "load-metadata-progress");
+                            if (work.Loaded)
+                            {
+                                if (!work.ContentPreparationId) { run.QueueImageReferenceContent(work); }
+                                require(work.ContentPreparationId && run.ImageContents->Contains(work.ContentPreparationId),
+                                    "load-content-progress");
+                                if (run.ImageContents->IsReady(work.ContentPreparationId))
+                                {
+                                    eligible = timings.at(wave).Offer(run.ImageRetention);
+                                }
+                            }
+                        }
+                        else if (admitted && !eligible)
+                        {
+                            eligible = timings.at(wave).Offer(run.ImageRetention);
+                        }
+                        service = submit || eligible || pending || run.PipelineEvents.Size() >= 32;
                     });
                     if (ready) { break; }
                     if (!service)
@@ -2552,6 +2668,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         caller.Measure(L"admit", [&]
                         {
                             admitted = true;
+                            eligible = !preparation;
                             if (!peers) { return; }
                             // Three batches fit even when earlier turns made no progress.
                             for (size_t i = 0; i < 640; ++i)
@@ -2560,6 +2677,16 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                                 event.Source = L"owned_non_live_control";
                                 require(run.CollectedLive.Push(std::move(event)) && run.CollectedTi.Push({}),
                                     "analysis-load-admission");
+                            }
+                            if (overlap)
+                            {
+                                KernelMonitor::ImageVerificationWork* work = nullptr;
+                                run.FindImageWork(reference.native(), Base, waveIdentity(wave), nullptr, &work);
+                                require(work && work->PreparationId == wave + 1, "load-metadata-submit");
+                            }
+                            else if (preparation)
+                            {
+                                eligible = timings.at(wave).Offer(run.ImageRetention);
                             }
                         });
                     }
@@ -2578,7 +2705,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         auto& image = available[static_cast<size_t>(Stage::Images)];
                         require(!image.Ready(), "no-native-image-binding");
                         // Only this private input is substituted. It never opens a live source.
-                        image = {admitted ? 1ull : 0ull, admitted ? KmonAnalysisDependency::None :
+                        image = {eligible ? 1ull : 0ull, eligible ? KmonAnalysisDependency::None :
                             KmonAnalysisDependency::Empty, KmonImageTurnBudgetMs};
                         const bool due = now >= run.NextPipelineStatusMs;
                         turn.Decisions.push_back({ObservationPublicationNowUs(),
@@ -2593,10 +2720,10 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         decision.Allowance = allowance;
                         if (stage == Stage::Images)
                         {
-                            require(admitted, "owned-image-pending");
+                            require(admitted && eligible, "owned-image-pending");
                             publishWave(wave, allowance);
                             ++wave;
-                            admitted = false;
+                            admitted = eligible = false;
                         }
                         else if (stage == Stage::Events)
                         {
@@ -2747,7 +2874,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     journal.CommittedSegments == images * 2 + 1, "recovered-load-journal");
                 recovered = journal.CommittedSegments;
             }
-            std::wstring jobs, sweeps, files, status, analysisReport;
+            std::wstring jobs, sweeps, files, status, analysisReport, preparationReport;
             size_t pagesSeen = 0, filesSeen = 0, bundlesSeen = 0, imagesSeen = 0, replays = 0;
             for (const auto& event : run.Ring)
             {
@@ -2756,6 +2883,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 {
                     drainSummary = fields.at(L"diagnostic_drain_json");
                     if (rotation) { analysisReport = fields.at(L"analysis_scheduling_json"); }
+                    if (preparation)
+                    {
+                        preparationReport = L",\"metadata_preparation\":" + fields.at(L"image_reference_preparation_json") +
+                            L",\"content_preparation\":" + fields.at(L"image_content_preparation_json");
+                    }
                     status.clear();
                     for (const auto key : {L"capture_requests_queued", L"capture_requests_traversed", L"capture_pending",
                         L"capture_read_bytes", L"capture_read_failed_bytes", L"capture_known_unreadable_bytes",
@@ -2814,6 +2946,13 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             {
                 require(!analysisReport.empty(), "final-analysis-report");
                 studyJson += L",\"analysis_report\":" + analysisReport;
+                if (preparation)
+                {
+                    require(!preparationReport.empty(), "final-preparation-report");
+                    std::wstring traces;
+                    for (size_t i = 0; i < images; ++i) { append(traces, timings.at(i).Json(i)); }
+                    studyJson += preparationReport + L",\"preparation_waves\":[" + traces + L"]";
+                }
             }
             require(pagesSeen == count && filesSeen == count && bundlesSeen == bundles && imagesSeen == images &&
                 replays == images && !status.empty() && run.PipelineEvents.Loss() == 0 && run.CollectionLost.load() == 0 &&
@@ -2847,6 +2986,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
+        preparationLoad ? L"\"schema\":\"kn.preparation_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         analysisLoad ? L"\"schema\":\"kn.analysis_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         L"\"schema\":\"kn.image_drain_test.v1\",\"mode\":" + mcpjson::Quote(imageMode);
     *diagnostics = L"{" + schema + L",\"driver_loaded\":false,"

@@ -2049,6 +2049,47 @@ the delay before admission from the subsequent wait to read. Check
 [stage counters](ARCHITECTURE.md#observed-ready-intervals).
 See the [bounded results](VALIDATION.md#analysis-rotation-on-2026-12-16).
 
+### Compare image preparation
+
+Use the same build and working directory as [analysis rotation](#replay-analysis-turns).
+The two `preparation-load` modes use its `peers` input and the same
+first image before writer startup. Both read only owned test data.
+In `blocking`, the test callback waits for both file operations.
+In `overlap`, admission queues metadata. A later poll can submit the
+content request. A subsequent readiness check must observe prepared
+content. Both modes also check that one of the two routine recording
+slots is free before offering an image to the scheduler. Other inputs
+can run in the meantime. Keep the recordings and reports private.
+
+```powershell
+$dir = Join-Path $env:TEMP ("kn-preparation-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $dir | Out-Null
+foreach ($mode in 'blocking','overlap') {
+    $file = Join-Path $dir "$mode.json"
+    & .\x64\Release\KnLiveDbg.exe --self-test preparation-load $mode | Set-Content -LiteralPath $file -Encoding utf8
+    if ($LASTEXITCODE -ne 0) { throw "$mode failed" }
+    python tools/analyze-analysis-load.py --input $file
+    if ($LASTEXITCODE -ne 0) { throw "$mode replay failed" }
+}
+python tools/test-preparation-load.py --input "$dir/blocking.json" "$dir/overlap.json"
+if ($LASTEXITCODE -ne 0) { throw "preparation load checks failed" }
+```
+
+The analyzer also accepts `--exe` with `--mode blocking` or
+`--mode overlap` to start a fresh run. It checks the two queues'
+[transfer totals](ARCHITECTURE.md#image-preparation-and-delivery)
+including the bootstrap image. The report separates `bootstrap` from
+the three scheduled `preparation_waves`. `slot_denials` counts checks
+with both slots held. `slot_check_span_us` spans the first check through
+the successful one. It includes work on other inputs between checks.
+The raw `slot_checks` also show the interval of each probe.
+For each wave, compare
+`before_compare_us` inside the image callback with `compare_us`
+inside the scan. The scan includes final checks, reading, comparison
+and queueing the recording. The writer can publish later. Use
+`scheduled_images` for the full delay from page return to first read
+and manifest completion. See [measurements](VALIDATION.md#image-preparation-on-2026-12-16).
+
 ### Archive and restore case inventories
 
 Use [archive-case-inventory.py](../tools/archive-case-inventory.py) on

@@ -42,8 +42,10 @@ int main()
             Check(queue.Pop(&out) && out.Id == expected, "round-robin-does-not-starve-gap-or-routine");
             out.Retention->Finish(true);
         }
+        Check(!policy.RoutineSlotAvailable(), "dequeued-references-still-own-both-routine-slots");
         Check(queue.Size() == 0 && !policy.Acquire({}, 0), "in-flight-holder-keeps-reservation-after-pop");
         tickets.clear();
+        Check(policy.RoutineSlotAvailable(), "released-references-allow-another-routine-attempt");
         { auto temporary = policy.Acquire({}, 64 * M); Check(temporary != nullptr, "released-slot-admits-next-reference"); }
         Check(policy.ReferenceHeld() == 0, "last-owner-releases-reservation");
     }

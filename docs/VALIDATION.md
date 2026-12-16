@@ -14025,6 +14025,155 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Image preparation on 2026-12-16
+
+**Serving other inputs during file preparation reduced image callback
+overruns from 23 to 11 out of 24. The P50 delay from the page barrier
+to the first image read increased from 228 to 369 ms.** The callback
+budget alone misses the time spent waiting to become eligible.
+
+One AMD64 machine running Windows build 28000 used the same x64 Release
+executable (SHA-256 prefix `cc800eb05a4e`) for eight pairs. Each pair
+contained one [blocking and one overlapping run](COMMAND_REFERENCE.md#compare-image-preparation).
+The starting condition alternated across pairs. The two pilots on
+this build and the example replays were excluded. No driver was loaded.
+
+Both conditions used the owned mixed workload from the [analysis
+rotation test](#analysis-rotation-on-2026-12-16). The same bootstrap
+comparison ran before writer startup. The analysis below covers the
+three later comparisons in each run, 24 per condition. Every barrier
+admitted 640 inert records to each of two queues. The page clock starts
+when the writer returned from page 128, 256 or 384. It includes any wait
+for a previous wave before the caller noticed that barrier.
+
+- **Blocking** dispatched the image before waiting for both file
+  requests inside the test callback. This includes polling sleeps.
+- **Overlap** submitted metadata during admission. The caller could
+  service peers and diagnostic events until a poll observed ready file
+  content. Only then could the scheduler select that image. This tests
+  the two real preparation queues and the real scheduling boundary.
+  Discovery and the decision to offer a synthetic image remain under
+  fixture control.
+
+Both modes required space for a routine image record before offering
+a comparison. A preceding build stopped on run six, in overlap mode.
+Its check combined comparison success and recording admission, so the
+cause is unknown. No timings from that build are in the table. The
+[pressure control](../user/KmonImageReadSelfTest.cpp) fills both routine
+slots and checks that a comparison can verify all bytes while its
+recording is rejected. The final fixture keeps the two-slot limit, lets
+other work proceed when both slots are held, records the slot checks
+and reports verification and recording failures separately.
+
+A [transfer](ARCHITECTURE.md#image-preparation-and-delivery) ends when
+the consumer takes a result. The preparation interval in the table ends
+earlier, when content reaches the ready list. The scan starts on entry
+to `ScanExecutableImage` and includes taking the file content, final
+checks, a one-page comparison and queueing the recording. The writer
+can publish independently of the caller's return.
+
+### Latency and progress during preparation
+
+All times in the table are milliseconds. Percentiles use nearest ranks
+over the pooled observations in each condition.
+
+| Interval | Blocking P50 | Blocking max | Overlap P50 | Overlap max |
+| --- | ---: | ---: | ---: | ---: |
+| Metadata queued to content ready | 49.962 | 574.119 | 84.384 | 1,063.992 |
+| Both file workers combined | 0.529 | 106.692 | 0.521 | 157.009 |
+| Content ready to first read | 14.044 | 277.114 | 22.417 | 322.525 |
+| Image callback entry to scan start | 73.763 | 588.500 | 0.001 | 0.002 |
+| Scan | 3.755 | 304.274 | 16.055 | 322.236 |
+| Image callback through bundle submission | 99.181 | 589.347 | 16.062 | 322.246 |
+| Page return to first image read | 228.099 | 795.278 | 368.579 | 1,095.087 |
+| Page return to manifest completion | 391.514 | 958.898 | 552.505 | 1,258.453 |
+
+In the blocking case, 2.817 of 3.348 seconds inside the combined
+callbacks elapsed before the scan started (84.1%). The worker intervals
+totalled only 173 ms. The preparation interval includes queue wait,
+worker processing, result publication, metadata pickup and time to
+submit the content request. The caller can still wait for the next
+poll after content becomes ready. In overlap mode 99.98% of the 1.212
+seconds inside the combined callbacks elapsed in the scan. The 337 ms
+of worker time occurred before those calls.
+
+The longest part of preparation in aggregate was the wait to start
+a worker. It totalled 0.932 seconds in blocking mode and 2.609 seconds
+in overlap mode across the two queues. The interval from metadata
+pickup to content submission grew from 0.847 to 1.144 seconds. The
+worker was free to run on another thread, but the caller still had to
+notice each completion and submit the next request.
+
+All 48 dispatches received 25 ms. The scheduler uses millisecond ticks
+to count overruns. Separate steady-clock measurements put 20 blocking pre-scan intervals and four
+blocking scans above 25 ms. Ten overlapping scans exceeded 25 ms.
+Both intervals can exceed the limit in one callback. Clock resolution and the
+different timing boundaries can change threshold counts.
+
+The overlapping caller made 84 peer calls and removed 4,761 diagnostic
+entries while files were being prepared, counting calls fully inside
+the interval and removal times at either endpoint. At least one peer
+call ran in each of the 24 intervals and diagnostic entries came out in
+17. The blocking caller performed neither task in those intervals.
+All 48 first checks found a free recording slot. The pressure control
+tested denial separately.
+
+| Mixed workload measure | Blocking | Overlap |
+| --- | ---: | ---: |
+| Longest wait from first nonempty check to first removal | 316 ms | 307 ms |
+| Longest removal gap while continuously observed nonempty | 418 ms | 626 ms |
+| Number of those revisit intervals | 42 | 60 |
+| Ordinary diagnostic calls with no removals | 0 / 184 | 4 / 214 |
+| Entries removed only at shutdown | 660 | 967 |
+| Total page writer wait | 1.017 s | 1.030 s |
+| Wait during image callbacks | 368 ms | 166 ms |
+| Page read end to close P99 over 8,192 pages | 1.697 s | 1.623 s |
+
+Overlap had a lower page P99 in five pairs and a lower worst first-read
+delay in two. Queue depth can change between checks. The two conditions
+also differ in dispatch order, so the results cannot isolate disk cost
+or establish a service target for live discovery. The collector's
+scheduling and retention limits remain unchanged.
+
+The mixed trials reopened 16,384 pages and replayed 64 images including
+the bootstrap. All 33,104 diagnostic entries were removed. Each input
+queue delivered all 30,720 of its own records across both conditions.
+These were queue removals. Inert timeline inputs do not pass the live
+source check. Each run also exercised the pages-only, full-queue and
+stop-during-page controls. The executable digest, recording digests,
+run order and non-overlapping launch windows were checked again.
+All 16 page timelines differed. A separate calculation from the raw
+timestamps checked transfer totals, writer waits, image latencies,
+removal intervals and dispatch counts.
+
+### Regression checks for image preparation
+
+The [replay controls](../tools/test-preparation-load.py) passed 59 fixed
+checks and 116 checks including both example recordings. Those examples
+contributed 204,946 replay checks. The 16 measured runs contributed
+1,650,257. Controls rejected missing slot checks, release after dispatch,
+an early image selection, stale results, changed timestamps or counters,
+wrong tickets, repeated episodes and invented peer work. The command
+rejected the incomplete recording and recordings missing slot history.
+The earlier rotation report was byte-identical on the same input.
+
+The preparation tests passed 245 checks across the native queues and
+the product. The retention harness passed 36 native checks and 109
+independent checks over 9,000 concurrent attempts. The console suite
+passed 581 checks including the monitor path with 126 image read
+checks and successful fixture cleanup. The command suite passed 3,111.
+Release core checks included 427 for analysis and 598 for publication.
+The scheduler oracles passed 22,736 analysis, 6,316 publication, 23
+capture, 968 image and 13,039 reference checks. The rotation and image
+drain controls passed 150 and 73 checks. The earlier gap, event, drain,
+page and load controls passed 10,175, 1,030, 12,706, 1,331 and 327.
+
+Public content tests passed 148 cases. The guard rejected 16 private
+recordings, reports and fragments. The initial full build had the
+same warning categories and counts as its predecessor, 20 C4744,
+11 C4244, two C4456 and two C4457. The incremental rebuild after
+adding the slot check reported 20 C4744, ten C4244 and two C4457.
+
 ## Analysis rotation on 2026-12-16
 
 **The longest gap between event dispatches was 812 ms with peer input.

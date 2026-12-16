@@ -69,6 +69,12 @@ int wmain(int argc, wchar_t** argv)
             auto first = engine.Take();
             check(first != nullptr && Wait([&] { return Text(engine.Json(), L"ready") == L"4"; }), "consumption releases exactly one completion slot");
             if (!first) { throw std::runtime_error("missing result"); }
+            const auto transfer = engine.LastDeliveryForTest();
+            check(transfer.Id == first->Id && transfer.Episode == first->Work.Episode &&
+                transfer.QueuedUs <= transfer.StartedUs && transfer.StartedUs <= transfer.FinishedUs &&
+                transfer.FinishedUs <= transfer.ReadyUs && transfer.ReadyUs <= transfer.TakenUs &&
+                transfer.TakenUs == first->Transit.TakenUs && transfer.TakenUs != 0,
+                "ticket, episode and ordering at failed transfer before disposition");
             engine.Disposition(*first, true);
             engine.Abandon(10); // Still queued after at most five starts.
             engine.Abandon(first->Id == 1 ? 2 : 1); // One of the initial four ready results.
@@ -156,6 +162,7 @@ int wmain(int argc, wchar_t** argv)
             const auto first = engine.Submit(work);
             check(first.Status == Engine::Admission::Queued && Wait([&] { return engine.IsReady(first.Id); }), "native content ready");
             check(!engine.Take(first.Id + 1) && engine.Contains(first.Id) && !writable(), "exact-ticket take preserves neighbor and source lease");
+            check(!engine.LastDeliveryForTest().Id, "wrong ticket and ready-only result never transfer");
             auto result = engine.Take(first.Id);
             ExecutableSweepReference snapshot;
             if (result && result->Value && result->Value->Content) { result->Value->Content->Capture(&snapshot); }
@@ -176,6 +183,7 @@ int wmain(int argc, wchar_t** argv)
             check(Wait([&] { return engine.IsReady(aging.Id); }) && !writable(), "unconsumed content owns bounded ready lease");
             check(Wait(writable) && !engine.Contains(aging.Id), "idle dispatcher expiry closes file without consumer query or stop");
             expired = engine.Json();
+            check(engine.LastDeliveryForTest().Id == first.Id, "expiry cannot overwrite last transferred ticket");
             const auto large = CreateFileW(path, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
             LARGE_INTEGER end{}; end.QuadPart = ReferenceArtifactMaxBytes + 1;
             const bool enlarged = large != INVALID_HANDLE_VALUE && SetFilePointerEx(large, end, nullptr, FILE_BEGIN) && SetEndOfFile(large);
@@ -190,7 +198,7 @@ int wmain(int argc, wchar_t** argv)
             if (result) { engine.Disposition(*result, true); }
             result.reset(); content = engine.Json();
             engine.RequestStop(); engine.Join(); engine.Reset();
-            check(Text(engine.Json(), L"phase") == L"content" && Text(engine.Json(), L"resident") == L"0", "content mode survives owner reset");
+            check(engine.LastDeliveryForTest().Id == 0 && Text(engine.Json(), L"phase") == L"content" && Text(engine.Json(), L"resident") == L"0", "content mode survives owner reset");
             check(DeleteFileW(path) != FALSE, "all owned content handles released before fixture cleanup");
         }
         {

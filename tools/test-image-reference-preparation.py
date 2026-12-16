@@ -36,6 +36,27 @@ def contract(check, report, content=False):
         check(t["prepared_service"]["samples"] == t["prepared"] and t["failed_service"]["samples"] == t["failed"] and
               t["cancelled_service"]["samples"] == t["cancelled"], "outcome-specific service denominators")
     check(report["invalid_clocks"] == report["worker_faults"] == "0", "no silent dispatch/clock faults")
+    delivery = report["preparation_delivery"]
+    check(delivery["schema"] == "kn.preparation_delivery.v1" and delivery["clock_domain"] == "collector_steady_us",
+          "transfer durations use a distinct collector clock")
+    for kind in ("prepared", "other"):
+        row = delivery[kind]
+        check(set(row) == {"samples", "invalid", "queue_us", "worker_us", "publish_us", "ready_to_take_us"} and
+              row["invalid"] == "0" and all(isinstance(x, str) and x.isascii() and x.isdecimal() and
+                                          int(x) < 2**64 and str(int(x)) == x for x in row.values()),
+              "valid unsigned transfer counters")
+        check(int(row["samples"]) or not any(map(int, row.values())), "no costs without a transfer")
+    taken = sum(int(delivery[k]["samples"]) for k in ("prepared", "other"))
+    check(int(report["applied"]) + int(report["stale_completions"]) <= taken and
+          taken + int(report["ready"]) + int(report["discarded_ready"]) <=
+          sum(int(report[k]["attempts"]) for k in ("normal", "shutdown")), "transfer and disposition bounds")
+
+
+def transfers(check, data, expected):
+    for name, (prepared, other) in expected.items():
+        d = data[name]["preparation_delivery"]
+        check((int(d["prepared"]["samples"]), int(d["other"]["samples"])) == (prepared, other),
+              f"{name} counts only taken results by outcome")
 
 
 def core(check, exe):
@@ -66,6 +87,8 @@ def core(check, exe):
     check(not queues and int(data["fixed"]["debt_loans"]) == loans, "all admitted scopes serviced exactly once")
     for name in ("fixed", "capacity", "result_bound", "native"):
         contract(check, data[name])
+    transfers(check, data, {"fixed": (0, 21), "capacity": (0, 0), "result_bound": (0, 1), "native": (1, 0),
+                            "content": (2, 0), "expired": (1, 0)})
     check(data["capacity"]["cancelled_queued"] == "62" and data["capacity"]["shutdown"]["cancelled"] == "2", "observed queue/worker shutdown overlap")
     check(data["native"]["normal"]["prepared"] == data["native"]["applied"] == "1", "owned file follows actual native parser")
     for name in ("content", "expired"):
@@ -96,6 +119,9 @@ def product(check, exe):
     check(data["content_before_stop"]["queued"] == "6" and data["content_before_stop"]["running"] == "2" and
           data["content_stopped"]["resident"] == "0" and data["content_stopped"]["shutdown"]["cancelled"] == "2",
           "actual content Stop joins all in-flight owners")
+    transfers(check, data, {"pending": (0, 0), "completed": (3, 2), "before_stop": (0, 0), "stopped": (0, 0),
+                            "content_pending": (0, 0), "content_completed": (2, 1),
+                            "content_before_stop": (0, 0), "content_stopped": (0, 0)})
     invalid = subprocess.run([str(exe.resolve()), "--self-test", "image-preparation", "extra"], capture_output=True, timeout=30)
     check(invalid.returncode == 2 and not invalid.stdout.strip(), "strict public CLI grammar")
     help_result = subprocess.run([str(exe.resolve()), "--help"], capture_output=True, timeout=30)

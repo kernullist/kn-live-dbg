@@ -7730,6 +7730,51 @@ log2 bucket upper bounds. Invalid clock order halts the turn without wrapped
 durations. These are runtime stage diagnostics, not a durable timing journal,
 per-item acquisition times, native API latency or whole-source unobserved bounds.
 
+### Image preparation and delivery
+
+Both `image_reference_preparation_json` (metadata) and
+`image_content_preparation_json` (file content) include
+`preparation_delivery`. Each queue records one transfer when the consumer
+removes a result under the queue lock. The counters are cumulative until
+reset. `prepared` counts successful file operations and `other` counts
+the remaining transferred outcomes. A prepared result may still fail the
+consumer's identity or episode check. Neither counter proves that a target
+read took place.
+
+For each group, `samples` counts transfers with valid intervals.
+`invalid` counts reversed clocks or additions that would overflow.
+The four sums use the same steady clock in microseconds.
+
+| Field | Start | End |
+| --- | --- | --- |
+| `queue_us` | Admission under lock | Worker dispatch under lock |
+| `worker_us` | Dispatch | Load and result processing complete |
+| `publish_us` | Result complete | Ready list updated under lock |
+| `ready_to_take_us` | Ready list updated | Consumer removes result under lock |
+
+Queueing time can include waits for free result slots. Publishing can
+include waiting to reacquire the lock. The last interval includes any
+delay before the consumer can run. An expired, cancelled or discarded
+request that never reaches the consumer adds no transfer. The existing
+`ready_to_consumer` histogram still uses millisecond ticks from worker
+completion to disposition. It has different endpoints. Expiry, retries
+and dispatch budgets still use the original clock.
+
+The [preparation test](COMMAND_REFERENCE.md#compare-image-preparation)
+ties each metadata and content transfer to the same retained episode.
+Only the private test records individual steady clock readings. Each
+queue keeps a single last transfer for this check. No per-image history
+accumulates in the collector.
+
+The two preparation modes have one producer of routine image records.
+The fixture checks for a free routine slot before offering the next
+comparison. A worker that has already removed a record from its queue
+can still hold a slot. The writer releases that ticket after returning
+from the image job and before publishing its manifest. A failed check
+leaves other stages eligible. Only the writer can free slots in this
+workload. The check reserves nothing and does not change admission,
+retention limits or scheduling in the live collector.
+
 ### Observed ready intervals
 
 Each stage in `analysis_scheduling_json` now includes `ready_service`.

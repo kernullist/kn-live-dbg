@@ -156,7 +156,124 @@ def stream(trial):
         yield action["task"], u(action["begin_us"]), u(action["end_us"])
 
 
-def replay(oracle, t, mode):
+PREP = runpy.run_path(str(Path(__file__).with_name("test-image-reference-preparation.py")))
+LOAD_MODES = ("blocking", "overlap")
+TRACE_KEYS = ("queued_us", "started_us", "finished_us", "ready_us", "taken_us")
+COSTS = ("queue_us", "worker_us", "publish_us", "ready_to_take_us")
+
+
+def transfer(oracle, row, ticket):
+    oracle.check(set(row) == {*TRACE_KEYS, "ticket", "episode"} and u(row["ticket"]) == ticket and
+                 u(row["episode"]) > 0, "one preparation ticket per image and phase")
+    stamps = [u(row[key]) for key in TRACE_KEYS]
+    oracle.check(stamps[0] > 0 and stamps == sorted(stamps), "ordered queue, worker, publication and transfer")
+    return dict(zip(COSTS, (b - a for a, b in zip(stamps, stamps[1:]))))
+
+
+def check_phase(oracle, report, phase, costs):
+    PREP["contract"](oracle.check, report, phase == "content")
+    oracle.check(report["clock_domain"] == "GetTickCount64_ms" and report["stopping"] is False and
+                 all(report[k] == "0" for k in ("resident", "invalid", "refused", "expired_ready", "discarded_ready",
+                                                "stale_completions", "abandoned", "cancelled_queued")) and
+                 report["admitted"] == report["applied"] == report["normal"]["prepared"] ==
+                 report["normal"]["attempts"] == "4" and report["shutdown"]["attempts"] == "0",
+                 "all four preparations consumed and applied normally")
+    delivery = report["preparation_delivery"]
+    expected = {key: str(sum(row[key] for row in costs)) for key in COSTS}
+    oracle.check(delivery["prepared"] == dict(samples="4", invalid="0", **expected) and
+                 delivery["other"]["samples"] == "0", "each phase agrees with the native transfer totals")
+
+
+def offer(oracle, wave, checks, eligible, admit, ready, start, polls, images, sweeps):
+    """Replay the sole producer's observation of two routine recording slots."""
+    oracle.check(isinstance(checks, list) and checks, "at least one routine slot check after bootstrap")
+    # Blocking tries at admission. Overlap cannot try until a later poll
+    # observes ready content. A result can arrive partway through a poll.
+    spans = [(a, b) for a, b in polls if admit[1] <= a and b <= start]
+    if ready is None:
+        spans.insert(0, admit)
+    else:
+        first = u(checks[0]["begin_us"])
+        oracle.check(ready <= first and not any(ready < a <= b < first for a, b in spans),
+                     "first slot check when content must be ready")
+        spans = [(a, b) for a, b in spans if b >= first]
+    oracle.check(len(spans) >= len(checks), "slot checks need caller actions")
+    last = 0
+    for j, check in enumerate(checks):
+        a, b = spans[j]
+        begin, end = u(check["begin_us"]), u(check["end_us"])
+        oracle.check(set(check) == {"begin_us", "end_us", "available"} and last <= begin and
+                     a <= begin <= end <= b and check["available"] is (j == len(checks) - 1),
+                     "one check per opportunity until a slot is free")
+        if not check["available"]:
+            # Only the writer releases a ticket. It does so after returning
+            # from the image job and before publishing that image's manifest.
+            oracle.check(wave >= 2 and begin <= u(sweeps[wave - 2]["manifest_end_us"]),
+                         "two outstanding routine recordings possible at denial")
+        last = end
+    oracle.check(last == eligible <= start and
+                 (wave < 2 or u(images[wave - 2]["writer_return_us"]) <= last),
+                 "eligibility needs a real opening before dispatch")
+    return len(checks) - 1, last - u(checks[0]["begin_us"])
+
+
+def preparation(oracle, t, mode):
+    waves = t["preparation_waves"]
+    ops = list(stream(t))
+    images = [j for j in t["jobs"] if j.get("family") == "image_reads"]
+    scans = [(a, b) for k, a, b in ops if k == "image"]
+    admits = [(a, b) for k, a, b in ops if k == "admit"]
+    polls = [(a, b) for k, a, b in ops if k == "poll"]
+    bundles = [(a, b) for k, a, b in ops if k == "bundle"]
+    pops = [u(r["removed_us"]) for b in t["drain_batches"] for r in b["removals"]]
+    oracle.check(isinstance(waves, list) and len(waves) == len(images) == len(scans) == len(bundles) == 4 and
+                 len(admits) == 3, "bootstrap plus three scheduled images")
+    episodes, rows = set(), []
+    for i, w in enumerate(waves):
+        oracle.check(set(w) == {"wave", "metadata", "content", "slot_checks", "eligible_us", "compare_start_us", "compare_end_us"}
+                     and u(w["wave"]) == i, "one trace per ordered wave")
+        m, c = w["metadata"], w["content"]
+        metadata = transfer(oracle, m, i + 1)
+        content = transfer(oracle, c, i + 1)
+        oracle.check(m["episode"] == c["episode"] and m["episode"] not in episodes,
+                     "one retained episode for both preparations, no cross-wave reuse")
+        episodes.add(m["episode"])
+        start, end = scans[i]
+        compare, done = u(w["compare_start_us"]), u(w["compare_end_us"])
+        read, submitted = u(images[i]["first_read_start_us"]), u(images[i]["queued_us"])
+        publish = u(t["sweeps"][i]["manifest_end_us"])
+        mq, mt, cq, cr, ct = u(m["queued_us"]), u(m["taken_us"]), u(c["queued_us"]), u(c["ready_us"]), u(c["taken_us"])
+        oracle.check(mt <= cq and cr <= compare <= ct <= read <= submitted <= done <= end <= bundles[i][0] and
+                     start <= compare and submitted <= publish, "phase chain through scan, first read and publication")
+        asynchronous = mode == "overlap" and i > 0
+        denied = slot_span = 0
+        if i:
+            denied, slot_span = offer(oracle, i, w["slot_checks"], u(w["eligible_us"]), admits[i - 1],
+                                      cr if asynchronous else None, start, polls, images, t["sweeps"])
+        else:
+            oracle.check(w["eligible_us"] is None and w["slot_checks"] == [], "bootstrap with empty writer")
+        if asynchronous:
+            oracle.check(admits[i - 1][0] <= mq <= admits[i - 1][1] <= mt and
+                         any(a <= cq <= b for a, b in polls), "submit once, poll for content, then dispatch")
+        else:
+            oracle.check(start <= mq, "blocking preparation inside image call")
+        # Closed time bounds at microsecond resolution. Overlap with a
+        # preparation interval does not attribute caller time to the worker.
+        rows.append(dict(wave=i, metadata=metadata, content=content,
+                         slot_denials=denied, slot_check_span_us=slot_span,
+                         between_phases_us=cq - mt, ready_to_compare_us=compare - cr,
+                         prepare_to_ready_us=cr - mq, ready_to_read_us=read - cr,
+                         before_compare_us=compare - start, compare_us=done - compare,
+                         image_us=end - start, image_and_bundle_us=bundles[i][1] - start,
+                         compare_to_read_us=read - compare, read_to_manifest_us=publish - read,
+                         peer_calls_while_preparing=sum(mq <= a and b <= cr for k, a, b in ops if k in ("live", "ti")),
+                         pops_while_preparing=sum(mq <= at <= cr for at in pops)))
+    for phase in ("metadata", "content"):
+        check_phase(oracle, t[phase + "_preparation"], phase, [row[phase] for row in rows])
+    return rows
+
+
+def replay(oracle, t, mode, ready_ticks=None):
     turns, batches = t["analysis_turns"], t["drain_batches"]
     pages = [j for j in t["jobs"] if j["schema"] == "kn.page_io.v1"]
     images = [j for j in t["jobs"] if j.get("family") == "image_reads"]
@@ -169,7 +286,7 @@ def replay(oracle, t, mode):
     calls = removed = inserted = due = wave = previous = 0
     peers = {LIVE: 0, TI: 0}
     arrivals = 640 if mode == "peers" else 0
-    pending = False
+    pending = eligible = False
     admitted = 0
     observed = []
     multi = joint = 0
@@ -183,10 +300,15 @@ def replay(oracle, t, mode):
 
     for turn in turns:
         while ops[index + 1][0] == "sleep":
-            oracle.check(not pending and not any(peers.values()), "no sleep with outstanding owned work")
             take("poll")
-            take("sleep")
+            _, sleep_end = take("sleep")
+            oracle.check(not eligible and not any(peers.values()) and
+                         (not pending or ready_ticks is not None and sleep_end <= ready_ticks[wave]),
+                         "no sleep while an owned input is eligible")
         a, b = take("poll")
+        if pending and not eligible and ready_ticks is not None and ready_ticks[wave] <= b:
+            oracle.check(a <= ready_ticks[wave], "first observed eligibility belongs to this poll")
+            eligible = True
         count = u(turn["pages"])
         oracle.check(previous <= count <= len(pages) and
                      (not count or u(pages[count - 1]["writer_return_us"]) <= b) and
@@ -196,6 +318,7 @@ def replay(oracle, t, mode):
         if not pending and wave < 3 and count >= (wave + 1) * 128:
             pending = True
             admitted, b = take("admit")
+            eligible = ready_ticks is None or ready_ticks[wave] <= b
             for k in peers:
                 peers[k] += arrivals
         points = turn["decisions"]
@@ -206,7 +329,7 @@ def replay(oracle, t, mode):
             at, depth = u(row["at_us"]), u(row["events"])
             start_ms = trace.ticks[2 * i + 1]
             oracle.check(cursor <= at and u(row["live"]) == peers[LIVE] and u(row["ti"]) == peers[TI] and
-                         u(row["images"]) == int(pending), "readiness and peer work conservation")
+                         u(row["images"]) == int(eligible), "readiness and peer work conservation")
             choice = trace.choose(i, row)
             oracle.check(start_ms >= due if row["status_due"] else trace.ticks[2 * i] < due,
                          "status decision lies between the adjacent budget samples")
@@ -214,10 +337,10 @@ def replay(oracle, t, mode):
             oracle.check(removed + depth >= inserted, "insertion count cannot run backward")
             inserted = removed + depth
             if i == 0:
-                oracle.check(pending or any(peers.values()) or depth >= 32, "observed trigger for this turn")
-                multi += bool(depth and pending)
-                joint += bool(depth and pending and all(peers.values()))
-            for k, n in ((LIVE, peers[LIVE]), (TI, peers[TI]), (EVENTS, depth), (IMAGES, pending)):
+                oracle.check(eligible or any(peers.values()) or depth >= 32, "observed trigger for this turn")
+                multi += bool(depth and eligible)
+                joint += bool(depth and eligible and all(peers.values()))
+            for k, n in ((LIVE, peers[LIVE]), (TI, peers[TI]), (EVENTS, depth), (IMAGES, eligible)):
                 progress[k].observe(at, n)
             cursor = at
             if choice is None:
@@ -250,7 +373,7 @@ def replay(oracle, t, mode):
             else:
                 begin, end = take("image")
                 _, cursor = take("bundle")
-                pending = False
+                pending = eligible = False
                 wave += 1
                 page = u(pages[128 * wave - 1]["writer_return_us"])
                 first = u(images[wave]["first_read_start_us"])
@@ -281,12 +404,16 @@ def replay(oracle, t, mode):
 def analyze(data):
     oracle = SCHED["Oracle"]()
     mode = data["mode"]
-    oracle.check(data["schema"] == "kn.analysis_load_test.v1" and mode in ("rotation", "peers") and
+    preparing = data["schema"] == "kn.preparation_load_test.v1"
+    valid = mode in LOAD_MODES if preparing else data["schema"] == "kn.analysis_load_test.v1" and mode in ("rotation", "peers")
+    oracle.check(valid and
                  set(data) == {"schema", "mode", "driver_loaded", "clock_domain", "passed", "runs"} and
                  isinstance(data["runs"], list), "private rotation workload")
     for run in data["runs"]:
         extra = {"analysis_report", "analysis_turns", "peer_ingested", "peer_dropped"}
-        oracle.check("io" not in run and extra.intersection(run) == (extra if run["name"] == "mixed" else set()) and
+        keys = {"preparation_waves", "metadata_preparation", "content_preparation"}
+        oracle.check(keys.intersection(run) == (keys if preparing and run["name"] == "mixed" else set()) and
+                     "io" not in run and extra.intersection(run) == (extra if run["name"] == "mixed" else set()) and
                      not {"image_opportunities", "wait_depths"}.intersection(run), "one unambiguous caller")
     trial = data["runs"][1]
     turns = trial["analysis_turns"]
@@ -294,13 +421,21 @@ def analyze(data):
     budgets = [u(d["allowance_ms"]) for t in turns for d in t["decisions"] if d["selected"] == STAGES[EVENTS]]
     # Use all existing page, file, artifact, event, status and shutdown checks.
     # The rotation below independently recomputes the supplied allowances.
-    prior = GAP["analyze"](dict(data, schema="kn.publication_load_test.v1"),
-                           image_mode=mode, analysis_budgets=budgets)
+    rotation = "peers" if preparing else mode
+    prior = GAP["analyze"](dict(data, schema="kn.publication_load_test.v1", mode=rotation),
+                           image_mode=rotation, analysis_budgets=budgets)
     mixed = prior["trials"][1]
     oracle.check(prior["all_receipts_present"] and mixed["name"] == "mixed" and
                  mixed["diagnostic_drops"] == 0 and mixed["events_popped"] == 2069, "complete mixed population")
-    result = replay(oracle, trial, mode)
-    return dict(schema="kn.analysis_load_analysis.v1", mode=mode, checks=oracle.checks + prior["checks"],
+    extra, ready_ticks = {}, None
+    schema = "kn.analysis_load_analysis.v1"
+    if preparing:
+        schema = "kn.preparation_load_analysis.v1"
+        rows = preparation(oracle, trial, mode)
+        extra = {"bootstrap": rows[0], "preparation_waves": rows[1:]}
+        ready_ticks = [u(w["eligible_us"]) for w in trial["preparation_waves"][1:]]
+    result = replay(oracle, trial, rotation, ready_ticks)
+    return dict(schema=schema, mode=mode, checks=oracle.checks + prior["checks"], **extra,
                 events_popped=mixed["events_popped"], diagnostic_drops=mixed["diagnostic_drops"],
                 writer_wait=mixed["wait_decomposition"]["wait_to_resume"],
                 wait_outside=mixed["wait_decomposition"]["outside_drain"],
@@ -316,16 +451,17 @@ def read(raw):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--input", type=Path, help="private native analysis-load recording")
+    source.add_argument("--input", type=Path, help="private native analysis-load or preparation-load recording")
     source.add_argument("--exe", type=Path, help="run an owned KnLiveDbg executable")
-    parser.add_argument("--mode", choices=("rotation", "peers"), help="required with --exe")
+    parser.add_argument("--mode", choices=("rotation", "peers", *LOAD_MODES), help="required with --exe")
     args = parser.parse_args()
     if bool(args.exe) != bool(args.mode):
         parser.error("specify --mode only and always with --exe")
     if args.exe:
         exe = args.exe.resolve(strict=True)
         binary = hashlib.sha256(exe.read_bytes()).hexdigest()
-        raw = subprocess.check_output([str(exe), "--self-test", "analysis-load", args.mode], timeout=300)
+        case = "preparation-load" if args.mode in LOAD_MODES else "analysis-load"
+        raw = subprocess.check_output([str(exe), "--self-test", case, args.mode], timeout=300)
         report = read(raw)
         if report["mode"] != args.mode or hashlib.sha256(exe.read_bytes()).hexdigest() != binary:
             raise ValueError("binary or mode changed")

@@ -159,6 +159,14 @@ public:
         ticket->ReferenceBytes = referenceBytes; ticket->Armed = true;
         return ticket;
     }
+    // Snapshot only. Acquire remains authoritative. A sole producer can
+    // wait for the writer to release a routine ticket without taking one.
+    bool RoutineSlotAvailable() const
+    {
+        std::lock_guard<std::mutex> lock(Data->Mutex);
+        constexpr auto i = static_cast<size_t>(ImageRetentionClass::Routine);
+        return Data->Lanes[i].InFlight < Data->Limits[i].Slots;
+    }
     uint64_t Remaining(ImageRetentionClass lane, ImageRetentionStream stream) const
     {
         std::lock_guard<std::mutex> lock(Data->Mutex);

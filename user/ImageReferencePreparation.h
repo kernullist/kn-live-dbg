@@ -28,8 +28,15 @@ public:
         ExecutableSweep Sweep;
         std::unique_ptr<ExecutableReferenceLease> Content;
     };
+    // Internal collector clock, independent of the policy/expiry clock.
+    struct Delivery
+    {
+        uint64_t Id = 0, Episode = 0;
+        uint64_t QueuedUs = 0, StartedUs = 0, FinishedUs = 0, ReadyUs = 0, TakenUs = 0;
+    };
     struct Result
     {
+        Delivery Transit;
         Request Work;
         uint64_t Id = 0, Queued = 0, Started = 0, Finished = 0, RetainedBytes = 0;
         Outcome Status = Outcome::Fault;
@@ -47,6 +54,8 @@ public:
     void Start();
     Ticket Submit(Request work, uint64_t now = GetTickCount64());
     std::unique_ptr<Result> Take(uint64_t id = 0);
+    // Bounded, single-consumer fixture only. No paths or retained content.
+    Delivery LastDeliveryForTest() const;
     bool Contains(uint64_t id);
     bool IsReady(uint64_t id);
     void Disposition(const Result& result, bool applied, uint64_t now = GetTickCount64());

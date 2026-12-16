@@ -1,4 +1,5 @@
 #include "ImageReferencePreparation.h"
+#include "ObservationPublicationClock.h"
 #include "KmonFairRing.h"
 #include "KmonCaptureScheduling.h"
 #include <condition_variable>
@@ -57,6 +58,30 @@ struct ImageReferencePreparation::State
     uint64_t InvalidClocks = 0, CancelIoRequests = 0, CancelIoAccepted = 0, WorkerFaults = 0;
     uint64_t ExpiredReady = 0;
     KmonLatencyHistogram ReadyToConsumer;
+    // Take, disposition and expiry are distinct. Count the immutable result
+    // once at transfer, including failed loads and later stale dispositions.
+    struct Totals
+    {
+        uint64_t Samples = 0, Invalid = 0;
+        uint64_t Queue = 0, Worker = 0, Publish = 0, ReadyToTake = 0;
+        void Add(const Delivery& t) noexcept
+        {
+            if (t.StartedUs < t.QueuedUs || t.FinishedUs < t.StartedUs ||
+                t.ReadyUs < t.FinishedUs || t.TakenUs < t.ReadyUs ||
+                UINT64_MAX - Queue < t.StartedUs - t.QueuedUs ||
+                UINT64_MAX - Worker < t.FinishedUs - t.StartedUs ||
+                UINT64_MAX - Publish < t.ReadyUs - t.FinishedUs ||
+                UINT64_MAX - ReadyToTake < t.TakenUs - t.ReadyUs)
+            { ++Invalid; return; }
+            ++Samples;
+            Queue += t.StartedUs - t.QueuedUs;
+            Worker += t.FinishedUs - t.StartedUs;
+            Publish += t.ReadyUs - t.FinishedUs;
+            ReadyToTake += t.TakenUs - t.ReadyUs;
+        }
+    };
+    Totals PreparedTaken, OtherTaken;
+    Delivery LastTaken;
 
     void RemoveQueued(uint64_t id, const ObservationIdentity::Key& subject)
     {
@@ -192,6 +217,9 @@ ImageReferencePreparation::Ticket ImageReferencePreparation::Submit(Request work
     s.Deferrals.erase(std::remove_if(s.Deferrals.begin(), s.Deferrals.end(), [&](const auto& d)
         { return d.Work.Key == out.Work.Key && d.Work.Episode == out.Work.Episode; }), s.Deferrals.end());
     ++s.Admitted; s.Peak = (std::max)(s.Peak, s.Entries.size());
+    out.Transit.Id = out.Id;
+    out.Transit.Episode = out.Work.Episode;
+    out.Transit.QueuedUs = ObservationPublicationNowUs();
     s.Changed.notify_one();
     return {Admission::Queued, out.Id};
 }
@@ -228,6 +256,7 @@ void ImageReferencePreparation::Run()
             s.RemoveQueued(id, subject);
             entry->Running = true; ++s.Running;
             entry->Output->Started = GetTickCount64();
+            entry->Output->Transit.StartedUs = ObservationPublicationNowUs();
         }
         auto& result = *entry->Output;
         try
@@ -245,6 +274,7 @@ void ImageReferencePreparation::Run()
         if (result.Status != Outcome::Prepared) { result.Value.reset(); result.RetainedBytes = 0; }
         if (result.Error.size() > 512) { result.Error.resize(512); }
         result.Finished = GetTickCount64();
+        result.Transit.FinishedUs = ObservationPublicationNowUs();
         {
             std::lock_guard<std::mutex> lock(s.Mutex);
             --s.Running; entry->Running = false;
@@ -264,7 +294,11 @@ void ImageReferencePreparation::Run()
               if (result.Status == Outcome::Prepared) { t.AdmissionToReady.Add(result.Finished - result.Queued); } }
             else { ++s.InvalidClocks; }
             if (s.Closing || entry->Cancel.load()) { s.Entries.erase(result.Id); }
-            else { entry->Ready = true; s.Ready.push_back(result.Id); }
+            else
+            {
+                entry->Ready = true; s.Ready.push_back(result.Id);
+                result.Transit.ReadyUs = ObservationPublicationNowUs();
+            }
         }
         s.Changed.notify_all();
     }
@@ -290,8 +324,17 @@ std::unique_ptr<ImageReferencePreparation::Result> ImageReferencePreparation::Ta
     const auto id = *ready;
     auto output = std::move(s.Entries.at(id)->Output);
     s.Ready.erase(ready); s.Entries.erase(id);
+    output->Transit.TakenUs = ObservationPublicationNowUs();
+    s.LastTaken = output->Transit;
+    (output->Status == Outcome::Prepared ? s.PreparedTaken : s.OtherTaken).Add(output->Transit);
     s.Changed.notify_all();
     return output;
+}
+ImageReferencePreparation::Delivery ImageReferencePreparation::LastDeliveryForTest() const
+{
+    const auto& s = *Data;
+    std::lock_guard<std::mutex> lock(s.Mutex);
+    return s.LastTaken;
 }
 bool ImageReferencePreparation::Contains(uint64_t id)
 {
@@ -377,6 +420,12 @@ std::wstring ImageReferencePreparation::Json(uint64_t now) const
         L",\"unretained_leases\":" + n(t.UnretainedLeases) + L",\"queue_wait\":" + h(t.Queue) + L",\"service\":" + h(t.Service) +
         L",\"prepared_service\":" + h(t.PreparedService) + L",\"failed_service\":" + h(t.FailedService) + L",\"cancelled_service\":" + h(t.CancelledService) +
         L",\"admission_to_ready\":" + h(t.AdmissionToReady) + L"}"; };
+    const auto totals = [&](const State::Totals& t)
+    {
+        return L"{\"samples\":" + n(t.Samples) + L",\"invalid\":" + n(t.Invalid) +
+            L",\"queue_us\":" + n(t.Queue) + L",\"worker_us\":" + n(t.Worker) +
+            L",\"publish_us\":" + n(t.Publish) + L",\"ready_to_take_us\":" + n(t.ReadyToTake) + L"}";
+    };
     const auto scope = [&](const Request& w)
     { return L"{\"boot_id\":" + mcpjson::Quote(w.Identity.BootId) + L",\"pid\":" + n(w.Identity.ProcessId) +
         L",\"create_time\":" + n(w.Identity.CreateTime) + L",\"base\":" + n(w.Base) + L",\"episode\":" + n(w.Episode) +
@@ -422,6 +471,8 @@ std::wstring ImageReferencePreparation::Json(uint64_t now) const
         L",\"cancel_io_requests\":" + n(s.CancelIoRequests) + L",\"cancel_io_accepted\":" + n(s.CancelIoAccepted) +
         L",\"worker_faults\":" + n(s.WorkerFaults) + L",\"stopping\":" + (s.Closing ? L"true" : L"false") +
         L",\"normal\":" + timing(s.Timings[0]) + L",\"shutdown\":" + timing(s.Timings[1]) + L",\"ready_to_consumer\":" + h(s.ReadyToConsumer) +
+        L",\"preparation_delivery\":{\"schema\":\"kn.preparation_delivery.v1\",\"clock_domain\":\"collector_steady_us\","
+        L"\"prepared\":" + totals(s.PreparedTaken) + L",\"other\":" + totals(s.OtherTaken) + L"}" +
         L",\"records_omitted\":" + n(s.Entries.size() - count) + L",\"deferred_evicted\":" + n(s.DeferredEvicted) +
         L",\"deferred_omitted\":" + n(s.Deferrals.size() - deferredCount) + L",\"records\":[" + rows + L"],\"deferred\":[" + deferred + L"]}";
 }
