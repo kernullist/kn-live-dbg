@@ -84,6 +84,43 @@ class Boundaries(unittest.TestCase):
         with self.assertRaises(ValueError):
             M["account"](trial)
 
+    def test_extra_drain_population_and_queue_balance(self):
+        # Selecting a peer first costs time. A status report is not a queued event.
+        step = dict(at_us="10", selected="pipeline_events", events="384", status_due=True, allowance_ms="50")
+        last = dict(at_us="95", selected=None, events="385")
+        turn = dict(selection_ms=["100", "105", "108", "115", "170", "175", "175"],
+                    decisions=[dict(selected="live_events"), step, last])
+        window = dict(after_turn="1", deadline_ms="190", idle_entry_queue=dict(after_drains="1"))
+        batch = dict(drain_start_us="12", drain_end_us="92", budget_ms="50", exit_reason="budget",
+                     removals=[dict(depth_before_pop=str(v), removed_us="20") for v in (384, 384, 383)],
+                     shutdown=False)
+        trial = dict(idle_windows=[dict(deadline_ms=None), window], analysis_turns=[{}, turn],
+                     drain_batches=[{}, batch])
+        read = M["idle_diagnostic_drains"]
+        self.assertEqual(read(trial), [dict(after_turn=1, selection_depth=384, remaining_ms=75,
+                                          budget_ms=50, service_ms=55, exit_reason="budget", pops=3,
+                                          space_crossings=2, last_decision_depth=385,
+                                          admitted_to_last_decision=4, admitted_after_last_pop=3,
+                                          last_pop_to_exit_us=72, exit_to_last_decision_us=3)])
+        for target, key, bad in ((last, "events", "381"), (batch, "budget_ms", "25"),
+                                 (batch, "drain_end_us", "96"), (batch, "shutdown", True),
+                                 (batch["removals"][-1], "removed_us", "93"),
+                                 (window, "deadline_ms", "164"), (last, "selected", "image_sweeps")):
+            with self.subTest(key=key), patch.dict(target, {key: bad}), self.assertRaises(ValueError):
+                read(trial)
+        # No pop is different from an observed pop with no later admissions.
+        batch["removals"] = []
+        step["allowance_ms"] = batch["budget_ms"] = "25"
+        row, = read(trial)
+        self.assertIsNone(row["admitted_after_last_pop"])
+        self.assertIsNone(row["last_pop_to_exit_us"])
+        self.assertEqual(row["exit_to_last_decision_us"], 3)
+        self.assertEqual((row["pops"], row["space_crossings"], row["admitted_to_last_decision"]), (0, 0, 1))
+        batch["removals"] = [dict(depth_before_pop="386", removed_us="92")]
+        self.assertEqual(read(trial)[0]["admitted_after_last_pop"], 0)
+        step["selected"] = "image_sweeps"
+        self.assertEqual(read(trial), [])
+
     def test_extra_turn_and_refill(self):
         # Only the second turn belongs to this tail. A stage may be
         # selected twice in a turn or consume its budget before any pop.
@@ -590,6 +627,19 @@ class Campaign(unittest.TestCase):
                 for row in timing["scheduled_reads"]:
                     self.assertEqual(row["admission_intervals_us"]["prior_bundle_us"],
                                      sum(row["prior_consumer_us"].values()))
+                extra = {int(w["after_turn"]) for w in trial["idle_windows"] if w["deadline_ms"] is not None}
+                expected = []
+                drains = iter(trial["drain_batches"][:-1])
+                for n, turn in enumerate(trial["analysis_turns"]):
+                    for step in turn["decisions"]:
+                        if step["selected"] != "pipeline_events":
+                            continue
+                        batch = next(drains)
+                        if n in extra:
+                            expected.append((n, int(step["events"]), int(batch["budget_ms"]), len(batch["removals"])))
+                self.assertEqual([(r["after_turn"], r["selection_depth"], r["budget_ms"], r["pops"])
+                                  for r in item["idle_diagnostic_drains"]], expected)
+                self.assertIsNone(next(drains, None))
                 windows = item["end_wait_drains"]
                 self.assertEqual(item["writer_pressure_parts_us"]["end_before"], sum(w["before_us"] for w in windows))
                 self.assertEqual(item["writer_pressure_parts_us"]["end_late"],

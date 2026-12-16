@@ -2139,6 +2139,14 @@ python tools/analyze-analysis-load.py --exe .\x64\Release\KnLiveDbg.exe --mode p
 if ($LASTEXITCODE -ne 0) { throw "pressure analysis failed" }
 ```
 
+Current main gives the event stage up to 25 ms. The reader also
+recognizes [experimental recordings](VALIDATION.md#diagnostic-time-during-idle-windows-on-2026-12-17)
+that declare `diagnostic_idle_budget` in the mixed v11 trial.
+For those files, `diagnostic_idle_budget.extended_drains` counts the
+verified 50 ms grants. Zero means none qualified. Without that
+declaration, the reader omits the field and rejects longer grants.
+A late callback alone never qualifies.
+
 Compare `idle_timing.writer_wakeups` with [the file controls](#compare-content-submission-times).
 
 - `writer_wait_us` ends when the writer observes space. The first

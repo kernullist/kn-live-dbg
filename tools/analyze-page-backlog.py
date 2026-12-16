@@ -118,6 +118,49 @@ def account(trial):
     return rows, work, pressure_parts(work["pressure"], observed)
 
 
+def idle_diagnostic_drains(trial):
+    """One row per event dispatch in an extra turn, even without a writer wait."""
+    result = []
+    for window in trial["idle_windows"]:
+        if window["deadline_ms"] is None:
+            continue
+        index = u(window["after_turn"])
+        turn = trial["analysis_turns"][index]
+        decisions = turn["decisions"]
+        ticks = list(map(u, turn["selection_ms"]))
+        due = min(u(window["deadline_ms"]), ticks[0] + 250)
+        first = u(window["idle_entry_queue"]["after_drains"])
+        # The validated rotation visits events at most once. Other stages
+        # may publish events between that call and the terminal sample.
+        for i, step in enumerate(decisions):
+            if step["selected"] != "pipeline_events":
+                continue
+            begin, end = ticks[2 * i + 1:2 * i + 3]
+            batch = trial["drain_batches"][first]
+            budget = u(step["allowance_ms"])
+            check(begin < due and begin <= end and 0 < budget == u(batch["budget_ms"]) <= due - begin and
+                  not batch["shutdown"] and decisions[-1]["selected"] is None and
+                  u(step["at_us"]) <= u(batch["drain_start_us"]) <= u(batch["drain_end_us"]) <=
+                  u(decisions[-1]["at_us"]), "event drain outside extra turn")
+            finish = u(batch["drain_end_us"])
+            last_pop = u(batch["removals"][-1]["removed_us"]) if batch["removals"] else None
+            check(last_pop is None or u(batch["drain_start_us"]) <= last_pop <= finish,
+                  "last event removal outside drain")
+            initial, last = u(step["events"]), u(decisions[-1]["events"])
+            depths = [u(r["depth_before_pop"]) for r in batch["removals"]]
+            admitted = C["uint"](last + len(depths) - initial)
+            tail = C["uint"](last + 1 - depths[-1]) if depths else None
+            check(tail is None or tail <= admitted, "inconsistent arrivals after final removal")
+            result.append(dict(after_turn=index, selection_depth=initial, remaining_ms=due - begin,
+                               budget_ms=budget, service_ms=end - begin, exit_reason=batch["exit_reason"],
+                               pops=len(depths), space_crossings=depths.count(384),
+                               last_decision_depth=last, admitted_to_last_decision=admitted,
+                               admitted_after_last_pop=tail,
+                               last_pop_to_exit_us=finish - last_pop if last_pop is not None else None,
+                               exit_to_last_decision_us=u(decisions[-1]["at_us"]) - finish))
+    return result
+
+
 def end_wait_drains(trial, waits, pressure):
     """Match actual stop-only waits to their extra turn by ordinal, not by clock proximity."""
     result = []
@@ -615,6 +658,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             check(len(rows) == 1024 and longest["read_to_close_us"] == result["max_read_to_close_us"] and
                   work["pressure"] == result["pressure_totals"]["run_wait_us"], "wrong page or wait population")
             item.update(**groups(rows, limit), writer_work_us=work, longest_read_to_close=longest,
+                        idle_diagnostic_drains=idle_diagnostic_drains(trial),
                         end_wait_drains=end_wait_drains(trial, waits, pressure),
                         crossing_to_sample_us=crossing_summary(crossings), image_timing=timing,
                         exceeded=result["exceeded"], writer_pressure_parts_us=pressure)

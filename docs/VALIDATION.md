@@ -14025,6 +14025,103 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Diagnostic time during idle windows on 2026-12-17
+
+We retained the regular event allowance of up to 25 ms. With the
+longer allowance, fewer individual writer waits exceeded 250 ms
+but more runs exceeded the cumulative limit.
+
+### Why try a longer drain
+
+In slot 11 of the [removal experiment](#writer-waits-and-removal-counts-on-2026-12-17),
+the consumer selected events at depth 385. It removed 43 events
+and 42 arrived by the final sample. The last removal left 362
+entries. Of the 42 arrivals, 22 followed the last removal and
+brought the depth back to 384. The writer for page 286 began waiting 1.034 ms
+before the stop-only wait began. It waited 232.693 ms for the
+next removal.
+
+Across that comparison and the [preceding one](#capture-progress-on-2026-12-17),
+72 extra event calls started at or above depth 384. Of the 64 with
+at least 75 ms remaining, 28 still had at least 384 entries at the
+last decision. These counts include calls with no writer wait.
+
+### What changed in the trial
+
+The experimental build granted 50 ms to the event stage in an
+extra turn only when the sampled depth was at least 384 and at
+least 75 ms remained at selection. The extra 25 ms came out of the
+existing window. This left 25 ms for a peer if the drain respected
+its allowance. Neither the rotation nor the polling deadline
+changed. The comparison used the same native baseline as `581bb10`
+and pre-registered both executable hashes, the readers, 16 pairs
+and [six limits](BENCHMARK_CORPUS.md#compare-two-idle-load-builds).
+Each build ran first eight times. Both exceeded limits.
+
+| Observations on one Windows host | Baseline | Experiment |
+| --- | ---: | ---: |
+| Runs over any limit out of 16 | 3 | 8 |
+| Individual writer waits over 250 ms | 1 of 48 | 0 of 56 |
+| Runs over 250 ms of cumulative writer waits | 2 | 5 |
+| Runs over 256 shutdown removals | 3 | 4 |
+| Longest ordinary polling gap (ms) | 746.573 | 683.511 |
+| Longest page to image read interval (ms) | 1,738.592 | 1,444.286 |
+| Longest page read to close interval (ms) | 1,964.063 | 1,599.382 |
+| Longest writer wait (ms) | 304.280 | 186.074 |
+| Total writer wait (ms) | 2,082.997 | 2,609.331 |
+| Total time to first removal (ms) | 2,001.451 | 2,530.687 |
+| Time to first removal during stop-only waits before deadline (ms) | 474.630 | 1,048.446 |
+
+The experiment shortened cumulative writer waits in seven pairs,
+tied in one and lengthened them in eight. The sum fell by 186.128 ms
+when the baseline ran first and rose by 712.462 ms in the reverse
+order. In all seven runs over the cumulative limit, time before
+the first removal alone exceeded that limit. The differences by
+order and the unequal number of eligible calls limit causal claims.
+
+### What reached the queue
+
+| [Extra event calls](BENCHMARK_CORPUS.md#check-queue-depth-after-extra-work) | Baseline | Experiment |
+| --- | ---: | ---: |
+| All calls | 72 | 70 |
+| Calls meeting the depth and time tests | 12 | 16 |
+| Calls granted 50 ms | 0 | 16 |
+| Eligible calls exceeding their allowance | 8 | 11 |
+| Eligible calls ending at depth 384 or higher | 2 | 7 |
+| Removals in eligible calls | 3,095 | 4,138 |
+| Arrivals from selection to final sample | 566 | 1,284 |
+| Of those, arrivals after the last removal | 444 | 844 |
+
+All nine eligible calls ending at or above 384 crossed below 384
+at least once. In experimental slot 7, after turn 5, the last of
+137 removals left 253 entries. The drain returned 168.960 ms later
+and the last decision followed 0.883 ms later. By then 132 more
+events had arrived. Page 416 began waiting at depth 385 before
+the drain returned. The depth samples cannot distinguish recording
+work from time off CPU or timestamp every insertion.
+
+### Replay checks and limits
+
+The comparison and backlog readers agreed on all 32 recordings.
+We recalculated the six metrics, both launch orders and 20,480 gaps
+before reads. A separate pass walked the depth before each removal
+for all 142 extra calls and compared arrivals, space crossings and
+the times around the last removal with the backlog report. Existing
+report values agreed after excluding the new rows and reader hash.
+
+The individual reader accepted older records and rejected false
+grants even when the selected allowance and recorded budget agreed.
+The previous campaign reproduced its report with its pinned reader
+and rejected the changed reader. Controls also covered a due status
+at depth 383, 74 and 75 ms remaining, a zero-removal drain and a
+missing slot.
+
+These were x64 Release tests with owned files and synthetic inputs.
+No driver was loaded. The experimental build retained warnings
+C4244, C4456, C4457 and C4744. The last concerns alignment of
+`NextQueryEpoch` across translation units. This comparison does
+not establish a long-running service level or close Gate 4.
+
 ## Writer waits and removal counts on 2026-12-17
 
 ### Why count removals

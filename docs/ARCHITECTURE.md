@@ -7730,6 +7730,28 @@ log2 bucket upper bounds. Invalid clock order halts the turn without wrapped
 durations. These are runtime stage diagnostics, not a durable timing journal,
 per-item acquisition times, native API latency or whole-source unobserved bounds.
 
+### Diagnostic queue depth after extra work
+
+The analysis worker may service events once in an extra turn. The
+[backlog reader](BENCHMARK_CORPUS.md#check-queue-depth-after-extra-work)
+uses the number of earlier drains at idle entry to locate that call.
+It compares the queued events at selection with the final readiness
+sample in the same turn. A due status report does not occupy a slot.
+The samples can enclose other work and new arrivals.
+
+For a single consumer, admissions between samples equal the final
+depth plus removals minus the initial depth. The depth recorded under
+lock just before the last removal, less one, gives the starting
+depth for counting subsequent admissions. With no removals, that
+last interval is undefined. A crossing from 384 to 383 confirms
+space at that instant. The queue may fill again before a waiting
+writer can run.
+
+On current main the event allowance remains at most 25 ms in this
+rotation. The [50 ms experiment](VALIDATION.md#diagnostic-time-during-idle-windows-on-2026-12-17)
+missed the registered limits more often. The replay tools retain
+support for that experiment.
+
 ### Page writer pressure
 
 On current main, the page writer signals the analysis worker when

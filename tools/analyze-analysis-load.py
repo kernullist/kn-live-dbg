@@ -21,8 +21,10 @@ dist = GAP["distribution"]
 class Rotation:
     """Replay each selection using readiness before that callback."""
 
-    def __init__(self, oracle):
+    def __init__(self, oracle, idle_budget=False):
         self.oracle = oracle
+        self.idle_budget = idle_budget
+        self.extended_drains = 0
         self.ready = SCHED["ReadyLedger"]()
         self.cursor = self.exhausted = self.last_ms = 0
         self.turns, self.budgets = [], []
@@ -36,6 +38,7 @@ class Rotation:
         # selection, then turn end. At most four stages are enabled.
         self.oracle.check(isinstance(ticks, list) and 1 <= size <= 5 and len(ticks) == size * 2 + 1,
                           "complete millisecond selection trace")
+        self.borrowed = deadline is not None
         self.ticks = list(map(u, ticks))
         self.oracle.check([self.last_ms, *self.ticks] == sorted([self.last_ms, *self.ticks]),
                           "scheduler clock order within and across turns")
@@ -66,7 +69,12 @@ class Rotation:
         if choice is None:
             self.oracle.check(row["allowance_ms"] == "0" and row["peer_left"] == "0", "no phantom callback")
             return None
-        allowance = min(25, remaining)
+        # A pending status report neither consumes a slot nor blocks
+        # the writer. Test the sampled depth before adding that report.
+        extended = (self.idle_budget and self.borrowed and choice == EVENTS and
+                    u(row["events"]) >= 384 and remaining >= 75)
+        allowance = 50 if extended else min(25, remaining)
+        self.extended_drains += extended
         self.oracle.check(u(row["allowance_ms"]) == allowance, "real remaining turn allowance")
         end = self.ticks[2 * i + 2]
         self.starts[choice].append(now)
@@ -1115,7 +1123,7 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
     images = [j for j in t["jobs"] if j.get("family") == "image_reads"]
     ops = list(stream(t))
     index = next(i for i, op in enumerate(ops) if op[0] == "writer_start") + 1
-    trace = Rotation(oracle)
+    trace = Rotation(oracle, DRAIN["idle_drain_budget"](t))
     progress = {k: Progress() for k in ACTIVE}
     pops = [(u(r["removed_us"]), u(r["depth_before_pop"])) for b in batches for r in b["removals"]]
     ticks = [r[0] for r in pops]
@@ -1268,6 +1276,8 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
     trace.verify(t["analysis_report"])
     oracle.check(removed + len(batches[-1]["removals"]) == len(pops), "explicit shutdown population")
     idle_fields = dict(idle_timing=timing) if idle_mode else {}
+    if trace.idle_budget:
+        idle_fields["diagnostic_idle_budget"] = dict(t["diagnostic_idle_budget"], extended_drains=trace.extended_drains)
     return dict(**idle_fields, turns=len(turns), exhausted=trace.exhausted, events_with_image=multi, all_four_ready=joint,
                 scheduled_images=observed, shutdown_pops=len(pops) - removed,
                 stage_opportunities={STAGES[k]: dict(progress[k].summary(), overruns=trace.late[k],
@@ -1480,6 +1490,8 @@ def analyze(data):
         extra = {"analysis_report", "analysis_turns", "peer_ingested", "peer_dropped"}
         keys = {"preparation_waves", "metadata_preparation", "content_preparation"}
         windows = {"idle_report", "idle_windows"}
+        if "diagnostic_idle_budget" in run and not (application and run["name"] == "mixed"):
+            raise ValueError("diagnostic idle budget outside the mixed v11 workload")
         if ("shutdown_queue" in run) != (shutdown and run["name"] == "mixed"):
             raise ValueError("shutdown queue observations require a mixed workload from v6 onward")
         if traced or mode in ("handoff", "pressure") or "content_handoff" in run:

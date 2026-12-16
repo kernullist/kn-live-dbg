@@ -22,6 +22,16 @@ WAIT_INTERVALS = ("wait_to_first_pop", "first_pop_to_relief", "wait_to_relief", 
                   "wait_to_resume", "resume_to_push", "outside_drain", "preparing", "recording", "other_drain")
 
 
+def idle_drain_budget(trial):
+    # An older recording has the original 25 ms ceiling. Never infer an
+    # extension from the observed duration or a reported allowance.
+    if "diagnostic_idle_budget" not in trial:
+        return False
+    if trial["diagnostic_idle_budget"] != dict(minimum_depth="384", minimum_remaining_ms="75", slice_ms="50"):
+        raise ValueError("unknown diagnostic idle budget")
+    return True
+
+
 def drains(oracle, trial, collection, controlled, *, record_fixture=False, allowances=None):
     name = trial["name"]
     summary = trial["drain_summary"]
@@ -33,8 +43,12 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
                  summary["percentiles"] == "log2_bucket_upper_bounds" and isinstance(batches, list) and batches,
                  "drain summary identifies the collection, clock and units")
     if allowances is not None:
+        # The caller replays each selection against its own pending
+        # depths and absolute deadline, including the exact 50 ms case.
+        extended = idle_drain_budget(trial)
         oracle.check(name == "mixed" and not controlled and not record_fixture and
-                     len(allowances) + 1 == len(batches) and all(0 < v <= 25 for v in allowances),
+                     len(allowances) + 1 == len(batches) and
+                     all(0 < v <= 25 or (extended and v == 50) for v in allowances),
                      "only scheduled mixed calls use the assigned turn budget")
     previous = None
     pops = []

@@ -29,7 +29,36 @@ def mutations(oracle, verify, cases):
         row[key] = original
 
 
+def drain_budget_controls(oracle):
+    def select(depth, due, elapsed, deadline, allowance, *, extended=True, stage="pipeline_events"):
+        turn = M["Rotation"](oracle, idle_budget=extended)
+        turn.begin(["100", *[str(100 + elapsed)] * 4], 2, None if deadline is None else 100 + deadline)
+        choice = dict(status_due=due, events=str(depth), live=str(int(stage == "live_events")), ti="0",
+                      images="0", selected=stage, allowance_ms=str(allowance), peer_left="0")
+        turn.choose(0, choice)
+        return turn.extended_drains
+
+    for depth, due, elapsed, deadline, expect in (
+            (383, True, 0, 200, 25), (384, False, 0, 200, 50), (385, True, 125, 200, 50),
+            (384, True, 126, 200, 25), (512, False, 32, 50, 18), (384, True, 0, None, 25)):
+        oracle.check(select(depth, due, elapsed, deadline, expect) == int(expect == 50),
+                     "borrow from idle time only at real writer pressure")
+        reject(oracle, lambda: select(depth, due, elapsed, deadline, 25 if expect == 50 else 50),
+               "wrong allowance at the pressure or time boundary")
+    oracle.check(select(384, False, 0, 200, 25, stage="live_events") == 0, "other stages keep their slice")
+    reject(oracle, lambda: select(384, False, 0, 200, 50, stage="live_events"), "loan to another stage")
+    oracle.check(select(384, False, 0, 200, 25, extended=False) == 0, "old workload has a fixed slice")
+    reject(oracle, lambda: select(384, False, 0, 200, 50, extended=False), "legacy extension")
+    for invalid in (26, 49, 51):
+        reject(oracle, lambda: select(384, False, 0, 200, invalid), "undeclared diagnostic slice")
+    budget = M["DRAIN"]["idle_drain_budget"]
+    for wrong in (None, {}, dict(minimum_depth="383", minimum_remaining_ms="75", slice_ms="50"),
+                  dict(minimum_depth="384", minimum_remaining_ms="75", slice_ms=50)):
+        reject(oracle, lambda: budget(dict(diagnostic_idle_budget=wrong)), "invalid extension declaration")
+
+
 def controls(oracle):
+    drain_budget_controls(oracle)
     # Separate, deliberately offset clocks. The second check can service
     # work, but no more time remains once the scheduler sees its inputs.
     def hist(count):
@@ -884,6 +913,36 @@ def native(oracle, path):
                  report["schema"] == data["schema"].replace("_test.", "_analysis."), "exact replay through the file reader")
     ledger, waits, turns = t["idle_report"], t["idle_windows"], t["analysis_turns"]
     timing = report["idle_timing"]
+    if "diagnostic_idle_budget" in t:
+        limits = t["diagnostic_idle_budget"]
+        expected = []
+        ends = {int(w["after_turn"]): int(w["deadline_ms"]) for w in waits if w["deadline_ms"] is not None}
+        for index, turn in enumerate(t["analysis_turns"]):
+            for position, row in enumerate(turn["decisions"]):
+                if row["selected"] == "pipeline_events":
+                    remaining = ends.get(index, 0) - int(turn["selection_ms"][2 * position + 1])
+                    expected.append(index in ends and remaining >= 75 and int(row["events"]) >= 384)
+        oracle.check([int(b["budget_ms"]) == 50 for b in t["drain_batches"][:-1]] == expected and
+                     report["diagnostic_idle_budget"] == dict(limits, extended_drains=sum(expected)),
+                     "each pressure slice matches its ordinary or borrowed selection")
+        mutations(oracle, lambda: M["analyze"](data), [(limits, "slice_ms", "51"), (limits, "minimum_depth", "383"),
+                                                       (limits, "minimum_remaining_ms", "74")])
+        control = data["runs"][0]
+        control["diagnostic_idle_budget"] = limits
+        reject(oracle, lambda: M["analyze"](data), "policy on the control run")
+        del control["diagnostic_idle_budget"]
+        if any(expected):
+            decisions = [d for turn in turns for d in turn["decisions"] if d["selected"] == "pipeline_events"]
+            index = expected.index(True)
+            decision, batch = decisions[index], t["drain_batches"][index]
+            decision["allowance_ms"] = batch["budget_ms"] = "25"
+            reject(oracle, lambda: M["analyze"](data), "both counters agree on a false budget")
+            decision["allowance_ms"] = batch["budget_ms"] = "50"
+            del t["diagnostic_idle_budget"]
+            reject(oracle, lambda: M["analyze"](data), "undeclared long drain")
+            t["diagnostic_idle_budget"] = limits
+    else:
+        oracle.check("diagnostic_idle_budget" not in report, "legacy receipt keeps its original report")
     if "page_pressure" in ledger:
         wake = timing["writer_wakeups"]
         episodes = list(M["writer_waits"](t))

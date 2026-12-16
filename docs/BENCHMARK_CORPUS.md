@@ -1285,6 +1285,42 @@ pair of counters fails replay. An unobserved slot contributes no times.
 The [registered limits](#compare-two-idle-load-builds) still determine
 the verdict.
 
+### Check queue depth after extra work
+
+Use `$backlog` from [the frozen comparison](#explain-a-page-backlog).
+To repeat the [time allowance comparison](VALIDATION.md#diagnostic-time-during-idle-windows-on-2026-12-17),
+filter both builds by the same selection depth and time remaining.
+
+```powershell
+$calls = foreach ($run in $backlog.page_backlog_slots) {
+    if ($run.outcome -eq 'observed') {
+        $run.idle_diagnostic_drains | Where-Object { $_.selection_depth -ge 384 -and $_.remaining_ms -ge 75 } |
+            Select-Object @{Name='Slot'; Expression={$run.slot}}, after_turn, budget_ms, service_ms,
+                pops, space_crossings, admitted_after_last_pop, last_pop_to_exit_us, exit_to_last_decision_us, last_decision_depth
+    }
+}
+$calls | Format-Table
+```
+
+Each observed slot includes all event calls in extra turns, even
+when no writer waited. Match `after_turn` to the corresponding idle
+window. Compare the granted `budget_ms` with the elapsed scheduler
+time in `service_ms`. The scheduler can return late.
+
+`space_crossings` counts removals from 384 to 383. Count arrivals
+from selection through the last decision with `admitted_to_last_decision`.
+Its subset `admitted_after_last_pop` is null when there was no removal.
+Check `last_pop_to_exit_us` and `exit_to_last_decision_us` to
+separate time inside the drain from subsequent work. The second
+duration is available even if the first is null. The two durations
+cannot place each arrival on either side of the return. These
+[depth samples](ARCHITECTURE.md#diagnostic-queue-depth-after-extra-work)
+do not identify individual producers.
+
+A registered comparison pins the reader files. Use the matching
+revision to reopen it even if a newer reader accepts the individual
+recordings.
+
 ### Compare writer waits by removal count
 
 Use the same frozen report and the page number from
