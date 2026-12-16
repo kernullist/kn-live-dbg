@@ -815,6 +815,26 @@ def native(oracle, path):
                     (c["writer_check"], "crossings", "5000"), (c["writer_check"], "depth", "513"),
                     (c["writer_check"], "raised_us", "0"), (c["writer_check"], "checked_us", "0")])
     version = int(data["schema"].split(".v")[-1])
+    oracle.check(("ring_publication" in report) == (version >= 9), "versioned publication timing")
+    if version >= 9:
+        for phase in ("normal", "shutdown"):
+            stages = [r["record_cost"]["record_stage_ends_us"] for b in t["drain_batches"]
+                      if b["shutdown"] == (phase == "shutdown") for r in b["removals"]]
+            view = report["ring_publication"][phase]
+            for name, start, end in (("ring_prepare", "filter", "ring_prepare"),
+                                     ("ring_lock", "ring_prepare", "ring_lock"),
+                                     ("ring_publish", "ring_lock", "ring_publish"),
+                                     ("ring_unlock", "ring_publish", "ring_unlock"),
+                                     ("lock_to_unlock", "ring_lock", "ring_unlock"),
+                                     ("filter_to_release", "filter", "ring_unlock")):
+                oracle.check(view[name] == M["dist"]([int(s[end]) - int(s[start]) for s in stages]),
+                             "independent queue recording interval " + name)
+            oracle.check(view["ring_retire"] == view["ring_detach"] == M["dist"]([]),
+                         "the mixed fixture never fills the event ring")
+        first = next(r["record_cost"]["record_stage_ends_us"] for b in t["drain_batches"] for r in b["removals"])
+        mutations(oracle, lambda: M["analyze"](data), [
+            (data, "schema", "kn.idle_load_test.v8"), (first, "ring_publish", "0"),
+            (t["drain_summary"]["normal"]["record_cost"], "schema", "kn.record_cost.v2")])
     if version >= 8:
         native_refill(oracle, data, timing)
     if version >= 7:

@@ -8986,11 +8986,7 @@ bool KernelMonitor::Start(
             ThrottleWindowCount.store(0);
             ThrottleSuppressed.store(0);
 
-            {
-                std::lock_guard<std::mutex> ringLock(RingMutex);
-                Ring.clear();
-                NextSequence = 1;
-            }
+            ClearRing(true);
             {
                 std::lock_guard<std::mutex> printLock(PrintMutex);
                 PrintQueue.clear();
@@ -21536,37 +21532,44 @@ void KernelMonitor::RecordEvent(KmonEvent&& event, KmonRecordCost* cost)
     }
 
     if (cost) { cost->Mark(Cost::Filter); }
+    // Build the only mutable owner before taking the lock. Keep a
+    // read-only pin through logging and display even if the ring wraps.
+    auto pending = std::make_shared<KmonEvent>(std::move(event));
+    StoredEvent stored, retired;
+    if (cost) { cost->Mark(Cost::RingPrepare); }
     {
         std::lock_guard<std::mutex> ringLock(RingMutex);
         if (cost) { cost->Mark(Cost::RingLock); }
-        if (event.Sequence == 0)
+        const bool assign = pending->Sequence == 0;
+        if (assign) { pending->Sequence = NextSequence; }
+        stored = std::move(pending);
+        // A failed append must not remove an existing event or spend a sequence.
+        Ring.push_back(stored);
+        if (assign && ++NextSequence == 0) { NextSequence = 1; }
+        EventsKept.fetch_add(1);
+        if (cost) { cost->Mark(Cost::RingPublish); }
+        if (Ring.size() > options.RingCapacity)
         {
-            event.Sequence = NextSequence++;
-            if (NextSequence == 0)
-            {
-                NextSequence = 1;
-            }
-        }
-        if (Ring.size() >= options.RingCapacity)
-        {
+            retired = std::move(Ring.front());
             Ring.pop_front();
             EventsDropped.fetch_add(1);
+            if (cost) { cost->Mark(Cost::RingDetach); }
         }
-        Ring.push_back(event);
-        EventsKept.fetch_add(1);
+    }
+    if (cost) { cost->Mark(Cost::RingUnlock); }
+    if (retired)
+    {
+        retired.reset();
+        if (cost) { cost->Mark(Cost::RingRetire); }
     }
 
-    if (cost)
-    {
-        cost->Sequence = event.Sequence;
-        cost->Mark(Cost::RingStore);
-    }
-    WriteLogLine(event, cost);
+    if (cost) { cost->Sequence = stored->Sequence; }
+    WriteLogLine(*stored, cost);
     if (cost) { cost->Mark(Cost::LogReturn); }
 
     if (LiveOutput.load() && !quietOverlay && !quietFile && !quietCoverage)
     {
-        const bool queued = EnqueuePrint(std::move(event));
+        const bool queued = EnqueuePrint(*stored);
         if (cost)
         {
             cost->Printed = queued;
@@ -21639,7 +21642,7 @@ bool KernelMonitor::WriteLogLine(const KmonEvent& event, KmonRecordCost* cost)
     }
     return true;
 }
-bool KernelMonitor::EnqueuePrint(KmonEvent&& event)
+bool KernelMonitor::EnqueuePrint(const KmonEvent& event)
 {
     const uint32_t throttle = Options.ThrottlePerSecond;
     const uint64_t nowMs = GetTickCount64();
@@ -21656,13 +21659,14 @@ bool KernelMonitor::EnqueuePrint(KmonEvent&& event)
         return false;
     }
 
+    KmonEvent display = event;
     std::lock_guard<std::mutex> printLock(PrintMutex);
     while (PrintQueue.size() >= kPrintQueueCap)
     {
         PrintQueue.pop_front();
         ThrottleSuppressed.fetch_add(1);
     }
-    PrintQueue.push_back(std::move(event));
+    PrintQueue.push_back(std::move(display));
     return true;
 }
 
@@ -21683,37 +21687,38 @@ uint64_t KernelMonitor::ConsumeThrottleSuppressedCount()
     return ThrottleSuppressed.exchange(0);
 }
 
+std::vector<KernelMonitor::StoredEvent> KernelMonitor::RingSnapshot(size_t maxCount) const
+{
+    std::lock_guard<std::mutex> lock(RingMutex);
+    const auto total = maxCount == 0 ? Ring.size() : (std::min)(maxCount, Ring.size());
+    return {Ring.end() - static_cast<std::ptrdiff_t>(total), Ring.end()};
+}
+
+void KernelMonitor::ClearRing(bool resetSequence)
+{
+    std::deque<StoredEvent> retired;
+    {
+        std::lock_guard<std::mutex> lock(RingMutex);
+        retired.swap(Ring);
+        if (resetSequence) { NextSequence = 1; }
+    }
+}
+
 std::vector<KmonEvent> KernelMonitor::Recent(size_t maxCount, bool newestFirst) const
 {
+    const auto snapshot = RingSnapshot(maxCount);
     std::vector<KmonEvent> out;
-    std::lock_guard<std::mutex> lock(RingMutex);
-    if (Ring.empty())
+    out.reserve(snapshot.size());
+    for (size_t i = 0; i < snapshot.size(); ++i)
     {
-        return out;
-    }
-    size_t total = (maxCount == 0 || maxCount > Ring.size()) ? Ring.size() : maxCount;
-    if (newestFirst)
-    {
-        out.reserve(total);
-        for (size_t i = 0; i < total; ++i)
-        {
-            out.push_back(Ring[Ring.size() - 1 - i]);
-        }
-    }
-    else
-    {
-        size_t start = Ring.size() - total;
-        out.reserve(total);
-        for (size_t i = start; i < Ring.size(); ++i)
-        {
-            out.push_back(Ring[i]);
-        }
+        out.push_back(*snapshot[newestFirst ? snapshot.size() - 1 - i : i]);
     }
     return out;
 }
 
 bool KernelMonitor::SaveTo(const std::wstring& path, std::wstring* error) const
 {
+    const auto snapshot = RingSnapshot(0);
     bool ok = false;
 
     do
@@ -21735,16 +21740,10 @@ bool KernelMonitor::SaveTo(const std::wstring& path, std::wstring* error) const
             break;
         }
 
-        std::vector<KmonEvent> snapshot;
-        {
-            std::lock_guard<std::mutex> lock(RingMutex);
-            snapshot.assign(Ring.begin(), Ring.end());
-        }
-
         bool writeOk = true;
-        for (const KmonEvent& event : snapshot)
+        for (const auto& event : snapshot)
         {
-            std::string utf8 = WideToUtf8(FormatKmonJsonLine(event));
+            std::string utf8 = WideToUtf8(FormatKmonJsonLine(*event));
             if (utf8.empty() || utf8.size() > (std::numeric_limits<DWORD>::max)())
             {
                 writeOk = false;
@@ -21784,10 +21783,7 @@ void KernelMonitor::Clear()
         std::lock_guard<std::mutex> huntLock(HuntMutex);
         HuntIndex = KmonHuntIndex{};
     }
-    {
-        std::lock_guard<std::mutex> lock(RingMutex);
-        Ring.clear();
-    }
+    ClearRing(false);
     {
         std::lock_guard<std::mutex> printLock(PrintMutex);
         PrintQueue.clear();

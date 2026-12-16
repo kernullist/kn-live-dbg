@@ -1905,8 +1905,8 @@ bool KmonVerificationHandleSelfTest(std::wstring& diagnostics)
     const auto beforePartial = ControllerProcessHandles().Snapshot().Total;
     if (!monitor.EmitUnique(L"coverage.fixture", L"owned_partial", L"", L"fixture", L"", L"", partial) ||
         monitor.EmitUnique(L"coverage.fixture", L"owned_partial", L"", L"fixture", L"", L"", partial) ||
-        monitor.Ring.back().Observation.Identity.CreateTime != 0 || monitor.Ring.back().Observation.Identity.Eprocess != 0 ||
-        monitor.Ring.back().Observation.Identity.SessionKnown || ControllerProcessHandles().Snapshot().Total != beforePartial)
+        monitor.Ring.back()->Observation.Identity.CreateTime != 0 || monitor.Ring.back()->Observation.Identity.Eprocess != 0 ||
+        monitor.Ring.back()->Observation.Identity.SessionKnown || ControllerProcessHandles().Snapshot().Total != beforePartial)
     { return false; }
     for (const auto& identity : {self, stale})
     {
@@ -1943,7 +1943,7 @@ bool KmonVerificationHandleSelfTest(std::wstring& diagnostics)
         << L" future=" << outcomes[static_cast<size_t>(KmonReferenceOutcome::InvalidClock)]
         << L" unavailable=" << outcomes[static_cast<size_t>(KmonReferenceOutcome::IdentityUnavailable)]
         << L" handle_calls=" << ControllerProcessHandles().Snapshot().Total - beforeRejected << L"\n";
-    for (const auto& event : monitor.Ring)
+    for (const auto& event : monitor.Recent(0, false))
     {
         const auto key = event.Evidence.find(L"diagnostic_key");
         if (key == event.Evidence.end()) { continue; }
@@ -2081,7 +2081,7 @@ bool KmonReferenceSchedulingIntegrationSelfTest(std::wstring* diagnostics)
     monitor.DrainPipelineEvents(true);
     std::wstring pipeline;
     bool failedHeadEmpty = false;
-    for (const auto& event : monitor.Ring)
+    for (const auto& event : monitor.Recent(0, false))
     {
         if (event.Observation.Source == L"owned_unreadable")
         {
@@ -2159,17 +2159,17 @@ bool KmonGameObjectPublicationSelfTest(std::wstring& error)
         monitor.RecordGameObjectPass(L"owned-fixture", identity, image, rows);
     };
     const auto countKind = [&](const wchar_t* kind) {
-        return std::count_if(monitor.Ring.begin(), monitor.Ring.end(), [&](const auto& event) { return event.Kind == kind; });
+        return std::count_if(monitor.Ring.begin(), monitor.Ring.end(), [&](const auto& event) { return event->Kind == kind; });
     };
     run();
-    if (monitor.Ring.empty() || monitor.Ring.back().Evidence[L"lifetime_deferred_vptrs"] != L"1" ||
+    if (monitor.Ring.empty() || monitor.Ring.back()->Evidence.at(L"lifetime_deferred_vptrs") != L"1" ||
         !monitor.ExecutionReferences.empty()) { return fail(L"destroying object did not remain deferred"); }
     publication.Sequence += 2;
     publication.Phase = static_cast<uint64_t>(KnGameObjectPhase::Live);
     replaceOnSlot = true;
     run();
     if (!monitor.ExecutionReferences.empty() || countKind(L"finding.game_object") ||
-        monitor.Ring.back().Evidence[L"lifetime_deferred_vptrs"] != L"1") { return fail(L"changed publication admitted a stale observation"); }
+        monitor.Ring.back()->Evidence.at(L"lifetime_deferred_vptrs") != L"1") { return fail(L"changed publication admitted a stale observation"); }
     replaceOnSlot = false;
     run();
     run();
@@ -2178,15 +2178,16 @@ bool KmonGameObjectPublicationSelfTest(std::wstring& error)
     publication.Sequence += 2;
     ++publication.Generation;
     run();
-    const auto event = std::find_if(monitor.Ring.rbegin(), monitor.Ring.rend(), [](const auto& item) {
+    auto recent = monitor.Recent(0, true);
+    const auto event = std::find_if(recent.begin(), recent.end(), [](const auto& item) {
         return item.Kind == L"observation.game_object";
     });
-    const bool retained = countKind(L"observation.game_object") == 2 && event != monitor.Ring.rend() &&
+    const bool retained = countKind(L"observation.game_object") == 2 && event != recent.end() &&
         event->Evidence[L"event_category"] == L"observation" && event->Evidence[L"display_suppressed"] == L"true" &&
         event->Evidence[L"after_generation"] == std::to_wstring(publication.Generation) &&
         event->Evidence[L"manifest_file_sha256"] == manifest.FileSha256 && event->Evidence[L"image_sha256"] == manifest.ImageSha256 &&
         event->Evidence.count(L"observer_begin_uptime_ms") && event->Evidence.count(L"observer_end_uptime_ms") &&
-        event->Evidence[L"vptr_role"] == L"secondary" && monitor.Ring.back().Evidence[L"lifetime_qualified_vptrs"] == L"1";
+        event->Evidence[L"vptr_role"] == L"secondary" && monitor.Ring.back()->Evidence.at(L"lifetime_qualified_vptrs") == L"1";
     return retained || fail(L"new generation or its observation fields were lost");
 }
 

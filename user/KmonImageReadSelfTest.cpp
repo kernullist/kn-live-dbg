@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 
 namespace
 {
@@ -217,8 +218,9 @@ bool KmonImageReadIntegrationSelfTest()
         }
         check(linked, "parser-selection-matches-independent-source-call-log");
         bool findingLinked = false;
-        for (const auto& event : monitor.Ring)
+        for (const auto& stored : monitor.Ring)
         {
+            const auto& event = *stored;
             const auto id = event.Evidence.find(L"read_set_queued_id");
             const auto operation = event.Evidence.find(L"read_operation_id");
             findingLinked |= event.Kind == L"finding.code_modified" && id != event.Evidence.end() &&
@@ -439,8 +441,9 @@ bool KmonImageReadIntegrationSelfTest()
             sweepReplay.Proof, "recovered-collection-root-replays-original-comparison-after-source-removal");
         monitor.DrainPipelineEvents(true);
         bool final = false;
-        for (const auto& event : monitor.Ring)
+        for (const auto& stored : monitor.Ring)
         {
+            const auto& event = *stored;
             const auto value = event.Evidence.find(L"image_read_sets_written");
             final |= event.Kind == L"coverage.pipeline" && value != event.Evidence.end() && value->second == L"1";
         }
@@ -1420,8 +1423,9 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
                 run.ImageReferences->LastDeliveryForTest().Id != 0, "one-turn-consumed-metadata");
             delivery = run.ImageReferences->Json();
             dispatch = run.AnalysisScheduling.Json(GetTickCount64());
-            for (const auto& event : run.Ring)
+            for (const auto& stored : run.Ring)
             {
+                const auto& event = *stored;
                 if (event.Kind == L"coverage.pipeline")
                 {
                     const auto found = event.Evidence.find(L"analysis_idle_json");
@@ -1884,8 +1888,9 @@ bool KmonImageSchedulingIntegrationSelfTest(std::wstring* diagnostics)
         check(work.Scheduling.LastGapFreeEpisode == work.RetentionEpisode && !work.Scheduling.Pending,
             "new-episode-completes-only-after-entire-recovery-traversal");
         monitor.DrainPipelineEvents(true);
-        for (const auto& event : monitor.Ring)
+        for (const auto& stored : monitor.Ring)
         {
+            const auto& event = *stored;
             const auto found = event.Evidence.find(L"image_scheduling_json");
             if (event.Kind == L"coverage.pipeline" && found != event.Evidence.end()) { pipeline = found->second; }
         }
@@ -2120,8 +2125,9 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
             const auto journal = directory / L"collections" / collectionId;
             std::wstring summary, io;
             size_t count = 0, reopened = 0, members = 0;
-            for (const auto& event : run.Ring)
+            for (const auto& stored : run.Ring)
             {
+                const auto& event = *stored;
                 const auto totals = event.Evidence.find(L"artifact_publication_json");
                 if (totals != event.Evidence.end()) { summary = totals->second; }
                 const auto find = event.Evidence.find(L"artifact_io_json");
@@ -2191,8 +2197,9 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
                 L",\"verified_members\":" + std::to_wstring(members) + L",\"journal_closed\":" + (closed ? L"true" : L"false") + L"}";
         };
         artifacts(L"mixed", monitor, 2);
-        for (const auto& event : monitor.Ring)
+        for (const auto& stored : monitor.Ring)
         {
+            const auto& event = *stored;
             const auto pageSummary = event.Evidence.find(L"page_publication_json");
             if (pageSummary != event.Evidence.end()) { initialPages = pageSummary->second; }
             const auto pageTime = event.Evidence.find(L"page_io_json");
@@ -2307,8 +2314,9 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
             std::wstring io, summary = L"null", files;
             size_t witnesses = 0, captures = 0;
             const bool expected = !block && !budget;
-            for (const auto& event : run.Ring)
+            for (const auto& stored : run.Ring)
             {
+                const auto& event = *stored;
                 const auto& fields = event.Evidence;
                 const auto totals = fields.find(L"page_publication_json");
                 if (totals != fields.end()) { summary = totals->second; }
@@ -2596,8 +2604,9 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
             size_t receiptsSeen = 0, manifestsSeen = 0, replayed = 0;
             const auto append = [](std::wstring& list, const std::wstring& row)
             { if (!list.empty()) { list += L","; } list += row; };
-            for (const auto& event : trial.Ring)
+            for (const auto& stored : trial.Ring)
             {
+                const auto& event = *stored;
                 const auto& fields = event.Evidence;
                 if (fields.count(L"sweep_publication_json")) { stats = fields.at(L"sweep_publication_json"); }
                 if (fields.count(L"collection_timing_json")) { state = fields.at(L"collection_timing_json"); }
@@ -2871,7 +2880,7 @@ public:
         Actions.push_back({task, Trace.size(), before, after});
     }
 
-    std::wstring Json(const std::deque<KmonEvent>& ring) const
+    std::wstring Json(const std::deque<std::shared_ptr<const KmonEvent>>& ring) const
     {
         const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
         std::wstring result = L",\"consumer_activities\":[";
@@ -2885,8 +2894,9 @@ public:
         }
         result += L"],\"pipeline_status_events\":[";
         first = true;
-        for (const auto& event : ring)
+        for (const auto& stored : ring)
         {
+            const auto& event = *stored;
             if (event.Kind != L"coverage.pipeline") { continue; }
             if (!first) { result += L","; }
             first = false;
@@ -2980,6 +2990,64 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
     std::wstring results;
     try
     {
+        // Keep two publishers between insertion and log probing. A
+        // snapshot must outlive eviction and clear, and each publisher
+        // still needs its immutable event when the log lock is released.
+        {
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            run.Options.RingCapacity = 1;
+            run.NextSequence = UINT64_MAX;
+            run.LiveOutput.store(false);
+            const auto publish = [&](const wchar_t* label, uint64_t sequence)
+            {
+                KmonEvent item;
+                item.Kind = L"coverage.capture";
+                item.Task = label;
+                item.Sequence = sequence;
+                item.Evidence[L"owner"] = label;
+                run.RecordEvent(std::move(item));
+            };
+            require(run.Recent(0, true).empty(), "empty-snapshot");
+            publish(L"wrap", 0);
+            auto snapshot = run.RingSnapshot(0);
+            publish(L"explicit", 73);
+            require(snapshot.size() == 1 && snapshot.front()->Sequence == UINT64_MAX &&
+                run.NextSequence == 1 && run.Recent(1, true).at(0).Sequence == 73, "assigned-and-wrap");
+            auto copy = run.Recent(2, false);
+            copy.at(0).Evidence[L"owner"] = L"changed";
+            require(run.Recent(0, false).at(0).Evidence.at(L"owner") == L"explicit", "independent-values");
+
+            run.LiveOutput.store(true);
+            const auto waitFor = [&](uint64_t kept)
+            {
+                const auto until = GetTickCount64() + 15000;
+                while (run.EventsKept.load() < kept && GetTickCount64() < until) { std::this_thread::yield(); }
+                require(run.EventsKept.load() == kept, "published-before-log");
+                return std::weak_ptr<const KmonEvent>(run.RingSnapshot(1).at(0));
+            };
+            // Destruction releases the lock before either future joins on failure.
+            std::future<void> first, second;
+            std::unique_lock<std::mutex> hold(run.LogMutex);
+            first = std::async(std::launch::async, publish, L"first", 0);
+            auto evicted = waitFor(3);
+            second = std::async(std::launch::async, publish, L"second", 0);
+            auto cleared = waitFor(4);
+            run.Clear();
+            require(!evicted.expired() && !cleared.expired() && run.Recent(0, false).empty() &&
+                snapshot.front()->Evidence.at(L"owner") == L"wrap" && run.EventsDropped.load() == 3 &&
+                run.NextSequence == 3, "evicted-and-cleared-while-publishing");
+            hold.unlock();
+            first.get();
+            second.get();
+            auto prints = run.DrainPrintQueue(0);
+            require(prints.size() == 2 && evicted.expired() && cleared.expired(), "publisher-pin-release");
+            if (prints[0].Sequence == 2) { std::swap(prints[0], prints[1]); }
+            require(prints[0].Sequence == 1 && prints[0].Evidence.at(L"owner") == L"first" &&
+                prints[1].Sequence == 2 && prints[1].Evidence.at(L"owner") == L"second", "display-after-clear");
+            run.ClearRing(true);
+            require(run.NextSequence == 1 && run.RingSnapshot(1).empty(), "restart-sequence");
+        }
         const auto trial = [&](const std::wstring& name, size_t count)
         {
             const bool stopped = name == L"stop_open" || name == L"stop_closed";
@@ -3071,11 +3139,20 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                     require(item.Cost.Ordered(item.Begin, item.End), "record-timeline");
                 }
             }
+            const auto forward = run.Recent(3, false);
+            const auto backward = run.Recent(3, true);
+            require(forward.size() == (std::min)(size_t{3}, kept - first) &&
+                forward.size() == backward.size(), "bounded-snapshot");
+            for (size_t i = 0; i < forward.size(); ++i)
+            {
+                require(forward[i].Sequence == kept - forward.size() + i + 1 &&
+                    backward[i].Sequence == kept - i, "recent-suffix-order");
+            }
             std::string expected, firstLine;
             std::wstring reference, current;
             for (size_t i = 0; i < run.Ring.size(); ++i)
             {
-                const auto& event = run.Ring[i];
+                const auto& event = *run.Ring[i];
                 require(event.Sequence == first + i + 1 && event.Task == L"row/" + std::to_wstring(first + i) &&
                     (printed.empty() || (printed[i].Sequence == event.Sequence && printed[i].Task == event.Task)),
                     "record-order");
@@ -3707,8 +3784,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             std::wstring jobs, sweeps, files, status, analysisReport, preparationReport, idleReport, handoffReport;
             size_t pagesSeen = 0, filesSeen = 0, bundlesSeen = 0, imagesSeen = 0, replays = 0;
             uint64_t captureResult = 0, lastReceipt = 0;
-            for (const auto& event : run.Ring)
+            for (const auto& stored : run.Ring)
             {
+                const auto& event = *stored;
                 // Attempts and traversal can be counted before the two
                 // producers post their final records. Identify them by FIFO
                 // position even when a poll and a removal share a clock tick.
@@ -3850,7 +3928,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
-        idleLoad ? L"\"schema\":\"kn.idle_load_test.v8\",\"mode\":" + mcpjson::Quote(imageMode) :
+        idleLoad ? L"\"schema\":\"kn.idle_load_test.v9\",\"mode\":" + mcpjson::Quote(imageMode) :
         preparationLoad ? L"\"schema\":\"kn.preparation_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         analysisLoad ? L"\"schema\":\"kn.analysis_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         L"\"schema\":\"kn.image_drain_test.v1\",\"mode\":" + mcpjson::Quote(imageMode);
@@ -3985,8 +4063,9 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
 
             std::wstring captures, receipts, files, summary, collection, captureId, counters;
             size_t captureCount = 0, receiptCount = 0;
-            for (const auto& event : run.Ring)
+            for (const auto& stored : run.Ring)
             {
+                const auto& event = *stored;
                 const auto& fields = event.Evidence;
                 if (event.Kind == L"coverage.pipeline")
                 {

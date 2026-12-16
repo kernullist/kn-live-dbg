@@ -673,7 +673,10 @@ private:
     bool ResolveKernelImageName(uint32_t pid, std::wstring* name);
     void RecordEvent(KmonEvent&& event, KmonRecordCost* cost = nullptr);
     bool WriteLogLine(const KmonEvent& event, KmonRecordCost* cost = nullptr);
-    bool EnqueuePrint(KmonEvent&& event);
+    bool EnqueuePrint(const KmonEvent& event);
+    using StoredEvent = std::shared_ptr<const KmonEvent>;
+    std::vector<StoredEvent> RingSnapshot(size_t maxCount) const;
+    void ClearRing(bool resetSequence);
     bool EnsureLogOpenLocked();
     void CloseLogLocked();
     void RotateLogLocked();
@@ -1209,7 +1212,7 @@ private:
     uint64_t CfgDataPtrNtosBase = 0;
 
     mutable std::mutex RingMutex;
-    std::deque<KmonEvent> Ring;
+    std::deque<StoredEvent> Ring;
     uint64_t NextSequence = 1;
 
     mutable std::mutex PrintMutex;

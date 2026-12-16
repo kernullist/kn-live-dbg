@@ -1874,7 +1874,9 @@ workers. The test compares the previous and current encoders on each
 retained event, alternating which one runs first. It closes and reopens
 the log files and compares them with the ordered ring export. Additional
 trials exercise shutdown, rotation, open and write failures, display
-suppression, throttling, eviction and filtering. The analyzer regenerates
+suppression, throttling, eviction and filtering. Two publishers also
+pause before logging. The test evicts one event and clears the ring
+before allowing both publishers to finish. The analyzer regenerates
 the lines from the first synthetic row and checks hashes and file sizes.
 
 `page-reporting` and `publication-load` exercise the workers. Their reports
@@ -1884,7 +1886,14 @@ distribution gives sample count, total, maximum and nearest-rank
 percentiles in microseconds. Missing intervals have zero samples and
 null percentiles. See [recording boundaries](ARCHITECTURE.md#recording-a-diagnostic-event).
 
-With `kn.record_cost.v2`, inspect `prepare_part_metrics` and
+With `kn.record_cost.v3`, inspect `ring_publication` for each phase.
+It gives six stage distributions and the two [publication spans](ARCHITECTURE.md#event-ring-publication).
+The `evict` trial has 12 insertions into four slots. Its last eight
+events each have a detach and a release. The other trials have no
+samples for these two stages. Earlier versions retain the original
+`ring_lock` and `ring_store` intervals.
+
+With versions 2 and 3, inspect `prepare_part_metrics` and
 `longest_prepare` in each phase. The latter identifies the first
 longest preparation by removal number. It gives the duration of each
 part, the whole call, the time including both CPU queries and the
@@ -2167,7 +2176,7 @@ if ($LASTEXITCODE -ne 0) { throw "handoff analysis failed" }
 The [file controls](#compare-content-submission-times) and
 [writer mode](#check-page-writer-wakeups) support this report. Keep the
 recordings and reports private. Version 2 added `wait_requests` and
-`idle_timing.wait_breakdown`. The reader still accepts versions 1 through 7
+`idle_timing.wait_breakdown`. The reader still accepts versions 1 through 8
 with their original timing rules.
 
 After [registering mixed load limits](BENCHMARK_CORPUS.md#register-mixed-load-limits),
@@ -2176,8 +2185,13 @@ hashes to check the whole series. The [counting rules](ARCHITECTURE.md#registere
 cover results missing from the individual recordings and runs without
 a writer wait.
 
-Current main writes `kn.idle_load_test.v8` and reports
-`kn.idle_load_analysis.v8`. Use `idle_timing.backlog_retry` or the
+Current main writes `kn.idle_load_test.v9` and reports
+`kn.idle_load_analysis.v9`. Read `ring_publication.normal` and
+`ring_publication.shutdown` in the report or the campaign slot
+for the [event ring timings](#measure-event-recording). The mixed
+trial has enough space for every event.
+
+Use `idle_timing.backlog_retry` or the
 corresponding `backlog_retry` in each observed campaign slot to
 check [diagnostic retries](ARCHITECTURE.md#diagnostic-backlog).
 Only pressure mode enables them. The other modes are controls.
@@ -2190,7 +2204,7 @@ Only pressure mode enables them. The other modes are controls.
   `retry_pops` sums removals on local turns alone. Compare removals
   with subsequent arrivals when interpreting work left at shutdown.
 
-For version 8, read `idle_timing.queue_refill` or the campaign
+From version 8 onward, read `idle_timing.queue_refill` or the campaign
 slot's `queue_refill` separately. In pressure mode a queue below
 half capacity at entry can reach 256 during the same interval.
 

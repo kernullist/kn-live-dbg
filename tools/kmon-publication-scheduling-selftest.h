@@ -273,8 +273,23 @@ inline bool KmonPublicationSchedulingSelfTest()
             recorded.Samples[Cost::RingLock] == 0, "unvisited stages are distinct from a zero-length interval");
         item.Sequence = 1;
         item.Outcome = Cost::Inactive;
+        item.End[Cost::RingPrepare] = 5;
         item.End[Cost::RingLock] = 6;
-        item.End[Cost::RingStore] = 7;
+        item.End[Cost::RingPublish] = 7;
+        item.End[Cost::RingUnlock] = 7;
+        KmonRecordTotals eviction;
+        auto retiring = item;
+        retiring.End[Cost::Probe] = 8;
+        retiring.End[Cost::LogReturn] = 14;
+        retiring.End[Cost::RingDetach] = 7;
+        eviction.Add(retiring, 0, 20);
+        retiring.End[Cost::RingRetire] = 8;
+        eviction.Add(retiring, 0, 20);
+        retiring.End[Cost::RingDetach].reset();
+        eviction.Add(retiring, 0, 20);
+        check(eviction.Invalid == 2 && eviction.Samples[Cost::RingDetach] == 1 &&
+            eviction.Elapsed[Cost::RingDetach] == 0 && eviction.Elapsed[Cost::RingRetire] == 1,
+            "a displaced event leaves the ring before unlock and releases its pin afterwards");
         item.End[Cost::Probe] = 8;
         item.End[Cost::LogReturn] = 14;
         recorded.Add(item, 0, 20);

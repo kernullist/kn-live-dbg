@@ -1389,7 +1389,8 @@ def shutdown_timing(oracle, trial, backlog, track_fills=False):
 def analyze(data):
     oracle = SCHED["Oracle"]()
     mode = data["mode"]
-    tracked = data["schema"] == "kn.idle_load_test.v8"
+    published = data["schema"] == "kn.idle_load_test.v9"
+    tracked = published or data["schema"] == "kn.idle_load_test.v8"
     retry = tracked or data["schema"] == "kn.idle_load_test.v7"
     shutdown = retry or data["schema"] == "kn.idle_load_test.v6"
     deferred = shutdown or data["schema"] == "kn.idle_load_test.v5"
@@ -1455,6 +1456,10 @@ def analyze(data):
         rows = preparation(oracle, trial, mode, deferred)
         extra = {"bootstrap": rows[0], "preparation_waves": rows[1:]}
         ready_ticks = [u(w["eligible_us"]) for w in trial["preparation_waves"][1:]]
+    if idle and ("ring_publication" in mixed["normal"]) != published:
+        raise ValueError("ring publication stages must match the idle workload version")
+    if "ring_publication" in mixed["normal"]:
+        extra["ring_publication"] = {p: mixed[p]["ring_publication"] for p in ("normal", "shutdown")}
     if "wait_during_record" in mixed:
         detail = {p: {k: mixed[p][k] for k in ("prepare_part_metrics", "record_cpu_samples", "longest_prepare")}
                   for p in ("normal", "shutdown")}

@@ -7960,8 +7960,8 @@ stops the corresponding command.
 
 The evaluator checks both supplied hashes and replays each recorded
 slot against its raw digest and the [reader](../tools/analyze-analysis-load.py)
-for the registered version. Plans v1 through v5 expect recordings
-v4 through v8 respectively. A version mismatch leaves that slot unobserved.
+for the registered version. Plans v1 through v6 expect recordings
+v4 through v9 respectively. A version mismatch leaves that slot unobserved.
 A failed process, missing file, invalid replay or repeated observation
 leaves that slot unobserved. Only the first valid copy of identical JSON
 counts, irrespective of object order, spacing or a UTF-8 byte order mark.
@@ -9289,7 +9289,7 @@ include counts and the unobserved portions of the workload.
 The queue consumer times each call to `RecordEvent` with the same
 `collector_steady_us` clock as the drain. Each normal and shutdown group
 in `kn.diagnostic_drain.v1` adds a bounded `record_cost` summary
-(`kn.record_cost.v2`). Other callers of `RecordEvent` do not contribute.
+(`kn.record_cost.v3`). Other callers of `RecordEvent` do not contribute.
 Only the private [self-tests](COMMAND_REFERENCE.md#measure-event-recording)
 retain individual stage endpoints.
 
@@ -9304,7 +9304,10 @@ a separate count and contribute no stage duration.
 | `prepare` | Identity, evidence, display policy and watch bookkeeping |
 | `state_lock`, `state_copy`, `watch_lock`, `watch_copy` | Construct options, acquire the state lock, read capacity, acquire the watch lock, copy live lists and release both locks |
 | `filter` | Watch matching and any matched-event bookkeeping before the ring |
-| `ring_lock`, `ring_store` | Acquire the ring lock, assign sequence, evict if full, copy and release |
+| `ring_prepare` | Allocate an owner and move the event into it |
+| `ring_lock`, `ring_publish` | Acquire the ring lock, then assign the sequence and append a read-only reference |
+| `ring_detach` | Remove the oldest reference if over capacity |
+| `ring_unlock`, `ring_retire` | Release the lock, then release the displaced reference if present |
 | `log_probe` | Check for a usable file under the log lock when inactive or stopping |
 | `encode`, `log_lock`, `log_open` | Build and encode one JSON line, acquire the log lock, check or open the file and rotate if needed |
 | `write`, `flush`, `log_return` | File write, any scheduled flush, accounting and return from the logging call |
@@ -9349,6 +9352,37 @@ the lock. `closed` identifies a refusal there. `failed` covers conversion,
 open and write failures. `written` requires the full byte count. A separate
 flush result distinguishes success, failure and no attempt. Reading back
 closed files checks visible contents without promising crash durability.
+
+### Event ring publication
+
+A matched event moves into a single owner before the writer takes
+the ring lock. Under the lock the writer uses the supplied sequence
+or assigns the next one. It converts the owner to a read-only
+reference and appends it. Only a successful append advances an
+automatically assigned sequence. The ring then detaches the oldest
+reference if over capacity. The writer releases that reference
+after unlocking.
+
+A concurrent clear or eviction cannot invalidate the writer's own
+reference during logging and display. Display still gets an independent
+value after the throttle check. Clearing the queue does not cancel an
+already running publisher. A normal clear preserves the next sequence.
+Starting a new session resets it to one.
+
+Recent-event queries and exports retain the requested references
+together under the ring lock. Queries copy values after unlocking.
+Exports encode those same retained events in insertion order. A reader
+can therefore extend an event's lifetime past eviction. The capacity
+limits the number of ring entries. It does not limit the memory held
+by readers, a print queue or work still in progress.
+
+The private `ring_publication` report includes two spans calculated
+from the endpoints above. `lock_to_unlock` starts at the acquisition
+mark and ends just after unlock. `filter_to_release` starts at the
+filter mark and ends at unlock or, if the ring was full, after the
+writer releases the displaced reference. Both spans include any
+scheduling delays between marks. Neither is a measurement of thread
+CPU time. Neither should be added to the component intervals.
 
 ## Time between diagnostic drains
 

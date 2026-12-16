@@ -11,13 +11,15 @@ struct KmonRecordCost
 {
     enum Stage : size_t
     {
-        Prepare, StateLock, StateCopy, WatchLock, WatchCopy, Filter, RingLock, RingStore,
+        Prepare, StateLock, StateCopy, WatchLock, WatchCopy, Filter,
+        RingPrepare, RingLock, RingPublish, RingDetach, RingUnlock, RingRetire,
         Probe, Encode, LogLock, Open, Write, Flush, LogReturn, Output, Return, Stages
     };
     enum Result : size_t { Filtered, Inactive, Closed, Failed, Written, Results };
     inline static constexpr const wchar_t* Names[Stages] = {
         L"prepare", L"state_lock", L"state_copy", L"watch_lock", L"watch_copy", L"filter",
-        L"ring_lock", L"ring_store", L"log_probe", L"encode", L"log_lock", L"log_open",
+        L"ring_prepare", L"ring_lock", L"ring_publish", L"ring_detach", L"ring_unlock", L"ring_retire",
+        L"log_probe", L"encode", L"log_lock", L"log_open",
         L"write", L"flush", L"log_return", L"output", L"return"
     };
     inline static constexpr const wchar_t* Outcomes[Results] = {
@@ -78,10 +80,11 @@ struct KmonRecordCost
         if (*End[Return] != end || (Printed && !End[Output]) || (FlushOk && !End[Flush])) { return false; }
         if (Outcome == Filtered)
         {
-            for (size_t i = RingLock; i < Return; ++i) { if (End[i]) { return false; } }
+            for (size_t i = RingPrepare; i < Return; ++i) { if (End[i]) { return false; } }
             return Sequence == 0;
         }
-        if (!Sequence || !End[RingLock] || !End[RingStore] || !End[LogReturn] ||
+        if (!Sequence || !End[RingPrepare] || !End[RingLock] || !End[RingPublish] || !End[RingUnlock] ||
+            End[RingDetach].has_value() != End[RingRetire].has_value() || !End[LogReturn] ||
             (End[Open] && !End[LogLock]) || (End[Write] && !End[Open]) ||
             (End[Flush] && Outcome != Written)) { return false; }
         if (Outcome == Inactive) { return End[Probe] && !End[Encode] && !End[LogLock]; }
@@ -187,7 +190,7 @@ struct KmonRecordTotals
     std::wstring Json() const
     {
         const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
-        std::wstring result = L"{\"schema\":\"kn.record_cost.v2\",\"invalid_timelines\":" + n(Invalid) +
+        std::wstring result = L"{\"schema\":\"kn.record_cost.v3\",\"invalid_timelines\":" + n(Invalid) +
             L",\"print_queued\":" + n(Printed) + L",\"flush_succeeded\":" + n(Flushed) + L",\"log_states\":{";
         for (size_t i = 0; i < Cost::Results; ++i)
         {

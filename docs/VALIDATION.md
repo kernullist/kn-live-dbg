@@ -14025,6 +14025,140 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Event ring publication on 2026-12-17
+
+### What a reader retains
+
+In the [last pressure series](#queue-crossings-during-idle-waits-on-2026-12-17),
+one event took 92.821 ms from acquiring the ring lock through storing
+the event and unlocking. The old measurement included a deep copy.
+It could not attribute the delay to that copy or to time off CPU.
+
+Current main [moves the event into an owner](ARCHITECTURE.md#event-ring-publication)
+and appends a read-only reference. Two test publishers stopped at the
+log lock after insertion into a one-slot ring. The second insertion
+displaced the first event. Clearing the ring removed the second.
+Both publishers retained their own events, queued the right values
+after the lock was released and relinquished their references. The
+test also kept a separate snapshot across eviction and clear. It
+checked sequence wrap, an explicit sequence, restart and independence
+of the values returned by a query.
+
+### Fixed inputs
+
+We ran the [12 recording trials](COMMAND_REFERENCE.md#measure-event-recording)
+four times on each x64 Release build. The SHA-256 prefixes were
+`73db6aabd311` for the previous build and `9a4f2f9b445b` for the new one.
+All 48 comparisons agreed on retained event hashes, log hashes and
+sizes, distribution across rotated files, event sequences, filtering,
+display and failure counts. The new build also passed replay of the
+synthetic Unicode and control characters after the files were closed.
+
+Each build recorded 2,608 matched events. The P99 from lock acquisition
+through the unlock mark was 52 µs in the earlier runs and 2 µs in the
+new ones. From the filter mark through the end of ring work the P99
+was 52 and 11 µs respectively. The maximum for this wider span rose
+from 190 to 212 µs. In the four-slot trial the last eight of twelve
+insertions displaced events. Across the four runs, all 32 detach
+samples were at most 1 µs and all 32 subsequent releases at most 2 µs.
+A replay control moved an eviction from entry five to entry four
+and kept the phase totals consistent. The reader rejected it.
+
+### Mixed load
+
+We registered the [same limits](BENCHMARK_CORPUS.md#register-mixed-load-limits)
+before launching 16 sequential pressure trials on the same AMD64
+Windows build 28000 host. The test used synthetic pages and owned
+files with event logging and display disabled. It did not load a
+driver. The new recording uses `kn.idle_load_test.v9` and
+`kn.record_cost.v3`.
+
+All 16 slots had a complete observation. Times in the first table
+are milliseconds and the last row counts events. Both tables use
+nearest ranks across the recorded samples.
+
+| Measure | Limit | Samples | Over limit | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1000 | 288 | 0 | 222.084 | 471.633 | 599.353 | 620.382 |
+| Page return to first image read | 2000 | 48 | 0 | 630.953 | 1253.617 | 1657.246 | 1657.246 |
+| Writer wait to resume | 250 | 20 | 0 | 38.164 | 156.162 | 191.909 | 191.909 |
+| Events at shutdown | 256 | 16 | 3 | 138 | 345 | 345 | 345 |
+
+Each series recorded 33,104 events, 2,069 per run. The second table
+uses microseconds. The first four rows compare corresponding spans
+across the two builds. The last four rows partition the new span
+from filtering through release. The ring never filled in the mixed
+trial, so there were no detach or displaced-reference samples.
+
+| Span | Samples | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Previous lock to unlock | 33104 | 4 | 33 | 90 | 320928 |
+| Current lock to unlock | 33104 | 0 | 1 | 1 | 80165 |
+| Previous filter to release | 33104 | 4 | 33 | 90 | 320928 |
+| Current filter to release | 33104 | 0 | 1 | 7 | 362269 |
+| Prepare event owner | 33104 | 0 | 1 | 4 | 282103 |
+| Acquire lock | 33104 | 0 | 0 | 1 | 2176 |
+| Publish | 33104 | 0 | 1 | 1 | 80164 |
+| Unlock | 33104 | 0 | 0 | 1 | 574 |
+
+**The series exceeded the shutdown limit in runs 10, 13 and 15.**
+All ordinary poll gaps, first image reads and observed writer waits
+were within their limits. Runs 4, 6, 7 and 11 had no writer wait.
+These runs contribute no zero-duration sample.
+
+One lock-to-unlock span exceeded 25 ms, compared with 11 in the
+previous series. The longest complete ring operation was 362.269 ms
+at removal 1,811 in run 7. Preparing the owner took 282.103 ms,
+acquiring the lock took 1 µs, publication took 80.164 ms and unlocking
+took 1 µs. The other ring operation over 25 ms was in run 1 and
+spent 36.795 ms in preparation. The thread CPU counters bracketing
+each of these two calls showed no change. Their resolution does not
+establish time off CPU. Across all diagnostic events the P99 for the
+whole recording call rose from 200 to 263 µs.
+
+### What was left at shutdown
+
+Nine extra turns prompted by a queue crossing removed 1,991 events.
+Of 30 observed crossings, two other intervals served a notice and
+19 had expired. The median number of pending events at shutdown
+rose from 30 to 138. All 2,638 events pending at the completion
+poll remained through the two joins and were removed in the final
+drain. From poll to final status the median was 77.025 ms and the
+maximum was 433.324 ms.
+
+- Runs 10 and 15 entered the last wait with empty queues. Their
+  threshold posts came 15.342 and 3.963 ms after the individual
+  wait deadlines. The worker observed them another 51.904 and
+  74.864 ms later. There was no extra turn. The queues held 308
+  and 268 events at completion.
+- Run 13 entered with 191 pending events and received another 154.
+  The post preceded the wait deadline by 120.611 ms. An extra
+  poll started 16.304 ms after the post. The scheduler saw 267
+  queued events and allowed 25 ms. Preparation took 3 µs. Another
+  90.058 ms elapsed from its endpoint to drain return. The first
+  budget check saw 78 ms on the scheduler clock and stopped the
+  drain before its first removal. This left 345 events at completion.
+  The trace cannot separate construction of the pending event,
+  descheduling and the first clock check within that span.
+
+### Replay coverage and limits
+
+The reader accepted the four idle modes and reproduced all 80
+previous campaign results across versions 4 through 8. The checks
+covered mismatched versions, contradictory or absent stages,
+out-of-order samples, evictions in a non-full ring and repeated
+evaluation of the same snapshot. All 23 inconsistent recordings with
+recomputed hashes were rejected. The valid control retained its
+over-limit verdict.
+
+These runs were collected separately. Wall-clock spans include
+scheduling delays. A zero means both marks fell in the same clock
+tick. A reader holding a snapshot can defer destruction after a
+reference leaves the ring. The measurements cover the writer's
+release of that reference. They do not establish when all readers
+released it, actual lock contention, sustained throughput or
+performance with concurrent live collection, display and logging.
+
 ## Queue crossings during idle waits on 2026-12-17
 
 ### When the previous series reached 256 events

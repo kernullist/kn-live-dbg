@@ -1058,8 +1058,8 @@ seconds. Keep the two returned hashes separately from the directory.
 Use the same Python interpreter and the same checkout for registration
 and acquisition.
 
-Current main registers receipt version 8 by default. For an earlier
-build set `--receipt-version` to 4, 5, 6 or 7 on `create` and use a new
+Current main registers receipt version 9 by default. For an earlier
+build set `--receipt-version` to 4, 5, 6, 7 or 8 on `create` and use a new
 directory. Each plan fixes one version.
 Existing snapshots keep their original report format. From version
 5, `idle_image_waves` includes image admission intervals and deferred
@@ -1069,6 +1069,8 @@ through shutdown](COMMAND_REFERENCE.md#inspect-analysis-waits) in
 `backlog_retry` to distinguish turns started by the remaining
 diagnostic work from those started by notifications. Version 8
 reports new crossings during the idle interval in `queue_refill`.
+Version 9 adds [event ring timings](ARCHITECTURE.md#event-ring-publication)
+in `ring_publication` for normal and shutdown work.
 The four limits apply to the same measurements across all versions.
 
 These example limits match the [16-run study](VALIDATION.md#registered-mixed-load-limits-on-2026-12-16).
@@ -1101,7 +1103,7 @@ $report = $json | ConvertFrom-Json
 $report | Select-Object planned, observed, complete, verdict, exceeded_slots, unobserved_slots
 $report.idle_load_metrics
 $report.idle_content_groups
-$report.idle_load_results | Select-Object slot, outcome, shutdown_timing, backlog_retry, queue_refill
+$report.idle_load_results | Select-Object slot, outcome, shutdown_timing, backlog_retry, queue_refill, ring_publication
 ```
 
 A zero exit from `run` means every process produced a recording.

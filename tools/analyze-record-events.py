@@ -15,13 +15,15 @@ distribution = DRAIN["distribution"]
 STAGES = ("prepare", "state_lock", "state_copy", "watch_lock", "watch_copy", "filter",
           "ring_lock", "ring_store", "log_probe", "encode", "log_lock", "log_open",
           "write", "flush", "log_return", "output", "return")
+RING = ("ring_prepare", "ring_lock", "ring_publish", "ring_detach", "ring_unlock", "ring_retire")
+PUBLISHED = STAGES[:6] + RING + STAGES[8:]
 STATES = ("filtered", "inactive", "closed", "failed", "written")
 FIXTURE = dict(idle=256, logging=256, stop_open=32, stop_closed=32, rotate=8, open_failed=4,
                write_failed=4, display=16, quiet=16, throttled=16, evict=12, filtered=4)
 LOGGED = ("logging", "stop_open", "rotate")
 
 
-def stages(oracle, row):
+def stages(oracle, row, published=False):
     cost = row["record_cost"]
     ticks = cost["record_stage_ends_us"]
     state = cost["log_state"]
@@ -32,7 +34,12 @@ def stages(oracle, row):
                  "record result, print and flush have explicit types")
     required = set(STAGES[:6]) | {"return"}
     if state != "filtered":
-        required.update(("ring_lock", "ring_store", "log_return"))
+        if published:
+            required.update(("ring_prepare", "ring_lock", "ring_publish", "ring_unlock", "log_return"))
+            if "ring_detach" in ticks:
+                required.update(("ring_detach", "ring_retire"))
+        else:
+            required.update(("ring_lock", "ring_store", "log_return"))
         if "output" in ticks:
             required.add("output")
         if state == "inactive" or "log_probe" in ticks:
@@ -51,7 +58,7 @@ def stages(oracle, row):
                  (not printed or "output" in ticks), "only reached stages can have samples")
     last = unsigned(row["record_begin_us"])
     elapsed = {}
-    for key in STAGES:
+    for key in (PUBLISHED if published else STAGES):
         if key in ticks:
             end = unsigned(ticks[key])
             oracle.check(end >= last, "stage endpoints cannot move backwards")
@@ -64,14 +71,20 @@ def stages(oracle, row):
 PARTS = ("identity", "observation", "classification", "display_policy", "watch_write")
 
 
-def detailed(trial):
+def record_version(trial):
     summaries = [trial["drain_summary"][phase]["record_cost"] for phase in ("normal", "shutdown")]
     versions = {s["schema"] for s in summaries}
+    if versions == {"kn.record_cost.v3"}:
+        return 3
     if versions == {"kn.record_cost.v2"}:
-        return True
+        return 2
     if versions != {"kn.record_cost.v1"} or any("prepare_parts" in s or "record_cpu_samples" in s for s in summaries):
         raise ValueError("inconsistent record cost schemas")
-    return False
+    return 1
+
+
+def detailed(trial):
+    return record_version(trial) >= 2
 
 
 def preparation(oracle, row, limit, last_tick):
@@ -135,7 +148,9 @@ def preparation_metrics(oracle, calls, summary, total, last_tick=0):
 
 
 def recording(oracle, trial, fixture):
-    split = detailed(trial)
+    version = record_version(trial)
+    split = version >= 2
+    published = version == 3
     # Periodic status and captured-region records can take intervening
     # ring slots. Only the private, prefilled queue has contiguous slots.
     previous = 0
@@ -153,13 +168,22 @@ def recording(oracle, trial, fixture):
     for phase in ("normal", "shutdown"):
         calls = [b for b in trial["drain_batches"] if b["shutdown"] == (phase == "shutdown")]
         rows = [r for b in calls for r in b["removals"]]
-        metrics = {k: [] for k in STAGES}
+        metrics = {k: [] for k in (PUBLISHED if published else STAGES)}
+        lock_spans, publication_spans = [], []
         counts = dict.fromkeys(STATES, 0)
         printed = flushed = 0
         lengths = []
         for row in rows:
-            costs = stages(oracle, row)
+            costs = stages(oracle, row, published)
             cost = row["record_cost"]
+            if published:
+                # The evict fixture retains four. The other owned rings
+                # all exceed the entire population of their trial.
+                evicts = fixture and trial["name"] == "evict" and unsigned(row["pop_number"]) > 4
+                oracle.check(("ring_detach" in costs) == evicts, "only a full ring can retire an event")
+                if "ring_publish" in costs:
+                    lock_spans.append(costs["ring_publish"] + costs.get("ring_detach", 0) + costs["ring_unlock"])
+                    publication_spans.append(sum(costs.get(k, 0) for k in RING))
             counts[cost["log_state"]] += 1
             printed += cost["print_queued"]
             flushed += cost["flush_succeeded"] is True
@@ -188,6 +212,10 @@ def recording(oracle, trial, fixture):
                               record_time=distribution(lengths), ten_ms_calls=len(timed),
                               over_ten_ms=sum(t > 10000 for t in timed),
                               long_records=sum(t > 10000 for t in lengths))
+        if published:
+            results[phase]["ring_publication"] = {
+                **{key: distribution(metrics[key]) for key in RING},
+                "lock_to_unlock": distribution(lock_spans), "filter_to_release": distribution(publication_spans)}
         if split:
             values, last_tick = preparation_metrics(oracle, calls, summary, sum(metrics["prepare"]), last_tick)
             results[phase].update(values)
@@ -305,7 +333,7 @@ def analyze(data, *, analysis_budgets=None):
         result = DRAIN["analyze"](data, analysis_budgets=analysis_budgets)
         trials = data["runs" if data["schema"] == "kn.publication_load_test.v1" else "trials"]
     oracle.check(len(trials) == len(result["trials"]), "every workload contributes one report")
-    if len({detailed(trial) for trial in trials}) != 1:
+    if len({record_version(trial) for trial in trials}) != 1:
         raise ValueError("one record format per executable run")
     for trial, out in zip(trials, result["trials"]):
         out.update(recording(oracle, trial, fixture))

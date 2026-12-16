@@ -287,7 +287,7 @@ bool KmonWatchMaintenanceSelfTest(HANDLE exitedProcess, std::wstring& diagnostic
         uint64_t decisionGeneration = 0, acquisition = 0;
         std::vector<uint64_t> heldAcquisitions;
         size_t receipts = 0;
-        for (const auto& event : monitor.Ring)
+        for (const auto& event : monitor.Recent(0, false))
         {
             const auto found = event.Evidence.find(L"cleanup_decision");
             const auto enable = event.Evidence.find(L"enable_decision");
@@ -650,7 +650,7 @@ bool KmonHandleScanObserverSelfTest(HANDLE subjectProcess, std::wstring& diagnos
         const auto* state = it == monitor.HandleWatches.end() ? nullptr : it->second.get();
         out << L"[scan.case] name=" << name << L" before=" << before << L" after=" << ControllerProcessHandles().Snapshot().Total
             << L" generation=" << (state ? state->Files.Generation : 0) << L" graph_after=" << (state ? state->GraphAfter : 0) << L"\n";
-        for (const auto& event : monitor.Ring)
+        for (const auto& event : monitor.Recent(0, false))
         {
             const auto field = [&](const wchar_t* key) {
                 const auto found = event.Evidence.find(key);

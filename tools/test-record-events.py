@@ -87,8 +87,43 @@ def preparation_controls(oracle):
     oracle.check(verify() == result, "all original values restored")
 
 
+def publication_controls(oracle):
+    # A zero-length unlock is a real sample. Detach and retire are
+    # both absent, or both present on opposite sides of that unlock.
+    for full in (False, True):
+        steps = list(M["STAGES"][:6]) + ["ring_prepare", "ring_lock", "ring_publish"]
+        if full:
+            steps.append("ring_detach")
+        steps.append("ring_unlock")
+        if full:
+            steps.append("ring_retire")
+        steps.extend(("log_probe", "log_return", "return"))
+        ticks = {k: str(i) for i, k in enumerate(steps)}
+        ticks["ring_unlock"] = ticks["ring_detach" if full else "ring_publish"]
+        row = dict(record_begin_us="0", record_end_us=ticks["return"],
+                   record_cost=dict(record_stage_ends_us=ticks, event_sequence="1", log_state="inactive",
+                                    print_queued=False, flush_succeeded=None))
+        costs = M["stages"](oracle, row, True)
+        oracle.check(list(costs) == steps and costs["ring_unlock"] == 0 and
+                     sum(costs.values()) == int(ticks["return"]), "ordered publication partition")
+        reject(oracle, lambda: M["stages"](Oracle(), row), "new endpoints in a legacy record")
+        for key in (*M["RING"], "ring_store"):
+            changed = deepcopy(row)
+            ends = changed["record_cost"]["record_stage_ends_us"]
+            if key in ends:
+                del ends[key]
+            else:
+                ends[key] = ticks["ring_unlock"]
+            reject(oracle, lambda: M["stages"](Oracle(), changed, True), "wrong stage set " + key)
+        for key in steps[6:-3]:
+            old, ticks[key] = ticks[key], "0"
+            reject(oracle, lambda: M["stages"](Oracle(), row, True), "reversed " + key)
+            ticks[key] = old
+
+
 def controls(oracle):
     preparation_controls(oracle)
+    publication_controls(oracle)
     keys = M["STAGES"]
     prefix = list(keys[:6])
     base = prefix + ["ring_lock", "ring_store"]
@@ -176,6 +211,15 @@ def replay(oracle, path):
                 oracle.check(sum(v["sum_us"] for v in parts.values()) == view["record_stage_metrics"]["prepare"]["sum_us"]
                              and totals["measured"] + totals["unavailable"] == len(selected)
                              and totals["bracket_us"] >= view["record_time"]["sum_us"], "all native costs accounted for")
+                if M["record_version"](trial) == 3:
+                    stages = [r["record_cost"]["record_stage_ends_us"] for r in selected
+                              if r["record_cost"]["log_state"] != "filtered"]
+                    timing = view["ring_publication"]
+                    oracle.check(timing["lock_to_unlock"] == M["distribution"](
+                        int(s["ring_unlock"]) - int(s["ring_lock"]) for s in stages) and
+                        timing["filter_to_release"] == M["distribution"](
+                            int(s.get("ring_retire", s["ring_unlock"])) - int(s["filter"]) for s in stages),
+                        "publication intervals from outer endpoints")
                 longest = view["longest_prepare"]
                 if not selected:
                     oracle.check(longest is None, "no call in this phase")
@@ -224,6 +268,22 @@ def replay(oracle, path):
             first["record_cost"]["event_sequence"] = old
     if fixture:
         by_name = {t["name"]: t for t in trials}
+        if M["record_version"](by_name["evict"]) == 3:
+            # Keep the same number and total duration of retirements.
+            # A matching phase summary cannot justify eviction on row 4.
+            changed = deepcopy(by_name["evict"])
+            rows = [r for b in changed["drain_batches"] for r in b["removals"]]
+            fourth, fifth = [r["record_cost"]["record_stage_ends_us"] for r in rows[3:5]]
+            totals = changed["drain_summary"]["normal"]["record_cost"]["record_stages"]
+            for key, prior, following in (("ring_detach", "ring_publish", "ring_unlock"),
+                                          ("ring_retire", "ring_unlock", "log_probe")):
+                fourth[key] = fourth[prior]
+                dt = int(fifth.pop(key)) - int(fifth[prior])
+                totals[key]["elapsed_us"] = str(int(totals[key]["elapsed_us"]) - dt)
+                totals[following]["elapsed_us"] = str(int(totals[following]["elapsed_us"]) + dt)
+            for row in rows:
+                M["stages"](Oracle(), row, True)
+            reject(oracle, lambda: M["recording"](Oracle(), changed, True), "shifted eviction with matching totals")
         # Recompute the export digest after replacing the synthetic source.
         forged = deepcopy(by_name["idle"])
         first_line = bytes.fromhex(forged["first_utf8_hex"]).replace(b'"fixture"', b'"changed"')
@@ -249,7 +309,8 @@ def replay(oracle, path):
         for name, wrong in (("stop_open", "logging"), ("write_failed", "open_failed"),
                             ("throttled", "quiet"), ("stop_closed", "stop_open")):
             row = next(r for b in by_name[name]["drain_batches"] for r in b["removals"])
-            reject(oracle, lambda: M["check_fixture_record"](Oracle(), wrong, row, M["stages"](Oracle(), row)),
+            costs = M["stages"](Oracle(), row, M["record_version"](by_name[name]) == 3)
+            reject(oracle, lambda: M["check_fixture_record"](Oracle(), wrong, row, costs),
                    f"swapped {name} and {wrong}")
         for key in ("driver_loaded", "passed"):
             data[key] = not data[key]

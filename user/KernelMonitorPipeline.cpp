@@ -2929,7 +2929,7 @@ bool KmonDiscoverySchedulingIntegrationSelfTest(std::wstring* diagnostics)
     check(monitor.DiscoveryScheduling.HasRequest(KmonDiscoveryGroup::User) &&
         monitor.DiscoveryScheduling.HasRequest(KmonDiscoveryGroup::Mapper), "worker stop preserves unserved request debt");
     std::wstring pipeline;
-    for (const auto& record : monitor.Ring)
+    for (const auto& record : monitor.Recent(0, false))
     {
         const auto found = record.Evidence.find(L"discovery_scheduling_json");
         if (record.Kind == L"coverage.pipeline" && found != record.Evidence.end()) { pipeline = found->second; }
@@ -3035,7 +3035,7 @@ bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics)
     check(VirtualQuery(memory, &mapping, sizeof(mapping)) == sizeof(mapping) && (mapping.Protect & PAGE_GUARD) != 0 &&
         monitor.PriorityCaptures.Size() == 0, "metadata service preserves guard without claiming byte capture");
     std::wstring pipeline;
-    for (const auto& event : monitor.Ring)
+    for (const auto& event : monitor.Recent(0, false))
     {
         const auto item = event.Evidence.find(L"analysis_scheduling_json");
         if (event.Kind == L"coverage.pipeline" && item != event.Evidence.end()) { pipeline = item->second; }
@@ -4568,7 +4568,7 @@ bool KmonPipelineSelfTest()
                 monitor.ShutdownEventsUnanalyzed == 0;
             bool finalStats = false;
             size_t classifiedShutdown = 0;
-            for (const auto& event : monitor.Ring)
+            for (const auto& event : monitor.Recent(0, false))
             {
                 if (event.Kind == L"process.create" && event.Image == L"kn-shutdown-fixture.exe") { ++classifiedShutdown; }
                 ok = ok && event.Kind != L"coverage.shutdown_event";
