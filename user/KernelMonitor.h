@@ -25,6 +25,7 @@
 #include "KmonReferenceScheduling.h"
 #include "KmonImageScheduling.h"
 #include "KmonPublicationScheduling.h"
+#include "KmonAnalysisIdle.h"
 #include "KmonAnalysisScheduling.h"
 #include "KmonDiscoveryScheduling.h"
 #include "KmonUserDeepScheduling.h"
@@ -393,6 +394,7 @@ private:
     friend bool KmonRecordEventSelfTest(std::wstring* diagnostics);
     friend bool KmonLayoutSchedulingIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics);
+    friend bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics);
     friend bool KmonDiscoverySchedulingIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonUserInventoryIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonUserDeepIntegrationSelfTest(std::wstring* diagnostics);
@@ -418,21 +420,24 @@ private:
     void DrainLayoutCandidates(bool finalDrain = false, const wchar_t* before = L"layout_drain", uint64_t budgetMs = UINT64_MAX);
     bool QueueLayoutCandidate(ProcessLayoutCandidate candidate);
     bool QueueLayoutNotice(const ProcessLayoutNotice& notice);
-    void ServicePendingAnalysis(const wchar_t* before = L"scanner_boundary");
+    void ServicePendingAnalysis(const wchar_t* before = L"scanner_boundary", uint64_t deadline = UINT64_MAX);
+    void WaitForAnalysis(uint32_t delay, bool healthy);
+    void WorkerFailure(KmonWorkerBoundary boundary, const char* message);
     std::array<KmonAnalysisPending, KmonAnalysisStages> AnalysisPending(uint64_t now) const;
     void DispatchAnalysisStage(KmonAnalysisStage stage, uint64_t allowance, const wchar_t* before,
         KmonDiagnosticTrace* trace = nullptr);
     template<class Clock, class Pending, class Dispatch>
-    void ServiceAnalysisBoundary(Clock clock, Pending pending, Dispatch dispatch)
+    void ServiceAnalysisBoundary(Clock clock, Pending pending, Dispatch dispatch, uint64_t deadline = UINT64_MAX)
     {
         if (ServicingAnalysis || StopRequested.load()) { return; }
         ServicingAnalysis = true;
         struct Reset { bool& Flag; ~Reset() { Flag = false; } } reset{ServicingAnalysis};
         // One shared cursor and allowance per turn. The caller retains
         // the original per-item debt and the actual source gates.
-        AnalysisScheduling.Run(clock, pending, dispatch, [&]() { return StopRequested.load(); });
+        AnalysisScheduling.Run(clock, pending, dispatch, [&]() { return StopRequested.load(); }, deadline);
     }
     KmonAnalysisScheduling AnalysisScheduling;
+    const std::shared_ptr<KmonAnalysisIdle> AnalysisIdle = std::make_shared<KmonAnalysisIdle>();
     void ServiceWatchedReferences();
     bool IsCurrentReferenceWatch(HANDLE process, const ObservationIdentity& identity) const;
     void CaptureLoop();
@@ -938,8 +943,10 @@ private:
     std::wstring ImageSchedulingJson(uint64_t now) const;
     void ApplyImageReferenceResults();
     void QueueImageReferenceContent(ImageVerificationWork& work);
-    std::unique_ptr<ImageReferencePreparation> ImageReferences = std::make_unique<ImageReferencePreparation>();
-    std::unique_ptr<ImageReferencePreparation> ImageContents = std::make_unique<ImageReferencePreparation>(ImageReferencePreparation::Kind::Content);
+    std::unique_ptr<ImageReferencePreparation> ImageReferences = std::make_unique<ImageReferencePreparation>(
+        ImageReferencePreparation::Kind::Metadata, ImageReferencePreparation::Loader{}, AnalysisIdle);
+    std::unique_ptr<ImageReferencePreparation> ImageContents = std::make_unique<ImageReferencePreparation>(
+        ImageReferencePreparation::Kind::Content, ImageReferencePreparation::Loader{}, AnalysisIdle);
     KmonImageTimings ImageTimings;
     uint64_t ImageWorkEvicted = 0, ImageDebtPriorityTurns = 0;
     std::array<std::array<uint64_t, 2>, 2> ImageOrdinaryTurns{};
@@ -1666,6 +1673,7 @@ bool KmonCompareEventFormat(const KmonEvent& event, bool currentFirst, uint64_t*
     uint64_t* currentUs, std::string* line);
 bool KmonLayoutSchedulingIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics);
+bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics);
 bool KmonDiscoverySchedulingIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonUserInventoryIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonUserDeepIntegrationSelfTest(std::wstring* diagnostics);

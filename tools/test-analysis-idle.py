@@ -1,0 +1,87 @@
+"""Control cases for analysis idle policy, timing and private replay."""
+import argparse
+from copy import deepcopy
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+SCRIPT = Path(__file__).with_name("analyze-analysis-idle.py")
+M = runpy.run_path(str(SCRIPT))
+Oracle = M["SCHED"]["Oracle"]
+
+
+def reject(oracle, action, name):
+    try:
+        action()
+    except (AssertionError, IndexError, KeyError, TypeError, ValueError):
+        oracle.check(True, name)
+        return
+    raise AssertionError("accepted " + name)
+
+
+def controls(oracle):
+    def histogram(n):
+        return dict(samples=str(n), max_ms="0", p95_upper_ms="0")
+
+    state = dict(schema="kn.analysis_idle.v1", clock_domain="GetTickCount64_ms", maximum_extra_turns_per_window="1",
+                 hard_deadline_enforced=False, waiting=False, windows="1", completed="0", interrupted="1",
+                 turns="1", suppressed="0", stale="0", metadata_signals="1", content_signals="1",
+                 coalesced="0", claims="1", cancelled="0", late="0", faults="0", overruns="0",
+                 wait=histogram(1), service=histogram(1), signal_to_claim=histogram(1))
+    M["idle"](oracle.check, state)
+    live = dict(state, interrupted="0", wait=histogram(0), service=histogram(0))
+    M["idle"](oracle.check, live, active=True)
+    reject(oracle, lambda: M["idle"](oracle.check, live), "in-progress window as final")
+    for key, bad in (("windows", "0"), ("claims", "2"), ("turns", "2"), ("completed", "1"), ("waiting", True),
+                     ("hard_deadline_enforced", True), ("overruns", "2"), ("stale", "1"), ("late", "1"),
+                     ("coalesced", "1"), ("maximum_extra_turns_per_window", "2"), ("cancelled", "1"),
+                     ("service", histogram(0)), ("wait", histogram(2)), ("clock_domain", "collector_steady_us")):
+        reject(oracle, lambda: M["idle"](oracle.check, dict(state, **{key: bad})), key)
+    reject(oracle, lambda: M["analyze"]([]), "empty group")
+
+
+def native(oracle, paths):
+    raw = [p.read_bytes() for p in paths]
+    result = M["analyze"](raw)
+    cli = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--input", *map(str, paths)],
+                         capture_output=True, timeout=90, check=True)
+    oracle.check(result == json.loads(cli.stdout) and result["pairs"] == len(paths), "same reports through CLI")
+    data = json.loads(raw[0].decode("utf-8-sig"))
+    reject(oracle, lambda: M["analyze"]([raw[0], json.dumps(data, indent=2).encode()]), "duplicate observation")
+    original = deepcopy(data)
+    control, notified = data["trials"]
+    for row, key, bad in ((data, "driver_loaded", True), (data, "owned_pages_only", False),
+                          (data["worker"], "turns", "2"), (data["stopped"], "interrupted", "0"),
+                          (data["pipeline"], "metadata_signals", "0"), (data["reset"], "content_signals", "1"),
+                          (data["metadata"], "stale_completions", "0"), (control, "notify", True),
+                          (control, "ordinary", False), (control, "return_ms", control["begin_ms"]),
+                          (notified, "due_ms", "0"), (notified, "first_read_us", "0"),
+                          (notified, "allowance_ms", "26"), (notified, "deadline_ms", str(2**64 - 1)),
+                          (notified, "taken_us", "0"), (notified["scheduler"], "deadline_limited_turns", "2"),
+                          (notified["scheduler"]["stages"][8], "last_dispatch_ms", "0")):
+        old, row[key] = row[key], bad
+        reject(oracle, lambda: M["verify"](data), key)
+        row[key] = old
+    oracle.check(data == original and M["verify"](data) == M["verify"](original), "positive replay after mutations")
+    oracle.check(result["timer"]["ordinary_turns"] == len(paths) and
+                 result["timer"]["from_wait_us"]["sum_us"] == sum(
+                     int(t["first_read_us"]) - int(t["start_us"]) for t in
+                     (json.loads(item.decode("utf-8-sig"))["trials"][0] for item in raw)),
+                 "timer population and first-read endpoints")
+    return result["checks"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", type=Path, nargs="+")
+    args = parser.parse_args()
+    oracle = Oracle()
+    controls(oracle)
+    count = native(oracle, args.input) if args.input else 0
+    print(f"analysis idle controls={oracle.checks} replay_checks={count}")
+
+
+if __name__ == "__main__":
+    main()

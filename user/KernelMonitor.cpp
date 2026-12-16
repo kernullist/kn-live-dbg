@@ -9020,6 +9020,7 @@ bool KernelMonitor::Start(
                 catch (...)
                 {
                     StopRequested.store(true);
+                    AnalysisIdle->RequestStop();
                     ImageReferences->RequestStop();
                     ImageContents->RequestStop();
                     CaptureStopping.store(true);
@@ -9208,6 +9209,7 @@ bool KernelMonitor::Stop(std::wstring* error, bool finalShutdown)
             worker = std::move(Worker);
         }
     }
+    AnalysisIdle->RequestStop();
     ImageReferences->RequestStop();
     ImageContents->RequestStop();
     if (LayoutWorker.joinable())
@@ -9489,19 +9491,37 @@ KmonDiscoveryDispatch KernelMonitor::DispatchDiscovery(KmonDiscoveryStep step)
     return KmonDiscoveryDispatch::Returned;
 }
 
+void KernelMonitor::WorkerFailure(KmonWorkerBoundary boundary, const char* message)
+{
+    EmitUnique(L"process.implant", L"scan_failed:worker:exception", L"", L"user",
+        L"kmon worker boundary failed; independent work continues on its saved cursor",
+        std::wstring(boundary == KmonWorkerBoundary::Analysis ? L"analysis: " : L"discovery: ") +
+            std::wstring(message, message + strlen(message)), 0);
+}
+
+void KernelMonitor::WaitForAnalysis(uint32_t delay, bool healthy)
+{
+    const auto failure = [&](KmonWorkerBoundary boundary, const char* message) { WorkerFailure(boundary, message); };
+    AnalysisIdle->Window(delay, NextImageSweepMs, healthy, [&](unsigned hint)
+    {
+        // Old notices can outlive a Take or a content expiry. Never hold
+        // the idle lock while checking either queue.
+        return ((hint & KmonAnalysisIdle::Metadata) && ImageReferences->HasReady()) ||
+            ((hint & KmonAnalysisIdle::Content) && ImageContents->HasReady());
+    }, [&](uint64_t end)
+    {
+        return KmonRunWorkerBoundary([&]() { ServicePendingAnalysis(L"preparation_ready", end); },
+            KmonWorkerBoundary::Analysis, failure);
+    });
+}
+
 void KernelMonitor::WorkerLoop()
 {
     while (!StopRequested.load())
     {
         const auto begin = GetTickCount64();
         const bool returned = KmonRunWorkerBoundaries([&]() { ServicePendingAnalysis(); }, [&]() { ServiceDiscovery(); },
-            [&](KmonWorkerBoundary boundary, const char* message)
-            {
-                EmitUnique(L"process.implant", L"scan_failed:worker:exception", L"", L"user",
-                    L"kmon worker boundary failed; independent work continues on its saved cursor",
-                    std::wstring(boundary == KmonWorkerBoundary::Analysis ? L"analysis: " : L"discovery: ") +
-                        std::wstring(message, message + strlen(message)), 0);
-            });
+            [&](KmonWorkerBoundary boundary, const char* message) { WorkerFailure(boundary, message); });
         if (returned)
         {
             AnalysisLastCompleteMs.store(GetTickCount64());
@@ -9510,7 +9530,7 @@ void KernelMonitor::WorkerLoop()
         // Failed scanners advance their phase and still observe the worker's
         // idle delay. A repeated exception must not become an immediate busy loop.
         if (!StopRequested.load())
-        { std::this_thread::sleep_for(std::chrono::milliseconds(IsMapperWatchActive() ? 50 : 200)); }
+        { WaitForAnalysis(IsMapperWatchActive() ? 50 : 200, returned); }
     }
 }
 

@@ -4,18 +4,19 @@
 #include <memory>
 
 enum class KmonWorkerBoundary { Analysis, Discovery };
+template<class Operation, class Failure>
+bool KmonRunWorkerBoundary(Operation operation, KmonWorkerBoundary boundary, Failure& failure)
+{
+    try { operation(); return true; }
+    catch (const std::exception& ex) { failure(boundary, ex.what() != nullptr ? ex.what() : ""); }
+    catch (...) { failure(boundary, "unknown exception"); }
+    return false;
+}
 template<class Analysis, class Discovery, class Failure>
 bool KmonRunWorkerBoundaries(Analysis analysis, Discovery discovery, Failure failure)
 {
-    const auto run = [&](auto operation, KmonWorkerBoundary boundary)
-    {
-        try { operation(); return true; }
-        catch (const std::exception& ex) { failure(boundary, ex.what() != nullptr ? ex.what() : ""); }
-        catch (...) { failure(boundary, "unknown exception"); }
-        return false;
-    };
-    const bool a = run(analysis, KmonWorkerBoundary::Analysis);
-    const bool d = run(discovery, KmonWorkerBoundary::Discovery);
+    const bool a = KmonRunWorkerBoundary(analysis, KmonWorkerBoundary::Analysis, failure);
+    const bool d = KmonRunWorkerBoundary(discovery, KmonWorkerBoundary::Discovery, failure);
     return a && d; // Both boundaries run, including after an analysis failure.
 }
 

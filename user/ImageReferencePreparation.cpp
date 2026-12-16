@@ -1,4 +1,5 @@
 #include "ImageReferencePreparation.h"
+#include "KmonAnalysisIdle.h"
 #include "ObservationPublicationClock.h"
 #include "KmonFairRing.h"
 #include "KmonCaptureScheduling.h"
@@ -105,7 +106,8 @@ struct ImageReferencePreparation::State
 };
 
 ImageReferencePreparation::ImageReferencePreparation(Loader loader) : ImageReferencePreparation(Kind::Metadata, std::move(loader)) {}
-ImageReferencePreparation::ImageReferencePreparation(Kind kind, Loader loader) : Data(std::make_unique<State>())
+ImageReferencePreparation::ImageReferencePreparation(Kind kind, Loader loader, std::shared_ptr<KmonAnalysisIdle> idle)
+    : Data(std::make_unique<State>()), Idle(std::move(idle))
 { Data->Mode = kind; Data->Load = loader ? std::move(loader) : kind == Kind::Content ? LoadContent : LoadNative; }
 ImageReferencePreparation::~ImageReferencePreparation() { RequestStop(); Join(); }
 
@@ -298,6 +300,7 @@ void ImageReferencePreparation::Run()
             {
                 entry->Ready = true; s.Ready.push_back(result.Id);
                 result.Transit.ReadyUs = ObservationPublicationNowUs();
+                if (Idle) { Idle->Notify(s.Mode == Kind::Content); }
             }
         }
         s.Changed.notify_all();
@@ -341,6 +344,12 @@ bool ImageReferencePreparation::Contains(uint64_t id)
     auto& s = *Data; std::lock_guard<std::mutex> lock(s.Mutex);
     s.ExpireReady(GetTickCount64());
     return s.Entries.count(id) != 0;
+}
+bool ImageReferencePreparation::HasReady()
+{
+    auto& s = *Data; std::lock_guard<std::mutex> lock(s.Mutex);
+    s.ExpireReady(GetTickCount64());
+    return !s.Closing && !s.Ready.empty();
 }
 bool ImageReferencePreparation::IsReady(uint64_t id)
 {

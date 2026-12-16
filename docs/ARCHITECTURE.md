@@ -7730,6 +7730,59 @@ log2 bucket upper bounds. Invalid clock order halts the turn without wrapped
 durations. These are runtime stage diagnostics, not a durable timing journal,
 per-item acquisition times, native API latency or whole-source unobserved bounds.
 
+### Analysis work during idle waits
+
+The worker normally leaves 200 ms between the end of one discovery
+cycle and the start of the next, or 50 ms during mapper watch. When
+both ordinary boundaries return, a file result can now give the
+worker **one additional analysis turn** within that interval. Discovery
+still waits for the original interval to finish. A failure in either
+ordinary boundary suppresses the extra turn for that interval.
+
+Each preparation queue sets its own bit after publishing a ready result.
+The first notification stays pending even if it arrives before the wait
+starts. Further notices for the same queue coalesce until the worker
+claims the bits. The wait mutex protects the bits and the stop flag.
+The worker releases it before consulting either queue or invoking any
+stage. A stale notice, including a result already taken or expired,
+cannot by itself start a turn. If a fresh notice arrives during the
+extra turn it remains pending for a later interval. Stop interrupts
+the wait, including the remainder after an extra turn. Session reset
+clears the notices and statistics after joining the workers.
+
+The worker observes `NextImageSweepMs` before offering work. A notice
+does not select an image. The same cursor, stage dependencies, live
+source checks and per-item validation apply. Another ready stage can
+consume the remaining time. For each selection the scheduler uses
+the smallest of the stage allowance, the slice cap, the remaining
+250 ms turn budget and the time until the original wait would end.
+An exhausted turn preserves the cursor. An in-flight callback can
+still run past that deadline. The ordinary worker loop never starts
+a second discovery pass just because a file is ready.
+
+`analysis_scheduling_json.deadline_limited_turns` counts turns that
+started with less than 250 ms available because of this deadline.
+`exhausted_turns`, `turn_overruns` and stage deferrals apply to the
+effective budget. The maximum normal budget stays at 250 ms.
+
+The private `coverage.pipeline` field `analysis_idle_json` reports
+cumulative `kn.analysis_idle.v1` counters in the scheduler clock domain.
+
+| Fields | Interpretation |
+| --- | --- |
+| `windows`, `completed`, `interrupted`, `suppressed` | Started intervals, intervals ending at or after the deadline, stop interruptions and intervals disabled by ordinary failures. Suppressed intervals can also complete or be interrupted. |
+| `metadata_signals`, `content_signals`, `coalesced` | Notifications accepted before stop and repeated signals for an already pending queue. |
+| `claims`, `stale`, `late`, `cancelled` | Claims of one or both bits and claims without a turn due to no remaining result, elapsed deadline or a stop during the queue check. |
+| `turns`, `faults`, `overruns` | Extra calls, failed calls and calls returning past the idle deadline. No counter establishes a successful read. |
+| `wait`, `signal_to_claim`, `service` | Per-window wait outside result checks and callbacks, time from the first latched signal to the claim, and elapsed extra calls. |
+| `waiting` | A wait is in progress at the time of the snapshot. |
+
+A snapshot taken during a turn includes its start count. Duration
+samples appear only after return. A claim may combine several results.
+Use [queue transfer measurements](#image-preparation-and-delivery)
+for file timings and the [owned idle test](COMMAND_REFERENCE.md#check-analysis-idle-wakeups)
+for first reads.
+
 ### Image preparation and delivery
 
 Both `image_reference_preparation_json` (metadata) and
@@ -7908,8 +7961,10 @@ Periodic rescheduling cannot overwrite that retained request.
 Exceptions advance the failing scanner's phase and preserve later phases.
 Failed cycles have separate counters/distributions. Analysis and discovery
 boundaries handle exceptions independently, so a persistent analysis failure
-cannot prevent discovery from being called. The worker observes its existing
-50/200 ms idle delay after exceptions as well as returned turns. Stop observed
+cannot prevent discovery from being called. After an exception the
+worker keeps its 50 or 200 ms delay. After both calls return it can
+[service one preparation notice](#analysis-work-during-idle-waits)
+within that interval. Stop observed
 after selection but before scanner entry returns an explicit cancellation:
 the selected phase and original cycle debt remain pending. Stop/reset does not
 claim those phases were observed. Reset occurs only after the worker joins.

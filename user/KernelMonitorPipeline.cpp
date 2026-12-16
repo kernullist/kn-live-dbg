@@ -150,6 +150,7 @@ void KernelMonitor::ResetPipeline()
     ResetUserDeep();
     ImageReferences->Reset();
     ImageContents->Reset();
+    AnalysisIdle->Reset();
     {
         std::lock_guard<std::mutex> lock(CapturesMutex);
         CandidateCaptures.clear();
@@ -330,11 +331,11 @@ std::array<KmonAnalysisPending, KmonAnalysisStages> KernelMonitor::AnalysisPendi
     return pending;
 }
 
-void KernelMonitor::ServicePendingAnalysis(const wchar_t* before)
+void KernelMonitor::ServicePendingAnalysis(const wchar_t* before, uint64_t deadline)
 {
     ServiceAnalysisBoundary([]() { return GetTickCount64(); },
         [&]() { return AnalysisPending(GetTickCount64()); },
-        [&](KmonAnalysisStage stage, uint64_t allowance) { DispatchAnalysisStage(stage, allowance, before); });
+        [&](KmonAnalysisStage stage, uint64_t allowance) { DispatchAnalysisStage(stage, allowance, before); }, deadline);
 }
 
 void KernelMonitor::DispatchAnalysisStage(KmonAnalysisStage stage, uint64_t allowance, const wchar_t* before,
@@ -2378,6 +2379,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         event.Evidence[L"live_analysis_peak"] = std::to_wstring(CollectedLive.Peak());
         event.Evidence[L"analysis_pending"] = std::to_wstring(CollectedTi.Size() + CollectedLive.Size());
         event.Evidence[L"analysis_scheduling_json"] = AnalysisScheduling.Json(now);
+        event.Evidence[L"analysis_idle_json"] = AnalysisIdle->Json();
         event.Evidence[L"discovery_scheduling_json"] = DiscoveryScheduling.Json(now);
         event.Evidence[L"user_inventory_json"] = UserInventoryJson(now);
         event.Evidence[L"user_deep_scheduling_json"] = UserDeepJson(now);

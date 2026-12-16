@@ -2090,6 +2090,51 @@ and queueing the recording. The writer can publish later. Use
 `scheduled_images` for the full delay from page return to first read
 and manifest completion. See [measurements](VALIDATION.md#image-preparation-on-2026-12-16).
 
+### Check analysis idle wakeups
+
+Run the current main x64 Release build from the repository root. The
+[self-test](../user/KmonImageReadSelfTest.cpp) uses a temporary file,
+an owned synthetic page and an unbound worker. It loads no driver.
+Keep recordings and reports private.
+
+```powershell
+$dir = Join-Path $env:TEMP ("kn-idle-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $dir | Out-Null
+$files = @()
+foreach ($i in 1..4) {
+    $file = Join-Path $dir "idle-$i.json"
+    & .\x64\Release\KnLiveDbg.exe --self-test analysis-idle | Set-Content -LiteralPath $file -Encoding utf8
+    if ($LASTEXITCODE -ne 0) { throw "idle trial failed" }
+    $files += $file
+}
+python tools/analyze-analysis-idle.py --input $files
+if ($LASTEXITCODE -ne 0) { throw "idle replay failed" }
+python tools/test-analysis-idle.py --input $files
+if ($LASTEXITCODE -ne 0) { throw "idle controls failed" }
+```
+
+The [analyzer](../tools/analyze-analysis-idle.py) can also run one
+fresh pair with `--exe` and the path of the executable. It checks the
+executable hash on both sides of that call. File replay accepts
+multiple private records and rejects repeated first-read and queue
+timestamps even when JSON formatting changes.
+
+The real worker checks that a notification can interrupt its wait
+without granting access to a live source. A separate controlled wait
+exercises the diagnostic consumer, a second publication and shutdown.
+The timed pair then substitutes one synthetic image at the normal
+analysis boundary. Both comparisons start with file content ready.
+The timer runs first. It has no content notification. The second trial
+has one. Both use a 200 ms interval and a 50 ms due time.
+
+Read `from_wait_us` as the interval from entering the test wait to the
+first source read. `after_ready_us` also includes the time before that
+wait. `ordinary_turns` counts comparisons left to the ordinary turn,
+including any missed opportunities in the notified condition. Use
+`wait_to_return_us` to check when the ordinary loop could resume.
+The [scheduler counters](ARCHITECTURE.md#analysis-work-during-idle-waits)
+use a separate clock. See the [bounded comparison](VALIDATION.md#analysis-idle-on-2026-12-16).
+
 ### Archive and restore case inventories
 
 Use [archive-case-inventory.py](../tools/archive-case-inventory.py) on

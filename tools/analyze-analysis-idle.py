@@ -1,0 +1,161 @@
+"""Replay owned idle windows and compare first reads without crossing clock domains."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+SCHED = runpy.run_path(str(HERE / "test-analysis-scheduling.py"))
+PREP = runpy.run_path(str(HERE / "test-image-reference-preparation.py"))
+LOAD = runpy.run_path(str(HERE / "analyze-publication-load.py"))
+u = LOAD["unsigned"]
+dist = LOAD["distribution"]
+
+
+def idle(check, row, active=False):
+    check(row["schema"] == "kn.analysis_idle.v1" and row["clock_domain"] == "GetTickCount64_ms" and
+          row["hard_deadline_enforced"] is False and row["maximum_extra_turns_per_window"] == "1" and
+          row["waiting"] is False, "bounded idle policy")
+    names = ("windows", "completed", "interrupted", "suppressed", "turns", "claims", "faults", "overruns",
+             "metadata_signals", "content_signals", "coalesced", "stale", "late", "cancelled")
+    v = {key: u(row[key]) for key in names}
+    check(v["completed"] + v["interrupted"] + active == v["windows"] and v["turns"] <= v["windows"] and
+          v["claims"] == v["turns"] + v["stale"] + v["late"] + v["cancelled"] and
+          v["claims"] + v["coalesced"] <= v["metadata_signals"] + v["content_signals"],
+          "idle windows, outcomes and notification counts")
+    check(not any(v[key] for key in ("faults", "stale", "suppressed", "coalesced", "cancelled")) and
+          v["overruns"] <= v["turns"], "normal fixture completion")
+    for key, count in (("service", v["turns"] - active), ("signal_to_claim", v["claims"]),
+                       ("wait", v["windows"] - active)):
+        hist = row[key]
+        high, p95 = u(hist["max_ms"]), u(hist["p95_upper_ms"])
+        check(u(hist["samples"]) == count and (count != 0 or not (high or p95)) and
+              p95 & (p95 + 1) == 0 and p95 <= (1 << high.bit_length()) - 1 and
+              (count != 1 or p95 == (1 << high.bit_length()) - 1), "separate wait, claim and service populations")
+    return v
+
+
+def verify_pair(oracle, trial, notify):
+    check = oracle.check
+    check(trial["notify"] is notify and type(trial["ordinary"]) is bool, "fixed pair order")
+    ordinary = trial["ordinary"]
+    v = idle(check, trial["idle"])
+    check(v["windows"] == v["completed"] == 1 and v["content_signals"] == int(notify) and
+          not v["metadata_signals"] and (notify or ordinary), "content notification is the sole difference")
+    begin, due, end, hit, allowance, returned = (u(trial[k + "_ms"]) for k in
+        ("begin", "due", "deadline", "selected", "allowance", "return"))
+    check(due == begin + 50 and returned >= begin + 200 and hit >= due and 0 < allowance <= 25,
+          "image due, original idle duration and allowance")
+    if v["turns"]:
+        check(notify and begin + 200 <= end <= returned and not v["late"], "no fresh idle budget")
+    else:
+        check(not end and ordinary, "no dispatch attributed to an absent offer")
+    ready, start, resume, taken, first, last, queued = (u(trial[k + "_us"]) for k in
+        ("ready", "start", "ordinary", "taken", "first_read", "last_read", "queued"))
+    check(0 < ready <= start <= taken <= first <= last <= queued and
+          (start <= resume <= taken if ordinary else queued <= resume), "lease, first read and recording order")
+    report = trial["scheduler"]
+    SCHED["report"](oracle, report)
+    stage = report["stages"][8]
+    check(report["clock_domain"] == "GetTickCount64_ms" and report["active_stage"] is None and
+          report["stopped_turns"] == report["invalid_clocks"] == report["reentrant_calls"] == "0" and
+          u(report["turns"]) == v["turns"] + ordinary and
+          u(report["deadline_limited_turns"]) == v["turns"], "only wake turns use the idle deadline")
+    check(sum(u(s["dispatches"]) for s in report["stages"]) == 1 and
+          stage["dispatches"] == stage["returned"] == "1" and stage["faults"] == "0",
+          "one real owned comparison")
+    selected = u(stage["last_dispatch_ms"])
+    check(due <= selected <= hit <= u(stage["last_return_ms"]) and
+          (selected >= returned and allowance == 25 if ordinary else
+           selected < end and allowance == min(25, end - selected)), "scheduler honors remaining time")
+    return dict(ordinary=ordinary, after_ready_us=first - ready, from_wait_us=first - start,
+                ready_to_take_us=taken - ready, scan_to_queue_us=queued - taken,
+                wait_to_return_us=resume - start, overrun=v["overruns"])
+
+
+def verify(data):
+    oracle = SCHED["Oracle"]()
+    check = oracle.check
+    check(data["schema"] == "kn.analysis_idle_test.v1" and data["driver_loaded"] is False and
+          data["owned_pages_only"] is True, "isolated owned input")
+    worker = idle(check, data["worker"])
+    check(worker["turns"] == worker["content_signals"] == worker["claims"] == 1 and
+          not worker["metadata_signals"], "real worker observed the file queue once")
+    during = idle(check, data["pipeline"], active=True)
+    final = idle(check, data["stopped"])
+    check(during["metadata_signals"] == during["turns"] == during["windows"] == 1 and
+          not during["content_signals"] and final["windows"] == final["interrupted"] == final["turns"] ==
+          final["metadata_signals"] == final["content_signals"] == final["claims"] == 1,
+          "interrupt after second notification without another turn")
+    reset = idle(check, data["reset"])
+    check(reset["windows"] == reset["completed"] == 1 and not reset["claims"] and
+          not reset["content_signals"] and not reset["metadata_signals"], "session reset clears hints")
+    PREP["contract"](check, data["metadata"])
+    check(data["metadata"]["applied"] == "0" and data["metadata"]["stale_completions"] == "1" and
+          data["metadata"]["preparation_delivery"]["prepared"]["samples"] == "1",
+          "unbound metadata consumed but never applied")
+    scheduler = data["dispatch"]
+    SCHED["report"](oracle, scheduler)
+    check(scheduler["turns"] == "1" and scheduler["stages"][5]["returned"] == "1" and
+          sum(u(s["dispatches"]) for s in scheduler["stages"]) == 1, "diagnostic callback only")
+    check(isinstance(data["trials"], list) and len(data["trials"]) == 2, "one matched pair")
+    pair = [verify_pair(oracle, row, i == 1) for i, row in enumerate(data["trials"])]
+    check(u(data["trials"][0]["queued_us"]) <= u(data["trials"][1]["ready_us"]),
+          "non-overlapping owned observations")
+    return oracle.checks, pair
+
+
+def analyze(records):
+    seen, receipts, pairs, checks = set(), [], [], 0
+    for raw in records:
+        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=LOAD["unique_object"])
+        n, pair = verify(data)
+        key = tuple((t["first_read_us"], t["queued_us"]) for t in data["trials"])
+        if key in seen:
+            raise ValueError("duplicate idle observation")
+        seen.add(key)
+        receipts.append(hashlib.sha256(raw).hexdigest())
+        checks += n
+        pairs.append(pair)
+    if not pairs:
+        raise ValueError("empty idle sample")
+    summary = dict(schema="kn.analysis_idle_report.v1", pairs=len(pairs), checks=checks,
+                   receipt_sha256=receipts, earlier_first_reads=sum(b["from_wait_us"] < a["from_wait_us"] for a, b in pairs))
+    for i, key in enumerate(("timer", "notified")):
+        rows = [p[i] for p in pairs]
+        summary[key] = dict(ordinary_turns=sum(t["ordinary"] for t in rows),
+                            overruns=sum(t["overrun"] for t in rows),
+                            **{k: dist(t[k] for t in rows) for k in rows[0] if k.endswith("_us")})
+    return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--input", type=Path, nargs="+")
+    source.add_argument("--exe", type=Path)
+    args = parser.parse_args()
+    if args.exe:
+        exe = args.exe.resolve(strict=True)
+        digest = hashlib.sha256(exe.read_bytes()).hexdigest()
+        raw = subprocess.check_output([str(exe), "--self-test", "analysis-idle"], timeout=90)
+        result = analyze([raw])
+        if hashlib.sha256(exe.read_bytes()).hexdigest() != digest:
+            raise ValueError("changed binary")
+        result["binary_sha256"] = digest
+    else:
+        result = analyze(p.read_bytes() for p in args.input)
+    print(json.dumps(result, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (AssertionError, IndexError, KeyError, TypeError, ValueError, AttributeError, OSError,
+            RecursionError, subprocess.SubprocessError) as error:
+        reason = str(error) if isinstance(error, AssertionError) else type(error).__name__
+        print(f"idle replay failed ({reason})", file=sys.stderr)
+        sys.exit(1)

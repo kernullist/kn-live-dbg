@@ -436,6 +436,7 @@
     <ClInclude Include="KmonSweepPublication.h" />
     <ClInclude Include="ObservationPublicationClock.h" />
     <ClInclude Include="KmonPublicationScheduling.h" />
+    <ClInclude Include="KmonAnalysisIdle.h" />
     <ClInclude Include="KmonAnalysisScheduling.h" />
     <ClInclude Include="KmonDiscoveryScheduling.h" />
     <ClInclude Include="KmonUserInventory.h" />

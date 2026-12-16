@@ -28,7 +28,7 @@ class KmonAnalysisScheduling
 public:
     void Reset() { State = std::make_unique<Data>(); }
     template<class Clock, class Pending, class Execute, class Stopping>
-    void Run(Clock clock, Pending pending, Execute execute, Stopping stopping)
+    void Run(Clock clock, Pending pending, Execute execute, Stopping stopping, uint64_t deadline = UINT64_MAX)
     {
         auto& s = *State;
         if (s.Running) { ++s.Reentrant; return; }
@@ -48,7 +48,12 @@ public:
         // A reversal across turns breaks continuity too. The new turn
         // gets its own origin and never inherits a future ready timestamp.
         checkClock(begin);
+        // A preparation wake borrows only the remaining idle interval.
+        // Absolute time keeps readiness checks inside the same allowance.
+        const auto budget = deadline == UINT64_MAX ? KmonAnalysisTurnBudgetMs :
+            (std::min)(KmonAnalysisTurnBudgetMs, deadline > begin ? deadline - begin : uint64_t{0});
         ++s.Turns;
+        if (budget < KmonAnalysisTurnBudgetMs) { ++s.LimitedTurns; }
         struct ResetRunning { Data& State; ~ResetRunning() { State.Running = false; State.Active = KmonAnalysisStage::None; State.ActiveAllowance = 0; } } reset{s};
         bool validClock = true;
         const auto sample = [&]()
@@ -60,7 +65,7 @@ public:
         const auto finishTurn = [&]()
         {
             const auto end = sample();
-            if (validClock) { s.TurnService.Add(end - begin); s.TurnOverruns += end - begin > KmonAnalysisTurnBudgetMs; }
+            if (validClock) { s.TurnService.Add(end - begin); s.TurnOverruns += end - begin > budget; }
         };
         const auto run = [&]()
         {
@@ -72,7 +77,7 @@ public:
             if (!validClock) { return; }
             Observe(available, now);
             if (stopping()) { ++s.StoppedTurns; return; }
-            if (now - begin >= KmonAnalysisTurnBudgetMs)
+            if (now - begin >= budget)
             {
                 ++s.ExhaustedTurns;
                 for (size_t i = 0; i < KmonAnalysisStages; ++i)
@@ -89,7 +94,7 @@ public:
             visited[selected] = true;
             s.Next = (selected + 1) % KmonAnalysisStages; // Includes failed/overrunning callbacks.
             const auto allowance = (std::min)({available[selected].SliceMs, KmonAnalysisMaximumSliceMs,
-                KmonAnalysisTurnBudgetMs - (now - begin)});
+                budget - (now - begin)});
             auto& stage = s.Stages[selected];
             if (stage.Dispatched && now >= stage.LastDispatch) { stage.Gap.Add(now - stage.LastDispatch); }
             stage.Ready.Dispatch(now);
@@ -148,6 +153,7 @@ public:
             L"\"target_freshness_success_reported\":false,\"hard_deadline_enforced\":false,\"shutdown_drain_included\":false,"
             L"\"snapshot_atomic_across_queues\":false,\"turn_budget_ms\":" + n(KmonAnalysisTurnBudgetMs) +
             L",\"maximum_slice_ms\":" + n(KmonAnalysisMaximumSliceMs) + L",\"turns\":" + n(s.Turns) +
+            L",\"deadline_limited_turns\":" + n(s.LimitedTurns) +
             L",\"exhausted_turns\":" + n(s.ExhaustedTurns) + L",\"stopped_turns\":" + n(s.StoppedTurns) +
             L",\"turn_overruns\":" + n(s.TurnOverruns) + L",\"turn_service\":" + h(s.TurnService) +
             L",\"reentrant_calls\":" + n(s.Reentrant) + L",\"invalid_clocks\":" + n(s.InvalidClocks) +
@@ -200,7 +206,7 @@ private:
         std::array<Stage, KmonAnalysisStages> Stages;
         size_t Next = 0;
         uint64_t Turns = 0, ExhaustedTurns = 0, StoppedTurns = 0, Reentrant = 0, InvalidClocks = 0;
-        uint64_t TurnOverruns = 0, PreviousClock = 0;
+        uint64_t TurnOverruns = 0, PreviousClock = 0, LimitedTurns = 0;
         KmonLatencyHistogram TurnService;
         KmonAnalysisStage Active = KmonAnalysisStage::None;
         uint64_t ActiveSince = 0, ActiveAllowance = 0;

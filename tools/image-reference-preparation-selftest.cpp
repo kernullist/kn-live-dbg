@@ -1,4 +1,5 @@
 #include "../user/ImageReferencePreparation.h"
+#include "../user/KmonAnalysisIdle.h"
 #include "../user/McpJson.h"
 #include "../user/ContentHash.h"
 #include <chrono>
@@ -157,7 +158,20 @@ int wmain(int argc, wchar_t** argv)
                 if (file == INVALID_HANDLE_VALUE) { return false; }
                 CloseHandle(file); return true;
             };
-            Engine engine(Engine::Kind::Content);
+            const auto idle = std::make_shared<KmonAnalysisIdle>();
+            Engine engine(Engine::Kind::Content, Engine::Loader{}, idle);
+            uint64_t staleCount = 0;
+            const auto stale = [&]
+            {
+                idle->Window(200, 0, true, [&](unsigned hint)
+                {
+                    check(hint == KmonAnalysisIdle::Content, "only content published");
+                    return engine.HasReady();
+                }, [](uint64_t) { return false; });
+                ++staleCount;
+                check(!engine.HasReady() && idle->Read().Stale == staleCount && !idle->Read().Turns,
+                    "no extra work after take or expiry");
+            };
             auto work = Work(404, 0x140000000ull); work.Path = path;
             const auto first = engine.Submit(work);
             check(first.Status == Engine::Admission::Queued && Wait([&] { return engine.IsReady(first.Id); }), "native content ready");
@@ -179,10 +193,12 @@ int wmain(int argc, wchar_t** argv)
                 check(owner && !cancelled.OpenHandleCancelable(file, nullptr, cancel) && !cancelled.Snapshot() &&
                     ordinary.OpenHandle(file, nullptr) && ordinary.Snapshot(), "cancelled retention publishes no partial bytes and ordinary retention stays available");
             }
+            stale();
             const auto aging = engine.Submit(work);
             check(Wait([&] { return engine.IsReady(aging.Id); }) && !writable(), "unconsumed content owns bounded ready lease");
             check(Wait(writable) && !engine.Contains(aging.Id), "idle dispatcher expiry closes file without consumer query or stop");
             expired = engine.Json();
+            stale();
             check(engine.LastDeliveryForTest().Id == first.Id, "expiry cannot overwrite last transferred ticket");
             const auto large = CreateFileW(path, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
             LARGE_INTEGER end{}; end.QuadPart = ReferenceArtifactMaxBytes + 1;

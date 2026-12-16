@@ -82,6 +82,7 @@ class Rotation:
                      report["next_stage"] == STAGES[self.cursor] and report["active_stage"] is None and
                      report["active_allowance_ms"] == "0" and report["active_service_ms"] is None and
                      report["stopped_turns"] == report["invalid_clocks"] == report["reentrant_calls"] == "0" and
+                     report.get("deadline_limited_turns", "0") == "0" and
                      u(report["turns"]) == len(self.turns) and u(report["exhausted_turns"]) == self.exhausted and
                      u(report["turn_overruns"]) == sum(t > 250 for t in self.turns), "complete ordinary turns")
         oracle.histogram(report["turn_service"], self.turns)

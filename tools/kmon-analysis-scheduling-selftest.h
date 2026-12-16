@@ -1,5 +1,6 @@
 #pragma once
 #include "../user/KmonAnalysisScheduling.h"
+#include "../user/KmonAnalysisIdle.h"
 #include <iostream>
 #include <stdexcept>
 
@@ -123,6 +124,81 @@ inline bool KmonAnalysisSchedulingSelfTest()
         "clock reversal across boundaries starts a fresh readiness episode");
     scheduler.Reset();
     check(scheduler.Json(0).find(L"\"episodes\":\"1\"") == std::wstring::npos, "reset clears readiness history");
+    scheduler.Reset();
+    pending = {};
+    pending[0] = {1, KmonAnalysisDependency::None, 25};
+    pending[1] = pending[0];
+    now = 100;
+    size_t selections = 0;
+    const auto capped = [&](uint64_t end)
+    {
+        scheduler.Run([&] { return now; }, [&] { now += 4; return pending; },
+            [&](KmonAnalysisStage stage, uint64_t allowance)
+            {
+                const bool first = selections++ == 0;
+                check(stage == (first ? KmonAnalysisStage::References : KmonAnalysisStage::Layout),
+                    "a shortened idle turn still advances the same cursor");
+                check(allowance == (first ? 6u : 25u), "absolute deadline includes time to sample readiness");
+                now += first ? 8 : 1;
+                if (!first) { pending = {}; }
+            }, [] { return false; }, end);
+    };
+    capped(110);
+    check(selections == 1, "overrun cannot start a second idle callback");
+    capped(now);
+    check(selections == 1, "expired idle deadline consumes no work");
+    capped(UINT64_MAX);
+    const auto limited = scheduler.Json(now);
+    check(selections == 2 && limited.find(L"\"deadline_limited_turns\":\"2\"") != std::wstring::npos &&
+        limited.find(L"\"exhausted_turns\":\"2\"") != std::wstring::npos &&
+        limited.find(L"\"turn_overruns\":\"2\"") != std::wstring::npos, "shortened budget accounting and normal recovery");
+
+    using Idle = KmonAnalysisIdle;
+    using Action = Idle::Action;
+    for (uint64_t tick : {9ull, 10ull, 49ull, 50ull, 51ull})
+    {
+        for (uint64_t due : {0ull, 10ull, 50ull, 100ull})
+        {
+            for (unsigned bits = 0; bits != 8; ++bits)
+            {
+                const bool healthy = (bits & 1) != 0, signalled = (bits & 2) != 0, stop = (bits & 4) != 0;
+                const auto decision = Idle::Decide(tick, 50, due, healthy, signalled, stop);
+                const bool opportunity = healthy && signalled && !stop && due <= tick && tick < 50;
+                check((decision == Action::Offer) == opportunity && (decision == Action::Stop) == stop &&
+                    (decision == Action::Finish) == (!stop && tick >= 50), "original due, end, fault and stop fences");
+            }
+        }
+    }
+    Idle idle;
+    idle.Notify(false); idle.Notify(true); idle.Notify(false);
+    const auto never = [&](uint64_t) { check(false, "unexpected idle turn"); return false; };
+    idle.Window(20, 0, false, [](unsigned) { return true; }, never);
+    idle.Window(20, UINT64_MAX, true, [](unsigned) { return true; }, never);
+    check(!idle.Read().Claims && idle.Read().Suppressed == 1, "fault delay and future due retain hints");
+    idle.Window(250, 0, true, [&](unsigned mask)
+    {
+        check(mask == (Idle::Metadata | Idle::Content), "coalesced notices cover both queues");
+        return true;
+    }, [&](uint64_t)
+    {
+        idle.Notify(false); // Would deadlock under the wait mutex.
+        return false;
+    });
+    auto snap = idle.Read();
+    check(snap.Turns == 1 && snap.Faults == 1 && snap.Claims == 1 && snap.Completed == 3 &&
+        snap.Coalesced == 1 && snap.Service.Samples == 1, "second publication cannot grant another turn");
+    idle.Window(1000, 0, true, [&](unsigned mask)
+    {
+        check(mask == Idle::Metadata, "notice during extra work survives into next window");
+        idle.RequestStop();
+        return true;
+    }, never);
+    snap = idle.Read();
+    check(snap.Cancelled == 1 && snap.Interrupted == 1 && snap.Turns == 1, "stop during recheck precedes dispatch");
+    idle.Reset();
+    idle.Window(20, 0, true, [](unsigned) { return true; }, never);
+    check(idle.Read().Completed == 1 && !idle.Read().Claims && mcpjson::ValidateDocument(idle.Json()),
+        "new session has no stale notices");
     std::cout << "[analysis.scheduler] checks=" << checks << " failed=" << failures << "\n";
     return failures == 0;
 }

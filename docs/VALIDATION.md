@@ -14025,6 +14025,67 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Analysis idle on 2026-12-16
+
+**With file content already ready, the first read came earlier in
+all 16 notified trials. The median time from the start of the wait
+fell from 207.534 to 68.691 ms.** The median return to the ordinary
+loop took 9.314 ms longer. This test measures the opportunity to
+read one page before the next ordinary turn.
+
+The [idle comparison](COMMAND_REFERENCE.md#check-analysis-idle-wakeups)
+ran on one AMD64 host with Windows build 28000 and a single x64 Release
+executable (SHA-256 prefix `27e6403c89fc`). We excluded the two pilot
+pairs and documentation examples. Each process ran the timer first
+and then enabled the file notification. Both trials entered a 200 ms
+window with the content ready and the next image due after 50 ms.
+Both used the normal analysis scheduler with one synthetic image input,
+the file preparation queue, an owned reference file and a synthetic
+page source. No driver was loaded.
+
+| Elapsed time in ms | Timer P50 | Notified P50 | Timer P95 | Notified P95 |
+| --- | ---: | ---: | ---: | ---: |
+| Start of wait to first read | 207.534 | 68.691 | 227.686 | 99.056 |
+| Content ready to first read | 219.805 | 81.841 | 242.620 | 117.490 |
+| Content ready to result taken | 219.726 | 81.611 | 242.564 | 117.448 |
+| Result taken to recording queued | 1.814 | 1.820 | 4.729 | 2.776 |
+| Start of wait to ordinary return | 206.354 | 215.668 | 227.393 | 289.828 |
+
+Each column uses 16 observations per interval. Nearest-rank P95 is
+the maximum at this sample size. We computed differences within each
+recording using the publication clock. In the timer condition the wait
+returned before the image comparison. In the notified condition all 16
+comparisons queued their records before the wait returned. The delay
+to the next discovery pass can still grow. The window has an earliest
+return time and cannot preempt a running callback.
+
+The [scheduler clock](ARCHITECTURE.md#analysis-work-during-idle-waits)
+showed 16 deadline-limited turns, no late claims and no extra callback
+running past the window. Both conditions respected the due time. Each
+trial dispatched one image and no other stage. A separate calculation
+checked execution order, executable and recording hashes, timestamp
+differences, totals and percentiles against the replay of all 16 files
+(1,376 checks).
+
+Each run also exercised the real worker without a bound source. A file
+notification led to one extra turn and no queued image read. A separate
+controlled wait consumed unbound metadata, recorded an in-progress
+pipeline snapshot and received another notification during the remaining
+wait. Stop interrupted that wait and joined the worker. Reset discarded
+the pending notification. Native controls also covered results already
+taken or expired, stop during a queue check and an exhausted budget.
+
+The first build exposed an unchecked optional queue timestamp in the
+test. The first cursor control retained a pending stage from the prior
+case. We required a recorded timestamp and isolated the test inputs
+before collecting the series.
+
+The fixed order leaves cache and ordering effects unresolved. The
+measurement omits preparation time, contention from other ready stages,
+publication and live discovery. It cannot establish how much of the
+[earlier mixed-load delay](#image-preparation-on-2026-12-16) remains
+or predict results on other hosts.
+
 ## Image preparation on 2026-12-16
 
 **Serving other inputs during file preparation reduced image callback

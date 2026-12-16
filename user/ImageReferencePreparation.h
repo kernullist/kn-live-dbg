@@ -6,6 +6,8 @@
 #include <functional>
 #include <memory>
 
+class KmonAnalysisIdle;
+
 // File preparation only. Results never qualify a live process, mapping or byte.
 class ImageReferencePreparation
 {
@@ -47,7 +49,7 @@ public:
     using Loader = std::function<Outcome(const Request&, const std::atomic<bool>&, Prepared&, std::wstring&)>;
 
     explicit ImageReferencePreparation(Loader loader = {});
-    explicit ImageReferencePreparation(Kind kind, Loader loader = {});
+    explicit ImageReferencePreparation(Kind kind, Loader loader = {}, std::shared_ptr<KmonAnalysisIdle> idle = {});
     ~ImageReferencePreparation();
     ImageReferencePreparation(const ImageReferencePreparation&) = delete;
     ImageReferencePreparation& operator=(const ImageReferencePreparation&) = delete;
@@ -58,6 +60,7 @@ public:
     Delivery LastDeliveryForTest() const;
     bool Contains(uint64_t id);
     bool IsReady(uint64_t id);
+    bool HasReady();
     void Disposition(const Result& result, bool applied, uint64_t now = GetTickCount64());
     void Abandon(uint64_t id);
     void RequestStop();
@@ -71,5 +74,6 @@ public:
 private:
     struct State;
     std::unique_ptr<State> Data;
+    const std::shared_ptr<KmonAnalysisIdle> Idle;
     void Run();
 };

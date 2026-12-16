@@ -1126,6 +1126,179 @@ bool KmonImagePreparationIntegrationSelfTest(std::wstring* diagnostics)
     return failures == 0;
 }
 
+bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
+{
+    if (!diagnostics) { return false; }
+    diagnostics->clear();
+    wchar_t temp[MAX_PATH]{}, file[MAX_PATH]{};
+    if (!GetTempPathW(MAX_PATH, temp) || !GetTempFileNameW(temp, L"kni", 0, file)) { return false; }
+    const auto n = [](uint64_t v) { return mcpjson::Quote(std::to_wstring(v)); };
+    const auto require = [](bool ok, const char* name) { if (!ok) { throw std::runtime_error(name); } };
+    const auto wait = [&](const auto& observed, const char* name)
+    {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!observed())
+        {
+            require(std::chrono::steady_clock::now() < end, name);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    using Queue = ImageReferencePreparation;
+    using Stage = KmonAnalysisStage;
+    std::wstring trials, delivery, dispatch, status, stopped, reset, worker;
+    bool passed = false;
+    try
+    {
+        const std::wstring path(file);
+        Source source(L"synthetic:idle");
+        require(Write(path, Fixture(&source.Bytes)), "write-owned-reference");
+        ObservationIdentity identity;
+        identity.BootId = L"synthetic:idle"; identity.ProcessId = 42; identity.CreateTime = 1;
+        const auto request = [&]()
+        {
+            Queue::Request work;
+            work.Path = path; work.Key = L"owned:idle"; work.Base = Base;
+            work.Identity = identity; work.Episode = 1; work.FirstSeen = GetTickCount64();
+            return work;
+        };
+
+        // Run the real worker without a device or symbols. Only the file
+        // producer is active. A ready lease must never create a live binding.
+        {
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            run.Worker = std::thread(&KernelMonitor::WorkerLoop, &run);
+            wait([&] { return run.AnalysisIdle->Read().Waiting; }, "observe-worker-wait");
+            const auto ticket = run.ImageContents->Submit(request());
+            require(ticket.Id != 0, "worker-content-admission");
+            wait([&] { return run.AnalysisIdle->Read().Service.Samples != 0; }, "worker-turn");
+            require(run.ImageContents->IsReady(ticket.Id) && !run.ImageReadsQueued.load(), "no-live-binding");
+            require(run.Stop(nullptr) && !run.Worker.joinable(), "worker-joined");
+            worker = run.AnalysisIdle->Json();
+        }
+
+        // Exercise the same idle routine with enough room to observe each
+        // transition directly even on a loaded machine. There is no live
+        // image work. A normal diagnostic callback consumes the metadata.
+        {
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            run.Worker = std::thread([&run] { run.WaitForAnalysis(10000, true); });
+            wait([&] { return run.AnalysisIdle->Read().Waiting; }, "consumer-waiting");
+            KmonEvent marker; marker.Kind = L"coverage.owned_idle_control";
+            require(run.PipelineEvents.Push(std::move(marker)), "owned-marker");
+            require(run.ImageReferences->Submit(request()).Id != 0, "metadata-admission");
+            wait([&]
+            {
+                const auto s = run.AnalysisIdle->Read();
+                return s.Service.Samples == 1 && s.Waiting;
+            }, "observe-remainder");
+            const auto next = run.ImageContents->Submit(request());
+            wait([&] { return run.ImageContents->IsReady(next.Id); }, "second-result-in-same-window");
+            require(run.Stop(nullptr) && !run.Worker.joinable(), "interrupt-and-join");
+            const auto snapshot = run.AnalysisIdle->Read();
+            require(snapshot.Turns == 1 && snapshot.Interrupted == 1 && snapshot.Completed == 0 &&
+                snapshot.MetadataSignals == 1 && snapshot.ContentSignals == 1 && !snapshot.Faults &&
+                run.ImageReferences->LastDeliveryForTest().Id != 0, "one-turn-consumed-metadata");
+            delivery = run.ImageReferences->Json();
+            dispatch = run.AnalysisScheduling.Json(GetTickCount64());
+            for (const auto& event : run.Ring)
+            {
+                if (event.Kind == L"coverage.pipeline")
+                {
+                    const auto found = event.Evidence.find(L"analysis_idle_json");
+                    if (found != event.Evidence.end() && status.empty()) { status = found->second; }
+                }
+            }
+            require(!status.empty(), "pipeline-snapshot");
+            stopped = run.AnalysisIdle->Json();
+            run.ResetPipeline();
+            run.WaitForAnalysis(20, true);
+            reset = run.AnalysisIdle->Json();
+            require(!run.AnalysisIdle->Read().Claims && run.AnalysisIdle->Read().Completed == 1,
+                "reset-discards-previous-hints");
+        }
+
+        // The same synthetic source, page, queue, rotation and 50 ms due
+        // check on both sides. Only content notification differs. A late
+        // opportunity falls through to the ordinary turn and stays visible.
+        for (const bool notify : {false, true})
+        {
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            run.ImageReferences = std::make_unique<Queue>();
+            if (!notify) { run.ImageContents = std::make_unique<Queue>(Queue::Kind::Content); }
+            run.NextPipelineStatusMs = UINT64_MAX;
+            auto* work = KmonImageTestAccess::Find(run, path, Base, identity);
+            require(work && work->Loaded, "owned-metadata");
+            run.QueueImageReferenceContent(*work);
+            require(work->ContentPreparationId != 0, "content-admission");
+            wait([&] { return run.ImageContents->IsReady(work->ContentPreparationId); }, "owned-content");
+            ObservationReadRouting route;
+            route.Primary = &source; route.TargetId = L"synthetic:idle"; route.AddressSpaceId = L"synthetic:idle:user";
+            uint64_t selected = 0, allowance = 0;
+            bool pending = true;
+            const auto start = ObservationPublicationNowUs();
+            const auto begin = GetTickCount64();
+            run.NextImageSweepMs = begin + 50;
+            const auto service = [&](uint64_t end)
+            {
+                run.ServiceAnalysisBoundary([] { return GetTickCount64(); }, [&]
+                {
+                    const auto now = GetTickCount64();
+                    auto inputs = run.AnalysisPending(now);
+                    auto& images = inputs[static_cast<size_t>(Stage::Images)];
+                    require(!images.Ready(), "absent-binding");
+                    if (pending && now >= run.NextImageSweepMs) { images = {1, KmonAnalysisDependency::None, 25}; }
+                    return inputs;
+                }, [&](Stage stage, uint64_t slice)
+                {
+                    require(stage == Stage::Images && pending, "single-owned-image");
+                    selected = GetTickCount64();
+                    allowance = slice;
+                    require(run.ScanExecutableImage(path, Base, identity, {}, 1, &route, false, slice) ==
+                        CodeOwnership::OwnedVerified, "owned-comparison");
+                    pending = false;
+                }, end);
+                return true;
+            };
+            uint64_t deadline = 0;
+            run.AnalysisIdle->Window(200, run.NextImageSweepMs, true,
+                [&](unsigned mask) { return mask == KmonAnalysisIdle::Content && run.ImageContents->HasReady(); },
+                [&](uint64_t end) { deadline = end; return service(end); });
+            const auto after = GetTickCount64();
+            const auto ordinary = ObservationPublicationNowUs();
+            const bool fallback = pending;
+            if (pending) { service(UINT64_MAX); }
+            KernelMonitor::CapturedImageReads image;
+            require(!pending && selected >= run.NextImageSweepMs && after >= begin + 200 &&
+                run.CapturedImageReadSets.Pop(&image) && image.Io.Queued && image.Io.Reads.First && image.Io.Reads.Last &&
+                !image.Io.Reads.Invalid && !run.ImageReadsDropped.load(), "complete-read-and-original-deadline");
+            const auto lease = run.ImageContents->LastDeliveryForTest();
+            require(lease.Id == work->LastContentPreparationId && lease.Episode == work->RetentionEpisode &&
+                lease.ReadyUs <= start && start <= lease.TakenUs && lease.TakenUs <= *image.Io.Reads.First,
+                "ordered-live-lease-and-read");
+            if (!trials.empty()) { trials += L","; }
+            trials += L"{\"notify\":" + std::wstring(notify ? L"true" : L"false") +
+                L",\"ordinary\":" + (fallback ? L"true" : L"false") + L",\"begin_ms\":" + n(begin) +
+                L",\"due_ms\":" + n(run.NextImageSweepMs) + L",\"deadline_ms\":" + n(deadline) +
+                L",\"selected_ms\":" + n(selected) + L",\"allowance_ms\":" + n(allowance) + L",\"return_ms\":" + n(after) +
+                L",\"ready_us\":" + n(lease.ReadyUs) + L",\"start_us\":" + n(start) + L",\"ordinary_us\":" + n(ordinary) +
+                L",\"taken_us\":" + n(lease.TakenUs) + L",\"first_read_us\":" + n(*image.Io.Reads.First) +
+                L",\"last_read_us\":" + n(*image.Io.Reads.Last) + L",\"queued_us\":" + n(*image.Io.Queued) +
+                L",\"idle\":" + run.AnalysisIdle->Json() + L",\"scheduler\":" + run.AnalysisScheduling.Json(GetTickCount64()) + L"}";
+        }
+        passed = true;
+    }
+    catch (const std::exception& e) { std::fprintf(stderr, "[analysis.idle] FAIL %s\n", e.what()); }
+    if (!DeleteFileW(file)) { passed = false; }
+    if (!passed) { return false; }
+    *diagnostics = L"{\"schema\":\"kn.analysis_idle_test.v1\",\"driver_loaded\":false,\"owned_pages_only\":true,"
+        L"\"worker\":" + worker + L",\"metadata\":" + delivery + L",\"dispatch\":" + dispatch + L",\"pipeline\":" +
+        status + L",\"stopped\":" + stopped + L",\"reset\":" + reset + L",\"trials\":[" + trials + L"]}";
+    return true;
+}
+
 bool KmonImageSchedulingIntegrationSelfTest(std::wstring* diagnostics)
 {
     unsigned checks = 0, failures = 0;
