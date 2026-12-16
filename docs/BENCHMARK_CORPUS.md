@@ -1285,10 +1285,64 @@ pair of counters fails replay. An unobserved slot contributes no times.
 The [registered limits](#compare-two-idle-load-builds) still determine
 the verdict.
 
+### Compare writer waits by removal count
+
+Use the same frozen report and the page number from
+[the backlog reader](#explain-a-page-backlog). The writer can be waiting
+to post an event after it has already closed its page file. Compare
+these waits separately from the gaps before new reads.
+
+```powershell
+$slot = $backlog.page_backlog_slots | Where-Object { $_.outcome -eq 'observed' -and $_.writer_progress.longest_writer_wait } | Select-Object -First 1
+if ($slot) {
+    $slot.writer_progress.longest_writer_wait | Format-List
+    $slot.writer_progress.before_first_pop_us | Format-List
+    $slot.capture_timing.longest_with_room | Format-List
+}
+$backlog.writer_progress_comparison.overall.writer_progress_deltas.after_checkpoint_us | Format-List
+$backlog.capture_comparison.overall.capture_deltas.room_at_start_us | Format-List
+```
+
+In `writer_progress`, `writer_overruns` compares the same two registered
+limits at the first removal and at resume. `through_first_pop` uses
+only the first part of each wait. `through_resume` uses the full wait.
+Each lists pages over the individual limit and whether the sum exceeded
+the per-run limit. Equality is within the limit. With zero waiting pages
+there is no individual sample. Check the original verdict for coverage.
+
+`selected_writer_wait` is null if the selected
+page never waited or no page was selected. `longest_writer_wait` keeps
+the first maximum and is null for a run without waits. Its four
+durations sum to `wait_to_resume_us`.
+
+| Duration | Interval |
+| --- | --- |
+| `first_pop_us` | From the first wait sample to the next diagnostic removal. `before_first_pop_us` attributes overlaps to consumer work and leaves uncovered time in `unassigned`. |
+| `first_to_last_relief_us` | From that removal to the last crossing from 384 to 383 seen at resume, including intervening refills. |
+| `relief_to_checkpoint_or_resume_us` | From the last crossing to removal 32 in that drain, or to resume if fewer were observed. The crossing counts as removal one. |
+| `after_checkpoint_us` | From that removal to resume, zero if it was never reached. |
+
+`checkpoint_pop` is the absolute removal number or null. Compare
+ordinals under the queue lock even if timestamps tie. `same_drain_pops`
+stops at resume or the end of this drain. The 32nd removal is a
+common reference point across builds, including older recordings.
+The [actual signal](ARCHITECTURE.md#page-writer-pressure) may occur
+earlier. Registration can follow a crossing, a notification can remain
+pending across a refill, or the writer can resume without it.
+These records cannot identify which signal woke a thread.
+
+`room_at_start_gaps` counts reads where the necessary page dispatch
+strictly preceded the start of the gap. At most 383 pages could still
+be queued after the previous admission in this single-producer run.
+`room_at_start_us` sums those gaps and `longest_with_room` selects
+the first maximum, or null if none qualified. Equal timestamps and
+later dispatches do not prove the producer was blocked. Neither
+comparison changes the original verdict or supplies a missing pair.
+
 ### Compare scheduled image reads
 
-Use the `$backlog` report above. The page selector only controls
-`selected_page`. The three image milestones always use pages
+Use the `$backlog` report above. The page selector has no effect
+on which images are compared. The three milestones always use pages
 128, 256 and 384.
 
 ```powershell

@@ -224,15 +224,74 @@ def consumer_work(trial, actions):
     return occupied
 
 
-def earlier_work(spans, begin, end):
-    parts = dict.fromkeys(PREVIOUS_WORK, 0)
+def earlier_work(spans, begin, end, stages=PREVIOUS_WORK):
+    parts = dict.fromkeys(stages, 0)
     for a, b, key in spans:
         overlap = min(end, b) - max(begin, a)
         if overlap > 0:
-            check(key in PREVIOUS_WORK and key != "unassigned", "unexpected work before admission")
+            check(key in stages and key != "unassigned", "unexpected consumer work")
             parts[key] += overlap
     parts["unassigned"] = C["uint"](end - begin - sum(parts.values()))
     return parts
+
+
+# The pop that drops depth below 384 counts as the first. Use ordinals,
+# not just timestamps, to tell whether the writer had resumed by pop 32.
+WRITER_POP_LIMIT = 32
+
+
+def writer_overruns(rows, limits):
+    # A prefix can explain an existing breach, never turn an unobserved
+    # wait into a pass. Keep page identity even if the durations tie.
+    def breaches(key):
+        times = [r[key] for r in rows]
+        return dict(pages=[r["writer_page"] for r in rows if r[key] > limits["writer_wait_us"]],
+                    run_over_limit=sum(times) > limits["run_wait_us"])
+
+    return dict(waiting_pages=len(rows), through_resume=breaches("wait_to_resume_us"),
+                through_first_pop=breaches("first_pop_us"))
+
+
+def writer_progress(batches, spans, waits, selected, totals, limits):
+    pops = [(batch, i, p) for batch in batches for i, p in enumerate(batch["removals"])]
+    rows = []
+    stages = (*PREVIOUS_WORK, "writer_start", "sleep", "worker_join", "writer_join")
+    for page, start, cursor in waits:
+        before, relief, after = (u(cursor[k]) for k in ("wait_pops", "relief_pop", "resume_pops"))
+        resumed = u(cursor["resumed_us"])
+        check(before < relief <= after <= len(pops), "writer cursor outside drain")
+        first = u(pops[before][2]["removed_us"])
+        batch, index, pop = pops[relief - 1]
+        released = u(pop["removed_us"])
+        check(not batch["shutdown"] and u(pop["pop_number"]) == relief and u(pop["depth_before_pop"]) == 384
+              and released == u(cursor["relief_us"]) and start <= first <= released <= resumed,
+              "writer relief does not match drain")
+        # Observe the remainder of this drain from the LAST crossing.
+        # An earlier signal or a spurious wake can precede this point.
+        count = min(after - relief + 1, len(batch["removals"]) - index)
+        checkpoint = None
+        if count >= WRITER_POP_LIMIT:
+            mark = batch["removals"][index + WRITER_POP_LIMIT - 1]
+            checkpoint = u(mark["removed_us"])
+            check(u(mark["pop_number"]) == relief + WRITER_POP_LIMIT - 1 and released <= checkpoint <= resumed,
+                  "invalid removal checkpoint")
+        cut = resumed if checkpoint is None else checkpoint
+        rows.append(dict(writer_page=page, wait_to_resume_us=resumed - start, first_pop_us=first - start,
+                         before_first_pop_us=earlier_work(spans, start, first, stages),
+                         first_to_last_relief_us=released - first, same_drain_pops=count,
+                         checkpoint_pop=None if checkpoint is None else relief + WRITER_POP_LIMIT - 1,
+                         relief_to_checkpoint_or_resume_us=cut - released, after_checkpoint_us=resumed - cut))
+    phases = ("first_pop_us", "first_to_last_relief_us", "relief_to_checkpoint_or_resume_us", "after_checkpoint_us")
+    sums = {k: sum(row[k] for row in rows) for k in phases}
+    check(len(rows) == totals["waiting_pages"] and sums["first_pop_us"] == totals["first_pop_us"] and
+          sums["relief_to_checkpoint_or_resume_us"] + sums["after_checkpoint_us"] == totals["last_relief_to_resume_us"] and
+          sum(sums.values()) == totals["run_wait_us"], "writer progress disagrees with registered totals")
+    sums["waits_reaching_checkpoint"] = sum(r["checkpoint_pop"] is not None for r in rows)
+    return dict(writer_pop_limit=WRITER_POP_LIMIT, writer_progress_totals=sums,
+                writer_overruns=writer_overruns(rows, limits),
+                before_first_pop_us={k: sum(row["before_first_pop_us"][k] for row in rows) for k in stages},
+                longest_writer_wait=max(rows, key=lambda r: r["wait_to_resume_us"], default=None),
+                selected_writer_wait=next((r for r in rows if r["writer_page"] == selected), None))
 
 
 def image_occupancy(windows):
@@ -451,24 +510,30 @@ def capture_timing(pages, status, origin, selected):
     before, after = (sum(g[k] for g in gaps) for k in ("before_dispatch_us", "after_dispatch_us"))
     close = u(pages[-1]["close_end_us"])
     check(active + before + after == previous - origin and previous <= close, "capture span mismatch")
+    # Dispatch is after removal. Strict precedence proves room existed
+    # before the previous enqueue, even for the next admission. Ties
+    # and later stamps give no such proof. This trial has one producer.
+    room = [g for g in gaps if g["read_minus_dispatch_us"] > g["capture_gap_us"]]
     totals = dict(capture_backpressure_waits=waits, capture_backpressure_us=elapsed,
+                  room_at_start_gaps=len(room), room_at_start_us=sum(g["capture_gap_us"] for g in room),
                   initial_queue_to_writer_us=origin - initial, writer_to_last_queued_us=previous - origin,
                   writer_to_last_close_us=close - origin, capture_read_to_queue_us=active,
                   capture_gap_us=before + after, before_dispatch_us=before, after_dispatch_us=after)
     return dict(capture_totals=totals, capture_wait_outcomes=outcomes,
+                longest_with_room=max(room, key=lambda g: g["capture_gap_us"], default=None),
                 after_dispatch_distribution=C["summary"]([g["after_dispatch_us"] for g in gaps]),
                 longest_after_dispatch=max(gaps, key=lambda g: g["after_dispatch_us"]),
                 selected_capture=gaps[selected - 385] if selected is not None and selected >= 385 else None)
 
 
-def compare_capture(slots, registered):
+def compare_progress(slots, registered, name, field):
     members = []
     for slot in slots:
         row = {k: slot[k] for k in ("pair", "side", "outcome")}
         if slot["outcome"] == "observed":
-            row["pressure_totals"] = slot["capture_timing"]["capture_totals"]
+            row["pressure_totals"] = slot[field][name + "_totals"]
         members.append(row)
-    return compare_series(members, registered, "capture")
+    return compare_series(members, registered, name)
 
 
 def compare_series(members, registered, name):
@@ -534,7 +599,14 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                 samples[key].extend(values)
             timing = image_timings(trial)
             timings.append(timing)
-            origin, = (a for task, a, _ in STREAM(trial) if task == "writer_start")
+            actions = list(STREAM(trial))
+            origin, = (a for task, a, _ in actions if task == "writer_start")
+            progress = writer_progress(trial["drain_batches"], consumer_work(trial, actions), waits, page,
+                                       result["pressure_totals"], plan["idle_load_limits"])
+            full = progress["writer_overruns"]["through_resume"]
+            check(bool(full["pages"]) == ("writer_wait_us" in result["exceeded"]) and
+                  full["run_over_limit"] == ("run_wait_us" in result["exceeded"]), "writer limits disagree")
+            item["writer_progress"] = progress
             pages = [j for j in trial["jobs"] if j.get("family", PAGE) == PAGE]
             item["capture_timing"] = capture_timing(pages, trial["status"], origin, page)
             check(max(r["page_to_read_us"] for r in timing["scheduled_reads"]) ==
@@ -573,7 +645,9 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                 idle_load_limits=plan["idle_load_limits"], complete=report["complete"], verdict=report["verdict"],
                 page_backlog_arms=arms,
                 page_backlog_slots=slots, image_comparison=compare_images(slots, report["pressure_pairs"]),
-                capture_comparison=compare_capture(slots, report["pressure_pairs"]))
+                capture_comparison=compare_progress(slots, report["pressure_pairs"], "capture", "capture_timing"),
+                writer_progress_comparison=compare_progress(slots, report["pressure_pairs"], "writer_progress",
+                                                            "writer_progress"))
 
 
 def main():

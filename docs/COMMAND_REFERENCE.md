@@ -2330,6 +2330,12 @@ Use `capture_wait_outcomes` to distinguish a return below the depth
 threshold from a timeout with the queue still full. The [capture waits](ARCHITECTURE.md#capture-producer-waits)
 and writer waits refer to different queues.
 
+[Compare writer waits by removal count](BENCHMARK_CORPUS.md#compare-writer-waits-by-removal-count)
+to see what the consumer was doing before its first removal and
+how much of the wait remained after 32 removals. The same `--page`
+argument selects the page, the gap before its read and any wait
+before posting its diagnostic event.
+
 [Compare the page and first-read offsets](BENCHMARK_CORPUS.md#compare-scheduled-image-reads)
 to see which endpoint moved. The report separates the wait before the
 preceding bundle call from time in the call itself. It also counts the

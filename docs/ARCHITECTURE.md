@@ -7759,6 +7759,12 @@ regains the lock, the writer keeps waiting.
 If space opened before registration, the writer records the cursor
 immediately. Neither case needs a periodic timer.
 
+In frozen pressure recordings, [compare waits through the first removal
+and through resume](BENCHMARK_CORPUS.md#compare-writer-waits-by-removal-count).
+The 32nd removal in that analysis is a reference point for a
+[notification experiment](VALIDATION.md#writer-waits-and-removal-counts-on-2026-12-17).
+The current consumer still uses depth, elapsed time and drain exit.
+
 Stop sets the flag and takes the queue lock to wake registered writers.
 This also covers partial worker startup. Stop takes precedence when
 the writer sees both conditions. A stopped writer records no relief

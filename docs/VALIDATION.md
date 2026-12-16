@@ -14025,6 +14025,124 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Writer waits and removal counts on 2026-12-17
+
+### Why count removals
+
+In slot 27 of the [capture comparison](#capture-progress-on-2026-12-17),
+the writer waited 504.687 ms to post the event for page 625.
+It needed one removal from a diagnostic queue of 384 entries.
+
+| Interval | Elapsed time (ms) |
+| --- | ---: |
+| Wait start to first removal, number 880 | 358.897 |
+| First removal to removal 911 in the same drain | 0.407 |
+| Removal 911 to writer resume | 145.383 |
+
+Before the first removal, 177.050 ms overlapped the late return
+from an analysis wait and 180.485 ms overlapped image work. That
+part of the delay already exceeded the 250 ms limit. A change to
+the notification after a removal cannot recover that time.
+
+The consumer started recording the 41st event 0.466 ms after the
+crossing and returned from that call 145.305 ms later. The previous
+rule checked elapsed time at record boundaries and the remaining
+depth on removal. At entry to that call, neither the millisecond
+threshold nor the low water mark of 256 had been reached.
+
+Slot 15 illustrates a different delay. The writer had dispatched page
+628 before the producer queued page 1,011. Even after that enqueue
+there was room for page 1,012. The 1,141.185 ms before its read
+cannot be attributed to a full page queue. Across both builds, 14,838
+of 20,480 gaps met this strict [dispatch test](BENCHMARK_CORPUS.md#compare-writer-waits-by-removal-count).
+These timestamps cannot tell whether a thread was runnable.
+
+### Matched comparison
+
+We compared `9c2b8f4` with a build that also signals before
+recording the 32nd event, counting the removal from 384 to 383 as
+the first. A refill preserves the count while the signal is pending.
+The earlier time, depth, stop and exit rules still apply. The head
+start of 32 removals is a quarter of the 128 between the two depth
+thresholds when there is no refill.
+
+We registered both binaries, 16 alternating pairs and the same
+[six limits](BENCHMARK_CORPUS.md#compare-two-idle-load-builds) on one
+Windows host. We used the x64 Release build and owned inputs with
+no driver loaded. We counted all 1,024 pages in each mixed run.
+
+| Mixed runs and pages | Baseline | 32-removal experiment |
+| --- | ---: | ---: |
+| Runs over any limit out of 16 | 3 | 9 |
+| Runs over 250 ms of cumulative writer waits | 1 | 7 |
+| Runs with more than 256 shutdown removals | 2 | 4 |
+| Writer waits | 50 | 63 |
+| Waits reaching removal 32 in the same drain | 48 | 60 |
+| Total writer wait (ms) | 1,815.780 | 3,873.153 |
+| Total before the first removal (ms) | 1,761.962 | 3,842.702 |
+| Total from first removal to last crossing (ms) | 0.955 | 0.600 |
+| Total from last crossing to resume (ms) | 52.863 | 29.851 |
+| Of that, time after removal 32 (ms) | 32.505 | 2.897 |
+| Gaps starting with room for the next page | 4,930 | 4,783 |
+| Total time in those gaps (ms) | 1,132.584 | 1,025.470 |
+| Pooled P99 from page read to close (ms) | 1,435.871 | 1,390.568 |
+
+All 32 runs preserved page order and content. Both builds met the
+regular poll, first image read, single writer wait and read-to-close
+limits. The baseline exceeded the cumulative wait limit in slot 21
+and the shutdown count in slots 20 and 29. The experiment exceeded
+the cumulative limit in slots 2, 3, 11, 14, 22, 30 and 31. It also
+exceeded the shutdown count in slots 18, 22, 26 and 30.
+
+The time between the last crossing and writer resume fell in 12 pairs.
+Total writer wait increased in 12 pairs, six in each launch order.
+The change in time to the final page close also depended on launch
+order. Summed over the eight baseline-first pairs the experiment took
+1,239.186 ms longer. Over the other eight it took 555.307 ms less.
+
+In all eight runs over the cumulative wait limit in this comparison
+and all seven in the previous one, the sum of waits through just the
+first removal was already over the limit. An earlier notification after
+that removal cannot recover the elapsed time in these recordings. We kept the [existing writer notification rule](ARCHITECTURE.md#page-writer-pressure)
+on main. The same baseline binary exceeded at least one limit in
+six runs in the earlier comparison and three here. The measurements
+do not isolate the effect of the change from host variability.
+
+### Time before the first removal
+
+The largest change in the measured overlaps was the time spent
+waiting for the end of an idle window after the consumer had used
+its extra turn. Before those deadlines, the writer waits overlapped
+388.072 ms on the baseline and 2,261.775 ms in the experiment.
+Late returns from the same waits added 265.944 and 420.991 ms
+before reacquiring the analysis lock.
+
+For example, in experimental slot 11 the writer waited 233.016 ms
+on page 286. The first removal took 232.693 ms. Of that, 153.000 ms
+overlapped the stop-only wait up to its deadline, 76.904 ms overlapped
+the late return and 0.001 ms the lock reacquisition. The writer
+resumed 0.323 ms after relief. These overlaps describe the recorded
+order. They cannot predict the timing of a different analysis turn.
+
+### Verification scope
+
+The native queue tests registered a writer and held the sampled
+clock fixed. They checked that a signal was pending after removal
+31 and had been sent at removal 32, before any work on that event.
+They repeated the check after a refill. The suite passed 3,008
+checks in 32 repetitions. A control that waited one removal longer
+failed both boundary checks. The tests also exercised stop, unwind,
+clock and depth triggers, multiple waiters and FIFO order.
+
+The independent replay checked the page and wait intervals and
+signed differences by launch order against the original bytes.
+It measured the 32nd removal after the last observed crossing in
+each drain. That marker can differ from the actual signal, including
+after a refill. A writer can return before this marker or after
+the drain ends. The comparison does not establish a bound on
+scheduling delay or performance on other hosts. The build retained
+warnings C4244, C4456, C4457 and C4744.
+
 ## Capture progress on 2026-12-17
 
 We compared the page producer in `ad21176` with a build that

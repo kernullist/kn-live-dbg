@@ -170,6 +170,95 @@ class Boundaries(unittest.TestCase):
                 M["account"](trial)
 
 
+class WriterProgress(unittest.TestCase):
+    limits = dict(writer_wait_us=7, run_wait_us=40)
+
+    @staticmethod
+    def fixture():
+        pops = [dict(pop_number=str(i), depth_before_pop=str(386 - i), removed_us=str(10 + i))
+                for i in range(1, 36)]
+        batch = dict(shutdown=False, removals=pops)
+        cursor = dict(wait_pops="0", relief_pop="2", resume_pops="35", relief_us="12", resumed_us="50")
+        totals = dict(waiting_pages=1, first_pop_us=8, last_relief_to_resume_us=38, run_wait_us=47)
+        return [batch], [(0, 5, "due_late"), (7, 13, "image")], [(625, 3, cursor)], 625, totals
+
+    def test_first_pop_and_full_wait_are_tested_against_their_own_limits(self):
+        waits = [dict(writer_page=i, first_pop_us=a, wait_to_resume_us=b)
+                 for i, a, b in ((1, 7, 8), (8, 8, 8), (9, 6, 7))]
+        limits = dict(writer_wait_us=7, run_wait_us=21)
+        self.assertEqual(M["writer_overruns"](waits, limits), dict(
+            waiting_pages=3, through_first_pop=dict(pages=[8], run_over_limit=False),
+            through_resume=dict(pages=[1, 8], run_over_limit=True)))
+        both = M["writer_overruns"](waits, dict(writer_wait_us=8, run_wait_us=20))
+        self.assertEqual(both["through_resume"], dict(pages=[], run_over_limit=True))
+        self.assertEqual(both["through_first_pop"], both["through_resume"])
+
+    def test_boundary_includes_relief_and_excludes_later_batch(self):
+        args = self.fixture()
+        progress = M["writer_progress"](*args, self.limits)
+        row = progress["selected_writer_wait"]
+        self.assertEqual(progress["longest_writer_wait"], row)
+        self.assertEqual(row["checkpoint_pop"], 33)
+        self.assertEqual(row["same_drain_pops"], 34)
+        self.assertEqual(progress["writer_progress_totals"], dict(first_pop_us=8, first_to_last_relief_us=1,
+            relief_to_checkpoint_or_resume_us=31, after_checkpoint_us=7, waits_reaching_checkpoint=1))
+        parts = progress["before_first_pop_us"]
+        self.assertEqual((parts["due_late"], parts["image"], parts["unassigned"], sum(parts.values())), (2, 4, 2, 8))
+        batches = args[0]
+        pops = batches[0]["removals"]
+        batches[:] = [dict(shutdown=False, removals=pops[:32]), dict(shutdown=False, removals=pops[32:])]
+        brief = M["writer_progress"](*args, self.limits)["selected_writer_wait"]
+        self.assertEqual(brief["same_drain_pops"], 31)
+        self.assertIsNone(brief["checkpoint_pop"])
+        self.assertEqual((brief["relief_to_checkpoint_or_resume_us"], brief["after_checkpoint_us"]), (38, 0))
+
+    def test_tied_ticks_use_locked_ordinal_and_last_crossing(self):
+        batches, spans, waits, _, totals = self.fixture()
+        ticks = batches[0]["removals"]
+        cursor = waits[0][2]
+        for item in ticks[2:]:
+            item["removed_us"] = "50"
+        for count in (32, 33):
+            cursor["resume_pops"] = str(count)
+            row = M["writer_progress"](batches, spans, waits, 7, totals, self.limits)
+            self.assertIsNone(row["selected_writer_wait"])
+            self.assertEqual(row["longest_writer_wait"]["checkpoint_pop"], 33 if count == 33 else None)
+            self.assertEqual(row["writer_progress_totals"]["after_checkpoint_us"], 0)
+        # A refill can produce a second crossing before the same writer returns.
+        cursor.update(relief_pop="3", relief_us="50")
+        for i, item in enumerate(ticks[2:]):
+            item["depth_before_pop"] = str(384 - i)
+        totals["last_relief_to_resume_us"] = 0
+        again = M["writer_progress"](batches, spans, waits, 625, totals, self.limits)["selected_writer_wait"]
+        self.assertEqual((again["first_to_last_relief_us"], again["same_drain_pops"]), (39, 31))
+        self.assertIsNone(again["checkpoint_pop"])
+
+    def test_zero_waits_and_bad_ranges(self):
+        empty = M["writer_progress"]([], [], [], 1, dict(waiting_pages=0, first_pop_us=0,
+                                                       last_relief_to_resume_us=0, run_wait_us=0), self.limits)
+        self.assertEqual(empty["writer_overruns"]["waiting_pages"], 0)
+        self.assertIsNone(empty["longest_writer_wait"])
+        self.assertEqual(sum(empty["writer_progress_totals"].values()), 0)
+        for variant in ("depth", "pop", "ordinal", "timestamp", "scope", "totals"):
+            args = self.fixture()
+            batch = args[0][0]
+            pops = batch["removals"]
+            if variant == "depth":
+                pops[1]["depth_before_pop"] = "383"
+            elif variant == "pop":
+                args[2][0][2]["resume_pops"] = "36"
+            elif variant == "ordinal":
+                pops[32]["pop_number"] = "32"
+            elif variant == "timestamp":
+                pops[32]["removed_us"] = "51"
+            elif variant == "scope":
+                batch["shutdown"] = True
+            else:
+                args[-1]["run_wait_us"] = 46
+            with self.subTest(variant=variant), self.assertRaises(ValueError):
+                M["writer_progress"](*args, self.limits)
+
+
 def capture_fixture():
     pages = []
     for i in range(1024):
@@ -190,7 +279,9 @@ class CaptureTiming(unittest.TestCase):
         self.assertEqual(result["capture_wait_outcomes"], dict(below_limit=2, timed_out=1))
         self.assertEqual(result["capture_totals"], dict(capture_backpressure_waits=3, capture_backpressure_us=100,
             initial_queue_to_writer_us=16, writer_to_last_queued_us=6397, writer_to_last_close_us=10234,
-            capture_read_to_queue_us=1280, capture_gap_us=5117, before_dispatch_us=3837, after_dispatch_us=1280))
+            capture_read_to_queue_us=1280, capture_gap_us=5117, before_dispatch_us=3837, after_dispatch_us=1280,
+            room_at_start_gaps=0, room_at_start_us=0))
+        self.assertIsNone(result["longest_with_room"])
         self.assertEqual(result["after_dispatch_distribution"]["samples"], 640)
         self.assertEqual(result["selected_capture"], result["longest_after_dispatch"])
         self.assertEqual(result["selected_capture"], dict(capture_page=385, prior_writer_page=1,
@@ -205,7 +296,11 @@ class CaptureTiming(unittest.TestCase):
         for tick, before, after in ((406, 0, 8), (407, 0, 8), (415, 8, 0), (417, 8, 0)):
             pages, status = capture_fixture()
             pages[1].update(dispatched_us=str(tick), close_end_us=str(tick + 1))
-            row = M["capture_timing"](pages, status, 400, 386)["selected_capture"]
+            capture = M["capture_timing"](pages, status, 400, 386)
+            row = capture["selected_capture"]
+            self.assertEqual(capture["capture_totals"]["room_at_start_gaps"], int(tick < 407))
+            self.assertEqual(capture["capture_totals"]["room_at_start_us"], 8 if tick < 407 else 0)
+            self.assertEqual(capture["longest_with_room"], row if tick < 407 else None)
             self.assertEqual((row["before_dispatch_us"], row["after_dispatch_us"], row["read_minus_dispatch_us"]),
                              (before, after, 415 - tick))
 
@@ -442,6 +537,11 @@ class Campaign(unittest.TestCase):
             for pair, a, b in zip(compared["capture_pairs"], (0, 3), (1, 2), strict=True):
                 totals = [result["page_backlog_slots"][i]["capture_timing"]["capture_totals"] for i in (a, b)]
                 self.assertEqual(pair["candidate_minus_baseline"], {k: totals[1][k] - v for k, v in totals[0].items()})
+            progress = result["writer_progress_comparison"]
+            self.assertEqual(progress["overall"]["pairs"], 2)
+            for pair, a, b in zip(progress["writer_progress_pairs"], (0, 3), (1, 2), strict=True):
+                sums = [result["page_backlog_slots"][i]["writer_progress"]["writer_progress_totals"] for i in (a, b)]
+                self.assertEqual(pair["candidate_minus_baseline"], {k: sums[1][k] - v for k, v in sums[0].items()})
             self.assertEqual(result["idle_load_limits"], plan["idle_load_limits"])
             for item in result["page_backlog_slots"]:
                 self.assertEqual(item["exceeded"], [])
@@ -475,6 +575,15 @@ class Campaign(unittest.TestCase):
                     for i in range(384, 1024)))
                 self.assertEqual(capture["capture_wait_outcomes"] is None,
                                  "capture_backpressure_relieved" not in trial["status"])
+                writer = item["writer_progress"]
+                self.assertEqual(sum(writer["before_first_pop_us"].values()),
+                                 writer["writer_progress_totals"]["first_pop_us"])
+                self.assertEqual(writer["selected_writer_wait"] is None,
+                                 pages[-1]["reporting"]["consumer_wait"] is None)
+                self.assertEqual(capture["capture_totals"]["room_at_start_us"], sum(
+                    int(pages[i]["read_start_us"]) - int(pages[i - 1]["queued_us"])
+                    for i in range(385, 1024)
+                    if int(pages[i - 384]["dispatched_us"]) < int(pages[i - 1]["queued_us"])))
                 active = timing["image_occupancy_us"]
                 self.assertEqual(active["union_us"] + active["repeated_us"],
                                  sum(row["page_to_read_us"] for row in timing["scheduled_reads"]))
@@ -562,6 +671,8 @@ class Campaign(unittest.TestCase):
             self.assertIsNone(base["page_to_read_us"]["p99"])
             self.assertNotIn("image_timing", failed["page_backlog_slots"][0])
             self.assertNotIn("capture_timing", failed["page_backlog_slots"][0])
+            self.assertNotIn("writer_progress", failed["page_backlog_slots"][0])
+            self.assertEqual(failed["writer_progress_comparison"]["overall"], dict(pairs=0, writer_progress_deltas={}))
             self.assertEqual(failed["capture_comparison"]["overall"], dict(pairs=0, capture_deltas={}))
             self.assertEqual(failed["image_comparison"]["overall"], dict(pairs=0, image_deltas={}))
             self.assertNotIn("end_wait_drains", failed["page_backlog_slots"][0])
