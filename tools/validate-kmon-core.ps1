@@ -88,6 +88,11 @@ if ($LASTEXITCODE -ne 0)
 {
     throw "consumer gap controls failed: $LASTEXITCODE"
 }
+& python (Join-Path $PSScriptRoot 'test-image-drain.py')
+if ($LASTEXITCODE -ne 0)
+{
+    throw "image drain controls failed: $LASTEXITCODE"
+}
 & python (Join-Path $PSScriptRoot 'test-analysis-scheduling.py') --core-exe $exe
 if ($LASTEXITCODE -ne 0)
 {

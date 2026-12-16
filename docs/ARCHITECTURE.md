@@ -8881,6 +8881,38 @@ preserves the existing limit on cross-queue consistency. Overlap with
 a writer wait alone cannot establish its cause. A reader
 holding a copy keeps that view even after a later collection reset.
 
+## Diagnostic work before an image comparison
+
+The [image drain experiment](COMMAND_REFERENCE.md#compare-image-drain-policies)
+changes only the caller of the private mixed workload. The ordinary analysis
+rotation and its service budgets stay in place. The experiment compares two
+independent decisions.
+
+- When the writer has finished 128, 256 or 384 pages, sample the diagnostic
+  FIFO under its lock. In `drain` and `both`, give a nonempty FIFO one
+  ordinary turn before the next image scan. The 10 ms budget is cooperative.
+  A turn can remove zero to 512 entries and can also publish a due status
+  event. Always proceed to the image and its retained bundle.
+- While waiting for progress after starting the writer, `notify` and `both`
+  wait for 32 queued events or a 1 ms timeout. Registration, the predicate
+  and queue growth use the same mutex. A successful insertion can wake the
+  waiter to recheck the predicate. It leaves all work queued. A timeout
+  can also return a nonzero depth. The caller polls the original progress
+  condition again. Writer progress by itself does not signal a queue insertion.
+
+The first image precedes writer startup. For each subsequent image, retain
+locked depth, removal count, completed drain count and steady microseconds
+before and after the decision. Removal counts disambiguate equal ticks.
+With one consumer, depth plus cumulative removals cannot decrease. The
+analyzer checks these observations against neighboring removals, consumer
+calls and the image submission. It measures time from the page writer's
+return and from the first locked check separately. A late check can hide a
+long wait if only the second interval is reported.
+
+A return depth at or above 32 says what the consumer observed. It cannot
+distinguish immediate readiness, a wakeup or an insertion near the timeout.
+The policy does not set a bound on scheduling or image publication latency.
+
 ## Evidence and image publication timing
 
 For an evidence bundle or an image read set, join the private

@@ -356,6 +356,48 @@ inline bool KmonPublicationSchedulingSelfTest()
         check(gaps.Invalid == 5 + 2 * Tail::Caller && gaps.Samples[Tail::Accounting] == 2 &&
             mcpjson::ValidateDocument(gaps.Json()), "missing, spurious and reversed clocks contribute no gap costs");
     }
+    {
+        // The hook fires with the mutex held, so the producer cannot pass
+        // the threshold until the consumer has entered its actual wait.
+        using Millis = std::chrono::milliseconds;
+        KmonWorkQueue<unsigned> signals(32);
+        std::atomic<bool> registered{false};
+        const auto onWait = [&]() noexcept { registered.store(true); };
+        check(signals.WaitForDepth(1, Millis(1), onWait) == 0 && registered.load(),
+            "bounded wait without a producer returns the observed empty depth");
+        check(signals.Push(4) && signals.WaitForDepth(2, Millis(1), onWait) == 1,
+            "timeout preserves a nonempty subthreshold queue");
+        registered.store(false);
+        check(signals.WaitForDepth(1, Millis(1), onWait) == 1 && !registered.load(),
+            "insertion before waiter registration cannot lose a wakeup");
+        for (unsigned variant = 0; variant < 3; ++variant)
+        {
+            signals.Reset();
+            registered.store(false);
+            unsigned offset = variant == 1 ? 30 : 31;
+            for (unsigned i = 0; i < offset; ++i) { signals.Push(i); }
+            size_t returnedDepth = 0;
+            const auto waitStart = std::chrono::steady_clock::now();
+            std::thread waiter([&] { returnedDepth = signals.WaitForDepth(32, Millis(15000), onWait); });
+            while (!registered.load() && std::chrono::steady_clock::now() - waitStart < Millis(5000))
+            {
+                std::this_thread::yield();
+            }
+            const bool waiting = registered.load();
+            const auto sameKey = [](unsigned a, unsigned b) { return a == b; };
+            const bool pushed = variant == 0 ? signals.Push(31) :
+                variant == 1 ? signals.TryPushBatch({30, 31}, 32) :
+                signals.PushLatest(0, sameKey) && signals.TryPushLatest(31, sameKey, 32);
+            waiter.join();
+            check(waiting && pushed && returnedDepth == 32 &&
+                std::chrono::steady_clock::now() - waitStart < Millis(10000),
+                "each insertion path wakes the registered consumer before timeout");
+            const auto ordered = signals.Drain(32);
+            bool intact = ordered.size() == 32 && !signals.Loss() && signals.Replacements() == (variant == 2 ? 1u : 0u);
+            for (size_t i = 0; i < ordered.size(); ++i) { intact = intact && i == ordered[i]; }
+            check(intact, "wait and coalescing preserve FIFO order");
+        }
+    }
     const auto emptyDrains = timing.DrainJson(7);
     {
         KmonDiagnosticCursor drainCursor;

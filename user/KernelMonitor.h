@@ -388,7 +388,7 @@ private:
     friend bool KmonImageReadIntegrationSelfTest();
     friend bool KmonImageSchedulingIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics);
-    friend bool KmonPublicationLoadSelfTest(std::wstring* diagnostics);
+    friend bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& imageMode);
     friend bool KmonPageReportingSelfTest(std::wstring* diagnostics);
     friend bool KmonRecordEventSelfTest(std::wstring* diagnostics);
     friend bool KmonLayoutSchedulingIntegrationSelfTest(std::wstring* diagnostics);
@@ -1647,7 +1647,7 @@ bool KmonPipelineSelfTest();
 bool KmonImageReadIntegrationSelfTest();
 bool KmonImageSchedulingIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics);
-bool KmonPublicationLoadSelfTest(std::wstring* diagnostics);
+bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& imageMode);
 bool KmonPageReportingSelfTest(std::wstring* diagnostics);
 bool KmonRecordEventSelfTest(std::wstring* diagnostics);
 bool KmonCompareEventFormat(const KmonEvent& event, bool currentFirst, uint64_t* referenceUs,

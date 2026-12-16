@@ -1939,6 +1939,65 @@ recordings remain usable with their original analyzers.
 See the [clock boundaries](ARCHITECTURE.md#time-between-diagnostic-drains)
 and [paired measurements](VALIDATION.md#time-between-drains-on-2026-12-16).
 
+### Compare image drain policies
+
+Run the current main x64 Release executable from the repository root.
+The driver-free test runs the same four trials as `publication-load`.
+Only the mixed trial varies. Keep raw JSON and analysis reports private.
+
+| Mode | Nonempty queue before a later scan | Waiting for progress after writer startup |
+| --- | --- | --- |
+| `baseline` | Start the scan | Sleep for 1 ms |
+| `drain` | One drain, then scan | Sleep for 1 ms |
+| `notify` | Start the scan | Wait for depth 32 or 1 ms |
+| `both` | One drain, then scan | Wait for depth 32 or 1 ms |
+
+```powershell
+$dir = Join-Path $env:TEMP ("kn-image-drain-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $dir | Out-Null
+$files = @()
+foreach ($mode in 'baseline','drain','both','notify') {
+    $file = Join-Path $dir "$mode.json"
+    & .\x64\Release\KnLiveDbg.exe --self-test image-drain $mode | Set-Content -LiteralPath $file -Encoding utf8
+    if ($LASTEXITCODE -ne 0) { throw "$mode failed" }
+    $files += $file
+}
+python tools/analyze-image-drain.py --input $files[0]
+if ($LASTEXITCODE -ne 0) { throw "baseline replay failed" }
+python tools/test-image-drain.py --input $files
+if ($LASTEXITCODE -ne 0) { throw "image drain controls failed" }
+```
+
+For one new run, use `--exe` and `--mode` together in place of `--input`.
+The [analyzer](../tools/analyze-image-drain.py) checks the executable
+digest before and after the run and includes it in the report. Offline
+replay hashes the recording only. The native test checks reopened bytes,
+image manifests, bundles and journal recovery before removing the
+temporary inputs and outputs. Malformed or incomplete trials return 1
+without an analysis report. Incorrect command syntax returns 2.
+
+To compare modes, pass the recording paths to `--input` in execution
+order. Use all four rows below once or repeat the whole sequence. Give
+each recording a unique path. The four-file example above exercises the
+controls and covers the first row only.
+
+```text
+baseline drain    both     notify
+drain    notify   baseline both
+notify   both     drain    baseline
+both     baseline notify   drain
+```
+
+Retain the executable hash, environment and actual launch order separately.
+The analyzer checks mode order and rejects repeated mixed page timelines,
+including reformatted copies of a recording. It cannot
+authenticate the host, binary or chronology from the files. Each mode
+summary pools all mixed pages for the close latency percentiles and all
+three post-start images per run for `image_delays`. Inspect
+`image_drain_runs` for individual runs and `queue_wait_returns` for
+observed threshold counts. See the [clock definitions](ARCHITECTURE.md#diagnostic-work-before-an-image-comparison)
+and [measured tradeoffs](VALIDATION.md#image-drain-comparison-on-2026-12-16).
+
 ### Archive and restore case inventories
 
 Use [archive-case-inventory.py](../tools/archive-case-inventory.py) on

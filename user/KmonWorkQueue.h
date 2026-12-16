@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <mutex>
@@ -42,6 +44,7 @@ public:
         }
         Items.push_back(std::move(item));
         HighWater = (std::max)(HighWater, Items.size());
+        if (Waiters) { DepthChanged.notify_all(); }
         return true;
     }
 
@@ -75,6 +78,29 @@ public:
         return depth;
     }
 
+    // Wake at a depth threshold, including work queued before registration.
+    // The timeout does not guarantee the caller will be scheduled by then.
+    // As in ObserveDepth, the registration hook runs under Mutex.
+    template<typename Observer>
+    size_t WaitForDepth(size_t minimum, std::chrono::milliseconds timeout, Observer registered)
+    {
+        static_assert(noexcept(registered()), "registration cannot throw");
+        std::unique_lock<std::mutex> lock(Mutex);
+        const auto ready = [&] { return Items.size() >= minimum; };
+        if (!ready())
+        {
+            struct Registration
+            {
+                size_t& Count;
+                ~Registration() { --Count; }
+            } registration{Waiters};
+            ++Waiters;
+            registered();
+            DepthChanged.wait_for(lock, timeout, ready);
+        }
+        return Items.size();
+    }
+
     // All-or-none admission for a retained source record and its related leads.
     bool TryPushBatch(std::vector<T> items, size_t admissionLimit)
     {
@@ -83,6 +109,7 @@ public:
         if (Items.size() > limit || items.size() > limit - Items.size()) { return false; }
         for (auto& item : items) { Items.push_back(std::move(item)); }
         HighWater = (std::max)(HighWater, Items.size());
+        if (Waiters) { DepthChanged.notify_all(); }
         return true;
     }
 
@@ -121,6 +148,7 @@ private:
         }
         Items.push_back(std::move(item));
         HighWater = (std::max)(HighWater, Items.size());
+        if (Waiters) { DepthChanged.notify_all(); }
         return true;
     }
 
@@ -215,6 +243,8 @@ private:
     uint64_t Dropped = 0;
     uint64_t Coalesced = 0;
     mutable std::mutex Mutex;
+    std::condition_variable DepthChanged;
+    size_t Waiters = 0;
     std::deque<T> Items;
 };
 

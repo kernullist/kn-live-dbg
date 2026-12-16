@@ -83,7 +83,7 @@ def consumer(oracle, trial, fixed):
     return calls, spans, metrics
 
 
-def activity_pattern(name):
+def activity_pattern(name, image_mode=None):
     # Each wait loop observes readiness once after its last sleep or drain.
     held, poll = r"(?:PL)*P", r"(?:P[LD])*P"
     if name in ("draining", "resume_waiting", "stop_waiting"):
@@ -95,14 +95,20 @@ def activity_pattern(name):
     if name == "stop_in_page":
         return "AIIW" + held + "KF"
     if name == "mixed":
-        return "RS" + held + "IBW" + (poll + "IB") * 3 + poll + "JKF"
+        if image_mode in ("notify", "both"):
+            poll = r"(?:P[QD])*P"
+        wave = "D?IB" if image_mode in ("drain", "both") else "IB"
+        return "RS" + held + "IBW" + (poll + wave) * 3 + poll + "JKF"
     if name == "pages":
         return "RS" + held + "W" + poll + "JKF"
     raise ValueError("unrecognized workload")
 
 
-def caller(oracle, trial, calls):
-    spans = {k: [] for k in ACTIONS}
+def caller(oracle, trial, calls, image_mode=None):
+    actions = ACTIONS
+    if trial["name"] == "mixed" and image_mode in ("notify", "both"):
+        actions = dict(ACTIONS, queue_wait="Q")
+    spans = {k: [] for k in actions}
     acts = trial["consumer_activities"]
     steps = []
     oracle.check(isinstance(acts, list), "caller records are ordered")
@@ -118,14 +124,14 @@ def caller(oracle, trial, calls):
             oracle.check(task in spans and last <= begin <= end <= call["entry"],
                          "caller activity stays between completed calls")
             spans[task].append((begin, end))
-            steps.append(ACTIONS[task])
+            steps.append(actions[task])
             last = end
             index += 1
         batch = trial["drain_batches"][i]
         budget = unsigned(batch["budget_ms"])
         steps.append("F" if batch["final"] else "U" if budget == UNLIMITED else "Z" if not budget else "D")
         last = call["returned"]
-    oracle.check(index == len(acts) and re.fullmatch(activity_pattern(trial["name"]), "".join(steps)),
+    oracle.check(index == len(acts) and re.fullmatch(activity_pattern(trial["name"], image_mode), "".join(steps)),
                  "caller order, release and join barriers, every sleep and drain follows a poll")
     return spans
 
@@ -206,7 +212,7 @@ def outside(oracle, windows, loops, spans, prior):
     return {k: distribution(v) for k, v in parts.items()}
 
 
-def analyze(data):
+def analyze(data, *, image_mode=None):
     result = RECORD["analyze"](data)
     oracle = CHECK["Oracle"]()
     fixed = data["schema"] == "kn.record_events_test.v1"
@@ -217,7 +223,7 @@ def analyze(data):
         report["status_costs"] = {k: distribution(b - a for a, b in spans[k]) for k in POST}
         if fixed:
             continue
-        actions = caller(oracle, trial, calls)
+        actions = caller(oracle, trial, calls, image_mode)
         ring_order(oracle, trial)
         pages = trial["io"] if "io" in trial else [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
         delays = bindings(oracle, trial, actions, pages, calls)

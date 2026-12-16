@@ -14025,6 +14025,123 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Image drain comparison on 2026-12-16
+
+**The shortest total writer wait and the lowest page P99 occurred in
+different modes.** In the [four-way comparison](COMMAND_REFERENCE.md#compare-image-drain-policies)
+the combined policy had 55.8% less total wait than baseline. Queue
+notification alone had the lowest pooled read-end-to-close P99. The
+results do not establish a better default for live collection.
+
+One Windows AMD64 build 28000 host ran the same x64 Release executable
+(SHA-256 prefix `2a14f74df437`) 32 times. Each four-run block included
+all modes. Two cycles of four blocks balanced position and adjacent
+pairs within blocks. The launcher checked the binary hash before and
+after each run. Every recording matched its digest. Launch intervals
+were disjoint. No driver was loaded.
+
+### Mixed pages and writer waits
+
+Each row covers eight runs, 8,192 reopened pages, 32 replayed images,
+32 reopened bundles and 16,552 consumed diagnostic events. There was
+no diagnostic loss. The table uses pooled nearest ranks. A resolved
+wait starts at observed pressure on the diagnostic queue and ends when
+the page writer observes space. The last two columns count only the
+parts of those waits that overlapped a scan or a sleep or depth wait.
+
+| Mode | Page P50 (ms) | Page P99 (ms) | Waits | Total wait (µs) | Outside drain loops (µs) | During scans (µs) | During idle calls (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 1,327.360 | 2,645.705 | 16 | 1,095,759 | 880,471 | 741,408 | 119,732 |
+| Drain | 1,210.348 | 3,445.907 | 17 | 940,126 | 756,815 | 363,432 | 369,760 |
+| Notify | 1,289.468 | 2,301.496 | 11 | 818,002 | 677,177 | 639,693 | 36,773 |
+| Both | 1,301.847 | 2,565.906 | 12 | 484,394 | 256,787 | 165,779 | 66,379 |
+
+With sleep unchanged, the extra drain reduced total wait in five of eight
+blocks. The pooled page P99 rose 30.2% even though the per-run P99 was
+lower in five blocks. With notification, adding the drain also reduced
+total wait in five blocks. The combined policy recorded zero resolved
+waits in two runs. These are small samples with different wait counts
+and long outliers. The idle column measures wall time inside calls,
+including any delay in resuming the thread.
+
+### Image observation and publication
+
+The initial image precedes the writer. The next three scans in each run
+follow observed completion of pages 128, 256 and 384. Each row below
+covers these 24 scans. The page clock starts at the corresponding
+writer return. The check clock starts at the locked depth sample just
+before deciding whether to drain. Publication of the read set ends at
+journal acceptance. The manifest interval includes the later sweep.
+
+| Mode | Page to check P50 (µs) | Check to first read P50 (µs) | Page to first read P50 / max (µs) | Check to segment P50 (µs) | Page to manifest P50 / max (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 56,251 | 90,356 | 248,672 / 826,453 | 325,550 | 533,517 / 1,139,994 |
+| Drain | 172,815 | 188,214 | 418,289 / 926,887 | 365,337 | 743,876 / 1,634,642 |
+| Notify | 2,548 | 43,058 | 170,827 / 524,826 | 240,189 | 458,090 / 823,958 |
+| Both | 1,906 | 72,321 | 80,677 / 516,519 | 186,705 | 356,722 / 751,300 |
+
+The queue was nonempty at all 24 checks in each drain-enabled mode.
+The extra calls removed 3,323 entries with sleep and 464 with notification.
+The interval between locked samples had a median of 6,508 µs with
+sleep and 419 µs with notification. The event loop alone exceeded
+10 ms in 9 and 4 of the 24 turns respectively. The cooperative budget
+does not preempt a record. With sleep, adding a drain lowered the
+maximum page-to-read delay in only one of eight blocks. With notification,
+it lowered that maximum in three blocks. Marginal percentiles do not add.
+
+After writer startup the baseline caller slept 905 times with a median
+of 15,379 µs. With the extra drain it slept 705 times with a median of
+15,563 µs. In the notify-only runs, 268 of 3,677 depth waits returned at
+or above 32 entries. In the combined runs this happened on 270 of
+4,087 waits. Median durations were 2,461 and 2,334 µs. These counts
+include checks that returned immediately. Waiting more often has a cost.
+The trial did not isolate CPU use or measure scheduling overhead separately.
+
+One extra drain began with 65 queued entries and ended with 103, without
+removing any. The budget clock advanced 16 ms at the exit check. The
+separate steady clock measured 7,444 µs inside the event loop and
+108,551 µs between the two locked observations. A single call is an
+opportunity to serve the queue. It cannot guarantee progress.
+
+A [separate replay](../tools/analyze-image-drain.py) checked all four
+trials in each file. Alongside the mixed trial, each run reopened 1,024
+pages in isolation, 512 at capacity with one expected refusal, and one
+during a controlled stop with two image replays. An independent calculation
+used the raw caller order, queue removals, page returns, image clocks
+and all pairwise wait intersections. It reproduced the counts, pooled
+percentiles and overlap totals. The replay and the native file checks
+are separate stages. Replaying the JSON alone cannot authenticate the
+host or reopen files the test already removed.
+
+### Replay and regression checks
+
+The [experiment controls](../tools/test-image-drain.py) passed 25 fixed
+checks. With a separate four-file set from the command example they
+passed 73 checks and replayed 417,387 assertions. The CLI and replay checks
+rejected missing and unknown modes, an altered pop count, extra wait entries,
+incorrect image replay counts, changed page hashes, duplicate keys, incomplete
+sequences and reformatted copies of a measured workload. Direct mode
+checked the executable digest. The earlier executable rejected the new
+command. The preceding consumer-gap recording produced the same report
+as before, including 102,815 checks.
+
+The x64 Release core passed 598 publication checks with warnings as
+errors. Queue controls waited for registration before testing single,
+batch and coalescing insertion paths, then joined the waiter and checked
+FIFO order. Regression checks passed for publication (6,316), capture
+(23), image (968), reference (13,039), commands (3,111), analysis
+(6,742), page reporting (1,331) and publication load (327). The gap,
+recording and diagnostic drain controls passed 11,232, 1,030 and
+12,706 checks. The product retained the preceding build's 20 C4744,
+11 C4244, two C4456 and two C4457 warnings. Public content tests passed
+148 cases. The guard also rejected 13 private recordings, reports
+and fragments.
+
+This comparison uses the test caller and owned inputs. The production
+analysis thread also serves other ready stages. Its rotation, logging
+cost, sustained load, other devices and independent evaluation remain
+outside this measurement.
+
 ## Time between drains on 2026-12-16
 
 One AMD64 Windows build 28000 host ran eight rounds of the

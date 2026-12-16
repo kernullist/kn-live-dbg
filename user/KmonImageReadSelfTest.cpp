@@ -2328,7 +2328,7 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
 
 // A separate, explicitly selected workload. It drives the ordinary capture
 // worker and writer. The caller gets their actual receipts, including gaps.
-bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
+bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& imageMode)
 {
     if (!diagnostics) { return false; }
     diagnostics->clear();
@@ -2407,6 +2407,25 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
                 bundle.CaptureEndedMs = GetTickCount64(); bundle.ReferenceConsistent = true;
                 require(run.HuntIndex.Observe(target, GetTickCount64(), &bundle.Receipt) != 0, "bundle-origin");
             }
+            const bool study = mixed && !imageMode.empty();
+            const bool notify = study && (imageMode == L"notify" || imageMode == L"both");
+            const bool preDrain = study && (imageMode == L"drain" || imageMode == L"both");
+            struct Observation
+            {
+                size_t Calls, Depth;
+                uint64_t Pops, Tick;
+            };
+            const auto snapshot = [&]
+            {
+                Observation mark{};
+                run.PipelineEvents.ObserveDepth([&](size_t depth) noexcept
+                {
+                    mark = {drainTrace.size(), depth, run.DiagnosticCursor.Pops, ObservationPublicationNowUs()};
+                });
+                return mark;
+            };
+            std::vector<std::pair<Observation, Observation>> opportunities;
+            std::vector<size_t> waitDepths;
             const auto publishWave = [&](size_t wave)
             {
                 caller.Measure(L"image", [&]
@@ -2441,6 +2460,14 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
                     });
                     if (ready) { break; }
                     if (consume) { run.DrainPipelineEvents(false, 10, false, &drainTrace); }
+                    else if (notify && run.CaptureWriter.joinable())
+                    {
+                        caller.Measure(L"queue_wait", [&]
+                        {
+                            waitDepths.push_back(run.PipelineEvents.WaitForDepth(32, std::chrono::milliseconds(1),
+                                []() noexcept {}));
+                        });
+                    }
                     else { caller.Measure(L"sleep", [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }); }
                 }
             };
@@ -2500,6 +2527,13 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
                     for (size_t wave = 1; wave < images; ++wave)
                     {
                         waitFor([&] { return pageCount() >= wave * 128; }, "observed-wave-barrier");
+                        if (study)
+                        {
+                            // One cooperative turn at most. Never retry or skip this image.
+                            const auto before = snapshot();
+                            if (preDrain && before.Depth) { run.DrainPipelineEvents(false, 10, false, &drainTrace); }
+                            opportunities.emplace_back(before, snapshot());
+                        }
                         publishWave(wave);
                     }
                     waitFor([&]
@@ -2536,6 +2570,22 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
                 run.PipelineEvents.Size() == 0 && run.ImageSweepManifestPending.load() == 0 &&
                 run.ImageRetention.ReferenceHeld() == 0 && run.CapturedKeys.empty() &&
                 run.CapturedBytes == count * (live ? 4096 : 2), "post-join-accounting");
+            std::wstring studyJson;
+            if (study)
+            {
+                const auto point = [&](const Observation& mark)
+                {
+                    return L"{\"after_drains\":" + number(mark.Calls) + L",\"depth\":" + number(mark.Depth) +
+                        L",\"pops\":" + number(mark.Pops) + L",\"at_us\":" + number(mark.Tick) + L"}";
+                };
+                std::wstring waves, depths;
+                for (const auto& pair : opportunities)
+                {
+                    append(waves, L"{\"before\":" + point(pair.first) + L",\"after\":" + point(pair.second) + L"}");
+                }
+                for (const auto depth : waitDepths) { append(depths, number(depth)); }
+                studyJson = L",\"image_opportunities\":[" + waves + L"],\"wait_depths\":[" + depths + L"]";
+            }
             uint64_t recovered = 0;
             if (images)
             {
@@ -2621,7 +2671,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
                 !run.CapturedPages.Peak() && !run.CapturedPages.Loss(), "reset-pressure");
             append(runs, L"{\"name\":" + mcpjson::Quote(name) + L",\"jobs\":[" + jobs + L"],\"sweeps\":[" + sweeps +
                 L"],\"reopened\":[" + files + L"],\"status\":{" + status + L"},\"segments\":" + number(recovered) +
-                drainJson + L",\"replayed\":" + number(replays) + L",\"stop_before_us\":" + (stopping ? number(stopBefore) : L"null") +
+                drainJson + studyJson + L",\"replayed\":" + number(replays) + L",\"stop_before_us\":" + (stopping ? number(stopBefore) : L"null") +
                 L",\"stop_after_us\":" + (stopping ? number(stopAfter) : L"null") + L"}");
         };
         runTrial(L"pages");
@@ -2637,7 +2687,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
-    *diagnostics = L"{\"schema\":\"kn.publication_load_test.v1\",\"driver_loaded\":false,"
+    const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
+        L"\"schema\":\"kn.image_drain_test.v1\",\"mode\":" + mcpjson::Quote(imageMode);
+    *diagnostics = L"{" + schema + L",\"driver_loaded\":false,"
         L"\"clock_domain\":\"collector_steady_us\",\"passed\":" + std::wstring(passed ? L"true" : L"false") +
         L",\"runs\":[" + runs + L"]}";
     return passed;
