@@ -1470,7 +1470,7 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
             bool saved = false;
             const auto finish = [&]
             {
-                run.StopRequested.store(true);
+                run.RequestPipelineStop();
                 run.AnalysisIdle->RequestStop();
                 if (run.CaptureWriter.joinable()) { run.CaptureWriter.join(); }
                 if (run.Worker.joinable()) { run.Worker.join(); }
@@ -1494,7 +1494,8 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
             catch (...) { finish(); throw; }
             const auto s = run.AnalysisIdle->Read();
             const auto& report = page.Io.Reporting;
-            require(saved && report.Accepted.value_or(false) && !report.StopObserved && report.WaitStart &&
+            require(saved && report.Waits == 1 && !run.PipelineEvents.WaitingForSpace() &&
+                report.Accepted.value_or(false) && !report.StopObserved && report.WaitStart &&
                 report.PushStart && report.Consumer.Valid(*report.WaitStart, *report.PushStart, report.WaitUs,
                     report.WaitPeak, false) && report.Consumer.End.ReliefPop == 1 &&
                 s.PageSignals == 1 && s.PageClaims == 1 && s.PageOnlyTurns == 1 && s.Turns == 1 &&
@@ -3148,7 +3149,7 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             const auto close = [&]
             {
                 run.Active.store(false);
-                run.StopRequested.store(true);
+                run.RequestPipelineStop();
                 std::lock_guard<std::mutex> guard(run.LogMutex);
                 run.CloseLogLocked();
             };
@@ -3806,7 +3807,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             {
                 // Release pressure on both bounded queues even if the
                 // writer never started. Stop producers before closing it.
-                run.StopRequested.store(true);
+                run.RequestPipelineStop();
                 run.CaptureStopDeadlineMs.store(1);
                 run.CaptureStopping.store(true);
                 if (run.CaptureWorker.joinable()) { run.CaptureWorker.join(); }
@@ -4103,7 +4104,8 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
                 if (gated)
                 {
                     // No consumer until the producer is demonstrably waiting.
-                    poll([&] { return run.PublicationTimings.PageWait().has_value(); }, false, "observe-page-wait");
+                    poll([&] { return run.PublicationTimings.PageWait().has_value() &&
+                        run.PipelineEvents.WaitingForSpace() == 1; }, false, "observe-registered-page-wait");
                     const auto since = run.PublicationTimings.PageWait();
                     require(since && run.PipelineEvents.Size() == 385 &&
                         run.PublicationTimings.PageReceiptsFinished() == 192 &&
@@ -4111,7 +4113,7 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
                             L"active_wait_since_us") == std::to_wstring(*since), "pressure-before-consumer");
                     waitSince = n(*since);
                     action = n(ObservationPublicationNowUs());
-                    if (stopping) { run.StopRequested.store(true); }
+                    if (stopping) { run.RequestPipelineStop(); }
                 }
                 poll([&] { return run.PublicationTimings.PageReceiptsFinished() == count; },
                     !stopping, "page-receipt-deadline");
@@ -4119,10 +4121,12 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
                 run.DrainPipelineEvents(false, UINT64_MAX, false, &drainTrace);
                 run.WriterStopping.store(true);
                 caller.Measure(L"writer_join", [&] { run.CaptureWriter.join(); });
+                require(!run.PipelineEvents.WaitingForSpace() && !run.PublicationTimings.PageWait(),
+                    "no-page-wait-after-join");
             }
             catch (...)
             {
-                run.StopRequested.store(true);
+                run.RequestPipelineStop();
                 run.CaptureStopDeadlineMs.store(1);
                 run.CaptureStopping.store(true);
                 if (run.CaptureWorker.joinable()) { run.CaptureWorker.join(); }

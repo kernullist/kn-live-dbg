@@ -1557,8 +1557,76 @@ def analyze(data):
                 wait_during_image=mixed["wait_outside_stages"]["image"], **result)
 
 
-def read(raw):
-    result = analyze(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=GAP["LOAD"]["unique_object"]))
+def writer_intervals(trial, wakeups):
+    """Explain one page at a time after validating the complete mixed recording."""
+    crossings = [u(p["removed_us"]) for b in trial["drain_batches"] for p in b["removals"]
+                 if u(p["depth_before_pop"]) == 384]
+    requests = [(wi, ri, call) for wi, w in enumerate(trial["idle_windows"], 1)
+                for ri, call in enumerate(w["wait_requests"], 1) if call["wake"] != "expired"]
+    totals = {reason: dict(before_us=0, late_us=0) for reason in ("notice", "due", "end")}
+    end_parts = dict(end_wait_us=0, end_wait_late_us=0, end_relock_us=0, end_relock_late_us=0)
+    rows = []
+    pages = (job for job in trial["jobs"] if job["schema"] == "kn.page_io.v1")
+    for page, job in enumerate(pages, 1):
+        reporting = job["reporting"]
+        cursor = reporting["consumer_wait"]
+        if cursor is None:
+            continue
+        start, resumed = u(reporting["first_wait_us"]), u(cursor["resumed_us"])
+        before, after = u(cursor["wait_crossings"]), u(cursor["resume_crossings"])
+        if not before < after <= len(crossings):
+            raise ValueError("missing writer crossing")
+        first, last = crossings[before], crossings[after - 1]
+        if not start <= first <= last == u(cursor["relief_us"]) <= resumed:
+            raise ValueError("invalid writer relief sequence")
+        overlaps = []
+        previous = start
+        for window, request, r in requests:
+            a, b = max(start, u(r["entry_us"])), min(resumed, u(r["return_us"]))
+            if a >= b:
+                continue
+            if a < previous:
+                raise ValueError("overlapping consumer waits")
+            previous = b
+            deadline = u(r["deadline_us"])
+            late = max(0, b - max(a, deadline))
+            parts = totals[r["reason"]]
+            parts["before_us"] += b - a - late
+            parts["late_us"] += late
+            overlap = dict(window=window, request=request, reason=r["reason"], wake=r["wake"],
+                           overlap_begin_us=a - start, overlap_end_us=b - start,
+                           writer_start_minus_deadline_us=start - deadline,
+                           consumer_return_lag_us=max(0, u(r["return_us"]) - deadline),
+                           before_us=b - a - late, late_us=late)
+            if r["reason"] == "end":
+                relock = max(0, b - max(a, u(r["end_wake_us"])))
+                relock_late = min(relock, late)
+                overlap.update(end_relock_us=relock, end_relock_late_us=relock_late)
+                end_parts["end_relock_us"] += relock
+                end_parts["end_relock_late_us"] += relock_late
+                end_parts["end_wait_us"] += b - a - relock
+                end_parts["end_wait_late_us"] += late - relock_late
+            overlaps.append(overlap)
+        rows.append(dict(writer_page=page, pressure_waits=u(reporting["pressure_waits"]),
+                         pressure_sleep_us=u(reporting["pressure_sleep_us"]), wait_to_resume_us=resumed - start,
+                         to_first_relief_us=first - start, between_reliefs_us=last - first,
+                         additional_reliefs=after - before - 1, last_relief_to_resume_us=resumed - last,
+                         condition_intersections=overlaps))
+    if (totals != wakeups["writer_wait_parts"] or end_parts != wakeups["writer_end_parts"] or
+            dist(r["wait_to_resume_us"] for r in rows) != wakeups["writer_wait_us"] or
+            dist(r["to_first_relief_us"] for r in rows) != wakeups["first_crossing_us"]):
+        raise ValueError("per-page pressure intervals disagree with the mixed trial")
+    return dict(schema="kn.writer_intervals.v1", episodes=rows)
+
+
+def read(raw, *, include_writer_waits=False):
+    data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=GAP["LOAD"]["unique_object"])
+    result = analyze(data)
+    if include_writer_waits:
+        wakeups = result.get("idle_timing", {}).get("writer_wakeups", {})
+        if "writer_end_parts" not in wakeups:
+            raise ValueError("writer wait details need idle-load v4 or later")
+        result["writer_intervals"] = writer_intervals(data["runs"][1], wakeups)
     result["receipt_sha256"] = hashlib.sha256(raw).hexdigest()
     return result
 
@@ -1569,20 +1637,24 @@ def main():
     source.add_argument("--input", type=Path, help="private native analysis-load, preparation-load or idle-load recording")
     source.add_argument("--exe", type=Path, help="run an owned KnLiveDbg executable")
     parser.add_argument("--mode", choices=("rotation", "peers", *LOAD_MODES, *IDLE_MODES), help="required with --exe")
+    parser.add_argument("--writer-waits", action="store_true",
+                        help="include per-page queue relief and consumer deadline overlaps for idle-load v4 or later")
     args = parser.parse_args()
     if bool(args.exe) != bool(args.mode):
         parser.error("specify --mode only and always with --exe")
+    if args.exe and args.writer_waits and args.mode not in IDLE_MODES:
+        parser.error("--writer-waits requires an idle-load mode")
     if args.exe:
         exe = args.exe.resolve(strict=True)
         binary = hashlib.sha256(exe.read_bytes()).hexdigest()
         case = "idle-load" if args.mode in IDLE_MODES else "preparation-load" if args.mode in LOAD_MODES else "analysis-load"
         raw = subprocess.check_output([str(exe), "--self-test", case, args.mode], timeout=300)
-        report = read(raw)
+        report = read(raw, include_writer_waits=args.writer_waits)
         if report["mode"] != args.mode or hashlib.sha256(exe.read_bytes()).hexdigest() != binary:
             raise ValueError("binary or mode changed")
         report["binary_sha256"] = binary
     else:
-        report = read(args.input.read_bytes())
+        report = read(args.input.read_bytes(), include_writer_waits=args.writer_waits)
     print(json.dumps(report, ensure_ascii=True, separators=(",", ":")))
 
 

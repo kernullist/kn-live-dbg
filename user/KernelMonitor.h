@@ -493,6 +493,7 @@ private:
     void DrainPipelineEvents(bool finalDrain = false, uint64_t budgetMs = UINT64_MAX, bool includeRegions = true,
         KmonDiagnosticTrace* trace = nullptr);
     void DrainCapturedRegions(size_t maxCount, uint64_t budgetMs);
+    void RequestPipelineStop();
     void ResetPipeline();
     bool QueueCapture(const std::wstring& role, uint64_t address, uint64_t size,
         const ObservationIdentity& identity, uint64_t eventTimestamp, std::wstring* note,
@@ -890,7 +891,7 @@ private:
     KmonWorkQueue<CapturedPage> CapturedPages{512};
     // Only the queue owns a pending diagnostic. The consumer moves
     // its owner into the read-only ring after filtering.
-    KmonWorkQueue<std::shared_ptr<KmonEvent>> PipelineEvents{KmonDiagnosticCapacity};
+    KmonWorkQueue<std::shared_ptr<KmonEvent>> PipelineEvents{KmonDiagnosticCapacity, KmonDiagnosticThrottle};
     KmonDiagnosticCursor DiagnosticCursor;
     KmonDiagnosticTail PreviousDiagnosticTail;
     KmonWorkQueue<ExecutableRegionObservation> CapturedRegions{2048};

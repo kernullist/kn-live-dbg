@@ -2173,6 +2173,43 @@ Older recordings without writer counts still replay. See the
 [queue rules](ARCHITECTURE.md#page-writer-pressure) and
 [paired measurements](VALIDATION.md#page-writer-pressure-on-2026-12-16).
 
+### Inspect writer waits by page
+
+For an idle-load recording from version 4 onward, add `--writer-waits`
+to the [analysis replay](#inspect-analysis-waits). For example, use
+one original private pressure recording. Here `$series` is the
+[registered directory](BENCHMARK_CORPUS.md#register-mixed-load-limits).
+
+```powershell
+$raw = Join-Path $series 'slot-01.raw.kncampaign'
+$result = python tools/analyze-analysis-load.py --input $raw --writer-waits
+if ($LASTEXITCODE -ne 0) { throw "writer wait replay failed" }
+$detail = ($result | ConvertFrom-Json).writer_intervals
+$detail.episodes | Select-Object writer_page, wait_to_resume_us, to_first_relief_us, between_reliefs_us, last_relief_to_resume_us
+$detail.episodes | ForEach-Object { $_.condition_intersections }
+```
+
+The ordinary report stays intact. `writer_intervals` adds a private
+`kn.writer_intervals.v1` report for the mixed run. An unthrottled run
+has an empty `episodes` array. `writer_page` counts all page jobs from
+one in recording order. The three intervals after `wait_to_resume_us`
+in the example sum to that duration. `additional_reliefs` counts
+further crossings from 384 to 383 before the writer resumed. Two
+crossings can share a timestamp. See [page writer pressure](ARCHITECTURE.md#page-writer-pressure)
+for the admission and stop rules.
+
+`condition_intersections` lists only positive overlaps with a consumer
+wait. Window and request numbers start at one and include skipped
+requests in the numbering. `overlap_begin_us` and `overlap_end_us`
+are relative to the start of the writer wait. A positive
+`writer_start_minus_deadline_us` means the writer started waiting
+after the consumer's deadline. `consumer_return_lag_us` covers the
+whole late return. Only `before_us` and `late_us` split the overlap.
+For an end wait, `end_relock_us` is the part after the stop condition
+returned, and `end_relock_late_us` is its late portion. These parts
+already contribute to the overlap. The clocks cannot identify why
+the consumer returned late.
+
 ### Inspect analysis waits
 
 Run the current main x64 Release build on owned test inputs. The

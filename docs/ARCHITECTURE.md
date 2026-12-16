@@ -7736,8 +7736,23 @@ On current main, the page writer signals the analysis worker when
 it first has to wait for space in the diagnostic queue. The writer
 takes a snapshot under the queue lock at or above 384 of 512 entries.
 It records the start of the wait and releases the queue and timing
-locks before posting the notice. The writer still checks for space
-every 2 ms and follows the same stop and rejection paths.
+locks before posting the notice. It then asks the same queue to wait
+for a depth below 384 or a global stop. The writer rechecks both
+conditions under the queue lock before sleeping and on each wake.
+
+A removal from 384 to 383 updates the diagnostic cursor before waking
+space waiters. A drain crossing that threshold also wakes them. An
+insertion can wake a reader on the same condition variable. A signal
+alone never authorizes a writer to resume. If a producer refills the
+queue before the writer regains the lock, the writer keeps waiting.
+If space opened before registration, the writer records the cursor
+immediately. Neither case needs a periodic timer.
+
+Stop sets the flag and takes the queue lock to wake registered writers.
+This also covers partial worker startup. Stop takes precedence when
+the writer sees both conditions. A stopped writer records no relief
+and proceeds to the usual insertion attempt. The queue can reject it.
+The worker still has one extra analysis turn per idle window.
 
 Each removal from 384 to 383 increments the crossing counter. A new
 writer notice replaces the previous pending one and carries the
@@ -9223,14 +9238,21 @@ microsecond clock. Subtract consecutive endpoints to partition the interval.
 | `hash_call` | Hash start to hash end |
 | `hash_to_event` | Hash end to construction of the capture event, including any region update |
 | `event_build` | Event construction to event ready |
-| `ready_to_push` | Event ready to start of queue insertion, including pressure checks and sleeps |
+| `ready_to_push` | Event ready to start of queue insertion, including pressure checks and waiting for space |
 | `capture_push` | Call to insert the capture event, including lock acquisition |
 | `push_to_return` | Return from insertion to return from the page persistence routine |
 
-`pressure_sleep_us` sums elapsed time around the retry sleeps **within**
-`ready_to_push`. It includes scheduling delays. The writer retries when it
-observes at least 384 pending diagnostic events. A global stop skips further
-retries. `pressure_peak` describes those checks. `capture_depth_before` and
+`pressure_waits` counts wait requests. On current main a throttled
+page requests a [space wait](#page-writer-pressure) once, even if it
+finds room or stop at registration. `pressure_sleep_us` measures from
+the first unsatisfied predicate to the final locked check. It is
+zero on immediate return. It includes scheduling and lock reacquisition
+time **within** `ready_to_push`. Earlier polling builds counted separate
+2 ms sleep requests and summed their elapsed times. A count of one
+cannot identify which build produced the record. Compare the full
+interval from `first_wait_us` to `resumed_us` across builds and retain
+the binary hash. `pressure_peak` is the largest depth sampled by the
+writer during this wait. `capture_depth_before` and
 `capture_accepted` come from the same locked insertion into the 512-entry
 queue. Other producers and consumers can change the depth between checks.
 

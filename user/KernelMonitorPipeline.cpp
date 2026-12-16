@@ -155,6 +155,12 @@ namespace
     }
 }
 
+void KernelMonitor::RequestPipelineStop()
+{
+    StopRequested.store(true);
+    PipelineEvents.WakeSpaceWaiters();
+}
+
 void KernelMonitor::ResetPipeline()
 {
     AnalysisScheduling.Reset();
@@ -2082,37 +2088,50 @@ KmonPublicationResult KernelMonitor::PersistCapturedPage(CapturedPage& page) noe
         event.Evidence[L"mapping_consistency"] = page.Context.PfnKnown ? L"pfn_checked_before_and_after" : L"unverified";
         event.Evidence[L"persistence"] = written ? L"complete" : L"failed";
         report.Ready = ObservationPublicationNowUs();
-        for (;;)
+        report.StopObserved = StopRequested.load();
+        if (!report.StopObserved)
         {
-            report.StopObserved = StopRequested.load();
-            if (report.StopObserved) { break; }
-            const bool firstCheck = !report.WaitStart;
-            const size_t depth = PipelineEvents.ObserveDepth([&](size_t current) noexcept
+            PipelineEvents.ObserveDepth([&](size_t depth) noexcept
             {
-                if (firstCheck && current >= KmonDiagnosticThrottle)
+                if (depth >= KmonDiagnosticThrottle)
                 {
                     report.WaitStart = ObservationPublicationNowUs();
-                    report.Consumer.Start(DiagnosticCursor, current);
-                }
-                else if (!firstCheck && current < KmonDiagnosticThrottle)
-                {
-                    report.Consumer.Resume(DiagnosticCursor, current, ObservationPublicationNowUs());
+                    report.WaitPeak = depth;
+                    report.Consumer.Start(DiagnosticCursor, depth);
                 }
             });
-            if (depth < KmonDiagnosticThrottle) { break; }
-            if (firstCheck)
+        }
+        if (report.WaitStart)
+        {
+            PublicationTimings.SetPageWait(report.WaitStart);
+            try
             {
-                PublicationTimings.SetPageWait(report.WaitStart);
                 if (PageWaitNotices && !StopRequested.load())
                 { AnalysisIdle->NotifyPageWait(report.Consumer.InitialCrossings); }
+
+                // A pop or stop can precede registration. Count one request
+                // even on immediate return, but only time an actual wait.
+                report.Waits = 1;
+                std::optional<uint64_t> blocked;
+                PipelineEvents.WaitForSpace(StopRequested, [&](size_t depth) noexcept
+                {
+                    report.WaitPeak = (std::max)(report.WaitPeak, depth);
+                    if (!blocked) { blocked = ObservationPublicationNowUs(); }
+                }, [&](size_t depth, bool stopped) noexcept
+                {
+                    const auto now = ObservationPublicationNowUs();
+                    if (blocked) { report.WaitUs = now - *blocked; }
+                    report.StopObserved = stopped;
+                    if (!stopped) { report.Consumer.Resume(DiagnosticCursor, depth, now); }
+                });
             }
-            report.WaitPeak = (std::max)(report.WaitPeak, depth);
-            const auto sleepStart = ObservationPublicationNowUs();
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-            report.WaitUs += ObservationPublicationNowUs() - sleepStart;
-            ++report.Waits;
+            catch (...)
+            {
+                PublicationTimings.SetPageWait({});
+                throw;
+            }
+            PublicationTimings.SetPageWait({});
         }
-        if (report.WaitStart) { PublicationTimings.SetPageWait({}); }
         report.PushStart = ObservationPublicationNowUs();
         report.Accepted = QueueDiagnostic(std::move(event), &report.Depth);
         report.PushEnd = ObservationPublicationNowUs();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -21,7 +22,8 @@ template<typename T>
 class KmonWorkQueue
 {
 public:
-    explicit KmonWorkQueue(size_t capacity) : Capacity(capacity)
+    explicit KmonWorkQueue(size_t capacity, size_t resumeBelow = SIZE_MAX) :
+        Capacity(capacity), ResumeBelow((std::min)(capacity, resumeBelow))
     {
     }
 
@@ -75,6 +77,7 @@ public:
         *item = std::move(Items.front());
         Items.pop_front();
         observe(before);
+        SignalSpace(before);
         return true;
     }
 
@@ -109,6 +112,48 @@ public:
             DepthChanged.wait_for(lock, timeout, ready);
         }
         return Items.size();
+    }
+
+    // A single queue can have both a reader waiting for arrivals and
+    // writers waiting for space. Both predicates run under Mutex. Sample
+    // the cursor in the same critical section that approves the retry.
+    template<typename Pending, typename Complete>
+    void WaitForSpace(const std::atomic<bool>& stop, Pending pending, Complete complete)
+    {
+        static_assert(noexcept(pending(size_t{})) && noexcept(complete(size_t{}, false)),
+            "space observers cannot throw");
+        std::unique_lock<std::mutex> lock(Mutex);
+        struct Registration
+        {
+            size_t& Count;
+            ~Registration() { --Count; }
+        } registration{SpaceWaiters};
+        ++SpaceWaiters;
+        DepthChanged.wait(lock, [&]
+        {
+            const bool stopped = stop.load();
+            if (stopped || Items.size() < ResumeBelow)
+            {
+                complete(Items.size(), stopped);
+                return true;
+            }
+            pending(Items.size());
+            return false;
+        });
+    }
+
+    // Store the stop flag first. Taking Mutex closes the gap between
+    // the writer's last predicate check and condition registration.
+    void WakeSpaceWaiters()
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        if (SpaceWaiters) { DepthChanged.notify_all(); }
+    }
+
+    size_t WaitingForSpace() const
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        return SpaceWaiters;
     }
 
     // All-or-none admission for a retained source record and its related leads.
@@ -197,6 +242,7 @@ public:
         {
             result.push_back(std::move(Items.front()));
             Items.pop_front();
+            SignalSpace(Items.size() + 1);
         }
         return result;
     }
@@ -262,13 +308,21 @@ public:
     {
         std::lock_guard<std::mutex> lock(Mutex);
         Items.clear();
+        if (SpaceWaiters) { DepthChanged.notify_all(); }
         Dropped = 0;
         HighWater = 0;
         Coalesced = 0;
     }
 
 private:
+    void SignalSpace(size_t before) noexcept
+    {
+        if (SpaceWaiters && before == ResumeBelow) { DepthChanged.notify_all(); }
+    }
+
     size_t Capacity;
+    const size_t ResumeBelow;
+    size_t SpaceWaiters = 0;
     size_t HighWater = 0;
     uint64_t Dropped = 0;
     uint64_t Coalesced = 0;

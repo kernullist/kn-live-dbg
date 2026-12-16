@@ -340,6 +340,47 @@ def wait_controls(oracle):
                                   (notice, "wake", "notice"), (trial["idle_report"], "fill_windows", "0")])
 
 
+def writer_interval_controls(oracle):
+    # An already late consumer, a refill at the same tick as relief,
+    # then a second wait spanning the return to the idle mutex.
+    cursor = dict(wait_crossings="0", resume_crossings="2", relief_us="35", resumed_us="60")
+    report = dict(consumer_wait=cursor, first_wait_us="10", pressure_waits="3", pressure_sleep_us="19")
+    jobs = [dict(schema="kn.page_io.v1", reporting=dict(consumer_wait=None)),
+            dict(schema="kn.other.v1"), dict(schema="kn.page_io.v1", reporting=report)]
+    calls = [dict(reason="notice", wake="timeout", entry_us="2", deadline_us="8", return_us="20"),
+             dict(reason="end", wake="expired"),
+             dict(reason="end", wake="timeout", entry_us="40", deadline_us="52",
+                  end_wake_us="50", return_us="69")]
+    pops = [dict(removed_us="31", depth_before_pop="385"),
+            dict(removed_us="35", depth_before_pop="384"), dict(removed_us="35", depth_before_pop="384")]
+    trial = dict(jobs=jobs, idle_windows=[dict(wait_requests=calls)], drain_batches=[dict(removals=pops)])
+    counts = dict(writer_wait_parts=dict(notice=dict(before_us=0, late_us=10), due=dict(before_us=0, late_us=0),
+                                         end=dict(before_us=12, late_us=8)),
+                  writer_end_parts=dict(end_wait_us=10, end_wait_late_us=0, end_relock_us=10, end_relock_late_us=8),
+                  writer_wait_us=M["dist"]([50]), first_crossing_us=M["dist"]([25]))
+
+    def read():
+        return M["writer_intervals"](trial, counts)["episodes"]
+
+    expected = dict(writer_page=2, pressure_waits=3, pressure_sleep_us=19, wait_to_resume_us=50,
+                    to_first_relief_us=25, between_reliefs_us=0, additional_reliefs=1, last_relief_to_resume_us=25,
+                    condition_intersections=[
+                        dict(window=1, request=1, reason="notice", wake="timeout", overlap_begin_us=0, overlap_end_us=10,
+                             writer_start_minus_deadline_us=2, consumer_return_lag_us=12, before_us=0, late_us=10),
+                        dict(window=1, request=3, reason="end", wake="timeout", overlap_begin_us=30, overlap_end_us=50,
+                             writer_start_minus_deadline_us=-42, consumer_return_lag_us=17, before_us=12, late_us=8,
+                             end_relock_us=10, end_relock_late_us=8)])
+    oracle.check(read() == [expected], "page ordinal, distinct crossings, signed offsets and clipped return")
+    mutations(oracle, read, [(cursor, "resume_crossings", "3"), (cursor, "relief_us", "36"),
+                             (calls[-1], "entry_us", "19"), (calls[-1], "end_wake_us", "51"),
+                             (calls[0], "deadline_us", "18"), (counts, "first_crossing_us", M["dist"]([26]))])
+    oracle.check(read() == [expected], "writer breakdown recovered after invalid observations")
+    jobs.clear()
+    none = dict(writer_wait_parts=M["writer_wait_parts"]([], []), writer_end_parts=M["writer_end_parts"]([], []),
+                writer_wait_us=M["dist"]([]), first_crossing_us=M["dist"]([]))
+    oracle.check(not M["writer_intervals"](trial, none)["episodes"], "an unthrottled run has no episode")
+
+
 def pressure_controls(oracle):
     def job(start, resumed, generation):
         wait = dict(wait_crossings=str(generation), wait_pops=str(generation), wait_depth="384",
@@ -957,6 +998,29 @@ def native(oracle, path):
                 break
         mutations(oracle, lambda: M["analyze"](data), probes)
     if version >= 4:
+        detail = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--writer-waits", "--input", str(path)],
+                                capture_output=True, check=True, timeout=120)
+        extended = json.loads(detail.stdout)
+        ledger_detail = extended.pop("writer_intervals")
+        oracle.check(extended == json.loads(cli.stdout) and ledger_detail["schema"] == "kn.writer_intervals.v1",
+                     "requesting private writer details preserves the ordinary replay")
+        pages = [j["reporting"] for j in t["jobs"] if j["schema"] == "kn.page_io.v1"]
+        affected = [i for i, p in enumerate(pages, 1) if p["consumer_wait"]]
+        for number, row in zip(affected, ledger_detail["episodes"], strict=True):
+            p = pages[number - 1]
+            c = p["consumer_wait"]
+            start, end = int(p["first_wait_us"]), int(c["resumed_us"])
+            last = int(c["relief_us"])
+            oracle.check(row["writer_page"] == number and row["last_relief_to_resume_us"] == end - last and
+                         row["to_first_relief_us"] + row["between_reliefs_us"] == last - start and
+                         row["wait_to_resume_us"] == end - start and row["pressure_waits"] == int(p["pressure_waits"]),
+                         "each page retains its own relief and return endpoints")
+            for part in row["condition_intersections"]:
+                r = waits[part["window"] - 1]["wait_requests"][part["request"] - 1]
+                length = min(end, int(r["return_us"])) - max(start, int(r["entry_us"]))
+                oracle.check(0 < length == part["before_us"] + part["late_us"] and
+                             start - part["writer_start_minus_deadline_us"] == int(r["deadline_us"]),
+                             "positive intersection with the original request only")
         step = timing["wait_breakdown"]
         rows = [r for w in waits for r in w["wait_requests"] if r["reason"] == "end" and r["wake"] != "expired"]
         before = [int(r["end_wake_us"]) - int(r["entry_us"]) for r in rows]
@@ -1109,6 +1173,7 @@ def main():
     refill_controls(oracle)
     application_controls(oracle)
     pressure_controls(oracle)
+    writer_interval_controls(oracle)
     wait_controls(oracle)
     notice_controls(oracle)
     split_controls(oracle)

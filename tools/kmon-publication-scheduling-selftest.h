@@ -6,6 +6,117 @@
 #include <chrono>
 #include <thread>
 
+template<typename Check>
+inline void CheckDiagnosticSpaceWaits(const Check& check)
+{
+    using Millis = std::chrono::milliseconds;
+    const auto until = [](const auto& predicate)
+    {
+        const auto end = std::chrono::steady_clock::now() + Millis(10000);
+        while (!predicate() && std::chrono::steady_clock::now() < end) { std::this_thread::yield(); }
+        return predicate();
+    };
+    KmonWorkQueue<unsigned> queue(KmonDiagnosticCapacity, KmonDiagnosticThrottle);
+    for (unsigned variant = 0; variant < 5; ++variant)
+    {
+        queue.Reset();
+        KmonDiagnosticCursor cursor;
+        for (unsigned i = 0; i < 385; ++i) { queue.Push(i); }
+        std::atomic<bool> stop{false}, finished{false};
+        std::atomic<size_t> attempts{0};
+        KmonDiagnosticWait episode;
+        queue.ObserveDepth([&](size_t depth) noexcept { episode.Start(cursor, depth); });
+        unsigned value = 0;
+        const auto remove = [&]
+        {
+            return queue.PopObserved(&value, [&](size_t before) noexcept { cursor.Removed(before, 1); });
+        };
+        if (variant == 2 || variant == 3)
+        {
+            check(remove() && remove() && cursor.Crossings == 1, "space before registration");
+            if (variant == 3) { check(queue.Push(385), "refill before registration"); }
+        }
+        if (variant == 4) { stop.store(true); queue.WakeSpaceWaiters(); }
+        size_t finalDepth = 0;
+        bool cancelled = false;
+        std::thread writer([&]
+        {
+            queue.WaitForSpace(stop, [&](size_t) noexcept { ++attempts; },
+                [&](size_t depth, bool stopping) noexcept
+                {
+                    cancelled = stopping;
+                    finalDepth = depth;
+                    if (!stopping) { episode.Resume(cursor, depth, 2); }
+                });
+            finished.store(true);
+        });
+        if (variant != 2 && variant != 4)
+        {
+            check(until([&] { return queue.WaitingForSpace() == 1; }), "registered producer");
+            const auto prior = attempts.load();
+            queue.WakeSpaceWaiters();
+            check(until([&] { return attempts.load() > prior; }) && !finished.load(),
+                "signal alone cannot resume a throttled producer");
+            if (variant != 3)
+            {
+                check(remove() && value == 0 && queue.WaitingForSpace() == 1 && !finished.load(),
+                    "385 to 384 does not make room");
+            }
+            if (variant == 0 || variant == 3)
+            {
+                check(remove() && queue.Size() == 383, "pop below threshold");
+            }
+            else
+            {
+                stop.store(true);
+                queue.WakeSpaceWaiters();
+            }
+        }
+        const bool timely = until([&] { return finished.load(); });
+        if (!timely) { stop.store(true); queue.WakeSpaceWaiters(); }
+        writer.join();
+        check(timely && !queue.WaitingForSpace() && !queue.Loss() &&
+            (attempts.load() == 0) == (variant == 2 || variant == 4), "blocking and immediate wait outcomes");
+        if (variant == 1 || variant == 4)
+        {
+            check(cancelled && finalDepth == (variant == 1 ? 384u : 385u) &&
+                episode.Valid(0, 2, 0, 385, true), "stop does not fabricate a relief");
+        }
+        else
+        {
+            check(!cancelled && finalDepth == 383 && episode.Valid(0, 2, 0, 385, false) &&
+                episode.End.Crossings == (variant == 3 ? 2u : 1u), "resume sees the last crossing at the locked depth");
+        }
+    }
+
+    // A reader and two writers share the condition variable. Arrivals
+    // must satisfy only the reader, then one bulk drain releases both writers.
+    queue.Reset();
+    for (unsigned i = 0; i < 384; ++i) { queue.Push(i); }
+    std::atomic<bool> stop{false}, reading{false};
+    std::atomic<unsigned> completed{0};
+    const auto waitSpace = [&]
+    {
+        queue.WaitForSpace(stop, [](size_t) noexcept {}, [&](size_t depth, bool cancelled) noexcept
+        { if (!cancelled && depth == 382) { ++completed; } });
+    };
+    size_t observed = 0;
+    std::thread first(waitSpace), second(waitSpace);
+    std::thread reader([&] { observed = queue.WaitForDepth(385, Millis(15000), [&]() noexcept { reading.store(true); }); });
+    check(until([&] { return reading.load() && queue.WaitingForSpace() == 2; }), "both wait directions registered");
+    const bool pushed = queue.Push(384);
+    reader.join();
+    check(pushed && observed == 385 && queue.WaitingForSpace() == 2, "arrival releases only the reader");
+    const auto removed = queue.Drain(3);
+    const bool resumed = until([&] { return completed.load() == 2; });
+    stop.store(true);
+    queue.WakeSpaceWaiters();
+    first.join();
+    second.join();
+    check(resumed && !queue.WaitingForSpace() && removed == std::vector<unsigned>({0, 1, 2}) &&
+        queue.Peak() == 385 && queue.Size() == 382 && !queue.Loss(), "bulk release preserves FIFO and wakes both writers");
+}
+
 inline bool KmonPublicationSchedulingSelfTest()
 {
     size_t checks = 0, failures = 0;
@@ -485,6 +596,7 @@ inline bool KmonPublicationSchedulingSelfTest()
             check(intact, "wait and coalescing preserve FIFO order");
         }
     }
+    CheckDiagnosticSpaceWaits(check);
     const auto emptyDrains = timing.DrainJson(7);
     {
         KmonDiagnosticCursor drainCursor;

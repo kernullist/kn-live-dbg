@@ -9015,7 +9015,7 @@ bool KernelMonitor::Start(
                 }
                 catch (...)
                 {
-                    StopRequested.store(true);
+                    RequestPipelineStop();
                     AnalysisIdle->RequestStop();
                     ImageReferences->RequestStop();
                     ImageContents->RequestStop();
@@ -9194,7 +9194,7 @@ bool KernelMonitor::Stop(std::wstring* error, bool finalShutdown)
     TiSubscriber* ti = nullptr;
     {
         std::lock_guard<std::mutex> lock(StateMutex);
-        StopRequested.store(true);
+        RequestPipelineStop();
         Active.store(false);
         LiveOutput.store(false);
         device = Device;

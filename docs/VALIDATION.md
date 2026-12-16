@@ -14025,6 +14025,102 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Page writer space on 2026-12-17
+
+On the [previous build](#preparation-worker-signals-on-2026-12-17)
+the page writer slept for 2 ms between depth checks. On current main
+it [waits on the queue](ARCHITECTURE.md#page-writer-pressure).
+The diagnostic consumer updates the removal cursor and signals space
+when depth falls from 384 to 383. The writer checks stop and space under
+the same lock. This leaves the idle turn limit and the insertion policy
+unchanged.
+
+### Controlled release and cancellation
+
+Queue tests covered a wake with no space, a removal to exactly 384,
+a crossing before registration, a refill before registration and a
+second crossing. A stop before or during the wait left no relief
+record. A reader and two writers waited on the same queue. An arrival
+released the reader and a bulk drain released both writers. All
+waiter counts returned to zero. The publication scheduler passed
+635 checks in the Release core and six repeat runs.
+
+In three pairs of [page reporting trials](COMMAND_REFERENCE.md#measure-page-reporting)
+the consumer held off until the writer reported pressure at depth 385.
+The new fixture also confirmed that the writer had entered the wait.
+In each pair the builds agreed on the hashes of all 272 reopened
+pages per trial, the visible publication outcomes and the loss counts.
+
+- From the second removal to writer resumption the previous build
+  took 7,130, 37 and 8,474 µs. The current build took 42, 38 and 17 µs.
+- From the stop action mark to the start of the queued event insertion
+  the previous build took 282, 10,950 and 6,467 µs. The current build
+  took 38, 43 and 24 µs. These times include issuing the stop.
+- Each deliberate stop still left 17 page receipts missing and 33
+  diagnostic entries rejected. All 272 files were present. Both
+  strict readers returned exit 3 for incomplete coverage.
+
+### Mixed load
+
+We [registered the same limits](BENCHMARK_CORPUS.md#register-mixed-load-limits)
+before collecting 16 sequential pressure recordings with the x64
+Release build on one AMD64 Windows build 28000 host. The previous
+binary SHA-256 starts with `c5495de3c682` and the current one with
+`a1b95f2b34de`. Both series used `kn.idle_load_test.v11`, synthetic
+pages and owned files with display and logging off. No driver was loaded.
+
+All 16 runs were observed. No measurement exceeded its limit. Runs
+13 and 16 contributed no writer waits. The first three rows use
+milliseconds and the last counts events. Percentiles use the nearest
+rank across samples.
+
+| Measure | Limit | Samples | Over limit | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1000 | 167 | 0 | 238.929 | 477.789 | 636.248 | 647.036 |
+| Page to first image read | 2000 | 48 | 0 | 410.337 | 930.900 | 1036.389 | 1036.389 |
+| Writer wait | 250 | 102 | 0 | 6.836 | 97.073 | 191.043 | 233.315 |
+| Events at shutdown | 256 | 16 | 0 | 97 | 252 | 252 | 252 |
+
+The highest shutdown depth came from run 9. Its last idle interval
+started empty and received 252 events. No events arrived during the
+final joins in any run. The shutdown drain removed 1,802 of the
+33,104 events across the series and left zero queued.
+
+### Writer waits by page
+
+An independent check matched each [writer episode](COMMAND_REFERENCE.md#inspect-writer-waits-by-page)
+to its page, the FIFO removal sequence and each intersecting consumer
+wait. Neither series had a second crossing during the same writer wait.
+The following intervals use microseconds.
+
+| Interval | Samples | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Wait to first crossing, previous | 33 | 21481 | 245731 | 257451 | 257451 |
+| Wait to first crossing, current | 102 | 6736 | 97049 | 191017 | 233281 |
+| Last crossing to resume, previous | 33 | 5371 | 14746 | 14875 | 14875 |
+| Last crossing to resume, current | 102 | 23 | 106 | 760 | 2145 |
+| Total wait per page, previous | 33 | 30706 | 249576 | 267137 | 267137 |
+| Total wait per page, current | 102 | 6836 | 97073 | 191043 | 233315 |
+
+Of 16,384 pages per series, 33 previously encountered pressure and
+102 did this time. The 33 earlier episodes involved 164 sleep requests.
+The 102 current episodes used one queue wait request each. The sum
+of the intervals from last crossing to resumption fell from 217.889
+to 6.198 ms. Time to first crossing rose from 1,610.350 to 2,362.698 ms
+in total. Overall the writer waited longer across the current series,
+2,368.896 ms compared with 1,828.239 ms previously.
+
+In run 3, page 715 waited 233.315 ms. The first crossing took
+233.281 ms and resumption another 34 µs. The writer started waiting
+348.523 ms after the requested deadline of the consumer's wait for
+image eligibility. That wait returned 580.224 ms late. Their overlap
+was 231.701 ms. The writer bit was set on return, but the interval
+had already expired and there was no claim in that window.
+
+These separate runs cannot isolate the effect of the change. They do
+not establish why the consumer ran late, predict another host's
+behavior or qualify long-running collection.
+
 ## Preparation worker signals on 2026-12-17
 
 The [previous pressure trial](#diagnostic-queue-entry-on-2026-12-17)
