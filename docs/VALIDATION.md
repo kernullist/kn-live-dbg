@@ -14025,6 +14025,97 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Preparation worker dispatch on 2026-12-17
+
+We compared two x64 Release builds separately against the same
+`dec6d09` baseline. Each [registered comparison](BENCHMARK_CORPUS.md#compare-two-idle-load-builds)
+used 16 pairs on one Windows host, alternating which build ran first.
+Both candidates recorded [worker dispatch](ARCHITECTURE.md#preparation-worker-dispatch).
+The experiment notified a worker after unlocking. The retained build
+keeps the original notification under the lock. The limits covered
+a 1 s poll gap, 2 s from page return to first read, 250 ms for both
+individual and cumulative writer waits, 256 shutdown removals and
+2 s from page read to close.
+
+### Notification experiment
+
+Across 48 scheduled reads per side, content queue time rose from
+1,021.091 to 1,500.890 ms. It rose in 11 pairs, and the number of
+waits above 100 ms rose from two to eight. With the baseline first,
+the total difference was +489.755 ms. With the experiment first it
+was −9.956 ms. Content worker time fell from 1,111.179 to 636.138 ms.
+The number of runs over at least one limit fell from nine to five,
+but the pooled page read-to-close P99 rose from 4,593.220 to
+5,092.631 ms. These results did not support moving the notification.
+
+### Retained build
+
+The baseline exceeded at least one limit in two runs. The retained
+build exceeded a limit in six of 16 runs. Slots 2, 19 and 31 drained
+345, 282 and 290 records at shutdown. Slots 26 and 27 accumulated
+262.590 and 314.379 ms of writer waits. Slot 30 accounted for all
+830 pages over 2 s in the retained build. Its slowest page, 384,
+spent 6,500.301 of 6,507.684 ms in the writer queue.
+
+| Mixed runs | Baseline | Retained |
+| --- | ---: | ---: |
+| Longest ordinary poll gap (ms) | 505.100 | 827.424 |
+| Longest page-to-first-read wait (ms) | 1,428.984 | 1,166.542 |
+| Longest individual writer wait (ms) | 123.536 | 185.853 |
+| Largest shutdown count | 363 | 345 |
+| Largest cumulative writer wait in one run (ms) | 383.268 | 314.379 |
+| Page read-to-close P99 over 16,384 pages (ms) | 1,295.958 | 4,458.345 |
+
+Across 48 scheduled reads per build, metadata queue time fell from
+716.641 to 358.655 ms. Content queue time fell from 2,066.879 to
+867.796 ms, with 11 pairs lower and five higher. Content worker
+time rose from 46.951 to 89.938 ms. These totals exclude each
+run's initial request.
+
+Including the initial requests, each pool counted 64 starts. Each
+request was the only resident in its pool at submission. Every
+submission signalled, and each pool recorded a registered waiter
+on 48 submissions. The table sums these 64 starts in microseconds.
+
+| Pool | Queue to final timestamp under lock | Until selection | Selection to start |
+| --- | ---: | ---: | ---: |
+| Metadata | 62 | 451,377 | 252 |
+| Content | 134 | 942,459 | 1,569 |
+
+In slot 18 the second scheduled content request spent 320.786 ms
+in the queue. Both workers were registered at submission. The first
+interval including the notification call took 1 µs. The wait until
+selection took 320.779 ms and selection took 6 µs. The worker then
+spent 1.001 ms on the request. During the middle interval the writer
+returned 110 pages and the consumer removed 316 events. These counts
+show concurrent progress without locating the worker or establishing
+why it waited.
+
+### Checks and limits
+
+An independent calculation verified the receipt hashes, page order,
+six limits and paired differences in both comparisons. We also checked
+the [preparation intervals](BENCHMARK_CORPUS.md#compare-preparation-worker-delays)
+against the two comparisons and the [previous series](#diagnostic-wake-timing-on-2026-12-17).
+The three comparisons covered 96 mixed runs and 288 scheduled reads.
+The previous records had no dispatch ledger. A private copy with a
+new digest and a wrong longest ticket failed replay without a report.
+
+The native test paused a producer after unlock until the consumer
+discarded its ready result, took a peer result and stopped both workers.
+The file was writable before the producer returned. Retaining the
+producer's reference until return failed just that check. The release
+build of the harness passed all 178 checks. We verified 11 snapshots,
+including two running workers, expiry, shutdown and reset. A separate
+arithmetic check covered equal timestamps, reversed clocks and overflow
+of each interval sum.
+
+These trials used owned files without a driver. Timing varied between
+the two baseline runs of 16 pairs. The results do not establish a
+scheduling cause, an improvement under sustained load or performance
+on other hosts. The production build retained warnings C4244, C4456,
+C4457 and C4744.
+
 ## Scheduled image reads on 2026-12-17
 
 We reopened the three frozen comparisons using the

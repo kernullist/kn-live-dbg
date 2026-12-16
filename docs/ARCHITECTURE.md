@@ -8317,6 +8317,14 @@ several slots and wake both workers. Content workers keep their periodic
 expiry check. Stop, startup failure and worker failure still wake all
 waiters regardless of pending work.
 
+Submission records the waiter count and whether this request is the
+only resident entry. It signals a worker under the queue lock if the
+predicate allows dispatch. The submitter copies its ticket and drops
+its reference before unlocking. The consumer can then transfer or
+discard the result before the submitter returns, with no file lease
+held by the submitter. Reset and destruction require all producers and
+readers to have stopped.
+
 `worker_waiters` counts workers registered inside the condition wait
 at the snapshot, including workers waiting to reacquire the queue lock.
 `worker_signals` (`kn.preparation_worker_signals.v1`) counts notification
@@ -8324,6 +8332,35 @@ calls on submission, take, ready abandonment, completion of cancelled
 work and expiry. Each broadcast counts once. These counters exclude
 shutdown and fault broadcasts. They cannot establish that a particular
 thread woke or ran. Reset clears the counters after join.
+
+#### Preparation worker dispatch
+
+Each pool reports `worker_dispatch` (`kn.preparation_dispatch.v1`) in
+collector steady microseconds. It counts a job at worker start, including
+running jobs and later failures, expiry and shutdown. A cancellation
+before start contributes nothing. Invalid clock order or an overflowing
+sum increments `invalid` and contributes no sample. All counters and
+durations are unsigned decimal strings. The three sums cover queue
+admission through start.
+
+| Field | Interval |
+| --- | --- |
+| `queue_to_release_us` | Queue timestamp to the submitter's final timestamp under the lock |
+| `release_to_pick_us` | That timestamp to the worker's start of selection under the lock |
+| `pick_to_start_us` | Selection through the start of this job, including fair ordering and queue removal |
+
+The first interval includes any submit notification. The middle
+interval includes the end of the critical section, any backlog,
+capacity waits, scheduling delay and lock acquisition. Neither
+isolates the cost of waking a worker. `sole_requests` counts
+submissions with no other resident entry in the pool. `signalled`
+counts jobs for which submission notified a worker. `with_waiters`
+counts those with at least one registered waiter. All three refer
+to the sampled jobs and use state at submission. `longest` retains
+the first start with the greatest sum, with its ticket, episode,
+three intervals, waiter count and boolean flags. It is null before
+the first valid sample. See [delivery clocks](#delivery-clocks)
+for the separate population of transferred results.
 
 #### Delivery clocks
 

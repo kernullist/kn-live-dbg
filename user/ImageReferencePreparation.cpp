@@ -32,6 +32,9 @@ struct ImageReferencePreparation::State
         std::unique_ptr<Result> Output;
         std::atomic<bool> Cancel{false};
         bool Running = false, Ready = false;
+        uint64_t ReleaseUs = 0;
+        size_t WaitersAtSubmit = 0;
+        bool SoleRequest = false, SignalOnSubmit = false;
     };
     struct Timing
     {
@@ -83,6 +86,41 @@ struct ImageReferencePreparation::State
     };
     Totals PreparedTaken, OtherTaken;
     Delivery LastTaken;
+    // Count starts, even if the owner later cancels or never takes the result.
+    // All access (including the first longest sample on ties) is under Mutex.
+    struct DispatchTotals
+    {
+        struct Sample
+        {
+            uint64_t Id = 0, Episode = 0;
+            uint64_t QueueToRelease = 0, ReleaseToPick = 0, PickToStart = 0;
+            size_t Waiters = 0;
+            bool Sole = false, Signalled = false;
+            uint64_t Duration() const noexcept { return QueueToRelease + ReleaseToPick + PickToStart; }
+        } Longest;
+        uint64_t Samples = 0, Invalid = 0, Sole = 0, Signalled = 0, WithWaiters = 0;
+        uint64_t QueueToRelease = 0, ReleaseToPick = 0, PickToStart = 0;
+
+        void Add(const Entry& entry, uint64_t picked) noexcept
+        {
+            const auto& t = entry.Output->Transit;
+            if (entry.ReleaseUs < t.QueuedUs || picked < entry.ReleaseUs || t.StartedUs < picked)
+            { ++Invalid; return; }
+            const Sample row{t.Id, t.Episode, entry.ReleaseUs - t.QueuedUs, picked - entry.ReleaseUs,
+                t.StartedUs - picked, entry.WaitersAtSubmit, entry.SoleRequest, entry.SignalOnSubmit};
+            if (UINT64_MAX - QueueToRelease < row.QueueToRelease ||
+                UINT64_MAX - ReleaseToPick < row.ReleaseToPick || UINT64_MAX - PickToStart < row.PickToStart)
+            { ++Invalid; return; }
+            if (!Samples || row.Duration() > Longest.Duration()) { Longest = row; }
+            ++Samples;
+            if (row.Sole) { ++Sole; }
+            if (row.Signalled) { ++Signalled; }
+            if (row.Waiters) { ++WithWaiters; }
+            QueueToRelease += row.QueueToRelease;
+            ReleaseToPick += row.ReleaseToPick;
+            PickToStart += row.PickToStart;
+        }
+    } Dispatch;
     struct DispatchSignals
     {
         uint64_t Submit = 0, Take = 0, Abandon = 0, Cancel = 0, Expire = 0;
@@ -94,12 +132,13 @@ struct ImageReferencePreparation::State
     {
         return !Queues.empty() && Ready.size() + Running < ResultSlots;
     }
-    void SignalWork(uint64_t& counter, bool multiple = false) noexcept
+    bool SignalWork(uint64_t& counter, bool multiple = false) noexcept
     {
-        if (Closing || Running == WorkerCount || !Dispatchable()) { return; }
+        if (Closing || Running == WorkerCount || !Dispatchable()) { return false; }
         ++counter;
         if (multiple) { Changed.notify_all(); }
         else { Changed.notify_one(); }
+        return true;
     }
 
     void RemoveQueued(uint64_t id, const ObservationIdentity::Key& subject)
@@ -201,7 +240,7 @@ ImageReferencePreparation::Ticket ImageReferencePreparation::Submit(Request work
 {
     Start();
     auto& s = *Data;
-    std::lock_guard<std::mutex> lock(s.Mutex);
+    std::unique_lock<std::mutex> lock(s.Mutex);
     s.ExpireReady(GetTickCount64());
     if (work.Key.empty() || work.Key.size() > 65536 || work.Path.empty() || work.Path.size() > 32768 ||
         work.Key.find(L'\0') != std::wstring::npos || work.Path.find(L'\0') != std::wstring::npos ||
@@ -242,8 +281,20 @@ ImageReferencePreparation::Ticket ImageReferencePreparation::Submit(Request work
     out.Transit.Id = out.Id;
     out.Transit.Episode = out.Work.Episode;
     out.Transit.QueuedUs = ObservationPublicationNowUs();
-    s.SignalWork(s.Signals.Submit);
-    return {Admission::Queued, out.Id};
+    const Ticket ticket{Admission::Queued, out.Id};
+    entry->WaitersAtSubmit = s.Waiting;
+    entry->SoleRequest = s.Entries.size() == 1;
+    entry->SignalOnSubmit = s.SignalWork(s.Signals.Submit);
+    // Include the notification call in the time under the queue lock.
+    // After unlock the caller can only rely on its local ticket.
+    entry->ReleaseUs = ObservationPublicationNowUs();
+    entry.reset(); // Abandon or expiry must be able to close a ready file even if we stall.
+    lock.unlock();
+#if defined(KN_PREPARATION_TEST)
+    extern void PreparationSubmitReleasedForTest() noexcept;
+    PreparationSubmitReleasedForTest();
+#endif
+    return ticket;
 }
 
 void ImageReferencePreparation::Run()
@@ -275,6 +326,7 @@ void ImageReferencePreparation::Run()
             }
             if (s.Closing) { return; }
             if (!s.Dispatchable()) { continue; }
+            const auto picked = ObservationPublicationNowUs();
             std::optional<ObservationIdentity::Key> oldest;
             uint64_t age = UINT64_MAX;
             if (s.Order.MayBorrow()) for (const auto& subject : s.Order.Keys())
@@ -289,6 +341,7 @@ void ImageReferencePreparation::Run()
             entry->Running = true; ++s.Running;
             entry->Output->Started = GetTickCount64();
             entry->Output->Transit.StartedUs = ObservationPublicationNowUs();
+            s.Dispatch.Add(*entry, picked);
         }
         auto& result = *entry->Output;
         try
@@ -479,6 +532,19 @@ std::wstring ImageReferencePreparation::Json(uint64_t now) const
             L",\"queue_us\":" + n(t.Queue) + L",\"worker_us\":" + n(t.Worker) +
             L",\"publish_us\":" + n(t.Publish) + L",\"ready_to_take_us\":" + n(t.ReadyToTake) + L"}";
     };
+    const auto& dispatch = s.Dispatch;
+    const auto& slow = dispatch.Longest;
+    const std::wstring longest = !dispatch.Samples ? L"null" :
+        L"{\"ticket\":" + n(slow.Id) + L",\"episode\":" + n(slow.Episode) +
+        L",\"queue_to_release_us\":" + n(slow.QueueToRelease) + L",\"release_to_pick_us\":" + n(slow.ReleaseToPick) +
+        L",\"pick_to_start_us\":" + n(slow.PickToStart) + L",\"waiters\":" + n(slow.Waiters) +
+        L",\"sole_request\":" + (slow.Sole ? L"true" : L"false") + L",\"signalled\":" + (slow.Signalled ? L"true" : L"false") + L"}";
+    const std::wstring workerDispatch =
+        L"{\"schema\":\"kn.preparation_dispatch.v1\",\"clock_domain\":\"collector_steady_us\",\"samples\":" + n(dispatch.Samples) +
+        L",\"invalid\":" + n(dispatch.Invalid) + L",\"sole_requests\":" + n(dispatch.Sole) +
+        L",\"signalled\":" + n(dispatch.Signalled) + L",\"with_waiters\":" + n(dispatch.WithWaiters) +
+        L",\"queue_to_release_us\":" + n(dispatch.QueueToRelease) + L",\"release_to_pick_us\":" + n(dispatch.ReleaseToPick) +
+        L",\"pick_to_start_us\":" + n(dispatch.PickToStart) + L",\"longest\":" + longest + L"}";
     const auto scope = [&](const Request& w)
     { return L"{\"boot_id\":" + mcpjson::Quote(w.Identity.BootId) + L",\"pid\":" + n(w.Identity.ProcessId) +
         L",\"create_time\":" + n(w.Identity.CreateTime) + L",\"base\":" + n(w.Base) + L",\"episode\":" + n(w.Episode) +
@@ -522,7 +588,7 @@ std::wstring ImageReferencePreparation::Json(uint64_t now) const
         L",\"ready_retained_estimate_bytes\":" + n(retained) + L",\"per_result_estimate_limit\":" + n(MaximumPreparedBytes) +
         L",\"hard_process_memory_bound\":false,\"invalid_clocks\":" + n(s.InvalidClocks) + L",\"debt_loans\":" + n(s.Order.DebtLoans()) +
         L",\"cancel_io_requests\":" + n(s.CancelIoRequests) + L",\"cancel_io_accepted\":" + n(s.CancelIoAccepted) +
-        L",\"worker_waiters\":" + n(s.Waiting) +
+        L",\"worker_waiters\":" + n(s.Waiting) + L",\"worker_dispatch\":" + workerDispatch +
         L",\"worker_signals\":{\"schema\":\"kn.preparation_worker_signals.v1\",\"after_submit\":" + n(s.Signals.Submit) +
         L",\"after_take\":" + n(s.Signals.Take) + L",\"after_abandon\":" + n(s.Signals.Abandon) +
         L",\"after_cancel\":" + n(s.Signals.Cancel) + L",\"after_expiry\":" + n(s.Signals.Expire) + L"}" +

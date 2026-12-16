@@ -2329,6 +2329,12 @@ to see which endpoint moved. The report separates the wait before the
 preceding bundle call from time in the call itself. It also counts the
 time shared by multiple pending images.
 
+[Compare preparation delays](BENCHMARK_CORPUS.md#compare-preparation-worker-delays)
+to separate queue, worker, publication and pickup time. The scheduled
+reads exclude the initial image. The optional `preparation_dispatch`
+covers every worker start in the trial, including that first image.
+A null value leaves the queue interval undivided.
+
 When `handoff_no_budget` is true, the diagnostic drain took the
 metadata and spent its budget before requesting content. A matching
 `deferred_metadata_ticket` in a wait check identifies the

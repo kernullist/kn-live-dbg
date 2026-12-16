@@ -1277,6 +1277,40 @@ Use the [original limits](#compare-two-idle-load-builds) for the
 verdict. See the [three comparisons](VALIDATION.md#scheduled-image-reads-on-2026-12-17)
 for cases where total and union moved in opposite directions.
 
+### Compare preparation worker delays
+
+Use the [scheduled reads](#compare-scheduled-image-reads) report to
+separate the wait for a worker from file work and consumer pickup.
+
+```powershell
+$arm = $backlog.page_backlog_arms.candidate
+$arm.image_timing_totals.preparation_stages_us | Format-List
+$backlog.image_comparison.overall.image_deltas.content_queue_us | Format-List
+$observed = $backlog.page_backlog_slots | Where-Object { $_.outcome -eq 'observed' -and $_.image_timing.preparation_dispatch } | Select-Object -First 1
+if ($observed) {
+    $observed.image_timing.scheduled_reads[0].preparation_stages_us | Format-List
+    $observed.image_timing.preparation_dispatch.content | ConvertTo-Json -Depth 4
+}
+```
+
+Each scheduled read has `preparation_stages_us` for metadata and
+content. The four intervals for each phase measure queue to start,
+worker time, publication and time ready before transfer. For metadata
+their sum equals `metadata_to_pickup_us`. For content the first three
+sum to `request_to_ready_us`. The fourth lies within the subsequent
+wait for a first read. Adding the stage times to the existing
+page-to-read intervals would count time twice.
+
+The [dispatch ledgers](ARCHITECTURE.md#preparation-worker-dispatch)
+cover all four starts per phase, including the initial request
+(`longest_wave` zero if it waited longest). The reader checks totals
+against all four deliveries and resolves ties in wave order in this
+sequential fixture. It rejects a missing peer ledger or conflicting
+observations. With neither ledger, `preparation_dispatch` is null.
+The three scheduled reads still contribute their delivery times to
+arm totals and to differences for complete pairs. See the
+[owned load comparison](VALIDATION.md#preparation-worker-dispatch-on-2026-12-17).
+
 ## Register and evaluate repeated acquisitions
 
 Register a new directory before the first Windows run. The plan fixes 1–32

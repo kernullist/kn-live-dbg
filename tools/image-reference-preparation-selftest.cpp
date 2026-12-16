@@ -3,6 +3,7 @@
 #include "../user/McpJson.h"
 #include "../user/ContentHash.h"
 #include <chrono>
+#include <future>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -32,13 +33,28 @@ namespace
     }
 }
 
+#if defined(KN_PREPARATION_TEST)
+namespace
+{
+    thread_local bool HoldSubmit = false;
+    std::atomic<bool> Parked{false}, Proceed{false}, TimedOut{false};
+}
+
+void PreparationSubmitReleasedForTest() noexcept
+{
+    if (!HoldSubmit) { return; }
+    Parked = true;
+    if (!Wait([] { return Proceed.load(); })) { TimedOut = true; }
+}
+#endif
+
 int wmain(int argc, wchar_t** argv)
 {
     unsigned checks = 0, failures = 0;
     const auto check = [&](bool ok, const char* name)
     { ++checks; if (!ok) { ++failures; std::cerr << "[reference.prepare] FAIL " << name << '\n'; } return ok; };
     std::wstring capacity, resultBound, native, admissions, dispatch, fixed, content, expired;
-    std::wstring heldWorkers, cancelledWorker, expiredWithQueue;
+    std::wstring heldWorkers, cancelledWorker, expiredWithQueue, stoppedSubmit, freshDispatch;
     try
     {
         {
@@ -311,6 +327,49 @@ int wmain(int argc, wchar_t** argv)
                     "no extra work after take or expiry");
             };
             auto work = Work(404, 0x140000000ull); work.Path = path;
+#if defined(KN_PREPARATION_TEST)
+            // Hold the producer after unlocking but before Submit returns.
+            // Abandonment must release the temporary file while its producer
+            // is still parked, even if no consumer takes ownership.
+            {
+                Engine race(Engine::Kind::Content);
+                race.Start();
+                const auto registered = [&] { return Text(race.Json(), L"worker_waiters") == L"2"; };
+                check(Wait(registered), "workers registered before first submission");
+                auto producer = std::async(std::launch::async, [&]
+                {
+                    HoldSubmit = true;
+                    return race.Submit(work);
+                });
+                struct Release
+                {
+                    ~Release() { Proceed = true; }
+                } release;
+                if (!check(Wait([] { return Parked.load(); }), "submit released queue lock"))
+                { throw std::runtime_error("producer did not reach pause"); }
+                auto peer = Work(405, 0x150000000ull);
+                peer.Path = executable;
+                const auto other = race.Submit(peer);
+                check(other.Id == 2 && Wait([&] { return race.IsReady(1) && race.IsReady(2) && registered(); }) &&
+                    !writable(), "both results ready while first producer parked");
+                race.Abandon(1);
+                check(!race.Contains(1) && writable(), "abandon closes file before submit returns");
+                auto taken = race.Take(2);
+                check(taken && taken->Status == Engine::Outcome::Prepared && taken->Id == other.Id,
+                    "peer transfer before original submit returns");
+                taken.reset();
+                race.RequestStop();
+                race.Join();
+                stoppedSubmit = race.Json();
+                Proceed = true;
+                const auto ticket = producer.get();
+                check(!TimedOut && ticket.Status == Engine::Admission::Queued && ticket.Id == 1 &&
+                    Text(stoppedSubmit, L"resident") == L"0" && Text(stoppedSubmit, L"discarded_ready") == L"1" &&
+                    Text(stoppedSubmit, L"worker_waiters") == L"0", "submit returning after stop preserves ticket");
+                race.Reset();
+                freshDispatch = race.Json();
+            }
+#endif
             const auto first = engine.Submit(work);
             check(first.Status == Engine::Admission::Queued && Wait([&] { return engine.IsReady(first.Id); }), "native content ready");
             check(!engine.IdleForHandoff(), "active lease reserves the pool against early admission");
@@ -379,7 +438,9 @@ int wmain(int argc, wchar_t** argv)
     {
         std::wcout << L"{\"schema\":\"kn.image_preparation_core.v1\",\"passed\":" << (failures == 0 ? L"true" : L"false") <<
             L",\"checks\":" << checks << L",\"initial_turns\":2,\"admissions\":[" << admissions << L"],\"dispatch\":[" << dispatch <<
-            L"],\"held_workers\":" << (heldWorkers.empty() ? L"null" : heldWorkers) <<
+            L"],\"stopped_submit\":" << (stoppedSubmit.empty() ? L"null" : stoppedSubmit) <<
+            L",\"fresh_dispatch\":" << (freshDispatch.empty() ? L"null" : freshDispatch) <<
+            L",\"held_workers\":" << (heldWorkers.empty() ? L"null" : heldWorkers) <<
             L",\"cancelled_worker\":" << (cancelledWorker.empty() ? L"null" : cancelledWorker) <<
             L",\"expired_with_queue\":" << (expiredWithQueue.empty() ? L"null" : expiredWithQueue) <<
             L",\"fixed\":" << (fixed.empty() ? L"null" : fixed) << L",\"capacity\":" << (capacity.empty() ? L"null" : capacity) <<

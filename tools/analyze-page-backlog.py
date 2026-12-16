@@ -257,6 +257,80 @@ def image_occupancy(windows):
                 repeated_us=two + 2 * three)
 
 
+DISPATCH_PARTS = ("queue_to_release_us", "release_to_pick_us", "pick_to_start_us")
+PREPARATION_KINDS = ("metadata", "content")
+PREPARATION_PARTS = ("queue_us", "worker_us", "publish_us", "ready_to_take_us")
+
+
+def read_dispatch(pool):
+    """Check the cumulative start ledger independently of transfers."""
+    record = pool["worker_dispatch"]
+    check(isinstance(record, dict) and set(record) == {
+        "schema", "clock_domain", "samples", "invalid", "sole_requests", "signalled",
+        "with_waiters", *DISPATCH_PARTS, "longest"
+    } and record["schema"] == "kn.preparation_dispatch.v1" and
+        record["clock_domain"] == "collector_steady_us", "unknown dispatch record")
+    starts = u(pool["running"]) + sum(u(pool[k]["attempts"]) for k in ("normal", "shutdown"))
+    count = u(record["samples"])
+    single, signals, waiting = (u(record[k]) for k in ("sole_requests", "signalled", "with_waiters"))
+    triggered = u(pool["worker_signals"]["after_submit"])
+    check(count == starts == u(pool["admitted"]) - u(pool["queued"]) - u(pool["cancelled_queued"]) and
+          u(record["invalid"]) == 0 and single <= signals <= count and waiting <= count and
+          signals <= triggered <= signals + u(pool["queued"]) + u(pool["cancelled_queued"]),
+          "dispatch population mismatch")
+    totals = [u(record[k]) for k in DISPATCH_PARTS]
+    row = record["longest"]
+    if not count:
+        check(row is None and not any(totals), "dispatch without a start")
+        return record
+    check(isinstance(row, dict) and set(row) == {
+        "ticket", "episode", *DISPATCH_PARTS, "waiters", "sole_request", "signalled"
+    } and u(row["ticket"]) > 0 and u(row["episode"]) > 0 and
+        u(row["waiters"]) <= u(pool["workers"]) == 2, "invalid longest dispatch")
+    check(type(row["sole_request"]) is type(row["signalled"]) is bool and
+          (not row["sole_request"] or row["signalled"]), "invalid dispatch state")
+    for flag, total in ((row["sole_request"], single), (row["signalled"], signals),
+                        (bool(u(row["waiters"])), waiting)):
+        check(0 <= total - flag < count, "longest dispatch contradicts totals")
+    parts = [u(row[k]) for k in DISPATCH_PARTS]
+    check(sum(parts) < 2**64 and all(x <= y for x, y in zip(parts, totals)) and
+          sum(parts) <= sum(totals) <= count * sum(parts),
+          "longest dispatch inconsistent with ledger")
+    return record
+
+
+def preparation_stages(trial):
+    # Only for the pressure fixture. Both pools transfer one result per
+    # wave with no competing tickets. Wave zero also contributes to the
+    # worker ledgers but predates the three scheduled page-to-read windows.
+    waves = trial["preparation_waves"]
+    check(len(waves) == 4, "incomplete preparation ledger")
+    stages = [{} for _ in waves]
+    dispatch = {}
+    for kind in PREPARATION_KINDS:
+        pool = trial[kind + "_preparation"]
+        for i, wave in enumerate(waves):
+            item = wave[kind]
+            ticks = [u(item[k]) for k in ("queued_us", "started_us", "finished_us", "ready_us", "taken_us")]
+            check(u(wave["wave"]) == i and ticks == sorted(ticks), "preparation clock order")
+            stages[i].update({kind + "_" + part: b - a
+                              for part, a, b in zip(PREPARATION_PARTS, ticks[:-1], ticks[1:], strict=True)})
+        if "worker_dispatch" not in pool:
+            continue
+        record = read_dispatch(pool)
+        costs = [s[kind + "_queue_us"] for s in stages]
+        peak = costs.index(max(costs))
+        row = record["longest"]
+        check(u(record["samples"]) == u(record["sole_requests"]) == u(record["signalled"]) == len(waves)
+              and sum(u(record[k]) for k in DISPATCH_PARTS) == sum(costs)
+              and sum(u(row[k]) for k in DISPATCH_PARTS) == costs[peak]
+              and all(row[k] == waves[peak][kind][k] for k in ("ticket", "episode")),
+              "worker ledger does not match preparation waves")
+        dispatch[kind] = dict(longest_wave=peak, worker_dispatch=record)
+    check(not dispatch or len(dispatch) == 2, "missing peer dispatch ledger")
+    return stages, dispatch or None
+
+
 def image_timings(trial):
     """The mixed trial pairs each 128th page through page 384 with one scheduled image."""
     actions = list(STREAM(trial))
@@ -268,6 +342,7 @@ def image_timings(trial):
     check(len(origins) == 1 and len(admissions) == 3 and len(pages) == 1024 and
           len(bundles) == len(images) == len(trial["preparation_waves"]) == 4, "incomplete image timeline")
     origin = origins[0]
+    stages, dispatch = preparation_stages(trial)
     work = consumer_work(trial, actions)
     rows, windows = [], []
     for wave, admitted in enumerate(admissions, 1):
@@ -289,13 +364,15 @@ def image_timings(trial):
         check(before + inside == parts["prior_bundle_us"] and sum(parts.values()) == first - start,
               "invalid predecessor partition")
         rows.append(dict(wave=wave, writer_page=page, page_to_read_us=first - start,
+                         preparation_stages_us=stages[wave],
                          writer_offsets_us=dict(page=start - origin, prior_begin=previous - origin,
                                                 prior_return=returned - origin, admit=admitted - origin,
                                                 first_read=first - origin),
                          prior_call_us=returned - previous, before_prior_call_us=before, in_prior_call_us=inside,
                          prior_consumer_us=earlier_work(work, start, points[1]), admission_intervals_us=parts))
         windows.append((start, first))
-    return dict(scheduled_reads=rows, image_occupancy_us=image_occupancy(windows))
+    return dict(scheduled_reads=rows, image_occupancy_us=image_occupancy(windows),
+                preparation_dispatch=dispatch)
 
 
 def image_totals(timings):
@@ -304,7 +381,7 @@ def image_totals(timings):
     rows = [r for item in timings for r in item["scheduled_reads"]]
     sums = {key: sum(r[key] for r in rows) for key in
             ("page_to_read_us", "before_prior_call_us", "in_prior_call_us", "prior_call_us")}
-    for group in ("writer_offsets_us", "admission_intervals_us", "prior_consumer_us"):
+    for group in ("writer_offsets_us", "admission_intervals_us", "prior_consumer_us", "preparation_stages_us"):
         sums[group] = {k: sum(r[group][k] for r in rows) for k in rows[0][group]}
     sums["image_occupancy_us"] = {k: sum(item["image_occupancy_us"][k] for item in timings)
                                   for k in timings[0]["image_occupancy_us"]}
@@ -327,7 +404,8 @@ def compare_images(slots, registered):
                                           before_prior_call_us=totals["before_prior_call_us"],
                                           in_prior_call_us=totals["in_prior_call_us"],
                                           prior_call_us=totals["prior_call_us"],
-                                          **totals["admission_intervals_us"], **totals["image_occupancy_us"])
+                                          **totals["admission_intervals_us"], **totals["image_occupancy_us"],
+                                          **totals["preparation_stages_us"])
         members.append(row)
     result = PAIRED["compare"](members)
     pairs = result["pressure_pairs"]

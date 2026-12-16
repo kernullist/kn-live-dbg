@@ -175,8 +175,12 @@ def image_trial():
         return dict(task=task, begin_us=str(start), end_us=str(end), after_drains="0")
 
     def preparation(wave, start):
-        return dict(wave=str(wave), metadata=dict(queued_us=str(start + 1), taken_us=str(start + 4)),
-                    content=dict(queued_us=str(start + 7), ready_us=str(start + 9)))
+        def delivery(offset):
+            return dict(ticket=str(wave + 1), episode=str(wave + 6), queued_us=str(start + offset),
+                        started_us=str(start + offset + 1), finished_us=str(start + offset + 2),
+                        ready_us=str(start + offset + 2), taken_us=str(start + offset + 3))
+
+        return dict(wave=str(wave), metadata=delivery(1), content=delivery(7))
 
     pages = [dict(writer_return_us=str(tick)) for tick in (30, 42, 93, 130) for _ in range(128)]
     pages.extend(dict(writer_return_us="150") for _ in range(512))
@@ -188,7 +192,70 @@ def image_trial():
     wait = dict(reason="end", wake="timeout", entry_us="44", deadline_us="49", end_wake_us="51", return_us="55")
     waves = [preparation(i, start) for i, start in enumerate((0, 32, 70, 100))]
     return dict(jobs=pages + images, consumer_activities=calls, preparation_waves=waves,
+                metadata_preparation={}, content_preparation={},
                 idle_windows=[dict(wait_requests=[wait])], drain_batches=[])
+
+
+def dispatch_trial():
+    trial = image_trial()
+    for kind in ("metadata", "content"):
+        # One microsecond per wave. The initial request wins the tie.
+        longest = dict(ticket="1", episode="6", queue_to_release_us="0", release_to_pick_us="1",
+                       pick_to_start_us="0", waiters="0", sole_request=True, signalled=True)
+        record = dict(schema="kn.preparation_dispatch.v1", clock_domain="collector_steady_us",
+                      samples="4", invalid="0", sole_requests="4", signalled="4", with_waiters="3",
+                      queue_to_release_us="0", release_to_pick_us="4", pick_to_start_us="0", longest=longest)
+        trial[kind + "_preparation"] = dict(worker_dispatch=record, workers="2", running="0",
+            normal=dict(attempts="4"), shutdown=dict(attempts="0"), admitted="4", queued="0",
+            cancelled_queued="0", worker_signals=dict(after_submit="4"))
+    return trial
+
+
+class PreparationDispatch(unittest.TestCase):
+    def test_absent_tied_and_scheduled(self):
+        old = M["image_timings"](image_trial())
+        self.assertIsNone(old["preparation_dispatch"])
+        trial = dispatch_trial()
+        timed = M["image_timings"](trial)
+        self.assertEqual(timed["preparation_dispatch"]["metadata"]["longest_wave"], 0)
+        self.assertEqual(timed["scheduled_reads"], old["scheduled_reads"])
+        totals = M["image_totals"]([timed])["preparation_stages_us"]
+        self.assertEqual(totals, {k + "_" + part + "_us": value for k in ("metadata", "content")
+                                 for part, value in (("queue", 3), ("worker", 3),
+                                                     ("publish", 0), ("ready_to_take", 3))})
+        trial["preparation_waves"][2]["content"]["started_us"] = "79"
+        dispatch = trial["content_preparation"]["worker_dispatch"]
+        dispatch.update(release_to_pick_us="5")
+        dispatch["longest"].update(ticket="3", episode="8", release_to_pick_us="2", waiters="2")
+        timing = M["image_timings"](trial)
+        self.assertEqual(timing["preparation_dispatch"]["content"]["longest_wave"], 2)
+        stages = timing["scheduled_reads"][1]["preparation_stages_us"]
+        self.assertEqual((stages["content_queue_us"], stages["content_worker_us"]), (2, 0))
+
+    def test_contradictory_dispatch_refused(self):
+        for scope, changes in (
+                ("pool", dict(admitted="5")), ("pool", dict(worker_signals=dict(after_submit="3"))),
+                ("record", dict(samples="04")), ("record", dict(invalid="1")),
+                ("record", dict(sole_requests="3")), ("record", dict(with_waiters="4")),
+                ("record", dict(clock_domain="ms")), ("record", dict(extra=0)),
+                ("record", dict(release_to_pick_us="3")), ("record", dict(longest=None)),
+                ("record", dict(queue_to_release_us=str(2**64))),
+                ("row", dict(waiters="3")), ("row", dict(signalled=1)), ("row", dict(sole_request=False)),
+                ("row", dict(episode="7")), ("row", dict(ticket="2", episode="7")),
+                ("row", dict(release_to_pick_us="2")), ("row", dict(pick_to_start_us="1")),
+                ("wave", dict(started_us="71")), ("wave", dict(finished_us="68"))):
+            trial = dispatch_trial()
+            pool = trial["metadata_preparation"]
+            record = pool["worker_dispatch"]
+            targets = dict(pool=pool, record=record, row=record["longest"],
+                           wave=trial["preparation_waves"][2]["metadata"])
+            targets[scope].update(changes)
+            with self.subTest(scope=scope, changes=changes), self.assertRaises(ValueError):
+                M["image_timings"](trial)
+        trial = dispatch_trial()
+        del trial["content_preparation"]["worker_dispatch"]
+        with self.assertRaises(ValueError):
+            M["image_timings"](trial)
 
 
 class ImageTiming(unittest.TestCase):
@@ -312,6 +379,24 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(item["exceeded"], [])
                 self.assertEqual(item["selected_page"]["writer_page"], 1024)
                 timing = item["image_timing"]
+                trial = json.loads(C["raw_path"](root, item["slot"]).read_bytes())["runs"][1]
+                for kind in ("metadata", "content"):
+                    ledger = trial[kind + "_preparation"].get("worker_dispatch")
+                    waits = []
+                    for i, wave in enumerate(trial["preparation_waves"]):
+                        clocks = [int(wave[kind][key + "_us"]) for key in
+                                  ("queued", "started", "finished", "ready", "taken")]
+                        waits.append(clocks[1] - clocks[0])
+                        if i:
+                            costs = timing["scheduled_reads"][i - 1]["preparation_stages_us"]
+                            self.assertEqual([costs[kind + "_" + key + "_us"] for key in
+                                              ("queue", "worker", "publish", "ready_to_take")],
+                                             [clocks[j + 1] - clocks[j] for j in range(4)])
+                    if ledger is None:
+                        self.assertIsNone(timing["preparation_dispatch"])
+                    else:
+                        self.assertEqual(timing["preparation_dispatch"][kind],
+                                         dict(worker_dispatch=ledger, longest_wave=waits.index(max(waits))))
                 active = timing["image_occupancy_us"]
                 self.assertEqual(active["union_us"] + active["repeated_us"],
                                  sum(row["page_to_read_us"] for row in timing["scheduled_reads"]))
@@ -325,6 +410,32 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(set(item["crossing_to_sample_us"]), {"at_resume", "other"})
                 for row in (item["longest_read_to_close"], item["selected_page"]):
                     self.assertEqual(row["page_queue_us"], sum(row["page_queue_parts_us"].values()))
+            # A fresh digest can identify a contradictory record. The
+            # registered evaluator knows only the original delivery fields.
+            # The backlog reader must independently reject the new claim.
+            if any(item["image_timing"]["preparation_dispatch"] for item in result["page_backlog_slots"]):
+                with tempfile.TemporaryDirectory(prefix="kn-backlog-") as second:
+                    other = Path(second)
+                    self.assertEqual(C["publish"](other / C["PLAN"], plan), pin)
+                    broken = False
+                    for i, attempt in enumerate(attempts[:4], 1):
+                        raw = C["raw_path"](root, i).read_bytes()
+                        doc = json.loads(raw)
+                        record = doc["runs"][1]["content_preparation"].get("worker_dispatch")
+                        if record is not None and not broken:
+                            winner = record["longest"]
+                            winner["ticket"] = str(int(winner["ticket"]) % 4 + 1)
+                            raw = json.dumps(doc, separators=(",", ":")).encode()
+                            broken = True
+                        C["raw_path"](other, i).write_bytes(raw)
+                        C["publish"](C["outcome_path"](other, i),
+                                     dict(attempt, plan_sha256=pin, receipt_sha256=hashlib.sha256(raw).hexdigest()))
+                    self.assertTrue(broken)
+                    other_pin = C["snapshot"](other, plan, pin)
+                    with self.assertRaisesRegex(ValueError, "worker ledger does not match"):
+                        M["analyze"](other, pin, other_pin)
+                    self.call(other, pin, other_pin, code=1)
+
             self.call(root, "1" * 64, saved, code=1)
             self.call(root, pin, "2" * 64, code=1)
 
