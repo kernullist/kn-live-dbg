@@ -8133,6 +8133,33 @@ and producer interval before attributing the turn.
 
 ### Image preparation and delivery
 
+#### Preparation worker notifications
+
+The metadata and content pools each have two workers. Running jobs
+and ready results share four slots. A worker can start a queued job
+when at least one slot is free. Under the queue lock, submission and
+slot release check this predicate and the running worker count.
+Publication moves a job from running to ready without freeing a slot.
+It still alerts the analysis consumer through its own idle channel.
+
+A take or a ready abandonment releases one slot. Each can signal
+one worker, even when two releases precede either worker's return.
+Removing an unstarted job frees no output slot. A cancelled load
+releases its slot when the worker finishes. One expiry pass can free
+several slots and wake both workers. Content workers keep their periodic
+expiry check. Stop, startup failure and worker failure still wake all
+waiters regardless of pending work.
+
+`worker_waiters` counts workers registered inside the condition wait
+at the snapshot, including workers waiting to reacquire the queue lock.
+`worker_signals` (`kn.preparation_worker_signals.v1`) counts notification
+calls on submission, take, ready abandonment, completion of cancelled
+work and expiry. Each broadcast counts once. These counters exclude
+shutdown and fault broadcasts. They cannot establish that a particular
+thread woke or ran. Reset clears the counters after join.
+
+#### Delivery clocks
+
 Both `image_reference_preparation_json` (metadata) and
 `image_content_preparation_json` (file content) include
 `preparation_delivery`. Each queue records one transfer when the consumer
@@ -9743,9 +9770,11 @@ rewrites a previous completion or successful-read timestamp.
 gates and a synthetic target. It observes another subject complete while one
 worker is held, file replacement after readiness, stale episode rejection,
 failure after prior success, and actual monitor stop with queued/running overlap.
-The standalone harness also exercises admission/result bounds, loader faults,
+The standalone harness also exercises admission and result bounds, loader faults,
 generation reuse, native parsing and a dispatch sequence checked by an independent
-Python model. Gates synchronize on observed work, not elapsed sleeps.
+Python model. It observes both workers parked behind four ready results, holds
+two replacement loaders concurrently and checks that cancellation and content
+expiry allow queued work to resume. Gates synchronize on observed work, not elapsed sleeps.
 
 Recorded comparisons use the separate content preparation stage below. Alias
 and rescan identity opens, page reads and final target/content fences remain

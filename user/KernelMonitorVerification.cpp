@@ -266,8 +266,16 @@ void KernelMonitor::StartRequestedContent(ImageVerificationWork& work, ImageRefe
         { ++stats.NotDue; return; }
         if (work.ContentPreparationId || !ImageContents->IdleForHandoff())
         { ++stats.Busy; return; }
-        if (!ImageRetention.RoutineSlotAvailable()) { ++stats.NoSlot; return; }
-        if (GetTickCount64() - begin >= budgetMs)
+        const bool slot = ImageRetention.RoutineSlotAvailable();
+        if (MetadataProbe)
+        {
+            MetadataProbe->SlotChecked = ObservationPublicationNowUs();
+            MetadataProbe->SlotOpen = slot;
+        }
+        if (!slot) { ++stats.NoSlot; return; }
+        const auto elapsed = GetTickCount64() - begin;
+        if (MetadataProbe) { MetadataProbe->HandoffElapsedMs = elapsed; }
+        if (elapsed >= budgetMs)
         {
             ++stats.NoBudget;
             // Metadata has already left its queue. Keep just the latest
@@ -293,6 +301,14 @@ void KernelMonitor::ApplyImageReferenceResults(uint64_t drainStarted, uint64_t d
 {
     while (auto result = ImageReferences->Take())
     {
+        if (MetadataProbe)
+        {
+            const auto returned = ObservationPublicationNowUs();
+            auto& probe = MetadataProbe.emplace();
+            probe.Id = result->Id;
+            probe.Episode = result->Work.Episode;
+            probe.TakeReturn = returned;
+        }
         const auto found = ImageWork.find(result->Work.Key);
         const bool current = found != ImageWork.end() && found->second.RetentionEpisode == result->Work.Episode &&
             found->second.PreparationId == result->Id && found->second.Base == result->Work.Base &&
@@ -300,7 +316,9 @@ void KernelMonitor::ApplyImageReferenceResults(uint64_t drainStarted, uint64_t d
             found->second.Identity.Eprocess == result->Work.Identity.Eprocess &&
             found->second.Identity.SessionKnown == result->Work.Identity.SessionKnown &&
             (!found->second.Identity.SessionKnown || found->second.Identity.SessionId == result->Work.Identity.SessionId);
+        if (MetadataProbe) { MetadataProbe->Matched = ObservationPublicationNowUs(); }
         ImageReferences->Disposition(*result, current && !StopRequested.load());
+        if (MetadataProbe) { MetadataProbe->Disposition = ObservationPublicationNowUs(); }
         if (!current) { continue; }
         auto& work = found->second;
         const bool requested = work.ContentForMetadata == result->Id;
@@ -317,8 +335,10 @@ void KernelMonitor::ApplyImageReferenceResults(uint64_t drainStarted, uint64_t d
             work.Sweep = std::move(result->Value->Sweep);
             work.Loaded = true; work.LastReferenceCheckMs = 0; work.ReferenceRetryAfterMs = 0;
             work.PreparationSuccessMs = result->Finished; work.PreparationSuccessEpisode = work.RetentionEpisode;
+            if (MetadataProbe) { MetadataProbe->Installed = ObservationPublicationNowUs(); }
             if (requested && drainStarted != UINT64_MAX && !StopRequested.load())
             { StartRequestedContent(work, *result, drainStarted, drainBudget); }
+            if (MetadataProbe) { MetadataProbe->End = ObservationPublicationNowUs(); }
         }
         else
         {

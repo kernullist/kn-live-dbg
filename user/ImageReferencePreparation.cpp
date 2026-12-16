@@ -53,7 +53,7 @@ struct ImageReferencePreparation::State
     Loader Load;
     Kind Mode = Kind::Metadata;
     bool Started = false, Closing = false;
-    size_t Running = 0, Peak = 0;
+    size_t Running = 0, Peak = 0, Waiting = 0;
     uint64_t NextId = 0, Admitted = 0, Refused = 0, Invalid = 0, Applied = 0, Stale = 0;
     uint64_t CancelledQueued = 0, DiscardedReady = 0, DeferredEvicted = 0, Abandoned = 0;
     uint64_t InvalidClocks = 0, CancelIoRequests = 0, CancelIoAccepted = 0, WorkerFaults = 0;
@@ -83,6 +83,24 @@ struct ImageReferencePreparation::State
     };
     Totals PreparedTaken, OtherTaken;
     Delivery LastTaken;
+    struct DispatchSignals
+    {
+        uint64_t Submit = 0, Take = 0, Abandon = 0, Cancel = 0, Expire = 0;
+    } Signals;
+
+    // Under Mutex. A sleeping worker needs both queued work and a free
+    // output slot. The predicate is authoritative even before registration.
+    bool Dispatchable() const noexcept
+    {
+        return !Queues.empty() && Ready.size() + Running < ResultSlots;
+    }
+    void SignalWork(uint64_t& counter, bool multiple = false) noexcept
+    {
+        if (Closing || Running == WorkerCount || !Dispatchable()) { return; }
+        ++counter;
+        if (multiple) { Changed.notify_all(); }
+        else { Changed.notify_one(); }
+    }
 
     void RemoveQueued(uint64_t id, const ObservationIdentity::Key& subject)
     {
@@ -95,6 +113,7 @@ struct ImageReferencePreparation::State
     void ExpireReady(uint64_t now)
     {
         if (Mode != Kind::Content) { return; }
+        const auto before = Ready.size();
         for (auto it = Ready.begin(); it != Ready.end();)
         {
             const auto& result = *Entries.at(*it)->Output;
@@ -102,6 +121,7 @@ struct ImageReferencePreparation::State
             Entries.erase(*it); it = Ready.erase(it);
             ++ExpiredReady; ++DiscardedReady;
         }
+        if (Ready.size() < before) { SignalWork(Signals.Expire, before - Ready.size() > 1); }
     }
 };
 
@@ -222,7 +242,7 @@ ImageReferencePreparation::Ticket ImageReferencePreparation::Submit(Request work
     out.Transit.Id = out.Id;
     out.Transit.Episode = out.Work.Episode;
     out.Transit.QueuedUs = ObservationPublicationNowUs();
-    s.Changed.notify_one();
+    s.SignalWork(s.Signals.Submit);
     return {Admission::Queued, out.Id};
 }
 
@@ -239,12 +259,22 @@ void ImageReferencePreparation::Run()
             const auto available = [&]
             {
                 s.ExpireReady(GetTickCount64());
-                return s.Closing || (!s.Queues.empty() && s.Ready.size() + s.Running < ResultSlots);
+                return s.Closing || s.Dispatchable();
             };
-            if (s.Mode == Kind::Content) { s.Changed.wait_for(lock, std::chrono::milliseconds(100), available); }
-            else { s.Changed.wait(lock, available); }
+            {
+                // A snapshot observing this registration holds Mutex, so
+                // the waiter has released the lock inside the condition wait.
+                struct Registration
+                {
+                    size_t& Count;
+                    ~Registration() { --Count; }
+                } registered{s.Waiting};
+                ++s.Waiting;
+                if (s.Mode == Kind::Content) { s.Changed.wait_for(lock, std::chrono::milliseconds(100), available); }
+                else { s.Changed.wait(lock, available); }
+            }
             if (s.Closing) { return; }
-            if (s.Queues.empty() || s.Ready.size() + s.Running >= ResultSlots) { continue; }
+            if (!s.Dispatchable()) { continue; }
             std::optional<ObservationIdentity::Key> oldest;
             uint64_t age = UINT64_MAX;
             if (s.Order.MayBorrow()) for (const auto& subject : s.Order.Keys())
@@ -295,15 +325,20 @@ void ImageReferencePreparation::Run()
               (result.Status == Outcome::Prepared ? t.PreparedService : result.Status == Outcome::Cancelled ? t.CancelledService : t.FailedService).Add(result.Finished - result.Started);
               if (result.Status == Outcome::Prepared) { t.AdmissionToReady.Add(result.Finished - result.Queued); } }
             else { ++s.InvalidClocks; }
-            if (s.Closing || entry->Cancel.load()) { s.Entries.erase(result.Id); }
+            if (s.Closing || entry->Cancel.load())
+            {
+                s.Entries.erase(result.Id);
+                s.SignalWork(s.Signals.Cancel);
+            }
             else
             {
+                // Running to ready preserves occupancy. Only the consumer
+                // has gained work, and uses its own notification channel.
                 entry->Ready = true; s.Ready.push_back(result.Id);
                 result.Transit.ReadyUs = ObservationPublicationNowUs();
                 if (Idle) { Idle->Notify(s.Mode == Kind::Content); }
             }
         }
-        s.Changed.notify_all();
     }
     }
     catch (...)
@@ -330,7 +365,9 @@ std::unique_ptr<ImageReferencePreparation::Result> ImageReferencePreparation::Ta
     output->Transit.TakenUs = ObservationPublicationNowUs();
     s.LastTaken = output->Transit;
     (output->Status == Outcome::Prepared ? s.PreparedTaken : s.OtherTaken).Add(output->Transit);
-    s.Changed.notify_all();
+    // One transfer releases one slot. Repeat on every take, including
+    // back-to-back takes before either woken worker can acquire Mutex.
+    s.SignalWork(s.Signals.Take);
     return output;
 }
 ImageReferencePreparation::Delivery ImageReferencePreparation::LastDeliveryForTest() const
@@ -383,7 +420,9 @@ void ImageReferencePreparation::Abandon(uint64_t id)
     if (e->Ready)
     { s.Ready.erase(std::remove(s.Ready.begin(), s.Ready.end(), id), s.Ready.end()); ++s.DiscardedReady; }
     else { s.RemoveQueued(id, e->Output->Work.Identity.CanonicalKey()); ++s.CancelledQueued; }
-    s.Entries.erase(it); s.Changed.notify_all();
+    const bool released = e->Ready;
+    s.Entries.erase(it);
+    if (released) { s.SignalWork(s.Signals.Abandon); }
 }
 void ImageReferencePreparation::RequestStop()
 {
@@ -483,6 +522,10 @@ std::wstring ImageReferencePreparation::Json(uint64_t now) const
         L",\"ready_retained_estimate_bytes\":" + n(retained) + L",\"per_result_estimate_limit\":" + n(MaximumPreparedBytes) +
         L",\"hard_process_memory_bound\":false,\"invalid_clocks\":" + n(s.InvalidClocks) + L",\"debt_loans\":" + n(s.Order.DebtLoans()) +
         L",\"cancel_io_requests\":" + n(s.CancelIoRequests) + L",\"cancel_io_accepted\":" + n(s.CancelIoAccepted) +
+        L",\"worker_waiters\":" + n(s.Waiting) +
+        L",\"worker_signals\":{\"schema\":\"kn.preparation_worker_signals.v1\",\"after_submit\":" + n(s.Signals.Submit) +
+        L",\"after_take\":" + n(s.Signals.Take) + L",\"after_abandon\":" + n(s.Signals.Abandon) +
+        L",\"after_cancel\":" + n(s.Signals.Cancel) + L",\"after_expiry\":" + n(s.Signals.Expire) + L"}" +
         L",\"worker_faults\":" + n(s.WorkerFaults) + L",\"stopping\":" + (s.Closing ? L"true" : L"false") +
         L",\"normal\":" + timing(s.Timings[0]) + L",\"shutdown\":" + timing(s.Timings[1]) + L",\"ready_to_consumer\":" + h(s.ReadyToConsumer) +
         L",\"preparation_delivery\":{\"schema\":\"kn.preparation_delivery.v1\",\"clock_domain\":\"collector_steady_us\","

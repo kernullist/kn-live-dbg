@@ -2874,6 +2874,7 @@ struct AnalysisLoadWait
 struct PreparationWave
 {
     ImageReferencePreparation::Delivery Metadata, Content;
+    ImageReferencePreparation::MetadataApplication Application;
     uint64_t EligibleUs = 0, CompareStartUs = 0, CompareEndUs = 0;
     bool HandoffNoBudget = false;
     struct Slot { uint64_t Begin, End; bool Available; };
@@ -2908,7 +2909,19 @@ struct PreparationWave
         }
         const std::wstring budget = !idle ? L"" : HandoffNoBudget ?
             L",\"handoff_no_budget\":true" : L",\"handoff_no_budget\":false";
-        return L"{\"wave\":" + n(wave) + budget + L",\"slot_checks\":[" + slots + L"],\"metadata\":" + trace(Metadata) +
+        std::wstring application;
+        if (idle)
+        {
+            const auto& a = Application;
+            application = L",\"metadata_apply\":{\"ticket\":" + n(a.Id) + L",\"episode\":" + n(a.Episode) +
+                L",\"take_return_us\":" + n(a.TakeReturn) + L",\"matched_us\":" + n(a.Matched) +
+                L",\"disposition_us\":" + n(a.Disposition) + L",\"installed_us\":" + n(a.Installed) +
+                L",\"slot_checked_us\":" + (a.SlotChecked ? n(*a.SlotChecked) : L"null") +
+                L",\"slot_open\":" + (a.SlotChecked ? a.SlotOpen ? L"true" : L"false" : L"null") +
+                L",\"handoff_elapsed_ms\":" + (a.HandoffElapsedMs ? n(*a.HandoffElapsedMs) : L"null") +
+                L",\"apply_end_us\":" + n(a.End) + L"}";
+        }
+        return L"{\"wave\":" + n(wave) + budget + application + L",\"slot_checks\":[" + slots + L"],\"metadata\":" + trace(Metadata) +
             L",\"content\":" + trace(Content) + L",\"eligible_us\":" + (EligibleUs ? n(EligibleUs) : L"null") +
             L",\"compare_start_us\":" + n(CompareStartUs) + L",\"compare_end_us\":" + n(CompareEndUs) + L"}";
     }
@@ -3377,7 +3390,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             const bool rotation = mixed && analysisLoad;
             const bool preparation = mixed && preparationLoad;
             const bool idle = mixed && idleLoad;
-            if (idle) { run.PageWaitNotices = pressure; }
+            if (idle) { run.PageWaitNotices = pressure; run.MetadataProbe.emplace(); }
             const bool overlap = idle || (preparation && imageMode == L"overlap");
             if (idle && imageMode == L"timer")
             {
@@ -3462,6 +3475,13 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         throw std::runtime_error("prepared-image-recording");
                     }
                     trace.Metadata = run.ImageReferences->LastDeliveryForTest();
+                    if (idle)
+                    {
+                        require(run.MetadataProbe && run.MetadataProbe->Id == trace.Metadata.Id &&
+                            run.MetadataProbe->Episode == trace.Metadata.Episode && run.MetadataProbe->End,
+                            "metadata-application-scope");
+                        trace.Application = *run.MetadataProbe;
+                    }
                     trace.Content = run.ImageContents->LastDeliveryForTest();
                     const auto& work = waveWork(wave);
                     require(work.Loaded && work.RetentionEpisode && work.RetentionEpisode == work.PreparationSuccessEpisode &&
@@ -3984,7 +4004,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
-        idleLoad ? L"\"schema\":\"kn.idle_load_test.v10\",\"mode\":" + mcpjson::Quote(imageMode) :
+        idleLoad ? L"\"schema\":\"kn.idle_load_test.v11\",\"mode\":" + mcpjson::Quote(imageMode) :
         preparationLoad ? L"\"schema\":\"kn.preparation_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         analysisLoad ? L"\"schema\":\"kn.analysis_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         L"\"schema\":\"kn.image_drain_test.v1\",\"mode\":" + mcpjson::Quote(imageMode);

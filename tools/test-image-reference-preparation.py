@@ -22,6 +22,24 @@ def run(exe, *arguments):
     return json.loads(result.stdout)
 
 
+def worker_signals(report, taken):
+    signals = report["worker_signals"]
+    names = ("after_submit", "after_take", "after_abandon", "after_cancel", "after_expiry")
+    if set(signals) != {"schema", *names} or signals["schema"] != "kn.preparation_worker_signals.v1":
+        raise ValueError("unknown preparation worker counters")
+    values = [report["worker_waiters"], *(signals[k] for k in names)]
+    if not all(isinstance(x, str) and x.isascii() and x.isdecimal() and len(x) <= 20 and
+               str(int(x)) == x and int(x) < 2**64 for x in values):
+        raise ValueError("invalid preparation worker counter")
+    waiting, submits, takes, abandoned, cancelled, expired = map(int, values)
+    if (waiting + int(report["running"]) > 2 or submits > int(report["admitted"]) or takes > taken or
+            abandoned + cancelled > int(report["abandoned"]) or
+            abandoned + int(report["expired_ready"]) > int(report["discarded_ready"]) or
+            cancelled > int(report["normal"]["cancelled"]) or expired > int(report["expired_ready"])):
+        raise ValueError("more worker signals than dispatch opportunities")
+    return {k: int(signals[k]) for k in names}
+
+
 def contract(check, report, content=False):
     check(report["schema"] == "kn.image_reference_preparation.v1" and
           report["success_scope"] == ("file_lease_prepared_not_live_image_verified" if content else "metadata_prepared_not_live_image_verified") and
@@ -47,6 +65,8 @@ def contract(check, report, content=False):
               "valid unsigned transfer counters")
         check(int(row["samples"]) or not any(map(int, row.values())), "no costs without a transfer")
     taken = sum(int(delivery[k]["samples"]) for k in ("prepared", "other"))
+    if "worker_waiters" in report or "worker_signals" in report:
+        worker_signals(report, taken)
     check(int(report["applied"]) + int(report["stale_completions"]) <= taken and
           taken + int(report["ready"]) + int(report["discarded_ready"]) <=
           sum(int(report[k]["attempts"]) for k in ("normal", "shutdown")), "transfer and disposition bounds")
@@ -62,6 +82,26 @@ def transfers(check, data, expected):
 def core(check, exe):
     data = run(exe, "--json")
     check(data["schema"] == "kn.image_preparation_core.v1" and data["passed"], "actual queue/worker fixture")
+    if "worker_signals" in data["native"]:
+        held, resumed, expiry = (data[k] for k in ("held_workers", "cancelled_worker", "expired_with_queue"))
+        for report in (held, resumed, expiry):
+            contract(check, report, report is expiry)
+        check(held["running"] == resumed["running"] == "2" and held["queued"] == "1" and
+              resumed["queued"] == "0" and held["ready"] == resumed["ready"] == "2" and
+              held["worker_waiters"] == resumed["worker_waiters"] == "0", "two concurrent replacement loaders")
+        first, later = (worker_signals(r, 2) for r in (held, resumed))
+        check(0 < first["after_submit"] <= 4 and first["after_take"] == 2 and
+              not any(first[k] for k in ("after_cancel", "after_abandon", "after_expiry")) and
+              later == dict(first, after_cancel=1) and resumed["normal"]["cancelled"] == "1",
+              "only real capacity transitions signal work behind a full queue")
+        check(expiry["expired_ready"] == "4" and expiry["normal"]["attempts"] == "6" and
+              expiry["ready"] == "2" and 1 <= worker_signals(expiry, 0)["after_expiry"] <= 2,
+              "expiry can release several slots per notification")
+        bound = worker_signals(data["result_bound"], 1)
+        check(bound["after_abandon"] == bound["after_take"] == 1, "queued abandonment cannot release a slot")
+        for name in ("native", "content", "expired"):
+            check(all(v == "0" for k, v in data[name]["worker_signals"].items()
+                      if k not in ("schema", "after_submit")), "no worker signal without pending work")
     ring, queues = deque(), {}
     turns, loans = data["initial_turns"], 0
     for work in data["admissions"]:

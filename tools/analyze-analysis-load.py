@@ -222,7 +222,75 @@ def offer(oracle, wave, checks, eligible, admit, ready, start, polls, images, sw
     return len(checks) - 1, last - u(checks[0]["begin_us"])
 
 
-def preparation(oracle, t, mode, deferred=False):
+def metadata_application(oracle, t, mode):
+    # All four images use serial metadata and content pools. Queue capacity
+    # and worker signals are independent of the consumer's idle notices.
+    check = oracle.check
+    signals = {}
+    for phase in ("metadata", "content"):
+        status = t[phase + "_preparation"]
+        counts = PREP["worker_signals"](status, 4)
+        check(counts == dict(after_submit=4, after_take=0, after_cancel=0, after_abandon=0, after_expiry=0),
+              "serial preparation cannot wake a worker by returning a result")
+        signals[phase] = counts
+    calls = [b for b in t["drain_batches"] if not b["shutdown"]]
+    polls = [(x, y) for k, x, y in stream(t) if k == "poll"]
+    bootstrap = next((x, y) for k, x, y in stream(t) if k == "image")
+    stages = ("take_return_us", "matched_us", "disposition_us", "installed_us")
+    fields = {"ticket", "episode", *stages, "slot_checked_us", "slot_open", "handoff_elapsed_ms", "apply_end_us"}
+    applications = []
+    for i, wave in enumerate(t["preparation_waves"]):
+        m, a = wave["metadata"], wave["metadata_apply"]
+        check(set(a) == fields and a["ticket"] == m["ticket"] and a["episode"] == m["episode"],
+              "metadata application belongs to this delivery")
+        taken, queued = u(m["taken_us"]), u(wave["content"]["queued_us"])
+        end = u(a["apply_end_us"])
+        stamps = [taken, *(u(a[k]) for k in stages)]
+        check(stamps == sorted(stamps) and stamps[-1] <= end, "application follows ownership transfer")
+        parts = dict(zip(("release", "match", "disposition", "install"),
+                         (y - x for x, y in zip(stamps, stamps[1:]))))
+        drains = [b for b in calls if u(b["drain_start_us"]) <= taken <= u(b["prepared_us"])]
+        owner = "bootstrap" if not i else "drain" if drains else "poll"
+        if owner == "drain":
+            check(len(drains) == 1 and end <= u(drains[0]["prepared_us"]), "application ends in the same setup")
+        else:
+            spans = [bootstrap] if not i else polls
+            check(not drains and any(x <= taken <= end <= queued <= y for x, y in spans),
+                  "a synchronous content request follows application in the same caller")
+        attempted = owner == "drain" and mode in ("handoff", "pressure")
+        outcome = "ordinary"
+        if attempted:
+            slot = u(a["slot_checked_us"])
+            check(stamps[-1] <= slot <= end and type(a["slot_open"]) is bool, "handoff eligibility after install")
+            parts["eligibility"] = slot - stamps[-1]
+            stamps.append(slot)
+            b = drains[0]
+            if a["slot_open"]:
+                elapsed = u(a["handoff_elapsed_ms"])
+                check(elapsed <= u(b["first_check_ms"]), "handoff check precedes the first removal check")
+                outcome = "budget" if elapsed >= u(b["budget_ms"]) else "queued"
+            else:
+                check(a["handoff_elapsed_ms"] is None, "a full lane stops before checking the budget")
+                outcome = "full"
+            if outcome == "queued":
+                check(slot <= queued <= end, "worker submission belongs to this application")
+                parts["submit"] = queued - slot
+                stamps.append(queued)
+            else:
+                check(u(b["prepared_us"]) < queued, "a deferred request cannot be submitted in the drain")
+        else:
+            check(all(a[k] is None for k in ("slot_checked_us", "slot_open", "handoff_elapsed_ms")) and end <= queued,
+                  "ordinary pickup cannot claim a handoff check")
+        check(wave["handoff_no_budget"] is (outcome == "budget"), "budget deferral and decision agree")
+        parts["finish"] = end - stamps[-1]
+        check(sum(parts.values()) == end - taken, "metadata application is partitioned exactly once")
+        rest = u(drains[0]["prepared_us"]) - end if drains else None
+        applications.append(dict(wave=i, owner=owner, outcome=outcome, metadata_parts_us=parts,
+                                 apply_us=end - taken, remaining_setup_us=rest))
+    return dict(worker_signals=signals, applications=applications)
+
+
+def preparation(oracle, t, mode, deferred=False, application=False):
     waves = t["preparation_waves"]
     ops = list(stream(t))
     images = [j for j in t["jobs"] if j.get("family") == "image_reads"]
@@ -236,6 +304,8 @@ def preparation(oracle, t, mode, deferred=False):
     episodes, rows = set(), []
     for i, w in enumerate(waves):
         fields = {"wave", "metadata", "content", "slot_checks", "eligible_us", "compare_start_us", "compare_end_us"}
+        if application:
+            fields.add("metadata_apply")
         if deferred:
             fields.add("handoff_no_budget")
             oracle.check(type(w["handoff_no_budget"]) is bool and
@@ -1389,7 +1459,8 @@ def shutdown_timing(oracle, trial, backlog, track_fills=False):
 def analyze(data):
     oracle = SCHED["Oracle"]()
     mode = data["mode"]
-    timed = data["schema"] == "kn.idle_load_test.v10"
+    application = data["schema"] == "kn.idle_load_test.v11"
+    timed = application or data["schema"] == "kn.idle_load_test.v10"
     published = timed or data["schema"] == "kn.idle_load_test.v9"
     tracked = published or data["schema"] == "kn.idle_load_test.v8"
     retry = tracked or data["schema"] == "kn.idle_load_test.v7"
@@ -1454,8 +1525,13 @@ def analyze(data):
         schema = "kn.idle_load_analysis.v1" if idle else "kn.preparation_load_analysis.v1"
         if traced:
             schema = data["schema"].replace("_test.", "_analysis.")
-        rows = preparation(oracle, trial, mode, deferred)
+        if idle and any((key in trial[phase + "_preparation"]) != application
+                        for phase in ("metadata", "content") for key in ("worker_signals", "worker_waiters")):
+            raise ValueError("worker signals must match the idle workload version")
+        rows = preparation(oracle, trial, mode, deferred, application)
         extra = {"bootstrap": rows[0], "preparation_waves": rows[1:]}
+        if application:
+            extra["metadata_application"] = metadata_application(oracle, trial, mode)
         ready_ticks = [u(w["eligible_us"]) for w in trial["preparation_waves"][1:]]
     if idle and ("first_budget_check" in mixed["normal"]) != timed:
         raise ValueError("first budget checks must match the idle workload version")

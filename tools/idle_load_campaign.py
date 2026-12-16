@@ -23,7 +23,7 @@ METRICS = ("poll_gap_us", "page_to_read_us", "writer_wait_us", "shutdown_pops")
 MAX_BYTES = 16 * 1024 * 1024
 MAX_ATTEMPTS = 32
 TIMEOUT = 300
-VERSIONS = {v: f"kn.idle_load_plan.v{v - 3}" for v in range(4, 11)}
+VERSIONS = {v: f"kn.idle_load_plan.v{v - 3}" for v in range(4, 12)}
 ANALYSIS_VERSIONS = {f"kn.idle_load_analysis.v{v}": v for v in VERSIONS}
 OUTCOMES = ("recorded", "binary_mismatch", "unavailable", "timed_out", "failed", "invalid_size")
 
@@ -86,7 +86,7 @@ def validate_plan(plan):
     return plan
 
 
-def create(directory, exe, attempts, limits, version=10):
+def create(directory, exe, attempts, limits, version=11):
     check(type(version) is int and version in VERSIONS, "unsupported receipt version")
     plan = validate_plan(dict(schema=VERSIONS[version], campaign_id=uuid.uuid4().hex,
                               binary_sha256=binary(exe), controller=controller(), command=COMMAND,
@@ -242,6 +242,8 @@ def replay(load, raw, plan):
     if "shutdown_timing" in report:
         detail["shutdown_timing"] = report["shutdown_timing"]
     version = ANALYSIS_VERSIONS[report["schema"]]
+    if version >= 11:
+        detail["metadata_application"] = report["metadata_application"]
     if version >= 10:
         detail["first_budget_check"] = report["first_budget_check"]
     if version >= 9:
@@ -340,8 +342,8 @@ def main():
             command.add_argument("--exe", type=Path, required=True, help="trusted local KnLiveDbg executable")
         if name == "create":
             command.add_argument("--attempts", type=int, required=True, help="1 to 32 sequential runs")
-            command.add_argument("--receipt-version", type=int, choices=tuple(VERSIONS), default=10,
-                                 help="native recording version, 10 by default or 4 to 9 for earlier builds")
+            command.add_argument("--receipt-version", type=int, choices=tuple(VERSIONS), default=11,
+                                 help="native recording version, 11 by default or 4 to 10 for earlier builds")
             for key in METRICS:
                 command.add_argument("--max-" + key.replace("_", "-"), type=int, required=True)
         else:

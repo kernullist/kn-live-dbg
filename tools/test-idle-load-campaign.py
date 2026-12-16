@@ -90,7 +90,7 @@ class Campaign(unittest.TestCase):
         if result.stdout:
             return json.loads(result.stdout)
 
-    def register(self, count=2, limits=LIMITS, version=10):
+    def register(self, count=2, limits=LIMITS, version=11):
         self.digest = C["create"](self.root, self.exe, count, limits, version)
         self.plan = C["validate_plan"](C["document"](self.root / C["PLAN"], self.digest))
         self.options = ["--plan-sha256", self.digest]
@@ -122,8 +122,12 @@ class Campaign(unittest.TestCase):
     def test_version_binding(self):
         self.call("create", "--receipt-version", 3, "--attempts", 1, "--exe", self.exe, status=2)
         self.register()
-        self.assertEqual(self.plan["receipt_schema"], "kn.idle_load_test.v10")
-        self.assertEqual(self.plan["schema"], "kn.idle_load_plan.v7")
+        self.assertEqual(self.plan["receipt_schema"], "kn.idle_load_test.v11")
+        self.assertEqual(self.plan["schema"], "kn.idle_load_plan.v8")
+        with self.assertRaises(ValueError):
+            C["validate_plan"](dict(self.plan, receipt_schema="kn.idle_load_test.v10"))
+        with self.assertRaises(ValueError):
+            C["validate_plan"](dict(self.plan, schema="kn.idle_load_plan.v7"))
         with self.assertRaises(ValueError):
             C["validate_plan"](dict(self.plan, receipt_schema="kn.idle_load_test.v9"))
         with self.assertRaises(ValueError):
@@ -241,6 +245,9 @@ class Campaign(unittest.TestCase):
         self.assertEqual(result["verdict"], "within_limits")
         self.assertEqual(result["schema"], f"kn.idle_load_evaluation.v{version - 3}")
         entry = result["idle_load_results"][0]
+        self.assertEqual("metadata_application" in entry, version >= 11)
+        if version >= 11:
+            self.assertEqual(entry["metadata_application"], report["metadata_application"])
         self.assertEqual("first_budget_check" in entry, version >= 10)
         if version >= 10:
             self.assertEqual(entry["first_budget_check"], report["first_budget_check"])
@@ -267,7 +274,7 @@ class Campaign(unittest.TestCase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, help="private v4 through v10 pressure recording with at least one writer wait")
+    parser.add_argument("--input", type=Path, help="private v4 through v11 pressure recording with at least one writer wait")
     options, remaining = parser.parse_known_args()
     INPUT = options.input
     unittest.main(argv=[sys.argv[0], *remaining])

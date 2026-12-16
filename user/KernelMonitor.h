@@ -1000,6 +1000,7 @@ private:
         uint64_t NotDue = 0, NoBudget = 0, Refused = 0, Faults = 0;
         std::wstring Json() const;
     } ContentHandoff;
+    std::optional<ImageReferencePreparation::MetadataApplication> MetadataProbe;
     // One advisory lookup, owned by the analysis worker. Never retain a
     // pointer into ImageWork across eviction, replacement or shutdown.
     struct DeferredImageContent

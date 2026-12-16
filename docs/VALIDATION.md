@@ -14025,6 +14025,131 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Preparation worker signals on 2026-12-17
+
+The [previous pressure trial](#diagnostic-queue-entry-on-2026-12-17)
+found 16 ordinary drains that spent their allowance before removing
+an event. All 16 picked up metadata during setup. We measured the
+steps between pickup and the end of setup and changed when the
+[preparation pools](ARCHITECTURE.md#preparation-worker-notifications)
+notify their workers.
+
+### Work waiting behind ready results
+
+The standalone test held four ready results, observed both workers
+waiting and queued three requests. Two takes admitted two replacement
+loads. Both loaders were held at once. Cancelling one running request
+and releasing that loader let the third start. The test also exercised
+abandonment before and after publication. Only the latter freed a
+result slot. In the content pool, expiry of four results allowed both
+pending loads to run. The tests checked shutdown and reset.
+
+Three comparisons of the earlier and current product self-tests
+agreed on admission, application, cancellation, stale results, faults
+and handoff counts. On the current build each pool ended with zero
+resident requests and zero registered waiters.
+
+### Registered pressure runs
+
+We [registered the four limits](BENCHMARK_CORPUS.md#register-mixed-load-limits)
+before 16 sequential runs on one AMD64 Windows build 28000 host. The
+x64 Release SHA-256 prefixes were `ec06a89f7cd8` for the previous
+series and `c5495de3c682` for this one. The current series used
+`kn.idle_load_test.v11` with synthetic pages and owned files. The
+fixture ran without a driver, display output or file logging.
+
+All 16 runs had observations for all four measures. Twelve met all
+four limits. Runs 1, 4, 7 and 9 put the series over the registered
+limits. The first three rows use milliseconds. The last row counts
+events. Each percentile uses the nearest rank across samples.
+
+| Measure | Limit | Samples | Over limit | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1000 | 164 | 0 | 229.623 | 509.590 | 645.773 | 767.945 |
+| Page to first image read | 2000 | 48 | 0 | 523.967 | 1350.296 | 1464.740 | 1464.740 |
+| Writer wait | 250 | 33 | 1 | 30.706 | 249.576 | 267.137 | 267.137 |
+| Events at shutdown | 256 | 16 | 3 | 178 | 363 | 363 | 363 |
+
+In run 1, the writer waited 267.137 ms. Of that interval, 256.245 ms
+overlapped the consumer's wait for the end of an idle window. The
+writer started waiting 96.254 ms after that wait's deadline. The
+recording does not explain the late return.
+
+Three runs exceeded the shutdown limit in different ways during
+the last idle window.
+
+- Run 4 started with 385 queued events and removed all 385. Another
+  330 arrived during the window.
+- Run 7 started with 273. A further 178 arrived. The extra turn spent
+  its time allowance after removing 88, leaving 363.
+- Run 9 started empty. The half-full notice was posted 13.713 ms after
+  the wait deadline. The consumer observed it 127.265 ms later. No
+  further turn ran in that window, which ended with 358 pending.
+
+No events arrived during the final joins. The diagnostic queue was
+empty after cleanup in all 16 runs.
+
+### Metadata application
+
+Times below are in microseconds. The first pair covers all three
+image requests after bootstrap in each run, including submissions
+deferred to a later poll. The second pair covers pickups during drain
+setup. All other rows use the current series. The 64 applications
+include bootstrap and ordinary polls. Only pickups during drain
+setup can check the slot and time, and only same-drain submissions
+contribute to the submission row. The finish interval includes the
+return from submission when applicable. Percentiles for different
+parts cannot be added.
+
+| Interval | Samples | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Pickup to content request after bootstrap, previous | 48 | 5847 | 327704 | 445603 | 445603 |
+| Pickup to content request after bootstrap, current | 48 | 6 | 102 | 4606 | 4606 |
+| Pickup to end of drain setup, previous | 30 | 25086 | 128393 | 226077 | 226077 |
+| Pickup to end of drain setup, current | 33 | 118 | 1013 | 18127 | 18127 |
+| Return from queue | 64 | 0 | 1 | 1 | 1 |
+| Match identity and ticket | 64 | 1 | 3 | 4573 | 4573 |
+| Record disposition | 64 | 0 | 1 | 1 | 1 |
+| Install metadata and comparison ranges | 64 | 1 | 3 | 182 | 182 |
+| Check slot and time | 33 | 1 | 1 | 1 | 1 |
+| Submit through queue admission | 33 | 3 | 4 | 17 | 17 |
+| Finish application | 64 | 1 | 355 | 908 | 908 |
+| Pickup to end of application | 64 | 7 | 458 | 4591 | 4591 |
+| End of application to end of drain setup | 33 | 1 | 212 | 18080 | 18080 |
+
+All 33 pickups during setup submitted content before setup ended.
+The previous series submitted 16 of 30 and deferred 14 for lack of
+time. Across both pools in the current series, submission triggered
+128 calls to notify a worker. The pools made no work notifications
+on take, abandonment, cancellation or expiry. These counts do not
+identify how often the operating system woke a thread.
+
+Only one of 215 ordinary drains exhausted the allowance at the first
+check, compared with 16 of 282 previously. In run 7 the uptime clock
+reported 0 ms when the content slot was checked and 31 ms against
+the 25 ms allowance at the first drain check. The independent
+high-resolution clock measured 18.128 ms from drain entry to that
+check. Of this, 18.080 ms fell between application and the end of
+setup. The two clocks have different resolutions. Only the uptime
+clock controls the time limit.
+
+These intervals measure elapsed time. They include scheduling delays
+and any time spent waiting for locks. The two series ran at different
+times. They cannot isolate the effect of the notification change or
+establish a live latency bound.
+
+### Replay checks
+
+An independent reader recomputed the four measures, the 33,104
+removals, shutdown depths, request paths and application intervals
+from the original observations. Timer, signal, handoff and pressure
+modes all replayed. The analyzer rejected 67 altered inputs and
+accepted the original after each rejection. Campaign versions 4
+through 10 reproduced all 112 earlier slot results without adding
+application timestamps. The evaluator rejected 44 altered campaign
+inputs even after their hashes were recomputed. In both groups the
+original control retained its over-limit verdict.
+
 ## Diagnostic queue entry on 2026-12-17
 
 ### Admission and first removal

@@ -38,6 +38,7 @@ int wmain(int argc, wchar_t** argv)
     const auto check = [&](bool ok, const char* name)
     { ++checks; if (!ok) { ++failures; std::cerr << "[reference.prepare] FAIL " << name << '\n'; } return ok; };
     std::wstring capacity, resultBound, native, admissions, dispatch, fixed, content, expired;
+    std::wstring heldWorkers, cancelledWorker, expiredWithQueue;
     try
     {
         {
@@ -152,6 +153,72 @@ int wmain(int argc, wchar_t** argv)
             check(Wait([&] { return Text(engine.Json(), L"ready") == L"4"; }), "ready abandonment releases capacity");
             resultBound = engine.Json();
             check(Text(resultBound, L"cancelled_queued") == L"1" && Text(resultBound, L"discarded_ready") == L"1", "queued and ready abandonment distinguished");
+        }
+        {
+            // Both workers must be inside the actual condition wait before
+            // the consumer returns two output slots. Keep the next loaders
+            // in flight so one worker cannot satisfy both assertions.
+            std::atomic<unsigned> entered{0};
+            Engine engine([&](const auto& work, const auto& stop, auto&, auto&)
+            {
+                if (work.Base <= 4) { return Engine::Outcome::Unavailable; }
+                ++entered;
+                while (!stop.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+                return Engine::Outcome::Cancelled;
+            });
+            const auto parked = [&]
+            {
+                const auto snapshot = engine.Json();
+                return Text(snapshot, L"ready") == L"4" && Text(snapshot, L"worker_waiters") == L"2";
+            };
+            for (unsigned i = 1; i <= 4; ++i)
+            { check(engine.Submit(Work(420, i)).Id == i, "initial dispatch"); }
+            if (!check(Wait(parked), "workers parked with four results")) { throw std::runtime_error("park"); }
+            for (unsigned i = 5; i <= 7; ++i)
+            { check(engine.Submit(Work(420, i)).Id == i, "queue behind full slots"); }
+            check(parked() && !entered.load() && !engine.Take(8), "full slots preserve queued work");
+            auto first = engine.Take(2);
+            auto second = engine.Take(4);
+            if (!check(first && second && first->Id == 2 && second->Id == 4 &&
+                Wait([&] { return entered.load() == 2; }), "two takes restart two distinct workers"))
+            { throw std::runtime_error("concurrent slot release"); }
+            heldWorkers = engine.Json();
+            engine.Abandon(5);
+            check(Wait([&] { return entered.load() == 3; }) && !engine.Contains(5) && engine.Contains(7),
+                "cancelled running request frees capacity for the last ticket");
+            cancelledWorker = engine.Json();
+            engine.RequestStop();
+            engine.Join();
+            check(Text(engine.Json(), L"resident") == L"0" && Text(engine.Json(), L"worker_waiters") == L"0",
+                "stop releases all waiters and pending owners");
+            engine.Reset();
+            check(engine.Submit(Work(420, 1)).Id == 1 && Wait([&] { return engine.IsReady(1); }) &&
+                engine.Take(1) && Wait([&] { return Text(engine.Json(), L"worker_waiters") == L"2"; }),
+                "reset, cold dispatch and silent last transfer");
+            engine.RequestStop();
+            engine.Join();
+            check(Text(engine.Json(), L"worker_waiters") == L"0", "stop wakes both parked workers");
+        }
+        {
+            // No explicit take, abandon or new submission can wake this
+            // backlog. Let the normal content lease expiry release slots.
+            Engine engine(Engine::Kind::Content, [](const auto&, const auto&, auto&, auto&)
+            { return Engine::Outcome::Unavailable; });
+            for (unsigned i = 1; i <= 6; ++i)
+            { check(engine.Submit(Work(421, i)).Id == i, "expiry backlog admission"); }
+            check(Wait([&]
+            {
+                const auto snapshot = engine.Json();
+                return Text(snapshot, L"ready") == L"4" && Text(snapshot, L"queued") == L"2" &&
+                    Text(snapshot, L"worker_waiters") == L"2";
+            }), "both parked before content expiry");
+            check(Wait([&]
+            {
+                const auto snapshot = engine.Json();
+                return Text(snapshot, L"expired_ready") == L"4" && Text(snapshot, L"ready") == L"2" &&
+                    Text(snapshot, L"queued") == L"0";
+            }), "two replacement tickets published after expiry");
+            expiredWithQueue = engine.Json();
         }
         {
             std::atomic<unsigned> entered{0}; std::atomic<bool> release{false};
@@ -312,7 +379,10 @@ int wmain(int argc, wchar_t** argv)
     {
         std::wcout << L"{\"schema\":\"kn.image_preparation_core.v1\",\"passed\":" << (failures == 0 ? L"true" : L"false") <<
             L",\"checks\":" << checks << L",\"initial_turns\":2,\"admissions\":[" << admissions << L"],\"dispatch\":[" << dispatch <<
-            L"],\"fixed\":" << (fixed.empty() ? L"null" : fixed) << L",\"capacity\":" << (capacity.empty() ? L"null" : capacity) <<
+            L"],\"held_workers\":" << (heldWorkers.empty() ? L"null" : heldWorkers) <<
+            L",\"cancelled_worker\":" << (cancelledWorker.empty() ? L"null" : cancelledWorker) <<
+            L",\"expired_with_queue\":" << (expiredWithQueue.empty() ? L"null" : expiredWithQueue) <<
+            L",\"fixed\":" << (fixed.empty() ? L"null" : fixed) << L",\"capacity\":" << (capacity.empty() ? L"null" : capacity) <<
             L",\"result_bound\":" << (resultBound.empty() ? L"null" : resultBound) << L",\"native\":" << (native.empty() ? L"null" : native) <<
             L",\"content\":" << (content.empty() ? L"null" : content) << L",\"expired\":" << (expired.empty() ? L"null" : expired) << L"}\n";
     }

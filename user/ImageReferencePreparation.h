@@ -5,6 +5,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 
 class KmonAnalysisIdle;
 
@@ -35,6 +36,15 @@ public:
     {
         uint64_t Id = 0, Episode = 0;
         uint64_t QueuedUs = 0, StartedUs = 0, FinishedUs = 0, ReadyUs = 0, TakenUs = 0;
+    };
+    // Optional single-consumer probe in the owned idle workload. No
+    // reference bytes, paths or pointers survive application.
+    struct MetadataApplication
+    {
+        uint64_t Id = 0, Episode = 0, TakeReturn = 0, Matched = 0;
+        uint64_t Disposition = 0, Installed = 0, End = 0;
+        std::optional<uint64_t> SlotChecked, HandoffElapsedMs;
+        bool SlotOpen = false;
     };
     struct Result
     {

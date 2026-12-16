@@ -2195,11 +2195,28 @@ hashes to check the whole series. The [counting rules](ARCHITECTURE.md#registere
 cover results missing from the individual recordings and runs without
 a writer wait.
 
-Current main writes `kn.idle_load_test.v10` and reports
-`kn.idle_load_analysis.v10`. In both the report and each observed
-campaign slot, `first_budget_check.normal` and
+Current main writes `kn.idle_load_test.v11` and reports
+`kn.idle_load_analysis.v11`. In the report or an observed campaign
+slot, read `metadata_application.applications` in image order.
+Each entry identifies the caller that picked up the metadata and
+whether a content request ran during application. `ordinary` uses
+the usual polling or bootstrap path. The other outcomes are `queued`,
+`budget` and `full`. The last two defer a request because time ran out
+or the routine recording lane was full.
+
+The sum of `metadata_parts_us` equals `apply_us`. From the locked
+pickup mark the parts cover return from the queue, identity and
+ticket matching, disposition accounting, installation, any eligibility
+check and submission, then the balance through the end mark. The
+submission part stops at queue admission. The finish part includes
+any remaining return work through that mark. Only a drain reports
+`remaining_setup_us`, measured from there through setup completion.
+These are wall-clock intervals. See the [worker notification counters](ARCHITECTURE.md#preparation-worker-notifications)
+for the separate metadata and content pools.
+
+From version 10 on, `first_budget_check.normal` and
 `first_budget_check.shutdown` show the [first check intervals](#measure-event-recording).
-Earlier receipts omit them. Read `ring_publication.normal` and
+Versions before 10 omit them. Read `ring_publication.normal` and
 `ring_publication.shutdown` in the report or the campaign slot
 for the [event ring timings](#measure-event-recording). The mixed
 trial has enough space for every event.

@@ -701,6 +701,56 @@ def refill_controls(oracle):
     ordered()
 
 
+def application_controls(oracle):
+    def wave(i, at, queued, slot=None, elapsed=None):
+        ticket, episode = str(i + 1), str(10 + i)
+        application = dict(ticket=ticket, episode=episode, take_return_us=str(at + 1), matched_us=str(at + 3),
+                           disposition_us=str(at + 6), installed_us=str(at + 10), slot_open=slot,
+                           slot_checked_us=None if slot is None else str(at + 15),
+                           handoff_elapsed_ms=None if elapsed is None else str(elapsed), apply_end_us=str(at + 28))
+        return dict(metadata=dict(taken_us=str(at), ticket=ticket, episode=episode),
+                    handoff_no_budget=elapsed == 25, content=dict(queued_us=str(queued)), metadata_apply=application)
+
+    def batch(start, elapsed):
+        return dict(shutdown=False, drain_start_us=str(start), prepared_us=str(start + 40),
+                    budget_ms="25", first_check_ms=str(elapsed))
+
+    status = dict(worker_signals=dict(schema="kn.preparation_worker_signals.v1", after_submit="4",
+                                     after_take="0", after_cancel="0", after_expiry="0", after_abandon="0"),
+                  worker_waiters="2", running="0", admitted="4", expired_ready="0", abandoned="0",
+                  discarded_ready="0", normal=dict(cancelled="0"))
+    waves = [wave(0, 1, 33), wave(1, 100, 121, True, 0), wave(2, 200, 260, True, 25), wave(3, 300, 360, False)]
+    calls = [batch(100, 2), batch(200, 26), batch(300, 0)]
+    trial = dict(preparation_waves=waves, metadata_preparation=status, content_preparation=deepcopy(status),
+                 consumer_activities=[dict(task="image", begin_us="0", end_us="80", after_drains="0")],
+                 drain_batches=calls)
+
+    def read():
+        return M["metadata_application"](Oracle(), trial, "pressure")["applications"]
+
+    rows = read()
+    oracle.check([r["outcome"] for r in rows] == ["ordinary", "queued", "budget", "full"] and
+                 rows[1]["metadata_parts_us"] == dict(release=1, match=2, disposition=3, install=4,
+                                                      eligibility=5, submit=6, finish=7) and
+                 rows[2]["remaining_setup_us"] == 12 and rows[0]["remaining_setup_us"] is None,
+                 "separate ownership return, matching, disposition, installation, eligibility and submission")
+    a, b, c, d = [w["metadata_apply"] for w in waves]
+    mutations(oracle, read, [(a, "ticket", "2"), (a, "episode", "0"), (a, "take_return_us", "0"),
+                            (b, "matched_us", "100"), (b, "disposition_us", "102"),
+                            (b, "installed_us", "105"), (b, "slot_checked_us", "109"),
+                            (b, "slot_checked_us", "122"), (b, "slot_open", 1),
+                            (b, "handoff_elapsed_ms", "3"), (b, "apply_end_us", "120"),
+                            (c, "handoff_elapsed_ms", "24"), (c, "apply_end_us", "241"),
+                            (d, "handoff_elapsed_ms", "0"), (d, "slot_open", True),
+                            (status, "worker_waiters", "3"), (status["worker_signals"], "after_submit", "3"),
+                            (status["worker_signals"], "after_take", "1")])
+    trial["consumer_activities"].append(dict(task="poll", begin_us="350", end_us="400", after_drains="0"))
+    waves[3] = wave(3, 351, 380)
+    oracle.check(read()[-1]["owner"] == "poll", "ordinary polling owns the entire application")
+    mutations(oracle, read, [(waves[3]["metadata_apply"], "slot_open", False),
+                            (waves[3]["metadata_apply"], "apply_end_us", "381")])
+
+
 def native_refill(oracle, data, timing):
     trial = data["runs"][1]
     ledger, windows = trial["idle_report"], trial["idle_windows"]
@@ -815,6 +865,28 @@ def native(oracle, path):
                     (c["writer_check"], "crossings", "5000"), (c["writer_check"], "depth", "513"),
                     (c["writer_check"], "raised_us", "0"), (c["writer_check"], "checked_us", "0")])
     version = int(data["schema"].split(".v")[-1])
+    oracle.check(("metadata_application" in report) == (version >= 11), "versioned metadata observations")
+    if version >= 11:
+        rows = report["metadata_application"]["applications"]
+        for i, (wave, row) in enumerate(zip(t["preparation_waves"], rows, strict=True)):
+            a = wave["metadata_apply"]
+            taken = int(wave["metadata"]["taken_us"])
+            end = int(a["apply_end_us"])
+            parts = row["metadata_parts_us"]
+            caller = next((b for b in t["drain_batches"] if int(b["drain_start_us"]) <= taken <=
+                           int(b["prepared_us"])), None)
+            owner = "bootstrap" if not i else "drain" if caller else "poll"
+            oracle.check(row["wave"] == i and owner == row["owner"] and
+                         sum(parts.values()) == row["apply_us"] == end - taken and
+                         parts["release"] == int(a["take_return_us"]) - taken and
+                         parts["install"] == int(a["installed_us"]) - int(a["disposition_us"]) and
+                         row["remaining_setup_us"] == (int(caller["prepared_us"]) - end if caller else None),
+                         "metadata application and residual setup match raw endpoints")
+        first_apply = t["preparation_waves"][0]["metadata_apply"]
+        mutations(oracle, lambda: M["analyze"](data), [
+            (data, "schema", "kn.idle_load_test.v10"), (first_apply, "ticket", "0"),
+            (first_apply, "installed_us", "0"), (first_apply, "slot_open", False),
+            (t["content_preparation"]["worker_signals"], "after_take", "1")])
     oracle.check(("first_budget_check" in report) == (version >= 10), "versioned first budget checks")
     if version >= 10:
         for phase in ("normal", "shutdown"):
@@ -1035,6 +1107,7 @@ def main():
     shutdown_controls(oracle)
     retry_controls(oracle)
     refill_controls(oracle)
+    application_controls(oracle)
     pressure_controls(oracle)
     wait_controls(oracle)
     notice_controls(oracle)
