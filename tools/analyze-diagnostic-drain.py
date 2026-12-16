@@ -26,7 +26,9 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
     name = trial["name"]
     summary = trial["drain_summary"]
     batches = trial["drain_batches"]
-    oracle.check(summary["schema"] == "kn.diagnostic_drain.v1" and summary["collection_id"] == collection and
+    timed = summary["schema"] == "kn.diagnostic_drain.v2"
+    oracle.check((timed or summary["schema"] == "kn.diagnostic_drain.v1") and
+                 summary["collection_id"] == collection and
                  summary["clock_domain"] == "collector_steady_us" and
                  summary["percentiles"] == "log2_bucket_upper_bounds" and isinstance(batches, list) and batches,
                  "drain summary identifies the collection, clock and units")
@@ -66,6 +68,15 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
             oracle.check(b["exit_reason"] == ("budget" if checked >= budget else "empty") and (budget or not rows),
                          "exit agrees with the original millisecond check")
         cursor, record = ready, 0
+        if timed:
+            cursor = unsigned(b["first_check_us"])
+            elapsed = unsigned(b["first_check_ms"])
+            oracle.check(ready <= cursor <= end and
+                         (elapsed < budget if rows else elapsed == checked) and
+                         (len(rows) == LIMIT or elapsed <= checked),
+                         "the first check permits every nonempty batch and is the exit sample without a pop")
+        elif {"first_check_us", "first_check_ms"}.intersection(b):
+            raise ValueError("unexpected first check in an older drain")
         for row in rows:
             tick, begin, finish = (unsigned(row[k]) for k in ("removed_us", "record_begin_us", "record_end_us"))
             depth = unsigned(row["depth_before_pop"])
@@ -82,6 +93,8 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
                          start=start, prepared=ready, end=end, between_drains=None if previous is None else start - previous,
                          drain_setup=ready - start, to_first_pop=unsigned(rows[0]["removed_us"]) - start if rows else None,
                          record_calls=record, drain_elapsed=end - start))
+        if timed:
+            runs[-1]["to_first_check"] = unsigned(b["first_check_us"]) - ready
         previous = end
     for phase in ("normal", "shutdown"):
         group = [r for r in runs if r["shutdown"] == (phase == "shutdown")]
@@ -92,6 +105,13 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
                       record_elapsed_us=sum(r["record_calls"] for r in group))
         for reason in ("limit", "budget", "empty"):
             values[f"{reason}_exits"] = sum(r["reason"] == reason for r in group)
+        if timed:
+            values["first_budget_exits"] = sum(not r["count"] and r["reason"] == "budget" for r in group)
+            oracle.check(actual["record_cost"]["schema"] == "kn.record_cost.v3" and
+                         actual["to_first_check"] == histogram([r["to_first_check"] for r in group]),
+                         "first check histogram and publication version by phase")
+        elif {"first_budget_exits", "to_first_check"}.intersection(actual):
+            raise ValueError("unexpected first check summary in an older drain")
         oracle.check(all(unsigned(actual[k]) == v for k, v in values.items()), "consumer counts by phase")
         for key in BATCH_INTERVALS:
             oracle.check(actual[key] == histogram([r[key] for r in group if r[key] is not None]),

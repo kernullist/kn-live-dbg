@@ -1886,6 +1886,16 @@ distribution gives sample count, total, maximum and nearest-rank
 percentiles in microseconds. Missing intervals have zero samples and
 null percentiles. See [recording boundaries](ARCHITECTURE.md#recording-a-diagnostic-event).
 
+With `kn.diagnostic_drain.v2`, inspect `first_budget_check` in each
+phase of the recording report. Compare `calls`, `nonempty` and
+`first_budget_exits`. The remaining calls found an empty queue.
+`from_prepared` covers the time from setup completion to the first
+[budget check](ARCHITECTURE.md#first-diagnostic-budget-check).
+`to_first_pop` starts at that check and includes only nonempty calls.
+`budget_to_return` covers the rest of the measured drain for first-check
+budget exits. All three distributions use microseconds. The drain
+summary's older `to_first_pop` starts at entry and overlaps these spans.
+
 With `kn.record_cost.v3`, inspect `ring_publication` for each phase.
 It gives six stage distributions and the two [publication spans](ARCHITECTURE.md#event-ring-publication).
 The `evict` trial has 12 insertions into four slots. Its last eight
@@ -2185,8 +2195,11 @@ hashes to check the whole series. The [counting rules](ARCHITECTURE.md#registere
 cover results missing from the individual recordings and runs without
 a writer wait.
 
-Current main writes `kn.idle_load_test.v9` and reports
-`kn.idle_load_analysis.v9`. Read `ring_publication.normal` and
+Current main writes `kn.idle_load_test.v10` and reports
+`kn.idle_load_analysis.v10`. In both the report and each observed
+campaign slot, `first_budget_check.normal` and
+`first_budget_check.shutdown` show the [first check intervals](#measure-event-recording).
+Earlier receipts omit them. Read `ring_publication.normal` and
 `ring_publication.shutdown` in the report or the campaign slot
 for the [event ring timings](#measure-event-recording). The mixed
 trial has enough space for every event.

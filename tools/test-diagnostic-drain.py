@@ -24,6 +24,54 @@ def reject(oracle, check, label):
         raise AssertionError(f"accepted {label}")
 
 
+def first_check_controls(oracle):
+    # An exhausted first check followed by a full batch. Neither case
+    # samples an exit clock after a successful pop.
+    first = dict(drain_start_us="0", prepared_us="2", first_check_us="5", first_check_ms="10",
+                 drain_end_us="11", exit_check_ms="10", exit_reason="budget", removals=[],
+                 budget_ms="10", final=False, shutdown=False)
+    rows = [dict(pop_number=str(i + 1), depth_before_pop=str(512 - i), removed_us="14",
+                 record_begin_us="14", record_end_us="14") for i in range(512)]
+    full = dict(first, drain_start_us="13", prepared_us="14", first_check_us="14", first_check_ms="9",
+                drain_end_us="15", exit_check_ms=None, exit_reason="limit", removals=rows)
+    empty = dict(drain_calls="0", events_popped="0", relief_crossings="0", final_calls="0", peak_batch="0",
+                 record_elapsed_us="0", invalid_timelines="0", empty_exits="0", budget_exits="0", limit_exits="0",
+                 first_budget_exits="0", to_first_check=histogram([]), record_cost=dict(schema="kn.record_cost.v3"),
+                 **{key: histogram([]) for key in M["BATCH_INTERVALS"]})
+    totals = dict(empty, drain_calls="2", events_popped="512", relief_crossings="1", peak_batch="512",
+                  first_budget_exits="1", budget_exits="1", limit_exits="1", to_first_check=histogram([3, 0]),
+                  between_drains=histogram([2]), drain_setup=histogram([2, 1]), to_first_pop=histogram([1]),
+                  record_calls=histogram([0, 0]), drain_elapsed=histogram([11, 2]))
+    summary = dict(schema="kn.diagnostic_drain.v2", collection_id="1", clock_domain="collector_steady_us",
+                   percentiles="log2_bucket_upper_bounds", normal=totals, shutdown=empty)
+    trial = dict(name="owned", drain_batches=[first, full], drain_summary=summary)
+
+    def read():
+        return M["drains"](oracle, trial, "1", False, record_fixture=True)
+
+    runs, pops = read()
+    oracle.check(len(pops) == 512 and [r["to_first_check"] for r in runs] == [3, 0],
+                 "zero-pop first check and count-limit check have separate outcomes")
+    for row, key, value in ((first, "first_check_us", "1"), (first, "first_check_us", "12"),
+                            (first, "first_check_ms", "11"), (full, "first_check_ms", "10"),
+                            (full, "first_check_us", "15"), (totals, "first_budget_exits", "0"),
+                            (totals, "to_first_check", histogram([0, 0]))):
+        saved, row[key] = row[key], value
+        reject(oracle, read, "inconsistent " + key)
+        row[key] = saved
+    summary["schema"] = "kn.diagnostic_drain.v1"
+    reject(oracle, read, "first check mislabeled as v1")
+    for row in (first, full):
+        del row["first_check_us"], row["first_check_ms"]
+    reject(oracle, read, "first check summary mislabeled as v1")
+    for group in (totals, empty):
+        del group["first_budget_exits"], group["to_first_check"]
+    runs, pops = read()
+    oracle.check(len(pops) == 512 and all("to_first_check" not in r for r in runs), "v1 has no first check")
+    summary["schema"] = "kn.diagnostic_drain.v2"
+    reject(oracle, read, "v2 without any check samples")
+
+
 def wait_controls(oracle):
     # Two batches, a gap, one refill, and several ties. The first
     # removal is at the writer tick, but ordered after the depth read.
@@ -185,7 +233,21 @@ def native(oracle, path):
     consumer = resumed["io"][192]["reporting"]["consumer_wait"]
     shutdown = stopped["drain_summary"]["shutdown"]
     stopped_pop = stopped["drain_batches"][1]
+    first_checks = ()
+    if resumed["drain_summary"]["schema"] == "kn.diagnostic_drain.v2":
+        stats = resumed["drain_summary"]["normal"]
+        oracle.check(held[0]["first_check_ms"] == held[0]["exit_check_ms"] and
+                     int(stats["first_budget_exits"]) >= 1, "controlled zero allowance spent on entry")
+        first_checks = (
+            (held[0], "first_check_ms", str(int(held[0]["exit_check_ms"]) + 1)),
+            (held[0], "first_check_us", str(int(held[0]["drain_end_us"]) + 1)),
+            (held[0], "first_check_ms", True), (held[0], "first_check_us", None),
+            (stats, "first_budget_exits", "0"), (stats["to_first_check"], "samples", "0"),
+            (stopped_pop, "first_check_ms", stopped_pop["budget_ms"]),
+            (resumed["drain_summary"], "schema", "kn.diagnostic_drain.v1"),
+        )
     for obj, key, value in (
+        *first_checks,
         (resumed, "drain_batches", held[1:]), (draining, "drain_summary", None),
         (resumed["drain_summary"], "collection_id", "0"), (resumed["drain_summary"], "clock_domain", "unrelated"),
         (held[0], "exit_reason", "empty"), (held[0], "budget_ms", "10"),
@@ -218,6 +280,7 @@ def main():
     parser.add_argument("--input", type=Path, action="append", default=[], help="page-reporting or publication-load recording")
     args = parser.parse_args()
     oracle = Oracle()
+    first_check_controls(oracle)
     wait_controls(oracle)
     depth_controls(oracle)
     interval_controls(oracle)

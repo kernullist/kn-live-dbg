@@ -408,6 +408,42 @@ inline bool KmonPublicationSchedulingSelfTest()
             mcpjson::ValidateDocument(gaps.Json()), "missing, spurious and reversed clocks contribute no gap costs");
     }
     {
+        struct Entry
+        {
+            unsigned Value;
+            explicit Entry(unsigned value) : Value(value) {}
+            Entry(Entry&& other) : Value(other.Value)
+            {
+                if (Value == 99) { throw Value; }
+            }
+        };
+        KmonWorkQueue<Entry> queue(3);
+        const auto append = [&](unsigned last, size_t limit, auto observe)
+        {
+            std::vector<Entry> items;
+            items.reserve(2);
+            items.emplace_back(2);
+            items.emplace_back(last);
+            return queue.TryPushBatchObserved(std::move(items), limit, observe);
+        };
+        unsigned observedBatches = 0;
+        size_t priorDepth = 0;
+        const auto observe = [&](size_t depth) noexcept { ++observedBatches; priorDepth = depth; };
+        check(queue.Push(Entry(1)) && !append(3, 2, observe) &&
+            queue.TryPushBatchObserved({}, 3, observe) && !observedBatches &&
+            queue.Size() == 1 && queue.Peak() == 1 && !queue.Loss(), "refusal and empty batch are silent");
+        bool threw = false;
+        try { append(99, 3, observe); }
+        catch (unsigned value) { threw = value == 99; }
+        check(threw && !observedBatches && queue.Size() == 1 && queue.Peak() == 1 && !queue.Loss(),
+            "failed second move rolls back queue depth without an observation");
+        const bool committed = append(3, 3, observe);
+        const auto result = queue.Drain(3);
+        check(committed && observedBatches == 1 && priorDepth == 1 && result.size() == 3 &&
+            result[0].Value == 1 && result[1].Value == 2 && result[2].Value == 3 &&
+            queue.Peak() == 3 && !queue.Loss(), "retry commits once and preserves earlier FIFO entries");
+    }
+    {
         // The hook fires with the mutex held, so the producer cannot pass
         // the threshold until the consumer has entered its actual wait.
         using Millis = std::chrono::milliseconds;
@@ -493,7 +529,7 @@ inline bool KmonPublicationSchedulingSelfTest()
             waitStats.Total.Samples == 2, "only resolved producer waits get a latency, independent of file outcome");
 
         KmonDiagnosticBatch exampleDrain;
-        exampleDrain.Start = 0; exampleDrain.Prepared = 1; exampleDrain.End = 17;
+        exampleDrain.Start = 0; exampleDrain.Prepared = 1; exampleDrain.FirstCheckUs = 2; exampleDrain.End = 17;
         exampleDrain.CheckedMs = 1; exampleDrain.BudgetMs = 2;
         exampleDrain.Add({1, 2, 3, 7, 385}, true);
         exampleDrain.Add({2, 9, 11, 16, 384}, true);
@@ -504,11 +540,24 @@ inline bool KmonPublicationSchedulingSelfTest()
             drainStats.RecordUs == 9 && drainStats.Duration.MaximumMs == 17 && drainStats.Empty == 1 &&
             exampleDrain.Trace.size() == 2, "separate setup, first pop, recording, and consumer elapsed clocks");
         KmonDiagnosticBatch noBudget;
-        noBudget.Start = noBudget.Prepared = noBudget.End = 22;
+        noBudget.Start = noBudget.Prepared = noBudget.FirstCheckUs = noBudget.End = 22;
         noBudget.Reason = KmonDiagnosticBatch::Exit::Budget; noBudget.CheckedMs = 0;
         drainStats.Record(noBudget, exampleDrain.End);
         check(drainStats.Budget == 1 && drainStats.Gap.MaximumMs == 5 && drainStats.ToFirstPop.Samples == 1 &&
             !drainStats.Invalid && drainStats.Duration.Samples == 2, "zero budget has no first pop");
+        check(drainStats.FirstBudget == 1 && drainStats.ToFirstCheck.Samples == 2 &&
+            drainStats.ToFirstCheck.MaximumMs == 1, "only zero-pop budget exits spent the first check");
+        auto late = exampleDrain;
+        late.FirstCheckUs = 3;
+        check(!late.Ordered({}), "cannot remove a record before the first check");
+        late = exampleDrain;
+        late.FirstCheckMs = late.BudgetMs;
+        check(!late.Ordered({}), "cannot pop with the first budget exhausted");
+        late.BudgetMs = 3;
+        check(!late.Ordered({}), "first check cannot follow a later uptime check");
+        late = noBudget;
+        late.FirstCheckMs = 1;
+        check(!late.Ordered({}), "no-pop exit must carry the same elapsed check");
         drainStats.Record(noBudget, 23);
         noBudget.Reason = KmonDiagnosticBatch::Exit::Limit;
         drainStats.Record(noBudget, 20);

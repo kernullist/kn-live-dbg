@@ -23,7 +23,8 @@ METRICS = ("poll_gap_us", "page_to_read_us", "writer_wait_us", "shutdown_pops")
 MAX_BYTES = 16 * 1024 * 1024
 MAX_ATTEMPTS = 32
 TIMEOUT = 300
-VERSIONS = {v: f"kn.idle_load_plan.v{v - 3}" for v in range(4, 10)}
+VERSIONS = {v: f"kn.idle_load_plan.v{v - 3}" for v in range(4, 11)}
+ANALYSIS_VERSIONS = {f"kn.idle_load_analysis.v{v}": v for v in VERSIONS}
 OUTCOMES = ("recorded", "binary_mismatch", "unavailable", "timed_out", "failed", "invalid_size")
 
 
@@ -85,7 +86,7 @@ def validate_plan(plan):
     return plan
 
 
-def create(directory, exe, attempts, limits, version=9):
+def create(directory, exe, attempts, limits, version=10):
     check(type(version) is int and version in VERSIONS, "unsupported receipt version")
     plan = validate_plan(dict(schema=VERSIONS[version], campaign_id=uuid.uuid4().hex,
                               binary_sha256=binary(exe), controller=controller(), command=COMMAND,
@@ -216,8 +217,7 @@ def measurements(load, trial, report):
         check(u(trace["wave"]) == timing["wave"] == image["wave"], "wave mismatch")
         waves.append(dict(wave=image["wave"], content_ready_phase=phase_at(ready, spans),
                           ready_to_read_us=timing["ready_to_read_us"], page_to_read_us=image["page_to_read_us"]))
-        if report.get("schema") in ("kn.idle_load_analysis.v5", "kn.idle_load_analysis.v6",
-                                    "kn.idle_load_analysis.v7", "kn.idle_load_analysis.v8", "kn.idle_load_analysis.v9"):
+        if ANALYSIS_VERSIONS.get(report.get("schema"), 0) >= 5:
             intervals = image["admission_intervals_us"]
             check(sum(intervals.values()) == image["page_to_read_us"] and
                   intervals["ready_to_first_read_us"] == timing["ready_to_read_us"] and
@@ -241,11 +241,14 @@ def replay(load, raw, plan):
     detail = {}
     if "shutdown_timing" in report:
         detail["shutdown_timing"] = report["shutdown_timing"]
-    if report["schema"] == "kn.idle_load_analysis.v9":
+    version = ANALYSIS_VERSIONS[report["schema"]]
+    if version >= 10:
+        detail["first_budget_check"] = report["first_budget_check"]
+    if version >= 9:
         detail["ring_publication"] = report["ring_publication"]
-    if report["schema"] in ("kn.idle_load_analysis.v8", "kn.idle_load_analysis.v9"):
+    if version >= 8:
         detail["queue_refill"] = report["idle_timing"]["queue_refill"]
-    if report["schema"] in ("kn.idle_load_analysis.v7", "kn.idle_load_analysis.v8", "kn.idle_load_analysis.v9"):
+    if version >= 7:
         detail["backlog_retry"] = report["idle_timing"]["backlog_retry"]
     return sha(canonical), values, waves, detail
 
@@ -337,8 +340,8 @@ def main():
             command.add_argument("--exe", type=Path, required=True, help="trusted local KnLiveDbg executable")
         if name == "create":
             command.add_argument("--attempts", type=int, required=True, help="1 to 32 sequential runs")
-            command.add_argument("--receipt-version", type=int, choices=tuple(VERSIONS), default=9,
-                                 help="native recording version, 9 by default or 4 to 8 for earlier builds")
+            command.add_argument("--receipt-version", type=int, choices=tuple(VERSIONS), default=10,
+                                 help="native recording version, 10 by default or 4 to 9 for earlier builds")
             for key in METRICS:
                 command.add_argument("--max-" + key.replace("_", "-"), type=int, required=True)
         else:

@@ -407,8 +407,9 @@ bool KmonImageReadIntegrationSelfTest()
             if (mode == 0)
             {
                 bool budgetReported = false;
-                for (const auto& event : denied.PipelineEvents.Drain(8))
+                for (const auto& queued : denied.PipelineEvents.Drain(8))
                 {
+                    const auto& event = *queued;
                     const auto failure = event.Evidence.find(L"failure");
                     budgetReported |= event.Kind == L"coverage.image_sweep_manifest" && failure != event.Evidence.end() &&
                         failure->second == L"invalid_manifest_or_session_byte_budget";
@@ -816,8 +817,9 @@ bool KmonImageReadIntegrationSelfTest()
             if (mode == 1)
             {
                 bool reported = false;
-                for (const auto& event : rejected.PipelineEvents.Drain(8))
+                for (const auto& queued : rejected.PipelineEvents.Drain(8))
                 {
+                    const auto& event = *queued;
                     const auto reason = event.Evidence.find(L"failure");
                     const auto admission = event.Evidence.find(L"store_admission_failure");
                     reported |= event.Kind == L"coverage.image_reads" && reason != event.Evidence.end() &&
@@ -1315,7 +1317,7 @@ bool KmonImagePreparationIntegrationSelfTest(std::wstring* diagnostics)
         auto& live = *liveOwner;
         auto& waiting = issue(live, 190);
         KmonEvent marker; marker.Kind = L"coverage.owned_handoff_control";
-        check(live.PipelineEvents.Push(std::move(marker)), "worker-diagnostic-marker");
+        check(live.QueueDiagnostic(std::move(marker)), "worker-diagnostic-marker");
         const auto readsBefore = local.Calls.size();
         live.Worker = std::thread(&KernelMonitor::WorkerLoop, &live);
         check(wait([&] { return live.AnalysisIdle->Read().Completed != 0; }), "observe-worker-cycle");
@@ -1407,7 +1409,7 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
             run.Worker = std::thread([&run] { run.WaitForAnalysis(10000, true); });
             wait([&] { return run.AnalysisIdle->Read().Waiting; }, "consumer-waiting");
             KmonEvent marker; marker.Kind = L"coverage.owned_idle_control";
-            require(run.PipelineEvents.Push(std::move(marker)), "owned-marker");
+            require(run.QueueDiagnostic(std::move(marker)), "owned-marker");
             require(run.ImageReferences->Submit(request()).Id != 0, "metadata-admission");
             wait([&]
             {
@@ -1462,7 +1464,7 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
             for (size_t i = 0; i < KmonDiagnosticThrottle; ++i)
             {
                 KmonEvent event; event.Kind = L"coverage.owned_pressure";
-                require(run.PipelineEvents.Push(std::move(event)), "fill-to-throttle");
+                require(run.QueueDiagnostic(std::move(event)), "fill-to-throttle");
             }
             std::atomic<bool> returned{false};
             bool saved = false;
@@ -1518,11 +1520,11 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
             for (size_t i = 1; i < threshold; ++i)
             {
                 KmonEvent event; event.Kind = L"coverage.owned_backlog";
-                require(run.PipelineEvents.Push(std::move(event)), "fill-below-retry");
+                require(run.QueueDiagnostic(std::move(event)), "fill-below-retry");
             }
             run.DrainPipelineEvents(false, 0, false);
             require(run.DiagnosticBudgetSpent && !run.TakeDiagnosticRetry(run.PipelineEvents.Size()) &&
-                run.PipelineEvents.Push(KmonEvent{}) && !run.TakeDiagnosticRetry(run.PipelineEvents.Size()),
+                run.QueueDiagnostic(KmonEvent{}) && !run.TakeDiagnosticRetry(run.PipelineEvents.Size()),
                 "no-retry-below-half-or-on-later-refill");
             run.DrainPipelineEvents(false, 0, false);
             run.WaitForAnalysis(0, false);
@@ -1609,6 +1611,54 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
             run.ResetPipeline();
             require(!run.AnalysisIdle->Read().FillTurns && !run.AnalysisIdle->Read().FillWindows &&
                 !run.AnalysisIdle->Read().Blocking.FillWakes, "clear-fill-on-reset");
+        }
+
+        // The layout producer commits the source and its leads together.
+        // No intermediate 255 -> 256 insertion is visible to the worker.
+        {
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            run.NextPipelineStatusMs = run.NextImageSweepMs = UINT64_MAX;
+            constexpr size_t initial = KernelMonitor::DiagnosticRetryDepth - 2;
+            for (size_t i = 0; i < initial; ++i)
+            {
+                KmonEvent event; event.Kind = L"coverage.owned_fill";
+                require(run.QueueDiagnostic(std::move(event)), "fill-below-layout");
+            }
+            ProcessLayoutNotice notice;
+            notice.Identity = identity;
+            notice.Status = L"complete";
+            notice.Cycle = 1;
+            notice.ChangedRanges = notice.CandidateRanges = 16;
+            notice.Changes.resize(16);
+            for (auto& change : notice.Changes) { change.Flags = process_layout::BecameExecutable; }
+            const auto finish = [&]
+            {
+                run.AnalysisIdle->RequestStop();
+                if (run.Worker.joinable()) { run.Worker.join(); }
+            };
+            try
+            {
+                run.Worker = std::thread([&run] { run.WaitForAnalysis(10000, true); });
+                wait([&] { return run.AnalysisIdle->Read().Waiting; }, "waiting-before-layout");
+                require(!run.AnalysisIdle->Read().Turns && run.QueueLayoutNotice(notice), "layout-admission");
+                wait([&]
+                {
+                    const auto s = run.AnalysisIdle->Read();
+                    return s.Service.Samples == 1 && s.Waiting;
+                }, "layout-serviced-before-stop");
+                finish();
+            }
+            catch (...) { finish(); throw; }
+            const auto s = run.AnalysisIdle->Read();
+            require(s.FillWindows == 1 && s.FillTurns == 1 && s.Blocking.FillWakes == 1 &&
+                s.Turns == 1 && s.Interrupted == 1 && !s.Claims && !s.BacklogWindows && !s.Faults &&
+                !run.PipelineEvents.Loss() && run.PipelineEvents.Peak() == initial + 17 &&
+                run.DiagnosticCursor.Pops && run.PipelineEvents.Size() + run.DiagnosticCursor.Pops == initial + 17,
+                "one-turn-on-layout-batch-crossing");
+            run.ResetPipeline();
+            require(!run.AnalysisIdle->Read().FillTurns && !run.PipelineEvents.Size() &&
+                !run.DiagnosticCursor.Pops, "clear-layout-on-reset");
         }
 
         // Exercise both orders of registration and post, including an
@@ -1698,13 +1748,13 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
             const auto owner = std::make_unique<KernelMonitor>();
             auto& run = *owner;
             for (size_t i = 0; i < KmonDiagnosticThrottle; ++i)
-            { require(run.PipelineEvents.Push(KmonEvent{}), "fill-stale"); }
+            { require(run.QueueDiagnostic(KmonEvent{}), "fill-stale"); }
             const KmonAnalysisIdle::Notice old{KmonAnalysisIdle::Pressure, 0, ObservationPublicationNowUs()};
             require(run.CheckAnalysisIdle(old).Page, "current-pressure");
-            KmonEvent item;
+            std::shared_ptr<KmonEvent> item;
             require(run.PipelineEvents.PopObserved(&item, [&](size_t depth) noexcept
                 { run.DiagnosticCursor.Removed(depth, ObservationPublicationNowUs()); }) &&
-                run.PipelineEvents.Push(KmonEvent{}) && !run.CheckAnalysisIdle(old).Page,
+                run.QueueDiagnostic(KmonEvent{}) && !run.CheckAnalysisIdle(old).Page,
                 "refill-does-not-authorize-old-notice");
         }
 
@@ -2930,6 +2980,7 @@ static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const 
         const auto reason = batch.Reason == KmonDiagnosticBatch::Exit::Limit ? L"limit" :
             batch.Reason == KmonDiagnosticBatch::Exit::Budget ? L"budget" : L"empty";
         out += L"{\"drain_start_us\":" + number(batch.Start) + L",\"prepared_us\":" + number(batch.Prepared) +
+            L",\"first_check_us\":" + number(batch.FirstCheckUs) + L",\"first_check_ms\":" + number(batch.FirstCheckMs) +
             L",\"drain_end_us\":" + number(batch.End) + L",\"budget_ms\":" + number(batch.BudgetMs) +
             L",\"drain_tail\":" + batch.Tail.Json(batch.Entry) +
             L",\"exit_check_ms\":" + (batch.CheckedMs ? number(*batch.CheckedMs) : L"null") +
@@ -3080,6 +3131,7 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                 }
             }
             KmonDiagnosticTrace trace;
+            std::weak_ptr<const KmonEvent> latest;
             const auto close = [&]
             {
                 run.Active.store(false);
@@ -3110,8 +3162,10 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                     for (wchar_t c = 0; c < 32; ++c) { controls.push_back(c); }
                     event.Evidence[L"all\"controls"] = std::move(controls);
                     event.Evidence[L"payload"] = std::wstring(2048, L'x') + L"{\"nested\":\"value\"}";
-                    require(run.PipelineEvents.Push(std::move(event)), "record-admission");
+                    require(run.QueueDiagnostic(std::move(event)), "record-admission");
                 }
+                run.PipelineEvents.Inspect([&](const auto& queued) { latest = queued; });
+                require(!latest.expired(), "pending-owner");
                 const auto deadline = GetTickCount64() + 90000;
                 while (run.PipelineEvents.Size())
                 {
@@ -3130,6 +3184,8 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                 run.EventsDropped.load() == first && run.Ring.size() == kept - first &&
                 run.EventsLogged.load() == written && run.LogRotations.load() == rotations &&
                 run.LogHandle == INVALID_HANDLE_VALUE, "record-counts");
+            require(filtered ? latest.expired() : !run.Ring.empty() && latest.lock() == run.Ring.back(),
+                "filtered-owner-released-or-same-owner-published");
             require(printed.size() == (name == L"display" ? count : 0) &&
                 run.ThrottleSuppressed.load() == (name == L"throttled" ? count : 0), "record-print");
             for (const auto& batch : trace)
@@ -3928,7 +3984,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
-        idleLoad ? L"\"schema\":\"kn.idle_load_test.v9\",\"mode\":" + mcpjson::Quote(imageMode) :
+        idleLoad ? L"\"schema\":\"kn.idle_load_test.v10\",\"mode\":" + mcpjson::Quote(imageMode) :
         preparationLoad ? L"\"schema\":\"kn.preparation_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         analysisLoad ? L"\"schema\":\"kn.analysis_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         L"\"schema\":\"kn.image_drain_test.v1\",\"mode\":" + mcpjson::Quote(imageMode);

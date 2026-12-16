@@ -815,6 +815,30 @@ def native(oracle, path):
                     (c["writer_check"], "crossings", "5000"), (c["writer_check"], "depth", "513"),
                     (c["writer_check"], "raised_us", "0"), (c["writer_check"], "checked_us", "0")])
     version = int(data["schema"].split(".v")[-1])
+    oracle.check(("first_budget_check" in report) == (version >= 10), "versioned first budget checks")
+    if version >= 10:
+        for phase in ("normal", "shutdown"):
+            group = [b for b in t["drain_batches"] if b["shutdown"] == (phase == "shutdown")]
+            before = [int(b["first_check_us"]) - int(b["prepared_us"]) for b in group]
+            removed = [int(b["removals"][0]["removed_us"]) - int(b["first_check_us"])
+                       for b in group if b["removals"]]
+            spent = [int(b["drain_end_us"]) - int(b["first_check_us"]) for b in group
+                     if int(b["first_check_ms"]) >= int(b["budget_ms"])]
+            oracle.check(report["first_budget_check"][phase] == dict(
+                calls=len(group), nonempty=len(removed), first_budget_exits=len(spent),
+                from_prepared=M["dist"](before), to_first_pop=M["dist"](removed),
+                budget_to_return=M["dist"](spent)), "first decision and outcomes by phase")
+        selected = next(b for b in t["drain_batches"] if b["removals"])
+        mutations(oracle, lambda: M["analyze"](data), [
+            (data, "schema", "kn.idle_load_test.v9"),
+            (t["drain_summary"], "schema", "kn.diagnostic_drain.v1"),
+            (selected, "first_check_ms", selected["budget_ms"]),
+            (selected, "first_check_us", str(int(selected["removals"][0]["removed_us"]) + 1)),
+            (t["drain_summary"]["normal"]["to_first_check"], "samples", "0"),
+            (t["drain_summary"]["shutdown"], "first_budget_exits", "1")])
+        original = selected.pop("first_check_ms")
+        reject(oracle, lambda: M["analyze"](data), "missing first uptime check")
+        selected["first_check_ms"] = original
     oracle.check(("ring_publication" in report) == (version >= 9), "versioned publication timing")
     if version >= 9:
         for phase in ("normal", "shutdown"):

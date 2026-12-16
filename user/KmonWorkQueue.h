@@ -114,10 +114,30 @@ public:
     // All-or-none admission for a retained source record and its related leads.
     bool TryPushBatch(std::vector<T> items, size_t admissionLimit)
     {
+        return TryPushBatchObserved(std::move(items), admissionLimit, [](size_t) noexcept {});
+    }
+
+    // One observation per committed, nonempty batch. Rolled-back entries
+    // must not affect the peak or signal a depth that never became visible.
+    template<typename Observer>
+    bool TryPushBatchObserved(std::vector<T> items, size_t admissionLimit, Observer observe)
+    {
+        static_assert(noexcept(observe(size_t{})), "a completed batch cannot be rolled back");
         std::lock_guard<std::mutex> lock(Mutex);
         const size_t limit = (std::min)(Capacity, admissionLimit);
-        if (Items.size() > limit || items.size() > limit - Items.size()) { return false; }
-        for (auto& item : items) { Items.push_back(std::move(item)); }
+        const size_t prior = Items.size();
+        if (prior > limit || items.size() > limit - prior) { return false; }
+        if (items.empty()) { return true; }
+        try
+        {
+            for (auto& item : items) { Items.push_back(std::move(item)); }
+        }
+        catch (...)
+        {
+            while (Items.size() > prior) { Items.pop_back(); }
+            throw;
+        }
+        observe(prior);
         HighWater = (std::max)(HighWater, Items.size());
         if (Waiters) { DepthChanged.notify_all(); }
         return true;

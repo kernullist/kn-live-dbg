@@ -21449,7 +21449,12 @@ bool KmonCompareEventFormat(const KmonEvent& event, bool currentFirst, uint64_t*
     return !original.empty() && original == *line;
 }
 
-void KernelMonitor::RecordEvent(KmonEvent&& event, KmonRecordCost* cost)
+void KernelMonitor::RecordEvent(KmonEvent&& event)
+{
+    RecordEventImpl(event, {}, nullptr);
+}
+
+void KernelMonitor::RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent> pending, KmonRecordCost* cost)
 {
     if (event.Timestamp == 0)
     {
@@ -21532,9 +21537,9 @@ void KernelMonitor::RecordEvent(KmonEvent&& event, KmonRecordCost* cost)
     }
 
     if (cost) { cost->Mark(Cost::Filter); }
-    // Build the only mutable owner before taking the lock. Keep a
-    // read-only pin through logging and display even if the ring wraps.
-    auto pending = std::make_shared<KmonEvent>(std::move(event));
+    // Direct calls allocate only after filtering. Diagnostics arrive
+    // with their owner ready. Keep a read-only pin through logging and display.
+    if (!pending) { pending = std::make_shared<KmonEvent>(std::move(event)); }
     StoredEvent stored, retired;
     if (cost) { cost->Mark(Cost::RingPrepare); }
     {

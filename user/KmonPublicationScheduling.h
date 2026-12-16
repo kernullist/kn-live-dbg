@@ -360,7 +360,7 @@ public:
     std::wstring DrainJson(uint64_t collection) const
     {
         std::lock_guard<std::mutex> lock(Mutex);
-        return L"{\"schema\":\"kn.diagnostic_drain.v1\",\"collection_id\":" + mcpjson::Quote(std::to_wstring(collection)) +
+        return L"{\"schema\":\"kn.diagnostic_drain.v2\",\"collection_id\":" + mcpjson::Quote(std::to_wstring(collection)) +
             L",\"clock_domain\":\"collector_steady_us\",\"percentiles\":\"log2_bucket_upper_bounds\","
             L"\"normal\":" + State->Drains[0].Json() + L",\"shutdown\":" + State->Drains[1].Json() + L"}";
     }

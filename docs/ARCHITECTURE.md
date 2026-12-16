@@ -8095,7 +8095,11 @@ A new ordinary turn and a session reset both clear the previous
 budget observation.
 
 If the queue starts below 256, the consumer can instead react to a
-new insertion that takes it from 255 to 256. The insertion records
+successful insertion that brings it to 256 or more. A layout notice
+and up to 16 leads enter as one batch. A batch can take the queue
+from 254 to 271 without an observable intermediate depth. The queue
+rolls back an incomplete append, preserving FIFO order and the previous
+peak. Only a committed nonempty insertion records
 the cumulative pop count and a steady timestamp under the queue lock.
 The producer releases that lock before posting to the idle waiter.
 A rejected insertion never posts. A delayed producer cannot overwrite
@@ -9227,7 +9231,7 @@ does not tell us when the consumer first made room, or whether another
 producer used that room before the writer ran again.
 
 `coverage.pipeline` carries a `diagnostic_drain_json` summary
-(`kn.diagnostic_drain.v1`). Each call starts before applying image
+(`kn.diagnostic_drain.v2`). Each call starts before applying image
 reference results and optionally draining captured regions. Setup ends
 before the event loop. The interval ends just before updating the counters
 and producing any periodic coverage event. The time between calls includes
@@ -9242,6 +9246,23 @@ empty queue. Even a zero-budget call counts. Only calls that remove at
 least one event contribute a first-pop latency. `record_calls` measures
 the sum of the individual `RecordEvent` spans in each call. The elapsed
 histograms use collector microseconds and logarithmic bucket bounds.
+
+### First diagnostic budget check
+
+After setup, the consumer reads elapsed uptime in milliseconds and
+immediately samples the collector clock. It does this before creating
+a destination for the first queue removal. The private trace records
+`first_check_ms` and `first_check_us` in those respective domains.
+Every call contributes to `to_first_check` from setup completion to
+that collector sample. `first_budget_exits` counts calls that exhausted
+their allowance on the first check, including zero-budget probes.
+
+If the consumer removes nothing, the first and exit uptime samples
+must be identical, including for an empty queue. Any removal requires
+a first check strictly below the allowance, even at the 512-item limit.
+Wall time can include scheduling delays between the two samples.
+It cannot identify when the thread ran. The reader still accepts v1
+recordings without inventing missing observations.
 
 A final call or a call entered after a global or writer stop belongs to
 the shutdown group. These are consumer phases. They need not match the
@@ -9288,7 +9309,7 @@ include counts and the unobserved portions of the workload.
 
 The queue consumer times each call to `RecordEvent` with the same
 `collector_steady_us` clock as the drain. Each normal and shutdown group
-in `kn.diagnostic_drain.v1` adds a bounded `record_cost` summary
+in `kn.diagnostic_drain.v2` adds a bounded `record_cost` summary
 (`kn.record_cost.v3`). Other callers of `RecordEvent` do not contribute.
 Only the private [self-tests](COMMAND_REFERENCE.md#measure-event-recording)
 retain individual stage endpoints.
@@ -9304,7 +9325,7 @@ a separate count and contribute no stage duration.
 | `prepare` | Identity, evidence, display policy and watch bookkeeping |
 | `state_lock`, `state_copy`, `watch_lock`, `watch_copy` | Construct options, acquire the state lock, read capacity, acquire the watch lock, copy live lists and release both locks |
 | `filter` | Watch matching and any matched-event bookkeeping before the ring |
-| `ring_prepare` | Allocate an owner and move the event into it |
+| `ring_prepare` | Prepare the existing owner for publication after filtering. With drain v1 this included allocating and moving the event |
 | `ring_lock`, `ring_publish` | Acquire the ring lock, then assign the sequence and append a read-only reference |
 | `ring_detach` | Remove the oldest reference if over capacity |
 | `ring_unlock`, `ring_retire` | Release the lock, then release the displaced reference if present |
@@ -9355,8 +9376,11 @@ closed files checks visible contents without promising crash durability.
 
 ### Event ring publication
 
-A matched event moves into a single owner before the writer takes
-the ring lock. Under the lock the writer uses the supplied sequence
+Diagnostic producers allocate an event owner before taking the queue
+lock, including for events that may later be filtered or refused.
+A successful pop transfers the same owner to the consumer. Filtering
+releases it outside the queue lock. Direct callers still allocate
+only after matching. Under the ring lock the writer uses the supplied sequence
 or assigns the next one. It converts the owner to a read-only
 reference and appends it. Only a successful append advances an
 automatically assigned sequence. The ring then detaches the oldest

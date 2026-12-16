@@ -176,6 +176,8 @@ struct KmonDiagnosticBatch
     enum class Exit { Empty, Budget, Limit };
     Exit Reason = Exit::Empty;
     uint64_t Start = 0, Prepared = 0, End = 0, BudgetMs = 0;
+    // Wall timestamp immediately after the first uptime budget sample.
+    uint64_t FirstCheckUs = 0, FirstCheckMs = 0;
     uint64_t Count = 0, CrossingCount = 0, RecordUs = 0;
     bool Shutdown = false, Final = false, Invalid = false;
     std::optional<uint64_t> FirstPop, LastEnd, CheckedMs;
@@ -197,8 +199,13 @@ struct KmonDiagnosticBatch
 
     bool Ordered(std::optional<uint64_t> previous) const noexcept
     {
-        return !Invalid && (!previous || *previous <= Start) && Start <= Prepared && Prepared <= End &&
-            LastEnd.value_or(Prepared) <= End && RecordUs <= End - Prepared &&
+        return !Invalid && (!previous || *previous <= Start) && Start <= Prepared &&
+            Prepared <= FirstCheckUs && FirstCheckUs <= FirstPop.value_or(End) &&
+            FirstPop.has_value() == (Count != 0) && LastEnd.has_value() == (Count != 0) &&
+            FirstPop.value_or(End) <= LastEnd.value_or(End) && LastEnd.value_or(End) <= End &&
+            RecordUs <= End - FirstCheckUs &&
+            (Count ? FirstCheckMs < BudgetMs && (!CheckedMs || FirstCheckMs <= *CheckedMs)
+                   : CheckedMs && FirstCheckMs == *CheckedMs) &&
             Count <= KmonDiagnosticCapacity && (Count == KmonDiagnosticCapacity) == (Reason == Exit::Limit) &&
             (Reason == Exit::Limit ? !CheckedMs : CheckedMs && (*CheckedMs >= BudgetMs) == (Reason == Exit::Budget)) &&
             (!Final || Shutdown);
@@ -211,8 +218,8 @@ using KmonDiagnosticTrace = std::vector<KmonDiagnosticBatch>;
 struct KmonDiagnosticDrainStats
 {
     uint64_t Calls = 0, Events = 0, Crossings = 0, Final = 0, Invalid = 0;
-    uint64_t Empty = 0, Budget = 0, Limit = 0, Peak = 0, RecordUs = 0;
-    KmonLatencyHistogram Gap, Setup, ToFirstPop, Recording, Duration;
+    uint64_t Empty = 0, Budget = 0, FirstBudget = 0, Limit = 0, Peak = 0, RecordUs = 0;
+    KmonLatencyHistogram Gap, Setup, ToFirstCheck, ToFirstPop, Recording, Duration;
     KmonRecordTotals Records;
     KmonDiagnosticGaps Gaps;
 
@@ -234,7 +241,9 @@ struct KmonDiagnosticDrainStats
             Gap.Add(b.Start - *previous);
             Gaps.Add(*previous, tail, b.Entry, b.Start);
         }
+        FirstBudget += !b.Count && b.Reason == KmonDiagnosticBatch::Exit::Budget;
         Setup.Add(b.Prepared - b.Start);
+        ToFirstCheck.Add(b.FirstCheckUs - b.Prepared);
         if (b.FirstPop) { ToFirstPop.Add(*b.FirstPop - b.Start); }
         RecordUs += b.RecordUs;
         Recording.Add(b.RecordUs);
@@ -251,6 +260,7 @@ struct KmonDiagnosticDrainStats
             L",\"budget_exits\":" + n(Budget) + L",\"limit_exits\":" + n(Limit) +
             L",\"peak_batch\":" + n(Peak) + L",\"record_elapsed_us\":" + n(RecordUs) +
             L",\"between_drains\":" + h(Gap) + L",\"drain_setup\":" + h(Setup) +
+            L",\"first_budget_exits\":" + n(FirstBudget) + L",\"to_first_check\":" + h(ToFirstCheck) +
             L",\"to_first_pop\":" + h(ToFirstPop) + L",\"record_calls\":" + h(Recording) +
             L",\"drain_elapsed\":" + h(Duration) + L",\"record_cost\":" + Records.Json() +
             L",\"consumer_gaps\":" + Gaps.Json() + L"}";

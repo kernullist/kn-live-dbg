@@ -430,6 +430,24 @@ private:
     IdleReadiness CheckAnalysisIdle(const KmonAnalysisIdle::Notice& hint);
     bool PageWaitNotices = true; // Changed only by the owned fixture before starting the writer.
     static constexpr size_t DiagnosticRetryDepth = KmonDiagnosticCapacity / 2;
+    // Snapshot the pop generation at the insertion, even if a layout
+    // batch jumps past half capacity. Never enter AnalysisIdle under the queue lock.
+    template<typename Submit>
+    bool AdmitDiagnostics(size_t count, Submit submit)
+    {
+        std::optional<uint64_t> pops;
+        uint64_t inserted = 0;
+        const bool accepted = submit([&](size_t prior) noexcept
+        {
+            if (prior < DiagnosticRetryDepth && count >= DiagnosticRetryDepth - prior)
+            {
+                pops = DiagnosticCursor.Pops;
+                inserted = ObservationPublicationNowUs();
+            }
+        });
+        if (accepted && pops && !StopRequested.load()) { AnalysisIdle->NotifyFill(*pops, inserted); }
+        return accepted;
+    }
     bool QueueDiagnostic(KmonEvent&& event, size_t* before = nullptr);
     // Consumer owned. A later boundary replaces the observation,
     // and an idle turn cannot grant another turn to itself.
@@ -671,7 +689,8 @@ private:
     void EnableLoggingForWatchTargets();
     void PruneStalePromotedWatches();
     bool ResolveKernelImageName(uint32_t pid, std::wstring* name);
-    void RecordEvent(KmonEvent&& event, KmonRecordCost* cost = nullptr);
+    void RecordEvent(KmonEvent&& event);
+    void RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent> pending, KmonRecordCost* cost);
     bool WriteLogLine(const KmonEvent& event, KmonRecordCost* cost = nullptr);
     bool EnqueuePrint(const KmonEvent& event);
     using StoredEvent = std::shared_ptr<const KmonEvent>;
@@ -869,7 +888,9 @@ private:
     KmonWorkQueue<CaptureRequest> ContinuedCaptures{256};
     KmonCaptureTimings CaptureTimings;
     KmonWorkQueue<CapturedPage> CapturedPages{512};
-    KmonWorkQueue<KmonEvent> PipelineEvents{KmonDiagnosticCapacity};
+    // Only the queue owns a pending diagnostic. The consumer moves
+    // its owner into the read-only ring after filtering.
+    KmonWorkQueue<std::shared_ptr<KmonEvent>> PipelineEvents{KmonDiagnosticCapacity};
     KmonDiagnosticCursor DiagnosticCursor;
     KmonDiagnosticTail PreviousDiagnosticTail;
     KmonWorkQueue<ExecutableRegionObservation> CapturedRegions{2048};

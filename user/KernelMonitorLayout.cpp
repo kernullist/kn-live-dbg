@@ -59,7 +59,7 @@ bool KernelMonitor::QueueLayoutNotice(const ProcessLayoutNotice& item)
 {
     // Leave room for capture/results producers; retry the entire source notice.
     if (PipelineEvents.Size() > 367) { return false; }
-    std::vector<KmonEvent> batch;
+    std::vector<std::shared_ptr<KmonEvent>> batch;
     KmonEvent event;
     event.Kind = L"coverage.layout";
     event.Task = item.Status;
@@ -97,7 +97,7 @@ bool KernelMonitor::QueueLayoutNotice(const ProcessLayoutNotice& item)
     event.Evidence[L"delta_truncated"] = item.ChangedRanges > item.Changes.size() ? L"true" : L"false";
     event.Evidence[L"snapshot_semantics"] = L"non_atomic; initial_is_not_clean; unseen_reuse_unknown";
     event.Evidence[L"execution_proven"] = L"false";
-    batch.push_back(std::move(event));
+    batch.push_back(std::make_shared<KmonEvent>(std::move(event)));
     size_t budget = 16;
     for (const auto& change : item.Changes)
     {
@@ -126,9 +126,12 @@ bool KernelMonitor::QueueLayoutNotice(const ProcessLayoutNotice& item)
         lead.Evidence[L"cycle"] = std::to_wstring(item.Cycle);
         lead.Evidence[L"claim"] = L"layout_delta; JIT_and_loader_changes_possible; technique_not_proven";
         lead.Evidence[L"execution_proven"] = L"false";
-        batch.push_back(std::move(lead));
+        batch.push_back(std::make_shared<KmonEvent>(std::move(lead)));
     }
-    return PipelineEvents.TryPushBatch(std::move(batch), 384);
+    return AdmitDiagnostics(batch.size(), [&](auto observe)
+    {
+        return PipelineEvents.TryPushBatchObserved(std::move(batch), 384, observe);
+    });
 }
 
 bool KernelMonitor::QueueLayoutCandidate(ProcessLayoutCandidate candidate)

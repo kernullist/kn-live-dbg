@@ -14025,6 +14025,126 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Diagnostic queue entry on 2026-12-17
+
+### Admission and first removal
+
+The [previous pressure series](#event-ring-publication-on-2026-12-17)
+included a 90.058 ms interval after setup with no removals. The first
+elapsed-time check had already exceeded the allowance. That recording
+did not show how much of the interval preceded the check.
+
+Diagnostic producers now prepare an owner before taking the queue
+lock. A private recording test kept a weak reference to the last
+queued event. A matched event reached the ring with the same owner.
+A filtered event expired. Direct callers retain their previous
+allocation point after filtering.
+
+A separate test waited for the analysis worker to block with 254
+events pending. A layout report and its 16 leads raised the depth to
+271 in a single commit. The worker took one extra turn. Removals plus
+remaining events accounted for all 271, with no drops. A second
+insertion test forced a throw on the second move of a pair. The
+existing queue entry, peak and loss count were unchanged, no
+observation fired and a retry preserved FIFO order. This exercises
+rollback with a controlled throwing type. It does not simulate system
+memory exhaustion.
+
+### Pressure trial
+
+We [registered the same four limits](BENCHMARK_CORPUS.md#register-mixed-load-limits)
+for 16 sequential runs on one AMD64 Windows build 28000 host. The
+x64 Release binary SHA-256 prefixes were `9a4f2f9b445b` for the previous
+series and `ec06a89f7cd8` for this one. The current recording pairs
+`kn.idle_load_test.v10` with `kn.diagnostic_drain.v2`. The fixture used
+synthetic pages and owned files. Display and logging were disabled.
+No driver was loaded.
+
+All 16 runs produced complete observations. Fifteen stayed within
+all four limits. The shutdown depth in run 12 put the series over
+the registered limit. The first three rows use milliseconds. The
+last row counts events. Percentiles use the nearest rank across
+samples. Runs 1, 7 and 8 contributed no writer wait samples.
+
+| Measure | Limit | Samples | Over limit | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1000 | 242 | 0 | 222.820 | 487.662 | 658.944 | 887.335 |
+| Page to first image read | 2000 | 48 | 0 | 636.611 | 1560.206 | 1895.652 | 1895.652 |
+| Writer wait | 250 | 26 | 0 | 39.242 | 149.006 | 185.398 | 185.398 |
+| Events at shutdown | 256 | 16 | 1 | 82 | 264 | 264 | 264 |
+
+Run 12 entered its last idle window with an empty queue. The queue
+reached half capacity 38.972 ms after the notice wait deadline.
+The producer posted 1 µs later. The consumer observed the crossing
+45.835 ms after the post. The wait returned on a fill, but the
+deadline had passed and no extra turn began. The window lasted
+284.842 ms and had 264 arrivals and zero removals. No additional
+events arrived through either join. The final drain removed all 264.
+The interval from the completion poll to final status was 74.565 ms.
+
+Across the series the consumer observed 32 crossings during waits.
+Six started a fill turn and two coincided with a turn for a notice.
+The other 24 windows expired. The six fill turns removed 1,222
+events. This fixture does not run the layout producer. The batch
+crossing was exercised separately.
+
+### Time around the first check
+
+Each series included 33,104 diagnostic records and 16,384 page result
+insertions. Times below are microseconds. A zero duration means that
+both observations shared a clock tick.
+
+| Interval | Samples | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prepared to first pop, previous | 330 | 3 | 8 | 37 | 122 |
+| Prepared to first pop, current | 265 | 1 | 1 | 1 | 2 |
+| Prepared to first check | 298 | 0 | 0 | 1 | 1 |
+| First check to first pop | 265 | 0 | 1 | 1 | 2 |
+| Exhausted first check to drain end | 16 | 0 | 1 | 1 | 1 |
+| Page diagnostic push, previous | 16384 | 1 | 2 | 4 | 942 |
+| Page diagnostic push, current | 16384 | 1 | 2 | 4 | 1432 |
+| Ring preparation, previous | 33104 | 0 | 1 | 4 | 282103 |
+| Ring preparation, current | 33104 | 0 | 0 | 1 | 2751 |
+| Recording call, previous | 33104 | 7 | 48 | 263 | 362276 |
+| Recording call, current | 33104 | 6 | 41 | 197 | 385033 |
+
+Of 282 normal calls, 250 removed events, 16 found an empty queue
+and 16 exhausted their 25 ms allowance at the first check. Of 16
+shutdown calls, 15 removed events and one found the queue empty.
+The [first check](ARCHITECTURE.md#first-diagnostic-budget-check)
+uses elapsed uptime to decide whether to attempt a removal. First
+checks that exhausted the allowance read 31 to 218 ms. The steady
+clock measured 25.088 to 226.222 ms from entry through setup in
+those calls. All 16 setup intervals included picking up a metadata
+result. In 14 cases the request for file contents was deferred.
+The previous series had three first-check budget exits. The new
+observations cannot identify what happened inside the previous
+90.058 ms span.
+
+The producer now pays for the event owner, including for potential
+refusals. The page diagnostic push includes this work. Ring preparation
+no longer includes it. The recording call with the highest wall time
+was removal 10 in run 5. The observation part of preparation accounted
+for 385.023 of its 385.033 ms. The before and after thread CPU counters
+were equal. They do not establish why the interval was long. The runs
+used different schedules and numbers of consumer calls. These samples
+do not establish a change in sustained performance or the cost of
+live collection.
+
+### Replay controls
+
+Four executions of the [12 fixed recording trials](COMMAND_REFERENCE.md#measure-event-recording)
+on each build agreed in all 48 comparisons on saved and logged bytes
+by hash, sizes, rotation, sequence, filtering, display and failure
+counts. The replay checks also exercised a first check equal to the
+budget, a 512-item batch without an exit check, missing endpoints,
+reversed clocks, inconsistent histograms and mismatched versions.
+
+The campaign evaluator rejected all 31 altered inputs with recomputed
+hashes. It retained the valid control's over-limit verdict. All 96
+earlier campaign slots across versions 4 through 9 reproduced their
+previous reports without adding first-check observations.
+
 ## Event ring publication on 2026-12-17
 
 ### What a reader retains

@@ -2328,20 +2328,12 @@ void KernelMonitor::DrainCapturedRegions(size_t maxCount, uint64_t budgetMs)
 bool KernelMonitor::QueueDiagnostic(KmonEvent&& event, size_t* before)
 {
     size_t depth = 0;
-    uint64_t pops = 0, inserted = 0;
-    const bool accepted = PipelineEvents.PushObserved(std::move(event), depth, [&](size_t prior) noexcept
+    auto owner = std::make_shared<KmonEvent>(std::move(event));
+    const bool accepted = AdmitDiagnostics(1, [&](auto observe)
     {
-        if (prior + 1 == DiagnosticRetryDepth)
-        {
-            pops = DiagnosticCursor.Pops;
-            inserted = ObservationPublicationNowUs();
-        }
+        return PipelineEvents.PushObserved(std::move(owner), depth, observe);
     });
     if (before) { *before = depth; }
-    // Publication can race a pop or another producer. The waiter
-    // matches the insertion to its own locked observation.
-    if (accepted && depth + 1 == DiagnosticRetryDepth && !StopRequested.load())
-    { AnalysisIdle->NotifyFill(pops, inserted); }
     return accepted;
 }
 
@@ -2361,16 +2353,21 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
     else { ApplyImageReferenceResults(begin, budgetMs); }
     if (includeRegions) { DrainCapturedRegions(finalDrain ? 2048 : 512, budgetMs); }
     batch.Prepared = ObservationPublicationNowUs();
-    KmonEvent pending;
     while (batch.Count < KmonDiagnosticCapacity)
     {
         const auto elapsed = GetTickCount64() - begin;
+        if (!batch.Count)
+        {
+            batch.FirstCheckUs = ObservationPublicationNowUs();
+            batch.FirstCheckMs = elapsed;
+        }
         if (elapsed >= budgetMs)
         {
             batch.CheckedMs = elapsed;
             batch.Reason = KmonDiagnosticBatch::Exit::Budget;
             break;
         }
+        std::shared_ptr<KmonEvent> pending;
         KmonDiagnosticRemoval removal;
         if (!PipelineEvents.PopObserved(&pending, [&](size_t before) noexcept
         {
@@ -2391,7 +2388,8 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
             sample.Before = RecordThreadTicks();
         }
         removal.Begin = ObservationPublicationNowUs();
-        RecordEvent(std::move(pending), &removal.Cost);
+        auto& event = *pending;
+        RecordEventImpl(event, std::move(pending), &removal.Cost);
         removal.End = ObservationPublicationNowUs();
         if (trace)
         {
@@ -2993,7 +2991,7 @@ bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics)
     for (unsigned i = 0; i < 32; ++i)
     {
         KmonEvent event; event.Kind = L"coverage.owned_scheduler_control";
-        monitor.PipelineEvents.Push(std::move(event));
+        monitor.QueueDiagnostic(std::move(event));
     }
     for (unsigned i = 0; i < 8; ++i)
     {
@@ -4119,10 +4117,11 @@ bool KmonPipelineSelfTest()
                 const auto retry = cases / (L"case-" + collection + L"-" + std::to_wstring(retryId) + L".kncase");
                 std::wstring ledger;
                 EvidenceSessionSummary summary;
-                KmonEvent event;
+                std::shared_ptr<KmonEvent> receiptEvent;
                 bool reported = false, retryReported = false;
-                while (noReceipt->PipelineEvents.Pop(&event))
+                while (noReceipt->PipelineEvents.Pop(&receiptEvent))
                 {
+                    const auto& event = *receiptEvent;
                     if (event.Kind == L"coverage.evidence_bundle")
                     {
                         const bool committed = event.Evidence.at(L"persistence") == L"committed" &&
@@ -4219,8 +4218,9 @@ bool KmonPipelineSelfTest()
                     unavailable.CaptureReadBytes.load() == 0 && unavailable.CapturedPages.Size() == 0 &&
                     unavailable.PriorityCaptures.Loss() == 0 && unavailable.ContinuedCaptures.Loss() == 0;
                 std::vector<std::wstring> order;
-                for (const auto& event : unavailable.PipelineEvents.Drain(32))
+                for (const auto& queuedDiagnostic : unavailable.PipelineEvents.Drain(32))
                 {
+                    const auto& event = *queuedDiagnostic;
                     if (event.Kind == L"coverage.capture" && event.Observation.Coverage.FailedBytes == 4096)
                     { order.push_back(event.Evidence.at(L"capture_id")); }
                 }
@@ -4253,8 +4253,9 @@ bool KmonPipelineSelfTest()
                     holes.CaptureReadBytes.load() == 8192 - 17 && holes.CaptureReadFailedBytes.load() == 0 &&
                     holes.CaptureUnreadableBytes.load() == 4096;
                 bool honestResult = false;
-                for (const auto& event : holes.PipelineEvents.Drain(16))
+                for (const auto& queuedDiagnostic : holes.PipelineEvents.Drain(16))
                 {
+                    const auto& event = *queuedDiagnostic;
                     const auto& coverage = event.Observation.Coverage;
                     honestResult = honestResult || (event.Kind == L"coverage.capture_result" &&
                         coverage.TraversalComplete && !coverage.Complete() && coverage.FailedBytes == 0 &&
@@ -4288,7 +4289,7 @@ bool KmonPipelineSelfTest()
             {
                 const auto boundedOwner = std::make_unique<KernelMonitor>();
                 auto& bounded = *boundedOwner;
-                for (size_t i = 0; i < 368; ++i) { bounded.PipelineEvents.Push(KmonEvent{}); }
+                for (size_t i = 0; i < 368; ++i) { bounded.QueueDiagnostic(KmonEvent{}); }
                 ProcessLayoutNotice notice;
                 notice.Identity = identity;
                 notice.Status = L"complete";
@@ -4301,13 +4302,13 @@ bool KmonPipelineSelfTest()
                 bounded.PipelineEvents.Drain(512);
                 atomic = bounded.QueueLayoutNotice(notice) && bounded.PipelineEvents.Size() == 17 && atomic;
                 const auto records = bounded.PipelineEvents.Drain(512);
-                atomic = records.size() == 17 && records.front().Kind == L"coverage.layout" && atomic;
-                for (size_t i = 1; i < records.size(); ++i) { atomic = records[i].Kind == L"finding.layout_change" && atomic; }
+                atomic = records.size() == 17 && records.front()->Kind == L"coverage.layout" && atomic;
+                for (size_t i = 1; i < records.size(); ++i) { atomic = records[i]->Kind == L"finding.layout_change" && atomic; }
                 if (!atomic) { std::fprintf(stderr, "FAIL atomic layout diagnostic admission\n"); }
                 ok = atomic && ok;
                 // With no admitted candidates, stop must retry the source
                 // notice after its first iteration frees the diagnostic queue.
-                for (size_t i = 0; i < 368; ++i) { bounded.PipelineEvents.Push(KmonEvent{}); }
+                for (size_t i = 0; i < 368; ++i) { bounded.QueueDiagnostic(KmonEvent{}); }
                 bounded.Options.LogDirectory = unique;
                 bounded.LayoutMonitor.Reset();
                 ProcessLayoutScope scope;
@@ -4404,10 +4405,11 @@ bool KmonPipelineSelfTest()
                 lossSource.TraceLifecycle.ThreadRunning = true;
                 lossSource.ExcludedCallbacks = {6, 7, 0, 2, 0};
                 matched &= agree(true, 0, 2) && lossMonitor->TiHealthState == L"loss_observed";
-                KmonEvent stateEvent;
+                std::shared_ptr<KmonEvent> stateRecord;
                 bool noticeReported = false;
-                while (lossMonitor->PipelineEvents.Pop(&stateEvent))
+                while (lossMonitor->PipelineEvents.Pop(&stateRecord))
                 {
+                    const auto& stateEvent = *stateRecord;
                     const auto evidence = stateEvent.Evidence.find(L"ti_excluded_callbacks_json");
                     if (stateEvent.Summary == L"TI delivery state=loss_observed" && evidence != stateEvent.Evidence.end())
                     { noticeReported |= evidence->second == BuildTiExcludedCallbacksJson(lossSource.ExcludedCallbacks); }
@@ -4447,9 +4449,10 @@ bool KmonPipelineSelfTest()
                 expectedGap.ByProcessor[{7, 3, 0, true}].Overflow = 1;
                 expectedGap.ByProcessor[{7, 3, 1, true}].Overflow = 1;
                 unsigned reports = 0;
-                KmonEvent event;
-                while (collector->PipelineEvents.Pop(&event))
+                std::shared_ptr<KmonEvent> collectedEvent;
+                while (collector->PipelineEvents.Pop(&collectedEvent))
                 {
+                    const auto& event = *collectedEvent;
                     const auto field = event.Evidence.find(L"ti_ring_reader_gap_json");
                     if (field == event.Evidence.end()) { continue; }
                     expectedGap.FirstSequence = 1 + 2 * reports++;

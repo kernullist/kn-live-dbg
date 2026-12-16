@@ -1960,9 +1960,10 @@ bool KmonVerificationHandleSelfTest(std::wstring& diagnostics)
     }
     monitor.CaptureStopping.store(true);
     monitor.CaptureLoop();
-    KmonEvent event;
-    while (monitor.PipelineEvents.Pop(&event))
+    std::shared_ptr<KmonEvent> queued;
+    while (monitor.PipelineEvents.Pop(&queued))
     {
+        const auto& event = *queued;
         if (event.Kind == L"coverage.capture")
         {
             output << L"[verification.capture] created=" << event.Observation.Identity.CreateTime << L" reason=" << event.Summary

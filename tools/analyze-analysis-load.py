@@ -1389,7 +1389,8 @@ def shutdown_timing(oracle, trial, backlog, track_fills=False):
 def analyze(data):
     oracle = SCHED["Oracle"]()
     mode = data["mode"]
-    published = data["schema"] == "kn.idle_load_test.v9"
+    timed = data["schema"] == "kn.idle_load_test.v10"
+    published = timed or data["schema"] == "kn.idle_load_test.v9"
     tracked = published or data["schema"] == "kn.idle_load_test.v8"
     retry = tracked or data["schema"] == "kn.idle_load_test.v7"
     shutdown = retry or data["schema"] == "kn.idle_load_test.v6"
@@ -1456,6 +1457,10 @@ def analyze(data):
         rows = preparation(oracle, trial, mode, deferred)
         extra = {"bootstrap": rows[0], "preparation_waves": rows[1:]}
         ready_ticks = [u(w["eligible_us"]) for w in trial["preparation_waves"][1:]]
+    if idle and ("first_budget_check" in mixed["normal"]) != timed:
+        raise ValueError("first budget checks must match the idle workload version")
+    if "first_budget_check" in mixed["normal"]:
+        extra["first_budget_check"] = {p: mixed[p]["first_budget_check"] for p in ("normal", "shutdown")}
     if idle and ("ring_publication" in mixed["normal"]) != published:
         raise ValueError("ring publication stages must match the idle workload version")
     if "ring_publication" in mixed["normal"]:

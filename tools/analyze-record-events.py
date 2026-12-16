@@ -147,6 +147,22 @@ def preparation_metrics(oracle, calls, summary, total, last_tick=0):
                 longest_prepare=longest), last_tick
 
 
+def first_budget_check(calls):
+    # The uptime sample decides the budget. Wall endpoints only partition
+    # the measured interval and need not agree with millisecond tick rounding.
+    before, to_pop, to_return = [], [], []
+    for batch in calls:
+        tick = unsigned(batch["first_check_us"])
+        before.append(tick - unsigned(batch["prepared_us"]))
+        if batch["removals"]:
+            to_pop.append(unsigned(batch["removals"][0]["removed_us"]) - tick)
+        elif batch["exit_reason"] == "budget":
+            to_return.append(unsigned(batch["drain_end_us"]) - tick)
+    return dict(calls=len(calls), nonempty=len(to_pop), first_budget_exits=len(to_return),
+                from_prepared=distribution(before), to_first_pop=distribution(to_pop),
+                budget_to_return=distribution(to_return))
+
+
 def recording(oracle, trial, fixture):
     version = record_version(trial)
     split = version >= 2
@@ -212,6 +228,8 @@ def recording(oracle, trial, fixture):
                               record_time=distribution(lengths), ten_ms_calls=len(timed),
                               over_ten_ms=sum(t > 10000 for t in timed),
                               long_records=sum(t > 10000 for t in lengths))
+        if trial["drain_summary"]["schema"] == "kn.diagnostic_drain.v2":
+            results[phase]["first_budget_check"] = first_budget_check(calls)
         if published:
             results[phase]["ring_publication"] = {
                 **{key: distribution(metrics[key]) for key in RING},
@@ -333,7 +351,7 @@ def analyze(data, *, analysis_budgets=None):
         result = DRAIN["analyze"](data, analysis_budgets=analysis_budgets)
         trials = data["runs" if data["schema"] == "kn.publication_load_test.v1" else "trials"]
     oracle.check(len(trials) == len(result["trials"]), "every workload contributes one report")
-    if len({record_version(trial) for trial in trials}) != 1:
+    if len({(record_version(trial), trial["drain_summary"]["schema"]) for trial in trials}) != 1:
         raise ValueError("one record format per executable run")
     for trial, out in zip(trials, result["trials"]):
         out.update(recording(oracle, trial, fixture))
