@@ -2025,3 +2025,290 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
     std::fprintf(stderr, "[publication.writer] checks=%u failed=%u\n", checks, failures);
     return failures == 0;
 }
+
+// A separate, explicitly selected workload. It drives the ordinary capture
+// worker and writer. The caller gets their actual receipts, including gaps.
+bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
+{
+    if (!diagnostics) { return false; }
+    diagnostics->clear();
+    wchar_t temp[MAX_PATH]{}, unique[MAX_PATH]{};
+    if (!GetTempPathW(MAX_PATH, temp) || !GetTempFileNameW(temp, L"knw", 0, unique) ||
+        !DeleteFileW(unique) || !CreateDirectoryW(unique, nullptr)) { return false; }
+    const std::filesystem::path root = std::filesystem::absolute(unique);
+    const auto number = [](uint64_t value) { return mcpjson::Quote(std::to_wstring(value)); };
+    const auto append = [](std::wstring& list, const std::wstring& row)
+    { if (!list.empty()) { list += L","; } list += row; };
+    const auto require = [](bool ok, const char* stage)
+    { if (!ok) { throw std::runtime_error(stage); } };
+    std::wstring runs;
+    bool passed = false;
+    try
+    {
+        const auto identity = ObserveProcessIdentity(GetCurrentProcessId(), GetCurrentProcess());
+        const auto runTrial = [&](const std::wstring& name)
+        {
+            const bool mixed = name == L"mixed", full = name == L"capacity", stopping = name == L"stop_in_page";
+            const bool live = !full && !stopping;
+            const size_t count = live ? 1024 : full ? 512 : 1;
+            const size_t images = mixed ? 4 : stopping ? 2 : 0;
+            const size_t bundles = mixed ? images : 0;
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            const auto directory = root / name;
+            std::filesystem::create_directories(directory);
+            run.Options.LogDirectory = directory.wstring();
+            const auto cid = std::to_wstring(run.EvidenceCollectionEpoch.load());
+            const auto release = [](uint8_t* p) { if (p) { VirtualFree(p, 0, MEM_RELEASE); } };
+            std::unique_ptr<uint8_t, decltype(release)> memory(static_cast<uint8_t*>(VirtualAlloc(nullptr,
+                count * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)), release);
+            require(memory != nullptr, "allocate-owned-pages");
+            const auto pattern = [](size_t i, bool native)
+            {
+                if (!native) { return std::vector<uint8_t>{static_cast<uint8_t>(i), static_cast<uint8_t>(i >> 8)}; }
+                std::vector<uint8_t> bytes(4096, static_cast<uint8_t>(0x31 + i % 127));
+                bytes[0] = static_cast<uint8_t>(i);
+                bytes[1] = static_cast<uint8_t>(i >> 8);
+                return bytes;
+            };
+            for (size_t i = 0; i < count; ++i)
+            {
+                const auto bytes = pattern(i, live);
+                std::copy(bytes.begin(), bytes.end(), memory.get() + i * 4096);
+            }
+            const auto address = reinterpret_cast<uint64_t>(memory.get());
+            ObservationContext context;
+            context.Identity = identity;
+            Source source(L"synthetic:publication-load");
+            const auto reference = root / (name + L".exe");
+            if (images) { require(Write(reference, Fixture(&source.Bytes)), "write-reference"); }
+            EvidenceBundle bundle;
+            const auto pointer = address;
+            if (mixed)
+            {
+                // Reuse one retained, owned observation. Requeueing it must
+                // never supply a new source-read timestamp.
+                bundle.Acquisition = L"local_user_reader";
+                bundle.CaptureStartedMs = GetTickCount64();
+                KmonHuntReference target;
+                target.Context.Identity = identity; target.Context.MonotonicMs = GetTickCount64();
+                target.Context.Timestamp = ObservationFileTime(); target.Context.Source = L"owned_writer_fixture";
+                target.Context.DependencyGroup = L"owned_fixture_memory";
+                target.Context.Ownership = CodeOwnership::UnownedExecutable;
+                target.Address = target.Root = address; target.Slot = reinterpret_cast<uint64_t>(&pointer);
+                target.Role = L"manifest_vtable"; target.SlotStable = true;
+                const auto data = pattern(0, true);
+                std::vector<uint8_t> head(data.begin(), data.begin() + 32), slot(sizeof(pointer));
+                std::memcpy(slot.data(), &pointer, sizeof(pointer));
+                bundle.Spans = {{address, 32, L"target_head", L"valid", head}, {target.Slot, 8, L"pointer_slot", L"valid", slot}};
+                bundle.CaptureEndedMs = GetTickCount64(); bundle.ReferenceConsistent = true;
+                require(run.HuntIndex.Observe(target, GetTickCount64(), &bundle.Receipt) != 0, "bundle-origin");
+            }
+            const auto publishWave = [&](size_t wave)
+            {
+                ObservationIdentity subject;
+                subject.BootId = L"synthetic:load:boot"; subject.ProcessId = 42; subject.CreateTime = wave + 1;
+                ObservationReadRouting route;
+                route.Primary = &source; route.TargetId = L"synthetic:42:" + std::to_wstring(subject.CreateTime);
+                route.AddressSpaceId = route.TargetId + L":user";
+                require(KmonImageTestAccess::Scan(run, reference.wstring(), Base, subject, {}, 1, &route) == CodeOwnership::OwnedVerified &&
+                    run.ImageReadsQueued.load() == wave + 1, "load-image-admission");
+                if (mixed) { require(run.QueueEvidenceBundle(bundle) != 0, "load-bundle-admission"); }
+            };
+            uint64_t stopBefore = 0, stopAfter = 0;
+            const auto pageCount = [&] { return run.PublicationTimings.Snapshot(KmonPublicationFamily::Page).Attempts; };
+            const auto waitFor = [&](auto observed, const char* stage)
+            {
+                const auto deadline = GetTickCount64() + 90000;
+                while (!observed())
+                {
+                    require(GetTickCount64() < deadline, stage);
+                    if (!stopping && run.PipelineEvents.Size() >= 32) { run.DrainPipelineEvents(false, 10, false); }
+                    else { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+                }
+            };
+            try
+            {
+                if (live)
+                {
+                    require(run.QueueCapture(L"owned_publication_load", address, count * 4096, identity, 0, nullptr),
+                        "load-page-admission");
+                    run.CaptureWorker = std::thread(&KernelMonitor::CaptureLoop, &run);
+                    waitFor([&] { return run.CapturedPages.Size() == 384 && run.CaptureBackpressureWaits.load() != 0; },
+                        "observe-throttled-producer");
+                }
+                else
+                {
+                    for (size_t i = 0; i < count; ++i)
+                    {
+                        require(run.QueueCapturedBytes(L"owned_retained_load", address + i * 4096, context,
+                            pattern(i, false)) != 0, "retained-admission");
+                    }
+                    if (full)
+                    {
+                        require(run.CapturedPages.Size() == count &&
+                            run.QueueCapturedBytes(L"owned_refused", address, context, {0xff}) == 0 &&
+                            run.CapturedPages.Size() == count && run.CapturedPages.Loss() == 1, "full-refuses-one");
+                    }
+                }
+                if (images) { publishWave(0); }
+                if (stopping)
+                {
+                    publishWave(1);
+                    // PersistCapturedPage dispatches and creates the fresh
+                    // directory before acquiring CapturesMutex for its byte
+                    // reservation. Stop while that exact page is in service.
+                    std::unique_lock<std::mutex> reservation(run.CapturesMutex);
+                    const auto folder = directory / L"captures";
+                    require(!std::filesystem::exists(folder), "fresh-page-directory");
+                    run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run);
+                    waitFor([&] { return std::filesystem::is_directory(folder); }, "observe-page-dispatch");
+                    require(run.PublicationTimings.SweepPending() && !pageCount() && run.CapturedPages.Size() == 0 &&
+                        run.CapturedImageReadSets.Size() == 1 && run.ImageJournalSweepsCommitted.load() == 0,
+                        "unpublished-sweep-and-later-image");
+                    stopBefore = ObservationPublicationNowUs();
+                    run.WriterStopping.store(true);
+                    stopAfter = ObservationPublicationNowUs();
+                    require(!run.PublicationDrainComplete(), "held-work-invalidates-drain");
+                }
+                else
+                {
+                    run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run);
+                    for (size_t wave = 1; wave < images; ++wave)
+                    {
+                        waitFor([&] { return pageCount() >= wave * 128; }, "observed-wave-barrier");
+                        publishWave(wave);
+                    }
+                    waitFor([&]
+                    {
+                        return (!live || run.CaptureTraversed.load() == 1) && pageCount() == count &&
+                            run.PublicationTimings.Snapshot(KmonPublicationFamily::Image).Attempts == images &&
+                            run.PublicationTimings.Snapshot(KmonPublicationFamily::Evidence).Attempts == bundles &&
+                            run.ImageJournalSweepsCommitted.load() == images && !run.PublicationTimings.SweepPending();
+                    }, "observed-publication-finish");
+                    run.CaptureStopping.store(true);
+                    if (run.CaptureWorker.joinable()) { run.CaptureWorker.join(); }
+                    run.WriterStopping.store(true);
+                }
+                run.CaptureWriter.join();
+            }
+            catch (...)
+            {
+                // Release pressure on both bounded queues even if the
+                // writer never started. Stop producers before closing it.
+                run.StopRequested.store(true);
+                run.CaptureStopDeadlineMs.store(1);
+                run.CaptureStopping.store(true);
+                if (run.CaptureWorker.joinable()) { run.CaptureWorker.join(); }
+                run.WriterStopping.store(true);
+                if (run.CaptureWriter.joinable()) { run.CaptureWriter.join(); }
+                throw;
+            }
+            memory.reset();
+            if (images) { require(DeleteFileW(reference.c_str()) != FALSE, "release-input"); }
+            source.Bytes.clear();
+            run.DrainPipelineEvents(true);
+            require(run.CaptureWriterDone.load() && (!live || run.CaptureWorkerDone.load()) &&
+                run.PublicationDrainComplete() && run.CapturedFiles.size() == count &&
+                run.PipelineEvents.Size() == 0 && run.ImageSweepManifestPending.load() == 0 &&
+                run.ImageRetention.ReferenceHeld() == 0 && run.CapturedKeys.empty() &&
+                run.CapturedBytes == count * (live ? 4096 : 2), "post-join-accounting");
+            uint64_t recovered = 0;
+            if (images)
+            {
+                const auto journal = RecoverEvidenceJournal((directory / L"collections" / cid).wstring(), false);
+                require(journal.Closed && journal.SweepPaths.size() == images &&
+                    journal.CommittedSegments == images * 2 + 1, "recovered-load-journal");
+                recovered = journal.CommittedSegments;
+            }
+            std::wstring jobs, sweeps, files, status;
+            size_t pagesSeen = 0, filesSeen = 0, bundlesSeen = 0, imagesSeen = 0, replays = 0;
+            for (const auto& event : run.Ring)
+            {
+                const auto& fields = event.Evidence;
+                if (event.Kind == L"coverage.pipeline")
+                {
+                    status.clear();
+                    for (const auto key : {L"capture_requests_queued", L"capture_requests_traversed", L"capture_pending",
+                        L"capture_read_bytes", L"capture_read_failed_bytes", L"capture_known_unreadable_bytes",
+                        L"capture_failures", L"capture_queue_dropped", L"capture_backpressure_waits",
+                        L"capture_backpressure_us", L"persistence_queue_peak", L"persistence_queue_dropped",
+                        L"diagnostic_queue_peak", L"diagnostic_queue_dropped", L"source_continuity_lost",
+                        L"image_read_sets_dropped", L"evidence_bundles_dropped"})
+                    { append(status, mcpjson::Quote(key) + L":" + mcpjson::Quote(fields.at(key))); }
+                    for (const auto key : {L"page_publication_json", L"sweep_publication_json",
+                        L"publication_scheduling_json", L"collection_timing_json"})
+                    { append(status, mcpjson::Quote(key) + L":" + fields.at(key)); }
+                }
+                if (fields.count(L"page_io_json")) { append(jobs, fields.at(L"page_io_json")); ++pagesSeen; }
+                if (fields.count(L"artifact_io_json"))
+                {
+                    const auto& row = fields.at(L"artifact_io_json");
+                    append(jobs, row);
+                    if (Text(row, L"family") == L"image_reads") { ++imagesSeen; }
+                }
+                if (fields.count(L"sweep_io_json"))
+                {
+                    const auto& row = fields.at(L"sweep_io_json");
+                    append(sweeps, row);
+                    const auto path = directory / L"image-sweeps" / (L"sweep-" + fields.at(L"image_sweep_id") + L".knsweep");
+                    const auto replay = ReplayImageRecipe(path.wstring(), false, nullptr);
+                    require(Text(row, L"sweep_id") == fields.at(L"image_sweep_id") && replay.Status == L"replayed" &&
+                        Raw(replay.Proof, L"whole_sweep_complete") == L"true" &&
+                        Text(replay.Proof, L"compared_bytes") == L"4096", "replay-load-manifest");
+                    ++replays;
+                }
+                if (event.Kind == L"coverage.evidence_bundle")
+                {
+                    EvidenceBundle parsed;
+                    const auto path = directory / L"cases" / (L"case-" + cid + L"-" + fields.at(L"evidence_id") + L".kncase");
+                    require(LoadEvidenceBundle(path.wstring(), &parsed, nullptr) && parsed.CollectionId == cid &&
+                        parsed.Spans.size() == 2 && parsed.Spans[0].Bytes == bundle.Spans[0].Bytes &&
+                        parsed.Spans[1].Bytes == bundle.Spans[1].Bytes, "reopen-load-bundle");
+                    ++bundlesSeen;
+                }
+                if (event.Kind != L"coverage.capture" || !fields.count(L"capture_path")) { continue; }
+                const auto& offset = fields.at(L"chunk_offset");
+                const auto id = fields.at(L"capture_id") + L":" + offset;
+                const auto expected = pattern(filesSeen, live);
+                const auto hash = ContentHash::Bytes(expected);
+                const auto& path = fields.at(L"capture_path");
+                require(filesSeen < count && path == run.CapturedFiles[filesSeen] && fields.at(L"capture_collection_id") == cid &&
+                    offset == std::to_wstring(live ? filesSeen * 4096 : 0) && fields.at(L"persistence") == L"complete" &&
+                    hash.size() == 64 && hash == fields.at(L"capture_sha256"), "capture-result-binding");
+                std::ifstream input(path, std::ios::binary);
+                const std::vector<uint8_t> actual((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+                require(input.is_open() && !input.bad() && actual == expected, "reopen-each-page");
+                append(files, L"{\"id\":" + mcpjson::Quote(id) + L",\"sha256\":" + mcpjson::Quote(hash) + L"}");
+                ++filesSeen;
+            }
+            require(pagesSeen == count && filesSeen == count && bundlesSeen == bundles && imagesSeen == images &&
+                replays == images && !status.empty() && run.PipelineEvents.Loss() == 0 && run.CollectionLost.load() == 0 &&
+                run.CapturedPages.Loss() == (full ? 1 : 0) && run.CaptureFailed.load() == (full ? 1 : 0),
+                "load-denominators");
+            run.ResetPipeline();
+            require(!run.CaptureBackpressureWaits.load() && !run.CaptureBackpressureUs.load() &&
+                !run.CapturedPages.Peak() && !run.CapturedPages.Loss(), "reset-pressure");
+            append(runs, L"{\"name\":" + mcpjson::Quote(name) + L",\"jobs\":[" + jobs + L"],\"sweeps\":[" + sweeps +
+                L"],\"reopened\":[" + files + L"],\"status\":{" + status + L"},\"segments\":" + number(recovered) +
+                L",\"replayed\":" + number(replays) + L",\"stop_before_us\":" + (stopping ? number(stopBefore) : L"null") +
+                L",\"stop_after_us\":" + (stopping ? number(stopAfter) : L"null") + L"}");
+        };
+        runTrial(L"pages");
+        runTrial(L"mixed");
+        runTrial(L"capacity");
+        runTrial(L"stop_in_page");
+        passed = true;
+    }
+    catch (const std::exception& error)
+    {
+        std::fprintf(stderr, "[publication.load] FAIL %s\n", error.what());
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    passed = passed && !ec && !std::filesystem::exists(root);
+    *diagnostics = L"{\"schema\":\"kn.publication_load_test.v1\",\"driver_loaded\":false,"
+        L"\"clock_domain\":\"collector_steady_us\",\"passed\":" + std::wstring(passed ? L"true" : L"false") +
+        L",\"runs\":[" + runs + L"]}";
+    return passed;
+}

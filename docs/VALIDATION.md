@@ -14025,6 +14025,135 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Page backlog and overlapping calls on 2026-12-16
+
+**In every run, reads of later pages overlapped writes or flushes
+of earlier pages. P99 from read end to file close was 2.07 seconds
+with pages alone and 4.67 seconds in the mixed workload.** The earlier
+[32-page trial](#captured-page-publication-on-2026-12-16) had queued
+all its pages before first dispatch. Starting two threads did not by
+itself establish overlapping operations.
+
+Eight consecutive [publication-load](COMMAND_REFERENCE.md#measure-page-backlog)
+executions on one AMD64 host running Windows build 28000 used x64
+Release (executable SHA-256 prefix `7efec62dcaec`). No driver was
+loaded. Each run read 1,024 distinct 4 KiB pages of the test process
+per live trial, using `ReadProcessMemory`. The writer started after
+the producer reached 384 queued pages and completed at least one
+throttle wait. The pages-only case ran first. The mixed case submitted
+a synthetic image and a retained 40-byte bundle at startup and again
+after at least 128, 256 and 384 page completions. The later arrivals
+were triggered by observed work. Preparation time and host scheduling
+could move their actual enqueue times.
+
+### Measured intersections
+
+The first five rows give distinct reads / total microseconds of
+intersection across 8,192 reads per column. The last row gives completed
+throttle waits / total elapsed microseconds around those waits. A read
+crossing the boundary between write and flush can appear in both
+individual rows and only once in their union. See the
+[interval and pressure definitions](ARCHITECTURE.md#page-backlog-and-overlapping-calls).
+
+| Read operation overlaps | Pages only | Mixed |
+| --- | --- | --- |
+| Write | 125 / 2,108 | 144 / 3,733 |
+| Flush | 2,734 / 49,432 | 3,330 / 97,401 |
+| Write or flush | 2,833 / 51,540 | 3,445 / 101,134 |
+| Write start through close | 2,875 / 54,360 | 3,515 / 105,597 |
+| Dispatch through writer return | 4,759 / 90,014 | 5,028 / 171,012 |
+| Producer throttle waits | 410 / 16,820,578 | 1,635 / 31,241,860 |
+
+Both live queues peaked at 384 entries. The number of reads
+overlapping a write or flush ranged from 33 to 564 per pages-only run
+and 351 to 584 per mixed run. One pages-only run had no overlap with a
+write call and 33 reads overlapping flushes. The 22 zero-length read
+intervals with pages alone and 13 in the mixed workload stayed in
+their respective denominators. No page admission,
+source read, file operation or diagnostic event was lost in either
+live workload. The accumulated throttle times include the initial
+delay before writer startup. They cannot be interpreted as time spent
+by a particular file operation.
+
+### Latency by interval
+
+The cells show raw nearest-rank P50 / P95 / P99 / maximum in microseconds
+unless marked **ms**. All page rows pool 8,192 observations per column.
+The final row uses eight collection intervals on their own millisecond
+clock. P95 and P99 there are both the maximum.
+
+| Interval | Pages only | Mixed |
+| --- | --- | --- |
+| Source read | 1 / 5 / 45 / 14,874 | 1 / 7 / 42 / 47,705 |
+| Page queue wait | 955,560 / 1,888,541 / 2,070,650 / 2,126,142 | 1,790,959 / 2,979,047 / 4,665,081 / 4,873,767 |
+| Page service | 1,867 / 8,805 / 23,191 / 349,952 | 2,216 / 12,038 / 26,208 / 194,139 |
+| Write | 62 / 143 / 303 / 16,536 | 79 / 177 / 398 / 27,701 |
+| Flush | 850 / 6,722 / 15,042 / 348,240 | 1,043 / 9,098 / 20,750 / 192,625 |
+| Read end to close | 958,371 / 1,891,641 / 2,072,864 / 2,128,566 | 1,796,830 / 2,987,389 / 4,672,813 / 4,876,136 |
+| First enqueue to writer end (ms) | 3,500 / 4,828 / 4,828 / 4,828 | 5,156 / 8,313 / 8,313 / 8,313 |
+
+In the mixed workload, 6,690 page waits intersected an image job's
+queue wait and 6,697 intersected a bundle's queue wait. A page can
+belong to both groups. Median queue waits for the 32 image jobs and 32
+bundles were 7,886 and 153,450 µs. Across 32 manifest turns, 29 let
+a bundle through and three let a page through.
+
+Within the summed mixed page waits, page service occupied 67.64%,
+image read-set service 14.86%, bundle service 0.84% and manifest service
+13.37%. The remaining 3.29% fell outside those measured intervals.
+This counts elapsed time once for each waiting page. The percentages
+do not estimate CPU use. Flush calls accounted for 56.40% of summed
+page service with pages alone and 60.31% with mixed work.
+
+In 14 of 16 live trials the diagnostic queue reached at least 384
+events. After a successful file close, a writer can still hash the
+page and wait for space to report the capture. The longest close-to-return
+intervals were 284,957 µs for pages alone and 124,834 µs for mixed work.
+The receipts in this study cannot separate that wait from the other
+work after close.
+
+The test used a fixed order and a controlled backlog. It did not
+randomize caching, background load or scheduling. These comparisons
+describe the recorded intervals. They cannot isolate the cost of
+adding an image or establish a service deadline on another host.
+
+### Admission, shutdown and recovery
+
+Each execution had two further controls with no new page read times.
+
+- At 512 retained pages, the next insertion failed. Each run reported
+  one publication rejection, one queue drop and one capture failure for
+  that same insertion. All 512 admitted pages were saved. Collection
+  closure succeeded and publication remained partial.
+- A page was dispatched between the first image job and its ready
+  manifest. The test held the byte reservation lock until the writer
+  created the new capture directory. It then requested writer shutdown
+  and released the lock. The observed stop interval lay after dispatch
+  and before the write. The page finished, the held manifest committed,
+  and only then did the second image run. The first page dispatch
+  belonged to the normal group. Both manifests were in shutdown.
+
+The reader reopened all 20,488 pages and 32 bundles after releasing the
+original page allocations. Journal recovery for the mixed and stop cases
+found 112 segments including closure. All 48 manifests replayed after
+removal of the reference fixtures. The [independent analyzer](../tools/analyze-publication-load.py)
+checked 168,720 assertions over the eight recordings. A second forward
+scan independently recomputed read intersections. Separate
+[interval and recording controls](../tools/test-publication-load.py)
+passed 327 checks, including 28 altered fields, duplicate JSON fields
+and a recording with zero-duration reads. That recording retained the
+writer timings and failed the overlap requirement with exit code 3.
+
+The earlier binary rejected the new command and passed the existing
+1,872 product scheduling checks. The new build passed 6,316 combined
+publication checks, 23 capture checks, 968 image checks, 13,039 reference
+checks and 3,111 command checks. All 148 public-content tests passed.
+The existing compiler warnings and linker warning C4744 remained.
+
+This is a local workload using a single page reader and a single writer.
+The controls do not measure other read paths, media durability after a
+crash, every shutdown boundary or long-running deployment workloads.
+
 ## Image sweep publication turns on 2026-12-16
 
 **Median bundle wait fell from 183.2 to 123.5 ms in the three-job

@@ -8643,6 +8643,53 @@ times. A completed page file has no page journal entry. This measurement
 does not establish recovery after power loss, collection closure or an
 end-to-end source deadline.
 
+## Page backlog and overlapping calls
+
+The page persistence queue holds 512 items. The capture worker checks
+the backlog before the next read. At 384 items it waits and retries.
+An immediate continuation in a kernel quantum uses 388 instead. The
+higher threshold applies only to those continuations. An expired
+capture shutdown deadline bypasses the wait so queued requests can
+be closed with their gaps recorded. Other producers can enqueue
+retained pages without passing through this throttle.
+
+Use these fields on the same `coverage.pipeline` event after join.
+
+| Field | Interpretation |
+| --- | --- |
+| `persistence_queue_peak` | Largest observed count in the locked page queue since reset. A page in service has already left the queue. |
+| `capture_backpressure_waits` | Completed throttle waits. A long interval above the threshold can cause multiple waits. |
+| `capture_backpressure_us` | Sum of elapsed microseconds around those waits including wakeup delay. |
+| `persistence_queue_dropped` | Failed insertions into the page queue. For publication rejections, also inspect the page family in `publication_scheduling_json`. |
+| `diagnostic_queue_peak` and `diagnostic_queue_dropped` | Occupancy and loss in the separate event queue. Missing receipts can prevent reconstructing a timeline. |
+
+The live counters can advance between reads. Distinguish an admission
+failure from an unsuccessful file operation. A full-queue refusal can
+appear in the drop, capture failure and rejection counts for the same
+page. Adding these counts would overstate the loss.
+
+The [load analyzer](../tools/analyze-publication-load.py) checks one
+owned recording from [publication-load](COMMAND_REFERENCE.md#measure-page-backlog).
+Within a collection it compares half-open steady-clock intervals.
+Only a positive intersection of a supplying read with another page's
+write or flush qualifies as overlap. A zero-duration call, a shared
+endpoint, an open handle or concurrent worker lifetimes alone do not
+qualify. The broader write-through-close and page-service intervals
+are reported separately. These measure call spans observed by the
+collector. They cannot establish simultaneous execution on different
+CPUs or concurrent media activity.
+
+A page's queue wait can overlap both waiting and service for another
+family. `waiting_with` reports the distribution of full page waits
+that intersect at least one peer wait, and the portion spent waiting
+together. The peer wait starts at its enqueue timestamp and ends at
+dispatch. These groups can overlap. `wait_during_service_us` assigns
+time within each page wait to disjoint page, bundle, image and manifest
+service intervals. The remainder includes dispatch gaps and work
+outside those calls. Several waiting pages can count the same wall-clock
+interval. The report gives exact nearest-rank sample percentiles and
+keeps empty groups distinct from zero-duration observations.
+
 ## Evidence and image publication timing
 
 For an evidence bundle or an image read set, join the private

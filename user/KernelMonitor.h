@@ -388,6 +388,7 @@ private:
     friend bool KmonImageReadIntegrationSelfTest();
     friend bool KmonImageSchedulingIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics);
+    friend bool KmonPublicationLoadSelfTest(std::wstring* diagnostics);
     friend bool KmonLayoutSchedulingIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonDiscoverySchedulingIntegrationSelfTest(std::wstring* diagnostics);
@@ -837,6 +838,8 @@ private:
     std::atomic<uint64_t> CaptureQueued{0};
     std::atomic<uint64_t> CaptureFailed{0};
     std::atomic<uint64_t> CaptureReadBytes{0};
+    std::atomic<uint64_t> CaptureBackpressureWaits{0};
+    std::atomic<uint64_t> CaptureBackpressureUs{0};
     std::atomic<uint64_t> CaptureReadFailedBytes{0};
     std::atomic<uint64_t> CaptureUnreadableBytes{0};
     std::atomic<uint64_t> CaptureDiscardableUnreadableBytes{0};
@@ -1639,6 +1642,7 @@ bool KmonPipelineSelfTest();
 bool KmonImageReadIntegrationSelfTest();
 bool KmonImageSchedulingIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics);
+bool KmonPublicationLoadSelfTest(std::wstring* diagnostics);
 bool KmonLayoutSchedulingIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonDiscoverySchedulingIntegrationSelfTest(std::wstring* diagnostics);

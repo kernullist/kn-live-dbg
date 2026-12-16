@@ -61,6 +61,11 @@ if ($LASTEXITCODE -ne 0)
 {
     throw "publication scheduling JSON oracle failed: $LASTEXITCODE"
 }
+& python (Join-Path $PSScriptRoot 'test-publication-load.py')
+if ($LASTEXITCODE -ne 0)
+{
+    throw "publication load interval controls failed: $LASTEXITCODE"
+}
 & python (Join-Path $PSScriptRoot 'test-analysis-scheduling.py') --core-exe $exe
 if ($LASTEXITCODE -ne 0)
 {

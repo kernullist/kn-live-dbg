@@ -237,6 +237,8 @@ void KernelMonitor::ResetPipeline()
     CaptureQueued.store(0);
     CaptureFailed.store(0);
     CaptureReadBytes.store(0);
+    CaptureBackpressureWaits.store(0);
+    CaptureBackpressureUs.store(0);
     CaptureReadFailedBytes.store(0);
     CaptureUnreadableBytes.store(0);
     CaptureDiscardableUnreadableBytes.store(0);
@@ -622,7 +624,12 @@ void KernelMonitor::CaptureLoop()
         // catch up instead of turning successful reads into queue losses.
         if (!shutdownExpired && CapturedPages.Size() >= (haveImmediate ? 388 : 384))
         {
+            // Count completed throttle waits. A single full interval may
+            // require several waits. Wakeup delay stays in the elapsed time.
+            const auto start = ObservationPublicationNowUs();
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            CaptureBackpressureUs.fetch_add(ObservationPublicationNowUs() - start);
+            CaptureBackpressureWaits.fetch_add(1);
             continue;
         }
         CaptureRequest work;
@@ -2309,6 +2316,9 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         };
         event.Evidence[L"capture_scheduling_json"] = KmonCaptureTimingJson(CaptureTimings.Snapshot(),
             PriorityCaptures.Timing(captureNow, captureTimestamps), ContinuedCaptures.Timing(captureNow, captureTimestamps));
+        event.Evidence[L"persistence_queue_peak"] = std::to_wstring(CapturedPages.Peak());
+        event.Evidence[L"capture_backpressure_waits"] = std::to_wstring(CaptureBackpressureWaits.load());
+        event.Evidence[L"capture_backpressure_us"] = std::to_wstring(CaptureBackpressureUs.load());
         event.Evidence[L"persistence_queue_dropped"] = std::to_wstring(CapturedPages.Loss());
         event.Evidence[L"diagnostic_queue_dropped"] = std::to_wstring(PipelineEvents.Loss());
         event.Evidence[L"diagnostic_queue_peak"] = std::to_wstring(PipelineEvents.Peak());

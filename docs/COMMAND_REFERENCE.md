@@ -1635,6 +1635,9 @@ both the independent file and the manifest. It reopens the journal and
 replays the available sweeps after removing the original fixture. See
 [image sweep publication turns](ARCHITECTURE.md#image-sweep-publication-turns).
 
+For a separate workload that exercises a full page queue and writer
+shutdown during an independent page, see [Measure page backlog](#measure-page-backlog).
+
 `KnLiveDbg.exe --self-test layout-scheduler` checks an owned native layout sweep
 and mapping qualification, including a guard page, stale identity, original
 expiry, a fresh observation retained for retry, and shutdown separation. Its
@@ -1736,6 +1739,44 @@ lists label `providerTypeId` separately from opaque layout IDs and show the inde
 hash and unchecked runtime-invariant status. MCP `symbol.search` adds size
 availability, index hashes and a coverage note; incomplete results set `truncated`.
 See [index scope and limits](ARCHITECTURE.md#live-symbol-and-type-index-broker).
+
+### Measure page backlog
+
+`KnLiveDbg.exe --self-test publication-load` drives the capture and
+publication workers on private, owned fixtures without loading a driver.
+It emits a single private `kn.publication_load_test.v1` document.
+This PowerShell example uses a fresh filename in the current user’s
+temporary directory. Run it from the repository root with a Release build.
+
+```powershell
+$load = Join-Path $env:TEMP ("kn-load-" + [guid]::NewGuid().ToString('N') + ".json")
+& .\x64\Release\KnLiveDbg.exe --self-test publication-load | Set-Content -LiteralPath $load -Encoding utf8
+if ($LASTEXITCODE -ne 0) { throw "publication-load failed" }
+python tools/analyze-publication-load.py --input $load --require-overlap
+if ($LASTEXITCODE -ne 0) { throw "overlap check exited $LASTEXITCODE" }
+python tools/test-publication-load.py --input $load
+if ($LASTEXITCODE -ne 0) { throw "load controls failed" }
+```
+
+The two live trials start the writer after observing producer throttling.
+Each reads 1,024 pages of the test process. The mixed trial adds an
+image and a retained bundle before startup and after observing at least
+128, 256 and 384 page completions. The capacity trial queues 512 retained
+pages and tries one more. The stop trial requests writer shutdown during
+an independent page job while a manifest and a later image are pending.
+The test reopens the files after source release and checks the recovered
+journal before removing its own fixtures.
+
+For a fresh run with the executable hash in the analysis, use
+`python tools/analyze-publication-load.py --exe x64/Release/KnLiveDbg.exe --require-overlap`.
+Input replay computes a receipt hash and leaves the binary hash null.
+A hash alone cannot authenticate the producer. Keep both the recording
+and analysis private. The analyzer returns 1 for an invalid recording.
+With `--require-overlap`, exit 3 reports a valid recording in which one
+or both live trials lack a positive read and write or flush overlap.
+Without that option, inspect `both_loads_overlap` even on exit 0.
+The control script runs the interval checks alone when called without
+`--input`. See [timing and queue semantics](ARCHITECTURE.md#page-backlog-and-overlapping-calls).
 
 ### Archive and restore case inventories
 
