@@ -2373,6 +2373,10 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
     else { ApplyImageReferenceResults(begin, budgetMs); }
     if (includeRegions) { DrainCapturedRegions(finalDrain ? 2048 : 512, budgetMs); }
     batch.Prepared = ObservationPublicationNowUs();
+    // Give the consumer a short head start before a writer can refill the
+    // next slot. Stop has its own wake and shutdown drains signal immediately.
+    constexpr uint64_t wakeDelayUs = 1000;
+    decltype(PipelineEvents)::PopBatch pops(PipelineEvents, DiagnosticRetryDepth, batch.Shutdown ? 0 : wakeDelayUs);
     while (batch.Count < KmonDiagnosticCapacity)
     {
         const auto elapsed = GetTickCount64() - begin;
@@ -2389,12 +2393,13 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         }
         std::shared_ptr<KmonEvent> pending;
         KmonDiagnosticRemoval removal;
-        if (!PipelineEvents.PopObserved(&pending, [&](size_t before) noexcept
+        if (!pops.PopObserved(&pending, [&](size_t before) noexcept
         {
             removal.Before = before;
             removal.Removed = ObservationPublicationNowUs();
             DiagnosticCursor.Removed(before, removal.Removed);
             removal.Ordinal = DiagnosticCursor.Pops;
+            return removal.Removed;
         }))
         {
             batch.CheckedMs = elapsed;
@@ -2418,7 +2423,9 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         }
         removal.Cost.End[KmonRecordCost::Return] = removal.End;
         batch.Add(removal, trace != nullptr);
+        pops.CheckTime(removal.End);
     }
+    pops.Flush();
     if (batch.Count == KmonDiagnosticCapacity) { batch.Reason = KmonDiagnosticBatch::Exit::Limit; }
     batch.End = ObservationPublicationNowUs();
     KmonDiagnosticTail tail;

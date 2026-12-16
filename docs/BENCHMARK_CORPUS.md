@@ -1209,7 +1209,9 @@ $backlog = $raw | ConvertFrom-Json
 $backlog | Select-Object complete, verdict
 $backlog.page_backlog_arms.candidate.writer_work_us
 $backlog.page_backlog_arms.candidate.late_pages
+$backlog.page_backlog_arms.candidate.crossing_to_sample_us
 $backlog.page_backlog_slots | Select-Object slot, side, outcome, exceeded, selected_page
+$backlog.page_backlog_slots | Select-Object slot, end_wait_drains
 ```
 
 Each observed slot includes the first page with the longest read-to-close
@@ -1222,9 +1224,20 @@ Check `complete` and `verdict` before using a partial population.
 The exit status follows the paired evaluation. A change to an accepted
 file between the two reads interrupts analysis without a report.
 
+To inspect a long writer wait, find the relevant `writer_page` in
+the slot's `end_wait_drains`. A row shows the extra turn's actual
+event drains followed by an overlapping stop-only wait. Group by
+`after_turn` before totaling drain work. Within one turn, different
+`wait_request` values identify separate calls. Compare admissions
+in `idle_to_writer_wait` with removals over the same interval.
+A null value means the clocks do not establish that idle entry came
+first. `crossing_to_sample_us` compares delays after removals linked
+to resumed writers with delays at other crossings. An empty group
+has zero samples and null percentiles.
+
 The reader reports its own digest alongside the plan and snapshot pins.
 See [time ahead of a queued page](ARCHITECTURE.md#time-ahead-of-a-queued-page)
-for the interval definitions and [the comparison](VALIDATION.md#page-dispatch-on-2026-12-17)
+for interval definitions and [the drain comparison](VALIDATION.md#diagnostic-wake-timing-on-2026-12-17)
 for results on owned inputs.
 
 ## Register and evaluate repeated acquisitions

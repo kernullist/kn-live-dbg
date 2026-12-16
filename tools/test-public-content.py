@@ -2803,6 +2803,7 @@ class PublicContentTests(unittest.TestCase):
                     dict(before_us=4, late_us=1), dict(claimed_ms="10", checked_ms="11"),
                     dict(end_wake_us=1), dict(end_wait_us=1), dict(end_relock_us=1),
                     dict(end_wait_late_us=1), dict(end_relock_late_us=1), dict(writer_end_parts=1),
+                    dict(end_wait_drains=1), dict(crossing_to_sample_us=1), dict(idle_to_writer_wait=1), dict(extra_drains=1),
                     dict(queue_pressure_parts_us=1), dict(writer_pressure_parts_us=1),
                     dict(page_queue_us=1), dict(page_queue_parts_us=1), dict(page_backlog_arms=1),
                     dict(page_backlog_slots=1), dict(own_dispatch_to_close_us=1), dict(writer_work_us=1),

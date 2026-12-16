@@ -117,6 +117,81 @@ def account(trial):
     return rows, work, pressure_parts(work["pressure"], observed)
 
 
+def end_wait_drains(trial, waits, pressure):
+    """Match actual stop-only waits to their extra turn by ordinal, not by clock proximity."""
+    result = []
+    for window in trial["idle_windows"]:
+        for request, call in enumerate(window["wait_requests"], 1):
+            if call["reason"] != "end" or call["wake"] == "expired":
+                continue
+            entry, due, wake, end = (u(call[k]) for k in ("entry_us", "deadline_us", "end_wake_us", "return_us"))
+            for page, start, cursor in waits:
+                a, b = max(entry, start), min(end, u(cursor["resumed_us"]))
+                if a >= b:
+                    continue
+                index = u(window["after_turn"])
+                check(window["deadline_ms"] is not None and entry < due <= wake <= end, "missing extra turn or wake")
+                turn = trial["analysis_turns"][index]
+                point = window["idle_entry_queue"]
+                first = u(point["after_drains"])
+                drains = []
+                for decision in turn["decisions"]:
+                    if decision["selected"] != "pipeline_events":
+                        continue
+                    batch = trial["drain_batches"][first + len(drains)]
+                    begin, finish = u(batch["drain_start_us"]), u(batch["drain_end_us"])
+                    check(u(turn["begin_us"]) <= begin <= finish <= u(turn["end_us"]) <= entry and
+                          u(decision["allowance_ms"]) == u(batch["budget_ms"]), "wrong drain for extra turn")
+                    drains.append(dict(budget_ms=u(batch["budget_ms"]), elapsed_us=finish - begin,
+                                       exit_reason=batch["exit_reason"], pops=len(batch["removals"])))
+                # A writer can already be blocked at idle entry. Same-tick
+                # samples on different threads have no known relative order.
+                depth = u(point["depth"])
+                change = None
+                if start > u(point["at_us"]):
+                    removed = C["uint"](u(cursor["wait_pops"]) - u(point["pops"]))
+                    admitted = C["uint"](u(cursor["wait_depth"]) - depth + removed)
+                    check(removed <= sum(d["pops"] for d in drains), "too many removals before writer wait")
+                    change = dict(pops=removed, admitted=admitted)
+                last = turn["decisions"][-1] if turn["decisions"] else None
+                result.append(dict(writer_page=page, after_turn=index, wait_request=request, idle_depth=depth,
+                                   writer_wait_depth=u(cursor["wait_depth"]), idle_to_writer_wait=change,
+                                   extra_drains=drains, last_decision_depth=u(last["events"]) if last else None,
+                                   last_selection=last["selected"] if last else None,
+                                   before_us=max(0, min(b, due) - a),
+                                   late_wake_us=max(0, min(b, wake) - max(a, due)),
+                                   relock_us=max(0, b - max(a, wake))))
+    check(sum(r["before_us"] for r in result) == pressure["end_before"] and
+          sum(r["late_wake_us"] + r["relock_us"] for r in result) == pressure["end_late"],
+          "stop-only waits disagree with writer pressure")
+    return result
+
+
+def crossing_samples(trial, waits):
+    # The receipt identifies the last crossing seen at resume. It does
+    # not say when a condition was signalled or which thread ran next.
+    relief = {u(cursor["relief_pop"]) for _, _, cursor in waits}
+    check(len(relief) == len(waits), "writer waits share a crossing")
+    groups = {"at_resume": [], "other": []}
+    for batch in trial["drain_batches"]:
+        if batch["shutdown"]:
+            continue
+        for pop in batch["removals"]:
+            if u(pop["depth_before_pop"]) != 384:
+                continue
+            ordinal = u(pop["pop_number"])
+            delay = C["uint"](u(pop["record_cost"]["record_thread_cpu"]["start_us"]) - u(pop["removed_us"]))
+            groups["at_resume" if ordinal in relief else "other"].append(delay)
+            relief.discard(ordinal)
+    check(not relief, "writer resume without an active drain crossing")
+    return groups
+
+
+def crossing_summary(samples):
+    return {key: dict(C["summary"](values), over_1ms=sum(v > 1000 for v in values))
+            for key, values in samples.items()}
+
+
 def summarize(rows, limit):
     sums = {key: sum(row["page_queue_parts_us"][key] for row in rows) for key in QUEUE}
     pressure = {key: sum(row["queue_pressure_parts_us"][key] for row in rows) for key in (*OVERLAP, "outside")}
@@ -144,6 +219,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
     for side in PAIRED["SIDES"]:
         all_rows = []
         service, overlaps = [], []
+        samples = {"at_resume": [], "other": []}
         arm = report["pressure_arms"][side]
         for result in report["idle_load_results"]:
             if result["side"] != side:
@@ -156,11 +232,20 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             raw = C["read_bytes"](C["raw_path"](root, slot), C["MAX_BYTES"])
             check(C["sha"](raw) == roster[slot - 1]["receipt_sha256"], "recording changed during replay")
             data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=LOAD["unique_object"])
-            rows, work, pressure = account(data["runs"][1])
+            trial = data["runs"][1]
+            rows, work, pressure = account(trial)
+            reports = (j["reporting"] for j in trial["jobs"] if j.get("family", PAGE) == PAGE)
+            waits = [(i, u(r["first_wait_us"]), r["consumer_wait"]) for i, r in enumerate(reports, 1)
+                     if r["consumer_wait"] is not None]
+            crossings = crossing_samples(trial, waits)
+            for key, values in crossings.items():
+                samples[key].extend(values)
             longest = max(rows, key=lambda r: r["read_to_close_us"])
             check(len(rows) == 1024 and longest["read_to_close_us"] == result["max_read_to_close_us"] and
                   work["pressure"] == result["pressure_totals"]["run_wait_us"], "wrong page or wait population")
             item.update(**groups(rows, limit), writer_work_us=work, longest_read_to_close=longest,
+                        end_wait_drains=end_wait_drains(trial, waits, pressure),
+                        crossing_to_sample_us=crossing_summary(crossings),
                         exceeded=result["exceeded"], writer_pressure_parts_us=pressure)
             if page is not None:
                 item["selected_page"] = rows[page - 1]
@@ -174,6 +259,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         total_work = {k: sum(work[k] for work in service) for k in (*PHASES, IMAGE, BUNDLE, "manifest")}
         total_pressure = {k: sum(parts[k] for parts in overlaps) for k in (*OVERLAP, "outside")}
         summary.update(writer_pressure_parts_us=total_pressure if overlaps else None,
+                       crossing_to_sample_us=crossing_summary(samples) if service else None,
                        planned=arm["planned"], observed=arm["observed"], unobserved_slots=arm["unobserved_slots"],
                        verdict=arm["verdict"], writer_work_us=total_work if service else None)
         arms[side] = summary

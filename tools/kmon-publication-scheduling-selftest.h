@@ -89,6 +89,96 @@ inline void CheckDiagnosticSpaceWaits(const Check& check)
         }
     }
 
+    // Check notification ownership separately from thread scheduling. A
+    // writer may return on a spurious wake as soon as the depth permits.
+    using PopBatch = KmonWorkQueue<unsigned>::PopBatch;
+    enum class Release { Clock, NextPop, LowWater, Exit, Throw, Refill, Immediate, Rewind, Empty };
+    for (const auto mode : {Release::Clock, Release::NextPop, Release::LowWater, Release::Exit, Release::Throw,
+                            Release::Refill, Release::Immediate, Release::Rewind, Release::Empty})
+    {
+        queue.Reset();
+        for (unsigned i = 0; i < 384; ++i) { queue.Push(i); }
+        std::atomic<bool> stop{false}, finished{false};
+        size_t finalDepth = 0;
+        bool cancelled = false;
+        std::thread writer([&]
+        {
+            queue.WaitForSpace(stop, [](size_t) noexcept {}, [&](size_t depth, bool stopping) noexcept
+            {
+                finalDepth = depth;
+                cancelled = stopping;
+            });
+            finished.store(true);
+        });
+        check(until([&] { return queue.WaitingForSpace() == 1; }), "batch writer registered");
+        unsigned value = 0;
+        uint64_t tick = mode == Release::Rewind ? 100 : 0;
+        const auto sample = [&](size_t) noexcept { return tick; };
+        try
+        {
+            PopBatch pops(queue, mode == Release::Empty ? 0 : 256, mode == Release::Immediate ? 0 : 1000);
+            check(pops.PopObserved(&value, sample) && !value &&
+                pops.WakePending() == (mode != Release::Immediate), "only a live batch defers the crossing");
+            if (mode == Release::Throw) { throw mode; }
+            if (mode == Release::Clock || mode == Release::NextPop)
+            {
+                pops.CheckTime(999);
+                check(pops.WakePending(), "zero timestamp and 999us still pending");
+                tick = 1000;
+                if (mode == Release::Clock) { pops.CheckTime(tick); }
+                else { check(pops.PopObserved(&value, sample) && value == 1, "second record starts at deadline"); }
+            }
+            if (mode == Release::Rewind) { pops.CheckTime(99); }
+            if (mode == Release::LowWater || mode == Release::Empty)
+            {
+                const unsigned count = mode == Release::Empty ? 384u : 128u;
+                bool ordered = true;
+                for (unsigned i = 1; i < count; ++i)
+                {
+                    ordered = ordered && pops.WakePending() && pops.PopObserved(&value, sample) && value == i;
+                }
+                check(ordered && queue.Size() == 384 - count, "batch preserves FIFO down to release depth");
+                if (mode == Release::Empty) { check(!pops.PopObserved(&value, sample), "empty retry"); }
+            }
+            if (mode == Release::Refill)
+            {
+                check(queue.Push(384), "refill before deferred signal");
+                // Register a second writer at the refilled depth. It cannot
+                // consume old space, and stop must release it inside the batch.
+                std::atomic<unsigned> attempts{0};
+                std::atomic<bool> stopped{false};
+                std::thread second([&]
+                {
+                    queue.WaitForSpace(stop, [&](size_t) noexcept { ++attempts; }, [&](size_t depth, bool stopping) noexcept
+                    { stopped.store(stopping && depth == 384); });
+                });
+                check(until([&] { return attempts.load() > 0; }), "refill writer registered");
+                const auto before = attempts.load();
+                queue.WakeSpaceWaiters();
+                check(until([&] { return attempts.load() > before; }) && pops.WakePending(), "refill denies stale space");
+                stop.store(true);
+                queue.WakeSpaceWaiters();
+                const bool timely = until([&] { return stopped.load(); });
+                check(timely && pops.WakePending(), "stop bypasses deferred wake");
+                pops.Flush();
+                second.join();
+            }
+            check(pops.WakePending() == (mode == Release::Exit), "exact release boundary or scope exit");
+            if (mode != Release::Exit)
+            {
+                check(until([&] { return finished.load(); }), "writer released while batch still alive");
+                pops.Flush();
+            }
+        }
+        catch (Release reason) { check(reason == Release::Throw, "unwind with pending signal"); }
+        const bool timely = until([&] { return finished.load(); });
+        if (!timely) { stop.store(true); queue.WakeSpaceWaiters(); }
+        writer.join();
+        check(timely && !queue.WaitingForSpace() && !queue.Loss() &&
+            (cancelled ? (mode == Release::Refill && finalDepth == 384) : finalDepth < 384),
+            "no stranded writer or admission at the wrong depth");
+    }
+
     // A reader and two writers share the condition variable. Arrivals
     // must satisfy only the reader, then one bulk drain releases both writers.
     queue.Reset();

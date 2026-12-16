@@ -2233,7 +2233,9 @@ cover results missing from the individual recordings and runs without
 a writer wait. To measure cumulative waits and page read-to-close times
 across two builds, use a separate [paired pressure plan](BENCHMARK_CORPUS.md#compare-two-idle-load-builds).
 Use [page backlog replay](BENCHMARK_CORPUS.md#explain-a-page-backlog)
-to see which earlier jobs occupied the writer before dispatch.
+to see which earlier jobs occupied the writer before dispatch. For an
+observed slot, inspect the extra turns and stop-only waits in
+`end_wait_drains`. Several waits can follow one turn.
 
 Current main writes `kn.idle_load_test.v11` and reports
 `kn.idle_load_analysis.v11`. In the report or an observed campaign

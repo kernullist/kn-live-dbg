@@ -84,6 +84,75 @@ class Boundaries(unittest.TestCase):
         with self.assertRaises(ValueError):
             M["account"](trial)
 
+    def test_extra_turn_and_refill(self):
+        # Only the second turn belongs to this tail. A stage may be
+        # selected twice in a turn or consume its budget before any pop.
+        point = dict(at_us="10", depth="383", after_drains="1", pops="3")
+        call = dict(reason="end", wake="timeout", entry_us="30", deadline_us="40",
+                    end_wake_us="43", return_us="45")
+        window = dict(wait_requests=[dict(call, wake="expired"), call],
+                      deadline_ms="42", idle_entry_queue=point, after_turn="1")
+        decision = dict(selected="pipeline_events", allowance_ms="25", events="385")
+        extra = dict(begin_us="12", end_us="29", decisions=[decision, decision, dict(events="383", selected=None)])
+        drain = dict(drain_start_us="13", drain_end_us="19", removals=[{}, {}], budget_ms="25", exit_reason="budget")
+        trial = dict(idle_windows=[window], analysis_turns=[{}, extra],
+                     drain_batches=[{}, drain, dict(drain, removals=[], drain_start_us="21", drain_end_us="27")])
+        wait = dict(resumed_us="50", wait_pops="5", wait_depth="384")
+        pressure = dict(end_before=10, end_late=5)
+        match = M["end_wait_drains"]
+        row, = match(trial, [(90, 28, wait)], pressure)
+        self.assertEqual(row, dict(writer_page=90, after_turn=1, wait_request=2, idle_depth=383, writer_wait_depth=384,
+                                   idle_to_writer_wait=dict(admitted=3, pops=2),
+                                   extra_drains=[dict(budget_ms=25, elapsed_us=6, exit_reason="budget", pops=i)
+                                                 for i in (2, 0)],
+                                   last_decision_depth=383, last_selection=None,
+                                   before_us=10, late_wake_us=3, relock_us=2))
+        for start in (9, 10):
+            first, = match(trial, [(2, start, wait)], pressure)
+            self.assertIsNone(first["idle_to_writer_wait"])
+        # Two consecutive waits after the same turn can intersect a
+        # single writer episode. Preserve both identities and one turn ID.
+        window["wait_requests"].append(dict(call, entry_us="46", deadline_us="48",
+                                            end_wake_us="50", return_us="51"))
+        both = match(trial, [(90, 28, wait)], dict(end_before=12, end_late=7))
+        self.assertEqual([(x["after_turn"], x["wait_request"], x["before_us"]) for x in both],
+                         [(1, 2, 10), (1, 3, 2)])
+        window["wait_requests"].pop()
+        with self.assertRaises(ValueError):
+            match(trial, [(3, 28, wait)], dict(pressure, end_late=4))
+        with self.assertRaises(ValueError):
+            match(trial, [(3, 28, dict(wait, wait_pops="6"))], pressure)
+        with self.assertRaises(ValueError):
+            match(trial, [(3, 28, dict(wait, wait_depth="378"))], pressure)
+        # A selected stage is not a terminal sample. Do not borrow a
+        # neighbouring drain if the extra turn did not select events.
+        extra["decisions"] = [dict(selected="live_events", events="380")]
+        only, = match(trial, [(1, 28, dict(wait, wait_pops="3", resumed_us="41"))],
+                      dict(end_before=10, end_late=1))
+        self.assertEqual((only["extra_drains"], only["last_selection"], only["last_decision_depth"],
+                          only["late_wake_us"], only["relock_us"]), ([], "live_events", 380, 1, 0))
+        self.assertEqual(match(trial, [(1, 45, wait)], dict(end_before=0, end_late=0)), [])
+
+    def test_crossings_are_not_wake_times(self):
+        def pop(i, depth, sample):
+            return dict(depth_before_pop=str(depth), removed_us="10", pop_number=str(i),
+                        record_cost=dict(record_thread_cpu=dict(start_us=str(sample))))
+        trial = dict(drain_batches=[dict(shutdown=False, removals=[
+            pop(1, 384, 1010), pop(2, 384, 1011), pop(3, 383, 1200)]),
+            dict(shutdown=True, removals=[pop(4, 384, 1300)])])
+        waits = [(2, 7, dict(relief_pop="2"))]
+        groups = M["crossing_samples"](trial, waits)
+        self.assertEqual(groups, dict(at_resume=[1001], other=[1000]))
+        summary = M["crossing_summary"](groups)
+        self.assertEqual((summary["at_resume"]["over_1ms"], summary["other"]["over_1ms"]), (1, 0))
+        self.assertIsNone(M["crossing_summary"](M["crossing_samples"](trial, []))["at_resume"]["maximum"])
+        for broken in (waits * 2, [(2, 7, dict(relief_pop="3"))], [(2, 7, dict(relief_pop="4"))]):
+            with self.assertRaises(ValueError):
+                M["crossing_samples"](trial, broken)
+        trial["drain_batches"][0]["removals"][1] = pop(2, 384, 9)
+        with self.assertRaises(ValueError):
+            M["crossing_samples"](trial, waits)
+
     def test_invalid_partition_is_rejected(self):
         for broken in ("pressure", "overlap", "order", "clock", "family"):
             trial = example()
@@ -151,6 +220,11 @@ class Campaign(unittest.TestCase):
             for item in result["page_backlog_slots"]:
                 self.assertEqual(item["exceeded"], [])
                 self.assertEqual(item["selected_page"]["writer_page"], 1024)
+                windows = item["end_wait_drains"]
+                self.assertEqual(item["writer_pressure_parts_us"]["end_before"], sum(w["before_us"] for w in windows))
+                self.assertEqual(item["writer_pressure_parts_us"]["end_late"],
+                                 sum(w["late_wake_us"] + w["relock_us"] for w in windows))
+                self.assertEqual(set(item["crossing_to_sample_us"]), {"at_resume", "other"})
                 for row in (item["longest_read_to_close"], item["selected_page"]):
                     self.assertEqual(row["page_queue_us"], sum(row["page_queue_parts_us"].values()))
             self.call(root, "1" * 64, saved, code=1)
@@ -183,6 +257,9 @@ class Campaign(unittest.TestCase):
             self.assertIsNone(base["all_pages"]["page_queue_us"]["maximum"])
             self.assertIsNone(base["writer_work_us"])
             self.assertIsNone(base["writer_pressure_parts_us"])
+            self.assertIsNone(base["crossing_to_sample_us"])
+            self.assertNotIn("end_wait_drains", failed["page_backlog_slots"][0])
+            self.assertNotIn("crossing_to_sample_us", failed["page_backlog_slots"][0])
             self.assertNotIn("exceeded", failed["page_backlog_slots"][0])
 
 

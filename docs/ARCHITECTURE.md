@@ -7740,11 +7740,22 @@ locks before posting the notice. It then asks the same queue to wait
 for a depth below 384 or a global stop. The writer rechecks both
 conditions under the queue lock before sleeping and on each wake.
 
-A removal from 384 to 383 updates the diagnostic cursor before waking
-space waiters. A drain crossing that threshold also wakes them. An
-insertion can wake a reader on the same condition variable. A signal
-alone never authorizes a writer to resume. If a producer refills the
-queue before the writer regains the lock, the writer keeps waiting.
+Each removal from 384 to 383 updates the diagnostic cursor. For a
+registered writer, the live consumer may defer the space notification
+until it has removed a few more events. It keeps the timestamp of the
+first pending crossing even if another producer refills the queue.
+It signals at a removal leaving 256 or fewer entries, on the first
+record boundary at least 1,000 µs after that crossing, or when leaving
+the drain, whichever it observes first. It checks time at removal
+and after recording. A single record or time off CPU can take longer.
+There is no queue lock across recording and no additional timer.
+
+The consumer flushes an outstanding notification before status
+accounting and also on stack unwinding. Ordinary queue pops, bulk
+drains and shutdown drains signal immediately. An insertion can wake
+a reader on the same condition variable. A signal alone never authorizes
+a writer to resume. If a producer refills the queue before the writer
+regains the lock, the writer keeps waiting.
 If space opened before registration, the writer records the cursor
 immediately. Neither case needs a periodic timer.
 
@@ -8069,6 +8080,37 @@ include the return to shared state. Expired entries add no condition
 time. Time outside the recorded calls stays in `outside`. These parts
 sum to the pressure term already included in the corresponding total.
 Overlap alone does not identify a wake source.
+
+An observed slot's `end_wait_drains` links a writer wait to each
+overlapping [stop-only wait](#stop-only-waits). Identify a row by
+`after_turn`, `wait_request` and `writer_page` within that slot.
+The first number counts ordinary **and** extra turns through the
+ordinary turn just completed. The second counts all requests in that
+window, starting at one. A consumer can ask to wait again after a
+timeout. Sum the intersections, but count the next turn's work just
+once per `after_turn`. The times cover entry to deadline, deadline to
+wake, and wake to return, clipped to that writer wait. These are
+writer intervals. A queued page may see only part of one.
+
+The next turn's event calls start at the drain count recorded on
+idle entry. Each call has its own allowance, elapsed time, exit and
+removal count. The list stays empty if no event stage ran. The
+last decision samples depth before its selection. A null selection
+marks a terminal check when there is a depth. This sample need
+not match the depth later observed by the writer. When the writer
+starts waiting strictly after idle entry, the change in depth plus
+the change in cumulative removals gives admissions between those
+two locked observations. Earlier or tied starts leave that calculation
+unavailable.
+
+`crossing_to_sample_us` covers non-shutdown removals from depth 384.
+It measures elapsed time from the locked removal to the start of
+the first recording-thread CPU query. `at_resume` counts the last
+crossing identified by each resumed writer. `other` includes any
+earlier crossing in the same wait. Neither group measures when a
+signal was delivered, CPU time or scheduler preemption. The count
+above 1 ms is descriptive and does not change the six registered
+limits.
 
 ### Diagnostic events at shutdown
 

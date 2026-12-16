@@ -14025,6 +14025,140 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Diagnostic wake timing on 2026-12-17
+
+### Following a waiting writer
+
+The [directory experiment](#page-dispatch-on-2026-12-17) had a
+2,006.256 ms queue interval for page 1,024 in slot 6. Earlier waits
+for diagnostic space accounted for 1,396.467 ms. Eight
+overlapping stop-only waits accounted for 1,095.185 ms before their
+deadlines, 83.601 ms from deadline to wake and 0.005 ms from wake
+to return. Another 217.676 ms fell outside the recorded waits.
+A ninth overlap in the same run preceded this page's queue interval.
+
+In each of these eight extra turns, one diagnostic call exhausted
+its 25 ms budget. The writer observed all the removals shown below
+by the time it needed space. Each row compares two locked queue samples.
+The terminal decision is a separate observation and can precede a
+refill. The elapsed times use the steady clock. Budget checks use
+the scheduler's millisecond clock and can cross a tick boundary.
+
+| Earlier writer page | Idle depth | Removed | Admitted | Depth at writer wait | Last decision depth | Drain ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 745 | 384 | 97 | 97 | 384 | 384 | 76.197 |
+| 763 | 385 | 17 | 16 | 384 | 384 | 33.654 |
+| 809 | 325 | 12 | 72 | 385 | 331 | 30.028 |
+| 832 | 385 | 26 | 26 | 385 | 385 | 43.986 |
+| 884 | 380 | 11 | 16 | 385 | 385 | 30.074 |
+| 1,003 | 251 | 71 | 204 | 384 | 218 | 30.800 |
+| 1,010 | 385 | 8 | 8 | 385 | 385 | 37.066 |
+| 1,020 | 385 | 14 | 14 | 385 | 385 | 21.602 |
+
+Slot 3's longest writer wait was 310.442 ms on page 376. Of that,
+309.117 ms overlapped the consumer's wait for an image due time.
+The first removal came after 310.417 ms. The writer resumed 25 µs
+later. In slots 2 and 3 the last extra calls removed 100 and 56
+events. With 46 and 29 admissions since idle entry respectively,
+330 and 362 remained through writer join. Both final drains emptied
+the queue. In slot 8, page 808 overlapped **two** consecutive
+timeouts after turn 12. This is why the [reader](BENCHMARK_CORPUS.md#explain-a-page-backlog)
+keeps a request number alongside the turn number.
+
+
+### Deferring the space notification
+
+In the earlier directory experiment, the elapsed time from a removal
+at depth 384 to the first CPU query exceeded 1 ms at 108 of 177
+crossings identified by a resumed writer, and at none of the other
+76 active crossings. These are two observations on the consumer
+thread. They do not establish why the thread took longer.
+
+The new [queue behavior](ARCHITECTURE.md#page-writer-pressure)
+lets the consumer continue draining briefly before it signals space.
+It retains the first pending timestamp. It checks the 1 ms interval
+at record boundaries, signals at or below 256 entries and flushes on
+exit. The threshold for a writer to resume stays below 384. A stop
+still wakes it directly. No budgets, extra turns, output formats or
+file operations changed.
+
+Core tests used registered writers and synthetic clocks. They checked
+zero, 999 and 1,000 µs, a reversed clock, a deadline on the next pop,
+the release depth, an empty queue, scope exit, unwinding, a refill,
+immediate signalling and stop while a signal was pending. A writer can
+wake independently, so the tests checked both pending state and the
+depth observed under the queue lock. The page-reporting controls kept
+the same outcomes. Across five recordings, 4,080 file hashes matched
+the expected contents. In the deliberate stop case, 33 diagnostics
+were still rejected as expected.
+
+### Alternating the builds
+
+We [registered both x64 Release binaries](BENCHMARK_CORPUS.md#compare-two-idle-load-builds)
+and the same six limits before 16 fresh pairs on one Windows host.
+The earlier build came from `8800f7c`. Each build had 16 mixed trials,
+16,384 published pages, 64 image jobs and 33,104 diagnostic removals.
+All final queues were empty. The inputs were owned fixtures. The
+tests did not load a driver.
+
+| Mixed trial measure | Immediate | Deferred |
+| --- | ---: | ---: |
+| Runs over at least one limit | 6 | 1 |
+| Maximum ordinary poll gap, ms | 631.038 | 833.230 |
+| Maximum page to image read, ms | 1,148.191 | 1,442.503 |
+| Longest writer wait, ms | 434.979 | 272.634 |
+| Largest cumulative wait in one run, ms | 1,793.977 | 272.634 |
+| Maximum removals at shutdown | 371 | 244 |
+| Pages over 2 s from read to close | 149 | 0 |
+| Pooled P99 from read to close, ms | 1,985.112 | 1,240.919 |
+| Pages waiting for space | 116 | 42 |
+| Waiting pages immediately following another waiting page | 63 | 0 |
+| All writer waits combined, ms | 4,671.129 | 1,967.831 |
+| Last crossing to writer resumption combined, ms | 7.399 | 50.339 |
+| Crossings linked to a resume with more than 1 ms to CPU query | 71 of 116 | 0 of 42 |
+
+The deferred build had a lower read-to-close P99 in 12 pairs, six
+with each order. Cumulative writer wait fell in eight pairs and rose
+in eight. The maximum page-to-image-read interval rose in 11 pairs.
+The writer waited longer after space opened.
+The consumer removed more events before the writer resumed in 42
+of 42 waits, compared with 4 of 116. The longest gap after the last
+crossing was 5.035 ms. The 1 ms check is cooperative.
+
+For the three scheduled image reads per run, the sum of the 48
+page-to-first-read intervals rose from 17,105.426 to 27,072.816 ms.
+Of the 9,967.390 ms increase, 6,664.203 ms came before the end of
+the previous bundle call. This overlap rose in 12 pairs. In slot 27,
+the third scheduled read took 1,442.503 ms from the page milestone.
+Of that, 1,169.491 ms came before the previous bundle call returned.
+An earlier page milestone can also increase this interval. These
+observations alone cannot establish that bundle work slowed down.
+
+**Both builds exceeded the plan.** The immediate build missed at
+least one limit in slots 4, 5, 12, 13, 21 and 32. The deferred build
+exceeded the individual and cumulative 250 ms wait limits in slot 19.
+The extra drain after turn 4 removed 100 events in 2.434 ms and
+found the queue empty. By the time page 484 needed space, there
+had been 484 admissions since idle entry. Its wait began after the
+consumer deadline. It overlapped 266.628 ms before the consumer
+woke and 1 µs before it regained shared state. The first removal
+came 970 µs later and the writer resumed after another 5.035 ms.
+
+Other large gaps occurred away from the threshold. Slot 15's
+616.774 ms drain included 614.098 ms from removal number 1,316 at
+depth 83 to its first CPU query. No writer wait overlapped that
+drain. These single-host timings establish neither a scheduling
+cause nor a sustained latency bound.
+
+A separate reader verified the hashes and the interval calculations
+across all three paired series, 96 mixed recordings and 98,304 pages.
+It matched each extra drain by its time boundaries and counted each
+turn once. [Reader tests](../tools/test-page-backlog.py) also cover
+repeated timeouts, tied timestamps, no event selection, a zero-pop
+call, invalid counts, an unmatched crossing, missing files and a
+change between reads. The [paired verdict](BENCHMARK_CORPUS.md#compare-two-idle-load-builds)
+remains independent of these additional measurements.
+
 ## Page dispatch on 2026-12-17
 
 ### Where earlier pages waited

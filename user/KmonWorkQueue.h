@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 struct KmonQueueTiming
@@ -70,16 +71,66 @@ public:
     template<typename Observer>
     bool PopObserved(T* item, Observer observe)
     {
-        static_assert(noexcept(observe(size_t{})), "a completed pop cannot be rolled back");
-        std::lock_guard<std::mutex> lock(Mutex);
-        if (Items.empty()) { return false; }
-        const size_t before = Items.size();
-        *item = std::move(Items.front());
-        Items.pop_front();
-        observe(before);
-        SignalSpace(before);
-        return true;
+        return PopImpl(item, observe, nullptr);
     }
+
+    // Single consumer, scoped to one drain. Only the notification can be
+    // deferred. Writers always test depth or stop under Mutex, including
+    // after a refill, an unrelated wake, or registration during a drain.
+    class PopBatch
+    {
+    public:
+        PopBatch(KmonWorkQueue& queue, size_t lowWater, uint64_t maxDelayUs) noexcept :
+            Queue(queue), LowWater(lowWater), MaxDelayUs(maxDelayUs) {}
+        PopBatch(const PopBatch&) = delete;
+        PopBatch& operator=(const PopBatch&) = delete;
+        ~PopBatch() { Flush(); }
+
+        // The observer returns the removal timestamp sampled under Mutex.
+        // Check at both ends of each record. An individual record can overrun.
+        template<typename Observer>
+        bool PopObserved(T* item, Observer observe)
+        {
+            static_assert(noexcept(observe(size_t{})), "a completed pop cannot be rolled back");
+            bool crossed = false;
+            uint64_t removed = 0;
+            size_t remaining = 0;
+            auto sample = [&](size_t before) noexcept
+            {
+                remaining = before - 1;
+                removed = observe(before);
+            };
+            if (!Queue.PopImpl(item, sample, MaxDelayUs ? &crossed : nullptr))
+            {
+                Flush();
+                return false;
+            }
+            if (crossed && !Pending) { Pending = removed; }
+            if (remaining <= LowWater) { Flush(); }
+            else { CheckTime(removed); }
+            return true;
+        }
+
+        void CheckTime(uint64_t nowUs) noexcept
+        {
+            if (Pending && (nowUs < *Pending || nowUs - *Pending >= MaxDelayUs)) { Flush(); }
+        }
+
+        bool WakePending() const noexcept { return Pending.has_value(); }
+
+        void Flush() noexcept
+        {
+            if (!Pending) { return; }
+            Pending.reset();
+            Queue.DepthChanged.notify_all();
+        }
+
+    private:
+        KmonWorkQueue& Queue;
+        const size_t LowWater;
+        const uint64_t MaxDelayUs;
+        std::optional<uint64_t> Pending;
+    };
 
     template<typename Observer>
     size_t ObserveDepth(Observer observe) const
@@ -315,9 +366,25 @@ public:
     }
 
 private:
-    void SignalSpace(size_t before) noexcept
+    template<typename Observer>
+    bool PopImpl(T* item, Observer& observe, bool* deferred)
     {
-        if (SpaceWaiters && before == ResumeBelow) { DepthChanged.notify_all(); }
+        static_assert(noexcept(observe(size_t{})), "a completed pop cannot be rolled back");
+        std::lock_guard<std::mutex> lock(Mutex);
+        if (Items.empty()) { return false; }
+        const size_t before = Items.size();
+        *item = std::move(Items.front());
+        Items.pop_front();
+        observe(before);
+        SignalSpace(before, deferred);
+        return true;
+    }
+
+    void SignalSpace(size_t before, bool* deferred = nullptr) noexcept
+    {
+        if (!SpaceWaiters || before != ResumeBelow) { return; }
+        if (deferred) { *deferred = true; }
+        else { DepthChanged.notify_all(); }
     }
 
     size_t Capacity;
