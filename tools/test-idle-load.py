@@ -29,6 +29,55 @@ def mutations(oracle, verify, cases):
         row[key] = original
 
 
+def dispatch_controls(oracle):
+    def capture(pop, a, b, start):
+        sample = dict(pop_number=str(pop),
+                      before=dict(start_us=str(start), end_us=str(start + 1), win32_status="0", context_switches=str(a)),
+                      after=dict(start_us=str(start + 9), end_us=str(start + 10), win32_status="0", context_switches=str(b)))
+        row = dict(pop_number=str(pop), removed_us=str(start),
+                   record_cost=dict(record_thread_cpu=dict(start_us=str(start + 1), finish_us=str(start + 9))))
+        return sample, dict(removals=[dict(pop_number="1"), row], drain_end_us=str(start + 10))
+
+    pair, batch = capture(2, 4, 6, 10)
+    next_pair, second = capture(4, 9, 9, 40)
+    profile = dict(schema="kn.last_record_dispatch.v1", enable_win32="0", disable_win32="0",
+                   samples=[pair, next_pair])
+    turns = [dict(decisions=[dict(selected=kind)]) for kind in
+             ("pipeline_events", "live_events", "pipeline_events", "pipeline_events")]
+    trial = dict(last_record_dispatch=profile, analysis_turns=turns,
+                 idle_windows=[dict(deadline_ms="90", after_turn=str(i), idle_entry_queue=dict(after_drains=str(j)))
+                               for i, j in enumerate((0, 1, 1, 2))],
+                 drain_batches=[batch, dict(removals=[]), second])
+
+    def read():
+        return M["last_record_dispatch"](oracle, trial)
+
+    oracle.check(read() == dict(enable_win32=0, eligible_records=2, with_switch=1, without_switch=1, unavailable=0,
+                                samples=[dict(pop_number=2, switch_delta=2, dispatch_bracket_us=10),
+                                         dict(pop_number=4, switch_delta=0, dispatch_bracket_us=10)]),
+                 "final records only, equal ticks, no empty or peer-only calls")
+    mutations(oracle, read, [
+        (profile, "schema", "unknown"), (profile, "disable_win32", None), (profile, "disable_win32", "5"),
+        (profile, "samples", [pair]), (profile, "samples", [pair, pair]), (profile, "samples", [next_pair, pair]),
+        (pair, "pop_number", "1"), (pair["before"], "start_us", "9"), (pair["before"], "end_us", "12"),
+        (pair["after"], "start_us", "18"), (pair["after"], "end_us", "21"),
+        (pair["after"], "context_switches", "3"), (next_pair["before"], "context_switches", "5"),
+        (pair["before"], "context_switches", None), (pair["after"], "win32_status", "5"),
+        (next_pair["after"], "context_switches", "4294967296"), (pair["before"], "win32_status", False)])
+    for key in ("before", "after"):
+        original = pair[key]
+        pair[key] = dict(original, win32_status="5", context_switches=None)
+        failed = read()
+        oracle.check(failed["unavailable"] == 1 and failed["without_switch"] == 1 and
+                     failed["samples"][0]["switch_delta"] is None, "failed endpoint contributes no zero")
+        pair[key] = original
+    profile.update(enable_win32="5", disable_win32=None, samples=[])
+    oracle.check(read() == dict(enable_win32=5, eligible_records=2, with_switch=0, without_switch=0,
+                                unavailable=2, samples=[]), "unavailable profiler preserves denominator")
+    mutations(oracle, read, [(profile, "samples", [pair]), (profile, "disable_win32", "0"),
+                             (profile, "enable_win32", "4294967296")])
+
+
 def drain_budget_controls(oracle):
     def select(depth, due, elapsed, deadline, allowance, *, extended=True, stage="pipeline_events"):
         turn = M["Rotation"](oracle, idle_budget=extended)
@@ -58,6 +107,7 @@ def drain_budget_controls(oracle):
 
 
 def controls(oracle):
+    dispatch_controls(oracle)
     drain_budget_controls(oracle)
     # Separate, deliberately offset clocks. The second check can service
     # work, but no more time remains once the scheduler sees its inputs.
@@ -913,6 +963,32 @@ def native(oracle, path):
                  report["schema"] == data["schema"].replace("_test.", "_analysis."), "exact replay through the file reader")
     ledger, waits, turns = t["idle_report"], t["idle_windows"], t["analysis_turns"]
     timing = report["idle_timing"]
+    if "last_record_dispatch" in t:
+        profile, summary = t["last_record_dispatch"], report["last_record_dispatch"]
+        extra = {int(w["after_turn"]) for w in waits if w["deadline_ms"] is not None}
+        drains = iter(t["drain_batches"][:-1])
+        pops = []
+        for n, turn in enumerate(turns):
+            for step in turn["decisions"]:
+                if step["selected"] == "pipeline_events":
+                    batch = next(drains)
+                    if n in extra and batch["removals"]:
+                        pops.append(int(batch["removals"][-1]["pop_number"]))
+        oracle.check(summary["eligible_records"] == len(pops) ==
+                     summary["with_switch"] + summary["without_switch"] + summary["unavailable"] and
+                     [row["pop_number"] for row in summary["samples"]] ==
+                     ([] if int(profile["enable_win32"]) else pops), "exact nonempty extra-drain population")
+        mutations(oracle, lambda: M["analyze"](data), [(profile, "disable_win32", "234")])
+        if profile["samples"]:
+            first = profile["samples"][0]
+            mutations(oracle, lambda: M["analyze"](data),
+                      [(first, "pop_number", "0"), (profile, "samples", profile["samples"][1:]),
+                       (first["before"], "end_us", "0")])
+        data["runs"][0]["last_record_dispatch"] = profile
+        reject(oracle, lambda: M["analyze"](data), "dispatch readings on a control trial")
+        del data["runs"][0]["last_record_dispatch"]
+    else:
+        oracle.check("last_record_dispatch" not in report, "no claim for an older or unprofiled trial")
     if "diagnostic_idle_budget" in t:
         limits = t["diagnostic_idle_budget"]
         expected = []

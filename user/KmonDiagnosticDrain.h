@@ -212,7 +212,18 @@ struct KmonDiagnosticBatch
     }
 };
 
-using KmonDiagnosticTrace = std::vector<KmonDiagnosticBatch>;
+struct KmonDiagnosticTrace
+{
+    // Non-owning, set only during a synchronous owned self-test call.
+    struct Observer
+    {
+        virtual void Read(uint64_t pop, bool after) noexcept = 0;
+    protected:
+        ~Observer() = default;
+    };
+    std::vector<KmonDiagnosticBatch> Batches;
+    Observer* RecordObserver = nullptr;
+};
 
 
 struct KmonDiagnosticDrainStats

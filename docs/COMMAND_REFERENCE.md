@@ -2139,6 +2139,18 @@ python tools/analyze-analysis-load.py --exe .\x64\Release\KnLiveDbg.exe --mode p
 if ($LASTEXITCODE -ne 0) { throw "pressure analysis failed" }
 ```
 
+On current main, `last_record_dispatch` in a pressure report counts
+nonempty extra drains in `eligible_records`. Each contributes once
+to `with_switch`, `without_switch` or `unavailable`. A failed profile
+start leaves the samples empty and the entire population unavailable.
+Earlier recordings omit this section.
+
+In the [per-call report](BENCHMARK_CORPUS.md#inspect-the-last-event-in-an-extra-turn),
+`dispatch_status` distinguishes `not_recorded`, `profile_unavailable`,
+`read_failed` and `measured`. Only the last supplies a numeric
+`switch_delta`. Compare it with the CPU time change in units of
+100 ns. Neither count gives the duration of a scheduling delay.
+
 Current main gives the event stage up to 25 ms. The reader also
 recognizes [experimental recordings](VALIDATION.md#diagnostic-time-during-idle-windows-on-2026-12-17)
 that declare `diagnostic_idle_budget` in the mixed v11 trial.

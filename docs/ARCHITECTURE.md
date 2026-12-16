@@ -7730,6 +7730,29 @@ log2 bucket upper bounds. Invalid clock order halts the turn without wrapped
 durations. These are runtime stage diagnostics, not a durable timing journal,
 per-item acquisition times, native API latency or whole-source unobserved bounds.
 
+### Dispatch observations around the last record
+
+On current main, only the mixed pressure self-test asks Windows
+to [profile its own consumer thread](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-enablethreadprofiling).
+The test samples the cumulative [context switch count](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-performance_data)
+before and after recording each event in an extra turn. It retains
+only the last pair from a nonempty call. The consumer cannot know
+which removal will be last until the budget or queue check. It
+samples after releasing the queue lock.
+
+The two [counter reads](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readthreadprofilingdata)
+enclose both CPU time reads and the recording call. A switch can
+occur in the measurement code itself. The difference cannot locate
+a switch in any one stage or give a duration off CPU. The reader
+rejects a decreasing counter, an out-of-order removal or a reading
+outside its clock bounds. A failed read contributes no switch count.
+
+An unavailable profile leaves the eligible population visible. The
+test [disables profiling](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-disablethreadprofiling)
+on the same thread. A close failure fails the test and triggers a
+cleanup retry. The live monitor uses no profiling handle or observer.
+See the [paired measurements](VALIDATION.md#dispatch-around-the-last-record-on-2026-12-17).
+
 ### Diagnostic queue depth after extra work
 
 The analysis worker may service events once in an extra turn. The

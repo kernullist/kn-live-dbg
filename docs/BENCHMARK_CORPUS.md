@@ -1285,6 +1285,48 @@ pair of counters fails replay. An unobserved slot contributes no times.
 The [registered limits](#compare-two-idle-load-builds) still determine
 the verdict.
 
+### Inspect the last event in an extra turn
+
+Use `$backlog` from [the frozen comparison](#explain-a-page-backlog).
+This example shows the ten longest final recording calls across
+the observed runs. The slot identifies the build and run in the plan.
+
+```powershell
+$records = foreach ($run in $backlog.page_backlog_slots) {
+    if ($run.outcome -ne 'observed') { continue }
+    foreach ($call in $run.idle_diagnostic_drains) {
+        $record = $call.terminal_record
+        if ($null -eq $record) { continue }
+        [pscustomobject]@{
+            Slot = $run.slot
+            Pop = $record.pop_number
+            RecordUs = $record.record_us
+            Cpu100ns = $record.thread_100ns
+            Status = $record.dispatch_status
+            Switches = $record.switch_delta
+            ImageUs = $call.exit_to_decision_parts_us.image
+            AfterImageSelection = $call.admitted_after_image_selection
+        }
+    }
+}
+$records | Sort-Object RecordUs -Descending | Select-Object -First 10 | Format-Table
+```
+
+`terminal_record` is null for a drain with no removals. Otherwise
+add `before_record_us`, `record_us` and `after_record_us` to recover
+`last_pop_to_exit_us`. The entries in `record_parts_us` partition
+the middle interval. Wall time in a stage includes any wait or
+interruption during it. The [dispatch readings](ARCHITECTURE.md#dispatch-observations-around-the-last-record)
+cover the whole call with a wider measurement interval.
+
+After the drain ends, `exit_to_decision_parts_us` accounts for time
+until the last readiness sample. The `events` part includes drain
+accounting and any status report. Gaps between measured calls appear
+under `unassigned`. If an image sweep follows the drain,
+`admitted_after_image_selection` counts arrivals from the image
+selection sample through the final sample, including time outside
+the image callback. Without that selection the field is null.
+
 ### Check queue depth after extra work
 
 Use `$backlog` from [the frozen comparison](#explain-a-page-backlog).

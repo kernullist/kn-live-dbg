@@ -1466,6 +1466,61 @@ def shutdown_timing(oracle, trial, backlog, track_fills=False):
                 completion_to_status_us=status - u(done["begin_us"]))
 
 
+def last_record_dispatch(oracle, trial):
+    """Validate the two switch readings around the last record of each extra drain."""
+    profile = trial["last_record_dispatch"]
+    check = oracle.check
+    check(isinstance(profile, dict) and set(profile) == {"schema", "enable_win32", "disable_win32", "samples"}
+          and profile["schema"] == "kn.last_record_dispatch.v1" and isinstance(profile["samples"], list),
+          "one consumer dispatch profile")
+    enable_status = u(profile["enable_win32"])
+    check(enable_status < 2**32 and profile["disable_win32"] == (None if enable_status else "0"),
+          "only an opened profile needs a successful close")
+    expected = []
+    for window in trial["idle_windows"]:
+        if window["deadline_ms"] is None:
+            continue
+        turn = trial["analysis_turns"][u(window["after_turn"])]
+        if any(d["selected"] == STAGES[EVENTS] for d in turn["decisions"]):
+            batch = trial["drain_batches"][u(window["idle_entry_queue"]["after_drains"])]
+            if batch["removals"]:
+                expected.append((batch["removals"][-1], u(batch["drain_end_us"])))
+    check(len(profile["samples"]) == (0 if enable_status else len(expected)), "one pair per nonempty extra drain")
+    result = dict(enable_win32=enable_status, eligible_records=len(expected), with_switch=0, without_switch=0,
+                  unavailable=len(expected) if enable_status else 0, samples=[])
+    if enable_status:
+        return result
+
+    prior = 0
+
+    def reading(row, low, high):
+        nonlocal prior
+        check(isinstance(row, dict) and set(row) == {"start_us", "end_us", "win32_status", "context_switches"}
+              and low <= u(row["start_us"]) <= u(row["end_us"]) <= high, "switch read outside recording boundary")
+        error = u(row["win32_status"])
+        check(error < 2**32 and (row["context_switches"] is None) == bool(error),
+              "preserve unavailable switch readings")
+        if error:
+            return None
+        value = u(row["context_switches"])
+        check(prior <= value < 2**32, "consumer switch counter discontinuity")
+        prior = value
+        return value
+
+    for sample, (record, end) in zip(profile["samples"], expected, strict=True):
+        check(isinstance(sample, dict) and set(sample) == {"pop_number", "before", "after"} and
+              sample["pop_number"] == record["pop_number"], "wrong final removal for dispatch sample")
+        cpu = record["record_cost"]["record_thread_cpu"]
+        a, b = sample["before"], sample["after"]
+        before = reading(a, u(record["removed_us"]), u(cpu["start_us"]))
+        after = reading(b, u(cpu["finish_us"]), end)
+        delta = after - before if before is not None and after is not None else None
+        result["unavailable" if delta is None else "with_switch" if delta else "without_switch"] += 1
+        result["samples"].append(dict(pop_number=u(sample["pop_number"]), switch_delta=delta,
+                                      dispatch_bracket_us=u(b["end_us"]) - u(a["start_us"])))
+    return result
+
+
 def analyze(data):
     oracle = SCHED["Oracle"]()
     mode = data["mode"]
@@ -1490,6 +1545,8 @@ def analyze(data):
         extra = {"analysis_report", "analysis_turns", "peer_ingested", "peer_dropped"}
         keys = {"preparation_waves", "metadata_preparation", "content_preparation"}
         windows = {"idle_report", "idle_windows"}
+        if "last_record_dispatch" in run and not (application and mode == "pressure" and run["name"] == "mixed"):
+            raise ValueError("dispatch profile outside the mixed v11 pressure trial")
         if "diagnostic_idle_budget" in run and not (application and run["name"] == "mixed"):
             raise ValueError("diagnostic idle budget outside the mixed v11 workload")
         if ("shutdown_queue" in run) != (shutdown and run["name"] == "mixed"):
@@ -1558,6 +1615,8 @@ def analyze(data):
                   for p in ("normal", "shutdown")}
         extra.update(record_preparation=detail, wait_during_record=mixed["wait_during_record"])
     result = replay(oracle, trial, rotation, ready_ticks, mode if idle else None)
+    if "last_record_dispatch" in trial:
+        extra["last_record_dispatch"] = last_record_dispatch(oracle, trial)
     if deferred:
         image_admission_intervals(oracle, trial, result["scheduled_images"])
     if shutdown:

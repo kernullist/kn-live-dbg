@@ -2417,6 +2417,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         }
         if (trace)
         {
+            if (trace->RecordObserver) { trace->RecordObserver->Read(removal.Ordinal, false); }
             auto& sample = removal.Cost.Cpu.emplace();
             sample.StartUs = ObservationPublicationNowUs();
             sample.Before = RecordThreadTicks();
@@ -2429,6 +2430,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         {
             removal.Cost.Cpu->After = RecordThreadTicks();
             removal.Cost.Cpu->FinishUs = ObservationPublicationNowUs();
+            if (trace->RecordObserver) { trace->RecordObserver->Read(removal.Ordinal, true); }
         }
         removal.Cost.End[KmonRecordCost::Return] = removal.End;
         batch.Add(removal, trace != nullptr);
@@ -2442,7 +2444,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
     tail.Final = finalDrain;
     DiagnosticBudgetSpent = !batch.Shutdown && batch.Reason == KmonDiagnosticBatch::Exit::Budget;
     PublicationTimings.RecordDrain(batch, &PreviousDiagnosticTail);
-    if (trace) { trace->push_back(std::move(batch)); }
+    if (trace) { trace->Batches.push_back(std::move(batch)); }
     const uint64_t now = GetTickCount64();
     tail.CheckedMs = now;
     tail.DueMs = NextPipelineStatusMs;
@@ -2706,7 +2708,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
     }
     if (tail.Emits()) { tail.Mark(KmonDiagnosticTail::StatusRecord); }
     PreviousDiagnosticTail = tail;
-    if (trace) { trace->back().Tail = tail; }
+    if (trace) { trace->Batches.back().Tail = tail; }
 }
 
 bool KmonCaptureSchedulingIntegrationSelfTest(std::wstring* diagnostics)

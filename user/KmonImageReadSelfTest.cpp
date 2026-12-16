@@ -2928,6 +2928,97 @@ struct PreparationWave
     }
 };
 
+// Only the mixed pressure fixture profiles its own consumer thread. The
+// terminal pop isn't known until the call returns. Keep one pair per
+// nonempty extra drain and do no allocation while reading the counters.
+class LastRecordDispatch final : private KmonDiagnosticTrace::Observer
+{
+    struct Reading
+    {
+        uint64_t Start = 0, End = 0;
+        DWORD Status = 0, Switches = 0;
+    };
+    struct Pair
+    {
+        uint64_t Pop = 0;
+        Reading Before, After;
+    };
+    HANDLE Profile = nullptr;
+    DWORD Enable = ERROR_NOT_SUPPORTED;
+    Pair Current;
+    std::vector<Pair> Saved;
+
+    void Read(uint64_t pop, bool after) noexcept override
+    {
+        Current.Pop = pop;
+        auto& sample = after ? Current.After : Current.Before;
+        PERFORMANCE_DATA data{};
+        data.Size = sizeof(data);
+        data.Version = PERFORMANCE_DATA_VERSION;
+        sample.Start = ObservationPublicationNowUs();
+        sample.Status = ReadThreadProfilingData(Profile, READ_THREAD_PROFILING_FLAG_DISPATCHING, &data);
+        sample.End = ObservationPublicationNowUs();
+        sample.Switches = sample.Status ? 0 : data.ContextSwitchCount;
+    }
+
+public:
+    explicit LastRecordDispatch(bool requested)
+    {
+        if (requested)
+        {
+            Enable = EnableThreadProfiling(GetCurrentThread(), THREAD_PROFILING_FLAG_DISPATCH, 0, &Profile);
+            if (Enable) { Profile = nullptr; }
+        }
+    }
+    LastRecordDispatch(const LastRecordDispatch&) = delete;
+    LastRecordDispatch& operator=(const LastRecordDispatch&) = delete;
+    ~LastRecordDispatch() { if (Profile) { DisableThreadProfiling(Profile); } }
+
+    template<class F>
+    void Observe(KmonDiagnosticTrace& trace, bool extra, F drain)
+    {
+        if (!extra || !Profile) { drain(); return; }
+        Current = {};
+        struct Reset
+        {
+            KmonDiagnosticTrace& Trace;
+            ~Reset() { Trace.RecordObserver = nullptr; }
+        } reset{trace};
+        trace.RecordObserver = this;
+        drain();
+        if (Current.Pop) { Saved.push_back(Current); }
+    }
+
+    // An unsuccessful close fails the fixture. Keep the handle for
+    // one more cleanup attempt on the same thread during unwinding.
+    bool Close() noexcept
+    {
+        if (Profile && DisableThreadProfiling(Profile)) { return false; }
+        Profile = nullptr;
+        return true;
+    }
+
+    std::wstring Json() const
+    {
+        const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+        const auto reading = [&](const Reading& v)
+        {
+            return L"{\"start_us\":" + n(v.Start) + L",\"end_us\":" + n(v.End) +
+                L",\"win32_status\":" + n(v.Status) + L",\"context_switches\":" +
+                (v.Status ? L"null" : n(v.Switches)) + L"}";
+        };
+        std::wstring rows;
+        for (const auto& pair : Saved)
+        {
+            if (!rows.empty()) { rows += L","; }
+            rows += L"{\"pop_number\":" + n(pair.Pop) + L",\"before\":" + reading(pair.Before) +
+                L",\"after\":" + reading(pair.After) + L"}";
+        }
+        return L"{\"schema\":\"kn.last_record_dispatch.v1\",\"enable_win32\":" + n(Enable) +
+            L",\"disable_win32\":" + (Enable ? L"null" : n(0)) + L",\"samples\":[" + rows + L"]}";
+    }
+};
+
 // These spans describe the private fixture's own calling thread only.
 // The batch count disambiguates actions and drain calls at equal ticks.
 class DiagnosticCallerTrace
@@ -2941,7 +3032,7 @@ public:
         const auto before = ObservationPublicationNowUs();
         operation();
         const auto after = ObservationPublicationNowUs();
-        Actions.push_back({task, Trace.size(), before, after});
+        Actions.push_back({task, Trace.Batches.size(), before, after});
     }
 
     std::wstring Json(const std::deque<std::shared_ptr<const KmonEvent>>& ring) const
@@ -2987,7 +3078,7 @@ static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const 
     const auto number = [](uint64_t v) { return mcpjson::Quote(std::to_wstring(v)); };
     std::wstring out = L",\"drain_summary\":" + summary + L",\"drain_batches\":[";
     bool first = true;
-    for (const auto& batch : trace)
+    for (const auto& batch : trace.Batches)
     {
         if (!first) { out += L","; }
         first = false;
@@ -3202,7 +3293,7 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                 "filtered-owner-released-or-same-owner-published");
             require(printed.size() == (name == L"display" ? count : 0) &&
                 run.ThrottleSuppressed.load() == (name == L"throttled" ? count : 0), "record-print");
-            for (const auto& batch : trace)
+            for (const auto& batch : trace.Batches)
             {
                 for (const auto& item : batch.Trace)
                 {
@@ -3391,6 +3482,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             const bool rotation = mixed && analysisLoad;
             const bool preparation = mixed && preparationLoad;
             const bool idle = mixed && idleLoad;
+            LastRecordDispatch dispatchProbe(mixed && pressure);
             if (idle) { run.PageWaitNotices = pressure; run.MetadataProbe.emplace(); }
             const bool overlap = idle || (preparation && imageMode == L"overlap");
             if (idle && imageMode == L"timer")
@@ -3409,7 +3501,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 Observation mark{};
                 run.PipelineEvents.ObserveDepth([&](size_t depth) noexcept
                 {
-                    mark = {drainTrace.size(), depth, run.DiagnosticCursor.Pops, ObservationPublicationNowUs()};
+                    mark = {drainTrace.Batches.size(), depth, run.DiagnosticCursor.Pops, ObservationPublicationNowUs()};
                 });
                 return mark;
             };
@@ -3668,7 +3760,10 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         else if (stage == Stage::Events)
                         {
                             const auto before = run.ContentHandoff.NoBudget;
-                            run.DispatchAnalysisStage(stage, allowance, L"owned_rotation", &drainTrace);
+                            dispatchProbe.Observe(drainTrace, until != UINT64_MAX, [&]
+                            {
+                                run.DispatchAnalysisStage(stage, allowance, L"owned_rotation", &drainTrace);
+                            });
                             if (idle) { lastEventReturn = snapshot(); }
                             if (run.ContentHandoff.NoBudget != before)
                             {
@@ -3820,6 +3915,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             source.Bytes.clear();
             run.DrainPipelineEvents(true, UINT64_MAX, true, &drainTrace);
             if (idle) { afterDrain = snapshot(); }
+            require(dispatchProbe.Close(), "disable-consumer-dispatch-profiling");
             require(run.CaptureWriterDone.load() && (!live || run.CaptureWorkerDone.load()) &&
                 run.PublicationDrainComplete() && run.CapturedFiles.size() == count &&
                 run.PipelineEvents.Size() == 0 && run.ImageSweepManifestPending.load() == 0 &&
@@ -3955,8 +4051,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     require(!idleReport.empty(), "final-idle-report");
                     require(!handoffReport.empty(), "final-handoff-report");
                     require(captureResult && lastReceipt && lastEventReturn.Calls && !afterDrain.Depth &&
-                        writerJoined.Depth == drainTrace.back().Count &&
+                        writerJoined.Depth == drainTrace.Batches.back().Count &&
                         writerJoined.Pops + writerJoined.Depth == afterDrain.Pops, "shutdown-queue-accounting");
+                    if (pressure) { studyJson += L",\"last_record_dispatch\":" + dispatchProbe.Json(); }
                     studyJson += L",\"idle_report\":" + idleReport + L",\"content_handoff\":" + handoffReport +
                         L",\"shutdown_queue\":{\"capture_result_sequence\":" + number(captureResult) +
                         L",\"last_receipt_sequence\":" + number(lastReceipt) +
@@ -3983,7 +4080,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             require(run.CaptureBackpressureWaits.load() == run.CaptureBackpressureRelieved.load() +
                 run.CaptureBackpressureTimeouts.load() && (run.CaptureBackpressureTimeouts.load() != 0) == live &&
                 (live || !run.CaptureBackpressureWaits.load()), "capture-wait-denominators");
-            require(!drainTrace.empty() && drainTrace.back().Final && !drainSummary.empty() &&
+            require(!drainTrace.Batches.empty() && drainTrace.Batches.back().Final && !drainSummary.empty() &&
                 drainSummary == run.PublicationTimings.DrainJson(run.EvidenceCollectionEpoch.load()),
                 "final-diagnostic-drain-summary");
             const auto drainJson = DiagnosticTraceJson(drainTrace, drainSummary) + caller.Json(run.Ring);
@@ -4105,8 +4202,8 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
                 require(run.CaptureReadBytes.load() == count * 4096 && run.CapturedPages.Size() == count &&
                     run.PipelineEvents.Size() == 1, "only-request-event-before-writer");
                 run.DrainPipelineEvents(false, 0, false, &drainTrace);
-                require(run.PipelineEvents.Size() == 1 && drainTrace.size() == 1 && !drainTrace[0].Count &&
-                    drainTrace[0].Reason == KmonDiagnosticBatch::Exit::Budget, "no-consumption-without-budget");
+                require(run.PipelineEvents.Size() == 1 && drainTrace.Batches.size() == 1 && !drainTrace.Batches[0].Count &&
+                    drainTrace.Batches[0].Reason == KmonDiagnosticBatch::Exit::Budget, "no-consumption-without-budget");
                 caller.Measure(L"writer_start", [&] { run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run); });
                 if (gated)
                 {
@@ -4197,7 +4294,7 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
                 append(files, L"{\"id\":" + mcpjson::Quote(captureId + L":" + offset) +
                     L",\"sha256\":" + mcpjson::Quote(ContentHash::Bytes(actual)) + L"}");
             }
-            require(!drainTrace.empty() && drainTrace.back().Final && !drainSummary.empty() &&
+            require(!drainTrace.Batches.empty() && drainTrace.Batches.back().Final && !drainSummary.empty() &&
                 drainSummary == run.PublicationTimings.DrainJson(run.EvidenceCollectionEpoch.load()),
                 "final-diagnostic-drain-summary");
             const auto drainJson = DiagnosticTraceJson(drainTrace, drainSummary) + caller.Json(run.Ring);

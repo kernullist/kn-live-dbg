@@ -85,6 +85,15 @@ class Boundaries(unittest.TestCase):
             M["account"](trial)
 
     def test_extra_drain_population_and_queue_balance(self):
+        def removal(depth, time):
+            keys = ("prepare", "state_lock", "state_copy", "watch_lock", "watch_copy", "filter", "return")
+            stamps = dict.fromkeys(keys, str(time))
+            cpu = dict(start_us=str(time), finish_us=str(time), before_100ns="0", after_100ns="0")
+            cost = dict(log_state="filtered", print_queued=False, flush_succeeded=None, event_sequence="0",
+                        record_thread_cpu=cpu, record_stage_ends_us=stamps)
+            return dict(depth_before_pop=str(depth), removed_us=str(time), pop_number="3",
+                        record_begin_us=str(time), record_end_us=str(time), record_cost=cost)
+
         # Selecting a peer first costs time. A status report is not a queued event.
         step = dict(at_us="10", selected="pipeline_events", events="384", status_due=True, allowance_ms="50")
         last = dict(at_us="95", selected=None, events="385")
@@ -92,12 +101,23 @@ class Boundaries(unittest.TestCase):
                     decisions=[dict(selected="live_events"), step, last])
         window = dict(after_turn="1", deadline_ms="190", idle_entry_queue=dict(after_drains="1"))
         batch = dict(drain_start_us="12", drain_end_us="92", budget_ms="50", exit_reason="budget",
-                     removals=[dict(depth_before_pop=str(v), removed_us="20") for v in (384, 384, 383)],
+                     removals=[removal(v, 20) for v in (384, 384, 383)],
                      shutdown=False)
         trial = dict(idle_windows=[dict(deadline_ms=None), window], analysis_turns=[{}, turn],
                      drain_batches=[{}, batch])
-        read = M["idle_diagnostic_drains"]
-        self.assertEqual(read(trial), [dict(after_turn=1, selection_depth=384, remaining_ms=75,
+        def read(data):
+            return M["idle_diagnostic_drains"](data, [(92, 93, "events")])
+
+        row, = read(trial)
+        terminal = row.pop("terminal_record")
+        self.assertEqual((terminal["dispatch_status"], terminal["switch_delta"], terminal["thread_100ns"]),
+                         ("not_recorded", None, 0))
+        self.assertEqual((terminal["before_record_us"], terminal["record_us"], terminal["after_record_us"]),
+                         (0, 0, 72))
+        self.assertIsNone(row.pop("admitted_after_image_selection"))
+        self.assertEqual(row.pop("exit_to_decision_parts_us"),
+                         dict(events=1, image=0, bundle=0, ti=0, live=0, unassigned=2))
+        self.assertEqual([row], [dict(after_turn=1, selection_depth=384, remaining_ms=75,
                                           budget_ms=50, service_ms=55, exit_reason="budget", pops=3,
                                           space_crossings=2, last_decision_depth=385,
                                           admitted_to_last_decision=4, admitted_after_last_pop=3,
@@ -108,15 +128,31 @@ class Boundaries(unittest.TestCase):
                                  (window, "deadline_ms", "164"), (last, "selected", "image_sweeps")):
             with self.subTest(key=key), patch.dict(target, {key: bad}), self.assertRaises(ValueError):
                 read(trial)
+        first = batch["removals"][-1]
+        for error, count, expected in ((5, None, "profile_unavailable"), (0, None, "read_failed"),
+                                       (0, 0, "measured"), (0, 4, "measured")):
+            profile = dict(enable_win32=error, by_pop={3: dict(switch_delta=count, dispatch_bracket_us=12)})
+            observed = M["terminal_record"](first, 92, profile)
+            self.assertEqual((observed["dispatch_status"], observed["switch_delta"], observed["dispatch_bracket_us"]),
+                             (expected, count, None if error else 12))
+        first["record_cost"]["record_thread_cpu"]["before_100ns"] = None
+        self.assertIsNone(read(trial)[0]["terminal_record"]["thread_100ns"])
+        with patch.dict(turn, decisions=[step, dict(selected="image_sweeps", events="383"), last],
+                        selection_ms=["100", "115", "170", "171", "172", "175", "175"]):
+            after, = M["idle_diagnostic_drains"](trial, [(92, 94, "image"), (94, 95, "bundle")])
+            self.assertEqual(after["admitted_after_image_selection"], 2)
+            self.assertEqual(after["exit_to_decision_parts_us"]["image"], 2)
+            self.assertEqual(after["exit_to_decision_parts_us"]["bundle"], 1)
         # No pop is different from an observed pop with no later admissions.
         batch["removals"] = []
         step["allowance_ms"] = batch["budget_ms"] = "25"
         row, = read(trial)
+        self.assertIsNone(row["terminal_record"])
         self.assertIsNone(row["admitted_after_last_pop"])
         self.assertIsNone(row["last_pop_to_exit_us"])
         self.assertEqual(row["exit_to_last_decision_us"], 3)
         self.assertEqual((row["pops"], row["space_crossings"], row["admitted_to_last_decision"]), (0, 0, 1))
-        batch["removals"] = [dict(depth_before_pop="386", removed_us="92")]
+        batch["removals"] = [removal(386, 92)]
         self.assertEqual(read(trial)[0]["admitted_after_last_pop"], 0)
         step["selected"] = "image_sweeps"
         self.assertEqual(read(trial), [])
@@ -640,6 +676,15 @@ class Campaign(unittest.TestCase):
                 self.assertEqual([(r["after_turn"], r["selection_depth"], r["budget_ms"], r["pops"])
                                   for r in item["idle_diagnostic_drains"]], expected)
                 self.assertIsNone(next(drains, None))
+                for row in item["idle_diagnostic_drains"]:
+                    record = row["terminal_record"]
+                    self.assertEqual(sum(row["exit_to_decision_parts_us"].values()), row["exit_to_last_decision_us"])
+                    self.assertEqual(record is None, not row["pops"])
+                    if record:
+                        self.assertEqual(sum(record["record_parts_us"].values()), record["record_us"])
+                        self.assertEqual(sum(record[key] for key in ("before_record_us", "record_us", "after_record_us")),
+                                         row["last_pop_to_exit_us"])
+                        self.assertEqual(record["dispatch_status"] == "not_recorded", "last_record_dispatch" not in trial)
                 windows = item["end_wait_drains"]
                 self.assertEqual(item["writer_pressure_parts_us"]["end_before"], sum(w["before_us"] for w in windows))
                 self.assertEqual(item["writer_pressure_parts_us"]["end_late"],

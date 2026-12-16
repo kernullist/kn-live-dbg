@@ -14025,6 +14025,99 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Dispatch around the last record on 2026-12-17
+
+In 22 of 78 final recording calls, the new probe observed one
+or more context switches while the CPU time readings stayed equal.
+All nine records lasting over 25 ms had a switch in the measurement
+interval. Switch counts do not reveal how long the thread spent off CPU.
+
+### Two earlier delays
+
+We revisited all 142 extra drains from the [previous comparison](#diagnostic-time-during-idle-windows-on-2026-12-17).
+The saved files have no switch readings. The CPU time readings
+agreed at both ends of every last record.
+
+- In slot 7 after turn 5, recording removal 450 took 168.957 ms.
+  The filter interval accounted for 168.948 ms. These wall times
+  cannot establish how much CPU time filtering required.
+- In slot 23 after turn 3, the final record took 134.653 ms and
+  included 130.066 ms in the log probe interval. Of the 28.028 ms
+  from drain exit to the last decision, the image callback occupied
+  28.003 ms and the bundle callback 6 µs. The depth rose from 379
+  at image selection to 385 at the last sample. The measurements
+  cannot place each of the six arrivals inside the image callback.
+
+### Switch counts in a new comparison
+
+We kept the event allowance of up to 25 ms. The [pressure self-test](COMMAND_REFERENCE.md#check-page-writer-wakeups)
+now reads the consumer's switch counter on both sides of each record
+in an extra drain and retains the last pair. We compared this build
+with the native code at `745ffc8`. The registered plan fixed the
+binaries, reader hashes, [six limits](BENCHMARK_CORPUS.md#compare-two-idle-load-builds)
+and 16 alternating pairs. Each build ran first eight times.
+We recorded every slot on one Windows host with owned inputs and
+no driver loaded.
+
+| Mixed workload | Baseline | With switch readings |
+| --- | ---: | ---: |
+| Runs over any limit out of 16 | 5 | 8 |
+| Individual writer waits over 250 ms | 0 of 46 | 1 of 42 |
+| Runs over 250 ms of cumulative writer waits | 2 | 4 |
+| Runs over 256 shutdown removals | 2 | 4 |
+| Pages over 2 s from read to close out of 16,384 | 240 | 379 |
+| Longest regular poll gap (ms) | 518.836 | 742.668 |
+| Longest interval from page to image read (ms) | 1,532.196 | 933.321 |
+| Total writer wait (ms) | 1,677.765 | 2,240.875 |
+| Nonempty extra drains | 79 | 78 |
+| Final records longer than 25 ms | 14 | 9 |
+| Final records overlapping a writer wait | 7 | 7 |
+| Overlap with those waits (ms) | 78.810 | 52.983 |
+
+Both builds exceeded the limits. The build with readings had longer
+cumulative waits in ten pairs. The sum increased by 103.353 ms in
+the baseline-first pairs and 459.757 ms in the reverse order.
+The observation work runs inside the measured budget. These results
+cannot isolate its cost or predict live performance.
+
+The instrumented runs returned all 78 pairs of readings. They showed
+41 switches across 22 intervals and zero switches in the other 56.
+All 78 CPU time deltas were zero. The [two measurement intervals](ARCHITECTURE.md#dispatch-observations-around-the-last-record)
+have different endpoints. Neither assigns a switch to a specific stage.
+
+- In slot 30, removal 1,588 had four switches around a 269.211 ms
+  record. Preparation took 269.206 ms of wall time. The writer for
+  page 977 waited during 30.466 ms of the call.
+- In slot 18, recording removal 1,006 took 5 µs. There were no
+  switches in the 6 µs bracket. Another 106.611 ms elapsed after
+  the last switch reading before drain exit. Those readings say
+  nothing about scheduling during this later interval.
+- In slot 23, page 738 had the longest writer wait at 320.307 ms.
+  The notice wait was already 214.994 ms past its deadline when
+  the writer began waiting. It returned another 319.247 ms later.
+  The first removal followed 39 µs after that return. The new
+  recording probe does not cover this wait.
+
+### Checks and limits
+
+We independently recomputed the [record and post-drain intervals](BENCHMARK_CORPUS.md#inspect-the-last-event-in-an-extra-turn)
+from both sets of 32 files, including all 299 extra calls. The
+new series also matched the six registered metrics, both run orders
+and 20,480 gaps before reads. A repeat evaluation reproduced the
+same report and exit code 2. The earlier frozen series reproduced
+its report with the original reader and rejected the new reader.
+
+A separate MSVC test compiled the observer with controlled calls.
+It checked enable and read failures, cleanup during unwinding,
+a failed close followed by a retry, and retention of only the last
+pair. Replay controls included ten invalid file changes, unavailable
+counters, a legacy file and reopening restored bytes.
+
+The x64 Release build retained C4244, C4456, C4457 and C4744 warnings.
+C4744 concerns `NextQueryEpoch` alignment across translation units.
+The measurements do not establish CPU residency, the source of the
+late notice return or a long-running service level. Gate 4 remains open.
+
 ## Diagnostic time during idle windows on 2026-12-17
 
 We retained the regular event allowance of up to 25 ms. With the

@@ -10,7 +10,8 @@ HERE = Path(__file__).resolve().parent
 PAIRED = runpy.run_path(str(HERE / "paired_idle_load.py"))
 C = PAIRED["C"]
 LOAD = runpy.run_path(str(HERE / "analyze-publication-load.py"))
-STREAM = runpy.run_path(str(HERE / "analyze-analysis-load.py"))["stream"]
+ANALYSIS = runpy.run_path(str(HERE / "analyze-analysis-load.py"))
+STREAM = ANALYSIS["stream"]
 check, u = C["check"], LOAD["unsigned"]
 PAGE = LOAD["PAGE"]
 IMAGE = LOAD["IMAGE"]
@@ -118,8 +119,36 @@ def account(trial):
     return rows, work, pressure_parts(work["pressure"], observed)
 
 
-def idle_diagnostic_drains(trial):
+def terminal_record(removal, finish, profile):
+    cost = removal["record_cost"]
+    cpu = cost["record_thread_cpu"]
+    start, end = u(removal["record_begin_us"]), u(removal["record_end_us"])
+    parts = ANALYSIS["GAP"]["RECORD"]["stages"](ANALYSIS["SCHED"]["Oracle"](), removal, published=True)
+    pop = u(removal["pop_number"])
+    # CPU ticks and switch counts both enclose the record. Neither
+    # measures the time spent off CPU, or the cost of a single stage.
+    first, last = cpu["before_100ns"], cpu["after_100ns"]
+    ticks = None if first is None or last is None else C["uint"](u(last) - u(first))
+    switches = None
+    status = "not_recorded"
+    if profile is not None:
+        status = "profile_unavailable"
+        if not profile["enable_win32"]:
+            switches = profile["by_pop"][pop]
+            status = "read_failed" if switches["switch_delta"] is None else "measured"
+    return dict(pop_number=pop, before_record_us=C["uint"](start - u(removal["removed_us"])),
+                record_us=sum(parts.values()), record_parts_us=parts, after_record_us=C["uint"](finish - end),
+                cpu_bracket_us=C["uint"](u(cpu["finish_us"]) - u(cpu["start_us"])), thread_100ns=ticks,
+                dispatch_status=status, switch_delta=switches["switch_delta"] if switches else None,
+                dispatch_bracket_us=switches["dispatch_bracket_us"] if switches else None)
+
+
+def idle_diagnostic_drains(trial, spans):
     """One row per event dispatch in an extra turn, even without a writer wait."""
+    profile = None
+    if "last_record_dispatch" in trial:
+        profile = ANALYSIS["last_record_dispatch"](ANALYSIS["SCHED"]["Oracle"](), trial)
+        profile["by_pop"] = {r["pop_number"]: r for r in profile["samples"]}
     result = []
     for window in trial["idle_windows"]:
         if window["deadline_ms"] is None:
@@ -151,7 +180,15 @@ def idle_diagnostic_drains(trial):
             admitted = C["uint"](last + len(depths) - initial)
             tail = C["uint"](last + 1 - depths[-1]) if depths else None
             check(tail is None or tail <= admitted, "inconsistent arrivals after final removal")
+            record = terminal_record(batch["removals"][-1], finish, profile) if depths else None
+            # An image selection is a depth sample, not an insertion timestamp.
+            image = next((d for d in decisions[i + 1:] if d["selected"] == "image_sweeps"), None)
+            later = C["uint"](last - u(image["events"])) if image else None
+            parts = earlier_work(spans, finish, u(decisions[-1]["at_us"]),
+                                 ("events", "live", "ti", "image", "bundle", "unassigned"))
             result.append(dict(after_turn=index, selection_depth=initial, remaining_ms=due - begin,
+                               terminal_record=record, exit_to_decision_parts_us=parts,
+                               admitted_after_image_selection=later,
                                budget_ms=budget, service_ms=end - begin, exit_reason=batch["exit_reason"],
                                pops=len(depths), space_crossings=depths.count(384),
                                last_decision_depth=last, admitted_to_last_decision=admitted,
@@ -644,7 +681,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             timings.append(timing)
             actions = list(STREAM(trial))
             origin, = (a for task, a, _ in actions if task == "writer_start")
-            progress = writer_progress(trial["drain_batches"], consumer_work(trial, actions), waits, page,
+            spans = consumer_work(trial, actions)
+            progress = writer_progress(trial["drain_batches"], spans, waits, page,
                                        result["pressure_totals"], plan["idle_load_limits"])
             full = progress["writer_overruns"]["through_resume"]
             check(bool(full["pages"]) == ("writer_wait_us" in result["exceeded"]) and
@@ -658,7 +696,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             check(len(rows) == 1024 and longest["read_to_close_us"] == result["max_read_to_close_us"] and
                   work["pressure"] == result["pressure_totals"]["run_wait_us"], "wrong page or wait population")
             item.update(**groups(rows, limit), writer_work_us=work, longest_read_to_close=longest,
-                        idle_diagnostic_drains=idle_diagnostic_drains(trial),
+                        idle_diagnostic_drains=idle_diagnostic_drains(trial, spans),
                         end_wait_drains=end_wait_drains(trial, waits, pressure),
                         crossing_to_sample_us=crossing_summary(crossings), image_timing=timing,
                         exceeded=result["exceeded"], writer_pressure_parts_us=pressure)
