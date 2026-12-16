@@ -292,6 +292,65 @@ inline bool KmonAnalysisSchedulingSelfTest()
         "arrival interrupts a real due wait before the image is eligible");
     idle.Reset();
     check(!idle.Read().Blocking.WriterInterrupts, "writer wake statistics reset");
+    // Once the extra turn is spent (or suppressed), both producers
+    // can post while the consumer waits only for stop or the original end.
+    for (unsigned trial = 0; trial != 32; ++trial)
+    {
+        const bool enabled = (trial & 1) != 0;
+        idle.Reset();
+        if (enabled) { idle.Notify(false); }
+        Idle::WaitTrace trace;
+        std::thread waiting([&]
+        {
+            idle.Window(20000, 0, enabled, [](const Idle::Notice&) { return true; },
+                [](uint64_t) { return true; }, &trace);
+        });
+        const auto started = GetTickCount64();
+        while (!idle.Read().Waiting && GetTickCount64() - started < 10000) { std::this_thread::yield(); }
+        const bool blocked = idle.Read().Waiting;
+        if (trial & 2)
+        {
+            idle.Notify(true);
+            idle.Notify(false);
+            idle.NotifyPageWait(51);
+            idle.NotifyPageWait(52);
+        }
+        const auto beforeStop = idle.Read();
+        idle.RequestStop();
+        waiting.join();
+        snap = idle.Read();
+        const auto& end = trace.Samples[0];
+        const auto& counts = snap.Blocking;
+        const auto expectedTurns = enabled ? 1ull : 0ull;
+        const bool met = blocked && beforeStop.Waiting && !beforeStop.Blocking.ForEnd &&
+            !trace.Overflow && trace.Count == 1 && end.Reason == Action::WaitForEnd &&
+            end.Outcome == Idle::Wake::Stop && end.EnterUs <= end.EndWakeUs && end.EndWakeUs <= end.ReturnUs &&
+            counts.ForEnd == 1 && counts.Stops == 1 && counts.EndWaitUs.Samples == 1 &&
+            counts.EndRelockUs.Samples == 1 && counts.EndWaitUs.MaximumMs == end.EndWakeUs - end.EnterUs &&
+            counts.EndRelockUs.MaximumMs == end.ReturnUs - end.EndWakeUs && !snap.Waiting &&
+            snap.Interrupted == 1 && snap.Turns == expectedTurns && snap.Claims == expectedTurns &&
+            snap.PageSignals == ((trial & 2) ? 2ull : 0ull) && !snap.PageClaims;
+        check(met, "stop wins during the handoff or the wait, with no partial counters or second service");
+        if (!met) { break; }
+    }
+    idle.Reset();
+    check(!idle.Read().Blocking.EndWaitUs.Samples && !idle.Read().Blocking.EndRelockUs.Samples,
+        "stop-only measurements reset with the session");
+    Idle::WaitStats measured{};
+    Idle::WaitSample expired{Action::WaitForEnd, 100, 7, 8, 0};
+    expired.EnterUs = expired.ReturnUs = 1200;
+    measured.Add(expired);
+    check(measured.Expired == 1 && !measured.EndWaitUs.Samples && !measured.EndRelockUs.Samples,
+        "a skipped end request has no wake or relock");
+    auto delayed = expired;
+    delayed.EnterUs = 150;
+    delayed.EndWakeUs = 1125;
+    delayed.ReturnUs = 1180;
+    delayed.Outcome = Idle::Wake::Timeout;
+    measured.Add(delayed);
+    check(measured.EndWaitUs.MaximumMs == 975 && measured.EndRelockUs.MaximumMs == 55 &&
+        measured.BlockedUs.MaximumMs == 1030 && measured.ReturnLagUs.MaximumMs == 100,
+        "end wait and relock partition only attempted calls");
     std::cout << "[analysis.scheduler] checks=" << checks << " failed=" << failures << "\n";
     return failures == 0;
 }

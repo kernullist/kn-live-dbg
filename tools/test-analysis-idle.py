@@ -54,6 +54,17 @@ def controls(oracle):
         reject(oracle, lambda: M["wait_totals"](oracle.check, dict(interrupted, **fields), 1, 2, 1),
                "writer interrupts require both a pending due wait and a writer")
     reject(oracle, lambda: M["wait_totals"](oracle.check, interrupted, 1, 2), "no page publisher")
+    separate = dict(summary, schema="kn.analysis_waits.v3", writer_interrupts="0",
+                    end_wait_us=us(1, 25), end_relock_us=us(1, 5))
+    M["wait_totals"](oracle.check, separate, 1, 1)
+    for bad in (dict(end_wait_us=us(0)), dict(end_relock_us=us(2, 5)), dict(end_wait_us=us(1, 26)),
+                dict(schema="kn.analysis_waits.v2"), dict(end_relock_us=us(1, 31)),
+                dict(stops="0", notices="2", for_end="0", for_notice="2")):
+        reject(oracle, lambda: M["wait_totals"](oracle.check, dict(separate, **bad), 1, 2),
+               "invalid end wait parts")
+    skipped = dict(separate, stops="0", expired_at_entry="1", blocked_us=us(1, 30),
+                   end_wait_us=us(0), end_relock_us=us(0))
+    M["wait_totals"](oracle.check, skipped, 0, 1)
     final = dict(state, blocking_waits=summary)
     M["idle"](oracle.check, final)
     for key, value in (("schema", "bad"), ("for_due", "1"), ("for_end", True), ("timeouts", "1"),

@@ -7788,7 +7788,7 @@ outcome yet. A live snapshot can therefore differ from the final one.
   or beyond the end tick, only a writer or stop can wake this wait.
   `for_due` waits with file work pending. `for_end` covers the remaining
   interval after an extra turn or when extra work is disabled.
-- `kn.analysis_waits.v2` counts a writer waking a `for_due` request in
+- `kn.analysis_waits.v3` counts a writer waking a `for_due` request in
   `writer_interrupts`. A writer waking a `for_notice` request contributes
   to `notices`. Together with `timeouts`, `stops` and `expired_at_entry`,
   these counts cover every finished request. Stop can also occur
@@ -7797,8 +7797,32 @@ outcome yet. A live snapshot can therefore differ from the final one.
   It omits skipped calls. `return_lag_us` measures the part beyond
   the steady deadline, with zero for early returns. For a skipped call
   the entry sample is the return. Histograms report bucket upper bounds
-  and the observed maximum. They cannot separate time asleep, time
-  waiting to run and time contending for the mutex.
+  and the observed maximum.
+
+#### Stop-only waits
+
+After an extra turn, or when an ordinary boundary failed, the worker
+has no further work to admit in this interval. It leaves the shared
+state lock and waits on a separate condition variable until stop or
+the original absolute deadline. A file or writer notice still updates
+the pending bits but cannot wake this wait. Other waits continue to
+use the shared condition variable.
+
+Stop and session reset write the stop flag under both locks, taking
+the state lock first. Either lock protects a read of the flag. The
+consumer checks the flag under the stop lock even if stop arrived
+between locks. It drops that lock before reacquiring the state lock.
+A stop arriving after timeout still prevents another offer. The
+completed request counts as a timeout in that case.
+
+For each attempted `for_end` request, `end_wait_us` covers entry
+through return under the stop lock. `end_relock_us` covers releasing
+that lock and regaining the shared state lock. Both can include time
+when the worker was off CPU. The second interval alone cannot prove
+mutex contention. The two durations sum to that request's `blocked_us`.
+Only the [owned recordings](COMMAND_REFERENCE.md#inspect-analysis-waits)
+expose individual endpoints. Live summaries retain separate histograms.
+An expired request contributes to neither histogram.
 
 Only the [owned load test](COMMAND_REFERENCE.md#inspect-analysis-waits)
 records each decision and return. It reserves 32 entries per interval

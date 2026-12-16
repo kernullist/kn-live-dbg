@@ -256,6 +256,32 @@ def wait_controls(oracle):
     mutations(oracle, interrupt, [(due, "wake", "notice"), (notice, "wake", "writer"),
                                   (claim, "claimed_ms", "750"), (report, "writer_interrupts", "0")])
 
+    # Timeout at 201000, leave the stop wait at 204000 and reacquire
+    # the state at 211000. No change to the original 136000 us total.
+    report.update(schema="kn.analysis_waits.v3", end_wait_us=hist(1, 131071, 131071, 129000),
+                  end_relock_us=hist(1, 8191, 8191, 7000))
+    reject(oracle, interrupt, "missing end wake")
+    end["end_wake_us"] = "204000"
+    split = interrupt()
+    oracle.check(split["end_wait_us"] == M["dist"]([129000]) and
+                 split["end_wait_late_us"] == M["dist"]([3000]) and
+                 split["end_relock_us"] == M["dist"]([7000]), "return from wait precedes state reacquisition")
+    overlaps = M["writer_end_parts"]([(100000, dict(resumed_us="203000")), (203700, dict(resumed_us="207000"))],
+                                      [first, second])
+    oracle.check(overlaps == dict(end_wait_us=103300, end_wait_late_us=2300,
+                                  end_relock_us=3000, end_relock_late_us=3000),
+                 "two writer waits crossing different boundaries")
+    mutations(oracle, interrupt, [(end, "end_wake_us", "200999"), (end, "end_wake_us", "211001"),
+                                  (end, "end_wake_us", "204001"), (end, "end_wake_us", True),
+                                  (report["end_wait_us"], "samples", "0"), (report["end_relock_us"], "max_us", "6999")])
+    for other in (expired, notice, due):
+        other["end_wake_us"] = other["return_us"]
+        reject(oracle, interrupt, "wake endpoint outside a stop-only call")
+        del other["end_wake_us"]
+    end["end_wake_us"] = "211000"
+    report.update(end_wait_us=hist(1, 262143, 262143, 136000), end_relock_us=hist(1, 0, 0, 0))
+    oracle.check(interrupt()["end_relock_us"] == M["dist"]([0]), "tied relock clock remains a sample")
+
 
 def pressure_controls(oracle):
     def job(start, resumed, generation):
@@ -424,7 +450,26 @@ def native(oracle, path):
                 mutations(oracle, lambda: M["analyze"](data), [
                     (c["writer_check"], "crossings", "5000"), (c["writer_check"], "depth", "513"),
                     (c["writer_check"], "raised_us", "0"), (c["writer_check"], "checked_us", "0")])
-    if data["schema"] == "kn.idle_load_test.v3":
+    if data["schema"] == "kn.idle_load_test.v4":
+        step = timing["wait_breakdown"]
+        rows = [r for w in waits for r in w["wait_requests"] if r["reason"] == "end" and r["wake"] != "expired"]
+        before = [int(r["end_wake_us"]) - int(r["entry_us"]) for r in rows]
+        after = [int(r["return_us"]) - int(r["end_wake_us"]) for r in rows]
+        excess = [int(r["end_wake_us"]) - int(r["deadline_us"]) for r in rows]
+        oracle.check(step["end_wait_us"] == M["dist"](before) and step["end_relock_us"] == M["dist"](after)
+                     and step["end_wait_late_us"] == M["dist"](excess), "two stages of every actual end wait")
+        sections = wake["writer_end_parts"]
+        total = wake["writer_wait_parts"]["end"]
+        oracle.check(sections["end_wait_us"] + sections["end_relock_us"] == sum(total.values())
+                     and sections["end_wait_late_us"] + sections["end_relock_late_us"] == total["late_us"],
+                     "writer end overlap components")
+        probes = [(data, "schema", "kn.idle_load_test.v3"), (ledger["blocking_waits"], "schema", "kn.analysis_waits.v2"),
+                  (ledger["blocking_waits"]["end_relock_us"], "samples", "99999")]
+        if rows:
+            probes.extend([(rows[0], "end_wake_us", str(int(rows[0]["deadline_us"]) - 1)),
+                           (rows[0], "end_wake_us", str(int(rows[0]["return_us"]) + 1))])
+        mutations(oracle, lambda: M["analyze"](data), probes)
+    if data["schema"] in ("kn.idle_load_test.v3", "kn.idle_load_test.v4"):
         step = timing["wait_breakdown"]
         parts = wake["writer_wait_parts"]
         oracle.check(sum(sum(v.values()) for v in parts.values()) == sum(overlaps) and
@@ -445,7 +490,7 @@ def native(oracle, path):
                         probes.append((d, "images", "1"))
                         break
         mutations(oracle, lambda: M["analyze"](data), probes)
-    if data["schema"] in ("kn.idle_load_test.v2", "kn.idle_load_test.v3"):
+    if data["schema"] in ("kn.idle_load_test.v2", "kn.idle_load_test.v3", "kn.idle_load_test.v4"):
         step = timing["wait_breakdown"]
         rows = [r for w in waits for r in w["wait_requests"]]
         durations = [int(r["return_us"]) - int(r["entry_us"]) for r in rows if r["wake"] != "expired"]

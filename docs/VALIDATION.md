@@ -14025,6 +14025,84 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Stop-only analysis waits on 2026-12-16
+
+**The longest new wait returned 2,108.920 ms after its deadline.
+The worker had already spent that time before it tried to regain
+the shared state lock.** Across all 26 [stop-only waits](ARCHITECTURE.md#stop-only-waits)
+on the current build, 4,704.230 ms of the 4,704.238 ms late return
+time preceded the new endpoint. Releasing the stop lock and regaining
+the shared lock took 0.008 ms in total and at most 0.001 ms per request.
+
+We ran eight pairs of the [pressure workload](COMMAND_REFERENCE.md#check-page-writer-wakeups)
+on one AMD64 Windows build 28000 host. We alternated which x64 Release
+executable went first and ran one process at a time. The previous
+build (`6e8932fac45b`, SHA-256 prefix) used the shared condition for
+all requests. Current main (`e8d4bdb77035`) uses a separate condition
+after the extra turn and samples the clock before returning to shared
+state. Each mixed run reopened 1,024 pages, replayed four images and
+removed 2,069 diagnostic events without drops. We used synthetic
+inputs and owned files without a driver.
+
+The table pools samples by build and uses nearest ranks. A crossing
+is the first removal from depth 384 to 383 during a writer wait.
+The stop-only rows cover the remaining interval after an extra turn
+on both builds, from entry until the state lock is held again. All
+of these requests timed out. Image timings exclude the initial read.
+
+| Interval in ms | Build | Samples | P50 | P95 | P99 | Max |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Writer wait | Previous | 19 | 45.484 | 663.400 | 663.400 | 663.400 |
+| Writer wait | Current | 14 | 19.542 | 135.683 | 135.683 | 135.683 |
+| Start of wait to first crossing | Previous | 19 | 33.135 | 643.163 | 643.163 | 643.163 |
+| Start of wait to first crossing | Current | 14 | 14.342 | 134.572 | 134.572 | 134.572 |
+| First crossing to resume | Previous | 19 | 10.008 | 199.026 | 199.026 | 199.026 |
+| First crossing to resume | Current | 14 | 6.820 | 14.840 | 14.840 | 14.840 |
+| Stop-only request to state lock | Previous | 24 | 144.061 | 461.766 | 469.810 | 469.810 |
+| Stop-only request to state lock | Current | 26 | 143.759 | 750.687 | 2230.920 | 2230.920 |
+| Past the stop-only deadline | Previous | 24 | 14.827 | 269.810 | 277.766 | 277.766 |
+| Past the stop-only deadline | Current | 26 | 14.697 | 565.687 | 2108.920 | 2108.920 |
+| Page return to first image read | Previous | 24 | 727.560 | 1611.310 | 1695.514 | 1695.514 |
+| Page return to first image read | Current | 24 | 936.912 | 2290.340 | 4368.377 | 4368.377 |
+| Ordinary poll to next ordinary poll | Previous | 164 | 238.232 | 690.267 | 1190.752 | 1621.116 |
+| Ordinary poll to next ordinary poll | Current | 166 | 224.018 | 772.535 | 1434.451 | 2307.090 |
+
+The longest ordinary poll gap on the new build lasted 2,307.090 ms.
+The extra turn had picked up metadata and requested content. The
+content was ready 1.066 ms before the worker entered its remaining
+122 ms wait. The worker returned after 2,230.920 ms and started the
+image read 0.236 ms later. The page had already waited 2,061.055 ms
+for admission. Together with the 2,307.322 ms from admission to the
+read, this put the page-to-read delay at 4,368.377 ms. No page writer
+was waiting during this stop-only request.
+
+Total writer wait fell in seven pairs and went from 2,505.037 ms to
+546.447 ms. The number of waits changed from 19 to 14. Overlap with
+the stop-only requests went from 117.554 ms to 72.589 ms. On the new
+build, 47.406 ms of this overlap was past the deadline and all of it
+preceded reacquisition of the shared lock. Each build had one writer
+notice taken for a check that had arrived during such a request.
+Both arrived after the deadline and both were stale when checked.
+The final drain handled 1,671 events on the previous build and 1,748
+on the current build. Four pairs had fewer events left on the new build.
+
+The new endpoint separates the two intervals. It cannot distinguish
+time off CPU from time spent inside the stop wait. It cannot explain
+the [earlier 253.002 ms overlap](#writer-wakeups-before-the-image-sweep-on-2026-12-16),
+which lacks this endpoint. Changes in the writer population and
+variation in scheduling prevent attributing the difference in totals
+to the change in wait policy. Sustained load, live collection and
+other hosts remain unverified.
+
+All 16 recordings passed 2,480,483 replay checks. Independent calculations
+verified the table, wait boundaries, writer intersections and the
+longest poll gap. The reader reproduced 96 previous mixed-load reports.
+The native scheduler tests exercised 32 stop interleavings with and
+without a prior extra turn. In a separate test copy we paused the
+consumer between locks on entry and on return. Stop reached the
+consumer in both cases. Without stop, all three notice bits survived
+until the next window.
+
 ## Writer wakeups before the image sweep on 2026-12-16
 
 **The page writer spent less time waiting in six of eight pairs.**

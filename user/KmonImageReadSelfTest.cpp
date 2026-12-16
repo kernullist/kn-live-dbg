@@ -2499,7 +2499,10 @@ struct AnalysisLoadWait
                 L",\"checks_before\":" + n(item.ClaimsBefore) + L",\"decided_ms\":" + n(item.DecidedMs) +
                 L",\"until_ms\":" + n(item.UntilMs) + L",\"return_ms\":" + n(item.ReturnMs) +
                 L",\"decided_us\":" + n(item.DecidedUs) + L",\"entry_us\":" + n(item.EnterUs) +
-                L",\"deadline_us\":" + n(item.DeadlineUs()) + L",\"return_us\":" + n(item.ReturnUs) + L"}";
+                L",\"deadline_us\":" + n(item.DeadlineUs()) +
+                (item.Reason == Reason::WaitForEnd && item.Outcome != Wake::Expired ?
+                    L",\"end_wake_us\":" + n(item.EndWakeUs) : L"") +
+                L",\"return_us\":" + n(item.ReturnUs) + L"}";
         }
         return L"{\"after_turn\":" + n(AfterTurn) + L",\"start_us\":" + n(StartUs) +
             L",\"window_tick_ms\":" + n(Trace.StartMs) + L",\"wait_requests\":[" + requests + L"]" +
@@ -3503,7 +3506,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
-        idleLoad ? L"\"schema\":\"kn.idle_load_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :
+        idleLoad ? L"\"schema\":\"kn.idle_load_test.v4\",\"mode\":" + mcpjson::Quote(imageMode) :
         preparationLoad ? L"\"schema\":\"kn.preparation_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         analysisLoad ? L"\"schema\":\"kn.analysis_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         L"\"schema\":\"kn.image_drain_test.v1\",\"mode\":" + mcpjson::Quote(imageMode);

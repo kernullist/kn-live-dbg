@@ -65,7 +65,11 @@ public:
     void RequestStop()
     {
         std::lock_guard<std::mutex> lock(Mutex);
-        Closed = true;
+        {
+            std::lock_guard<std::mutex> stop(EndMutex);
+            Closed = true;
+        }
+        EndChanged.notify_all();
         Changed.notify_all();
     }
 
@@ -75,6 +79,7 @@ public:
         std::lock_guard<std::mutex> lock(Mutex);
         FirstFile = FirstPage = Mask = 0;
         WaitCrossings = RaisedUs = 0;
+        std::lock_guard<std::mutex> stop(EndMutex);
         Closed = false;
         Counters = {};
     }
@@ -86,6 +91,7 @@ public:
         uint64_t DecidedUs, DecidedMs, UntilMs, ClaimsBefore;
         uint64_t EnterUs = 0, ReturnUs = 0, ReturnMs = 0;
         Wake Outcome = Wake::Expired;
+        uint64_t EndWakeUs = 0;
 
         // Carry the remaining duration into the steady clock once. A
         // scheduling gap between decision and entry spends that duration.
@@ -113,7 +119,7 @@ public:
     {
         uint64_t ForDue = 0, ForNotice = 0, ForEnd = 0;
         uint64_t Timeouts = 0, Notices = 0, WriterInterrupts = 0, Stops = 0, Expired = 0;
-        KmonLatencyHistogram BlockedUs, ReturnLagUs;
+        KmonLatencyHistogram BlockedUs, ReturnLagUs, EndWaitUs, EndRelockUs;
 
         void Add(const WaitSample& sample)
         {
@@ -129,18 +135,25 @@ public:
             case Wake::Expired: ++Expired; break;
             }
             if (sample.Outcome != Wake::Expired) { BlockedUs.Add(sample.ReturnUs - sample.EnterUs); }
+            if (sample.Reason == Action::WaitForEnd && sample.Outcome != Wake::Expired)
+            {
+                EndWaitUs.Add(sample.EndWakeUs - sample.EnterUs);
+                EndRelockUs.Add(sample.ReturnUs - sample.EndWakeUs);
+            }
             ReturnLagUs.Add(sample.LagUs());
         }
 
         std::wstring Json() const
         {
             const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
-            return L"{\"schema\":\"kn.analysis_waits.v2\",\"for_due\":" + n(ForDue) +
+            return L"{\"schema\":\"kn.analysis_waits.v3\",\"for_due\":" + n(ForDue) +
                 L",\"for_notice\":" + n(ForNotice) + L",\"for_end\":" + n(ForEnd) +
                 L",\"timeouts\":" + n(Timeouts) + L",\"notices\":" + n(Notices) +
                 L",\"writer_interrupts\":" + n(WriterInterrupts) + L",\"stops\":" + n(Stops) + L",\"expired_at_entry\":" + n(Expired) +
                 L",\"blocked_us\":" + KmonHistogramUs(BlockedUs) +
-                L",\"return_lag_us\":" + KmonHistogramUs(ReturnLagUs) + L"}";
+                L",\"return_lag_us\":" + KmonHistogramUs(ReturnLagUs) +
+                L",\"end_wait_us\":" + KmonHistogramUs(EndWaitUs) +
+                L",\"end_relock_us\":" + KmonHistogramUs(EndRelockUs) + L"}";
         }
     };
 
@@ -238,11 +251,28 @@ public:
             if (!sample.Expired())
             {
                 s.Waiting = true;
-                const bool signalled = Changed.wait_until(lock, deadline, [&]
+                bool signalled = false;
+                if (action == Action::WaitForEnd)
                 {
-                    if (Closed || action == Action::WaitForEnd) { return Closed; }
-                    return (Mask & Pressure) || (action == Action::WaitForNotice && due < end && Mask);
-                });
+                    // No remaining opportunity. File and writer notices must
+                    // stay latched without making this waiter take Mutex.
+                    lock.unlock();
+                    {
+                        std::unique_lock<std::mutex> stop(EndMutex);
+                        // A stop in the handoff gap is already latched.
+                        signalled = EndChanged.wait_until(stop, deadline, [&] { return Closed; });
+                        sample.EndWakeUs = ObservationPublicationNowUs();
+                    }
+                    lock.lock();
+                }
+                else
+                {
+                    signalled = Changed.wait_until(lock, deadline, [&]
+                    {
+                        return Closed || (Mask & Pressure) ||
+                            (action == Action::WaitForNotice && due < end && Mask);
+                    });
+                }
                 sample.ReturnUs = ObservationPublicationNowUs();
                 s.Waiting = false;
                 sample.Outcome = !signalled ? Wake::Timeout : Closed ? Wake::Stop :
@@ -281,6 +311,10 @@ public:
 private:
     mutable std::mutex Mutex;
     std::condition_variable Changed;
+    // Closed is read under either mutex. Writers hold both in the
+    // order Mutex -> EndMutex. The waiter drops EndMutex before relocking.
+    std::mutex EndMutex;
+    std::condition_variable EndChanged;
     bool Closed = false;
     unsigned Mask = 0;
     uint64_t FirstFile = 0, FirstPage = 0, WaitCrossings = 0, RaisedUs = 0;

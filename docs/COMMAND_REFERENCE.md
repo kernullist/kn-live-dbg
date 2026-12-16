@@ -2167,11 +2167,11 @@ if ($LASTEXITCODE -ne 0) { throw "handoff analysis failed" }
 The [file controls](#compare-content-submission-times) and
 [writer mode](#check-page-writer-wakeups) support this report. Keep the
 recordings and reports private. Version 2 added `wait_requests` and
-`idle_timing.wait_breakdown`. The reader still accepts versions 1 and 2
+`idle_timing.wait_breakdown`. The reader still accepts versions 1 through 3
 with their original timing rules.
 
-Current main writes `kn.idle_load_test.v3` and reports
-`kn.idle_load_analysis.v3`. Compare `claimed_ms` under the idle lock
+Current main writes `kn.idle_load_test.v4` and reports
+`kn.idle_load_analysis.v4`. Compare `claimed_ms` under the idle lock
 with `checked_ms` before the queue check. A writer can interrupt a
 wait for file eligibility (`writer_interrupts`). The worker retains
 `held_file_hints` until a later claim. The replay checks each
@@ -2185,6 +2185,15 @@ wake alone cannot authorize an early image read.
   interval, excluding calls skipped at entry. The two `post_turn`
   distributions split time from the end of an extra turn to the return
   of the idle routine into time in wait calls and time outside them.
+- For each [stop-only wait](ARCHITECTURE.md#stop-only-waits), version 4
+  records `end_wake_us` before the worker reacquires the shared lock.
+  Skipped requests have no such endpoint. Compare `end_wait_us` with
+  `end_relock_us`. Only the former includes time before the deadline
+  in this mixed workload, which runs to timeout without a stop.
+  `end_wait_late_us` is the part of the first interval past the deadline.
+- `idle_timing.writer_wakeups.writer_end_parts` totals the overlap of
+  each part with actual writer waits. The two `late` fields are subsets
+  of those totals. See the [paired measurements](VALIDATION.md#stop-only-analysis-waits-on-2026-12-16).
 - `longest` describes the first longest ordinary poll gap. Add
   `before_window_us`, `blocked_us`, `outside_waits_us` and
   `after_window_us` to recover `gap_us`. The overrun is already

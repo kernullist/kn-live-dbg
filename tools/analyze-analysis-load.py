@@ -354,6 +354,23 @@ def writer_wait_parts(episodes, windows):
     return parts
 
 
+def writer_end_parts(episodes, windows):
+    """Split each writer overlap where the consumer left its stop-only wait."""
+    totals = dict(end_wait_us=0, end_wait_late_us=0, end_relock_us=0, end_relock_late_us=0)
+    for w in windows:
+        for r in w["wait_requests"]:
+            if r["reason"] != "end" or r["wake"] == "expired":
+                continue
+            entry, wake, back, deadline = (u(r[k]) for k in ("entry_us", "end_wake_us", "return_us", "deadline_us"))
+            for start, record in episodes:
+                resume = u(record["resumed_us"])
+                for key, a, b in (("end_wait", entry, wake), ("end_relock", wake, back)):
+                    lo, hi = max(start, a), min(resume, b)
+                    totals[key + "_us"] += max(0, hi - lo)
+                    totals[key + "_late_us"] += max(0, hi - max(lo, deadline))
+    return totals
+
+
 def writer_wakeups(oracle, trial, mode, polls):
     """Match a pressure notice to the actual throttle crossing and extra turn."""
     check = oracle.check
@@ -466,6 +483,12 @@ def writer_wakeups(oracle, trial, mode, polls):
         check(sum(sum(row.values()) for row in parts.values()) == sum(sleeping),
               "the six intervals partition writer waits inside the condition variable")
         detail.update(writer_wait_parts=parts, early_writer_claims=early_claims, early_writer_relief=early_helped)
+        if "end_wait_us" in trial["idle_report"]["blocking_waits"]:
+            end = writer_end_parts(episodes, trial["idle_windows"])
+            check(end["end_wait_us"] + end["end_relock_us"] == sum(parts["end"].values()) and
+                  end["end_wait_late_us"] + end["end_relock_late_us"] == parts["end"]["late_us"],
+                  "stop-only wait and state relock cover each end overlap exactly once")
+            detail["writer_end_parts"] = end
     return dict(**totals, **detail, pending=pending, current=active, stale=len(claimed) - active, pressure_turns=turns,
                 first_relief_in_turn=helped, page_only_relief=sole, first_crossing_us=dist(first),
                 writer_wait_us=dist(blocked), wait_in_condition_us=dist(sleeping),
@@ -579,6 +602,8 @@ def wait_breakdown(oracle, trial, mode, polls):
     writers = u(trial["idle_report"]["page_pressure"]["signals"]) if mode == "pressure" else 0
     totals = IDLE["wait_totals"](check, ledger, 0, signals + writers, writers)
     split = "writer_interrupts" in totals
+    separate = "end_wait_us" in ledger
+    end_wait, relock, wait_late = [], [], []
     observed = dict.fromkeys(totals, 0)
     blocked, entry, lag, overrun, tail, other = [], [], [], [], [], []
     longest = None
@@ -604,9 +629,13 @@ def wait_breakdown(oracle, trial, mode, polls):
         previous, tick, seen = begin_us, start, 0
         waited = excess = after = 0
         for request in requests:
-            check(set(request) == {"reason", "wake", "checks_before", "decided_ms", "until_ms", "return_ms",
-                                   "decided_us", "entry_us", "deadline_us", "return_us"}, "complete wait request")
             reason, wake = request["reason"], request["wake"]
+            fields = {"reason", "wake", "checks_before", "decided_ms", "until_ms", "return_ms",
+                      "decided_us", "entry_us", "deadline_us", "return_us"}
+            measured = separate and reason == "end" and wake != "expired"
+            if measured:
+                fields.add("end_wake_us")
+            check(set(request) == fields, "complete wait request")
             before, now, until, back = (u(request[k]) for k in
                                          ("checks_before", "decided_ms", "until_ms", "return_ms"))
             decision, enter, deadline, returned = (u(request[k]) for k in
@@ -632,6 +661,15 @@ def wait_breakdown(oracle, trial, mode, polls):
                      "writer": split and reason == "due" and mode == "pressure"}
             check(valid.get(wake, False) and (wake == "expired") == (enter >= deadline),
                   "valid predicate or expired deadline")
+            if measured:
+                # The mixed fixture never stops mid-window. Even when
+                # relocking is slow, the timeout itself must be due.
+                left = u(request["end_wake_us"])
+                check(wake == "timeout" and enter < deadline <= left <= returned,
+                      "stop-only wait expired before the state lock was reacquired")
+                end_wait.append(left - enter)
+                relock.append(returned - left)
+                wait_late.append(left - deadline)
             observed["for_" + reason] += 1
             observed[{"timeout": "timeouts", "notice": "notices", "writer": "writer_interrupts",
                       "expired": "expired_at_entry"}[wake]] += 1
@@ -658,13 +696,20 @@ def wait_breakdown(oracle, trial, mode, polls):
                            blocked_us=waited, wait_overrun_us=excess, outside_waits_us=end_us - begin_us - waited,
                            after_window_us=resume - end_us, extra=extra)
     check(totals == observed, "measured request reasons and outcomes agree with the final counters")
-    for key, samples in (("blocked_us", blocked), ("return_lag_us", lag)):
+    histograms = {"blocked_us": blocked, "return_lag_us": lag}
+    detail = {}
+    if separate:
+        histograms.update(end_wait_us=end_wait, end_relock_us=relock)
+        check(sum(end_wait) + sum(relock) == sum(tail), "every post-turn request split once")
+        detail.update(end_wait_us=dist(end_wait), end_relock_us=dist(relock),
+                      end_wait_late_us=dist(wait_late))
+    for key, samples in histograms.items():
         summary = dist(samples)
         h = ledger[key]
-        check(u(h["max_us"]) == (summary["max_us"] or 0) and
+        check(u(h["samples"]) == len(samples) and u(h["max_us"]) == (summary["max_us"] or 0) and
               all(u(h[f"p{p}_upper_us"]) == (1 << (summary[f"p{p}_us"] or 0).bit_length()) - 1
                   for p in (50, 95, 99)), "replay exact histogram buckets from individual wait samples")
-    return dict(**observed, entry_delay_us=dist(entry), blocked_us=dist(blocked), return_lag_us=dist(lag),
+    return dict(**observed, **detail, entry_delay_us=dist(entry), blocked_us=dist(blocked), return_lag_us=dist(lag),
                 wait_overrun_us=dist(overrun), post_turn_blocked_us=dist(tail), post_turn_outside_us=dist(other),
                 longest=longest)
 
@@ -961,7 +1006,8 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
 def analyze(data):
     oracle = SCHED["Oracle"]()
     mode = data["mode"]
-    split = data["schema"] == "kn.idle_load_test.v3"
+    separate = data["schema"] == "kn.idle_load_test.v4"
+    split = separate or data["schema"] == "kn.idle_load_test.v3"
     traced = split or data["schema"] == "kn.idle_load_test.v2"
     idle = traced or data["schema"] == "kn.idle_load_test.v1"
     preparing = idle or data["schema"] == "kn.preparation_load_test.v1"
@@ -985,7 +1031,8 @@ def analyze(data):
     trial = data["runs"][1]
     if idle and ("blocking_waits" in trial["idle_report"]) != traced:
         raise ValueError("wait counters require exactly the traced idle workload")
-    if traced and (trial["idle_report"]["blocking_waits"]["schema"] == "kn.analysis_waits.v2") != split:
+    wait_schema = "kn.analysis_waits.v3" if separate else "kn.analysis_waits.v2" if split else "kn.analysis_waits.v1"
+    if traced and trial["idle_report"]["blocking_waits"]["schema"] != wait_schema:
         raise ValueError("condition ledger must match the idle load version")
     if ((mode == "pressure" or split) and "page_pressure" not in trial["idle_report"]) or (
             idle and not traced and "page_pressure" in trial["idle_report"]):
@@ -1006,7 +1053,7 @@ def analyze(data):
     if preparing:
         schema = "kn.idle_load_analysis.v1" if idle else "kn.preparation_load_analysis.v1"
         if traced:
-            schema = "kn.idle_load_analysis.v3" if split else "kn.idle_load_analysis.v2"
+            schema = data["schema"].replace("_test.", "_analysis.")
         rows = preparation(oracle, trial, mode)
         extra = {"bootstrap": rows[0], "preparation_waves": rows[1:]}
         ready_ticks = [u(w["eligible_us"]) for w in trial["preparation_waves"][1:]]

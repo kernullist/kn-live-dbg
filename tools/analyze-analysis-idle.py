@@ -18,10 +18,13 @@ dist = LOAD["distribution"]
 def wait_totals(check, row, interrupted, signals, writers=0):
     """Check counts shared by the live aggregate and the owned replay."""
     names = ("for_due", "for_notice", "for_end", "timeouts", "notices", "stops", "expired_at_entry")
-    if row["schema"] == "kn.analysis_waits.v2":
+    separate = row["schema"] == "kn.analysis_waits.v3"
+    if separate or row["schema"] == "kn.analysis_waits.v2":
         names += ("writer_interrupts",)
-    check(set(row) == {"schema", *names, "blocked_us", "return_lag_us"} and
-          row["schema"] in ("kn.analysis_waits.v1", "kn.analysis_waits.v2"), "complete condition wait summary")
+    phases = ("end_wait_us", "end_relock_us") if separate else ()
+    check(set(row) == {"schema", *names, "blocked_us", "return_lag_us", *phases} and
+          row["schema"] in ("kn.analysis_waits.v1", "kn.analysis_waits.v2", "kn.analysis_waits.v3"),
+          "complete condition wait summary")
     counts = {key: u(row[key]) for key in names}
     n = sum(counts[key] for key in names[:3])
     interrupts = counts.get("writer_interrupts", 0)
@@ -29,7 +32,19 @@ def wait_totals(check, row, interrupted, signals, writers=0):
           interrupts <= min(counts["for_due"], writers) and
           counts["notices"] <= min(counts["for_notice"], signals - interrupts),
           "each request has one outcome, notices and stops need a source")
-    for name, samples in (("blocked_us", n - counts["expired_at_entry"]), ("return_lag_us", n)):
+    started = n - counts["expired_at_entry"]
+    populations = {"blocked_us": started, "return_lag_us": n}
+    if separate:
+        calls = u(row["end_wait_us"]["samples"])
+        wait, relock = (u(row[k]["max_us"]) for k in phases)
+        longest = u(row["blocked_us"]["max_us"])
+        check(counts["for_end"] - counts["expired_at_entry"] <= calls <=
+              min(counts["for_end"], counts["timeouts"] + counts["stops"], started) and
+              max(wait, relock) <= longest and (calls != 1 or wait + relock <= longest) and
+              (calls != started or longest <= wait + relock),
+              "each attempted end wait has two bounded parts and only timeout or stop can end it")
+        populations.update(dict.fromkeys(phases, calls))
+    for name, samples in populations.items():
         h = row[name]
         percentiles = ("p50_upper_us", "p95_upper_us", "p99_upper_us")
         high = u(h["max_us"])
@@ -170,6 +185,10 @@ def verify(data):
               u(stopped["stops"]) == 1 and u(stopped["for_end"]) >= 1 and
               all(before[k] == stopped[k] for k in ("notices", "for_notice", "for_due")),
               "live diagnostic snapshot followed by interruption of the remaining wait")
+        if "end_wait_us" in stopped:
+            check(u(stopped["end_wait_us"]["samples"]) >= 1 and
+                  u(data["writer_idle"]["idle"]["blocking_waits"]["end_wait_us"]["samples"]) >= 1,
+                  "both live interruptions followed an attempted stop-only wait")
         for empty in (reset_waits, timer):
             check(all(u(empty[k]) == 0 for k in ("for_due", "for_end", "notices", "stops")),
                   "no pending work or stop observed by the timer controls")
