@@ -10,10 +10,11 @@ def tiers(keys):
 
 
 class Entry(Sustained):
-    def __init__(self, events, name, schedule, *, preparation=0):
+    def __init__(self, events, name, schedule, *, preparation=None):
         self.width = schedule.get("entry_rounds", schedule.get("burst_rounds"))
         self.order = schedule["entry_order"]
-        self.extra = [preparation if mode == "concurrent" else 0 for mode in self.order]
+        self.extra = preparation if preparation is not None else [0, 0]
+        self.admission_slots = {}
         self.size = schedule["burst"] if name == "changing" else 0
         self.markers = []
         self.censuses = []
@@ -121,9 +122,12 @@ class Entry(Sustained):
             removal["membership_rechecks"] = len(self.events[recovered[2]-1]["samples"])-1
             admission = self.censuses[i][0]
             extras = [r for r in members if r["role"] == mode]
-            check(len(extras) == self.size and all(r["exit_boundary"] == "pressure_removed" and
-                  r.get("admission_reply") == first_reply and r["admission"] == admission for r in extras),
-                  "entry not observed in the first census")
+            slots = self.admission_slots.get(mode, [i]*self.size)
+            check(len(extras) == len(slots) == self.size and all(
+                  r["exit_boundary"] == "pressure_removed" and
+                  r.get("admission_reply") == self.steps[slot-1]["admission_reply"] and
+                  r["admission"] == self.censuses[slot][0] for r, slot in zip(extras, slots)),
+                  "entry not observed in the assigned census")
             waits = [entry_wait(r, self.events[r["truth_event"]-1]) for r in extras]
             initial = []
             choices = [(set(picked), loan) for _, picked, loan in self.censuses[begin-self.width:i+self.width]]

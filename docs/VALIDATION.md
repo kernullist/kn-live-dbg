@@ -14025,6 +14025,127 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Incremental module admission on 2026-12-16
+
+In the [admission study](BENCHMARK_CORPUS.md#compare-whole-and-incremental-admission)
+the median time from newcomer readiness to first successful observation
+was **1,500 ms with whole-group admission and 328 ms with four at a time**.
+The first campaign covered 144 arrivals per mode in eight changing jobs.
+Both modes continued observing the same originals while preparing fresh
+children. Continuous image work covered both waves. The fixed jobs kept
+their own 12 originals and added no newcomers.
+
+The AMD64 host ran Windows build 28000, Python 3.12.10 and the x64
+Release validation core with SHA-256 prefix `ea4a4e1d7cd7`. The first
+campaign took 254,484 ms from admission of the first slot through the
+last receipt. Each phase had 32 censuses with at least 50 ms between
+admission and the next request. The trial limit was 1,000 ms.
+
+**Newcomers.** Whole-group admission produced eight batches. Incremental
+admission produced 36 batches and 112 first successes before the full
+group arrived. Of 112 intersections of those first visits with later
+launches, 109 also overlapped image comparisons. The [counter checks](ARCHITECTURE.md#incremental-admission-of-owned-children)
+measure elapsed overlap. These calls cannot establish simultaneous CPU
+execution.
+
+| Interval | Mode | Median ms | P95 ms | P99 ms | Max ms | Above 1,000 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Ready to admission | Whole | 1360 | 3407 | 3907 | 4016 | 93 |
+| Ready to admission | Incremental | 235 | 578 | 844 | 890 | 0 |
+| Admission to first success | Whole | 78 | 313 | 328 | 391 | 0 |
+| Admission to first success | Incremental | 78 | 328 | 406 | 469 | 0 |
+| Ready to first success | Whole | 1500 | 3641 | 3922 | 4016 | 96 |
+| Ready to first success | Incremental | 328 | 703 | 938 | 1078 | 1 |
+
+The table uses nearest ranks over all arrivals in each mode. Within
+each slot, the incremental median was lower and so was the maximum.
+The following rows give the first wave, the number of early successes
+before full incremental admission, extra censuses during preparation,
+the median and maximum wait from readiness to first success, and the
+longest original gap during the wave. All times are milliseconds.
+
+| Slot | Added | MiB | First | Early | Whole extra | Median | Max | Original gap | Incremental extra | Median | Max | Original gap |
+| ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 12 | 4 | incremental | 8 | 25 | 1094 | 2032 | 328 | 27 | 281 | 906 | 344 |
+| 2 | 24 | 32 | whole | 20 | 48 | 1859 | 3657 | 547 | 49 | 375 | 812 | 687 |
+| 3 | 12 | 32 | incremental | 8 | 26 | 1219 | 2250 | 641 | 25 | 281 | 563 | 453 |
+| 4 | 24 | 4 | whole | 20 | 40 | 1703 | 3203 | 469 | 48 | 312 | 1078 | 797 |
+| 5 | 24 | 4 | incremental | 20 | 36 | 1734 | 3375 | 469 | 41 | 328 | 703 | 656 |
+| 6 | 12 | 32 | whole | 8 | 22 | 969 | 1657 | 266 | 21 | 297 | 578 | 328 |
+| 7 | 24 | 32 | incremental | 20 | 46 | 1766 | 4016 | 594 | 41 | 313 | 844 | 640 |
+| 8 | 12 | 4 | whole | 8 | 22 | 1156 | 2015 | 328 | 23 | 235 | 657 | 360 |
+
+**Originals.** In the changing jobs 61 of 96 originals had a longer
+peak gap with incremental admission during the whole wave. The median
+paired increase was 46 ms. The gap spanning full admission grew by
+a median of 79 ms. Once all arrivals were present the median paired
+change in peak gap was zero. Across 3,072 resident opportunities per
+mode, originals went unselected 2,230 times with whole-group admission
+and 2,197 times with incremental admission. The longest gap across
+removal was 891 ms for whole and 860 ms for incremental. All 96
+originals in each job type stayed within the lifetime limit.
+
+The changing jobs ran 265 extra censuses during whole-group preparation
+and 275 during incremental preparation. All 15,584 changing and 11,264
+fixed module dispatches succeeded, including warmup. The image workers
+completed 22,313 passes covering 149,396 MiB. No pair of incoming groups
+had identical tier counts. Preparation duration and the amount of
+additional service varied. The measurements are specific to this host
+and workload.
+
+**Shorter interval.** A separate 16-slot campaign used 16 censuses
+per phase at 25 ms minimum spacing and reversed the job order in
+the second block. Of 288 newcomers per mode, 193 waited more than
+1,000 ms for their first success with whole-group admission and five
+with incremental admission. The medians were 1,562 and 281 ms.
+Incremental admission yielded 224 first successes before full
+membership. All incoming groups differed in tier mix.
+
+Of 192 originals in the changing jobs, 147 had a longer peak gap in
+the incremental wave. The median paired increase was 62 ms. Neither
+wave exceeded 1,000 ms within pressure, yet **48 originals exceeded
+the lifetime limit**. Each gap spanned group removal. There were 36
+after whole-group admission and 12 after incremental admission. The
+longest gap was 2,328 ms in slot 10, including 2,156 ms from the
+start of removal to confirmation of the original population. In the
+fixed jobs one of 192 originals waited 1,032 ms from readiness to its
+first success during warmup in slot 2.
+
+**Validation.** All 24 slots passed replay with verified overlap,
+zero remaining processes and no forced cleanup. A separate calculation
+from the original transcripts reconstructed each batch's first census,
+the roster, selections, successful visits, gap lengths and overlap
+with image comparisons. It reproduced the newcomer rank differences
+and original coverage results. Replaying 90 earlier slots produced
+byte-identical reports. A synthetic 32-slot replay repeated the
+shorter campaign's records with overlapping lifetimes. All 32 packages
+verified and all comparisons were withheld.
+
+The [tests](../tools/test-owned-module-pipeline.py) change batch
+offsets, identities and timestamps and remove a handoff. A control
+moves a comparison away from a newcomer's early success while retaining
+service to originals in both waves. A cancellation while the fifth
+child starts checks the join and cleanup before returning control.
+A separate failure after the first four children entered a real census
+checks that all six children started by that point exited normally,
+no package was published and the attempt remained in the campaign.
+A 6.5 second deadline terminated a separate run with forced cleanup.
+The supervisor accounted for 24 processes and zero active. The slot
+remained in the denominator with no comparison.
+
+A separate live regression run while other checks were active ended
+in a changing-job assertion. The supervisor reported forced cleanup,
+zero active processes and no successful acquisition for that attempt.
+The receipt cannot identify the failed assertion. Three diagnostic
+runs with a private instrumented controller completed with 84, 196
+and 237 extra censuses. Holding the second batch until the 256-census
+limit was reached reproduced a failure in that category with no
+package and all six launched children closed. That check establishes
+the limit behavior. The original assertion's cause remains unknown.
+
+Longer trials, actual read and storage latency, independent workloads
+and other hosts remain open.
+
 ## Module coverage during child startup on 2026-12-16
 
 The [pipeline study](BENCHMARK_CORPUS.md#keep-observing-during-child-startup)

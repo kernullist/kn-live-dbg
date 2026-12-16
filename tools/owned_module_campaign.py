@@ -11,7 +11,7 @@ import uuid
 from owned_module_benchmark import LIMITS, check, decimal, encoded, fields, identity, publish_new, safe_outputs, sha, uint
 from owned_module_benchmark import entry_schedule, recovery_schedule, steady_schedule, validate_entry, validate_recovery, validate_steady
 from owned_module_benchmark import burst_schedule, image_schedule, validate_burst, validate_image
-from owned_module_benchmark import pipeline_schedule, validate_pipeline
+from owned_module_benchmark import admission_schedule, pipeline_schedule, validate_admission, validate_pipeline
 
 
 DATABASE = "attempts.kncampaign"
@@ -107,7 +107,16 @@ def pipeline_block(count, rounds, cadence):
                               c["first_workload"]) for c in cells]
 
 
+def admission_block(count, rounds, cadence):
+    cells = burst_block(count, rounds, cadence)
+    return [admission_schedule(rounds, cadence, c["burst"], c["image_mib"],
+                               "incremental" if c["entry_order"][0] == "with_image" else "whole",
+                               c["first_workload"]) for c in cells]
+
+
 def condition(plan, slot):
+    if "admission_schedule" in plan:
+        return plan["admission_schedule"][slot-1]
     if "pipeline_schedule" in plan:
         return plan["pipeline_schedule"][slot-1]
     if "burst_schedule" in plan:
@@ -130,7 +139,8 @@ def validate_plan(plan, pin):
     entry = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v7"
     image = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v8"
     burst = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v9"
-    pipeline = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v10"
+    admission = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v11"
+    pipeline = admission or (type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v10")
     extra = " paired_costs max_gap_ms" if budget or study else " paired_costs" if paired else ""
     if study:
         extra += " startup_schedule"
@@ -145,7 +155,7 @@ def validate_plan(plan, pin):
     if burst:
         extra = " burst_schedule max_gap_ms"
     if pipeline:
-        extra = " pipeline_schedule max_gap_ms"
+        extra = " admission_schedule max_gap_ms" if admission else " pipeline_schedule max_gap_ms"
     fields(plan, "schema campaign_id tickets timeout_ms inputs" + extra, "campaign plan")
     check(content_pin(plan) == digest(pin), "campaign plan pin mismatch")
     if steady or recovery or entry or image or burst or pipeline:
@@ -162,13 +172,18 @@ def validate_plan(plan, pin):
     tickets = plan["tickets"]
     check(type(tickets) is list and 1 <= len(tickets) <= MAX_SLOTS, "invalid planned denominator")
     if image or burst or pipeline:
-        settings = plan["pipeline_schedule" if pipeline else "burst_schedule" if burst else "image_schedule"]
+        if admission:
+            kind, validate, block = "admission", validate_admission, admission_block
+        elif pipeline:
+            kind, validate, block = "pipeline", validate_pipeline, pipeline_block
+        elif burst:
+            kind, validate, block = "burst", validate_burst, burst_block
+        else:
+            kind, validate, block = "image", validate_image, image_block
+        settings = plan[kind+"_schedule"]
         check(type(settings) is list and len(settings) == len(tickets), "incomplete image assignment")
-        validate, block, width = ((validate_pipeline, pipeline_block, "pipeline_rounds") if pipeline else
-                                  (validate_burst, burst_block, "burst_rounds") if burst else
-                                  (validate_image, image_block, "image_rounds"))
         validate(settings[0])
-        expected = block(len(tickets), settings[0][width], settings[0]["cadence_ms"])
+        expected = block(len(tickets), settings[0][kind+"_rounds"], settings[0]["cadence_ms"])
         check(content_pin(settings) == content_pin(expected), "image conditions differ from registered design")
     if recovery or entry:
         settings = plan["entry_schedule" if entry else "recovery_schedule"]
@@ -222,11 +237,15 @@ def database(directory, mode):
 
 def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=None, startup_study=False,
            steady_rounds=None, cadence_ms=None, recovery_rounds=None, entry_rounds=None, image_rounds=None, burst_rounds=None,
-           pipeline_rounds=None):
+           pipeline_rounds=None, admission_rounds=None):
     timed = sum(value is not None for value in (steady_rounds, recovery_rounds, entry_rounds, image_rounds,
-                                                burst_rounds, pipeline_rounds))
+                                                burst_rounds, pipeline_rounds, admission_rounds))
     check(timed or cadence_ms is None, "cadence requires a timed workload")
     check(timed <= 1, "register one timed workload")
+    admission = None
+    if admission_rounds is not None:
+        check(not paired_costs and not startup_study, "use admission rounds as a separate campaign")
+        admission = admission_block(count, admission_rounds, 100 if cadence_ms is None else cadence_ms)
     pipeline = None
     if pipeline_rounds is not None:
         check(not paired_costs and not startup_study, "use pipeline rounds as a separate campaign")
@@ -253,9 +272,10 @@ def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=Non
         steady = steady_schedule(steady_rounds, 100 if cadence_ms is None else cadence_ms)
     if timeout is None:
         timeout = 180000
-        if pipeline:
-            s = pipeline[0]
-            timeout += (2 * (validate_pipeline(s)-1) + s["max_preparation_censuses"]) * s["cadence_ms"]
+        if pipeline or admission:
+            s = (pipeline or admission)[0]
+            rounds = validate_admission(s) if admission else validate_pipeline(s)
+            timeout += (2 * (rounds-1) + s["max_preparation_censuses"]) * s["cadence_ms"]
         if burst:
             timeout += 2 * (validate_burst(burst[0])-1) * burst[0]["cadence_ms"]
         if image:
@@ -275,7 +295,9 @@ def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=Non
                 inputs=inputs, tickets=[uuid.uuid4().hex for _ in range(count)])
     if paired_costs:
         plan.update(schema="kn.owned_module_plan.v2", paired_costs=True)
-    if pipeline:
+    if admission:
+        plan.update(schema="kn.owned_module_plan.v11", admission_schedule=admission, max_gap_ms=max_gap_ms)
+    elif pipeline:
         plan.update(schema="kn.owned_module_plan.v10", pipeline_schedule=pipeline, max_gap_ms=max_gap_ms)
     elif burst:
         plan.update(schema="kn.owned_module_plan.v9", burst_schedule=burst, max_gap_ms=max_gap_ms)
@@ -513,7 +535,9 @@ def main():
     init.add_argument("--burst-rounds", type=int, help="cross 12/24 arrivals with 4/32 MiB sweeps in eight-slot blocks, 16..64 censuses per phase")
     init.add_argument("--pipeline-rounds", type=int,
                       help="compare concurrent censuses and blocking preparation in eight-slot blocks, 16/32/48 per phase")
-    init.add_argument("--cadence-ms", type=int, help="minimum spacing (25..125 for images, bursts and pipeline, 25..1000 otherwise, default 100)")
+    init.add_argument("--admission-rounds", type=int,
+                      help="compare whole and four-child admissions in eight-slot blocks, 16/32/48 censuses per phase")
+    init.add_argument("--cadence-ms", type=int, help="minimum spacing (25..125 with image studies, 25..1000 otherwise, default 100)")
     init.add_argument("--timeout-ms", type=int, help="worker deadline (default 180000 plus registered steady pacing)")
     init.add_argument("--max-gap-ms", type=int, help="Register a maximum unobserved interval per generation before acquisition")
     snapshot = sub.add_parser("snapshot")
@@ -525,11 +549,12 @@ def main():
         if args.op == "create":
             if (args.max_gap_ms is not None or args.startup_study or args.steady_rounds is not None or
                     args.recovery_rounds is not None or args.entry_rounds is not None or
-                    args.image_rounds is not None or args.burst_rounds is not None or args.pipeline_rounds is not None):
+                    args.image_rounds is not None or args.burst_rounds is not None or args.pipeline_rounds is not None or
+                    args.admission_rounds is not None):
                 flags = [arg.partition("=")[0] for arg in sys.argv[2:] if arg.startswith("--")]
                 allowed = {"--directory", "--core-exe", "--attempts", "--paired-costs", "--timeout-ms",
                            "--max-gap-ms", "--startup-study", "--steady-rounds", "--cadence-ms", "--recovery-rounds",
-                           "--entry-rounds", "--image-rounds", "--burst-rounds", "--pipeline-rounds"}
+                           "--entry-rounds", "--image-rounds", "--burst-rounds", "--pipeline-rounds", "--admission-rounds"}
                 check(len(flags) == len(set(flags)) and set(flags) <= allowed,
                       "use each full plan option once")
             result = {"plan_sha256": create(args.directory, args.core_exe, args.attempts, args.timeout_ms,
@@ -537,7 +562,7 @@ def main():
                                              steady_rounds=args.steady_rounds, cadence_ms=args.cadence_ms,
                                              recovery_rounds=args.recovery_rounds, entry_rounds=args.entry_rounds,
                                              image_rounds=args.image_rounds, burst_rounds=args.burst_rounds,
-                                             pipeline_rounds=args.pipeline_rounds)}
+                                             pipeline_rounds=args.pipeline_rounds, admission_rounds=args.admission_rounds)}
         else:
             result = {"snapshot_sha256": freeze(args.directory, args.plan_sha256, args.out)}
     except (OSError, ValueError, TypeError, sqlite3.Error, RecursionError) as exc:

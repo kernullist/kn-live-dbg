@@ -109,7 +109,8 @@ BENCHMARK_RECORD_SCHEMAS = frozenset(ETL_COMPARISON_SCHEMAS) | frozenset(
         ("v7", ("plan", "benchmark", "truth", "evaluation", "campaign_evaluation")),
         ("v8", ("plan", "benchmark", "truth", "evaluation", "campaign_evaluation")),
         ("v9", ("plan", "benchmark", "truth", "evaluation", "campaign_evaluation")),
-        ("v10", ("plan",)),
+        ("v10", ("plan", "benchmark", "truth", "evaluation", "campaign_evaluation")),
+        ("v11", ("plan",)),
     )
     for kind in kinds
 )
@@ -1543,6 +1544,10 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"max_preparation_censuses"', '"preparation_censuses"', '"handoff_to_admission_ms"',
                     '"pipeline_overlap"', '"pipeline_verified"', '"launch_dispatch_intersections"',
                     '"admission_crossing_ms"',
+                    '"admission_schedule"', '"admission_campaign"', '"admission_rounds"',
+                    '"admission_batch_size"', '"batch_censuses"', '"admission_batches"',
+                    '"first_before_full"', '"early_success_intersections"', '"newcomer_rank_deltas"',
+                    '"marker_to_first_batch_ms"', '"full_census_reply"', '"before_full_selection"',
                     '"cpu_profile_ordinal"', '"cpu_sample_qpc"', '"cpu_method_offset"',
                     '"eventpipe_ordinal"', '"eventpipe_qpc"', '"eventpipe_method_offset"',
                     '"arithmetic_jit_record"', '"arithmetic_load_record"', '"arithmetic_unload_record"', '"child_code_record"',
@@ -1743,6 +1748,10 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("max_preparation_censuses",), ("preparation_censuses",), ("handoff_to_admission_ms",),
     ("pipeline_overlap",), ("pipeline_verified",), ("launch_dispatch_intersections",),
     ("admission_crossing_ms",),
+    ("admission_schedule",), ("admission_campaign",), ("admission_rounds",),
+    ("admission_batch_size",), ("batch_censuses",), ("admission_batches",),
+    ("first_before_full",), ("early_success_intersections",), ("newcomer_rank_deltas",),
+    ("marker_to_first_batch_ms",), ("full_census_reply",), ("before_full_selection",),
     ("kind", "begin_qpc", "end_qpc", "start", "end"),
     ("cpu_profile_ordinal",), ("cpu_sample_qpc",), ("cpu_method_offset",),
     ("eventpipe_ordinal",), ("eventpipe_qpc",), ("eventpipe_method_offset",),
@@ -2034,6 +2043,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                                                          b'{"schema":"kn.owned_module_plan.v8",',
                                                          b'{"schema":"kn.owned_module_plan.v9",',
                                                          b'{"schema":"kn.owned_module_plan.v10",',
+                                                         b'{"schema":"kn.owned_module_plan.v11",',
                                                          b'{"schema":"kn.owned_module_attempt_receipt.v1",')))):
         add("private-benchmark-campaign")
         return findings

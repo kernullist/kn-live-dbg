@@ -24,6 +24,7 @@ ENTRY_SCHEMA = "kn.owned_module_benchmark.v6"
 IMAGE_SCHEMA = "kn.owned_module_benchmark.v7"
 BURST_SCHEMA = "kn.owned_module_benchmark.v8"
 PIPELINE_SCHEMA = "kn.owned_module_benchmark.v9"
+ADMISSION_SCHEMA = "kn.owned_module_benchmark.v10"
 IO_FIELDS = ("read_operations", "write_operations", "other_operations", "read_bytes", "written_bytes", "other_bytes")
 COST_COUNTERS = ("user_100ns", "kernel_100ns", *IO_FIELDS)
 COST_METRICS = ("roundtrip_ns", "native_service_ns", *COST_COUNTERS, "working_set_change_bytes")
@@ -328,11 +329,54 @@ def validate_pipeline(schedule):
     return expected["warmup_rounds"] + expected["steady_rounds"]
 
 
+def admission_schedule(rounds, cadence, burst, mib, first_entry, first_workload):
+    check(16 <= uint(rounds, 48) and rounds % 16 == 0, "admission phases require 16, 32 or 48 censuses")
+    check(25 <= uint(cadence, 125) and uint(burst) in (12, 24) and uint(mib) in (4, 32) and
+          first_entry in ("whole", "incremental") and first_workload in WORLDS, "invalid admission condition")
+    order = ["incremental", "whole"]
+    if first_entry != order[0]:
+        order.reverse()
+    return dict(startup="batch", cadence_ms=cadence, warmup_rounds=16, steady_rounds=5*rounds,
+                admission_rounds=rounds, burst=burst, image_mib=mib, entry_order=order, first_workload=first_workload,
+                admission_batch_size=4, max_preparation_censuses=256)
+
+
+def validate_admission(schedule):
+    fields(schedule, "startup cadence_ms warmup_rounds steady_rounds admission_rounds burst image_mib "
+           "entry_order first_workload admission_batch_size max_preparation_censuses", "admission schedule")
+    order = schedule["entry_order"]
+    check(type(order) is list and len(order) == 2, "missing admission order")
+    expected = admission_schedule(schedule["admission_rounds"], schedule["cadence_ms"], schedule["burst"],
+                                  schedule["image_mib"], order[0], schedule["first_workload"])
+    check(all(type(schedule[k]) is type(v) and schedule[k] == v for k, v in expected.items()),
+          "unrecognized admission schedule")
+    return expected["warmup_rounds"] + expected["steady_rounds"]
+
+
+def validate_batches(schedule, batches):
+    fields(batches, "whole incremental", "batch census offsets")
+    limit = schedule["max_preparation_censuses"]
+    for mode, offsets in batches.items():
+        expected = 1 if mode == "whole" else schedule["burst"] // schedule["admission_batch_size"]
+        check(type(offsets) is list and len(offsets) == expected, "wrong number of admissions")
+        previous = -1
+        for offset in offsets:
+            check(previous < uint(offset, limit), "successive batches require distinct censuses")
+            previous = offset
+    check(sum(offsets[-1] for offsets in batches.values()) <= limit, "too many preparation censuses")
+
+
 def world_rounds(manifest, name):
-    return manifest["rounds"] + (manifest.get("preparation_censuses", 0) if name == "changing" else 0)
+    if name != "changing":
+        return manifest["rounds"]
+    if "batch_censuses" in manifest:
+        return manifest["rounds"] + sum(v[-1] for v in manifest["batch_censuses"].values())
+    return manifest["rounds"] + manifest.get("preparation_censuses", 0)
 
 
 def study_condition(manifest):
+    if manifest["schema"] == ADMISSION_SCHEMA:
+        return manifest["admission_schedule"]
     if manifest["schema"] == PIPELINE_SCHEMA:
         return manifest["pipeline_schedule"]
     if manifest["schema"] == BURST_SCHEMA:
@@ -380,14 +424,16 @@ def read_bundle(path, expected, decode):
     steady = type(manifest) is dict and manifest.get("schema") == STEADY_SCHEMA
     recovery = type(manifest) is dict and manifest.get("schema") == RECOVERY_SCHEMA
     entry = type(manifest) is dict and manifest.get("schema") == ENTRY_SCHEMA
-    pipeline = type(manifest) is dict and manifest.get("schema") == PIPELINE_SCHEMA
+    batches = type(manifest) is dict and manifest.get("schema") == ADMISSION_SCHEMA
+    pipeline = batches or (type(manifest) is dict and manifest.get("schema") == PIPELINE_SCHEMA)
     burst = pipeline or (type(manifest) is dict and manifest.get("schema") == BURST_SCHEMA)
     image = burst or (type(manifest) is dict and manifest.get("schema") == IMAGE_SCHEMA)
     fields(manifest, "schema run_id clock rounds cadence_ms environment collector_file_id target_file_id artifacts" +
            (" qpc_hz" if paired else "") + (" startup paired_costs" if study else "") +
            (" steady_schedule" if steady else "") + (" recovery_schedule" if recovery else "") +
            (" entry_schedule" if entry else "") +
-           (" pipeline_schedule preparation_censuses" if pipeline else
+           (" admission_schedule batch_censuses" if batches else
+            " pipeline_schedule preparation_censuses" if pipeline else
             " burst_schedule" if burst else " image_schedule" if image else "") +
            (" qpc_hz sweep_fixture_sha256 sweep_file_id" if image else ""), "manifest")
     if study:
@@ -398,7 +444,10 @@ def read_bundle(path, expected, decode):
     rounds, cadences = 16, (25, 100) if study else (25,)
     if image:
         schedule = study_condition(manifest)
-        if pipeline:
+        if batches:
+            rounds = validate_admission(schedule)
+            validate_batches(schedule, manifest["batch_censuses"])
+        elif pipeline:
             rounds = validate_pipeline(schedule)
             uint(manifest["preparation_censuses"], schedule["max_preparation_censuses"])
         else:
@@ -415,7 +464,7 @@ def read_bundle(path, expected, decode):
         rounds = validate(schedule)
         cadences = (schedule["cadence_ms"],)
     check(manifest["schema"] in ("kn.owned_module_benchmark.v1", PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA,
-                                 RECOVERY_SCHEMA, ENTRY_SCHEMA, IMAGE_SCHEMA, BURST_SCHEMA, PIPELINE_SCHEMA) and
+                                 RECOVERY_SCHEMA, ENTRY_SCHEMA, IMAGE_SCHEMA, BURST_SCHEMA, PIPELINE_SCHEMA, ADMISSION_SCHEMA) and
           manifest["clock"] == "GetTickCount64_ms" and uint(manifest["rounds"]) == rounds and
           uint(manifest["cadence_ms"]) in cadences, "unknown acquisition contract")
     check(isinstance(manifest["run_id"], str) and re.fullmatch("[0-9a-f]{32}", manifest["run_id"]), "invalid run identity")
@@ -651,7 +700,7 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
     if name == "fixed" and is_paired(manifest):
         costs = PairedCosts(manifest["run_id"], collector, decimal(manifest["qpc_hz"]))
     ready = replies.take("ready")
-    pipeline = manifest.get("pipeline_schedule")
+    pipeline = manifest.get("admission_schedule") or manifest.get("pipeline_schedule")
     burst = pipeline or manifest.get("burst_schedule")
     image = burst or manifest.get("image_schedule")
     if not image:
@@ -920,12 +969,13 @@ def verified_run(path, pin, decode, *, intervals=False, bounds=None):
     fields(truth, "schema run_id worlds owner_loss", "controller truth")
     paired = is_paired(manifest)
     study = study_condition(manifest) is not None
-    pipeline = manifest.get("pipeline_schedule")
+    pipeline = manifest.get("admission_schedule") or manifest.get("pipeline_schedule")
     burst = pipeline or manifest.get("burst_schedule")
     image = burst or manifest.get("image_schedule")
     entry = burst or manifest.get("entry_schedule")
     recovery = entry or manifest.get("recovery_schedule")
-    version = (9 if pipeline else 8 if burst else 7 if image else 6 if entry else 5 if recovery else 4 if manifest["schema"] == STEADY_SCHEMA else
+    version = (10 if "admission_schedule" in manifest else 9 if pipeline else 8 if burst else 7 if image else
+               6 if entry else 5 if recovery else 4 if manifest["schema"] == STEADY_SCHEMA else
                3 if study else 2 if paired else 1)
     check(truth["schema"] == f"kn.owned_module_truth.v{version}" and truth["run_id"] == manifest["run_id"] and
           type(truth["worlds"]) is list and len(truth["worlds"]) == 2, "truth belongs to a different or incomplete run")

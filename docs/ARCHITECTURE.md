@@ -8365,6 +8365,47 @@ a visit during preparation. Resident service starts at admission,
 recovery starts after removal and the last recovery ends before the
 image stop request. Whole lifetimes include shutdown through cutoff.
 
+### Incremental admission of owned children
+
+The [admission study](BENCHMARK_CORPUS.md#compare-whole-and-incremental-admission)
+uses the [same observation loop](#module-censuses-during-child-startup)
+in both waves. Plan v11 fixes which wave admits all arrivals together
+and which admits four at a time. The launcher starts each child outside
+the measured job. It signals one event per group after confirming its
+members. The launcher can continue preparing the next group while the
+foreground admits the previous group. It never revisits the population
+or journal of a group it has handed over.
+
+The foreground accepts groups in launch order. It checks each identity,
+assigns the children and completes a census and all selected dispatches
+before accepting another group, even when several are ready. A single
+cleanup stack holds all launched peers until join. On a failure, the
+foreground cancels further launches and joins the launcher before
+unwinding that stack. Normal completion transfers it to the controller.
+The supervisor retains the entire tree throughout.
+
+Package v10 records the number of completed censuses since the start of
+each wave at every handoff. In the changing job these offsets must
+increase within the wave. Only the two final offsets contribute to
+the total of at most 256 extra rounds. The fixed job has no extra rounds.
+The [reader](../tools/owned_module_pipeline.py) checks the serial
+launcher timeline separately from the controller timeline. A later
+group can be ready before an earlier handoff. It must still appear in
+its own assigned census, with exactly the previous groups and the
+original children. The registered residence period starts at the
+first census that includes everyone.
+
+Both waves with arrivals require an original child's successful
+dispatch during launch and image comparison. The incremental wave
+also needs an earlier arrival's first successful dispatch to overlap
+a later launch and a verified image comparison. The reader intersects
+the native service interval with the launch bracket before testing
+image slices. It uses reply order to distinguish first observations
+before full admission even when their millisecond clocks tie.
+Per-generation differences cover the originals. For newcomers the
+reader subtracts group percentiles at the same rank. A missing
+population leaves the difference unknown.
+
 ## Layout collection and verification scheduling
 
 The layout worker maintains an explicit process ring. New discoveries join

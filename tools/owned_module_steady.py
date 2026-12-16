@@ -120,7 +120,7 @@ class Sustained(Study):
             if event["kind"] == "finish":
                 break
             # Overlapping background launches are measured separately.
-            if event["kind"] == "ready" and event["role"] == "concurrent":
+            if event["kind"] == "ready" and event["role"] in ("concurrent", "incremental", "whole"):
                 continue
             if event["kind"] in ("ready", "exit"):
                 begin = event["launch"] if event["kind"] == "ready" else event["request"]

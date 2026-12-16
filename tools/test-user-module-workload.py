@@ -185,6 +185,7 @@ class BenchmarkCapture:
         self.parts, self.file_ids, self.worlds = {}, {}, []
         self.owner_loss = None
         self.preparation_censuses = 0
+        self.batch_censuses = {}
         self.paired_costs = paired_costs
         self.study = study
         self.qpc_hz = performance_value(performance_frequency) if paired_costs or fixture else None
@@ -256,10 +257,12 @@ class BenchmarkCapture:
         from owned_module_benchmark import PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA, RECOVERY_SCHEMA
         from owned_module_benchmark import ENTRY_SCHEMA, encoded, validate_entry, validate_steady, validate_recovery, write_bundle
         from owned_module_benchmark import PIPELINE_SCHEMA, validate_pipeline
+        from owned_module_benchmark import ADMISSION_SCHEMA, validate_admission, validate_batches
         from owned_module_benchmark import BURST_SCHEMA, IMAGE_SCHEMA, validate_burst, validate_image
         version = 2 if self.paired_costs else 1
         if self.study:
-            version = (9 if "pipeline_rounds" in self.study else 8 if "burst_rounds" in self.study else 7 if self.fixture else
+            version = (10 if "admission_rounds" in self.study else 9 if "pipeline_rounds" in self.study else
+                       8 if "burst_rounds" in self.study else 7 if self.fixture else
                        6 if "entry_rounds" in self.study else 5 if "phase_rounds" in self.study else
                        4 if "steady_rounds" in self.study else 3)
         self.parts['truth.json'] = encoded(dict(schema=f'kn.owned_module_truth.v{version}', run_id=self.run_id,
@@ -270,8 +273,12 @@ class BenchmarkCapture:
                         rounds=ROUNDS, cadence_ms=CADENCE_MS, collector_file_id=self.file_ids['collector.bin'],
                         target_file_id=self.file_ids['target.bin'],
                         environment=dict(os_build=str(sys.getwindowsversion().build), architecture=arch))
-        if version in (7, 8, 9):
-            if version == 9:
+        if version in (7, 8, 9, 10):
+            if version == 10:
+                validate_batches(self.study, self.batch_censuses)
+                manifest.update(schema=ADMISSION_SCHEMA, admission_schedule=self.study, rounds=validate_admission(self.study),
+                                batch_censuses=self.batch_censuses)
+            elif version == 9:
                 manifest.update(schema=PIPELINE_SCHEMA, pipeline_schedule=self.study, rounds=validate_pipeline(self.study),
                                 preparation_censuses=self.preparation_censuses)
             elif version == 8:
@@ -469,7 +476,8 @@ class Population:
         # Use the original process handle. The supervisor still owns these
         # children while they are outside the collector's nested job.
         peer, row = self.children[key], self.rows[key]
-        require(row['role'] in ('serial', 'prepared', 'with_image', 'without_image', 'blocking', 'concurrent') and not row['member'] and row['exit'] is None,
+        require(row['role'] in ('serial', 'prepared', 'with_image', 'without_image', 'blocking', 'concurrent',
+                                'whole', 'incremental') and not row['member'] and row['exit'] is None,
                 'unexpected deferred child')
         handle = int(peer.proc._handle)
         start = tick()
@@ -696,41 +704,74 @@ def image_boundary(capture, peer, changing, schedule, offset):
         capture.event('cooldown', at=tick())
 
 
-def prepare_group(population, mode, count, limit, observe):
-    # The launcher owns its peers, cleanup stack and journal until join.
-    # The foreground alone issues collector requests and assigns the job.
+def prepare_group(population, mode, count, limit, observe, batch_size=None):
+    # One launcher writes each private population until it signals that
+    # batch. Only the foreground touches the measured job and its journal.
     from copy import copy
     capture = population.capture
-    journal = copy(capture)
-    journal.worlds = [dict(events=[])]
-    cancel, done = threading.Event(), threading.Event()
-    errors = []
+    size = batch_size if mode == 'incremental' and count else count
+    require(not count or size and count % size == 0, 'incomplete admission batch')
+    cancel = threading.Event()
+    errors, keys, offsets = [], [], []
     extra = 0
     with ExitStack() as stack:
-        pending = Population(stack, population.job, journal)
+        packets = []
+        for _ in range(count // size if count else 1):
+            journal = copy(capture)
+            journal.worlds = [dict(events=[])]
+            packets.append((Population(stack, population.job, journal), threading.Event()))
 
         def launch():
             try:
-                for _ in range(count):
+                for i in range(count):
                     if cancel.is_set():
                         return
+                    pending, ready = packets[i // size]
                     before = performance_value(performance_counter)
                     pending.start(mode, member=False)
-                    journal.stamp_arrival('ready', before)
+                    pending.capture.stamp_arrival('ready', before)
+                    if len(pending.rows) == size:
+                        ready.set()
             except BaseException as exc:
                 errors.append(exc)
             finally:
-                done.set()
+                # Wake the consumer on failure, including partial batches.
+                for _, signal in packets:
+                    signal.set()
+
+        def accept(pending):
+            require(len(pending.rows) == size and not population.rows.keys() & pending.rows.keys(),
+                    'incomplete or repeated incoming generation')
+            capture.event('handoff', mode=mode, at=tick(), end_qpc=performance_value(performance_counter),
+                          preparation_censuses=extra)
+            offsets.append(extra)
+            capture.worlds[-1]['events'].extend(pending.capture.worlds[-1]['events'])
+            population.rows.update(pending.rows)
+            population.children.update(pending.children)
+            for key in pending.rows:
+                before = performance_value(performance_counter)
+                population.attach(key)
+                capture.stamp_arrival('attach', before)
+                keys.append(key)
 
         capture.event('pressure', mode=mode, at=tick(), begin_qpc=performance_value(performance_counter))
-        if mode == 'concurrent' and count:
+        if mode != 'blocking' and count:
             worker = threading.Thread(target=launch)
             worker.start()
             try:
-                while not done.is_set():
-                    require(extra < limit, 'preparation census limit reached')
-                    if not observe(done):
+                for pending, done in packets:
+                    while not done.is_set():
+                        require(extra < limit, 'preparation census limit reached')
+                        if not observe(done):
+                            break
+                        extra += 1
+                    if errors or pending is packets[-1][0]:
                         break
+                    # Even if the next packet is already waiting, the
+                    # current group gets its own complete census first.
+                    require(extra < limit, 'preparation census limit reached')
+                    accept(pending)
+                    require(observe(), 'missing batch admission census')
                     extra += 1
             finally:
                 cancel.set()
@@ -739,24 +780,18 @@ def prepare_group(population, mode, count, limit, observe):
             launch()
         if errors:
             raise errors[0]
-        require(len(pending.rows) == count and not population.rows.keys() & pending.rows.keys(),
-                'incomplete or repeated incoming generation')
-        capture.event('handoff', mode=mode, at=tick(), end_qpc=performance_value(performance_counter),
-                      preparation_censuses=extra)
-        capture.preparation_censuses += extra
+        # Only the launcher registered cleanup callbacks. Wait for join
+        # before moving or unwinding the stack, even on a partial failure.
         population.stack.enter_context(stack.pop_all())
-        capture.worlds[-1]['events'].extend(journal.worlds[-1]['events'])
-        population.rows.update(pending.rows)
-        population.children.update(pending.children)
-        for key in pending.rows:
-            before = performance_value(performance_counter)
-            population.attach(key)
-            capture.stamp_arrival('attach', before)
-        return list(pending.rows)
+        accept(packets[-1][0])
+        capture.preparation_censuses += extra
+        if batch_size and count:
+            capture.batch_censuses[mode] = offsets
+        return keys
 
 
 def pipeline_boundary(population, peer, schedule, changing, rotating, offset, observe):
-    width = schedule['pipeline_rounds']
+    width = schedule.get('admission_rounds') or schedule['pipeline_rounds']
     if offset < 0 or offset % width:
         return
     capture = population.capture
@@ -767,8 +802,9 @@ def pipeline_boundary(population, peer, schedule, changing, rotating, offset, ob
         capture.event('steady', at=tick())
     elif phase in (1, 3):
         mode = schedule['entry_order'][(phase-1)//2]
+        remaining = schedule['max_preparation_censuses'] - capture.preparation_censuses
         rotating.extend(prepare_group(population, mode, schedule['burst'] if changing else 0,
-                                      schedule['max_preparation_censuses'], observe))
+                                      remaining, observe, schedule.get('admission_batch_size')))
     else:
         capture.event('drain', at=tick())
         for key in rotating:
@@ -827,7 +863,7 @@ def world(exe, changing, trace, capture=None):
         rounds = steady['warmup_rounds']+steady['steady_rounds'] if steady else ROUNDS
         entry = steady and 'entry_rounds' in steady
         image = steady and 'image_rounds' in steady
-        pipeline = steady and 'pipeline_rounds' in steady
+        pipeline = steady and ('pipeline_rounds' in steady or 'admission_rounds' in steady)
         burst = steady and 'burst_rounds' in steady
         prepared = []
         if entry and changing:
@@ -1064,7 +1100,7 @@ def supervised_attempt(args):
                 condition = campaign.condition(plan, args.slot)
                 if condition:
                     argv.extend(["--study-startup", condition["startup"], "--study-cadence-ms", str(condition["cadence_ms"])])
-                    if any(key in condition for key in ("image_rounds", "burst_rounds", "pipeline_rounds")):
+                    if "image_mib" in condition:
                         from owned_module_benchmark import image_fixture
                         folder = stack.enter_context(tempfile.TemporaryDirectory(prefix="kn-sweep-"))
                         fixture = Path(folder) / "fixture.dat"
@@ -1072,8 +1108,8 @@ def supervised_attempt(args):
                             stream.write(image_fixture(condition["image_mib"]))
                         stack.callback(remove_sweep_fixture, fixture)
                         stack.enter_context(leased_file(fixture))
-                        if "burst_rounds" in condition or "pipeline_rounds" in condition:
-                            flag = "pipeline" if "pipeline_rounds" in condition else "burst"
+                        if "entry_order" in condition:
+                            flag = next(k for k in ("admission", "pipeline", "burst") if k+"_rounds" in condition)
                             argv.extend(["--study-"+flag, str(condition[flag+"_rounds"]), str(condition["burst"]),
                                          str(condition["image_mib"]), condition["entry_order"][0],
                                          condition["first_workload"], str(fixture)])
@@ -1185,14 +1221,12 @@ def run_workload(args, ticket):
         with ExitStack() as stack:
             study = dict(startup=args.study_startup, cadence_ms=args.study_cadence_ms) if args.study_startup else None
             fixture = None
-            if args.study_pipeline:
-                from owned_module_benchmark import pipeline_schedule
-                width, count, mib, mode, first_workload, fixture = args.study_pipeline
-                study = pipeline_schedule(int(width), args.study_cadence_ms, int(count), int(mib), mode, first_workload)
-            elif args.study_burst:
-                from owned_module_benchmark import burst_schedule
-                width, count, mib, mode, first_workload, fixture = args.study_burst
-                study = burst_schedule(int(width), args.study_cadence_ms, int(count), int(mib), mode, first_workload)
+            if args.study_admission or args.study_pipeline or args.study_burst:
+                from owned_module_benchmark import admission_schedule, pipeline_schedule, burst_schedule
+                settings = args.study_admission or args.study_pipeline or args.study_burst
+                build = admission_schedule if args.study_admission else pipeline_schedule if args.study_pipeline else burst_schedule
+                width, count, mib, mode, first_workload, fixture = settings
+                study = build(int(width), args.study_cadence_ms, int(count), int(mib), mode, first_workload)
             elif args.study_image:
                 from owned_module_benchmark import image_schedule
                 width, mib, position, first_workload, fixture = args.study_image
@@ -1266,6 +1300,7 @@ if __name__ == '__main__':
     parser.add_argument('--study-recovery', nargs=4, help=argparse.SUPPRESS)
     parser.add_argument('--study-entry', nargs=4, help=argparse.SUPPRESS)
     parser.add_argument('--study-image', nargs=5, help=argparse.SUPPRESS)
+    parser.add_argument('--study-admission', nargs=6, help=argparse.SUPPRESS)
     parser.add_argument('--study-pipeline', nargs=6, help=argparse.SUPPRESS)
     parser.add_argument('--study-burst', nargs=6, help=argparse.SUPPRESS)
     parser.add_argument('--child', action='store_true', help=argparse.SUPPRESS)
@@ -1277,7 +1312,7 @@ if __name__ == '__main__':
             args.campaign_worker and args.study_startup and args.study_cadence_ms):
         parser.error('startup conditions require a registered study worker')
     timed = sum(v is not None for v in (args.study_steady_rounds, args.study_recovery, args.study_entry,
-                                         args.study_image, args.study_burst, args.study_pipeline))
+                                         args.study_image, args.study_burst, args.study_pipeline, args.study_admission))
     if timed:
         if args.study_startup != 'batch' or args.paired_costs or timed > 1:
             parser.error('steady runs require an unpaired batch worker')

@@ -2119,7 +2119,8 @@ class PublicContentTests(unittest.TestCase):
                     b'\0journal page{"schema":"kn.owned_module_plan.v7",',
                     b'\0journal page{"schema":"kn.owned_module_plan.v8",',
                     b'\0journal page{"schema":"kn.owned_module_plan.v9",',
-                    b'\0journal page{"schema":"kn.owned_module_plan.v10",'):
+                    b'\0journal page{"schema":"kn.owned_module_plan.v10",',
+                    b'\0journal page{"schema":"kn.owned_module_plan.v11",'):
             self.assertIn("private-benchmark-campaign", {f["rule"] for f in AUDIT.inspect("renamed.db", raw)})
         self.assertFalse(AUDIT.inspect("ordinary.db", head + bytes(4)))
 
@@ -2131,7 +2132,8 @@ class PublicContentTests(unittest.TestCase):
                      "benchmark.v6", "truth.v6", "evaluation.v6", "campaign_evaluation.v6", "plan.v7",
                      "benchmark.v7", "truth.v7", "evaluation.v7", "campaign_evaluation.v7", "plan.v8",
                      "benchmark.v8", "truth.v8", "evaluation.v8", "campaign_evaluation.v8", "plan.v9",
-                     "benchmark.v9", "truth.v9", "evaluation.v9", "campaign_evaluation.v9", "plan.v10"):
+                     "benchmark.v9", "truth.v9", "evaluation.v9", "campaign_evaluation.v9", "plan.v10",
+                     "benchmark.v10", "truth.v10", "evaluation.v10", "campaign_evaluation.v10", "plan.v11"):
             schema = f"kn.owned_module_{kind}"
             complete = json.dumps({"run_id": "synthetic", "schema": schema})
             cut = "worker output\n" + json.dumps({"schema": schema, "record": ["sample"]}, indent=2)[:-6]
@@ -2659,6 +2661,10 @@ class PublicContentTests(unittest.TestCase):
                     dict(max_preparation_censuses=1), dict(preparation_censuses=1), dict(handoff_to_admission_ms=1),
                     dict(pipeline_overlap=1), dict(pipeline_verified=1), dict(launch_dispatch_intersections=1),
                     dict(admission_crossing_ms=1),
+                    dict(admission_schedule=1), dict(admission_campaign=1), dict(admission_rounds=1),
+                    dict(admission_batch_size=1), dict(batch_censuses=1), dict(admission_batches=1),
+                    dict(first_before_full=1), dict(early_success_intersections=1), dict(newcomer_rank_deltas=1),
+                    dict(marker_to_first_batch_ms=1), dict(full_census_reply=1), dict(before_full_selection=1),
                     dict(kind="image_begin", begin_qpc=5, end_qpc=9, start=2, end=3),
                     dict(cpu_sample_qpc=6), dict(cpu_method_offset=7), dict(eventpipe_ordinal=9),
                     dict(eventpipe_qpc=10), dict(eventpipe_method_offset=2),

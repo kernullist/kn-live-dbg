@@ -1646,6 +1646,72 @@ with these boundaries in mind.
   in `entry_timings`. Inspect `added_tiers` because each wave uses fresh
   generations. An improvement for originals can cost newcomers more time.
 
+## Compare whole and incremental admission
+
+Use `--admission-rounds` to measure how long early arrivals wait for
+their first successful module observation. Both waves keep observing
+during startup and use the same continuous image workload. In one wave
+the controller waits for the whole group before adding it. In the other,
+it admits four ready children at a time. Each batch gets a distinct
+census. The fixed job covers both boundaries with no new children.
+
+Use the [x64 Release validation core](../tools/validate-kmon-core.ps1)
+with 8, 16, 24 or 32 sequential slots. Every block of eight runs both
+orders for each combination of 12 or 24 arrivals and 4 or 32 MiB images.
+The next block reverses the job order for each slot. Use 16, 32 or 48
+censuses per phase at 25 to 125 ms minimum spacing (default 100 ms).
+Keep the run directory and both pins private.
+
+```powershell
+$core = '.build/kmon-core/Release/kmon-core-Release.exe'
+$series = Join-Path '.build' ('module-admission-' + [guid]::NewGuid().ToString('N'))
+$plan = (python tools/owned_module_campaign.py create --directory $series --core-exe $core --attempts 8 --admission-rounds 32 --cadence-ms 50 --max-gap-ms 1000 | ConvertFrom-Json).plan_sha256
+if ($LASTEXITCODE -ne 0 -or !$plan) { throw 'No registered plan' }
+foreach ($slot in 1..8) {
+    $receipt = python tools/test-user-module-workload.py --campaign $series --plan-sha256 $plan --slot $slot --core-exe $core
+    if ($LASTEXITCODE -ne 0) { Write-Warning "Inspect slot $slot in the snapshot" }
+}
+$snapshot = Join-Path $series 'results.knruns'
+$pin = (python tools/owned_module_campaign.py snapshot --directory $series --plan-sha256 $plan --out $snapshot | ConvertFrom-Json).snapshot_sha256
+if ($LASTEXITCODE -ne 0 -or !$pin) { throw 'No frozen snapshot' }
+$lines = python tools/evaluate-corpus.py --owned-module-campaign $snapshot --sha256 $pin --plan-sha256 $plan
+if ($LASTEXITCODE -ne 0) { throw 'Replay failed' }
+$result = $lines | ConvertFrom-Json
+$result.counts | Format-List
+$result.admission_campaign.conditions | Format-Table image_mib,burst,planned,verified
+$result.admission_campaign.comparisons | Format-Table slot,withheld
+if ($result.attempts[0].workloads) {
+    $phases = $result.attempts[0].workloads[1].phase_measurements
+    $phases.image_work.pipeline_overlap
+    $phases.entries.incremental.entry_timings
+    $phases.entries.whole.entry_timings
+    $phases.entries.incremental.admission_batches | Format-Table ordinal,generations,preparation_censuses,first_before_full
+    $phases.entries.incremental.resident_selection_by_tier
+    $phases.entries.whole.resident_selection_by_tier
+}
+```
+
+Check each slot's terminal receipt and `admission_campaign.comparisons`
+before interpreting the numbers. A missing package, uncertain order,
+workload failure or insufficient [overlap](ARCHITECTURE.md#incremental-admission-of-owned-children)
+withholds the comparison. The planned denominator includes failures.
+
+- `admission_batches` lists each batch's handoff event and first census
+  reply. Its `preparation_censuses` is cumulative from the start of the
+  wave. `first_before_full` counts newcomers first observed successfully
+  before the entire group joined. The fixed job has zero batches.
+- `marker_to_first_batch_ms` measures the start of intake.
+  `marker_to_admission_ms` measures time to full membership. Check
+  `ready_to_first_ms` and its two components in `entry_timings`. In
+  `newcomer_rank_deltas` each percentile compares two fresh groups.
+- The original children keep the same identities within a job. Compare
+  the complete pressure window, the gap spanning full admission and
+  `drain_crossing_ms` across removal. Compare resident skips over equal
+  census counts after full admission. Differences subtract whole from
+  incremental. Assess the full lifetime limit separately.
+
+See the [measurements and limits](VALIDATION.md#incremental-module-admission-on-2026-12-16).
+
 ## Measure paired collector costs
 
 Add `--paired-costs` when creating a campaign to require the measurement for

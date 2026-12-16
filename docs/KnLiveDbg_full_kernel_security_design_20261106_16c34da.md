@@ -814,6 +814,10 @@ T17의 [신규 자식 준비 중 관측 시험](BENCHMARK_CORPUS.md#keep-observi
 
 [재생 절차](ARCHITECTURE.md#module-censuses-during-child-startup)는 자식 준비, 기존 대상의 모듈 확인 성공, 이미지 비교가 실제로 겹친 구간을 확인한다. 기존 대상의 관측 공백과 미선택, 신규 대상의 준비부터 편입까지의 대기와 편입 뒤 첫 성공을 따로 [평가한다](VALIDATION.md#module-coverage-during-child-startup-on-2026-12-16). 취소와 부분 실패는 전체 실행 수에 남긴다. 운영 환경의 읽기·저장 지연과 장기 부하는 별도 검증 대상이다.
 
+T17의 [묶음별 편입 시험](BENCHMARK_CORPUS.md#compare-whole-and-incremental-admission)은 신규 대상의 준비 완료부터 첫 관측 성공까지를 측정한다. 두 구간 모두 이미지 비교와 기존 대상 조사를 계속한다. 한 구간은 12개 또는 24개 전체를 한 번에 편입한다. 다른 구간은 준비된 순서대로 4개씩 편입하고 묶음마다 별도 조사를 마친다. 준비 도중 취소되거나 일부만 편입한 뒤 실패한 시도도 전체 실행 수에 포함한다.
+
+[재생 도구](ARCHITECTURE.md#incremental-admission-of-owned-children)는 각 묶음의 최초 조사와 구성원을 확인한다. 먼저 편입된 대상의 첫 성공이 뒤이은 자식 준비 및 이미지 비교와 겹치는지 검증한다. 기존 대상은 같은 세대의 최장 공백과 미선택을 대조한다. 신규 대상은 집단별 대기 시간 분포를 비교한다. [평가 결과](VALIDATION.md#incremental-module-admission-on-2026-12-16)에서 최초 편입과 전체 편입, 집단 제거 전후의 공백과 전체 수명 기준을 구분한다.
+
 <a id="s14"></a>
 ## 14. 은닉 커널 코드 탐지 설계
 

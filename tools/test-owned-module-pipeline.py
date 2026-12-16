@@ -22,9 +22,9 @@ CONCURRENT, BLOCKING = "concurrent", "blocking"
 
 
 class PipelineTests(unittest.TestCase):
-    def create(self, directory):
+    def create(self, directory, flag="--pipeline-rounds"):
         return [TOOLS / "owned_module_campaign.py", "create", "--directory", directory, "--core-exe", self.core,
-                "--attempts", 8, "--pipeline-rounds", 16, "--cadence-ms", 25, "--max-gap-ms", 1000]
+                "--attempts", 8, flag, 16, "--cadence-ms", 25, "--max-gap-ms", 1000]
 
     def test_schedule_and_unadmitted_slots(self):
         for count, width, pace in ((4, 16, 50), (40, 16, 50), (8, 17, 50), (8, 64, 25), (8, 32, 126)):
@@ -115,7 +115,7 @@ class PipelineTests(unittest.TestCase):
                     self.assertEqual([e["kind"] for e in capture.worlds[-1]["events"]], ["pressure"])
                 self.assertEqual(WORKER["job_usage"](job, confirmed_exit=True).basic.active, 0)
 
-    def test_launch_and_image_progress_without_simultaneous_service(self):
+    def overlap_fixture(self):
         # The only successful dispatch during launch spans ticks 31..40.
         # Keep image work during both launches and both first visits.
         from owned_module_pipeline import Pipeline
@@ -138,6 +138,10 @@ class PipelineTests(unittest.TestCase):
         members = [dict(role="initial", hits=[(4, 40), (7, 79), (10, 155)]),
                    dict(role=CONCURRENT, hits=[(6, 68)], first_qualified_reply=6),
                    dict(role=BLOCKING, hits=[(9, 140)], first_qualified_reply=9)]
+        return reader, members, slices
+
+    def test_launch_and_image_progress_without_simultaneous_service(self):
+        reader, members, slices = self.overlap_fixture()
         gap = reader.overlap(members)
         self.assertTrue(gap["overlap_verified"])
         self.assertTrue(gap["pipeline_overlap"][BLOCKING]["verified"])
@@ -147,9 +151,203 @@ class PipelineTests(unittest.TestCase):
         members[0]["hits"].pop(0)
         self.assertFalse(reader.overlap(members)["pipeline_verified"])
 
+    def test_admission_registration_and_bounds(self):
+        for count, width, pace in ((4, 16, 50), (40, 16, 50), (8, 17, 50), (8, 64, 25), (8, 32, 126)):
+            with self.assertRaises(ValueError):
+                campaign.admission_block(count, width, pace)
+        full = campaign.admission_block(32, 48, 125)
+        self.assertEqual(len({(s["burst"], s["image_mib"], s["entry_order"][0], s["first_workload"])
+                              for s in full[:16]}), 16)
+        self.assertEqual(full[:16], full[16:])
+        self.assertTrue(all(package.validate_admission(s) == 256 for s in full))
+        package.validate_batches(full[0], dict(whole=[128], incremental=[0, 1, 128]))
+        for offsets in ([0, 1], [1, 1, 128], [False, 1, 128], [0, 1, 129], [2, 1, 3]):
+            with self.assertRaises(ValueError):
+                package.validate_batches(full[0], dict(whole=[128], incremental=offsets))
+        with tempfile.TemporaryDirectory(prefix="kn-admission-plan-") as tmp:
+            directory = Path(tmp) / "runs"
+            create = self.create(directory, "--admission-rounds")
+            for extra in (["--pipeline-rounds", 16], ["--image-rounds", 16], ["--paired-costs"], ["--startup-study"],
+                          ["--admission-rounds=16"], ["--admission-r=16"], ["--cadence-ms=25"]):
+                cli([*create, *extra], 2)
+                self.assertFalse(directory.exists())
+            pin = json.loads(cli(create))["plan_sha256"]
+            path, digest = freeze(directory, pin, "empty")
+            plan = json.loads(path.read_bytes())["plan"]
+            self.assertEqual(plan["schema"], "kn.owned_module_plan.v11")
+            self.assertEqual(plan["timeout_ms"], 180000 + (2*95+256)*25)
+            result = json.loads(replay(path, digest, pin))
+            self.assertEqual(result["counts"]["unadmitted"], 8)
+            for field, value in (("admission_batch_size", 3), ("admission_rounds", 32), ("max_preparation_censuses", 255),
+                                 ("entry_order", ["whole", "incremental"]), ("first_workload", "changing")):
+                changed = copy.deepcopy(plan)
+                changed["admission_schedule"][0][field] = value
+                with self.assertRaises(ValueError):
+                    campaign.validate_plan(changed, campaign.content_pin(changed))
+
+    def test_first_success_must_overlap_a_later_launch(self):
+        reader, _, slices = self.overlap_fixture()
+        reader.order = ["incremental", "whole"]
+        reader.size = 2
+        reader.arrivals = {
+            "incremental": dict(ready=[(11, 12), (18, 52)], attach=[(12, 13), (53, 54)]),
+            "whole": dict(ready=[(90, 97), (98, 120)], attach=[(120, 121), (121, 122)])}
+        # Both modes show a successful original dispatch during launch.
+        # The early newcomer's successful visit spans ticks 42..49.
+        reader.requests.insert(3, ("dispatch", (42, 49)))
+        reader.requests[7:7] = [("inventory", (92, 97)), ("dispatch", (104, 112))]
+        reader.sweep["image_end"] = (12, reader.sweep["image_end"][1])
+        reader.markers = [(11, 2), (80, 8), (83, 8), (88, 8), (156, 13), (158, 13)]
+        reader.handoffs = {"incremental": (52, 5), "whole": (120, 10)}
+        members = [dict(role="initial", hits=[(4, 40), (8, 79), (10, 112), (13, 155)]),
+                   dict(role="incremental", hits=[(5, 49)], first_qualified_reply=5),
+                   dict(role="incremental", hits=[(7, 68)], first_qualified_reply=7),
+                   dict(role="whole", hits=[(12, 140)], first_qualified_reply=12),
+                   dict(role="whole", hits=[], first_qualified_reply=None)]
+        slices[2] = [34, 39]
+        gap = reader.overlap(members)
+        self.assertTrue(gap["pipeline_overlap"]["whole"]["verified"])
+        self.assertGreater(gap["pipeline_overlap"]["incremental"]["first_success"]["overlapping_ticks"], 0)
+        self.assertFalse(gap["pipeline_verified"])
+        slices[2] = [34, 48]
+        self.assertTrue(reader.overlap(members)["pipeline_verified"])
+
+    def test_live_admission_groups_and_replay(self):
+        with tempfile.TemporaryDirectory(prefix="kn-admission-live-") as tmp:
+            root = Path(tmp)
+            directory = root / "runs"
+            pin = json.loads(cli(self.create(directory, "--admission-rounds")))["plan_sha256"]
+            for number in (1, 2):
+                raw = cli([RUNNER, "--campaign", directory, "--core-exe", self.core, "--plan-sha256", pin, "--slot", number])
+                end = json.loads(raw)["ended"]
+                self.assertEqual((end["job"]["active"], end["forced_cleanup"], end["error_code"]), (0, False, None))
+            path, digest = freeze(directory, pin, "pair")
+            report = json.loads(replay(path, digest, pin))
+            self.assertEqual((report["counts"]["passed"], report["counts"]["unadmitted"]), (2, 6))
+            study = report["admission_campaign"]
+            self.assertEqual(study["direction"], "incremental_minus_whole")
+            for index, count in enumerate((12, 24)):
+                row = report["attempts"][index]
+                fixed, changing = row["workloads"]
+                self.assertEqual(fixed["censuses"], 96)
+                self.assertTrue(all(not x["admission_batches"] for x in fixed["phase_measurements"]["entries"].values()))
+                phases = changing["phase_measurements"]
+                entries = phases["entries"]
+                self.assertEqual(changing["censuses"], 96 + sum(x["preparation_censuses"] for x in entries.values()))
+                for mode, item in entries.items():
+                    size = 4 if mode == "incremental" else count
+                    batches = item["admission_batches"]
+                    self.assertEqual(len(batches), count // size)
+                    self.assertEqual(item["batch_count"], len(batches))
+                    self.assertEqual(item["full_census_reply"], batches[-1]["admission_reply"])
+                    self.assertEqual(item["marker_to_first_batch_ms"], batches[0]["marker_to_admission_ms"])
+                    self.assertEqual(item["first_before_full"], sum(w["first_reply"] < item["full_census_reply"]
+                                                                     for w in item["entry_waits"]))
+                    previous = 0
+                    for group in batches:
+                        reply = group["admission_reply"]
+                        self.assertGreater(reply, previous)
+                        previous = reply
+                        self.assertEqual(sum(w["admission_reply"] == reply for w in item["entry_waits"]), size)
+                    for p in item["initial_crossings"]:
+                        self.assertEqual(p["pressure"]["selected"]+p["pressure"]["not_selected"],
+                                         16+item["preparation_censuses"])
+                        self.assertEqual(p["resident"]["selected"]+p["resident"]["not_selected"], 16)
+                comp = study["comparisons"][index]
+                self.assertEqual(entries["whole"]["first_before_full"], 0)
+                if comp["withheld"] is None:
+                    self.assertGreater(entries["incremental"]["first_before_full"], 0)
+                    deltas = comp["by_workload"]["changing"]["newcomer_rank_deltas"]
+                    for field, ranks in deltas.items():
+                        for rank, value in ranks.items():
+                            a, b = (entries[m]["entry_timings"][field][rank] for m in ("incremental", "whole"))
+                            self.assertEqual(value, a-b)
+                else:
+                    self.assertIn(comp["withheld"], ("no_verified_overlap", "order_or_overlap"))
+                    self.assertIsNone(comp["by_workload"])
+            row = report["attempts"][0]
+            archive = campaign.package_path(directory, row["ticket"])
+            self.reject_batch_corruptions(root, archive, row["ended"]["package_sha256"])
+
+    def reject_batch_corruptions(self, root, archive, digest):
+        manifest, parts = package.read_bundle(archive, digest, json.loads)
+        truth = json.loads(parts["truth.json"])
+        events = truth["worlds"][1]["events"]
+        first, second, third = [i for i, e in enumerate(events)
+                                if e["kind"] == "handoff" and e["mode"] == "incremental"]
+
+        def reject(data, meta=manifest):
+            path = root / "invalid.knbench"
+            pin = package.write_bundle(path, meta, data)
+            cli([EVALUATE, "--owned-module-run", path, "--sha256", pin], 2)
+            path.unlink()
+
+        for change in (lambda e: e.pop(second),
+                       lambda e: e[second].update(preparation_censuses=e[first]["preparation_censuses"]),
+                       lambda e: e[second+1].update(begin_qpc=e[first+4]["begin_qpc"]),
+                       lambda e: e[second+4].update(confirmed=e[second]["at"]+1),
+                       lambda e: e[second+5].update(key=e[first+1]["child"], parent=e[first+1]["parent"]),
+                       lambda e: e[second+1].update(child=e[first+1]["child"], parent=e[first+1]["parent"]),
+                       lambda e: e[third+1].update(role="whole")):
+            changed = copy.deepcopy(truth)
+            change(changed["worlds"][1]["events"])
+            reject({**parts, "truth.json": package.encoded(changed)})
+        for field, value in (("admission_batch_size", 12), ("admission_rounds", 17)):
+            reject(parts, dict(manifest, admission_schedule={**manifest["admission_schedule"], field: value}))
+        shifted = [v+1 for v in manifest["batch_censuses"]["incremental"]]
+        for offsets in ([0, 0, 1], [0, 1, True], [0, 1], [0, 1, 257], shifted):
+            reject(parts, dict(manifest, batch_censuses={**manifest["batch_censuses"], "incremental": offsets}))
+
     def test_partial_group_stays_in_campaign(self):
-        # Register an isolated controller with a deterministic fault after
-        # two real confirmations. All children remain in the supervisor job.
+        self.failure_receipt(batched=False)
+
+    def test_cancel_between_batches_joins_the_launcher(self):
+        population = WORKER["Population"]
+        launch = population.launch
+        held, resume = threading.Event(), threading.Event()
+        peers, launchers = [], set()
+
+        def track(source, role, member):
+            launchers.add(threading.current_thread())
+            pending = launch(source, role, member)
+            peers.append(pending[1])
+            if len(peers) == 5:
+                held.set()
+                self.assertTrue(resume.wait(10))
+            return pending
+
+        def observe(done=None):
+            self.assertTrue(held.wait(10))
+            if done is not None:
+                self.assertTrue(done.is_set())
+                return False
+            self.assertEqual(len(owner.live()), 4)
+            self.assertTrue(all(p.proc.poll() is None for p in peers))
+            resume.set()
+            raise KeyboardInterrupt
+
+        with WORKER["owned_job"]() as job, ExitStack() as stack:
+            capture = WORKER["BenchmarkCapture"](stack, self.core)
+            capture.begin("changing")
+            owner = population(stack, job, capture)
+            with patch.object(population, "launch", track), self.assertRaises(KeyboardInterrupt):
+                WORKER["prepare_group"](owner, "incremental", 12, 256, observe, 4)
+            self.assertEqual(len(launchers), 1)
+            self.assertFalse(next(iter(launchers)).is_alive())
+            self.assertGreaterEqual(len(peers), 5)
+            self.assertTrue(all(p.closed and p.proc.returncode == 0 and not p.reader.is_alive() for p in peers))
+            self.assertEqual(WORKER["job_usage"](job, confirmed_exit=True).basic.active, 0)
+            self.assertFalse(capture.batch_censuses)
+
+    def test_failure_after_four_verified_admissions(self):
+        self.failure_receipt(batched=True)
+
+    def test_limit_after_partial_admission(self):
+        self.failure_receipt(batched=True, exhaust=True)
+
+    def failure_receipt(self, batched, exhaust=False):
+        # Register a controller that fails two confirmations into the
+        # selected group. All children remain in the supervisor job.
         with tempfile.TemporaryDirectory(prefix="kn-pipeline-fault-") as tmp:
             root = Path(tmp)
             directory = root / "runs"
@@ -171,15 +369,40 @@ class PipelineTests(unittest.TestCase):
                 all(p.closed and p.proc.returncode == 0 and not p.reader.is_alive() for p in capture.partial),
                 'child survived launcher failure')
 """
+            if batched:
+                # Require a real first census before failing the next
+                # launch, independent of which thread runs faster.
+                gate = "    cancel = threading.Event()"
+                receipt = "                    require(observe(), 'missing batch admission census')"
+                self.assertEqual((source.count(gate), source.count(receipt)), (1, 1))
+                source = source.replace(gate, gate+"\n    observed_batch = threading.Event()")
+                source = source.replace(receipt, receipt+"\n                    observed_batch.set()")
+                fault = """
+                    if i == 5:
+                        require(observed_batch.wait(30), 'no partial census')
+                        admitted = [k for k in population.live() if population.rows[k]['role'] == mode]
+                        require(len(admitted) == 4 and all(population.rows[k]['admission'] is not None
+                                                          for k in admitted), 'missing actual admissions')
+                        capture.partial = tuple(population.children[k] for k in admitted) + tuple(pending.children.values())
+                        raise RuntimeError('partial launch')"""
+                verify = verify.replace("len(capture.partial) == 2", "len(capture.partial) == 6")
+                if exhaust:
+                    # Hold the second batch until the foreground reaches
+                    # its registered limit and cancels the launcher.
+                    fault = fault.replace("raise RuntimeError('partial launch')",
+                                          "require(cancel.wait(60), 'no foreground cancellation')")
+                    verify = verify.replace("str(exc) == 'partial launch'", """str(exc) == 'preparation census limit reached' and
+                sum(e['kind'] == 'inventory' for e in capture.worlds[-1]['events']) == 16+16+256""")
             source = source.replace(marker, marker + fault).replace(boundary, verify + boundary)
             runner.write_text(source, encoding="utf-8")
-            create = self.create(directory)
+            create = self.create(directory, "--admission-rounds" if batched else "--pipeline-rounds")
             create[0] = root / create[0].name
             pin = json.loads(cli(create))["plan_sha256"]
             args = [runner, "--campaign", directory, "--core-exe", self.core, "--plan-sha256", pin, "--slot", 3]
             end = json.loads(cli(args, 1))["ended"]
             self.assertEqual((end["outcome"], end["worker_exit"]), ("worker_error", 3))
-            self.assertEqual((end["worker_failure"]["phase"], end["worker_failure"]["domain"]), ("changing", "runtime"))
+            self.assertEqual((end["worker_failure"]["phase"], end["worker_failure"]["domain"]),
+                             ("changing", "assertion" if exhaust else "runtime"))
             self.assertEqual((end["job"]["active"], end["accounting_error"], end["error_code"]), (0, None, None))
             self.assertFalse(campaign.passed(end))
             self.assertFalse(list(directory.glob("*.knbench")))
@@ -190,7 +413,8 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(report["outcomes"]["worker_error"], 1)
             self.assertEqual(report["attempts"][2]["ended"], end)
             self.assertEqual(report["counts"]["passed"], 0)
-            self.assertEqual(report["pipeline_campaign"]["comparisons"][2]["withheld"], "no_verified_package")
+            study = report["admission_campaign" if batched else "pipeline_campaign"]
+            self.assertEqual(study["comparisons"][2]["withheld"], "no_verified_package")
 
     def test_real_arrivals_replay_and_negative_controls(self):
         with tempfile.TemporaryDirectory(prefix="kn-pipeline-live-") as tmp:

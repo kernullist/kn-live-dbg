@@ -9,27 +9,43 @@ from owned_module_recovery import phase_campaign, selection_summary
 
 class Pipeline(Burst):
     def __init__(self, events, name, manifest, collector, ready):
-        settings = manifest["pipeline_schedule"]
+        self.batched = "admission_schedule" in manifest
+        settings = manifest["admission_schedule" if self.batched else "pipeline_schedule"]
         self.bind_image(manifest, collector, ready)
         self.mib = settings["image_mib"]
+        order = settings["entry_order"]
         self.sweep, self.handoffs = {}, {}
-        self.arrivals = {mode: {"ready": [], "attach": []} for mode in settings["entry_order"]}
-        count = manifest["preparation_censuses"] if name == "changing" else 0
-        schedule = dict(settings, entry_rounds=settings["pipeline_rounds"],
-                        steady_rounds=settings["steady_rounds"]+count)
-        Entry.__init__(self, events, name, schedule, preparation=count)
+        self.transfers = {mode: [] for mode in order}
+        self.arrivals = {mode: {"ready": [], "attach": []} for mode in order}
+        if name == "fixed":
+            self.offsets = {mode: [0] for mode in order}
+        elif self.batched:
+            self.offsets = manifest["batch_censuses"]
+        else:
+            self.offsets = {"concurrent": [manifest["preparation_censuses"]], "blocking": [0]}
+        extra = [self.offsets[mode][-1] for mode in order]
+        width = settings["admission_rounds" if self.batched else "pipeline_rounds"]
+        schedule = dict(settings, entry_rounds=width, steady_rounds=settings["steady_rounds"]+sum(extra))
+        Entry.__init__(self, events, name, schedule, preparation=extra)
 
     def schedule_events(self, name, schedule):
         census = ["pace", "inventory"]
         period = census * self.width
         expected = census * (self.warmup-1) + ["image_begin", "steady"] + period
         for i, mode in enumerate(self.order):
-            start = self.wave_start(i) + self.extra[i]
-            expected += ["pressure"] + census*self.extra[i] + ["handoff"]
-            expected += [mode]*self.size + ["attach"]*self.size + period
-            expected += ["drain"] + ["exit"]*self.size + ["recovered"] + period
+            expected.append("pressure")
+            slots = self.admission_slots[mode] = []
+            size = self.size // len(self.offsets[mode])
+            prior = 0
+            for offset in self.offsets[mode]:
+                start = self.wave_start(i) + offset
+                expected += census*(offset-prior) + ["handoff"] + [mode]*size + ["attach"]*size
+                prior = offset
+                if size:
+                    self.births[start, mode] = size
+                    slots.extend([start]*size)
+            expected += period + ["drain"] + ["exit"]*self.size + ["recovered"] + period
             if self.size:
-                self.births[start, mode] = self.size
                 self.departures[start+self.width, "pressure_removed"] = self.size
         return expected + ["image_end"]
 
@@ -48,30 +64,34 @@ class Pipeline(Burst):
             event = event.copy()
             start = uint(event.pop("begin_qpc", None))
             check(self.last_qpc <= start, "preparation precedes the last observation")
-            self.last_qpc = self.launch_qpc = start
+            self.last_qpc = self.launch_qpc = self.pressure_qpc = start
+            self.launch_ms = event.get("at")
         return super().transition(event, previous, index, rounds, last_reply, population, live)
 
     def handoff(self, event, previous, index, rounds, last_reply):
         fields(event, "kind at mode end_qpc preparation_censuses", "launcher handoff")
-        wave = len(self.handoffs)
         mode = self.current_mode()
-        check(wave < 2 and mode == event["mode"] == self.order[wave] and
-              uint(event["preparation_censuses"]) == self.extra[wave] and
-              rounds == self.wave_start(wave)+self.extra[wave], "wrong handoff or preparation count")
+        wave = self.order.index(mode)
+        ordinal = len(self.transfers[mode])
+        offsets = self.offsets[mode]
+        check(ordinal < len(offsets) and mode == event["mode"] and
+              uint(event["preparation_censuses"]) == offsets[ordinal] and
+              rounds == self.wave_start(wave)+offsets[ordinal], "wrong handoff or preparation count")
         at = bracket(event, previous, "at")
         end = uint(event["end_qpc"])
-        self.launch_ms = self.markers[-1][0]
-        check(end >= self.last_qpc and (at-self.launch_ms-32)*self.hz <= (end-self.launch_qpc)*1000,
+        check(end >= self.last_qpc and (at-self.markers[-1][0]-32)*self.hz <= (end-self.pressure_qpc)*1000,
               "handoff precedes preparation work")
         self.last_qpc = end
         self.handoffs[mode] = (at, last_reply, index)
+        self.transfers[mode].append(self.handoffs[mode])
         return at
 
     def arrival(self, event):
         if event["kind"] == "attach":
             return super().arrival(event)
-        # Ready receipts are buffered until join. Only the launcher's
-        # clock advances here, independently of the completed censuses.
+        # The next packet can already be queued when this one is
+        # accepted. Order readiness on the serial producer's timeline,
+        # independent of handoffs and foreground census completions.
         record = event.copy()
         start = uint(record.pop("begin_qpc", None))
         end = uint(record.pop("end_qpc", None))
@@ -88,6 +108,13 @@ class Pipeline(Burst):
         self.launch_ms = bracket(event, self.launch_ms, "launch", "ready", "confirmed")
         check(self.launch_ms <= self.handoffs[self.current_mode()][0], "late launcher confirmation")
 
+    @staticmethod
+    def launch_intersections(arrivals, limits):
+        for start, end in arrivals["ready"]:
+            a, b = max(start, limits[0]), min(end, limits[1])
+            if a < b:
+                yield a, b
+
     def overlap(self, members):
         low, opening = self.sweep["image_begin"]
         high, closing = self.sweep["image_end"]
@@ -99,7 +126,7 @@ class Pipeline(Burst):
             check(all(len(v) == self.size for v in arrivals.values()), "incomplete preparation")
             pressure, drain = self.markers[3*wave:3*wave+2]
             handoff = self.handoffs[mode]
-            staged, resident, incoming, simultaneous = [], [], [], []
+            staged, resident, incoming, simultaneous, early = [], [], [], [], []
             for row in members:
                 for reply, _ in row.get("hits", []):
                     if not pressure[1] < reply <= drain[1]:
@@ -111,27 +138,57 @@ class Pipeline(Burst):
                             staged.append(limits)
                             # Intersect successful native dispatches with
                             # serial launch brackets before counting slices.
-                            for start, end in arrivals["ready"]:
-                                a, b = max(start, limits[0]), min(end, limits[1])
-                                if a < b:
-                                    simultaneous.append((a, b))
+                            simultaneous.extend(self.launch_intersections(arrivals, limits))
                         else:
                             resident.append(limits)
                     elif row["role"] == mode and reply == row["first_qualified_reply"]:
                         incoming.append(limits)
+                        if mode == "incremental" and reply <= handoff[1]:
+                            early.extend(self.launch_intersections(arrivals, limits))
             launch = intersect(arrivals["ready"], slices)
             first = intersect(incoming, slices)
             during = intersect(simultaneous, slices)
             after = intersect(resident, slices)
             verified = bool(after["overlapping_ticks"] and (not self.size or
                 (launch["slice_completions"] and launch["overlapping_ticks"] and first["overlapping_ticks"] and
-                 (mode != "concurrent" or during["overlapping_ticks"]))))
+                 (mode == "blocking" or during["overlapping_ticks"]))))
             result[mode] = dict(launch=launch, assignment=intersect(arrivals["attach"], slices),
                                 preparation_success=intersect(staged, slices), resident_success=after,
                                 first_success=first, launch_dispatch_intersections=during, verified=verified)
+            if mode == "incremental":
+                early_overlap = intersect(early, slices)
+                result[mode]["early_success_intersections"] = early_overlap
+                if self.size and not early_overlap["overlapping_ticks"]:
+                    result[mode]["verified"] = False
         work["pipeline_overlap"] = result
         work["pipeline_verified"] = work["overlap_verified"] and all(r["verified"] for r in result.values())
         return work
+
+    def batch_summary(self, wave, mode, item, pressure):
+        offsets = self.offsets[mode]
+        size = self.size // len(offsets)
+        full = item.pop("first_census_reply")
+        item.update(full_census_reply=full, before_full_selection=item.pop("previous_selection"),
+                    full_selection=item.pop("first_selection"), admission_batches=[])
+        batches = item["admission_batches"]
+        check(len(self.transfers[mode]) == len(offsets), "missing batch handoff")
+        if size:
+            for i, (at, previous, event) in enumerate(self.transfers[mode]):
+                slot = self.wave_start(wave)+offsets[i]
+                admission = self.censuses[slot][0]
+                reply = self.steps[slot-1]["admission_reply"]
+                waits = item["entry_waits"][i*size:(i+1)*size]
+                check(previous+1 == reply and len(waits) == size and
+                      all(w["admission_reply"] == reply for w in waits), "batch missed its own census")
+                batches.append(dict(ordinal=i+1, handoff_event=event, admission_reply=reply,
+                                    preparation_censuses=offsets[i], marker_to_admission_ms=admission-pressure[0],
+                                    handoff_to_admission_ms=admission-at, generations=len(waits),
+                                    first_before_full=sum(w["first_reply"] is not None and w["first_reply"] < full
+                                                          for w in waits),
+                                    ready_to_first_ms=distribution(w["ready_to_first_ms"] for w in waits
+                                                                   if w["first_reply"] is not None)))
+        item.update(batch_count=len(batches), first_before_full=sum(b["first_before_full"] for b in batches),
+                    marker_to_first_batch_ms=batches[0]["marker_to_admission_ms"] if batches else None)
 
     def phases(self, members, cutoff):
         result = Entry.phases(self, members, self.end_ms)
@@ -148,6 +205,8 @@ class Pipeline(Burst):
             item.update(handoff_event=handoff[2], preparation_censuses=self.extra[wave],
                         preparation_ms=handoff[0]-pressure[0], handoff_to_admission_ms=admission-handoff[0],
                         resident_selection_by_tier=selection_summary(item["initial_crossings"], "resident", self.width))
+            if self.batched:
+                self.batch_summary(wave, mode, item, pressure)
             for pair in item["initial_crossings"]:
                 pair["admission_crossing"] = entry_gap(original[pair["truth_event"]],
                     (prior[0], admission, prior[1], handoff[1]), (admission, drain[0], handoff[1], drain[1]))
@@ -156,20 +215,38 @@ class Pipeline(Burst):
         return result
 
 
-def compare_pipeline(workload):
-    result = difference(workload, "concurrent", "blocking")
+def compare_pipeline(workload, first="concurrent", second="blocking"):
+    result = difference(workload, first, second)
     entries = workload["phase_measurements"]["entries"]
     crossings = {mode: {p["truth_event"]: p["admission_crossing"]["crossing_ms"]
                         for p in entry["initial_crossings"]} for mode, entry in entries.items()}
     for delta in result["original_deltas"]:
-        a, b = (crossings[m][delta["truth_event"]] for m in ("concurrent", "blocking"))
+        a, b = (crossings[m][delta["truth_event"]] for m in (first, second))
         delta["admission_crossing_ms"] = None if a is None or b is None else a-b
     result["admission_crossing_ms"] = distribution(d["admission_crossing_ms"] for d in result["original_deltas"]
                                                    if d["admission_crossing_ms"] is not None)
     return result
 
 
-def pipeline_campaign(plan, rows):
+def compare_admission(workload):
+    result = compare_pipeline(workload, "incremental", "whole")
+    entries = workload["phase_measurements"]["entries"]
+    # The originals are paired by generation. Each wave gets fresh
+    # newcomers, so compare ranks of the groups, never individual PIDs.
+    changes = {}
+    for label in ("ready_to_admission_ms", "admission_to_first_ms", "ready_to_first_ms"):
+        a, b = (entries[mode]["entry_timings"][label] for mode in ("incremental", "whole"))
+        changes[label] = {rank: a[rank]-b[rank] if a["n"] and b["n"] else None
+                          for rank in ("p50", "p95", "p99", "maximum")}
+    result["newcomer_rank_deltas"] = changes
+    return result
+
+
+def admission_campaign(plan, rows):
+    return pipeline_campaign(plan, rows, compare_admission, "incremental_minus_whole")
+
+
+def pipeline_campaign(plan, rows, compare=compare_pipeline, direction="concurrent_minus_blocking"):
     def withheld(row):
         if not row["passed"]:
             return "workload_failed"
@@ -177,5 +254,5 @@ def pipeline_campaign(plan, rows):
             return "no_verified_overlap"
         return None
 
-    result = phase_campaign(plan, rows, compare_pipeline, "image_mib", lambda s: s["image_mib"], withheld=withheld)
-    return dict(result, direction="concurrent_minus_blocking")
+    result = phase_campaign(plan, rows, compare, "image_mib", lambda s: s["image_mib"], withheld=withheld)
+    return dict(result, direction=direction)
