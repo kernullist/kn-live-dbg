@@ -25,7 +25,7 @@ def reject(oracle, operation, why):
 def mutations(oracle, verify, cases):
     for row, key, invalid in cases:
         original, row[key] = row[key], invalid
-        reject(oracle, verify, key)
+        reject(oracle, verify, str(key))
         row[key] = original
 
 
@@ -718,6 +718,71 @@ def deferred_controls(oracle):
     oracle.check(intervals()["deferred_metadata_claim"] == "unclaimed", "no claim does not create a turn")
 
 
+def refill_controls_after_turn(oracle):
+    # Both samples at a boundary tick can fall on either side of the
+    # depth check. In between they restrict, but do not fix, the count.
+    for n in range(5):
+        def select():
+            M["check_selection_depth"](oracle, ["4", "6", "6", "9"], n, 6, 6)
+        if n in (1, 2, 3):
+            select()
+        else:
+            reject(oracle, select, "selection misses an earlier push or counts a future one")
+    reject(oracle, lambda: M["check_selection_depth"](oracle, ["4", "6"], 1, 7, 8),
+           "an admission before the turn cannot be omitted from its first decision")
+    # Two insertions share the turn tick and two share the deadline.
+    # A repeated end request does not charge the same turn twice.
+    ticks = [4, 6, 7, 10, 10, 11, 12, 13, 13, 14, 17, 18]
+    attempt = dict(reason="end", wake="timeout", entry_us="11", deadline_us="13", end_wake_us="14")
+    again = dict(attempt, entry_us="15", deadline_us="17", end_wake_us="19")
+    interval = dict(after_turn="1", deadline_ms="20", idle_entry_queue=dict(pops="1", after_drains="0"),
+                    wait_requests=[dict(reason="end", wake="expired"), attempt, again])
+    t = dict(diagnostic_admissions=dict(inserted_us=list(map(str, ticks))), idle_windows=[interval],
+             analysis_turns=[{}, dict(end_us="10", decisions=[dict(selected="pipeline_events")])],
+             drain_batches=[dict(removals=[{}, {}])])
+
+    def read():
+        return M["refill_timing"](oracle, t)
+
+    expected = dict(reason="end", wait_request=2, remaining_us=3, at_turn_end=2, admitted_before_deadline=2,
+                    at_deadline=2, queued_before_deadline=4)
+    oracle.check(read() == dict(insertions=12, extra_turns=1, measured_turns=1, admitted_before_deadline=2,
+                                extra_turn_refills=[dict(after_turn=1, end_attempts=2, skipped_requests=1,
+                                                        first_end=expected)], final_interval=expected),
+                 "one deadline after each extra turn with both ties excluded")
+    mutations(oracle, read, [(attempt, "entry_us", "9"), (attempt, "end_wake_us", "12"),
+                             (interval["idle_entry_queue"], "pops", "6")])
+    interval["wait_requests"] = interval["wait_requests"][:1]
+    oracle.check(not read()["measured_turns"] and read()["final_interval"] is None and
+                 read()["extra_turn_refills"][0]["first_end"] is None, "expired request never waited")
+    interval.update(deadline_ms=None, wait_requests=[dict(reason="notice", wake="fill", deadline_us="13",
+                                                       return_us="14")])
+    t["analysis_turns"][0] = dict(end_us="10")
+    oracle.check(read()["extra_turns"] == 0 and
+                 read()["final_interval"] == dict(expected, wait_request=1, queued_before_deadline=6, reason="notice"),
+                 "final window reached the deadline without service")
+    interval["wait_requests"][0]["return_us"] = "12"
+    oracle.check(read()["final_interval"] is None, "a deadline after return cannot contribute a measurement")
+
+    # Of four events at entry, two have since been removed.
+    # The remaining FIFO suffix holds two old, one extra and two newer events.
+    t = dict(idle_windows=[dict(deadline_ms="10")], shutdown_queue={})
+    q = t["shutdown_queue"]
+    for key, pops, depth in [("before_idle", 1, 4), ("last_event_return", 3, 3), ("completion_poll", 3, 5),
+                             ("capture_joined", 3, 5), ("writer_joined", 3, 5)]:
+        q[key] = dict(pops=str(pops), depth=str(depth))
+    origin = M["shutdown_origin"](oracle, t, 5)
+    oracle.check(origin["refill_timing"] is None and origin["final_extra_turn"] and
+                 origin["shutdown_origin_totals"] == dict(carried_into_idle=2, through_extra_callback=1,
+                     through_completion_poll=2, through_capture_join=0, through_writer_join=0), "retained FIFO suffix")
+    reject(oracle, lambda: M["shutdown_origin"](oracle, t, 4), "one missing shutdown event")
+    q["last_event_return"] = dict(pops="1", depth="0")
+    q["before_idle"] = dict(pops="3", depth="2")
+    t["idle_windows"][-1]["deadline_ms"] = None
+    oracle.check(M["shutdown_origin"](oracle, t, 5)["shutdown_origin_totals"]["through_completion_poll"] == 3,
+                 "earlier callback cannot move the final idle boundary back")
+
+
 def shutdown_controls(oracle):
     def mark(calls, pops, depth, tick):
         return dict(after_drains=str(calls), pops=str(pops), depth=str(depth), at_us=str(tick))
@@ -770,6 +835,21 @@ def shutdown_controls(oracle):
         (page["reporting"], "capture_depth_before", "1"), (page, "writer_return_us", "32"),
         (sweep, "manifest_end_us", "18"), (q, "completion_poll", dict(q["completion_poll"], extra=1))])
     reject(oracle, lambda: M["shutdown_timing"](oracle, t, 2), "backlog omits a late event")
+    # The third insertion and the first pop share a clock tick. The
+    # receipt's depth puts the third insertion after that removal.
+    profile = dict(schema="kn.diagnostic_admissions.v1", inserted_us=["7", "10", "13", "27", "31", "34"],
+                   depth_before=["0", "1", "1", "0", "1", "2"])
+    t["diagnostic_admissions"] = profile
+    oracle.check(verify() == result, "extra clocks preserve the shutdown samples")
+    mutations(oracle, verify, [(profile["depth_before"], 2, "2"), (profile["depth_before"], 3, "1"),
+                               (profile["inserted_us"], 2, "12"), (profile["inserted_us"], 3, "26"),
+                               (profile["inserted_us"], 4, "30"), (profile["inserted_us"], 4, "32"),
+                               (profile["inserted_us"], 1, 10), (profile["depth_before"], 1, "01"),
+                               (profile, "inserted_us", None), (profile, "depth_before", ["0"] * 7)])
+    del t["diagnostic_admissions"]
+    oracle.check(M["shutdown_origin"](oracle, t, 3)["shutdown_origin_totals"] ==
+                 dict(carried_into_idle=0, through_extra_callback=0, through_completion_poll=1,
+                      through_capture_join=1, through_writer_join=1), "two final arrivals at separate joins")
     # At 20 the previous drain is over and the next push cannot start
     # until 27. The pop prefix alone permits the impossible depth of one.
     mutations(oracle, verify, [(check, "depth", "1")])
@@ -1023,6 +1103,60 @@ def native_shutdown(oracle, data, report):
     trial["shutdown_queue"] = saved
 
 
+def native_admissions(oracle, data, report):
+    t = data["runs"][1]
+    waits, turns = t["idle_windows"], t["analysis_turns"]
+    if data["schema"] == "kn.idle_load_test.v11" and data["mode"] == "pressure":
+        origin = report["shutdown_origin"]
+        oracle.check(sum(origin["shutdown_origin_totals"].values()) == report["shutdown_pops"],
+                     "all diagnostic events left for cleanup")
+        if "diagnostic_admissions" in t:
+            profile = t["diagnostic_admissions"]
+            inserted = list(map(int, profile["inserted_us"]))
+            depth = list(map(int, profile["depth_before"]))
+            # At removal i, exactly i + depth_before_pop events have arrived.
+            # Expand this prefix one insertion at a time independently.
+            prior = 0
+            for i, row in enumerate(p for batch in t["drain_batches"] for p in batch["removals"]):
+                end = i + int(row["depth_before_pop"])
+                oracle.check(all(depth[j] == j - i and inserted[j] <= int(row["removed_us"])
+                                 for j in range(prior, end)), "FIFO depth of each locked admission")
+                prior = end
+            timing = origin["refill_timing"]
+            oracle.check(prior == len(depth) == len(inserted) == timing["insertions"] == 2069,
+                         "one insertion for every removal")
+            scheduled = [w for w in waits if w["deadline_ms"] is not None]
+            amounts = []
+            for w, row in zip(scheduled, timing["extra_turn_refills"], strict=True):
+                finish = int(turns[int(w["after_turn"])]["end_us"])
+                calls = [c for c in w["wait_requests"] if c["reason"] == "end" and c["wake"] != "expired"]
+                oracle.check(len(calls) == row["end_attempts"] and (row["first_end"] is None) == (not calls),
+                             "only attempted end requests have deadlines")
+                if calls:
+                    due = int(calls[0]["deadline_us"])
+                    amounts.append(sum(finish < tick < due for tick in inserted))
+                    oracle.check(row["first_end"]["admitted_before_deadline"] == amounts[-1],
+                                 "independent strict interval count")
+            oracle.check(len(amounts) == timing["measured_turns"] and
+                         sum(amounts) == timing["admitted_before_deadline"], "no repeated service or skipped clocks")
+            mutations(oracle, lambda: M["analyze"](data), [
+                (profile, "schema", "kn.diagnostic_admissions.v2"), (profile, "inserted_us", []),
+                (profile, "depth_before", profile["depth_before"][:-1]),
+                (profile["inserted_us"], 0, "0"), (profile["depth_before"], 0, "1")])
+            control = data["runs"][0]
+            control["diagnostic_admissions"] = profile
+            reject(oracle, lambda: M["analyze"](data), "clock on an unrelated trial")
+            del control["diagnostic_admissions"]
+            del t["diagnostic_admissions"]
+            older = M["analyze"](data)["shutdown_origin"]
+            oracle.check(older == dict(origin, refill_timing=None), "no reconstructed insertion times")
+            t["diagnostic_admissions"] = profile
+        else:
+            oracle.check(origin["refill_timing"] is None, "unmeasured pressure run")
+    else:
+        oracle.check("shutdown_origin" not in report, "diagnostic admission profile requires v11 pressure")
+
+
 def native(oracle, path):
     raw = path.read_bytes()
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=M["GAP"]["LOAD"]["unique_object"])
@@ -1067,6 +1201,7 @@ def native(oracle, path):
         oracle.check(M["analyze"](data) == report, "same handoff accepted again after restoring the receipt")
     else:
         oracle.check("notice_handoffs" not in timing.get("wait_breakdown", {}), "no reconstructed wake on older data")
+    native_admissions(oracle, data, report)
     if "last_record_dispatch" in t:
         profile, summary = t["last_record_dispatch"], report["last_record_dispatch"]
         extra = {int(w["after_turn"]) for w in waits if w["deadline_ms"] is not None}
@@ -1419,6 +1554,7 @@ def main():
     handoff_controls(oracle)
     deferred_controls(oracle)
     shutdown_controls(oracle)
+    refill_controls_after_turn(oracle)
     retry_controls(oracle)
     refill_controls(oracle)
     application_controls(oracle)

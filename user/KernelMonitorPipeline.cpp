@@ -244,6 +244,7 @@ void KernelMonitor::ResetPipeline()
     EvidenceLedgerFailed.store(0);
     PipelineEvents.Reset();
     DiagnosticCursor = {};
+    DiagnosticAdmissions.clear();
     DiagnosticBudgetSpent = false;
     PreviousDiagnosticTail = {};
     CapturedRegions.Reset();

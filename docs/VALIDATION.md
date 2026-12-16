@@ -14025,6 +14025,114 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Diagnostic arrivals and shutdown on 2026-12-17
+
+In two runs of the new build, the final drain removed more than
+256 events. The queues reached that point at different times.
+
+- **Slot 2** had 144 events at final idle entry. The extra event
+  callback emptied the queue. In the 60 ms from turn end to the
+  first stop-only deadline, 42 events arrived. Another 256 arrived
+  after that deadline and before the consumer woke 195.461 ms late.
+  The last insertion was 190.572 ms past the deadline. All 298
+  events remained for shutdown.
+- **Slot 31** retained 197 events from idle entry and 44 more through
+  the extra callback. In the next 153.001 ms from turn end to deadline,
+  90 arrived. All 331 events were already in the queue before that
+  deadline. The consumer woke 8.903 ms late. The run also exceeded
+  the cumulative writer limit with 270.758 ms across seven waits.
+
+### Insertions after extra turns
+
+The [pressure recording](ARCHITECTURE.md#arrivals-before-the-next-deadline)
+covered all 33,104 insertions in the new build. Of 78 extra turns,
+70 had an attempted stop-only wait. Exactly 6,000 events arrived
+strictly between those turns ending and their respective first
+deadlines. Nine of the 70 intervals had no new arrivals. No insertion
+shared an endpoint tick. In slot 30 after turn 9 the worker waited
+twice. We counted the 177 arrivals through the first interval once.
+
+Queue depth just before the deadline reached at least 256 in 27
+intervals and at least 384 in 14. In 13 of those 14 intervals,
+a writer wait overlapped the stop-only wait before its deadline.
+After turn 7 of slot 22 the depth was 385 with no new arrivals
+during the interval. The overlap was 153.999 ms. An occupied queue
+can block the writer even when no additional events enter it.
+
+### Paired comparison
+
+We registered the x64 Release build at `a3c436f`, the build with
+insertion clocks, the replay tools and the same
+[six limits](BENCHMARK_CORPUS.md#compare-two-idle-load-builds).
+The 16 alternating pairs ran on one Windows host with owned files,
+synthetic inputs and no driver. Both orders yielded eight intact
+pairs. All 32 runs recorded 1,024 pages and 2,069 removals each.
+
+| Mixed workload | Baseline | Insertion clocks |
+| --- | ---: | ---: |
+| Runs over any limit out of 16 | 10 | 5 |
+| Longest regular poll gap (ms) | 735.716 | 532.441 |
+| Longest interval from page to image read (ms) | 1,562.673 | 1,408.298 |
+| Individual writer waits over 250 ms | 0 of 67 | 0 of 54 |
+| Runs over 250 ms of cumulative writer waits | 8 | 4 |
+| Runs over 256 shutdown removals | 3 | 2 |
+| Pages over 2 s from read start to close out of 16,384 | 207 | 0 |
+| Longest interval from read start to close (ms) | 2,323.245 | 1,595.416 |
+| Total writer wait (ms) | 3,675.828 | 2,378.262 |
+| Total shutdown removals | 2,518 | 1,781 |
+| Already queued at final idle entry | 460 | 400 |
+| New through the extra event callback | 395 | 50 |
+| New from the later sample through the completion poll | 1,663 | 1,331 |
+| New during either join | 0 | 0 |
+
+**Both builds exceeded the limits.** Baseline slot 1 accounted for
+all 207 late pages. The build with insertion clocks exceeded the
+cumulative writer limit in slots 3, 7, 22 and 31. Its cumulative
+wait fell in ten pairs. Shutdown removals fell in six of eight pairs
+with the baseline first and three of eight in reverse order. The
+comparison includes the cost of sampling under the queue lock.
+Service policy stayed fixed. This comparison cannot establish a
+speedup or a general rate of limit misses.
+
+### Replaying earlier runs
+
+The [previous series](#page-setup-and-overruns-on-2026-12-17) has
+queue snapshots and no per-insertion clocks. We reproduced its
+original report using its pinned reader. Across all 32 recordings,
+1,394 of the 4,875 events removed at shutdown were already queued
+at final idle entry. Another 737 arrived after entry through the
+extra event callback and 2,744 arrived after the later of the two
+samples through the completion poll. Neither join interval added
+any in these runs. Controlled records covered both late arrivals.
+
+Slot 23 retained 282 old events, 86 more through the extra callback
+and ten more through completion. Slot 15 emptied the queue, then
+accumulated 340 events. Slot 30 had no extra turn and accumulated
+341. Their deadlines cannot locate individual insertions in these
+older recordings.
+
+### Checks and limits
+
+We replayed insertion order from the recorded depths and removals,
+counted each interval directly from the original timestamps and
+assigned every final removal to its earliest applicable sample.
+The independent counts matched the [paired report](BENCHMARK_CORPUS.md#trace-events-left-for-shutdown).
+We also checked both launch orders, the six limits and the 20,480
+gaps before page reads against the original recordings.
+
+In a separate owned run the reader initially accepted a selection
+with depth reduced from 385 to 384. The omitted insertion preceded
+the turn by 23.576 ms. Replay now checks both sides of the interval
+in which that depth was sampled. The CLI rejected that change and
+12 other altered inputs without emitting a report, then reproduced
+the original result from the restored file. A separately rehashed
+copy with a wrong first insertion depth lost its original pair. The
+other pair remained intact. All 23 backlog tests passed with native
+recordings. Controls covered tied insertion, removal and deadline
+ticks, skipped and repeated waits,
+and unavailable measurements. They do not establish OS scheduling
+latency, behavior under event loss or live monitor shutdown costs.
+
 ## Page setup and overruns on 2026-12-17
 
 Across 16 pairs, the new writer spent less time preparing pages

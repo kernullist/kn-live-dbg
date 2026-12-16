@@ -1240,6 +1240,52 @@ See [time ahead of a queued page](ARCHITECTURE.md#time-ahead-of-a-queued-page)
 for interval definitions and [the drain comparison](VALIDATION.md#diagnostic-wake-timing-on-2026-12-17)
 for results on owned inputs.
 
+### Trace events left for shutdown
+
+Start with the [paired backlog report](#explain-a-page-backlog).
+Compare the [five sources](ARCHITECTURE.md#which-events-remain-at-shutdown)
+of the final removals in both launch orders. The table shows the
+first three. Check the two join intervals in `shutdown_origin_totals`
+before summing. A blank deadline count means there is no observation.
+
+```powershell
+$backlog.page_backlog_arms.candidate.shutdown_origin | Format-List
+$backlog.shutdown_origin_comparison.by_first.baseline.shutdown_origin_deltas
+$backlog.shutdown_origin_comparison.by_first.candidate.shutdown_origin_deltas
+$left = foreach ($run in $backlog.page_backlog_slots) {
+    if ($run.outcome -ne 'observed') { continue }
+    $origin = $run.shutdown_origin
+    $clock = $origin.refill_timing
+    [pscustomobject]@{
+        Slot = $run.slot
+        Side = $run.side
+        ExtraTurn = $origin.final_extra_turn
+        Carried = $origin.shutdown_origin_totals.carried_into_idle
+        DuringExtra = $origin.shutdown_origin_totals.through_extra_callback
+        Later = $origin.shutdown_origin_totals.through_completion_poll
+        BeforeDeadline = if ($clock -and $clock.final_interval) {
+            $clock.final_interval.admitted_before_deadline
+        }
+    }
+}
+$left | Format-Table
+```
+
+`BeforeDeadline` counts new insertions in the final measured interval.
+Some can also be in `Later`. Do not add these two columns. Use
+`refill_timing.extra_turn_refills` to inspect every extra turn,
+including those without a writer wait. For the final window with
+an extra turn, `final_interval` repeats its first measured end wait.
+Without an extra turn it uses the ordinary turn's end and the last
+attempted request only if that request returned at or past its
+deadline. A skipped last request has no interval.
+
+Each arm reports `timed_runs`. Only runs with insertion clocks
+contribute to `refill_totals`. Only complete pairs contribute to
+the differences in shutdown counts. A missing recording has no
+breakdown. The six registered limits and the paired verdict remain
+unchanged. See the [controlled comparison](VALIDATION.md#diagnostic-arrivals-and-shutdown-on-2026-12-17).
+
 ### Compare page setup and overruns
 
 Run the [backlog example](#explain-a-page-backlog) first. With

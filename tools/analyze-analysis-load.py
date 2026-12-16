@@ -1,5 +1,6 @@
 """Replay the owned analysis rotation against native scheduler and publication clocks."""
 import argparse
+from bisect import bisect_left, bisect_right
 import hashlib
 import json
 from pathlib import Path
@@ -1209,6 +1210,15 @@ def queue_refill(oracle, trial, mode, polls):
                 fill_pops=sum(r["removals"] for r in local_rows), crossings=rows)
 
 
+def check_selection_depth(oracle, ticks, arrived, start, finish):
+    # The depth was sampled after the preceding callback but before the
+    # decision timestamp. A producer can run on either side of that sample.
+    oracle.check(0 <= arrived <= len(ticks) and
+                 (not arrived or u(ticks[arrived - 1]) <= finish) and
+                 (arrived == len(ticks) or u(ticks[arrived]) >= start),
+                 "selection depth conflicts with locked insertion clocks")
+
+
 def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
     turns, batches = t["analysis_turns"], t["drain_batches"]
     pages = [j for j in t["jobs"] if j["schema"] == "kn.page_io.v1"]
@@ -1219,6 +1229,11 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
     progress = {k: Progress() for k in ACTIVE}
     pops = [(u(r["removed_us"]), u(r["depth_before_pop"])) for b in batches for r in b["removals"]]
     ticks = [r[0] for r in pops]
+    admission_ticks = None
+    if "diagnostic_admissions" in t:
+        admission_ticks = t["diagnostic_admissions"]["inserted_us"]
+        oracle.check(isinstance(admission_ticks, list) and len(admission_ticks) == len(pops),
+                     "insertion count must match the removal population")
     calls = removed = inserted = due = wave = previous = 0
     peers = {LIVE: 0, TI: 0}
     arrivals = 640 if mode == "peers" else 0
@@ -1299,6 +1314,8 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
             oracle.check(start_ms >= due if row["status_due"] else trace.ticks[2 * i] < due,
                          "status decision lies between the adjacent budget samples")
             DRAIN["observed_depth"](oracle, pops, ticks, at, removed, depth)
+            if admission_ticks is not None:
+                check_selection_depth(oracle, admission_ticks, removed + depth, cursor, at)
             oracle.check(removed + depth >= inserted, "insertion count cannot run backward")
             inserted = removed + depth
             if i == 0:
@@ -1423,6 +1440,22 @@ def diagnostic_arrivals(oracle, trial, rows, worker_end, writer_end, complete):
     return bounds, worker, receipt
 
 
+def pin_diagnostic_admissions(oracle, profile, bounds):
+    """Intersect the locked insertion readings with the original producer intervals."""
+    check = oracle.check
+    check(isinstance(profile, dict) and set(profile) == {"schema", "inserted_us", "depth_before"} and
+          profile["schema"] == "kn.diagnostic_admissions.v1" and
+          all(isinstance(profile[k], list) and len(profile[k]) == len(bounds)
+              for k in ("inserted_us", "depth_before")), "one locked insertion per removed diagnostic")
+    previous = 0
+    for i, (start, end, known) in enumerate(bounds):
+        tick, depth = u(profile["inserted_us"][i]), u(profile["depth_before"][i])
+        check(0 < tick and previous <= tick and start <= tick <= end and
+              depth < 512 and known in (None, depth), "insertion conflicts with producer, fill or queue depth")
+        bounds[i] = tick, tick, depth
+        previous = tick
+
+
 def check_admissions(oracle, trial, rows, bounds, points, track_fills=False):
     # At pop i exactly i + depth items have arrived. This fixes the
     # relative order of every push, pop and locked observation, even at
@@ -1467,6 +1500,11 @@ def check_admissions(oracle, trial, rows, bounds, points, track_fills=False):
                 row = claim["writer_check"]
                 pops = u(row["pops"])
                 observations.append((pops + u(row["depth"]), pops, u(row["checked_us"]), False))
+    # A push can precede its notification. Keep the original producer's
+    # return bound for absent fills above, then replay exact insertions
+    # against every locked depth and pop, including same-tick samples.
+    if "diagnostic_admissions" in trial:
+        pin_diagnostic_admissions(oracle, trial["diagnostic_admissions"], bounds)
     arrived = removed = clock = 0
     for count, pops, tick, popping in sorted(observations):
         check(arrived <= count <= len(bounds) and removed == pops and clock <= tick, "ordered queue observations")
@@ -1558,6 +1596,86 @@ def shutdown_timing(oracle, trial, backlog, track_fills=False):
                 completion_to_status_us=status - u(done["begin_us"]))
 
 
+def refill_interval(oracle, ticks, finish, pops, due):
+    """No pop between this turn and the qualifying wait deadline. Keep ties separate."""
+    before = bisect_left(ticks, finish)
+    after = bisect_right(ticks, finish)
+    limit = bisect_left(ticks, due)
+    oracle.check(finish < due and 0 <= limit - pops <= 512, "invalid deadline depth or turn boundary")
+    return dict(remaining_us=due - finish, at_turn_end=after - before,
+                admitted_before_deadline=limit - after, at_deadline=bisect_right(ticks, due) - limit,
+                queued_before_deadline=limit - pops)
+
+
+def refill_timing(oracle, trial):
+    """Use the first actual end wait after each extra turn, including repeats only once."""
+    ticks = list(map(u, trial["diagnostic_admissions"]["inserted_us"]))
+    windows = trial["idle_windows"]
+    extra = []
+    final = None
+    for window in windows:
+        index = u(window["after_turn"])
+        calls = window["wait_requests"]
+        if window["deadline_ms"] is None:
+            # Without an extra turn the last request can itself be late,
+            # including a fill first observed after the deadline.
+            if window is windows[-1] and calls:
+                call = calls[-1]
+                due = u(call["deadline_us"])
+                if call["wake"] != "expired" and due <= u(call["return_us"]):
+                    finish = u(trial["analysis_turns"][index - 1]["end_us"])
+                    pops = u(window["idle_entry_queue"]["pops"])
+                    final = dict(reason=call["reason"], wait_request=len(calls),
+                                 **refill_interval(oracle, ticks, finish, pops, due))
+            continue
+
+        turn = trial["analysis_turns"][index]
+        finish = u(turn["end_us"])
+        entry = window["idle_entry_queue"]
+        first = u(entry["after_drains"])
+        count = sum(d["selected"] == STAGES[EVENTS] for d in turn["decisions"])
+        batches = trial["drain_batches"][first:first + count]
+        pops = u(entry["pops"]) + sum(len(batch["removals"]) for batch in batches)
+        ends = [(n, c) for n, c in enumerate(calls, 1) if c["reason"] == "end"]
+        attempted = [(n, c) for n, c in ends if c["wake"] != "expired"]
+        measured = None
+        if attempted:
+            n, call = attempted[0]
+            due = u(call["deadline_us"])
+            oracle.check(finish <= u(call["entry_us"]) < due <= u(call["end_wake_us"]),
+                         "end wait must follow the extra turn")
+            measured = dict(reason="end", wait_request=n, **refill_interval(oracle, ticks, finish, pops, due))
+        extra.append(dict(after_turn=index, end_attempts=len(attempted), skipped_requests=len(ends) - len(attempted),
+                          first_end=measured))
+        if window is windows[-1]:
+            final = measured
+    measured = [row["first_end"] for row in extra if row["first_end"] is not None]
+    return dict(insertions=len(ticks), extra_turns=len(extra), measured_turns=len(measured),
+                admitted_before_deadline=sum(r["admitted_before_deadline"] for r in measured),
+                extra_turn_refills=extra, final_interval=final)
+
+
+def shutdown_origin(oracle, trial, backlog):
+    """Partition the exact FIFO suffix still present after both producers joined."""
+    q = trial["shutdown_queue"]
+    removed = u(q["writer_joined"]["pops"])
+
+    def remaining(key):
+        # The earlier sample can precede removals in the last extra turn.
+        return max(0, u(q[key]["pops"]) + u(q[key]["depth"]) - removed)
+
+    carried = remaining("before_idle")
+    callback = max(carried, remaining("last_event_return"))
+    done, capture, joined = (remaining(k) for k in ("completion_poll", "capture_joined", "writer_joined"))
+    totals = dict(carried_into_idle=carried, through_extra_callback=callback - carried,
+                  through_completion_poll=done - callback, through_capture_join=capture - done,
+                  through_writer_join=joined - capture)
+    oracle.check(all(n >= 0 for n in totals.values()) and sum(totals.values()) == backlog,
+                 "shutdown sources must partition the final removals")
+    return dict(shutdown_origin_totals=totals, final_extra_turn=trial["idle_windows"][-1]["deadline_ms"] is not None,
+                refill_timing=refill_timing(oracle, trial) if "diagnostic_admissions" in trial else None)
+
+
 def last_record_dispatch(oracle, trial):
     """Validate the two switch readings around the last record of each extra drain."""
     profile = trial["last_record_dispatch"]
@@ -1640,6 +1758,8 @@ def analyze(data):
         if "wait_handoff_schema" in run and not (application and run["name"] == "mixed" and
                                                  run["wait_handoff_schema"] == "kn.wait_handoff.v1"):
             raise ValueError("wait handoffs outside a mixed v11 idle trial")
+        if "diagnostic_admissions" in run and not (application and mode == "pressure" and run["name"] == "mixed"):
+            raise ValueError("diagnostic admissions outside the mixed v11 pressure trial")
         if "last_record_dispatch" in run and not (application and mode == "pressure" and run["name"] == "mixed"):
             raise ValueError("dispatch profile outside the mixed v11 pressure trial")
         if "diagnostic_idle_budget" in run and not (application and run["name"] == "mixed"):
@@ -1716,6 +1836,8 @@ def analyze(data):
         image_admission_intervals(oracle, trial, result["scheduled_images"])
     if shutdown:
         extra["shutdown_timing"] = shutdown_timing(oracle, trial, result["shutdown_pops"], tracked and mode == "pressure")
+    if application and mode == "pressure":
+        extra["shutdown_origin"] = shutdown_origin(oracle, trial, result["shutdown_pops"])
     return dict(schema=schema, mode=mode, checks=oracle.checks + prior["checks"], **extra,
                 events_popped=mixed["events_popped"], diagnostic_drops=mixed["diagnostic_drops"],
                 writer_wait=mixed["wait_decomposition"]["wait_to_resume"],

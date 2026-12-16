@@ -3550,6 +3550,12 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             const bool preparation = mixed && preparationLoad;
             const bool idle = mixed && idleLoad;
             LastRecordDispatch dispatchProbe(mixed && pressure);
+            if (mixed && pressure)
+            {
+                // One result and receipt per job, one manifest per image
+                // and the traversal result from the capture worker.
+                run.DiagnosticAdmissions.resize(2 * (count + images + bundles) + images + 1);
+            }
             if (idle) { run.PageWaitNotices = pressure; run.MetadataProbe.emplace(); }
             const bool overlap = idle || (preparation && imageMode == L"overlap");
             if (idle && imageMode == L"timer")
@@ -4120,7 +4126,23 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     require(captureResult && lastReceipt && lastEventReturn.Calls && !afterDrain.Depth &&
                         writerJoined.Depth == drainTrace.Batches.back().Count &&
                         writerJoined.Pops + writerJoined.Depth == afterDrain.Pops, "shutdown-queue-accounting");
-                    if (pressure) { studyJson += L",\"last_record_dispatch\":" + dispatchProbe.Json(); }
+                    if (pressure)
+                    {
+                        studyJson += L",\"last_record_dispatch\":" + dispatchProbe.Json();
+                        require(afterDrain.Pops == run.DiagnosticAdmissions.size(), "one-admission-per-removal");
+                        std::wstring inserted, depths;
+                        uint64_t previous = 0;
+                        for (const auto& admission : run.DiagnosticAdmissions)
+                        {
+                            require(admission.InsertedUs && previous <= admission.InsertedUs &&
+                                admission.DepthBefore < KmonDiagnosticCapacity, "ordered-diagnostic-admissions");
+                            previous = admission.InsertedUs;
+                            append(inserted, number(admission.InsertedUs));
+                            append(depths, number(admission.DepthBefore));
+                        }
+                        studyJson += L",\"diagnostic_admissions\":{\"schema\":\"kn.diagnostic_admissions.v1\""
+                            L",\"inserted_us\":[" + inserted + L"],\"depth_before\":[" + depths + L"]}";
+                    }
                     studyJson += L",\"idle_report\":" + idleReport + L",\"content_handoff\":" + handoffReport +
                         L",\"shutdown_queue\":{\"capture_result_sequence\":" + number(captureResult) +
                         L",\"last_receipt_sequence\":" + number(lastReceipt) +
@@ -4152,7 +4174,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 "final-diagnostic-drain-summary");
             const auto drainJson = DiagnosticTraceJson(drainTrace, drainSummary) + caller.Json(run.Ring);
             run.ResetPipeline();
-            require(!run.DiagnosticCursor.Pops && !run.DiagnosticCursor.Crossings &&
+            require(run.DiagnosticAdmissions.empty() && !run.DiagnosticCursor.Pops && !run.DiagnosticCursor.Crossings &&
                 run.PublicationTimings.DrainJson(1) == KmonPublicationTimings().DrainJson(1), "reset-diagnostic-state");
             require(!run.CaptureBackpressureWaits.load() && !run.CaptureBackpressureUs.load() &&
                 !run.CaptureBackpressureRelieved.load() && !run.CaptureBackpressureTimeouts.load() &&
@@ -4366,7 +4388,7 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
                 "final-diagnostic-drain-summary");
             const auto drainJson = DiagnosticTraceJson(drainTrace, drainSummary) + caller.Json(run.Ring);
             run.ResetPipeline();
-            require(!run.DiagnosticCursor.Pops && !run.DiagnosticCursor.Crossings &&
+            require(run.DiagnosticAdmissions.empty() && !run.DiagnosticCursor.Pops && !run.DiagnosticCursor.Crossings &&
                 run.PublicationTimings.DrainJson(1) == KmonPublicationTimings().DrainJson(1), "reset-diagnostic-state");
             require(!run.PublicationTimings.PageWait() && !run.PublicationTimings.PageReceiptsFinished(),
                 "clear-page-reporting");

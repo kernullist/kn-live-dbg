@@ -734,6 +734,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             check(bool(full["pages"]) == ("writer_wait_us" in result["exceeded"]) and
                   full["run_over_limit"] == ("run_wait_us" in result["exceeded"]), "writer limits disagree")
             item["writer_progress"] = progress
+            item["shutdown_origin"] = ANALYSIS["shutdown_origin"](
+                ANALYSIS["SCHED"]["Oracle"](), trial, result["pressure_totals"]["shutdown_pops"])
             pages = [j for j in trial["jobs"] if j.get("family", PAGE) == PAGE]
             item["capture_timing"] = capture_timing(pages, trial["status"], origin, page)
             check(max(r["page_to_read_us"] for r in timing["scheduled_reads"]) ==
@@ -772,6 +774,20 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                        crossing_to_sample_us=crossing_summary(samples) if service else None,
                        planned=arm["planned"], observed=arm["observed"], unobserved_slots=arm["unobserved_slots"],
                        verdict=arm["verdict"], writer_work_us=total_work if service else None)
+        origins = [s["shutdown_origin"] for s in slots if s["side"] == side and s["outcome"] == "observed"]
+        if origins:
+            totals = [o["shutdown_origin_totals"] for o in origins]
+            sources = {k: sum(row[k] for row in totals) for k in totals[0]}
+            check(sum(sources.values()) == arm["idle_load_metrics"]["shutdown_pops"]["total"],
+                  "wrong arm shutdown population")
+            clocks = [o["refill_timing"] for o in origins if o["refill_timing"] is not None]
+            summary["shutdown_origin"] = dict(
+                shutdown_origin_totals=sources, timed_runs=len(clocks),
+                refill_totals={k: sum(row[k] for row in clocks) for k in
+                               ("insertions", "extra_turns", "measured_turns", "admitted_before_deadline")}
+                if clocks else None)
+        else:
+            summary["shutdown_origin"] = None
         arms[side] = summary
     slots.sort(key=lambda s: s["slot"])
     return dict(schema="kn.page_backlog.v1", plan_sha256=plan_sha, snapshot_sha256=snapshot_sha,
@@ -779,6 +795,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                 idle_load_limits=plan["idle_load_limits"], complete=report["complete"], verdict=report["verdict"],
                 page_backlog_arms=arms,
                 page_backlog_slots=slots, image_comparison=compare_images(slots, report["pressure_pairs"]),
+                shutdown_origin_comparison=compare_progress(slots, report["pressure_pairs"], "shutdown_origin",
+                                                            "shutdown_origin"),
                 page_cost_comparison=compare_progress(slots, report["pressure_pairs"], "page_cost", "page_cost"),
                 capture_comparison=compare_progress(slots, report["pressure_pairs"], "capture", "capture_timing"),
                 writer_progress_comparison=compare_progress(slots, report["pressure_pairs"], "writer_progress",

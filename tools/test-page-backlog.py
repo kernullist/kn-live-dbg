@@ -660,6 +660,18 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(arm["page_to_read_us"]["samples"], 6)
                 self.assertEqual(arm["image_timing_totals"]["page_to_read_us"], arm["page_to_read_us"]["total"])
             self.assertEqual(result["image_comparison"]["overall"]["pairs"], 2)
+            origin = result["shutdown_origin_comparison"]
+            self.assertEqual([pair["first"] for pair in origin["shutdown_origin_pairs"]], ["baseline", "candidate"])
+            for pair, a, b in zip(origin["shutdown_origin_pairs"], (0, 3), (1, 2), strict=True):
+                parts = [result["page_backlog_slots"][i]["shutdown_origin"]["shutdown_origin_totals"] for i in (a, b)]
+                self.assertEqual(pair["candidate_minus_baseline"], {k: parts[1][k] - v for k, v in parts[0].items()})
+            for side, arm in result["page_backlog_arms"].items():
+                slots = [r for r in result["page_backlog_slots"] if r["side"] == side]
+                clocks = [r["shutdown_origin"]["refill_timing"] for r in slots if r["shutdown_origin"]["refill_timing"]]
+                self.assertEqual(arm["shutdown_origin"]["timed_runs"], len(clocks))
+                self.assertEqual(arm["shutdown_origin"]["refill_totals"] is None, not clocks)
+                if clocks:
+                    self.assertEqual(arm["shutdown_origin"]["refill_totals"]["insertions"], len(clocks) * 2069)
             costs = result["page_cost_comparison"]
             self.assertEqual([pair["first"] for pair in costs["page_cost_pairs"]], ["baseline", "candidate"])
             for pair, a, b in zip(costs["page_cost_pairs"], (0, 3), (1, 2), strict=True):
@@ -681,6 +693,20 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(item["selected_page"]["writer_page"], 1024)
                 timing = item["image_timing"]
                 trial = json.loads(C["raw_path"](root, item["slot"]).read_bytes())["runs"][1]
+                origin = item["shutdown_origin"]
+                self.assertEqual(origin["refill_timing"] is not None, "diagnostic_admissions" in trial)
+                q = trial["shutdown_queue"]
+                remaining = list(range(int(q["writer_joined"]["pops"]), 2069))
+                # Assign each surviving ordinal to the first sample that contains it.
+                for marker, key in [("before_idle", "carried_into_idle"),
+                                    ("last_event_return", "through_extra_callback"),
+                                    ("completion_poll", "through_completion_poll"),
+                                    ("capture_joined", "through_capture_join"),
+                                    ("writer_joined", "through_writer_join")]:
+                    end = int(q[marker]["pops"]) + int(q[marker]["depth"])
+                    self.assertEqual(origin["shutdown_origin_totals"][key], sum(i < end for i in remaining))
+                    remaining = [i for i in remaining if i >= end]
+                self.assertFalse(remaining)
                 for kind in ("metadata", "content"):
                     ledger = trial[kind + "_preparation"].get("worker_dispatch")
                     waits = []
@@ -784,10 +810,10 @@ class Campaign(unittest.TestCase):
                     selected = item["selected_page"]["page_overrun"]
                     self.assertEqual(selected["excess_us"] if selected else 0, elapsed[383] - bound)
 
-            # Private copies get fresh pins. The registered reader only
-            # validates the original fields, so the new reader must reject
-            # each conflicting extension before emitting any comparison.
-            def reject_copy(mutate, message):
+            # Private copies get fresh pins. Invalid admission clocks
+            # are rejected by the paired reader. Extensions interpreted
+            # only by the backlog reader must fail the entire comparison.
+            def reject_copy(mutate, message=None):
                 with tempfile.TemporaryDirectory(prefix="kn-backlog-") as second:
                     other = Path(second)
                     self.assertEqual(C["publish"](other / C["PLAN"], plan), pin)
@@ -797,15 +823,33 @@ class Campaign(unittest.TestCase):
                         doc = json.loads(raw)
                         if not broken and mutate(doc["runs"][1]):
                             raw = json.dumps(doc, separators=(",", ":")).encode()
-                            broken = True
+                            broken = i
                         C["raw_path"](other, i).write_bytes(raw)
                         C["publish"](C["outcome_path"](other, i),
                                      dict(attempt, plan_sha256=pin, receipt_sha256=hashlib.sha256(raw).hexdigest()))
                     self.assertTrue(broken)
                     other_pin = C["snapshot"](other, plan, pin)
+                    if message is None:
+                        partial = self.call(other, pin, other_pin, code=2)
+                        self.assertEqual(partial["verdict"], "inconclusive")
+                        bad = partial["page_backlog_slots"][broken - 1]
+                        self.assertEqual(bad["outcome"], "invalid")
+                        self.assertNotIn("shutdown_origin", bad)
+                        pairs = partial["shutdown_origin_comparison"]["shutdown_origin_pairs"]
+                        self.assertEqual([p["pair"] for p in pairs], [2 if broken <= 2 else 1])
+                        return
                     with self.assertRaisesRegex(ValueError, message):
                         M["analyze"](other, pin, other_pin)
                     self.call(other, pin, other_pin, code=1)
+
+            def wrong_admission(trial):
+                if "diagnostic_admissions" not in trial:
+                    return False
+                trial["diagnostic_admissions"]["depth_before"][0] = "1"
+                return True
+
+            if any(item["shutdown_origin"]["refill_timing"] for item in result["page_backlog_slots"]):
+                reject_copy(wrong_admission)
 
             def wrong_ticket(trial):
                 record = trial["content_preparation"].get("worker_dispatch")
@@ -851,6 +895,9 @@ class Campaign(unittest.TestCase):
             self.assertEqual(base["unobserved_slots"], [1, 4])
             self.assertEqual(base["all_pages"]["pages"], 0)
             self.assertIsNone(base["all_pages"]["page_queue_us"]["maximum"])
+            self.assertIsNone(base["shutdown_origin"])
+            self.assertNotIn("shutdown_origin", failed["page_backlog_slots"][0])
+            self.assertEqual(failed["shutdown_origin_comparison"]["overall"], dict(pairs=0, shutdown_origin_deltas={}))
             self.assertIsNone(base["page_cost"])
             self.assertNotIn("page_cost", failed["page_backlog_slots"][0])
             self.assertEqual(failed["page_cost_comparison"]["overall"], dict(pairs=0, page_cost_deltas={}))

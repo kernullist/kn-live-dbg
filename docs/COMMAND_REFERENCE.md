@@ -2273,6 +2273,17 @@ to see which earlier jobs occupied the writer before dispatch. For an
 observed slot, inspect the extra turns and stop-only waits in
 `end_wait_drains`. Several waits can follow one turn.
 
+In a v11 mixed pressure run, `shutdown_origin` divides the final
+removals into [five groups](ARCHITECTURE.md#which-events-remain-at-shutdown).
+The optional `kn.diagnostic_admissions.v1` recording also supplies
+[per-turn insertion counts](ARCHITECTURE.md#arrivals-before-the-next-deadline).
+For each measured turn, `first_end` distinguishes new insertions
+before the deadline from the total queue depth at that point.
+The clock can be absent on an earlier build. In that case
+`refill_timing` is null. See the
+[paired example](BENCHMARK_CORPUS.md#trace-events-left-for-shutdown)
+for a comparison with earlier runs.
+
 Current main writes `kn.idle_load_test.v11` and reports
 `kn.idle_load_analysis.v11`. In the report or an observed campaign
 slot, read `metadata_application.applications` in image order.

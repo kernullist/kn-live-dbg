@@ -8296,6 +8296,57 @@ describe the fixture's shutdown. A running monitor can also drain
 events while waiting for its workers to finish. Its stop latency needs
 separate measurement.
 
+#### Arrivals before the next deadline
+
+In the mixed pressure self-test on current main, each successful
+diagnostic insertion records its steady clock and the preceding depth
+under the queue lock. Its zero-based FIFO position is the number of
+removals so far plus that depth. The capture worker and the writer
+share this order even if their readings tie. The fixture allocates all
+2,069 slots before starting the producers and reads them after both
+joins. The running monitor keeps no per-insertion history.
+
+The [reader](COMMAND_REFERENCE.md#inspect-analysis-waits) checks
+each reading against the original producer interval and any recorded
+crossing from 255 to 256. It then replays insertions and removals
+against locked observations. It also checks each stage selection.
+The depth sample falls between the previous callback or turn start
+and the decision timestamp. Events inserted strictly before that
+interval must already count. Events inserted strictly after it cannot
+count. A push can precede its notification.
+
+Count arrivals strictly after an extra turn returns and strictly
+before the first attempted [stop-only wait](#stop-only-waits) reaches
+its steady deadline. A request skipped on entry adds no measurement.
+If the consumer waits again, the turn still contributes once. The
+report keeps insertions on the two endpoint ticks separately.
+`queued_before_deadline` equals all insertions strictly before that
+deadline less all removals through the turn. It includes any older
+events still queued. These readings cannot tell when a thread became
+runnable.
+
+#### Which events remain at shutdown
+
+In the [paired comparison](BENCHMARK_CORPUS.md#trace-events-left-for-shutdown),
+each of the final removals belongs to exactly one group. Subtract the
+number of removals before cleanup from the cumulative admissions at
+a locked sample and clamp negative results to zero. That gives the
+count of events from this sample that survived. Take the differences
+between successive counts.
+
+| Field in `shutdown_origin_totals` | When the surviving events arrived |
+| --- | --- |
+| `carried_into_idle` | By entry to the final idle window |
+| `through_extra_callback` | After entry through the return of the extra turn's event callback, if it ran |
+| `through_completion_poll` | After the later of those two samples through the completion poll |
+| `through_capture_join` | After that poll through the capture worker join |
+| `through_writer_join` | After the capture worker join through the writer join |
+
+A callback from an earlier turn can precede the final idle window.
+In that case the second group is empty. Join intervals describe when
+the event arrived. They do not identify the producer. This accounting
+uses the existing locked samples and works without insertion times.
+
 ### Analysis work during idle waits
 
 The worker normally leaves 200 ms between the end of one discovery

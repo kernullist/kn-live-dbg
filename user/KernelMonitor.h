@@ -439,10 +439,16 @@ private:
         uint64_t inserted = 0;
         const bool accepted = submit([&](size_t prior) noexcept
         {
-            if (prior < DiagnosticRetryDepth && count >= DiagnosticRetryDepth - prior)
+            const bool crossing = prior < DiagnosticRetryDepth && count >= DiagnosticRetryDepth - prior;
+            if (!crossing && DiagnosticAdmissions.empty()) { return; }
+            inserted = ObservationPublicationNowUs();
+            if (crossing) { pops = DiagnosticCursor.Pops; }
+            // The owned pressure test has a single diagnostic per push.
+            // The queue lock serializes both producers with every pop.
+            if (!DiagnosticAdmissions.empty() && count == 1)
             {
-                pops = DiagnosticCursor.Pops;
-                inserted = ObservationPublicationNowUs();
+                const auto index = DiagnosticCursor.Pops + prior;
+                if (index < DiagnosticAdmissions.size()) { DiagnosticAdmissions[index] = {inserted, prior}; }
             }
         });
         if (accepted && pops && !StopRequested.load()) { AnalysisIdle->NotifyFill(*pops, inserted); }
@@ -893,6 +899,10 @@ private:
     // its owner into the read-only ring after filtering.
     KmonWorkQueue<std::shared_ptr<KmonEvent>> PipelineEvents{KmonDiagnosticCapacity, KmonDiagnosticThrottle};
     KmonDiagnosticCursor DiagnosticCursor;
+    // Empty outside the owned pressure trial. Allocate before starting
+    // producers and read only after both joins. No growth under the lock.
+    struct DiagnosticAdmission { uint64_t InsertedUs = 0; size_t DepthBefore = 0; };
+    std::vector<DiagnosticAdmission> DiagnosticAdmissions;
     KmonDiagnosticTail PreviousDiagnosticTail;
     KmonWorkQueue<ExecutableRegionObservation> CapturedRegions{2048};
     struct CandidateCaptureState
