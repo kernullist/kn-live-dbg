@@ -109,6 +109,91 @@ def controls(oracle):
     oracle.check(r.choose(0, dict(choose, allowance_ms="25")) == M["IMAGES"], "next ordinary turn recovers")
 
 
+def notice_controls(oracle):
+    def wave(ready, taken):
+        return {key: dict(ready_us=str(ready), taken_us=str(taken)) for key in ("metadata", "content")}
+
+    notice = dict(checks_before="0", reason="notice", wake="notice", decided_us="101", return_us="151")
+    claim = dict(hint="3")
+    first = dict(start_us="100", return_us="180", deadline_ms=None, checks=[claim], wait_requests=[notice])
+    trial = dict(preparation_waves=[wave(30, 80), wave(150, 200)], idle_windows=[first])
+
+    def verify():
+        M["wait_notices"](oracle, trial, [])
+
+    reject(oracle, verify, "notice wait despite both pending bootstrap queues")
+    notice.update(checks_before="1", decided_us="140")
+    verify()
+    mutations(oracle, verify, [(claim, "hint", "1"), (notice, "return_us", "149")])
+    second = dict(start_us="210", return_us="300", deadline_ms=None, checks=[], wait_requests=[])
+    trial["idle_windows"].append(second)
+    # A result whose publication raced the prior claim is ambiguous.
+    # Moving both Ready stamps past the claim proves the pending bits.
+    notice["wake"] = "timeout"
+    second["wait_requests"].append(dict(notice, checks_before="0", decided_us="220"))
+    verify()
+    trial["preparation_waves"][-1] = wave(181, 200)
+    reject(oracle, verify, "delivery completed strictly after the last possible claim")
+
+
+def wait_controls(oracle):
+    # Separate scheduler and publication origins, with a notice before
+    # the due time, one extra turn and a late return from the remainder.
+    def hist(n, middle, upper, high):
+        return dict(samples=str(n), max_us=str(high), p50_upper_us=str(middle),
+                    p95_upper_us=str(upper), p99_upper_us=str(upper))
+
+    def request(reason, outcome, checks, now, until, back, decided, entry, deadline, returned):
+        return dict(reason=reason, wake=outcome, checks_before=str(checks), decided_ms=str(now),
+                    until_ms=str(until), return_ms=str(back), decided_us=str(decided), entry_us=str(entry),
+                    deadline_us=str(deadline), return_us=str(returned))
+
+    notice = request("notice", "notice", 0, 701, 901, 731, 1000, 1025, 201000, 31000)
+    due = request("due", "timeout", 0, 732, 750, 751, 32000, 33000, 50000, 51000)
+    end = request("end", "timeout", 1, 772, 901, 911, 72000, 75000, 201000, 211000)
+    expired = request("notice", "expired", 0, 930, 1130, 1130, 230000, 430001, 430000, 430001)
+    first = dict(after_turn="1", start_us="950", return_us="218000", start_ms="700", window_tick_ms="701",
+                 return_ms="919", deadline_ms="901", checks=[dict(checked_ms="752", current=True)],
+                 wait_requests=[notice, due, end])
+    second = dict(after_turn="3", start_us="229000", return_us="431000", start_ms="930", window_tick_ms="930",
+                  return_ms="1131", deadline_ms=None, checks=[], wait_requests=[expired])
+    report = dict(schema="kn.analysis_waits.v1", for_due="1", for_notice="2", for_end="1", timeouts="2",
+                  notices="1", stops="0", expired_at_entry="1", blocked_us=hist(3, 32767, 262143, 136000),
+                  return_lag_us=hist(4, 1, 16383, 10000))
+    trial = dict(analysis_turns=[{}, dict(end_us="70000", selection_ms=["770"]), {}],
+                 idle_windows=[first, second], idle_report=dict(blocking_waits=report))
+    polls = [(0, 1), (52500, 52501), (220000, 220001), (432000, 432001)]
+
+    def run():
+        return M["wait_breakdown"](oracle, trial, "handoff", polls)
+
+    result = run()
+    oracle.check(result["post_turn_blocked_us"]["sum_us"] == 136000 and
+                 result["post_turn_outside_us"]["sum_us"] == 12000 and
+                 result["return_lag_us"]["sum_us"] == 11001 and result["wait_overrun_us"]["sum_us"] == 11000 and
+                 result["longest"] == dict(after_turn=1, gap_us=220000, before_window_us=950, blocked_us=183975,
+                                          outside_waits_us=33075, after_window_us=2000, extra=True, wait_overrun_us=11000),
+                 "request latency, late return and time outside the condition variable stay distinct")
+    mutations(oracle, run, [
+        (first, "window_tick_ms", "700"), (first, "deadline_ms", "900"), (first, "wait_requests", []),
+        (second, "wait_requests", [expired] * 33), (notice, "deadline_us", "201025"),
+        (notice, "reason", "end"), (notice, "entry_us", "999"), (notice, "wake", "stop"),
+        (notice, "return_ms", "733"), (due, "until_ms", "751"), (due, "checks_before", "1"),
+        (due, "decided_us", "30999"), (due, "return_us", "49999"), (due, "return_ms", "753"),
+        (end, "reason", "notice"), (end, "wake", "notice"), (end, "checks_before", "0"),
+        (end, "entry_us", "201000"), (end, "return_us", "218001"), (end, "decided_ms", "769"),
+        (expired, "wake", "timeout"), (expired, "return_us", "430002"), (expired, "entry_us", "429999"),
+        (expired, "deadline_us", False), (report, "schema", ""), (report, "for_end", "0"),
+        (report, "notices", "2"), (report["blocked_us"], "samples", "4"),
+        (report["blocked_us"], "p50_upper_us", "16383"), (report["return_lag_us"], "max_us", "9999")])
+    # Keep all counts and histograms intact but move the last wait into
+    # the extra callback. Replaying just the summary would accept this.
+    end.update(decided_us="69999", entry_us="72999", deadline_us="198999", return_us="208999")
+    reject(oracle, run, "condition wait overlaps an executing callback")
+    end.update(decided_us="72000", entry_us="75000", deadline_us="201000", return_us="211000")
+    oracle.check(run() == result, "same wait trace accepted after all malformed controls")
+
+
 def handoff_controls(oracle):
     def batch(first, end, spent=False):
         return dict(drain_start_us=str(first), prepared_us=str(end), shutdown=False,
@@ -163,9 +248,27 @@ def native(oracle, path):
     cli = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--input", str(path)],
                          capture_output=True, check=True, timeout=120)
     oracle.check(json.loads(cli.stdout) == dict(report, receipt_sha256=hashlib.sha256(raw).hexdigest()) and
-                 report["schema"] == "kn.idle_load_analysis.v1", "exact replay through the file reader")
+                 report["schema"] == data["schema"].replace("_test.", "_analysis."), "exact replay through the file reader")
     ledger, waits, turns = t["idle_report"], t["idle_windows"], t["analysis_turns"]
     timing = report["idle_timing"]
+    if data["schema"] == "kn.idle_load_test.v2":
+        step = timing["wait_breakdown"]
+        rows = [r for w in waits for r in w["wait_requests"]]
+        durations = [int(r["return_us"]) - int(r["entry_us"]) for r in rows if r["wake"] != "expired"]
+        lag = [max(0, int(r["return_us"]) - int(r["deadline_us"])) for r in rows]
+        oracle.check(step["blocked_us"] == M["dist"](durations) and step["return_lag_us"] == M["dist"](lag)
+                     and step["longest"]["gap_us"] == timing["ordinary_poll_gap_us"]["max_us"],
+                     "independent duration and deadline endpoints")
+        if rows:
+            mutations(oracle, lambda: M["analyze"](data), [
+                (rows[0], "deadline_us", str(int(rows[0]["deadline_us"]) + 1)),
+                (rows[0], "return_us", "0"), (rows[0], "wake", "stop")])
+        mutations(oracle, lambda: M["analyze"](data), [
+            (data, "schema", "kn.idle_load_test.v1"), (ledger["blocking_waits"], "stops", "1"),
+            (waits[0], "window_tick_ms", "0"), (waits[0], "wait_requests", None)])
+        saved = ledger.pop("blocking_waits")
+        reject(oracle, lambda: M["analyze"](data), "missing final wait summary")
+        ledger["blocking_waits"] = saved
     # Classify callbacks by containment in the publication clock. Do not
     # use the scheduler or the reported after_turn/deadline to assign them.
     def within(at):
@@ -238,6 +341,8 @@ def main():
     oracle = Oracle()
     controls(oracle)
     handoff_controls(oracle)
+    wait_controls(oracle)
+    notice_controls(oracle)
     replay = sum(native(oracle, path) for path in args.input)
     print(f"idle load controls={oracle.checks} replay_checks={replay} files={len(args.input)}")
 

@@ -9,6 +9,7 @@ import sys
 
 GAP = runpy.run_path(str(Path(__file__).with_name("analyze-consumer-gaps.py")))
 SCHED = runpy.run_path(str(Path(__file__).with_name("test-analysis-scheduling.py")))
+IDLE = runpy.run_path(str(Path(__file__).with_name("analyze-analysis-idle.py")))
 DRAIN = GAP["RECORD"]["DRAIN"]
 STAGES = SCHED["STAGES"]
 LIVE, TI, EVENTS, IMAGES = 2, 3, 5, 8
@@ -329,6 +330,126 @@ def content_handoff(oracle, trial, mode, polls):
                 drain_to_request_us=dist(intervals))
 
 
+def wait_notices(oracle, trial, polls):
+    """A Take follows Notify under the file lock. Only an idle claim clears the bit."""
+    check = oracle.check
+    phases = [(bit, [(u(w[k]["ready_us"]), u(w[k]["taken_us"])) for w in trial["preparation_waves"]])
+              for bit, k in ((1, "metadata"), (2, "content"))]
+    # Both bootstrap takes precede the first wait. Later, only infer a
+    # pending bit when even the latest possible prior claim predates Ready.
+    claimed = {1: 0, 2: 0}
+    latest = -1
+    for w in trial["idle_windows"]:
+        known = sum(bit for bit, times in phases
+                    if any(ready > latest and taken <= u(w["start_us"]) for ready, taken in times))
+        masks = [u(c["hint"]) for c in w["checks"]]
+        if masks:
+            check(masks[0] & known == known, "the first check must claim all known pending queues")
+            latest = polls[u(w["after_turn"])][0] if w["deadline_ms"] is not None else u(w["return_us"])
+        for r in w["wait_requests"]:
+            n = u(r["checks_before"])
+            check(n or not known or r["reason"] != "notice", "cannot wait for a notice already latched")
+            due = r["reason"] == "due"
+            if due or r["wake"] == "notice":
+                at = u(r["decided_us" if due else "return_us"])
+                check(any(sum(a <= at for a, _ in times) > claimed[bit] + sum(bool(m & bit) for m in masks[:n])
+                          and (due or any(a <= at and b >= u(r["decided_us"]) for a, b in times))
+                          for bit, times in phases), "a pending or waking notice needs another published result")
+        for bit, _ in phases:
+            claimed[bit] += sum(bool(m & bit) for m in masks)
+
+
+def wait_breakdown(oracle, trial, mode, polls):
+    """Rebuild the steady deadlines and separate blocking from the rest of a poll gap."""
+    check = oracle.check
+    ledger = trial["idle_report"]["blocking_waits"]
+    totals = IDLE["wait_totals"](check, ledger, 0, 0 if mode == "timer" else 8)
+    observed = dict.fromkeys(totals, 0)
+    blocked, entry, lag, overrun, tail, other = [], [], [], [], [], []
+    longest = None
+    pending = False
+    for w in trial["idle_windows"]:
+        index = u(w["after_turn"])
+        start = u(w["window_tick_ms"])
+        end, due = start + 200, u(w["start_ms"]) + 50
+        begin_us, end_us = u(w["start_us"]), u(w["return_us"])
+        finish = u(w["return_ms"])
+        checks = [u(c["checked_ms"]) for c in w["checks"]]
+        extra = w["deadline_ms"] is not None
+        requests = w["wait_requests"]
+        check(u(w["start_ms"]) <= start and end <= finish and (not checks or start <= checks[0]) and
+              (not extra or u(w["deadline_ms"]) == end) and isinstance(requests, list) and len(requests) <= 32,
+              "fixed internal deadline and complete bounded trace")
+        if extra:
+            turn = trial["analysis_turns"][index]
+            service_end = u(turn["end_us"])
+            service_tick = u(turn["selection_ms"][-1])
+            check(checks[-1] < end, "one current check before the turn deadline")
+        previous, tick, seen = begin_us, start, 0
+        waited = excess = after = 0
+        for request in requests:
+            check(set(request) == {"reason", "wake", "checks_before", "decided_ms", "until_ms", "return_ms",
+                                   "decided_us", "entry_us", "deadline_us", "return_us"}, "complete wait request")
+            reason, wake = request["reason"], request["wake"]
+            before, now, until, back = (u(request[k]) for k in
+                                         ("checks_before", "decided_ms", "until_ms", "return_ms"))
+            decision, enter, deadline, returned = (u(request[k]) for k in
+                                                   ("decided_us", "entry_us", "deadline_us", "return_us"))
+            check(seen <= before <= len(checks) and tick <= now < until and now <= back <= finish and
+                  (not before or checks[before - 1] <= now) and (before == len(checks) or back <= checks[before]),
+                  "ordered wait decisions around actual queue checks")
+            check(previous <= decision <= enter <= returned <= end_us and
+                  deadline == decision + (until - now) * 1000,
+                  "only the scheduler duration crosses into the steady deadline")
+            if before > seen:
+                pending = False
+            post = extra and before == len(checks)
+            check(reason in ("notice", "due", "end") and (reason == "end") == post and
+                  (until == due and mode != "timer" if reason == "due" else until == end) and
+                  (not pending or reason == "due") and (post or not before or not w["checks"][before - 1]["current"]),
+                  "wait for a notice, a pending due time, or the remainder")
+            if extra:
+                check((decision >= service_end and now >= service_tick) if post else returned <= polls[index][0],
+                      "no blocking request overlaps the extra poll or service")
+            check(wake in ("timeout", "notice", "expired") and (wake == "expired") == (enter >= deadline) and
+                  (returned == enter if wake == "expired" else returned >= deadline if wake == "timeout"
+                   else reason == "notice" and mode != "timer"), "valid predicate or expired deadline")
+            observed["for_" + reason] += 1
+            observed[{"timeout": "timeouts", "notice": "notices", "expired": "expired_at_entry"}[wake]] += 1
+            pending = reason == "due" or wake == "notice"
+            previous, tick, seen = returned, back, before
+            entry.append(enter - decision)
+            lag.append(max(0, returned - deadline))
+            if wake != "expired":
+                duration = returned - enter
+                blocked.append(duration)
+                waited += duration
+                excess += lag[-1]
+                if post:
+                    after += duration
+        if len(checks) > seen:
+            pending = False
+        if extra:
+            tail.append(after)
+            other.append(end_us - service_end - after)
+        overrun.append(excess)
+        origin, resume = polls[index - 1][0], polls[index + extra][0]
+        if longest is None or resume - origin > longest["gap_us"]:
+            longest = dict(after_turn=index, gap_us=resume - origin, before_window_us=begin_us - origin,
+                           blocked_us=waited, wait_overrun_us=excess, outside_waits_us=end_us - begin_us - waited,
+                           after_window_us=resume - end_us, extra=extra)
+    check(totals == observed, "measured request reasons and outcomes agree with the final counters")
+    for key, samples in (("blocked_us", blocked), ("return_lag_us", lag)):
+        summary = dist(samples)
+        h = ledger[key]
+        check(u(h["max_us"]) == (summary["max_us"] or 0) and
+              all(u(h[f"p{p}_upper_us"]) == (1 << (summary[f"p{p}_us"] or 0).bit_length()) - 1
+                  for p in (50, 95, 99)), "replay exact histogram buckets from individual wait samples")
+    return dict(**observed, entry_delay_us=dist(entry), blocked_us=dist(blocked), return_lag_us=dist(lag),
+                wait_overrun_us=dist(overrun), post_turn_blocked_us=dist(tail), post_turn_outside_us=dist(other),
+                longest=longest)
+
+
 def idle_plan(oracle, trial, mode, polls):
     """Map a real wait to its ordinary turn, optional extra turn and next poll."""
     turns, waits = trial["analysis_turns"], trial["idle_windows"]
@@ -348,9 +469,12 @@ def idle_plan(oracle, trial, mode, polls):
     uninterrupted = possible_overruns = 0
     minimum_service = []
     elapsed, cadence, to_next = [], [], []
+    fields = {"after_turn", "start_us", "return_us", "start_ms", "return_ms", "deadline_ms", "checks"}
+    if "blocking_waits" in ledger:
+        fields.update(("window_tick_ms", "wait_requests"))
     for wait in waits:
-        check(set(wait) == {"after_turn", "start_us", "return_us", "start_ms", "return_ms", "deadline_ms", "checks"}
-              and u(wait["after_turn"]) == after <= len(turns), "one window after each ordinary turn")
+        check(set(wait) == fields and u(wait["after_turn"]) == after <= len(turns),
+              "one window after each ordinary turn")
         begin, end, start, finish = (u(wait[key]) for key in ("start_us", "return_us", "start_ms", "return_ms"))
         ordinary = turns[after - 1]
         deadline = wait["deadline_ms"]
@@ -472,6 +596,10 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
         polls = [(a, b) for task, a, b in ops[index:] if task == "poll"]
         offered, resumed, timing = idle_plan(oracle, t, idle_mode, polls)
         timing.update(extra_pops=0, extra_images=0, extra_peers=0)
+        if "blocking_waits" in t["idle_report"]:
+            timing["wait_breakdown"] = wait_breakdown(oracle, t, idle_mode, polls)
+            if idle_mode != "timer":
+                wait_notices(oracle, t, polls)
         if "content_handoff" in t:
             timing["content_handoff"] = content_handoff(oracle, t, idle_mode, polls)
     for ordinal, turn in enumerate(turns):
@@ -590,7 +718,8 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
 def analyze(data):
     oracle = SCHED["Oracle"]()
     mode = data["mode"]
-    idle = data["schema"] == "kn.idle_load_test.v1"
+    traced = data["schema"] == "kn.idle_load_test.v2"
+    idle = traced or data["schema"] == "kn.idle_load_test.v1"
     preparing = idle or data["schema"] == "kn.preparation_load_test.v1"
     valid = (mode in IDLE_MODES if idle else mode in LOAD_MODES if preparing else
              data["schema"] == "kn.analysis_load_test.v1" and mode in ("rotation", "peers"))
@@ -601,7 +730,7 @@ def analyze(data):
         extra = {"analysis_report", "analysis_turns", "peer_ingested", "peer_dropped"}
         keys = {"preparation_waves", "metadata_preparation", "content_preparation"}
         windows = {"idle_report", "idle_windows"}
-        if mode == "handoff" or "content_handoff" in run:
+        if traced or mode == "handoff" or "content_handoff" in run:
             windows.add("content_handoff")
             if "content_handoff" in run and (not idle or run["name"] != "mixed"):
                 raise ValueError("handoff outside the mixed idle trial")
@@ -610,6 +739,8 @@ def analyze(data):
                      "io" not in run and extra.intersection(run) == (extra if run["name"] == "mixed" else set()) and
                      not {"image_opportunities", "wait_depths"}.intersection(run), "one unambiguous caller")
     trial = data["runs"][1]
+    if idle and ("blocking_waits" in trial["idle_report"]) != traced:
+        raise ValueError("wait counters require exactly the traced idle workload")
     turns = trial["analysis_turns"]
     oracle.check(isinstance(turns, list) and turns, "observed scheduler turns required")
     budgets = [u(d["allowance_ms"]) for t in turns for d in t["decisions"] if d["selected"] == STAGES[EVENTS]]
@@ -625,6 +756,8 @@ def analyze(data):
     schema = "kn.analysis_load_analysis.v1"
     if preparing:
         schema = "kn.idle_load_analysis.v1" if idle else "kn.preparation_load_analysis.v1"
+        if traced:
+            schema = "kn.idle_load_analysis.v2"
         rows = preparation(oracle, trial, mode)
         extra = {"bootstrap": rows[0], "preparation_waves": rows[1:]}
         ready_ticks = [u(w["eligible_us"]) for w in trial["preparation_waves"][1:]]

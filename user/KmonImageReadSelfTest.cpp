@@ -2370,6 +2370,7 @@ struct AnalysisLoadWait
 {
     struct Claim { unsigned Mask; uint64_t Tick; bool Current; };
     std::vector<Claim> Claims;
+    KmonAnalysisIdle::WaitTrace Trace;
     uint64_t AfterTurn = 0, StartUs = 0, StartMs = 0, ReturnMs = 0, ReturnUs = 0, DeadlineMs = 0;
 
     std::wstring Json() const
@@ -2382,7 +2383,25 @@ struct AnalysisLoadWait
             rows += L"{\"hint\":" + n(claim.Mask) + L",\"checked_ms\":" + n(claim.Tick) +
                 L",\"current\":" + (claim.Current ? L"true" : L"false") + L"}";
         }
+        std::wstring requests;
+        for (size_t i = 0; i < Trace.Count; ++i)
+        {
+            using Reason = KmonAnalysisIdle::Action;
+            using Wake = KmonAnalysisIdle::Wake;
+            const auto& item = Trace.Samples[i];
+            const auto reason = item.Reason == Reason::WaitForDue ? L"due" :
+                item.Reason == Reason::WaitForNotice ? L"notice" : L"end";
+            const auto wake = item.Outcome == Wake::Timeout ? L"timeout" : item.Outcome == Wake::Notice ? L"notice" :
+                item.Outcome == Wake::Stop ? L"stop" : L"expired";
+            if (!requests.empty()) { requests += L","; }
+            requests += L"{\"reason\":" + mcpjson::Quote(reason) + L",\"wake\":" + mcpjson::Quote(wake) +
+                L",\"checks_before\":" + n(item.ClaimsBefore) + L",\"decided_ms\":" + n(item.DecidedMs) +
+                L",\"until_ms\":" + n(item.UntilMs) + L",\"return_ms\":" + n(item.ReturnMs) +
+                L",\"decided_us\":" + n(item.DecidedUs) + L",\"entry_us\":" + n(item.EnterUs) +
+                L",\"deadline_us\":" + n(item.DeadlineUs()) + L",\"return_us\":" + n(item.ReturnUs) + L"}";
+        }
         return L"{\"after_turn\":" + n(AfterTurn) + L",\"start_us\":" + n(StartUs) +
+            L",\"window_tick_ms\":" + n(Trace.StartMs) + L",\"wait_requests\":[" + requests + L"]" +
             L",\"start_ms\":" + n(StartMs) + L",\"return_ms\":" + n(ReturnMs) +
             L",\"return_us\":" + n(ReturnUs) + L",\"deadline_ms\":" +
             (DeadlineMs ? n(DeadlineMs) : L"null") + L",\"checks\":[" + rows + L"]}";
@@ -3109,9 +3128,10 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         interval.DeadlineMs = end;
                         require(!step(end), "idle-turn-after-finish");
                         return true;
-                    });
+                    }, &interval.Trace);
                     interval.ReturnMs = GetTickCount64();
                     interval.ReturnUs = ObservationPublicationNowUs();
+                    require(!interval.Trace.Overflow, "all-wait-requests-retained");
                 }
                 require(!run.CollectedLive.Size() && !run.CollectedTi.Size() && !run.CollectedLive.Loss() &&
                     !run.CollectedTi.Loss() && !run.LiveIngested.load() &&
@@ -3378,7 +3398,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
-        idleLoad ? L"\"schema\":\"kn.idle_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
+        idleLoad ? L"\"schema\":\"kn.idle_load_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
         preparationLoad ? L"\"schema\":\"kn.preparation_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         analysisLoad ? L"\"schema\":\"kn.analysis_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         L"\"schema\":\"kn.image_drain_test.v1\",\"mode\":" + mcpjson::Quote(imageMode);

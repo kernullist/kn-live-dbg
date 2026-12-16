@@ -7730,6 +7730,44 @@ log2 bucket upper bounds. Invalid clock order halts the turn without wrapped
 durations. These are runtime stage diagnostics, not a durable timing journal,
 per-item acquisition times, native API latency or whole-source unobserved bounds.
 
+### Accounting for analysis waits
+
+The [idle policy](#analysis-work-during-idle-waits) keeps one original
+end tick for the whole interval. Before a condition wait the worker
+samples the steady clock and the scheduler tick. The duration to the
+next due tick or the end tick sets an absolute steady deadline at
+that sample. A delay getting to the wait spends the same allowance.
+The worker skips an expired request. It rechecks stop, eligibility
+and the original end on every pass, including a timeout. Eligibility
+and stage budgets still use scheduler ticks.
+
+The private `analysis_idle_json.blocking_waits` summary in
+`coverage.pipeline` counts requests when the consumer regains the
+mutex or skips an expired request. A wait still in progress has no
+outcome yet. A live snapshot can therefore differ from the final one.
+
+- `for_notice` waits for either file queue, `for_due` holds a pending
+  notification until the next eligible tick, and `for_end` covers the
+  remaining interval after an extra turn or when extra work is disabled.
+- `timeouts`, `notices`, `stops` and `expired_at_entry` partition these
+  requests. An interrupted interval may also end outside a wait call.
+- `blocked_us` measures entry to return, including mutex reacquisition.
+  It omits skipped calls. `return_lag_us` measures the part beyond
+  the steady deadline, with zero for early returns. For a skipped call
+  the entry sample is the return. Histograms report bucket upper bounds
+  and the observed maximum. They cannot separate time asleep, time
+  waiting to run and time contending for the mutex.
+
+Only the [owned load test](COMMAND_REFERENCE.md#inspect-analysis-waits)
+records each decision and return. It reserves 32 entries per interval
+and fails on overflow. No live trace allocation or callback occurs
+under the mutex. The replay checks each deadline in its own clock,
+the order of checks and turns, and the final histograms. Publication
+precedes the notification under the file lock. A completed transfer
+whose publication strictly follows the last possible claim proves a
+pending bit at the next wait. Overlapping observations leave room for
+either order.
+
 ### Requesting file content during a diagnostic drain
 
 A recorded image comparison can encounter a pending metadata ticket.

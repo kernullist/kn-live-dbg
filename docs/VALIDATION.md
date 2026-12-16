@@ -14025,6 +14025,121 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Analysis wait deadlines on 2026-12-16
+
+**In the longest ordinary poll gap on the current build, a 200 ms
+notice wait returned after 918.669 ms. No extra analysis turn ran
+in that interval.** The median time from page return to first image
+read increased from 413.669 to 607.125 ms across the two builds.
+The current build had the shorter median in two of eight pairs.
+
+### Matched builds and workload
+
+Each of eight pairs ran the [same owned workload](#content-requests-during-drains-on-2026-12-16)
+with notifications and early content requests enabled. The previous
+x64 Release binary (SHA-256 prefix `f460baddd30d`) used a relative wait.
+The current binary (`d9d52b244a6d`) used an [absolute deadline](ARCHITECTURE.md#accounting-for-analysis-waits)
+per request and recorded the wait details. The previous build ran
+first in odd pairs and second in even pairs. The two current-build
+pilots, command examples and regression tests are separate.
+
+One AMD64 host running Windows build 28000 ran the 16 trials in
+sequence. Each mixed run reopened 1,024 owned pages and replayed four
+synthetic images. The first image preceded the writer. Three scheduled
+images followed returns from page jobs 128, 256 and 384. Both builds
+kept a 200 ms interval with at most one extra analysis turn and a
+50 ms earliest eligibility tick. No driver was loaded.
+
+### Ordinary polls and work left at shutdown
+
+| Interval in ms | Build | Samples | P50 | P95 | P99 | Max |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Page return to first image read | Previous | 24 | 413.669 | 1194.745 | 1207.984 | 1207.984 |
+| Page return to first image read | Current | 24 | 607.125 | 1018.012 | 1621.380 | 1621.380 |
+| Content ready to first read | Previous | 24 | 131.914 | 236.725 | 434.327 | 434.327 |
+| Content ready to first read | Current | 24 | 110.621 | 215.200 | 316.037 | 316.037 |
+| Page read end to file close | Previous | 8192 | 1697.836 | 3526.947 | 4330.464 | 4707.279 |
+| Page read end to file close | Current | 8192 | 1605.563 | 2632.343 | 3017.516 | 3047.351 |
+| Removals across observed backlog visits | Previous | 26 | 265.702 | 960.518 | 1450.339 | 1450.339 |
+| Removals across observed backlog visits | Current | 36 | 293.393 | 829.941 | 907.463 | 907.463 |
+| Idle interval including any extra turn | Previous | 164 | 210.204 | 370.729 | 620.792 | 668.861 |
+| Idle interval including any extra turn | Current | 145 | 215.440 | 406.994 | 576.975 | 918.672 |
+| Ordinary poll to next ordinary poll | Previous | 164 | 214.975 | 504.546 | 678.814 | 1470.987 |
+| Ordinary poll to next ordinary poll | Current | 145 | 236.033 | 548.528 | 833.894 | 920.941 |
+
+Percentiles use nearest ranks across the samples in each row. The
+backlog rows use gaps between removals across successive visits with
+pending events. The queue can empty and refill between observations.
+The largest gap between ordinary polls fell from 1,470.987 to
+920.941 ms, but P95 rose from 504.546 to 548.528 ms. On the previous
+build, 1,258.700 ms of the largest gap elapsed before the idle interval.
+
+The two builds each removed all 16,552 diagnostic events without
+drops. The number left for the final drain fell from 1,250 to 1,005.
+The largest final batch grew from 270 to 351. Total time the writer
+spent waiting for diagnostic capacity rose from 0.959 to 2.907 seconds.
+
+The maximum poll gap and the final event count both fell in three
+pairs. Both rose only in pair six, where the current build ran first.
+Its longest gap was 604.830 ms, up from 514.664 ms. Time before the
+idle interval grew from 251.540 to 398.621 ms while the interval
+itself shrank from 263.124 to 206.208 ms. This gap occurred at the
+fifth of 17 ordinary intervals on the current build. Later, the last
+ordinary diagnostic call removed 255 events and exhausted its budget.
+The final drain handled 351 events. In the previous build the last
+ordinary call reached an empty queue and 160 events remained for the
+final drain. These observations do not establish a causal link between
+the earlier gap and the final backlog.
+
+### Time inside the condition waits
+
+Only the current build recorded [request and return times](COMMAND_REFERENCE.md#inspect-analysis-waits).
+The 145 intervals contained 211 requests. Of these, 137 waited for a
+file notice, 55 for eligibility and 19 for the rest of the interval.
+There were 195 timeouts and 16 notification returns. No request was
+stopped or expired at entry in this series.
+
+- Decision to entry took at most 75 microseconds. From entry to
+  return the median was 177.960 ms. Return lag beyond the requested
+  steady deadline had a median of 14.265 ms, P95 of 182.343 ms and
+  maximum of 718.669 ms. Early returns contribute zero lag.
+- In the longest gap, 2.269 ms elapsed before the interval. The
+  notice wait accounted for 918.669 ms and the remaining interval
+  for 0.003 ms. The next poll started at the recorded return time.
+  The lag is included in the wait duration.
+- In 21 intervals with an extra turn, time in wait calls after that
+  turn had a median of 137.536 ms and maximum of 237.564 ms. The
+  corresponding time outside wait calls had a median of 3 microseconds
+  and maximum of 157 microseconds. Two turns exceeded their deadline.
+
+### Replay and limits
+
+In the queue test the consumer entered a wait before the producer
+sent the notice. The test observed the next wait after service before
+requesting stop. Separate cases interrupted the wait for a due tick
+and the wait after a failed ordinary turn. Six additional monitor
+runs each observed a worker notification, a stop during the remaining
+wait and a reset. The fixed inputs cover preemption before entry,
+expiry exactly at the deadline and refusal to silently drop trace
+entries.
+
+We checked binary and recording hashes, run order and the 16 CLI
+replays (1,648,936 checks). A separate calculation reconstructed
+every poll gap and condition wait from raw times. Twelve altered
+recordings were rejected, including one that changed both a wait
+reason and its counter. The reader accepted the original before and
+after those changes. Earlier reports from 32 mixed runs and 16 idle
+pairs also matched. The reader now rejects a notice wait while both
+bootstrap notifications are still pending.
+
+These timings include scheduler delay and lock reacquisition. They
+do not separate those costs or explain the earlier 751.428 ms return
+interval in the [preceding series](#regular-polls-event-backlog-and-file-close).
+The two binaries also differ in measurement work. Opportunity counts
+and file worker delays varied. This series establishes neither a
+performance gain from the absolute deadline nor a worst-case bound
+for live collection, concurrent logging or sustained overload.
+
 ## Content requests during drains on 2026-12-16
 
 **The median time from page return to first image read fell from

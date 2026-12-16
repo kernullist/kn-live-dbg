@@ -41,6 +41,76 @@ int wmain(int argc, wchar_t** argv)
     try
     {
         {
+            using Idle = KmonAnalysisIdle;
+            using Reason = Idle::Action;
+            using Wake = Idle::Wake;
+            // Deliberately offset clocks. Time spent getting to the wait
+            // reduces its remaining allowance, even across an exact tie.
+            Idle::WaitSample delayed{Reason::WaitForDue, 8000, 1100, 1125, 0};
+            delayed.EnterUs = 32000;
+            check(delayed.DeadlineUs() == 33000 && !delayed.Expired() &&
+                delayed.DeadlineUs() - delayed.EnterUs == 1000, "preemption-spends-remaining-wait");
+            delayed.EnterUs = 33000;
+            check(delayed.Expired(), "exact-deadline-never-starts-another-wait");
+            delayed.EnterUs = delayed.ReturnUs = 71000;
+            Idle::WaitStats totals;
+            totals.Add(delayed);
+            check(delayed.Expired() && totals.Expired == 1 && totals.ReturnLagUs.MaximumMs == 38000 &&
+                !totals.BlockedUs.Samples, "expired-request-only-charged-to-return-lag");
+            Idle::WaitTrace bounded;
+            for (size_t i = 0; i < bounded.Samples.size(); ++i) { bounded.Add(delayed); }
+            check(!bounded.Overflow, "exact-trace-capacity");
+            bounded.Add(delayed);
+            check(bounded.Overflow && bounded.Count == bounded.Samples.size(), "no-silent-trace-truncation");
+
+            Idle idle;
+            Idle::WaitTrace observed;
+            const auto run = [&](uint64_t due, bool healthy)
+            {
+                idle.Window(60000, due, healthy, [](unsigned mask) { return mask == Idle::Metadata; },
+                    [](uint64_t) { return true; }, &observed);
+            };
+            std::thread consumer(run, 0, true);
+            const bool waiting = Wait([&] { return idle.Read().Waiting; });
+            idle.Notify(false);
+            const bool resumed = Wait([&]
+            {
+                const auto s = idle.Read();
+                return s.Waiting && s.Service.Samples == 1 && s.Blocking.Notices == 1;
+            });
+            idle.RequestStop();
+            consumer.join();
+            const auto stopped = idle.Read();
+            check(waiting && resumed && observed.Count == 2 && !observed.Overflow &&
+                observed.Samples[0].Reason == Reason::WaitForNotice && observed.Samples[0].Outcome == Wake::Notice &&
+                observed.Samples[1].Reason == Reason::WaitForEnd && observed.Samples[1].Outcome == Wake::Stop &&
+                observed.Samples[1].ClaimsBefore == 1 && observed.Samples[0].ReturnUs <= observed.Samples[1].DecidedUs &&
+                observed.Samples[0].UntilMs == observed.Samples[1].UntilMs && stopped.Interrupted == 1 &&
+                stopped.Blocking.Stops == 1 && stopped.Blocking.BlockedUs.Samples == 2,
+                "notified-turn-reuses-deadline-then-stop-interrupts-final-wait");
+            idle.Reset();
+            observed = {};
+            idle.Notify(true);
+            const auto due = GetTickCount64() + 30000;
+            std::thread pending(run, due, true);
+            const bool beforeDue = Wait([&] { return idle.Read().Waiting; });
+            idle.RequestStop();
+            pending.join();
+            check(beforeDue && observed.Count == 1 && observed.Samples[0].Reason == Reason::WaitForDue &&
+                observed.Samples[0].UntilMs == due && observed.Samples[0].Outcome == Wake::Stop &&
+                !idle.Read().Claims && !idle.Read().Blocking.Notices, "stop-during-due-wait-releases-consumer");
+            idle.Reset();
+            observed = {};
+            idle.Notify(false);
+            std::thread suppressed(run, 0, false);
+            const bool held = Wait([&] { return idle.Read().Waiting; });
+            idle.RequestStop();
+            suppressed.join();
+            check(held && observed.Count == 1 && observed.Samples[0].Reason == Reason::WaitForEnd &&
+                observed.Samples[0].Outcome == Wake::Stop && !idle.Read().Turns && idle.Read().Suppressed == 1,
+                "failed-boundary-suppresses-notice-without-suppressing-stop");
+        }
+        {
             std::atomic<unsigned> running{0};
             Engine engine([&](const auto&, const auto& stop, auto&, auto&)
             { ++running; while (!stop.load()) { std::this_thread::yield(); } return Engine::Outcome::Cancelled; });

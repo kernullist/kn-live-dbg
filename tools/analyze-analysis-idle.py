@@ -15,6 +15,33 @@ u = LOAD["unsigned"]
 dist = LOAD["distribution"]
 
 
+def wait_totals(check, row, interrupted, signals):
+    """Check counts shared by the live aggregate and the owned replay."""
+    names = ("for_due", "for_notice", "for_end", "timeouts", "notices", "stops", "expired_at_entry")
+    check(set(row) == {"schema", *names, "blocked_us", "return_lag_us"} and
+          row["schema"] == "kn.analysis_waits.v1", "complete condition wait summary")
+    counts = {key: u(row[key]) for key in names}
+    n = sum(counts[key] for key in names[:3])
+    check(n == sum(counts[key] for key in names[3:]) and counts["stops"] <= interrupted and
+          counts["notices"] <= min(counts["for_notice"], signals),
+          "each request has one outcome, notices and stops need a source")
+    for name, samples in (("blocked_us", n - counts["expired_at_entry"]), ("return_lag_us", n)):
+        h = row[name]
+        percentiles = ("p50_upper_us", "p95_upper_us", "p99_upper_us")
+        high = u(h["max_us"])
+        check(set(h) == {"samples", "max_us", *percentiles} and u(h["samples"]) == samples and
+              (samples or not high), "skipped calls count only toward return lag")
+        last = 0
+        for key, rank in zip(percentiles, (50, 95, 99)):
+            upper = u(h[key])
+            ceiling = (1 << high.bit_length()) - 1
+            check(last <= upper <= ceiling and not upper & (upper + 1) and
+                  ((samples * rank + 99) // 100 != samples or upper == ceiling),
+                  "ordered histogram buckets and nearest-rank maximum")
+            last = upper
+    return counts
+
+
 def idle(check, row, active=False):
     check(row["schema"] == "kn.analysis_idle.v1" and row["clock_domain"] == "GetTickCount64_ms" and
           row["hard_deadline_enforced"] is False and row["maximum_extra_turns_per_window"] == "1" and
@@ -35,6 +62,8 @@ def idle(check, row, active=False):
         check(u(hist["samples"]) == count and (count != 0 or not (high or p95)) and
               p95 & (p95 + 1) == 0 and p95 <= (1 << high.bit_length()) - 1 and
               (count != 1 or p95 == (1 << high.bit_length()) - 1), "separate wait, claim and service populations")
+    if "blocking_waits" in row:
+        wait_totals(check, row["blocking_waits"], v["interrupted"], v["metadata_signals"] + v["content_signals"])
     return v
 
 
@@ -102,6 +131,17 @@ def verify(data):
     check(scheduler["turns"] == "1" and scheduler["stages"][5]["returned"] == "1" and
           sum(u(s["dispatches"]) for s in scheduler["stages"]) == 1, "diagnostic callback only")
     check(isinstance(data["trials"], list) and len(data["trials"]) == 2, "one matched pair")
+    snapshots = [data[k] for k in ("worker", "pipeline", "stopped", "reset")] + [t["idle"] for t in data["trials"]]
+    if any("blocking_waits" in row for row in snapshots):
+        check(all("blocking_waits" in row for row in snapshots), "complete wait counters across the same executable")
+        before, stopped, reset_waits, timer = (snapshots[i]["blocking_waits"] for i in (1, 2, 3, 4))
+        check(u(before["notices"]) == 1 and u(before["for_end"]) == u(before["stops"]) == 0 and
+              u(stopped["stops"]) == 1 and u(stopped["for_end"]) >= 1 and
+              all(before[k] == stopped[k] for k in ("notices", "for_notice", "for_due")),
+              "live diagnostic snapshot followed by interruption of the remaining wait")
+        for empty in (reset_waits, timer):
+            check(all(u(empty[k]) == 0 for k in ("for_due", "for_end", "notices", "stops")),
+                  "no pending work or stop observed by the timer controls")
     pair = [verify_pair(oracle, row, i == 1) for i, row in enumerate(data["trials"])]
     check(u(data["trials"][0]["queued_us"]) <= u(data["trials"][1]["ready_us"]),
           "non-overlapping owned observations")

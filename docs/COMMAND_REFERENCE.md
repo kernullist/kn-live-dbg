@@ -2090,6 +2090,34 @@ and queueing the recording. The writer can publish later. Use
 `scheduled_images` for the full delay from page return to first read
 and manifest completion. See [measurements](VALIDATION.md#image-preparation-on-2026-12-16).
 
+### Inspect analysis waits
+
+Run the current main x64 Release build on owned test inputs. The
+command uses temporary files and synthetic images without a driver.
+
+```powershell
+python tools/analyze-analysis-load.py --exe .\x64\Release\KnLiveDbg.exe --mode handoff
+if ($LASTEXITCODE -ne 0) { throw "handoff analysis failed" }
+```
+
+The [three idle modes](#compare-content-submission-times) support this
+report. Keep the recordings and reports private. Version 2 of the
+idle load test adds `wait_requests` to each idle interval and reports
+`idle_timing.wait_breakdown`. Version 1 replays without the new fields.
+
+- `entry_delay_us` covers the time from the decision to the entry
+  check. See [wait accounting](ARCHITECTURE.md#accounting-for-analysis-waits)
+  for the request counters and clock definitions.
+- `wait_overrun_us` sums time past the requested deadlines within each
+  interval, excluding calls skipped at entry. The two `post_turn`
+  distributions split time from the end of an extra turn to the return
+  of the idle routine into time in wait calls and time outside them.
+- `longest` describes the first longest ordinary poll gap. Add
+  `before_window_us`, `blocked_us`, `outside_waits_us` and
+  `after_window_us` to recover `gap_us`. The overrun is already
+  included in blocked time. The [paired runs](VALIDATION.md#analysis-wait-deadlines-on-2026-12-16)
+  also compare events left for the final drain.
+
 ### Compare content submission times
 
 Use the current main x64 Release executable. The owned workload uses

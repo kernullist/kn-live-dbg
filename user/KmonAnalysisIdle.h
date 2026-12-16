@@ -1,6 +1,7 @@
 #pragma once
 
 #include "KmonCaptureScheduling.h"
+#include "ObservationPublicationClock.h"
 #include <chrono>
 #include <condition_variable>
 
@@ -51,6 +52,70 @@ public:
         Counters = {};
     }
 
+    enum class Wake { Timeout, Notice, Stop, Expired };
+    struct WaitSample
+    {
+        Action Reason;
+        uint64_t DecidedUs, DecidedMs, UntilMs, ClaimsBefore;
+        uint64_t EnterUs = 0, ReturnUs = 0, ReturnMs = 0;
+        Wake Outcome = Wake::Expired;
+
+        // Carry the remaining duration into the steady clock once. A
+        // scheduling gap between decision and entry spends that duration.
+        uint64_t DeadlineUs() const { return DecidedUs + (UntilMs - DecidedMs) * 1000; }
+        bool Expired() const { return EnterUs >= DeadlineUs(); }
+        uint64_t LagUs() const { return ReturnUs > DeadlineUs() ? ReturnUs - DeadlineUs() : 0; }
+    };
+
+    // Single consumer, owned fixture only. Never allocate or invoke a
+    // callback under the idle mutex. Reject a truncated trace on export.
+    struct WaitTrace
+    {
+        uint64_t StartMs = 0;
+        std::array<WaitSample, 32> Samples{};
+        size_t Count = 0;
+        bool Overflow = false;
+        void Add(const WaitSample& sample)
+        {
+            if (Count == Samples.size()) { Overflow = true; return; }
+            Samples[Count++] = sample;
+        }
+    };
+
+    struct WaitStats
+    {
+        uint64_t ForDue = 0, ForNotice = 0, ForEnd = 0;
+        uint64_t Timeouts = 0, Notices = 0, Stops = 0, Expired = 0;
+        KmonLatencyHistogram BlockedUs, ReturnLagUs;
+
+        void Add(const WaitSample& sample)
+        {
+            if (sample.Reason == Action::WaitForDue) { ++ForDue; }
+            else if (sample.Reason == Action::WaitForNotice) { ++ForNotice; }
+            else { ++ForEnd; }
+            switch (sample.Outcome)
+            {
+            case Wake::Timeout: ++Timeouts; break;
+            case Wake::Notice: ++Notices; break;
+            case Wake::Stop: ++Stops; break;
+            case Wake::Expired: ++Expired; break;
+            }
+            if (sample.Outcome != Wake::Expired) { BlockedUs.Add(sample.ReturnUs - sample.EnterUs); }
+            ReturnLagUs.Add(sample.LagUs());
+        }
+
+        std::wstring Json() const
+        {
+            const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+            return L"{\"schema\":\"kn.analysis_waits.v1\",\"for_due\":" + n(ForDue) +
+                L",\"for_notice\":" + n(ForNotice) + L",\"for_end\":" + n(ForEnd) +
+                L",\"timeouts\":" + n(Timeouts) + L",\"notices\":" + n(Notices) +
+                L",\"stops\":" + n(Stops) + L",\"expired_at_entry\":" + n(Expired) +
+                L",\"blocked_us\":" + KmonHistogramUs(BlockedUs) +
+                L",\"return_lag_us\":" + KmonHistogramUs(ReturnLagUs) + L"}";
+        }
+    };
+
     struct Snapshot
     {
         uint64_t Windows = 0, Suppressed = 0, Completed = 0, Interrupted = 0;
@@ -59,6 +124,7 @@ public:
         uint64_t Turns = 0, Faults = 0, Overruns = 0;
         bool Waiting = false;
         KmonLatencyHistogram Wait, SignalToClaim, Service;
+        WaitStats Blocking;
     };
 
     Snapshot Read() const
@@ -68,7 +134,8 @@ public:
     }
 
     template<class Ready, class Execute>
-    void Window(uint32_t delay, uint64_t due, bool healthy, Ready ready, Execute execute)
+    void Window(uint32_t delay, uint64_t due, bool healthy, Ready ready, Execute execute,
+        WaitTrace* trace = nullptr)
     {
         const auto start = GetTickCount64();
         const auto end = start + delay;
@@ -76,11 +143,14 @@ public:
         uint64_t waiting = 0;
         std::unique_lock<std::mutex> lock(Mutex);
         auto& s = Counters;
+        if (trace) { trace->StartMs = start; }
+        const auto priorClaims = s.Claims;
         ++s.Windows;
         if (!healthy) { ++s.Suppressed; }
         bool enabled = healthy;
         for (;;)
         {
+            const auto decidedUs = ObservationPublicationNowUs();
             const auto now = GetTickCount64();
             const auto action = Decide(now, end, due, enabled, Mask != 0, Closed);
             if (action == Action::Stop || action == Action::Finish)
@@ -121,11 +191,26 @@ public:
             // All waits share the original end. Recheck after an early
             // wake or a spurious notification. Failed ordinary turns and
             // completed extra turns can only be interrupted by stop.
-            s.Waiting = true;
             const auto until = action == Action::WaitForDue ? due : end;
-            Changed.wait_for(lock, std::chrono::milliseconds(until - now), [&]
-            { return Closed || (action == Action::WaitForNotice && Mask); });
-            s.Waiting = false;
+            WaitSample sample{action, decidedUs, now, until, s.Claims - priorClaims};
+            // An absolute steady deadline also covers a deschedule between
+            // the entry sample and the condition variable implementation.
+            using Deadline = std::chrono::time_point<std::chrono::steady_clock, std::chrono::microseconds>;
+            const Deadline deadline{std::chrono::microseconds(sample.DeadlineUs())};
+            sample.EnterUs = ObservationPublicationNowUs();
+            if (!sample.Expired())
+            {
+                s.Waiting = true;
+                const bool signalled = Changed.wait_until(lock, deadline, [&]
+                { return Closed || (action == Action::WaitForNotice && Mask); });
+                sample.ReturnUs = ObservationPublicationNowUs();
+                s.Waiting = false;
+                sample.Outcome = !signalled ? Wake::Timeout : Closed ? Wake::Stop : Wake::Notice;
+            }
+            else { sample.ReturnUs = sample.EnterUs; }
+            sample.ReturnMs = GetTickCount64();
+            s.Blocking.Add(sample);
+            if (trace) { trace->Add(sample); }
         }
     }
 
@@ -147,7 +232,7 @@ public:
             L",\"cancelled\":" + n(s.Cancelled) + L",\"turns\":" + n(s.Turns) + L",\"faults\":" + n(s.Faults) +
             L",\"overruns\":" + n(s.Overruns) + L",\"waiting\":" + (s.Waiting ? L"true" : L"false") +
             L",\"wait\":" + h(s.Wait) + L",\"signal_to_claim\":" + h(s.SignalToClaim) +
-            L",\"service\":" + h(s.Service) + L"}";
+            L",\"service\":" + h(s.Service) + L",\"blocking_waits\":" + s.Blocking.Json() + L"}";
     }
 
 private:

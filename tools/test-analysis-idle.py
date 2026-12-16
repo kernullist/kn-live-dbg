@@ -40,6 +40,21 @@ def controls(oracle):
                      ("service", histogram(0)), ("wait", histogram(2)), ("clock_domain", "collector_steady_us")):
         reject(oracle, lambda: M["idle"](oracle.check, dict(state, **{key: bad})), key)
     reject(oracle, lambda: M["analyze"]([]), "empty group")
+    def us(n, top=0):
+        bound = str((1 << top.bit_length()) - 1)
+        return dict(samples=str(n), max_us=str(top), p50_upper_us=bound, p95_upper_us=bound, p99_upper_us=bound)
+
+    summary = dict(schema="kn.analysis_waits.v1", for_due="0", for_notice="1", for_end="1", timeouts="0",
+                   notices="1", stops="1", expired_at_entry="0", blocked_us=us(2, 30), return_lag_us=us(2))
+    final = dict(state, blocking_waits=summary)
+    M["idle"](oracle.check, final)
+    for key, value in (("schema", "bad"), ("for_due", "1"), ("for_end", True), ("timeouts", "1"),
+                       ("stops", "0"), ("blocked_us", us(1)), ("return_lag_us", us(0)),
+                       ("blocked_us", dict(us(2, 30), p95_upper_us="15"))):
+        reject(oracle, lambda: M["idle"](oracle.check, dict(state, blocking_waits=dict(summary, **{key: value}))),
+               "invalid wait summary " + key)
+    reject(oracle, lambda: M["idle"](oracle.check, dict(live, blocking_waits=summary), active=True),
+           "stop return requires a matching interruption")
 
 
 def native(oracle, paths):
