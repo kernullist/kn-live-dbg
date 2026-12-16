@@ -524,6 +524,8 @@ CodeOwnership KernelMonitor::ScanExecutableImage(const std::wstring& path, uint6
     GetSystemTimeAsFileTime(&observedTime);
     const uint64_t observedFileTime = (uint64_t(observedTime.dwHighDateTime) << 32) | observedTime.dwLowDateTime;
     std::unique_ptr<ObservationReadRouter> router;
+    KmonArtifactReads sourceReads;
+    sourceReads.Shutdown = StopRequested.load();
     ObservationReader observedReader = reader;
     std::wstring operationId;
     if (routing != nullptr)
@@ -535,7 +537,7 @@ CodeOwnership KernelMonitor::ScanExecutableImage(const std::wstring& path, uint6
         router = std::make_unique<ObservationReadRouter>(*routing, std::move(operation), &StopRequested);
         observedReader = [&](uint64_t address, size_t size, std::vector<uint8_t>* bytes)
         {
-            return router->ReadExact(address, size, bytes);
+            return sourceReads.Observe(size, [&] { return router->ReadExact(address, size, bytes); });
         };
         if (work->RecordingSweep.SweepId.empty() || work->Sweep.NextRange == 0 || work->Sweep.NextRange == work->Sweep.Ranges.size())
         {
@@ -596,7 +598,7 @@ CodeOwnership KernelMonitor::ScanExecutableImage(const std::wstring& path, uint6
         context.Slice.Reason = work->Sweep.Coverage.Reason;
         if (capturedReference.Artifact != nullptr) { context.Slice.ReferenceSha256 = capturedReference.Artifact->Sha256; }
         readSetId = QueueImageReadSet(reads, identity, path, base, &capturedReference, recipe, &slice, &context, &pages,
-            work->RetentionEpisode, {turnStarted, timing.FinishedMs, true});
+            work->RetentionEpisode, {turnStarted, timing.FinishedMs, true}, sourceReads);
         readPersistence = readSetId == 0 ? L"not_queued" : L"queued";
     }
     // Completed small images must not continually restart while larger images
@@ -1535,6 +1537,7 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
             KmonHuntReference Reference;
             KmonClockRead Verifier;
             CapturedCatalogPage Mapping;
+            KmonArtifactReads PageReads;
         };
         std::vector<PendingReference> pendingReferences;
         std::map<size_t, EvidenceSpan> evidencePages;
@@ -1571,7 +1574,10 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                 uint64_t capturePhysical = 0;
                 bool comparable = false;
                 const bool pageAttempted = captures < 2;
-                const bool pageCaptured = pageAttempted && reader(base, 4096, &page) && page.size() == 4096;
+                KmonArtifactReads pageReads;
+                pageReads.Shutdown = finalDrain || StopRequested.load();
+                const bool pageCaptured = pageAttempted && pageReads.Observe(4096, [&]
+                { return reader(base, 4096, &page) && page.size() == 4096; });
                 if (pageCaptured)
                 {
                     capturePhysical = lastReadPhysical;
@@ -1673,7 +1679,7 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                 evidencePages.emplace(i, EvidenceSpan{base, 4096, L"target_page",
                     pageCaptured ? L"valid" : (pageAttempted ? L"read_failed" : L"skipped"),
                     pageCaptured ? std::move(page) : std::vector<uint8_t>{}});
-                pendingReferences.push_back({i, std::move(reference), verifier, std::move(mapping)});
+                pendingReferences.push_back({i, std::move(reference), verifier, std::move(mapping), pageReads});
             }
         }
         std::vector<EvidenceSpan> confirmedReads;
@@ -1686,9 +1692,13 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                     L"target_head", L"read_failed", {}});
             }
         }
+        KmonArtifactReads confirmations;
+        confirmations.Shutdown = finalDrain || StopRequested.load();
         const ObservationReader evidenceReader = [&](uint64_t address, size_t size, std::vector<uint8_t>* bytes)
         {
-            const bool read = reader(address, size, bytes) && bytes->size() == size;
+            const auto acquire = [&] { return reader(address, size, bytes) && bytes->size() == size; };
+            const bool retain = confirmedReads.size() < EvidenceBundleMaxSpans - 1 && size != 0 && size <= 4096;
+            const bool read = retain ? confirmations.Observe(size, acquire) : acquire();
             if (confirmedReads.size() >= EvidenceBundleMaxSpans - 1) { evidenceTruncated = true; }
             else if (size != 0 && size <= 4096)
             {
@@ -1750,12 +1760,14 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                     bundle.CaptureTruncated = evidenceTruncated;
                     bundle.Spans = confirmedReads;
                     bundle.Spans.push_back(evidencePages.at(pending.Hop));
+                    auto retainedReads = pending.PageReads;
+                    retainedReads.Append(confirmations);
                     BindEvidenceOrigin(bundle, captureId, captureNativeEpoch, device->ObservationEpoch());
                     auto mapping = IssueEvidenceMapping(pending.Mapping, bundle);
                     auto clocks = IssueEventClocks(receipt, work.ReferenceClock, work.ObservedAt, work.QueueClock, pending.Verifier);
                     event.Evidence[L"hop_" + std::to_wstring(pending.Hop) + L"_bundle_queued_id"] =
                         std::to_wstring(QueueEvidenceBundle(std::move(bundle), {captureStartedMs, captureEndedMs, true},
-                            std::move(arrival), std::move(clocks), std::move(mapping)));
+                            std::move(arrival), std::move(clocks), std::move(mapping), retainedReads));
                 }
                 if (reference.Id != 0)
                 {

@@ -1,4 +1,5 @@
 #include "EvidenceJournal.h"
+#include "ObservationPublicationClock.h"
 #include "EvidenceStore.h"
 #include "EvidenceStoreCatalog.h"
 #include "EvidenceStoreComparison.h"
@@ -1216,6 +1217,7 @@ EvidenceJournalCommit EvidenceJournal::Commit(EvidenceJournalTransaction t)
         d.Files.emplace(L"@segment-" + std::to_wstring(record.Sequence), std::move(lease));
         d.Accept(std::move(record), std::move(added));
         result.Committed = true;
+        result.AcceptedUs = ObservationPublicationNowUs();
         d.Healthy = true;
         d.Writable = !d.Result.Closed; d.Result.CanResume = d.Writable;
         result.Indexed = d.IndexRecord(d.Records.back()) && (!d.Result.Closed || d.IndexHead());

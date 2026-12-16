@@ -2,6 +2,7 @@
 
 #include "KmonCaptureScheduling.h"
 #include "KmonPagePublication.h"
+#include "KmonArtifactPublication.h"
 #include <memory>
 
 enum class KmonPublicationFamily : size_t { Image, Evidence, Irp, Page, None };
@@ -29,6 +30,7 @@ struct KmonPublicationResult
 {
     bool FilePublished = false, JournalCommitted = false, Complete = false;
     uint64_t FileMs = 0, JournalMs = 0;
+    KmonArtifactIo::Tick LedgerRenameUs, ClosureAcceptedUs;
 };
 enum class KmonCollectionClosePhase : size_t { SweepFlush, EvidenceLedger, IrpLedger, ImageJournal };
 constexpr size_t KmonCollectionClosePhases = 4;
@@ -117,9 +119,15 @@ public:
         State->Active = family; State->ActiveStamp = stamp; State->ActiveSince = now; State->ActiveShutdown = shutdown; State->Loans = loans;
     }
     void Finish(KmonPublicationFamily family, const KmonPublicationStamp& stamp, uint64_t started, uint64_t ended,
-        bool shutdown, const KmonPublicationResult& result, const KmonPageIo* page = nullptr)
+        bool shutdown, const KmonPublicationResult& result, const KmonPageIo* page = nullptr,
+        const KmonArtifactIo* artifact = nullptr)
     {
         std::lock_guard<std::mutex> lock(Mutex);
+        if (artifact && (family == KmonPublicationFamily::Image || family == KmonPublicationFamily::Evidence))
+        {
+            const size_t kind = family == KmonPublicationFamily::Image ? 0 : 1;
+            State->Artifacts[kind][shutdown || artifact->Reads.Shutdown ? 1 : 0].Record(*artifact);
+        }
         if (family == KmonPublicationFamily::Page && page)
         {
             State->Pages[shutdown || page->CaptureShutdown ? 1 : 0].Record(*page, shutdown, result.Complete);
@@ -192,6 +200,7 @@ public:
         auto& c = State->Collection;
         if (c.EndKnown) { ++c.ProtocolErrors; return; }
         c.End = now; c.EndKnown = true; c.Totals = totals;
+        State->WriterEndUs = ObservationPublicationNowUs();
         for (const auto& step : c.Close)
         { if (!step.EndedKnown || step.Ended > now) { ++c.ProtocolErrors; } }
         if (c.StartKnown && now < c.Start) { ++c.ProtocolErrors; }
@@ -260,6 +269,26 @@ public:
             L",\"sweep_publication_failures\":" + n(c.Totals.SweepPublications) + L",\"sweep_metadata_gaps\":" + n(c.Totals.SweepMetadata) +
             L",\"irp_unavailable\":" + n(c.Totals.IrpUnavailable) + L",\"auxiliary_publication_successes\":" + n(c.Totals.AuxiliaryPublications) +
             L",\"phases\":[" + phases + L"]}";
+    }
+    std::wstring ArtifactJson(uint64_t collection) const
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        const auto& c = State->Collection;
+        const auto& evidence = c.Close[static_cast<size_t>(KmonCollectionClosePhase::EvidenceLedger)].Result;
+        const auto& image = c.Close[static_cast<size_t>(KmonCollectionClosePhase::ImageJournal)].Result;
+        const auto t = KmonArtifactIo::Time;
+        const auto family = [&](size_t index)
+        {
+            return L"{\"normal\":" + State->Artifacts[index][0].Json() +
+                L",\"shutdown\":" + State->Artifacts[index][1].Json() + L"}";
+        };
+        return L"{\"schema\":\"kn.artifact_publication.v1\",\"collection_id\":" + KmonArtifactIo::Number(collection) +
+            L",\"clock_domain\":\"collector_steady_us\",\"scope\":\"finished_artifact_writer_attempts\","
+            L"\"percentiles\":\"log2_bucket_upper_bounds\",\"evidence_bundle\":" + family(1) +
+            L",\"image_reads\":" + family(0) + L",\"evidence_ledger_rename_us\":" + t(evidence.LedgerRenameUs) +
+            L",\"image_ledger_rename_us\":" + t(image.LedgerRenameUs) +
+            L",\"closure_segment_accepted_us\":" + t(image.ClosureAcceptedUs) +
+            L",\"writer_end_us\":" + t(State->WriterEndUs) + L"}";
     }
     std::wstring PageJson(uint64_t collection) const
     {
@@ -347,6 +376,8 @@ private:
     {
         CollectionData Collection;
         std::array<KmonPageIoStats, 2> Pages;
+        std::array<std::array<KmonArtifactStats, 2>, 2> Artifacts;
+        KmonArtifactIo::Tick WriterEndUs;
         std::array<std::array<Samples, 2>, KmonPublicationFamilies> Families;
         std::array<uint64_t, KmonPublicationFamilies> Admitted{}, Rejected{};
         KmonPublicationFamily Active = KmonPublicationFamily::None;

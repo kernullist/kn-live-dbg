@@ -1617,6 +1617,15 @@ and summary. Keep this output private. The independent checks in
 accept `--exe` with the path to this binary. See
 [page clocks and eligibility](ARCHITECTURE.md#page-read-and-publication-timing).
 
+For evidence bundles and image read sets, `artifact_runs` includes a mixed
+workload, a blocked journal, surviving auxiliary files and collision,
+historical-input and partial-publication controls. The test reopens each
+primary file and verifies the original image member against the recovered
+journal. `open_artifacts` shows the state after the mixed jobs finish and
+before closing the collection. Compare `artifact_io_json` receipts with
+`artifact_publication_json` using the
+[artifact timing rules](ARCHITECTURE.md#evidence-and-image-publication-timing).
+
 `KnLiveDbg.exe --self-test layout-scheduler` checks an owned native layout sweep
 and mapping qualification, including a guard page, stale identity, original
 expiry, a fresh observation retained for retry, and shutdown separation. Its

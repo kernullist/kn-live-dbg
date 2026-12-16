@@ -268,6 +268,177 @@ def product_pages(oracle, data):
         page_summary(oracle, summary, rows)
 
 
+ARTIFACT_STAGES = {
+    "read_window": ("first_read_start_us", "last_read_end_us"),
+    "last_read_to_queue": ("last_read_end_us", "queued_us"),
+    "queue_wait": ("queued_us", "dispatched_us"),
+    "dispatch_to_rename": ("dispatched_us", "primary_rename_us"),
+    "rename_to_acceptance": ("primary_rename_us", "segment_accepted_us"),
+    "acceptance_to_journal_return": ("segment_accepted_us", "journal_return_us"),
+    "first_read_to_publication": ("first_read_start_us", "publication"),
+    "last_read_to_publication": ("last_read_end_us", "publication"),
+    "publication_to_return": ("publication", "writer_return_us"),
+    "last_read_to_incomplete_return": ("last_read_end_us", "writer_return_us"),
+}
+ARTIFACT_CLOCKS = ("first_read_start_us", "last_read_end_us", "queued_us", "dispatched_us", "reference_ready_us",
+                   "primary_save_start_us", "primary_rename_us", "primary_save_end_us", "slice_ready_us",
+                   "journal_start_us", "segment_accepted_us", "journal_return_us", "writer_return_us")
+CLOSURE_CLOCKS = ("evidence_ledger_rename_us", "image_ledger_rename_us", "closure_segment_accepted_us", "writer_end_us")
+
+
+def decimal_ticks(oracle, row, fields, missing):
+    values = []
+    for key in fields:
+        if key in missing:
+            oracle.check(row[key] is None, f"{key} must stay unknown")
+        else:
+            value = row[key]
+            oracle.check(isinstance(value, str) and value.isascii() and value.isdigit() and str(int(value)) == value,
+                         f"{key} must be a decimal timestamp")
+            values.append(int(value))
+    oracle.check(values == sorted(values), "one monotonic timeline")
+    return values
+
+
+def artifact_values(rows, field):
+    start, end = ARTIFACT_STAGES[field]
+    values = []
+    for row in rows:
+        if not int(row["timed_reads"]):
+            continue
+        image = row["family"] == "image_reads"
+        if field == "last_read_to_incomplete_return":
+            if row["outcome"] == "complete":
+                continue
+        elif row["outcome"] != "complete" or row["input_gaps"] or row["journal_reused"]:
+            continue
+        elif field in ("rename_to_acceptance", "acceptance_to_journal_return") and not image:
+            continue
+        record = dict(row, publication=row["segment_accepted_us" if image else "primary_rename_us"])
+        values.append(int(record[end]) - int(record[start]))
+    return values
+
+
+def artifact_stats(oracle, summary, rows):
+    for family in ("image_reads", "evidence_bundle"):
+        for phase in ("normal", "shutdown"):
+            group = [r for r in rows if r["family"] == family and
+                     (r["producer_shutdown"] or r["writer_shutdown"]) == (phase == "shutdown")]
+            actual = summary[family][phase]
+            counts = {"attempts": len(group), "invalid_timelines": 0,
+                      "no_read_origin": sum(r["timed_reads"] == "0" for r in group)}
+            for outcome in ("complete", "partial", "failed"):
+                counts[outcome] = sum(r["outcome"] == outcome for r in group)
+            for key, flag in (("input_gaps", "input_gaps"), ("files", "file_published"), ("commits", "journal_committed"),
+                              ("reused", "journal_reused"), ("indexed", "journal_indexed")):
+                counts[key] = sum(r[flag] for r in group)
+            oracle.check(all(actual[k] == str(n) for k, n in counts.items()), f"{family} {phase} denominators")
+            for key in ARTIFACT_STAGES:
+                oracle.check(actual[key] == page_histogram(artifact_values(group, key)),
+                             f"{family} {phase} {key} from raw receipts")
+
+
+def artifact_receipt(oracle, run, row, index):
+    name, summary = run["name"], run["summary"]
+    image = row["family"] == "image_reads"
+    control = name == "controls"
+    # Index within this family in producer admission order.
+    retained = control and (not image or index == 0)
+    gap = control and image and index == 2
+    conflict = control and not image and index == 1
+    missing_recipe = control and image and index == 1
+    related = image and name in ("mixed", "auxiliary")
+    file = not conflict and name != "auxiliary"
+    commit = image and name in ("mixed", "controls")
+    outcome = ("failed" if conflict else "partial" if name in ("blocked_journal", "auxiliary") or missing_recipe
+               else "complete")
+    oracle.check(row["schema"] == "kn.artifact_io.v1" and row["collection_id"] == summary["collection_id"] and
+                 row["clock_domain"] == "collector_steady_us" and row["timeline_valid"] is True,
+                 "artifact identity and clock")
+    oracle.check(row["writer_shutdown"] is (name != "mixed") and row["producer_shutdown"] is (name == "blocked_journal")
+                 and row["input_gaps"] is gap and row["outcome"] == outcome, "artifact phase and eligibility")
+    oracle.check(row["file_published"] is file and row["primary_in_transaction"] is (image and file) and
+                 row["journal_committed"] is commit and row["journal_indexed"] is commit and
+                 row["journal_reused"] is False and row["reference_reused"] is False,
+                 "physical file, attempted membership, new transaction and index are independent")
+    digest = row["file_sha256"]
+    oracle.check((isinstance(digest, str) and len(digest) == 64 and set(digest) <= set("0123456789abcdef"))
+                 if file else digest is None, "hash only when the original exists")
+    sequence = row["segment_sequence"]
+    oracle.check((isinstance(sequence, str) and int(sequence) > 0) if commit else sequence is None,
+                 "only a committed transaction has a sequence")
+    reads, size = int(row["retained_reads"]), int(row["retained_bytes"])
+    oracle.check((reads > 0 and size > 0) if related else (reads, size) == ((1, 32) if image else (2, 40)),
+                 "accepted parser calls or retained bundle spans")
+    oracle.check((row["timed_reads"], row["timed_bytes"]) == (("0", "0") if retained else (str(reads), str(size))),
+                 "historical inputs cannot acquire fresh endpoints")
+    missing = set()
+    if retained:
+        missing.update(("first_read_start_us", "last_read_end_us"))
+    if not related:
+        missing.update(("reference_ready_us", "slice_ready_us"))
+    if not file:
+        missing.add("primary_rename_us")
+    if not image:
+        missing.update(("journal_start_us", "journal_return_us"))
+    if not commit:
+        missing.add("segment_accepted_us")
+    decimal_ticks(oracle, row, ARTIFACT_CLOCKS, missing)
+    endpoint = "segment_accepted_us" if image else "primary_rename_us"
+    duration = (str(int(row[endpoint]) - int(row["last_read_end_us"]))
+                if outcome == "complete" and not retained and not gap else None)
+    oracle.check(row["last_read_to_publication_us"] == duration, "no invented duration for incomplete or historical inputs")
+
+
+def product_artifacts(oracle, data):
+    cases = {"mixed": (1, 1, 2, 1, True), "blocked_journal": (1, 0, 1, 0, False),
+             "auxiliary": (1, 0, 0, 0, False), "controls": (3, 2, 4, 3, True)}
+    oracle.check([r["name"] for r in data["artifact_runs"]] == list(cases), "all artifact scenarios")
+    for run in data["artifact_runs"]:
+        name, summary, rows = run["name"], run["summary"], run["io"]
+        images, bundles, files, members, closed = cases[name]
+        oracle.check(summary["schema"] == "kn.artifact_publication.v1" and
+                     summary["scope"] == "finished_artifact_writer_attempts" and
+                     summary["clock_domain"] == "collector_steady_us" and int(summary["collection_id"]) > 0 and
+                     summary["percentiles"] == "log2_bucket_upper_bounds", "qualified artifact report")
+        oracle.check(run["reopened"] == files and run["verified_members"] == members and
+                     run["journal_closed"] is closed, f"{name} physical files and independently recovered journal")
+        oracle.check(len(rows) == images + bundles == len({r["id"] for r in rows}) and
+                     all(int(r["id"]) > 0 for r in rows), "one receipt per original job")
+        # The controlled producer assigns increasing IDs. Retention lanes may
+        # choose a later ID first. Keep the original row order for clock checks.
+        admitted = sorted(rows, key=lambda r: int(r["id"]))
+        if name == "controls":
+            oracle.check([r["family"] for r in admitted] ==
+                         ["evidence_bundle", "image_reads", "evidence_bundle", "image_reads", "image_reads"],
+                         "control jobs match the fixture's admission order")
+        for family, count in (("image_reads", images), ("evidence_bundle", bundles)):
+            selected = [r for r in admitted if r["family"] == family]
+            oracle.check(len(selected) == count, f"{name} {family} jobs")
+            for index, row in enumerate(selected):
+                artifact_receipt(oracle, run, row, index)
+        sequences = [int(r["segment_sequence"]) for r in rows if r["journal_committed"]]
+        oracle.check(sequences == sorted(set(sequences)) and len(sequences) == members, "unique segment order")
+        if name == "controls":
+            oracle.check(sequences == [1, 2, 3], "all three raw jobs are members before closure")
+        artifact_stats(oracle, summary, rows)
+        missing = set(CLOSURE_CLOCKS[:-1]) if name == "auxiliary" else (
+            {"closure_segment_accepted_us"} if not closed else set())
+        closing = decimal_ticks(oracle, summary, CLOSURE_CLOCKS, missing)
+        previous = 0
+        for row in rows:
+            oracle.check(previous <= int(row["dispatched_us"]), "writer serializes original jobs")
+            previous = int(row["writer_return_us"])
+        oracle.check(previous <= closing[0], "ledger and closure follow the last job")
+        if name == "mixed":
+            oracle.check(summary["collection_id"] == data["collection"]["collection_id"] and
+                         {r["id"] for r in rows} == {r["id"] for r in data["receipts"]
+                                                   if r["family"] in ("image_reads", "evidence_bundle")},
+                         "join artifact clocks to original family receipts")
+            oracle.check(data["open_artifacts"] == dict(summary, **dict.fromkeys(CLOSURE_CLOCKS)),
+                         "completed jobs do not predate ledger timestamps into an open collection")
+
+
 def product(oracle, exe):
     data = run_json(exe, "--self-test", "publication-scheduler")
     oracle.check(data["schema"] == "kn.publication_writer_test.v1" and data["passed"] and not data["driver_loaded"],
@@ -307,6 +478,7 @@ def product(oracle, exe):
             oracle.check(first <= last <= queued, "explicit acquisition window precedes admission")
     product_collection(oracle, data)
     product_pages(oracle, data)
+    product_artifacts(oracle, data)
     invalid = subprocess.run([str(exe), "--self-test", "publication-scheduler", "extra"],
                              capture_output=True, text=True, encoding="utf-8", timeout=30)
     oracle.check(invalid.returncode == 2 and not invalid.stdout.strip() and "usage:" in invalid.stderr, "strict CLI grammar")

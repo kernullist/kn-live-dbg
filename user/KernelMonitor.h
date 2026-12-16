@@ -705,10 +705,11 @@ private:
         IssuedEvidenceArrival Arrival;
         IssuedEventClocks EventClocks;
         IssuedEvidenceMapping Mapping;
+        KmonArtifactIo Io;
         KmonPublicationStamp Publication;
     };
     uint64_t QueueEvidenceBundle(EvidenceBundle bundle, KmonAcquisitionWindow acquisition = {}, IssuedEvidenceArrival arrival = {},
-        IssuedEventClocks eventClocks = {}, IssuedEvidenceMapping mapping = {});
+        IssuedEventClocks eventClocks = {}, IssuedEvidenceMapping mapping = {}, KmonArtifactReads reads = {});
     struct CapturedIrp
     {
         std::wstring CollectionId;
@@ -736,7 +737,7 @@ private:
         const std::wstring& image, uint64_t imageBase, const ExecutableSweepReference* reference = nullptr,
         const std::wstring& sliceJson = L"", const ExecutableSliceTrace* slice = nullptr,
         const ImageSweepContext* sweep = nullptr, const std::vector<ExecutablePageResult>* pages = nullptr,
-        uint64_t retentionEpisode = 0, KmonAcquisitionWindow acquisition = {});
+        uint64_t retentionEpisode = 0, KmonAcquisitionWindow acquisition = {}, KmonArtifactReads sourceReads = {});
     struct CapturedImageReads
     {
         uint64_t Id = 0;
@@ -750,9 +751,10 @@ private:
         std::wstring Json;
         std::wstring SliceJson;
         std::optional<ImageSweepContext> Sweep;
+        KmonArtifactIo Io;
         KmonPublicationStamp Publication;
     };
-    KmonPublicationResult PersistImageReadSet(const CapturedImageReads& reads) noexcept;
+    KmonPublicationResult PersistImageReadSet(CapturedImageReads& reads) noexcept;
     KmonPublicationResult CloseImageReadCollection() noexcept;
     EvidenceJournalCommit JournalImageFiles(EvidenceJournalTransaction transaction,
         std::function<bool(HANDLE)> admitOutput = {}) noexcept;
@@ -782,7 +784,7 @@ private:
     std::atomic<uint64_t> ImageSlicesQueued{0}, ImageSlicesWritten{0}, ImageSlicesFailed{0}, ImageSlicesUnavailable{0}, ImageSliceBytes{0};
     std::atomic<uint64_t> ImageSliceClaimsWritten{0}, ImageSliceClaimsUnavailable{0};
     std::atomic<uint64_t> ImageSweepClaimsWritten{0}, ImageSweepClaimsUnavailable{0};
-    KmonPublicationResult PersistEvidenceBundle(const CapturedEvidence& evidence) noexcept;
+    KmonPublicationResult PersistEvidenceBundle(CapturedEvidence& evidence) noexcept;
     KmonPublicationResult PersistCapturedPage(CapturedPage& page) noexcept;
     std::array<KmonPublicationPending, KmonPublicationFamilies> PublicationPending(uint64_t now) const;
     bool PublicationDrainComplete() const;

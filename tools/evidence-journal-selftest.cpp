@@ -1,4 +1,5 @@
 #include "../user/EvidenceJournal.h"
+#include "../user/ObservationPublicationClock.h"
 #include "../user/ImageSweepManifest.h"
 #include "../user/EvidenceStore.h"
 #include "../user/EvidenceStoreChains.h"
@@ -449,9 +450,17 @@ namespace
         {
             const auto denied = root / (throws ? L"throw" : L"deny");
             fs::create_directories(denied);
-            Check(!SaveObservationJson((denied / L"test.json").wstring(), L"{}", nullptr, [&](HANDLE)
-                { if (throws) { throw std::runtime_error("owned admission exception"); } return false; }) &&
-                fs::is_empty(denied), "failed-output-admission-leaves-no-pending-file");
+            ObservationFilePublication file;
+            file.RenamedUs = 1;
+            const auto path = (denied / L"test.json").wstring();
+            Check(!SaveObservationJson(path, L"{}", nullptr, [&](HANDLE)
+                { if (throws) { throw std::runtime_error("owned admission exception"); } return false; }, &file) &&
+                !file.RenamedUs && fs::is_empty(denied), "failed-output-admission-leaves-no-pending-file");
+            const auto start = ObservationPublicationNowUs();
+            Check(SaveObservationJson(path, L"{}", nullptr, {}, &file) && file.RenamedUs &&
+                *file.RenamedUs >= start && *file.RenamedUs <= ObservationPublicationNowUs(), "rename-inside-publication");
+            Check(!SaveObservationJson(path, L"{\"replaced\":true}", nullptr, {}, &file) &&
+                !file.RenamedUs && file.BytesSha256.empty(), "failed-rename-cannot-reuse-prior-clock-or-hash");
         }
     }
     int Produce(const fs::path& root, const std::wstring& stage, const std::wstring& collection = L"7", bool repeat = false)
@@ -466,7 +475,8 @@ namespace
             Check(Write(root / L"collections/7/indexes", {0x78}), "owned-index-blocker");
         }
         const auto commit = journal.Commit(batch);
-        Check(commit.Committed && (stage == L"journal_before_index" ? !commit.Indexed : commit.Indexed), "commit-original-files-before-index");
+        Check(commit.Committed && commit.AcceptedUs && (stage == L"journal_before_index" ? !commit.Indexed : commit.Indexed),
+            "commit-original-files-before-index");
         Stage(stage, L"journal_before_index");
         Stage(stage, L"index");
         if (repeat) { Check(journal.Commit(Batch(root, L"2", L"", collection)).Committed, "repeat-reference-within-collection"); }
@@ -516,16 +526,19 @@ namespace
             invalid = original; invalid.Members.push_back(invalid.Members[0]);
             Check(!journal.Commit(invalid).Committed, "reject-duplicate-member");
             Check(journal.State().CommittedSegments == 0, "failures-publish-no-records");
+            const auto beforeCommit = ObservationPublicationNowUs();
             const auto first = journal.Commit(original);
-            Check(first.Committed && first.Indexed && first.Sequence == 1, "first-commit");
+            Check(first.Committed && first.Indexed && first.Sequence == 1 && first.AcceptedUs &&
+                *first.AcceptedUs >= beforeCommit && *first.AcceptedUs <= ObservationPublicationNowUs(), "first-commit");
             Check(!DeleteFileW((root / BlobMember().Path).c_str()) && GetLastError() == ERROR_SHARING_VIOLATION,
                 "committed-reference-lease-survives-caller");
             Check(!DeleteFileW((root / L"collections/7/journal-segments/00000000000000000001.knjseg").c_str()) &&
                 GetLastError() == ERROR_SHARING_VIOLATION, "committed-segment-lease");
             const auto repeated = journal.Commit(original);
-            Check(repeated.Committed && repeated.AlreadyCommitted && journal.State().CommittedSegments == 1, "exact-retry-does-not-duplicate");
+            Check(repeated.Committed && repeated.AlreadyCommitted && !repeated.AcceptedUs && journal.State().CommittedSegments == 1, "exact-retry-does-not-duplicate");
             invalid = original; invalid.Members.pop_back();
-            Check(!journal.Commit(invalid).Committed, "conflicting-id-rejected");
+            const auto conflict = journal.Commit(invalid);
+            Check(!conflict.Committed && !conflict.AcceptedUs, "conflicting-id-rejected");
             Check(journal.Commit(Batch(root, L"2")).Committed, "repeated-reference-member");
         }
         const auto prefix = RecoverEvidenceJournal((root / L"collections/7").wstring());
@@ -535,7 +548,8 @@ namespace
         {
             EvidenceJournal resumed;
             Check(resumed.Open(root.wstring(), L"7", &error), "restart-resumes-verified-prefix");
-            Check(resumed.Commit(original).AlreadyCommitted, "restart-exact-retry");
+            const auto retry = resumed.Commit(original);
+            Check(retry.AlreadyCommitted && !retry.AcceptedUs, "restart-exact-retry");
             const auto sweep = Sweep(root);
             auto omitted = sweep;
             omitted.Requires.pop_back();
@@ -546,7 +560,7 @@ namespace
             Check(resumed.Commit(sweep).Committed, "restart-appends-dependent-sweep");
             auto closure = Closure(root);
             const auto closed = resumed.Commit(closure);
-            Check(closed.Committed && closed.Indexed && resumed.State().Closed && !resumed.State().CanResume, "closure-is-a-committed-record");
+            Check(closed.Committed && closed.Indexed && closed.AcceptedUs && resumed.State().Closed && !resumed.State().CanResume, "closure-is-a-committed-record");
             Check(resumed.Commit(closure).AlreadyCommitted, "closure-idempotent-retry");
             auto next = original; next.Id = L"3";
             Check(!resumed.Commit(next).Committed, "append-after-closure-denied");

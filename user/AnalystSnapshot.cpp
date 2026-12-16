@@ -1,4 +1,5 @@
 #include "AnalystSnapshot.h"
+#include "ObservationPublicationClock.h"
 #include "SnapshotFileRead.h"
 #include "ContentHash.h"
 #include "McpJson.h"
@@ -686,7 +687,9 @@ bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std
                 const bool timed = publication && QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0 &&
                     QueryPerformanceCounter(&begin) && begin.QuadPart > 0;
                 ok = SetFileInformationByHandle(file, FileRenameInfo, rename, static_cast<DWORD>(bytes)) != FALSE;
-                if (ok && timed && QueryPerformanceCounter(&end) && end.QuadPart >= begin.QuadPart)
+                const bool measured = ok && timed && QueryPerformanceCounter(&end) && end.QuadPart >= begin.QuadPart;
+                if (ok && publication) { publication->RenamedUs = ObservationPublicationNowUs(); }
+                if (measured)
                 {
                     FILE_ID_INFO identity{};
                     if (GetFileInformationByHandleEx(file, FileIdInfo, &identity, sizeof(identity)))

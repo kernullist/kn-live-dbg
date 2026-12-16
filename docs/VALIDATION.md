@@ -14025,6 +14025,78 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Evidence and image publication on 2026-12-16
+
+**Image work occupied 98.0% of the time that bundles waited for the
+writer** in this fixed workload. In each of 32 runs the bundle was
+already queued when image service began. The image job returned before
+the bundle was dispatched. Summed over those intervals, the image jobs
+occupied 7,156,853 of 7,301,572 µs. The portion after the image journal
+call returned accounted for 3,176,975 µs, or 43.5% of bundle wait. That
+interval can include sweep publication. The measurements do not isolate
+its cost or show that a different dispatch order would help.
+
+The local x64 Release build with SHA-256 prefix `f7c4470032dc` ran
+`KnLiveDbg.exe --self-test publication-scheduler` consecutively on one
+AMD64 host running Windows build 28000. In the mixed fixture each image
+job had five accepted synthetic target calls totaling 4,752 bytes.
+Each bundle had two native reads of the test process totaling 40 bytes.
+The writer started after source memory and the reference file were
+released. It also handled two page jobs and a synthetic IRP job.
+
+The table uses the [artifact receipts](ARCHITECTURE.md#evidence-and-image-publication-timing).
+Each cell gives P50 / P95 / P99 in **microseconds**. These are nearest
+ranks from 32 raw values per applicable cell. P99 therefore equals the
+observed maximum. No histogram bounds or differences between percentiles
+were used. Publication means a successful primary rename for a bundle
+and acceptance of the required transaction for an image.
+
+| Interval | Image read set | Evidence bundle |
+| --- | ---: | ---: |
+| First read start through last read | 60 / 299 / 338 | 1 / 2 / 4 |
+| Last read to enqueue | 1,444 / 2,233 / 10,808 | 16 / 23 / 25 |
+| Queue wait | 1,331 / 19,796 / 49,451 | 216,994 / 336,296 / 406,499 |
+| Dispatch to primary rename | 7,204 / 22,569 / 24,976 | 2,260 / 5,343 / 6,919 |
+| Primary rename to acceptance | 95,670 / 187,901 / 202,946 | — |
+| Acceptance to journal return | 6,639 / 17,453 / 22,201 | — |
+| First read start to publication | 111,454 / 197,894 / 221,671 | 220,215 / 338,853 / 409,850 |
+| Last read to publication | 111,399 / 197,839 / 221,595 | 220,214 / 338,851 / 409,848 |
+| Publication to writer job return | 94,144 / 152,651 / 210,050 | 9,740 / 48,090 / 75,622 |
+| Last read to own ledger rename | 314,893 / 479,687 / 549,729 | 273,573 / 443,677 / 510,666 |
+| Last read to image closure acceptance | 332,761 / 496,586 / 589,120 | — |
+| Last read to writer end | 345,041 / 529,988 / 607,494 | 343,599 / 527,863 / 606,037 |
+
+Across all four fixtures there were 288 artifact jobs. All receipts
+were present and ordered. The test reopened 224 primary files and
+matched 128 image members by collection, transaction ID, sequence,
+path and file hash. Of 160 storage completions, 64 were historical and
+32 included a rejected parser call. Only the 64 mixed jobs qualified
+for fresh success timing. The 96 partial jobs were split evenly among
+a blocked journal, auxiliary files surviving a blocked primary and
+journal, and a committed raw file missing the required recipe. Their
+median times from last read to writer return were 3,962, 133,838 and
+31,674 µs respectively. The other 32 jobs failed to replace a preexisting
+case and preserved its bytes. These were also historical, bringing the
+total without read origins to 96.
+
+The [independent checker](../tools/test-publication-scheduling.py) first
+exposed a mistaken test assumption about queue order. In all 32 control
+runs the image queue chose IDs 4, 2, 5 across retention classes. The
+checker now identifies fixture inputs in admission order and verifies
+service times in actual dispatch order. It passed 3,595 combined checks
+and replayed the 32 outputs with 37,056 checks. Separate controls
+rejected 34 altered outputs. The product writer passed 232 checks and
+the core scheduler passed 550. The journal harness passed 101 checks
+and its independent test passed 2,152 across ten interruption points.
+The store, retention and IRP journal checks also passed. The public
+content suite passed 148 tests and flagged 28 private fragments with
+and without schema tags. Existing compiler warnings and linker warning
+C4744 remained in both builds.
+
+The fixture establishes these local API and recovery boundaries with
+owned inputs. It does not measure a live driver, sustained arrivals,
+other machines, power-loss survival or a production latency objective.
+
 ## Captured page publication on 2026-12-16
 
 **Queue wait was the longest interval after the read on 1,018 of 1,024

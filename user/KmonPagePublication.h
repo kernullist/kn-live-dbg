@@ -1,16 +1,8 @@
 #pragma once
 
 #include "KmonCaptureScheduling.h"
-#include <chrono>
+#include "ObservationPublicationClock.h"
 #include <optional>
-
-// One local clock throughout. Values never cross into the millisecond
-// acquisition windows, provider timestamps or another monitor session.
-inline uint64_t KmonPageNowUs() noexcept
-{
-    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
-}
 
 enum class KmonPageWriteOutcome : size_t { Exception, Budget, Create, Write, Flush, Close, Published, Count };
 
@@ -27,9 +19,9 @@ struct KmonPageIo
     template<typename Read>
     bool Observe(const wchar_t* source, Read read)
     {
-        const auto start = KmonPageNowUs();
+        const auto start = ObservationPublicationNowUs();
         const bool ok = read();
-        const auto end = KmonPageNowUs();
+        const auto end = ObservationPublicationNowUs();
         if (ok) { Source = source; ReadStart = start; ReadEnd = end; }
         return ok;
     }
@@ -39,17 +31,17 @@ struct KmonPageIo
     template<typename Write, typename Flush, typename Close>
     bool Store(Write write, Flush flush, Close close) noexcept
     {
-        WriteStart = KmonPageNowUs();
+        WriteStart = ObservationPublicationNowUs();
         WriteOk = write();
-        WriteEnd = KmonPageNowUs();
+        WriteEnd = ObservationPublicationNowUs();
         if (WriteOk)
         {
-            FlushStart = KmonPageNowUs();
+            FlushStart = ObservationPublicationNowUs();
             FlushOk = flush();
-            FlushEnd = KmonPageNowUs();
+            FlushEnd = ObservationPublicationNowUs();
         }
         CloseOk = close();
-        Closed = KmonPageNowUs();
+        Closed = ObservationPublicationNowUs();
         Outcome = !WriteOk ? KmonPageWriteOutcome::Write : !FlushOk ? KmonPageWriteOutcome::Flush :
             !CloseOk ? KmonPageWriteOutcome::Close : KmonPageWriteOutcome::Published;
         return Outcome == KmonPageWriteOutcome::Published;
@@ -143,12 +135,7 @@ struct KmonPageIoStats
     std::wstring Json() const
     {
         const auto n = [](uint64_t v) { return mcpjson::Quote(std::to_wstring(v)); };
-        const auto h = [&](const KmonLatencyHistogram& values)
-        {
-            return L"{\"samples\":" + n(values.Samples) + L",\"p50_upper_us\":" + n(values.UpperPercentile(50)) +
-                L",\"p95_upper_us\":" + n(values.UpperPercentile(95)) + L",\"p99_upper_us\":" + n(values.UpperPercentile(99)) +
-                L",\"max_us\":" + n(values.MaximumMs) + L"}";
-        };
+        const auto h = KmonHistogramUs;
         std::wstring outcomes;
         for (size_t i = 0; i < Outcomes.size(); ++i)
         {

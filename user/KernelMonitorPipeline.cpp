@@ -554,7 +554,7 @@ uint64_t KernelMonitor::QueueCapturedBytes(const std::wstring& role, uint64_t ad
     const uint64_t id = page.Id;
     // These bytes can be historical. Admission cannot establish acquisition time.
     page.Publication = {{}, GetTickCount64(), true};
-    page.Io.Queued = KmonPageNowUs();
+    page.Io.Queued = ObservationPublicationNowUs();
     if (!CapturedPages.Push(std::move(page)))
     {
         CaptureFailed.fetch_add(1);
@@ -900,7 +900,7 @@ void KernelMonitor::CaptureLoop()
                 page.Context.Coverage.Reason = L"bytes_captured_not_integrity_verified";
                 page.Context.Identity = work.Identity;
                 page.Publication = {{page.Context.MonotonicMs, now, true}, GetTickCount64(), true};
-                page.Io.Queued = KmonPageNowUs();
+                page.Io.Queued = ObservationPublicationNowUs();
                 success = CapturedPages.Push(std::move(page));
                 PublicationTimings.Admission(KmonPublicationFamily::Page, success);
                 if (success)
@@ -1017,7 +1017,7 @@ void KernelMonitor::BindEvidenceOrigin(EvidenceBundle& bundle, const std::wstrin
 }
 
 uint64_t KernelMonitor::QueueEvidenceBundle(EvidenceBundle bundle, KmonAcquisitionWindow acquisition, IssuedEvidenceArrival arrival,
-    IssuedEventClocks eventClocks, IssuedEvidenceMapping mapping)
+    IssuedEventClocks eventClocks, IssuedEvidenceMapping mapping, KmonArtifactReads reads)
 {
     KmonPublicationAdmission admission{PublicationTimings, KmonPublicationFamily::Evidence};
     CapturedEvidence evidence;
@@ -1030,7 +1030,12 @@ uint64_t KernelMonitor::QueueEvidenceBundle(EvidenceBundle bundle, KmonAcquisiti
     evidence.EventClocks = std::move(eventClocks);
     evidence.Mapping = std::move(mapping);
     const uint64_t id = evidence.Id;
+    evidence.Io.Reads = reads;
+    evidence.Io.Gaps = evidence.Bundle.CaptureTruncated;
+    for (const auto& span : evidence.Bundle.Spans)
+    { evidence.Io.Expect(span.State == L"valid" && span.Bytes.size() == span.RequestedBytes, span.Bytes.size()); }
     evidence.Publication = {acquisition, GetTickCount64(), true};
+    evidence.Io.Queued = ObservationPublicationNowUs();
     if (!CapturedEvidenceBundles.Push(std::move(evidence))) { EvidenceDropped.fetch_add(1); return 0; }
     admission.Admitted = true;
     EvidenceQueued.fetch_add(1);
@@ -1040,7 +1045,7 @@ uint64_t KernelMonitor::QueueEvidenceBundle(EvidenceBundle bundle, KmonAcquisiti
 uint64_t KernelMonitor::QueueImageReadSet(const ObservationRoutedReadSet& reads, const ObservationIdentity& identity,
     const std::wstring& image, uint64_t imageBase, const ExecutableSweepReference* reference, const std::wstring& sliceJson,
     const ExecutableSliceTrace* slice, const ImageSweepContext* sweep, const std::vector<ExecutablePageResult>* pages,
-    uint64_t retentionEpisode, KmonAcquisitionWindow acquisition)
+    uint64_t retentionEpisode, KmonAcquisitionWindow acquisition, KmonArtifactReads sourceReads)
 {
     KmonPublicationAdmission admission{PublicationTimings, KmonPublicationFamily::Image};
     try
@@ -1120,7 +1125,13 @@ uint64_t KernelMonitor::QueueImageReadSet(const ObservationRoutedReadSet& reads,
         if (mcpjson::WideToUtf8(sliceJson).size() <= EvidenceBundleMaxJsonBytes) { item.SliceJson = sliceJson; }
         const bool hasSlice = !item.SliceJson.empty();
         const auto id = item.Id;
+        item.Io.Image = true;
+        item.Io.Reads = sourceReads;
+        item.Io.Gaps = reads.UnrecordedParserCalls != 0 || reads.Attempts.UnrecordedAttempts != 0 ||
+            reads.Attempts.Cancelled || reads.Attempts.DeadlineExceeded;
+        for (const auto& call : reads.ParserReads) { item.Io.Expect(call.Accepted, call.Length); }
         item.Publication = {acquisition, GetTickCount64(), true};
+        item.Io.Queued = ObservationPublicationNowUs();
         if (!CapturedImageReadSets.Push(std::move(item))) { ImageReadsDropped.fetch_add(1); return 0; }
         admission.Admitted = true;
         ImageReadsQueued.fetch_add(1);
@@ -1131,7 +1142,7 @@ uint64_t KernelMonitor::QueueImageReadSet(const ObservationRoutedReadSet& reads,
     catch (...) { ImageReadsDropped.fetch_add(1); return 0; }
 }
 
-KmonPublicationResult KernelMonitor::PersistImageReadSet(const CapturedImageReads& reads) noexcept
+KmonPublicationResult KernelMonitor::PersistImageReadSet(CapturedImageReads& reads) noexcept
 {
     KmonPublicationResult result;
     bool written = false;
@@ -1188,6 +1199,7 @@ KmonPublicationResult KernelMonitor::PersistImageReadSet(const CapturedImageRead
                     if (!ready) { ImageReferenceBlobsFailed.fetch_add(1); }
                     referencePersistence = ready ? L"committed" : L"failed";
                     referenceWritten = ready;
+                    if (ready) { reads.Io.ReferenceReady = ObservationPublicationNowUs(); reads.Io.ReferenceReused = !created; }
                     if (ready) { publication.Members.push_back({L"image-references/" + artifact->Sha256 + L".knblob",
                         artifact->Sha256, L"raw.bytes", artifact->Bytes.size()}); }
                 }
@@ -1196,13 +1208,19 @@ KmonPublicationResult KernelMonitor::PersistImageReadSet(const CapturedImageRead
             const auto finalBytes = mcpjson::WideToUtf8(json).size();
             if (!json.empty() && finalBytes <= EvidenceBundleMaxJsonBytes && finalBytes <= ImageRetention.Remaining(lane, ImageRetentionStream::Reads))
             {
-                written = SaveObservationJson(path.wstring(), json, &failure);
+                ObservationFilePublication file;
+                reads.Io.SaveStart = ObservationPublicationNowUs();
+                written = SaveObservationJson(path.wstring(), json, &failure, {}, &file);
+                reads.Io.SaveEnd = ObservationPublicationNowUs();
+                reads.Io.Renamed = file.RenamedUs;
+                reads.Io.Hash = std::move(file.BytesSha256);
                 if (written) { result.FilePublished = true; result.FileMs = GetTickCount64(); }
                 if (written)
                 {
                     ImageRetention.Consume(lane, ImageRetentionStream::Reads, finalBytes);
                     ImageReadsBytes.fetch_add(finalBytes); mcpjson::GetString(json, L"payload_sha256", &rawHash);
                     publication.Members.push_back(EvidenceJournalJsonMember(L"image-reads/" + path.filename().wstring(), json));
+                    reads.Io.PrimaryMember = true;
                 }
             }
             if (!reads.SliceJson.empty() && referenceLease != nullptr)
@@ -1222,6 +1240,7 @@ KmonPublicationResult KernelMonitor::PersistImageReadSet(const CapturedImageRead
                 if (sliceBytes <= EvidenceBundleMaxJsonBytes && sliceBytes <= ImageRetention.Remaining(lane, ImageRetentionStream::Recipe))
                 {
                     sliceWritten = SaveObservationJson(slicePath.wstring(), sliceJson, &sliceFailure);
+                    if (sliceWritten) { reads.Io.SliceReady = ObservationPublicationNowUs(); }
                     sliceClaimWritten = sliceWritten && claimReady;
                     if (sliceWritten)
                     {
@@ -1265,11 +1284,17 @@ KmonPublicationResult KernelMonitor::PersistImageReadSet(const CapturedImageRead
         if (sliceClaimWritten) { ImageSliceClaimsWritten.fetch_add(1); }
         else { ImageSliceClaimsUnavailable.fetch_add(1); }
     }
+    reads.Io.JournalStart = ObservationPublicationNowUs();
     const auto commit = JournalImageFiles(std::move(publication));
+    reads.Io.JournalEnd = ObservationPublicationNowUs();
+    reads.Io.Accepted = commit.AcceptedUs;
+    reads.Io.Reused = commit.AlreadyCommitted;
+    reads.Io.Indexed = commit.Indexed;
+    if (commit.Committed) { reads.Io.Sequence = commit.Sequence; }
     if (commit.Committed) { result.JournalCommitted = true; result.JournalMs = GetTickCount64(); }
     if (commit.Committed) { ImageJournalReadsCommitted.fetch_add(1); }
     else { ImageJournalReadsFailed.fetch_add(1); }
-    result.Complete = commit.Committed && written &&
+    result.Complete = commit.Committed && written && reads.Io.PrimaryMember &&
         (!reads.HasReference || referenceWritten) && (!reads.HasSliceInputs || sliceWritten) &&
         (reads.Retention && (!reads.Retention->HasDifference() || (referenceWritten && sliceWritten)));
     if (reads.Retention) { reads.Retention->Finish(result.Complete); }
@@ -1496,8 +1521,10 @@ KmonPublicationResult KernelMonitor::CloseImageReadCollection() noexcept
             L",\"journal_index_failures_before_closure\":" + std::to_wstring(ImageJournalIndexFailed.load()) +
             L",\"store_admission_failures\":" + std::to_wstring(ImageStoreAdmissionFailed.load()) + L"}";
         const auto name = L"session-" + id + L".knreadledger";
-        if (admitted && !ec && SaveObservationJson((folder / name).wstring(), json, nullptr))
+        ObservationFilePublication ledger;
+        if (admitted && !ec && SaveObservationJson((folder / name).wstring(), json, nullptr, {}, &ledger))
         {
+            result.LedgerRenameUs = ledger.RenamedUs;
             result.FilePublished = true; result.FileMs = GetTickCount64();
             EvidenceJournalTransaction closure;
             closure.Kind = L"closure"; closure.Id = L"0";
@@ -1506,6 +1533,7 @@ KmonPublicationResult KernelMonitor::CloseImageReadCollection() noexcept
             if (irpActive) { closure.Requires.push_back(L"irp-session-" + id + L".knirpledger"); }
             EvidenceJournalCommit commit;
             if (!irpActive || IrpJournalLedgerCommitted.load()) { commit = JournalImageFiles(std::move(closure)); }
+            result.ClosureAcceptedUs = commit.AcceptedUs;
             ImageJournalClosed.store(commit.Committed);
             if (commit.Committed) { result.JournalCommitted = result.Complete = true; result.JournalMs = GetTickCount64(); }
             if (!commit.Committed) { ImageJournalCloseFailed.fetch_add(1); }
@@ -1743,7 +1771,7 @@ KmonPublicationResult KernelMonitor::CloseIrpCollection() noexcept
     return result;
 }
 
-KmonPublicationResult KernelMonitor::PersistEvidenceBundle(const CapturedEvidence& evidence) noexcept
+KmonPublicationResult KernelMonitor::PersistEvidenceBundle(CapturedEvidence& evidence) noexcept
 {
     KmonPublicationResult result;
     bool written = false;
@@ -1769,7 +1797,10 @@ KmonPublicationResult KernelMonitor::PersistEvidenceBundle(const CapturedEvidenc
         if (!error && !json.empty() && bytes <= 128ull * 1024 * 1024 - EvidenceBytes.load())
         {
             ObservationFilePublication publication;
+            evidence.Io.SaveStart = ObservationPublicationNowUs();
             written = SaveEvidenceBundle(path.wstring(), evidence.Bundle, &failure, &publication);
+            evidence.Io.SaveEnd = ObservationPublicationNowUs();
+            evidence.Io.Renamed = publication.RenamedUs;
             if (written)
             {
                 result.FilePublished = result.Complete = true;
@@ -1821,6 +1852,7 @@ KmonPublicationResult KernelMonitor::PersistEvidenceBundle(const CapturedEvidenc
                 catch (...) { mappingStatus = L"receipt_write_failed"; }
                 EvidenceMappingReceiptBytes.fetch_add(mappingBytes);
                 EvidenceAllocationReceiptBytes.fetch_add(allocation.Bytes);
+                evidence.Io.Hash = std::move(publication.BytesSha256);
             }
         }
         KmonEvent event;
@@ -1862,8 +1894,14 @@ KmonPublicationResult KernelMonitor::CloseEvidenceCollection() noexcept
         const auto json = EvidenceSessionJson({collectionId, EvidenceQueued.load(), EvidenceWritten.load(),
             EvidenceFailed.load(), EvidenceDropped.load(), EvidenceBytes.load()});
         std::wstring failure;
-        if (!error && !json.empty() && SaveObservationJson((folder / (L"session-" + collectionId + L".knledger")).wstring(), json, &failure))
-        { result.FilePublished = result.Complete = true; result.FileMs = GetTickCount64(); return result; }
+        ObservationFilePublication ledger;
+        if (!error && !json.empty() && SaveObservationJson((folder / (L"session-" + collectionId + L".knledger")).wstring(),
+            json, &failure, {}, &ledger))
+        {
+            result.LedgerRenameUs = ledger.RenamedUs;
+            result.FilePublished = result.Complete = true; result.FileMs = GetTickCount64();
+            return result;
+        }
     }
     catch (...) {}
     EvidenceLedgerFailed.fetch_add(1);
@@ -2026,16 +2064,26 @@ void KernelMonitor::CaptureWriterLoop()
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
-        const auto persist = [&](auto& item, auto method, auto id, const ObservationIdentity& identity, CapturedPage* page = nullptr)
+        const auto persist = [&](auto& item, auto method, auto id, const ObservationIdentity& identity,
+            CapturedPage* page = nullptr, KmonArtifactIo* artifact = nullptr)
         {
             const auto started = GetTickCount64();
             const bool shutdown = WriterStopping.load() || StopRequested.load();
             PublicationTimings.Begin(family, item.Publication, started, shutdown, picker.DebtLoans());
-            if (page) { page->Io.Dispatched = KmonPageNowUs(); }
+            if (page) { page->Io.Dispatched = ObservationPublicationNowUs(); }
+            if (artifact) { artifact->Dispatched = ObservationPublicationNowUs(); }
             const auto result = (this->*method)(item);
-            if (page) { page->Io.Returned = KmonPageNowUs(); }
+            if (page) { page->Io.Returned = ObservationPublicationNowUs(); }
+            if (artifact)
+            {
+                artifact->Returned = ObservationPublicationNowUs();
+                artifact->WriterShutdown = shutdown;
+                artifact->Published = result.FilePublished;
+                artifact->Committed = result.JournalCommitted;
+                artifact->Complete = result.Complete;
+            }
             const auto ended = GetTickCount64();
-            PublicationTimings.Finish(family, item.Publication, started, ended, shutdown, result, page ? &page->Io : nullptr);
+            PublicationTimings.Finish(family, item.Publication, started, ended, shutdown, result, page ? &page->Io : nullptr, artifact);
             try
             {
                 const auto n = [](uint64_t value) { return mcpjson::Quote(std::to_wstring(value)); };
@@ -2056,6 +2104,10 @@ void KernelMonitor::CaptureWriterLoop()
                     L",\"file_ms\":" + (result.FilePublished ? n(result.FileMs) : L"null") +
                     L",\"journal_ms\":" + (result.JournalCommitted ? n(result.JournalMs) : L"null") +
                     L",\"complete\":" + (result.Complete ? L"true" : L"false") + L",\"shutdown\":" + (shutdown ? L"true" : L"false") + L"}";
+                if (artifact)
+                {
+                    event.Evidence[L"artifact_io_json"] = artifact->Json(EvidenceCollectionEpoch.load(), jobId);
+                }
                 if (page)
                 {
                     event.Evidence[L"page_io_json"] = page->Io.Json(EvidenceCollectionEpoch.load(), jobId,
@@ -2068,13 +2120,15 @@ void KernelMonitor::CaptureWriterLoop()
         if (family == KmonPublicationFamily::Image)
         {
             CapturedImageReads item;
-            if (CapturedImageReadSets.Pop(&item)) { persist(item, &KernelMonitor::PersistImageReadSet, [&] { return std::to_wstring(item.Id); }, item.Identity); }
+            if (CapturedImageReadSets.Pop(&item))
+            { persist(item, &KernelMonitor::PersistImageReadSet, [&] { return std::to_wstring(item.Id); }, item.Identity, nullptr, &item.Io); }
         }
         else if (family == KmonPublicationFamily::Evidence)
         {
             CapturedEvidence item;
             if (CapturedEvidenceBundles.Pop(&item))
-            { persist(item, &KernelMonitor::PersistEvidenceBundle, [&] { return std::to_wstring(item.Id); }, item.Bundle.Receipt.Reference.Context.Identity); }
+            { persist(item, &KernelMonitor::PersistEvidenceBundle, [&] { return std::to_wstring(item.Id); },
+                item.Bundle.Receipt.Reference.Context.Identity, nullptr, &item.Io); }
         }
         else if (family == KmonPublicationFamily::Irp)
         {
@@ -2303,6 +2357,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         event.Evidence[L"image_scheduling_json"] = ImageSchedulingJson(now);
         event.Evidence[L"publication_scheduling_json"] = PublicationTimings.Json(PublicationPending(now), now);
         event.Evidence[L"page_publication_json"] = PublicationTimings.PageJson(EvidenceCollectionEpoch.load());
+        event.Evidence[L"artifact_publication_json"] = PublicationTimings.ArtifactJson(EvidenceCollectionEpoch.load());
         event.Evidence[L"collection_timing_json"] = PublicationTimings.CollectionJson(std::to_wstring(EvidenceCollectionEpoch.load()), now);
         event.Evidence[L"image_work_capacity"] = std::to_wstring(ImageWorkCapacity);
         event.Evidence[L"image_watch_reserved_slots"] = std::to_wstring(ImageWatchReserve);

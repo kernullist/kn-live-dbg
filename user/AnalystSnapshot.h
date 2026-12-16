@@ -3,6 +3,7 @@
 #include "KmonHunting.h"
 #include <Windows.h>
 #include <functional>
+#include <optional>
 
 using AnalystCaseFilter = KmonHuntFilter;
 
@@ -13,6 +14,7 @@ struct ObservationFilePublication
     FILE_ID_INFO FileId{};
     uint64_t BeginQpc = 0, EndQpc = 0, Frequency = 0;
     std::wstring BytesSha256;
+    std::optional<uint64_t> RenamedUs; // Local timing only, independent of file identity proof.
 };
 // Atomic create-new export for internally generated observation schemas.
 bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std::wstring* error,

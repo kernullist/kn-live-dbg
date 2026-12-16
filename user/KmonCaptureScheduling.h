@@ -104,6 +104,16 @@ struct KmonLatencyHistogram
     }
 };
 
+// Histograms used by the high-resolution publication reports store raw
+// integer microseconds. MaximumMs is the original accumulator member name.
+inline std::wstring KmonHistogramUs(const KmonLatencyHistogram& values)
+{
+    const auto n = [](uint64_t v) { return mcpjson::Quote(std::to_wstring(v)); };
+    return L"{\"samples\":" + n(values.Samples) + L",\"p50_upper_us\":" + n(values.UpperPercentile(50)) +
+        L",\"p95_upper_us\":" + n(values.UpperPercentile(95)) + L",\"p99_upper_us\":" + n(values.UpperPercentile(99)) +
+        L",\"max_us\":" + n(values.MaximumMs) + L"}";
+}
+
 struct KmonCaptureTimingStats
 {
     KmonLatencyHistogram FirstQueueWait;

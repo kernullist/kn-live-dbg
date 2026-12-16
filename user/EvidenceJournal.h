@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,6 +43,7 @@ struct EvidenceJournalCommit
     bool Committed = false, AlreadyCommitted = false, Indexed = false;
     std::wstring Issue;
     uint64_t Sequence = 0;
+    std::optional<uint64_t> AcceptedUs; // New, verified segment only. Reuse has no new acceptance.
 };
 
 struct EvidenceStoreInventory;

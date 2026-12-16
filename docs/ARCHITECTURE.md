@@ -8642,6 +8642,60 @@ times. A completed page file has no page journal entry. This measurement
 does not establish recovery after power loss, collection closure or an
 end-to-end source deadline.
 
+## Evidence and image publication timing
+
+For an evidence bundle or an image read set, join the private
+`coverage.publication.artifact_io_json` receipt (`kn.artifact_io.v1`) to
+the original job by collection, family and ID. The file digest, when
+available, covers the primary file's UTF-8 bytes. A recipe or reference
+blob has its own identity. The timestamps stay in memory and in private
+diagnostics. They do not enter the saved document, its digest, a journal
+transaction or a later replay.
+
+The first and last endpoints bracket successful calls for the inputs that
+the job retained. In a bundle these include that target's page and the
+shared confirmation reads. In an image job they cover exact target parser
+calls, including the router's guards and fallback work. They exclude the
+secondary view and preparation of the reference image. The window can
+include gaps between calls. Its length does not measure CPU time. Compare
+the count and byte sum with the retained valid spans or accepted calls.
+A mismatch invalidates the timeline. A job queued from historical bytes
+keeps its read times null.
+
+| Boundary | What the writer observed |
+| --- | --- |
+| Primary save | The save call includes validation. A successful rename follows the full write and flush of a new file. The timestamp precedes optional file identity and hashing work. |
+| Bundle completion | Rename of the original `.kncase`. Optional receipts and the later session ledger remain separate. Bundles have no image journal transaction. |
+| Image completion | The writer verified the new journal segment and accepted the transaction with its primary `.knreads` member and the required supporting files. |
+| Index and return | The journal call returns after the index attempt. An index failure can leave the segment committed. An exact retry can confirm membership without a new acceptance timestamp. |
+| Writer return | Further work can include receipts or publication of a sweep manifest. The writer can still have other jobs pending. |
+
+`primary_in_transaction` describes the proposed member list. Check
+`journal_committed`, `segment_sequence` and the original job outcome
+separately. A missing required recipe can leave a committed raw member.
+Conversely, a blocked journal can leave a primary file. Even when neither
+milestone succeeds, preserved reference or slice files make the detailed
+artifact outcome partial. The older family counts classify partial work
+by the primary file and journal milestones.
+
+`coverage.pipeline.artifact_publication_json` (`kn.artifact_publication.v1`)
+uses the same collector-local microsecond clock. Each family separates
+normal work from work observed during producer shutdown or dispatched
+during writer shutdown. The success histograms require a consistent
+timeline, live inputs without recorded gaps, complete storage and a fresh
+endpoint. The image histogram from rename to acceptance includes any
+intervening recipe work. Incomplete jobs with known reads contribute to
+a separate return histogram. Missing origins, gaps, invalid timelines and
+outcomes can overlap. Inspect upstream rejections and event loss too.
+
+The same summary exposes the two ledger renames, acceptance of the image
+closure segment and the writer's end. For a specific job subtract its last
+read from the matching endpoint in the same collection after join. Check
+[collection status](#collection-publication-timing) and recovery before
+claiming success. One ledger can exist when a different phase failed.
+Never mix these values with the millisecond family report or the QPC
+identity receipt. These timings do not establish power-loss survival.
+
 ## Collection publication timing
 
 `coverage.pipeline.collection_timing_json` adds the private

@@ -53,12 +53,12 @@ inline bool KmonPublicationSchedulingSelfTest()
         KmonPageIo io;
         check(!io.Observe(L"failed", [] { return false; }) && !io.Source && !io.ReadStart && !io.ReadEnd &&
             io.Observe(L"fixture", [] { return true; }), "only a successful read supplies an origin");
-        io.Queued = io.Dispatched = KmonPageNowUs();
+        io.Queued = io.Dispatched = ObservationPublicationNowUs();
         unsigned sequence = 0;
         const bool complete = io.Store([&] { sequence = sequence * 10 + 1; return fault != Outcome::Write; },
             [&] { sequence = sequence * 10 + 2; return fault != Outcome::Flush; },
             [&] { sequence = sequence * 10 + 3; return fault != Outcome::Close; });
-        io.Returned = KmonPageNowUs();
+        io.Returned = ObservationPublicationNowUs();
         check(sequence == (fault == Outcome::Write ? 13u : 123u) && complete == (fault == Outcome::Published) &&
             io.Outcome == fault && io.Ordered() && io.Eligible(complete) == complete,
             "failed write skips flush, every open handle closes once and failed close cannot publish");
@@ -100,6 +100,67 @@ inline bool KmonPublicationSchedulingSelfTest()
     check(phases.Attempts == 7 && phases.Invalid == 5 && phases.NoRead == 1 && !bad.Eligible(true) &&
         phases.EndToClose.Samples == 1 && phases.FailedReturn.Samples == 0,
         "contradictions, incomplete clocks and retained bytes do not contribute durations");
+    KmonArtifactIo original;
+    original.Reads.First = 0; original.Reads.Last = 9;
+    original.Reads.Count = original.ExpectedCount = 2;
+    original.Reads.Bytes = original.ExpectedBytes = 40;
+    original.Queued = 13; original.Dispatched = 21;
+    original.SaveStart = 26; original.Renamed = 30; original.SaveEnd = 31;
+    original.Published = original.Complete = true;
+    original.Returned = 74;
+    check(original.Eligible() && original.Completion() == 30, "bundle completes at rename before its optional receipts");
+    auto image = original;
+    image.Image = image.PrimaryMember = image.Committed = true;
+    image.JournalStart = 44; image.Accepted = 53; image.JournalEnd = 69;
+    image.Sequence = 3;
+    KmonArtifactStats stats;
+    stats.Record(image);
+    check(image.Eligible() && stats.Window.MaximumMs == 9 && stats.Wait.MaximumMs == 8 &&
+        stats.ToRename.MaximumMs == 9 && stats.ToJournal.MaximumMs == 23 && stats.JournalTail.MaximumMs == 16 &&
+        stats.FirstToPublication.MaximumMs == 53 && stats.LastToPublication.MaximumMs == 44 &&
+        stats.AfterPublication.MaximumMs == 21 && stats.Indexed == 0,
+        "verified segment completes publication even when indexing fails");
+    auto changed = image;
+    changed.Reused = true; changed.Accepted.reset();
+    stats.Record(changed);
+    check(changed.Ordered() && !changed.Eligible(), "reused transaction has no fresh acceptance");
+    changed = image; changed.Complete = false;
+    stats.Record(changed);
+    check(changed.Partial() && changed.Ordered() && !changed.Eligible(), "raw member alone cannot complete missing inputs");
+    changed = image; changed.Reads = {};
+    stats.Record(changed);
+    check(changed.Ordered() && !changed.Eligible(), "historical inputs have no read timestamp");
+    changed = image; changed.Gaps = true;
+    stats.Record(changed);
+    check(changed.Ordered() && !changed.Eligible(), "gapped acquisition cannot enter a complete read distribution");
+    changed = image; changed.Reads.Bytes = 39;
+    stats.Record(changed);
+    changed = image; changed.PrimaryMember = false;
+    stats.Record(changed);
+    changed = image; changed.Accepted = 43;
+    stats.Record(changed);
+    changed = image; changed.Reused = true;
+    stats.Record(changed);
+    changed = image; changed.Renamed.reset();
+    stats.Record(changed);
+    changed = original; changed.JournalStart = 45;
+    stats.Record(changed);
+    check(stats.Invalid == 6 && stats.NoRead == 1 && stats.Gaps == 1 && stats.Attempts == 11 &&
+        stats.LastToPublication.Samples == 1 && stats.IncompleteReturn.Samples == 1 && stats.IncompleteReturn.MaximumMs == 65,
+        "invalid inputs and clocks cannot leak into latency samples");
+    KmonArtifactReads shared;
+    KmonArtifactReads onePage;
+    check(!shared.Observe(4096, [] { return false; }) && onePage.Observe(4096, [] { return true; }) &&
+        shared.Observe(8, [] { return true; }), "observe successful page and confirmation separately");
+    auto otherPage = shared;
+    onePage.Append(shared);
+    check(onePage.Count == 2 && onePage.Bytes == 4104 && onePage.Last == shared.Last &&
+        otherPage.Count == 1 && otherPage.Bytes == 8 && !onePage.Invalid, "one target cannot inherit another target page");
+    const auto emptyArtifacts = timing.ArtifactJson(7);
+    original.Reads.Shutdown = true;
+    timing.Finish(KmonPublicationFamily::Evidence, stamp, 40, 80, false, {true, false, true, 50, 0}, nullptr, &original);
+    check(timing.ArtifactJson(7) != emptyArtifacts && mcpjson::ValidateDocument(timing.ArtifactJson(7)),
+        "producer shutdown is accounted independently of writer dispatch");
     const auto emptyPages = timing.PageJson(7);
     timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, true, {true, false, true, 50, 0}, &page);
     check(timing.PageJson(7) != emptyPages && timing.PageJson(7).find(L"\"writer_shutdown\":\"1\"") != std::wstring::npos,
@@ -113,6 +174,7 @@ inline bool KmonPublicationSchedulingSelfTest()
         {
             if (!mcpjson::ValidateDocument(timing.Json({}, 1000)) ||
                 !mcpjson::ValidateDocument(timing.PageJson(7)) ||
+                !mcpjson::ValidateDocument(timing.ArtifactJson(7)) ||
                 !mcpjson::ValidateDocument(timing.CollectionJson(L"synthetic:overlap", 1000))) { valid.store(false); }
             readerReady.store(true);
             const auto attempts = timing.Snapshot(KmonPublicationFamily::Irp).Attempts;
@@ -131,17 +193,20 @@ inline bool KmonPublicationSchedulingSelfTest()
     {
         timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90});
         timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, false, {true, false, true, 50, 0}, &page);
+        timing.Finish(KmonPublicationFamily::Image, stamp, 40, 80, false, {true, true, true, 50, 70}, nullptr, &image);
     }
     const bool overlapped = observed(observedMiddle);
     for (unsigned i = 100; i < 200; ++i)
     {
         timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90});
         timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, false, {true, false, true, 50, 0}, &page);
+        timing.Finish(KmonPublicationFamily::Image, stamp, 40, 80, false, {true, true, true, 50, 70}, nullptr, &image);
     }
     done.store(true); reader.join();
     check(started && overlapped && valid.load() && timing.Snapshot(KmonPublicationFamily::Irp).Complete == 200,
         "observed reader overlap cannot tear histogram state");
     timing.Reset();
+    check(timing.ArtifactJson(7) == emptyArtifacts, "session reset clears artifact and closure clocks");
     check(timing.PageJson(7) == emptyPages, "session reset clears both page populations");
     check(timing.Snapshot(KmonPublicationFamily::Irp).Attempts == 0, "session reset clears histograms");
     std::cout << "[publication.scheduler] checks=" << checks << " failed=" << failures << "\n";

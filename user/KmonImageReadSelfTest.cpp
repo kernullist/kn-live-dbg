@@ -1362,6 +1362,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
     std::wstring closedWithFailure = L"null", noFilesCollection = L"null";
     std::wstring auxiliaryCollection = L"null";
     bool recoveredClosed = false;
+    std::wstring artifactRuns, openArtifacts = L"null";
     try
     {
         const auto owner = std::make_unique<KernelMonitor>();
@@ -1404,12 +1405,16 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
         const auto pointer = target.Address; target.Slot = reinterpret_cast<uint64_t>(&pointer);
         target.Role = L"manifest_vtable"; target.SlotStable = true;
         std::vector<uint8_t> head(32), slot(8); SIZE_T headRead = 0, slotRead = 0;
-        check(ReadProcessMemory(GetCurrentProcess(), allocation, head.data(), head.size(), &headRead) && headRead == head.size() &&
-            ReadProcessMemory(GetCurrentProcess(), &pointer, slot.data(), slot.size(), &slotRead) && slotRead == slot.size(), "owned-native-bundle-inputs");
+        KmonArtifactReads nativeReads;
+        check(nativeReads.Observe(head.size(), [&]
+            { return ReadProcessMemory(GetCurrentProcess(), allocation, head.data(), head.size(), &headRead) && headRead == head.size(); }) &&
+            nativeReads.Observe(slot.size(), [&]
+            { return ReadProcessMemory(GetCurrentProcess(), &pointer, slot.data(), slot.size(), &slotRead) && slotRead == slot.size(); }),
+            "owned-native-bundle-inputs");
         bundle.Spans = {{target.Address, 32, L"target_head", L"valid", head}, {target.Slot, 8, L"pointer_slot", L"valid", slot}};
         bundle.CaptureEndedMs = GetTickCount64(); bundle.ReferenceConsistent = true;
         check(monitor.HuntIndex.Observe(target, GetTickCount64(), &bundle.Receipt) != 0, "owned-bundle-receipt");
-        check(monitor.QueueEvidenceBundle(bundle, {bundle.CaptureStartedMs, bundle.CaptureEndedMs, true}) != 0, "live-bundle-acquisition-window");
+        check(monitor.QueueEvidenceBundle(bundle, {bundle.CaptureStartedMs, bundle.CaptureEndedMs, true}, {}, {}, {}, nativeReads) != 0, "live-bundle-acquisition-window");
         auto artifact = std::make_shared<PendingIrpEvidenceArtifact>();
         const std::string raw = "{\"schema\":\"kn.irp_capture.v2\",\"owned_writer_fixture\":true}";
         artifact->Bytes.assign(raw.begin(), raw.end()); artifact->Sha256 = ContentHash::Bytes(artifact->Bytes);
@@ -1430,12 +1435,93 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
             completed = attempts == 5;
             if (!completed) { std::this_thread::yield(); }
         } while (!completed && GetTickCount64() < deadline);
+        openArtifacts = monitor.PublicationTimings.ArtifactJson(monitor.EvidenceCollectionEpoch.load());
         openCollection = monitor.PublicationTimings.CollectionJson(std::to_wstring(monitor.EvidenceCollectionEpoch.load()), GetTickCount64());
         check(openCollection.find(L"\"publication_outcome\":\"incomplete\"") != std::wstring::npos &&
             openCollection.find(L"\"writer_end_ms\":null") != std::wstring::npos, "finished-jobs-are-not-a-closed-collection");
         monitor.WriterStopping.store(true); monitor.CaptureWriter.join();
         check(completed && monitor.CaptureWriterDone.load(), "writer-completion-observed-before-stop");
-        monitor.DrainPipelineEvents(true);
+        // Reopen primary files and the exact journal member after the writer
+        // drops its leases. No path is taken from serialized test output.
+        const auto artifacts = [&](const wchar_t* name, KernelMonitor& run, size_t expected)
+        {
+            run.DrainPipelineEvents(true);
+            const auto directory = std::filesystem::path(run.Options.LogDirectory);
+            const auto collectionId = std::to_wstring(run.EvidenceCollectionEpoch.load());
+            const auto journal = directory / L"collections" / collectionId;
+            std::wstring summary, io;
+            size_t count = 0, reopened = 0, members = 0;
+            for (const auto& event : run.Ring)
+            {
+                const auto totals = event.Evidence.find(L"artifact_publication_json");
+                if (totals != event.Evidence.end()) { summary = totals->second; }
+                const auto find = event.Evidence.find(L"artifact_io_json");
+                if (find == event.Evidence.end()) { continue; }
+                const auto& row = find->second;
+                const auto& receipt = event.Evidence.at(L"publication_timing_json");
+                const auto id = Text(receipt, L"id");
+                const auto family = Text(receipt, L"family");
+                const bool image = family == L"image_reads";
+                ++count;
+                if (!io.empty()) { io += L","; }
+                io += row;
+                check(!id.empty() && Text(row, L"collection_id") == collectionId && Text(row, L"id") == id &&
+                    Text(row, L"family") == family && Raw(row, L"timeline_valid") == L"true" &&
+                    Raw(row, L"writer_shutdown") == Raw(receipt, L"shutdown") &&
+                    (Raw(receipt, L"complete") == L"true") == (Text(row, L"outcome") == L"complete") &&
+                    (Raw(receipt, L"file_ms") != L"null") == (Raw(row, L"file_published") == L"true") &&
+                    (Raw(receipt, L"journal_ms") != L"null") == (Raw(row, L"journal_committed") == L"true"),
+                    "artifact-matches-original-job-receipt");
+                if (Raw(row, L"file_published") != L"true") { continue; }
+                const auto filename = image ? L"reads-" + collectionId + L"-" + id + L".knreads" :
+                    L"case-" + collectionId + L"-" + id + L".kncase";
+                const auto file = directory / (image ? L"image-reads" : L"cases") / filename;
+                std::ifstream input(file, std::ios::binary);
+                const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+                const auto digest = ContentHash::Bytes(bytes);
+                check(input.is_open() && !input.bad() && !bytes.empty() && digest.size() == 64 &&
+                    digest == Text(row, L"file_sha256"), "artifact-physical-file-hash");
+                input.close();
+                ++reopened;
+                if (!image)
+                {
+                    EvidenceBundle parsed;
+                    check(LoadEvidenceBundle(file.wstring(), &parsed, nullptr) && parsed.CollectionId == collectionId &&
+                        parsed.Spans.size() == 2 && parsed.Spans[0].Bytes == head && parsed.Spans[1].Bytes == slot,
+                        "reopened-bundle-retains-owned-reads");
+                    continue;
+                }
+                std::wstring archive;
+                check(ReadAnalystSnapshot(file.wstring(), &archive, nullptr) && !Raw(Raw(archive, L"payload"), L"reads").empty(),
+                    "reopened-image-retains-read-set");
+                if (Raw(row, L"journal_committed") != L"true") { continue; }
+                const auto sequence = Text(row, L"segment_sequence");
+                if (sequence.empty() || sequence.size() > 20) { throw std::runtime_error("segment sequence"); }
+                const auto segment = journal / L"journal-segments" / (std::wstring(20 - sequence.size(), L'0') + sequence + L".knjseg");
+                std::wstring record;
+                check(ReadAnalystSnapshot(segment.wstring(), &record, nullptr), "reopen-committed-segment");
+                const auto payload = Raw(record, L"payload");
+                const auto transaction = Raw(payload, L"transaction");
+                size_t matches = 0;
+                for (const auto& member : Array(transaction, L"members"))
+                {
+                    if (Text(member, L"path") == L"image-reads/" + filename && Text(member, L"sha256") == digest) { ++matches; }
+                }
+                check(Text(payload, L"collection_id") == collectionId && Text(payload, L"sequence") == sequence &&
+                    Text(transaction, L"kind") == family && Text(transaction, L"id") == id && matches == 1,
+                    "reopened-journal-transaction-contains-this-physical-file-once");
+                members += matches;
+            }
+            check(!summary.empty() && run.CaptureWriterDone.load() && count == expected && !run.CollectionLost.load(),
+                "artifact-summary-and-receipts-after-join");
+            const bool closed = run.ImageJournalClosed.load();
+            if (closed) { check(RecoverEvidenceJournal(journal.wstring(), false).Closed, "artifact-closed-journal-recovery"); }
+            if (!artifactRuns.empty()) { artifactRuns += L","; }
+            artifactRuns += L"{\"name\":" + mcpjson::Quote(name) + L",\"summary\":" + summary +
+                L",\"io\":[" + io + L"],\"reopened\":" + std::to_wstring(reopened) +
+                L",\"verified_members\":" + std::to_wstring(members) + L",\"journal_closed\":" + (closed ? L"true" : L"false") + L"}";
+        };
+        artifacts(L"mixed", monitor, 2);
         for (const auto& event : monitor.Ring)
         {
             const auto pageSummary = event.Evidence.find(L"page_publication_json");
@@ -1615,13 +1701,19 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
         failed.Options.LogDirectory = failureStore.wstring();
         auto operation = std::make_shared<ObservationReadOperation>(L"synthetic:writer-gap", routing.TargetId, routing.AddressSpaceId);
         ObservationReadRouter router(routing, operation); std::vector<uint8_t> observed;
-        check(router.ReadExact(Base, 32, &observed) && failed.QueueImageReadSet(router.Snapshot(), synthetic, L"synthetic", Base) != 0,
+        KmonArtifactReads failedReads;
+        failedReads.Shutdown = true;
+        const auto failedStart = GetTickCount64();
+        check(failedReads.Observe(32, [&] { return router.ReadExact(Base, 32, &observed); }) &&
+            failed.QueueImageReadSet(router.Snapshot(), synthetic, L"synthetic", Base, nullptr, L"", nullptr, nullptr, nullptr,
+                0, {failedStart, GetTickCount64(), true}, failedReads) != 0,
             "raw-image-queued-before-journal-failure");
         failed.CapturedBytes = 256ull * 1024 * 1024;
         check(failed.QueueCapturedBytes(L"owned_budget_failure", Base, context, {0x31}) != 0, "queue-page-before-budget-failure");
         failed.WriterStopping.store(true);
         check(!failed.PublicationDrainComplete(), "stale-empty-dispatch-snapshot-cannot-discard-final-enqueue");
         failed.CaptureWriterLoop();
+        artifacts(L"blocked_journal", failed, 1);
         check(failed.PublicationDrainComplete(), "joined-producers-and-fresh-empty-queues-permit-close");
         const auto partial = failed.PublicationTimings.Snapshot(KmonPublicationFamily::Image, true);
         const auto rejected = failed.PublicationTimings.Snapshot(KmonPublicationFamily::Page, true);
@@ -1688,6 +1780,43 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
             auxiliaryCollection.find(L"\"publication_outcome\":\"partial\"") != std::wstring::npos &&
             auxiliaryCollection.find(L"\"closure_outcome\":\"failed\"") != std::wstring::npos,
             "reference-survives-original-and-ledger-failures-without-a-false-empty-failure");
+        artifacts(L"auxiliary", auxiliary, 1);
+        const auto controlsOwner = std::make_unique<KernelMonitor>();
+        auto& controls = *controlsOwner;
+        const auto controlStore = root / L"artifact-controls";
+        controls.Options.LogDirectory = controlStore.wstring();
+        std::filesystem::create_directories(controlStore / L"cases");
+        check(controls.QueueEvidenceBundle(bundle) != 0 &&
+            controls.QueueImageReadSet(router.Snapshot(), synthetic, L"historical", Base) != 0,
+            "requeued-bundle-and-image-have-no-fresh-read-time");
+        const auto conflict = controls.QueueEvidenceBundle(bundle);
+        const auto prior = controlStore / L"cases" / (L"case-" + std::to_wstring(controls.EvidenceCollectionEpoch.load()) +
+            L"-" + std::to_wstring(conflict) + L".kncase");
+        check(conflict && Write(prior, {0x78}), "preexisting-case-at-destination");
+        for (const bool gapInput : {false, true})
+        {
+            auto testOperation = std::make_shared<ObservationReadOperation>(gapInput ? L"synthetic:gap" : L"synthetic:missing-recipe",
+                routing.TargetId, routing.AddressSpaceId);
+            ObservationReadRouter testRouter(routing, testOperation);
+            KmonArtifactReads inputReads;
+            const auto started = GetTickCount64();
+            check(inputReads.Observe(32, [&] { return testRouter.ReadExact(Base, 32, &observed); }),
+                "control-actual-source-input");
+            if (gapInput)
+            { check(!testRouter.ReadExact(Base, 0, &observed), "control-rejected-input-is-a-gap"); }
+            ExecutableSliceTrace trace;
+            check(controls.QueueImageReadSet(testRouter.Snapshot(), synthetic, L"control", Base, nullptr, L"",
+                gapInput ? nullptr : &trace, nullptr, nullptr, 0, {started, GetTickCount64(), true}, inputReads) != 0,
+                "admit-control-with-raw-inputs");
+        }
+        controls.WriterStopping.store(true);
+        controls.CaptureWriterLoop();
+        artifacts(L"controls", controls, 5);
+        std::ifstream priorFile(prior, std::ios::binary);
+        check(priorFile.is_open() && priorFile.get() == 0x78 && priorFile.get() == std::char_traits<char>::eof() &&
+            controls.EvidenceWritten.load() == 1 && controls.EvidenceFailed.load() == 1 &&
+            controls.ImageJournalReadsCommitted.load() == 3 && controls.ImageJournalClosed.load(),
+            "create-new-conflict-preserves-prior-case-and-image-journal");
     }
     catch (const std::exception&) { check(false, "owned-publication-fixture-exception"); }
     std::error_code ec;
@@ -1702,6 +1831,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
             L",\"normal\":" + normal + L",\"shutdown\":" + stopped + L",\"receipts\":[" + receipts + L"],\"collection\":" + collection +
             L",\"open_collection\":" + openCollection + L",\"failed_collection\":" + failedCollection + L",\"empty_collection\":" + emptyCollection +
             L",\"closed_with_failure\":" + closedWithFailure + L",\"no_files_collection\":" + noFilesCollection +
+            L",\"artifact_runs\":[" + artifactRuns + L"],\"open_artifacts\":" + openArtifacts +
             L",\"initial_pages\":" + initialPages + L",\"initial_io\":[" + initialIo + L"],\"page_runs\":[" + pageRuns + L"]" +
             L",\"auxiliary_collection\":" + auxiliaryCollection +
             L",\"recovered_closed\":" + (recoveredClosed ? L"true" : L"false") + L"}";
