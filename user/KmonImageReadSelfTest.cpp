@@ -1354,6 +1354,7 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
             auto& run = *owner;
             run.Options.LogDirectory = directory.wstring();
             run.NextPipelineStatusMs = UINT64_MAX;
+            run.NextImageSweepMs = UINT64_MAX; // No file hint can interrupt this wait.
             KernelMonitor::CapturedPage page;
             page.Id = 1; page.Context.Identity = identity; page.Role = L"owned_pressure";
             page.Bytes = {0x31}; page.RequestedBytes = 1;
@@ -2416,6 +2417,7 @@ struct AnalysisLoadTurn
         bool StatusDue;
         KmonAnalysisStage Stage = KmonAnalysisStage::None;
         uint64_t Allowance = 0, PeerLeft = 0;
+        std::optional<uint64_t> ImageCheckMs = std::nullopt;
     };
     uint64_t BeginUs = 0, EndUs = 0, Pages = 0;
     std::vector<Decision> Decisions;
@@ -2435,6 +2437,7 @@ struct AnalysisLoadTurn
             if (!decisions.empty()) { decisions += L","; }
             decisions += L"{\"at_us\":" + n(d.AtUs) + L",\"live\":" + n(d.Live) + L",\"ti\":" + n(d.Ti) +
                 L",\"events\":" + n(d.Events) + L",\"images\":" + n(d.Images) +
+                (d.ImageCheckMs ? L",\"image_check_ms\":" + n(*d.ImageCheckMs) : L"") +
                 L",\"status_due\":" + (d.StatusDue ? L"true" : L"false") + L",\"selected\":" +
                 (d.Stage == KmonAnalysisStage::None ? L"null" :
                     mcpjson::Quote(KmonAnalysisStageName(static_cast<size_t>(d.Stage)))) +
@@ -2467,7 +2470,9 @@ struct AnalysisLoadWait
         for (const auto& claim : Claims)
         {
             if (!rows.empty()) { rows += L","; }
-            rows += L"{\"hint\":" + n(claim.Hint.Mask) + L",\"checked_ms\":" + n(claim.Tick) +
+            rows += L"{\"hint\":" + n(claim.Hint.Mask) +
+                L",\"claimed_ms\":" + n(claim.Hint.ClaimedMs) +
+                L",\"held_file_hints\":" + n(claim.Hint.HeldFileHints) + L",\"checked_ms\":" + n(claim.Tick) +
                 L",\"current\":" + (claim.File || claim.Page ? L"true" : L"false");
             if (claim.Hint.Mask & KmonAnalysisIdle::Pressure)
             {
@@ -2488,7 +2493,7 @@ struct AnalysisLoadWait
             const auto reason = item.Reason == Reason::WaitForDue ? L"due" :
                 item.Reason == Reason::WaitForNotice ? L"notice" : L"end";
             const auto wake = item.Outcome == Wake::Timeout ? L"timeout" : item.Outcome == Wake::Notice ? L"notice" :
-                item.Outcome == Wake::Stop ? L"stop" : L"expired";
+                item.Outcome == Wake::Writer ? L"writer" : item.Outcome == Wake::Stop ? L"stop" : L"expired";
             if (!requests.empty()) { requests += L","; }
             requests += L"{\"reason\":" + mcpjson::Quote(reason) + L",\"wake\":" + mcpjson::Quote(wake) +
                 L",\"checks_before\":" + n(item.ClaimsBefore) + L",\"decided_ms\":" + n(item.DecidedMs) +
@@ -3070,7 +3075,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 const auto deadline = GetTickCount64() + 90000;
                 size_t wave = 1;
                 bool admitted = false, eligible = false;
-                const auto step = [&](uint64_t until)
+                const auto step = [&](uint64_t until, uint64_t imageDue)
                 {
                     uint64_t pages = 0;
                     bool ready = false, submit = false, service = false;
@@ -3167,13 +3172,15 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         auto& image = available[static_cast<size_t>(Stage::Images)];
                         require(!image.Ready(), "no-native-image-binding");
                         // Only this private input is substituted. It never opens a live source.
-                        image = {eligible ? 1ull : 0ull, eligible ? KmonAnalysisDependency::None :
+                        const bool imageReady = eligible && now >= imageDue;
+                        image = {imageReady ? 1ull : 0ull, imageReady ? KmonAnalysisDependency::None :
                             KmonAnalysisDependency::Empty, KmonImageTurnBudgetMs};
                         const bool due = now >= run.NextPipelineStatusMs;
                         turn.Decisions.push_back({ObservationPublicationNowUs(),
                             available[static_cast<size_t>(Stage::Live)].Count,
                             available[static_cast<size_t>(Stage::Ti)].Count,
                             available[static_cast<size_t>(Stage::Events)].Count - (due ? 1u : 0u), image.Count, due});
+                        if (idle) { turn.Decisions.back().ImageCheckMs = now; }
                         return available;
                     }, [&](Stage stage, uint64_t allowance)
                     {
@@ -3204,7 +3211,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     turn.EndUs = ObservationPublicationNowUs();
                     return false;
                 };
-                while (!step(UINT64_MAX))
+                while (!step(UINT64_MAX, 0))
                 {
                     if (!idle) { continue; }
                     auto& interval = waits.emplace_back();
@@ -3224,7 +3231,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     {
                         require(!interval.DeadlineMs, "multiple-idle-turns");
                         interval.DeadlineMs = end;
-                        require(!step(end), "idle-turn-after-finish");
+                        require(!step(end, interval.StartMs + 50), "idle-turn-after-finish");
                         return true;
                     }, &interval.Trace);
                     interval.ReturnMs = GetTickCount64();
@@ -3496,7 +3503,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
-        idleLoad ? L"\"schema\":\"kn.idle_load_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
+        idleLoad ? L"\"schema\":\"kn.idle_load_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :
         preparationLoad ? L"\"schema\":\"kn.preparation_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         analysisLoad ? L"\"schema\":\"kn.analysis_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         L"\"schema\":\"kn.image_drain_test.v1\",\"mode\":" + mcpjson::Quote(imageMode);

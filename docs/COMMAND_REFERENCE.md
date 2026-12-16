@@ -2131,11 +2131,19 @@ Compare `idle_timing.writer_wakeups` with [the file controls](#compare-content-s
 - `pressure_turns` counts extra turns with a current writer notice.
   `first_relief_in_turn` counts those that crossed below the threshold
   during that turn. `page_only_relief` excludes turns with a file hint.
+- On current main, `early_writer_claims` counts writer hints taken before
+  the image sweep tick. `early_writer_relief` counts those followed by
+  the first crossing in that extra turn. The removal itself can be
+  later than the sweep tick.
+- `writer_wait_parts` splits the sum of `wait_in_condition_us` across
+  waits for a notice, the sweep tick and the end of the interval.
+  Each has `before_us` up to its requested deadline and `late_us` after it.
+  See the [paired runs](VALIDATION.md#writer-wakeups-before-the-image-sweep-on-2026-12-16).
 
 To check a single wait, run the owned worker trial. The analyzer
 checks the native `writer_idle` record for a consumer already waiting
 when the writer reaches the threshold, the first removal and the
-final stop.
+final stop. This trial sets the next image sweep beyond the entire wait.
 
 ```powershell
 python tools/analyze-analysis-idle.py --exe .\x64\Release\KnLiveDbg.exe
@@ -2157,9 +2165,18 @@ if ($LASTEXITCODE -ne 0) { throw "handoff analysis failed" }
 ```
 
 The [file controls](#compare-content-submission-times) and
-[writer mode](#check-page-writer-wakeups) support this report. Keep the recordings and reports private. Version 2 of the
-idle load test adds `wait_requests` to each idle interval and reports
-`idle_timing.wait_breakdown`. Version 1 replays without the new fields.
+[writer mode](#check-page-writer-wakeups) support this report. Keep the
+recordings and reports private. Version 2 added `wait_requests` and
+`idle_timing.wait_breakdown`. The reader still accepts versions 1 and 2
+with their original timing rules.
+
+Current main writes `kn.idle_load_test.v3` and reports
+`kn.idle_load_analysis.v3`. Compare `claimed_ms` under the idle lock
+with `checked_ms` before the queue check. A writer can interrupt a
+wait for file eligibility (`writer_interrupts`). The worker retains
+`held_file_hints` until a later claim. The replay checks each
+`image_check_ms` against the surrounding scheduler samples. A writer
+wake alone cannot authorize an early image read.
 
 - `entry_delay_us` covers the time from the decision to the entry
   check. See [wait accounting](ARCHITECTURE.md#accounting-for-analysis-waits)

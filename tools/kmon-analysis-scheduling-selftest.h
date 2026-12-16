@@ -3,6 +3,7 @@
 #include "../user/KmonAnalysisIdle.h"
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 inline std::wstring AnalysisSchedulingFixturesJson()
 {
@@ -159,13 +160,16 @@ inline bool KmonAnalysisSchedulingSelfTest()
     {
         for (uint64_t due : {0ull, 10ull, 50ull, 100ull})
         {
-            for (unsigned bits = 0; bits != 8; ++bits)
+            for (unsigned bits = 0; bits != 32; ++bits)
             {
-                const bool healthy = (bits & 1) != 0, signalled = (bits & 2) != 0, stop = (bits & 4) != 0;
-                const auto decision = Idle::Decide(tick, 50, due, healthy, signalled, stop);
-                const bool opportunity = healthy && signalled && !stop && due <= tick && tick < 50;
-                check((decision == Action::Offer) == opportunity && (decision == Action::Stop) == stop &&
-                    (decision == Action::Finish) == (!stop && tick >= 50), "original due, end, fault and stop fences");
+                const unsigned mask = bits & 7;
+                const bool healthy = (bits & 8) != 0, stop = (bits & 16) != 0;
+                const auto decision = Idle::Decide(tick, 50, due, healthy, mask, stop);
+                const auto expectedAction = stop ? Action::Stop : tick >= 50 ? Action::Finish :
+                    !healthy ? Action::WaitForEnd :
+                    ((mask & Idle::Pressure) || (mask && due <= tick)) ? Action::Offer :
+                    mask && due < 50 ? Action::WaitForDue : Action::WaitForNotice;
+                check(decision == expectedAction, "writer eligibility, file due, end, fault and stop fences");
             }
         }
     }
@@ -227,9 +231,8 @@ inline bool KmonAnalysisSchedulingSelfTest()
     idle.Reset();
     idle.NotifyPageWait(20);
     idle.Window(10, 0, false, [](const Idle::Notice&) { return true; }, never);
-    idle.Window(10, UINT64_MAX, true, [](const Idle::Notice&) { return true; }, never);
-    check(!idle.Read().PageClaims && idle.Read().PageSignals == 1, "no pressure bypass of suppression or due");
-    idle.Window(1000, 0, true, [&](const Idle::Notice& notice)
+    check(!idle.Read().PageClaims && idle.Read().PageSignals == 1, "no pressure bypass of suppression");
+    idle.Window(1000, UINT64_MAX, true, [&](const Idle::Notice& notice)
     {
         check(notice.Mask == Idle::Pressure && notice.WaitCrossings == 20, "exact claimed pressure generation");
         idle.RequestStop();
@@ -239,6 +242,56 @@ inline bool KmonAnalysisSchedulingSelfTest()
     idle.Reset();
     check(!idle.Read().PageSignals && !idle.Read().Claims && !idle.Read().PageClaims &&
         !idle.Read().PageReplaced, "reset clears all pressure state");
+    idle.Notify(true);
+    idle.Notify(false);
+    idle.NotifyPageWait(21);
+    idle.Window(50, UINT64_MAX, true, [&](const Idle::Notice& notice)
+    {
+        check(notice.Mask == Idle::Pressure && notice.HeldFileHints == (Idle::Metadata | Idle::Content),
+            "early stale writer does not consume file notices");
+        return false;
+    }, never);
+    idle.Window(1000, 0, true, [&](const Idle::Notice& notice)
+    {
+        check(notice.Mask == (Idle::Metadata | Idle::Content) && !notice.HeldFileHints &&
+            !notice.WaitCrossings && !notice.RaisedUs, "both file notices retained after stale writer");
+        idle.RequestStop();
+        return true;
+    }, never);
+    snap = idle.Read();
+    check(snap.Claims == 2 && snap.Stale == 1 && snap.Cancelled == 1 && !snap.Turns,
+        "stale early claim preserves the opportunity");
+
+    // Wait until the consumer releases its mutex inside the due wait.
+    idle.Reset();
+    idle.Notify(false);
+    Idle::WaitTrace waits;
+    Idle::Notice early{};
+    const auto due = GetTickCount64() + 20000;
+    std::thread consumer([&]
+    {
+        idle.Window(30000, due, true, [&](const Idle::Notice& notice)
+        {
+            early = notice;
+            return true;
+        }, [&](uint64_t)
+        {
+            idle.RequestStop();
+            return true;
+        }, &waits);
+    });
+    while (!idle.Read().Waiting && GetTickCount64() + 10000 < due) { std::this_thread::yield(); }
+    if (idle.Read().Waiting) { idle.NotifyPageWait(22); }
+    else { idle.RequestStop(); }
+    consumer.join();
+    snap = idle.Read();
+    check(!waits.Overflow && waits.Count == 1 && waits.Samples[0].Reason == Action::WaitForDue &&
+        waits.Samples[0].Outcome == Idle::Wake::Writer && snap.Blocking.WriterInterrupts == 1 &&
+        snap.PageOnlyTurns == 1 && snap.Interrupted == 1 && early.Mask == Idle::Pressure &&
+        early.HeldFileHints == Idle::Metadata && early.WaitCrossings == 22 && early.ClaimedMs < due,
+        "arrival interrupts a real due wait before the image is eligible");
+    idle.Reset();
+    check(!idle.Read().Blocking.WriterInterrupts, "writer wake statistics reset");
     std::cout << "[analysis.scheduler] checks=" << checks << " failed=" << failures << "\n";
     return failures == 0;
 }

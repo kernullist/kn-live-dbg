@@ -7747,8 +7747,16 @@ only while the depth is still at least 384 and the counter is unchanged.
 This prevents a later refill from reviving a wait that already ended.
 The worker checks any file notices independently.
 
-All three sources share the [same extra turn](#analysis-work-during-idle-waits)
-and keep the due time, stop checks, stage order and remaining budget.
+All three sources share the [same extra turn](#analysis-work-during-idle-waits).
+A writer can interrupt a wait for the next image sweep, even when the
+sweep falls outside this interval. Before the sweep tick the worker takes
+only the writer bit. It leaves the file bits and their first notification
+time intact. A stale writer check leaves the turn available. A current
+check can spend the turn, so the file bits may survive until a later
+interval. At or after the sweep tick the worker takes all pending bits
+together. The scheduler checks image eligibility on each selection.
+Stop checks, stage order and remaining budgets still apply.
+
 A current writer notice uses `page_writer_ready` as the reason for a
 turn, including when a file is also ready. The scheduler can select
 another stage first or run out of time before a removal.
@@ -7776,11 +7784,15 @@ The private `analysis_idle_json.blocking_waits` summary in
 mutex or skips an expired request. A wait still in progress has no
 outcome yet. A live snapshot can therefore differ from the final one.
 
-- `for_notice` waits for either file queue, `for_due` holds a pending
-  notification until the next eligible tick, and `for_end` covers the
-  remaining interval after an extra turn or when extra work is disabled.
-- `timeouts`, `notices`, `stops` and `expired_at_entry` partition these
-  requests. An interrupted interval may also end outside a wait call.
+- `for_notice` waits for a new hint. If the next image sweep falls at
+  or beyond the end tick, only a writer or stop can wake this wait.
+  `for_due` waits with file work pending. `for_end` covers the remaining
+  interval after an extra turn or when extra work is disabled.
+- `kn.analysis_waits.v2` counts a writer waking a `for_due` request in
+  `writer_interrupts`. A writer waking a `for_notice` request contributes
+  to `notices`. Together with `timeouts`, `stops` and `expired_at_entry`,
+  these counts cover every finished request. Stop can also occur
+  outside a wait call.
 - `blocked_us` measures entry to return, including mutex reacquisition.
   It omits skipped calls. `return_lag_us` measures the part beyond
   the steady deadline, with zero for early returns. For a skipped call
@@ -7852,9 +7864,12 @@ The [idle-load self-test](COMMAND_REFERENCE.md#compare-notifications-under-load)
 uses the production wait and analysis rotation with two file queues,
 two ingestion queues, diagnostic events and a concurrent writer.
 Each ordinary turn polls for a new batch and may admit one. Even an
-empty turn then enters a 200 ms window. The fixture sets the earliest
-wake to 50 ms after the start of that window. A wake may service a
-pending batch, including a file transfer, and cannot admit a new one.
+empty turn then enters a 200 ms window. The fixture sets the image
+sweep tick to 50 ms after the start of that window. In the pressure
+condition the worker can wake earlier for a waiting writer. It can
+observe file readiness during the extra poll. Image selection still
+requires both a ready batch and a sweep tick already reached. No
+extra poll can admit a new batch.
 Only the next ordinary poll can observe overall completion.
 
 Both conditions submit metadata at admission, queue content after
@@ -7881,8 +7896,9 @@ final drain. Empty polls and deferred reads remain in the recording.
 
 The worker normally leaves 200 ms between the end of one discovery
 cycle and the start of the next, or 50 ms during mapper watch. When
-both ordinary boundaries return, a file result can now give the
-worker **one additional analysis turn** within that interval. Discovery
+both ordinary boundaries return, a file result or a
+[waiting page writer](#page-writer-pressure) can give the worker
+**one additional analysis turn** within that interval. Discovery
 still waits for the original interval to finish. A failure in either
 ordinary boundary suppresses the extra turn for that interval.
 
@@ -7897,7 +7913,7 @@ extra turn it remains pending for a later interval. Stop interrupts
 the wait, including the remainder after an extra turn. Session reset
 clears the notices and statistics after joining the workers.
 
-The worker observes `NextImageSweepMs` before offering work. A notice
+The worker observes `NextImageSweepMs` before taking file hints. A notice
 does not select an image. The same cursor, stage dependencies, live
 source checks and per-item validation apply. Another ready stage can
 consume the remaining time. For each selection the scheduler uses

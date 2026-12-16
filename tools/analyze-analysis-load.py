@@ -338,6 +338,22 @@ def writer_waits(trial):
                 yield u(report["first_wait_us"]), report["consumer_wait"]
 
 
+def writer_wait_parts(episodes, windows):
+    """Intersect each writer wait with the two sides of each condition deadline."""
+    parts = {reason: dict(before_us=0, late_us=0) for reason in ("notice", "due", "end")}
+    for w in windows:
+        for r in w["wait_requests"]:
+            if r["wake"] == "expired":
+                continue
+            a, d, b = (u(r[k]) for k in ("entry_us", "deadline_us", "return_us"))
+            out = parts[r["reason"]]
+            for start, record in episodes:
+                lo, hi = max(start, a), min(u(record["resumed_us"]), b)
+                out["before_us"] += max(0, min(hi, d) - lo)
+                out["late_us"] += max(0, hi - max(lo, d))
+    return parts
+
+
 def writer_wakeups(oracle, trial, mode, polls):
     """Match a pressure notice to the actual throttle crossing and extra turn."""
     check = oracle.check
@@ -382,6 +398,8 @@ def writer_wakeups(oracle, trial, mode, polls):
     check(batch + 1 == len(batches), "each diagnostic drain belongs to one turn or shutdown")
 
     claimed, active, turns, only, helped, sole = [], 0, 0, 0, 0, 0
+    split = "writer_interrupts" in trial["idle_report"].get("blocking_waits", {})
+    early_claims = early_helped = 0
     notice, checks = [], []
     prior = -1
     for window in trial["idle_windows"]:
@@ -393,6 +411,8 @@ def writer_wakeups(oracle, trial, mode, polls):
             mask = u(claim["hint"])
             if not mask & 4:
                 continue
+            early = split and u(claim["claimed_ms"]) < u(window["start_ms"]) + 50
+            early_claims += early
             row = claim["writer_check"]
             check(enabled and set(row) == {"wait_crossings", "raised_us", "checked_us", "depth", "pops",
                                            "crossings", "file_ready"} and type(row["file_ready"]) is bool,
@@ -434,15 +454,76 @@ def writer_wakeups(oracle, trial, mode, polls):
                     turns += 1
                     if removed < relief[generation] <= prefix[turn + 1]:
                         helped += 1
+                        early_helped += early
                         sole += mask == 4
     pending = len(episodes) - len(claimed) - totals["replaced"] if enabled else 0
     check(totals["claims"] == len(claimed) and totals["page_only_turns"] == only and
           pending == int(enabled and bool(waits) and prior != max(waits)) and
           (enabled or not any(totals.values())), "each writer notice claimed, replaced or pending")
-    return dict(**totals, pending=pending, current=active, stale=len(claimed) - active, pressure_turns=turns,
+    detail = {}
+    if split:
+        parts = writer_wait_parts(episodes, trial["idle_windows"])
+        check(sum(sum(row.values()) for row in parts.values()) == sum(sleeping),
+              "the six intervals partition writer waits inside the condition variable")
+        detail.update(writer_wait_parts=parts, early_writer_claims=early_claims, early_writer_relief=early_helped)
+    return dict(**totals, **detail, pending=pending, current=active, stale=len(claimed) - active, pressure_turns=turns,
                 first_relief_in_turn=helped, page_only_relief=sole, first_crossing_us=dist(first),
                 writer_wait_us=dist(blocked), wait_in_condition_us=dist(sleeping),
                 wait_to_notice_us=dist(notice), wait_to_claim_us=dist(checks))
+
+
+def split_notices(oracle, trial, polls, phases):
+    """Follow file and writer bits separately when only the writer can be claimed."""
+    check = oracle.check
+    claimed = {bit: 0 for bit, _ in phases}
+    latest = {bit: -1 for bit, _ in phases}
+    known, need_file = 0, False
+    for w in trial["idle_windows"]:
+        begin = u(w["start_us"])
+        limit = polls[u(w["after_turn"])][0] if w["deadline_ms"] is not None else u(w["return_us"])
+        for bit, times in phases:
+            if any(ready > latest[bit] and taken <= begin for ready, taken in times):
+                known |= bit
+        # Requests are ordered and bounded by the wait replay. An early
+        # pressure claim may leave both sources pending across windows.
+        checks = w["checks"]
+        for n in range(len(checks) + 1):
+            for r in w["wait_requests"]:
+                if u(r["checks_before"]) != n or r["reason"] == "end":
+                    continue
+                due = r["reason"] == "due"
+                check(not known & 4 and (due or not (known or need_file)),
+                      "cannot sleep past a latched signal")
+                at, back = u(r["decided_us"]), u(r["return_us"])
+                if due:
+                    check(any(bit & 3 and sum(a <= at for a, _ in times) > claimed[bit]
+                              for bit, times in phases), "only a file hint can start a due wait")
+                    need_file = True
+                if r["wake"] in ("writer", "notice"):
+                    writer = r["wake"] == "writer"
+                    check(any((not writer or bit == 4) and sum(a <= back for a, _ in times) > claimed[bit]
+                              and any(a <= back and b >= at for a, b in times) for bit, times in phases),
+                          "a waking notice must have a matching publication")
+                    if writer:
+                        known |= 4
+            if n == len(checks):
+                break
+            c = checks[n]
+            mask, held = u(c["hint"]), u(c["held_file_hints"])
+            seen = mask | held
+            check(seen & known == known and (not need_file or seen & 3), "no missing latched source")
+            for bit, times in phases:
+                if seen & bit:
+                    check(sum(a <= limit for a, _ in times) > claimed[bit], "held or consumed signal exists")
+                if mask & bit:
+                    latest[bit] = limit
+                    claimed[bit] += 1
+            known, need_file = held, False
+    ledger = trial["idle_report"]
+    remaining = (u(ledger["metadata_signals"]) + u(ledger["content_signals"]) - u(ledger["coalesced"])
+                 - claimed[1] - claimed[2])
+    if remaining < max(int(need_file), bool(known & 1) + bool(known & 2)):
+        raise ValueError("held file hints missing from final pending count")
 
 
 def wait_notices(oracle, trial, polls, pressure=False):
@@ -450,8 +531,22 @@ def wait_notices(oracle, trial, polls, pressure=False):
     check = oracle.check
     phases = [(bit, [(u(w[k]["ready_us"]), u(w[k]["taken_us"])) for w in trial["preparation_waves"]])
               for bit, k in ((1, "metadata"), (2, "content"))]
+    split = "writer_interrupts" in trial.get("idle_report", {}).get("blocking_waits", {})
     if pressure:
-        phases.append((4, [(start, u(r["resumed_us"])) for start, r in writer_waits(trial)]))
+        # A claimed notice has an exact posting time under the wait
+        # mutex. Replaced notices have only the writer's outer interval.
+        posted = {}
+        if split:
+            for w in trial["idle_windows"]:
+                for c in w["checks"]:
+                    if u(c["hint"]) & 4:
+                        row = c["writer_check"]
+                        tick = u(row["raised_us"])
+                        posted[u(row["wait_crossings"])] = (tick, tick)
+        phases.append((4, [posted.get(u(r["wait_crossings"]), (start, u(r["resumed_us"])))
+                           for start, r in writer_waits(trial)]))
+    if split:
+        return split_notices(oracle, trial, polls, phases)
     # Both bootstrap takes precede the first wait. Later, only infer a
     # pending bit when even the latest possible prior claim predates Ready.
     claimed = {bit: 0 for bit, _ in phases}
@@ -481,9 +576,9 @@ def wait_breakdown(oracle, trial, mode, polls):
     check = oracle.check
     ledger = trial["idle_report"]["blocking_waits"]
     signals = 0 if mode == "timer" else 8
-    if mode == "pressure":
-        signals += u(trial["idle_report"]["page_pressure"]["signals"])
-    totals = IDLE["wait_totals"](check, ledger, 0, signals)
+    writers = u(trial["idle_report"]["page_pressure"]["signals"]) if mode == "pressure" else 0
+    totals = IDLE["wait_totals"](check, ledger, 0, signals + writers, writers)
+    split = "writer_interrupts" in totals
     observed = dict.fromkeys(totals, 0)
     blocked, entry, lag, overrun, tail, other = [], [], [], [], [], []
     longest = None
@@ -495,9 +590,10 @@ def wait_breakdown(oracle, trial, mode, polls):
         begin_us, end_us = u(w["start_us"]), u(w["return_us"])
         finish = u(w["return_ms"])
         checks = [u(c["checked_ms"]) for c in w["checks"]]
+        taken = [u(c["claimed_ms"]) for c in w["checks"]] if split else checks
         extra = w["deadline_ms"] is not None
         requests = w["wait_requests"]
-        check(u(w["start_ms"]) <= start and end <= finish and (not checks or start <= checks[0]) and
+        check(u(w["start_ms"]) <= start and end <= finish and (not checks or start <= taken[0]) and
               (not extra or u(w["deadline_ms"]) == end) and isinstance(requests, list) and len(requests) <= 32,
               "fixed internal deadline and complete bounded trace")
         if extra:
@@ -516,7 +612,7 @@ def wait_breakdown(oracle, trial, mode, polls):
             decision, enter, deadline, returned = (u(request[k]) for k in
                                                    ("decided_us", "entry_us", "deadline_us", "return_us"))
             check(seen <= before <= len(checks) and tick <= now < until and now <= back <= finish and
-                  (not before or checks[before - 1] <= now) and (before == len(checks) or back <= checks[before]),
+                  (not before or checks[before - 1] <= now) and (before == len(checks) or back <= taken[before]),
                   "ordered wait decisions around actual queue checks")
             check(previous <= decision <= enter <= returned <= end_us and
                   deadline == decision + (until - now) * 1000,
@@ -531,11 +627,14 @@ def wait_breakdown(oracle, trial, mode, polls):
             if extra:
                 check((decision >= service_end and now >= service_tick) if post else returned <= polls[index][0],
                       "no blocking request overlaps the extra poll or service")
-            check(wake in ("timeout", "notice", "expired") and (wake == "expired") == (enter >= deadline) and
-                  (returned == enter if wake == "expired" else returned >= deadline if wake == "timeout"
-                   else reason == "notice" and mode != "timer"), "valid predicate or expired deadline")
+            valid = {"timeout": returned >= deadline, "expired": returned == enter,
+                     "notice": reason == "notice" and mode != "timer",
+                     "writer": split and reason == "due" and mode == "pressure"}
+            check(valid.get(wake, False) and (wake == "expired") == (enter >= deadline),
+                  "valid predicate or expired deadline")
             observed["for_" + reason] += 1
-            observed[{"timeout": "timeouts", "notice": "notices", "expired": "expired_at_entry"}[wake]] += 1
+            observed[{"timeout": "timeouts", "notice": "notices", "writer": "writer_interrupts",
+                      "expired": "expired_at_entry"}[wake]] += 1
             pending = reason == "due" or wake == "notice"
             previous, tick, seen = returned, back, before
             entry.append(enter - decision)
@@ -590,6 +689,7 @@ def idle_plan(oracle, trial, mode, polls):
     minimum_service = []
     elapsed, cadence, to_next = [], [], []
     fields = {"after_turn", "start_us", "return_us", "start_ms", "return_ms", "deadline_ms", "checks"}
+    split = "writer_interrupts" in ledger.get("blocking_waits", {})
     if "blocking_waits" in ledger:
         fields.update(("window_tick_ms", "wait_requests"))
     for wait in waits:
@@ -615,15 +715,21 @@ def idle_plan(oracle, trial, mode, polls):
         check(isinstance(checks, list) and (mode != "timer" or not checks), "timer has no file notices")
         uninterrupted += not checks
         current = False
-        last = start + 50
+        last = start if split else start + 50
         for claim in checks:
             mask, tick = u(claim["hint"]), u(claim["checked_ms"])
             claim_fields = {"hint", "checked_ms", "current"}
+            if split:
+                claim_fields.update(("claimed_ms", "held_file_hints"))
+                claimed, held = u(claim["claimed_ms"]), u(claim["held_file_hints"])
+                check(last <= claimed <= tick and claimed < u(wait["window_tick_ms"]) + 200 and
+                      (mask == 4 and held <= 3 if claimed < start + 50 else held == 0),
+                      "only the writer can be claimed early and only file hints can remain")
             if mask & 4:
                 claim_fields.add("writer_check")
             check(set(claim) == claim_fields and 1 <= mask <= (7 if mode == "pressure" else 3) and
                   type(claim["current"]) is bool and not current and last <= tick <= finish,
-                  "ordered queue checks at or after the due time, no claims after a ready result")
+                  "ordered queue checks, no claims after a ready result")
             last, current = tick, claim["current"]
             claims += 1
             stale += not current
@@ -716,6 +822,9 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
         return a, b
 
     offered, resumed, timing = {}, {}, None
+    split = idle_mode and "writer_interrupts" in t["idle_report"].get("blocking_waits", {})
+    image_due = {u(w["after_turn"]): u(w["start_ms"]) + 50 for w in t["idle_windows"]
+                 if w["deadline_ms"] is not None} if split else {}
     if idle_mode:
         polls = [(a, b) for task, a, b in ops[index:] if task == "poll"]
         offered, resumed, timing = idle_plan(oracle, t, idle_mode, polls)
@@ -759,8 +868,16 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
         for i, row in enumerate(points):
             at, depth = u(row["at_us"]), u(row["events"])
             start_ms = trace.ticks[2 * i + 1]
+            image_ready = eligible
+            if split:
+                sample = u(row["image_check_ms"])
+                oracle.check(trace.ticks[2 * i] <= sample <= start_ms and (sample >= due) == row["status_due"],
+                             "image and status readiness sampled together inside this selection")
+                image_ready = eligible and sample >= image_due.get(ordinal, 0)
+            elif "image_check_ms" in row:
+                raise ValueError("unexpected image eligibility sample")
             oracle.check(cursor <= at and u(row["live"]) == peers[LIVE] and u(row["ti"]) == peers[TI] and
-                         u(row["images"]) == int(eligible), "readiness and peer work conservation")
+                         u(row["images"]) == int(image_ready), "readiness and peer work conservation")
             choice = trace.choose(i, row)
             oracle.check(start_ms >= due if row["status_due"] else trace.ticks[2 * i] < due,
                          "status decision lies between the adjacent budget samples")
@@ -770,9 +887,9 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
             if i == 0:
                 if not idle_mode:
                     oracle.check(eligible or any(peers.values()) or depth >= 32, "observed trigger for this turn")
-                multi += bool(depth and eligible)
-                joint += bool(depth and eligible and all(peers.values()))
-            for k, n in ((LIVE, peers[LIVE]), (TI, peers[TI]), (EVENTS, depth), (IMAGES, eligible)):
+                multi += bool(depth and image_ready)
+                joint += bool(depth and image_ready and all(peers.values()))
+            for k, n in ((LIVE, peers[LIVE]), (TI, peers[TI]), (EVENTS, depth), (IMAGES, image_ready)):
                 progress[k].observe(at, n)
             cursor = at
             if choice is None:
@@ -844,7 +961,8 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
 def analyze(data):
     oracle = SCHED["Oracle"]()
     mode = data["mode"]
-    traced = data["schema"] == "kn.idle_load_test.v2"
+    split = data["schema"] == "kn.idle_load_test.v3"
+    traced = split or data["schema"] == "kn.idle_load_test.v2"
     idle = traced or data["schema"] == "kn.idle_load_test.v1"
     preparing = idle or data["schema"] == "kn.preparation_load_test.v1"
     valid = (mode in IDLE_MODES if idle else mode in LOAD_MODES if preparing else
@@ -867,7 +985,9 @@ def analyze(data):
     trial = data["runs"][1]
     if idle and ("blocking_waits" in trial["idle_report"]) != traced:
         raise ValueError("wait counters require exactly the traced idle workload")
-    if (mode == "pressure" and "page_pressure" not in trial["idle_report"]) or (
+    if traced and (trial["idle_report"]["blocking_waits"]["schema"] == "kn.analysis_waits.v2") != split:
+        raise ValueError("condition ledger must match the idle load version")
+    if ((mode == "pressure" or split) and "page_pressure" not in trial["idle_report"]) or (
             idle and not traced and "page_pressure" in trial["idle_report"]):
         raise ValueError("writer pressure requires a traced idle workload with a notice ledger")
     turns = trial["analysis_turns"]
@@ -886,7 +1006,7 @@ def analyze(data):
     if preparing:
         schema = "kn.idle_load_analysis.v1" if idle else "kn.preparation_load_analysis.v1"
         if traced:
-            schema = "kn.idle_load_analysis.v2"
+            schema = "kn.idle_load_analysis.v3" if split else "kn.idle_load_analysis.v2"
         rows = preparation(oracle, trial, mode)
         extra = {"bootstrap": rows[0], "preparation_waves": rows[1:]}
         ready_ticks = [u(w["eligible_us"]) for w in trial["preparation_waves"][1:]]

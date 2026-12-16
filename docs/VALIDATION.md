@@ -14025,6 +14025,81 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Writer wakeups before the image sweep on 2026-12-16
+
+**The page writer spent less time waiting in six of eight pairs.**
+Total wait fell from 1,307.172 ms to 1,047.766 ms. The longest wait
+rose from 143.741 ms to 261.681 ms. The final drain handled fewer events
+in total (1,630 to 1,396), but only three pairs had fewer on the new build.
+
+We ran the [pressure workload](COMMAND_REFERENCE.md#check-page-writer-wakeups)
+on one AMD64 Windows build 28000 host with x64 Release builds
+`d73537f232db` and `6e8932fac45b` (SHA-256 prefixes). The previous
+build waited for image eligibility before checking a writer hint.
+Current main can take the writer hint immediately. The fixture records
+the claim tick and the tick of each image eligibility check. We ran one
+process at a time and alternated which build went first. Each mixed run
+reopened 1,024 pages, replayed four images and removed 2,069 diagnostic
+events without drops. We used owned files and synthetic inputs, with no
+driver loaded. The results describe these builds and runs only.
+
+The table pools samples by build and uses nearest ranks. The crossing
+is the first removal from depth 384 to 383 after a wait starts. Resume
+is the writer's subsequent observation of space. Image timings exclude
+the initial read.
+
+| Interval in ms | Build | Samples | P50 | P95 | P99 | Max |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Writer wait | Previous | 24 | 31.241 | 124.613 | 143.741 | 143.741 |
+| Writer wait | Current | 27 | 27.188 | 99.963 | 261.681 | 261.681 |
+| Wait to first crossing | Previous | 24 | 23.465 | 114.714 | 142.674 | 142.674 |
+| Wait to first crossing | Current | 27 | 13.416 | 89.917 | 259.033 | 259.033 |
+| First crossing to resume | Previous | 24 | 7.745 | 15.369 | 16.054 | 16.054 |
+| First crossing to resume | Current | 27 | 9.404 | 13.772 | 14.198 | 14.198 |
+| Page return to first image read | Previous | 24 | 581.310 | 1223.188 | 1546.113 | 1546.113 |
+| Page return to first image read | Current | 24 | 445.253 | 1109.778 | 1328.646 | 1328.646 |
+| Content ready to first image read | Previous | 24 | 89.789 | 302.947 | 439.580 | 439.580 |
+| Content ready to first image read | Current | 24 | 105.213 | 307.010 | 503.856 | 503.856 |
+| Ordinary poll to next ordinary poll | Previous | 78 | 255.660 | 569.529 | 695.790 | 695.790 |
+| Ordinary poll to next ordinary poll | Current | 77 | 271.600 | 531.571 | 647.811 | 647.811 |
+
+Of 27 writer notices on the new build, one was replaced. The consumer
+took 22 notices before the sweep tick and four at or after it. Of the
+22 early checks, 19 found that the wait had already cleared. The other
+three led to an extra turn that freed space. Four notices interrupted
+a pending wait for the sweep tick. Fourteen early claims retained file
+hints. The replay verified all ten stage selections or terminal checks
+before the tick in extra turns. None offered an image. Each window
+still allowed at most one extra turn. Five extra turns ran past the
+end tick on the new build, up from two.
+
+The next table partitions the writer's time inside analysis condition
+waits. Each row splits at the deadline of the individual wait request.
+The last row includes only the remainder after the extra turn.
+
+| Worker waiting for | Previous up to deadline (ms) | Previous after (ms) | Current up to deadline (ms) | Current after (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Notice | 21.905 | 112.161 | 31.679 | 318.230 |
+| Image sweep | 334.139 | 247.546 | 35.625 | 48.916 |
+| End of interval | 140.149 | 31.548 | 34.035 | 293.214 |
+
+Overlap with the sweep wait fell from 581.685 ms to 84.541 ms.
+Across all three kinds of wait the overlap fell from 887.448 ms
+to 761.699 ms. In the longest new writer wait, 253.002 ms overlapped
+the return from a wait whose end deadline had already passed. The
+trace cannot distinguish scheduling delay from mutex reacquisition.
+The median page return to first image read fell in five pairs. The
+median time from content readiness to first read rose overall.
+
+All 16 recordings passed 2,466,813 replay checks. Separate calculations
+from the raw clocks and queue positions verified the crossing and
+resume times, condition wait intersections, budgets, image decisions
+and both tables. The reader also reproduced all 80 earlier mixed-load
+reports. In six separate [single-writer trials](COMMAND_REFERENCE.md#check-page-writer-wakeups)
+the first removal released the writer even with the sweep set beyond
+the window. These trials do not establish sustained-load limits,
+latency on a live collector or behavior on other hosts.
+
 ## Event preparation on 2026-12-16
 
 **The earlier 862.158 ms preparation interval did not recur.** The

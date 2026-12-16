@@ -136,6 +136,53 @@ def notice_controls(oracle):
     reject(oracle, verify, "delivery completed strictly after the last possible claim")
 
 
+def split_controls(oracle):
+    # The writer arrives during a file wait. Both file hints must
+    # survive the early claim and the following extra turn.
+    request = dict(checks_before="0", reason="due", wake="writer", decided_us="101", return_us="124")
+    early = dict(hint="4", held_file_hints="3")
+    later = dict(hint="3", held_file_hints="0")
+    first = dict(after_turn="1", start_us="100", return_us="180", deadline_ms="200",
+                 checks=[early], wait_requests=[request])
+    second = dict(start_us="200", return_us="400", deadline_ms=None, checks=[later], wait_requests=[])
+    trial = dict(idle_windows=[first, second],
+                 idle_report=dict(metadata_signals="1", content_signals="1", coalesced="0"))
+    sources = [(1, [(20, 40)]), (2, [(60, 80)]), (4, [(120, 153)])]
+
+    def verify():
+        M["split_notices"](oracle, trial, [(0, 0), (140, 141)], sources)
+
+    verify()
+    mutations(oracle, verify, [(early, "hint", "1"), (early, "held_file_hints", "2"),
+                              (later, "hint", "1"), (request, "return_us", "119"),
+                              (request, "reason", "notice")])
+    sources[0][1][0] = (90, 150)
+    sources[1][1][0] = (91, 156)
+    verify()
+    mutations(oracle, verify, [(early, "held_file_hints", "0"), (later, "hint", "2")])
+    trial["idle_windows"] = [first]
+    verify()
+    mutations(oracle, verify, [(trial["idle_report"], "coalesced", "1")])
+    trial["idle_report"]["blocking_waits"] = dict(writer_interrupts="1")
+    trial["preparation_waves"] = [dict(metadata=dict(ready_us="20", taken_us="40"),
+                                       content=dict(ready_us="60", taken_us="80"))]
+    trial["jobs"] = [dict(schema="kn.page_io.v1", reporting=dict(first_wait_us="120",
+                          consumer_wait=dict(wait_crossings="0", resumed_us="153")))]
+    early["writer_check"] = dict(wait_crossings="0", raised_us="121")
+
+    def posted():
+        M["wait_notices"](oracle, trial, [(0, 0), (140, 141)], True)
+
+    posted()
+    mutations(oracle, posted, [(early["writer_check"], "raised_us", "125")])
+    parts = M["writer_wait_parts"]([(10, dict(resumed_us="61")), (65, dict(resumed_us="97"))],
+        [dict(wait_requests=[dict(reason=k, entry_us=str(a), deadline_us=str(d), return_us=str(b), wake=w)
+                             for k, a, d, b, w in (("notice", 5, 20, 25, "notice"), ("due", 30, 48, 50, "writer"),
+                                                    ("end", 60, 70, 100, "timeout"), ("end", 110, 109, 110, "expired"))])])
+    oracle.check(parts == dict(notice=dict(before_us=10, late_us=5), due=dict(before_us=18, late_us=2),
+                               end=dict(before_us=6, late_us=27)), "intersections on each side of all three deadlines")
+
+
 def wait_controls(oracle):
     # Separate scheduler and publication origins, with a notice before
     # the due time, one extra turn and a late return from the remainder.
@@ -192,6 +239,22 @@ def wait_controls(oracle):
     reject(oracle, run, "condition wait overlaps an executing callback")
     end.update(decided_us="72000", entry_us="75000", deadline_us="201000", return_us="211000")
     oracle.check(run() == result, "same wait trace accepted after all malformed controls")
+
+    # A writer can also be reported when scheduler time is already past
+    # the due tick by the time the waiter reacquires the lock.
+    trial["idle_report"]["page_pressure"] = dict(signals="1")
+    report.update(schema="kn.analysis_waits.v2", writer_interrupts="1", timeouts="1")
+    due["wake"] = "writer"
+    claim = first["checks"][0]
+    claim["claimed_ms"] = "751"
+
+    def interrupt():
+        return M["wait_breakdown"](oracle, trial, "pressure", polls)
+
+    oracle.check(interrupt()["writer_interrupts"] == 1, "due interruption counted separately")
+    reject(oracle, run, "writer wake without a writer")
+    mutations(oracle, interrupt, [(due, "wake", "notice"), (notice, "wake", "writer"),
+                                  (claim, "claimed_ms", "750"), (report, "writer_interrupts", "0")])
 
 
 def pressure_controls(oracle):
@@ -361,7 +424,28 @@ def native(oracle, path):
                 mutations(oracle, lambda: M["analyze"](data), [
                     (c["writer_check"], "crossings", "5000"), (c["writer_check"], "depth", "513"),
                     (c["writer_check"], "raised_us", "0"), (c["writer_check"], "checked_us", "0")])
-    if data["schema"] == "kn.idle_load_test.v2":
+    if data["schema"] == "kn.idle_load_test.v3":
+        step = timing["wait_breakdown"]
+        parts = wake["writer_wait_parts"]
+        oracle.check(sum(sum(v.values()) for v in parts.values()) == sum(overlaps) and
+                     step["writer_interrupts"] == sum(r["wake"] == "writer" for w in waits for r in w["wait_requests"]),
+                     "writer interruption counts and complete deadline split")
+        probes = [(data, "schema", "kn.idle_load_test.v2"), (ledger["blocking_waits"], "writer_interrupts", "9999"),
+                  (turns[0]["decisions"][0], "image_check_ms", "0")]
+        for w in waits:
+            if w["checks"]:
+                c = w["checks"][0]
+                probes.extend([(c, "claimed_ms", "0"), (c, "held_file_hints", "4")])
+                break
+        for w in waits:
+            if w["deadline_ms"] is not None:
+                for d in turns[int(w["after_turn"])]["decisions"]:
+                    if int(d["image_check_ms"]) < int(w["start_ms"]) + 50:
+                        oracle.check(d["images"] == "0", "no early image selection")
+                        probes.append((d, "images", "1"))
+                        break
+        mutations(oracle, lambda: M["analyze"](data), probes)
+    if data["schema"] in ("kn.idle_load_test.v2", "kn.idle_load_test.v3"):
         step = timing["wait_breakdown"]
         rows = [r for w in waits for r in w["wait_requests"]]
         durations = [int(r["return_us"]) - int(r["entry_us"]) for r in rows if r["wake"] != "expired"]
@@ -471,6 +555,7 @@ def main():
     pressure_controls(oracle)
     wait_controls(oracle)
     notice_controls(oracle)
+    split_controls(oracle)
     replay = sum(native(oracle, path) for path in args.input)
     print(f"idle load controls={oracle.checks} replay_checks={replay} files={len(args.input)}")
 

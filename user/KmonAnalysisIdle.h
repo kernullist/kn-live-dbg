@@ -2,6 +2,7 @@
 
 #include "KmonCaptureScheduling.h"
 #include "ObservationPublicationClock.h"
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 
@@ -15,15 +16,19 @@ public:
     {
         unsigned Mask;
         uint64_t WaitCrossings, RaisedUs;
+        uint64_t ClaimedMs = 0;
+        unsigned HeldFileHints = 0;
     };
     enum class Action { Stop, Finish, Offer, WaitForDue, WaitForNotice, WaitForEnd };
 
-    static Action Decide(uint64_t now, uint64_t end, uint64_t due, bool enabled, bool pending, bool stop)
+    static Action Decide(uint64_t now, uint64_t end, uint64_t due, bool enabled, unsigned pending, bool stop)
     {
         if (stop) { return Action::Stop; }
         if (now >= end) { return Action::Finish; }
-        if (!enabled || due >= end) { return Action::WaitForEnd; }
-        if (!pending) { return Action::WaitForNotice; }
+        if (!enabled) { return Action::WaitForEnd; }
+        // The image sweep deadline only governs preparation hints.
+        if (pending & Pressure) { return Action::Offer; }
+        if (!pending || due >= end) { return Action::WaitForNotice; }
         return now >= due ? Action::Offer : Action::WaitForDue;
     }
 
@@ -36,7 +41,7 @@ public:
         const unsigned bit = content ? Content : Metadata;
         ++(content ? Counters.ContentSignals : Counters.MetadataSignals);
         if (Mask & bit) { ++Counters.Coalesced; return; }
-        if (!Mask) { First = GetTickCount64(); }
+        if (!(Mask & (Metadata | Content))) { FirstFile = GetTickCount64(); }
         Mask |= bit;
         Changed.notify_one();
     }
@@ -50,7 +55,7 @@ public:
         if (Closed) { return; }
         ++Counters.PageSignals;
         if (Mask & Pressure) { ++Counters.PageReplaced; }
-        if (!Mask) { First = GetTickCount64(); }
+        else { FirstPage = GetTickCount64(); }
         WaitCrossings = crossings;
         RaisedUs = ObservationPublicationNowUs();
         Mask |= Pressure;
@@ -68,13 +73,13 @@ public:
     void Reset()
     {
         std::lock_guard<std::mutex> lock(Mutex);
-        First = Mask = 0;
+        FirstFile = FirstPage = Mask = 0;
         WaitCrossings = RaisedUs = 0;
         Closed = false;
         Counters = {};
     }
 
-    enum class Wake { Timeout, Notice, Stop, Expired };
+    enum class Wake { Timeout, Notice, Writer, Stop, Expired };
     struct WaitSample
     {
         Action Reason;
@@ -107,7 +112,7 @@ public:
     struct WaitStats
     {
         uint64_t ForDue = 0, ForNotice = 0, ForEnd = 0;
-        uint64_t Timeouts = 0, Notices = 0, Stops = 0, Expired = 0;
+        uint64_t Timeouts = 0, Notices = 0, WriterInterrupts = 0, Stops = 0, Expired = 0;
         KmonLatencyHistogram BlockedUs, ReturnLagUs;
 
         void Add(const WaitSample& sample)
@@ -119,6 +124,7 @@ public:
             {
             case Wake::Timeout: ++Timeouts; break;
             case Wake::Notice: ++Notices; break;
+            case Wake::Writer: ++WriterInterrupts; break;
             case Wake::Stop: ++Stops; break;
             case Wake::Expired: ++Expired; break;
             }
@@ -129,10 +135,10 @@ public:
         std::wstring Json() const
         {
             const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
-            return L"{\"schema\":\"kn.analysis_waits.v1\",\"for_due\":" + n(ForDue) +
+            return L"{\"schema\":\"kn.analysis_waits.v2\",\"for_due\":" + n(ForDue) +
                 L",\"for_notice\":" + n(ForNotice) + L",\"for_end\":" + n(ForEnd) +
                 L",\"timeouts\":" + n(Timeouts) + L",\"notices\":" + n(Notices) +
-                L",\"stops\":" + n(Stops) + L",\"expired_at_entry\":" + n(Expired) +
+                L",\"writer_interrupts\":" + n(WriterInterrupts) + L",\"stops\":" + n(Stops) + L",\"expired_at_entry\":" + n(Expired) +
                 L",\"blocked_us\":" + KmonHistogramUs(BlockedUs) +
                 L",\"return_lag_us\":" + KmonHistogramUs(ReturnLagUs) + L"}";
         }
@@ -175,7 +181,7 @@ public:
         {
             const auto decidedUs = ObservationPublicationNowUs();
             const auto now = GetTickCount64();
-            const auto action = Decide(now, end, due, enabled, Mask != 0, Closed);
+            const auto action = Decide(now, end, due, enabled, Mask, Closed);
             if (action == Action::Stop || action == Action::Finish)
             {
                 ++(action == Action::Stop ? s.Interrupted : s.Completed);
@@ -184,12 +190,17 @@ public:
             }
             if (action == Action::Offer)
             {
-                const Notice hint{Mask, WaitCrossings, RaisedUs};
-                if (Mask & Pressure) { ++s.PageClaims; }
-                WaitCrossings = RaisedUs = 0;
-                Mask = 0;
+                // Take pressure immediately. Keep file hints, including their
+                // original latency, until a claim at or after the sweep time.
+                const unsigned claimed = now < due ? Pressure : Mask;
+                Mask &= ~claimed;
+                const Notice hint{claimed, WaitCrossings, RaisedUs, now, Mask};
+                const auto first = claimed == Pressure ? FirstPage : !(claimed & Pressure) ?
+                    FirstFile : (std::min)(FirstFile, FirstPage);
+                if (claimed & Pressure) { ++s.PageClaims; FirstPage = WaitCrossings = RaisedUs = 0; }
+                if (claimed & (Metadata | Content)) { FirstFile = 0; }
                 ++s.Claims;
-                s.SignalToClaim.Add(now - First);
+                s.SignalToClaim.Add(now - first);
                 waiting += now - waitingSince;
                 lock.unlock();
                 const bool current = ready(hint);
@@ -228,10 +239,14 @@ public:
             {
                 s.Waiting = true;
                 const bool signalled = Changed.wait_until(lock, deadline, [&]
-                { return Closed || (action == Action::WaitForNotice && Mask); });
+                {
+                    if (Closed || action == Action::WaitForEnd) { return Closed; }
+                    return (Mask & Pressure) || (action == Action::WaitForNotice && due < end && Mask);
+                });
                 sample.ReturnUs = ObservationPublicationNowUs();
                 s.Waiting = false;
-                sample.Outcome = !signalled ? Wake::Timeout : Closed ? Wake::Stop : Wake::Notice;
+                sample.Outcome = !signalled ? Wake::Timeout : Closed ? Wake::Stop :
+                    action == Action::WaitForDue ? Wake::Writer : Wake::Notice;
             }
             else { sample.ReturnUs = sample.EnterUs; }
             sample.ReturnMs = GetTickCount64();
@@ -268,6 +283,6 @@ private:
     std::condition_variable Changed;
     bool Closed = false;
     unsigned Mask = 0;
-    uint64_t First = 0, WaitCrossings = 0, RaisedUs = 0;
+    uint64_t FirstFile = 0, FirstPage = 0, WaitCrossings = 0, RaisedUs = 0;
     Snapshot Counters;
 };

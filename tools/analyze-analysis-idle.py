@@ -15,15 +15,19 @@ u = LOAD["unsigned"]
 dist = LOAD["distribution"]
 
 
-def wait_totals(check, row, interrupted, signals):
+def wait_totals(check, row, interrupted, signals, writers=0):
     """Check counts shared by the live aggregate and the owned replay."""
     names = ("for_due", "for_notice", "for_end", "timeouts", "notices", "stops", "expired_at_entry")
+    if row["schema"] == "kn.analysis_waits.v2":
+        names += ("writer_interrupts",)
     check(set(row) == {"schema", *names, "blocked_us", "return_lag_us"} and
-          row["schema"] == "kn.analysis_waits.v1", "complete condition wait summary")
+          row["schema"] in ("kn.analysis_waits.v1", "kn.analysis_waits.v2"), "complete condition wait summary")
     counts = {key: u(row[key]) for key in names}
     n = sum(counts[key] for key in names[:3])
+    interrupts = counts.get("writer_interrupts", 0)
     check(n == sum(counts[key] for key in names[3:]) and counts["stops"] <= interrupted and
-          counts["notices"] <= min(counts["for_notice"], signals),
+          interrupts <= min(counts["for_due"], writers) and
+          counts["notices"] <= min(counts["for_notice"], signals - interrupts),
           "each request has one outcome, notices and stops need a source")
     for name, samples in (("blocked_us", n - counts["expired_at_entry"]), ("return_lag_us", n)):
         h = row[name]
@@ -157,7 +161,10 @@ def verify(data):
               "same executable records writer notices across snapshots")
         writer_idle(check, data["writer_idle"])
     if any("blocking_waits" in row for row in snapshots):
-        check(all("blocking_waits" in row for row in snapshots), "complete wait counters across the same executable")
+        timed = snapshots + ([data["writer_idle"]["idle"]] if "writer_idle" in data else [])
+        check(all("blocking_waits" in row for row in timed) and
+              len({row["blocking_waits"]["schema"] for row in timed}) == 1,
+              "same wait schema across the executable")
         before, stopped, reset_waits, timer = (snapshots[i]["blocking_waits"] for i in (1, 2, 3, 4))
         check(u(before["notices"]) == 1 and u(before["for_end"]) == u(before["stops"]) == 0 and
               u(stopped["stops"]) == 1 and u(stopped["for_end"]) >= 1 and
