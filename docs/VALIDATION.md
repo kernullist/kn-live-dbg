@@ -14025,6 +14025,106 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Page dispatch on 2026-12-17
+
+### Where earlier pages waited
+
+Replaying the [previous paired series](#paired-pressure-on-2026-12-17)
+with the [backlog reader](BENCHMARK_CORPUS.md#explain-a-page-backlog)
+located the work ahead of page 384 in slots 5 and 6. The table covers
+enqueue to dispatch for that one page, in milliseconds. It excludes
+the page's own service.
+
+| Time inside this queue interval | Slot 5 | Slot 6 |
+| --- | ---: | ---: |
+| Earlier pages, dispatch to write start | 421.001 | 595.946 |
+| Earlier page flush calls | 866.080 | 1,362.209 |
+| Other work on earlier pages | 111.074 | 116.435 |
+| Image jobs | 315.453 | 549.928 |
+| Evidence bundles | 22.744 | 50.123 |
+| Sweep manifests | 314.317 | 590.812 |
+| Before first dispatch | 67.200 | 76.728 |
+| Between jobs | 12.662 | 40.454 |
+| Total | 2,130.531 | 3,382.635 |
+
+Neither page waited behind an earlier page's diagnostic pressure.
+In slot 30, the queue interval of page 783 included 588.506 ms of
+that pressure. Its window clipped an earlier wait. Counting the whole
+wait would overstate this page's delay.
+
+### Directory preparation
+
+The default writer calls recursive directory creation before each
+page's byte reservation. In four local controls of 384 calls each on
+an existing directory, the calls took 162.440 to 275.933 ms per block.
+Attribute checks took 7.564 to 9.115 ms. The order alternated. This
+isolated control excludes file creation, writes and flushes.
+
+An experimental build first called `GetFileAttributesW` on every
+page. It skipped recursive creation for an existing directory without
+a reparse point. It retained the old path for missing, inaccessible
+and other entries. **This change was left out of main.** Both that
+build and the final build passed the extended native page-reporting
+test. It created nested directories, saved two pages and
+retried a colliding name with different bytes. The original bytes and
+the 8,192-byte reservation survived. A file replacing the directory
+prevented a third save without charging the reservation. After removal,
+the next attempt recreated the directory and brought the total to
+12,288 bytes.
+
+### Fresh paired pressure runs
+
+The [same plan settings](BENCHMARK_CORPUS.md#compare-two-idle-load-builds)
+covered 16 fresh pairs on one Windows host. Both x64 Release builds
+used queue notifications. The baseline used the same executable as the candidate
+of the preceding series. The new candidate changed directory preparation.
+All six limits, the two executable hashes and the order were registered
+before launch. The mixed workloads used owned inputs without a driver.
+
+| Mixed trial measure | Baseline | Directory experiment |
+| --- | ---: | ---: |
+| Page preparation across 16 runs (ms) | 11,991.458 | 3,744.592 |
+| Flush calls across 16 runs (ms) | 16,744.199 | 14,540.317 |
+| Diagnostic pressure across 16 runs (ms) | 2,576.718 | 6,017.298 |
+| Pressure overlapping stop-only waits (ms) | 991.339 | 3,738.223 |
+| Pooled queue P99 (ms) | 1,665.303 | 1,631.714 |
+| Pooled read-to-close P99 (ms) | 1,670.262 | 1,633.044 |
+| Pages over 2 s from read to close | 0 / 16,384 | 3 / 16,384 |
+| Individual waits over 250 ms | 0 / 79 | 1 / 177 |
+| Runs over 250 ms of cumulative pressure | 3 / 16 | 8 / 16 |
+| Runs with over 256 diagnostics at shutdown | 1 / 16 | 2 / 16 |
+| Runs exceeding any limit | 3 / 16 | 8 / 16 |
+
+Neither build exceeded the ordinary poll or page-to-image-read
+limits. Preparation took less time in all 16 pairs. Read-to-close
+P99 fell in 11 pairs. Cumulative diagnostic pressure rose in 11.
+For both run orders, the total preparation time decreased and the
+total pressure time increased. Both builds returned complete reports
+with the verdict `exceeded`.
+
+In experimental slot 6, page 1,024 took 2,007.604 ms from read to
+close. Of 2,006.256 ms in the queue, 1,396.467 ms coincided with
+earlier pages waiting for diagnostic space. Of that time, 1,095.185 ms
+fell before the end-wait deadline and 83.606 ms fell after it. The
+other 217.676 ms lay outside recorded condition calls. The page's own
+dispatch-to-close time was 1.341 ms. Faster preparation alone did
+not keep the pipeline within the registered limits.
+
+### Verification scope
+
+A separate reader integrated the number of queued pages over each
+writer interval in both series. It checked 65,536 mixed pages in 64
+recordings, including queue boundaries, all late pages, clipped
+condition intervals and the longest page per run. The [reader tests](../tools/test-page-backlog.py)
+also covered touching and reversed intervals, overlap, missing files,
+bad pins and a change between reads. The final Release build retained
+the original directory preparation and the new file lifecycle checks.
+The experimental timings do not describe that build.
+
+These are short runs with local clock observations. They cannot
+establish that an overlapping wait caused a delay, measure storage
+durability after a restart or establish sustained-load readiness.
+
 ## Paired pressure on 2026-12-17
 
 **Both builds exceeded registered limits.** The current writer's peak

@@ -4204,6 +4204,37 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
                 L",\"io\":[" + receipts + L"],\"captures\":[" + captures + L"],\"reopened\":[" + files +
                 L"],\"summary\":" + summary + L",\"collection\":" + collection + L",\"counters\":{" + counters + L"}}");
         };
+        // Reuse, loss and replacement of the capture directory must leave
+        // exclusive file creation and the byte reservation intact.
+        {
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            const auto folder = root / L"directory-check" / L"nested";
+            const auto captures = folder / L"captures";
+            run.Options.LogDirectory = folder.wstring();
+            const auto store = [&](uint64_t id, size_t sample)
+            {
+                KernelMonitor::CapturedPage page;
+                page.Id = id;
+                page.Role = L"owned_directory";
+                page.Context.Identity = identity;
+                page.Bytes = pattern(sample);
+                page.RequestedBytes = page.Bytes.size();
+                return run.PersistCapturedPage(page).Complete;
+            };
+            require(store(1, 1) && store(2, 2) && !store(1, 3) &&
+                run.CapturedFiles.size() == 2 && run.CapturedBytes == 8192, "reuse-capture-directory");
+            {
+                std::ifstream input(run.CapturedFiles.front(), std::ios::binary);
+                const std::vector<uint8_t> actual((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+                require(input.is_open() && !input.bad() && actual == pattern(1), "collision-preserves-page");
+            }
+            require(std::filesystem::remove(run.CapturedFiles[0]) && std::filesystem::remove(run.CapturedFiles[1]) &&
+                std::filesystem::remove(captures) && Write(captures, {0x41}), "replace-capture-directory");
+            require(!store(3, 3) && run.CapturedBytes == 8192 && std::filesystem::is_regular_file(captures) &&
+                std::filesystem::remove(captures) && store(3, 3) && run.CapturedBytes == 12288 &&
+                run.CapturedFiles.size() == 3 && std::filesystem::is_directory(captures), "recreate-capture-directory");
+        }
         trial(L"draining");
         trial(L"resume_waiting");
         trial(L"stop_waiting");

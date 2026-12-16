@@ -8031,6 +8031,45 @@ toward `adjacent_waits`. Its duration is already in the total. Only
 intact pairs contribute signed differences. Exceedances still count
 for individually observed slots.
 
+### Time ahead of a queued page
+
+The [backlog reader](BENCHMARK_CORPUS.md#explain-a-page-backlog)
+replays the frozen paired series. It rechecks the digest when it
+reopens each accepted recording. It reports the same missing slots
+and the same six-limit verdict as the paired reader.
+
+Use the mixed trial's steady clock to split the interval from read
+start to successful close into three parts. The first runs through
+enqueue. The second runs from enqueue to dispatch. The third covers
+the page's own preparation, write, flush and close. Reporting for that
+page falls outside the interval.
+
+For the second part, intersect each page's queue interval with the
+serial writer's work. Earlier pages contribute dispatch to write
+start (`prepare`), the write, the gap to flush, the flush, the gap to
+close and the time from close to writer return. The last part is split
+at diagnostic pressure entry and resumption. Image reads, evidence
+bundles and sweep manifests occupy separate intervals. A manifest
+starts at its recorded start, after any interleaved job. Time before
+the first dispatch and time between jobs stay separate. Neither tells
+us whether the writer was runnable.
+
+Each intersection ends at the earlier of dispatch and the end of
+the service interval. Touching endpoints contribute zero. Compare
+`writer_work_us`, which counts each interval once, with
+`page_queue_parts_us`, which counts the overlapping duration once
+per waiting page. The latter can exceed total elapsed time.
+
+There are two ways to inspect the part spent waiting for diagnostic
+space. `writer_pressure_parts_us` counts the writer's waits once.
+`queue_pressure_parts_us` first clips each of those waits to the
+page's queue interval. Each breakdown separates the time before and
+after the consumer deadline for notice, due and end waits. End waits
+include the return to shared state. Expired entries add no condition
+time. Time outside the recorded calls stays in `outside`. These parts
+sum to the pressure term already included in the corresponding total.
+Overlap alone does not identify a wake source.
+
 ### Diagnostic events at shutdown
 
 In the [owned pressure fixture](BENCHMARK_CORPUS.md#register-mixed-load-limits)

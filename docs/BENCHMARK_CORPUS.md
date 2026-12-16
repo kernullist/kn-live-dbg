@@ -1194,6 +1194,39 @@ authenticate the machine or establish when a local plan was created.
 See [how wait time is partitioned](ARCHITECTURE.md#paired-pressure-accounting)
 and the [paired results](VALIDATION.md#paired-pressure-on-2026-12-17).
 
+## Explain a page backlog
+
+Use [the backlog reader](../tools/analyze-page-backlog.py) with a
+[frozen paired series](#compare-two-idle-load-builds). Use the same
+Python and checkout and keep the output private. The optional page
+number is one-based, from 1 through 1,024, and applies to the mixed
+trial in each observed slot.
+
+```powershell
+$raw = python -I -B tools/analyze-page-backlog.py --directory $dir --plan-sha256 $plan --snapshot-sha256 $snapshot --page 384
+if ($LASTEXITCODE -notin 0, 2 -or !$raw) { throw 'Backlog replay failed' }
+$backlog = $raw | ConvertFrom-Json
+$backlog | Select-Object complete, verdict
+$backlog.page_backlog_arms.candidate.writer_work_us
+$backlog.page_backlog_arms.candidate.late_pages
+$backlog.page_backlog_slots | Select-Object slot, side, outcome, exceeded, selected_page
+```
+
+Each observed slot includes the first page with the longest read-to-close
+time. `late_pages` selects only pages over the plan's read-to-close
+limit. `queue_over_limit` counts pages whose queue interval alone
+exceeds that same threshold. Each observed slot lists the limits
+it exceeded by name in `exceeded`. A missing slot has no measurements.
+A build without any observed slots has a null `writer_work_us` value.
+Check `complete` and `verdict` before using a partial population.
+The exit status follows the paired evaluation. A change to an accepted
+file between the two reads interrupts analysis without a report.
+
+The reader reports its own digest alongside the plan and snapshot pins.
+See [time ahead of a queued page](ARCHITECTURE.md#time-ahead-of-a-queued-page)
+for the interval definitions and [the comparison](VALIDATION.md#page-dispatch-on-2026-12-17)
+for results on owned inputs.
+
 ## Register and evaluate repeated acquisitions
 
 Register a new directory before the first Windows run. The plan fixes 1–32
