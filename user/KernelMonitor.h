@@ -422,6 +422,7 @@ private:
     bool IsCurrentReferenceWatch(HANDLE process, const ObservationIdentity& identity) const;
     void CaptureLoop();
     void CaptureWriterLoop();
+    void RunCaptureWriter(bool interleave);
     void DrainPipelineEvents(bool finalDrain = false, uint64_t budgetMs = UINT64_MAX, bool includeRegions = true);
     void DrainCapturedRegions(size_t maxCount, uint64_t budgetMs);
     void ResetPipeline();
@@ -754,7 +755,12 @@ private:
         KmonArtifactIo Io;
         KmonPublicationStamp Publication;
     };
-    KmonPublicationResult PersistImageReadSet(CapturedImageReads& reads) noexcept;
+    struct ReadyImageSweep
+    {
+        std::optional<ImageSweepManifest> Manifest;
+        KmonSweepIo Io;
+    };
+    KmonPublicationResult PersistImageReadSet(CapturedImageReads& reads, ReadyImageSweep* ready = nullptr) noexcept;
     KmonPublicationResult CloseImageReadCollection() noexcept;
     EvidenceJournalCommit JournalImageFiles(EvidenceJournalTransaction transaction,
         std::function<bool(HANDLE)> admitOutput = {}) noexcept;
@@ -768,8 +774,8 @@ private:
     std::atomic<uint64_t> ImageJournalIndexFailed{0}, ImageJournalCloseFailed{0};
     std::atomic<bool> ImageJournalClosed{false};
     void RecordImageSweepPublication(const CapturedImageReads& reads, bool rawWritten, bool recipeWritten,
-        bool referenceWritten, const std::wstring& rawHash, const std::wstring& recipeHash) noexcept;
-    void PersistImageSweepManifest(const ImageSweepManifest& manifest) noexcept;
+        bool referenceWritten, const std::wstring& rawHash, const std::wstring& recipeHash, ReadyImageSweep* ready) noexcept;
+    void PersistImageSweepManifest(const ImageSweepManifest& manifest, KmonSweepIo io = {}) noexcept;
     KmonPublicationResult CloseImageSweepManifests() noexcept;
     ImageSweepManifestStore ImageSweepManifests; // Capture writer only.
     std::atomic<uint64_t> ImageSweepManifestsWritten{0}, ImageSweepManifestsFailed{0}, ImageSweepManifestBytes{0};

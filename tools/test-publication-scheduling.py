@@ -24,6 +24,44 @@ def run_json(exe, *arguments):
     return json.loads(result.stdout)
 
 
+def sweep_picker(oracle, actions):
+    ring = deque(range(4))
+    slots = loans = 0
+    covered = set()
+    oracle.check(len(actions) == 1024, "complete sweep decision schedule")
+    for i, (mask, oldest, before, stopping, pressure, actual, observed_loans) in enumerate(actions):
+        oracle.check((mask, oldest, before, stopping, pressure) ==
+                     ((i * 13 + i // 16) % 16, i // 3 % 4, i % 3 != 0, i % 7 == 0, i % 5 == 0),
+                     "sweep decision inputs")
+        ready = [candidate for candidate in ring if mask & (1 << candidate)]
+        expected = 4
+        if ready:
+            first = ready[0]
+            elder = min(ready, key=lambda f: 1 if f == oldest else f + 10)
+            loan = slots % 4 == 3 and elder != first
+            chosen = elder if loan else first
+            if before and stopping:
+                covered.add("stop")
+            elif before and chosen in (0, 2):
+                covered.add(("barrier", chosen, loan))
+            elif before and chosen == 3 and pressure:
+                covered.add("pressure")
+            else:
+                expected = chosen
+                if before:
+                    covered.add(("pass", chosen, loan))
+                if loan:
+                    loans += 1
+                else:
+                    ring.rotate(-ring.index(first) - 1)
+                slots += 1
+        elif before:
+            covered.add("empty")
+        oracle.check((actual, observed_loans) == (expected, loans), f"sweep decision or cursor drift at {i}")
+    wanted = {("pass" if f in (1, 3) else "barrier", f, loan) for f in range(4) for loan in (True, False)}
+    oracle.check(wanted | {"stop", "pressure", "empty"} == covered, "ordinary and loan barriers and passes")
+
+
 def core(oracle, exe):
     data = run_json(exe, "--publication-scheduling-json")
     oracle.check(data["schema"] == "kn.publication_picker_test.v1", "fixture schema")
@@ -60,6 +98,7 @@ def core(oracle, exe):
                     slots += 1
                 oracle.check(family == expected and op["loans"] == loans,
                              f'{scenario["name"]}: bounded old-family loan must preserve ordinary cursor')
+    sweep_picker(oracle, data["sweep_actions"])
     cases = {row["name"]: row["report"] for row in data["collections"]}
     expected = {"complete": "complete", "partial_job": "partial", "failed": "failed", "unknown": "complete",
                 "rejected": "partial", "pending": "incomplete", "open": "incomplete", "closing": "incomplete",
@@ -439,6 +478,148 @@ def product_artifacts(oracle, data):
                          "completed jobs do not predate ledger timestamps into an open collection")
 
 
+SWEEP_CLOCKS = ("ready_us", "interleaved_start_us", "interleaved_end_us", "manifest_start_us",
+                "claim_start_us", "claim_end_us", "save_start_us", "manifest_rename_us", "save_end_us",
+                "journal_start_us", "segment_accepted_us", "journal_return_us", "manifest_end_us")
+SWEEP_STAGES = {
+    "ready_to_start": ("ready_us", "manifest_start_us"),
+    "claim_call": ("claim_start_us", "claim_end_us"),
+    "save_call": ("save_start_us", "save_end_us"),
+    "journal_to_acceptance": ("journal_start_us", "segment_accepted_us"),
+    "acceptance_to_return": ("segment_accepted_us", "journal_return_us"),
+    "manifest_service": ("manifest_start_us", "manifest_end_us"),
+    "uncommitted_service": ("manifest_start_us", "manifest_end_us"),
+}
+
+
+def sweep_stats(oracle, summary, rows, phase):
+    oracle.check(summary["schema"] == "kn.sweep_publication.v1" and
+                 summary["clock_domain"] == "collector_steady_us" and
+                 summary["percentiles"] == "log2_bucket_upper_bounds" and
+                 summary["active_since_us"] is None and summary["pending_since_us"] is None,
+                 "no pending or active manifest after join")
+    for group in ("normal", "shutdown", "collection_close"):
+        members = rows if group == phase else []
+        complete = [r for r in members if r["journal_committed"] and r["claim_written"] and not r["journal_reused"]]
+        failed = [r for r in members if not r["journal_committed"]]
+        counts = {"attempts": len(members), "invalid_timelines": 0,
+                  "interleaved_bundles": sum(r["interleaved_family"] == "evidence_bundle" for r in members),
+                  "interleaved_pages": sum(r["interleaved_family"] == "captured_page" for r in members)}
+        for key, flag in (("files", "file_published"), ("claims", "claim_written"), ("commits", "journal_committed"),
+                          ("reused", "journal_reused"), ("indexed", "journal_indexed")):
+            counts[key] = sum(r[flag] for r in members)
+        expected = {k: str(v) for k, v in counts.items()}
+        for key, (start, end) in SWEEP_STAGES.items():
+            samples = failed if key == "uncommitted_service" else complete
+            expected[key] = page_histogram([int(r[end]) - int(r[start]) for r in samples])
+        oracle.check(summary[group] == expected, f"{group} sweep counts and histograms from raw clocks")
+
+
+def sweep_wave(oracle, run, jobs, i, prior):
+    name, summary, row = run["name"], run["summary"], run["sweeps"][i]
+    blocked, conflict, closing = name == "blocked_manifest", name == "blocked_case", name == "incomplete"
+    shutdown = closing or name == "drain"
+    fixed = not name.startswith("arrivals_")
+    page_only = name.startswith("page_")
+    families = [j.get("family", "captured_page") for j in jobs]
+    expected = ["image_reads", "captured_page" if page_only or i == 1 else "evidence_bundle"]
+    if fixed and not page_only:
+        expected.append("captured_page")
+    oracle.check(families == expected if not i else sorted(families) == sorted(expected),
+                 "fixed order at startup and exact family membership on each later arrival")
+    prev = prior
+    for family, job in zip(families, jobs):
+        times = decimal_ticks(oracle, job, ("queued_us", "dispatched_us", "writer_return_us"), set())
+        oracle.check(prior <= times[0] and prev <= times[1] and job["writer_shutdown"] is shutdown and
+                     job["collection_id"] == summary["collection_id"] and job["clock_domain"] == "collector_steady_us",
+                     "same session, next wave follows observed completion, no writer overlap")
+        job_id = job["id"].removesuffix(":0") if family == "captured_page" else job["id"]
+        oracle.check(job_id.isascii() and job_id.isdigit() and not job_id.startswith("0") and
+                     (family != "captured_page" or job["id"] == job_id + ":0"), "positive job ID and page offset")
+        if family == "captured_page":
+            page_row(oracle, job, summary, bytes((0x33, 0x35)), None, False, shutdown, "published", prev)
+        else:
+            failed = conflict and family == "evidence_bundle"
+            image = family == "image_reads"
+            oracle.check(job["schema"] == "kn.artifact_io.v1" and job["timeline_valid"] is True and
+                         job["file_published"] is (not failed) and job["outcome"] == ("failed" if failed else "complete")
+                         and job["journal_committed"] is image and job["journal_indexed"] is image and
+                         job["segment_sequence"] == (str(i * 2 + 1) if image else None),
+                         "raw segment precedes manifest and an independent failure remains visible")
+        prev = times[2]
+    index = families.index("image_reads")
+    source = jobs[index]
+    oracle.check(row["sweep_id"].startswith(summary["collection_id"] + "-") and
+                 row["sweep_id"].split("-", 1)[1].isdigit(), "sweep belongs to this collection")
+    oracle.check(row["schema"] == "kn.sweep_io.v1" and row["clock_domain"] == "collector_steady_us" and
+                 row["collection_id"] == summary["collection_id"] and row["timeline_valid"] is True and
+                 row["trigger_read_set_id"] == (None if closing else source["id"]) and
+                 row["at_collection_close"] is closing and row["ready_shutdown"] is shutdown and
+                 row["writer_shutdown"] is shutdown, "trigger and phase")
+    oracle.check(all(row[k] is (not blocked) for k in ("file_published", "claim_written", "journal_committed",
+                                                      "journal_indexed")) and row["journal_reused"] is False and
+                 row["segment_sequence"] == (None if blocked else str(i * 2 + 2)), "manifest journal order")
+    missing = {"manifest_rename_us", "journal_start_us", "segment_accepted_us", "journal_return_us"} if blocked else set()
+    other = row["interleaved_family"]
+    allow = name.endswith("_interleaved") or blocked or conflict
+    if not i:
+        oracle.check(other == (expected[1] if allow else None) and
+                     max(int(j["queued_us"]) for j in jobs) <= int(source["dispatched_us"]),
+                     "first jobs queued before dispatch, with exactly the selected independent turn")
+    elif allow and index == 0 and int(jobs[1]["queued_us"]) <= int(source["dispatched_us"]):
+        oracle.check(other == families[1], "a waiting independent arrival uses its turn")
+    if other is None:
+        missing.update(("interleaved_start_us", "interleaved_end_us"))
+        oracle.check(row["interleaved_id"] is None, "no invented intervening ID")
+    else:
+        oracle.check(allow and index + 1 < len(jobs) and families[index + 1] == other, "permitted adjacent family")
+        neighbor = jobs[index + 1]
+        oracle.check(row["interleaved_id"] == neighbor["id"] and
+                     row["interleaved_start_us"] == neighbor["dispatched_us"] and
+                     row["interleaved_end_us"] == neighbor["writer_return_us"], "intervening job joins exactly")
+    decimal_ticks(oracle, row, SWEEP_CLOCKS, missing)
+    ready, start, end = (int(row[k]) for k in ("ready_us", "manifest_start_us", "manifest_end_us"))
+    if closing:
+        oracle.check(prev <= ready, "incomplete sweep taken after draining all originals")
+    else:
+        oracle.check(int(source["journal_return_us"]) <= ready <= int(source["writer_return_us"]) <= start,
+                     "terminal readiness inside source job after journal return")
+        next_index = index + (2 if other else 1)
+        if next_index < len(jobs):
+            oracle.check(end <= int(jobs[next_index]["dispatched_us"]), "manifest precedes all remaining work")
+    return max(prev, end)
+
+
+def product_sweeps(oracle, data):
+    names = ["fixed_inline", "fixed_interleaved", "arrivals_interleaved", "arrivals_inline",
+             "blocked_manifest", "blocked_case", "drain", "incomplete", "page_inline", "page_interleaved"]
+    oracle.check([r["name"] for r in data["sweep_runs"]] == names, "all sweep publication controls")
+    for run in data["sweep_runs"]:
+        name, jobs, rows, summary = run["name"], run["jobs"], run["sweeps"], run["summary"]
+        waves = 3 if name.startswith("arrivals_") else 1
+        width = 2 if waves == 3 or name.startswith("page_") else 3
+        blocked = name == "blocked_manifest"
+        oracle.check(len(jobs) == waves * width == len({j["id"] for j in jobs}) and
+                     len(rows) == waves == len({r["sweep_id"] for r in rows}) and
+                     run["replayed"] == waves - blocked and run["segments"] == 2 * waves + 1 - blocked,
+                     f"{name} exact original jobs, unique sweeps, replay and recovered closure")
+        collection = run["collection"]
+        collection_contract(oracle, collection)
+        oracle.check(collection["collection_id"] == summary["collection_id"] and int(summary["collection_id"]) > 0 and
+                     collection["final"] and collection["writer_finished"] and collection["closure_outcome"] == "complete"
+                     and collection["publication_outcome"] == ("partial" if blocked or name == "blocked_case" else "complete")
+                     and collection["admitted"] == collection["attempts"] == str(len(jobs)) and
+                     collection["sweep_publication_failures"] == ("2" if blocked else "0") and
+                     collection["complete_jobs"] == str(len(jobs) - (name == "blocked_case")) and
+                     collection["invalid_clocks"] == collection["protocol_errors"] == "0",
+                     f"{name} collection distinguishes closure from publication")
+        prior = 0
+        for i in range(waves):
+            prior = sweep_wave(oracle, run, jobs[i * width:(i + 1) * width], i, prior)
+        phase = "collection_close" if name == "incomplete" else "shutdown" if name == "drain" else "normal"
+        sweep_stats(oracle, summary, rows, phase)
+
+
 def product(oracle, exe):
     data = run_json(exe, "--self-test", "publication-scheduler")
     oracle.check(data["schema"] == "kn.publication_writer_test.v1" and data["passed"] and not data["driver_loaded"],
@@ -479,6 +660,7 @@ def product(oracle, exe):
     product_collection(oracle, data)
     product_pages(oracle, data)
     product_artifacts(oracle, data)
+    product_sweeps(oracle, data)
     invalid = subprocess.run([str(exe), "--self-test", "publication-scheduler", "extra"],
                              capture_output=True, text=True, encoding="utf-8", timeout=30)
     oracle.check(invalid.returncode == 2 and not invalid.stdout.strip() and "usage:" in invalid.stderr, "strict CLI grammar")

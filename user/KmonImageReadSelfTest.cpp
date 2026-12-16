@@ -88,6 +88,21 @@ namespace
         std::copy(disk.begin() + 0x400, disk.end(), memory->begin() + 0x1000);
         return disk;
     }
+    std::vector<uint8_t> TwoPageFixture(const std::vector<uint8_t>& disk, std::vector<uint8_t>& memory)
+    {
+        auto twoDisk = disk;
+        twoDisk.resize(0x2400, 0x90);
+        uint32_t size = 0x3000;
+        std::memcpy(twoDisk.data() + 0x80 + offsetof(IMAGE_NT_HEADERS64, OptionalHeader.SizeOfImage), &size, sizeof(size));
+        size = 0x2000;
+        const size_t section = 0x80 + sizeof(IMAGE_NT_HEADERS64);
+        std::memcpy(twoDisk.data() + section + offsetof(IMAGE_SECTION_HEADER, Misc.VirtualSize), &size, sizeof(size));
+        std::memcpy(twoDisk.data() + section + offsetof(IMAGE_SECTION_HEADER, SizeOfRawData), &size, sizeof(size));
+        memory.assign(0x3000, 0);
+        std::copy(twoDisk.begin(), twoDisk.begin() + 0x400, memory.begin());
+        std::copy(twoDisk.begin() + 0x400, twoDisk.end(), memory.begin() + 0x1000);
+        return twoDisk;
+    }
     bool Write(const std::filesystem::path& path, const std::vector<uint8_t>& bytes)
     {
         std::ofstream output(path, std::ios::binary);
@@ -458,19 +473,9 @@ bool KmonImageReadIntegrationSelfTest()
         {
             // Two actual KMON scheduling turns share one sweep, without a
             // second acquisition after either original comparison.
-            auto twoDisk = disk;
-            twoDisk.resize(0x2400, 0x90);
-            uint32_t size = 0x3000;
-            std::memcpy(twoDisk.data() + 0x80 + offsetof(IMAGE_NT_HEADERS64, OptionalHeader.SizeOfImage), &size, sizeof(size));
-            size = 0x2000;
-            const size_t section = 0x80 + sizeof(IMAGE_NT_HEADERS64);
-            std::memcpy(twoDisk.data() + section + offsetof(IMAGE_SECTION_HEADER, Misc.VirtualSize), &size, sizeof(size));
-            std::memcpy(twoDisk.data() + section + offsetof(IMAGE_SECTION_HEADER, SizeOfRawData), &size, sizeof(size));
+            auto twoDisk = TwoPageFixture(disk, secondary.Bytes);
             const auto twoPath = root / L"two-pages.exe";
             check(Write(twoPath, twoDisk), "multi-slice-owned-reference");
-            secondary.Bytes.assign(0x3000, 0);
-            std::copy(twoDisk.begin(), twoDisk.begin() + 0x400, secondary.Bytes.begin());
-            std::copy(twoDisk.begin() + 0x400, twoDisk.end(), secondary.Bytes.begin() + 0x1000);
             secondary.PageReads = 0;
             const auto multipleOwner = std::make_unique<KernelMonitor>();
             auto& multiple = *multipleOwner;
@@ -1362,7 +1367,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
     std::wstring closedWithFailure = L"null", noFilesCollection = L"null";
     std::wstring auxiliaryCollection = L"null";
     bool recoveredClosed = false;
-    std::wstring artifactRuns, openArtifacts = L"null";
+    std::wstring artifactRuns, sweepRuns, openArtifacts = L"null";
     try
     {
         const auto owner = std::make_unique<KernelMonitor>();
@@ -1817,6 +1822,186 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
             controls.EvidenceWritten.load() == 1 && controls.EvidenceFailed.load() == 1 &&
             controls.ImageJournalReadsCommitted.load() == 3 && controls.ImageJournalClosed.load(),
             "create-new-conflict-preserves-prior-case-and-image-journal");
+        // Same producer, picker and writer in both schedules. In the repeated
+        // case release the next pair only after observing the prior pair and
+        // its manifest. Only the bound on intervening work changes.
+        const auto sweepTrial = [&](const std::wstring& name, bool interleave, size_t waves)
+        {
+            auto trialOwner = std::make_unique<KernelMonitor>();
+            auto& trial = *trialOwner;
+            const auto location = root / (L"sweep-" + name);
+            std::filesystem::create_directories(location);
+            trial.Options.LogDirectory = location.wstring();
+            const auto cid = std::to_wstring(trial.EvidenceCollectionEpoch.load());
+            const auto sourcePath = root / (name + L".exe");
+            const bool incomplete = name == L"incomplete";
+            const bool drain = incomplete || name == L"drain";
+            const bool blocked = name == L"blocked_manifest";
+            const bool conflict = name == L"blocked_case";
+            const bool pageOnly = name == L"page_inline" || name == L"page_interleaved";
+            Source trialSource(L"synthetic:sweep-test");
+            const auto fileBytes = incomplete ? TwoPageFixture(disk, trialSource.Bytes) : Fixture(&trialSource.Bytes);
+            if (!Write(sourcePath, fileBytes)) { throw std::runtime_error("sweep fixture"); }
+            const auto stop = [&]
+            {
+                trial.WriterStopping.store(true);
+                if (trial.CaptureWriter.joinable()) { trial.CaptureWriter.join(); }
+            };
+            size_t bundles = 0, pagesQueued = 0;
+            try
+            {
+                for (size_t wave = 0; wave < waves; ++wave)
+                {
+                    auto subject = synthetic;
+                    subject.CreateTime += wave;
+                    auto route = routing;
+                    route.Primary = &trialSource;
+                    route.TargetId = L"synthetic:42:" + std::to_wstring(subject.CreateTime);
+                    route.AddressSpaceId = route.TargetId + L":user";
+                    const auto verdict = KmonImageTestAccess::Scan(trial, sourcePath.wstring(), Base, subject, {}, 1, &route);
+                    check(verdict == (incomplete ? CodeOwnership::OwnedUnverified : CodeOwnership::OwnedVerified) &&
+                        trial.ImageReadsQueued.load() == wave + 1, "sweep-real-read-admission");
+                    if (blocked)
+                    {
+                        trial.CapturedImageReadSets.Inspect([&](const auto& input)
+                        {
+                            if (input.Sweep) { std::filesystem::create_directories(location / L"image-sweeps" /
+                                (L"sweep-" + input.Sweep->Sweep.SweepId + L".knsweep")); }
+                        });
+                    }
+                    if (!pageOnly && wave != 1)
+                    {
+                        const auto caseId = trial.QueueEvidenceBundle(bundle);
+                        if (!caseId) { throw std::runtime_error("case admission"); }
+                        ++bundles;
+                        if (conflict)
+                        {
+                            std::filesystem::create_directories(location / L"cases");
+                            check(Write(location / L"cases" / (L"case-" + cid + L"-" + std::to_wstring(caseId) + L".kncase"),
+                                {0x51}), "occupy-only-independent-case");
+                        }
+                    }
+                    if (wave == 1 || waves == 1)
+                    {
+                        if (!trial.QueueCapturedBytes(L"owned_sweep_page", Base, context, {0x33, 0x35}))
+                        { throw std::runtime_error("page admission"); }
+                        ++pagesQueued;
+                    }
+                    if (drain)
+                    {
+                        trial.WriterStopping.store(true);
+                        trial.CaptureWriterLoop();
+                        break;
+                    }
+                    if (!wave)
+                    {
+                        trial.CaptureWriter = std::thread([&]
+                        {
+                            if (interleave) { trial.CaptureWriterLoop(); }
+                            else { trial.RunCaptureWriter(false); }
+                        });
+                    }
+                    const auto until = GetTickCount64() + 20000;
+                    const auto completed = [&]
+                    {
+                        return trial.PublicationTimings.Snapshot(KmonPublicationFamily::Image).Attempts == wave + 1 &&
+                            trial.PublicationTimings.Snapshot(KmonPublicationFamily::Evidence).Attempts == bundles &&
+                            trial.PublicationTimings.Snapshot(KmonPublicationFamily::Page).Attempts == pagesQueued &&
+                            trial.ImageJournalSweepsCommitted.load() + trial.ImageJournalSweepsFailed.load() == wave + 1 &&
+                            !trial.PublicationTimings.SweepPending();
+                    };
+                    while (!completed() && GetTickCount64() < until) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+                    if (!completed()) { throw std::runtime_error("sweep completion not observed"); }
+                }
+                stop();
+            }
+            catch (...) { stop(); throw; }
+            check(trial.CaptureWriterDone.load() && trial.PublicationDrainComplete() &&
+                trial.ImageSweepManifestPending.load() == 0 && trial.ImageRetention.ReferenceHeld() == 0 &&
+                trial.ImageJournalReadsCommitted.load() == waves && trial.ImageJournalSweepsCommitted.load() == (blocked ? 0 : waves) &&
+                trial.ImageJournalSweepsFailed.load() == (blocked ? 1 : 0) &&
+                trial.EvidenceWritten.load() == bundles - (conflict ? 1 : 0) && trial.CapturedFiles.size() == pagesQueued,
+                "all-original-and-intervening-work-accounted-after-join");
+            check(DeleteFileW(sourcePath.c_str()) != FALSE, "release-original-before-sweep-replay");
+            trialSource.Bytes.clear();
+            trial.DrainPipelineEvents(true);
+            const auto recoveredJournal = RecoverEvidenceJournal((location / L"collections" / cid).wstring(), false);
+            check(recoveredJournal.Closed && recoveredJournal.CommittedSegments == waves * 2 + (blocked ? 0 : 1) &&
+                recoveredJournal.SweepPaths.size() == (blocked ? 0 : waves), "recover-verified-manifest-dependencies-before-closure");
+            std::wstring sweeps, jobs, stats = L"null", state = L"null";
+            size_t receiptsSeen = 0, manifestsSeen = 0, replayed = 0;
+            const auto append = [](std::wstring& list, const std::wstring& row)
+            { if (!list.empty()) { list += L","; } list += row; };
+            for (const auto& event : trial.Ring)
+            {
+                const auto& fields = event.Evidence;
+                if (fields.count(L"sweep_publication_json")) { stats = fields.at(L"sweep_publication_json"); }
+                if (fields.count(L"collection_timing_json")) { state = fields.at(L"collection_timing_json"); }
+                for (const auto key : {L"artifact_io_json", L"page_io_json"})
+                {
+                    if (fields.count(key)) { ++receiptsSeen; append(jobs, fields.at(key)); }
+                }
+                if (event.Kind == L"coverage.evidence_bundle")
+                {
+                    const auto path = location / L"cases" / (L"case-" + cid + L"-" + fields.at(L"evidence_id") + L".kncase");
+                    if (conflict)
+                    {
+                        std::ifstream prior(path, std::ios::binary);
+                        check(prior.get() == 0x51 && prior.get() == std::char_traits<char>::eof() &&
+                            fields.at(L"evidence_path").empty(), "intervening-failure-preserves-prior-file");
+                    }
+                    else
+                    {
+                        EvidenceBundle parsed;
+                        check(LoadEvidenceBundle(path.wstring(), &parsed, nullptr) && parsed.CollectionId == cid &&
+                            parsed.Spans.size() == 2 && parsed.Spans[0].Bytes == head && parsed.Spans[1].Bytes == slot,
+                            "reopened-intervening-bundle");
+                    }
+                }
+                if (!fields.count(L"sweep_io_json")) { continue; }
+                ++manifestsSeen;
+                const auto& row = fields.at(L"sweep_io_json");
+                append(sweeps, row);
+                check(Text(row, L"sweep_id") == fields.at(L"image_sweep_id") && Raw(row, L"timeline_valid") == L"true" &&
+                    fields.at(L"collection_commit") == (blocked ? L"failed" : L"committed") &&
+                    fields.at(L"terminal_observed") == (incomplete ? L"false" : L"true"), "sweep-clock-and-terminal-state");
+                const auto path = location / L"image-sweeps" / (L"sweep-" + fields.at(L"image_sweep_id") + L".knsweep");
+                if (blocked)
+                {
+                    check(fields.at(L"manifest_path").empty() && std::filesystem::is_directory(path),
+                        "failed-manifest-preserves-collision-and-reports-no-path");
+                    continue;
+                }
+                const auto replay = ReplayImageRecipe(path.wstring(), false, nullptr);
+                const bool match = replay.Status == L"replayed" &&
+                    Raw(replay.Proof, L"whole_sweep_complete") == (incomplete ? L"false" : L"true") &&
+                    Text(replay.Proof, L"compared_bytes") == L"4096" &&
+                    Text(replay.Proof, L"unobserved_bytes") == (incomplete ? L"4096" : L"0");
+                check(match, "matching-sweep-or-explicit-tail-after-original-removal");
+                if (match) { ++replayed; }
+            }
+            for (const auto& path : trial.CapturedFiles)
+            {
+                std::ifstream input(path, std::ios::binary);
+                check(input.get() == 0x33 && input.get() == 0x35 && input.get() == std::char_traits<char>::eof(),
+                    "reopen-interleaved-page");
+            }
+            check(receiptsSeen == waves + bundles + pagesQueued && manifestsSeen == waves && trial.CollectionLost.load() == 0 &&
+                stats != L"null" && state != L"null", "sweep-denominators-and-summary-after-drain");
+            append(sweepRuns, L"{\"name\":" + mcpjson::Quote(name) + L",\"jobs\":[" + jobs + L"],\"sweeps\":[" + sweeps +
+                L"],\"summary\":" + stats + L",\"collection\":" + state + L",\"segments\":" +
+                std::to_wstring(recoveredJournal.CommittedSegments) + L",\"replayed\":" + std::to_wstring(replayed) + L"}");
+        };
+        sweepTrial(L"fixed_inline", false, 1);
+        sweepTrial(L"fixed_interleaved", true, 1);
+        sweepTrial(L"arrivals_interleaved", true, 3);
+        sweepTrial(L"arrivals_inline", false, 3);
+        sweepTrial(L"blocked_manifest", true, 1);
+        sweepTrial(L"blocked_case", true, 1);
+        sweepTrial(L"drain", true, 1);
+        sweepTrial(L"incomplete", true, 1);
+        sweepTrial(L"page_inline", false, 1);
+        sweepTrial(L"page_interleaved", true, 1);
     }
     catch (const std::exception&) { check(false, "owned-publication-fixture-exception"); }
     std::error_code ec;
@@ -1831,6 +2016,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
             L",\"normal\":" + normal + L",\"shutdown\":" + stopped + L",\"receipts\":[" + receipts + L"],\"collection\":" + collection +
             L",\"open_collection\":" + openCollection + L",\"failed_collection\":" + failedCollection + L",\"empty_collection\":" + emptyCollection +
             L",\"closed_with_failure\":" + closedWithFailure + L",\"no_files_collection\":" + noFilesCollection +
+            L",\"sweep_runs\":[" + sweepRuns + L"]" +
             L",\"artifact_runs\":[" + artifactRuns + L"],\"open_artifacts\":" + openArtifacts +
             L",\"initial_pages\":" + initialPages + L",\"initial_io\":[" + initialIo + L"],\"page_runs\":[" + pageRuns + L"]" +
             L",\"auxiliary_collection\":" + auxiliaryCollection +

@@ -1626,6 +1626,15 @@ before closing the collection. Compare `artifact_io_json` receipts with
 `artifact_publication_json` using the
 [artifact timing rules](ARCHITECTURE.md#evidence-and-image-publication-timing).
 
+In the same test, `sweep_runs` compares inline and interleaved manifest
+publication with two fixed queues and three successive pairs. One queue
+has an image, a bundle and a page. The other omits the bundle. Inspect the
+actual job order, `sweeps` and the post-join `summary` together. The test
+also closes an incomplete sweep and exercises shutdown and collisions on
+both the independent file and the manifest. It reopens the journal and
+replays the available sweeps after removing the original fixture. See
+[image sweep publication turns](ARCHITECTURE.md#image-sweep-publication-turns).
+
 `KnLiveDbg.exe --self-test layout-scheduler` checks an owned native layout sweep
 and mapping qualification, including a guard page, stale identity, original
 expiry, a fresh observation retained for retry, and shutdown separation. Its

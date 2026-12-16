@@ -14025,7 +14025,143 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Image sweep publication turns on 2026-12-16
+
+**Median bundle wait fell from 183.2 to 123.5 ms in the three-job
+queue. Median wait for the following page rose from 192.7 to 234.7 ms.**
+When the bundle went first, the page behind it still had to wait for
+the manifest. The schedule gives no deadline for either queue or for
+collection close.
+
+On one AMD64 host running Windows build 28000, 16 consecutive runs of
+`KnLiveDbg.exe --self-test publication-scheduler` used x64 Release
+(executable SHA-256 prefix `2ec83620392d`). The test used owned
+scratch files, a synthetic image reader and retained inputs for the
+bundle and page. It loaded no driver. The same capture writer and
+picker ran both schedules. The inline control published the manifest
+immediately after the image job. The product schedule could serve
+[one independent job](ARCHITECTURE.md#image-sweep-publication-turns)
+first. Both schedules ended the original image job before the manifest
+started. The earlier image measurements below used a different endpoint.
+
+Each cell gives nearest-rank P50 / P95 / P99 / maximum from individual
+intervals, in microseconds unless marked **ms**. With 16 observations
+P95 and P99 equal the maximum. These are raw samples. The live summary
+reports bucket upper bounds. Queue wait ends at dispatch. The last job
+or manifest ends at the later of writer return and manifest service end.
+The two millisecond rows use the collection clock independently.
+Close starts at sweep flush. Time from first enqueue to writer end
+includes producer gaps and shutdown. Producer preparation before the
+first enqueue and post-join recovery are outside that interval.
+
+### Three jobs ready before writer start
+
+Each schedule ran 16 times with an image, a bundle and a page already
+queued. The original dispatch order stayed image, bundle, page. The
+manifest ran before the bundle in the inline control and between the
+bundle and page in the product schedule. Bundles waited less in 14 of the 16 pairs. The page waited
+less in five. Claim construction accounted for 71.2% of total inline
+manifest service and 68.3% of interleaved service. During the longest
+interleaved page wait (789,963 µs), claim construction took 402,840 µs
+and the file save took 167,077 µs. The measurements identify the calls
+in progress and cannot establish why these calls took longer.
+
+| Interval | Inline | Interleaved |
+| --- | --- | --- |
+| Image queue wait | 457 / 9,461 / 9,461 / 9,461 | 303 / 5,880 / 5,880 / 5,880 |
+| Bundle queue wait | 183,179 / 351,611 / 351,611 / 351,611 | 123,499 / 217,163 / 217,163 / 217,163 |
+| Page queue wait | 192,684 / 356,273 / 356,273 / 356,273 | 234,729 / 789,963 / 789,963 / 789,963 |
+| Manifest ready to start | 36 / 214 / 214 / 214 | 5,919 / 80,841 / 80,841 / 80,841 |
+| Claim construction | 57,491 / 136,254 / 136,254 / 136,254 | 66,981 / 402,840 / 402,840 / 402,840 |
+| Manifest file save | 1,905 / 5,557 / 5,557 / 5,557 | 1,931 / 167,077 / 167,077 / 167,077 |
+| Journal call to acceptance | 14,168 / 26,199 / 26,199 / 26,199 | 15,132 / 61,778 / 61,778 / 61,778 |
+| Acceptance to journal return | 6,453 / 14,753 / 14,753 / 14,753 | 6,941 / 24,305 / 24,305 / 24,305 |
+| Manifest service | 83,828 / 171,513 / 171,513 / 171,513 | 90,107 / 594,500 / 594,500 / 594,500 |
+| First enqueue to last job or manifest | 198,330 / 369,592 / 369,592 / 369,592 | 236,507 / 791,823 / 791,823 / 791,823 |
+| Collection close (ms) | 31 / 78 / 78 / 78 | 31 / 109 / 109 / 109 |
+| First enqueue to writer end (ms) | 250 / 453 / 453 / 453 | 297 / 844 / 844 / 844 |
+
+### Image and page ready before writer start
+
+Omitting the bundle forced the page to be the next selection in all
+16 pairs. The receipt had to match its page ID, offset and both times.
+The test reopened the page and compared its bytes. Page wait was
+shorter in all 16 interleaved runs. The median of the paired reductions
+was 89,577 µs.
+
+| Interval | Inline | Interleaved |
+| --- | --- | --- |
+| Page queue wait | 204,681 / 364,368 / 364,368 / 364,368 | 110,084 / 241,049 / 241,049 / 241,049 |
+| Manifest ready to start | 39 / 73 / 73 / 73 | 1,788 / 5,498 / 5,498 / 5,498 |
+| First enqueue to last job or manifest | 206,689 / 366,653 / 366,653 / 366,653 | 194,296 / 351,089 / 351,089 / 351,089 |
+| Collection close (ms) | 31 / 47 / 47 / 47 | 32 / 109 / 109 / 109 |
+| First enqueue to writer end (ms) | 265 / 422 / 422 / 422 | 250 / 406 / 406 / 406 |
+
+### Three successive pairs
+
+The first pair was ready at startup. The producer waited for both jobs
+and the corresponding manifest to finish before preparing the next
+pair. It used a bundle, a page and then another bundle alongside the
+three images. Each schedule has 48 images and manifests, 32 bundles,
+16 pages and 16 collections. In all 16 interleaved runs only the first
+bundle moved ahead of its manifest. On both schedules the page and the
+second bundle were each dispatched before their corresponding images.
+Median time from first enqueue to writer end was similar. The maximum
+was 2,672 ms with interleaving and 1,672 ms inline.
+
+| Interval | Inline | Interleaved |
+| --- | --- | --- |
+| Image queue wait | 11,265 / 27,153 / 34,524 / 34,524 | 15,964 / 27,163 / 197,080 / 197,080 |
+| Bundle queue wait | 22,230 / 277,357 / 427,115 / 427,115 | 21,404 / 171,751 / 232,001 / 232,001 |
+| Page queue wait | 10,138 / 14,984 / 14,984 / 14,984 | 13,932 / 106,638 / 106,638 / 106,638 |
+| Manifest ready to start | 45 / 77 / 104 / 104 | 46 / 14,443 / 42,373 / 42,373 |
+| First enqueue to last job or manifest | 689,668 / 1,612,512 / 1,612,512 / 1,612,512 | 679,948 / 2,566,597 / 2,566,597 / 2,566,597 |
+| Collection close (ms) | 31 / 47 / 47 / 47 | 31 / 78 / 78 / 78 |
+| First enqueue to writer end (ms) | 750 / 1,672 / 1,672 / 1,672 | 735 / 2,672 / 2,672 / 2,672 |
+
+The two fixed tests ran inline first. The repeated case ran the
+interleaved schedule first. These ordered comparisons cannot isolate
+cache effects, background work or differences in input preparation.
+The three waves do not establish sustained overload behavior.
+
+### Recovery and negative controls
+
+Each execution also covered four cases. An existing directory at the
+manifest path prevented the save. Recovery found the raw transaction
+and closure, with no sweep to replay. An existing case file kept its
+original byte. Its failed bundle still returned before a successful
+manifest transaction. Both collections reported partial publication.
+Stop before dispatch prevented interleaving. Closing a two-page sweep
+after the first page preserved 4,096 compared bytes and 4,096 unobserved
+bytes. A complete storage outcome can still contain an incomplete scan.
+
+Across 160 collections the reader recovered 592 segments including
+closure. It replayed 208 manifests after removal of the original fixture.
+The blocked manifest supplied the remaining 16 attempts. No other
+journal transaction passed a held manifest. The test checked pending
+work, held references, loss and fixture cleanup after join.
+
+The native writer reported 335 checks per execution. The core scheduler
+reported 558. The [independent checker](../tools/test-publication-scheduling.py)
+passed 6,316 checks including 1,024 ordinary and pre-manifest decisions.
+It reproduced rotation and loan counts across shutdown, page pressure,
+empty queues and journal barriers. It also recomputed the three summary
+groups and their histograms from the receipts. Separate challenges
+rejected 32 altered reports and four altered scheduling decisions.
+The public-content checks rejected the 24 receipts and summaries from
+one run with and without schemas. All 148 public-content tests passed.
+
+This checkpoint covers local publication and recovery after orderly
+closure. A stop during independent work was modeled in the timing test.
+The runs did not force a live stop during that file operation, a crash
+or media loss. Native driver behavior, other hosts and sustained
+overlapping reads and writes remain open.
+
 ## Evidence and image publication on 2026-12-16
+
+These measurements used the earlier writer at `2dfcddb`, which published
+the manifest inside the image job. For the current scheduling boundary,
+see [image sweep publication turns](#image-sweep-publication-turns-on-2026-12-16).
 
 **Image work occupied 98.0% of the time that bundles waited for the
 writer** in this fixed workload. In each of 32 runs the bundle was

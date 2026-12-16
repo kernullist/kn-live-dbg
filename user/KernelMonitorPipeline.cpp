@@ -1142,7 +1142,7 @@ uint64_t KernelMonitor::QueueImageReadSet(const ObservationRoutedReadSet& reads,
     catch (...) { ImageReadsDropped.fetch_add(1); return 0; }
 }
 
-KmonPublicationResult KernelMonitor::PersistImageReadSet(CapturedImageReads& reads) noexcept
+KmonPublicationResult KernelMonitor::PersistImageReadSet(CapturedImageReads& reads, ReadyImageSweep* readySweep) noexcept
 {
     KmonPublicationResult result;
     bool written = false;
@@ -1298,7 +1298,7 @@ KmonPublicationResult KernelMonitor::PersistImageReadSet(CapturedImageReads& rea
         (!reads.HasReference || referenceWritten) && (!reads.HasSliceInputs || sliceWritten) &&
         (reads.Retention && (!reads.Retention->HasDifference() || (referenceWritten && sliceWritten)));
     if (reads.Retention) { reads.Retention->Finish(result.Complete); }
-    RecordImageSweepPublication(reads, written, sliceWritten, referenceWritten, rawHash, recipeHash);
+    RecordImageSweepPublication(reads, written, sliceWritten, referenceWritten, rawHash, recipeHash, readySweep);
     return result;
 }
 
@@ -1353,11 +1353,31 @@ EvidenceJournalCommit KernelMonitor::JournalImageFiles(EvidenceJournalTransactio
     return result;
 }
 
-void KernelMonitor::PersistImageSweepManifest(const ImageSweepManifest& manifest) noexcept
+void KernelMonitor::PersistImageSweepManifest(const ImageSweepManifest& manifest, KmonSweepIo io) noexcept
 {
     bool written = false;
     bool claimWritten = false;
     EvidenceJournalCommit commit;
+    if (!io.Ready)
+    {
+        io.Ready = ObservationPublicationNowUs();
+        io.ReadyShutdown = io.AtClose || WriterStopping.load() || StopRequested.load();
+        PublicationTimings.ReadySweep(*io.Ready);
+    }
+    io.Shutdown = io.AtClose || WriterStopping.load() || StopRequested.load();
+    io.Started = ObservationPublicationNowUs();
+    PublicationTimings.BeginSweep(*io.Started);
+    const auto finish = [&]
+    {
+        io.Finished = ObservationPublicationNowUs();
+        io.Written = written;
+        io.ClaimWritten = claimWritten;
+        io.Accepted = commit.AcceptedUs;
+        io.Committed = commit.Committed;
+        io.Indexed = commit.Indexed;
+        io.Reused = commit.AlreadyCommitted;
+        if (commit.Committed) { io.Sequence = commit.Sequence; }
+    };
     try
     {
         std::wstring directory;
@@ -1378,8 +1398,10 @@ void KernelMonitor::PersistImageSweepManifest(const ImageSweepManifest& manifest
         if (admitted && !ec && !legacyJson.empty() && used <= 128ull * 1024 * 1024 &&
             mcpjson::WideToUtf8(legacyJson).size() <= 128ull * 1024 * 1024 - used)
         {
+            io.ClaimStart = ObservationPublicationNowUs();
             const auto claim = CaptureImageSweepClaimPublicationJson(legacyJson,
                 std::filesystem::path(directory.empty() ? L"." : directory).wstring(), &claimFailure);
+            io.ClaimEnd = ObservationPublicationNowUs();
             if (!claim.empty())
             {
                 if (used <= 128ull * 1024 * 1024 && mcpjson::WideToUtf8(claim).size() <= 128ull * 1024 * 1024 - used)
@@ -1390,7 +1412,11 @@ void KernelMonitor::PersistImageSweepManifest(const ImageSweepManifest& manifest
         const auto bytes = mcpjson::WideToUtf8(json).size();
         if (admitted && !ec && !json.empty() && used <= 128ull * 1024 * 1024 && bytes <= 128ull * 1024 * 1024 - used)
         {
-            written = SaveObservationJson(path.wstring(), json, &failure);
+            ObservationFilePublication file;
+            io.SaveStart = ObservationPublicationNowUs();
+            written = SaveObservationJson(path.wstring(), json, &failure, {}, &file);
+            io.SaveEnd = ObservationPublicationNowUs();
+            io.Renamed = file.RenamedUs;
             claimWritten = written && claimReady;
             if (written)
             {
@@ -1408,9 +1434,12 @@ void KernelMonitor::PersistImageSweepManifest(const ImageSweepManifest& manifest
                     if (slice.ReferenceWritten) { dependencies.insert(L"image-references/" + slice.ReferenceSha256 + L".knblob"); }
                 }
                 transaction.Requires.assign(dependencies.begin(), dependencies.end());
+                io.JournalStart = ObservationPublicationNowUs();
                 commit = JournalImageFiles(std::move(transaction));
+                io.JournalEnd = ObservationPublicationNowUs();
             }
         }
+        finish();
         KmonEvent event;
         event.Kind = L"coverage.image_sweep_manifest";
         event.Evidence[L"store_admission_failure"] = admitted ? L"" : storeFailure;
@@ -1428,19 +1457,23 @@ void KernelMonitor::PersistImageSweepManifest(const ImageSweepManifest& manifest
         event.Evidence[L"collection_commit_failure"] = commit.Issue;
         event.Evidence[L"terminal_observed"] = manifest.TerminalObserved ? L"true" : L"false";
         event.Evidence[L"missing_entries"] = std::to_wstring(manifest.ObservedSlices - manifest.Slices.size());
-        PipelineEvents.Push(std::move(event));
+        event.Evidence[L"sweep_io_json"] = io.Json(manifest.Sweep.CollectionId, manifest.Sweep.SweepId);
+        if (!PipelineEvents.Push(std::move(event))) { CollectionLost.fetch_add(1); }
     }
-    catch (...) {}
+    catch (...) { CollectionLost.fetch_add(1); }
+    if (!io.Finished) { finish(); }
     if (written) { ImageSweepManifestsWritten.fetch_add(1); }
     else { ImageSweepManifestsFailed.fetch_add(1); }
     if (claimWritten) { ImageSweepClaimsWritten.fetch_add(1); }
     else { ImageSweepClaimsUnavailable.fetch_add(1); }
     if (commit.Committed) { ImageJournalSweepsCommitted.fetch_add(1); }
     else { ImageJournalSweepsFailed.fetch_add(1); }
+    ImageSweepManifestPending.store(ImageSweepManifests.Pending());
+    PublicationTimings.FinishSweep(io);
 }
 
 void KernelMonitor::RecordImageSweepPublication(const CapturedImageReads& reads, bool rawWritten, bool recipeWritten,
-    bool referenceWritten, const std::wstring& rawHash, const std::wstring& recipeHash) noexcept
+    bool referenceWritten, const std::wstring& rawHash, const std::wstring& recipeHash, ReadyImageSweep* ready) noexcept
 {
     if (!reads.Sweep) { return; }
     try
@@ -1450,10 +1483,23 @@ void KernelMonitor::RecordImageSweepPublication(const CapturedImageReads& reads,
         context.Slice.RecipeWritten = recipeWritten; context.Slice.RecipeSha256 = recipeHash;
         context.Slice.ReferenceWritten = referenceWritten;
         auto finished = ImageSweepManifests.Observe(context);
-        ImageSweepManifestPending.store(ImageSweepManifests.Pending());
+        ImageSweepManifestPending.store(ImageSweepManifests.Pending() + (finished ? 1 : 0));
         ImageSweepManifestAdmissionDenied.store(ImageSweepManifests.AdmissionDeniedSlices());
         ImageSweepManifestEntryDrops.store(ImageSweepManifests.EntryDrops());
-        if (finished) { PersistImageSweepManifest(*finished); }
+        if (finished)
+        {
+            KmonSweepIo io;
+            io.Trigger = reads.Id;
+            io.Ready = ObservationPublicationNowUs();
+            io.ReadyShutdown = WriterStopping.load() || StopRequested.load();
+            PublicationTimings.ReadySweep(*io.Ready);
+            if (ready)
+            {
+                ready->Manifest = std::move(finished);
+                ready->Io = io;
+            }
+            else { PersistImageSweepManifest(*finished, io); }
+        }
     }
     catch (...) { ImageSweepMetadataFailures.fetch_add(1); }
 }
@@ -1464,7 +1510,12 @@ KmonPublicationResult KernelMonitor::CloseImageSweepManifests() noexcept
     const auto failures = ImageJournalSweepsFailed.load() + ImageSweepManifestsFailed.load() + ImageSweepMetadataFailures.load();
     try
     {
-        while (auto incomplete = ImageSweepManifests.TakeIncomplete()) { PersistImageSweepManifest(*incomplete); }
+        while (auto incomplete = ImageSweepManifests.TakeIncomplete())
+        {
+            KmonSweepIo io;
+            io.AtClose = true;
+            PersistImageSweepManifest(*incomplete, io);
+        }
         ImageSweepManifestPending.store(0);
     }
     catch (...) { ImageSweepMetadataFailures.fetch_add(1); }
@@ -2046,25 +2097,30 @@ bool KernelMonitor::PublicationDrainComplete() const
 {
     // Observe producer shutdown BEFORE checking the queues. The dispatch
     // snapshot may predate the last producer's enqueue and join.
-    if (!WriterStopping.load()) { return false; }
+    if (!WriterStopping.load() || PublicationTimings.SweepPending()) { return false; }
     const auto pending = PublicationPending(GetTickCount64());
     return std::all_of(pending.begin(), pending.end(), [](const auto& item) { return item.Count == 0; });
 }
 
 void KernelMonitor::CaptureWriterLoop()
 {
+    RunCaptureWriter(true);
+}
+
+void KernelMonitor::RunCaptureWriter(bool interleave)
+{
     CaptureWriterDone.store(false);
     KmonPublicationPicker picker;
     for (;;)
     {
-        const auto family = picker.Pick(PublicationPending(GetTickCount64()));
-        if (family == KmonPublicationFamily::None)
+        const auto selected = picker.Pick(PublicationPending(GetTickCount64()));
+        if (selected == KmonPublicationFamily::None)
         {
             if (PublicationDrainComplete()) { break; }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
-        const auto persist = [&](auto& item, auto method, auto id, const ObservationIdentity& identity,
+        const auto persist = [&](KmonPublicationFamily family, auto& item, auto publish, auto id, const ObservationIdentity& identity,
             CapturedPage* page = nullptr, KmonArtifactIo* artifact = nullptr)
         {
             const auto started = GetTickCount64();
@@ -2072,7 +2128,7 @@ void KernelMonitor::CaptureWriterLoop()
             PublicationTimings.Begin(family, item.Publication, started, shutdown, picker.DebtLoans());
             if (page) { page->Io.Dispatched = ObservationPublicationNowUs(); }
             if (artifact) { artifact->Dispatched = ObservationPublicationNowUs(); }
-            const auto result = (this->*method)(item);
+            const auto result = publish();
             if (page) { page->Io.Returned = ObservationPublicationNowUs(); }
             if (artifact)
             {
@@ -2117,30 +2173,68 @@ void KernelMonitor::CaptureWriterLoop()
             }
             catch (...) { CollectionLost.fetch_add(1); }
         };
-        if (family == KmonPublicationFamily::Image)
+        const auto independent = [&](KmonPublicationFamily kind, KmonSweepIo* sweep)
         {
-            CapturedImageReads item;
-            if (CapturedImageReadSets.Pop(&item))
-            { persist(item, &KernelMonitor::PersistImageReadSet, [&] { return std::to_wstring(item.Id); }, item.Identity, nullptr, &item.Io); }
-        }
-        else if (family == KmonPublicationFamily::Evidence)
+            if (kind == KmonPublicationFamily::Evidence)
+            {
+                CapturedEvidence item;
+                if (!CapturedEvidenceBundles.Pop(&item)) { return; }
+                persist(kind, item, [&] { return PersistEvidenceBundle(item); }, [&] { return std::to_wstring(item.Id); },
+                    item.Bundle.Receipt.Reference.Context.Identity, nullptr, &item.Io);
+                if (sweep)
+                {
+                    sweep->OtherId = item.Id;
+                    sweep->OtherStart = item.Io.Dispatched;
+                    sweep->OtherEnd = item.Io.Returned;
+                }
+            }
+            else if (kind == KmonPublicationFamily::Page)
+            {
+                CapturedPage item;
+                if (!CapturedPages.Pop(&item)) { return; }
+                persist(kind, item, [&] { return PersistCapturedPage(item); },
+                    [&] { return std::to_wstring(item.Id) + L":" + std::to_wstring(item.Offset); }, item.Context.Identity, &item);
+                if (sweep)
+                {
+                    sweep->Page = true;
+                    sweep->OtherId = item.Id;
+                    sweep->OtherOffset = item.Offset;
+                    sweep->OtherStart = item.Io.Dispatched;
+                    sweep->OtherEnd = item.Io.Returned;
+                }
+            }
+        };
+        if (selected == KmonPublicationFamily::Image)
         {
-            CapturedEvidence item;
-            if (CapturedEvidenceBundles.Pop(&item))
-            { persist(item, &KernelMonitor::PersistEvidenceBundle, [&] { return std::to_wstring(item.Id); },
-                item.Bundle.Receipt.Reference.Context.Identity, nullptr, &item.Io); }
+            ReadyImageSweep ready;
+            {
+                CapturedImageReads item;
+                if (!CapturedImageReadSets.Pop(&item)) { continue; }
+                persist(selected, item, [&] { return PersistImageReadSet(item, &ready); },
+                    [&] { return std::to_wstring(item.Id); }, item.Identity, nullptr, &item.Io);
+            }
+            if (ready.Manifest)
+            {
+                // No wait for new arrivals. Never give another journal user
+                // this slot. Drain this exact manifest even if stop arrives
+                // during the intervening job or the original file failed.
+                if (interleave && !ready.Io.ReadyShutdown)
+                {
+                    const auto pending = PublicationPending(GetTickCount64());
+                    const auto next = picker.BeforeSweep(pending, WriterStopping.load() || StopRequested.load(),
+                        PipelineEvents.Size() >= 384);
+                    if (next != KmonPublicationFamily::None) { independent(next, &ready.Io); }
+                }
+                PersistImageSweepManifest(*ready.Manifest, ready.Io);
+            }
         }
-        else if (family == KmonPublicationFamily::Irp)
+        else if (selected == KmonPublicationFamily::Irp)
         {
             CapturedIrp item;
-            if (CapturedIrps.Pop(&item)) { persist(item, &KernelMonitor::PersistIrpCapture, [&] { return item.Artifact ? item.Artifact->Sha256 : L""; }, {}); }
+            if (CapturedIrps.Pop(&item)) { persist(selected, item, [&] { return PersistIrpCapture(item); },
+                [&] { return item.Artifact ? item.Artifact->Sha256 : L""; }, {}); }
         }
-        else
-        {
-            CapturedPage item;
-            if (CapturedPages.Pop(&item)) { persist(item, &KernelMonitor::PersistCapturedPage,
-                [&] { return std::to_wstring(item.Id) + L":" + std::to_wstring(item.Offset); }, item.Context.Identity, &item); }
-        }
+        else { independent(selected, nullptr); }
     }
     const auto close = [&](KmonCollectionClosePhase phase, auto method, bool required = true)
     {
@@ -2358,6 +2452,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         event.Evidence[L"publication_scheduling_json"] = PublicationTimings.Json(PublicationPending(now), now);
         event.Evidence[L"page_publication_json"] = PublicationTimings.PageJson(EvidenceCollectionEpoch.load());
         event.Evidence[L"artifact_publication_json"] = PublicationTimings.ArtifactJson(EvidenceCollectionEpoch.load());
+        event.Evidence[L"sweep_publication_json"] = PublicationTimings.SweepJson(EvidenceCollectionEpoch.load());
         event.Evidence[L"collection_timing_json"] = PublicationTimings.CollectionJson(std::to_wstring(EvidenceCollectionEpoch.load()), now);
         event.Evidence[L"image_work_capacity"] = std::to_wstring(ImageWorkCapacity);
         event.Evidence[L"image_watch_reserved_slots"] = std::to_wstring(ImageWatchReserve);

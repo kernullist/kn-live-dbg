@@ -8585,8 +8585,9 @@ queue, service, file and journal timestamps. Existing raw files, recipes and
 their hashes are unchanged. Receipt-event loss is counted separately; losing
 that event cannot undo a file commit. Sweep manifests and final ledgers retain
 their original dependency order and remain outside the per-job completion
-contract. A job's service can include a triggered sweep manifest, while its
-file/journal milestones still describe that job's own artifacts.
+contract. Image job service ends before the writer dispatches a ready
+[sweep manifest](#image-sweep-publication-turns). Its file and journal
+milestones still describe the read set's own artifacts.
 
 `--self-test publication-scheduler` runs the actual writer with owned files,
 native owned page/bundle reads and synthetic image/IRP inputs. The mixed case removes the
@@ -8668,7 +8669,7 @@ keeps its read times null.
 | Bundle completion | Rename of the original `.kncase`. Optional receipts and the later session ledger remain separate. Bundles have no image journal transaction. |
 | Image completion | The writer verified the new journal segment and accepted the transaction with its primary `.knreads` member and the required supporting files. |
 | Index and return | The journal call returns after the index attempt. An index failure can leave the segment committed. An exact retry can confirm membership without a new acceptance timestamp. |
-| Writer return | Further work can include receipts or publication of a sweep manifest. The writer can still have other jobs pending. |
+| Writer return | The capture writer returns from the original job before dispatching a ready sweep manifest. Other jobs can still be pending. |
 
 `primary_in_transaction` describes the proposed member list. Check
 `journal_committed`, `segment_sequence` and the original job outcome
@@ -8695,6 +8696,47 @@ read from the matching endpoint in the same collection after join. Check
 claiming success. One ledger can exist when a different phase failed.
 Never mix these values with the millisecond family report or the QPC
 identity receipt. These timings do not establish power-loss survival.
+
+## Image sweep publication turns
+
+When an image read set completes a sweep, the capture writer holds that
+one manifest locally. It finishes the read set's receipt and previews the
+next ordinary or age-based selection on a copy of the current picker.
+Only a pending evidence bundle or captured page can run before this
+manifest. A stop observed at readiness or selection prevents the extra
+turn. The page also stays queued if the pipeline event queue has at least
+384 entries at selection. An empty selection, another image, an IRP or a
+blocked turn leaves both cursor and loan count unchanged. The writer
+never waits for a new arrival or skips over a barrier to find work.
+
+The same thread publishes the held manifest next, even if the intervening
+job fails or shutdown starts. Another journal user cannot pass it. Its
+segment still requires the referenced read sets, recipes and reference
+files. Incomplete sweeps stay in the original accumulator until collection
+close. The bound is one job. Its duration and the manifest's service time
+can both vary. A later page can still wait behind both operations.
+
+`coverage.image_sweep_manifest.sweep_io_json` (`kn.sweep_io.v1`) uses the
+collector's steady microsecond clock. Match the collection and sweep ID,
+the triggering image job and any intervening family and job ID against
+publication receipts. The page ID includes its offset. Readiness follows
+assembly inside the triggering job. For an incomplete sweep it marks
+removal at close and the trigger is null. The receipt separates waiting,
+claim construction, file save including rename, journal acceptance and
+the remaining call through the index attempt. Service ends after those
+operations, before reporting the event. File publication, inclusion of
+the claim, journal commitment and indexing have distinct outcomes.
+
+`coverage.pipeline.sweep_publication_json` (`kn.sweep_publication.v1`)
+exposes pending and active start times and reports finished attempts.
+Collection-close work has its own group. Other sweeps observed in shutdown
+at readiness or start go into the shutdown group. The remaining work goes
+into the normal group. Stage histograms require ordered timestamps, a
+published claim and a fresh committed segment. Uncommitted attempts have
+their own service histogram. Check counts for invalid timelines, reuse and
+missing claims. Final summaries can outlive dropped receipts. Compare
+them after join with the loss counters and the
+[recovered collection](#collection-publication-timing).
 
 ## Collection publication timing
 

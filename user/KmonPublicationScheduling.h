@@ -3,6 +3,7 @@
 #include "KmonCaptureScheduling.h"
 #include "KmonPagePublication.h"
 #include "KmonArtifactPublication.h"
+#include "KmonSweepPublication.h"
 #include <memory>
 
 enum class KmonPublicationFamily : size_t { Image, Evidence, Irp, Page, None };
@@ -73,6 +74,19 @@ public:
         { ++Loans; return static_cast<KmonPublicationFamily>(oldest); }
         Next = (ordinary + 1) % KmonPublicationFamilies;
         return static_cast<KmonPublicationFamily>(ordinary);
+    }
+    // Preview on a copy. A barrier must consume neither an ordinary slot
+    // nor a debt loan. Only jobs without journal dependencies can pass.
+    KmonPublicationFamily BeforeSweep(const std::array<KmonPublicationPending, KmonPublicationFamilies>& pending,
+        bool stopping, bool pageBackpressure)
+    {
+        if (stopping) { return KmonPublicationFamily::None; }
+        auto preview = *this;
+        const auto family = preview.Pick(pending);
+        if (family != KmonPublicationFamily::Evidence &&
+            (family != KmonPublicationFamily::Page || pageBackpressure)) { return KmonPublicationFamily::None; }
+        *this = preview;
+        return family;
     }
     uint64_t DebtLoans() const { return Loans; }
 private:
@@ -270,6 +284,38 @@ public:
             L",\"irp_unavailable\":" + n(c.Totals.IrpUnavailable) + L",\"auxiliary_publication_successes\":" + n(c.Totals.AuxiliaryPublications) +
             L",\"phases\":[" + phases + L"]}";
     }
+    void ReadySweep(uint64_t ready)
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        State->SweepReady = ready;
+    }
+    void BeginSweep(uint64_t started)
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        State->SweepStarted = started;
+    }
+    void FinishSweep(const KmonSweepIo& io)
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        State->Sweeps[io.AtClose ? 2 : io.ReadyShutdown || io.Shutdown ? 1 : 0].Record(io);
+        State->SweepStarted.reset();
+        State->SweepReady.reset();
+    }
+    bool SweepPending() const
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        return State->SweepReady.has_value();
+    }
+    std::wstring SweepJson(uint64_t collection) const
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        return L"{\"schema\":\"kn.sweep_publication.v1\",\"clock_domain\":\"collector_steady_us\",\"collection_id\":" +
+            KmonArtifactIo::Number(collection) + L",\"percentiles\":\"log2_bucket_upper_bounds\","
+            L"\"pending_since_us\":" + KmonArtifactIo::Time(State->SweepReady) +
+            L",\"active_since_us\":" + KmonArtifactIo::Time(State->SweepStarted) +
+            L",\"normal\":" + State->Sweeps[0].Json() + L",\"shutdown\":" + State->Sweeps[1].Json() +
+            L",\"collection_close\":" + State->Sweeps[2].Json() + L"}";
+    }
     std::wstring ArtifactJson(uint64_t collection) const
     {
         std::lock_guard<std::mutex> lock(Mutex);
@@ -378,6 +424,8 @@ private:
         std::array<KmonPageIoStats, 2> Pages;
         std::array<std::array<KmonArtifactStats, 2>, 2> Artifacts;
         KmonArtifactIo::Tick WriterEndUs;
+        KmonSweepIo::Tick SweepReady, SweepStarted;
+        std::array<KmonSweepIoStats, 3> Sweeps;
         std::array<std::array<Samples, 2>, KmonPublicationFamilies> Families;
         std::array<uint64_t, KmonPublicationFamilies> Admitted{}, Rejected{};
         KmonPublicationFamily Active = KmonPublicationFamily::None;

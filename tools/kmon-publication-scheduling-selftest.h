@@ -161,6 +161,47 @@ inline bool KmonPublicationSchedulingSelfTest()
     timing.Finish(KmonPublicationFamily::Evidence, stamp, 40, 80, false, {true, false, true, 50, 0}, nullptr, &original);
     check(timing.ArtifactJson(7) != emptyArtifacts && mcpjson::ValidateDocument(timing.ArtifactJson(7)),
         "producer shutdown is accounted independently of writer dispatch");
+    const auto emptySweeps = timing.SweepJson(7);
+    {
+        KmonSweepIo io;
+        io.Trigger = 2; io.Ready = 0; io.OtherId = 4; io.OtherStart = 3; io.OtherEnd = 13;
+        io.Started = 18; io.ClaimStart = 20; io.ClaimEnd = 35;
+        io.SaveStart = 36; io.Renamed = 44; io.SaveEnd = 45;
+        io.JournalStart = 46; io.Accepted = 60; io.JournalEnd = 70; io.Finished = 71;
+        io.ClaimWritten = io.Written = io.Committed = io.Indexed = true; io.Sequence = 2;
+        KmonSweepIoStats sweepStats;
+        sweepStats.Record(io);
+        check(io.Ordered() && sweepStats.Attempts == 1 && sweepStats.Evidence == 1 && sweepStats.Delay.MaximumMs == 18 &&
+            sweepStats.Claim.MaximumMs == 15 && sweepStats.Save.MaximumMs == 9 && sweepStats.Acceptance.MaximumMs == 14 &&
+            sweepStats.IndexTail.MaximumMs == 10 && sweepStats.Service.MaximumMs == 53 &&
+            mcpjson::ValidateDocument(io.Json(L"7", L"7:1")), "sweep stages have distinct clocks and a real zero");
+        auto badSweep = io; badSweep.OtherEnd = 19; sweepStats.Record(badSweep);
+        badSweep = io; badSweep.OtherId = 0; sweepStats.Record(badSweep);
+        badSweep = io; badSweep.ReadyShutdown = true; sweepStats.Record(badSweep);
+        badSweep = io; badSweep.AtClose = badSweep.Shutdown = true; sweepStats.Record(badSweep);
+        badSweep = io; badSweep.ClaimEnd.reset(); sweepStats.Record(badSweep);
+        badSweep = io; badSweep.Accepted = 71; sweepStats.Record(badSweep);
+        badSweep = io; badSweep.Accepted.reset(); sweepStats.Record(badSweep);
+        badSweep = io; badSweep.Reused = true; sweepStats.Record(badSweep);
+        check(sweepStats.Invalid == 8 && sweepStats.Service.Samples == 1, "invalid ordering or identity cannot supply timings");
+        badSweep.Accepted.reset(); sweepStats.Record(badSweep);
+        check(badSweep.Ordered() && sweepStats.Service.Samples == 1, "verified reuse cannot invent a new segment time");
+        KmonSweepIo failed;
+        failed.Trigger = 8; failed.Ready = 0; failed.Started = 1; failed.Finished = 3;
+        sweepStats.Record(failed);
+        check(failed.Ordered() && sweepStats.Incomplete.Samples == 1 && sweepStats.Incomplete.MaximumMs == 2 &&
+            sweepStats.Service.Samples == 1, "no save attempt stays separate");
+        timing.ReadySweep(*io.Ready);
+        check(timing.SweepPending() && timing.SweepJson(7).find(L"\"pending_since_us\":\"0\",\"active_since_us\":null") !=
+            std::wstring::npos, "a held sweep prevents drain before dispatch");
+        timing.BeginSweep(*io.Started);
+        check(timing.SweepPending() && timing.SweepJson(7).find(L"\"active_since_us\":\"18\"") != std::wstring::npos,
+            "an active sweep still prevents drain");
+        io.Shutdown = true;
+        timing.FinishSweep(io);
+        check(!timing.SweepPending() && timing.SweepJson(7).find(L"\"shutdown\":{\"attempts\":\"1\"") != std::wstring::npos,
+            "stop during independent job completes the held manifest in shutdown");
+    }
     const auto emptyPages = timing.PageJson(7);
     timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, true, {true, false, true, 50, 0}, &page);
     check(timing.PageJson(7) != emptyPages && timing.PageJson(7).find(L"\"writer_shutdown\":\"1\"") != std::wstring::npos,
@@ -173,6 +214,7 @@ inline bool KmonPublicationSchedulingSelfTest()
         while (!done.load())
         {
             if (!mcpjson::ValidateDocument(timing.Json({}, 1000)) ||
+                !mcpjson::ValidateDocument(timing.SweepJson(7)) ||
                 !mcpjson::ValidateDocument(timing.PageJson(7)) ||
                 !mcpjson::ValidateDocument(timing.ArtifactJson(7)) ||
                 !mcpjson::ValidateDocument(timing.CollectionJson(L"synthetic:overlap", 1000))) { valid.store(false); }
@@ -206,6 +248,7 @@ inline bool KmonPublicationSchedulingSelfTest()
     check(started && overlapped && valid.load() && timing.Snapshot(KmonPublicationFamily::Irp).Complete == 200,
         "observed reader overlap cannot tear histogram state");
     timing.Reset();
+    check(timing.SweepJson(7) == emptySweeps && !timing.SweepPending(), "session reset clears sweep timings");
     check(timing.ArtifactJson(7) == emptyArtifacts, "session reset clears artifact and closure clocks");
     check(timing.PageJson(7) == emptyPages, "session reset clears both page populations");
     check(timing.Snapshot(KmonPublicationFamily::Irp).Attempts == 0, "session reset clears histograms");
@@ -308,5 +351,23 @@ inline std::wstring PublicationSchedulingFixturesJson()
         if (!collections.empty()) { collections += L","; }
         collections += L"{\"name\":" + mcpjson::Quote(name) + L",\"report\":" + timing.CollectionJson(L"synthetic:collection", 300) + L"}";
     }
-    return L"{\"schema\":\"kn.publication_picker_test.v1\",\"scenarios\":[" + scenarios + L"],\"collections\":[" + collections + L"]}";
+    KmonPublicationPicker sweepPicker;
+    std::wstring actions;
+    for (size_t i = 0; i < 1024; ++i)
+    {
+        const size_t mask = (i * 13 + i / 16) % 16, oldest = i / 3 % 4;
+        const bool before = i % 3 != 0, stopping = i % 7 == 0, pressure = i % 5 == 0;
+        std::array<KmonPublicationPending, 4> pending{};
+        for (size_t family = 0; family < 4; ++family)
+        {
+            if (mask & (size_t{1} << family)) { pending[family].Add({{}, family == oldest ? 1ull : family + 10, true}, 1000); }
+        }
+        const auto next = before ? sweepPicker.BeforeSweep(pending, stopping, pressure) : sweepPicker.Pick(pending);
+        if (i) { actions += L","; }
+        actions += L"[" + std::to_wstring(mask) + L"," + std::to_wstring(oldest) + L"," +
+            std::to_wstring(before) + L"," + std::to_wstring(stopping) + L"," + std::to_wstring(pressure) + L"," +
+            std::to_wstring(static_cast<size_t>(next)) + L"," + std::to_wstring(sweepPicker.DebtLoans()) + L"]";
+    }
+    return L"{\"schema\":\"kn.publication_picker_test.v1\",\"scenarios\":[" + scenarios + L"],\"collections\":[" + collections +
+        L"],\"sweep_actions\":[" + actions + L"]}";
 }
