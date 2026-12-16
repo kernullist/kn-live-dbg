@@ -420,6 +420,18 @@ private:
     bool QueueLayoutNotice(const ProcessLayoutNotice& notice);
     void ServicePendingAnalysis(const wchar_t* before = L"scanner_boundary");
     std::array<KmonAnalysisPending, KmonAnalysisStages> AnalysisPending(uint64_t now) const;
+    void DispatchAnalysisStage(KmonAnalysisStage stage, uint64_t allowance, const wchar_t* before,
+        KmonDiagnosticTrace* trace = nullptr);
+    template<class Clock, class Pending, class Dispatch>
+    void ServiceAnalysisBoundary(Clock clock, Pending pending, Dispatch dispatch)
+    {
+        if (ServicingAnalysis || StopRequested.load()) { return; }
+        ServicingAnalysis = true;
+        struct Reset { bool& Flag; ~Reset() { Flag = false; } } reset{ServicingAnalysis};
+        // One shared cursor and allowance per turn. The caller retains
+        // the original per-item debt and the actual source gates.
+        AnalysisScheduling.Run(clock, pending, dispatch, [&]() { return StopRequested.load(); });
+    }
     KmonAnalysisScheduling AnalysisScheduling;
     void ServiceWatchedReferences();
     bool IsCurrentReferenceWatch(HANDLE process, const ObservationIdentity& identity) const;

@@ -22,7 +22,7 @@ WAIT_INTERVALS = ("wait_to_first_pop", "first_pop_to_relief", "wait_to_relief", 
                   "wait_to_resume", "resume_to_push", "outside_drain", "preparing", "recording", "other_drain")
 
 
-def drains(oracle, trial, collection, controlled, *, record_fixture=False):
+def drains(oracle, trial, collection, controlled, *, record_fixture=False, allowances=None):
     name = trial["name"]
     summary = trial["drain_summary"]
     batches = trial["drain_batches"]
@@ -30,6 +30,10 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False):
                  summary["clock_domain"] == "collector_steady_us" and
                  summary["percentiles"] == "log2_bucket_upper_bounds" and isinstance(batches, list) and batches,
                  "drain summary identifies the collection, clock and units")
+    if allowances is not None:
+        oracle.check(name == "mixed" and not controlled and not record_fixture and
+                     len(allowances) + 1 == len(batches) and all(0 < v <= 25 for v in allowances),
+                     "only scheduled mixed calls use the assigned turn budget")
     previous = None
     pops = []
     runs = []
@@ -46,6 +50,8 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False):
             shutdown = final or (name == "stop_waiting" and i > 0)
             budget = (0 if controlled and i == 0 else UNLIMITED if final or
                       (controlled and i == len(batches) - 2) else 10)
+        if allowances is not None and not final:
+            budget = allowances[i]
         oracle.check(b["final"] is final and b["shutdown"] is shutdown and unsigned(b["budget_ms"]) == budget,
                      "exact phase and allowance of each consumer call")
         start, ready, end = (unsigned(b[k]) for k in ("drain_start_us", "prepared_us", "drain_end_us"))
@@ -202,7 +208,7 @@ def controlled_trial(oracle, raw, pages, runs, pops):
                          "only the consumer changes queue depth while this writer waits")
 
 
-def analyze(data):
+def analyze(data, *, analysis_budgets=None):
     oracle = CHECK["Oracle"]()
     old = REPORT["analyze"](data)
     controlled = data["schema"] == "kn.page_reporting_test.v1"
@@ -215,7 +221,8 @@ def analyze(data):
             pages = [p for p in raw["jobs"] if p["schema"] == "kn.page_io.v1"]
             status = raw["status"]
             summary = status["page_publication_json"]
-        runs, pops = drains(oracle, raw, summary["collection_id"], controlled)
+        limits = analysis_budgets if raw["name"] == "mixed" else None
+        runs, pops = drains(oracle, raw, summary["collection_id"], controlled, allowances=limits)
         oracle.check(pops and pops[-1][1] == 1 and max(p[1] for p in pops) == unsigned(status["diagnostic_queue_peak"]),
                      "drained queue and locked high-water mark")
         intervals = waits(oracle, pages, summary, runs, pops)
@@ -226,7 +233,9 @@ def analyze(data):
             # read request and each image manifest also post one event.
             issued = 2 * len(raw["jobs"]) + len(raw["sweeps"]) + unsigned(status["capture_requests_traversed"])
             oracle.check(len(pops) == issued and
-                         all(r["count"] or r["reason"] == "budget" or r["final"] for r in runs),
+                         all(r["count"] or r["reason"] == "budget" or r["final"] or
+                             (limits is not None and "status_record" in b["drain_tail"]["post_drain_ends_us"])
+                             for r, b in zip(runs, raw["drain_batches"])),
                          "exact load results, receipts, requests and sweep manifests")
         output.append(dict(name=raw["name"], reporting_coverage=prior["reporting_coverage"],
                            missing_receipts=prior["missing_receipts"], diagnostic_drops=unsigned(status["diagnostic_queue_dropped"]),

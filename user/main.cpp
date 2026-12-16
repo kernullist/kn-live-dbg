@@ -54646,7 +54646,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"    local offline type metadata; no live target, network symbols, or runtime qualification\n";
         std::wcout << L"  KnLiveDbg.exe --self-test <suite>\n";
         std::wcout << L"    suites: timeline, mcp-tools, mcp-http, mcp-observe, mcp-journal-fixture <directory> <port>, console, commands, remote-protocol,\n";
-        std::wcout << L"            connect-argv, capture-scheduler, reference-scheduler, image-scheduler, publication-scheduler, publication-load, image-drain <baseline|drain|notify|both>, page-reporting, record-events, analysis-scheduler, discovery-scheduler, layout-scheduler, image-preparation, irp-publication <owned.knirp>, all, platform-query, cloudfiles-query <path>,\n";
+        std::wcout << L"            connect-argv, capture-scheduler, reference-scheduler, image-scheduler, publication-scheduler, publication-load, image-drain <baseline|drain|notify|both>, analysis-load <rotation|peers>, page-reporting, record-events, analysis-scheduler, discovery-scheduler, layout-scheduler, image-preparation, irp-publication <owned.knirp>, all, platform-query, cloudfiles-query <path>,\n";
         std::wcout << L"            minifilter-attachments-query\n";
         std::wcout << L"  Internal relaunch: --cloak-resume <session> | --cloak-cleanup <session>\n\n";
         PrintHelp(argc >= 3 && ToLower(argv[2]) == L"all");
@@ -54877,10 +54877,12 @@ int wmain(int argc, wchar_t** argv)
             std::wcout << diagnostics << L"\n";
             return passed && std::wcout.good() ? 0 : 1;
         }
-        if (argc == 4 && ToLower(argv[2]) == L"image-drain")
+        if (argc == 4 && (ToLower(argv[2]) == L"image-drain" || ToLower(argv[2]) == L"analysis-load"))
         {
             const auto mode = ToLower(argv[3]);
-            if (mode == L"baseline" || mode == L"drain" || mode == L"notify" || mode == L"both")
+            const bool rotation = ToLower(argv[2]) == L"analysis-load";
+            if (rotation ? (mode == L"rotation" || mode == L"peers") :
+                (mode == L"baseline" || mode == L"drain" || mode == L"notify" || mode == L"both"))
             {
                 std::wstring diagnostics;
                 const bool passed = KmonPublicationLoadSelfTest(&diagnostics, mode);
@@ -55137,7 +55139,7 @@ int wmain(int argc, wchar_t** argv)
                 remoteExit == 0 && connectExit == 0) ? 0 : 1;
         }
 
-        std::wcerr << L"usage: KnLiveDbg.exe --self-test timeline|mcp-tools|mcp-http|mcp-observe|console|commands|capture-scheduler|reference-scheduler|image-scheduler|publication-scheduler|publication-load|image-drain <baseline|drain|notify|both>|page-reporting|record-events|analysis-scheduler|discovery-scheduler|layout-scheduler|image-preparation|irp-publication <owned.knirp>|platform-query|cloudfiles-query <path>|minifilter-attachments-query|remote-protocol|connect-argv|ai-disclosure <private-package> <owned-loopback-port> [<proposal.json>]|ai-irp-followup <owned-loopback-port> <follow-irp arguments>|ai-image-followup <owned-loopback-port> <follow-image arguments>|ai-propose <owned-loopback-port> <propose arguments>|all\n";
+        std::wcerr << L"usage: KnLiveDbg.exe --self-test timeline|mcp-tools|mcp-http|mcp-observe|console|commands|capture-scheduler|reference-scheduler|image-scheduler|publication-scheduler|publication-load|image-drain <baseline|drain|notify|both>|analysis-load <rotation|peers>|page-reporting|record-events|analysis-scheduler|discovery-scheduler|layout-scheduler|image-preparation|irp-publication <owned.knirp>|platform-query|cloudfiles-query <path>|minifilter-attachments-query|remote-protocol|connect-argv|ai-disclosure <private-package> <owned-loopback-port> [<proposal.json>]|ai-irp-followup <owned-loopback-port> <follow-irp arguments>|ai-image-followup <owned-loopback-port> <follow-image arguments>|ai-propose <owned-loopback-port> <propose arguments>|all\n";
         return 2;
     }
 

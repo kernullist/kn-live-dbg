@@ -2026,6 +2026,45 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
     return failures == 0;
 }
 
+// Private records of the real rotation. The scheduler's millisecond
+// samples decide budgets. Never subtract them from publication clocks.
+struct AnalysisLoadTurn
+{
+    struct Decision
+    {
+        uint64_t AtUs, Live, Ti, Events, Images;
+        bool StatusDue;
+        KmonAnalysisStage Stage = KmonAnalysisStage::None;
+        uint64_t Allowance = 0, PeerLeft = 0;
+    };
+    uint64_t BeginUs = 0, EndUs = 0, Pages = 0;
+    std::vector<Decision> Decisions;
+    std::vector<uint64_t> Clocks;
+
+    std::wstring Json() const
+    {
+        const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+        std::wstring clocks, decisions;
+        for (const auto tick : Clocks)
+        {
+            if (!clocks.empty()) { clocks += L","; }
+            clocks += n(tick);
+        }
+        for (const auto& d : Decisions)
+        {
+            if (!decisions.empty()) { decisions += L","; }
+            decisions += L"{\"at_us\":" + n(d.AtUs) + L",\"live\":" + n(d.Live) + L",\"ti\":" + n(d.Ti) +
+                L",\"events\":" + n(d.Events) + L",\"images\":" + n(d.Images) +
+                L",\"status_due\":" + (d.StatusDue ? L"true" : L"false") + L",\"selected\":" +
+                (d.Stage == KmonAnalysisStage::None ? L"null" :
+                    mcpjson::Quote(KmonAnalysisStageName(static_cast<size_t>(d.Stage)))) +
+                L",\"allowance_ms\":" + n(d.Allowance) + L",\"peer_left\":" + n(d.PeerLeft) + L"}";
+        }
+        return L"{\"begin_us\":" + n(BeginUs) + L",\"end_us\":" + n(EndUs) + L",\"pages\":" + n(Pages) +
+            L",\"selection_ms\":[" + clocks + L"],\"decisions\":[" + decisions + L"]}";
+    }
+};
+
 // These spans describe the private fixture's own calling thread only.
 // The batch count disambiguates actions and drain calls at equal ticks.
 class DiagnosticCallerTrace
@@ -2341,6 +2380,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!list.empty()) { list += L","; } list += row; };
     const auto require = [](bool ok, const char* stage)
     { if (!ok) { throw std::runtime_error(stage); } };
+    const bool analysisLoad = imageMode == L"rotation" || imageMode == L"peers";
     std::wstring runs;
     bool passed = false;
     try
@@ -2407,7 +2447,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 bundle.CaptureEndedMs = GetTickCount64(); bundle.ReferenceConsistent = true;
                 require(run.HuntIndex.Observe(target, GetTickCount64(), &bundle.Receipt) != 0, "bundle-origin");
             }
-            const bool study = mixed && !imageMode.empty();
+            const bool rotation = mixed && analysisLoad;
+            const bool peers = rotation && imageMode == L"peers";
+            const bool study = mixed && !analysisLoad && !imageMode.empty();
             const bool notify = study && (imageMode == L"notify" || imageMode == L"both");
             const bool preDrain = study && (imageMode == L"drain" || imageMode == L"both");
             struct Observation
@@ -2426,7 +2468,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             };
             std::vector<std::pair<Observation, Observation>> opportunities;
             std::vector<size_t> waitDepths;
-            const auto publishWave = [&](size_t wave)
+            const auto publishWave = [&](size_t wave, uint64_t allowance = KmonImageTurnBudgetMs)
             {
                 caller.Measure(L"image", [&]
                 {
@@ -2435,7 +2477,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     ObservationReadRouting route;
                     route.Primary = &source; route.TargetId = L"synthetic:42:" + std::to_wstring(subject.CreateTime);
                     route.AddressSpaceId = route.TargetId + L":user";
-                    require(KmonImageTestAccess::Scan(run, reference.wstring(), Base, subject, {}, 1, &route) == CodeOwnership::OwnedVerified &&
+                    require(KmonImageTestAccess::Scan(run, reference.wstring(), Base, subject, {}, 1, &route, true, allowance) == CodeOwnership::OwnedVerified &&
                         run.ImageReadsQueued.load() == wave + 1, "load-image-admission");
                 });
                 if (mixed)
@@ -2470,6 +2512,111 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     }
                     else { caller.Measure(L"sleep", [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }); }
                 }
+            };
+            const auto publicationFinished = [&]
+            {
+                return (!live || run.CaptureTraversed.load() == 1) && pageCount() == count &&
+                    run.PublicationTimings.Snapshot(KmonPublicationFamily::Image).Attempts == images &&
+                    run.PublicationTimings.Snapshot(KmonPublicationFamily::Evidence).Attempts == bundles &&
+                    run.ImageJournalSweepsCommitted.load() == images && !run.PublicationTimings.SweepPending();
+            };
+            std::vector<AnalysisLoadTurn> turns;
+            const auto rotate = [&]
+            {
+                using Stage = KmonAnalysisStage;
+                const auto deadline = GetTickCount64() + 90000;
+                size_t wave = 1;
+                bool admitted = false;
+                for (;;)
+                {
+                    uint64_t pages = 0;
+                    bool ready = false, submit = false, service = false;
+                    caller.Measure(L"poll", [&]
+                    {
+                        pages = pageCount();
+                        const bool pending = run.CollectedLive.Size() || run.CollectedTi.Size();
+                        ready = wave == images && !pending && publicationFinished();
+                        if (ready) { return; }
+                        require(GetTickCount64() < deadline, "analysis-load-progress");
+                        submit = !admitted && wave < images && pages >= wave * 128;
+                        service = submit || admitted || pending || run.PipelineEvents.Size() >= 32;
+                    });
+                    if (ready) { break; }
+                    if (!service)
+                    {
+                        caller.Measure(L"sleep", [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); });
+                        continue;
+                    }
+                    if (submit)
+                    {
+                        caller.Measure(L"admit", [&]
+                        {
+                            admitted = true;
+                            if (!peers) { return; }
+                            // Three batches fit even when earlier turns made no progress.
+                            for (size_t i = 0; i < 640; ++i)
+                            {
+                                TimelineEvent event;
+                                event.Source = L"owned_non_live_control";
+                                require(run.CollectedLive.Push(std::move(event)) && run.CollectedTi.Push({}),
+                                    "analysis-load-admission");
+                            }
+                        });
+                    }
+                    auto& turn = turns.emplace_back();
+                    turn.Pages = pages;
+                    turn.BeginUs = ObservationPublicationNowUs();
+                    run.ServiceAnalysisBoundary([&]
+                    {
+                        const auto ms = GetTickCount64();
+                        turn.Clocks.push_back(ms);
+                        return ms;
+                    }, [&]
+                    {
+                        const auto now = GetTickCount64();
+                        auto available = run.AnalysisPending(now);
+                        auto& image = available[static_cast<size_t>(Stage::Images)];
+                        require(!image.Ready(), "no-native-image-binding");
+                        // Only this private input is substituted. It never opens a live source.
+                        image = {admitted ? 1ull : 0ull, admitted ? KmonAnalysisDependency::None :
+                            KmonAnalysisDependency::Empty, KmonImageTurnBudgetMs};
+                        const bool due = now >= run.NextPipelineStatusMs;
+                        turn.Decisions.push_back({ObservationPublicationNowUs(),
+                            available[static_cast<size_t>(Stage::Live)].Count,
+                            available[static_cast<size_t>(Stage::Ti)].Count,
+                            available[static_cast<size_t>(Stage::Events)].Count - (due ? 1u : 0u), image.Count, due});
+                        return available;
+                    }, [&](Stage stage, uint64_t allowance)
+                    {
+                        auto& decision = turn.Decisions.back();
+                        decision.Stage = stage;
+                        decision.Allowance = allowance;
+                        if (stage == Stage::Images)
+                        {
+                            require(admitted, "owned-image-pending");
+                            publishWave(wave, allowance);
+                            ++wave;
+                            admitted = false;
+                        }
+                        else if (stage == Stage::Events)
+                        {
+                            run.DispatchAnalysisStage(stage, allowance, L"owned_rotation", &drainTrace);
+                        }
+                        else
+                        {
+                            require(stage == Stage::Live || stage == Stage::Ti, "unexpected-analysis-stage");
+                            caller.Measure(stage == Stage::Live ? L"live" : L"ti", [&]
+                            {
+                                run.DispatchAnalysisStage(stage, allowance, L"owned_rotation");
+                                decision.PeerLeft = stage == Stage::Live ? run.CollectedLive.Size() : run.CollectedTi.Size();
+                            });
+                        }
+                    });
+                    turn.EndUs = ObservationPublicationNowUs();
+                }
+                require(!run.CollectedLive.Size() && !run.CollectedTi.Size() && !run.CollectedLive.Loss() &&
+                    !run.CollectedTi.Loss() && !run.LiveIngested.load() &&
+                    run.TiIngested.load() == (peers ? 1920u : 0u), "analysis-load-conservation");
             };
             try
             {
@@ -2524,25 +2671,23 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 else
                 {
                     caller.Measure(L"writer_start", [&] { run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run); });
-                    for (size_t wave = 1; wave < images; ++wave)
+                    if (rotation) { rotate(); }
+                    else
                     {
-                        waitFor([&] { return pageCount() >= wave * 128; }, "observed-wave-barrier");
-                        if (study)
+                        for (size_t wave = 1; wave < images; ++wave)
                         {
-                            // One cooperative turn at most. Never retry or skip this image.
-                            const auto before = snapshot();
-                            if (preDrain && before.Depth) { run.DrainPipelineEvents(false, 10, false, &drainTrace); }
-                            opportunities.emplace_back(before, snapshot());
+                            waitFor([&] { return pageCount() >= wave * 128; }, "observed-wave-barrier");
+                            if (study)
+                            {
+                                // One cooperative turn at most. Never retry or skip this image.
+                                const auto before = snapshot();
+                                if (preDrain && before.Depth) { run.DrainPipelineEvents(false, 10, false, &drainTrace); }
+                                opportunities.emplace_back(before, snapshot());
+                            }
+                            publishWave(wave);
                         }
-                        publishWave(wave);
+                        waitFor(publicationFinished, "observed-publication-finish");
                     }
-                    waitFor([&]
-                    {
-                        return (!live || run.CaptureTraversed.load() == 1) && pageCount() == count &&
-                            run.PublicationTimings.Snapshot(KmonPublicationFamily::Image).Attempts == images &&
-                            run.PublicationTimings.Snapshot(KmonPublicationFamily::Evidence).Attempts == bundles &&
-                            run.ImageJournalSweepsCommitted.load() == images && !run.PublicationTimings.SweepPending();
-                    }, "observed-publication-finish");
                     run.CaptureStopping.store(true);
                     if (run.CaptureWorker.joinable()) { caller.Measure(L"worker_join", [&] { run.CaptureWorker.join(); }); }
                     run.WriterStopping.store(true);
@@ -2586,6 +2731,14 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 for (const auto depth : waitDepths) { append(depths, number(depth)); }
                 studyJson = L",\"image_opportunities\":[" + waves + L"],\"wait_depths\":[" + depths + L"]";
             }
+            if (rotation)
+            {
+                std::wstring rows;
+                for (const auto& turn : turns) { append(rows, turn.Json()); }
+                studyJson = L",\"analysis_turns\":[" + rows + L"],\"peer_ingested\":" +
+                    number(run.TiIngested.load()) + L",\"peer_dropped\":" +
+                    number(run.CollectedTi.Loss() + run.CollectedLive.Loss());
+            }
             uint64_t recovered = 0;
             if (images)
             {
@@ -2594,7 +2747,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     journal.CommittedSegments == images * 2 + 1, "recovered-load-journal");
                 recovered = journal.CommittedSegments;
             }
-            std::wstring jobs, sweeps, files, status;
+            std::wstring jobs, sweeps, files, status, analysisReport;
             size_t pagesSeen = 0, filesSeen = 0, bundlesSeen = 0, imagesSeen = 0, replays = 0;
             for (const auto& event : run.Ring)
             {
@@ -2602,6 +2755,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 if (event.Kind == L"coverage.pipeline")
                 {
                     drainSummary = fields.at(L"diagnostic_drain_json");
+                    if (rotation) { analysisReport = fields.at(L"analysis_scheduling_json"); }
                     status.clear();
                     for (const auto key : {L"capture_requests_queued", L"capture_requests_traversed", L"capture_pending",
                         L"capture_read_bytes", L"capture_read_failed_bytes", L"capture_known_unreadable_bytes",
@@ -2656,6 +2810,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 append(files, L"{\"id\":" + mcpjson::Quote(id) + L",\"sha256\":" + mcpjson::Quote(hash) + L"}");
                 ++filesSeen;
             }
+            if (rotation)
+            {
+                require(!analysisReport.empty(), "final-analysis-report");
+                studyJson += L",\"analysis_report\":" + analysisReport;
+            }
             require(pagesSeen == count && filesSeen == count && bundlesSeen == bundles && imagesSeen == images &&
                 replays == images && !status.empty() && run.PipelineEvents.Loss() == 0 && run.CollectionLost.load() == 0 &&
                 run.CapturedPages.Loss() == (full ? 1 : 0) && run.CaptureFailed.load() == (full ? 1 : 0),
@@ -2688,6 +2847,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
+        analysisLoad ? L"\"schema\":\"kn.analysis_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         L"\"schema\":\"kn.image_drain_test.v1\",\"mode\":" + mcpjson::Quote(imageMode);
     *diagnostics = L"{" + schema + L",\"driver_loaded\":false,"
         L"\"clock_domain\":\"collector_steady_us\",\"passed\":" + std::wstring(passed ? L"true" : L"false") +

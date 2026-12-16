@@ -33,16 +33,28 @@ public:
         auto& s = *State;
         if (s.Running) { ++s.Reentrant; return; }
         s.Running = true;
+        const auto checkClock = [&](uint64_t now)
+        {
+            const bool valid = now >= s.PreviousClock;
+            if (!valid)
+            {
+                ++s.InvalidClocks;
+                for (auto& stage : s.Stages) { stage.Ready.Close(true); }
+            }
+            s.PreviousClock = now;
+            return valid;
+        };
         const uint64_t begin = clock();
+        // A reversal across turns breaks continuity too. The new turn
+        // gets its own origin and never inherits a future ready timestamp.
+        checkClock(begin);
         ++s.Turns;
         struct ResetRunning { Data& State; ~ResetRunning() { State.Running = false; State.Active = KmonAnalysisStage::None; State.ActiveAllowance = 0; } } reset{s};
-        uint64_t last = begin;
         bool validClock = true;
         const auto sample = [&]()
         {
             const auto now = clock();
-            if (now < last) { ++s.InvalidClocks; validClock = false; }
-            last = now;
+            if (!checkClock(now)) { validClock = false; }
             return now;
         };
         const auto finishTurn = [&]()
@@ -80,6 +92,7 @@ public:
                 KmonAnalysisTurnBudgetMs - (now - begin)});
             auto& stage = s.Stages[selected];
             if (stage.Dispatched && now >= stage.LastDispatch) { stage.Gap.Add(now - stage.LastDispatch); }
+            stage.Ready.Dispatch(now);
             ++stage.Dispatches; stage.Dispatched = true; stage.LastDispatch = now;
             s.Active = static_cast<KmonAnalysisStage>(selected); s.ActiveSince = now; s.ActiveAllowance = allowance;
             try { execute(s.Active, allowance); }
@@ -121,7 +134,13 @@ public:
                 L",\"overruns\":" + n(v.Overruns) + L",\"budget_deferrals\":" + n(v.BudgetDeferrals) +
                 L",\"last_dispatch_ms\":" + (v.Dispatched ? n(v.LastDispatch) : L"null") +
                 L",\"last_return_ms\":" + (v.ReturnKnown ? n(v.LastReturn) : L"null") +
-                L",\"service\":" + h(v.Service) + L",\"failed_service\":" + h(v.FailedService) + L",\"dispatch_gap\":" + h(v.Gap) + L"}";
+                L",\"service\":" + h(v.Service) + L",\"failed_service\":" + h(v.FailedService) + L",\"dispatch_gap\":" + h(v.Gap) +
+                L",\"ready_service\":{\"episodes\":" + n(v.Ready.Episodes) +
+                L",\"closed_unserved\":" + n(v.Ready.ClosedUnserved) +
+                L",\"clock_interruptions\":" + n(v.Ready.Interrupted) +
+                L",\"ready_since_ms\":" + (v.Ready.Open ? n(v.Ready.Since) : L"null") +
+                L",\"awaiting_first\":" + (v.Ready.Open && !v.Ready.Attempted ? L"true" : L"false") +
+                L",\"first_dispatch\":" + h(v.Ready.First) + L",\"redispatch\":" + h(v.Ready.Revisit) + L"}}";
         }
         return L"{\"schema\":\"kn.analysis_scheduling.v1\",\"scope\":\"cooperative_analysis_boundaries\","
             L"\"clock_domain\":\"GetTickCount64_ms\",\"policy\":\"persistent_stage_rotation.v1\","
@@ -138,9 +157,39 @@ public:
             (s.Active != KmonAnalysisStage::None && now >= s.ActiveSince ? n(now - s.ActiveSince) : L"null") + L",\"stages\":[" + rows + L"]}";
     }
 private:
+    // One episode spans consecutive snapshots with Ready() true.
+    // A dispatch is an attempt, including one that faults or does no work.
+    struct ReadyService
+    {
+        bool Open = false, Attempted = false;
+        uint64_t Since = 0, Previous = 0, Episodes = 0, ClosedUnserved = 0, Interrupted = 0;
+        KmonLatencyHistogram First, Revisit;
+        void Close(bool invalid)
+        {
+            if (Open)
+            {
+                ClosedUnserved += !Attempted;
+                Interrupted += invalid;
+            }
+            Open = Attempted = false;
+        }
+        void Observe(bool ready, uint64_t now)
+        {
+            if (!ready) { Close(false); }
+            else if (!Open) { Open = true; Since = now; ++Episodes; }
+        }
+        void Dispatch(uint64_t now)
+        {
+            if (Attempted) { Revisit.Add(now - Previous); }
+            else { First.Add(now - Since); }
+            Attempted = true;
+            Previous = now;
+        }
+    };
     struct Stage
     {
         KmonAnalysisPending Pending;
+        ReadyService Ready;
         uint64_t PendingSince = 0, LastDispatch = 0, LastReturn = 0;
         bool PendingKnown = false, Dispatched = false, ReturnKnown = false;
         uint64_t Dispatches = 0, Returned = 0, Faults = 0, Overruns = 0, BudgetDeferrals = 0;
@@ -151,7 +200,7 @@ private:
         std::array<Stage, KmonAnalysisStages> Stages;
         size_t Next = 0;
         uint64_t Turns = 0, ExhaustedTurns = 0, StoppedTurns = 0, Reentrant = 0, InvalidClocks = 0;
-        uint64_t TurnOverruns = 0;
+        uint64_t TurnOverruns = 0, PreviousClock = 0;
         KmonLatencyHistogram TurnService;
         KmonAnalysisStage Active = KmonAnalysisStage::None;
         uint64_t ActiveSince = 0, ActiveAllowance = 0;
@@ -166,6 +215,7 @@ private:
             if (pending[i].Count == 0) { v.PendingKnown = false; }
             else if (!v.PendingKnown) { v.PendingSince = now; v.PendingKnown = true; }
             v.Pending = pending[i];
+            v.Ready.Observe(v.Pending.Ready(), now);
         }
     }
     void Finish(size_t i, uint64_t started, uint64_t ended, uint64_t allowance, bool fault, bool validClock)

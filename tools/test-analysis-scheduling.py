@@ -25,6 +25,50 @@ class Oracle:
                    "histogram agrees with independent ordered observations")
 
 
+class ReadyLedger:
+    """Independent history of scheduler snapshots, including unserved intervals."""
+
+    def __init__(self):
+        self.open = [None] * len(STAGES)
+        self.first = [[] for _ in STAGES]
+        self.revisit = [[] for _ in STAGES]
+        self.missed = [0] * len(STAGES)
+        self.breaks = [0] * len(STAGES)
+
+    def sample(self, now, ready, selected=None, *, interrupted=False):
+        for i, active in enumerate(ready):
+            if not active:
+                if self.open[i] is not None:
+                    self.missed[i] += self.open[i][1] is None
+                    self.breaks[i] += interrupted
+                self.open[i] = None
+                continue
+            if self.open[i] is None:
+                self.open[i] = [now, None]
+            if i == selected:
+                start, last = self.open[i]
+                if last is None:
+                    self.first[i].append(now - start)
+                else:
+                    self.revisit[i].append(now - last)
+                self.open[i][1] = now
+
+    def verify(self, oracle, report):
+        for i, stage in enumerate(report["stages"]):
+            actual = stage["ready_service"]
+            current = self.open[i]
+            waiting = current is not None and current[1] is None
+            oracle.check(actual["episodes"] == str(len(self.first[i]) + self.missed[i] + waiting) and
+                         actual["closed_unserved"] == str(self.missed[i]) and
+                         actual["clock_interruptions"] == str(self.breaks[i]) and
+                         actual["ready_since_ms"] == (None if current is None else str(current[0])) and
+                         actual["awaiting_first"] is waiting, "ready intervals include every unfinished opportunity")
+            oracle.check(stage["dispatches"] == str(len(self.first[i]) + len(self.revisit[i])),
+                         "each attempt counts once including a failure")
+            oracle.histogram(actual["first_dispatch"], self.first[i])
+            oracle.histogram(actual["redispatch"], self.revisit[i])
+
+
 def run_json(exe, *arguments):
     result = subprocess.run([str(exe.resolve()), *arguments], capture_output=True, text=True,
                             encoding="utf-8", timeout=120)
@@ -56,10 +100,13 @@ def deterministic(oracle, data):
         previous, last_return = ([None] * 9 for _ in range(2))
         turns, exhausted, stopped, turn_overruns = [], 0, 0, 0
         cursor, last_opportunity = 0, [None] * 9
+        ledger = ReadyLedger()
         ordinal = 0
         for turn_index, turn in enumerate(scenario["turns"]):
             oracle.check(turn["before"]["next_stage"] == STAGES[cursor], f"{name}: cursor survives boundary")
+            ledger.verify(oracle, turn["before"])
             ready = turn["ready"]
+            remaining = list(ready)
             selected = set()
             for index, item in enumerate(turn["trace"]):
                 stage, start, end, allowance = (item[k] for k in ("stage", "begin", "end", "allowance"))
@@ -68,6 +115,9 @@ def deterministic(oracle, data):
                 oracle.check(all(not ready[i] or i in selected for i in earlier), f"{name}: no ready waiter bypassed")
                 oracle.check(0 <= start - turn["begin"] < 250 and allowance == min(100, 250 - (start - turn["begin"])),
                              f"{name}: no dispatch past budget and no fresh budget per stage")
+                ledger.sample(start, remaining, stage)
+                if name == "depletion":
+                    remaining[stage] = False
                 selected.add(stage)
                 cursor = (stage + 1) % 9
                 ordinal += 1
@@ -90,6 +140,10 @@ def deterministic(oracle, data):
                 else:
                     oracle.check(name == "backward" and turn_index == 0 and len(turn["trace"]) == 1,
                                  "invalid clock halts the turn and emits no wrapped duration")
+            if turn["end"] < turn["begin"]:
+                ledger.sample(turn["end"], [False] * 9, interrupted=True)
+            elif not turn["threw"]:
+                ledger.sample(turn["end"], remaining)
             if turn["end"] >= turn["begin"]:
                 turns.append(turn["end"] - turn["begin"])
                 turn_overruns += turn["end"] - turn["begin"] > 250
@@ -103,6 +157,7 @@ def deterministic(oracle, data):
             oracle.check(turn["threw"] == (name == "fault" and turn_index == 0), "only injected fault propagates")
         final = scenario["final"]
         report(oracle, final)
+        ledger.verify(oracle, final)
         oracle.check(final["active_stage"] is None and final["active_allowance_ms"] == "0" and
                      final["active_service_ms"] is None, "return, fault and invalid clock release active state")
         oracle.check(int(final["turns"]) == 36 and int(final["exhausted_turns"]) == exhausted and
@@ -140,8 +195,16 @@ def integration(oracle, data):
         stage = normal["stages"][i]
         oracle.check(stage["pending"] == "0" and int(stage["dispatches"]) >= 1 and stage["faults"] == "0",
                      "actual independent stages drain admitted work")
+    for stage in normal["stages"]:
+        telemetry = stage["ready_service"]
+        oracle.check(int(telemetry["first_dispatch"]["samples"]) + int(telemetry["redispatch"]["samples"]) ==
+                     int(stage["dispatches"]) and telemetry["ready_since_ms"] is None and
+                     telemetry["awaiting_first"] is False, "finished or blocked stages have no outstanding readiness")
     pipeline = data["pipeline"]
     report(oracle, pipeline)
+    active = pipeline["stages"][5]["ready_service"]
+    oracle.check(active["ready_since_ms"] is not None and active["awaiting_first"] is False,
+                 "the active attempt already consumed its first dispatch")
     oracle.check(pipeline["active_stage"] == "pipeline_events" and int(pipeline["active_allowance_ms"]) > 0,
                  "coverage diagnostics capture the real active publication stage")
 

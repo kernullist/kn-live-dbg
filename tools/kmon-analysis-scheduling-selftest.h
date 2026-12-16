@@ -96,6 +96,33 @@ inline bool KmonAnalysisSchedulingSelfTest()
     for (auto& item : pending) { item = {}; }
     scheduler.Run([&]() { return now; }, [&]() { return pending; }, [&](KmonAnalysisStage, uint64_t) { check(false, "empty dispatch"); }, []() { return false; });
     check(scheduler.Json(now).find(L"\"dispatches\":\"1\"") == std::wstring::npos, "reset clears histories and empty work never dispatches");
+    scheduler.Reset();
+    pending[0] = {1, KmonAnalysisDependency::None, 25};
+    pending[1] = pending[0];
+    now = 10;
+    const auto boundary = [&]
+    {
+        scheduler.Run([&] { return now; }, [&] { return pending; },
+            [&](KmonAnalysisStage, uint64_t) { now += 250; }, [] { return false; });
+    };
+    boundary();
+    check(scheduler.Json(now).find(L"\"ready_since_ms\":\"10\",\"awaiting_first\":true") != std::wstring::npos,
+        "first ready observation survives a deferral");
+    pending[1].Dependency = KmonAnalysisDependency::NotDue;
+    boundary();
+    const auto changed = scheduler.Json(now);
+    check(changed.find(L"\"closed_unserved\":\"1\"") != std::wstring::npos &&
+        changed.find(L"\"redispatch\":{\"samples\":\"1\",\"max_ms\":\"250\"") != std::wstring::npos,
+        "lost readiness and continuously ready revisits use distinct counters");
+    now = 1;
+    boundary();
+    const auto reversed = scheduler.Json(now);
+    check(reversed.find(L"\"clock_interruptions\":\"1\"") != std::wstring::npos &&
+        reversed.find(L"\"first_dispatch\":{\"samples\":\"2\",\"max_ms\":\"0\"") != std::wstring::npos &&
+        reversed.find(L"\"invalid_clocks\":\"1\"") != std::wstring::npos,
+        "clock reversal across boundaries starts a fresh readiness episode");
+    scheduler.Reset();
+    check(scheduler.Json(0).find(L"\"episodes\":\"1\"") == std::wstring::npos, "reset clears readiness history");
     std::cout << "[analysis.scheduler] checks=" << checks << " failed=" << failures << "\n";
     return failures == 0;
 }

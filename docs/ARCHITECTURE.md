@@ -7730,6 +7730,46 @@ log2 bucket upper bounds. Invalid clock order halts the turn without wrapped
 durations. These are runtime stage diagnostics, not a durable timing journal,
 per-item acquisition times, native API latency or whole-source unobserved bounds.
 
+### Observed ready intervals
+
+Each stage in `analysis_scheduling_json` now includes `ready_service`.
+The existing `dispatch_gap` covers all successive calls, including
+unrelated arrivals after an idle period. The new counters measure
+service while a stage remains ready **at successive scheduler checks**.
+They cannot detect a queue that empties and refills between checks.
+
+- `episodes` starts counting when work first satisfies the dependency,
+  count and nonzero slice checks. New arrivals during an open interval
+  retain the original `ready_since_ms`. An empty queue, a missing source
+  or a task that is no longer due ends the interval.
+- `first_dispatch` measures from that observation to the first attempt.
+  `redispatch` measures between subsequent starts in the same interval.
+  Both histograms use scheduler milliseconds. They include an attempt
+  that fails, runs out of time or returns without removing any work.
+- `closed_unserved` counts intervals that ended without a dispatch.
+  `awaiting_first` indicates an open interval still waiting. The sum
+  of these two counts and first dispatch samples equals `episodes`.
+  A backward clock interrupts every open interval and increments its
+  `clock_interruptions`, including an interval already served. A new
+  turn after a reversal starts with a fresh observation.
+
+The status task can make the event stage ready even with no queued
+events. [Owned rotation replay](COMMAND_REFERENCE.md#replay-analysis-turns)
+therefore also measures time to the first actual removal. The caller
+uses the same stop and reentrancy guard, rotating cursor, turn and
+slice budgets, pending checks and event handlers as the analysis thread.
+It supplies its own due image input and one-page comparison, using the
+selected allowance. This exercises the analysis boundary without
+opening a device or running discovery. The live image source gate
+remains in place.
+
+The private trace keeps the scheduler's millisecond samples in selection
+order. Separate steady microsecond samples bracket the caller, queue
+removals, scan and publication. Batch ordinals order equal ticks.
+Neither clock is subtracted from the other. The last pipeline report
+provides the scheduler summary for replay. The final diagnostic drain
+runs outside the rotation.
+
 `--self-test analysis-scheduler` exercises the actual dispatcher and budgeted
 queues with owned guarded mapping metadata and an absent native binding.
 The standalone core and independent Python oracle cover fixed/growing arrivals,

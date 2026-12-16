@@ -332,30 +332,27 @@ std::array<KmonAnalysisPending, KmonAnalysisStages> KernelMonitor::AnalysisPendi
 
 void KernelMonitor::ServicePendingAnalysis(const wchar_t* before)
 {
-    if (ServicingAnalysis || StopRequested.load()) { return; }
-    ServicingAnalysis = true;
-    struct Reset { bool& Flag; ~Reset() { Flag = false; } } reset{ServicingAnalysis};
-    // A persistent cursor gives every ready stage its next turn, including after
-    // a slow native call. Cooperative allowances cannot preempt native APIs or
-    // mandatory evidence fences. Original target debt remains in each stage.
-    AnalysisScheduling.Run([]() { return GetTickCount64(); },
+    ServiceAnalysisBoundary([]() { return GetTickCount64(); },
         [&]() { return AnalysisPending(GetTickCount64()); },
-        [&](KmonAnalysisStage stage, uint64_t allowance)
-        {
-            switch (stage)
-            {
-            case KmonAnalysisStage::References: ScanExecutionReferences(128, allowance); break;
-            case KmonAnalysisStage::Layout: DrainLayoutCandidates(false, before, allowance); break;
-            case KmonAnalysisStage::Live: IngestLiveTimeline(512, allowance); break;
-            case KmonAnalysisStage::Ti: IngestThreatIntel(512, allowance); break;
-            case KmonAnalysisStage::Iotrace: DrainIotraceEvents(); break;
-            case KmonAnalysisStage::Events: DrainPipelineEvents(false, allowance, false); break;
-            case KmonAnalysisStage::Regions: DrainCapturedRegions(512, allowance); break;
-            case KmonAnalysisStage::Watched: ServiceWatchedReferences(); break;
-            case KmonAnalysisStage::Images: ContinueImageSweeps(allowance); break;
-            case KmonAnalysisStage::None: break;
-            }
-        }, [&]() { return StopRequested.load(); });
+        [&](KmonAnalysisStage stage, uint64_t allowance) { DispatchAnalysisStage(stage, allowance, before); });
+}
+
+void KernelMonitor::DispatchAnalysisStage(KmonAnalysisStage stage, uint64_t allowance, const wchar_t* before,
+    KmonDiagnosticTrace* trace)
+{
+    switch (stage)
+    {
+    case KmonAnalysisStage::References: ScanExecutionReferences(128, allowance); break;
+    case KmonAnalysisStage::Layout: DrainLayoutCandidates(false, before, allowance); break;
+    case KmonAnalysisStage::Live: IngestLiveTimeline(512, allowance); break;
+    case KmonAnalysisStage::Ti: IngestThreatIntel(512, allowance); break;
+    case KmonAnalysisStage::Iotrace: DrainIotraceEvents(); break;
+    case KmonAnalysisStage::Events: DrainPipelineEvents(false, allowance, false, trace); break;
+    case KmonAnalysisStage::Regions: DrainCapturedRegions(512, allowance); break;
+    case KmonAnalysisStage::Watched: ServiceWatchedReferences(); break;
+    case KmonAnalysisStage::Images: ContinueImageSweeps(allowance); break;
+    case KmonAnalysisStage::None: break;
+    }
 }
 
 void KernelMonitor::CollectorLoop()

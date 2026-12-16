@@ -14025,6 +14025,123 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Analysis rotation on 2026-12-16
+
+**The longest gap between event dispatches was 812 ms with peer input.
+The longest gap while that stage remained ready at scheduler checks was
+562 ms.** The [ready interval counters](ARCHITECTURE.md#observed-ready-intervals)
+distinguish the two. Neither interval by itself measures target freshness.
+
+One AMD64 Windows build 28000 machine ran an x64 Release build (SHA-256
+prefix `8bfd52a230c1`). Six blocks of three runs used all permutations
+of the following conditions. Each condition occupied each position twice.
+
+- **Direct** used the [image drain baseline](#image-drain-comparison-on-2026-12-16)
+  on this build with 10 ms diagnostic calls. It started the next image
+  as soon as the caller saw the required page count.
+- **Rotation** used the [analysis boundary](COMMAND_REFERENCE.md#replay-analysis-turns)
+  and real event handler. It scheduled one owned image at each barrier.
+  The cursor persisted across 250 ms turns. Each eligible stage had up
+  to 25 ms within the remaining turn budget.
+- **Peers** added 640 inert timeline and 640 empty threat-intelligence
+  records to their respective queues at each barrier. The handlers
+  removed 11,520 records per queue in six runs without loss. All four
+  stages were ready at the start of 17 turns. The image and event stages were ready
+  together on 15 turns in the rotation-only runs.
+
+All 18 recordings and their reports matched replay. The launcher
+checked the executable before and after each run and recorded disjoint
+launch intervals. An independent pass checked the 18 distinct page
+timelines, recovered file counts, FIFO removals, page barriers, stage
+dispatch intervals, image timings and writer wait overlaps. No
+driver was loaded. The same-host numbers below use this series only.
+
+### Page and image delays
+
+Each row covers 6,144 mixed pages, 24 reopened bundles and 24 replayed
+images. The first image in each run preceded writer startup. The 18
+later scans per row followed completed page counts of 128, 256 and
+384. Page latency starts at read completion and ends at file close.
+Image latency starts when the writer returns for the corresponding page.
+Nearest ranks use pooled raw observations.
+
+| Mode | Page P50 / P99 (µs) | Page to first image read P50 / max (µs) | Page to manifest P50 / max (µs) | Resolved waits | Total wait (µs) | In scans (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direct | 1,156,832 / 1,743,022 | 212,171 / 456,113 | 449,317 / 644,241 | 11 | 726,448 | 386,557 |
+| Rotation | 1,056,577 / 1,764,256 | 265,040 / 540,536 | 449,965 / 754,432 | 11 | 529,287 | 350,738 |
+| Peers | 1,160,370 / 1,996,765 | 284,572 / 883,690 | 470,897 / 1,083,353 | 9 | 459,417 | 277,747 |
+
+Adding peers reduced total writer wait in four blocks and reduced
+per-run page P99 in two. The median time from page return to image
+admission was 51,467 µs in rotation and 19,819 µs with peers. From
+admission to the first read the medians were 157,025 and 173,244 µs.
+These marginal percentiles do not add. A scan includes synchronous
+preparation of the owned reference. The overall image callback includes
+bundle submission. It exceeded its scheduler allowance 17 times in
+rotation and 18 times with peers.
+
+### Dispatch and actual diagnostic service
+
+The event stage includes due status work. In these runs every ordinary
+event call saw work at selection and removed at least one entry.
+All 12,414 diagnostic events per condition were consumed without loss.
+The last drain after join is counted separately.
+
+| Mode | Turns / exhausted | Ordinary drains | Budget exits | Loop longer than allowance | Ordinary / final pops |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Direct | — | 194 | 68 | 48 | 11,472 / 942 |
+| Rotation | 171 / 10 | 166 | 50 | 44 | 12,030 / 384 |
+| Peers | 163 / 10 | 146 | 31 | 28 | 11,602 / 812 |
+
+Budget exits compare the in-loop millisecond check to the allowance.
+The duration column compares steady microseconds to the requested
+duration. The scheduler separately counted 50 and 33 event callbacks
+above allowance, including work after the loop. It deferred a ready,
+unvisited event stage five and six times respectively.
+
+| Mode | All dispatch gaps / max (ms) | Ready revisits / max (ms) | First dispatches / max wait (ms) | First pop P50 / max (µs) | Last pop to next first P50 / max (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rotation | 160 / 484 | 52 / 468 | 114 / 312 | 29 / 305,961 | 51,355 / 472,750 |
+| Peers | 140 / 812 | 39 / 562 | 107 / 375 | 42 / 382,835 | 50,403 / 541,187 |
+
+The first pop clock starts at the first observed nonempty queue. A
+zero-item return cannot reset it. A revisit spans two productive calls
+with no intervening empty snapshot. Neither clock includes unknown
+time before observation. A snapshot can miss an intervening empty queue.
+The two timing domains were replayed separately.
+
+The test caller uses a 1 ms sleep below its service threshold when no
+image or ingestion work is pending. It omits discovery, live bindings,
+the worker's normal idle cycle and realistic classification costs.
+The test shows how this rotation behaves on controlled inputs. It does
+not establish a live service guarantee or isolate the cost of peer
+ingestion from host scheduling and storage variation.
+
+### Regression checks for analysis readiness
+
+The x64 Release core passed 427 scheduler and 598 publication checks
+with warnings treated as errors. The independent scheduler oracle
+passed 22,736 checks across the synthetic clock cases and native
+dispatcher. The earlier binary exposed only the all-dispatch gap and
+rejected the new command. The original mixed report still matched
+all 102,800 checks on an earlier recording.
+
+The [rotation controls](../tools/test-analysis-load.py) passed 111 fixed
+checks and 150 checks with two extra recordings from the command example.
+Those two files contributed 205,835 replay checks. The controls rejected
+a changed cursor order, repeated dispatch, incorrect allowance, reversed
+clock, altered episode count, changed queue depth, wrong stage, extra
+peer work and malformed page count. A fixed example kept waiting across
+a zero-removal attempt. Direct invocation checked the binary digest.
+
+Regression checks passed for publication (6,316), capture (23), image
+(968), reference (13,039), commands (3,111), page reporting (1,331)
+and publication load (327). The gap, recording, diagnostic drain and
+image drain controls passed 10,824, 1,030, 12,706 and 73 checks.
+Public content tests passed 148 cases and the guard rejected 14 private
+recordings, reports and fragments. The product build retained 20 C4744,
+11 C4244, two C4456 and two C4457 warnings from the preceding build.
+
 ## Image drain comparison on 2026-12-16
 
 **The shortest total writer wait and the lowest page P99 occurred in

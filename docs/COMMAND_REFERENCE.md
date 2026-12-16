@@ -1998,6 +1998,57 @@ three post-start images per run for `image_delays`. Inspect
 observed threshold counts. See the [clock definitions](ARCHITECTURE.md#diagnostic-work-before-an-image-comparison)
 and [measured tradeoffs](VALIDATION.md#image-drain-comparison-on-2026-12-16).
 
+### Replay analysis turns
+
+Use a current main x64 Release build from the repository root.
+`--self-test analysis-load rotation` schedules diagnostics and the
+three later scans in the [mixed publication workload](#compare-image-drain-policies).
+`--self-test analysis-load peers` also queues 640 inert timeline records
+and 640 empty threat-intelligence records at each of the three page
+barriers. A single ingestion call can take at most 512. The first image
+precedes writer startup. Both commands run without a driver.
+Keep all records and reports private.
+
+```powershell
+$dir = Join-Path $env:TEMP ("kn-rotation-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $dir | Out-Null
+foreach ($mode in 'rotation','peers') {
+    $file = Join-Path $dir "$mode.json"
+    & .\x64\Release\KnLiveDbg.exe --self-test analysis-load $mode | Set-Content -LiteralPath $file -Encoding utf8
+    if ($LASTEXITCODE -ne 0) { throw "$mode failed" }
+    python tools/analyze-analysis-load.py --input $file
+    if ($LASTEXITCODE -ne 0) { throw "$mode replay failed" }
+}
+python tools/test-analysis-load.py --input "$dir/rotation.json" "$dir/peers.json"
+if ($LASTEXITCODE -ne 0) { throw "analysis load checks failed" }
+```
+
+The [analyzer](../tools/analyze-analysis-load.py) returns one report
+on success. For a new run replace `--input` and its path with
+`--exe` and the executable path plus `--mode rotation` or `--mode peers`.
+It checks the executable hash before and after execution in that mode.
+Both forms include the input digest. Invalid recordings return 1 without
+a report. Argument errors return 2.
+
+Within `stage_opportunities`, `calls` includes attempts with zero
+items. `empty_at_selection` counts a status-only selection even if
+items arrive during the call. `no_progress` counts calls that actually
+handled zero items. These sets can overlap. For pipeline events,
+`observed_to_first` runs from first observed nonempty depth to first
+removal. `revisit` runs from the last removal of a productive call to
+the first of its successor while depth stays nonzero at checks.
+`dispatch_to_pop` starts at consumer entry. For other stages the trace
+uses entry to the successful call as the progress timestamp. A
+non-live timeline input is discarded by the source check. Removing
+it exercises queue service without contributing a live event.
+
+`scheduled_images` reports the delay from the page writer's return
+to admission, first read and manifest completion. The trace separates
+the delay before admission from the subsequent wait to read. Check
+`shutdown_pops`, `writer_wait` and `read_end_to_close` alongside the
+[stage counters](ARCHITECTURE.md#observed-ready-intervals).
+See the [bounded results](VALIDATION.md#analysis-rotation-on-2026-12-16).
+
 ### Archive and restore case inventories
 
 Use [archive-case-inventory.py](../tools/archive-case-inventory.py) on

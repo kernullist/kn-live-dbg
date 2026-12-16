@@ -95,6 +95,8 @@ def activity_pattern(name, image_mode=None):
     if name == "stop_in_page":
         return "AIIW" + held + "KF"
     if name == "mixed":
+        if image_mode in ("rotation", "peers"):
+            return "RS" + held + r"IBW(?:P(?:L|O?(?:[VTD]|IB)+))*PJKF"
         if image_mode in ("notify", "both"):
             poll = r"(?:P[QD])*P"
         wave = "D?IB" if image_mode in ("drain", "both") else "IB"
@@ -108,6 +110,8 @@ def caller(oracle, trial, calls, image_mode=None):
     actions = ACTIONS
     if trial["name"] == "mixed" and image_mode in ("notify", "both"):
         actions = dict(ACTIONS, queue_wait="Q")
+    if trial["name"] == "mixed" and image_mode in ("rotation", "peers"):
+        actions = dict(ACTIONS, admit="O", live="V", ti="T")
     spans = {k: [] for k in actions}
     acts = trial["consumer_activities"]
     steps = []
@@ -212,8 +216,8 @@ def outside(oracle, windows, loops, spans, prior):
     return {k: distribution(v) for k, v in parts.items()}
 
 
-def analyze(data, *, image_mode=None):
-    result = RECORD["analyze"](data)
+def analyze(data, *, image_mode=None, analysis_budgets=None):
+    result = RECORD["analyze"](data, analysis_budgets=analysis_budgets)
     oracle = CHECK["Oracle"]()
     fixed = data["schema"] == "kn.record_events_test.v1"
     trials = data["runs" if data["schema"] == "kn.publication_load_test.v1" else "trials"]

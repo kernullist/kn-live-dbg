@@ -26,12 +26,13 @@ struct KmonImageTestAccess
     }
     static CodeOwnership Scan(KernelMonitor& monitor, const std::wstring& path, uint64_t base,
         const ObservationIdentity& identity, const ObservationReader& reader, size_t pages,
-        const ObservationReadRouting* routing = nullptr, bool discovery = true)
+        const ObservationReadRouting* routing = nullptr, bool discovery = true,
+        uint64_t budgetMs = KmonImageTurnBudgetMs)
     {
         const auto work = Find(monitor, path, base, identity, nullptr, discovery);
         if (work != nullptr && routing != nullptr && GetTickCount64() >= work->NextSweepDueMs)
         { PrepareContent(monitor, *work); }
-        return monitor.ScanExecutableImage(path, base, identity, reader, pages, routing, false);
+        return monitor.ScanExecutableImage(path, base, identity, reader, pages, routing, false, budgetMs);
     }
     static void PrepareContent(KernelMonitor& monitor, KernelMonitor::ImageVerificationWork& work)
     {
