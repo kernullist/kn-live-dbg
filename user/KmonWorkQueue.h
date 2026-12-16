@@ -47,14 +47,32 @@ public:
 
     bool Pop(T* item)
     {
+        return PopObserved(item, [](size_t) noexcept {});
+    }
+
+    // Observers run under Mutex. Only copy bounded state here. Never
+    // acquire another lock or call back into this queue.
+    template<typename Observer>
+    bool PopObserved(T* item, Observer observe)
+    {
+        static_assert(noexcept(observe(size_t{})), "a completed pop cannot be rolled back");
         std::lock_guard<std::mutex> lock(Mutex);
-        if (Items.empty())
-        {
-            return false;
-        }
+        if (Items.empty()) { return false; }
+        const size_t before = Items.size();
         *item = std::move(Items.front());
         Items.pop_front();
+        observe(before);
         return true;
+    }
+
+    template<typename Observer>
+    size_t ObserveDepth(Observer observe) const
+    {
+        static_assert(noexcept(observe(size_t{})), "queue observation cannot throw");
+        std::lock_guard<std::mutex> lock(Mutex);
+        const size_t depth = Items.size();
+        observe(depth);
+        return depth;
     }
 
     // All-or-none admission for a retained source record and its related leads.

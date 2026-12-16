@@ -337,6 +337,19 @@ public:
             L",\"closure_segment_accepted_us\":" + t(image.ClosureAcceptedUs) +
             L",\"writer_end_us\":" + t(State->WriterEndUs) + L"}";
     }
+    void RecordDrain(const KmonDiagnosticBatch& batch)
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        State->Drains[batch.Shutdown ? 1 : 0].Record(batch, State->PreviousDrain);
+        State->PreviousDrain = batch.End;
+    }
+    std::wstring DrainJson(uint64_t collection) const
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        return L"{\"schema\":\"kn.diagnostic_drain.v1\",\"collection_id\":" + mcpjson::Quote(std::to_wstring(collection)) +
+            L",\"clock_domain\":\"collector_steady_us\",\"percentiles\":\"log2_bucket_upper_bounds\","
+            L"\"normal\":" + State->Drains[0].Json() + L",\"shutdown\":" + State->Drains[1].Json() + L"}";
+    }
     void SetPageWait(KmonPageIo::Tick start)
     {
         std::lock_guard<std::mutex> lock(Mutex);
@@ -450,7 +463,8 @@ private:
     {
         CollectionData Collection;
         std::array<KmonPageIoStats, 2> Pages;
-        KmonPageIo::Tick PageWait;
+        KmonPageIo::Tick PageWait, PreviousDrain;
+        std::array<KmonDiagnosticDrainStats, 2> Drains;
         std::array<std::array<KmonArtifactStats, 2>, 2> Artifacts;
         KmonArtifactIo::Tick WriterEndUs;
         KmonSweepIo::Tick SweepReady, SweepStarted;

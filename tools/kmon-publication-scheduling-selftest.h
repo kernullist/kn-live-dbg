@@ -215,6 +215,7 @@ inline bool KmonPublicationSchedulingSelfTest()
         auto delivered = page;
         auto& report = delivered.Reporting;
         report.HashStart = 84; report.HashEnd = 86; report.EventStart = 87; report.Ready = 88;
+        report.Consumer.Start({}, 512);
         report.WaitStart = 89; report.Waits = 1; report.WaitUs = 2; report.WaitPeak = 512; report.StopObserved = true;
         report.PushStart = 92; report.PushEnd = 93;
         report.Accepted = diagnostics.PushWithDepth(size_t{512}, report.Depth);
@@ -259,6 +260,74 @@ inline bool KmonPublicationSchedulingSelfTest()
         check(instant.Ordered(0, 0) && tail.Invalid == 10 && tail.Total.Samples == 2 && tail.ReceiptUnknown == 1,
             "zero-duration reporting of an unsuccessful file is counted separately");
     }
+    const auto emptyDrains = timing.DrainJson(7);
+    {
+        KmonDiagnosticCursor drainCursor;
+        KmonWorkQueue<unsigned> eventQueue(KmonDiagnosticCapacity);
+        unsigned removedValue = 0;
+        const auto observeRemoval = [&](size_t before) noexcept { drainCursor.Removed(before, 0); };
+        check(!eventQueue.PopObserved(&removedValue, observeRemoval) && !drainCursor.Pops, "empty pop has no ordinal");
+        for (unsigned index = 0; index < 385; ++index) { eventQueue.Push(index); }
+        KmonDiagnosticWait pendingWait;
+        const auto firstDepth = eventQueue.ObserveDepth([&](size_t depth) noexcept { pendingWait.Start(drainCursor, depth); });
+        check(firstDepth == 385 && eventQueue.PopObserved(&removedValue, observeRemoval) && removedValue == 0 &&
+            drainCursor.Pops == 1 && !drainCursor.Crossings, "385 to 384 cannot release the writer");
+        check(eventQueue.PopObserved(&removedValue, observeRemoval) && removedValue == 1 &&
+            drainCursor.ReliefPop == 2 && drainCursor.Crossings == 1, "384 to 383 releases at tick zero");
+        eventQueue.ObserveDepth([&](size_t depth) noexcept { pendingWait.Resume(drainCursor, depth, 0); });
+        check(pendingWait.Valid(0, 0, 0, 385, false) && !pendingWait.Valid(0, 0, 0, 385, true),
+            "equal clocks permit ordinal proof but never substitute for a stop");
+        KmonDiagnosticWait laterWait;
+        eventQueue.Push(385);
+        eventQueue.ObserveDepth([&](size_t depth) noexcept { laterWait.Start(drainCursor, depth); });
+        laterWait.Resume(drainCursor, 383, 1);
+        check(!laterWait.Valid(0, 1, 0, 384, false), "an older relief cannot release a later wait");
+        check(eventQueue.PopObserved(&removedValue, [&](size_t before) noexcept { drainCursor.Removed(before, 2); }) &&
+            drainCursor.Crossings == 2 && drainCursor.ReliefPop == 3, "refill produces a distinct last crossing");
+        eventQueue.ObserveDepth([&](size_t depth) noexcept { pendingWait.Resume(drainCursor, depth, 7); });
+        check(pendingWait.Valid(0, 8, 6, 385, false) && !pendingWait.Valid(0, 8, 8, 385, false) &&
+            !pendingWait.Valid(0, 6, 6, 385, false) && !pendingWait.Valid(3, 8, 1, 385, false),
+            "sleep, relief and resumed clock constraints");
+        KmonPageReporting waiting;
+        waiting.HashStart = waiting.HashEnd = waiting.EventStart = waiting.Ready = waiting.WaitStart = 0;
+        waiting.Waits = 2; waiting.WaitPeak = 385; waiting.WaitUs = 6;
+        waiting.PushStart = waiting.PushEnd = 8;
+        waiting.Accepted = true; waiting.Depth = 383; waiting.Consumer = pendingWait;
+        KmonPageReportingStats waitStats;
+        waitStats.Record(waiting, 0, 9, false);
+        waiting.Consumer.End.ReliefPop = 0;
+        waitStats.Record(waiting, 0, 9, true);
+        waiting.Consumer.Resumed.reset(); waiting.StopObserved = true;
+        waitStats.Record(waiting, 0, 9, true);
+        check(waitStats.Refilled == 1 && waitStats.WaitInvalid == 1 && waitStats.WaitStopped == 1 &&
+            waitStats.ToRelief.Samples == 1 && waitStats.ToRelief.MaximumMs == 2 && waitStats.ResumeDelay.MaximumMs == 5 &&
+            waitStats.Total.Samples == 2, "only resolved producer waits get a latency, independent of file outcome");
+
+        KmonDiagnosticBatch exampleDrain;
+        exampleDrain.Start = 0; exampleDrain.Prepared = 1; exampleDrain.End = 17;
+        exampleDrain.CheckedMs = 1; exampleDrain.BudgetMs = 2;
+        exampleDrain.Add({1, 2, 3, 7, 385}, true);
+        exampleDrain.Add({2, 9, 11, 16, 384}, true);
+        KmonDiagnosticDrainStats drainStats;
+        drainStats.Record(exampleDrain, {});
+        check(drainStats.Gap.Samples == 0 && drainStats.Setup.MaximumMs == 1 &&
+            drainStats.ToFirstPop.MaximumMs == 2 && drainStats.Events == 2 && drainStats.Crossings == 1 &&
+            drainStats.RecordUs == 9 && drainStats.Duration.MaximumMs == 17 && drainStats.Empty == 1 &&
+            exampleDrain.Trace.size() == 2, "separate setup, first pop, recording, and consumer elapsed clocks");
+        KmonDiagnosticBatch noBudget;
+        noBudget.Start = noBudget.Prepared = noBudget.End = 22;
+        noBudget.Reason = KmonDiagnosticBatch::Exit::Budget; noBudget.CheckedMs = 0;
+        drainStats.Record(noBudget, exampleDrain.End);
+        check(drainStats.Budget == 1 && drainStats.Gap.MaximumMs == 5 && drainStats.ToFirstPop.Samples == 1 &&
+            !drainStats.Invalid && drainStats.Duration.Samples == 2, "zero budget has no first pop");
+        drainStats.Record(noBudget, 23);
+        noBudget.Reason = KmonDiagnosticBatch::Exit::Limit;
+        drainStats.Record(noBudget, 20);
+        exampleDrain.Add({3, 15, 16, 17, 383}, false);
+        drainStats.Record(exampleDrain, {});
+        check(drainStats.Invalid == 3 && drainStats.Duration.Samples == 2,
+            "overlapping drain or record and false capacity exit cannot add samples");
+    }
     const auto emptyPages = timing.PageJson(7);
     timing.SetPageWait(0);
     check(timing.PageWait().has_value() && timing.PageJson(7).find(L"\"active_wait_since_us\":\"0\"") != std::wstring::npos,
@@ -276,6 +345,7 @@ inline bool KmonPublicationSchedulingSelfTest()
             if (!mcpjson::ValidateDocument(timing.Json({}, 1000)) ||
                 !mcpjson::ValidateDocument(timing.SweepJson(7)) ||
                 !mcpjson::ValidateDocument(timing.PageJson(7)) ||
+                !mcpjson::ValidateDocument(timing.DrainJson(7)) ||
                 !mcpjson::ValidateDocument(timing.ArtifactJson(7)) ||
                 !mcpjson::ValidateDocument(timing.CollectionJson(L"synthetic:overlap", 1000))) { valid.store(false); }
             readerReady.store(true);
@@ -294,6 +364,9 @@ inline bool KmonPublicationSchedulingSelfTest()
     for (unsigned i = 0; i < 100; ++i)
     {
         timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90});
+        KmonDiagnosticBatch liveDrain;
+        liveDrain.BudgetMs = 10; liveDrain.CheckedMs = 0;
+        timing.RecordDrain(liveDrain);
         timing.SetPageWait(50);
         timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, false, {true, false, true, 50, 0}, &page);
         timing.PageReceipt(false, true);
@@ -303,6 +376,9 @@ inline bool KmonPublicationSchedulingSelfTest()
     for (unsigned i = 100; i < 200; ++i)
     {
         timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90});
+        KmonDiagnosticBatch liveDrain;
+        liveDrain.BudgetMs = 10; liveDrain.CheckedMs = 0;
+        timing.RecordDrain(liveDrain);
         timing.SetPageWait(50);
         timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, false, {true, false, true, 50, 0}, &page);
         timing.PageReceipt(false, true);
@@ -311,10 +387,12 @@ inline bool KmonPublicationSchedulingSelfTest()
     done.store(true); reader.join();
     check(started && overlapped && valid.load() && timing.Snapshot(KmonPublicationFamily::Irp).Complete == 200,
         "observed reader overlap cannot tear histogram state");
+    check(timing.DrainJson(7).find(L"\"drain_calls\":\"200\"") != std::wstring::npos, "drain summary after concurrent snapshots");
     check(timing.PageReceiptsFinished() == 200 && !timing.PageWait(), "concurrent snapshots retain finished reporting");
     timing.Reset();
     check(timing.SweepJson(7) == emptySweeps && !timing.SweepPending(), "session reset clears sweep timings");
     check(timing.ArtifactJson(7) == emptyArtifacts, "session reset clears artifact and closure clocks");
+    check(timing.DrainJson(7) == emptyDrains, "reset both event phases and previous batch");
     check(timing.PageJson(7) == emptyPages, "session reset clears both page populations");
     check(!timing.PageWait() && !timing.PageReceiptsFinished(), "session reset clears reporting state");
     check(timing.Snapshot(KmonPublicationFamily::Irp).Attempts == 0, "session reset clears histograms");

@@ -1,0 +1,267 @@
+"""Replay private diagnostic drains and page waits against the same collector clock."""
+import argparse
+from bisect import bisect_left, bisect_right
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+REPORT = runpy.run_path(str(Path(__file__).with_name("analyze-page-reporting.py")))
+LOAD = REPORT["LOAD"]
+CHECK = REPORT["CHECK"]
+unsigned = REPORT["unsigned"]
+distribution = REPORT["distribution"]
+histogram = CHECK["page_histogram"]
+THRESHOLD = 384
+LIMIT = 512
+UNLIMITED = (1 << 64) - 1
+BATCH_INTERVALS = ("between_drains", "drain_setup", "to_first_pop", "record_calls", "drain_elapsed")
+WAIT_INTERVALS = ("wait_to_first_pop", "first_pop_to_relief", "wait_to_relief", "relief_to_resume",
+                  "wait_to_resume", "resume_to_push", "outside_drain", "preparing", "recording", "other_drain")
+
+
+def drains(oracle, trial, collection, controlled):
+    name = trial["name"]
+    summary = trial["drain_summary"]
+    batches = trial["drain_batches"]
+    oracle.check(summary["schema"] == "kn.diagnostic_drain.v1" and summary["collection_id"] == collection and
+                 summary["clock_domain"] == "collector_steady_us" and
+                 summary["percentiles"] == "log2_bucket_upper_bounds" and isinstance(batches, list) and batches,
+                 "drain summary identifies the collection, clock and units")
+    previous = None
+    pops = []
+    runs = []
+    for i, b in enumerate(batches):
+        final = i == len(batches) - 1
+        # The initial zero-budget probe cannot remove the queued request.
+        # The stop trial has just this probe, the held drain and finalization.
+        shutdown = final or (name == "stop_waiting" and i > 0)
+        budget = (0 if controlled and i == 0 else UNLIMITED if final or
+                  (controlled and i == len(batches) - 2) else 10)
+        oracle.check(b["final"] is final and b["shutdown"] is shutdown and unsigned(b["budget_ms"]) == budget,
+                     "exact phase and allowance of each consumer call")
+        start, ready, end = (unsigned(b[k]) for k in ("drain_start_us", "prepared_us", "drain_end_us"))
+        oracle.check((previous is None or previous <= start) and start <= ready <= end,
+                     "ordered non-overlapping drain calls")
+        rows = b["removals"]
+        oracle.check(isinstance(rows, list) and len(rows) <= LIMIT, "bounded consumer batch")
+        if len(rows) == LIMIT:
+            oracle.check(b["exit_check_ms"] is None and b["exit_reason"] == "limit", "limit stops before budget check")
+        else:
+            checked = unsigned(b["exit_check_ms"])
+            oracle.check(b["exit_reason"] == ("budget" if checked >= budget else "empty") and (budget or not rows),
+                         "exit agrees with the original millisecond check")
+        cursor, record = ready, 0
+        for row in rows:
+            tick, begin, finish = (unsigned(row[k]) for k in ("removed_us", "record_begin_us", "record_end_us"))
+            depth = unsigned(row["depth_before_pop"])
+            oracle.check(unsigned(row["pop_number"]) == len(pops) + 1 and
+                         cursor <= tick <= begin <= finish <= end and 1 <= depth <= LIMIT and
+                         (not pops or depth >= pops[-1][1] - 1), "FIFO removal, locked depth and recording order")
+            record += finish - begin
+            cursor = finish
+            pops.append((tick, depth, begin, finish))
+        if b["exit_reason"] == "empty" and pops:
+            oracle.check(pops[-1][1] == 1, "empty only after the last item was removed")
+        runs.append(dict(shutdown=shutdown, final=final, count=len(rows), reason=b["exit_reason"],
+                         crossings=sum(unsigned(r["depth_before_pop"]) == THRESHOLD for r in rows),
+                         start=start, prepared=ready, end=end, between_drains=None if previous is None else start - previous,
+                         drain_setup=ready - start, to_first_pop=unsigned(rows[0]["removed_us"]) - start if rows else None,
+                         record_calls=record, drain_elapsed=end - start))
+        previous = end
+    for phase in ("normal", "shutdown"):
+        group = [r for r in runs if r["shutdown"] == (phase == "shutdown")]
+        actual = summary[phase]
+        values = dict(drain_calls=len(group), events_popped=sum(r["count"] for r in group),
+                      relief_crossings=sum(r["crossings"] for r in group), final_calls=sum(r["final"] for r in group),
+                      peak_batch=max((r["count"] for r in group), default=0), invalid_timelines=0,
+                      record_elapsed_us=sum(r["record_calls"] for r in group))
+        for reason in ("limit", "budget", "empty"):
+            values[f"{reason}_exits"] = sum(r["reason"] == reason for r in group)
+        oracle.check(all(unsigned(actual[k]) == v for k, v in values.items()), "consumer counts by phase")
+        for key in BATCH_INTERVALS:
+            oracle.check(actual[key] == histogram([r[key] for r in group if r[key] is not None]),
+                         "consumer histogram reconstructed from raw batches")
+    return runs, pops
+
+
+def observed_depth(oracle, pops, ticks, when, count, depth):
+    # Removals and writer depth observations share a lock. Equal ticks
+    # alone cannot say which action happened first.
+    oracle.check(bisect_left(ticks, when) <= count <= bisect_right(ticks, when),
+                 "removal count lies between strict and inclusive clock ranks")
+    low = pops[count - 1][1] - 1 if count else 0
+    high = pops[count][1] if count < len(pops) else 0
+    oracle.check(low <= depth <= high, "depth is reachable between the two neighboring removals")
+
+
+def waits(oracle, pages, summary, runs, pops):
+    ticks = [p[0] for p in pops]
+    crossings = [i + 1 for i, p in enumerate(pops) if p[1] == THRESHOLD]
+    results, windows = [], []
+    last_resume = 0
+    for phase in ("normal", "shutdown"):
+        group = summary[phase]["reporting"]
+        members = [p for p in pages if (p["writer_shutdown"] or p["capture_shutdown"]) == (phase == "shutdown")]
+        durations, stopped = [], 0
+        for page in members:
+            report = page["reporting"]
+            cursor = report["consumer_wait"]
+            if not unsigned(report["pressure_waits"]):
+                oracle.check(cursor is None, "no wait means no relief observation")
+                continue
+            start = unsigned(report["first_wait_us"])
+            before, initial = unsigned(cursor["wait_pops"]), unsigned(cursor["wait_depth"])
+            seen = bisect_right(crossings, before)
+            oracle.check(last_resume <= start and THRESHOLD <= initial <= unsigned(report["pressure_peak"]) and
+                         unsigned(cursor["wait_crossings"]) == seen, "begin at observed pressure")
+            observed_depth(oracle, pops, ticks, start, before, initial)
+            if report["stop_observed"]:
+                oracle.check(all(cursor[k] is None for k in ("resumed_us", "relief_us", "relief_pop", "resume_pops",
+                                                             "resume_depth", "resume_crossings")),
+                             "a stop is not evidence that the consumer made room")
+                stopped += 1
+                continue
+            resume = unsigned(cursor["resumed_us"])
+            after, depth = unsigned(cursor["resume_pops"]), unsigned(cursor["resume_depth"])
+            observed_depth(oracle, pops, ticks, resume, after, depth)
+            reached = bisect_right(crossings, after)
+            oracle.check(depth < THRESHOLD and before < after and
+                         unsigned(cursor["resume_crossings"]) == reached > seen and
+                         unsigned(cursor["relief_pop"]) == crossings[reached - 1],
+                         "last downward crossing since this wait started")
+            relief = ticks[crossings[reached - 1] - 1]
+            first = ticks[before]
+            push = unsigned(report["push_start_us"])
+            oracle.check(start <= first <= relief == unsigned(cursor["relief_us"]) <= resume <= push and
+                         unsigned(report["pressure_sleep_us"]) <= resume - start and
+                         unsigned(report["pressure_peak"]) <= max(p[1] for p in pops[before:after]),
+                         "sleep, first removal, last relief, recheck and push in order")
+            last_resume = resume
+            values = dict(wait_to_first_pop=first - start, first_pop_to_relief=relief - first,
+                          wait_to_relief=relief - start, relief_to_resume=resume - relief,
+                          wait_to_resume=resume - start, resume_to_push=push - resume,
+                          refilled=reached > seen + 1)
+            windows.append((start, resume))
+            durations.append(values)
+            results.append(values)
+        oracle.check(unsigned(group["wait_stopped"]) == stopped and group["wait_invalid"] == "0" and
+                     unsigned(group["wait_refilled"]) == sum(r["refilled"] for r in durations) and
+                     unsigned(group["throttled_pages"]) == len(durations) + stopped,
+                     "all throttled pages including global stops")
+        for key in ("wait_to_relief", "relief_to_resume"):
+            oracle.check(group[key] == histogram([r[key] for r in durations]), "reconstructed relief histogram")
+
+    # Intersect each half-open writer wait with consumer activity. Clipping
+    # matters for calls in progress and for waits spanning several batches.
+    covered = LOAD["covered"]
+    inside = covered(windows, [(b["start"], b["end"]) for b in runs])
+    setup = covered(windows, [(b["start"], b["prepared"]) for b in runs])
+    recording = covered(windows, [(p[2], p[3]) for p in pops])
+    for row, active, prep, calls in zip(results, inside, setup, recording):
+        oracle.check(0 <= prep + calls <= active <= row["wait_to_resume"], "consumer time partition")
+        row.update(outside_drain=row["wait_to_resume"] - active, preparing=prep,
+                   recording=calls, other_drain=active - prep - calls)
+    return results
+
+
+def controlled_trial(oracle, raw, pages, runs, pops):
+    stopping = raw["name"] == "stop_waiting"
+    total = 1 + len(raw["captures"]) + len(pages)
+    oracle.check(len(pops) == total, "exact request, capture and page receipt count")
+    oracle.check(len(runs) >= 3 and runs[0]["reason"] == "budget" and not runs[0]["count"] and
+                 runs[0]["end"] <= unsigned(pages[0]["dispatched_us"]) and
+                 sum(r["count"] for r in runs[:-1]) == total and pops[total - 1][1] == 1 and
+                 runs[-2]["start"] >= unsigned(pages[-1]["writer_return_us"]), "queued request and all page notifications")
+    if stopping:
+        oracle.check(len(runs) == 3 and runs[1]["reason"] == "limit" and
+                     [p[1] for p in pops[:LIMIT]] == list(range(LIMIT, 0, -1)),
+                     "stopped writer fills the queue before any removal")
+    elif raw["name"] == "resume_waiting":
+        oracle.check(unsigned(raw["consumer_action_us"]) <= runs[1]["start"] and
+                     [p[1] for p in pops[:2]] == [385, 384], "held until the writer waited at 385 entries")
+    ticks = [p[0] for p in pops]
+    for i, page in enumerate(pages):
+        r = page["reporting"]
+        issued = 1 + 2 * i
+        before = issued - unsigned(r["capture_depth_before"])
+        oracle.check(bisect_left(ticks, unsigned(r["push_start_us"])) <= before <=
+                     bisect_right(ticks, unsigned(r["push_end_us"])), "locked insertion depth versus completed removals")
+        c = r["consumer_wait"]
+        if c is not None:
+            oracle.check(unsigned(c["wait_depth"]) + unsigned(c["wait_pops"]) == issued and
+                         (stopping or unsigned(c["resume_depth"]) + unsigned(c["resume_pops"]) == issued),
+                         "only the consumer changes queue depth while this writer waits")
+
+
+def analyze(data):
+    oracle = CHECK["Oracle"]()
+    old = REPORT["analyze"](data)
+    controlled = data["schema"] == "kn.page_reporting_test.v1"
+    output = []
+    for raw, prior in zip(data["trials" if controlled else "runs"], old["trials"]):
+        oracle.check("drain_summary" in raw and "drain_batches" in raw, "missing diagnostic consumer observations")
+        if controlled:
+            pages, summary, status = raw["io"], raw["summary"], raw["counters"]
+        else:
+            pages = [p for p in raw["jobs"] if p["schema"] == "kn.page_io.v1"]
+            status = raw["status"]
+            summary = status["page_publication_json"]
+        runs, pops = drains(oracle, raw, summary["collection_id"], controlled)
+        oracle.check(pops and pops[-1][1] == 1 and max(p[1] for p in pops) == unsigned(status["diagnostic_queue_peak"]),
+                     "drained queue and locked high-water mark")
+        intervals = waits(oracle, pages, summary, runs, pops)
+        if controlled:
+            controlled_trial(oracle, raw, pages, runs, pops)
+        else:
+            # Each job has one result and one publication receipt. A live
+            # read request and each image manifest also post one event.
+            issued = 2 * len(raw["jobs"]) + len(raw["sweeps"]) + unsigned(status["capture_requests_traversed"])
+            oracle.check(len(pops) == issued and
+                         all(r["count"] or r["reason"] == "budget" or r["final"] for r in runs),
+                         "exact load results, receipts, requests and sweep manifests")
+        output.append(dict(name=raw["name"], reporting_coverage=prior["reporting_coverage"],
+                           missing_receipts=prior["missing_receipts"], diagnostic_drops=unsigned(status["diagnostic_queue_dropped"]),
+                           drain_calls=len(runs), events_popped=len(pops), peak_batch=max(r["count"] for r in runs),
+                           budget_exits=sum(r["reason"] == "budget" for r in runs),
+                           relief_crossings=sum(r["crossings"] for r in runs),
+                           stopped_waits=sum(unsigned(summary[k]["reporting"]["wait_stopped"]) for k in ("normal", "shutdown")),
+                           drain_metrics={k: distribution(r[k] for r in runs if r[k] is not None) for k in BATCH_INTERVALS},
+                           wait_decomposition={k: distribution(r[k] for r in intervals) for k in WAIT_INTERVALS}))
+    return dict(schema="kn.diagnostic_drain_analysis.v1", checks=oracle.checks,
+                all_receipts_present=old["all_receipts_present"], trials=output)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--input", type=Path, help="private UTF-8 JSON from page-reporting or publication-load")
+    source.add_argument("--exe", type=Path, help="run an owned KnLiveDbg executable")
+    parser.add_argument("--require-complete", action="store_true",
+                        help="exit 3 if any raw page receipts are missing")
+    args = parser.parse_args()
+    binary = None
+    if args.exe:
+        exe = args.exe.resolve(strict=True)
+        binary = hashlib.sha256(exe.read_bytes()).hexdigest()
+        raw = subprocess.check_output([str(exe), "--self-test", "page-reporting"], timeout=300)
+        if hashlib.sha256(exe.read_bytes()).hexdigest() != binary:
+            raise ValueError("executable changed during the run")
+    else:
+        raw = args.input.read_bytes()
+    result = analyze(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=LOAD["unique_object"]))
+    result.update(receipt_sha256=hashlib.sha256(raw).hexdigest(), binary_sha256=binary)
+    print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
+    return 3 if args.require_complete and not result["all_receipts_present"] else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (AssertionError, IndexError, KeyError, TypeError, ValueError, AttributeError, OSError,
+            RecursionError, subprocess.SubprocessError) as error:
+        reason = str(error) if isinstance(error, AssertionError) else type(error).__name__
+        print(f"diagnostic drain analysis failed ({reason})", file=sys.stderr)
+        sys.exit(1)

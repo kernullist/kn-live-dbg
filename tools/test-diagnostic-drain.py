@@ -1,0 +1,230 @@
+"""Check diagnostic queue clock order, consumer overlap and optional native recordings."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import random
+import runpy
+import subprocess
+import sys
+import tempfile
+
+SCRIPT = Path(__file__).with_name("analyze-diagnostic-drain.py")
+M = runpy.run_path(str(SCRIPT))
+Oracle = M["CHECK"]["Oracle"]
+histogram = M["histogram"]
+
+
+def reject(oracle, check, label):
+    try:
+        check()
+    except (AssertionError, KeyError, TypeError, ValueError):
+        oracle.check(True, label)
+    else:
+        raise AssertionError(f"accepted {label}")
+
+
+def wait_controls(oracle):
+    # Two batches, a gap, one refill, and several ties. The first
+    # removal is at the writer tick, but ordered after the depth read.
+    runs = [dict(start=0, prepared=3, end=10), dict(start=13, prepared=15, end=21)]
+    pops = [(5, 385, 5, 7), (9, 384, 9, 10), (15, 384, 15, 17), (17, 383, 18, 19), (19, 382, 20, 21)]
+    cursor = dict(wait_depth="385", wait_pops="0", wait_crossings="0", resume_depth="382",
+                  resume_pops="4", resume_crossings="2", relief_pop="3", relief_us="15", resumed_us="18")
+    detail = dict(consumer_wait=cursor, pressure_waits="3", first_wait_us="5", pressure_sleep_us="11",
+                  pressure_peak="385", stop_observed=False, push_start_us="20")
+    page = dict(reporting=detail, writer_shutdown=False, capture_shutdown=False)
+    empty = dict(wait_stopped="0", wait_invalid="0", wait_refilled="0", throttled_pages="0",
+                 wait_to_relief=histogram([]), relief_to_resume=histogram([]))
+    full = dict(empty, wait_refilled="1", throttled_pages="1",
+                wait_to_relief=histogram([10]), relief_to_resume=histogram([3]))
+    summary = dict(normal=dict(reporting=full), shutdown=dict(reporting=empty))
+
+    def analyze(o):
+        return M["waits"](o, [page], summary, runs, pops)
+
+    oracle.check(analyze(oracle) == [dict(wait_to_first_pop=0, first_pop_to_relief=10, wait_to_relief=10,
+                                          relief_to_resume=3, wait_to_resume=13, resume_to_push=2,
+                                          refilled=True, outside_drain=3, preparing=2, recording=5, other_drain=3)],
+                 "last crossing, connected wait and clipped consumer work")
+    for key, wrong in (("wait_pops", "1"), ("wait_crossings", "1"), ("wait_depth", "383"),
+                       ("resume_depth", "384"), ("resume_depth", "381"), ("resume_pops", "3"),
+                       ("relief_pop", "2"), ("resume_crossings", "1"), ("relief_us", "9"),
+                       ("resumed_us", "14"), ("resumed_us", "21")):
+        old = cursor[key]
+        try:
+            cursor[key] = wrong
+            reject(oracle, lambda: analyze(Oracle()), key)
+        finally:
+            cursor[key] = old
+    detail["stop_observed"] = True
+    reject(oracle, lambda: analyze(Oracle()), "stop credited as resume")
+    for key in ("resumed_us", "relief_us", "relief_pop", "resume_pops", "resume_depth", "resume_crossings"):
+        cursor[key] = None
+    summary["normal"]["reporting"] = dict(empty, throttled_pages="1", wait_stopped="1")
+    oracle.check(analyze(oracle) == [], "stop carries no latency sample")
+
+
+def depth_controls(oracle):
+    # Enumerate real locked schedules, with multiple pops per tick and
+    # arbitrary intervening admissions. A depth cannot fall without a pop.
+    rng = random.Random(43)
+    for _ in range(80):
+        events, reads = [], []
+        tick = pending = 0
+        for _ in range(48):
+            tick += rng.randrange(2)
+            pending += rng.randrange(3)
+            reads.append((tick, len(events), pending))
+            if pending and rng.randrange(2):
+                events.append((tick, pending))
+                pending -= 1
+        while pending:
+            events.append((tick, pending))
+            pending -= 1
+        ticks = [r[0] for r in events]
+        for when, count, depth in reads:
+            M["observed_depth"](oracle, events, ticks, when, count, depth)
+        reject(oracle, lambda: M["observed_depth"](Oracle(), events, ticks, tick + 1, 0, 1),
+               "stale ordinal after final pop")
+
+
+def interval_controls(oracle):
+    rng = random.Random(340786)
+    empty = dict(wait_stopped="0", wait_invalid="0", wait_refilled="0", throttled_pages="0",
+                 wait_to_relief=histogram([]), relief_to_resume=histogram([]))
+    for _ in range(256):
+        # Mark each integer tick directly, independently of interval merging.
+        # Other producers can refill before the writer next observes room.
+        marks, pops, batches, releases = [], [], [], []
+
+        def advance(category, maximum):
+            marks.extend([category] * rng.randrange(maximum))
+
+        first = rng.randrange(384, 416)
+        for j in range(rng.randrange(1, 5)):
+            advance("outside_drain", 12)
+            start = len(marks)
+            advance("preparing", 7)
+            ready = len(marks)
+            depth = first if not j else rng.randrange(384, 393)
+            while depth >= 384:
+                advance("other_drain", 4)
+                removed = len(marks)
+                if depth == 384:
+                    releases.append(removed)
+                advance("other_drain", 2)
+                begin = len(marks)
+                advance("recording", 8)
+                pops.append((removed, depth, begin, len(marks)))
+                depth -= 1
+            advance("other_drain", 10)
+            batches.append(dict(start=start, prepared=ready, end=len(marks)))
+        advance("outside_drain", 8)
+        end = len(marks)
+        resume = rng.randrange(releases[-1], end + 1)
+        cursor = dict(wait_pops="0", wait_crossings="0", wait_depth=str(first), relief_pop=str(len(pops)),
+                      relief_us=str(releases[-1]), resume_pops=str(len(pops)), resumed_us=str(resume),
+                      resume_depth="383", resume_crossings=str(len(releases)))
+        report = dict(consumer_wait=cursor, pressure_waits="1", first_wait_us="0", pressure_peak=str(first),
+                      pressure_sleep_us="0", stop_observed=False, push_start_us=str(resume))
+        pages = [dict(reporting=report, writer_shutdown=False, capture_shutdown=False)]
+        g = dict(empty, wait_refilled=str(int(len(releases) > 1)), throttled_pages="1",
+                 wait_to_relief=histogram([releases[-1]]), relief_to_resume=histogram([resume - releases[-1]]))
+        summary = dict(normal=dict(reporting=g), shutdown=dict(reporting=empty))
+        # The depth of 383 must be supported by subsequent removals after join.
+        reject(oracle, lambda: M["waits"](Oracle(), pages, summary, batches, pops), "missing final drain")
+        pops.extend((end, k, end, end) for k in range(383, 0, -1))
+        batches.append(dict(start=end, prepared=end, end=end))
+        actual = M["waits"](oracle, pages, summary, batches, pops)[0]
+        for key in ("outside_drain", "preparing", "recording", "other_drain"):
+            oracle.check(actual[key] == marks[:resume].count(key), "enumerated consumer interval")
+
+
+def extra_event(data):
+    # Append a zero-time removal to a final empty-exit batch. Maintain
+    # every consumer statistic, but there is no producer for this event.
+    raw = data["trials" if "trials" in data else "runs"][0]
+    last = raw["drain_batches"][-1]
+    assert last["exit_reason"] == "empty" and len(last["removals"]) < 511
+    total = sum(len(b["removals"]) for b in raw["drain_batches"])
+    tick = last["drain_end_us"]
+    stats = raw["drain_summary"]["shutdown"]
+    if not last["removals"]:
+        stats["to_first_pop"] = histogram([int(tick) - int(last["drain_start_us"])])
+    last["removals"].append(dict(pop_number=str(total + 1), depth_before_pop="1",
+                                 removed_us=tick, record_begin_us=tick, record_end_us=tick))
+    stats["peak_batch"] = stats["events_popped"] = str(len(last["removals"]))
+    return data
+
+
+def native(oracle, path):
+    raw = path.read_bytes()
+    data = json.loads(raw, object_pairs_hook=M["LOAD"]["unique_object"])
+    result = M["analyze"](data)
+    expected = dict(result, receipt_sha256=hashlib.sha256(raw).hexdigest(), binary_sha256=None)
+    controlled = data["schema"] == "kn.page_reporting_test.v1"
+    oracle.check(result["all_receipts_present"] is (not controlled), "loss is explicit")
+    for flags, code in (([], 0), (["--require-complete"], 3 if controlled else 0)):
+        proc = subprocess.run([sys.executable, "-B", str(SCRIPT), "--input", str(path), *flags],
+                              timeout=120, capture_output=True)
+        oracle.check(proc.returncode == code and json.loads(proc.stdout) == expected, "coverage exit and replay identity")
+    with tempfile.TemporaryDirectory() as tmp:
+        bad = Path(tmp) / "duplicate.json"
+        bad.write_bytes(raw.replace(b"{", b'{"schema":"a",', 1))
+        proc = subprocess.run([sys.executable, "-B", str(SCRIPT), "--input", str(bad)],
+                              timeout=120, capture_output=True)
+        oracle.check(proc.returncode == 1 and not proc.stdout, "duplicate JSON field fails closed")
+    injected = extra_event(json.loads(raw))
+    reject(oracle, lambda: M["analyze"](injected), "extra consumer event with internally consistent counters")
+    if not controlled:
+        return
+    draining, resumed, stopped = data["trials"]
+    held = resumed["drain_batches"]
+    first = next(b["removals"][0] for b in held[1:] if b["removals"])
+    consumer = resumed["io"][192]["reporting"]["consumer_wait"]
+    shutdown = stopped["drain_summary"]["shutdown"]
+    stopped_pop = stopped["drain_batches"][1]
+    for obj, key, value in (
+        (resumed, "drain_batches", held[1:]), (draining, "drain_summary", None),
+        (resumed["drain_summary"], "collection_id", "0"), (resumed["drain_summary"], "clock_domain", "unrelated"),
+        (held[0], "exit_reason", "empty"), (held[0], "budget_ms", "10"),
+        (held[1], "prepared_us", "0"), (held[1], "drain_end_us", "0"),
+        (held[1], "shutdown", True), (held[-1], "final", False), (held[1], "exit_check_ms", False),
+        (first, "depth_before_pop", "384"), (first, "pop_number", "2"),
+        (first, "record_begin_us", "0"), (first, "record_end_us", "0"), (first, "removed_us", None),
+        (consumer, "wait_depth", "384"), (consumer, "wait_pops", "1"), (consumer, "relief_pop", "1"),
+        (consumer, "relief_us", "0"), (consumer, "resume_crossings", "0"),
+        (consumer, "resume_pops", "0"), (consumer, "resumed_us", "0"),
+        (stopped["io"][192]["reporting"]["consumer_wait"], "resume_depth", "0"),
+        (stopped_pop, "exit_check_ms", "0"), (stopped_pop, "exit_reason", "empty"),
+        (stopped_pop, "removals", stopped_pop["removals"][:-1]),
+        (shutdown, "events_popped", "511"), (shutdown, "relief_crossings", "0"),
+        (shutdown["drain_elapsed"], "samples", "0"), (shutdown["record_calls"], "p99_upper_us", "2"),
+        (stopped["summary"]["normal"]["reporting"], "wait_stopped", "0"),
+        (resumed["summary"]["normal"]["reporting"]["wait_to_relief"], "samples", "0"),
+    ):
+        old = obj[key]
+        try:
+            obj[key] = value
+            reject(oracle, lambda: M["analyze"](data), key)
+        finally:
+            obj[key] = old
+    oracle.check(M["analyze"](data) == result, "unchanged original still replays")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", type=Path, action="append", default=[], help="page-reporting or publication-load recording")
+    args = parser.parse_args()
+    oracle = Oracle()
+    wait_controls(oracle)
+    depth_controls(oracle)
+    interval_controls(oracle)
+    for path in args.input:
+        native(oracle, path)
+    print(f"diagnostic consumer checks={oracle.checks} recordings={len(args.input)} passed")
+
+
+if __name__ == "__main__":
+    main()

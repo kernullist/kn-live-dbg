@@ -72,6 +72,12 @@ if ($LASTEXITCODE -ne 0)
 {
     throw "page reporting controls failed: $LASTEXITCODE"
 }
+
+& python (Join-Path $PSScriptRoot 'test-diagnostic-drain.py')
+if ($LASTEXITCODE -ne 0)
+{
+    throw "diagnostic drain controls failed: $LASTEXITCODE"
+}
 & python (Join-Path $PSScriptRoot 'test-analysis-scheduling.py') --core-exe $exe
 if ($LASTEXITCODE -ne 0)
 {

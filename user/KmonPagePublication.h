@@ -1,13 +1,9 @@
 #pragma once
 
-#include "KmonCaptureScheduling.h"
-#include "ObservationPublicationClock.h"
+#include "KmonDiagnosticDrain.h"
 #include <optional>
 
 enum class KmonPageWriteOutcome : size_t { Exception, Budget, Create, Write, Flush, Close, Published, Count };
-
-constexpr size_t KmonDiagnosticCapacity = 512;
-constexpr size_t KmonDiagnosticThrottle = 384;
 
 // The capture event and its later publication receipt are two distinct
 // insertions. Losing either one cannot undo the file or its close timestamp.
@@ -19,6 +15,7 @@ struct KmonPageReporting
     size_t WaitPeak = 0, Depth = 0;
     bool StopObserved = false;
     std::optional<bool> Accepted;
+    KmonDiagnosticWait Consumer;
 
     bool Ordered(Tick origin, Tick returned) const noexcept
     {
@@ -40,6 +37,7 @@ struct KmonPageReporting
         return L"{\"schema\":\"kn.page_reporting.v1\",\"hash_start_us\":" + tick(HashStart) +
             L",\"hash_end_us\":" + tick(HashEnd) + L",\"event_start_us\":" + tick(EventStart) +
             L",\"event_ready_us\":" + tick(Ready) + L",\"first_wait_us\":" + tick(WaitStart) +
+            L",\"consumer_wait\":" + (WaitStart ? Consumer.Json() : L"null") +
             L",\"pressure_waits\":" + n(Waits) + L",\"pressure_sleep_us\":" + n(WaitUs) +
             L",\"pressure_peak\":" + n(WaitPeak) + L",\"stop_observed\":" + b(StopObserved) +
             L",\"push_start_us\":" + tick(PushStart) + L",\"push_end_us\":" + tick(PushEnd) +
@@ -54,6 +52,8 @@ struct KmonPageReportingStats
     uint64_t CaptureAccepted = 0, CaptureRejected = 0, CaptureUnknown = 0;
     uint64_t ReceiptAccepted = 0, ReceiptRejected = 0, ReceiptUnknown = 0;
     uint64_t Stopping = 0, Invalid = 0, Throttled = 0, Waits = 0, WaitUs = 0;
+    uint64_t WaitStopped = 0, WaitInvalid = 0, Refilled = 0;
+    KmonLatencyHistogram ToRelief, ResumeDelay;
     KmonLatencyHistogram BeforeHash, Hash, BeforeEvent, Build, BeforePush, Sleep, Push, AfterPush, Total;
 
     void Receipt(std::optional<bool> accepted)
@@ -74,6 +74,18 @@ struct KmonPageReportingStats
         Throttled += r.Waits != 0;
         Waits += r.Waits;
         WaitUs += r.WaitUs;
+        if (r.Waits)
+        {
+            const auto& c = r.Consumer;
+            if (!c.Valid(*r.WaitStart, *r.PushStart, r.WaitUs, r.WaitPeak, r.StopObserved)) { ++WaitInvalid; }
+            else if (r.StopObserved) { ++WaitStopped; }
+            else
+            {
+                Refilled += c.End.Crossings - c.InitialCrossings > 1;
+                ToRelief.Add(c.End.ReliefUs - *r.WaitStart);
+                ResumeDelay.Add(*c.Resumed - c.End.ReliefUs);
+            }
+        }
         if (!published) { return; }
         BeforeHash.Add(*r.HashStart - *origin);
         Hash.Add(*r.HashEnd - *r.HashStart);
@@ -94,6 +106,9 @@ struct KmonPageReportingStats
             L",\"capture_unknown\":" + n(CaptureUnknown) + L",\"receipt_accepted\":" + n(ReceiptAccepted) +
             L",\"receipt_rejected\":" + n(ReceiptRejected) + L",\"receipt_unknown\":" + n(ReceiptUnknown) +
             L",\"stop_observed\":" + n(Stopping) + L",\"invalid_timelines\":" + n(Invalid) +
+            L",\"wait_stopped\":" + n(WaitStopped) + L",\"wait_invalid\":" + n(WaitInvalid) +
+            L",\"wait_refilled\":" + n(Refilled) + L",\"wait_to_relief\":" + h(ToRelief) +
+            L",\"relief_to_resume\":" + h(ResumeDelay) +
             L",\"throttled_pages\":" + n(Throttled) + L",\"pressure_waits\":" + n(Waits) +
             L",\"pressure_sleep_us\":" + n(WaitUs) + L",\"close_to_hash\":" + h(BeforeHash) +
             L",\"hash_call\":" + h(Hash) + L",\"hash_to_event\":" + h(BeforeEvent) +

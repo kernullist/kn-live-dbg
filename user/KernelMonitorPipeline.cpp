@@ -223,6 +223,7 @@ void KernelMonitor::ResetPipeline()
     EvidenceAllocationReceiptBytes.store(0);
     EvidenceLedgerFailed.store(0);
     PipelineEvents.Reset();
+    DiagnosticCursor = {};
     CapturedRegions.Reset();
     CaptureStopping.store(false);
     CaptureStopDeadlineMs.store(0);
@@ -2069,13 +2070,21 @@ KmonPublicationResult KernelMonitor::PersistCapturedPage(CapturedPage& page) noe
         {
             report.StopObserved = StopRequested.load();
             if (report.StopObserved) { break; }
-            const size_t depth = PipelineEvents.Size();
-            if (depth < KmonDiagnosticThrottle) { break; }
-            if (!report.WaitStart)
+            const bool firstCheck = !report.WaitStart;
+            const size_t depth = PipelineEvents.ObserveDepth([&](size_t current) noexcept
             {
-                report.WaitStart = ObservationPublicationNowUs();
-                PublicationTimings.SetPageWait(report.WaitStart);
-            }
+                if (firstCheck && current >= KmonDiagnosticThrottle)
+                {
+                    report.WaitStart = ObservationPublicationNowUs();
+                    report.Consumer.Start(DiagnosticCursor, current);
+                }
+                else if (!firstCheck && current < KmonDiagnosticThrottle)
+                {
+                    report.Consumer.Resume(DiagnosticCursor, current, ObservationPublicationNowUs());
+                }
+            });
+            if (depth < KmonDiagnosticThrottle) { break; }
+            if (firstCheck) { PublicationTimings.SetPageWait(report.WaitStart); }
             report.WaitPeak = (std::max)(report.WaitPeak, depth);
             const auto sleepStart = ObservationPublicationNowUs();
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -2296,16 +2305,51 @@ void KernelMonitor::DrainCapturedRegions(size_t maxCount, uint64_t budgetMs)
     }
 }
 
-void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool includeRegions)
+void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool includeRegions,
+    KmonDiagnosticTrace* trace)
 {
+    KmonDiagnosticBatch batch;
+    if (trace) { batch.Trace.reserve(KmonDiagnosticCapacity); }
+    batch.Start = ObservationPublicationNowUs();
     const auto begin = GetTickCount64();
+    batch.Final = finalDrain;
+    batch.Shutdown = finalDrain || StopRequested.load() || WriterStopping.load();
+    batch.BudgetMs = budgetMs;
     ApplyImageReferenceResults();
     if (includeRegions) { DrainCapturedRegions(finalDrain ? 2048 : 512, budgetMs); }
+    batch.Prepared = ObservationPublicationNowUs();
     KmonEvent pending;
-    for (size_t count = 0; count < 512 && GetTickCount64() - begin < budgetMs && PipelineEvents.Pop(&pending); ++count)
+    while (batch.Count < KmonDiagnosticCapacity)
     {
+        const auto elapsed = GetTickCount64() - begin;
+        if (elapsed >= budgetMs)
+        {
+            batch.CheckedMs = elapsed;
+            batch.Reason = KmonDiagnosticBatch::Exit::Budget;
+            break;
+        }
+        KmonDiagnosticRemoval removal;
+        if (!PipelineEvents.PopObserved(&pending, [&](size_t before) noexcept
+        {
+            removal.Before = before;
+            removal.Removed = ObservationPublicationNowUs();
+            DiagnosticCursor.Removed(before, removal.Removed);
+            removal.Ordinal = DiagnosticCursor.Pops;
+        }))
+        {
+            batch.CheckedMs = elapsed;
+            batch.Reason = KmonDiagnosticBatch::Exit::Empty;
+            break;
+        }
+        removal.Begin = ObservationPublicationNowUs();
         RecordEvent(std::move(pending));
+        removal.End = ObservationPublicationNowUs();
+        batch.Add(removal, trace != nullptr);
     }
+    if (batch.Count == KmonDiagnosticCapacity) { batch.Reason = KmonDiagnosticBatch::Exit::Limit; }
+    batch.End = ObservationPublicationNowUs();
+    PublicationTimings.RecordDrain(batch);
+    if (trace) { trace->push_back(std::move(batch)); }
     const uint64_t now = GetTickCount64();
     if (finalDrain || now >= NextPipelineStatusMs)
     {
@@ -2485,6 +2529,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         event.Evidence[L"image_scheduling_json"] = ImageSchedulingJson(now);
         event.Evidence[L"publication_scheduling_json"] = PublicationTimings.Json(PublicationPending(now), now);
         event.Evidence[L"page_publication_json"] = PublicationTimings.PageJson(EvidenceCollectionEpoch.load());
+        event.Evidence[L"diagnostic_drain_json"] = PublicationTimings.DrainJson(EvidenceCollectionEpoch.load());
         event.Evidence[L"artifact_publication_json"] = PublicationTimings.ArtifactJson(EvidenceCollectionEpoch.load());
         event.Evidence[L"sweep_publication_json"] = PublicationTimings.SweepJson(EvidenceCollectionEpoch.load());
         event.Evidence[L"collection_timing_json"] = PublicationTimings.CollectionJson(std::to_wstring(EvidenceCollectionEpoch.load()), now);

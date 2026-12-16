@@ -1811,6 +1811,44 @@ data and older recordings without reporting clocks fail with exit 1.
 The [timing definitions](ARCHITECTURE.md#page-reporting-after-file-close)
 explain when the pressure sleep is already included.
 
+### Replay diagnostic drains
+
+The current [page-reporting](#measure-page-reporting) and
+[publication-load](#measure-page-backlog) self-tests include consumer
+batches. The former starts with a zero-budget probe while the request
+result is queued. Both retain per-removal times and queue depths only
+in the private test data. No driver is needed.
+
+Run this PowerShell example from the repository root with an x64
+Release build. Use a fresh private directory for the two recordings.
+
+```powershell
+$dir = Join-Path $env:TEMP ("kn-drain-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $dir | Out-Null
+foreach ($case in 'page-reporting','publication-load') {
+    $file = Join-Path $dir "$case.json"
+    & .\x64\Release\KnLiveDbg.exe --self-test $case | Set-Content -LiteralPath $file -Encoding utf8
+    if ($LASTEXITCODE -ne 0) { throw "$case failed" }
+    python tools/analyze-diagnostic-drain.py --input $file
+    if ($LASTEXITCODE -ne 0) { throw "drain analysis failed" }
+}
+python tools/test-diagnostic-drain.py --input "$dir/page-reporting.json" --input "$dir/publication-load.json"
+if ($LASTEXITCODE -ne 0) { throw "consumer controls failed" }
+```
+
+Use `--exe` instead of `--input` to run the three page-reporting trials
+and record the executable hash. Both modes hash the raw input.
+`--require-complete` prints the same report but exits 3 for the intentional
+loss of 17 page receipts at stop. Complete load recordings exit 0.
+Malformed or older input missing consumer observations exits 1 without
+an analysis. Older page-reporting recordings remain usable with
+`tools/analyze-page-reporting.py`.
+
+Read `drain_metrics` for elapsed time per consumer call and
+`wait_decomposition` for resolved page waits. Empty populations have
+zero samples and null exact percentiles. The [measurement boundaries](ARCHITECTURE.md#diagnostic-event-consumption)
+explain the gap between calls and how a refill changes the relief time.
+
 ### Archive and restore case inventories
 
 Use [archive-case-inventory.py](../tools/archive-case-inventory.py) on

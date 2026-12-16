@@ -14025,6 +14025,120 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Diagnostic event consumption on 2026-12-16
+
+Eight consecutive pairs of [page-reporting and publication-load](COMMAND_REFERENCE.md#replay-diagnostic-drains)
+ran on one AMD64 Windows build 28000 host with the same x64 Release
+binary (SHA-256 prefix `cdfde7a7f346`). The collector read its own process
+and used retained test data. No driver was loaded. Every recording
+contributed to the following totals. Percentiles use pooled nearest
+ranks. Instrumentation and serialization can affect these local timings.
+
+**Consumer calls.** The interval between calls starts at the end of
+the previous event loop. The first call of each trial contributes no
+gap. The duration includes setup, queue operations and event recording.
+The last column sums elapsed time around individual recording calls.
+Batch sizes include empty calls and the zero-budget probes.
+
+| Workload | Calls | Events | Median batch | Max batch | P99 gap (µs) | P99 duration (µs) | Recorded (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Consume throughout | 290 | 4,360 | 10 | 324 | 392,109 | 133,030 | 1482.4 |
+| Resume at pressure | 93 | 4,360 | 10 | 377 | 2,106,153 | 156,536 | 1161.2 |
+| Stop at pressure | 24 | 4,096 | 0 | 512 | 1,462,629 | 39,497 | 183.1 |
+| Pages only | 380 | 16,392 | 32 | 385 | 563,728 | 728,155 | 15037.5 |
+| Mixed | 330 | 16,552 | 33 | 383 | 472,108 | 402,559 | 10191.2 |
+| Retained at capacity | 214 | 8,192 | 35 | 354 | 160,469 | 70,631 | 2139.9 |
+| Stop during retained page | 8 | 64 | 8 | 8 | — | 639 | 2.7 |
+
+**Calls with a 10 ms budget.** The consumer checks elapsed milliseconds
+before removing an event. A recording call already in progress can run
+past the budget. The exit counters use the original millisecond check.
+The next column measures intervals strictly longer than 10,000 µs on
+the collector clock. The two counts can differ because of clock resolution
+and the point at which each measurement ends. Zero-budget probes and
+unlimited calls are excluded.
+
+| Workload | Calls | Budget exits | Over 10 ms | P99 (µs) | Max (µs) | Events | Record calls over 10 ms | Longest record (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pages only | 372 | 273 | 206 | 728,155 | 986,322 | 15,009 | 125 | 983,960 |
+| Mixed | 322 | 217 | 167 | 402,559 | 968,578 | 15,158 | 98 | 964,701 |
+| Resume at pressure | 69 | 36 | 28 | 156,536 | 156,536 | 3,201 | 15 | 148,208 |
+| Consume throughout | 266 | 57 | 28 | 133,030 | 207,775 | 3,473 | 19 | 205,614 |
+| Retained at capacity | 206 | 114 | 83 | 70,631 | 265,432 | 7,369 | 27 | 256,517 |
+
+**Writer waits.** Median and maximum cover the time from the first
+pressure check until the page writer observed room. The three shares
+partition the sum of those resolved intervals. The boundaries are
+the next removal and the last transition from 384 to 383 events before
+the writer saw room. A dash means no qualifying observations.
+
+| Workload | Resumed | Stopped | Median (µs) | Max (µs) | To first removal | From first removal to relief | From relief to recheck |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Consume throughout | 0 | 0 | — | — | — | — | — |
+| Resume at pressure | 10 | 0 | 21,389 | 142,758 | 68.6% | 0.2% | 31.2% |
+| Stop at pressure | 0 | 8 | — | — | — | — | — |
+| Pages only | 23 | 0 | 63,508 | 705,847 | 92.0% | 0.0% | 8.0% |
+| Mixed | 22 | 0 | 42,746 | 176,759 | 85.3% | 0.1% | 14.7% |
+| Retained at capacity | 0 | 0 | — | — | — | — | — |
+| Stop during retained page | 0 | 0 | — | — | — | — | — |
+
+**Concurrent work.** The same resolved intervals can be partitioned
+by consumer activity. The table omits groups without a resolved wait.
+Each call, setup and recording span was clipped to the writer's actual
+wait. The remainder inside the event loop includes queue operations
+and scheduling delays. A time overlap alone does not establish the
+reason a thread was off CPU.
+
+| Workload | Total wait (ms) | Outside calls | Setup | Recording | Other time inside calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Resume at pressure | 324.7 | 62.9% | 0.0% | 36.0% | 1.1% |
+| Pages only | 2890.9 | 4.2% | 0.0% | 66.3% | 29.5% |
+| Mixed | 1176.6 | 45.9% | 0.0% | 36.1% | 18.0% |
+
+On the page-only and mixed runs the largest component of resolved
+waits was the time until the next event left the queue. Only 8.0%
+and 14.7% respectively elapsed after the last downward crossing.
+The intervening time from the first removal to that crossing totaled
+1,201 µs and 890 µs. The displayed 0.0% in the page-only row reflects
+rounding. A single recording call took up to 983,960 µs. The measured
+spans include descheduling. They do not isolate individual operations
+inside `RecordEvent`.
+
+Every controlled stop drained 512 events in one call before the empty
+final call. The first 385 included the queued request result and the
+events from 192 pages. The last slot admitted the capture for page 256. Each
+stop lost 16 capture notifications and 17 publication receipts. The
+writer saw the stop before consumption began. Its wait has no resume
+sample even though the queue crossed below 384 during the later drain.
+All three controlled trials reopened and compared 272 files each time.
+
+The [independent replay](../tools/analyze-diagnostic-drain.py) made
+28,190 checks on controlled recordings and 66,763 on load
+recordings. A second calculation intersected the raw intervals directly
+and reproduced the sums, sample counts and percentiles. The count check
+also reconstructed expected notifications from the request, captures,
+publication jobs and sweep manifests. Two altered recordings had a
+matching consumer summary for an extra event with no producer. The
+check rejected both. Recordings from the preceding version still passed
+the page-reporting analysis but could not supply a drain history.
+
+[Consumer controls](../tools/test-diagnostic-drain.py) included 256
+discrete schedules with up to four crossings in one wait. They checked
+every tick of consumer work, including intervals clipped by the writer's
+recheck. The control suite passed 12,706 checks with the two native
+recordings.
+The x64 Release core build passed 579 publication checks with warnings
+treated as errors. Other checks passed for publication (6,316), analysis
+(6,742), reference (13,039), capture (23), image (968), page reporting
+(1,331), publication load (327), commands (3,111) and public content (148).
+The product compiler and linker emitted the same warning categories
+and counts as the preceding build.
+
+These runs retained raw consumer clocks in memory to support replay.
+The regular collector keeps bounded summaries. Neither configuration
+was benchmarked against an uninstrumented control here. The samples
+do not establish an operating limit or a production loss rate.
+
 ## Page reporting after file close on 2026-12-16
 
 **Every controlled stop retained 272 page files, 256 capture events

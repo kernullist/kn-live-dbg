@@ -2026,6 +2026,38 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
     return failures == 0;
 }
 
+// The product exposes bounded summaries. Keep raw, per-removal clocks
+// only in the controlled self-test documents.
+static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const std::wstring& summary)
+{
+    const auto number = [](uint64_t v) { return mcpjson::Quote(std::to_wstring(v)); };
+    std::wstring out = L",\"drain_summary\":" + summary + L",\"drain_batches\":[";
+    bool first = true;
+    for (const auto& batch : trace)
+    {
+        if (!first) { out += L","; }
+        first = false;
+        const auto reason = batch.Reason == KmonDiagnosticBatch::Exit::Limit ? L"limit" :
+            batch.Reason == KmonDiagnosticBatch::Exit::Budget ? L"budget" : L"empty";
+        out += L"{\"drain_start_us\":" + number(batch.Start) + L",\"prepared_us\":" + number(batch.Prepared) +
+            L",\"drain_end_us\":" + number(batch.End) + L",\"budget_ms\":" + number(batch.BudgetMs) +
+            L",\"exit_check_ms\":" + (batch.CheckedMs ? number(*batch.CheckedMs) : L"null") +
+            L",\"exit_reason\":" + mcpjson::Quote(reason) + L",\"shutdown\":" + (batch.Shutdown ? L"true" : L"false") +
+            L",\"final\":" + (batch.Final ? L"true" : L"false") + L",\"removals\":[";
+        bool firstItem = true;
+        for (const auto& item : batch.Trace)
+        {
+            if (!firstItem) { out += L","; }
+            firstItem = false;
+            out += L"{\"pop_number\":" + number(item.Ordinal) + L",\"depth_before_pop\":" + number(item.Before) +
+                L",\"removed_us\":" + number(item.Removed) + L",\"record_begin_us\":" + number(item.Begin) +
+                L",\"record_end_us\":" + number(item.End) + L"}";
+        }
+        out += L"]}";
+    }
+    return out + L"]";
+}
+
 // A separate, explicitly selected workload. It drives the ordinary capture
 // worker and writer. The caller gets their actual receipts, including gaps.
 bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
@@ -2059,6 +2091,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
             std::filesystem::create_directories(directory);
             run.Options.LogDirectory = directory.wstring();
             const auto cid = std::to_wstring(run.EvidenceCollectionEpoch.load());
+            KmonDiagnosticTrace drainTrace;
+            std::wstring drainSummary;
             const auto release = [](uint8_t* p) { if (p) { VirtualFree(p, 0, MEM_RELEASE); } };
             std::unique_ptr<uint8_t, decltype(release)> memory(static_cast<uint8_t*>(VirtualAlloc(nullptr,
                 count * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)), release);
@@ -2123,7 +2157,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
                 while (!observed())
                 {
                     require(GetTickCount64() < deadline, stage);
-                    if (!stopping && run.PipelineEvents.Size() >= 32) { run.DrainPipelineEvents(false, 10, false); }
+                    if (!stopping && run.PipelineEvents.Size() >= 32) { run.DrainPipelineEvents(false, 10, false, &drainTrace); }
                     else { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
                 }
             };
@@ -2207,7 +2241,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
             memory.reset();
             if (images) { require(DeleteFileW(reference.c_str()) != FALSE, "release-input"); }
             source.Bytes.clear();
-            run.DrainPipelineEvents(true);
+            run.DrainPipelineEvents(true, UINT64_MAX, true, &drainTrace);
             require(run.CaptureWriterDone.load() && (!live || run.CaptureWorkerDone.load()) &&
                 run.PublicationDrainComplete() && run.CapturedFiles.size() == count &&
                 run.PipelineEvents.Size() == 0 && run.ImageSweepManifestPending.load() == 0 &&
@@ -2228,6 +2262,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
                 const auto& fields = event.Evidence;
                 if (event.Kind == L"coverage.pipeline")
                 {
+                    drainSummary = fields.at(L"diagnostic_drain_json");
                     status.clear();
                     for (const auto key : {L"capture_requests_queued", L"capture_requests_traversed", L"capture_pending",
                         L"capture_read_bytes", L"capture_read_failed_bytes", L"capture_known_unreadable_bytes",
@@ -2286,12 +2321,18 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
                 replays == images && !status.empty() && run.PipelineEvents.Loss() == 0 && run.CollectionLost.load() == 0 &&
                 run.CapturedPages.Loss() == (full ? 1 : 0) && run.CaptureFailed.load() == (full ? 1 : 0),
                 "load-denominators");
+            require(!drainTrace.empty() && drainTrace.back().Final && !drainSummary.empty() &&
+                drainSummary == run.PublicationTimings.DrainJson(run.EvidenceCollectionEpoch.load()),
+                "final-diagnostic-drain-summary");
+            const auto drainJson = DiagnosticTraceJson(drainTrace, drainSummary);
             run.ResetPipeline();
+            require(!run.DiagnosticCursor.Pops && !run.DiagnosticCursor.Crossings &&
+                run.PublicationTimings.DrainJson(1) == KmonPublicationTimings().DrainJson(1), "reset-diagnostic-state");
             require(!run.CaptureBackpressureWaits.load() && !run.CaptureBackpressureUs.load() &&
                 !run.CapturedPages.Peak() && !run.CapturedPages.Loss(), "reset-pressure");
             append(runs, L"{\"name\":" + mcpjson::Quote(name) + L",\"jobs\":[" + jobs + L"],\"sweeps\":[" + sweeps +
                 L"],\"reopened\":[" + files + L"],\"status\":{" + status + L"},\"segments\":" + number(recovered) +
-                L",\"replayed\":" + number(replays) + L",\"stop_before_us\":" + (stopping ? number(stopBefore) : L"null") +
+                drainJson + L",\"replayed\":" + number(replays) + L",\"stop_before_us\":" + (stopping ? number(stopBefore) : L"null") +
                 L",\"stop_after_us\":" + (stopping ? number(stopAfter) : L"null") + L"}");
         };
         runTrial(L"pages");
@@ -2347,6 +2388,8 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
             const auto owner = std::make_unique<KernelMonitor>();
             auto& run = *owner;
             const auto cid = std::to_wstring(run.EvidenceCollectionEpoch.load());
+            KmonDiagnosticTrace drainTrace;
+            std::wstring drainSummary;
             const auto folder = root / name;
             std::filesystem::create_directories(folder);
             run.Options.LogDirectory = folder.wstring();
@@ -2365,7 +2408,7 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
                 while (!observed())
                 {
                     require(GetTickCount64() < deadline, reason);
-                    if (drain && run.PipelineEvents.Size() >= 8) { run.DrainPipelineEvents(false, 10, false); }
+                    if (drain && run.PipelineEvents.Size() >= 8) { run.DrainPipelineEvents(false, 10, false, &drainTrace); }
                     else { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
                 }
             };
@@ -2381,6 +2424,9 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
                 memory.reset();
                 require(run.CaptureReadBytes.load() == count * 4096 && run.CapturedPages.Size() == count &&
                     run.PipelineEvents.Size() == 1, "only-request-event-before-writer");
+                run.DrainPipelineEvents(false, 0, false, &drainTrace);
+                require(run.PipelineEvents.Size() == 1 && drainTrace.size() == 1 && !drainTrace[0].Count &&
+                    drainTrace[0].Reason == KmonDiagnosticBatch::Exit::Budget, "no-consumption-without-budget");
                 run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run);
                 if (gated)
                 {
@@ -2398,7 +2444,7 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
                 poll([&] { return run.PublicationTimings.PageReceiptsFinished() == count; },
                     !stopping, "page-receipt-deadline");
                 // Drain at most 512 items before the separate closure events.
-                run.DrainPipelineEvents(false, UINT64_MAX, false);
+                run.DrainPipelineEvents(false, UINT64_MAX, false, &drainTrace);
                 run.WriterStopping.store(true);
                 run.CaptureWriter.join();
             }
@@ -2412,7 +2458,7 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
                 if (run.CaptureWriter.joinable()) { run.CaptureWriter.join(); }
                 throw;
             }
-            run.DrainPipelineEvents(true);
+            run.DrainPipelineEvents(true, UINT64_MAX, true, &drainTrace);
             require(run.CaptureWorkerDone.load() && run.CaptureWriterDone.load() && run.PublicationDrainComplete() &&
                 run.CapturedFiles.size() == count && run.CapturedBytes == count * 4096 && run.CapturedKeys.empty() &&
                 !run.CaptureFailed.load() && !run.CapturedPages.Loss() && !run.PipelineEvents.Size() &&
@@ -2426,6 +2472,7 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
                 const auto& fields = event.Evidence;
                 if (event.Kind == L"coverage.pipeline")
                 {
+                    drainSummary = fields.at(L"diagnostic_drain_json");
                     summary = fields.at(L"page_publication_json");
                     collection = fields.at(L"collection_timing_json");
                     counters.clear();
@@ -2466,11 +2513,17 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
                 append(files, L"{\"id\":" + mcpjson::Quote(captureId + L":" + offset) +
                     L",\"sha256\":" + mcpjson::Quote(ContentHash::Bytes(actual)) + L"}");
             }
+            require(!drainTrace.empty() && drainTrace.back().Final && !drainSummary.empty() &&
+                drainSummary == run.PublicationTimings.DrainJson(run.EvidenceCollectionEpoch.load()),
+                "final-diagnostic-drain-summary");
+            const auto drainJson = DiagnosticTraceJson(drainTrace, drainSummary);
             run.ResetPipeline();
+            require(!run.DiagnosticCursor.Pops && !run.DiagnosticCursor.Crossings &&
+                run.PublicationTimings.DrainJson(1) == KmonPublicationTimings().DrainJson(1), "reset-diagnostic-state");
             require(!run.PublicationTimings.PageWait() && !run.PublicationTimings.PageReceiptsFinished(),
                 "clear-page-reporting");
             append(trials, L"{\"name\":" + mcpjson::Quote(name) + L",\"capture_id\":" + mcpjson::Quote(captureId) +
-                L",\"observed_wait_us\":" + waitSince + L",\"consumer_action_us\":" + action +
+                drainJson + L",\"observed_wait_us\":" + waitSince + L",\"consumer_action_us\":" + action +
                 L",\"io\":[" + receipts + L"],\"captures\":[" + captures + L"],\"reopened\":[" + files +
                 L"],\"summary\":" + summary + L",\"collection\":" + collection + L",\"counters\":{" + counters + L"}}");
         };

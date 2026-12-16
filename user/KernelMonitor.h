@@ -425,7 +425,8 @@ private:
     void CaptureLoop();
     void CaptureWriterLoop();
     void RunCaptureWriter(bool interleave);
-    void DrainPipelineEvents(bool finalDrain = false, uint64_t budgetMs = UINT64_MAX, bool includeRegions = true);
+    void DrainPipelineEvents(bool finalDrain = false, uint64_t budgetMs = UINT64_MAX, bool includeRegions = true,
+        KmonDiagnosticTrace* trace = nullptr);
     void DrainCapturedRegions(size_t maxCount, uint64_t budgetMs);
     void ResetPipeline();
     bool QueueCapture(const std::wstring& role, uint64_t address, uint64_t size,
@@ -819,6 +820,7 @@ private:
     KmonCaptureTimings CaptureTimings;
     KmonWorkQueue<CapturedPage> CapturedPages{512};
     KmonWorkQueue<KmonEvent> PipelineEvents{KmonDiagnosticCapacity};
+    KmonDiagnosticCursor DiagnosticCursor;
     KmonWorkQueue<ExecutableRegionObservation> CapturedRegions{2048};
     struct CandidateCaptureState
     {

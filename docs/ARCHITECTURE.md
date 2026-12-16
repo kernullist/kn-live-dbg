@@ -8735,6 +8735,71 @@ timestamps from replay even if the summary counted that page. Keep exact
 percentiles of surviving observations separate from the collector's bucket
 bounds for all completed pages. See [the controlled trials](VALIDATION.md#page-reporting-after-file-close-on-2026-12-16).
 
+## Diagnostic event consumption
+
+The consumer and the page writer observe the same diagnostic queue.
+A page can wait several times for room. Knowing how long its writer slept
+does not tell us when the consumer first made room, or whether another
+producer used that room before the writer ran again.
+
+`coverage.pipeline` carries a `diagnostic_drain_json` summary
+(`kn.diagnostic_drain.v1`). Each call starts before applying image
+reference results and optionally draining captured regions. Setup ends
+before the event loop. The interval ends just before updating the counters
+and producing any periodic coverage event. The time between calls includes
+that work and other activity outside the measured loop. The first call
+has no preceding gap. A gap spanning phases belongs to the later call.
+
+The original millisecond budget still controls the loop. Reaching 512
+removals ends it before the next budget check. Otherwise the consumer
+checks elapsed milliseconds before trying to remove each item. The exit
+reason distinguishes the count limit, budget exhaustion and an observed
+empty queue. Even a zero-budget call counts. Only calls that remove at
+least one event contribute a first-pop latency. `record_calls` measures
+the sum of the individual `RecordEvent` spans in each call. The elapsed
+histograms use collector microseconds and logarithmic bucket bounds.
+
+A final call or a call entered after a global or writer stop belongs to
+the shutdown group. These are consumer phases. They need not match the
+phase of the pages represented by the events. Compare finished summaries
+after join. A consumer can remove the capture event before its page
+publication receipt even exists.
+
+### Relating a writer wait to queue removals
+
+When a page first encounters at least 384 entries, the writer saves the
+time, depth and number of completed removals under the queue lock.
+The consumer assigns a consecutive number and timestamp to each successful
+removal under that same lock. Removing one item at depth 384
+leaves 383 entries and records a downward crossing. The writer's
+next observation below 384 records its own time, depth and the most recent
+crossing. This gives the following intervals for waits that ended with
+an observation of room.
+
+| Interval | Endpoints |
+| --- | --- |
+| `wait_to_first_pop` | First pressure observation to the next removal, even when the clock ticks tie |
+| `first_pop_to_relief` | That removal to the last crossing before the writer saw room |
+| `wait_to_relief` | Sum of the first two intervals |
+| `relief_to_resume` | Last crossing to the writer's depth check below 384 |
+| `resume_to_push` | That check to the start of capture event insertion |
+
+The queue can refill. The first crossing need not release the wait.
+`wait_refilled` counts waits spanning multiple downward crossings.
+A global stop can end the retry loop without a below-threshold check.
+Such a wait increments `wait_stopped` and has no resume latency.
+Inconsistent observations increment `wait_invalid`. These wait counters
+describe reporting attempts independently of file success. The final
+insertion still makes a separate decision under the queue lock.
+
+The product keeps bounded aggregates. In the [owned recordings](COMMAND_REFERENCE.md#replay-diagnostic-drains),
+the test also retains batch boundaries, removal numbers, depths and
+individual recording spans. Replay clips consumer activity to each
+resolved writer wait. Time inside a recording call can overlap writer
+sleep. The two measurements describe the same interval from different
+threads and must never be added. [Measured results](VALIDATION.md#diagnostic-event-consumption-on-2026-12-16)
+include counts and the unobserved portions of the workload.
+
 ## Evidence and image publication timing
 
 For an evidence bundle or an image read set, join the private
