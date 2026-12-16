@@ -35,6 +35,15 @@ public:
     // consumer may change Size() between polling and this insertion.
     bool PushWithDepth(T&& item, size_t& depth)
     {
+        return PushObserved(std::move(item), depth, [](size_t) noexcept {});
+    }
+
+    // Observe only successful insertions. As on pop, copy bounded
+    // state under Mutex and leave notification to the caller.
+    template<typename Observer>
+    bool PushObserved(T&& item, size_t& depth, Observer observe)
+    {
+        static_assert(noexcept(observe(size_t{})), "a completed push cannot be rolled back");
         std::lock_guard<std::mutex> lock(Mutex);
         depth = Items.size();
         if (Items.size() >= Capacity)
@@ -43,6 +52,7 @@ public:
             return false;
         }
         Items.push_back(std::move(item));
+        observe(depth);
         HighWater = (std::max)(HighWater, Items.size());
         if (Waiters) { DepthChanged.notify_all(); }
         return true;

@@ -15,22 +15,26 @@ u = LOAD["unsigned"]
 dist = LOAD["distribution"]
 
 
-def wait_totals(check, row, interrupted, signals, writers=0):
+def wait_totals(check, row, interrupted, signals, writers=0, fills=0):
     """Check counts shared by the live aggregate and the owned replay."""
     names = ("for_due", "for_notice", "for_end", "timeouts", "notices", "stops", "expired_at_entry")
-    separate = row["schema"] == "kn.analysis_waits.v3"
+    tracked = row["schema"] == "kn.analysis_waits.v4"
+    separate = tracked or row["schema"] == "kn.analysis_waits.v3"
+    if tracked:
+        names += ("fill_wakes",)
     if separate or row["schema"] == "kn.analysis_waits.v2":
         names += ("writer_interrupts",)
     phases = ("end_wait_us", "end_relock_us") if separate else ()
     check(set(row) == {"schema", *names, "blocked_us", "return_lag_us", *phases} and
-          row["schema"] in ("kn.analysis_waits.v1", "kn.analysis_waits.v2", "kn.analysis_waits.v3"),
+          row["schema"] in ("kn.analysis_waits.v1", "kn.analysis_waits.v2", "kn.analysis_waits.v3", "kn.analysis_waits.v4"),
           "complete condition wait summary")
     counts = {key: u(row[key]) for key in names}
     n = sum(counts[key] for key in names[:3])
     interrupts = counts.get("writer_interrupts", 0)
     check(n == sum(counts[key] for key in names[3:]) and counts["stops"] <= interrupted and
           interrupts <= min(counts["for_due"], writers) and
-          counts["notices"] <= min(counts["for_notice"], signals - interrupts),
+          counts.get("fill_wakes", 0) <= fills and
+          counts["notices"] <= min(counts["for_notice"] - counts.get("fill_wakes", 0), signals - interrupts),
           "each request has one outcome, notices and stops need a source")
     started = n - counts["expired_at_entry"]
     populations = {"blocked_us": started, "return_lag_us": n}
@@ -61,8 +65,15 @@ def wait_totals(check, row, interrupted, signals, writers=0):
     return counts
 
 
-def idle(check, row, active=False, writer=False, backlog=False):
-    retry = row["schema"] == "kn.analysis_idle.v2"
+def idle(check, row, active=False, writer=False, backlog=False, fill=False):
+    tracked = row["schema"] == "kn.analysis_idle.v3"
+    retry = tracked or row["schema"] == "kn.analysis_idle.v2"
+    if tracked:
+        check(u(row["fill_windows"]) == u(row["fill_turns"]) == int(fill) and
+              row["blocking_waits"]["schema"] == "kn.analysis_waits.v4",
+              "only the waiting consumer fixture accepts a new crossing")
+    elif fill or "fill_windows" in row or "fill_turns" in row or "fill_wakes" in row.get("blocking_waits", {}):
+        raise ValueError("unexpected fill accounting")
     if retry:
         check(u(row["backlog_windows"]) == u(row["backlog_turns"]) == int(backlog),
               "only the backlog fixture retries locally")
@@ -81,7 +92,7 @@ def idle(check, row, active=False, writer=False, backlog=False):
               "only the writer fixture may supply pressure")
         signals += int(writer)
     check(v["completed"] + v["interrupted"] + active == v["windows"] and v["turns"] <= v["windows"] and
-          v["claims"] + int(backlog) == v["turns"] + v["stale"] + v["late"] + v["cancelled"] and
+          v["claims"] + int(backlog) + int(fill) == v["turns"] + v["stale"] + v["late"] + v["cancelled"] and
           v["claims"] + v["coalesced"] <= signals,
           "idle windows, outcomes and notification counts")
     check(not any(v[key] for key in ("faults", "stale", "suppressed", "coalesced", "cancelled")) and
@@ -94,7 +105,7 @@ def idle(check, row, active=False, writer=False, backlog=False):
               p95 & (p95 + 1) == 0 and p95 <= (1 << high.bit_length()) - 1 and
               (count != 1 or p95 == (1 << high.bit_length()) - 1), "separate wait, claim and service populations")
     if "blocking_waits" in row:
-        wait_totals(check, row["blocking_waits"], v["interrupted"], signals)
+        wait_totals(check, row["blocking_waits"], v["interrupted"], signals, fills=int(fill))
     return v
 
 
@@ -163,10 +174,26 @@ def backlog_idle(check, trial):
           "the sole local turn precedes an interrupted stop-only wait")
 
 
+def fill_idle(check, trial):
+    v = idle(check, trial["idle"], fill=True)
+    waits = trial["idle"]["blocking_waits"]
+    check(set(trial) == {"idle", "before", "after", "removed", "refilled"} and
+          u(trial["before"]) + 1 == u(trial["refilled"]) == 256 ==
+          u(trial["after"]) + u(trial["removed"]) and u(trial["removed"]) > 0,
+          "one push reaches half capacity, removal makes room for another crossing")
+    check(v["windows"] == v["interrupted"] == v["turns"] == 1 and not
+          (v["claims"] or v["metadata_signals"] or v["content_signals"] or u(waits["for_due"])) and
+          u(waits["fill_wakes"]) == u(waits["stops"]) == 1 and u(waits["end_wait_us"]["samples"]) >= 1,
+          "one wake before the local turn, no second turn or producer claim")
+
+
 def verify(data):
     oracle = SCHED["Oracle"]()
     check = oracle.check
-    retry = data["schema"] == "kn.analysis_idle_test.v2"
+    tracked = data["schema"] == "kn.analysis_idle_test.v3"
+    retry = tracked or data["schema"] == "kn.analysis_idle_test.v2"
+    if ("fill_idle" in data) != tracked:
+        raise ValueError("crossing control must match the test version")
     check((retry or data["schema"] == "kn.analysis_idle_test.v1") and data["driver_loaded"] is False and
           data["owned_pages_only"] is True, "isolated owned input")
     worker = idle(check, data["worker"])
@@ -193,8 +220,13 @@ def verify(data):
     snapshots = [data[k] for k in ("worker", "pipeline", "stopped", "reset")] + [t["idle"] for t in data["trials"]]
     all_idle = snapshots + ([data["writer_idle"]["idle"]] if "writer_idle" in data else [])
     if retry:
-        check("writer_idle" in data and all(row["schema"] == "kn.analysis_idle.v2" and
-              row["blocking_waits"]["schema"] == "kn.analysis_waits.v3" and "page_pressure" in row
+        if tracked:
+            fill_idle(check, data["fill_idle"])
+            all_idle.append(data["fill_idle"]["idle"])
+        version = "kn.analysis_idle.v3" if tracked else "kn.analysis_idle.v2"
+        waits = "kn.analysis_waits.v4" if tracked else "kn.analysis_waits.v3"
+        check("writer_idle" in data and all(row["schema"] == version and
+              row["blocking_waits"]["schema"] == waits and "page_pressure" in row
               for row in all_idle + [data["backlog_idle"]["idle"]]), "complete retry and wait accounting")
         backlog_idle(check, data["backlog_idle"])
     elif "backlog_idle" in data or any(row["schema"] != "kn.analysis_idle.v1" for row in all_idle):

@@ -14025,6 +14025,118 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Queue crossings during idle waits on 2026-12-17
+
+### When the previous series reached 256 events
+
+Three of the four [previous shutdown excesses](#diagnostic-retries-during-idle-waits-on-2026-12-16)
+followed an entry below half capacity. In each, the consumer spent
+the final interval waiting for a notice. We located the 256th event
+relative to the start of that interval using page insertion times,
+the depth before each insertion and the absence of any intervening
+removal. All three crossings preceded the steady wait deadline.
+
+| Previous run | At entry | Earliest crossing in ms | Latest crossing in ms | Wait deadline in ms | At completion |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 169.219 | 170.177 | 200.001 | 296 |
+| 12 | 151 | 104.892 | 104.893 | 200.000 | 303 |
+| 14 | 152 | 98.097 | 99.595 | 200.001 | 260 |
+
+Run 12 recorded a page insertion with 255 events already queued.
+In runs 1 and 14, page insertions at depths 254 and 256 bracketed
+the crossing. The bounds show an opportunity. They cannot establish
+how quickly the worker would have run.
+
+### A new pressure series
+
+We registered [the same four limits](BENCHMARK_CORPUS.md#register-mixed-load-limits)
+and recorded all 16 slots in order. The x64 Release build (SHA-256
+prefix `73db6aabd311`) ran on one AMD64 machine with Windows build
+28000. Each pressure run used 1,024 synthetic pages and four owned
+images. All 2,069 diagnostic events per run were accounted for.
+Times are in milliseconds. Percentiles use nearest ranks across
+samples. Run 5 had no writer wait.
+
+| Measure | Limit | Samples | Over limit | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1000 | 249 | 0 | 224.483 | 571.366 | 675.227 | 713.579 |
+| Page return to first image read | 2000 | 48 | 1 | 703.643 | 1528.057 | 2272.809 | 2272.809 |
+| Writer wait to resume | 250 | 43 | 1 | 40.986 | 124.968 | 365.241 | 365.241 |
+| Events at shutdown | 256 | 16 | 2 | 30 | 362 | 362 | 362 |
+
+**The series exceeded its limits in runs 4, 11 and 15.** At the
+completion poll 1,707 events remained across the 16 runs. Depth
+stayed unchanged through both joins and fell to zero after the final
+drain. Time from the poll to the final status had a median of
+71.655 ms and a maximum of 137.444 ms.
+
+### Which crossings led to work
+
+In 21 of 249 intervals, the queue already qualified for a retry at
+entry. Notices took priority in 12, eight retries removed 1,674
+events and one interval expired. In the other 228 intervals the queue
+started below half capacity. We observed 36 crossings with no
+intervening removal. From insertion to posting, at most one
+microsecond elapsed.
+
+- In runs 1, 2, 4, 9, 10 and 12, eight turns triggered by a crossing
+  removed **1,292 events**. Four exhausted the time budget and four
+  emptied the queue. Three more intervals used a notice instead.
+- In the remaining 25 intervals the consumer observed the crossing
+  too late. In 14 of 15 waits for a notice and nine of ten waits for
+  a file deadline, the post itself came after the individual wait
+  deadline. The median delay from post to observation in these 25
+  intervals was 129.116 ms and the maximum was 503.716 ms.
+- The wait predicate recorded 14 wakes due solely to a crossing.
+  Eight led to a turn and six were already out of time. These wake
+  counts overlap the interval counts above.
+
+### Where the limits were exceeded
+
+- Run 4 entered its last interval with 239 events. Another 124 arrived
+  and the consumer removed 19, leaving 344. It observed the crossing
+  26.710 ms after the post. The drain took 101.164 ms against a
+  25 ms budget checked between events. On removal 19, the span from
+  ring lock acquisition through storage and unlock took 92.821 ms.
+  Across all 33,104 events, 11 such spans exceeded 25 ms. The marks
+  do not separate copying, eviction, unlock and time off CPU.
+- Run 11 entered empty. All 362 arrivals remained at completion.
+  The post came 86.290 ms after the wait deadline and the consumer
+  observed it another 111.268 ms later. There was no extra turn.
+- In run 15 the third wave took 2,272.809 ms to reach its first
+  image read. This included 1,447.091 ms through the previous
+  bundle, another 339.472 ms until admission and 194.577 ms from
+  pickup to request deferral. Of the 365.241 ms writer wait,
+  354.597 ms overlapped a wait for a file deadline. That wait
+  returned 570.719 ms past its own deadline.
+
+The previous series had four shutdown excesses and a median of 196
+events at shutdown. The median page-to-read and writer wait times
+rose from 613.117 and 23.097 ms respectively. The series were
+separate runs on one machine. They do not establish a speedup or
+sustained performance. No driver or live capture was involved.
+
+### Replay and concurrency checks
+
+The owned waiting consumer started at 255 events. After observing it
+waiting, the fixture admitted one more event and waited for service
+to finish. It then refilled the queue before interrupting the remaining
+wait. In each of four runs the first crossing led to one turn and the
+second produced no further turn. Other controls covered a post before
+registration, reordered producers, a stale count, reset, a suppressed
+interval, writer and file priority, and a rejected push.
+
+An independent calculation checked the registered measurements,
+crossings and removal totals against raw queue positions and timing.
+Replaying the same snapshot reproduced the report. The reader also
+reproduced the four preceding series of 16 recordings each.
+
+The replay now rejects a missing crossing even when a producer
+finishes after the queue sample but before the consumer's first
+decision. A matching late observation remained valid. All 15
+altered recordings with recomputed hashes were rejected. The
+unaltered snapshot retained its over-limit verdict.
+
 ## Diagnostic retries during idle waits on 2026-12-16
 
 **Nine local turns removed 1,899 events. Five of 16 runs still

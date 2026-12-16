@@ -628,7 +628,7 @@ void KernelMonitor::CaptureLoop()
         event.Evidence[L"known_unreadable_bytes"] = std::to_wstring(work.SkippedBytes);
         event.Evidence[L"discardable_unreadable_bytes"] = std::to_wstring(work.DiscardableUnreadableBytes);
         event.Evidence[L"persistence_scope"] = L"per_chunk; consult coverage.capture";
-        PipelineEvents.Push(std::move(event));
+        QueueDiagnostic(std::move(event));
         std::lock_guard<std::mutex> lock(CapturesMutex);
         CapturedKeys.erase(work.Key);
     };
@@ -969,7 +969,7 @@ void KernelMonitor::CaptureLoop()
                 event.Evidence[L"first_byte_delay_ms"] = std::to_wstring(now - work.SubmittedMs);
                 event.Evidence[L"request_age_at_read_start_ms"] = std::to_wstring(page.RequestAgeAtReadStartMs);
                 event.Evidence[L"page_read_duration_ms"] = std::to_wstring(page.ReadDurationMs);
-                PipelineEvents.Push(std::move(event));
+                QueueDiagnostic(std::move(event));
             }
         }
         catch (...)
@@ -1295,7 +1295,7 @@ KmonPublicationResult KernelMonitor::PersistImageReadSet(CapturedImageReads& rea
         event.Evidence[L"slice_recipe_failure"] = sliceWritten ? L"" : (reads.SliceJson.empty() ? L"original_inputs_not_recipe_eligible" : sliceFailure);
         event.Evidence[L"reference_persistence"] = referencePersistence;
         event.Evidence[L"reference_failure"] = referenceFailure;
-        PipelineEvents.Push(std::move(event));
+        QueueDiagnostic(std::move(event));
     }
     catch (...) {}
     if (written) { ImageReadsWritten.fetch_add(1); }
@@ -1481,7 +1481,7 @@ void KernelMonitor::PersistImageSweepManifest(const ImageSweepManifest& manifest
         event.Evidence[L"terminal_observed"] = manifest.TerminalObserved ? L"true" : L"false";
         event.Evidence[L"missing_entries"] = std::to_wstring(manifest.ObservedSlices - manifest.Slices.size());
         event.Evidence[L"sweep_io_json"] = io.Json(manifest.Sweep.CollectionId, manifest.Sweep.SweepId);
-        if (!PipelineEvents.Push(std::move(event))) { CollectionLost.fetch_add(1); }
+        if (!QueueDiagnostic(std::move(event))) { CollectionLost.fetch_add(1); }
     }
     catch (...) { CollectionLost.fetch_add(1); }
     if (!io.Finished) { finish(); }
@@ -1774,7 +1774,7 @@ KmonPublicationResult KernelMonitor::PersistIrpCapture(const CapturedIrp& captur
         event.Evidence[L"retention"] = capture.Retention ? capture.Retention->Json() : L"{}";
         event.Evidence[L"reference_persistence"] = referenceStatus;
         event.Evidence[L"reference_failure"] = referenceFailure;
-        if (!PipelineEvents.Push(std::move(event))) { CollectionLost.fetch_add(1); }
+        if (!QueueDiagnostic(std::move(event))) { CollectionLost.fetch_add(1); }
     }
     catch (...) {}
     if (claimWritten) { IrpClaimsWritten.fetch_add(1); }
@@ -1945,7 +1945,7 @@ KmonPublicationResult KernelMonitor::PersistEvidenceBundle(CapturedEvidence& evi
         event.Evidence[L"mapping_receipt"] = mappingStatus;
         event.Evidence[L"allocation_receipt"] = allocation.Status;
         event.Evidence[L"failure"] = written ? L"" : failure;
-        PipelineEvents.Push(std::move(event));
+        QueueDiagnostic(std::move(event));
     }
     catch (...) {}
     if (written) { EvidenceWritten.fetch_add(1); }
@@ -2113,7 +2113,7 @@ KmonPublicationResult KernelMonitor::PersistCapturedPage(CapturedPage& page) noe
         }
         if (report.WaitStart) { PublicationTimings.SetPageWait({}); }
         report.PushStart = ObservationPublicationNowUs();
-        report.Accepted = PipelineEvents.PushWithDepth(std::move(event), report.Depth);
+        report.Accepted = QueueDiagnostic(std::move(event), &report.Depth);
         report.PushEnd = ObservationPublicationNowUs();
         if (written)
         {
@@ -2227,7 +2227,7 @@ void KernelMonitor::RunCaptureWriter(bool interleave)
                     event.Evidence[L"page_io_json"] = page->Io.Json(EvidenceCollectionEpoch.load(), jobId,
                         page->Bytes.size(), page->PublishedHash, shutdown, result.Complete);
                 }
-                receipt = PipelineEvents.Push(std::move(event));
+                receipt = QueueDiagnostic(std::move(event));
                 if (!*receipt) { CollectionLost.fetch_add(1); }
             }
             catch (...) { CollectionLost.fetch_add(1); }
@@ -2323,6 +2323,26 @@ void KernelMonitor::DrainCapturedRegions(size_t maxCount, uint64_t budgetMs)
     {
         ObserveExecutableRegion(std::move(observation));
     }
+}
+
+bool KernelMonitor::QueueDiagnostic(KmonEvent&& event, size_t* before)
+{
+    size_t depth = 0;
+    uint64_t pops = 0, inserted = 0;
+    const bool accepted = PipelineEvents.PushObserved(std::move(event), depth, [&](size_t prior) noexcept
+    {
+        if (prior + 1 == DiagnosticRetryDepth)
+        {
+            pops = DiagnosticCursor.Pops;
+            inserted = ObservationPublicationNowUs();
+        }
+    });
+    if (before) { *before = depth; }
+    // Publication can race a pop or another producer. The waiter
+    // matches the insertion to its own locked observation.
+    if (accepted && depth + 1 == DiagnosticRetryDepth && !StopRequested.load())
+    { AnalysisIdle->NotifyFill(pops, inserted); }
+    return accepted;
 }
 
 void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool includeRegions,

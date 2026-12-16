@@ -9528,7 +9528,9 @@ void KernelMonitor::WaitForAnalysis(uint32_t delay, bool healthy)
     const auto failure = [&](KmonWorkerBoundary boundary, const char* message) { WorkerFailure(boundary, message); };
     // No other consumer can reduce the depth before the next turn.
     // Never inspect the diagnostic queue with the idle mutex held.
-    const bool retry = DiagnosticBudgetSpent && TakeDiagnosticRetry(PipelineEvents.Size());
+    uint64_t pops = 0;
+    const auto depth = PipelineEvents.ObserveDepth([&](size_t) noexcept { pops = DiagnosticCursor.Pops; });
+    const bool retry = TakeDiagnosticRetry(depth);
     const wchar_t* reason = L"diagnostic_backlog";
     AnalysisIdle->Window(delay, NextImageSweepMs, healthy, [&](const KmonAnalysisIdle::Notice& hint)
     {
@@ -9540,7 +9542,7 @@ void KernelMonitor::WaitForAnalysis(uint32_t delay, bool healthy)
     {
         return KmonRunWorkerBoundary([&]()
         { ServicePendingAnalysis(reason, end); }, KmonWorkerBoundary::Analysis, failure);
-    }, nullptr, retry);
+    }, nullptr, retry, depth < DiagnosticRetryDepth ? std::optional<uint64_t>(pops) : std::nullopt);
 }
 
 void KernelMonitor::WorkerLoop()
@@ -9798,7 +9800,7 @@ std::vector<TiEventRecord> KernelMonitor::CollectTiPage(TiSubscriber* ti, const 
         event.Summary = summary;
         event.Evidence[L"state"] = key;
         event.Evidence[L"notes"] = notes;
-        PipelineEvents.Push(std::move(event));
+        QueueDiagnostic(std::move(event));
     };
     const bool initial = LastTiIngestTickMs == 0;
     const uint64_t now = GetTickCount64();
@@ -9869,7 +9871,7 @@ std::vector<TiEventRecord> KernelMonitor::CollectTiPage(TiSubscriber* ti, const 
         event.Task = L"ti_health";
         event.Summary = L"Assigned TI records became unavailable before this collector read them";
         event.Evidence[L"ti_ring_reader_gap_json"] = BuildTiReaderGapJson(*snapshot.ReaderGap);
-        PipelineEvents.Push(std::move(event));
+        QueueDiagnostic(std::move(event));
         if (snapshot.Records.empty())
         {
             TiCursorSequence = snapshot.LatestAssignedSequence;
@@ -9915,7 +9917,7 @@ std::vector<TiEventRecord> KernelMonitor::CollectTiPage(TiSubscriber* ti, const 
         event.Evidence[L"ti_excluded_callbacks_json"] = BuildTiExcludedCallbacksJson(stats.ExcludedCallbacks);
         event.Evidence[L"trace_exit_status"] = std::to_wstring(stats.Trace.ExitStatus);
         event.Evidence[L"max_ingest_gap_ms"] = std::to_wstring(MaxTiIngestGapMs.load());
-        PipelineEvents.Push(std::move(event));
+        QueueDiagnostic(std::move(event));
     }
     if (!snapshot.Records.empty())
     {

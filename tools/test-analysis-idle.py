@@ -61,6 +61,12 @@ def controls(oracle):
     separate = dict(summary, schema="kn.analysis_waits.v3", writer_interrupts="0",
                     end_wait_us=us(1, 25), end_relock_us=us(1, 5))
     M["wait_totals"](oracle.check, separate, 1, 1)
+    filled = dict(separate, schema="kn.analysis_waits.v4", fill_wakes="1", notices="0")
+    M["wait_totals"](oracle.check, filled, 1, 0, fills=1)
+    reject(oracle, lambda: M["wait_totals"](oracle.check, filled, 1, 0), "no fill available")
+    for bad in (dict(schema="kn.analysis_waits.v3"), dict(fill_wakes=True), dict(for_notice="0", for_due="1")):
+        reject(oracle, lambda: M["wait_totals"](oracle.check, dict(filled, **bad), 1, 0, fills=1),
+               "bad fill wake ledger")
     for bad in (dict(end_wait_us=us(0)), dict(end_relock_us=us(2, 5)), dict(end_wait_us=us(1, 26)),
                 dict(schema="kn.analysis_waits.v2"), dict(end_relock_us=us(1, 31)),
                 dict(stops="0", notices="2", for_end="0", for_notice="2")):
@@ -99,6 +105,20 @@ def native(oracle, paths):
     data = json.loads(raw[0].decode("utf-8-sig"))
     reject(oracle, lambda: M["analyze"]([raw[0], json.dumps(data, indent=2).encode()]), "duplicate observation")
     original = deepcopy(data)
+    if "fill_idle" in data:
+        trial = data["fill_idle"]
+        row = trial["idle"]
+        for record, key, bad in ((data, "schema", "kn.analysis_idle_test.v2"), (trial, "before", "256"),
+                                 (trial, "refilled", "255"), (trial, "removed", "0"), (trial, "after", "256"),
+                                 (row, "fill_turns", "0"), (row, "fill_windows", "2"), (row, "backlog_turns", "1"),
+                                 (row, "schema", "kn.analysis_idle.v2"), (row["blocking_waits"], "fill_wakes", "0"),
+                                 (row["blocking_waits"], "schema", "kn.analysis_waits.v3")):
+            old, record[key] = record[key], bad
+            reject(oracle, lambda: M["verify"](data), key)
+            record[key] = old
+        del data["fill_idle"]
+        reject(oracle, lambda: M["verify"](data), "missing fill control")
+        data["fill_idle"] = trial
     if "backlog_idle" in data:
         trial = data["backlog_idle"]
         row = trial["idle"]

@@ -661,7 +661,8 @@ def wait_breakdown(oracle, trial, mode, polls):
     ledger = trial["idle_report"]["blocking_waits"]
     signals = 0 if mode == "timer" else 8
     writers = u(trial["idle_report"]["page_pressure"]["signals"]) if mode == "pressure" else 0
-    totals = IDLE["wait_totals"](check, ledger, 0, signals + writers, writers)
+    fills = u(trial["idle_report"].get("fill_windows", "0"))
+    totals = IDLE["wait_totals"](check, ledger, 0, signals + writers, writers, fills)
     split = "writer_interrupts" in totals
     separate = "end_wait_us" in ledger
     end_wait, relock, wait_late = [], [], []
@@ -711,6 +712,11 @@ def wait_breakdown(oracle, trial, mode, polls):
             if before > seen:
                 pending = False
             post = extra and before == len(checks)
+            if w.get("queue_fill") is not None and w["backlog_turn_ms"] is not None and reason != "end":
+                # A fill can interrupt the final notice wait without
+                # adding a claim. Distinguish that wait from the tail.
+                post = False
+                check(back <= u(w["backlog_turn_ms"]), "wait returns before the fill turn starts")
             check(reason in ("notice", "due", "end") and (reason == "end") == post and
                   (until == due and mode != "timer" if reason == "due" else until == end) and
                   (not pending or reason == "due") and (post or not before or not w["checks"][before - 1]["current"]),
@@ -720,6 +726,7 @@ def wait_breakdown(oracle, trial, mode, polls):
                       "no blocking request overlaps the extra poll or service")
             valid = {"timeout": returned >= deadline, "expired": returned == enter,
                      "notice": reason == "notice" and mode != "timer",
+                     "fill": "fill_wakes" in totals and reason == "notice" and mode == "pressure",
                      "writer": split and reason == "due" and mode == "pressure"}
             check(valid.get(wake, False) and (wake == "expired") == (enter >= deadline),
                   "valid predicate or expired deadline")
@@ -734,7 +741,7 @@ def wait_breakdown(oracle, trial, mode, polls):
                 wait_late.append(left - deadline)
             observed["for_" + reason] += 1
             observed[{"timeout": "timeouts", "notice": "notices", "writer": "writer_interrupts",
-                      "expired": "expired_at_entry"}[wake]] += 1
+                      "fill": "fill_wakes", "expired": "expired_at_entry"}[wake]] += 1
             pending = reason == "due" or wake == "notice"
             previous, tick, seen = returned, back, before
             entry.append(enter - decision)
@@ -784,7 +791,8 @@ def idle_plan(oracle, trial, mode, polls):
     check = oracle.check
     check(mode in IDLE_MODES and isinstance(waits, list) and waits and len(polls) == len(turns) + 1,
           "one poll per turn plus final observation")
-    retry = ledger["schema"] == "kn.analysis_idle.v2"
+    tracked = ledger["schema"] == "kn.analysis_idle.v3"
+    retry = tracked or ledger["schema"] == "kn.analysis_idle.v2"
     check((retry or ledger["schema"] == "kn.analysis_idle.v1") and ledger["clock_domain"] == "GetTickCount64_ms" and
           ledger["hard_deadline_enforced"] is ledger["waiting"] is False and
           ledger["maximum_extra_turns_per_window"] == "1", "cooperative wait completed")
@@ -801,6 +809,8 @@ def idle_plan(oracle, trial, mode, polls):
     split = "writer_interrupts" in ledger.get("blocking_waits", {})
     if retry:
         fields.update(("idle_entry_queue", "backlog_turn_ms"))
+    if tracked:
+        fields.add("queue_fill")
     if "blocking_waits" in ledger:
         fields.update(("window_tick_ms", "wait_requests"))
     for wait in waits:
@@ -950,7 +960,8 @@ def backlog_retry(oracle, trial, mode):
         spent = calls > prefix[index - 1][0] and batches[calls - 1]["exit_reason"] == "budget"
         eligible = mode == "pressure" and spent and depth >= 256
         local = w["backlog_turn_ms"] is not None
-        check(not local or eligible, "only a budget exit with at least half the queue can retry")
+        check(not local or eligible or w.get("queue_fill") is not None,
+              "local work requires a half-full budget exit or a fresh crossing")
         if not eligible:
             continue
         check(all(r["reason"] != "notice" for r in w["wait_requests"]),
@@ -971,6 +982,61 @@ def backlog_retry(oracle, trial, mode):
                 notice_turns=sum(r["service"] == "notice" for r in windows),
                 expired_windows=sum(r["service"] == "expired" for r in windows),
                 retry_pops=sum(r["removals"] for r in retries), retry_windows=windows)
+
+
+def queue_refill(oracle, trial, mode, polls):
+    """A new crossing can use a free turn only before the consumer next pops."""
+    check = oracle.check
+    rows = []
+    for window in trial["idle_windows"]:
+        fill = window["queue_fill"]
+        waits = window["wait_requests"]
+        wakes = [r for r in waits if r["wake"] == "fill"]
+        if fill is None:
+            check(not wakes, "a fill wake needs a matching insertion")
+            continue
+        entry = window["idle_entry_queue"]
+        depth = u(entry["depth"])
+        check(mode == "pressure" and depth < 256 and
+              set(fill) == {"pops", "inserted_us", "posted_us", "seen_us"} and
+              u(fill["pops"]) == u(entry["pops"]), "one crossing since the locked entry sample")
+        after = u(window["after_turn"])
+        extra = window["deadline_ms"] is not None
+        local = window["backlog_turn_ms"] is not None
+        limit = polls[after][0] if extra else u(window["return_us"])
+        inserted, posted, seen = (u(fill[k]) for k in ("inserted_us", "posted_us", "seen_us"))
+        check(u(entry["at_us"]) <= inserted <= posted <= seen <= limit and u(window["start_us"]) <= seen and
+              len(wakes) <= 1, "fill publication and first observation before service or expiry")
+        for request in waits:
+            decided = u(request["decided_us"])
+            entered, returned = u(request["entry_us"]), u(request["return_us"])
+            check(seen <= decided or returned <= seen, "a wait cannot contain a consumer decision")
+            if request["reason"] == "notice":
+                check(entered <= posted and (request["wake"] not in ("timeout", "expired") or returned <= posted),
+                      "never wait past an already posted fill")
+            if request["wake"] == "fill":
+                check(request["reason"] == "notice" and entered <= posted <= returned <= seen,
+                      "fill predicate won a notice wait")
+            if request["reason"] != "end" and posted < decided:
+                check(seen <= decided, "observe the posted fill before another wait")
+        count = removed = 0
+        if extra:
+            turn = trial["analysis_turns"][after]
+            count = sum(d["selected"] == STAGES[EVENTS] for d in turn["decisions"])
+            start = u(entry["after_drains"])
+            removed = sum(len(b["removals"]) for b in trial["drain_batches"][start:start + count])
+        rows.append(dict(after_turn=after, entry_depth=depth, woke_wait=bool(wakes),
+                         service="fill" if local else "notice" if extra else "expired",
+                         insert_to_post_us=posted - inserted, post_to_seen_us=seen - posted,
+                         post_to_poll_us=limit - posted if extra else None, event_calls=count, removals=removed))
+    ledger = trial["idle_report"]
+    local_rows = [r for r in rows if r["service"] == "fill"]
+    check(u(ledger["fill_windows"]) == len(rows) and u(ledger["fill_turns"]) == len(local_rows),
+          "observed fills and turns started for a fill")
+    return dict(observed_windows=len(rows), fill_turns=len(local_rows), fill_wakes=sum(r["woke_wait"] for r in rows),
+                notice_turns=sum(r["service"] == "notice" for r in rows),
+                expired_windows=sum(r["service"] == "expired" for r in rows),
+                fill_pops=sum(r["removals"] for r in local_rows), crossings=rows)
 
 
 def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
@@ -1006,7 +1072,9 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
         polls = [(a, b) for task, a, b in ops[index:] if task == "poll"]
         offered, resumed, timing = idle_plan(oracle, t, idle_mode, polls)
         timing.update(extra_pops=0, extra_images=0, extra_peers=0)
-        if t["idle_report"]["schema"] == "kn.analysis_idle.v2":
+        if t["idle_report"]["schema"] == "kn.analysis_idle.v3":
+            timing["queue_refill"] = queue_refill(oracle, t, idle_mode, polls)
+        if t["idle_report"]["schema"] in ("kn.analysis_idle.v2", "kn.analysis_idle.v3"):
             timing["backlog_retry"] = backlog_retry(oracle, t, idle_mode)
         if "blocking_waits" in t["idle_report"]:
             timing["wait_breakdown"] = wait_breakdown(oracle, t, idle_mode, polls)
@@ -1183,7 +1251,7 @@ def diagnostic_arrivals(oracle, trial, rows, worker_end, writer_end, complete):
     return bounds, worker, receipt
 
 
-def check_admissions(oracle, trial, rows, bounds, points):
+def check_admissions(oracle, trial, rows, bounds, points, track_fills=False):
     # At pop i exactly i + depth items have arrived. This fixes the
     # relative order of every push, pop and locked observation, even at
     # tied timestamps. Do not substitute the writer's return for a push.
@@ -1202,6 +1270,26 @@ def check_admissions(oracle, trial, rows, bounds, points):
             row = window["idle_entry_queue"]
             pops = u(row["pops"])
             observations.append((pops + u(row["depth"]), pops, u(row["at_us"]), False))
+            if window.get("queue_fill") is not None:
+                fill = window["queue_fill"]
+                index = pops + 255
+                inserted, posted = u(fill["inserted_us"]), u(fill["posted_us"])
+                check(index < len(bounds), "crossing identifies a real event")
+                begin, end, prior = bounds[index]
+                check(begin <= inserted <= posted <= end and prior in (None, 255),
+                      "the producer owns the insertion and posts before returning")
+                # Pin the push itself, including when other samples have
+                # the same tick. Its predecessor depth was exactly 255.
+                bounds[index] = inserted, inserted, 255
+                observations.append((index + 1, pops, inserted, False))
+            elif track_fills and u(row["depth"]) < 256 and pops + 255 < len(bounds):
+                # If the producer already returned while the consumer
+                # was waiting, a delayed notification cannot explain
+                # an absent crossing on the next loop iteration.
+                upper = bounds[pops + 255][1]
+                check(u(window["start_us"]) <= upper and all(
+                      r["reason"] == "end" or u(r["return_us"]) <= upper for r in window["wait_requests"]),
+                      "completed producer cannot hide a fill before entry or during an active wait")
         for claim in window["checks"]:
             if "writer_check" in claim:
                 row = claim["writer_check"]
@@ -1220,7 +1308,7 @@ def check_admissions(oracle, trial, rows, bounds, points):
         arrived, removed, clock = count, pops + popping, tick
 
 
-def shutdown_timing(oracle, trial, backlog):
+def shutdown_timing(oracle, trial, backlog, track_fills=False):
     check = oracle.check
     batches, turns = trial["drain_batches"], trial["analysis_turns"]
     queue = trial["shutdown_queue"]
@@ -1270,7 +1358,7 @@ def shutdown_timing(oracle, trial, backlog):
     ordered.insert(position, "last_event_return")
     complete = points["completion_poll"][2]
     bounds, capture, receipt = diagnostic_arrivals(oracle, trial, rows, u(worker["end_us"]), u(writer["end_us"]), complete)
-    check_admissions(oracle, trial, rows, bounds, points)
+    check_admissions(oracle, trial, rows, bounds, points, track_fills)
     counts = {key: pops + depth for key, (pops, depth, _) in points.items()}
     check(all(points[a][2] <= points[b][2] and counts[a] <= counts[b] for a, b in zip(ordered, ordered[1:])),
           "locked snapshots follow consumer order")
@@ -1301,7 +1389,8 @@ def shutdown_timing(oracle, trial, backlog):
 def analyze(data):
     oracle = SCHED["Oracle"]()
     mode = data["mode"]
-    retry = data["schema"] == "kn.idle_load_test.v7"
+    tracked = data["schema"] == "kn.idle_load_test.v8"
+    retry = tracked or data["schema"] == "kn.idle_load_test.v7"
     shutdown = retry or data["schema"] == "kn.idle_load_test.v6"
     deferred = shutdown or data["schema"] == "kn.idle_load_test.v5"
     separate = deferred or data["schema"] == "kn.idle_load_test.v4"
@@ -1331,12 +1420,16 @@ def analyze(data):
     trial = data["runs"][1]
     if idle:
         ledger = trial["idle_report"]
-        if (ledger["schema"] == "kn.analysis_idle.v2") != retry or any(
-                (key in ledger) != retry for key in ("backlog_windows", "backlog_turns")):
+        expected = "kn.analysis_idle.v3" if tracked else "kn.analysis_idle.v2" if retry else "kn.analysis_idle.v1"
+        if ledger["schema"] != expected or any((key in ledger) != tracked for key in ("fill_windows", "fill_turns")):
+            raise ValueError("crossing counters require the matching idle workload")
+        if any((key in ledger) != retry for key in ("backlog_windows", "backlog_turns")):
             raise ValueError("backlog accounting must match the idle workload version")
     if idle and ("blocking_waits" in trial["idle_report"]) != traced:
         raise ValueError("wait counters require exactly the traced idle workload")
     wait_schema = "kn.analysis_waits.v3" if separate else "kn.analysis_waits.v2" if split else "kn.analysis_waits.v1"
+    if tracked:
+        wait_schema = "kn.analysis_waits.v4"
     if traced and trial["idle_report"]["blocking_waits"]["schema"] != wait_schema:
         raise ValueError("condition ledger must match the idle load version")
     if ((mode == "pressure" or split) and "page_pressure" not in trial["idle_report"]) or (
@@ -1370,7 +1463,7 @@ def analyze(data):
     if deferred:
         image_admission_intervals(oracle, trial, result["scheduled_images"])
     if shutdown:
-        extra["shutdown_timing"] = shutdown_timing(oracle, trial, result["shutdown_pops"])
+        extra["shutdown_timing"] = shutdown_timing(oracle, trial, result["shutdown_pops"], tracked and mode == "pressure")
     return dict(schema=schema, mode=mode, checks=oracle.checks + prior["checks"], **extra,
                 events_popped=mixed["events_popped"], diagnostic_drops=mixed["diagnostic_drops"],
                 writer_wait=mixed["wait_decomposition"]["wait_to_resume"],

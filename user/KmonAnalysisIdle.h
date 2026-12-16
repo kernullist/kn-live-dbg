@@ -5,8 +5,9 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <optional>
 
-// One consumer, two preparation queues and the page writer. A notice is
+// One consumer, two preparation queues and diagnostic producers. A notice is
 // only a hint. It cannot authorize a read or bypass the stage rotation.
 class KmonAnalysisIdle
 {
@@ -70,6 +71,16 @@ public:
         Changed.notify_one();
     }
 
+    // Sent after releasing the diagnostic queue. A delayed publisher
+    // cannot replace a newer crossing. Pop counts reset only after join.
+    void NotifyFill(uint64_t pops, uint64_t insertedUs)
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        if (Closed || (LatestFill && LatestFill->Pops >= pops)) { return; }
+        LatestFill = Fill{pops, insertedUs, ObservationPublicationNowUs()};
+        Changed.notify_one();
+    }
+
     void RequestStop()
     {
         std::lock_guard<std::mutex> lock(Mutex);
@@ -87,12 +98,17 @@ public:
         std::lock_guard<std::mutex> lock(Mutex);
         FirstFile = FirstPage = Mask = 0;
         WaitCrossings = RaisedUs = 0;
+        LatestFill.reset();
         std::lock_guard<std::mutex> stop(EndMutex);
         Closed = false;
         Counters = {};
     }
 
-    enum class Wake { Timeout, Notice, Writer, Stop, Expired };
+    struct Fill
+    {
+        uint64_t Pops, InsertedUs, PostedUs;
+    };
+    enum class Wake { Timeout, Notice, Writer, Stop, Expired, FillReady };
     struct WaitSample
     {
         Action Reason;
@@ -114,6 +130,8 @@ public:
     {
         uint64_t StartMs = 0, BacklogMs = 0;
         bool BacklogTurn = false;
+        std::optional<Fill> ObservedFill;
+        uint64_t FillSeenUs = 0;
         std::array<WaitSample, 32> Samples{};
         size_t Count = 0;
         bool Overflow = false;
@@ -127,7 +145,7 @@ public:
     struct WaitStats
     {
         uint64_t ForDue = 0, ForNotice = 0, ForEnd = 0;
-        uint64_t Timeouts = 0, Notices = 0, WriterInterrupts = 0, Stops = 0, Expired = 0;
+        uint64_t Timeouts = 0, Notices = 0, WriterInterrupts = 0, FillWakes = 0, Stops = 0, Expired = 0;
         KmonLatencyHistogram BlockedUs, ReturnLagUs, EndWaitUs, EndRelockUs;
 
         void Add(const WaitSample& sample)
@@ -140,6 +158,7 @@ public:
             case Wake::Timeout: ++Timeouts; break;
             case Wake::Notice: ++Notices; break;
             case Wake::Writer: ++WriterInterrupts; break;
+            case Wake::FillReady: ++FillWakes; break;
             case Wake::Stop: ++Stops; break;
             case Wake::Expired: ++Expired; break;
             }
@@ -155,9 +174,10 @@ public:
         std::wstring Json() const
         {
             const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
-            return L"{\"schema\":\"kn.analysis_waits.v3\",\"for_due\":" + n(ForDue) +
+            return L"{\"schema\":\"kn.analysis_waits.v4\",\"for_due\":" + n(ForDue) +
                 L",\"for_notice\":" + n(ForNotice) + L",\"for_end\":" + n(ForEnd) +
                 L",\"timeouts\":" + n(Timeouts) + L",\"notices\":" + n(Notices) +
+                L",\"fill_wakes\":" + n(FillWakes) +
                 L",\"writer_interrupts\":" + n(WriterInterrupts) + L",\"stops\":" + n(Stops) + L",\"expired_at_entry\":" + n(Expired) +
                 L",\"blocked_us\":" + KmonHistogramUs(BlockedUs) +
                 L",\"return_lag_us\":" + KmonHistogramUs(ReturnLagUs) +
@@ -172,7 +192,7 @@ public:
         uint64_t MetadataSignals = 0, ContentSignals = 0, Coalesced = 0;
         uint64_t Claims = 0, Stale = 0, Late = 0, Cancelled = 0;
         uint64_t PageSignals = 0, PageReplaced = 0, PageClaims = 0, PageOnlyTurns = 0;
-        uint64_t BacklogWindows = 0, BacklogTurns = 0;
+        uint64_t BacklogWindows = 0, BacklogTurns = 0, FillWindows = 0, FillTurns = 0;
         uint64_t Turns = 0, Faults = 0, Overruns = 0;
         bool Waiting = false;
         KmonLatencyHistogram Wait, SignalToClaim, Service;
@@ -187,7 +207,7 @@ public:
 
     template<class Ready, class Execute>
     void Window(uint32_t delay, uint64_t due, bool healthy, Ready ready, Execute execute,
-        WaitTrace* trace = nullptr, bool backlog = false)
+        WaitTrace* trace = nullptr, bool backlog = false, std::optional<uint64_t> fillAfterPops = {})
     {
         const auto start = GetTickCount64();
         const auto end = start + delay;
@@ -195,12 +215,19 @@ public:
         uint64_t waiting = 0;
         std::unique_lock<std::mutex> lock(Mutex);
         auto& s = Counters;
-        if (trace) { trace->StartMs = start; trace->BacklogTurn = false; }
+        if (trace) { trace->StartMs = start; trace->BacklogTurn = false; trace->ObservedFill.reset(); }
         const auto priorClaims = s.Claims;
         ++s.Windows;
         if (!healthy) { ++s.Suppressed; }
         else if (backlog) { ++s.BacklogWindows; }
         bool enabled = healthy;
+        bool filled = false;
+        // Only watch a queue that was below half at the entry sample.
+        // No pop may separate that observation from the insertion.
+        const auto fillReady = [&]
+        {
+            return enabled && !backlog && fillAfterPops && LatestFill && LatestFill->Pops == *fillAfterPops;
+        };
         const auto serve = [&](uint64_t begin)
         {
             ++s.Turns;
@@ -218,6 +245,12 @@ public:
             const auto decidedUs = ObservationPublicationNowUs();
             const auto now = GetTickCount64();
             const auto action = Decide(now, end, due, enabled, Mask, Closed);
+            if (!filled && fillReady())
+            {
+                filled = true;
+                ++s.FillWindows;
+                if (trace) { trace->ObservedFill = LatestFill; trace->FillSeenUs = decidedUs; }
+            }
             if (action == Action::Stop || action == Action::Finish)
             {
                 ++(action == Action::Stop ? s.Interrupted : s.Completed);
@@ -253,12 +286,12 @@ public:
                 waitingSince = GetTickCount64();
                 continue;
             }
-            // The sole consumer observed unfinished work before entry.
+            // Unfinished work at entry or a fresh threshold crossing.
             // Prefer writer claims and any file due within this window.
             // Reuse only an otherwise idle turn, without consuming a hint.
-            if (backlog && action == Action::WaitForNotice)
+            if ((backlog || filled) && action == Action::WaitForNotice)
             {
-                ++s.BacklogTurns;
+                ++(filled ? s.FillTurns : s.BacklogTurns);
                 if (trace) { trace->BacklogTurn = true; trace->BacklogMs = now; }
                 waiting += now - waitingSince;
                 serve(now);
@@ -297,13 +330,14 @@ public:
                     signalled = Changed.wait_until(lock, deadline, [&]
                     {
                         return Closed || (Mask & Pressure) ||
-                            (action == Action::WaitForNotice && due < end && Mask);
+                            (action == Action::WaitForNotice && ((due < end && Mask) || fillReady()));
                     });
                 }
                 sample.ReturnUs = ObservationPublicationNowUs();
                 s.Waiting = false;
                 sample.Outcome = !signalled ? Wake::Timeout : Closed ? Wake::Stop :
-                    action == Action::WaitForDue ? Wake::Writer : Wake::Notice;
+                    action == Action::WaitForDue ? Wake::Writer :
+                    (Mask & Pressure) || (due < end && Mask) ? Wake::Notice : Wake::FillReady;
             }
             else { sample.ReturnUs = sample.EnterUs; }
             sample.ReturnMs = GetTickCount64();
@@ -321,13 +355,14 @@ public:
             return L"{\"samples\":" + n(x.Samples) + L",\"max_ms\":" + n(x.MaximumMs) +
                 L",\"p95_upper_ms\":" + n(x.UpperPercentile(95)) + L"}";
         };
-        return L"{\"schema\":\"kn.analysis_idle.v2\",\"clock_domain\":\"GetTickCount64_ms\","
+        return L"{\"schema\":\"kn.analysis_idle.v3\",\"clock_domain\":\"GetTickCount64_ms\","
             L"\"maximum_extra_turns_per_window\":\"1\",\"hard_deadline_enforced\":false,\"windows\":" + n(s.Windows) +
             L",\"suppressed\":" + n(s.Suppressed) + L",\"completed\":" + n(s.Completed) +
             L",\"interrupted\":" + n(s.Interrupted) + L",\"metadata_signals\":" + n(s.MetadataSignals) +
             L",\"content_signals\":" + n(s.ContentSignals) + L",\"coalesced\":" + n(s.Coalesced) +
             L",\"claims\":" + n(s.Claims) + L",\"stale\":" + n(s.Stale) + L",\"late\":" + n(s.Late) +
             L",\"backlog_windows\":" + n(s.BacklogWindows) + L",\"backlog_turns\":" + n(s.BacklogTurns) +
+            L",\"fill_windows\":" + n(s.FillWindows) + L",\"fill_turns\":" + n(s.FillTurns) +
             L",\"cancelled\":" + n(s.Cancelled) + L",\"turns\":" + n(s.Turns) + L",\"faults\":" + n(s.Faults) +
             L",\"overruns\":" + n(s.Overruns) + L",\"waiting\":" + (s.Waiting ? L"true" : L"false") +
             L",\"wait\":" + h(s.Wait) + L",\"signal_to_claim\":" + h(s.SignalToClaim) +
@@ -346,5 +381,6 @@ private:
     bool Closed = false;
     unsigned Mask = 0;
     uint64_t FirstFile = 0, FirstPage = 0, WaitCrossings = 0, RaisedUs = 0;
+    std::optional<Fill> LatestFill;
     Snapshot Counters;
 };

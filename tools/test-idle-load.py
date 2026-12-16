@@ -324,6 +324,21 @@ def wait_controls(oracle):
     report.update(end_wait_us=hist(1, 262143, 262143, 136000), end_relock_us=hist(1, 0, 0, 0))
     oracle.check(interrupt()["end_relock_us"] == M["dist"]([0]), "tied relock clock remains a sample")
 
+    # With no claims, both a pre-turn notice wait and a post-turn
+    # stop-only wait carry checks_before=0. Keep the periods distinct.
+    notice.update(wake="fill")
+    end.update(checks_before="0")
+    first.update(checks=[], backlog_turn_ms="742", queue_fill={}, wait_requests=[notice, end])
+    trial["idle_report"]["fill_windows"] = "1"
+    report.update(schema="kn.analysis_waits.v4", writer_interrupts="0", fill_wakes="1",
+                  notices="0", for_due="0", blocked_us=hist(2, 32767, 262143, 136000),
+                  return_lag_us=hist(3, 1, 16383, 10000))
+    observed = interrupt()
+    oracle.check(observed["fill_wakes"] == 1 and observed["post_turn_blocked_us"]["sum_us"] == 136000,
+                 "fill wake without a claim, no pre-turn time charged to the tail")
+    mutations(oracle, interrupt, [(report, "fill_wakes", "2"), (first, "backlog_turn_ms", "730"),
+                                  (notice, "wake", "notice"), (trial["idle_report"], "fill_windows", "0")])
+
 
 def pressure_controls(oracle):
     def job(start, resumed, generation):
@@ -633,12 +648,92 @@ def retry_controls(oracle):
     oracle.check(not verify()["eligible_windows"], "earlier budget exit cannot rearm a later ordinary window")
 
 
+def refill_controls(oracle):
+    entry = dict(after_drains="0", pops="0", depth="255", at_us="10")
+    fill = dict(pops="0", inserted_us="17", posted_us="19", seen_us="21")
+    wait = dict(reason="notice", wake="fill", decided_us="11", entry_us="12", return_us="20")
+    w = dict(idle_entry_queue=entry, queue_fill=fill, after_turn="1", start_us="11", return_us="50",
+             backlog_turn_ms="101", deadline_ms="300", wait_requests=[wait], checks=[])
+    ledger = dict(fill_windows="1", fill_turns="1")
+    trial = dict(jobs=[], idle_report=ledger, idle_windows=[w],
+                 analysis_turns=[{}, dict(decisions=[dict(selected="pipeline_events")])],
+                 drain_batches=[dict(removals=[1, 2])])
+    polls = [(0, 1), (23, 24)]
+
+    def replay(mode="pressure"):
+        return M["queue_refill"](oracle, trial, mode, polls)
+
+    def ordered():
+        # The first 255 pushes are committed before entry. Only the
+        # final push can explain this crossing. Its producer returns at 19.
+        bounds = [(1, 9, None)] * 255 + [(15, 19, 255)]
+        M["check_admissions"](oracle, trial, [], bounds, {}, True)
+
+    ordered()
+    stats = replay()
+    oracle.check(stats["crossings"] == [dict(after_turn=1, entry_depth=255, woke_wait=True,
+                 service="fill", insert_to_post_us=2, post_to_seen_us=2, post_to_poll_us=4,
+                 event_calls=1, removals=2)] and stats["fill_turns"] == stats["fill_wakes"] == 1 and
+                 stats["fill_pops"] == 2, "one insertion enables service before the next poll")
+    reject(oracle, lambda: replay("handoff"), "fill outside pressure mode")
+    mutations(oracle, replay, [(entry, "depth", "256"), (fill, "pops", "1"), (entry, "pops", "1"),
+              (fill, "inserted_us", "9"), (fill, "posted_us", "16"), (fill, "seen_us", "19"),
+              (fill, "seen_us", "24"), (wait, "entry_us", "20"), (wait, "return_us", "18"),
+              (wait, "wake", "timeout"), (wait, "reason", "due"), (w, "queue_fill", None),
+              (w, "queue_fill", dict(fill, extra="1")), (w, "wait_requests", [wait, wait]),
+              (ledger, "fill_turns", "0"), (ledger, "fill_windows", True)])
+    mutations(oracle, ordered, [(fill, "inserted_us", "14"), (fill, "posted_us", "20"),
+                                (w, "queue_fill", None)])
+    w.update(backlog_turn_ms=None, wait_requests=[])
+    ledger["fill_turns"] = "0"
+    oracle.check(replay()["notice_turns"] == 1 and not replay()["fill_pops"], "a notice has priority")
+    w["deadline_ms"] = None
+    oracle.check(replay()["expired_windows"] == 1, "crossing observed without a turn")
+    # The posting can finish between sampling the queue and entering
+    # Window. Even an expired first decision must observe it.
+    w["start_us"] = "20"
+    ordered()
+    mutations(oracle, ordered, [(w, "queue_fill", None)])
+    w["start_us"] = "11"
+    fill.update(inserted_us="15", posted_us="15", seen_us="15")
+    w["wait_requests"] = [dict(wait, reason="due", wake="timeout", entry_us="16", decided_us="15")]
+    oracle.check(replay()["fill_wakes"] == 0, "a pending file can keep its due wait")
+    ordered()
+
+
+def native_refill(oracle, data, timing):
+    trial = data["runs"][1]
+    ledger, windows = trial["idle_report"], trial["idle_windows"]
+    fills = [w for w in windows if w["queue_fill"] is not None]
+    local = [w for w in fills if w["backlog_turn_ms"] is not None]
+    stats = timing["queue_refill"]
+    removed = sum(len(b["removals"]) for w in local for b in trial["drain_batches"]
+                  if int(w["start_us"]) <= int(b["drain_start_us"]) <= int(w["return_us"]))
+    oracle.check(stats["fill_turns"] == len(local) and stats["fill_pops"] == removed and
+                 stats["observed_windows"] == len(fills) == len(local) + stats["notice_turns"] + stats["expired_windows"]
+                 and stats["fill_wakes"] == sum(r["wake"] == "fill" for w in windows for r in w["wait_requests"]),
+                 "replay actual fill waits, turn intervals and removals")
+    cases = [(data, "schema", "kn.idle_load_test.v7"), (ledger, "schema", "kn.analysis_idle.v2"),
+             (ledger["blocking_waits"], "schema", "kn.analysis_waits.v3"), (ledger["blocking_waits"], "fill_wakes", "999"),
+             (ledger, "fill_windows", "999"), (ledger, "fill_turns", "999")]
+    if fills:
+        sample = fills[0]["queue_fill"]
+        cases.extend([(fills[0], "queue_fill", None), (sample, "pops", "9999"), (sample, "posted_us", "0"),
+                      (sample, "inserted_us", "0"), (sample, "seen_us", "0")])
+    if local:
+        cases.append((local[0], "backlog_turn_ms", None))
+    mutations(oracle, lambda: M["analyze"](data), cases)
+    saved = windows[0].pop("queue_fill")
+    reject(oracle, lambda: M["analyze"](data), "absent fill field")
+    windows[0]["queue_fill"] = saved
+
+
 def native_retry(oracle, data, timing):
     trial = data["runs"][1]
     windows, ledger = trial["idle_windows"], trial["idle_report"]
     stats = timing["backlog_retry"]
     batches = trial["drain_batches"]
-    local = [i for i, w in enumerate(windows) if w["backlog_turn_ms"] is not None]
+    local = [i for i, w in enumerate(windows) if w["backlog_turn_ms"] is not None and w.get("queue_fill") is None]
     removed = 0
     for i in local:
         first = int(windows[i]["idle_entry_queue"]["after_drains"])
@@ -719,11 +814,14 @@ def native(oracle, path):
                 mutations(oracle, lambda: M["analyze"](data), [
                     (c["writer_check"], "crossings", "5000"), (c["writer_check"], "depth", "513"),
                     (c["writer_check"], "raised_us", "0"), (c["writer_check"], "checked_us", "0")])
-    if data["schema"] == "kn.idle_load_test.v7":
+    version = int(data["schema"].split(".v")[-1])
+    if version >= 8:
+        native_refill(oracle, data, timing)
+    if version >= 7:
         native_retry(oracle, data, timing)
-    if data["schema"] in ("kn.idle_load_test.v6", "kn.idle_load_test.v7"):
+    if version >= 6:
         native_shutdown(oracle, data, report)
-    if data["schema"] in ("kn.idle_load_test.v5", "kn.idle_load_test.v6", "kn.idle_load_test.v7"):
+    if version >= 5:
         waves = t["preparation_waves"]
         probes = [(data, "schema", "kn.idle_load_test.v4"), (waves[0], "handoff_no_budget", True),
                   (waves[1], "handoff_no_budget", not waves[1]["handoff_no_budget"])]
@@ -742,7 +840,7 @@ def native(oracle, path):
                 probes.append((c, "deferred_metadata_ticket", "0" if int(c["deferred_metadata_ticket"]) else "5"))
                 break
         mutations(oracle, lambda: M["analyze"](data), probes)
-    if data["schema"] in ("kn.idle_load_test.v4", "kn.idle_load_test.v5", "kn.idle_load_test.v6", "kn.idle_load_test.v7"):
+    if version >= 4:
         step = timing["wait_breakdown"]
         rows = [r for w in waits for r in w["wait_requests"] if r["reason"] == "end" and r["wake"] != "expired"]
         before = [int(r["end_wake_us"]) - int(r["entry_us"]) for r in rows]
@@ -761,7 +859,7 @@ def native(oracle, path):
             probes.extend([(rows[0], "end_wake_us", str(int(rows[0]["deadline_us"]) - 1)),
                            (rows[0], "end_wake_us", str(int(rows[0]["return_us"]) + 1))])
         mutations(oracle, lambda: M["analyze"](data), probes)
-    if data["schema"] in ("kn.idle_load_test.v3", "kn.idle_load_test.v4", "kn.idle_load_test.v5", "kn.idle_load_test.v6", "kn.idle_load_test.v7"):
+    if version >= 3:
         step = timing["wait_breakdown"]
         parts = wake["writer_wait_parts"]
         oracle.check(sum(sum(v.values()) for v in parts.values()) == sum(overlaps) and
@@ -782,7 +880,7 @@ def native(oracle, path):
                         probes.append((d, "images", "1"))
                         break
         mutations(oracle, lambda: M["analyze"](data), probes)
-    if data["schema"] in ("kn.idle_load_test.v2", "kn.idle_load_test.v3", "kn.idle_load_test.v4", "kn.idle_load_test.v5", "kn.idle_load_test.v6", "kn.idle_load_test.v7"):
+    if version >= 2:
         step = timing["wait_breakdown"]
         rows = [r for w in waits for r in w["wait_requests"]]
         durations = [int(r["return_us"]) - int(r["entry_us"]) for r in rows if r["wake"] != "expired"]
@@ -892,6 +990,7 @@ def main():
     deferred_controls(oracle)
     shutdown_controls(oracle)
     retry_controls(oracle)
+    refill_controls(oracle)
     pressure_controls(oracle)
     wait_controls(oracle)
     notice_controls(oracle)

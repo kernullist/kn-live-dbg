@@ -429,6 +429,8 @@ private:
     };
     IdleReadiness CheckAnalysisIdle(const KmonAnalysisIdle::Notice& hint);
     bool PageWaitNotices = true; // Changed only by the owned fixture before starting the writer.
+    static constexpr size_t DiagnosticRetryDepth = KmonDiagnosticCapacity / 2;
+    bool QueueDiagnostic(KmonEvent&& event, size_t* before = nullptr);
     // Consumer owned. A later boundary replaces the observation,
     // and an idle turn cannot grant another turn to itself.
     bool DiagnosticBudgetSpent = false;
@@ -436,7 +438,7 @@ private:
     {
         const bool spent = DiagnosticBudgetSpent;
         DiagnosticBudgetSpent = false;
-        return spent && depth >= KmonDiagnosticCapacity / 2 && !StopRequested.load();
+        return spent && depth >= DiagnosticRetryDepth && !StopRequested.load();
     }
     void WaitForAnalysis(uint32_t delay, bool healthy);
     void WorkerFailure(KmonWorkerBoundary boundary, const char* message);

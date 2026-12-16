@@ -2167,7 +2167,7 @@ if ($LASTEXITCODE -ne 0) { throw "handoff analysis failed" }
 The [file controls](#compare-content-submission-times) and
 [writer mode](#check-page-writer-wakeups) support this report. Keep the
 recordings and reports private. Version 2 added `wait_requests` and
-`idle_timing.wait_breakdown`. The reader still accepts versions 1 through 6
+`idle_timing.wait_breakdown`. The reader still accepts versions 1 through 7
 with their original timing rules.
 
 After [registering mixed load limits](BENCHMARK_CORPUS.md#register-mixed-load-limits),
@@ -2176,8 +2176,8 @@ hashes to check the whole series. The [counting rules](ARCHITECTURE.md#registere
 cover results missing from the individual recordings and runs without
 a writer wait.
 
-Current main writes `kn.idle_load_test.v7` and reports
-`kn.idle_load_analysis.v7`. Use `idle_timing.backlog_retry` or the
+Current main writes `kn.idle_load_test.v8` and reports
+`kn.idle_load_analysis.v8`. Use `idle_timing.backlog_retry` or the
 corresponding `backlog_retry` in each observed campaign slot to
 check [diagnostic retries](ARCHITECTURE.md#diagnostic-backlog).
 Only pressure mode enables them. The other modes are controls.
@@ -2189,6 +2189,22 @@ Only pressure mode enables them. The other modes are controls.
   service choice, diagnostic calls and removals during the extra turn.
   `retry_pops` sums removals on local turns alone. Compare removals
   with subsequent arrivals when interpreting work left at shutdown.
+
+For version 8, read `idle_timing.queue_refill` or the campaign
+slot's `queue_refill` separately. In pressure mode a queue below
+half capacity at entry can reach 256 during the same interval.
+
+- `observed_windows` counts intervals where the consumer saw a
+  matching insertion. `fill_wakes` counts notice waits that ended
+  on that condition. The post can precede the wait entirely.
+- `fill_turns`, `notice_turns` and `expired_windows` separate
+  service for the crossing, service for a pending notice and expiry.
+  `fill_pops` counts removals on turns started by a crossing.
+- Each row in `crossings` gives the entry depth, wake and service
+  decisions and the elapsed microseconds from insertion to post,
+  post to first observation and post to extra poll. The last value
+  is null when no extra poll ran. These intervals include time
+  when a thread may have been off CPU.
 
 From version 6 onward, inspect `shutdown_timing` for the
 [queue samples](ARCHITECTURE.md#diagnostic-events-at-shutdown)
@@ -2354,7 +2370,12 @@ executable hash on both sides of that call. File replay accepts
 multiple private records and rejects repeated first-read and queue
 timestamps even when JSON formatting changes.
 
-Current main adds `backlog_idle` in `kn.analysis_idle_test.v2`.
+Current main writes `kn.analysis_idle_test.v3`. Its `fill_idle`
+control starts a waiting consumer with 255 events, admits one
+more and refills the queue after service. Only the first crossing
+can start a turn. The worker then stops during the remaining wait.
+
+Version 2 introduced the separate `backlog_idle` control.
 This control starts with 256 pending events and no producer
 notifications. Check that one [local turn](ARCHITECTURE.md#diagnostic-backlog)
 made progress, that the remaining count plus removals equals 256

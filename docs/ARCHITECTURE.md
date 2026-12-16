@@ -7785,13 +7785,17 @@ mutex or skips an expired request. A wait still in progress has no
 outcome yet. A live snapshot can therefore differ from the final one.
 
 - `for_notice` waits for a new hint. If the next image sweep falls at
-  or beyond the end tick, only a writer or stop can wake this wait.
+  or beyond the end tick, a waiting writer, a [queue filling to half
+  capacity](#diagnostic-backlog) or stop can still wake this wait.
   `for_due` waits with file work pending. `for_end` covers the remaining
   interval after an extra turn or when extra work is disabled.
-- `kn.analysis_waits.v3` counts a writer waking a `for_due` request in
+- `kn.analysis_waits.v4` counts a writer waking a `for_due` request in
   `writer_interrupts`. A writer waking a `for_notice` request contributes
-  to `notices`. Together with `timeouts`, `stops` and `expired_at_entry`,
-  these counts cover every finished request. Stop can also occur
+  to `notices`. A new crossing that satisfies the notice wait on its
+  own contributes to `fill_wakes`. An eligible file or writer takes
+  precedence when the consumer checks both predicates. Together with
+  `timeouts`, `stops` and `expired_at_entry`, these counts cover every
+  finished request. Stop can also occur
   outside a wait call.
 - `blocked_us` measures entry to return, including mutex reacquisition.
   It omits skipped calls. `return_lag_us` measures the part beyond
@@ -7956,8 +7960,8 @@ stops the corresponding command.
 
 The evaluator checks both supplied hashes and replays each recorded
 slot against its raw digest and the [reader](../tools/analyze-analysis-load.py)
-for the registered version. Plans v1 through v4 expect recordings
-v4 through v7 respectively. A version mismatch leaves that slot unobserved.
+for the registered version. Plans v1 through v5 expect recordings
+v4 through v8 respectively. A version mismatch leaves that slot unobserved.
 A failed process, missing file, invalid replay or repeated observation
 leaves that slot unobserved. Only the first valid copy of identical JSON
 counts, irrespective of object order, spacing or a UTF-8 byte order mark.
@@ -8062,7 +8066,7 @@ started with less than 250 ms available because of this deadline.
 effective budget. The maximum normal budget stays at 250 ms.
 
 The private `coverage.pipeline` field `analysis_idle_json` reports
-cumulative `kn.analysis_idle.v2` counters in the scheduler clock domain.
+cumulative `kn.analysis_idle.v3` counters in the scheduler clock domain.
 
 | Fields | Interpretation |
 | --- | --- |
@@ -8070,6 +8074,7 @@ cumulative `kn.analysis_idle.v2` counters in the scheduler clock domain.
 | `metadata_signals`, `content_signals`, `coalesced` | Notifications accepted before stop and repeated signals for an already pending queue. |
 | `claims`, `stale`, `late`, `cancelled` | Claims of one or both bits and claims without a turn due to no remaining result, elapsed deadline or a stop during the queue check. |
 | `backlog_windows`, `backlog_turns` | Healthy intervals entered with unfinished diagnostic work meeting the retry threshold, and turns started for that reason. A notice may use the opportunity first. |
+| `fill_windows`, `fill_turns` | Intervals in which the consumer observed a fresh crossing before giving up the opportunity, and turns started for that reason. A crossing can coincide with a notice or be observed too late. |
 | `turns`, `faults`, `overruns` | Extra calls, failed calls and calls returning past the idle deadline. No counter establishes a successful read. |
 | `wait`, `signal_to_claim`, `service` | Per-window wait outside result checks and callbacks, time from the first latched signal to the claim, and elapsed extra calls. |
 | `waiting` | A wait is in progress at the time of the snapshot. |
@@ -8086,8 +8091,23 @@ The consumer remembers when the ordinary diagnostic drain runs out
 of time. It samples queue depth before taking the idle mutex. With
 at least 256 of 512 slots occupied, it can use the one analysis turn
 that would otherwise go unused. It discards the decision on entry.
-A later refill cannot trigger a retry in the same interval. A new
-ordinary turn and a session reset both clear the previous observation.
+A new ordinary turn and a session reset both clear the previous
+budget observation.
+
+If the queue starts below 256, the consumer can instead react to a
+new insertion that takes it from 255 to 256. The insertion records
+the cumulative pop count and a steady timestamp under the queue lock.
+The producer releases that lock before posting to the idle waiter.
+A rejected insertion never posts. A delayed producer cannot overwrite
+a crossing with a larger pop count.
+
+The consumer samples depth and pop count together before entering
+the wait. It accepts a crossing only at that same pop count. A
+post between the sample and the wait stays visible, even if the
+producer finishes before the consumer registers. A pop invalidates
+the old crossing. Session reset clears the saved crossing after join.
+The notification can end a notice wait. It cannot interrupt a wait
+for file eligibility or the remaining wait after a turn.
 
 The worker first checks writer notices and file results due within
 the interval. It can still serve local work after a stale claim. A
@@ -8097,13 +8117,15 @@ with the original deadline if a retry is available. It releases the idle
 mutex for service. A turn does not guarantee a diagnostic dispatch or
 an empty queue. The worker can only wait for stop or expiry afterwards.
 
-A local turn adds a service sample and increments `turns` and
-`backlog_turns`. It contributes no claim or signal latency. Once the
+A local turn adds a service sample and increments `turns` and either
+`backlog_turns` for work at entry or `fill_turns` for a new crossing.
+It contributes no file or writer claim or signal latency. Once the
 consumer has finished, claims plus local turns equal all turns plus
 stale, late and cancelled claims. The owned
 [pressure recording](COMMAND_REFERENCE.md#inspect-analysis-waits)
-also records the queue position at each idle entry so replay can
-check which ordinary drains qualified.
+records each entry position and the insertion, post and observation
+times for crossings the consumer saw. Replay checks the FIFO position
+and producer interval before attributing the turn.
 
 ### Image preparation and delivery
 
