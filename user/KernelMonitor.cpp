@@ -9228,6 +9228,7 @@ bool KernelMonitor::Stop(std::wstring* error, bool finalShutdown)
     CancelUserDeep();
     ImageReferences->Join();
     ImageContents->Join();
+    DeferredContent = {};
     for (auto& item : ImageWork)
     {
         item.second.ContentForMetadata = 0;
@@ -9503,8 +9504,10 @@ void KernelMonitor::WorkerFailure(KmonWorkerBoundary boundary, const char* messa
 KernelMonitor::IdleReadiness KernelMonitor::CheckAnalysisIdle(const KmonAnalysisIdle::Notice& hint)
 {
     IdleReadiness result{};
-    // No idle mutex is held during any of the three queue checks.
-    result.File = ((hint.Mask & KmonAnalysisIdle::Metadata) && ImageReferences->HasReady()) ||
+    // Only the matching claim consumes this opportunity. An early
+    // pressure-only turn leaves the file hint and its ticket intact.
+    if (hint.Mask & KmonAnalysisIdle::Metadata) { result.DeferredMetadata = TakeDeferredContent(); }
+    result.File = result.DeferredMetadata || ((hint.Mask & KmonAnalysisIdle::Metadata) && ImageReferences->HasReady()) ||
         ((hint.Mask & KmonAnalysisIdle::Content) && ImageContents->HasReady());
     if (hint.Mask & KmonAnalysisIdle::Pressure)
     {

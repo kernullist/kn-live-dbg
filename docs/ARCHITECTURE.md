@@ -7916,6 +7916,33 @@ preceding ordinary turn. `read_to_ordinary_poll_us` starts at the first
 read of the scheduled image. `shutdown_pops` counts events taken by the
 final drain. Empty polls and deferred reads remain in the recording.
 
+### Deferred file requests
+
+A diagnostic callback can take the metadata and run out of time before
+requesting the file. The result has left the queue, so checking the
+queue alone loses that opportunity. When this happens the analysis
+worker remembers the image key, ticket and work episode for the
+**existing, unclaimed metadata notification**. It keeps at most the
+last such request. Other images retain their usual scheduling order.
+
+Checking a writer notice before the image sweep is due leaves this
+request alone. The next claim that includes metadata consumes the
+saved opportunity, even if the checks fail. The worker looks up the
+key again. The ticket must still identify the last successful preparation
+of the same episode. The image must be loaded and due, the retry delay
+must have elapsed, and there must be no replacement work or existing
+content request. The content pool must be idle and the routine lane
+must have space. Normal submission retires the matching ticket. Stop
+clears it after joining the worker. Session reset starts empty.
+
+A match can make the current check eligible for the one extra turn.
+The claim itself cannot issue a file request, reserve capacity, choose
+an image or authorize a read. The real scheduler still checks its
+deadline, binding and stage rotation. The [pressure fixture](COMMAND_REFERENCE.md#inspect-analysis-waits)
+uses a separate poll for its one outstanding image. It can request
+content on that poll even if another stage then spends the allowance.
+A late check leaves work for an ordinary turn.
+
 ### Registered pressure runs
 
 The [pressure series](BENCHMARK_CORPUS.md#register-mixed-load-limits)
@@ -7928,7 +7955,9 @@ missing, even if a raw file exists. A malformed plan, ledger or snapshot
 stops the corresponding command.
 
 The evaluator checks both supplied hashes and replays each recorded
-slot against its raw digest and the [v4 reader](../tools/analyze-analysis-load.py).
+slot against its raw digest and the [reader](../tools/analyze-analysis-load.py)
+for the registered version. A v1 plan expects v4 and a v2 plan expects
+v5. A valid recording of the other version leaves a missing observation.
 A failed process, missing file, invalid replay or repeated observation
 leaves that slot unobserved. Only the first valid copy of identical JSON
 counts, irrespective of object order, spacing or a UTF-8 byte order mark.
@@ -7973,8 +8002,9 @@ The first notification stays pending even if it arrives before the wait
 starts. Further notices for the same queue coalesce until the worker
 claims the bits. The wait mutex protects the bits and the stop flag.
 The worker releases it before consulting either queue or invoking any
-stage. A stale notice, including a result already taken or expired,
-cannot by itself start a turn. If a fresh notice arrives during the
+stage. An expired result or an already consumed notification cannot
+start a turn. A metadata pickup can leave a [pending file request](#deferred-file-requests)
+when a diagnostic drain spends its budget. If a fresh notice arrives during the
 extra turn it remains pending for a later interval. Stop interrupts
 the wait, including the remainder after an extra turn. Session reset
 clears the notices and statistics after joining the workers.

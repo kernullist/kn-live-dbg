@@ -108,6 +108,23 @@ def controls(oracle):
     r.begin(["1222"] * 5, 2)
     oracle.check(r.choose(0, dict(choose, allowance_ms="25")) == M["IMAGES"], "next ordinary turn recovers")
 
+    # The last metadata result is taken inside the preceding ordinary
+    # turn. No file result remains queued at the extra poll. Only a
+    # correctly matched deferral can make this check current.
+    for i, wave in enumerate(t["preparation_waves"]):
+        wave["handoff_no_budget"] = i == 3
+        wave["metadata"]["ticket"] = str(i + 1)
+    wave = t["preparation_waves"][-1]
+    wave["metadata"].update(ready_us="205500", taken_us="206000")
+    wave["content"].update(queued_us="409300", ready_us="409555")
+    stale["deferred_metadata_ticket"] = "0"
+    fresh.update(hint="1", deferred_metadata_ticket="4")
+    oracle.check(verify("pressure")[0] == {2: 1210}, "one borrowed turn for an already applied ticket")
+    mutations(oracle, lambda: verify("pressure"), [
+        (wave, "handoff_no_budget", False), (wave["metadata"], "taken_us", "202100"),
+        (fresh, "deferred_metadata_ticket", "0"), (fresh, "deferred_metadata_ticket", "3"),
+        (fresh, "hint", "2"), (fresh, "current", False), (stale, "deferred_metadata_ticket", "4")])
+
 
 def notice_controls(oracle):
     def wave(ready, taken):
@@ -378,7 +395,7 @@ def handoff_controls(oracle):
                     exit_reason="budget" if spent else "empty", removals=[])
 
     def wave(take, submit):
-        return dict(metadata=dict(taken_us=str(take)), content=dict(queued_us=str(submit)),
+        return dict(metadata=dict(ready_us=str(take - 1), taken_us=str(take)), content=dict(queued_us=str(submit)),
                     eligible_us=str(submit + 20))
 
     report = dict(schema="kn.image_content_handoff.v1", candidates="3", queued="1", busy="0", no_slot="1",
@@ -394,6 +411,16 @@ def handoff_controls(oracle):
     result = run()
     oracle.check(result["content_origins"] == ["drain", "later_poll", "later_poll"] and
                  result["drain_to_request_us"]["sum_us"] == 27, "immediate submission and two bounded deferrals")
+    for i, w in enumerate(trial["preparation_waves"]):
+        w["handoff_no_budget"] = i == 3
+    oracle.check(run() == result, "explicit deferral agrees with the complete handoff ledger")
+    mutations(oracle, run, [(trial["preparation_waves"][3]["metadata"], "ready_us", "50")])
+    mutations(oracle, run, [(trial["preparation_waves"][i], "handoff_no_budget", i != 3) for i in range(1, 4)])
+    polls.insert(1, (88, 89))
+    reject(oracle, run, "a later request cannot skip the next poll after the spent budget")
+    polls.pop(1)
+    for w in trial["preparation_waves"]:
+        del w["handoff_no_budget"]
     reject(oracle, lambda: run("signal"), "unexpected early work")
     mutations(oracle, run, [
         (report, "candidates", "2"), (report, "queued", "2"), (report, "busy", "1"),
@@ -416,6 +443,48 @@ def handoff_controls(oracle):
     trial["preparation_waves"][1] = wave(21, 21)
     oracle.check(run("timer")["content_origins"][0] == "same_poll", "same poll at equal timestamps")
     reject(oracle, run, "handoff mode requires counts even when nothing queued")
+
+
+def deferred_controls(oracle):
+    wave = dict(handoff_no_budget=True, metadata=dict(ticket="2", queued_us="20", taken_us="30"),
+                content=dict(queued_us="60", ready_us="65"))
+    waves = [{}, wave]
+    claim = dict(deferred_metadata_ticket="2")
+
+    def verify(mask=1, ready=True):
+        return M["deferred_claim"](oracle, waves, claim, mask, 15, 40, ready)
+
+    oracle.check(verify() == verify(5) == 2, "metadata with or without a combined writer claim")
+    reject(oracle, lambda: verify(4), "pressure alone cannot consume deferred metadata")
+    reject(oracle, lambda: verify(1, False), "deferred ticket must make the file check current")
+    mutations(oracle, verify, [(claim, "deferred_metadata_ticket", v) for v in ("0", "3", 2, "02")] + [
+        (wave, "handoff_no_budget", False), (wave["metadata"], "taken_us", "41"),
+        (wave["metadata"], "taken_us", "14"), (wave["content"], "queued_us", "39")])
+    claim["deferred_metadata_ticket"] = "0"
+    oracle.check(not verify(4, False), "pressure-only check preserves the metadata opportunity")
+    claim["deferred_metadata_ticket"] = "2"
+
+    def action(name, a, b):
+        return dict(task=name, begin_us=str(a), end_us=str(b), after_drains="0")
+
+    first = dict(checks=[claim], deadline_ms="200")
+    trial = dict(consumer_activities=[action("bundle", 1, 12), action("admit", 18, 21), action("bundle", 80, 82)],
+                 preparation_waves=waves, idle_windows=[first])
+
+    def intervals():
+        row = dict(page_to_admit_us=10, page_to_read_us=70)
+        M["image_admission_intervals"](oracle, trial, [row])
+        return row
+
+    result = intervals()
+    oracle.check(list(result["admission_intervals_us"].values()) == [4, 6, 2, 10, 30, 5, 13] and
+                 result["deferred_metadata_claim"] == "extra_poll", "complete page-to-read partition")
+    first["deadline_ms"] = None
+    oracle.check(intervals()["deferred_metadata_claim"] == "late", "late check before the next ordinary poll")
+    mutations(oracle, intervals, [(first, "checks", [claim, claim]), (wave["content"], "ready_us", "79"),
+                                   (wave["metadata"], "queued_us", "16")])
+    first["checks"] = []
+    oracle.check(intervals()["deferred_metadata_claim"] == "unclaimed", "no claim does not create a turn")
 
 
 def native(oracle, path):
@@ -450,7 +519,26 @@ def native(oracle, path):
                 mutations(oracle, lambda: M["analyze"](data), [
                     (c["writer_check"], "crossings", "5000"), (c["writer_check"], "depth", "513"),
                     (c["writer_check"], "raised_us", "0"), (c["writer_check"], "checked_us", "0")])
-    if data["schema"] == "kn.idle_load_test.v4":
+    if data["schema"] == "kn.idle_load_test.v5":
+        waves = t["preparation_waves"]
+        probes = [(data, "schema", "kn.idle_load_test.v4"), (waves[0], "handoff_no_budget", True),
+                  (waves[1], "handoff_no_budget", not waves[1]["handoff_no_budget"])]
+        oracle.check(sum(w["handoff_no_budget"] for w in waves) == int(t["content_handoff"]["no_budget"]),
+                     "per-wave budget decisions account for the native total")
+        for row, wave in zip(report["scheduled_images"], waves[1:], strict=True):
+            parts = row["admission_intervals_us"]
+            oracle.check(sum(parts.values()) == row["page_to_read_us"] and
+                         parts["prior_bundle_us"] + parts["wait_for_admission_us"] == row["page_to_admit_us"] and
+                         parts["pickup_to_request_us"] == int(wave["content"]["queued_us"]) - int(wave["metadata"]["taken_us"]) and
+                         row["handoff_no_budget"] == (row["deferred_metadata_claim"] is not None),
+                         "each reported interval belongs to this wave")
+        for w in waits:
+            if w["checks"]:
+                c = w["checks"][0]
+                probes.append((c, "deferred_metadata_ticket", "0" if int(c["deferred_metadata_ticket"]) else "5"))
+                break
+        mutations(oracle, lambda: M["analyze"](data), probes)
+    if data["schema"] in ("kn.idle_load_test.v4", "kn.idle_load_test.v5"):
         step = timing["wait_breakdown"]
         rows = [r for w in waits for r in w["wait_requests"] if r["reason"] == "end" and r["wake"] != "expired"]
         before = [int(r["end_wake_us"]) - int(r["entry_us"]) for r in rows]
@@ -469,7 +557,7 @@ def native(oracle, path):
             probes.extend([(rows[0], "end_wake_us", str(int(rows[0]["deadline_us"]) - 1)),
                            (rows[0], "end_wake_us", str(int(rows[0]["return_us"]) + 1))])
         mutations(oracle, lambda: M["analyze"](data), probes)
-    if data["schema"] in ("kn.idle_load_test.v3", "kn.idle_load_test.v4"):
+    if data["schema"] in ("kn.idle_load_test.v3", "kn.idle_load_test.v4", "kn.idle_load_test.v5"):
         step = timing["wait_breakdown"]
         parts = wake["writer_wait_parts"]
         oracle.check(sum(sum(v.values()) for v in parts.values()) == sum(overlaps) and
@@ -490,7 +578,7 @@ def native(oracle, path):
                         probes.append((d, "images", "1"))
                         break
         mutations(oracle, lambda: M["analyze"](data), probes)
-    if data["schema"] in ("kn.idle_load_test.v2", "kn.idle_load_test.v3", "kn.idle_load_test.v4"):
+    if data["schema"] in ("kn.idle_load_test.v2", "kn.idle_load_test.v3", "kn.idle_load_test.v4", "kn.idle_load_test.v5"):
         step = timing["wait_breakdown"]
         rows = [r for w in waits for r in w["wait_requests"]]
         durations = [int(r["return_us"]) - int(r["entry_us"]) for r in rows if r["wake"] != "expired"]
@@ -597,6 +685,7 @@ def main():
     oracle = Oracle()
     controls(oracle)
     handoff_controls(oracle)
+    deferred_controls(oracle)
     pressure_controls(oracle)
     wait_controls(oracle)
     notice_controls(oracle)

@@ -23,6 +23,7 @@ METRICS = ("poll_gap_us", "page_to_read_us", "writer_wait_us", "shutdown_pops")
 MAX_BYTES = 16 * 1024 * 1024
 MAX_ATTEMPTS = 32
 TIMEOUT = 300
+VERSIONS = {4: "kn.idle_load_plan.v1", 5: "kn.idle_load_plan.v2"}
 OUTCOMES = ("recorded", "binary_mismatch", "unavailable", "timed_out", "failed", "invalid_size")
 
 
@@ -68,8 +69,9 @@ def controller():
 def validate_plan(plan):
     fields(plan, "schema campaign_id binary_sha256 controller command receipt_schema timeout_seconds "
                  "attempts idle_load_limits", "pressure plan")
-    check(plan["schema"] == "kn.idle_load_plan.v1" and plan["command"] == COMMAND and
-          plan["receipt_schema"] == "kn.idle_load_test.v4" and uint(plan["timeout_seconds"]) == TIMEOUT and
+    check(any(plan["schema"] == name and plan["receipt_schema"] == f"kn.idle_load_test.v{v}"
+              for v, name in VERSIONS.items()) and plan["command"] == COMMAND and
+          uint(plan["timeout_seconds"]) == TIMEOUT and
           0 < uint(plan["attempts"], MAX_ATTEMPTS), "unexpected pressure workload")
     check(re.fullmatch("[0-9a-f]{32}", plan["campaign_id"]), "invalid campaign identity")
     pin(plan["binary_sha256"])
@@ -83,10 +85,11 @@ def validate_plan(plan):
     return plan
 
 
-def create(directory, exe, attempts, limits):
-    plan = validate_plan(dict(schema="kn.idle_load_plan.v1", campaign_id=uuid.uuid4().hex,
+def create(directory, exe, attempts, limits, version=5):
+    check(type(version) is int and version in VERSIONS, "unsupported receipt version")
+    plan = validate_plan(dict(schema=VERSIONS[version], campaign_id=uuid.uuid4().hex,
                               binary_sha256=binary(exe), controller=controller(), command=COMMAND,
-                              receipt_schema="kn.idle_load_test.v4", timeout_seconds=TIMEOUT,
+                              receipt_schema=f"kn.idle_load_test.v{version}", timeout_seconds=TIMEOUT,
                               attempts=attempts, idle_load_limits=limits))
     directory.mkdir()
     return publish(directory / PLAN, plan)
@@ -213,6 +216,14 @@ def measurements(load, trial, report):
         check(u(trace["wave"]) == timing["wave"] == image["wave"], "wave mismatch")
         waves.append(dict(wave=image["wave"], content_ready_phase=phase_at(ready, spans),
                           ready_to_read_us=timing["ready_to_read_us"], page_to_read_us=image["page_to_read_us"]))
+        if report.get("schema") == "kn.idle_load_analysis.v5":
+            intervals = image["admission_intervals_us"]
+            check(sum(intervals.values()) == image["page_to_read_us"] and
+                  intervals["ready_to_first_read_us"] == timing["ready_to_read_us"] and
+                  intervals["pickup_to_request_us"] == timing["between_phases_us"],
+                  "admission intervals and preparation timings disagree")
+            waves[-1].update(admission_intervals_us=intervals, handoff_no_budget=image["handoff_no_budget"],
+                             deferred_metadata_claim=image["deferred_metadata_claim"])
     check(len(waves) == 3 and gaps, "missing pressure observations")
     values = dict(poll_gap_us=gaps, page_to_read_us=[w["page_to_read_us"] for w in waves],
                   writer_wait_us=waits, shutdown_pops=[report["shutdown_pops"]])
@@ -316,6 +327,8 @@ def main():
             command.add_argument("--exe", type=Path, required=True, help="trusted local KnLiveDbg executable")
         if name == "create":
             command.add_argument("--attempts", type=int, required=True, help="1 to 32 sequential runs")
+            command.add_argument("--receipt-version", type=int, choices=tuple(VERSIONS), default=5,
+                                 help="native recording version, 5 by default or 4 for the previous build")
             for key in METRICS:
                 command.add_argument("--max-" + key.replace("_", "-"), type=int, required=True)
         else:
@@ -329,7 +342,7 @@ def main():
     root = opt.directory
     if opt.action == "create":
         limits = {k: getattr(opt, "max_" + k) for k in METRICS}
-        digest = create(root, opt.exe, opt.attempts, limits)
+        digest = create(root, opt.exe, opt.attempts, limits, opt.receipt_version)
         print(json.dumps(dict(plan_sha256=digest)))
         return 0
     digest = opt.plan_sha256
@@ -343,7 +356,8 @@ def main():
         return 0
     rows = read_snapshot(root, plan, digest, opt.snapshot_sha256)
     report = evaluate(root, plan, rows)
-    report.update(schema="kn.idle_load_evaluation.v1", plan_sha256=digest, snapshot_sha256=opt.snapshot_sha256,
+    schema = "kn.idle_load_evaluation.v2" if plan["schema"] == VERSIONS[5] else "kn.idle_load_evaluation.v1"
+    report.update(schema=schema, plan_sha256=digest, snapshot_sha256=opt.snapshot_sha256,
                   binary_sha256=plan["binary_sha256"])
     print(json.dumps(report, separators=(",", ":")))
     return 0 if report["verdict"] == "within_limits" else 2

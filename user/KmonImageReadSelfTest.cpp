@@ -1208,6 +1208,103 @@ bool KmonImagePreparationIntegrationSelfTest(std::wstring* diagnostics)
         early.ResetPipeline();
         check(!early.ContentHandoff.Candidates && !early.ContentHandoff.Queued, "handoff-session-reset");
 
+        // A zero-budget diagnostic call has already consumed the result.
+        // Drive the real wait using the original notification, then stop
+        // during the extra callback instead of relying on a timing sleep.
+        {
+            const auto retryOwner = std::make_unique<KernelMonitor>();
+            auto& retry = *retryOwner;
+            auto& pendingWork = issue(retry, 191);
+            const auto ticket = pendingWork.PreparationId;
+            const auto priorReads = local.Calls.size();
+            retry.DispatchAnalysisStage(KmonAnalysisStage::Events, 0, L"owned_deferred");
+            const KmonAnalysisIdle::Notice writer{KmonAnalysisIdle::Pressure, 0, 0};
+            check(pendingWork.Loaded && !pendingWork.ContentPreparationId && retry.ContentHandoff.NoBudget == 1 &&
+                !retry.ImageReferences->HasReady() && retry.AnalysisIdle->MetadataPending() &&
+                !retry.CheckAnalysisIdle(writer).DeferredMetadata && retry.DeferredContent.Ticket == ticket,
+                "budget-deferral-retains-only-the-original-metadata-opportunity");
+            uint64_t claimed = 0;
+            retry.AnalysisIdle->Window(10000, 0, true, [&](const KmonAnalysisIdle::Notice& hint)
+            {
+                const auto ready = retry.CheckAnalysisIdle(hint);
+                claimed = ready.DeferredMetadata;
+                check(ready.File && !ready.Page && claimed == ticket &&
+                    !retry.CheckAnalysisIdle(hint).File, "deferred-claim-once-with-no-queued-result");
+                return ready.File;
+            }, [&](uint64_t)
+            {
+                // Mirror the pressure fixture's poll. Readiness itself
+                // cannot queue a file or access the observation source.
+                check(!pendingWork.ContentPreparationId, "no-submission-from-the-notice");
+                retry.QueueImageReferenceContent(pendingWork);
+                retry.AnalysisIdle->RequestStop();
+                return true;
+            });
+            const auto stats = retry.AnalysisIdle->Read();
+            check(claimed == ticket && pendingWork.ContentPreparationId && stats.Turns == 1 &&
+                stats.Claims == 1 && stats.MetadataSignals == 1 && !retry.DeferredContent.Ticket &&
+                local.Calls.size() == priorReads && !pendingWork.Scheduling.Attempted,
+                "deferred-metadata-uses-one-turn-without-a-target-read");
+            retry.Stop(nullptr);
+        }
+        {
+            const auto rejectOwner = std::make_unique<KernelMonitor>();
+            auto& reject = *rejectOwner;
+            const KmonAnalysisIdle::Notice hint{KmonAnalysisIdle::Metadata, 0, 0};
+            const auto defer = [&](uint32_t pid) -> KernelMonitor::ImageVerificationWork&
+            {
+                auto& work = issue(reject, pid);
+                reject.DispatchAnalysisStage(KmonAnalysisStage::Events, 0, L"owned_deferred");
+                check(reject.DeferredContent.Ticket == work.LastPreparationId &&
+                    reject.DeferredContent.Ticket != 0, "deferred-ticket-bound");
+                return work;
+            };
+            ++defer(192).RetentionEpisode;
+            check(!reject.CheckAnalysisIdle(hint).File, "deferred-episode-replaced");
+            ++defer(193).LastPreparationId;
+            check(!reject.CheckAnalysisIdle(hint).File, "deferred-ticket-replaced");
+            defer(194).ContentRetryAfterMs = UINT64_MAX;
+            check(!reject.CheckAnalysisIdle(hint).File, "deferred-retry-delay");
+            defer(195).NextSweepDueMs = UINT64_MAX;
+            check(!reject.CheckAnalysisIdle(hint).File, "deferred-sweep-not-due");
+            defer(196);
+            reject.ImageWork.erase(reject.DeferredContent.Key);
+            check(!reject.CheckAnalysisIdle(hint).File, "deferred-eviction");
+            auto& earlier = defer(197);
+            auto& newer = defer(198);
+            check(reject.DeferredContent.Ticket == newer.LastPreparationId &&
+                earlier.LastPreparationId != newer.LastPreparationId, "coalesced-latest-deferral");
+            reject.QueueImageReferenceContent(earlier);
+            check(!reject.CheckAnalysisIdle(hint).File && earlier.ContentPreparationId &&
+                !newer.ContentPreparationId, "busy-content-pool-rejects-deferral");
+            reject.Stop(nullptr);
+        }
+        {
+            const auto resetOwner = std::make_unique<KernelMonitor>();
+            auto& reset = *resetOwner;
+            auto& first = issue(reset, 200);
+            reset.DispatchAnalysisStage(KmonAnalysisStage::Events, 0, L"owned_deferred");
+            check(reset.DeferredContent.Ticket && reset.DeferredContent.Ticket == first.LastPreparationId,
+                "deferred-before-stop");
+            reset.Stop(nullptr);
+            check(!reset.DeferredContent.Ticket && !reset.AnalysisIdle->MetadataPending(),
+                "stop-retires-deferred-ticket");
+            reset.ResetPipeline();
+            check(!reset.DeferredContent.Ticket && !reset.AnalysisIdle->MetadataPending(),
+                "reset-without-deferred-ticket");
+        }
+        {
+            const auto ordinaryOwner = std::make_unique<KernelMonitor>();
+            auto& ordinary = *ordinaryOwner;
+            auto& work = issue(ordinary, 199);
+            ordinary.DispatchAnalysisStage(KmonAnalysisStage::Events, 0, L"owned_deferred");
+            ordinary.QueueImageReferenceContent(work);
+            check(work.ContentPreparationId && !ordinary.DeferredContent.Ticket &&
+                !ordinary.CheckAnalysisIdle({KmonAnalysisIdle::Metadata, 0, 0}).File,
+                "ordinary-submission-retires-deferred-ticket");
+            ordinary.Stop(nullptr);
+        }
+
         // Exercise the real worker with an unbound image and a due diagnostic
         // callback. A loaded host can exhaust its 25 ms allowance at entry.
         // Observe the first completed interval before joining and reading state.
@@ -2457,6 +2554,7 @@ struct AnalysisLoadWait
     {
         KmonAnalysisIdle::Notice Hint;
         uint64_t Tick, CheckedUs, Depth, Pops, Crossings;
+        uint64_t DeferredMetadata;
         bool File, Page;
     };
     std::vector<Claim> Claims;
@@ -2473,6 +2571,7 @@ struct AnalysisLoadWait
             rows += L"{\"hint\":" + n(claim.Hint.Mask) +
                 L",\"claimed_ms\":" + n(claim.Hint.ClaimedMs) +
                 L",\"held_file_hints\":" + n(claim.Hint.HeldFileHints) + L",\"checked_ms\":" + n(claim.Tick) +
+                L",\"deferred_metadata_ticket\":" + n(claim.DeferredMetadata) +
                 L",\"current\":" + (claim.File || claim.Page ? L"true" : L"false");
             if (claim.Hint.Mask & KmonAnalysisIdle::Pressure)
             {
@@ -2517,6 +2616,7 @@ struct PreparationWave
 {
     ImageReferencePreparation::Delivery Metadata, Content;
     uint64_t EligibleUs = 0, CompareStartUs = 0, CompareEndUs = 0;
+    bool HandoffNoBudget = false;
     struct Slot { uint64_t Begin, End; bool Available; };
     std::vector<Slot> SlotChecks;
 
@@ -2530,7 +2630,7 @@ struct PreparationWave
         return available;
     }
 
-    std::wstring Json(size_t wave) const
+    std::wstring Json(size_t wave, bool idle) const
     {
         const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
         const auto trace = [&](const ImageReferencePreparation::Delivery& d)
@@ -2547,7 +2647,9 @@ struct PreparationWave
             slots += L"{\"begin_us\":" + n(check.Begin) + L",\"end_us\":" + n(check.End) +
                 L",\"available\":" + (check.Available ? L"true" : L"false") + L"}";
         }
-        return L"{\"wave\":" + n(wave) + L",\"slot_checks\":[" + slots + L"],\"metadata\":" + trace(Metadata) +
+        const std::wstring budget = !idle ? L"" : HandoffNoBudget ?
+            L",\"handoff_no_budget\":true" : L",\"handoff_no_budget\":false";
+        return L"{\"wave\":" + n(wave) + budget + L",\"slot_checks\":[" + slots + L"],\"metadata\":" + trace(Metadata) +
             L",\"content\":" + trace(Content) + L",\"eligible_us\":" + (EligibleUs ? n(EligibleUs) : L"null") +
             L",\"compare_start_us\":" + n(CompareStartUs) + L",\"compare_end_us\":" + n(CompareEndUs) + L"}";
     }
@@ -3199,7 +3301,14 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         }
                         else if (stage == Stage::Events)
                         {
+                            const auto before = run.ContentHandoff.NoBudget;
                             run.DispatchAnalysisStage(stage, allowance, L"owned_rotation", &drainTrace);
+                            if (run.ContentHandoff.NoBudget != before)
+                            {
+                                require(handoff && admitted && wave < images && !timings.at(wave).HandoffNoBudget &&
+                                    run.ContentHandoff.NoBudget == before + 1, "one-deferred-metadata-ticket");
+                                timings.at(wave).HandoffNoBudget = true;
+                            }
                         }
                         else
                         {
@@ -3228,7 +3337,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         const auto tick = GetTickCount64();
                         const auto check = run.CheckAnalysisIdle(hint);
                         interval.Claims.push_back({hint, tick, check.CheckedUs, check.Depth, check.Pops,
-                            check.Crossings, check.File, check.Page});
+                            check.Crossings, check.DeferredMetadata, check.File, check.Page});
                         return check.File || check.Page;
                     }, [&](uint64_t end)
                     {
@@ -3470,7 +3579,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 {
                     require(!preparationReport.empty(), "final-preparation-report");
                     std::wstring traces;
-                    for (size_t i = 0; i < images; ++i) { append(traces, timings.at(i).Json(i)); }
+                    for (size_t i = 0; i < images; ++i) { append(traces, timings.at(i).Json(i, idle)); }
                     studyJson += preparationReport + L",\"preparation_waves\":[" + traces + L"]";
                 }
             }
@@ -3506,7 +3615,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
-        idleLoad ? L"\"schema\":\"kn.idle_load_test.v4\",\"mode\":" + mcpjson::Quote(imageMode) :
+        idleLoad ? L"\"schema\":\"kn.idle_load_test.v5\",\"mode\":" + mcpjson::Quote(imageMode) :
         preparationLoad ? L"\"schema\":\"kn.preparation_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         analysisLoad ? L"\"schema\":\"kn.analysis_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         L"\"schema\":\"kn.image_drain_test.v1\",\"mode\":" + mcpjson::Quote(imageMode);

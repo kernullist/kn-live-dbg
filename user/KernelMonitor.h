@@ -424,6 +424,7 @@ private:
     struct IdleReadiness
     {
         uint64_t CheckedUs = 0, Depth = 0, Pops = 0, Crossings = 0;
+        uint64_t DeferredMetadata = 0;
         bool File = false, Page = false;
     };
     IdleReadiness CheckAnalysisIdle(const KmonAnalysisIdle::Notice& hint);
@@ -954,7 +955,16 @@ private:
         uint64_t NotDue = 0, NoBudget = 0, Refused = 0, Faults = 0;
         std::wstring Json() const;
     } ContentHandoff;
-    void StartRequestedContent(ImageVerificationWork& work, uint64_t begin, uint64_t budgetMs);
+    // One advisory lookup, owned by the analysis worker. Never retain a
+    // pointer into ImageWork across eviction, replacement or shutdown.
+    struct DeferredImageContent
+    {
+        std::wstring Key;
+        uint64_t Ticket = 0, Episode = 0;
+    } DeferredContent;
+    uint64_t TakeDeferredContent();
+    void StartRequestedContent(ImageVerificationWork& work, ImageReferencePreparation::Result& result,
+        uint64_t begin, uint64_t budgetMs);
     void ApplyImageReferenceResults(uint64_t drainStarted = UINT64_MAX, uint64_t drainBudget = 0);
     void QueueImageReferenceContent(ImageVerificationWork& work, bool handoff = false);
     std::unique_ptr<ImageReferencePreparation> ImageReferences = std::make_unique<ImageReferencePreparation>(

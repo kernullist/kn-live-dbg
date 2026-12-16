@@ -1058,6 +1058,13 @@ seconds. Keep the two returned hashes separately from the directory.
 Use the same Python interpreter and the same checkout for registration
 and acquisition.
 
+Current main registers receipt version 5 by default. When collecting
+from the previous executable, add `--receipt-version 4` to `create`
+and use a different directory. The version is part of the plan.
+The evaluator still accepts existing v4 snapshots and reports. For
+v5 its `idle_image_waves` rows include the [admission intervals and
+deferred metadata claims](COMMAND_REFERENCE.md#inspect-analysis-waits).
+
 These example limits match the [16-run study](VALIDATION.md#registered-mixed-load-limits-on-2026-12-16).
 The first three use microseconds. The last counts events left for the
 shutdown drain. Choose all four before collecting any samples.

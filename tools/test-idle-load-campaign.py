@@ -90,8 +90,8 @@ class Campaign(unittest.TestCase):
         if result.stdout:
             return json.loads(result.stdout)
 
-    def register(self, count=2, limits=LIMITS):
-        self.digest = C["create"](self.root, self.exe, count, limits)
+    def register(self, count=2, limits=LIMITS, version=5):
+        self.digest = C["create"](self.root, self.exe, count, limits, version)
         self.plan = C["validate_plan"](C["document"](self.root / C["PLAN"], self.digest))
         self.options = ["--plan-sha256", self.digest]
 
@@ -118,6 +118,15 @@ class Campaign(unittest.TestCase):
         (self.root / C["PLAN"]).write_bytes(original.replace(b'"attempts":2', b'"attempts":1,"attempts":2'))
         self.call("snapshot", *self.options, status=1)
         self.call("snapshot", "--plan-sha256", C["sha"]((self.root / C["PLAN"]).read_bytes()), status=1)
+
+    def test_version_binding(self):
+        self.call("create", "--receipt-version", 3, "--attempts", 1, "--exe", self.exe, status=2)
+        self.register()
+        self.assertEqual(self.plan["receipt_schema"], "kn.idle_load_test.v5")
+        with self.assertRaises(ValueError):
+            C["validate_plan"](dict(self.plan, receipt_schema="kn.idle_load_test.v4"))
+        with self.assertRaises(ValueError):
+            C["validate_plan"](dict(self.plan, schema="kn.idle_load_plan.v1"))
 
     def test_failed_attempts_and_one_shot(self):
         self.register()
@@ -182,7 +191,7 @@ class Campaign(unittest.TestCase):
             self.skipTest("supply --input for the native replay control")
         raw = INPUT.read_bytes()
         data = json.loads(raw)
-        self.register(6)
+        self.register(6, version=int(data["schema"].split(".v")[-1]))
         self.attempt(2, raw)
         self.attempt(3, raw)
         self.attempt(4, b" " + raw)
@@ -204,17 +213,23 @@ class Campaign(unittest.TestCase):
                       page_to_read_us=max(w["page_to_read_us"] for w in report["scheduled_images"]),
                       writer_wait_us=report["writer_wait"]["max_us"], shutdown_pops=report["shutdown_pops"])
         self.assertIsNotNone(limits["writer_wait_us"])
-        self.register(1, limits)
+        version = int(report["schema"].split(".v")[-1])
+        self.register(1, limits, version)
         self.attempt(1, raw)
         result = self.call("evaluate", *self.freeze())
         self.assertEqual(result["verdict"], "within_limits")
+        self.assertEqual(result["schema"], f"kn.idle_load_evaluation.v{version - 3}")
+        for wave in result["idle_load_results"][0]["idle_image_waves"]:
+            self.assertEqual("admission_intervals_us" in wave, version == 5)
+            if version == 5:
+                self.assertEqual(sum(wave["admission_intervals_us"].values()), wave["page_to_read_us"])
         self.assertEqual({k: v["maximum"] for k, v in result["idle_load_metrics"].items()}, limits)
         self.assertEqual(sum(v["ready_to_read_us"]["samples"] for v in result["idle_content_groups"].values()), 3)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, help="private v4 pressure recording with at least one writer wait")
+    parser.add_argument("--input", type=Path, help="private v4 or v5 pressure recording with at least one writer wait")
     options, remaining = parser.parse_known_args()
     INPUT = options.input
     unittest.main(argv=[sys.argv[0], *remaining])

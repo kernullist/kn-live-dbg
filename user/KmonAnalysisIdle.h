@@ -46,6 +46,14 @@ public:
         Changed.notify_one();
     }
 
+    // The sole consumer can reuse an unclaimed metadata hint after a
+    // diagnostic callback ran out of time. Never synthesize a new signal.
+    bool MetadataPending() const
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        return !Closed && (Mask & Metadata) != 0;
+    }
+
     // Called only after releasing the diagnostic queue and timing locks.
     // A newer pressure episode supersedes an unclaimed hint. A crossing
     // below the throttle makes the prior hint stale even after a refill.

@@ -235,7 +235,25 @@ std::wstring KernelMonitor::ImageContentHandoff::Json() const
         L",\"refused\":" + n(Refused) + L",\"faults\":" + n(Faults) + L"}";
 }
 
-void KernelMonitor::StartRequestedContent(ImageVerificationWork& work, uint64_t begin, uint64_t budgetMs)
+uint64_t KernelMonitor::TakeDeferredContent()
+{
+    if (!DeferredContent.Ticket) { return 0; }
+    const auto pending = std::move(DeferredContent);
+    DeferredContent = {};
+    if (StopRequested.load()) { return 0; }
+    const auto found = ImageWork.find(pending.Key);
+    if (found == ImageWork.end()) { return 0; }
+    const auto& work = found->second;
+    const auto now = GetTickCount64();
+    if (!work.Loaded || work.PreparationId || work.LastPreparationId != pending.Ticket ||
+        work.RetentionEpisode != pending.Episode || work.PreparationSuccessEpisode != pending.Episode ||
+        work.ContentPreparationId || now < work.NextSweepDueMs || now < work.ContentRetryAfterMs ||
+        !ImageContents->IdleForHandoff() || !ImageRetention.RoutineSlotAvailable()) { return 0; }
+    return pending.Ticket;
+}
+
+void KernelMonitor::StartRequestedContent(ImageVerificationWork& work, ImageReferencePreparation::Result& result,
+    uint64_t begin, uint64_t budgetMs)
 {
     // The analysis worker alone submits content. Preserve queue capacity
     // for ordinary turns and never use this shortcut to consume a result.
@@ -249,7 +267,16 @@ void KernelMonitor::StartRequestedContent(ImageVerificationWork& work, uint64_t 
         if (work.ContentPreparationId || !ImageContents->IdleForHandoff())
         { ++stats.Busy; return; }
         if (!ImageRetention.RoutineSlotAvailable()) { ++stats.NoSlot; return; }
-        if (GetTickCount64() - begin >= budgetMs) { ++stats.NoBudget; return; }
+        if (GetTickCount64() - begin >= budgetMs)
+        {
+            ++stats.NoBudget;
+            // Metadata has already left its queue. Keep just the latest
+            // eligible ticket for the existing coalesced hint. The next
+            // ordinary selection remains authoritative for every image.
+            if (AnalysisIdle->MetadataPending())
+            { DeferredContent = {std::move(result.Work.Key), result.Id, result.Work.Episode}; }
+            return;
+        }
         QueueImageReferenceContent(work, true);
         if (work.ContentPreparationId) { ++stats.Queued; }
         else { ++stats.Refused; }
@@ -291,7 +318,7 @@ void KernelMonitor::ApplyImageReferenceResults(uint64_t drainStarted, uint64_t d
             work.Loaded = true; work.LastReferenceCheckMs = 0; work.ReferenceRetryAfterMs = 0;
             work.PreparationSuccessMs = result->Finished; work.PreparationSuccessEpisode = work.RetentionEpisode;
             if (requested && drainStarted != UINT64_MAX && !StopRequested.load())
-            { StartRequestedContent(work, drainStarted, drainBudget); }
+            { StartRequestedContent(work, *result, drainStarted, drainBudget); }
         }
         else
         {
@@ -309,6 +336,7 @@ void KernelMonitor::ApplyImageReferenceResults(uint64_t drainStarted, uint64_t d
 
 void KernelMonitor::QueueImageReferenceContent(ImageVerificationWork& work, bool handoff)
 {
+    if (DeferredContent.Ticket && DeferredContent.Ticket == work.LastPreparationId) { DeferredContent = {}; }
     if (StopRequested.load()) { return; }
     if (work.ContentPreparationId != 0 && !ImageContents->Contains(work.ContentPreparationId))
     {

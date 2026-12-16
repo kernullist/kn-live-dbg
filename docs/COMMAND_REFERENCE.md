@@ -2167,7 +2167,7 @@ if ($LASTEXITCODE -ne 0) { throw "handoff analysis failed" }
 The [file controls](#compare-content-submission-times) and
 [writer mode](#check-page-writer-wakeups) support this report. Keep the
 recordings and reports private. Version 2 added `wait_requests` and
-`idle_timing.wait_breakdown`. The reader still accepts versions 1 through 3
+`idle_timing.wait_breakdown`. The reader still accepts versions 1 through 4
 with their original timing rules.
 
 After [registering mixed load limits](BENCHMARK_CORPUS.md#register-mixed-load-limits),
@@ -2176,8 +2176,29 @@ hashes to check the whole series. The [counting rules](ARCHITECTURE.md#registere
 cover results missing from the individual recordings and runs without
 a writer wait.
 
-Current main writes `kn.idle_load_test.v4` and reports
-`kn.idle_load_analysis.v4`. Compare `claimed_ms` under the idle lock
+Current main writes `kn.idle_load_test.v5` and reports
+`kn.idle_load_analysis.v5`. In each scheduled image inspect
+`admission_intervals_us`. Its seven entries sum to `page_to_read_us`.
+
+- `prior_bundle_us` covers any time from page return until the preceding
+  bundle callback ends. It includes work before that callback.
+  `wait_for_admission_us` covers the remaining time to admission.
+- `admit_to_metadata_us` ends at the metadata request.
+  `metadata_to_pickup_us` ends when the consumer takes the result.
+- `pickup_to_request_us`, `request_to_ready_us` and `ready_to_first_read_us`
+  separate the delay before requesting content, the file preparation
+  interval and the wait for the first image read.
+
+When `handoff_no_budget` is true, the diagnostic drain took the
+metadata and spent its budget before requesting content. A matching
+`deferred_metadata_ticket` in a wait check identifies the
+[unserved request](ARCHITECTURE.md#deferred-file-requests).
+`deferred_metadata_claim` is `extra_poll` when the check led to
+an extra poll, `late` when it missed the window, and `unclaimed`
+when no check took this ticket. A writer notice can independently
+trigger an extra poll. Other images have a null claim.
+
+Compare `claimed_ms` under the idle lock
 with `checked_ms` before the queue check. A writer can interrupt a
 wait for file eligibility (`writer_interrupts`). The worker retains
 `held_file_hints` until a later claim. The replay checks each

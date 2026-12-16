@@ -222,7 +222,7 @@ def offer(oracle, wave, checks, eligible, admit, ready, start, polls, images, sw
     return len(checks) - 1, last - u(checks[0]["begin_us"])
 
 
-def preparation(oracle, t, mode):
+def preparation(oracle, t, mode, deferred=False):
     waves = t["preparation_waves"]
     ops = list(stream(t))
     images = [j for j in t["jobs"] if j.get("family") == "image_reads"]
@@ -235,8 +235,13 @@ def preparation(oracle, t, mode):
                  len(admits) == 3, "bootstrap plus three scheduled images")
     episodes, rows = set(), []
     for i, w in enumerate(waves):
-        oracle.check(set(w) == {"wave", "metadata", "content", "slot_checks", "eligible_us", "compare_start_us", "compare_end_us"}
-                     and u(w["wave"]) == i, "one trace per ordered wave")
+        fields = {"wave", "metadata", "content", "slot_checks", "eligible_us", "compare_start_us", "compare_end_us"}
+        if deferred:
+            fields.add("handoff_no_budget")
+            oracle.check(type(w["handoff_no_budget"]) is bool and
+                         (not w["handoff_no_budget"] or i and mode in ("handoff", "pressure")),
+                         "only explicitly requested post-bootstrap handoffs can run out of budget")
+        oracle.check(set(w) == fields and u(w["wave"]) == i, "one trace per ordered wave")
         m, c = w["metadata"], w["content"]
         metadata = transfer(oracle, m, i + 1)
         content = transfer(oracle, c, i + 1)
@@ -296,6 +301,7 @@ def content_handoff(oracle, trial, mode, polls):
     calls = [(u(b["drain_start_us"]), u(b["prepared_us"]), b)
              for b in trial["drain_batches"] if not b["shutdown"]]
     pickups = submitted = spent = full = 0
+    exact = "handoff_no_budget" in trial["preparation_waves"][0]
     intervals, origins = [], []
     for i, wave in enumerate(trial["preparation_waves"][1:], 1):
         taken = u(wave["metadata"]["taken_us"])
@@ -305,7 +311,7 @@ def content_handoff(oracle, trial, mode, polls):
         same = any(a <= taken <= queued <= b for a, b in polls)
         check(taken <= queued <= eligible and (len(drains) == 1) != same and len(drains) <= 1,
               "one diagnostic preparation or the same poll owns the metadata pickup")
-        early = False
+        early = exhausted = False
         if drains:
             pickups += 1
             a, b, batch = drains[0]
@@ -319,15 +325,68 @@ def content_handoff(oracle, trial, mode, polls):
                     budget_possible = batch["exit_reason"] == "budget" and not batch["removals"]
                     slot_possible = i >= 2 and taken <= u(trial["sweeps"][i - 2]["manifest_end_us"])
                     check(budget_possible or slot_possible, "every deferral needs its own possible cause")
+                    if exact:
+                        exhausted = wave["handoff_no_budget"]
+                        check(budget_possible if exhausted else slot_possible, "specific reason for this deferral")
+                        budget_possible, slot_possible = exhausted, not exhausted
                     spent += budget_possible
                     full += slot_possible
             intervals.append(queued - taken)
+        if exact:
+            check(wave["handoff_no_budget"] is exhausted, "budget deferral requires a diagnostic pickup")
+            if exhausted:
+                ready = u(wave["metadata"]["ready_us"])
+                check(not any(ready < x <= y < taken for x, y in polls) and
+                      not any(ready < x <= y < taken for x, y, _ in calls),
+                      "an earlier consumer would already have taken this metadata")
+                first_poll = next(((x, y) for x, y in polls if b <= x), None)
+                check(first_poll and first_poll[0] <= queued <= first_poll[1],
+                      "a deferred request must use the very next poll")
         origins.append("drain" if early else "later_poll" if drains else "same_poll")
     check(counts["candidates"] == (pickups if enabled else 0) and counts["queued"] == submitted and
           counts["no_budget"] <= spent and counts["no_slot"] <= full,
           "handoff disposition agrees with diagnostic times, recording slots and drain budget")
     return dict(**counts, metadata_in_drain=pickups, content_origins=origins,
                 drain_to_request_us=dist(intervals))
+
+
+def deferred_claim(oracle, waves, claim, mask, preceding_poll_end, wait_start, file_ready):
+    """One pending metadata hint can outlive its pickup in the preceding turn."""
+    ticket = u(claim["deferred_metadata_ticket"])
+    expected = [u(w["metadata"]["ticket"]) for w in waves[1:] if w["handoff_no_budget"] and
+                preceding_poll_end <= u(w["metadata"]["taken_us"]) <= wait_start and
+                wait_start <= u(w["content"]["queued_us"])]
+    oracle.check(len(expected) <= 1 and
+                 ticket == (expected[0] if expected and mask & 1 else 0) and (not ticket or file_ready),
+                 "one current metadata claim for the deferred ticket, never a pressure-only claim")
+    return ticket
+
+
+def image_admission_intervals(oracle, trial, images):
+    """Partition every page-to-first-read delay on the consumer and preparation clock."""
+    activities = list(stream(trial))
+    prior_ends = [end for kind, _, end in activities if kind == "bundle"][:-1]
+    admissions = [start for kind, start, _ in activities if kind == "admit"]
+    claims = {}
+    for window in trial["idle_windows"]:
+        for check in window["checks"]:
+            ticket = u(check["deferred_metadata_ticket"])
+            if ticket:
+                oracle.check(ticket not in claims, "only one claim per deferred ticket")
+                claims[ticket] = "extra_poll" if window["deadline_ms"] is not None else "late"
+    keys = ("prior_bundle_us", "wait_for_admission_us", "admit_to_metadata_us", "metadata_to_pickup_us",
+            "pickup_to_request_us", "request_to_ready_us", "ready_to_first_read_us")
+    for row, wave, prior, admitted in zip(images, trial["preparation_waves"][1:], prior_ends, admissions, strict=True):
+        page = admitted - row["page_to_admit_us"]
+        metadata, content = wave["metadata"], wave["content"]
+        points = [page, max(page, prior), admitted, u(metadata["queued_us"]), u(metadata["taken_us"]),
+                  u(content["queued_us"]), u(content["ready_us"]), page + row["page_to_read_us"]]
+        oracle.check(points == sorted(points), "nonnegative admission intervals through the first read")
+        claim = claims.get(u(metadata["ticket"]))
+        if wave["handoff_no_budget"] and not claim:
+            claim = "unclaimed"
+        row.update(handoff_no_budget=wave["handoff_no_budget"], deferred_metadata_claim=claim,
+                   admission_intervals_us=dict(zip(keys, (b - a for a, b in zip(points, points[1:])), strict=True)))
 
 
 def writer_waits(trial):
@@ -717,6 +776,7 @@ def wait_breakdown(oracle, trial, mode, polls):
 def idle_plan(oracle, trial, mode, polls):
     """Map a real wait to its ordinary turn, optional extra turn and next poll."""
     turns, waits = trial["analysis_turns"], trial["idle_windows"]
+    deferred = "handoff_no_budget" in trial["preparation_waves"][0]
     ledger = trial["idle_report"]
     check = oracle.check
     check(mode in IDLE_MODES and isinstance(waits, list) and waits and len(polls) == len(turns) + 1,
@@ -770,6 +830,8 @@ def idle_plan(oracle, trial, mode, polls):
                 check(last <= claimed <= tick and claimed < u(wait["window_tick_ms"]) + 200 and
                       (mask == 4 and held <= 3 if claimed < start + 50 else held == 0),
                       "only the writer can be claimed early and only file hints can remain")
+            if deferred:
+                claim_fields.add("deferred_metadata_ticket")
             if mask & 4:
                 claim_fields.add("writer_check")
             check(set(claim) == claim_fields and 1 <= mask <= (7 if mode == "pressure" else 3) and
@@ -788,7 +850,9 @@ def idle_plan(oracle, trial, mode, polls):
             # The queue check precedes the extra poll. Publication may race
             # the check, but the sole consumer cannot take while waiting.
             file_ready = claim["writer_check"]["file_ready"] if mask & 4 else current
-            check(any(a <= limit <= b for a, b in candidates) if file_ready else
+            ticket = deferred and deferred_claim(oracle, trial["preparation_waves"], claim, mask,
+                                                  polls[after - 1][1], begin, file_ready)
+            check((ticket or any(a <= limit <= b for a, b in candidates)) if file_ready else
                   not any(a < begin and limit < b for a, b in candidates),
                   "claimed result compatible with actual publication and take times")
         if extra:
@@ -1006,7 +1070,8 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
 def analyze(data):
     oracle = SCHED["Oracle"]()
     mode = data["mode"]
-    separate = data["schema"] == "kn.idle_load_test.v4"
+    deferred = data["schema"] == "kn.idle_load_test.v5"
+    separate = deferred or data["schema"] == "kn.idle_load_test.v4"
     split = separate or data["schema"] == "kn.idle_load_test.v3"
     traced = split or data["schema"] == "kn.idle_load_test.v2"
     idle = traced or data["schema"] == "kn.idle_load_test.v1"
@@ -1054,7 +1119,7 @@ def analyze(data):
         schema = "kn.idle_load_analysis.v1" if idle else "kn.preparation_load_analysis.v1"
         if traced:
             schema = data["schema"].replace("_test.", "_analysis.")
-        rows = preparation(oracle, trial, mode)
+        rows = preparation(oracle, trial, mode, deferred)
         extra = {"bootstrap": rows[0], "preparation_waves": rows[1:]}
         ready_ticks = [u(w["eligible_us"]) for w in trial["preparation_waves"][1:]]
     if "wait_during_record" in mixed:
@@ -1062,6 +1127,8 @@ def analyze(data):
                   for p in ("normal", "shutdown")}
         extra.update(record_preparation=detail, wait_during_record=mixed["wait_during_record"])
     result = replay(oracle, trial, rotation, ready_ticks, mode if idle else None)
+    if deferred:
+        image_admission_intervals(oracle, trial, result["scheduled_images"])
     return dict(schema=schema, mode=mode, checks=oracle.checks + prior["checks"], **extra,
                 events_popped=mixed["events_popped"], diagnostic_drops=mixed["diagnostic_drops"],
                 writer_wait=mixed["wait_decomposition"]["wait_to_resume"],

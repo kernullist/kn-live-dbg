@@ -14025,6 +14025,126 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Metadata notices after budget exhaustion on 2026-12-16
+
+**The new build reused the original metadata notification twice
+in 16 pressure runs. Both times the writer also needed service.**
+The [previous series](#registered-mixed-load-limits-on-2026-12-16)
+exceeded at least one limit in seven runs. The new series did so in
+one. The two series ran at different times, with different numbers
+of poll gaps and writer waits. These counts cannot establish how much
+the change affected latency.
+
+### Two ways to miss a request
+
+The two previous page-to-read delays above two seconds had different
+causes for the wait after metadata pickup. The diagnostic drain ran
+out of time in both cases. The image still needed its file content.
+
+- In run 2 the consumer checked the metadata notification 172 ms
+  into a 200 ms window. The queue was already empty, so the check
+  found no work. The remaining 28 ms wait returned about 332 ms later.
+  The next poll requested content 707.037 ms after pickup.
+- In run 5 the consumer returned from the wait for image eligibility
+  234 ms into the window. It never checked the notification. Content
+  submission followed pickup by 512.243 ms. A change to how the worker
+  handles a notification cannot recover a check it never made.
+
+The new [deferred request check](ARCHITECTURE.md#deferred-file-requests)
+applies to the first path. In a controlled run the diagnostic budget
+was zero. Metadata had already left the queue. A writer-only check
+preserved the ticket, the existing metadata notice led to one extra
+turn, and a repeat check could not recover the same ticket. The
+fixture submitted the file request in the callback and stopped
+without reading the target. Four repetitions passed 96 checks each.
+Controls covered a changed episode or ticket, eviction, retry and sweep
+delays, coalescing, a busy pool, ordinary submission, stop and reset.
+
+### Registered limits on the new build
+
+We registered the same four limits and 16 attempts before launching
+the [pressure series](BENCHMARK_CORPUS.md#register-mixed-load-limits).
+The new x64 Release executable (`5b3308ad5e17`, SHA-256 prefix) wrote
+v5 recordings on the same AMD64 Windows build 28000 host. All attempts
+replayed. Each used the same owned files and synthetic workload with
+1,024 pages, four images and 2,069 events removed without drops. No
+driver was loaded. The table uses nearest ranks. Times are in
+milliseconds and the last row counts events.
+
+| Measure | Limit | Samples | Over limit | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1000 | 279 | 0 | 232.985 | 554.595 | 853.217 | 997.704 |
+| Page return to first image read | 2000 | 48 | 0 | 542.969 | 1529.339 | 1967.703 | 1967.703 |
+| Writer wait to resume | 250 | 44 | 0 | 27.453 | 104.599 | 244.863 | 244.863 |
+| Events at shutdown | 256 | 16 | 1 | 60 | 384 | 384 | 384 |
+
+Run 15 had no writer wait. All three ordinary poll gaps above one
+second on the previous build overlapped a writer wait. Two overlapped
+a wait longer than 250 ms. The overlap alone cannot explain the
+time the consumer spent outside the event drain.
+
+**Run 14 left 384 events for shutdown.** The last ordinary drain
+removed 305 and observed an empty queue. It ended 685.966 ms before
+the final poll. The last page returned 11.886 ms before that poll.
+The consumer joined the workers and began the final drain 107.051 ms
+after the poll began. It observed depth 384 on the first removal
+and reached the last removal 14.824 ms after starting that drain.
+The shutdown count covers pending work at the boundary. All of those
+events were eventually removed.
+
+### How the delay was distributed
+
+The [seven intervals](COMMAND_REFERENCE.md#inspect-analysis-waits)
+below cover the 48 scheduled images. Each column uses the raw clocks
+of the same images. The sums are additive. Percentiles and maxima
+can come from different images.
+
+| Interval in ms | Sum | P50 | P95 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| Page return through previous bundle, if still pending | 9823.450 | 0.000 | 1119.522 | 1264.698 |
+| Remaining wait before admission | 10452.735 | 206.125 | 626.121 | 732.241 |
+| Admission to metadata request | 515.393 | 0.477 | 88.972 | 189.964 |
+| Metadata request to pickup | 2120.660 | 41.074 | 163.779 | 235.468 |
+| Pickup to content request | 1218.584 | 0.696 | 165.006 | 421.022 |
+| Content request to ready | 1333.292 | 0.874 | 145.336 | 597.554 |
+| Ready to first read | 9722.200 | 144.514 | 591.152 | 1044.047 |
+
+Of 35,186.314 ms from page returns to first reads, 20,276.185 ms
+elapsed before admission. The longest delay, 1,967.703 ms in run 10,
+included 1,264.698 ms until the preceding bundle callback returned
+and another 626.121 ms before admission. It had no budget deferral.
+Six results became ready during an extra poll or turn, 23 during a
+condition wait and 19 at other times. None fell on a boundary.
+
+The drain requested content for 19 of 27 metadata pickups. Eight
+exhausted the budget. Two of those had a matching metadata and writer
+claim. Runs 2 and 8 requested content in the extra poll 165.006 and
+103.403 ms after pickup. Four other requests used an early writer-only
+turn. The last two went to the next ordinary poll after the window
+elapsed without a check. The report keeps these six cases separate
+from a matching metadata claim.
+
+### File notifications without writer notifications
+
+To isolate the reason for an extra turn we fixed eight additional
+`handoff` attempts on the same executable. These runs had no writer
+signals and stayed outside the registered pressure series. All eight
+replayed. Five of the 24 scheduled images had a budget deferral. In
+each case the check claimed only the metadata bit, neither preparation
+queue still held a ready result, and the extra poll requested content
+before the window returned. The five pickup-to-request intervals were
+161.584, 212.440, 214.681, 180.811 and 133.505 ms in run order. This
+shows that the pending request can cause a turn on its own. It does
+not predict the delay of a live image sweep.
+
+We checked all 48 pressure images against raw page, bundle, admission,
+preparation and first-read timestamps. The v3 and v4 reader controls
+reproduced 16 archived reports and the previous 16-run evaluation
+remained identical. The new reader rejects a missing or mismatched
+ticket, an impossible delayed pickup and a submission that skips
+the next poll. Continuous load, logging and real collection remain
+open. The short runs do not establish a service guarantee.
+
 ## Registered mixed load limits on 2026-12-16
 
 **Seven of 16 runs exceeded at least one of four limits. All 16

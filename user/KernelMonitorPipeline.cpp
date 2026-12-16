@@ -278,6 +278,7 @@ void KernelMonitor::ResetPipeline()
     ImageLastCompleteMs.store(0);
     ImageTimings.Reset();
     ContentHandoff = {};
+    DeferredContent = {};
     ImageWorkEvicted = ImageDebtPriorityTurns = 0;
     ImageOrdinaryTurns = {};
     ImageSweepProcessCursors[0] = {};
