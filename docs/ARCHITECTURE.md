@@ -7730,6 +7730,37 @@ log2 bucket upper bounds. Invalid clock order halts the turn without wrapped
 durations. These are runtime stage diagnostics, not a durable timing journal,
 per-item acquisition times, native API latency or whole-source unobserved bounds.
 
+### File notifications under mixed load
+
+The [idle-load self-test](COMMAND_REFERENCE.md#compare-notifications-under-load)
+uses the production wait and analysis rotation with two file queues,
+two ingestion queues, diagnostic events and a concurrent writer.
+Each ordinary turn polls for a new batch and may admit one. Even an
+empty turn then enters a 200 ms window. The fixture sets the earliest
+wake to 50 ms after the start of that window. A wake may service a
+pending batch, including a file transfer, and cannot admit a new one.
+Only the next ordinary poll can observe overall completion.
+
+Both conditions submit metadata at admission, queue content after
+taking the metadata and check recording capacity when content is
+ready. The timer condition disconnects the notices. The signal
+condition includes both queues, including notifications left over
+from the bootstrap image. Rechecking these can yield stale claims.
+
+The private `idle_windows` array gives the number of turns before
+each wait. A non-null `deadline_ms` assigns the immediately following
+turn to that wait. A claim can leave no time for a callback. The
+[reader](../tools/analyze-analysis-load.py) reconstructs the stage
+order, remaining allowance, checks against the queue deliveries and
+final counts. It uses the scheduler clock for budgets and the publication
+clock for polling, file transfer, first reads and queue removals.
+
+`end_to_ordinary_poll_us` includes the wait and any extra work through
+the next ordinary poll. `ordinary_poll_gap_us` also includes the
+preceding ordinary turn. `read_to_ordinary_poll_us` starts at the first
+read of the scheduled image. `shutdown_pops` counts events taken by the
+final drain. Empty polls and deferred reads remain in the recording.
+
 ### Analysis work during idle waits
 
 The worker normally leaves 200 ms between the end of one discovery

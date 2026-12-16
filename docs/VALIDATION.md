@@ -14025,6 +14025,112 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## File notifications under load on 2026-12-16
+
+**The median delay from page return to the next image read fell
+from 1,090.703 to 526.068 ms with notifications. The P95 gap between
+ordinary polls rose from 676.851 to 741.089 ms.** The signal condition
+had a shorter median page-to-read delay in six of eight pairs, including
+all four where it ran first. The per-image delay was shorter in 19 of
+24 comparisons matched by pair and wave.
+
+One AMD64 host running Windows build 28000 used the same x64 Release
+executable (SHA-256 prefix `3043af48ebc5`) for eight pairs. We
+alternated the starting condition from pair to pair. The two pilots
+and all example and regression runs are outside the series. No driver
+was loaded.
+
+The [two conditions](COMMAND_REFERENCE.md#compare-notifications-under-load)
+ran the same capture and publication workers and the same analysis
+rotation. Each mixed run wrote 1,024 owned pages. A bootstrap image
+ran before the writer started. After pages 128, 256 and 384, a regular
+poll could admit a new wave once the previous image had been compared.
+Each wave added one image, one bundle and 640 inert records to each
+of two ingestion queues. Both conditions let the file workers prepare
+metadata and content while the caller serviced other queues.
+
+The timer condition disconnected both file notifications. The signal
+condition used the [normal wait](ARCHITECTURE.md#analysis-work-during-idle-waits)
+and kept the bootstrap notices. The fixture set a 200 ms wait and a
+50 ms earliest wake after each ordinary turn. It used a synthetic
+image in place of a live binding. Empty ordinary turns still waited.
+The [replay](ARCHITECTURE.md#file-notifications-under-mixed-load)
+counted every window and used the actual remaining time for each extra
+turn. The last ordinary poll could observe completion and leave pending
+diagnostic work for the final drain.
+
+### Image reads and regular polling
+
+| Interval in ms | Timer P50 | Signal P50 | Timer max | Signal max |
+| --- | ---: | ---: | ---: | ---: |
+| Metadata queued to worker start | 2.790 | 6.821 | 103.811 | 378.244 |
+| Metadata ready to pickup | 194.847 | 51.647 | 230.348 | 182.582 |
+| Metadata pickup to content request | 0.044 | 0.029 | 643.208 | 751.003 |
+| Content queued to worker start | 2.971 | 1.675 | 717.373 | 345.086 |
+| Content ready to pickup | 205.003 | 117.977 | 1544.671 | 417.374 |
+| Content ready to first read | 208.070 | 118.035 | 1998.311 | 425.234 |
+| Admission to first read | 435.035 | 270.320 | 2501.202 | 779.231 |
+| Page return to admission | 498.360 | 203.312 | 2442.591 | 1794.261 |
+| Page return to first read | 1090.703 | 526.068 | 2862.784 | 2025.292 |
+| Page return to manifest completion | 1315.832 | 985.861 | 3149.686 | 2480.727 |
+| First read to next ordinary poll | 216.210 | 206.834 | 962.417 | 556.998 |
+| Ordinary turn end to next ordinary poll | 211.401 | 210.825 | 1544.894 | 832.044 |
+| Ordinary poll to next ordinary poll | 217.705 | 214.343 | 1551.522 | 956.665 |
+
+The first eleven intervals each have 24 samples per condition. Each
+page interval starts when the writer returns from the corresponding
+page job. Admission can lag that return while an earlier image is
+pending. The last two rows use all 178 timer and 177 signal windows.
+Percentiles use nearest ranks over the pooled samples. Differences
+between medians do not sum to an end-to-end delay.
+
+In all eight pairs the signal condition had a shorter median time from
+content ready to first read. The median time from metadata submission
+to content ready increased from 254.574 to 269.693 ms. In nine timer
+and seven signal observations, metadata pickup fell inside a diagnostic
+call and the content request came in a later poll. In the other
+observations the poll that requested content also took the metadata.
+The longest interval between these steps reached 751.003 ms with
+notifications. All 48 comparisons found space on their first recording
+slot check.
+
+### Work during the wait
+
+- The signal runs produced 64 notifications across both file queues.
+  One repeated a pending signal. The worker checked one or both queues
+  53 times. In 31 checks the result was already gone. The remaining
+  22 checks started an extra turn. Two extra turns returned after
+  the wait deadline.
+- Those turns took 16 metadata results, requested content 16 times,
+  completed six image comparisons, processed 4,298 records across the
+  two ingestion queues and removed 973 diagnostic events. A metadata
+  pickup and image comparison can occur in different turns.
+- Each condition removed all 16,552 diagnostic events. The final drain
+  accounted for 1,410 with the timer and 953 with notifications. The
+  largest single final drain grew from 291 to 353. The longest gap
+  between removals within a continuously observed backlog was
+  1,309.868 ms across 29 intervals with the timer and 969.542 ms across
+  34 intervals with notifications. The queue can empty and refill
+  between observations.
+- Across 8,192 pages per condition the read-end to file-close median
+  increased from 1,953.394 to 2,087.614 ms. P99 fell from 4,339.487
+  to 3,435.613 ms. Total writer time waiting for diagnostic capacity
+  fell from 3.548 to 3.280 seconds.
+
+Each mixed run reopened 1,024 pages and replayed four images. We
+checked the executable and recording hashes, order and file replay
+of all 16 runs (1,650,337 checks). A separate calculation used the
+raw publication timestamps to locate reads and queue removals within
+waits and recomputed the intervals and scheduler allowances. The
+signal pilot had six stale checks and no extra turn. Its result and
+the timer pilot remain separate from the main series.
+
+These runs exercise an owned caller with a fixed eligibility delay.
+They do not cover live discovery, a bound device, simultaneous logging
+or sustained overload. The starting order, differing poll counts and
+host scheduling variation limit any prediction from these eight pairs.
+This experiment does not establish a maximum observation delay.
+
 ## Analysis idle on 2026-12-16
 
 **With file content already ready, the first read came earlier in

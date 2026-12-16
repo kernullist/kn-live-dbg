@@ -24,13 +24,13 @@ class Rotation:
         self.oracle = oracle
         self.ready = SCHED["ReadyLedger"]()
         self.cursor = self.exhausted = self.last_ms = 0
-        self.turns = []
+        self.turns, self.budgets = [], []
         self.starts = [[] for _ in STAGES]
         self.ends = [[] for _ in STAGES]
         self.late = [0] * 9
         self.deferred = [0] * 9
 
-    def begin(self, ticks, size):
+    def begin(self, ticks, size, deadline=None):
         # Begin, a selection and return pair per callback, one terminal
         # selection, then turn end. At most four stages are enabled.
         self.oracle.check(isinstance(ticks, list) and 1 <= size <= 5 and len(ticks) == size * 2 + 1,
@@ -40,11 +40,12 @@ class Rotation:
                           "scheduler clock order within and across turns")
         self.last_ms = self.ticks[-1]
         self.turns.append(self.last_ms - self.ticks[0])
+        self.budgets.append(250 if deadline is None else min(250, max(0, deadline - self.ticks[0])))
         self.visited = set()
 
     def choose(self, i, row):
         now = self.ticks[2 * i + 1]
-        remaining = 250 - (now - self.ticks[0])
+        remaining = self.budgets[-1] - (now - self.ticks[0])
         self.oracle.check(type(row["status_due"]) is bool, "explicit status readiness")
         pending = [0] * 9
         pending[LIVE], pending[TI] = u(row["live"]), u(row["ti"])
@@ -82,9 +83,10 @@ class Rotation:
                      report["next_stage"] == STAGES[self.cursor] and report["active_stage"] is None and
                      report["active_allowance_ms"] == "0" and report["active_service_ms"] is None and
                      report["stopped_turns"] == report["invalid_clocks"] == report["reentrant_calls"] == "0" and
-                     report.get("deadline_limited_turns", "0") == "0" and
+                     report.get("deadline_limited_turns", "0") == str(sum(b < 250 for b in self.budgets)) and
                      u(report["turns"]) == len(self.turns) and u(report["exhausted_turns"]) == self.exhausted and
-                     u(report["turn_overruns"]) == sum(t > 250 for t in self.turns), "complete ordinary turns")
+                     u(report["turn_overruns"]) == sum(t > b for t, b in zip(self.turns, self.budgets)),
+                     "full and deadline-limited turn accounting")
         oracle.histogram(report["turn_service"], self.turns)
         for k, stage in enumerate(report["stages"]):
             start, end = self.starts[k], self.ends[k]
@@ -159,6 +161,7 @@ def stream(trial):
 
 PREP = runpy.run_path(str(Path(__file__).with_name("test-image-reference-preparation.py")))
 LOAD_MODES = ("blocking", "overlap")
+IDLE_MODES = ("timer", "signal")
 TRACE_KEYS = ("queued_us", "started_us", "finished_us", "ready_us", "taken_us")
 COSTS = ("queue_us", "worker_us", "publish_us", "ready_to_take_us")
 
@@ -246,7 +249,7 @@ def preparation(oracle, t, mode):
         mq, mt, cq, cr, ct = u(m["queued_us"]), u(m["taken_us"]), u(c["queued_us"]), u(c["ready_us"]), u(c["taken_us"])
         oracle.check(mt <= cq and cr <= compare <= ct <= read <= submitted <= done <= end <= bundles[i][0] and
                      start <= compare and submitted <= publish, "phase chain through scan, first read and publication")
-        asynchronous = mode == "overlap" and i > 0
+        asynchronous = (mode in IDLE_MODES or mode == "overlap") and i > 0
         denied = slot_span = 0
         if i:
             denied, slot_span = offer(oracle, i, w["slot_checks"], u(w["eligible_us"]), admits[i - 1],
@@ -274,7 +277,120 @@ def preparation(oracle, t, mode):
     return rows
 
 
-def replay(oracle, t, mode, ready_ticks=None):
+def idle_plan(oracle, trial, mode, polls):
+    """Map a real wait to its ordinary turn, optional extra turn and next poll."""
+    turns, waits = trial["analysis_turns"], trial["idle_windows"]
+    ledger = trial["idle_report"]
+    check = oracle.check
+    check(mode in IDLE_MODES and isinstance(waits, list) and waits and len(polls) == len(turns) + 1,
+          "one poll per turn plus final observation")
+    check(ledger["schema"] == "kn.analysis_idle.v1" and ledger["clock_domain"] == "GetTickCount64_ms" and
+          ledger["hard_deadline_enforced"] is ledger["waiting"] is False and
+          ledger["maximum_extra_turns_per_window"] == "1", "cooperative wait completed")
+    deliveries = {bit: [(u(w[phase]["ready_us"]), u(w[phase]["taken_us"])) for w in trial["preparation_waves"]]
+                  for bit, phase in ((1, "metadata"), (2, "content"))}
+    offered = {}
+    resumed = {}
+    after, claims, stale, late, overruns = 1, 0, 0, 0, 0
+    hints = {1: 0, 2: 0}
+    uninterrupted = possible_overruns = 0
+    minimum_service = []
+    elapsed, cadence, to_next = [], [], []
+    for wait in waits:
+        check(set(wait) == {"after_turn", "start_us", "return_us", "start_ms", "return_ms", "deadline_ms", "checks"}
+              and u(wait["after_turn"]) == after <= len(turns), "one window after each ordinary turn")
+        begin, end, start, finish = (u(wait[key]) for key in ("start_us", "return_us", "start_ms", "return_ms"))
+        ordinary = turns[after - 1]
+        deadline = wait["deadline_ms"]
+        extra = deadline is not None
+        next_poll = after + extra
+        check(next_poll <= len(turns) and u(ordinary["selection_ms"][-1]) <= start and
+              start + 200 <= finish and (next_poll == len(turns) or finish <= u(turns[next_poll]["selection_ms"][0])),
+              "whole scheduler interval before next ordinary turn")
+        previous = u(ordinary["end_us"])
+        resume = polls[next_poll][0]
+        check(polls[after - 1][0] <= previous <= begin < end <= resume, "wait separated from ordinary turns")
+        elapsed.append(end - begin)
+        to_next.append(resume - previous)
+        cadence.append(resume - polls[after - 1][0])
+        resumed[after - 1] = resume
+        limit = polls[after][0] if extra else end
+        checks = wait["checks"]
+        check(isinstance(checks, list) and (mode == "signal" or not checks), "timer has no file notices")
+        uninterrupted += not checks
+        current = False
+        last = start + 50
+        for claim in checks:
+            mask, tick = u(claim["hint"]), u(claim["checked_ms"])
+            check(set(claim) == {"hint", "checked_ms", "current"} and mask in (1, 2, 3) and
+                  type(claim["current"]) is bool and not current and last <= tick <= finish,
+                  "ordered queue checks at or after the due time, no claims after a ready result")
+            last, current = tick, claim["current"]
+            claims += 1
+            stale += not current
+            candidates = []
+            for bit in hints:
+                if bit & mask:
+                    hints[bit] += 1
+                    check(hints[bit] <= sum(a <= limit for a, _ in deliveries[bit]),
+                          "a claim needs a prior signal for that queue")
+                    candidates.extend(deliveries[bit])
+            # The queue check precedes the extra poll. Publication may race
+            # the check, but the sole consumer cannot take while waiting.
+            check(any(a <= limit <= b for a, b in candidates) if current else
+                  not any(a < begin and limit < b for a, b in candidates),
+                  "claimed result compatible with actual publication and take times")
+        if extra:
+            deadline = u(deadline)
+            turn = turns[after]
+            first_ms, last_ms = (u(turn["selection_ms"][i]) for i in (0, -1))
+            check(current and start + 200 <= deadline <= min(finish, u(checks[0]["checked_ms"]) + 200) and
+                  last <= first_ms <= last_ms <= finish and
+                  begin <= limit <= u(turn["begin_us"]) <= u(turn["end_us"]) <= end,
+                  "extra poll and one shortened turn enclosed by this wait")
+            offered[after] = deadline
+            resumed[after] = resume
+            overruns += last_ms > deadline
+            possible_overruns += finish > deadline
+            minimum_service.append(last_ms - first_ms)
+        else:
+            late += current
+        after = next_poll + 1
+
+    signals = 4 if mode == "signal" else 0  # Includes the ordinary bootstrap.
+    expected = dict(windows=len(waits), completed=len(waits), interrupted=0, suppressed=0,
+                    turns=len(offered), claims=claims, stale=stale, late=late, cancelled=0, faults=0,
+                    metadata_signals=signals, content_signals=signals)
+    check(after == len(turns) + 1 and all(u(ledger[k]) == v for k, v in expected.items()),
+          "every ordinary and extra turn and both preparation producers accounted for")
+    outstanding = 2 * signals - sum(hints.values()) - u(ledger["coalesced"])
+    check(sum(n == 0 and bool(signals) for n in hints.values()) <= outstanding <=
+          sum(n < signals for n in hints.values()) and overruns <= u(ledger["overruns"]) <= possible_overruns,
+          "at most one pending bit per queue and bounded overruns")
+    check(u(trial["analysis_report"]["deadline_limited_turns"]) == len(offered),
+          "each and only each extra turn uses a deadline")
+    # A window with no claims spends at least the whole interval waiting.
+    # Service spans enclose the inner scheduler timestamps, with room for
+    # caller-side polling on either side. These are lower bounds only.
+    for key, minimum in (("wait", [200] * uninterrupted + [0] * (len(waits) - uninterrupted)),
+                         ("service", minimum_service)):
+        observed = ledger[key]
+        lower = sorted(minimum)[(len(minimum) * 95 - 1) // 100] if minimum else 0
+        check(u(observed["max_ms"]) >= max(minimum, default=0) and u(observed["p95_upper_ms"]) >= lower,
+              "idle histograms cover observed work")
+    for key, count in (("service", len(offered)), ("wait", len(waits)), ("signal_to_claim", claims)):
+        h = ledger[key]
+        high, upper = u(h["max_ms"]), u(h["p95_upper_ms"])
+        check(u(h["samples"]) == count and (count or not (high or upper)) and
+              upper & (upper + 1) == 0 and upper <= (1 << high.bit_length()) - 1 and
+              (count >= 20 or upper == (1 << high.bit_length()) - 1),
+              "idle timing populations and bucket bounds")
+    return offered, resumed, dict(windows=len(waits), extra_turns=len(offered), stale=stale, late=late,
+                                   overruns=u(ledger["overruns"]), window_us=dist(elapsed),
+                                   end_to_ordinary_poll_us=dist(to_next), ordinary_poll_gap_us=dist(cadence))
+
+
+def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
     turns, batches = t["analysis_turns"], t["drain_batches"]
     pages = [j for j in t["jobs"] if j["schema"] == "kn.page_io.v1"]
     images = [j for j in t["jobs"] if j.get("family") == "image_reads"]
@@ -299,7 +415,13 @@ def replay(oracle, t, mode, ready_ticks=None):
         index += 1
         return a, b
 
-    for turn in turns:
+    offered, resumed, timing = {}, {}, None
+    if idle_mode:
+        polls = [(a, b) for task, a, b in ops[index:] if task == "poll"]
+        offered, resumed, timing = idle_plan(oracle, t, idle_mode, polls)
+        timing.update(extra_pops=0, extra_images=0, extra_peers=0)
+    for ordinal, turn in enumerate(turns):
+        extra = ordinal in offered
         while ops[index + 1][0] == "sleep":
             take("poll")
             _, sleep_end = take("sleep")
@@ -316,7 +438,7 @@ def replay(oracle, t, mode, ready_ticks=None):
                      (count + 1 >= len(pages) or a <= u(pages[count + 1]["dispatched_us"])),
                      "monotone completed-page barrier inside the observed writer sequence")
         previous = count
-        if not pending and wave < 3 and count >= (wave + 1) * 128:
+        if not extra and not pending and wave < 3 and count >= (wave + 1) * 128:
             pending = True
             admitted, b = take("admit")
             eligible = ready_ticks is None or ready_ticks[wave] <= b
@@ -325,7 +447,7 @@ def replay(oracle, t, mode, ready_ticks=None):
         points = turn["decisions"]
         cursor = u(turn["begin_us"])
         oracle.check(isinstance(points, list) and b <= cursor, "turn begins after the triggering poll or admission")
-        trace.begin(turn["selection_ms"], len(points))
+        trace.begin(turn["selection_ms"], len(points), offered.get(ordinal))
         for i, row in enumerate(points):
             at, depth = u(row["at_us"]), u(row["events"])
             start_ms = trace.ticks[2 * i + 1]
@@ -338,7 +460,8 @@ def replay(oracle, t, mode, ready_ticks=None):
             oracle.check(removed + depth >= inserted, "insertion count cannot run backward")
             inserted = removed + depth
             if i == 0:
-                oracle.check(eligible or any(peers.values()) or depth >= 32, "observed trigger for this turn")
+                if not idle_mode:
+                    oracle.check(eligible or any(peers.values()) or depth >= 32, "observed trigger for this turn")
                 multi += bool(depth and eligible)
                 joint += bool(depth and eligible and all(peers.values()))
             for k, n in ((LIVE, peers[LIVE]), (TI, peers[TI]), (EVENTS, depth), (IMAGES, eligible)):
@@ -355,6 +478,8 @@ def replay(oracle, t, mode, ready_ticks=None):
                 oracle.check(0 <= count_out <= 512, "one bounded ingestion call")
                 peers[choice] = left
                 progress[choice].service(begin, count_out)
+                if extra:
+                    timing["extra_peers"] += count_out
             elif choice == EVENTS:
                 begin, cursor = take("events")
                 batch = batches[calls]
@@ -371,6 +496,8 @@ def replay(oracle, t, mode, ready_ticks=None):
                 progress[EVENTS].service(begin, len(rows), first, last)
                 calls += 1
                 removed += len(rows)
+                if extra:
+                    timing["extra_pops"] += len(rows)
             else:
                 begin, end = take("image")
                 _, cursor = take("bundle")
@@ -384,6 +511,9 @@ def replay(oracle, t, mode, ready_ticks=None):
                 progress[IMAGES].service(begin, 1)
                 observed.append(dict(wave=wave, page_to_admit_us=admitted - page, admit_to_read_us=first - admitted,
                                      page_to_read_us=first - page, page_to_manifest_us=published - page))
+                if idle_mode:
+                    observed[-1].update(in_extra_turn=extra, read_to_ordinary_poll_us=resumed[ordinal] - first)
+                    timing["extra_images"] += extra
             oracle.check(at <= begin, "decision precedes its real callback")
         oracle.check(cursor <= u(turn["end_us"]) <= ops[index][1], "terminal check precedes the next poll")
     while ops[index + 1][0] == "sleep":
@@ -395,7 +525,8 @@ def replay(oracle, t, mode, ready_ticks=None):
                  u(t["peer_ingested"]) == 3 * arrivals and t["peer_dropped"] == "0", "finish and join every stage")
     trace.verify(t["analysis_report"])
     oracle.check(removed + len(batches[-1]["removals"]) == len(pops), "explicit shutdown population")
-    return dict(turns=len(turns), exhausted=trace.exhausted, events_with_image=multi, all_four_ready=joint,
+    idle_fields = dict(idle_timing=timing) if idle_mode else {}
+    return dict(**idle_fields, turns=len(turns), exhausted=trace.exhausted, events_with_image=multi, all_four_ready=joint,
                 scheduled_images=observed, shutdown_pops=len(pops) - removed,
                 stage_opportunities={STAGES[k]: dict(progress[k].summary(), overruns=trace.late[k],
                                                      budget_deferrals=trace.deferred[k]) for k in ACTIVE},
@@ -405,15 +536,19 @@ def replay(oracle, t, mode, ready_ticks=None):
 def analyze(data):
     oracle = SCHED["Oracle"]()
     mode = data["mode"]
-    preparing = data["schema"] == "kn.preparation_load_test.v1"
-    valid = mode in LOAD_MODES if preparing else data["schema"] == "kn.analysis_load_test.v1" and mode in ("rotation", "peers")
+    idle = data["schema"] == "kn.idle_load_test.v1"
+    preparing = idle or data["schema"] == "kn.preparation_load_test.v1"
+    valid = (mode in IDLE_MODES if idle else mode in LOAD_MODES if preparing else
+             data["schema"] == "kn.analysis_load_test.v1" and mode in ("rotation", "peers"))
     oracle.check(valid and
                  set(data) == {"schema", "mode", "driver_loaded", "clock_domain", "passed", "runs"} and
                  isinstance(data["runs"], list), "private rotation workload")
     for run in data["runs"]:
         extra = {"analysis_report", "analysis_turns", "peer_ingested", "peer_dropped"}
         keys = {"preparation_waves", "metadata_preparation", "content_preparation"}
-        oracle.check(keys.intersection(run) == (keys if preparing and run["name"] == "mixed" else set()) and
+        windows = {"idle_report", "idle_windows"}
+        oracle.check(windows.intersection(run) == (windows if idle and run["name"] == "mixed" else set()) and
+                     keys.intersection(run) == (keys if preparing and run["name"] == "mixed" else set()) and
                      "io" not in run and extra.intersection(run) == (extra if run["name"] == "mixed" else set()) and
                      not {"image_opportunities", "wait_depths"}.intersection(run), "one unambiguous caller")
     trial = data["runs"][1]
@@ -424,18 +559,18 @@ def analyze(data):
     # The rotation below independently recomputes the supplied allowances.
     rotation = "peers" if preparing else mode
     prior = GAP["analyze"](dict(data, schema="kn.publication_load_test.v1", mode=rotation),
-                           image_mode=rotation, analysis_budgets=budgets)
+                           image_mode="idle" if idle else rotation, analysis_budgets=budgets)
     mixed = prior["trials"][1]
     oracle.check(prior["all_receipts_present"] and mixed["name"] == "mixed" and
                  mixed["diagnostic_drops"] == 0 and mixed["events_popped"] == 2069, "complete mixed population")
     extra, ready_ticks = {}, None
     schema = "kn.analysis_load_analysis.v1"
     if preparing:
-        schema = "kn.preparation_load_analysis.v1"
+        schema = "kn.idle_load_analysis.v1" if idle else "kn.preparation_load_analysis.v1"
         rows = preparation(oracle, trial, mode)
         extra = {"bootstrap": rows[0], "preparation_waves": rows[1:]}
         ready_ticks = [u(w["eligible_us"]) for w in trial["preparation_waves"][1:]]
-    result = replay(oracle, trial, rotation, ready_ticks)
+    result = replay(oracle, trial, rotation, ready_ticks, mode if idle else None)
     return dict(schema=schema, mode=mode, checks=oracle.checks + prior["checks"], **extra,
                 events_popped=mixed["events_popped"], diagnostic_drops=mixed["diagnostic_drops"],
                 writer_wait=mixed["wait_decomposition"]["wait_to_resume"],
@@ -452,16 +587,16 @@ def read(raw):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--input", type=Path, help="private native analysis-load or preparation-load recording")
+    source.add_argument("--input", type=Path, help="private native analysis-load, preparation-load or idle-load recording")
     source.add_argument("--exe", type=Path, help="run an owned KnLiveDbg executable")
-    parser.add_argument("--mode", choices=("rotation", "peers", *LOAD_MODES), help="required with --exe")
+    parser.add_argument("--mode", choices=("rotation", "peers", *LOAD_MODES, *IDLE_MODES), help="required with --exe")
     args = parser.parse_args()
     if bool(args.exe) != bool(args.mode):
         parser.error("specify --mode only and always with --exe")
     if args.exe:
         exe = args.exe.resolve(strict=True)
         binary = hashlib.sha256(exe.read_bytes()).hexdigest()
-        case = "preparation-load" if args.mode in LOAD_MODES else "analysis-load"
+        case = "idle-load" if args.mode in IDLE_MODES else "preparation-load" if args.mode in LOAD_MODES else "analysis-load"
         raw = subprocess.check_output([str(exe), "--self-test", case, args.mode], timeout=300)
         report = read(raw)
         if report["mode"] != args.mode or hashlib.sha256(exe.read_bytes()).hexdigest() != binary:

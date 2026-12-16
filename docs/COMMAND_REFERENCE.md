@@ -2090,6 +2090,36 @@ and queueing the recording. The writer can publish later. Use
 `scheduled_images` for the full delay from page return to first read
 and manifest completion. See [measurements](VALIDATION.md#image-preparation-on-2026-12-16).
 
+### Compare notifications under load
+
+Use the current main x64 Release executable from the repository root.
+Both conditions use owned pages and files and run without a driver.
+Keep the recordings and reports in a private directory.
+
+```powershell
+$dir = Join-Path $env:TEMP ("kn-idle-load-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $dir | Out-Null
+$files = @()
+foreach ($mode in 'timer','signal') {
+    $file = Join-Path $dir "$mode.json"
+    & .\x64\Release\KnLiveDbg.exe --self-test idle-load $mode | Set-Content -LiteralPath $file -Encoding utf8
+    if ($LASTEXITCODE -ne 0) { throw "$mode failed" }
+    python tools/analyze-analysis-load.py --input $file
+    if ($LASTEXITCODE -ne 0) { throw "$mode replay failed" }
+    $files += $file
+}
+python tools/test-idle-load.py --input $files
+if ($LASTEXITCODE -ne 0) { throw "idle load controls failed" }
+```
+
+For repeated comparisons use a fresh directory for each pair and
+alternate which mode runs first. The analyzer can also run one fresh
+trial using `--exe` and `--mode timer` or `--mode signal`. Review
+`scheduled_images` and `preparation_waves` together with
+[regular polling intervals](ARCHITECTURE.md#file-notifications-under-mixed-load),
+event removals and the final drain. A turn alone does not imply an image
+read. See the [paired results](VALIDATION.md#file-notifications-under-load-on-2026-12-16).
+
 ### Check analysis idle wakeups
 
 Run the current main x64 Release build from the repository root. The

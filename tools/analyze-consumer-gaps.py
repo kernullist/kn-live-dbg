@@ -95,6 +95,10 @@ def activity_pattern(name, image_mode=None):
     if name == "stop_in_page":
         return "AIIW" + held + "KF"
     if name == "mixed":
+        if image_mode == "idle":
+            # A fixed-interval poll can find no work. The scheduler replay
+            # accounts for each such turn and its enclosing wait.
+            return "RS" + held + r"IBW(?:PO?(?:[VTD]|IB)*)+PJKF"
         if image_mode in ("rotation", "peers"):
             return "RS" + held + r"IBW(?:P(?:L|O?(?:[VTD]|IB)+))*PJKF"
         if image_mode in ("notify", "both"):
@@ -110,7 +114,7 @@ def caller(oracle, trial, calls, image_mode=None):
     actions = ACTIONS
     if trial["name"] == "mixed" and image_mode in ("notify", "both"):
         actions = dict(ACTIONS, queue_wait="Q")
-    if trial["name"] == "mixed" and image_mode in ("rotation", "peers"):
+    if trial["name"] == "mixed" and image_mode in ("rotation", "peers", "idle"):
         actions = dict(ACTIONS, admit="O", live="V", ti="T")
     spans = {k: [] for k in actions}
     acts = trial["consumer_activities"]
