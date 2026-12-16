@@ -8800,6 +8800,46 @@ sleep. The two measurements describe the same interval from different
 threads and must never be added. [Measured results](VALIDATION.md#diagnostic-event-consumption-on-2026-12-16)
 include counts and the unobserved portions of the workload.
 
+## Recording a diagnostic event
+
+The queue consumer times each call to `RecordEvent` with the same
+`collector_steady_us` clock as the drain. Each normal and shutdown group
+in `kn.diagnostic_drain.v1` adds a bounded `record_cost` summary
+(`kn.record_cost.v1`). Other callers of `RecordEvent` do not contribute.
+Only the private [self-tests](COMMAND_REFERENCE.md#measure-event-recording)
+retain individual stage endpoints.
+
+Every interval runs from the previous observed endpoint, starting at
+`record_begin_us`. The last one ends at `record_end_us`. A skipped stage
+has no sample. A zero-duration stage has one. Each valid row therefore
+contributes its entire duration exactly once. Invalid timelines have
+a separate count and contribute no stage duration.
+
+| Interval | Work included |
+| --- | --- |
+| `prepare` | Identity, evidence, display policy and watch bookkeeping |
+| `state_lock`, `state_copy`, `watch_lock`, `watch_copy` | Construct options, acquire the state lock, read capacity, acquire the watch lock, copy live lists and release both locks |
+| `filter` | Watch matching and any matched-event bookkeeping before the ring |
+| `ring_lock`, `ring_store` | Acquire the ring lock, assign sequence, evict if full, copy and release |
+| `log_probe` | Check for a usable file under the log lock when inactive or stopping |
+| `encode`, `log_lock`, `log_open` | Build and encode one JSON line, acquire the log lock, check or open the file and rotate if needed |
+| `write`, `flush`, `log_return` | File write, any scheduled flush, accounting and return from the logging call |
+| `output`, `return` | Optional print queue attempt and remaining work through return to the consumer |
+
+Lock intervals include surrounding work and time off CPU. The output
+interval ends at the queue, before any terminal rendering. A long event
+can extend a drain past its next budget check.
+
+A filtered row has no ring sequence. A matched row stays in the ring even
+if its log operation fails, subject to ordinary eviction. An inactive or
+stopping collector skips encoding only after checking that it has no open
+handle under the log lock. An open file can still accept shutdown events.
+After encoding, the writer rechecks the handle and collector state under
+the lock. `closed` identifies a refusal there. `failed` covers conversion,
+open and write failures. `written` requires the full byte count. A separate
+flush result distinguishes success, failure and no attempt. Reading back
+closed files checks visible contents without promising crash durability.
+
 ## Evidence and image publication timing
 
 For an evidence bundle or an image read set, join the private

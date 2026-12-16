@@ -260,6 +260,63 @@ inline bool KmonPublicationSchedulingSelfTest()
         check(instant.Ordered(0, 0) && tail.Invalid == 10 && tail.Total.Samples == 2 && tail.ReceiptUnknown == 1,
             "zero-duration reporting of an unsuccessful file is counted separately");
     }
+    {
+        using Cost = KmonRecordCost;
+        KmonRecordTotals recorded;
+        Cost item;
+        for (size_t i = 0; i <= Cost::Filter; ++i) { item.End[i] = i; }
+        item.End[Cost::Return] = 20;
+        recorded.Add(item, 0, 20);
+        check(recorded.Outcomes[Cost::Filtered] == 1 && recorded.Samples[Cost::Prepare] == 1 &&
+            recorded.Elapsed[Cost::Prepare] == 0 && recorded.Elapsed[Cost::Return] == 15 &&
+            recorded.Samples[Cost::RingLock] == 0, "unvisited stages are distinct from a zero-length interval");
+        item.Sequence = 1;
+        item.Outcome = Cost::Inactive;
+        item.End[Cost::RingLock] = 6;
+        item.End[Cost::RingStore] = 7;
+        item.End[Cost::Probe] = 8;
+        item.End[Cost::LogReturn] = 14;
+        recorded.Add(item, 0, 20);
+        check(recorded.Outcomes[Cost::Inactive] == 1 && recorded.Elapsed[Cost::LogReturn] == 6 &&
+            recorded.Samples[Cost::Encode] == 0, "no encoding sample for an inactive log");
+        item.End[Cost::Encode] = 9;
+        recorded.Add(item, 0, 20);
+        item.Outcome = Cost::Closed;
+        item.End[Cost::LogLock] = 10;
+        recorded.Add(item, 0, 20);
+        item.Outcome = Cost::Failed;
+        item.End[Cost::Open] = 11;
+        recorded.Add(item, 0, 20);
+        item.Outcome = Cost::Written;
+        recorded.Add(item, 0, 20);
+        item.End[Cost::Write] = 12;
+        item.End[Cost::Flush] = 13;
+        item.End[Cost::Output] = 16;
+        item.Printed = true;
+        recorded.Add(item, 0, 20);
+        item.FlushOk = true;
+        recorded.Add(item, 0, 20);
+        check(recorded.Invalid == 2 && recorded.Outcomes[Cost::Closed] == 1 && recorded.Outcomes[Cost::Failed] == 1 &&
+            recorded.Outcomes[Cost::Written] == 2 && recorded.Flushed == 1 && recorded.Printed == 2 &&
+            recorded.Samples[Cost::Flush] == 2 && recorded.Elapsed[Cost::Output] == 4 &&
+            mcpjson::ValidateDocument(item.Json()), "close during encoding, failed open and flush results stay separate");
+        KmonRecordTotals rejected;
+        for (size_t i = 0; i < Cost::Stages; ++i)
+        {
+            Cost backwards = item;
+            backwards.End[i] = 21;
+            rejected.Add(backwards, 0, 20);
+        }
+        item.End[Cost::Write] = 10;
+        rejected.Add(item, 0, 20);
+        item.End[Cost::Write] = 12;
+        item.End[Cost::StateCopy].reset();
+        rejected.Add(item, 0, 20);
+        recorded.Merge(rejected);
+        check(recorded.Invalid == Cost::Stages + 4 && recorded.Samples[Cost::Return] == 6 &&
+            recorded.Elapsed[Cost::Write] == 2 && mcpjson::ValidateDocument(recorded.Json()),
+            "reversed, incomplete or out-of-range clocks cannot add duration");
+    }
     const auto emptyDrains = timing.DrainJson(7);
     {
         KmonDiagnosticCursor drainCursor;

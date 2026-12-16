@@ -390,6 +390,7 @@ private:
     friend bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonPublicationLoadSelfTest(std::wstring* diagnostics);
     friend bool KmonPageReportingSelfTest(std::wstring* diagnostics);
+    friend bool KmonRecordEventSelfTest(std::wstring* diagnostics);
     friend bool KmonLayoutSchedulingIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonDiscoverySchedulingIntegrationSelfTest(std::wstring* diagnostics);
@@ -624,9 +625,9 @@ private:
     void EnableLoggingForWatchTargets();
     void PruneStalePromotedWatches();
     bool ResolveKernelImageName(uint32_t pid, std::wstring* name);
-    void RecordEvent(KmonEvent&& event);
-    bool WriteLogLine(const KmonEvent& event);
-    void EnqueuePrint(KmonEvent&& event);
+    void RecordEvent(KmonEvent&& event, KmonRecordCost* cost = nullptr);
+    bool WriteLogLine(const KmonEvent& event, KmonRecordCost* cost = nullptr);
+    bool EnqueuePrint(KmonEvent&& event);
     bool EnsureLogOpenLocked();
     void CloseLogLocked();
     void RotateLogLocked();
@@ -1647,6 +1648,9 @@ bool KmonImageSchedulingIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonPublicationLoadSelfTest(std::wstring* diagnostics);
 bool KmonPageReportingSelfTest(std::wstring* diagnostics);
+bool KmonRecordEventSelfTest(std::wstring* diagnostics);
+bool KmonCompareEventFormat(const KmonEvent& event, bool currentFirst, uint64_t* referenceUs,
+    uint64_t* currentUs, std::string* line);
 bool KmonLayoutSchedulingIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonDiscoverySchedulingIntegrationSelfTest(std::wstring* diagnostics);

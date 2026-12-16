@@ -22,7 +22,7 @@ WAIT_INTERVALS = ("wait_to_first_pop", "first_pop_to_relief", "wait_to_relief", 
                   "wait_to_resume", "resume_to_push", "outside_drain", "preparing", "recording", "other_drain")
 
 
-def drains(oracle, trial, collection, controlled):
+def drains(oracle, trial, collection, controlled, *, record_fixture=False):
     name = trial["name"]
     summary = trial["drain_summary"]
     batches = trial["drain_batches"]
@@ -34,12 +34,18 @@ def drains(oracle, trial, collection, controlled):
     pops = []
     runs = []
     for i, b in enumerate(batches):
-        final = i == len(batches) - 1
-        # The initial zero-budget probe cannot remove the queued request.
-        # The stop trial has just this probe, the held drain and finalization.
-        shutdown = final or (name == "stop_waiting" and i > 0)
-        budget = (0 if controlled and i == 0 else UNLIMITED if final or
-                  (controlled and i == len(batches) - 2) else 10)
+        if record_fixture:
+            # A single pre-filled FIFO with no worker and no final drain.
+            final = False
+            shutdown = name in ("stop_open", "stop_closed")
+            budget = 10
+        else:
+            final = i == len(batches) - 1
+            # The initial zero-budget probe cannot remove the queued request.
+            # The stop trial has just this probe, the held drain and finalization.
+            shutdown = final or (name == "stop_waiting" and i > 0)
+            budget = (0 if controlled and i == 0 else UNLIMITED if final or
+                      (controlled and i == len(batches) - 2) else 10)
         oracle.check(b["final"] is final and b["shutdown"] is shutdown and unsigned(b["budget_ms"]) == budget,
                      "exact phase and allowance of each consumer call")
         start, ready, end = (unsigned(b[k]) for k in ("drain_start_us", "prepared_us", "drain_end_us"))

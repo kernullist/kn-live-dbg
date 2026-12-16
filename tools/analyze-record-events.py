@@ -1,0 +1,263 @@
+"""Replay private consumer stage clocks, queue outcomes and synthetic JSONL bytes."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+DRAIN = runpy.run_path(str(Path(__file__).with_name("analyze-diagnostic-drain.py")))
+LOAD = DRAIN["LOAD"]
+CHECK = DRAIN["CHECK"]
+unsigned = DRAIN["unsigned"]
+distribution = DRAIN["distribution"]
+STAGES = ("prepare", "state_lock", "state_copy", "watch_lock", "watch_copy", "filter",
+          "ring_lock", "ring_store", "log_probe", "encode", "log_lock", "log_open",
+          "write", "flush", "log_return", "output", "return")
+STATES = ("filtered", "inactive", "closed", "failed", "written")
+FIXTURE = dict(idle=256, logging=256, stop_open=32, stop_closed=32, rotate=8, open_failed=4,
+               write_failed=4, display=16, quiet=16, throttled=16, evict=12, filtered=4)
+LOGGED = ("logging", "stop_open", "rotate")
+
+
+def stages(oracle, row):
+    cost = row["record_cost"]
+    ticks = cost["record_stage_ends_us"]
+    state = cost["log_state"]
+    seq = unsigned(cost["event_sequence"])
+    printed, flushed = cost["print_queued"], cost["flush_succeeded"]
+    oracle.check(state in STATES and isinstance(ticks, dict) and type(printed) is bool and
+                 (type(flushed) is bool if "flush" in ticks else flushed is None),
+                 "record result, print and flush have explicit types")
+    required = set(STAGES[:6]) | {"return"}
+    if state != "filtered":
+        required.update(("ring_lock", "ring_store", "log_return"))
+        if "output" in ticks:
+            required.add("output")
+        if state == "inactive" or "log_probe" in ticks:
+            required.add("log_probe")
+        if state != "inactive":
+            required.add("encode")
+            if state != "failed" or "log_lock" in ticks:
+                required.add("log_lock")
+                if state != "closed":
+                    required.add("log_open")
+                    if state == "written" or "write" in ticks:
+                        required.add("write")
+                    if state == "written" and "flush" in ticks:
+                        required.add("flush")
+    oracle.check((seq == 0) == (state == "filtered") and set(ticks) == required and
+                 (not printed or "output" in ticks), "only reached stages can have samples")
+    last = unsigned(row["record_begin_us"])
+    elapsed = {}
+    for key in STAGES:
+        if key in ticks:
+            end = unsigned(ticks[key])
+            oracle.check(end >= last, "stage endpoints cannot move backwards")
+            elapsed[key] = end - last
+            last = end
+    oracle.check(last == unsigned(row["record_end_us"]), "recording ends at the consumer clock")
+    return elapsed
+
+
+def recording(oracle, trial, fixture):
+    # Periodic status and captured-region records can take intervening
+    # ring slots. Only the private, prefilled queue has contiguous slots.
+    previous = 0
+    for batch in trial["drain_batches"]:
+        for row in batch["removals"]:
+            sequence = unsigned(row["record_cost"]["event_sequence"])
+            if sequence:
+                oracle.check(sequence > previous, "consumer ring sequences increase across batches")
+                previous = sequence
+    results = {}
+    for phase in ("normal", "shutdown"):
+        calls = [b for b in trial["drain_batches"] if b["shutdown"] == (phase == "shutdown")]
+        rows = [r for b in calls for r in b["removals"]]
+        metrics = {k: [] for k in STAGES}
+        counts = dict.fromkeys(STATES, 0)
+        printed = flushed = 0
+        lengths = []
+        for row in rows:
+            costs = stages(oracle, row)
+            cost = row["record_cost"]
+            counts[cost["log_state"]] += 1
+            printed += cost["print_queued"]
+            flushed += cost["flush_succeeded"] is True
+            if fixture:
+                check_fixture_record(oracle, trial["name"], row, costs)
+            else:
+                oracle.check(cost["log_state"] == "inactive" and "output" not in costs,
+                             "worker fixture has neither a log nor live output")
+            for key, value in costs.items():
+                metrics[key].append(value)
+            lengths.append(sum(costs.values()))
+        group = trial["drain_summary"][phase]
+        summary = group["record_cost"]
+        oracle.check(summary["schema"] == "kn.record_cost.v1" and unsigned(summary["invalid_timelines"]) == 0 and
+                     unsigned(group["events_popped"]) == len(rows) and
+                     unsigned(group["record_elapsed_us"]) == sum(lengths) and
+                     unsigned(summary["print_queued"]) == printed and unsigned(summary["flush_succeeded"]) == flushed and
+                     summary["log_states"] == {k: str(n) for k, n in counts.items()},
+                     "all valid calls, log outcomes, prints and flushes reconcile")
+        expected = {k: dict(samples=str(len(v)), elapsed_us=str(sum(v))) for k, v in metrics.items()}
+        oracle.check(summary["record_stages"] == expected, "stage counts and elapsed times by phase")
+        timed = [unsigned(b["drain_end_us"]) - unsigned(b["drain_start_us"])
+                 for b in calls if unsigned(b["budget_ms"]) == 10]
+        results[phase] = dict(log_states=counts, print_queued=printed, flush_succeeded=flushed,
+                              record_stage_metrics={k: distribution(v) for k, v in metrics.items()},
+                              record_time=distribution(lengths), ten_ms_calls=len(timed),
+                              over_ten_ms=sum(t > 10000 for t in timed),
+                              long_records=sum(t > 10000 for t in lengths))
+    return results
+
+
+def check_fixture_record(oracle, name, row, costs):
+    item = row["record_cost"]
+    number = unsigned(row["pop_number"])
+    state = ("filtered" if name == "filtered" else "written" if name in LOGGED else
+             "failed" if name in ("open_failed", "write_failed") else "inactive")
+    oracle.check(item["log_state"] == state and unsigned(item["event_sequence"]) ==
+                 (0 if state == "filtered" else number), "fixture outcome and sequence match FIFO order")
+    oracle.check(("output" in costs) == (name in ("display", "throttled")) and
+                 item["print_queued"] is (name == "display"), "suppression and print attempts are distinct")
+    oracle.check(("log_probe" in costs) == (state == "inactive" or name == "stop_open") and
+                 ("log_open" in costs) == (state in ("written", "failed")) and
+                 ("write" in costs) == (state == "written" or name == "write_failed"),
+                 "shutdown, open failure and write failure have distinct stages")
+    if state == "written":
+        oracle.check(item["flush_succeeded"] is not False and
+                     (item["flush_succeeded"] is True or (number > 1 and name != "rotate")),
+                     "first write to each file attempts and completes a flush")
+
+
+def fixture_bytes(oracle, trial, retained, evicted):
+    name = trial["name"]
+    encoded = trial["first_utf8_hex"]
+    if not retained:
+        oracle.check(encoded == "" and trial["saved_sha256"] is None, "filtered input has no saved bytes")
+        return []
+    first = bytes.fromhex(encoded)
+    event = json.loads(first.decode("utf-8"), object_pairs_hook=LOAD["unique_object"])
+    fields = event.pop("evidence")
+    expected = dict(ts="1970-01-01T00:00:00.000Z", seq=evicted + 1,
+                    kind="coverage.pipeline" if name == "quiet" else "coverage.capture",
+                    pid=7, target_pid=8, image='\uac00\\image".exe', target_image="second\tline",
+                    driver="", task=f"row/{evicted}", summary="owned \U0001f642\r\n")
+    evidence = dict(address_space_legacy_assumed="true", assessment_policy="evidence_v1",
+                    boot_id="owned-recording", compared_bytes="0", compared_ranges="",
+                    coverage_denominator="declared_byte_count", coverage_reason="not_measured",
+                    coverage_status="unknown", dependency_group="unspecified", eprocess="0",
+                    event_category="coverage", failed_bytes="0", failed_ranges="", lost_events="0",
+                    maliciousness="not_established", mapping_generation="0", observation_schema="kmon.observation.v1",
+                    observed_at="116444736000000000", observed_tick_ms="0", ownership="unknown",
+                    payload="x" * 2048 + '{"nested":"value"}', process_create_time="0", ranges_truncated="false",
+                    reference_source="unverified", requested_bytes="0", resume_address="0", session_id="unknown",
+                    skipped_bytes="0", skipped_ranges="", source="fixture", unique_compared_bytes="0",
+                    virtual_address_bits="48")
+    evidence['all"controls'] = "".join(map(chr, range(32)))
+    if name == "quiet":
+        evidence["display_suppressed"] = "true"
+    oracle.check(list(event) == list(expected) and event == expected and
+                 all(type(event[k]) is type(value) for k, value in expected.items()) and
+                 fields == evidence and list(fields) == sorted(evidence),
+                 "expected synthetic fields, evidence, Unicode and all C0 controls")
+    event["evidence"] = fields
+    lines = []
+    for i in range(evicted, evicted + retained):
+        event.update(seq=i + 1, task=f"row/{i}")
+        # The only backspace/form feed escapes in this fixture occur in
+        # the C0 string. The native writer uses six-character escapes.
+        line = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+        line = line.replace(r"\b", r"\u0008").replace(r"\f", r"\u000c")
+        lines.append((line + "\n").encode("utf-8"))
+    oracle.check(lines[0].hex() == encoded and
+                 hashlib.sha256(b"".join(lines)).hexdigest() == trial["saved_sha256"],
+                 "regenerated ordered UTF-8 lines match the reopened ring export")
+    return lines
+
+
+def fixture_trial(oracle, trial):
+    name = trial["name"]
+    count = FIXTURE[name]
+    matched = 0 if name == "filtered" else count
+    evicted = count - 4 if name == "evict" else 0
+    retained = matched - evicted
+    lines = fixture_bytes(oracle, trial, retained, evicted)
+    written = count if name in LOGGED else 0
+    sizes = ([0] + list(map(len, lines)) if name == "rotate" else [sum(map(len, lines))] if written else [])
+    expected = dict(offered=count, matched=matched, evicted=evicted, ring_size=retained, logged=written,
+                    print_count=count if name == "display" else 0, suppressed=count if name == "throttled" else 0,
+                    rotations=written if name == "rotate" else 0, dropped=0, log_bytes=sum(sizes))
+    oracle.check(all(unsigned(trial[k]) == v for k, v in expected.items()) and
+                 trial["file_sizes"] == list(map(str, sizes)) and
+                 trial["event_log_sha256"] == (trial["saved_sha256"] if written else None),
+                 "record, ring, output and file counters match all reopened bytes")
+    cid = trial["drain_summary"]["collection_id"]
+    oracle.check(unsigned(cid) > 0, "fixture collection is identified")
+    runs, pops = DRAIN["drains"](oracle, trial, cid, False, record_fixture=True)
+    oracle.check([p[1] for p in pops] == list(range(count, 0, -1)) and
+                 all(r["reason"] == "budget" for r in runs[:-1]) and
+                 sum(r["count"] for r in runs[:-1]) < count, "fixed queue drains once in full")
+    report = dict(name=name, events_popped=len(pops))
+    for key in ("reference_format_us", "current_format_us"):
+        values = trial[key]
+        oracle.check(isinstance(values, list) and len(values) == retained, "paired samples for each retained row")
+        report[key] = distribution(map(unsigned, values))
+    return report
+
+
+def analyze(data):
+    oracle = CHECK["Oracle"]()
+    fixture = data["schema"] == "kn.record_events_test.v1"
+    if fixture:
+        trials = data["trials"]
+        oracle.check(data["driver_loaded"] is False and data["passed"] is True and
+                     data["clock_domain"] == "collector_steady_us" and isinstance(trials, list) and
+                     [t["name"] for t in trials] == list(FIXTURE), "complete set of ordered synthetic workloads")
+        result = dict(checks=0, all_receipts_present=True, trials=[fixture_trial(oracle, t) for t in trials])
+        oracle.check(trials[0]["saved_sha256"] == trials[1]["saved_sha256"] and
+                     trials[2]["saved_sha256"] == trials[3]["saved_sha256"],
+                     "same retained bytes with logging enabled and disabled")
+    else:
+        result = DRAIN["analyze"](data)
+        trials = data["runs" if data["schema"] == "kn.publication_load_test.v1" else "trials"]
+    oracle.check(len(trials) == len(result["trials"]), "every workload contributes one report")
+    for trial, out in zip(trials, result["trials"]):
+        out.update(recording(oracle, trial, fixture))
+    result.update(schema="kn.record_events_analysis.v1", checks=result["checks"] + oracle.checks)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--input", type=Path, help="private UTF-8 JSON from record-events, page-reporting or publication-load")
+    source.add_argument("--exe", type=Path, help="run an owned KnLiveDbg executable")
+    parser.add_argument("--require-complete", action="store_true",
+                        help="exit 3 if any raw page receipts are missing")
+    args = parser.parse_args()
+    binary = None
+    if args.exe:
+        exe = args.exe.resolve(strict=True)
+        binary = hashlib.sha256(exe.read_bytes()).hexdigest()
+        raw = subprocess.check_output([str(exe), "--self-test", "record-events"], timeout=300)
+        if hashlib.sha256(exe.read_bytes()).hexdigest() != binary:
+            raise ValueError("executable changed during the run")
+    else:
+        raw = args.input.read_bytes()
+    result = analyze(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=LOAD["unique_object"]))
+    result.update(receipt_sha256=hashlib.sha256(raw).hexdigest(), binary_sha256=binary)
+    print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
+    return 3 if args.require_complete and not result["all_receipts_present"] else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (AssertionError, IndexError, KeyError, TypeError, ValueError, AttributeError, OSError,
+            RecursionError, subprocess.SubprocessError) as error:
+        reason = str(error) if isinstance(error, AssertionError) else type(error).__name__
+        print(f"record event analysis failed ({reason})", file=sys.stderr)
+        sys.exit(1)

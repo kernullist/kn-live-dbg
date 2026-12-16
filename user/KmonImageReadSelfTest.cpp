@@ -2051,11 +2051,227 @@ static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const 
             firstItem = false;
             out += L"{\"pop_number\":" + number(item.Ordinal) + L",\"depth_before_pop\":" + number(item.Before) +
                 L",\"removed_us\":" + number(item.Removed) + L",\"record_begin_us\":" + number(item.Begin) +
-                L",\"record_end_us\":" + number(item.End) + L"}";
+                L",\"record_end_us\":" + number(item.End) + L",\"record_cost\":" + item.Cost.Json() + L"}";
         }
         out += L"]}";
     }
     return out + L"]";
+}
+
+// Exercise the real consumer with one producer, known byte content and no
+// collector workers. Only test-owned files can be opened or rotated.
+bool KmonRecordEventSelfTest(std::wstring* diagnostics)
+{
+    if (!diagnostics) { return false; }
+    diagnostics->clear();
+    wchar_t temp[MAX_PATH]{}, unique[MAX_PATH]{};
+    if (!GetTempPathW(MAX_PATH, temp) || !GetTempFileNameW(temp, L"knr", 0, unique) ||
+        !DeleteFileW(unique) || !CreateDirectoryW(unique, nullptr)) { return false; }
+    const std::filesystem::path root = std::filesystem::absolute(unique);
+    const auto require = [](bool ok, const char* reason) { if (!ok) { throw std::runtime_error(reason); } };
+    const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+    const auto read = [&](const std::filesystem::path& path)
+    {
+        std::ifstream input(path, std::ios::binary);
+        std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        require(input.is_open() && !input.bad(), "reopen-jsonl");
+        return bytes;
+    };
+    const auto digest = [&](const std::string& bytes)
+    {
+        const auto sha = ContentHash::Bytes(std::vector<uint8_t>(bytes.begin(), bytes.end()));
+        require(sha.size() == 64, "jsonl-digest");
+        return mcpjson::Quote(sha);
+    };
+    const auto hex = [](const std::string& bytes)
+    {
+        constexpr wchar_t alphabet[] = L"0123456789abcdef";
+        std::wstring out;
+        for (const unsigned char c : bytes)
+        {
+            out.push_back(alphabet[c >> 4]);
+            out.push_back(alphabet[c & 15]);
+        }
+        return out;
+    };
+
+    bool passed = false;
+    std::wstring results;
+    try
+    {
+        const auto trial = [&](const std::wstring& name, size_t count)
+        {
+            const bool stopped = name == L"stop_open" || name == L"stop_closed";
+            const bool rotate = name == L"rotate", failedOpen = name == L"open_failed";
+            const bool failedWrite = name == L"write_failed", filtered = name == L"filtered";
+            const bool logged = name == L"logging" || name == L"stop_open" || rotate;
+            const bool display = name == L"display" || name == L"quiet" || name == L"throttled";
+            const bool evict = name == L"evict";
+            const auto directory = root / name;
+            require(std::filesystem::create_directory(directory), "fresh-record-directory");
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            run.Options.LogDirectory = directory.wstring();
+            run.Options.ThrottlePerSecond = name == L"throttled" ? 0 : 1024;
+            run.LiveOutput.store(display);
+            run.NextPipelineStatusMs = UINT64_MAX;
+            if (evict) { run.Options.RingCapacity = 4; }
+            if (rotate) { run.LogRotateBytes = 1; run.LogRotateCount = 12; }
+            if (failedOpen || failedWrite)
+            {
+                const auto blocker = directory / L"ordinary-file";
+                std::ofstream(blocker, std::ios::binary) << "owned";
+                require(read(blocker) == "owned", "owned-log-failure-input");
+                if (failedOpen) { run.Options.LogDirectory = blocker.wstring(); }
+                else
+                {
+                    run.LogHandle = CreateFileW(blocker.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    require(run.LogHandle != INVALID_HANDLE_VALUE, "read-only-log-control");
+                }
+            }
+            KmonDiagnosticTrace trace;
+            const auto close = [&]
+            {
+                run.Active.store(false);
+                run.StopRequested.store(true);
+                std::lock_guard<std::mutex> guard(run.LogMutex);
+                run.CloseLogLocked();
+            };
+            try
+            {
+                run.Active.store(logged || failedOpen || failedWrite || stopped);
+                if (name == L"stop_open") { require(run.EnsureLogOpenLocked(), "open-before-stop"); }
+                run.StopRequested.store(stopped);
+                for (size_t i = 0; i < count; ++i)
+                {
+                    KmonEvent event;
+                    event.Timestamp = 116444736000000000ull;
+                    event.Observation.Timestamp = event.Timestamp;
+                    event.Observation.Identity.BootId = L"owned-recording";
+                    event.Observation.Source = L"fixture";
+                    event.ProcessId = 7;
+                    event.TargetProcessId = 8;
+                    event.Kind = filtered ? L"" : name == L"quiet" ? L"coverage.pipeline" : L"coverage.capture";
+                    event.Image = L"\uac00\\image\".exe";
+                    event.TargetImage = L"second\tline";
+                    event.Summary = L"owned \xd83d\xde42\r\n";
+                    event.Task = L"row/" + std::to_wstring(i);
+                    std::wstring controls;
+                    for (wchar_t c = 0; c < 32; ++c) { controls.push_back(c); }
+                    event.Evidence[L"all\"controls"] = std::move(controls);
+                    event.Evidence[L"payload"] = std::wstring(2048, L'x') + L"{\"nested\":\"value\"}";
+                    require(run.PipelineEvents.Push(std::move(event)), "record-admission");
+                }
+                const auto deadline = GetTickCount64() + 90000;
+                while (run.PipelineEvents.Size())
+                {
+                    require(GetTickCount64() < deadline, "record-drain-deadline");
+                    run.DrainPipelineEvents(false, 10, false, &trace);
+                }
+                close();
+            }
+            catch (...) { close(); throw; }
+
+            const size_t kept = filtered ? 0 : count, first = evict ? count - 4 : 0;
+            const size_t written = logged ? count : 0, rotations = rotate ? count : 0;
+            const auto printed = run.DrainPrintQueue(0);
+            require(!run.PipelineEvents.Loss() && run.DiagnosticCursor.Pops == count &&
+                run.EventsWatchMatched.load() == kept && run.EventsKept.load() == kept &&
+                run.EventsDropped.load() == first && run.Ring.size() == kept - first &&
+                run.EventsLogged.load() == written && run.LogRotations.load() == rotations &&
+                run.LogHandle == INVALID_HANDLE_VALUE, "record-counts");
+            require(printed.size() == (name == L"display" ? count : 0) &&
+                run.ThrottleSuppressed.load() == (name == L"throttled" ? count : 0), "record-print");
+            for (const auto& batch : trace)
+            {
+                for (const auto& item : batch.Trace)
+                {
+                    require(item.Cost.Ordered(item.Begin, item.End), "record-timeline");
+                }
+            }
+            std::string expected, firstLine;
+            std::wstring reference, current;
+            for (size_t i = 0; i < run.Ring.size(); ++i)
+            {
+                const auto& event = run.Ring[i];
+                require(event.Sequence == first + i + 1 && event.Task == L"row/" + std::to_wstring(first + i) &&
+                    (printed.empty() || (printed[i].Sequence == event.Sequence && printed[i].Task == event.Task)),
+                    "record-order");
+                std::string line;
+                uint64_t oldUs = 0, newUs = 0;
+                require(KmonCompareEventFormat(event, (i & 1) != 0, &oldUs, &newUs, &line), "record-format");
+                if (!i) { firstLine = line; }
+                else { reference += L","; current += L","; }
+                reference += n(oldUs);
+                current += n(newUs);
+                expected += line;
+            }
+
+            const auto saved = directory / L"saved.jsonl";
+            std::wstring error;
+            require(run.SaveTo(saved.wstring(), &error) && read(saved) == expected, "record-save");
+            size_t fileCount = 0;
+            for (const auto& entry : std::filesystem::directory_iterator(directory))
+            {
+                if (entry.path().filename().wstring().rfind(L"kmon-events.", 0) == 0) { ++fileCount; }
+            }
+            require(fileCount == (logged ? rotations + 1 : 0), "record-log-files");
+            std::string onDisk;
+            std::wstring fileSizes;
+            for (size_t i = 0; i < fileCount; ++i)
+            {
+                const auto bytes = read(run.BuildLogFilePath(static_cast<int>(i)));
+                if (i) { fileSizes += L","; }
+                fileSizes += n(bytes.size());
+                onDisk += bytes;
+            }
+            require((!logged || onDisk == expected) && run.LogBytesWritten.load() == onDisk.size(),
+                "record-log-bytes");
+            if (failedOpen || failedWrite)
+            {
+                require(read(directory / L"ordinary-file") == "owned", "failed-log-unchanged");
+            }
+
+            const auto summary = run.PublicationTimings.DrainJson(run.EvidenceCollectionEpoch.load());
+            if (!results.empty()) { results += L","; }
+            results += L"{\"name\":" + mcpjson::Quote(name) + L",\"offered\":" + n(count) +
+                L",\"matched\":" + n(run.EventsWatchMatched.load()) + L",\"evicted\":" + n(run.EventsDropped.load()) +
+                L",\"ring_size\":" + n(run.Ring.size()) + L",\"logged\":" + n(run.EventsLogged.load()) +
+                L",\"print_count\":" + n(printed.size()) + L",\"suppressed\":" + n(run.ThrottleSuppressed.load()) +
+                L",\"rotations\":" + n(run.LogRotations.load()) + L",\"dropped\":" + n(run.PipelineEvents.Loss()) +
+                L",\"log_bytes\":" + n(run.LogBytesWritten.load()) + L",\"file_sizes\":[" + fileSizes +
+                L"],\"first_utf8_hex\":" + mcpjson::Quote(hex(firstLine)) +
+                L",\"saved_sha256\":" + (expected.empty() ? L"null" : digest(expected)) +
+                L",\"event_log_sha256\":" + (logged ? digest(onDisk) : L"null") +
+                L",\"reference_format_us\":[" + reference + L"],\"current_format_us\":[" + current + L"]" +
+                DiagnosticTraceJson(trace, summary) + L"}";
+        };
+        trial(L"idle", 256);
+        trial(L"logging", 256);
+        trial(L"stop_open", 32);
+        trial(L"stop_closed", 32);
+        trial(L"rotate", 8);
+        trial(L"open_failed", 4);
+        trial(L"write_failed", 4);
+        trial(L"display", 16);
+        trial(L"quiet", 16);
+        trial(L"throttled", 16);
+        trial(L"evict", 12);
+        trial(L"filtered", 4);
+        passed = true;
+    }
+    catch (const std::exception& error)
+    {
+        std::fprintf(stderr, "[record.events] FAIL %s\n", error.what());
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    passed = passed && !ec && !std::filesystem::exists(root);
+    *diagnostics = L"{\"schema\":\"kn.record_events_test.v1\",\"clock_domain\":\"collector_steady_us\","
+        L"\"driver_loaded\":false,\"passed\":" + std::wstring(passed ? L"true" : L"false") +
+        L",\"trials\":[" + results + L"]}";
+    return passed;
 }
 
 // A separate, explicitly selected workload. It drives the ordinary capture

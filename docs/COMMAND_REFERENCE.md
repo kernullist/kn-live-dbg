@@ -1849,6 +1849,49 @@ Read `drain_metrics` for elapsed time per consumer call and
 zero samples and null exact percentiles. The [measurement boundaries](ARCHITECTURE.md#diagnostic-event-consumption)
 explain the gap between calls and how a refill changes the relief time.
 
+### Measure event recording
+
+Run these current-main self-tests from the repository root with an x64
+Release executable. They need no driver. Keep the raw files, timing
+reports, hashes and encoded test rows private.
+
+```powershell
+$dir = Join-Path $env:TEMP ("kn-record-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $dir | Out-Null
+foreach ($case in 'record-events','page-reporting','publication-load') {
+    $file = Join-Path $dir "$case.json"
+    & .\x64\Release\KnLiveDbg.exe --self-test $case | Set-Content -LiteralPath $file -Encoding utf8
+    if ($LASTEXITCODE -ne 0) { throw "$case failed" }
+    python tools/analyze-record-events.py --input $file
+    if ($LASTEXITCODE -ne 0) { throw "event analysis failed" }
+}
+python tools/test-record-events.py --input "$dir/record-events.json" --input "$dir/page-reporting.json" --input "$dir/publication-load.json"
+if ($LASTEXITCODE -ne 0) { throw "event controls failed" }
+```
+
+`record-events` uses one prefilled queue per trial without collector
+workers. The test compares the previous and current encoders on each
+retained event, alternating which one runs first. It closes and reopens
+the log files and compares them with the ordered ring export. Additional
+trials exercise shutdown, rotation, open and write failures, display
+suppression, throttling, eviction and filtering. The analyzer regenerates
+the lines from the first synthetic row and checks hashes and file sizes.
+
+`page-reporting` and `publication-load` exercise the workers. Their reports
+also retain the [drain checks](#replay-diagnostic-drains). Read
+`record_stage_metrics` separately for normal and shutdown work. Each
+distribution gives sample count, total, maximum and nearest-rank
+percentiles in microseconds. Missing intervals have zero samples and
+null percentiles. See [recording boundaries](ARCHITECTURE.md#recording-a-diagnostic-event).
+
+`--exe` runs just `record-events` and hashes the executable. Both input
+modes hash the raw recording. A successful analysis exits 0. Adding
+`--require-complete` returns 3 with the report if page receipts are
+missing, including the deliberate stop case. Inconsistent data and
+older recordings without stage clocks exit 1 without a report. The
+earlier drain analyzer remains available for recordings with drain
+batches alone.
+
 ### Archive and restore case inventories
 
 Use [archive-case-inventory.py](../tools/archive-case-inventory.py) on

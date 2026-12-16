@@ -1,6 +1,7 @@
 #pragma once
 
 #include "KmonCaptureScheduling.h"
+#include "KmonRecordCost.h"
 #include "ObservationPublicationClock.h"
 #include <optional>
 #include <vector>
@@ -77,6 +78,7 @@ struct KmonDiagnosticRemoval
 {
     uint64_t Ordinal = 0, Removed = 0, Begin = 0, End = 0;
     size_t Before = 0;
+    KmonRecordCost Cost;
 };
 
 struct KmonDiagnosticBatch
@@ -88,6 +90,7 @@ struct KmonDiagnosticBatch
     bool Shutdown = false, Final = false, Invalid = false;
     std::optional<uint64_t> FirstPop, LastEnd, CheckedMs;
     std::vector<KmonDiagnosticRemoval> Trace;
+    KmonRecordTotals Records;
 
     void Add(const KmonDiagnosticRemoval& item, bool trace)
     {
@@ -98,6 +101,7 @@ struct KmonDiagnosticBatch
         ++Count;
         CrossingCount += item.Before == KmonDiagnosticThrottle;
         if (item.Begin <= item.End) { RecordUs += item.End - item.Begin; }
+        Records.Add(item.Cost, item.Begin, item.End);
         if (trace) { Trace.push_back(item); }
     }
 
@@ -119,11 +123,13 @@ struct KmonDiagnosticDrainStats
     uint64_t Calls = 0, Events = 0, Crossings = 0, Final = 0, Invalid = 0;
     uint64_t Empty = 0, Budget = 0, Limit = 0, Peak = 0, RecordUs = 0;
     KmonLatencyHistogram Gap, Setup, ToFirstPop, Recording, Duration;
+    KmonRecordTotals Records;
 
     void Record(const KmonDiagnosticBatch& b, std::optional<uint64_t> previous)
     {
         ++Calls;
         Events += b.Count;
+        Records.Merge(b.Records);
         Peak = (std::max)(Peak, b.Count);
         Crossings += b.CrossingCount;
         Final += b.Final;
@@ -150,6 +156,6 @@ struct KmonDiagnosticDrainStats
             L",\"peak_batch\":" + n(Peak) + L",\"record_elapsed_us\":" + n(RecordUs) +
             L",\"between_drains\":" + h(Gap) + L",\"drain_setup\":" + h(Setup) +
             L",\"to_first_pop\":" + h(ToFirstPop) + L",\"record_calls\":" + h(Recording) +
-            L",\"drain_elapsed\":" + h(Duration) + L"}";
+            L",\"drain_elapsed\":" + h(Duration) + L",\"record_cost\":" + Records.Json() + L"}";
     }
 };

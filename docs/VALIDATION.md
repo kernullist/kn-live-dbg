@@ -14025,6 +14025,145 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Event recording on 2026-12-16
+
+The [recording tests](COMMAND_REFERENCE.md#measure-event-recording)
+ran on one AMD64 Windows build 28000 host. Each of eight rounds ran
+`record-events` on the new x64 Release executable, then paired the two
+builds for `page-reporting` and `publication-load`. The earlier build
+(SHA-256 prefix `cdfde7a7f346`) ran first in odd rounds and the current
+one (`cbf3dae3e10b`) first in even rounds. No driver was loaded.
+All 40 raw recordings were replayed against their hashes and checked
+against the saved analysis. Percentiles use pooled nearest ranks.
+
+**Byte compatibility.** Each round offered 656 synthetic rows in twelve
+trials. All 644 retained rows were formatted twice after capture. The
+stream reference ran first on alternating rows. Both paths include the
+UTF-8 conversion. Each pair had to match byte for byte, including all
+32 C0 controls, a supplementary character, Korean text, quotes,
+backslashes, an embedded JSON string and the final LF.
+
+| Encoder run first | Rows | Reference median (µs) | Current median (µs) | Reference P99 (µs) | Current P99 (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reference | 2,576 | 21 | 6 | 106 | 46 |
+| Current | 2,576 | 19 | 8 | 111 | 45 |
+| Both orders pooled | 5,152 | 19 | 7 | 108 | 45 |
+
+All 5,152 pairs matched. Current encoding took less time on 5,074 rows,
+equal time on one and more time on 77. The totals were 142,200 µs for
+the reference and 45,002 µs for the current encoder. These comparisons
+exclude file operations.
+
+**Logging.** The two 256-row trials used identical inputs. Each
+active log contained 852,006 bytes. The two shutdown trials preserved
+the same 32 rows in their rings. With a file already open the final
+write count was 32 and the length was 106,445 bytes. With the handle
+closed the collector created no file. Every rotation trial produced
+one initially empty file followed by eight single-row files containing
+26,600 bytes in total. The test compared every reopened file in order
+with the corresponding ring export. The independent reader reconstructed
+the UTF-8 rows and checked file lengths and digests.
+
+| Trial | Calls to `RecordEvent` | Median (µs) | P99 (µs) | Max (µs) | Over 10 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| No open file, inactive | 2,048 | 8 | 103 | 880 | 0 |
+| Active log | 2,048 | 454 | 8,547 | 43,773 | 16 |
+| Stop with open file | 256 | 474 | 10,813 | 18,452 | 3 |
+| Stop without open file | 256 | 9 | 70 | 188 | 0 |
+| Rotate every row | 64 | 3,670 | 39,269 | 39,269 | 12 |
+
+The active log spent 1,407,970 of 1,552,048 µs (90.7%) in the write
+interval. Encoding took 31,162 µs and ten scheduled flushes took
+15,154 µs. The write was the longest stage in 13 of 16 calls above
+10 ms. The inactive trial recorded 2,048 probes and no encoding samples.
+The inactive trial ran before the active one in each round. Neither
+trial measures a live collector with concurrent log writers.
+
+Each round also exercised four opens under a regular file and four
+writes through a read-only handle. Neither recorded a success or changed
+the blocker. Of three 16-row trials, one queued all prints, one suppressed
+output by policy and one hit the rate limit every time. A four-entry
+ring kept sequences 9–12 of twelve. Four filtered events reached no
+ring. No fixed input was lost at queue admission. Close and readback
+establish visible contents on this host. They do not test a power loss.
+
+**Worker trials.** Both builds had the same number of removals in each
+workload. These tests use an inactive collector log. The current build
+skips encoding there and includes the additional stage clocks. The table
+covers all recording calls including shutdown. The last column counts
+pairs in which the current total was lower.
+
+| Workload | Events | Earlier total (ms) | Current total (ms) | Earlier P99 (µs) | Current P99 (µs) | Lower total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Consume throughout | 4,360 | 2,867.9 | 1,062.5 | 5,542 | 1,909 | 7/8 |
+| Resume at pressure | 4,360 | 1,558.2 | 912.4 | 3,642 | 144 | 5/8 |
+| Stop at pressure | 4,096 | 234.1 | 59.5 | 163 | 87 | 8/8 |
+| Pages only | 16,392 | 13,842.9 | 4,605.5 | 3,831 | 1,116 | 8/8 |
+| Mixed | 16,552 | 10,842.1 | 3,856.6 | 6,914 | 753 | 7/8 |
+| Retained at capacity | 8,192 | 2,364.6 | 1,840.7 | 2,211 | 1,613 | 7/8 |
+| Stop during retained page | 64 | 3.6 | 2.6 | 320 | 1,400 | 7/8 |
+
+Each stop-at-pressure run on both builds reopened 272 files and
+retained 256 capture events and 255 timing receipts. The 33 dropped
+notifications included 17 missing timing receipts. Those runs remain
+partial. Both the pages-only and mixed trials had zero diagnostic
+drops and zero missing receipts.
+
+**Budget checks.** These rows include only drains with a 10 ms
+allowance. The consumer checks the millisecond clock before each pop.
+An elapsed interval above 10,000 µs can differ from a budget exit.
+Individual recording calls can overrun the allowance.
+
+| Workload | Build | Budget exits | Drains over 10 ms / calls | Recordings over 10 ms / events | Longest recording (µs) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Pages only | Earlier | 205 | 159 / 279 | 102 / 14,845 | 608,558 |
+| Pages only | Current | 115 | 67 / 310 | 28 / 15,698 | 587,703 |
+| Mixed | Earlier | 304 | 225 / 400 | 124 / 15,140 | 653,990 |
+| Mixed | Current | 94 | 56 / 257 | 35 / 15,345 | 526,715 |
+
+The largest interval in the 28 long pages-only calls was ring storage
+17 times, preparation nine times and copying the watch lists twice.
+In the 35 long mixed calls the counts were 20, 14 and one respectively.
+These [elapsed intervals](ARCHITECTURE.md#recording-a-diagnostic-event)
+can include time off CPU.
+
+**Page writer waits.** Less time in `RecordEvent` did not consistently
+reduce the time writers waited for queue space. Resolved waits in the
+pages-only workload went from 33 totaling 1,880.5 ms to 14 totaling
+840.7 ms. In the mixed workload they went from 16 totaling 1,088.0 ms
+to 19 totaling 2,120.9 ms. Only three of eight mixed pairs had a lower
+wait total. The part outside a measured drain grew from 689.6 to
+1,492.7 ms. The part overlapping event recording fell from 334.4 to
+277.3 ms. The rest overlapped setup and other work inside drains.
+
+Across the mixed trials, the sum of intervals from the start of the
+first drain to the end of the last grew from 34.865 to 36.709 seconds.
+Those intervals exclude work before and after the drains. The
+measurement does not demonstrate an end-to-end speedup.
+
+**Checks.** The [reader](../tools/analyze-record-events.py) rejected
+duplicate ring sequences across worker events, invented print attempts
+with matching totals, and substituted evidence with recalculated hashes.
+The preceding build's page data still replayed as drains and was rejected
+as stage data. On three separate CLI recordings, [controls](../tools/test-record-events.py)
+passed 1,030 checks plus 133,995 replay assertions. The replay count
+depends on batch boundaries. Drain controls passed 12,706 checks. The
+direct executable mode checked its binary hash. An extra argument to
+`--self-test record-events` returned usage and exit 2.
+
+The Release core build passed 583 publication checks with warnings
+treated as errors. Publication (6,316), capture (23), image (968),
+reference (13,039), commands (3,111), analysis (6,742), page reporting
+(1,331), publication load (327) and public content (148) checks passed.
+The product build retained the preceding warnings, with 20 C4744,
+11 C4244, two C4456 and two C4457 diagnostics. The content guard
+also rejected 15 private documents and fragments from these runs.
+
+These measurements include scheduling delays and collection overhead.
+The two builds differ in more than the formatter. The paired worker
+comparison cannot isolate a single cause or predict latency on a
+different host, with production logging, or under sustained overload.
+
 ## Diagnostic event consumption on 2026-12-16
 
 Eight consecutive pairs of [page-reporting and publication-load](COMMAND_REFERENCE.md#replay-diagnostic-drains)

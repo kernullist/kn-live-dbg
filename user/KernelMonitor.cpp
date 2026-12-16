@@ -6648,7 +6648,8 @@ namespace
         }
     }
 
-    std::wstring FormatKmonJsonLine(const KmonEvent& event)
+    // Frozen stream reference for the owned byte-compatibility check.
+    std::wstring KmonReferenceJsonLine(const KmonEvent& event)
     {
         std::wstringstream line;
         line << L"{\"ts\":\"" << JsonEscape(TimestampUtcString(event.Timestamp)) << L"\""
@@ -6679,6 +6680,72 @@ namespace
         }
         line << L"}\n";
         return line.str();
+    }
+
+    // Append escaped runs straight into the final JSONL buffer. This keeps
+    // the original escaping, member order, numeric representation and LF.
+    void AppendLogString(std::wstring& line, const std::wstring& value)
+    {
+        line.push_back(L'"');
+        size_t first = 0;
+        for (size_t i = 0; i < value.size(); ++i)
+        {
+            const wchar_t c = value[i];
+            if (c >= 0x20 && c != L'"' && c != L'\\') { continue; }
+            line.append(value, first, i - first);
+            switch (c)
+            {
+            case L'"': line += L"\\\""; break;
+            case L'\\': line += L"\\\\"; break;
+            case L'\n': line += L"\\n"; break;
+            case L'\r': line += L"\\r"; break;
+            case L'\t': line += L"\\t"; break;
+            default:
+                constexpr wchar_t hex[] = L"0123456789abcdef";
+                line += L"\\u00";
+                line.push_back(hex[c >> 4]);
+                line.push_back(hex[c & 15]);
+                break;
+            }
+            first = i + 1;
+        }
+        line.append(value, first, std::wstring::npos);
+        line.push_back(L'"');
+    }
+
+    std::wstring FormatKmonJsonLine(const KmonEvent& event)
+    {
+        std::wstring line;
+        size_t estimate = 256 + event.Image.size() + event.TargetImage.size() + event.Summary.size();
+        for (const auto& item : event.Evidence) { estimate += item.first.size() + item.second.size() + 6; }
+        line.reserve(estimate);
+        line += L"{\"ts\":";
+        AppendLogString(line, TimestampUtcString(event.Timestamp));
+        line += L",\"seq\":"; line += std::to_wstring(event.Sequence);
+        line += L",\"kind\":"; AppendLogString(line, event.Kind);
+        line += L",\"pid\":"; line += std::to_wstring(event.ProcessId);
+        line += L",\"target_pid\":"; line += std::to_wstring(event.TargetProcessId);
+        line += L",\"image\":"; AppendLogString(line, event.Image);
+        line += L",\"target_image\":"; AppendLogString(line, event.TargetImage);
+        line += L",\"driver\":"; AppendLogString(line, event.Driver);
+        line += L",\"task\":"; AppendLogString(line, event.Task);
+        line += L",\"summary\":"; AppendLogString(line, event.Summary);
+        if (!event.Evidence.empty())
+        {
+            line += L",\"evidence\":{";
+            bool first = true;
+            for (const auto& item : event.Evidence)
+            {
+                if (!first) { line.push_back(L','); }
+                first = false;
+                AppendLogString(line, item.first);
+                line.push_back(L':');
+                AppendLogString(line, item.second);
+            }
+            line.push_back(L'}');
+        }
+        line += L"}\n";
+        return line;
     }
 
     typedef LONG NTSTATUS;
@@ -21318,7 +21385,25 @@ bool KernelMonitor::ResolveKernelImageName(uint32_t pid, std::wstring* name)
     return ok;
 }
 
-void KernelMonitor::RecordEvent(KmonEvent&& event)
+// Used only by --self-test record-events. Both serializers consume the
+// same retained event. Compare actual UTF-8 bytes before recording costs.
+bool KmonCompareEventFormat(const KmonEvent& event, bool currentFirst, uint64_t* referenceUs,
+    uint64_t* currentUs, std::string* line)
+{
+    std::string original;
+    const auto measure = [&](auto formatter, uint64_t* elapsed, std::string* output)
+    {
+        const auto begin = ObservationPublicationNowUs();
+        *output = WideToUtf8(formatter(event));
+        *elapsed = ObservationPublicationNowUs() - begin;
+    };
+    if (currentFirst) { measure(FormatKmonJsonLine, currentUs, line); }
+    measure(KmonReferenceJsonLine, referenceUs, &original);
+    if (!currentFirst) { measure(FormatKmonJsonLine, currentUs, line); }
+    return !original.empty() && original == *line;
+}
+
+void KernelMonitor::RecordEvent(KmonEvent&& event, KmonRecordCost* cost)
 {
     if (event.Timestamp == 0)
     {
@@ -21359,20 +21444,28 @@ void KernelMonitor::RecordEvent(KmonEvent&& event)
     }
     NoteWatchTiWriteIfNeeded(event);
 
+    using Cost = KmonRecordCost;
+    if (cost) { cost->Mark(Cost::Prepare); }
     KmonOptions options;
     {
         std::lock_guard<std::mutex> lock(StateMutex);
-        options = Options;
+        if (cost) { cost->Mark(Cost::StateLock); }
+        // This path needs only the capacity and the live watch sets.
+        options.RingCapacity = Options.RingCapacity;
+        if (cost) { cost->Mark(Cost::StateCopy); }
         {
             std::lock_guard<std::mutex> watchLock(WatchMutex);
+            if (cost) { cost->Mark(Cost::WatchLock); }
             options.WatchPids.assign(WatchPids.begin(), WatchPids.end());
             options.WatchNames = WatchNamesLower;
             options.WatchDrivers = WatchDriversLower;
         }
     }
 
+    if (cost) { cost->Mark(Cost::WatchCopy); }
     if (!KmonWatchMatches(event, options))
     {
+        if (cost) { cost->Mark(Cost::Filter); }
         return;
     }
 
@@ -21389,8 +21482,10 @@ void KernelMonitor::RecordEvent(KmonEvent&& event)
         }
     }
 
+    if (cost) { cost->Mark(Cost::Filter); }
     {
         std::lock_guard<std::mutex> ringLock(RingMutex);
+        if (cost) { cost->Mark(Cost::RingLock); }
         if (event.Sequence == 0)
         {
             event.Sequence = NextSequence++;
@@ -21408,79 +21503,90 @@ void KernelMonitor::RecordEvent(KmonEvent&& event)
         EventsKept.fetch_add(1);
     }
 
-    WriteLogLine(event);
+    if (cost)
+    {
+        cost->Sequence = event.Sequence;
+        cost->Mark(Cost::RingStore);
+    }
+    WriteLogLine(event, cost);
+    if (cost) { cost->Mark(Cost::LogReturn); }
 
     if (LiveOutput.load() && !quietOverlay && !quietFile && !quietCoverage)
     {
-        EnqueuePrint(std::move(event));
+        const bool queued = EnqueuePrint(std::move(event));
+        if (cost)
+        {
+            cost->Printed = queued;
+            cost->Mark(Cost::Output);
+        }
     }
 }
 
-bool KernelMonitor::WriteLogLine(const KmonEvent& event)
+bool KernelMonitor::WriteLogLine(const KmonEvent& event, KmonRecordCost* cost)
 {
-    bool ok = false;
+    using Cost = KmonRecordCost;
+    if (cost) { cost->Outcome = Cost::Failed; }
 
-    do
+    // A stopped collector may still have a valid log for its final drain.
+    // Only skip encoding after observing both conditions under the log lock.
+    if (!Active.load() || StopRequested.load())
     {
-        std::string utf8 = WideToUtf8(FormatKmonJsonLine(event));
-        if (utf8.empty())
+        bool unavailable;
         {
-            break;
+            std::lock_guard<std::mutex> lock(LogMutex);
+            unavailable = LogHandle == INVALID_HANDLE_VALUE && (!Active.load() || StopRequested.load());
         }
-        std::lock_guard<std::mutex> logLock(LogMutex);
-        if (LogHandle == INVALID_HANDLE_VALUE &&
-            (!Active.load() || StopRequested.load()))
+        if (cost) { cost->Mark(Cost::Probe); }
+        if (unavailable)
         {
-            break;
+            if (cost) { cost->Outcome = Cost::Inactive; }
+            return false;
         }
-        if (!EnsureLogOpenLocked())
-        {
-            break;
-        }
-        if (LogCurrentBytes + utf8.size() >= LogRotateBytes)
-        {
-            RotateLogLocked();
-            if (!EnsureLogOpenLocked())
-            {
-                break;
-            }
-        }
+    }
 
-        if (utf8.size() > (std::numeric_limits<DWORD>::max)())
-        {
-            break;
-        }
-        DWORD written = 0;
-        if (!WriteFile(
-                LogHandle,
-                utf8.data(),
-                static_cast<DWORD>(utf8.size()),
-                &written,
-                nullptr) ||
-            written != utf8.size())
-        {
-            break;
-        }
-        LogCurrentBytes += written;
-        LogBytesWritten.fetch_add(written);
-        EventsLogged.fetch_add(1);
+    const auto utf8 = WideToUtf8(FormatKmonJsonLine(event));
+    if (cost) { cost->Mark(Cost::Encode); }
+    if (utf8.empty()) { return false; }
 
-        const uint64_t nowMs = GetTickCount64();
-        if (LogLastFlushTickMs == 0 ||
-            nowMs - LogLastFlushTickMs >= kLogFlushIntervalMs)
-        {
-            if (FlushFileBuffers(LogHandle))
-            {
-                LogLastFlushTickMs = nowMs;
-            }
-        }
-        ok = true;
-    } while (false);
+    std::lock_guard<std::mutex> logLock(LogMutex);
+    if (cost) { cost->Mark(Cost::LogLock); }
+    if (LogHandle == INVALID_HANDLE_VALUE && (!Active.load() || StopRequested.load()))
+    {
+        if (cost) { cost->Outcome = Cost::Closed; }
+        return false;
+    }
+    bool opened = EnsureLogOpenLocked();
+    if (opened && LogCurrentBytes + utf8.size() >= LogRotateBytes)
+    {
+        RotateLogLocked();
+        opened = EnsureLogOpenLocked();
+    }
+    if (cost) { cost->Mark(Cost::Open); }
+    if (!opened || utf8.size() > (std::numeric_limits<DWORD>::max)()) { return false; }
 
-    return ok;
+    DWORD written = 0;
+    const BOOL success = WriteFile(LogHandle, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
+    if (cost) { cost->Mark(Cost::Write); }
+    if (!success || written != utf8.size()) { return false; }
+    LogCurrentBytes += written;
+    LogBytesWritten.fetch_add(written);
+    EventsLogged.fetch_add(1);
+    if (cost) { cost->Outcome = Cost::Written; }
+
+    const uint64_t nowMs = GetTickCount64();
+    if (LogLastFlushTickMs == 0 || nowMs - LogLastFlushTickMs >= kLogFlushIntervalMs)
+    {
+        const bool flushed = FlushFileBuffers(LogHandle) != FALSE;
+        if (cost)
+        {
+            cost->FlushOk = flushed;
+            cost->Mark(Cost::Flush);
+        }
+        if (flushed) { LogLastFlushTickMs = nowMs; }
+    }
+    return true;
 }
-
-void KernelMonitor::EnqueuePrint(KmonEvent&& event)
+bool KernelMonitor::EnqueuePrint(KmonEvent&& event)
 {
     const uint32_t throttle = Options.ThrottlePerSecond;
     const uint64_t nowMs = GetTickCount64();
@@ -21494,7 +21600,7 @@ void KernelMonitor::EnqueuePrint(KmonEvent&& event)
     if (inWindow > throttle)
     {
         ThrottleSuppressed.fetch_add(1);
-        return;
+        return false;
     }
 
     std::lock_guard<std::mutex> printLock(PrintMutex);
@@ -21504,6 +21610,7 @@ void KernelMonitor::EnqueuePrint(KmonEvent&& event)
         ThrottleSuppressed.fetch_add(1);
     }
     PrintQueue.push_back(std::move(event));
+    return true;
 }
 
 std::vector<KmonEvent> KernelMonitor::DrainPrintQueue(size_t maxCount)

@@ -2342,8 +2342,9 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
             break;
         }
         removal.Begin = ObservationPublicationNowUs();
-        RecordEvent(std::move(pending));
+        RecordEvent(std::move(pending), &removal.Cost);
         removal.End = ObservationPublicationNowUs();
+        removal.Cost.End[KmonRecordCost::Return] = removal.End;
         batch.Add(removal, trace != nullptr);
     }
     if (batch.Count == KmonDiagnosticCapacity) { batch.Reason = KmonDiagnosticBatch::Exit::Limit; }
