@@ -337,10 +337,24 @@ public:
             L",\"closure_segment_accepted_us\":" + t(image.ClosureAcceptedUs) +
             L",\"writer_end_us\":" + t(State->WriterEndUs) + L"}";
     }
-    void RecordDrain(const KmonDiagnosticBatch& batch)
+    // Copy only fixed-size publication state under the live mutex. Formatting
+    // all six reports from the private copy cannot stall an active writer.
+    std::unique_ptr<const KmonPublicationTimings> StatusSnapshot(KmonDiagnosticTail& tail) const
+    {
+        auto snapshot = std::make_unique<KmonPublicationTimings>();
+        tail.Mark(KmonDiagnosticTail::StatusBuild);
+        {
+            std::lock_guard<std::mutex> lock(Mutex);
+            tail.Mark(KmonDiagnosticTail::SnapshotLock);
+            *snapshot->State = *State;
+        }
+        tail.Mark(KmonDiagnosticTail::SnapshotCopy);
+        return snapshot;
+    }
+    void RecordDrain(const KmonDiagnosticBatch& batch, const KmonDiagnosticTail* tail = nullptr)
     {
         std::lock_guard<std::mutex> lock(Mutex);
-        State->Drains[batch.Shutdown ? 1 : 0].Record(batch, State->PreviousDrain);
+        State->Drains[batch.Shutdown ? 1 : 0].Record(batch, State->PreviousDrain, tail);
         State->PreviousDrain = batch.End;
     }
     std::wstring DrainJson(uint64_t collection) const

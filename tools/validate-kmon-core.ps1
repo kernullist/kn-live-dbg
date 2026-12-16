@@ -83,6 +83,11 @@ if ($LASTEXITCODE -ne 0)
 {
     throw "record event controls failed: $LASTEXITCODE"
 }
+& python (Join-Path $PSScriptRoot 'test-consumer-gaps.py')
+if ($LASTEXITCODE -ne 0)
+{
+    throw "consumer gap controls failed: $LASTEXITCODE"
+}
 & python (Join-Path $PSScriptRoot 'test-analysis-scheduling.py') --core-exe $exe
 if ($LASTEXITCODE -ne 0)
 {

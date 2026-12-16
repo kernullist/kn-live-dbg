@@ -14025,6 +14025,149 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Time between drains on 2026-12-16
+
+One AMD64 Windows build 28000 host ran eight rounds of the
+[consumer tests](COMMAND_REFERENCE.md#replay-time-between-drains).
+Each round ran `record-events` on the current binary, then paired
+`page-reporting` and `publication-load` with the preceding build. The
+earlier x64 Release executable (SHA-256 prefix `cbf3dae3e10b`) ran first
+in odd rounds and the current executable (`40478b3187a4`) first in
+even rounds. Neither loaded a driver. All 40 recordings were checked
+against their hashes and replayed. A second calculation intersected
+each wait with every caller interval individually and reproduced the
+reported overlap distributions.
+
+**Mixed workload.** Of 1,029,016 µs spent waiting outside the measured
+event loops on the current build, 800,939 µs (77.8%) overlapped
+synchronous image scans and 227,833 µs (22.1%) overlapped the test
+caller's sleep. No resolved writer wait overlapped a status report.
+Image scans overlapped a wait in seven of eight mixed trials.
+This is a new sample. The [earlier 1.49 seconds](#event-recording-on-2026-12-16)
+cannot be assigned retrospectively without the caller clocks.
+
+**Consumer gaps.** The elapsed gap starts at the end of an event loop
+and ends at the start of the next one, including setup of its private
+trace. There is no gap before the first or after the last loop.
+Percentiles in this section use pooled nearest ranks unless indicated.
+
+| Trial | Earlier gaps | Current gaps | Earlier P99 (µs) | Current P99 (µs) | Current maximum (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Consume throughout | 209 | 214 | 249,185 | 160,692 | 221,702 |
+| Resume at pressure | 74 | 60 | 1,178,081 | 819,407 | 819,407 |
+| Stop at pressure | 16 | 16 | 953,792 | 1,537,008 | 1,537,008 |
+| Pages only | 294 | 269 | 688,816 | 515,583 | 618,574 |
+| Mixed | 255 | 278 | 753,923 | 913,289 | 1,685,146 |
+| Retained at capacity | 170 | 180 | 233,859 | 244,282 | 386,739 |
+| Stop during retained page | 0 | 0 | — | — | — |
+
+The last trial makes only a final call. Across the mixed trials the
+gap total changed from 26.815 to 27.007 seconds. The current total was
+lower in three pairs. Among calls with a 10 ms budget the number above
+10,000 µs went from 75/255 to 51/278 for mixed loads and from 77/294
+to 91/269 for pages only.
+
+**Wait overlap.** Resolved waits begin when the page writer observes
+a full or throttled queue and end when it sees space. Each sum covers
+only the portion inside those wait windows. The number and location of
+waits can change between runs.
+
+| Workload | Build | Resolved waits | Total (µs) | Outside loops (µs) |
+| --- | --- | ---: | ---: | ---: |
+| Pages only | Earlier | 15 | 882,170 | 346,251 |
+| Pages only | Current | 17 | 783,208 | 342,752 |
+| Mixed | Earlier | 13 | 1,132,582 | 648,345 |
+| Mixed | Current | 10 | 1,077,960 | 1,029,016 |
+
+| Outside a loop on current main | Pages only (µs) | Mixed (µs) |
+| --- | ---: | ---: |
+| Image scan | 0 | 800,939 |
+| Bundle submission | 0 | 62 |
+| Poll | 31 | 12 |
+| Caller sleep | 314,194 | 227,833 |
+| Drain accounting | 27,937 | 17 |
+| Status preparation, snapshot, formatting and recording | 0 | 0 |
+| Next call entry | 382 | 114 |
+| Unassigned caller time | 208 | 39 |
+
+The pages-only caller spent 91.7% of this overlap in sleep. The test
+requests a 1 ms sleep between checks when it does not drain. Across all
+465 pages-only and 1,245 mixed sleeps, including those before the first
+drain, the observed medians were 15,179 and 15,410 µs respectively.
+All 32 image scans took a combined 4,453,091 µs, with a median of
+119,391 µs. The first scan in each mixed trial precedes writer startup.
+
+**Status work.** The seven worker workloads emitted 107 reports,
+including terminal reports. The interval ending at lock acquisition
+totaled 15 µs and the copy and unlock interval totaled 535 µs
+(maximum 23 µs). Formatting the six summaries on the private copy
+took 74,898 µs in total (maximum 32,246 µs). The older build did not
+record these boundaries. The [gap summary](ARCHITECTURE.md#time-between-diagnostic-drains)
+excludes the terminal status from completed gaps. The prefilled
+event trials emitted no status.
+
+**Observation and publication.** The first request starts just before
+the test submits it. The first read starts inside the capture worker.
+The controlled page fixture deliberately finishes acquisition before
+starting the writer. Both live load fixtures fill a 384-page backlog
+before the writer starts. The retained fixtures have no fresh read.
+
+| Current workload | First read median (µs) | First read max (µs) | First close median (µs) | First close max (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| Consume throughout | 7,817 | 13,318 | 34,820 | 54,721 |
+| Resume at pressure | 7,342 | 16,319 | 44,088 | 84,662 |
+| Stop at pressure | 8,130 | 28,850 | 45,001 | 78,645 |
+| Pages only | 5,800 | 31,861 | 49,507 | 136,717 |
+| Mixed | 23,161 | 40,306 | 387,477 | 579,053 |
+
+Each row has eight first observations. The earlier binary lacks the
+request start. For the 8,192 pages in each live load, both versions
+recorded the interval from read completion to file close. Its pooled
+P99 went from 1,984,746 to 2,714,457 µs for pages only and from
+3,607,438 to 4,194,600 µs for mixed loads. The per-run P99 was lower
+in four pages-only pairs and three mixed pairs. The comparison does
+not establish an end-to-end improvement.
+
+**Coverage and checks.** Each build preserved the expected per-trial
+event counts and file order. Every live load reopened its 1,024 pages.
+Each mixed load also reopened four bundles, replayed four manifests and
+checked the recovered journal. The capacity case rejected one extra
+page each time. The deliberate stop at pressure left 272 readable files
+but only 256 capture events and 255 timing receipts in each run. Its
+33 missing notifications and stopped wait remain separate from normal
+measurements.
+
+The [replay controls](../tools/test-consumer-gaps.py) included 256
+discrete schedules and all seven caller paths at equal clock ticks.
+One counterexample originally passed with a fabricated final sequence.
+The reader now counts each scan's direct region and coverage records,
+every queued event, final image progress and each scheduled status.
+It rejected the altered terminal sequence in all seven worker trials
+and rejected a scan assigned to the wrong gap. Old data still passed
+the event analyzer but could not supply gap clocks.
+
+On three separate native recordings the gap suite passed 11,197 controls
+and 150,861 replay assertions. Counts vary with the number of batches
+and polls. Event controls passed 1,030 checks plus 134,189 replay
+assertions. Drain controls passed 12,706. The direct executable mode
+verified the binary hash. Public content tests passed 148 cases and
+the guard rejected 21 private recordings, reports and fragments.
+
+The x64 Release core build passed 589 publication checks with warnings
+treated as errors. A copy taken at 100 receipts retained the same six
+reports after 200 receipts and a reset. The concurrent reader observed
+an intermediate state. Other checks passed for publication (6,316),
+capture (23), image (968), reference (13,039), commands (3,111),
+analysis (6,742), page reporting (1,331) and publication load (327).
+The product build retained 20 C4744, 11 C4244, two C4456 and two C4457
+warnings, matching the preceding build.
+
+The caller clocks describe these test loops. A live worker can run
+other stages and does not retain a per-action trace. Off-CPU time,
+storage delays and instrumentation can change the measurements.
+They establish neither a hard deadline nor a causal estimate of the
+effect of moving JSON formatting outside the live timing mutex.
+
 ## Event recording on 2026-12-16
 
 The [recording tests](COMMAND_REFERENCE.md#measure-event-recording)

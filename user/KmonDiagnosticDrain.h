@@ -81,8 +81,98 @@ struct KmonDiagnosticRemoval
     KmonRecordCost Cost;
 };
 
+// A status record cannot describe the time spent writing itself. Carry
+// these endpoints forward to the next consumer call on the same thread.
+struct KmonDiagnosticTail
+{
+    enum Stage : size_t
+    {
+        Accounting, StatusBuild, SnapshotLock, SnapshotCopy, StatusJson, StatusFinish,
+        StatusRecord, Caller, Entry, Stages
+    };
+    inline static constexpr const wchar_t* Names[Stages] = {
+        L"drain_accounting", L"status_build", L"snapshot_lock", L"snapshot_copy",
+        L"status_json", L"status_finish", L"status_record", L"caller", L"entry"
+    };
+    std::array<std::optional<uint64_t>, Caller> End{};
+    uint64_t Begin = 0, CheckedMs = 0, DueMs = 0;
+    bool Final = false;
+
+    bool Emits() const noexcept { return Final || CheckedMs >= DueMs; }
+    void Mark(Stage s) noexcept { End[s] = ObservationPublicationNowUs(); }
+
+    bool Ordered(uint64_t begin, uint64_t limit) const noexcept
+    {
+        if (Begin != begin) { return false; }
+        for (size_t i = 0; i < Caller; ++i)
+        {
+            if (End[i].has_value() != (i == Accounting || Emits())) { return false; }
+            if (!End[i]) { continue; }
+            if (*End[i] < begin || *End[i] > limit) { return false; }
+            begin = *End[i];
+        }
+        return true;
+    }
+
+    std::wstring Json(uint64_t entry) const
+    {
+        const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+        std::wstring result = L"{\"consumer_entry_us\":" + n(entry) + L",\"status_checked_ms\":" + n(CheckedMs) +
+            L",\"status_due_ms\":" + n(DueMs) + L",\"post_drain_ends_us\":{";
+        for (size_t i = 0; i < Caller; ++i)
+        {
+            if (!End[i]) { continue; }
+            if (i) { result += L","; }
+            result += mcpjson::Quote(Names[i]) + L":" + n(*End[i]);
+        }
+        return result + L"}}";
+    }
+};
+
+struct KmonDiagnosticGaps
+{
+    using Tail = KmonDiagnosticTail;
+    std::array<uint64_t, Tail::Stages> Samples{}, Elapsed{}, Maximum{};
+    uint64_t Invalid = 0;
+
+    void Add(uint64_t previous, const Tail* tail, uint64_t entry, uint64_t start)
+    {
+        if (!tail || entry > start || !tail->Ordered(previous, entry)) { ++Invalid; return; }
+        const auto observe = [&](size_t i, uint64_t end)
+        {
+            ++Samples[i];
+            Elapsed[i] += end - previous;
+            Maximum[i] = (std::max)(Maximum[i], end - previous);
+            previous = end;
+        };
+        for (size_t i = 0; i < Tail::Caller; ++i)
+        {
+            if (tail->End[i]) { observe(i, *tail->End[i]); }
+        }
+        observe(Tail::Caller, entry);
+        observe(Tail::Entry, start);
+    }
+
+    std::wstring Json() const
+    {
+        const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+        std::wstring result = L"{\"schema\":\"kn.consumer_gaps.v1\",\"invalid_gaps\":" + n(Invalid) +
+            L",\"gap_stages\":{";
+        for (size_t i = 0; i < Tail::Stages; ++i)
+        {
+            if (i) { result += L","; }
+            result += mcpjson::Quote(Tail::Names[i]) + L":{\"samples\":" + n(Samples[i]) +
+                L",\"elapsed_us\":" + n(Elapsed[i]) + L",\"max_us\":" +
+                (Samples[i] ? n(Maximum[i]) : L"null") + L"}";
+        }
+        return result + L"}}";
+    }
+};
+
 struct KmonDiagnosticBatch
 {
+    uint64_t Entry = 0;
+    KmonDiagnosticTail Tail;
     enum class Exit { Empty, Budget, Limit };
     Exit Reason = Exit::Empty;
     uint64_t Start = 0, Prepared = 0, End = 0, BudgetMs = 0;
@@ -124,8 +214,10 @@ struct KmonDiagnosticDrainStats
     uint64_t Empty = 0, Budget = 0, Limit = 0, Peak = 0, RecordUs = 0;
     KmonLatencyHistogram Gap, Setup, ToFirstPop, Recording, Duration;
     KmonRecordTotals Records;
+    KmonDiagnosticGaps Gaps;
 
-    void Record(const KmonDiagnosticBatch& b, std::optional<uint64_t> previous)
+    void Record(const KmonDiagnosticBatch& b, std::optional<uint64_t> previous,
+        const KmonDiagnosticTail* tail = nullptr)
     {
         ++Calls;
         Events += b.Count;
@@ -137,7 +229,11 @@ struct KmonDiagnosticDrainStats
         Budget += b.Reason == KmonDiagnosticBatch::Exit::Budget;
         Limit += b.Reason == KmonDiagnosticBatch::Exit::Limit;
         if (!b.Ordered(previous)) { ++Invalid; return; }
-        if (previous) { Gap.Add(b.Start - *previous); }
+        if (previous)
+        {
+            Gap.Add(b.Start - *previous);
+            Gaps.Add(*previous, tail, b.Entry, b.Start);
+        }
         Setup.Add(b.Prepared - b.Start);
         if (b.FirstPop) { ToFirstPop.Add(*b.FirstPop - b.Start); }
         RecordUs += b.RecordUs;
@@ -156,6 +252,7 @@ struct KmonDiagnosticDrainStats
             L",\"peak_batch\":" + n(Peak) + L",\"record_elapsed_us\":" + n(RecordUs) +
             L",\"between_drains\":" + h(Gap) + L",\"drain_setup\":" + h(Setup) +
             L",\"to_first_pop\":" + h(ToFirstPop) + L",\"record_calls\":" + h(Recording) +
-            L",\"drain_elapsed\":" + h(Duration) + L",\"record_cost\":" + Records.Json() + L"}";
+            L",\"drain_elapsed\":" + h(Duration) + L",\"record_cost\":" + Records.Json() +
+            L",\"consumer_gaps\":" + Gaps.Json() + L"}";
     }
 };

@@ -224,6 +224,7 @@ void KernelMonitor::ResetPipeline()
     EvidenceLedgerFailed.store(0);
     PipelineEvents.Reset();
     DiagnosticCursor = {};
+    PreviousDiagnosticTail = {};
     CapturedRegions.Reset();
     CaptureStopping.store(false);
     CaptureStopDeadlineMs.store(0);
@@ -2308,7 +2309,9 @@ void KernelMonitor::DrainCapturedRegions(size_t maxCount, uint64_t budgetMs)
 void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool includeRegions,
     KmonDiagnosticTrace* trace)
 {
+    const auto entered = ObservationPublicationNowUs();
     KmonDiagnosticBatch batch;
+    batch.Entry = entered;
     if (trace) { batch.Trace.reserve(KmonDiagnosticCapacity); }
     batch.Start = ObservationPublicationNowUs();
     const auto begin = GetTickCount64();
@@ -2349,10 +2352,16 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
     }
     if (batch.Count == KmonDiagnosticCapacity) { batch.Reason = KmonDiagnosticBatch::Exit::Limit; }
     batch.End = ObservationPublicationNowUs();
-    PublicationTimings.RecordDrain(batch);
+    KmonDiagnosticTail tail;
+    tail.Begin = batch.End;
+    tail.Final = finalDrain;
+    PublicationTimings.RecordDrain(batch, &PreviousDiagnosticTail);
     if (trace) { trace->push_back(std::move(batch)); }
     const uint64_t now = GetTickCount64();
-    if (finalDrain || now >= NextPipelineStatusMs)
+    tail.CheckedMs = now;
+    tail.DueMs = NextPipelineStatusMs;
+    tail.Mark(KmonDiagnosticTail::Accounting);
+    if (tail.Emits())
     {
         KmonEvent event;
         event.Kind = L"coverage.pipeline";
@@ -2528,12 +2537,16 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         event.Evidence[L"shutdown_events_unanalyzed"] = std::to_wstring(ShutdownEventsUnanalyzed);
         event.Evidence[L"image_work_items"] = std::to_wstring(ImageWork.size());
         event.Evidence[L"image_scheduling_json"] = ImageSchedulingJson(now);
-        event.Evidence[L"publication_scheduling_json"] = PublicationTimings.Json(PublicationPending(now), now);
-        event.Evidence[L"page_publication_json"] = PublicationTimings.PageJson(EvidenceCollectionEpoch.load());
-        event.Evidence[L"diagnostic_drain_json"] = PublicationTimings.DrainJson(EvidenceCollectionEpoch.load());
-        event.Evidence[L"artifact_publication_json"] = PublicationTimings.ArtifactJson(EvidenceCollectionEpoch.load());
-        event.Evidence[L"sweep_publication_json"] = PublicationTimings.SweepJson(EvidenceCollectionEpoch.load());
-        event.Evidence[L"collection_timing_json"] = PublicationTimings.CollectionJson(std::to_wstring(EvidenceCollectionEpoch.load()), now);
+        const auto pendingPublication = PublicationPending(now);
+        const auto collection = EvidenceCollectionEpoch.load();
+        const auto snapshot = PublicationTimings.StatusSnapshot(tail);
+        event.Evidence[L"publication_scheduling_json"] = snapshot->Json(pendingPublication, now);
+        event.Evidence[L"page_publication_json"] = snapshot->PageJson(collection);
+        event.Evidence[L"diagnostic_drain_json"] = snapshot->DrainJson(collection);
+        event.Evidence[L"artifact_publication_json"] = snapshot->ArtifactJson(collection);
+        event.Evidence[L"sweep_publication_json"] = snapshot->SweepJson(collection);
+        event.Evidence[L"collection_timing_json"] = snapshot->CollectionJson(std::to_wstring(collection), now);
+        tail.Mark(KmonDiagnosticTail::StatusJson);
         event.Evidence[L"image_work_capacity"] = std::to_wstring(ImageWorkCapacity);
         event.Evidence[L"image_watch_reserved_slots"] = std::to_wstring(ImageWatchReserve);
         event.Evidence[L"image_admission_deferred_attempts"] = std::to_wstring(ImageAdmissionDeferred);
@@ -2597,9 +2610,13 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         event.Evidence[L"image_remaining_pages"] = std::to_wstring(ImageRemainingPages.load());
         event.Evidence[L"image_last_complete_ms"] = std::to_wstring(ImageLastCompleteMs.load());
         event.Evidence[L"analysis_budget_exceeded"] = std::to_wstring(AnalysisBudgetExceeded.load());
+        tail.Mark(KmonDiagnosticTail::StatusFinish);
         RecordEvent(std::move(event));
         NextPipelineStatusMs = now + 5000;
     }
+    if (tail.Emits()) { tail.Mark(KmonDiagnosticTail::StatusRecord); }
+    PreviousDiagnosticTail = tail;
+    if (trace) { trace->back().Tail = tail; }
 }
 
 bool KmonCaptureSchedulingIntegrationSelfTest(std::wstring* diagnostics)

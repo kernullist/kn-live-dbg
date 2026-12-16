@@ -1892,6 +1892,53 @@ older recordings without stage clocks exit 1 without a report. The
 earlier drain analyzer remains available for recordings with drain
 batches alone.
 
+### Replay time between drains
+
+Use an x64 Release build from current main. The [consumer gap
+analysis](../tools/analyze-consumer-gaps.py) reads the same private
+self-tests as [event recording](#measure-event-recording). All three
+run without a driver. Run from the repository root and keep both
+recordings and reports private.
+
+```powershell
+$dir = Join-Path $env:TEMP ("kn-gaps-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $dir | Out-Null
+foreach ($case in 'record-events','page-reporting','publication-load') {
+    $file = Join-Path $dir "$case.json"
+    & .\x64\Release\KnLiveDbg.exe --self-test $case | Set-Content -LiteralPath $file -Encoding utf8
+    if ($LASTEXITCODE -ne 0) { throw "$case failed" }
+    python tools/analyze-consumer-gaps.py --input $file
+    if ($LASTEXITCODE -ne 0) { throw "gap analysis failed" }
+}
+python tools/test-consumer-gaps.py --input "$dir/record-events.json" --input "$dir/page-reporting.json" --input "$dir/publication-load.json"
+if ($LASTEXITCODE -ne 0) { throw "gap controls failed" }
+```
+
+Use `--exe` in place of `--input` to run just `publication-load` and
+check the executable hash. The analyzer hashes the raw input in both
+modes. Exit 0 indicates successful replay. With `--require-complete`,
+missing page receipts return 3 with a report. Malformed data or a
+recording missing the new clocks returns 1 without a report. Older
+recordings remain usable with their original analyzers.
+
+- `gap_metrics` splits the time between consecutive drains. Compare
+  normal and shutdown groups separately. `status_costs` includes the
+  final call, even when there was only one drain. The prefilled
+  `record-events` queue suppresses status publication.
+- `caller_metrics` measures work on the calling thread of the two
+  worker tests. `wait_outside_stages` clips this work, call entry and
+  status intervals to each resolved writer wait. A zero overlap counts
+  for that wait. Unassigned time stays in `other_caller`. Stopped waits
+  have no resume time. Their count remains separate.
+- For fresh page requests, `observation_delays` measures from just before
+  submission to the first read and the first file close. The last
+  interval starts at the end of that read. Retained input has no new
+  source observation and returns null. These delays include thread
+  startup and any deliberate fixture barriers.
+
+See the [clock boundaries](ARCHITECTURE.md#time-between-diagnostic-drains)
+and [paired measurements](VALIDATION.md#time-between-drains-on-2026-12-16).
+
 ### Archive and restore case inventories
 
 Use [archive-case-inventory.py](../tools/archive-case-inventory.py) on

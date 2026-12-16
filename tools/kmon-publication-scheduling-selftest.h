@@ -317,6 +317,45 @@ inline bool KmonPublicationSchedulingSelfTest()
             recorded.Elapsed[Cost::Write] == 2 && mcpjson::ValidateDocument(recorded.Json()),
             "reversed, incomplete or out-of-range clocks cannot add duration");
     }
+    {
+        using Tail = KmonDiagnosticTail;
+        KmonDiagnosticGaps gaps;
+        Tail quiet;
+        quiet.Begin = 17;
+        quiet.End[Tail::Accounting] = 18;
+        quiet.DueMs = 5000;
+        quiet.CheckedMs = 4999;
+        gaps.Add(17, &quiet, 20, 22);
+        check(!quiet.Emits() && !gaps.Invalid && gaps.Elapsed[Tail::Accounting] == 1 &&
+            gaps.Elapsed[Tail::Caller] == 2 && gaps.Elapsed[Tail::Entry] == 2 &&
+            gaps.Samples[Tail::StatusJson] == 0, "ordinary gap includes caller and entry without a status");
+        Tail due = quiet;
+        due.CheckedMs = due.DueMs;
+        for (size_t j = 0; j < Tail::Caller; ++j) { due.End[j] = 18 + j; }
+        gaps.Add(17, &due, 24, 24);
+        check(due.Emits() && !gaps.Invalid && gaps.Samples[Tail::Entry] == 2 && gaps.Maximum[Tail::Entry] == 2 &&
+            gaps.Samples[Tail::SnapshotLock] == 1 && gaps.Elapsed[Tail::StatusRecord] == 1,
+            "exact deadline emits and zero-duration caller and entry count");
+        due.CheckedMs = 0; due.Final = true;
+        check(due.Emits() && due.Ordered(17, 24) && mcpjson::ValidateDocument(due.Json(0)),
+            "final status before deadline is complete");
+        gaps.Add(17, nullptr, 24, 24);
+        gaps.Add(16, &due, 24, 24);
+        gaps.Add(17, &due, 23, 24);
+        gaps.Add(17, &due, 25, 24);
+        quiet.End[Tail::SnapshotCopy] = 18;
+        gaps.Add(17, &quiet, 20, 22);
+        for (size_t j = 0; j < Tail::Caller; ++j)
+        {
+            auto broken = due;
+            broken.End[j].reset();
+            gaps.Add(17, &broken, 24, 24);
+            broken.End[j] = 16;
+            gaps.Add(17, &broken, 24, 24);
+        }
+        check(gaps.Invalid == 5 + 2 * Tail::Caller && gaps.Samples[Tail::Accounting] == 2 &&
+            mcpjson::ValidateDocument(gaps.Json()), "missing, spurious and reversed clocks contribute no gap costs");
+    }
     const auto emptyDrains = timing.DrainJson(7);
     {
         KmonDiagnosticCursor drainCursor;
@@ -406,7 +445,11 @@ inline bool KmonPublicationSchedulingSelfTest()
                 !mcpjson::ValidateDocument(timing.ArtifactJson(7)) ||
                 !mcpjson::ValidateDocument(timing.CollectionJson(L"synthetic:overlap", 1000))) { valid.store(false); }
             readerReady.store(true);
-            const auto attempts = timing.Snapshot(KmonPublicationFamily::Irp).Attempts;
+            KmonDiagnosticTail sampledTail;
+            const auto observedCopy = timing.StatusSnapshot(sampledTail);
+            const auto attempts = observedCopy->Snapshot(KmonPublicationFamily::Irp).Attempts;
+            if (!mcpjson::ValidateDocument(observedCopy->PageJson(7)) ||
+                observedCopy->Snapshot(KmonPublicationFamily::Irp).Attempts != attempts) { valid.store(false); }
             if (attempts > 0 && attempts < 200) { observedMiddle.store(true); }
             std::this_thread::yield();
         }
@@ -430,6 +473,18 @@ inline bool KmonPublicationSchedulingSelfTest()
         timing.Finish(KmonPublicationFamily::Image, stamp, 40, 80, false, {true, true, true, 50, 70}, nullptr, &image);
     }
     const bool overlapped = observed(observedMiddle);
+    KmonDiagnosticTail heldTail;
+    const auto heldSnapshot = timing.StatusSnapshot(heldTail);
+    const auto reports = [](const KmonPublicationTimings& view)
+    {
+        return std::array<std::wstring, 6>{view.Json({}, 1000), view.PageJson(7), view.ArtifactJson(7),
+            view.SweepJson(7), view.DrainJson(7), view.CollectionJson(L"synthetic:overlap", 1000)};
+    };
+    const auto halfwayReports = reports(*heldSnapshot);
+    check(halfwayReports == reports(timing) && heldSnapshot->PageReceiptsFinished() == 100 &&
+        heldTail.End[KmonDiagnosticTail::StatusBuild] <= heldTail.End[KmonDiagnosticTail::SnapshotLock] &&
+        heldTail.End[KmonDiagnosticTail::SnapshotLock] <= heldTail.End[KmonDiagnosticTail::SnapshotCopy] &&
+        heldTail.End[KmonDiagnosticTail::StatusBuild].has_value(), "one coherent copy feeds every publication report");
     for (unsigned i = 100; i < 200; ++i)
     {
         timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90});
@@ -447,6 +502,9 @@ inline bool KmonPublicationSchedulingSelfTest()
     check(timing.DrainJson(7).find(L"\"drain_calls\":\"200\"") != std::wstring::npos, "drain summary after concurrent snapshots");
     check(timing.PageReceiptsFinished() == 200 && !timing.PageWait(), "concurrent snapshots retain finished reporting");
     timing.Reset();
+    check(heldSnapshot->PageReceiptsFinished() == 100 && halfwayReports == reports(*heldSnapshot) &&
+        heldSnapshot->Snapshot(KmonPublicationFamily::Irp).Attempts == 100 &&
+        reports(timing) != halfwayReports, "live writes and reset cannot alter an outstanding status copy");
     check(timing.SweepJson(7) == emptySweeps && !timing.SweepPending(), "session reset clears sweep timings");
     check(timing.ArtifactJson(7) == emptyArtifacts, "session reset clears artifact and closure clocks");
     check(timing.DrainJson(7) == emptyDrains, "reset both event phases and previous batch");

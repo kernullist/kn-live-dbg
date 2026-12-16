@@ -2026,6 +2026,57 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
     return failures == 0;
 }
 
+// These spans describe the private fixture's own calling thread only.
+// The batch count disambiguates actions and drain calls at equal ticks.
+class DiagnosticCallerTrace
+{
+public:
+    explicit DiagnosticCallerTrace(const KmonDiagnosticTrace& trace) : Trace(trace) {}
+
+    template<class F>
+    void Measure(const wchar_t* task, F operation)
+    {
+        const auto before = ObservationPublicationNowUs();
+        operation();
+        const auto after = ObservationPublicationNowUs();
+        Actions.push_back({task, Trace.size(), before, after});
+    }
+
+    std::wstring Json(const std::deque<KmonEvent>& ring) const
+    {
+        const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+        std::wstring result = L",\"consumer_activities\":[";
+        bool first = true;
+        for (const auto& row : Actions)
+        {
+            if (!first) { result += L","; }
+            first = false;
+            result += L"{\"task\":" + mcpjson::Quote(row.Task) + L",\"after_drains\":" + n(row.After) +
+                L",\"begin_us\":" + n(row.Start) + L",\"end_us\":" + n(row.End) + L"}";
+        }
+        result += L"],\"pipeline_status_events\":[";
+        first = true;
+        for (const auto& event : ring)
+        {
+            if (event.Kind != L"coverage.pipeline") { continue; }
+            if (!first) { result += L","; }
+            first = false;
+            result += L"{\"event_sequence\":" + n(event.Sequence) + L",\"interval_end_ms\":" +
+                mcpjson::Quote(event.Evidence.at(L"interval_end_ms")) + L"}";
+        }
+        return result + L"]";
+    }
+private:
+    struct Action
+    {
+        const wchar_t* Task;
+        size_t After;
+        uint64_t Start, End;
+    };
+    const KmonDiagnosticTrace& Trace;
+    std::vector<Action> Actions;
+};
+
 // The product exposes bounded summaries. Keep raw, per-removal clocks
 // only in the controlled self-test documents.
 static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const std::wstring& summary)
@@ -2041,6 +2092,7 @@ static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const 
             batch.Reason == KmonDiagnosticBatch::Exit::Budget ? L"budget" : L"empty";
         out += L"{\"drain_start_us\":" + number(batch.Start) + L",\"prepared_us\":" + number(batch.Prepared) +
             L",\"drain_end_us\":" + number(batch.End) + L",\"budget_ms\":" + number(batch.BudgetMs) +
+            L",\"drain_tail\":" + batch.Tail.Json(batch.Entry) +
             L",\"exit_check_ms\":" + (batch.CheckedMs ? number(*batch.CheckedMs) : L"null") +
             L",\"exit_reason\":" + mcpjson::Quote(reason) + L",\"shutdown\":" + (batch.Shutdown ? L"true" : L"false") +
             L",\"final\":" + (batch.Final ? L"true" : L"false") + L",\"removals\":[";
@@ -2308,6 +2360,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
             run.Options.LogDirectory = directory.wstring();
             const auto cid = std::to_wstring(run.EvidenceCollectionEpoch.load());
             KmonDiagnosticTrace drainTrace;
+            DiagnosticCallerTrace caller(drainTrace);
             std::wstring drainSummary;
             const auto release = [](uint8_t* p) { if (p) { VirtualFree(p, 0, MEM_RELEASE); } };
             std::unique_ptr<uint8_t, decltype(release)> memory(static_cast<uint8_t*>(VirtualAlloc(nullptr,
@@ -2356,44 +2409,64 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
             }
             const auto publishWave = [&](size_t wave)
             {
-                ObservationIdentity subject;
-                subject.BootId = L"synthetic:load:boot"; subject.ProcessId = 42; subject.CreateTime = wave + 1;
-                ObservationReadRouting route;
-                route.Primary = &source; route.TargetId = L"synthetic:42:" + std::to_wstring(subject.CreateTime);
-                route.AddressSpaceId = route.TargetId + L":user";
-                require(KmonImageTestAccess::Scan(run, reference.wstring(), Base, subject, {}, 1, &route) == CodeOwnership::OwnedVerified &&
-                    run.ImageReadsQueued.load() == wave + 1, "load-image-admission");
-                if (mixed) { require(run.QueueEvidenceBundle(bundle) != 0, "load-bundle-admission"); }
+                caller.Measure(L"image", [&]
+                {
+                    ObservationIdentity subject;
+                    subject.BootId = L"synthetic:load:boot"; subject.ProcessId = 42; subject.CreateTime = wave + 1;
+                    ObservationReadRouting route;
+                    route.Primary = &source; route.TargetId = L"synthetic:42:" + std::to_wstring(subject.CreateTime);
+                    route.AddressSpaceId = route.TargetId + L":user";
+                    require(KmonImageTestAccess::Scan(run, reference.wstring(), Base, subject, {}, 1, &route) == CodeOwnership::OwnedVerified &&
+                        run.ImageReadsQueued.load() == wave + 1, "load-image-admission");
+                });
+                if (mixed)
+                {
+                    caller.Measure(L"bundle", [&] { require(run.QueueEvidenceBundle(bundle) != 0, "load-bundle-admission"); });
+                }
             };
             uint64_t stopBefore = 0, stopAfter = 0;
             const auto pageCount = [&] { return run.PublicationTimings.Snapshot(KmonPublicationFamily::Page).Attempts; };
             const auto waitFor = [&](auto observed, const char* stage)
             {
                 const auto deadline = GetTickCount64() + 90000;
-                while (!observed())
+                for (;;)
                 {
-                    require(GetTickCount64() < deadline, stage);
-                    if (!stopping && run.PipelineEvents.Size() >= 32) { run.DrainPipelineEvents(false, 10, false, &drainTrace); }
-                    else { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+                    bool ready = false, consume = false;
+                    caller.Measure(L"poll", [&]
+                    {
+                        ready = observed();
+                        if (ready) { return; }
+                        require(GetTickCount64() < deadline, stage);
+                        consume = !stopping && run.PipelineEvents.Size() >= 32;
+                    });
+                    if (ready) { break; }
+                    if (consume) { run.DrainPipelineEvents(false, 10, false, &drainTrace); }
+                    else { caller.Measure(L"sleep", [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }); }
                 }
             };
             try
             {
                 if (live)
                 {
-                    require(run.QueueCapture(L"owned_publication_load", address, count * 4096, identity, 0, nullptr),
-                        "load-page-admission");
-                    run.CaptureWorker = std::thread(&KernelMonitor::CaptureLoop, &run);
+                    caller.Measure(L"request", [&]
+                    {
+                        require(run.QueueCapture(L"owned_publication_load", address, count * 4096, identity, 0, nullptr),
+                            "load-page-admission");
+                    });
+                    caller.Measure(L"worker_start", [&] { run.CaptureWorker = std::thread(&KernelMonitor::CaptureLoop, &run); });
                     waitFor([&] { return run.CapturedPages.Size() == 384 && run.CaptureBackpressureWaits.load() != 0; },
                         "observe-throttled-producer");
                 }
                 else
                 {
-                    for (size_t i = 0; i < count; ++i)
+                    caller.Measure(L"retained", [&]
                     {
-                        require(run.QueueCapturedBytes(L"owned_retained_load", address + i * 4096, context,
-                            pattern(i, false)) != 0, "retained-admission");
-                    }
+                        for (size_t i = 0; i < count; ++i)
+                        {
+                            require(run.QueueCapturedBytes(L"owned_retained_load", address + i * 4096, context,
+                                pattern(i, false)) != 0, "retained-admission");
+                        }
+                    });
                     if (full)
                     {
                         require(run.CapturedPages.Size() == count &&
@@ -2411,7 +2484,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
                     std::unique_lock<std::mutex> reservation(run.CapturesMutex);
                     const auto folder = directory / L"captures";
                     require(!std::filesystem::exists(folder), "fresh-page-directory");
-                    run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run);
+                    caller.Measure(L"writer_start", [&] { run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run); });
                     waitFor([&] { return std::filesystem::is_directory(folder); }, "observe-page-dispatch");
                     require(run.PublicationTimings.SweepPending() && !pageCount() && run.CapturedPages.Size() == 0 &&
                         run.CapturedImageReadSets.Size() == 1 && run.ImageJournalSweepsCommitted.load() == 0,
@@ -2423,7 +2496,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
                 }
                 else
                 {
-                    run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run);
+                    caller.Measure(L"writer_start", [&] { run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run); });
                     for (size_t wave = 1; wave < images; ++wave)
                     {
                         waitFor([&] { return pageCount() >= wave * 128; }, "observed-wave-barrier");
@@ -2437,10 +2510,10 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
                             run.ImageJournalSweepsCommitted.load() == images && !run.PublicationTimings.SweepPending();
                     }, "observed-publication-finish");
                     run.CaptureStopping.store(true);
-                    if (run.CaptureWorker.joinable()) { run.CaptureWorker.join(); }
+                    if (run.CaptureWorker.joinable()) { caller.Measure(L"worker_join", [&] { run.CaptureWorker.join(); }); }
                     run.WriterStopping.store(true);
                 }
-                run.CaptureWriter.join();
+                caller.Measure(L"writer_join", [&] { run.CaptureWriter.join(); });
             }
             catch (...)
             {
@@ -2540,7 +2613,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
             require(!drainTrace.empty() && drainTrace.back().Final && !drainSummary.empty() &&
                 drainSummary == run.PublicationTimings.DrainJson(run.EvidenceCollectionEpoch.load()),
                 "final-diagnostic-drain-summary");
-            const auto drainJson = DiagnosticTraceJson(drainTrace, drainSummary);
+            const auto drainJson = DiagnosticTraceJson(drainTrace, drainSummary) + caller.Json(run.Ring);
             run.ResetPipeline();
             require(!run.DiagnosticCursor.Pops && !run.DiagnosticCursor.Crossings &&
                 run.PublicationTimings.DrainJson(1) == KmonPublicationTimings().DrainJson(1), "reset-diagnostic-state");
@@ -2605,6 +2678,7 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
             auto& run = *owner;
             const auto cid = std::to_wstring(run.EvidenceCollectionEpoch.load());
             KmonDiagnosticTrace drainTrace;
+            DiagnosticCallerTrace caller(drainTrace);
             std::wstring drainSummary;
             const auto folder = root / name;
             std::filesystem::create_directories(folder);
@@ -2621,29 +2695,40 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
             const auto poll = [&](auto observed, bool drain, const char* reason)
             {
                 const auto deadline = GetTickCount64() + 60000;
-                while (!observed())
+                for (;;)
                 {
-                    require(GetTickCount64() < deadline, reason);
-                    if (drain && run.PipelineEvents.Size() >= 8) { run.DrainPipelineEvents(false, 10, false, &drainTrace); }
-                    else { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+                    bool ready = false, consume = false;
+                    caller.Measure(L"poll", [&]
+                    {
+                        ready = observed();
+                        if (ready) { return; }
+                        require(GetTickCount64() < deadline, reason);
+                        consume = drain && run.PipelineEvents.Size() >= 8;
+                    });
+                    if (ready) { break; }
+                    if (consume) { run.DrainPipelineEvents(false, 10, false, &drainTrace); }
+                    else { caller.Measure(L"sleep", [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }); }
                 }
             };
             std::wstring waitSince = L"null", action = L"null";
             try
             {
-                require(run.QueueCapture(L"owned_page_reporting", reinterpret_cast<uint64_t>(memory.get()),
-                    count * 4096, identity, 0, nullptr), "owned-reporting-request");
-                run.CaptureWorker = std::thread(&KernelMonitor::CaptureLoop, &run);
+                caller.Measure(L"request", [&]
+                {
+                    require(run.QueueCapture(L"owned_page_reporting", reinterpret_cast<uint64_t>(memory.get()),
+                        count * 4096, identity, 0, nullptr), "owned-reporting-request");
+                });
+                caller.Measure(L"worker_start", [&] { run.CaptureWorker = std::thread(&KernelMonitor::CaptureLoop, &run); });
                 poll([&] { return run.CaptureTraversed.load() == 1; }, false, "native-page-read-deadline");
                 run.CaptureStopping.store(true);
-                run.CaptureWorker.join();
+                caller.Measure(L"worker_join", [&] { run.CaptureWorker.join(); });
                 memory.reset();
                 require(run.CaptureReadBytes.load() == count * 4096 && run.CapturedPages.Size() == count &&
                     run.PipelineEvents.Size() == 1, "only-request-event-before-writer");
                 run.DrainPipelineEvents(false, 0, false, &drainTrace);
                 require(run.PipelineEvents.Size() == 1 && drainTrace.size() == 1 && !drainTrace[0].Count &&
                     drainTrace[0].Reason == KmonDiagnosticBatch::Exit::Budget, "no-consumption-without-budget");
-                run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run);
+                caller.Measure(L"writer_start", [&] { run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run); });
                 if (gated)
                 {
                     // No consumer until the producer is demonstrably waiting.
@@ -2662,7 +2747,7 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
                 // Drain at most 512 items before the separate closure events.
                 run.DrainPipelineEvents(false, UINT64_MAX, false, &drainTrace);
                 run.WriterStopping.store(true);
-                run.CaptureWriter.join();
+                caller.Measure(L"writer_join", [&] { run.CaptureWriter.join(); });
             }
             catch (...)
             {
@@ -2732,7 +2817,7 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
             require(!drainTrace.empty() && drainTrace.back().Final && !drainSummary.empty() &&
                 drainSummary == run.PublicationTimings.DrainJson(run.EvidenceCollectionEpoch.load()),
                 "final-diagnostic-drain-summary");
-            const auto drainJson = DiagnosticTraceJson(drainTrace, drainSummary);
+            const auto drainJson = DiagnosticTraceJson(drainTrace, drainSummary) + caller.Json(run.Ring);
             run.ResetPipeline();
             require(!run.DiagnosticCursor.Pops && !run.DiagnosticCursor.Crossings &&
                 run.PublicationTimings.DrainJson(1) == KmonPublicationTimings().DrainJson(1), "reset-diagnostic-state");

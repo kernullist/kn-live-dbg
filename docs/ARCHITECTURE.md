@@ -8840,6 +8840,47 @@ open and write failures. `written` requires the full byte count. A separate
 flush result distinguishes success, failure and no attempt. Reading back
 closed files checks visible contents without promising crash durability.
 
+## Time between diagnostic drains
+
+A drain ends its measured event loop before updating statistics and
+possibly publishing a pipeline status event. The next call measures the
+gap from that boundary through entry and trace setup. In
+`diagnostic_drain_json`, each normal and shutdown group includes
+`consumer_gaps` (`kn.consumer_gaps.v1`). Its `gap_stages` report sample
+count, elapsed total and maximum in microseconds. The gap belongs to
+the later call, including a transition into shutdown. The first call
+has no preceding gap. Missing or reversed endpoints increment
+`invalid_gaps` and contribute no stage samples.
+
+| Interval | Ends after |
+| --- | --- |
+| `drain_accounting` | Updating the previous batch counters, retaining any test trace and checking the status deadline |
+| `status_build` | Preparing status fields, sampling queue state and allocating the timing copy |
+| `snapshot_lock` | Acquiring the publication timing mutex |
+| `snapshot_copy` | Copying the timing state and releasing that mutex |
+| `status_json` | Formatting the six publication reports from the copy |
+| `status_finish` | Completing the remaining fields and any final image progress events |
+| `status_record` | Recording the status, setting its next deadline and releasing local status storage |
+| `caller` | Reaching the next call, including the previous function's return |
+| `entry` | Preparing the next batch and any private trace space |
+
+Only an emitted status contributes the six status intervals. The initial
+deadline is zero. A periodic status sets the next deadline 5,000 ms
+after its decision tick. A final call always emits. Deadline checks
+use the millisecond clock. Durations use `collector_steady_us` throughout.
+The status being recorded can report only completed gaps. The final
+status has no following gap. Its own costs remain visible in the
+[private replay](COMMAND_REFERENCE.md#replay-time-between-drains).
+
+The scheduling, page, diagnostic, artifact, sweep and collection
+summaries in a pipeline status share one copy of the publication
+timing state. The live mutex protects the copy. The writer can proceed
+while the consumer formats the reports. Producer queues, other counters
+and the clock passed to the formatter are sampled separately. This
+preserves the existing limit on cross-queue consistency. Overlap with
+a writer wait alone cannot establish its cause. A reader
+holding a copy keeps that view even after a later collection reset.
+
 ## Evidence and image publication timing
 
 For an evidence bundle or an image read set, join the private

@@ -822,6 +822,7 @@ private:
     KmonWorkQueue<CapturedPage> CapturedPages{512};
     KmonWorkQueue<KmonEvent> PipelineEvents{KmonDiagnosticCapacity};
     KmonDiagnosticCursor DiagnosticCursor;
+    KmonDiagnosticTail PreviousDiagnosticTail;
     KmonWorkQueue<ExecutableRegionObservation> CapturedRegions{2048};
     struct CandidateCaptureState
     {
