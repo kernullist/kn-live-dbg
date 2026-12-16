@@ -1,0 +1,357 @@
+"""Register and record private, serial runs of the owned idle-load pressure fixture."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import stat
+import subprocess
+import sys
+import uuid
+
+
+HERE = Path(__file__).resolve().parent
+FILES = runpy.run_path(str(HERE / "owned_module_benchmark.py"))
+check, fields, uint = (FILES[k] for k in ("check", "fields", "uint"))
+sha, encoded = FILES["sha"], FILES["encoded"]
+PLAN = "plan.kncampaign"
+SNAPSHOT = "snapshot.kncampaign"
+COMMAND = ["--self-test", "idle-load", "pressure"]
+METRICS = ("poll_gap_us", "page_to_read_us", "writer_wait_us", "shutdown_pops")
+MAX_BYTES = 16 * 1024 * 1024
+MAX_ATTEMPTS = 32
+TIMEOUT = 300
+OUTCOMES = ("recorded", "binary_mismatch", "unavailable", "timed_out", "failed", "invalid_size")
+
+
+def pin(value):
+    check(type(value) is str and re.fullmatch("[0-9a-f]{64}", value), "expected lowercase SHA-256")
+    return value
+
+
+def read_bytes(path, maximum):
+    info = path.lstat()
+    check(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= maximum, "invalid input or size")
+    with path.open("rb") as source:
+        raw = source.read(maximum + 1)
+    check(len(raw) == info.st_size, "incomplete input")
+    return raw
+
+
+def document(path, expected=None):
+    raw = read_bytes(path, 65536)
+    if expected is not None:
+        check(pin(expected) == sha(raw), "document digest mismatch")
+    value = json.loads(raw.decode("ascii"))
+    check(raw == encoded(value), "noncanonical or duplicate fields")
+    return value
+
+
+def publish(path, value):
+    return FILES["publish_new"](path, lambda stream: stream.write(encoded(value)))
+
+
+def binary(path):
+    path = path.resolve(strict=True)
+    check(path.is_file() and (os.name != "nt" or path.suffix.lower() == ".exe"), "expected an executable")
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def controller():
+    return dict(python_sha256=binary(Path(sys.executable)), controller_sha256=sha(Path(__file__).read_bytes()),
+                format_sha256=sha((HERE / "owned_module_benchmark.py").read_bytes()))
+
+
+def validate_plan(plan):
+    fields(plan, "schema campaign_id binary_sha256 controller command receipt_schema timeout_seconds "
+                 "attempts idle_load_limits", "pressure plan")
+    check(plan["schema"] == "kn.idle_load_plan.v1" and plan["command"] == COMMAND and
+          plan["receipt_schema"] == "kn.idle_load_test.v4" and uint(plan["timeout_seconds"]) == TIMEOUT and
+          0 < uint(plan["attempts"], MAX_ATTEMPTS), "unexpected pressure workload")
+    check(re.fullmatch("[0-9a-f]{32}", plan["campaign_id"]), "invalid campaign identity")
+    pin(plan["binary_sha256"])
+    fields(plan["controller"], "python_sha256 controller_sha256 format_sha256", "controller")
+    for digest in plan["controller"].values():
+        pin(digest)
+    limits = plan["idle_load_limits"]
+    fields(limits, " ".join(METRICS), "pressure limits")
+    for key, limit in limits.items():
+        uint(limit, 2069 if key == "shutdown_pops" else TIMEOUT * 1_000_000)
+    return plan
+
+
+def create(directory, exe, attempts, limits):
+    plan = validate_plan(dict(schema="kn.idle_load_plan.v1", campaign_id=uuid.uuid4().hex,
+                              binary_sha256=binary(exe), controller=controller(), command=COMMAND,
+                              receipt_schema="kn.idle_load_test.v4", timeout_seconds=TIMEOUT,
+                              attempts=attempts, idle_load_limits=limits))
+    directory.mkdir()
+    return publish(directory / PLAN, plan)
+
+
+def raw_path(directory, slot):
+    return directory / f"slot-{slot:02d}.raw.kncampaign"
+
+
+def outcome_path(directory, slot):
+    return directory / f"slot-{slot:02d}.kncampaign"
+
+
+def capture(path, exe, expected):
+    # The caller supplies a trusted, private executable. Never take a path
+    # or command line from a receipt or a saved plan.
+    try:
+        exe = exe.resolve(strict=True)
+        if binary(exe) != expected:
+            return "binary_mismatch", None
+        with path.open("xb") as target:
+            result = subprocess.run([str(exe), *COMMAND], stdin=subprocess.DEVNULL, stdout=target,
+                                    stderr=subprocess.DEVNULL, timeout=TIMEOUT, check=False)
+        if binary(exe) != expected:
+            return "binary_mismatch", None
+        if result.returncode:
+            return "failed", None
+        if not 0 < path.stat().st_size <= MAX_BYTES:
+            return "invalid_size", None
+        return "recorded", sha(read_bytes(path, MAX_BYTES))
+    except subprocess.TimeoutExpired:
+        return "timed_out", None
+    except (OSError, ValueError):
+        return "unavailable", None
+
+
+def acquire(directory, plan, digest, exe):
+    check(plan["controller"] == controller(), "controller changed after registration")
+    check(not (directory / SNAPSHOT).exists(), "campaign already frozen")
+    # Claim the whole series once. Interruption leaves unused slots for
+    # the snapshot. No racing retries can replace a selected result.
+    publish(directory / "started.kncampaign", dict(schema="kn.idle_load_start.v1", plan_sha256=digest))
+    recorded = 0
+    for slot in range(1, plan["attempts"] + 1):
+        outcome, raw_pin = capture(raw_path(directory, slot), exe, plan["binary_sha256"])
+        publish(outcome_path(directory, slot), dict(schema="kn.idle_load_attempt.v1", plan_sha256=digest,
+                                                    slot=slot, outcome=outcome, receipt_sha256=raw_pin))
+        recorded += outcome == "recorded"
+    return recorded
+
+
+def validate_outcome(row, slot, digest):
+    fields(row, "schema plan_sha256 slot outcome receipt_sha256", "pressure attempt")
+    check(row["schema"] == "kn.idle_load_attempt.v1" and row["plan_sha256"] == digest and
+          uint(row["slot"]) == slot and row["outcome"] in OUTCOMES, "wrong attempt or plan")
+    if row["outcome"] == "recorded":
+        pin(row["receipt_sha256"])
+    else:
+        check(row["receipt_sha256"] is None, "failed attempt with a recording")
+
+
+def snapshot(directory, plan, digest):
+    rows = []
+    for slot in range(1, plan["attempts"] + 1):
+        try:
+            row = document(outcome_path(directory, slot))
+        except FileNotFoundError:
+            row = None
+        else:
+            validate_outcome(row, slot, digest)
+        rows.append(row)
+    return publish(directory / SNAPSHOT, dict(schema="kn.idle_load_snapshot.v1", plan_sha256=digest,
+                                              idle_load_attempts=rows))
+
+
+def read_snapshot(directory, plan, digest, expected):
+    saved = document(directory / SNAPSHOT, expected)
+    fields(saved, "schema plan_sha256 idle_load_attempts", "pressure snapshot")
+    rows = saved["idle_load_attempts"]
+    check(saved["schema"] == "kn.idle_load_snapshot.v1" and saved["plan_sha256"] == digest and
+          type(rows) is list and len(rows) == plan["attempts"], "wrong plan or roster")
+    for slot, row in enumerate(rows, 1):
+        if row is not None:
+            validate_outcome(row, slot, digest)
+    return rows
+
+
+# Only compare timestamps from the native steady clock. An extra turn
+# includes the caller's extra poll, but no part of the stop-only wait.
+PHASES = ("extra_turn", "condition_wait", "other", "boundary")
+
+
+def phase_at(ready, spans):
+    if any(ready in (start, end) for start, end, _ in spans):
+        return "boundary"
+    matches = [kind for start, end, kind in spans if start < ready < end]
+    check(len(matches) <= 1, "overlapping consumer intervals")
+    return matches[0] if matches else "other"
+
+
+def measurements(load, trial, report):
+    u = load["u"]
+    ops = iter(load["stream"](trial))
+    next(op for op in ops if op[0] == "writer_start")
+    polls = [start for task, start, _ in ops if task == "poll"]
+    gaps, spans = [], []
+    for window in trial["idle_windows"]:
+        index = u(window["after_turn"])
+        extra = window["deadline_ms"] is not None
+        gaps.append(polls[index + extra] - polls[index - 1])
+        if extra:
+            spans.append((polls[index], u(trial["analysis_turns"][index]["end_us"]), "extra_turn"))
+        for request in window["wait_requests"]:
+            if request["wake"] != "expired":
+                end = u(request.get("end_wake_us", request["return_us"]))
+                spans.append((u(request["entry_us"]), end, "condition_wait"))
+    waits = [u(record["resumed_us"]) - begin for begin, record in load["writer_waits"](trial)]
+    check(load["dist"](gaps) == report["idle_timing"]["ordinary_poll_gap_us"] and
+          load["dist"](waits) == report["writer_wait"], "different poll or writer population")
+    waves = []
+    for trace, timing, image in zip(trial["preparation_waves"][1:], report["preparation_waves"],
+                                    report["scheduled_images"], strict=True):
+        ready = u(trace["content"]["ready_us"])
+        check(u(trace["wave"]) == timing["wave"] == image["wave"], "wave mismatch")
+        waves.append(dict(wave=image["wave"], content_ready_phase=phase_at(ready, spans),
+                          ready_to_read_us=timing["ready_to_read_us"], page_to_read_us=image["page_to_read_us"]))
+    check(len(waves) == 3 and gaps, "missing pressure observations")
+    values = dict(poll_gap_us=gaps, page_to_read_us=[w["page_to_read_us"] for w in waves],
+                  writer_wait_us=waits, shutdown_pops=[report["shutdown_pops"]])
+    return values, waves
+
+
+def replay(load, raw, plan):
+    data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=load["GAP"]["LOAD"]["unique_object"])
+    check(data["schema"] == plan["receipt_schema"] and data["mode"] == "pressure", "wrong recording")
+    report = load["analyze"](data)
+    values, waves = measurements(load, data["runs"][1], report)
+    # Reformatting the same JSON cannot make it a second observation.
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    return sha(canonical), values, waves
+
+
+def summary(values, limit=None):
+    ordered = sorted(values)
+    count = len(ordered)
+    result = dict(samples=count, total=sum(ordered), maximum=ordered[-1] if count else None)
+    for p in (50, 95, 99):
+        result[f"p{p}"] = ordered[(p * count + 99) // 100 - 1] if count else None
+    if limit is not None:
+        result.update(limit=limit, over_limit=sum(v > limit for v in ordered))
+    return result
+
+
+def aggregate(results, limits):
+    totals, groups = {}, {}
+    exceeded, missing = set(), []
+    for slot, row in enumerate(results, 1):
+        if "idle_measurements" not in row:
+            missing.append(slot)
+    for key, limit in limits.items():
+        samples, over, empty = [], [], []
+        for slot, row in enumerate(results, 1):
+            if "idle_measurements" not in row:
+                continue
+            values = row["idle_measurements"][key]
+            if not values:
+                empty.append(slot)
+            if any(v > limit for v in values):
+                over.append(slot)
+            samples.extend(values)
+        totals[key] = dict(summary(samples, limit), exceeded_slots=over, empty_slots=empty)
+        exceeded.update(over)
+    for phase in PHASES:
+        matched = [w for row in results for w in row.get("idle_image_waves", [])
+                   if w["content_ready_phase"] == phase]
+        groups[phase] = dict(ready_to_read_us=summary([w["ready_to_read_us"] for w in matched]),
+                             page_to_read_us=summary([w["page_to_read_us"] for w in matched],
+                                                     limits["page_to_read_us"]))
+    complete = not missing and all(m["samples"] for m in totals.values())
+    verdict = "exceeded" if exceeded else "within_limits" if complete else "inconclusive"
+    return dict(planned=len(results), observed=len(results) - len(missing), unobserved_slots=missing,
+                exceeded_slots=sorted(exceeded), complete=complete, verdict=verdict,
+                idle_load_metrics=totals, idle_content_groups=groups, idle_load_results=results)
+
+
+def evaluate(directory, plan, rows):
+    load = runpy.run_path(str(HERE / "analyze-analysis-load.py"))
+    results, seen = [], set()
+    for slot, row in enumerate(rows, 1):
+        outcome = row["outcome"] if row is not None else "missing"
+        item = dict(slot=slot, outcome=outcome)
+        results.append(item)
+        if outcome != "recorded":
+            continue
+        try:
+            raw = read_bytes(raw_path(directory, slot), MAX_BYTES)
+        except (OSError, ValueError):
+            item["outcome"] = "unreadable"
+            continue
+        if sha(raw) != row["receipt_sha256"]:
+            item["outcome"] = "digest_mismatch"
+            continue
+        try:
+            identity, values, waves = replay(load, raw, plan)
+        except (AssertionError, IndexError, KeyError, TypeError, ValueError, AttributeError, ArithmeticError,
+                RecursionError, StopIteration):
+            item["outcome"] = "invalid"
+            continue
+        if identity in seen:
+            item["outcome"] = "duplicate"
+            continue
+        seen.add(identity)
+        item.update(outcome="observed", idle_measurements=values, idle_image_waves=waves)
+    return aggregate(results, plan["idle_load_limits"])
+
+
+def main():
+    args = sys.argv[1:]
+    if not FILES["safe_outputs"](args, directories=("--directory",)):
+        return 1
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for name in ("create", "run", "snapshot", "evaluate"):
+        command = commands.add_parser(name, allow_abbrev=False)
+        command.add_argument("--directory", type=Path, required=True)
+        if name in ("create", "run"):
+            command.add_argument("--exe", type=Path, required=True, help="trusted local KnLiveDbg executable")
+        if name == "create":
+            command.add_argument("--attempts", type=int, required=True, help="1 to 32 sequential runs")
+            for key in METRICS:
+                command.add_argument("--max-" + key.replace("_", "-"), type=int, required=True)
+        else:
+            command.add_argument("--plan-sha256", required=True)
+        if name == "evaluate":
+            command.add_argument("--snapshot-sha256", required=True)
+    flags = [arg.partition("=")[0] for arg in args if arg.startswith("--")]
+    if len(set(flags)) != len(flags):
+        parser.error("specify each option once")
+    opt = parser.parse_args(args)
+    root = opt.directory
+    if opt.action == "create":
+        limits = {k: getattr(opt, "max_" + k) for k in METRICS}
+        digest = create(root, opt.exe, opt.attempts, limits)
+        print(json.dumps(dict(plan_sha256=digest)))
+        return 0
+    digest = opt.plan_sha256
+    plan = validate_plan(document(root / PLAN, digest))
+    if opt.action == "run":
+        recorded = acquire(root, plan, digest, opt.exe)
+        print(json.dumps(dict(planned=plan["attempts"], recorded=recorded)))
+        return 0 if recorded == plan["attempts"] else 2
+    if opt.action == "snapshot":
+        print(json.dumps(dict(snapshot_sha256=snapshot(root, plan, digest))))
+        return 0
+    rows = read_snapshot(root, plan, digest, opt.snapshot_sha256)
+    report = evaluate(root, plan, rows)
+    report.update(schema="kn.idle_load_evaluation.v1", plan_sha256=digest, snapshot_sha256=opt.snapshot_sha256,
+                  binary_sha256=plan["binary_sha256"])
+    print(json.dumps(report, separators=(",", ":")))
+    return 0 if report["verdict"] == "within_limits" else 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (TypeError, ValueError, OSError, RecursionError) as error:
+        print(f"idle load campaign failed ({type(error).__name__})", file=sys.stderr)
+        sys.exit(1)

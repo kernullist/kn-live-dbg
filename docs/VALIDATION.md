@@ -14025,6 +14025,82 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Registered mixed load limits on 2026-12-16
+
+**Seven of 16 runs exceeded at least one of four limits. All 16
+recordings replayed.** The [registered pressure fixture](BENCHMARK_CORPUS.md#register-mixed-load-limits)
+produced ten samples above their limits. Three came from the same
+run, which exceeded the poll, image and writer limits. No run exceeded
+both the shutdown count and a timing limit.
+
+Before the first launch we fixed the attempt count, limits and
+x64 Release binary (`e8d4bdb77035`, SHA-256 prefix). We ran one
+process at a time on one AMD64 Windows build 28000 host. Each mixed
+trial reopened 1,024 pages, replayed four images and removed all
+2,069 diagnostic events without drops. The inputs were synthetic and
+the files belonged to the fixture. No driver was loaded.
+
+The table uses [nearest ranks](ARCHITECTURE.md#registered-pressure-runs)
+on individual samples. Time is in milliseconds. The shutdown row counts
+events left for the final drain. A run can exceed several limits.
+
+| Measure | Limit | Samples | Over limit | Runs over limit | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1000 | 324 | 3 | 3 | 226.947 | 658.538 | 959.429 | 1156.009 |
+| Page return to first image read | 2000 | 48 | 2 | 2 | 705.555 | 1897.336 | 2412.428 | 2412.428 |
+| Writer wait to resume | 250 | 40 | 2 | 2 | 27.641 | 202.681 | 750.540 | 750.540 |
+| Events at shutdown | 256 | 16 | 3 | 3 | 78 | 364 | 364 | 364 |
+
+Two runs had no writer wait. Both count toward the 16 attempts and
+neither contributes a wait duration. Across the 16 final drains the
+consumer removed 2,001 events. In the run with the longest writer wait,
+an event drain occupied 824.160 ms of a 1,023.629 ms poll gap. The
+writer began waiting during that drain and resumed after the next
+ordinary poll.
+
+### When file content became ready
+
+The following groups exclude the initial image. They measure the
+interval from publication of the content result to the first read.
+None of the 48 results fell exactly on an interval boundary.
+
+| Publication interval | Images | P50 in ms | P95 in ms | Max in ms | Page to read over 2 s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Extra poll or turn | 5 | 12.056 | 116.714 | 116.714 | 0 |
+| Condition wait | 23 | 138.022 | 168.800 | 196.202 | 0 |
+| Other | 20 | 225.072 | 634.844 | 1024.691 | 2 |
+
+Both page-to-read delays over two seconds fell in the last group.
+In each case the result became ready during an ordinary poll.
+Of the 2,157.949 ms in the first case, 1,882.771 ms elapsed before
+the result was ready and 275.178 ms after. The longer case took
+2,402.334 ms before readiness and 10.094 ms after. The pre-readiness
+interval starts at page return and includes time before the file
+request.
+
+The breakdown below uses the same two recordings. Each row sums to
+the page-to-read interval in milliseconds.
+
+| Run | Page to admission | Admission to metadata request | Request to metadata pickup | Pickup to content request | Request to content ready | Ready to read |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 1089.526 | 66.502 | 19.277 | 707.037 | 0.429 | 275.178 |
+| 5 | 1849.248 | 16.176 | 24.129 | 512.243 | 0.538 | 10.094 |
+
+In both cases more than one second had elapsed by admission and
+more than half a second elapsed between metadata pickup and the
+content request. The file content itself became available in under
+one millisecond from that request. These intervals do not isolate
+file I/O from scheduling delays.
+
+A second calculation from raw turn and poll positions, page returns,
+image reads, queue waits and final drains reproduced the counts and
+distributions. Replay controls covered missing attempts, duplicate
+recordings, changed hashes, invalid input, exact limits and results
+on wait boundaries. The groups differ in size and workload timing.
+These short runs establish neither a causal effect of the extra turn
+nor a sustained service level. Other hosts, continuous load, live
+collection and logging remain unmeasured here.
+
 ## Stop-only analysis waits on 2026-12-16
 
 **The longest new wait returned 2,108.920 ms after its deadline.

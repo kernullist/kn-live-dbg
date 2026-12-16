@@ -1048,6 +1048,61 @@ The package, original transcripts, controller journal and evaluator report
 contain private investigation data. The public-content check recognizes the
 package header even when a file has been renamed.
 
+## Register mixed load limits
+
+Use a private directory on a local disk and a trusted current-main x64
+Release build. The [campaign tool](../tools/idle_load_campaign.py)
+runs only the [owned pressure fixture](COMMAND_REFERENCE.md#check-page-writer-wakeups).
+It accepts 1 to 32 attempts. Each starts a new process and gets 300
+seconds. Keep the two returned hashes separately from the directory.
+Use the same Python interpreter and the same checkout for registration
+and acquisition.
+
+These example limits match the [16-run study](VALIDATION.md#registered-mixed-load-limits-on-2026-12-16).
+The first three use microseconds. The last counts events left for the
+shutdown drain. Choose all four before collecting any samples.
+
+```powershell
+$ctl = 'tools/idle_load_campaign.py'
+$exe = '.\x64\Release\KnLiveDbg.exe'
+$series = Join-Path '.build' ('pressure-' + [guid]::NewGuid().ToString('N'))
+$registration = python $ctl create --directory $series --exe $exe --attempts 16 --max-poll-gap-us 1000000 --max-page-to-read-us 2000000 --max-writer-wait-us 250000 --max-shutdown-pops 256
+if ($LASTEXITCODE -ne 0) { throw "registration failed" }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+python $ctl run --directory $series --plan-sha256 $plan --exe $exe
+if ($LASTEXITCODE -notin @(0, 2)) { throw "check for interrupted acquisition" }
+```
+
+After acquisition stops, freeze the results once. This step also works
+after an interruption. Keep the original plan hash. Starting another
+run in the same directory or replacing the snapshot is an error.
+
+```powershell
+$frozen = python $ctl snapshot --directory $series --plan-sha256 $plan
+if ($LASTEXITCODE -ne 0) { throw "snapshot failed" }
+$pin = ($frozen | ConvertFrom-Json).snapshot_sha256
+$json = python $ctl evaluate --directory $series --plan-sha256 $plan --snapshot-sha256 $pin
+$status = $LASTEXITCODE
+if ($status -notin @(0, 2) -or !$json) { throw "replay failed" }
+$report = $json | ConvertFrom-Json
+$report | Select-Object planned, observed, complete, verdict, exceeded_slots, unobserved_slots
+$report.idle_load_metrics
+$report.idle_content_groups
+```
+
+A zero exit from `run` means every process produced a recording.
+Exit 2 means some attempts failed. Always check `evaluate` to learn
+whether the observations are usable. It exits 0 for `within_limits`
+and 2 for `exceeded` or `inconclusive`. Require a JSON report as well
+as the expected status. Invalid commands can also exit 2.
+
+Read [the counting rules](ARCHITECTURE.md#registered-pressure-runs)
+before interpreting an empty group or a partial series. Keep all
+files, command output and derived reports private. The hashes bind the
+chosen inputs and snapshot. They cannot establish the registration
+time, authenticate the producer or detect a replacement of the entire
+series together with both trusted hashes.
+
 ## Register and evaluate repeated acquisitions
 
 Register a new directory before the first Windows run. The plan fixes 1–32

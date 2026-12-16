@@ -113,6 +113,11 @@ if ($LASTEXITCODE -ne 0)
 {
     throw "idle load controls failed: $LASTEXITCODE"
 }
+& python (Join-Path $PSScriptRoot 'test-idle-load-campaign.py')
+if ($LASTEXITCODE -ne 0)
+{
+    throw "idle load campaign controls failed: $LASTEXITCODE"
+}
 & python (Join-Path $PSScriptRoot 'test-analysis-scheduling.py') --core-exe $exe
 if ($LASTEXITCODE -ne 0)
 {

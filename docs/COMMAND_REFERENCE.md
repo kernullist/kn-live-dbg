@@ -2170,6 +2170,12 @@ recordings and reports private. Version 2 added `wait_requests` and
 `idle_timing.wait_breakdown`. The reader still accepts versions 1 through 3
 with their original timing rules.
 
+After [registering mixed load limits](BENCHMARK_CORPUS.md#register-mixed-load-limits),
+use `idle_load_campaign.py evaluate` with the saved plan and snapshot
+hashes to check the whole series. The [counting rules](ARCHITECTURE.md#registered-pressure-runs)
+cover results missing from the individual recordings and runs without
+a writer wait.
+
 Current main writes `kn.idle_load_test.v4` and reports
 `kn.idle_load_analysis.v4`. Compare `claimed_ms` under the idle lock
 with `checked_ms` before the queue check. A writer can interrupt a

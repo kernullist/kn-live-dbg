@@ -7916,6 +7916,48 @@ preceding ordinary turn. `read_to_ordinary_poll_us` starts at the first
 read of the scheduled image. `shutdown_pops` counts events taken by the
 final drain. Empty polls and deferred reads remain in the recording.
 
+### Registered pressure runs
+
+The [pressure series](BENCHMARK_CORPUS.md#register-mixed-load-limits)
+binds the executable, acquisition tools, number of attempts, workload,
+timeout and four limits to one plan. The controller claims the series
+once. It compares the executable hash before and after each successful
+launch, saves stdout separately and publishes a per-slot outcome.
+A snapshot holds one entry per planned slot. A missing outcome stays
+missing, even if a raw file exists. A malformed plan, ledger or snapshot
+stops the corresponding command.
+
+The evaluator checks both supplied hashes and replays each recorded
+slot against its raw digest and the [v4 reader](../tools/analyze-analysis-load.py).
+A failed process, missing file, invalid replay or repeated observation
+leaves that slot unobserved. Only the first valid copy of identical JSON
+counts, irrespective of object order, spacing or a UTF-8 byte order mark.
+Counts always retain the planned denominator.
+
+- Poll gaps run from one ordinary poll start to the next, including
+  the final poll. An intervening extra poll never splits a gap.
+- Each of three scheduled images starts its interval at the return of
+  page 128, 256 or 384 and ends at its first read. The initial image
+  has no such page and stays outside this count.
+- Writer waits start at the first wait and end when the writer resumes.
+  A run without a wait contributes no duration. Its slot appears in
+  `empty_slots` for this measure.
+- Each run contributes one shutdown count, including a measured zero.
+
+A sample above its limit marks the whole slot in `exceeded_slots`.
+The verdict remains `exceeded` if another slot is missing. With no
+excess the result is `inconclusive` until every slot is observed and
+every measure has at least one sample across the series. Percentiles
+use nearest ranks over individual samples.
+
+The content groups use the publication time of the file result. The
+extra turn starts at the extra poll and ends at the last turn check.
+Condition intervals start at wait entry and exclude expired requests.
+A [stop-only wait](#stop-only-waits) ends at wake, before the return
+to shared state. Equal boundary timestamps stay separate. All other
+times fall in `other`. These intervals locate publication relative to
+consumer activity. They cannot tell how long either thread had the CPU.
+
 ### Analysis work during idle waits
 
 The worker normally leaves 200 ms between the end of one discovery
