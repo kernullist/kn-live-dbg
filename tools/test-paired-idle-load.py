@@ -1,0 +1,255 @@
+"""Exercise the alternating pressure controller and optionally replay an intact saved series."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+TOOL = Path(__file__).resolve().with_name("paired_idle_load.py")
+M = runpy.run_path(str(TOOL))
+C = M["C"]
+LIMITS = dict(poll_gap_us=15, page_to_read_us=25, writer_wait_us=10, shutdown_pops=3,
+              run_wait_us=12, read_to_close_us=40)
+SAVED = None
+
+
+def row(slot, waits=(6, 6), closes=(0, 40)):
+    values = dict(poll_gap_us=[15], page_to_read_us=[1, 17, 25], writer_wait_us=waits,
+                  shutdown_pops=[3], run_wait_us=[sum(waits)], read_to_close_us=closes)
+    return dict(slot=slot, side=M["side_at"](slot), pair=(slot + 1) // 2, outcome="observed",
+                idle_measurements=values, pressure_totals=dict(run_wait_us=sum(waits), waiting_pages=len(waits)))
+
+
+class Comparison(unittest.TestCase):
+    def test_signed_differences_and_boundaries(self):
+        rows = [row(1), row(2, (10,)), row(3, (5, 5)), row(4, ()), row(5), row(6), row(7, ()), row(8, ())]
+        result = M["aggregate"](rows, LIMITS)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["verdict"], "within_limits")
+        self.assertEqual([p["first"] for p in result["pressure_pairs"]], ["baseline", "candidate"] * 2)
+        self.assertEqual([p["candidate_minus_baseline"]["run_wait_us"] for p in result["pressure_pairs"]],
+                         [-2, 10, 0, 0])
+        changes = result["overall"]["pressure_deltas"]["run_wait_us"]
+        self.assertEqual((changes["lower"], changes["equal"], changes["higher"], changes["p50"]), (1, 2, 1, 0))
+        for side, expected in (("baseline", -2), ("candidate", 10)):
+            self.assertEqual(result["by_first"][side]["pressure_deltas"]["run_wait_us"]["total"], expected)
+        metrics = result["pressure_arms"]["baseline"]["idle_load_metrics"]
+        self.assertEqual(metrics["writer_wait_us"]["empty_slots"], [4, 8])
+        self.assertEqual(metrics["run_wait_us"]["samples"], 4)
+        self.assertEqual(metrics["run_wait_us"]["empty_slots"], [])
+
+    def test_exceeded_without_companion_and_no_rematching(self):
+        rows = [row(1, (7, 6)), dict(slot=2, pair=1, side="candidate", outcome="missing"),
+                row(3, (10,), (1, 2, 41)), row(4)]
+        result = M["aggregate"](rows, LIMITS)
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["verdict"], "exceeded")
+        self.assertEqual(result["idle_load_results"][0]["exceeded"], ["run_wait_us"])
+        self.assertEqual(result["idle_load_results"][2]["exceeded"], ["read_to_close_us"])
+        self.assertEqual(result["pressure_arms"]["candidate"]["unobserved_slots"], [2])
+        self.assertEqual(result["by_first"]["baseline"], dict(pairs=0, pressure_deltas={}))
+        self.assertEqual([p["pair"] for p in result["pressure_pairs"]], [2])
+
+    def test_no_wait_samples_is_inconclusive(self):
+        result = M["aggregate"]([row(1, ()), row(2), row(3), row(4, ())], LIMITS)
+        self.assertEqual(result["verdict"], "inconclusive")
+        self.assertFalse(result["complete"])
+        arm = result["pressure_arms"]["baseline"]
+        self.assertIsNone(arm["idle_load_metrics"]["writer_wait_us"]["maximum"])
+        self.assertEqual(arm["idle_load_metrics"]["run_wait_us"]["maximum"], 0)
+
+    def test_first_pop_clipping_and_adjacent_pages(self):
+        pages = [dict(reporting=dict(consumer_wait=dict(wait_pops=str(i)), first_wait_us=str(t)))
+                 for i, t in enumerate((100, 200, 300, 400))]
+        pops = [dict(removed_us=str(t)) for t in (110, 203, 320, 405)]
+
+        def episode(page, spans):
+            return dict(writer_page=page, to_first_relief_us=12, between_reliefs_us=2,
+                        last_relief_to_resume_us=1, wait_to_resume_us=15,
+                        condition_intersections=[dict(overlap_begin_us=a, overlap_end_us=b,
+                                                      writer_start_minus_deadline_us=-d) for a, b, d in spans])
+        episodes = [episode(1, [(1, 3, 5), (5, 12, 7)]), episode(2, [(0, 2, -1), (4, 9, 4)]),
+                    episode(4, [(0, 5, 5)])]
+        self.assertEqual(M["wait_parts"](pages, pops, episodes),
+                         dict(waiting_pages=3, adjacent_waits=1, adjacent_wait_us=15, first_pop_us=18,
+                              pre_pop_before_us=9, pre_pop_late_us=5, pre_pop_other_us=4, pop_to_space_us=18,
+                              between_reliefs_us=6, last_relief_to_resume_us=3))
+        with self.assertRaises(ValueError):
+            M["wait_parts"](pages, pops, [episode(3, [])])
+
+
+class Campaign(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="kn-paired-idle-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "private series"
+        # Inert stand-ins for registration. Never pass either to an actual launcher.
+        self.paths = {k: self.root.with_name(k + ".exe") for k in ("baseline", "candidate")}
+        for side, path in self.paths.items():
+            path.write_bytes(side.encode())
+        self.build_args = ["--baseline", self.paths["baseline"], "--candidate", self.paths["candidate"]]
+
+    def call(self, action, *args, code=0):
+        command = [sys.executable, "-I", "-B", str(TOOL), action, "--directory", str(self.root), *map(str, args)]
+        result = subprocess.run(command, capture_output=True, timeout=120)
+        self.assertEqual(result.returncode, code, result.stderr.decode(errors="replace"))
+        if code == 1:
+            self.assertEqual(result.stdout, b"")
+        if result.stdout:
+            return json.loads(result.stdout)
+
+    def register(self, limits=LIMITS, pairs=2):
+        self.digest = M["create"](self.root, self.paths, pairs, limits)
+        self.plan = M["validate_plan"](C["document"](self.root / C["PLAN"], self.digest))
+        self.args = ["--plan-sha256", self.digest]
+
+    def freeze(self):
+        return [*self.args, "--snapshot-sha256", self.call("snapshot", *self.args)["snapshot_sha256"]]
+
+    def test_invalid_plan_and_changed_controller(self):
+        for count in (0, 1, 3, 18, True):
+            with self.assertRaises(ValueError):
+                M["create"](self.root, self.paths, count, LIMITS)
+        with self.assertRaises(ValueError):
+            M["create"](self.root, dict.fromkeys(self.paths, self.paths["baseline"]), 2, LIMITS)
+        self.register()
+        for changes in [dict(pair_order="ABAB"), dict(command=["invalid"]), dict(attempts=True),
+                        dict(idle_load_limits=dict(LIMITS, run_wait_us=False)),
+                        dict(idle_load_limits=dict(LIMITS, read_to_close_us=-1)),
+                        dict(receipt_schema="kn.idle_load_test.v10")]:
+            with self.assertRaises(ValueError):
+                M["validate_plan"](dict(self.plan, **changes))
+        self.call("run", *self.args, "--baseline", self.paths["candidate"], "--candidate", self.paths["baseline"],
+                  code=1)
+        self.call("snapshot", *self.args, *self.args, code=2)
+        self.call("snapshot", "--plan-sha256", "0" * 64, code=1)
+        self.assertEqual(list(self.root.iterdir()), [self.root / C["PLAN"]])
+        path = self.root / C["PLAN"]
+        self.plan["controller"]["paired_sha256"] = "a" * 64
+        path.write_bytes(C["encoded"](self.plan))
+        self.call("snapshot", "--plan-sha256", C["sha"](path.read_bytes()), code=1)
+
+    def test_failures_do_not_shift_or_repeat_attempts(self):
+        self.register()
+        calls = []
+
+        def capture(dest, exe, digest):
+            calls.append((dest.name, exe.stem, digest))
+            return ("timed_out" if len(calls) == 2 else "failed"), None
+
+        with patch.dict(C, capture=capture):
+            self.assertEqual(M["acquire"](self.root, self.plan, self.digest, self.paths), 0)
+            with self.assertRaises(FileExistsError):
+                M["acquire"](self.root, self.plan, self.digest, self.paths)
+        self.assertEqual(calls, [(f"slot-{i:02}.raw.kncampaign", side, hashlib.sha256(side.encode()).hexdigest())
+                                 for i, side in enumerate(("baseline", "candidate", "candidate", "baseline"), 1)])
+        opts = self.freeze()
+        result = self.call("evaluate", *opts, code=2)
+        self.assertEqual([r["outcome"] for r in result["idle_load_results"]],
+                         ["failed", "timed_out", "failed", "failed"])
+        self.assertEqual(result["verdict"], "inconclusive")
+        self.assertEqual(result["overall"]["pairs"], 0)
+        self.call("snapshot", *self.args, code=1)
+        self.call("evaluate", *opts[:-1], "1" * 64, code=1)
+        path = self.root / C["SNAPSHOT"]
+        wrong = json.loads(path.read_bytes())
+        wrong["idle_load_attempts"].reverse()
+        path.write_bytes(C["encoded"](wrong))
+        self.call("evaluate", *opts[:-1], C["sha"](path.read_bytes()), code=1)
+
+    def test_interrupt_freezes_missing_slots_and_no_overwrite(self):
+        self.register()
+
+        def interrupted(*args):
+            raise KeyboardInterrupt
+
+        with patch.dict(C, capture=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                M["acquire"](self.root, self.plan, self.digest, self.paths)
+        opts = self.freeze()
+        self.call("run", *self.args, *self.build_args, code=1)
+        self.attempt(2, b"{}")
+        saved = self.call("evaluate", *opts, code=2)
+        self.assertEqual([r["outcome"] for r in saved["idle_load_results"]], ["missing"] * 4)
+        self.assertEqual(saved["pressure_arms"]["baseline"]["unobserved_slots"], [1, 4])
+        self.assertEqual(saved["pressure_arms"]["candidate"]["unobserved_slots"], [2, 3])
+        before = (self.root / C["PLAN"]).read_bytes()
+        with (self.root / C["PLAN"]).open("ab") as sink:
+            cmd = [sys.executable, "-I", "-B", str(TOOL), "snapshot", "--directory", str(self.root), "--help"]
+            self.assertEqual(subprocess.run(cmd, stdout=sink, timeout=30).returncode, 1)
+        self.assertEqual((self.root / C["PLAN"]).read_bytes(), before)
+
+    def attempt(self, slot, raw):
+        C["raw_path"](self.root, slot).write_bytes(raw)
+        C["publish"](C["outcome_path"](self.root, slot), dict(schema="kn.idle_load_attempt.v1", slot=slot,
+                     plan_sha256=self.digest, outcome="recorded", receipt_sha256=C["sha"](raw)))
+
+    def test_saved_recordings_and_rehashed_corruption(self):
+        if SAVED is None:
+            self.skipTest("provide a frozen paired series with at least one wait on each side")
+        source, digest, snapshot = SAVED
+        plan = M["validate_plan"](C["document"](source / C["PLAN"], digest))
+        rows = C["read_snapshot"](source, plan, digest, snapshot)
+        # Retain a whole prefix of ABBA blocks, including both legs of every
+        # pair. A side may have a wait only when it runs second.
+        waiting = set()
+        for count, row in enumerate(rows, 1):
+            self.assertIsNotNone(row)
+            self.assertEqual(row["outcome"], "recorded")
+            raw = C["read_bytes"](C["raw_path"](source, count), C["MAX_BYTES"])
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), row["receipt_sha256"])
+            jobs = json.loads(raw)["runs"][1]["jobs"]
+            if any(p["reporting"]["consumer_wait"] for p in jobs if p["schema"] == "kn.page_io.v1"):
+                waiting.add("baseline" if count % 4 in (0, 1) else "candidate")
+            if count % 4 == 0 and len(waiting) == 2:
+                break
+        else:
+            self.fail("expected a waiting page on each side")
+        self.register({k: 2069 if k == "shutdown_pops" else 300_000_000 for k in LIMITS}, pairs=count // 2)
+        for slot in range(1, count + 1):
+            raw = C["read_bytes"](C["raw_path"](source, slot), C["MAX_BYTES"])
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), rows[slot - 1]["receipt_sha256"])
+            self.attempt(slot, raw)
+        opts = self.freeze()
+        passing = self.call("evaluate", *opts)
+        self.assertTrue(passing["complete"])
+        self.assertEqual(passing["verdict"], "within_limits")
+        self.assertEqual(passing["overall"]["pairs"], count // 2)
+        for arm in passing["pressure_arms"].values():
+            self.assertEqual(arm["idle_load_metrics"]["read_to_close_us"]["samples"], 1024 * (count // 2))
+        chosen = [C["raw_path"](self.root, i).read_bytes() for i in (1, 2, 3)]
+        path = self.root / C["SNAPSHOT"]
+        bad = json.loads(path.read_bytes())
+        invalid = json.loads(chosen[2])
+        page = next(p for p in invalid["runs"][1]["jobs"] if p["schema"] == "kn.page_io.v1")
+        page["close_end_us"] = "0"
+        for slot, data in ((2, b" " + chosen[0]), (3, C["encoded"](invalid))):
+            C["raw_path"](self.root, slot).write_bytes(data)
+            bad["idle_load_attempts"][slot - 1]["receipt_sha256"] = hashlib.sha256(data).hexdigest()
+        C["raw_path"](self.root, 4).write_bytes(chosen[1])
+        path.write_bytes(C["encoded"](bad))
+        self.call("evaluate", *opts, code=1)
+        result = self.call("evaluate", *opts[:-1], C["sha"](path.read_bytes()), code=2)
+        self.assertEqual([r["outcome"] for r in result["idle_load_results"]],
+                         ["observed", "duplicate", "invalid", "digest_mismatch"] + ["observed"] * (count - 4))
+        self.assertEqual(result["verdict"], "inconclusive")
+        self.assertEqual(result["overall"]["pairs"], count // 2 - 2)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--directory", type=Path)
+    parser.add_argument("--plan-sha256")
+    parser.add_argument("--snapshot-sha256")
+    args = parser.parse_args()
+    if any(vars(args).values()):
+        if not all(vars(args).values()):
+            parser.error("specify the directory and both digests together")
+        SAVED = args.directory, args.plan_sha256, args.snapshot_sha256
+    unittest.main(argv=[sys.argv[0]], verbosity=2)

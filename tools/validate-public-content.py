@@ -1637,6 +1637,13 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"writer_interrupts"', '"held_file_hints"', '"image_check_ms"', '"before_us"', '"claimed_ms"',
                     '"end_wake_us"', '"end_wait_us"', '"end_relock_us"',
                     '"end_wait_late_us"', '"end_relock_late_us"', '"writer_end_parts"',
+                    '"pressure_builds"', '"paired_sha256"', '"replay_sha256"', '"pressure_arms"',
+                    '"pressure_pairs"', '"pressure_deltas"', '"pressure_totals"',
+                    '"run_wait_us"', '"read_to_close_us"', '"read_to_close_p99_us"',
+                    '"adjacent_waits"', '"adjacent_wait_us"', '"first_pop_us"',
+                    '"pre_pop_before_us"', '"pre_pop_late_us"', '"pre_pop_other_us"',
+                    '"pop_to_space_us"', '"max_writer_wait_us"', '"max_read_to_close_us"',
+                    '"max_poll_gap_us"', '"max_page_to_read_us"', '"candidate_minus_baseline"',
                     '"writer_intervals"', '"writer_page"', '"wait_to_resume_us"',
                     '"to_first_relief_us"', '"between_reliefs_us"', '"additional_reliefs"',
                     '"last_relief_to_resume_us"', '"condition_intersections"', '"overlap_begin_us"',
@@ -1949,6 +1956,13 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("before_us", "late_us"), ("claimed_ms", "checked_ms"),
     ("end_wake_us",), ("end_wait_us",), ("end_relock_us",),
     ("end_wait_late_us",), ("end_relock_late_us",), ("writer_end_parts",),
+    ("pressure_builds",), ("paired_sha256",), ("pressure_arms",),
+    ("pressure_pairs",), ("pressure_deltas",), ("pressure_totals",),
+    ("run_wait_us",), ("read_to_close_us",), ("read_to_close_p99_us",),
+    ("adjacent_waits",), ("adjacent_wait_us",), ("first_pop_us",),
+    ("pre_pop_before_us",), ("pre_pop_late_us",), ("pre_pop_other_us",),
+    ("pop_to_space_us",), ("max_writer_wait_us",), ("max_read_to_close_us",),
+    ("max_poll_gap_us",), ("max_page_to_read_us",), ("candidate_minus_baseline",),
     ("writer_intervals",), ("writer_page",), ("wait_to_resume_us",),
     ("to_first_relief_us",), ("between_reliefs_us",), ("additional_reliefs",),
     ("last_relief_to_resume_us",), ("condition_intersections",), ("overlap_begin_us",),
@@ -2119,6 +2133,9 @@ def detached_evidence_object(text, offset, decoder, field_sets, schemas) -> bool
             if any(fields <= keys for fields in field_sets) or (retention_class and "paths" in keys and "named_bytes" in keys):
                 return True
             pos = JSON_SPACE.match(text, pos + 1).end()
+            # Paired plans carry a per-file map here. Older public reports use a single string.
+            if key == "replay_sha256" and text.startswith("{", pos):
+                return True
             value, pos = decoder.raw_decode(text, pos)
             if key == "class" and value in COLLECTION_RETENTION_CLASSES:
                 retention_class = True
@@ -2414,6 +2431,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                     "kn.idle_load_evaluation.v4", "kn.analysis_idle.v2", "kn.analysis_idle_test.v2",
                     "kn.idle_load_test.v8", "kn.idle_load_analysis.v8", "kn.idle_load_plan.v5",
                     "kn.idle_load_evaluation.v5", "kn.idle_load_test.v9", "kn.idle_load_analysis.v9",
+                    "kn.paired_idle_plan.v1", "kn.paired_idle_evaluation.v1",
                     "kn.writer_intervals.v1",
                     "kn.idle_load_test.v11", "kn.idle_load_analysis.v11", "kn.idle_load_plan.v8", "kn.idle_load_evaluation.v8",
                     "kn.idle_load_test.v10", "kn.idle_load_analysis.v10", "kn.idle_load_plan.v7", "kn.idle_load_evaluation.v7",

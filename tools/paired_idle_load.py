@@ -1,0 +1,281 @@
+"""Compare two trusted builds on a registered, alternating idle-load pressure workload."""
+import argparse
+import json
+from pathlib import Path
+import re
+import runpy
+import sys
+import uuid
+
+
+HERE = Path(__file__).resolve().parent
+C = runpy.run_path(str(HERE / "idle_load_campaign.py"))
+check, fields, uint, sha = (C[k] for k in ("check", "fields", "uint", "sha"))
+SIDES = ("baseline", "candidate")
+METRICS = (*C["METRICS"], "run_wait_us", "read_to_close_us")
+REPLAY_FILES = (
+    "analyze-analysis-load.py", "analyze-analysis-idle.py", "analyze-consumer-gaps.py",
+    "analyze-record-events.py", "analyze-diagnostic-drain.py", "analyze-page-reporting.py",
+    "analyze-publication-load.py", "test-analysis-scheduling.py", "test-image-reference-preparation.py",
+    "test-publication-scheduling.py",
+)
+
+
+def controller():
+    return dict(C["controller"](), paired_sha256=sha(Path(__file__).read_bytes()),
+                replay_sha256={name: sha((HERE / name).read_bytes()) for name in REPLAY_FILES})
+
+
+def builds(paths):
+    return {side: C["binary"](paths[side]) for side in SIDES}
+
+
+def validate_plan(plan):
+    fields(plan, "schema campaign_id pressure_builds controller command receipt_schema timeout_seconds "
+                 "pair_order attempts idle_load_limits", "paired pressure plan")
+    attempts = uint(plan["attempts"], C["MAX_ATTEMPTS"])
+    check(plan["schema"] == "kn.paired_idle_plan.v1" and plan["receipt_schema"] == "kn.idle_load_test.v11"
+          and plan["command"] == C["COMMAND"] and uint(plan["timeout_seconds"]) == C["TIMEOUT"]
+          and plan["pair_order"] == "ABBA" and attempts >= 4 and attempts % 4 == 0,
+          "expected balanced pairs of pressure runs")
+    check(re.fullmatch("[0-9a-f]{32}", plan["campaign_id"]), "invalid campaign identity")
+    pins = plan["pressure_builds"]
+    fields(pins, "baseline candidate", "pressure builds")
+    check(C["pin"](pins["baseline"]) != C["pin"](pins["candidate"]), "expected distinct builds")
+    check(plan["controller"] == controller(), "controller or replay files changed")
+    limits = plan["idle_load_limits"]
+    fields(limits, " ".join(METRICS), "pressure limits")
+    for key, limit in limits.items():
+        uint(limit, 2069 if key == "shutdown_pops" else C["TIMEOUT"] * 1_000_000)
+    return plan
+
+
+def create(root, paths, pairs, limits):
+    plan = validate_plan(dict(schema="kn.paired_idle_plan.v1", campaign_id=uuid.uuid4().hex,
+                              pressure_builds=builds(paths), controller=controller(), command=C["COMMAND"],
+                              receipt_schema="kn.idle_load_test.v11", timeout_seconds=C["TIMEOUT"],
+                              pair_order="ABBA", attempts=2 * uint(pairs), idle_load_limits=limits))
+    root.mkdir()
+    return C["publish"](root / C["PLAN"], plan)
+
+
+def side_at(slot):
+    return "baseline" if slot % 4 in (1, 0) else "candidate"
+
+
+def acquire(root, plan, digest, paths):
+    # The plan digest and one-based slot bind each existing campaign receipt
+    # to a unique pair, position and binary. A failed leg cannot shift the order.
+    pins = plan["pressure_builds"]
+    check(builds(paths) == pins, "wrong builds or order")
+    check(not (root / C["SNAPSHOT"]).exists(), "campaign already frozen")
+    C["publish"](root / "started.kncampaign", dict(schema="kn.idle_load_start.v1", plan_sha256=digest))
+    recorded = 0
+    for slot in range(1, plan["attempts"] + 1):
+        side = side_at(slot)
+        outcome, raw_pin = C["capture"](C["raw_path"](root, slot), paths[side], pins[side])
+        C["publish"](C["outcome_path"](root, slot), dict(schema="kn.idle_load_attempt.v1", plan_sha256=digest,
+                                                        slot=slot, outcome=outcome, receipt_sha256=raw_pin))
+        recorded += outcome == "recorded"
+    return recorded
+
+
+def wait_parts(pages, removals, episodes):
+    """Partition each wait at the first removal and first and last crossings."""
+    totals = dict(waiting_pages=0, adjacent_waits=0, adjacent_wait_us=0, first_pop_us=0,
+                  pre_pop_before_us=0, pre_pop_late_us=0, pre_pop_other_us=0, pop_to_space_us=0,
+                  between_reliefs_us=0, last_relief_to_resume_us=0)
+    previous = None
+    for row in episodes:
+        number = row["writer_page"]
+        reporting = pages[number - 1]["reporting"]
+        index = int(reporting["consumer_wait"]["wait_pops"])
+        first = int(removals[index]["removed_us"]) - int(reporting["first_wait_us"])
+        check(0 <= first <= row["to_first_relief_us"], "missing first removal during wait")
+        before = late = 0
+        for span in row["condition_intersections"]:
+            a, b = span["overlap_begin_us"], min(first, span["overlap_end_us"])
+            if a < b:
+                deadline = -span["writer_start_minus_deadline_us"]
+                before += max(0, min(b, deadline) - a)
+                late += max(0, b - max(a, deadline))
+        check(before + late <= first, "invalid condition overlap")
+        totals["waiting_pages"] += 1
+        if previous == number - 1:
+            totals["adjacent_waits"] += 1
+            totals["adjacent_wait_us"] += row["wait_to_resume_us"]
+        previous = number
+        totals["first_pop_us"] += first
+        totals["pre_pop_before_us"] += before
+        totals["pre_pop_late_us"] += late
+        totals["pre_pop_other_us"] += first - before - late
+        totals["pop_to_space_us"] += row["to_first_relief_us"] - first
+        totals["between_reliefs_us"] += row["between_reliefs_us"]
+        totals["last_relief_to_resume_us"] += row["last_relief_to_resume_us"]
+    return totals
+
+
+def replay(load, raw, plan):
+    data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=load["GAP"]["LOAD"]["unique_object"])
+    check(data["schema"] == plan["receipt_schema"] and data["mode"] == "pressure", "wrong recording")
+    report = load["analyze"](data)
+    trial = data["runs"][1]
+    values, _ = C["measurements"](load, trial, report)
+    pages = [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
+    check(len(pages) == 1024 and all(p["outcome"] == "published" and p["close_ok"] is True for p in pages),
+          "incomplete pressure page population")
+    values["read_to_close_us"] = [uint(int(p["close_end_us"]) - int(p["read_start_us"])) for p in pages]
+    waits = values["writer_wait_us"]
+    values["run_wait_us"] = [sum(waits)]
+    episodes = load["writer_intervals"](trial, report["idle_timing"]["writer_wakeups"])["episodes"]
+    removals = [p for batch in trial["drain_batches"] for p in batch["removals"]]
+    parts = wait_parts(pages, removals, episodes)
+    check([row["wait_to_resume_us"] for row in episodes] == waits and
+          sum(parts[k] for k in ("first_pop_us", "pop_to_space_us", "between_reliefs_us",
+                                 "last_relief_to_resume_us")) == sum(waits), "writer time not conserved")
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    return sha(canonical), values, parts
+
+
+def compare(rows):
+    """Use only intact pairs for deltas. Never match across a missing slot."""
+    pairs = []
+    for a, b in zip(rows[::2], rows[1::2], strict=True):
+        if a["outcome"] != "observed" or b["outcome"] != "observed":
+            continue
+        base, current = (a, b) if a["side"] == "baseline" else (b, a)
+        delta = {k: current["pressure_totals"][k] - v for k, v in base["pressure_totals"].items()}
+        pairs.append(dict(pair=a["pair"], first=a["side"], candidate_minus_baseline=delta))
+
+    def group(members):
+        metrics = {}
+        if members:
+            for k in members[0]["candidate_minus_baseline"]:
+                values = [pair["candidate_minus_baseline"][k] for pair in members]
+                metrics[k] = dict(C["summary"](values), minimum=min(values), lower=sum(v < 0 for v in values),
+                                  equal=values.count(0), higher=sum(v > 0 for v in values))
+        return dict(pairs=len(members), pressure_deltas=metrics)
+
+    return dict(planned_pairs=len(rows) // 2, pressure_pairs=pairs, overall=group(pairs),
+                by_first={side: group([r for r in pairs if r["first"] == side]) for side in SIDES})
+
+
+def aggregate(rows, limits):
+    for row in rows:
+        if row["outcome"] == "observed":
+            row["exceeded"] = [k for k in METRICS if any(v > limits[k] for v in row["idle_measurements"][k])]
+    arms = {}
+    for side in SIDES:
+        members = [r for r in rows if r["side"] == side]
+        valid = [r for r in members if r["outcome"] == "observed"]
+        metrics = {}
+        for key, limit in limits.items():
+            samples = [v for r in valid for v in r["idle_measurements"][key]]
+            metrics[key] = dict(C["summary"](samples, limit),
+                                empty_slots=[r["slot"] for r in valid if not r["idle_measurements"][key]],
+                                exceeded_slots=[r["slot"] for r in valid if key in r["exceeded"]])
+        complete = len(valid) == len(members) and all(m["samples"] for m in metrics.values())
+        exceeded = [r["slot"] for r in valid if r["exceeded"]]
+        arms[side] = dict(planned=len(members), observed=len(valid), complete=complete,
+                          unobserved_slots=[r["slot"] for r in members if r["outcome"] != "observed"],
+                          exceeded_slots=exceeded, idle_load_metrics=metrics,
+                          verdict="exceeded" if exceeded else "within_limits" if complete else "inconclusive")
+    comparisons = compare(rows)
+    complete = all(a["complete"] for a in arms.values())
+    verdict = "exceeded" if any(a["exceeded_slots"] for a in arms.values()) else (
+        "within_limits" if complete else "inconclusive")
+    # Individual page samples stay in the hash-bound raw files.
+    results = [{k: v for k, v in row.items() if k != "idle_measurements"} for row in rows]
+    return dict(schema="kn.paired_idle_evaluation.v1", complete=complete, verdict=verdict,
+                pressure_arms=arms, idle_load_results=results, **comparisons)
+
+
+def evaluate(root, plan, attempts):
+    load = runpy.run_path(str(HERE / REPLAY_FILES[0]))
+    rows, seen = [], set()
+    for slot, attempt in enumerate(attempts, 1):
+        outcome = attempt["outcome"] if attempt is not None else "missing"
+        row = dict(slot=slot, pair=(slot + 1) // 2, side=side_at(slot), outcome=outcome)
+        rows.append(row)
+        if outcome != "recorded":
+            continue
+        try:
+            raw = C["read_bytes"](C["raw_path"](root, slot), C["MAX_BYTES"])
+        except (OSError, ValueError):
+            row["outcome"] = "unreadable"
+            continue
+        if sha(raw) != attempt["receipt_sha256"]:
+            row["outcome"] = "digest_mismatch"
+            continue
+        try:
+            identity, values, totals = replay(load, raw, plan)
+        except (AssertionError, IndexError, KeyError, TypeError, ValueError, AttributeError, ArithmeticError,
+                RecursionError, StopIteration):
+            row["outcome"] = "invalid"
+            continue
+        if identity in seen:
+            row["outcome"] = "duplicate"
+            continue
+        seen.add(identity)
+        totals.update(run_wait_us=values["run_wait_us"][0], shutdown_pops=values["shutdown_pops"][0],
+                      read_to_close_p99_us=C["summary"](values["read_to_close_us"])["p99"],
+                      max_poll_gap_us=max(values["poll_gap_us"]), max_page_to_read_us=max(values["page_to_read_us"]))
+        row.update(outcome="observed", pressure_totals=totals, idle_measurements=values,
+                   max_writer_wait_us=max(values["writer_wait_us"], default=None),
+                   max_read_to_close_us=max(values["read_to_close_us"]))
+    return aggregate(rows, plan["idle_load_limits"])
+
+
+def main():
+    args = sys.argv[1:]
+    if not C["FILES"]["safe_outputs"](args, directories=("--directory",)):
+        return 1
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for name in ("create", "run", "snapshot", "evaluate"):
+        cmd = commands.add_parser(name, allow_abbrev=False)
+        cmd.add_argument("--directory", type=Path, required=True)
+        if name in ("create", "run"):
+            for side in SIDES:
+                cmd.add_argument("--" + side, type=Path, required=True, help="trusted local KnLiveDbg executable")
+        if name == "create":
+            cmd.add_argument("--pairs", type=int, required=True, help="even count from 2 through 16")
+            for key in METRICS:
+                cmd.add_argument("--max-" + key.replace("_", "-"), type=int, required=True)
+        else:
+            cmd.add_argument("--plan-sha256", required=True)
+        if name == "evaluate":
+            cmd.add_argument("--snapshot-sha256", required=True)
+    flags = [arg.partition("=")[0] for arg in args if arg.startswith("--")]
+    if len(set(flags)) != len(flags):
+        parser.error("specify each option once")
+    opt = parser.parse_args(args)
+    root = opt.directory
+    if opt.action in ("create", "run"):
+        paths = {k: getattr(opt, k) for k in SIDES}
+    if opt.action == "create":
+        digest = create(root, paths, opt.pairs, {k: getattr(opt, "max_" + k) for k in METRICS})
+        print(json.dumps(dict(plan_sha256=digest)))
+        return 0
+    digest = opt.plan_sha256
+    plan = validate_plan(C["document"](root / C["PLAN"], digest))
+    if opt.action == "run":
+        recorded = acquire(root, plan, digest, paths)
+        print(json.dumps(dict(planned=plan["attempts"], recorded=recorded)))
+        return 0 if recorded == plan["attempts"] else 2
+    if opt.action == "snapshot":
+        print(json.dumps(dict(snapshot_sha256=C["snapshot"](root, plan, digest))))
+        return 0
+    attempts = C["read_snapshot"](root, plan, digest, opt.snapshot_sha256)
+    report = evaluate(root, plan, attempts)
+    report.update(plan_sha256=digest, snapshot_sha256=opt.snapshot_sha256, pressure_builds=plan["pressure_builds"])
+    print(json.dumps(report, separators=(",", ":")))
+    return 0 if report["verdict"] == "within_limits" else 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (TypeError, ValueError, OSError, RecursionError) as error:
+        print(f"paired pressure campaign failed ({type(error).__name__})", file=sys.stderr)
+        sys.exit(1)

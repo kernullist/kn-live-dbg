@@ -2230,7 +2230,8 @@ After [registering mixed load limits](BENCHMARK_CORPUS.md#register-mixed-load-li
 use `idle_load_campaign.py evaluate` with the saved plan and snapshot
 hashes to check the whole series. The [counting rules](ARCHITECTURE.md#registered-pressure-runs)
 cover results missing from the individual recordings and runs without
-a writer wait.
+a writer wait. To measure cumulative waits and page read-to-close times
+across two builds, use a separate [paired pressure plan](BENCHMARK_CORPUS.md#compare-two-idle-load-builds).
 
 Current main writes `kn.idle_load_test.v11` and reports
 `kn.idle_load_analysis.v11`. In the report or an observed campaign

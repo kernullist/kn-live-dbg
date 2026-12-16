@@ -7975,8 +7975,8 @@ stops the corresponding command.
 
 The evaluator checks both supplied hashes and replays each recorded
 slot against its raw digest and the [reader](../tools/analyze-analysis-load.py)
-for the registered version. Plans v1 through v6 expect recordings
-v4 through v9 respectively. A version mismatch leaves that slot unobserved.
+for the registered version. Plans v1 through v8 expect recordings
+v4 through v11 respectively. A version mismatch leaves that slot unobserved.
 A failed process, missing file, invalid replay or repeated observation
 leaves that slot unobserved. Only the first valid copy of identical JSON
 counts, irrespective of object order, spacing or a UTF-8 byte order mark.
@@ -8005,6 +8005,31 @@ A [stop-only wait](#stop-only-waits) ends at wake, before the return
 to shared state. Equal boundary timestamps stay separate. All other
 times fall in `other`. These intervals locate publication relative to
 consumer activity. They cannot tell how long either thread had the CPU.
+
+### Paired pressure accounting
+
+The [paired series](BENCHMARK_CORPUS.md#compare-two-idle-load-builds)
+uses the four [single-build measures](#registered-pressure-runs) and
+adds the sum of all writer waits in each run and the time from each
+page's read start to successful file close. The latter includes time
+in the page queue. It ends before the writer's diagnostic report for
+that page. A successful close alone cannot establish crash durability.
+
+Within a mixed trial, the writer snapshots the removal count under
+the diagnostic queue lock. The next removal in the ledger is the
+first one after the snapshot. Depth can still be at least 384 at that
+point. Split the interval to that first removal at the consumer's
+condition entries, deadlines and returns. Count time outside these
+calls separately. A return after the deadline describes overlap only.
+It cannot identify a wake source or CPU scheduling delay.
+
+Measure three more intervals from the first removal to the first
+crossing, between the first and last crossings, and from the last
+crossing to resumption. All parts must add up to each run's total
+waiting time. If two consecutive pages waited, the second counts
+toward `adjacent_waits`. Its duration is already in the total. Only
+intact pairs contribute signed differences. Exceedances still count
+for individually observed slots.
 
 ### Diagnostic events at shutdown
 

@@ -1124,6 +1124,76 @@ chosen inputs and snapshot. They cannot establish the registration
 time, authenticate the producer or detect a replacement of the entire
 series together with both trusted hashes.
 
+## Compare two idle-load builds
+
+Use [the paired controller](../tools/paired_idle_load.py) with two distinct, trusted local
+KnLiveDbg executables that produce `kn.idle_load_test.v11`. Both run
+`--self-test idle-load pressure` on owned inputs without a driver.
+Supply a new directory under a private parent. Keep the directory,
+digests, output and environment record out of public reports.
+
+Set `$private`, `$baseline` and `$candidate` to local paths first.
+Choose all six limits before collecting data. The values below are
+diagnostic examples. Supply the same paths for registration and
+acquisition. Stop after an input or registration error. If acquisition
+stops partway through, retain the files and freeze the series once the
+controller and child have exited.
+
+```powershell
+$tool = 'tools/paired_idle_load.py'
+$dir = Join-Path $private 'pairs-16'
+$builds = @('--baseline', $baseline, '--candidate', $candidate)
+$limits = @(
+    '--max-poll-gap-us', '1000000', '--max-page-to-read-us', '2000000',
+    '--max-writer-wait-us', '250000', '--max-shutdown-pops', '256',
+    '--max-run-wait-us', '250000', '--max-read-to-close-us', '2000000'
+)
+$registration = python -I -B $tool create --directory $dir @builds --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+python -I -B $tool run --directory $dir @builds --plan-sha256 $plan
+if ($LASTEXITCODE -notin 0, 2) { throw 'Inspect the interrupted series' }
+$frozen = python -I -B $tool snapshot --directory $dir --plan-sha256 $plan
+if ($LASTEXITCODE) { throw 'Snapshot failed' }
+$snapshot = ($frozen | ConvertFrom-Json).snapshot_sha256
+python -I -B $tool evaluate --directory $dir --plan-sha256 $plan --snapshot-sha256 $snapshot
+```
+
+Keep the registration and snapshot digests separately. Preserve the
+same Python executable, controller and replay files for all four steps.
+The plan pins their bytes, both build hashes, the workload, a 300 s
+timeout per invocation, the limits and an even count of 2 to 16 pairs.
+The baseline runs first in odd pairs and second in even pairs. One
+controller claims the entire series. Each attempt uses its original
+one-based slot and the plan digest, even after a failed launch. Never
+fill gaps with retries. A new series needs a new directory.
+
+`run` returns 2 if any invocation lacks a recorded result. A recording
+still needs offline validation. `snapshot` freezes missing positions as
+well as completed attempts. `evaluate` checks the pinned roster and
+replays each available recording. It counts the first valid copy of a
+recording once, even if a later copy uses different JSON formatting.
+The digests detect changes relative to the retained pins. They do not
+authenticate the machine or establish when a local plan was created.
+
+- `pressure_arms` counts measurements and exceedances by build using
+  the original global slot numbers. Equality meets the limit. A run
+  without waits contributes zero to `run_wait_us` and no individual
+  wait sample. A whole build without wait samples lacks coverage.
+- `pressure_pairs` contains candidate minus baseline for intact pairs
+  only. `by_first` separates the two orders. Check pair counts and
+  lower, equal and higher counts before interpreting nearest-rank
+  percentiles. Each read-to-close delta compares two run P99s. The
+  build-level P99 pools pages.
+- `evaluate` returns 0 for complete coverage within all limits and 2
+  for a report with an exceedance or insufficient coverage. An observed
+  breach takes precedence even when the other side is missing. Check
+  `complete` separately. Invalid pins or documents return 1 without a
+  report. Argument errors can also return 2 without a report.
+
+See [how wait time is partitioned](ARCHITECTURE.md#paired-pressure-accounting)
+and the [paired results](VALIDATION.md#paired-pressure-on-2026-12-17).
+
 ## Register and evaluate repeated acquisitions
 
 Register a new directory before the first Windows run. The plan fixes 1–32

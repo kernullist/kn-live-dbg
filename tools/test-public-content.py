@@ -1517,6 +1517,16 @@ class PublicContentTests(unittest.TestCase):
         self.assertEqual(AUDIT.inspect(".env.example", text), [])
         self.assertEqual(AUDIT.inspect("notes.md", b"sha256=" + b"a1" * 32), [])
 
+    def test_paired_replay_hash_map(self):
+        # Older public validation reports store one replay digest as a string.
+        scalar = json.dumps(dict(report="sample", replay_sha256="a" * 64))
+        for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+            self.assertFalse(AUDIT.inspect("validation.json", scalar.encode(encoding)))
+            for suffix in ("{", '{"reader.py":"digest"}}]}'):
+                sample = 'record\n{"copy":[{"replay_sha256": ' + suffix
+                rules = {f["rule"] for f in AUDIT.inspect("copy.txt", sample.encode(encoding))}
+                self.assertIn("private-evidence-bundle", rules)
+
     def test_renamed_evidence_stays_private(self):
         for schema in ("kmon.bundle.v1", "kmon.bundle.v2", "kmon.evidence.v1", "kmon.evidence.v2", "kn.temporal_facts.v1", "kn.evidence_publication.v1", "kn.evidence_arrival.v1", "kn.evidence_mapping.v1", "kn.evidence_allocation.v1", "kn.evidence_event_time.v1", "kn.evidence_etw_delivery.v1", "kmon.evidence_session.v1",
                        "kn.evidence_inventory.v1", "kn.evidence_inventory_chunk.v1", "kn.observation_read.v1", "kn.read_set.v1", "kn.type_schema.v1",
@@ -1550,6 +1560,7 @@ class PublicContentTests(unittest.TestCase):
                     "kn.idle_load_evaluation.v4", "kn.analysis_idle.v2", "kn.analysis_idle_test.v2",
                     "kn.idle_load_test.v8", "kn.idle_load_analysis.v8", "kn.idle_load_plan.v5",
                     "kn.idle_load_evaluation.v5", "kn.idle_load_test.v9", "kn.idle_load_analysis.v9",
+                    "kn.paired_idle_plan.v1", "kn.paired_idle_evaluation.v1",
                     "kn.writer_intervals.v1",
                     "kn.idle_load_test.v11", "kn.idle_load_analysis.v11", "kn.idle_load_plan.v8", "kn.idle_load_evaluation.v8",
                     "kn.idle_load_test.v10", "kn.idle_load_analysis.v10", "kn.idle_load_plan.v7", "kn.idle_load_evaluation.v7",
@@ -2791,6 +2802,13 @@ class PublicContentTests(unittest.TestCase):
                     dict(before_us=4, late_us=1), dict(claimed_ms="10", checked_ms="11"),
                     dict(end_wake_us=1), dict(end_wait_us=1), dict(end_relock_us=1),
                     dict(end_wait_late_us=1), dict(end_relock_late_us=1), dict(writer_end_parts=1),
+                    dict(pressure_builds=1), dict(paired_sha256=1), dict(pressure_arms=1),
+                    dict(pressure_pairs=1), dict(pressure_deltas=1), dict(pressure_totals=1),
+                    dict(run_wait_us=1), dict(read_to_close_us=1), dict(read_to_close_p99_us=1),
+                    dict(adjacent_waits=1), dict(adjacent_wait_us=1), dict(first_pop_us=1),
+                    dict(pre_pop_before_us=1), dict(pre_pop_late_us=1), dict(pre_pop_other_us=1),
+                    dict(pop_to_space_us=1), dict(max_writer_wait_us=1), dict(max_read_to_close_us=1),
+                    dict(max_poll_gap_us=1), dict(max_page_to_read_us=1), dict(candidate_minus_baseline=1),
                     dict(writer_intervals=1), dict(writer_page=1), dict(wait_to_resume_us=1),
                     dict(to_first_relief_us=1), dict(between_reliefs_us=1), dict(additional_reliefs=1),
                     dict(last_relief_to_resume_us=1), dict(condition_intersections=1), dict(overlap_begin_us=1),

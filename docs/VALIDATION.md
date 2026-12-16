@@ -14025,6 +14025,87 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Paired pressure on 2026-12-17
+
+**Both builds exceeded registered limits.** The current writer's peak
+wait fell while its cumulative waiting time rose. A separate
+delay occurred before pages reached the writer. The single longest
+read-to-close interval was 3,397.745 ms, including 3,382.635 ms
+between queueing and dispatch.
+
+The [paired controller](BENCHMARK_CORPUS.md#compare-two-idle-load-builds)
+ran two x64 Release builds on one Windows host. The baseline used the
+[periodic depth check](#preparation-worker-signals-on-2026-12-17)
+from `9cf27f6`. The candidate used the
+[queue notification](#page-writer-space-on-2026-12-17) from `59a691f`.
+The plan pinned distinct executable hashes, controller and replay files,
+16 pairs and six limits before acquisition. Each build ran first eight
+times. All 32 fresh processes produced distinct v11 pressure recordings
+on owned inputs without loading a driver. Each mixed trial had the same
+1,024 ordered page hashes, three scheduled image reads and 2,069
+diagnostic removals. No slot was missing or excluded.
+
+| Measure | Limit | Baseline peak | Candidate peak | Baseline over / samples | Candidate over / samples |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary poll gap (ms) | 1,000 | 686.197 | 721.528 | 0 / 162 | 0 / 181 |
+| Page return to first image read (ms) | 2,000 | 1,453.296 | 1,541.397 | 0 / 48 | 0 / 48 |
+| Individual writer wait (ms) | 250 | 296.851 | 228.884 | 1 / 33 | 0 / 89 |
+| Diagnostics at shutdown | 256 | 361 | 380 | 2 / 16 | 2 / 16 |
+| Sum of writer waits per run (ms) | 250 | 369.449 | 702.282 | 3 / 16 | 2 / 16 |
+| Read start to file close (ms) | 2,000 | 2,132.130 | 3,397.745 | 29 / 16,384 | 545 / 16,384 |
+
+Five baseline runs and three candidate runs exceeded at least one
+limit. The last two measures extend the earlier four. They use example
+thresholds for this workload. Four baseline and seven candidate runs
+had no writer waits. These runs contributed zero to the per-run sum.
+
+### Where the waits accumulated
+
+| Writer time across 16 runs (ms) | Baseline | Candidate |
+| --- | ---: | ---: |
+| Until first removal, overlapping consumer wait before deadline | 55.482 | 853.654 |
+| Until first removal, overlapping consumer wait after deadline | 1,078.446 | 606.226 |
+| Until first removal, outside those waits | 229.175 | 549.952 |
+| First removal to first space | 0.344 | 1.565 |
+| Between first and last space | 0 | 0 |
+| Last space to resume | 256.678 | 3.383 |
+| Total | 1,620.125 | 2,014.780 |
+
+The [wait partition](ARCHITECTURE.md#paired-pressure-accounting)
+shows 57 candidate waits immediately following another waiting page.
+They accounted for 1,051.895 ms of the total. No baseline wait met
+that condition. In candidate slot 30 alone, 18 of 21 waits followed a
+waiting page. The 21 waits added up to 702.282 ms.
+
+The read-to-close tail also occurred without writer pressure. In
+candidate slot 6, no page waited for diagnostic space, yet 417 pages
+took over two seconds from read start to close. Another 128 did so in
+slot 30. Inspecting the raw page timestamps showed that the interval
+from enqueue to dispatch alone exceeded two seconds on 544 of those
+545 pages. This also held for all 29 baseline breaches in slot 5.
+Close is the observed endpoint. Durability across a restart remains
+untested.
+
+### Paired differences and limits
+
+The candidate spent less time waiting in seven pairs, the same time
+in two and more in seven. With the baseline first, the eight signed
+differences in cumulative wait summed to +559.142 ms. With the
+candidate first, they summed to −164.487 ms. The candidate's per-run
+read-to-close P99 was lower in six pairs and higher in ten. Pooled
+page P99 was 1,645.308 ms for the baseline and 2,568.924 ms for the
+candidate.
+
+A separate reader checked the raw hashes, order, page populations,
+wait boundaries, six measures, threshold counts and all paired
+differences. Repeating offline evaluation gave the same report and
+exit 2. The [controller tests](../tools/test-paired-idle-load.py)
+also covered interrupted acquisition, changed pins, reordered slots,
+a reformatted duplicate, a rehashed invalid close time and a passing
+control. Alternating the order leaves host variability and other
+uncontrolled effects. This short series cannot establish causation
+or qualify sustained collection.
+
 ## Page writer space on 2026-12-17
 
 On the [previous build](#preparation-worker-signals-on-2026-12-17)
