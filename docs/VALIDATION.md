@@ -14025,6 +14025,127 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Observation fields in the event ring on 2026-12-17
+
+On current main the private ring keeps [capture and publication
+contexts](ARCHITECTURE.md#observation-fields-in-the-event-ring) without
+a second set of strings for the observation defaults. The [event
+recording test](COMMAND_REFERENCE.md#measure-event-recording) compares
+the merged JSONL with the reference encoder on expanded values.
+Additional checks cover producer overrides at both ends of the key
+order, optional fields, control characters, overlapping ranges, mixed
+event types, reads after eviction and printing after clear.
+
+### Output and recording costs
+
+We compared x64 Release builds in 16 alternating pairs on one Windows
+host, with the earlier build first in eight. Each run exercised the
+same 656 events across 12 trials. All 32 recordings passed the
+independent reader. The first retained lines, complete export and log
+digests, rotation sizes, print, filter and eviction counts matched.
+The open and write failure controls preserved the existing file.
+The core test also checked eight combinations of arrival and mapping
+fields, including a mapping with an invalid catalog.
+
+The table gives the median across 16 runs of the sum of the indicated
+intervals in one trial, in microseconds. The last column counts pairs
+where the new sum was lower. Idle and logging each offered 256 events.
+The display and suppressed pipeline trials each offered 16.
+
+| Trial and interval | Earlier | Current | Lower out of 16 |
+| --- | ---: | ---: | ---: |
+| Idle, observation | 1,134.5 | 10 | 16 |
+| Idle, complete record calls | 1,439.5 | 323 | 16 |
+| Logging, observation | 3,012 | 52 | 16 |
+| Logging, encode | 2,626.5 | 2,884.5 | 3 |
+| Logging, complete record calls | 96,112 | 94,108 | 10 |
+| Display, complete record calls | 175 | 142.5 | 14 |
+| Suppressed pipeline, complete record calls | 88 | 96.5 | 2 |
+
+Formatting moved into the logger for the two compact kinds. Logging
+took longer overall in six pairs. The maximum total for that trial
+rose from 111,493 to 136,439 µs. The suppressed pipeline control
+still creates the full map. Its higher median and the variability of
+the file trials limit any claim about a general speedup. Recording
+time excludes subsequent exports and recent-event queries.
+
+A separate local C++ comparison used the earlier map builder and
+encoder with a fixed timestamp formatter. The expanded maps and
+serialized strings agreed on 768 inputs. A control that emitted
+both values on a key collision differed on the first override case.
+For the 512 compact inputs the default map step went from 34,826
+calls to the test's replacement allocation function to zero. Including
+line formatting, those counts were 35,594 and 3,474. This experiment
+excludes the base event, producer fields, file writes and UTF-8
+conversion. The full CLI comparison above covers actual file bytes.
+
+### Mixed pressure with insertion clocks on both builds
+
+A separate 16-pair run used [the same six limits](#diagnostic-arrivals-and-shutdown-on-2026-12-17)
+and both launch orders. The release builds used the same extra-turn
+limit, diagnostic allowance and stop behavior. Each side supplied
+16,384 pages and 33,104 diagnostic removals. These worker trials had
+no event log or live display. Their results exclude the cost of
+formatting exported defaults.
+
+| Per record, µs | Earlier median | Current median | Earlier p99 | Current p99 | Earlier maximum | Current maximum |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Observation | 4 | 0 | 331 | 1 | 155,603 | 108,932 |
+| Complete call | 5 | 2 | 435 | 139 | 197,479 | 219,029 |
+
+A zero means both endpoints had the same microsecond reading. The sum of observation intervals
+fell in 15 pairs. Complete call time fell in eight and rose in eight.
+Across each arm the complete calls totaled 3,084.100 and 3,297.287 ms.
+Calls over 25 ms accounted for 2,011.194 and 2,624.699 ms respectively.
+All 24 such calls in the earlier build and 24 of 25 in the current
+build showed no increase in the sampled thread CPU counters. This
+cannot establish how long the consumer spent off CPU. The longest
+new call, pop 56 of slot 27, spent 219.019 ms in the interval for
+copying watch lists and releasing locks.
+
+| Registered measure | Earlier maximum | Current maximum | Runs over limit, earlier / current |
+| --- | ---: | ---: | ---: |
+| Poll gap | 571.637 ms | 906.613 ms | 0 / 0 |
+| Page to image read | 1,568.769 ms | 1,719.496 ms | 0 / 0 |
+| Individual writer wait | 155.154 ms | 231.549 ms | 0 / 0 |
+| Cumulative writer wait | 451.253 ms | 433.559 ms | 5 / 3 |
+| Read to page close | 1,607.711 ms | 1,759.490 ms | 0 / 0 |
+| Shutdown removals | 364 | 246 | 3 / 0 |
+
+Six earlier and three current runs exceeded at least one limit.
+Total writer wait fell by 801.512 ms across the eight pairs with
+the earlier build first, and rose by 756.414 ms in the other eight.
+It fell in six and one of those pairs respectively. Two earlier runs
+and one current run had no individual waits. All pairs and both
+over-limit verdicts were retained. The different launch orders and
+the tails preclude a general claim about writer latency.
+
+### Delays outside the end windows
+
+In the [earlier series](#writer-waits-after-extra-turns-on-2026-12-17),
+slot 3 page 543 waited 108.274 ms for the first
+pop. Of that, 108.125 ms overlapped event work, including the previous
+record's observation interval. In the new series the current build
+had 46 waits with no [post-turn overlap](#writer-waits-after-extra-turns-on-2026-12-17).
+Of 1,515.937 ms to first pop in those waits, 814.237 ms overlapped
+late returns from notice or due waits and 567.109 ms overlapped
+event processing.
+
+The three cumulative breaches in the current build were slots 6,
+11 and 27, at 433.559, 279.077 and 279.664 ms. In slot 6 page 766
+began waiting 108.828 ms after the consumer's due deadline. The
+writer's first notification followed one microsecond later. The
+wake sample and return shared a tick 229.350 ms after the writer
+began waiting. The next pop came 1.509 ms later. In slot 27 page
+219 waited 74.523 ms for the next pop, including 74.505 ms of event
+work. Neither case identifies the cause of a scheduling delay.
+
+Independent replay checked the six metrics, both orders, FIFO
+ordinals, record partitions and the activation of the writer
+threshold. Repeating the registered evaluation returned the same
+report and exit code 2. This was one host with owned inputs and no
+loaded test driver. Gate 4 remains open.
+
 ## Writer waits after extra turns on 2026-12-17
 
 In the [recordings with insertion clocks](#diagnostic-arrivals-and-shutdown-on-2026-12-17),

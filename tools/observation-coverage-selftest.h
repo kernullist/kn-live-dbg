@@ -88,6 +88,41 @@ inline bool ObservationCoverageSelfTest()
         return false;
     }
 
+    // The log merges defaults directly with a sorted producer map.
+    // Require strictly ordered, unique keys for all optional field sets.
+    for (unsigned flags = 0; flags < 8; ++flags)
+    {
+        ObservationContext context;
+        context.ArrivalSequence = flags & 1;
+        context.ArrivalMonotonicMs = 13;
+        context.MappingGeneration = flags & 2;
+        context.Mapping.Catalog = (flags & 4) ? std::wstring(32, L'1') : L"bad";
+        context.Mapping.Range = {4096, 4096};
+        context.Coverage.Compared = {{UINT64_MAX, 1}};
+        context.Source = std::wstring(L"a\0b", 3);
+        std::map<std::wstring, std::wstring> expected;
+        bool ordered = true;
+        VisitObservationEvidence(context, [&](const wchar_t* key, const std::wstring& value)
+        {
+            if (!expected.empty() && expected.rbegin()->first >= key) { ordered = false; }
+            expected.emplace(key, value);
+        });
+        const bool arrival = (flags & 1) != 0;
+        const bool mapped = (flags & 6) == 6;
+        if (!ordered || expected.size() != 28u + 2u * arrival + 3u * mapped ||
+            expected.count(L"arrival_sequence") != static_cast<size_t>(arrival) ||
+            expected.count(L"mapping_catalog_scope") != static_cast<size_t>(mapped) ||
+            expected.at(L"source") != context.Source || expected.at(L"unique_compared_bytes") != L"unavailable")
+        {
+            return false;
+        }
+        std::map<std::wstring, std::wstring> fields{{L"source", L"original"}, {L"custom", L"retained"}};
+        AppendObservationEvidence(context, &fields);
+        expected[L"source"] = L"original";
+        expected[L"custom"] = L"retained";
+        if (fields != expected) { return false; }
+    }
+
     // A byte bitmap is independent of the interval merge implementation.
     uint32_t random = 0x12345678;
     for (unsigned trial = 0; trial < 128; ++trial)

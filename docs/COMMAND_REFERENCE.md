@@ -1911,6 +1911,16 @@ events each have a detach and a release. The other trials have no
 samples for these two stages. Earlier versions retain the original
 `ring_lock` and `ring_store` intervals.
 
+For current main, capture and publication events keep the original
+[observation context](ARCHITECTURE.md#observation-fields-in-the-event-ring)
+in the private ring. The log and saved JSONL still contain the
+expanded fields. Compare whole record time as well as `observation`,
+`encode` and `output`. In the formatter comparison, the reference
+uses the expanded event and the current formatter merges defaults
+while writing the line. Both must produce identical UTF-8 bytes.
+The additional checks cover producer overrides, optional arrival
+and mapping fields, embedded NULs and display after eviction.
+
 With versions 2 and 3, inspect `prepare_part_metrics` and
 `longest_prepare` in each phase. The latter identifies the first
 longest preparation by removal number. It gives the duration of each

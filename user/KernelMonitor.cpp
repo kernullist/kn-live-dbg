@@ -59,6 +59,7 @@
 #include <iomanip>
 #include <memory>
 #include <sstream>
+#include <string_view>
 #include <utility>
 
 namespace
@@ -6684,7 +6685,7 @@ namespace
 
     // Append escaped runs straight into the final JSONL buffer. This keeps
     // the original escaping, member order, numeric representation and LF.
-    void AppendLogString(std::wstring& line, const std::wstring& value)
+    void AppendLogString(std::wstring& line, std::wstring_view value)
     {
         line.push_back(L'"');
         size_t first = 0;
@@ -6713,12 +6714,27 @@ namespace
         line.push_back(L'"');
     }
 
+    // These two coverage kinds always pass the watch filter. Keep the
+    // frozen observation and producer fields once in the private ring.
+    bool CompactObservation(const KmonEvent& event)
+    {
+        return event.Kind == L"coverage.capture" || event.Kind == L"coverage.publication";
+    }
+
+    KmonEvent CopyRecordedEvent(const KmonEvent& event)
+    {
+        KmonEvent copy = event;
+        if (CompactObservation(event)) { AppendObservationEvidence(copy.Observation, &copy.Evidence); }
+        return copy;
+    }
+
     std::wstring FormatKmonJsonLine(const KmonEvent& event)
     {
         std::wstring line;
         size_t estimate = 256 + event.Image.size() + event.TargetImage.size() + event.Summary.size();
         for (const auto& item : event.Evidence) { estimate += item.first.size() + item.second.size() + 6; }
-        line.reserve(estimate);
+        const bool compact = CompactObservation(event);
+        line.reserve(estimate + (compact ? 1024 : 0));
         line += L"{\"ts\":";
         AppendLogString(line, TimestampUtcString(event.Timestamp));
         line += L",\"seq\":"; line += std::to_wstring(event.Sequence);
@@ -6730,18 +6746,35 @@ namespace
         line += L",\"driver\":"; AppendLogString(line, event.Driver);
         line += L",\"task\":"; AppendLogString(line, event.Task);
         line += L",\"summary\":"; AppendLogString(line, event.Summary);
-        if (!event.Evidence.empty())
+        if (compact || !event.Evidence.empty())
         {
             line += L",\"evidence\":{";
             bool first = true;
-            for (const auto& item : event.Evidence)
+            const auto field = [&](std::wstring_view key, std::wstring_view value)
             {
                 if (!first) { line.push_back(L','); }
                 first = false;
-                AppendLogString(line, item.first);
+                AppendLogString(line, key);
                 line.push_back(L':');
-                AppendLogString(line, item.second);
+                AppendLogString(line, value);
+            };
+            auto item = event.Evidence.begin();
+            const auto end = event.Evidence.end();
+            if (compact)
+            {
+                // Merge in key order. On equality leave the producer's
+                // value for the next iteration or the final suffix.
+                VisitObservationEvidence(event.Observation, [&](std::wstring_view key, std::wstring_view value)
+                {
+                    while (item != end && std::wstring_view(item->first) < key)
+                    {
+                        field(item->first, item->second);
+                        ++item;
+                    }
+                    if (item == end || std::wstring_view(item->first) != key) { field(key, value); }
+                });
             }
+            for (; item != end; ++item) { field(item->first, item->second); }
             line.push_back(L'}');
         }
         line += L"}\n";
@@ -21431,21 +21464,22 @@ bool KernelMonitor::ResolveKernelImageName(uint32_t pid, std::wstring* name)
     return ok;
 }
 
-// Used only by --self-test record-events. Both serializers consume the
-// same retained event. Compare actual UTF-8 bytes before recording costs.
+// Used only by --self-test record-events. Present the reference encoder
+// with the original expanded representation of the same retained event.
 bool KmonCompareEventFormat(const KmonEvent& event, bool currentFirst, uint64_t* referenceUs,
     uint64_t* currentUs, std::string* line)
 {
+    const auto expanded = CopyRecordedEvent(event);
     std::string original;
-    const auto measure = [&](auto formatter, uint64_t* elapsed, std::string* output)
+    const auto measure = [&](auto formatter, const KmonEvent& input, uint64_t* elapsed, std::string* output)
     {
         const auto begin = ObservationPublicationNowUs();
-        *output = WideToUtf8(formatter(event));
+        *output = WideToUtf8(formatter(input));
         *elapsed = ObservationPublicationNowUs() - begin;
     };
-    if (currentFirst) { measure(FormatKmonJsonLine, currentUs, line); }
-    measure(KmonReferenceJsonLine, referenceUs, &original);
-    if (!currentFirst) { measure(FormatKmonJsonLine, currentUs, line); }
+    if (currentFirst) { measure(FormatKmonJsonLine, event, currentUs, line); }
+    measure(KmonReferenceJsonLine, expanded, referenceUs, &original);
+    if (!currentFirst) { measure(FormatKmonJsonLine, event, currentUs, line); }
     return !original.empty() && original == *line;
 }
 
@@ -21474,7 +21508,7 @@ void KernelMonitor::RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent>
     }
     using Cost = KmonRecordCost;
     if (cost) { cost->Split(Cost::Identity); }
-    AppendObservationEvidence(event.Observation, &event.Evidence);
+    if (!CompactObservation(event)) { AppendObservationEvidence(event.Observation, &event.Evidence); }
     if (cost) { cost->Split(Cost::Evidence); }
     event.Evidence[L"event_category"] = KmonEventCategory(event.Kind);
     event.Evidence[L"maliciousness"] = L"not_established";
@@ -21664,7 +21698,7 @@ bool KernelMonitor::EnqueuePrint(const KmonEvent& event)
         return false;
     }
 
-    KmonEvent display = event;
+    KmonEvent display = CopyRecordedEvent(event);
     std::lock_guard<std::mutex> printLock(PrintMutex);
     while (PrintQueue.size() >= kPrintQueueCap)
     {
@@ -21716,7 +21750,7 @@ std::vector<KmonEvent> KernelMonitor::Recent(size_t maxCount, bool newestFirst) 
     out.reserve(snapshot.size());
     for (size_t i = 0; i < snapshot.size(); ++i)
     {
-        out.push_back(*snapshot[newestFirst ? snapshot.size() - 1 - i : i]);
+        out.push_back(CopyRecordedEvent(*snapshot[newestFirst ? snapshot.size() - 1 - i : i]));
     }
     return out;
 }

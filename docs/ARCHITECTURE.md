@@ -8318,7 +8318,8 @@ the queue stayed throttled after that pop. Otherwise, for a total of
 *N* pops, insertion *N* + 384 in one-based FIFO order restored the
 threshold. Compare its time with the last pop and record boundaries.
 A tie gives `boundary`. The observation interval runs from the end of
-identity preparation to the end of adding observation evidence.
+identity preparation to the [observation decision](#observation-fields-in-the-event-ring)
+and any expansion during preparation.
 These are elapsed intervals. They can include time off CPU.
 
 The writer's locked pop cursor identifies the first subsequent pop.
@@ -9805,7 +9806,7 @@ stages would count preparation twice.
 | Part | Ends after |
 | --- | --- |
 | `identity` | Filling absent timestamps and event identity |
-| `observation` | Adding observation evidence while keeping producer values |
+| `observation` | Choosing the [ring representation](#observation-fields-in-the-event-ring) and adding defaults for events that need them now |
 | `classification` | Assigning the event category and assessment fields |
 | `display_policy` | Deciding whether to suppress display |
 | `watch_write` | Updating write tracking for watched processes, when applicable |
@@ -9837,6 +9838,32 @@ the lock. `closed` identifies a refusal there. `failed` covers conversion,
 open and write failures. `written` requires the full byte count. A separate
 flush result distinguishes success, failure and no attempt. Reading back
 closed files checks visible contents without promising crash durability.
+
+### Observation fields in the event ring
+
+On current main the private ring keeps the observation context and
+producer evidence for `coverage.capture` and `coverage.publication`.
+Both kinds always pass the watch filter. Neither display suppression
+nor watch bookkeeping needs their generated observation fields.
+Recording still fixes missing timestamps, source and identity before
+publication. All other event kinds still add defaults to their map
+during preparation.
+
+`Recent` and the print queue expand the defaults on an independent
+copy outside the ring lock. The logger and `SaveTo` emit them directly,
+merging the ordered defaults with the producer's sorted map. A
+producer value wins on equal keys, even if the value is empty.
+This preserves the original JSONL key order and escaping. A pinned
+event stays read-only across simultaneous reads, eviction and clear.
+No reader needs a new clock sample, process lookup or live mapping.
+
+For the two kinds above, the `observation` timer now covers the
+decision to keep the context. The `encode` interval includes
+formatting the defaults if logging proceeds. An accepted print
+adds expansion to `output`. Later snapshots and exports pay their own
+cost outside the recording interval. Compare the [measurements by
+consumer](VALIDATION.md#observation-fields-in-the-event-ring-on-2026-12-17)
+before interpreting a shorter preparation time.
 
 ### Event ring publication
 

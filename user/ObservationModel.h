@@ -7,6 +7,7 @@
 #include <map>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 enum class CodeOwnership
@@ -330,68 +331,75 @@ struct ObservationContext
     ObservationMapping Mapping;
 };
 
+// Visit in the same order as the evidence map. Each value is valid for
+// the duration of the call, including strings with embedded NULs.
+template<typename Emit>
+inline void VisitObservationEvidence(const ObservationContext& context, Emit emit)
+{
+    const auto serializeRanges = [](const std::vector<ObservationRange>& ranges)
+    {
+        std::wstring text;
+        for (const auto& range : ranges)
+        {
+            if (!text.empty()) { text += L","; }
+            text += std::to_wstring(range.Address) + L":" + std::to_wstring(range.Size);
+        }
+        return text;
+    };
+    emit(L"address_space_legacy_assumed", context.AddressSpace.LegacyAssumed ? L"true" : L"false");
+    if (context.ArrivalSequence != 0)
+    {
+        emit(L"arrival_sequence", std::to_wstring(context.ArrivalSequence));
+        emit(L"arrival_tick_ms", std::to_wstring(context.ArrivalMonotonicMs));
+    }
+    emit(L"boot_id", context.Identity.BootId.empty() ? L"unknown" : context.Identity.BootId);
+    emit(L"compared_bytes", std::to_wstring(context.Coverage.ComparedBytes));
+    emit(L"compared_ranges", serializeRanges(context.Coverage.Compared));
+    emit(L"coverage_denominator", L"declared_byte_count");
+    emit(L"coverage_reason", context.Coverage.Reason);
+    emit(L"coverage_status", context.Coverage.Status());
+    emit(L"dependency_group", context.DependencyGroup.empty() ? L"unspecified" : context.DependencyGroup);
+    emit(L"eprocess", std::to_wstring(context.Identity.Eprocess));
+    emit(L"failed_bytes", std::to_wstring(context.Coverage.FailedBytes));
+    emit(L"failed_ranges", serializeRanges(context.Coverage.Failed));
+    emit(L"lost_events", std::to_wstring(context.Coverage.LostEvents));
+    const bool mapped = context.MappingGeneration && context.Mapping.Valid();
+    if (mapped) { emit(L"mapping_catalog_scope", context.Mapping.Catalog); }
+    emit(L"mapping_generation", std::to_wstring(context.MappingGeneration));
+    if (mapped)
+    {
+        emit(L"mapping_range_base", std::to_wstring(context.Mapping.Range.Address));
+        emit(L"mapping_range_size", std::to_wstring(context.Mapping.Range.Size));
+    }
+    emit(L"observation_schema", L"kmon.observation.v1");
+    emit(L"observed_at", std::to_wstring(context.Timestamp));
+    emit(L"observed_tick_ms", std::to_wstring(context.MonotonicMs));
+    emit(L"ownership", CodeOwnershipName(context.Ownership));
+    emit(L"process_create_time", std::to_wstring(context.Identity.CreateTime));
+    emit(L"ranges_truncated", context.Coverage.RangesTruncated ? L"true" : L"false");
+    emit(L"reference_source", context.ReferenceSource.empty() ? L"unverified" : context.ReferenceSource);
+    emit(L"requested_bytes", std::to_wstring(context.Coverage.RequestedBytes));
+    emit(L"resume_address", std::to_wstring(context.Coverage.ResumeAddress));
+    emit(L"session_id", context.Identity.SessionKnown ?
+        std::to_wstring(context.Identity.SessionId) : L"unknown");
+    emit(L"skipped_bytes", std::to_wstring(context.Coverage.SkippedBytes));
+    emit(L"skipped_ranges", serializeRanges(context.Coverage.Skipped));
+    emit(L"source", context.Source.empty() ? L"unspecified" : context.Source);
+    uint64_t uniqueCompared = 0;
+    emit(L"unique_compared_bytes", context.Coverage.UniqueComparedBytes(&uniqueCompared) ?
+        std::to_wstring(uniqueCompared) : L"unavailable");
+    emit(L"virtual_address_bits", std::to_wstring(context.AddressSpace.VirtualAddressBits));
+}
+
 inline void AppendObservationEvidence(
     const ObservationContext& context, std::map<std::wstring, std::wstring>* evidence)
 {
-    if (evidence != nullptr)
+    if (!evidence) { return; }
+    VisitObservationEvidence(context, [&](const wchar_t* key, auto&& value)
     {
-        // Existing producer-specific evidence takes precedence over defaults.
-        evidence->emplace(L"observation_schema", L"kmon.observation.v1");
-        evidence->emplace(L"virtual_address_bits", std::to_wstring(context.AddressSpace.VirtualAddressBits));
-        evidence->emplace(L"address_space_legacy_assumed", context.AddressSpace.LegacyAssumed ? L"true" : L"false");
-        evidence->emplace(L"boot_id", context.Identity.BootId.empty() ? L"unknown" : context.Identity.BootId);
-        evidence->emplace(L"process_create_time", std::to_wstring(context.Identity.CreateTime));
-        evidence->emplace(L"eprocess", std::to_wstring(context.Identity.Eprocess));
-        evidence->emplace(L"session_id", context.Identity.SessionKnown ?
-            std::to_wstring(context.Identity.SessionId) : L"unknown");
-        evidence->emplace(L"observed_at", std::to_wstring(context.Timestamp));
-        evidence->emplace(L"observed_tick_ms", std::to_wstring(context.MonotonicMs));
-        if (context.ArrivalSequence != 0)
-        {
-            evidence->emplace(L"arrival_tick_ms", std::to_wstring(context.ArrivalMonotonicMs));
-            evidence->emplace(L"arrival_sequence", std::to_wstring(context.ArrivalSequence));
-        }
-        evidence->emplace(L"source", context.Source.empty() ? L"unspecified" : context.Source);
-        evidence->emplace(L"dependency_group", context.DependencyGroup.empty() ? L"unspecified" : context.DependencyGroup);
-        evidence->emplace(L"mapping_generation", std::to_wstring(context.MappingGeneration));
-        if (context.MappingGeneration && context.Mapping.Valid())
-        {
-            evidence->emplace(L"mapping_catalog_scope", context.Mapping.Catalog);
-            evidence->emplace(L"mapping_range_base", std::to_wstring(context.Mapping.Range.Address));
-            evidence->emplace(L"mapping_range_size", std::to_wstring(context.Mapping.Range.Size));
-        }
-        evidence->emplace(L"ownership", CodeOwnershipName(context.Ownership));
-        evidence->emplace(L"reference_source", context.ReferenceSource.empty() ? L"unverified" : context.ReferenceSource);
-        evidence->emplace(L"coverage_status", context.Coverage.Status());
-        evidence->emplace(L"coverage_reason", context.Coverage.Reason);
-        evidence->emplace(L"requested_bytes", std::to_wstring(context.Coverage.RequestedBytes));
-        evidence->emplace(L"compared_bytes", std::to_wstring(context.Coverage.ComparedBytes));
-        uint64_t uniqueCompared = 0;
-        evidence->emplace(L"unique_compared_bytes", context.Coverage.UniqueComparedBytes(&uniqueCompared) ?
-            std::to_wstring(uniqueCompared) : L"unavailable");
-        evidence->emplace(L"coverage_denominator", L"declared_byte_count");
-        evidence->emplace(L"failed_bytes", std::to_wstring(context.Coverage.FailedBytes));
-        evidence->emplace(L"skipped_bytes", std::to_wstring(context.Coverage.SkippedBytes));
-        evidence->emplace(L"ranges_truncated", context.Coverage.RangesTruncated ? L"true" : L"false");
-        const auto serializeRanges = [&](const wchar_t* key, const std::vector<ObservationRange>& ranges)
-        {
-            std::wstring text;
-            for (const auto& range : ranges)
-            {
-                if (!text.empty())
-                {
-                    text += L",";
-                }
-                text += std::to_wstring(range.Address) + L":" + std::to_wstring(range.Size);
-            }
-            evidence->emplace(key, std::move(text));
-        };
-        serializeRanges(L"compared_ranges", context.Coverage.Compared);
-        serializeRanges(L"failed_ranges", context.Coverage.Failed);
-        serializeRanges(L"skipped_ranges", context.Coverage.Skipped);
-        evidence->emplace(L"resume_address", std::to_wstring(context.Coverage.ResumeAddress));
-        evidence->emplace(L"lost_events", std::to_wstring(context.Coverage.LostEvents));
-    }
+        // Producer-specific evidence takes precedence over defaults.
+        evidence->emplace(key, std::forward<decltype(value)>(value));
+    });
 }
 
 inline bool ObservationModelSelfTest()

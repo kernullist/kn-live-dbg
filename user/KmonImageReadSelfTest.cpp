@@ -3213,6 +3213,66 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
     std::wstring results;
     try
     {
+        // The ring retains the frozen context once. Test the map and JSONL
+        // consumers on both sides of colliding producer keys, including
+        // optional defaults that are absent on ordinary page receipts.
+        {
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            run.Options.RingCapacity = 8;
+            run.Options.ThrottlePerSecond = 8;
+            run.LiveOutput.store(true);
+            std::string expected;
+            for (const auto kind : {L"coverage.capture", L"coverage.publication", L"coverage.other"})
+            {
+                KmonEvent item;
+                item.Kind = kind;
+                item.Timestamp = 116444736000000000ull;
+                auto& context = item.Observation;
+                context.Timestamp = item.Timestamp;
+                context.Identity.BootId = L"test";
+                context.ArrivalSequence = 9;
+                context.ArrivalMonotonicMs = 8;
+                context.MappingGeneration = 2;
+                context.Mapping.Catalog = std::wstring(32, L'a');
+                context.Mapping.Range = {4096, 4096};
+                context.Source = std::wstring(L"a\0b", 3);
+                context.Coverage.Attempted = true;
+                context.Coverage.RequestedBytes = 32;
+                context.Coverage.Compared = {{16, 16}, {8, 16}};
+                context.Coverage.Failed = {{0, 8}};
+                item.Evidence[L""] = L"first";
+                item.Evidence[L"address_space_legacy_assumed"] = L"producer";
+                item.Evidence[L"mapping_generation"] = L"custom";
+                item.Evidence[L"requested_bytes"] = L"4096";
+                item.Evidence[L"virtual_address_bits"] = L"last";
+                item.Evidence[std::wstring(L"source\0x", 8)] = L"suffix";
+                item.Evidence[L"z"] = L"end";
+                const bool compact = item.Kind != L"coverage.other";
+                run.RecordEvent(std::move(item));
+                const auto stored = run.RingSnapshot(1).at(0);
+                require((stored->Evidence.count(L"source") == 0) == compact, "ring-observation-storage");
+                const auto copy = run.Recent(1, true).at(0);
+                const auto& fields = copy.Evidence;
+                require(fields.at(L"source") == std::wstring(L"a\0b", 3) && fields.at(L"arrival_tick_ms") == L"8" &&
+                    fields.at(L"mapping_range_size") == L"4096" && fields.at(L"mapping_generation") == L"custom" &&
+                    fields.at(L"requested_bytes") == L"4096" && fields.at(L"unique_compared_bytes") == L"24" &&
+                    fields.at(L"compared_ranges") == L"16:16,8:16" && fields.at(L"failed_ranges") == L"0:8" &&
+                    fields.at(L"virtual_address_bits") == L"last" &&
+                    fields.at(L"address_space_legacy_assumed") == L"producer", "expanded-observation");
+                const auto prints = run.DrainPrintQueue(0);
+                require(prints.size() == 1 && prints[0].Evidence == fields, "display-full-observation");
+                uint64_t oldUs = 0, newUs = 0;
+                std::string line;
+                require(KmonCompareEventFormat(*stored, true, &oldUs, &newUs, &line) &&
+                    line.find("a\\u0000b") != std::string::npos, "ordered-observation-json");
+                expected += line;
+                require((stored->Evidence.count(L"source") == 0) == compact, "immutable-observation");
+            }
+            std::wstring error;
+            const auto saved = root / L"observations.jsonl";
+            require(run.SaveTo(saved.wstring(), &error) && read(saved) == expected, "mixed-observation-save");
+        }
         // Keep two publishers between insertion and log probing. A
         // snapshot must outlive eviction and clear, and each publisher
         // still needs its immutable event when the log lock is released.
@@ -3267,7 +3327,10 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             require(prints.size() == 2 && evicted.expired() && cleared.expired(), "publisher-pin-release");
             if (prints[0].Sequence == 2) { std::swap(prints[0], prints[1]); }
             require(prints[0].Sequence == 1 && prints[0].Evidence.at(L"owner") == L"first" &&
-                prints[1].Sequence == 2 && prints[1].Evidence.at(L"owner") == L"second", "display-after-clear");
+                prints[1].Sequence == 2 && prints[1].Evidence.at(L"owner") == L"second" &&
+                prints[0].Evidence.at(L"observation_schema") == L"kmon.observation.v1" &&
+                prints[1].Evidence.at(L"observed_at") == std::to_wstring(prints[1].Observation.Timestamp),
+                "display-after-clear");
             run.ClearRing(true);
             require(run.NextSequence == 1 && run.RingSnapshot(1).empty(), "restart-sequence");
         }
