@@ -276,6 +276,9 @@ def metadata_application(oracle, t, mode):
             b = drains[0]
             if a["slot_open"]:
                 elapsed = u(a["handoff_elapsed_ms"])
+                if t.get("drain_summary", {}).get("schema") == "kn.diagnostic_drain.v3":
+                    check(elapsed == (slot - u(b["drain_start_us"])) // 1000,
+                          "content admission shares the diagnostic start and slot sample")
                 check(elapsed <= u(b["first_check_ms"]), "handoff check precedes the first removal check")
                 outcome = "budget" if elapsed >= u(b["budget_ms"]) else "queued"
             else:

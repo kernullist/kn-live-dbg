@@ -14025,6 +14025,112 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Steady diagnostic budgets on 2026-12-17
+
+The event drain now uses [one steady clock](ARCHITECTURE.md#first-diagnostic-budget-check)
+for content admission and the check before each queue removal. The
+outer scheduler still assigns at most 25 ms to this stage. Stop,
+the count limit and the single extra turn per idle window are unchanged.
+
+### Why the clocks mattered
+
+We checked 470 normal mixed drains from the [earlier timing comparison](#fill-timing-on-one-build-on-2026-12-17).
+Of 90 budget exits, 16 measured loops ended before the assigned time
+had elapsed on the collector clock. Four other calls removed
+another event after the preceding record had already used the allowance.
+Version 2 recorded the first uptime decision and the exit reading.
+It cannot locate the exact decision before each intermediate removal.
+
+The three intervals identified at handoff had different boundaries.
+
+- In run 27 the fill publication and notification shared a microsecond
+  tick. The worker left its wait 15.973 ms later and observed the fill
+  another 1 µs later. There was no remaining service opportunity.
+- In run 30 the local drain removed 42 events. Its uptime counter
+  advanced 32 ms while 19.550 ms elapsed on the collector clock.
+  The final record took 18.720 ms, including 17.200 ms in the
+  classification interval. The surrounding thread samples showed
+  two more context switches and no change in charged CPU time. They
+  cannot establish the duration of a scheduling delay.
+- In run 22, 731 of 732 overdue pages were still queued after their
+  individual limits. Counting overlapping waits once gave 4,404.392 ms.
+  Earlier flushes overlapped 3,013.363 ms of that time. This change
+  preserves the file write, flush and close requirements.
+
+### Same pressure workload on two builds
+
+The [paired workload](BENCHMARK_CORPUS.md#compare-two-idle-load-builds)
+ran with immediate service in both builds. Before collection we fixed
+the previous x64 Release build from `b919467`, the new build, the
+controller and readers, 16 alternating pairs and all six limits.
+All 32 recordings replayed on one Windows host using owned files and
+synthetic input. No driver was loaded. Each build published the same
+ordered 1,024 pages in each run and removed 33,104 mixed events in total.
+
+| Normal drains | Previous clock | Steady clock |
+| --- | ---: | ---: |
+| Calls | 242 | 217 |
+| Calls with less than 25 ms assigned | 4 | 3 |
+| Budget exits | 46 | 51 |
+| Budget exits before the elapsed allowance | 8 | 0 |
+| Another removal after a record ended at or past the deadline | 1 | 0 |
+
+All 16 late removals on the previous build occurred in that one call. We checked
+each new admission against the preceding record and the assigned
+duration, including the first attempt, empty exits and the last
+attempt before a budget exit. All 33 measured content handoffs on
+the new build agreed with the same clock. A separate control kept a
+removal that completed late after an on-time decision and rejected a
+new decision at the deadline.
+
+| Measure | Limit | Previous maximum | Steady maximum | Runs over limit, previous / steady |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1,000 ms | 803.118 ms | 867.561 ms | 0 / 0 |
+| Page to first image read | 2,000 ms | 1,607.462 ms | 1,509.982 ms | 0 / 0 |
+| One writer wait | 250 ms | 195.557 ms | 679.530 ms | 0 / 2 |
+| Total writer wait per run | 250 ms | 402.441 ms | 704.168 ms | 2 / 4 |
+| Removals at shutdown | 256 | 240 | 345 | 0 / 1 |
+| Page read start to file close | 2,000 ms | 1,825.034 ms | 2,129.325 ms | 0 / 1 |
+
+Runs 5 and 25 on the previous build exceeded at least one limit.
+On the new build, runs 7, 18, 26 and 30 exceeded the cumulative wait
+limit. Run 19 exceeded the page limit. Total writer waiting increased
+from 1,934.087 to 2,667.218 ms. The new build had less waiting in
+three of eight pairs when the previous build ran first and two of
+eight in the opposite order. Shutdown removals rose from 1,299 to
+1,618 and were lower in four and three pairs respectively.
+
+### Where the longest waits occurred
+
+In run 18 the writer waited 679.530 ms on page 900. The analysis
+worker was in a wait that only stop could interrupt. From the start
+of the writer wait, 86.896 ms remained until the deadline. The wake
+came 590.467 ms after that deadline. The first removal followed
+38 µs later. In run 26 the deadline had already passed by 132.830 ms
+when page 444 began waiting. It waited 348.963 ms, including
+347.395 ms before the worker woke.
+
+In a separate interval at the end of run 18 the worker began with
+384 queued events. It admitted its 227th removal at 7.263 ms of the
+25 ms slice. Recording that event took 132.240 ms. Of this, 132.236 ms
+fell between the state copy and filter completion. The thread CPU
+counter did not advance between samples. This does not establish CPU
+cost or a reason for the delay. At 25 ms the queue held 189 events.
+Another 156 arrived before recording finished. The worker checked
+again 4 µs later and stopped. All 345 remained for shutdown.
+
+In run 19 pages 329 through 384 took over two seconds each. Of these
+56 pages, 55 were still queued at their deadline. The [union of the
+overdue waits](#time-shared-by-overdue-pages) was 128.203 ms.
+Earlier flushes overlapped 91.328 ms of that interval.
+
+Independent calculations reproduced the six measures, both launch
+orders, the timing of 32,768 pages and 20,480 capture gaps. Replaying
+the frozen inputs returned the same report and exit code 2. These
+results verify the local time check and leave both builds above the
+registered limits. One series cannot attribute the change in waiting
+to the clock or establish sustained performance. Gate 4 remains open.
+
 ## Fill timing on one build on 2026-12-17
 
 The live worker retains immediate service. In the [single-build

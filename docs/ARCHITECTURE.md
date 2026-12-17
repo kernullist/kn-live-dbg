@@ -7854,7 +7854,8 @@ next due tick or the end tick sets an absolute steady deadline at
 that sample. A delay getting to the wait spends the same allowance.
 The worker skips an expired request. It rechecks stop, eligibility
 and the original end on every pass, including a timeout. Eligibility
-and stage budgets still use scheduler ticks.
+and stage allowances still use scheduler ticks. The diagnostic callback
+[measures its own consumption](#first-diagnostic-budget-check) on the steady clock.
 
 The private `analysis_idle_json.blocking_waits` summary in
 `coverage.pipeline` counts requests when the consumer regains the
@@ -8009,8 +8010,9 @@ each wait. A non-null `deadline_ms` assigns the immediately following
 turn to that wait. A claim can leave no time for a callback. The
 [reader](../tools/analyze-analysis-load.py) reconstructs the stage
 order, remaining allowance, checks against the queue deliveries and
-final counts. It uses the scheduler clock for budgets and the publication
-clock for polling, file transfer, first reads and queue removals.
+final counts. The scheduler clock sets the turn and stage allowances.
+The publication clock measures polling, file transfer, first reads,
+queue removals and the time spent inside each diagnostic drain.
 
 `end_to_ordinary_poll_us` includes the wait and any extra work through
 the next ordinary poll. `ordinary_poll_gap_us` also includes the
@@ -9784,7 +9786,7 @@ does not tell us when the consumer first made room, or whether another
 producer used that room before the writer ran again.
 
 `coverage.pipeline` carries a `diagnostic_drain_json` summary
-(`kn.diagnostic_drain.v2`). Each call starts before applying image
+(`kn.diagnostic_drain.v3`). Each call starts before applying image
 reference results and optionally draining captured regions. Setup ends
 before the event loop. The interval ends just before updating the counters
 and producing any periodic coverage event. The time between calls includes
@@ -9802,20 +9804,41 @@ histograms use collector microseconds and logarithmic bucket bounds.
 
 ### First diagnostic budget check
 
-After setup, the consumer reads elapsed uptime in milliseconds and
-immediately samples the collector clock. It does this before creating
-a destination for the first queue removal. The private trace records
-`first_check_ms` and `first_check_us` in those respective domains.
-Every call contributes to `to_first_check` from setup completion to
-that collector sample. `first_budget_exits` counts calls that exhausted
-their allowance on the first check, including zero-budget probes.
+The consumer samples the collector steady clock before setup and
+again before each attempt to pop an event. It compares the whole
+milliseconds in that difference with the assigned allowance. For a
+25 ms slice, a check at 24,999 µs still permits a removal and a check
+at 25,000 µs stops the loop. Dividing the difference avoids multiplying
+an unlimited shutdown allowance. A reversed clock cannot authorize
+another pop. The scheduler still decides the allowance in milliseconds
+and controls the turn and idle deadlines.
 
-If the consumer removes nothing, the first and exit uptime samples
-must be identical, including for an empty queue. Any removal requires
-a first check strictly below the allowance, even at the 512-item limit.
-Wall time can include scheduling delays between the two samples.
-It cannot identify when the thread ran. The reader still accepts v1
-recordings without inventing missing observations.
+The same start applies to a requested content handoff while installing
+metadata. When the routine lane has room, the slot sample also determines
+`handoff_elapsed_ms`. A handoff that has used the full slice leaves
+the existing deferred ticket policy in force. Sweep eligibility and
+retry times continue to use scheduler ticks.
+
+In the private v3 trace, `first_check_us` is the first decision and
+`first_check_ms` is the elapsed whole milliseconds at that sample.
+Each `pop_check_us` precedes or equals the locked removal time and
+follows or equals the preceding record's return. The first pop uses
+the first sample. A lock wait or a slow record can still carry work
+past the deadline. The next decision must account for that time.
+
+An empty queue or budget exit has `exit_check_us` and
+`exit_check_ms`. A call with no removals uses the exact first sample
+at exit. At 512 removals both exit fields are null. Each call adds a
+`to_first_check` sample from setup completion. `first_budget_exits`
+counts calls that exhausted the allowance on the first check, including
+zero-budget probes.
+
+The [reader](../tools/analyze-diagnostic-drain.py) checks the decision
+times against the clock, allowance, record boundaries and exit reason.
+Version 2 sampled the collector clock just after its first uptime
+decision. Its two readings can disagree at a millisecond boundary.
+Version 1 lacks that first sample. Replay preserves both formats
+without inferring per-pop decisions from removal times.
 
 A final call or a call entered after a global or writer stop belongs to
 the shutdown group. These are consumer phases. They need not match the
@@ -9862,7 +9885,7 @@ include counts and the unobserved portions of the workload.
 
 The queue consumer times each call to `RecordEvent` with the same
 `collector_steady_us` clock as the drain. Each normal and shutdown group
-in `kn.diagnostic_drain.v2` adds a bounded `record_cost` summary
+in `kn.diagnostic_drain.v2` and v3 adds a bounded `record_cost` summary
 (`kn.record_cost.v4` on current main). Other callers of `RecordEvent`
 do not contribute.
 Only the private [self-tests](COMMAND_REFERENCE.md#measure-event-recording)

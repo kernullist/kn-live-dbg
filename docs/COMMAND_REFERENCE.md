@@ -1894,7 +1894,14 @@ distribution gives sample count, total, maximum and nearest-rank
 percentiles in microseconds. Missing intervals have zero samples and
 null percentiles. See [recording boundaries](ARCHITECTURE.md#recording-a-diagnostic-event).
 
-With `kn.diagnostic_drain.v2`, inspect `first_budget_check` in each
+With `kn.diagnostic_drain.v3`, the private trace records `pop_check_us`
+before each removal and `exit_check_us` for budget and empty exits.
+Subtract `drain_start_us` before converting to milliseconds. Use the
+decision time for the budget test. A removal can finish late even
+when the consumer checked in time. At the 512-item limit there is no
+exit check.
+
+With `kn.diagnostic_drain.v2` or v3, inspect `first_budget_check` in each
 phase of the recording report. Compare `calls`, `nonempty` and
 `first_budget_exits`. The remaining calls found an empty queue.
 `from_prepared` covers the time from setup completion to the first
@@ -2178,7 +2185,9 @@ In the [per-call report](BENCHMARK_CORPUS.md#inspect-the-last-event-in-an-extra-
 `switch_delta`. Compare it with the CPU time change in units of
 100 ns. Neither count gives the duration of a scheduling delay.
 
-Current main gives the event stage up to 25 ms. The reader also
+Current main gives the event stage up to 25 ms. Content submission
+and the diagnostic queue share the [steady clock](ARCHITECTURE.md#first-diagnostic-budget-check)
+inside that allowance. For older drain formats the reader also
 recognizes [experimental recordings](VALIDATION.md#diagnostic-time-during-idle-windows-on-2026-12-17)
 that declare `diagnostic_idle_budget` in the mixed v11 trial.
 For those files, `diagnostic_idle_budget.extended_drains` counts the

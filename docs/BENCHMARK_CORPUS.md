@@ -1078,6 +1078,12 @@ Version 11 adds `metadata_application` for the [worker signals and
 application intervals](COMMAND_REFERENCE.md#inspect-analysis-waits).
 The four limits apply to the same measurements across all versions.
 
+For a v11 recording, check the nested `drain_summary.schema` to
+distinguish v2 uptime decisions from [v3 steady decisions](ARCHITECTURE.md#first-diagnostic-budget-check).
+The latter records a clock sample before each removal. Compare these
+with the assigned budget in the same call. Keep the controller and
+reader files pinned with each plan. See the [two-build comparison](VALIDATION.md#steady-diagnostic-budgets-on-2026-12-17).
+
 These example limits match the [16-run study](VALIDATION.md#registered-mixed-load-limits-on-2026-12-16).
 The first three use microseconds. The last counts events left for the
 shutdown drain. Choose all four before collecting any samples.

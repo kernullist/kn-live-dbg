@@ -159,8 +159,8 @@ def preparation_metrics(oracle, calls, summary, total, last_tick=0):
 
 
 def first_budget_check(calls):
-    # The uptime sample decides the budget. Wall endpoints only partition
-    # the measured interval and need not agree with millisecond tick rounding.
+    # The first collector timestamp follows the uptime check in v2.
+    # In v3 it is also the exact sample used for admission.
     before, to_pop, to_return = [], [], []
     for batch in calls:
         tick = unsigned(batch["first_check_us"])
@@ -244,7 +244,7 @@ def recording(oracle, trial, fixture):
                               record_time=distribution(lengths), ten_ms_calls=len(timed),
                               over_ten_ms=sum(t > 10000 for t in timed),
                               long_records=sum(t > 10000 for t in lengths))
-        if trial["drain_summary"]["schema"] == "kn.diagnostic_drain.v2":
+        if trial["drain_summary"]["schema"] in ("kn.diagnostic_drain.v2", "kn.diagnostic_drain.v3"):
             results[phase]["first_budget_check"] = first_budget_check(calls)
         if published:
             results[phase]["ring_publication"] = {

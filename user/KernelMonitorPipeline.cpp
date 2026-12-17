@@ -2383,12 +2383,11 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
     batch.Entry = entered;
     if (trace) { batch.Trace.reserve(KmonDiagnosticCapacity); }
     batch.Start = ObservationPublicationNowUs();
-    const auto begin = GetTickCount64();
     batch.Final = finalDrain;
     batch.Shutdown = finalDrain || StopRequested.load() || WriterStopping.load();
     batch.BudgetMs = budgetMs;
     if (batch.Shutdown) { ApplyImageReferenceResults(); }
-    else { ApplyImageReferenceResults(begin, budgetMs); }
+    else { ApplyImageReferenceResults(batch.Start, budgetMs); }
     if (includeRegions) { DrainCapturedRegions(finalDrain ? 2048 : 512, budgetMs); }
     batch.Prepared = ObservationPublicationNowUs();
     // Give the consumer a short head start before a writer can refill the
@@ -2397,20 +2396,11 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
     decltype(PipelineEvents)::PopBatch pops(PipelineEvents, DiagnosticRetryDepth, batch.Shutdown ? 0 : wakeDelayUs);
     while (batch.Count < KmonDiagnosticCapacity)
     {
-        const auto elapsed = GetTickCount64() - begin;
-        if (!batch.Count)
-        {
-            batch.FirstCheckUs = ObservationPublicationNowUs();
-            batch.FirstCheckMs = elapsed;
-        }
-        if (elapsed >= budgetMs)
-        {
-            batch.CheckedMs = elapsed;
-            batch.Reason = KmonDiagnosticBatch::Exit::Budget;
-            break;
-        }
+        const auto checkUs = ObservationPublicationNowUs();
+        if (!batch.AllowPop(checkUs)) { break; }
         std::shared_ptr<KmonEvent> pending;
         KmonDiagnosticRemoval removal;
+        removal.CheckUs = checkUs;
         if (!pops.PopObserved(&pending, [&](size_t before) noexcept
         {
             removal.Before = before;
@@ -2420,7 +2410,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
             return removal.Removed;
         }))
         {
-            batch.CheckedMs = elapsed;
+            batch.ExitCheckUs = checkUs;
             batch.Reason = KmonDiagnosticBatch::Exit::Empty;
             break;
         }

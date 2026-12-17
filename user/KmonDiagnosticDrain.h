@@ -9,6 +9,13 @@
 constexpr size_t KmonDiagnosticCapacity = 512;
 constexpr size_t KmonDiagnosticThrottle = 384;
 
+// Measure the local allowance on the same steady timeline as preparation
+// and recording. Divide the difference so UINT64_MAX remains unlimited.
+inline uint64_t KmonDiagnosticElapsedMs(uint64_t startUs, uint64_t checkUs) noexcept
+{
+    return checkUs >= startUs ? (checkUs - startUs) / 1000 : UINT64_MAX;
+}
+
 // Only touch this cursor under the diagnostic queue lock or after join.
 // A removal number disambiguates events sharing one microsecond tick.
 struct KmonDiagnosticCursor
@@ -78,6 +85,7 @@ struct KmonDiagnosticRemoval
 {
     uint64_t Ordinal = 0, Removed = 0, Begin = 0, End = 0;
     size_t Before = 0;
+    uint64_t CheckUs = 0;
     KmonRecordCost Cost;
 };
 
@@ -176,18 +184,28 @@ struct KmonDiagnosticBatch
     enum class Exit { Empty, Budget, Limit };
     Exit Reason = Exit::Empty;
     uint64_t Start = 0, Prepared = 0, End = 0, BudgetMs = 0;
-    // Wall timestamp immediately after the first uptime budget sample.
-    uint64_t FirstCheckUs = 0, FirstCheckMs = 0;
+    uint64_t FirstCheckUs = 0;
     uint64_t Count = 0, CrossingCount = 0, RecordUs = 0;
     bool Shutdown = false, Final = false, Invalid = false;
-    std::optional<uint64_t> FirstPop, LastEnd, CheckedMs;
+    std::optional<uint64_t> FirstPop, LastEnd, ExitCheckUs;
     std::vector<KmonDiagnosticRemoval> Trace;
     KmonRecordTotals Records;
+
+    bool AllowPop(uint64_t checkUs) noexcept
+    {
+        if (!Count) { FirstCheckUs = checkUs; }
+        if (KmonDiagnosticElapsedMs(Start, checkUs) < BudgetMs) { return true; }
+        ExitCheckUs = checkUs;
+        Reason = Exit::Budget;
+        return false;
+    }
 
     void Add(const KmonDiagnosticRemoval& item, bool trace)
     {
         Invalid |= item.Before == 0 || item.Before > KmonDiagnosticCapacity ||
-            item.Removed < LastEnd.value_or(Prepared) || item.Removed > item.Begin || item.Begin > item.End;
+            (!Count && item.CheckUs != FirstCheckUs) || item.CheckUs < LastEnd.value_or(Prepared) ||
+            KmonDiagnosticElapsedMs(Start, item.CheckUs) >= BudgetMs ||
+            item.CheckUs > item.Removed || item.Removed > item.Begin || item.Begin > item.End;
         if (!Count) { FirstPop = item.Removed; }
         LastEnd = item.End;
         ++Count;
@@ -204,10 +222,11 @@ struct KmonDiagnosticBatch
             FirstPop.has_value() == (Count != 0) && LastEnd.has_value() == (Count != 0) &&
             FirstPop.value_or(End) <= LastEnd.value_or(End) && LastEnd.value_or(End) <= End &&
             RecordUs <= End - FirstCheckUs &&
-            (Count ? FirstCheckMs < BudgetMs && (!CheckedMs || FirstCheckMs <= *CheckedMs)
-                   : CheckedMs && FirstCheckMs == *CheckedMs) &&
+            (Count ? KmonDiagnosticElapsedMs(Start, FirstCheckUs) < BudgetMs : ExitCheckUs == FirstCheckUs) &&
             Count <= KmonDiagnosticCapacity && (Count == KmonDiagnosticCapacity) == (Reason == Exit::Limit) &&
-            (Reason == Exit::Limit ? !CheckedMs : CheckedMs && (*CheckedMs >= BudgetMs) == (Reason == Exit::Budget)) &&
+            (Reason == Exit::Limit ? !ExitCheckUs : ExitCheckUs &&
+                LastEnd.value_or(FirstCheckUs) <= *ExitCheckUs && *ExitCheckUs <= End &&
+                (KmonDiagnosticElapsedMs(Start, *ExitCheckUs) >= BudgetMs) == (Reason == Exit::Budget)) &&
             (!Final || Shutdown);
     }
 };

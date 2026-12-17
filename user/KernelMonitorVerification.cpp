@@ -253,7 +253,7 @@ uint64_t KernelMonitor::TakeDeferredContent()
 }
 
 void KernelMonitor::StartRequestedContent(ImageVerificationWork& work, ImageReferencePreparation::Result& result,
-    uint64_t begin, uint64_t budgetMs)
+    uint64_t drainStartUs, uint64_t budgetMs)
 {
     // The analysis worker alone submits content. Preserve queue capacity
     // for ordinary turns and never use this shortcut to consume a result.
@@ -267,13 +267,14 @@ void KernelMonitor::StartRequestedContent(ImageVerificationWork& work, ImageRefe
         if (work.ContentPreparationId || !ImageContents->IdleForHandoff())
         { ++stats.Busy; return; }
         const bool slot = ImageRetention.RoutineSlotAvailable();
+        const auto checkUs = ObservationPublicationNowUs();
         if (MetadataProbe)
         {
-            MetadataProbe->SlotChecked = ObservationPublicationNowUs();
+            MetadataProbe->SlotChecked = checkUs;
             MetadataProbe->SlotOpen = slot;
         }
         if (!slot) { ++stats.NoSlot; return; }
-        const auto elapsed = GetTickCount64() - begin;
+        const auto elapsed = KmonDiagnosticElapsedMs(drainStartUs, checkUs);
         if (MetadataProbe) { MetadataProbe->HandoffElapsedMs = elapsed; }
         if (elapsed >= budgetMs)
         {
@@ -297,7 +298,7 @@ void KernelMonitor::StartRequestedContent(ImageVerificationWork& work, ImageRefe
     }
 }
 
-void KernelMonitor::ApplyImageReferenceResults(uint64_t drainStarted, uint64_t drainBudget)
+void KernelMonitor::ApplyImageReferenceResults(uint64_t drainStartUs, uint64_t drainBudget)
 {
     while (auto result = ImageReferences->Take())
     {
@@ -336,8 +337,8 @@ void KernelMonitor::ApplyImageReferenceResults(uint64_t drainStarted, uint64_t d
             work.Loaded = true; work.LastReferenceCheckMs = 0; work.ReferenceRetryAfterMs = 0;
             work.PreparationSuccessMs = result->Finished; work.PreparationSuccessEpisode = work.RetentionEpisode;
             if (MetadataProbe) { MetadataProbe->Installed = ObservationPublicationNowUs(); }
-            if (requested && drainStarted != UINT64_MAX && !StopRequested.load())
-            { StartRequestedContent(work, *result, drainStarted, drainBudget); }
+            if (requested && drainStartUs != UINT64_MAX && !StopRequested.load())
+            { StartRequestedContent(work, *result, drainStartUs, drainBudget); }
             if (MetadataProbe) { MetadataProbe->End = ObservationPublicationNowUs(); }
         }
         else

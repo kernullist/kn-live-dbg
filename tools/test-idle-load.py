@@ -1038,6 +1038,14 @@ def application_controls(oracle):
                             (d, "handoff_elapsed_ms", "0"), (d, "slot_open", True),
                             (status, "worker_waiters", "3"), (status["worker_signals"], "after_submit", "3"),
                             (status["worker_signals"], "after_take", "1")])
+    trial["drain_summary"] = dict(schema="kn.diagnostic_drain.v3")
+    reject(oracle, read, "15 us of setup cannot exhaust 25 ms on the steady clock")
+    old = waves[2]
+    waves[2] = wave(2, 200, 221, True, 0)
+    oracle.check(read()[2]["outcome"] == "queued", "steady slot decision precedes the first removal")
+    mutations(oracle, read, [(b, "handoff_elapsed_ms", "1")])
+    waves[2] = old
+    del trial["drain_summary"]
     trial["consumer_activities"].append(dict(task="poll", begin_us="350", end_us="400", after_drains="0"))
     waves[3] = wave(3, 351, 380)
     oracle.check(read()[-1]["owner"] == "poll", "ordinary polling owns the entire application")
@@ -1375,8 +1383,21 @@ def native(oracle, path):
             (t["drain_summary"]["normal"]["to_first_check"], "samples", "0"),
             (t["drain_summary"]["shutdown"], "first_budget_exits", "1")])
         original = selected.pop("first_check_ms")
-        reject(oracle, lambda: M["analyze"](data), "missing first uptime check")
+        reject(oracle, lambda: M["analyze"](data), "missing first budget check")
         selected["first_check_ms"] = original
+        if t["drain_summary"]["schema"] == "kn.diagnostic_drain.v3":
+            for batch in t["drain_batches"]:
+                start = int(batch["drain_start_us"])
+                cutoff = start + 1000 * int(batch["budget_ms"])
+                for r in batch["removals"]:
+                    oracle.check(start <= int(r["pop_check_us"]) < cutoff, "every admission within its slice")
+                if batch["exit_reason"] == "budget":
+                    oracle.check(cutoff <= int(batch["exit_check_us"]) <= int(batch["drain_end_us"]),
+                                 "budget exits cannot precede the steady deadline")
+            mutations(oracle, lambda: M["analyze"](data), [
+                (selected["removals"][0], "pop_check_us", None),
+                (t["drain_batches"][-1], "exit_check_us", "0"),
+                (t["drain_summary"], "schema", "kn.diagnostic_drain.v2")])
     oracle.check(("ring_publication" in report) == (version >= 9), "versioned publication timing")
     if version >= 9:
         for phase in ("normal", "shutdown"):

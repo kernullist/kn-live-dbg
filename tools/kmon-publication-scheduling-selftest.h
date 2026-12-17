@@ -808,9 +808,9 @@ inline bool KmonPublicationSchedulingSelfTest()
 
         KmonDiagnosticBatch exampleDrain;
         exampleDrain.Start = 0; exampleDrain.Prepared = 1; exampleDrain.FirstCheckUs = 2; exampleDrain.End = 17;
-        exampleDrain.CheckedMs = 1; exampleDrain.BudgetMs = 2;
-        exampleDrain.Add({1, 2, 3, 7, 385}, true);
-        exampleDrain.Add({2, 9, 11, 16, 384}, true);
+        exampleDrain.ExitCheckUs = 16; exampleDrain.BudgetMs = 2;
+        exampleDrain.Add({1, 2, 3, 7, 385, 2}, true);
+        exampleDrain.Add({2, 9, 11, 16, 384, 8}, true);
         KmonDiagnosticDrainStats drainStats;
         drainStats.Record(exampleDrain, {});
         check(drainStats.Gap.Samples == 0 && drainStats.Setup.MaximumMs == 1 &&
@@ -819,7 +819,8 @@ inline bool KmonPublicationSchedulingSelfTest()
             exampleDrain.Trace.size() == 2, "separate setup, first pop, recording, and consumer elapsed clocks");
         KmonDiagnosticBatch noBudget;
         noBudget.Start = noBudget.Prepared = noBudget.FirstCheckUs = noBudget.End = 22;
-        noBudget.Reason = KmonDiagnosticBatch::Exit::Budget; noBudget.CheckedMs = 0;
+        check(!noBudget.AllowPop(22) && noBudget.Reason == KmonDiagnosticBatch::Exit::Budget &&
+            noBudget.ExitCheckUs == 22, "zero allowance stops before even the first removal");
         drainStats.Record(noBudget, exampleDrain.End);
         check(drainStats.Budget == 1 && drainStats.Gap.MaximumMs == 5 && drainStats.ToFirstPop.Samples == 1 &&
             !drainStats.Invalid && drainStats.Duration.Samples == 2, "zero budget has no first pop");
@@ -829,17 +830,43 @@ inline bool KmonPublicationSchedulingSelfTest()
         late.FirstCheckUs = 3;
         check(!late.Ordered({}), "cannot remove a record before the first check");
         late = exampleDrain;
-        late.FirstCheckMs = late.BudgetMs;
+        late.BudgetMs = 0;
         check(!late.Ordered({}), "cannot pop with the first budget exhausted");
-        late.BudgetMs = 3;
-        check(!late.Ordered({}), "first check cannot follow a later uptime check");
+        late = exampleDrain;
+        late.ExitCheckUs = 1;
+        check(!late.Ordered({}), "first check cannot follow the exit check");
+        late.ExitCheckUs = 15;
+        check(!late.Ordered({}), "exit check must follow recording");
         late = noBudget;
-        late.FirstCheckMs = 1;
-        check(!late.Ordered({}), "no-pop exit must carry the same elapsed check");
+        late.End = 23;
+        late.ExitCheckUs = 23;
+        check(!late.Ordered({}), "no-pop exit must carry the same check down to the microsecond");
+
+        // The earlier uptime counter advanced 32 ms during a 19,550 us
+        // drain. Replay that interval and the exact 25 ms boundary.
+        for (const uint64_t originUs : {uint64_t{0}, uint64_t{763}, UINT64_MAX - 25000})
+        {
+            KmonDiagnosticBatch timedDrain;
+            timedDrain.Start = timedDrain.Prepared = originUs;
+            timedDrain.End = originUs + 25000;
+            timedDrain.BudgetMs = 25;
+            check(timedDrain.AllowPop(originUs + 19550), "19,550 us leaves time in the diagnostic slice");
+            timedDrain.Add({1, originUs + 19551, originUs + 19551, originUs + 24999, 2, originUs + 19550}, true);
+            check(timedDrain.AllowPop(originUs + 24999), "last microsecond permits a cooperative attempt");
+            timedDrain.Add({2, originUs + 25000, originUs + 25000, originUs + 25000, 1, originUs + 24999}, true);
+            check(!timedDrain.AllowPop(originUs + 25000) && timedDrain.Ordered({}) &&
+                timedDrain.Reason == KmonDiagnosticBatch::Exit::Budget, "no admission at equality");
+            auto badTiming = timedDrain;
+            badTiming.Add({3, timedDrain.End, timedDrain.End, timedDrain.End, 1, timedDrain.End}, false);
+            check(!badTiming.Ordered({}), "a late second check cannot use the first pop's allowance");
+        }
+        check(KmonDiagnosticElapsedMs(99, 98) == UINT64_MAX &&
+            KmonDiagnosticElapsedMs(0, UINT64_MAX) < UINT64_MAX,
+            "fail closed on reversed clocks and never multiply the unlimited allowance");
         drainStats.Record(noBudget, 23);
         noBudget.Reason = KmonDiagnosticBatch::Exit::Limit;
         drainStats.Record(noBudget, 20);
-        exampleDrain.Add({3, 15, 16, 17, 383}, false);
+        exampleDrain.Add({3, 15, 16, 17, 383, 15}, false);
         drainStats.Record(exampleDrain, {});
         check(drainStats.Invalid == 3 && drainStats.Duration.Samples == 2,
             "overlapping drain or record and false capacity exit cannot add samples");
@@ -885,7 +912,7 @@ inline bool KmonPublicationSchedulingSelfTest()
     {
         timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90});
         KmonDiagnosticBatch liveDrain;
-        liveDrain.BudgetMs = 10; liveDrain.CheckedMs = 0;
+        liveDrain.BudgetMs = 10; liveDrain.ExitCheckUs = 0;
         timing.RecordDrain(liveDrain);
         timing.SetPageWait(50);
         timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, false, {true, false, true, 50, 0}, &page);
@@ -909,7 +936,7 @@ inline bool KmonPublicationSchedulingSelfTest()
     {
         timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90});
         KmonDiagnosticBatch liveDrain;
-        liveDrain.BudgetMs = 10; liveDrain.CheckedMs = 0;
+        liveDrain.BudgetMs = 10; liveDrain.ExitCheckUs = 0;
         timing.RecordDrain(liveDrain);
         timing.SetPageWait(50);
         timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, false, {true, false, true, 50, 0}, &page);

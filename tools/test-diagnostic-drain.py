@@ -24,6 +24,55 @@ def reject(oracle, check, label):
         raise AssertionError(f"accepted {label}")
 
 
+def steady_check_controls(oracle, empty):
+    # A zero-pop budget exit, a late removal admitted 1 us before
+    # expiry, then a full queue with no terminal check.
+    first = dict(drain_start_us="300", prepared_us="310", first_check_us="10300", first_check_ms="10",
+                 drain_end_us="10301", exit_check_ms="10", exit_check_us="10300", exit_reason="budget",
+                 removals=[], budget_ms="10", final=False, shutdown=False)
+
+    def pop(n, depth, decision, removed, end):
+        return dict(pop_number=str(n), depth_before_pop=str(depth), pop_check_us=str(decision),
+                    removed_us=str(removed), record_begin_us=str(removed), record_end_us=str(end))
+
+    rows = [pop(1, 2, 10305, 10306, 10307), pop(2, 1, 20303, 20304, 20306)]
+    delayed = dict(first, drain_start_us="10304", prepared_us="10305", first_check_us="10305",
+                   first_check_ms="0", drain_end_us="20307", exit_check_us="20306", removals=rows)
+    full = dict(first, drain_start_us="20309", prepared_us="20310", first_check_us="20310", first_check_ms="0",
+                drain_end_us="20311", exit_reason="limit", exit_check_us=None, exit_check_ms=None,
+                removals=[pop(i + 3, 512 - i, 20310, 20310, 20310) for i in range(512)])
+    totals = dict(empty, drain_calls="3", events_popped="514", peak_batch="512", record_elapsed_us="3",
+                  first_budget_exits="1", budget_exits="2", limit_exits="1", relief_crossings="1",
+                  to_first_check=histogram([9990, 0, 0]), between_drains=histogram([3, 2]),
+                  drain_setup=histogram([10, 1, 1]), to_first_pop=histogram([2, 1]),
+                  record_calls=histogram([0, 3, 0]), drain_elapsed=histogram([10001, 10003, 2]))
+    summary = dict(schema="kn.diagnostic_drain.v3", collection_id="1", clock_domain="collector_steady_us",
+                   percentiles="log2_bucket_upper_bounds", normal=totals, shutdown=empty)
+    trial = dict(name="owned", drain_batches=[first, delayed, full], drain_summary=summary)
+
+    def read():
+        return M["drains"](oracle, trial, "1", False, record_fixture=True)
+
+    runs, pops = read()
+    oracle.check(len(pops) == 514 and [r["count"] for r in runs] == [0, 2, 512],
+                 "admission controls the budget even when the lock returns late")
+    for obj, key, wrong in (
+            (first, "exit_check_us", "10301"), (first, "first_check_ms", "11"),
+            (rows[0], "pop_check_us", "10306"), (rows[1], "pop_check_us", "10306"),
+            (rows[1], "pop_check_us", "20304"), (rows[1], "pop_check_us", True),
+            (delayed, "exit_check_us", "20305"), (delayed, "exit_check_ms", "11"),
+            (full, "exit_check_us", "20310"), (full["removals"][-1], "pop_check_us", "20311"),
+            (summary, "schema", "kn.diagnostic_drain.v2")):
+        saved, obj[key] = obj[key], wrong
+        reject(oracle, read, "invalid steady check " + key)
+        obj[key] = saved
+    for obj, key in ((rows[1], "pop_check_us"), (full, "exit_check_us")):
+        saved = obj.pop(key)
+        reject(oracle, read, "missing steady sample " + key)
+        obj[key] = saved
+    oracle.check(read() == (runs, pops), "restored steady receipt remains valid")
+
+
 def first_check_controls(oracle):
     # An exhausted first check followed by a full batch. Neither case
     # samples an exit clock after a successful pop.
@@ -56,6 +105,11 @@ def first_check_controls(oracle):
     reject(oracle, read, "mixed recording versions even with no shutdown samples")
     totals["record_cost"] = dict(schema="kn.record_cost.v4")
     oracle.check(read() == (runs, pops), "both recording versions preserve the batch clock")
+    steady_check_controls(oracle, empty)
+    for obj, key in ((rows[0], "pop_check_us"), (full, "exit_check_us")):
+        obj[key] = None
+        reject(oracle, read, "steady check in a legacy drain")
+        del obj[key]
     for group in (totals, empty):
         group["record_cost"]["schema"] = "kn.record_cost.v3"
     for row, key, value in ((first, "first_check_us", "1"), (first, "first_check_us", "12"),
@@ -245,7 +299,7 @@ def native(oracle, path):
     shutdown = stopped["drain_summary"]["shutdown"]
     stopped_pop = stopped["drain_batches"][1]
     first_checks = ()
-    if resumed["drain_summary"]["schema"] == "kn.diagnostic_drain.v2":
+    if resumed["drain_summary"]["schema"] in ("kn.diagnostic_drain.v2", "kn.diagnostic_drain.v3"):
         stats = resumed["drain_summary"]["normal"]
         oracle.check(held[0]["first_check_ms"] == held[0]["exit_check_ms"] and
                      int(stats["first_budget_exits"]) >= 1, "controlled zero allowance spent on entry")
@@ -256,6 +310,13 @@ def native(oracle, path):
             (stats, "first_budget_exits", "0"), (stats["to_first_check"], "samples", "0"),
             (stopped_pop, "first_check_ms", stopped_pop["budget_ms"]),
             (resumed["drain_summary"], "schema", "kn.diagnostic_drain.v1"),
+        )
+    if resumed["drain_summary"]["schema"] == "kn.diagnostic_drain.v3":
+        first_checks += (
+            (held[0], "exit_check_us", None),
+            (first, "pop_check_us", str(int(first["removed_us"]) + 1)),
+            (stopped_pop, "exit_check_us", "0"),
+            (resumed["drain_summary"], "schema", "kn.diagnostic_drain.v2"),
         )
     for obj, key, value in (
         *first_checks,

@@ -3152,10 +3152,12 @@ static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const 
         const auto reason = batch.Reason == KmonDiagnosticBatch::Exit::Limit ? L"limit" :
             batch.Reason == KmonDiagnosticBatch::Exit::Budget ? L"budget" : L"empty";
         out += L"{\"drain_start_us\":" + number(batch.Start) + L",\"prepared_us\":" + number(batch.Prepared) +
-            L",\"first_check_us\":" + number(batch.FirstCheckUs) + L",\"first_check_ms\":" + number(batch.FirstCheckMs) +
+            L",\"first_check_us\":" + number(batch.FirstCheckUs) + L",\"first_check_ms\":" + number(KmonDiagnosticElapsedMs(batch.Start, batch.FirstCheckUs)) +
             L",\"drain_end_us\":" + number(batch.End) + L",\"budget_ms\":" + number(batch.BudgetMs) +
             L",\"drain_tail\":" + batch.Tail.Json(batch.Entry) +
-            L",\"exit_check_ms\":" + (batch.CheckedMs ? number(*batch.CheckedMs) : L"null") +
+            L",\"exit_check_us\":" + (batch.ExitCheckUs ? number(*batch.ExitCheckUs) : L"null") +
+            L",\"exit_check_ms\":" + (batch.ExitCheckUs ?
+                number(KmonDiagnosticElapsedMs(batch.Start, *batch.ExitCheckUs)) : L"null") +
             L",\"exit_reason\":" + mcpjson::Quote(reason) + L",\"shutdown\":" + (batch.Shutdown ? L"true" : L"false") +
             L",\"final\":" + (batch.Final ? L"true" : L"false") + L",\"removals\":[";
         bool firstItem = true;
@@ -3164,6 +3166,7 @@ static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const 
             if (!firstItem) { out += L","; }
             firstItem = false;
             out += L"{\"pop_number\":" + number(item.Ordinal) + L",\"depth_before_pop\":" + number(item.Before) +
+                L",\"pop_check_us\":" + number(item.CheckUs) +
                 L",\"removed_us\":" + number(item.Removed) + L",\"record_begin_us\":" + number(item.Begin) +
                 L",\"record_end_us\":" + number(item.End) + L",\"record_cost\":" + item.Cost.Json() + L"}";
         }

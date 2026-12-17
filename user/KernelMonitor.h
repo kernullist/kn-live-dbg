@@ -1023,8 +1023,8 @@ private:
     } DeferredContent;
     uint64_t TakeDeferredContent();
     void StartRequestedContent(ImageVerificationWork& work, ImageReferencePreparation::Result& result,
-        uint64_t begin, uint64_t budgetMs);
-    void ApplyImageReferenceResults(uint64_t drainStarted = UINT64_MAX, uint64_t drainBudget = 0);
+        uint64_t drainStartUs, uint64_t budgetMs);
+    void ApplyImageReferenceResults(uint64_t drainStartUs = UINT64_MAX, uint64_t drainBudget = 0);
     void QueueImageReferenceContent(ImageVerificationWork& work, bool handoff = false);
     std::unique_ptr<ImageReferencePreparation> ImageReferences = std::make_unique<ImageReferencePreparation>(
         ImageReferencePreparation::Kind::Metadata, ImageReferencePreparation::Loader{}, AnalysisIdle);

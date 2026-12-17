@@ -36,7 +36,10 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
     name = trial["name"]
     summary = trial["drain_summary"]
     batches = trial["drain_batches"]
-    timed = summary["schema"] == "kn.diagnostic_drain.v2"
+    steady = summary["schema"] == "kn.diagnostic_drain.v3"
+    timed = steady or summary["schema"] == "kn.diagnostic_drain.v2"
+    if steady and "diagnostic_idle_budget" in trial:
+        raise ValueError("the extended idle slice predates the steady drain clock")
     oracle.check((timed or summary["schema"] == "kn.diagnostic_drain.v1") and
                  summary["collection_id"] == collection and
                  summary["clock_domain"] == "collector_steady_us" and
@@ -81,18 +84,28 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
             checked = unsigned(b["exit_check_ms"])
             oracle.check(b["exit_reason"] == ("budget" if checked >= budget else "empty") and (budget or not rows),
                          "exit agrees with the original millisecond check")
+        oracle.check(("exit_check_us" in b) == steady, "exit clock must match the drain version")
         cursor, record = ready, 0
         if timed:
             cursor = unsigned(b["first_check_us"])
             elapsed = unsigned(b["first_check_ms"])
+            if steady:
+                oracle.check(elapsed == (cursor - start) // 1000, "first decision uses the drain start")
             oracle.check(ready <= cursor <= end and
                          (elapsed < budget if rows else elapsed == checked) and
                          (len(rows) == LIMIT or elapsed <= checked),
                          "the first check permits every nonempty batch and is the exit sample without a pop")
         elif {"first_check_us", "first_check_ms"}.intersection(b):
             raise ValueError("unexpected first check in an older drain")
-        for row in rows:
+        for index, row in enumerate(rows):
             tick, begin, finish = (unsigned(row[k]) for k in ("removed_us", "record_begin_us", "record_end_us"))
+            oracle.check(("pop_check_us" in row) == steady, "each pop uses the declared budget clock")
+            if steady:
+                # Admission precedes the queue lock. A delayed removal can
+                # complete beyond the allowance without granting another pop.
+                decision = unsigned(row["pop_check_us"])
+                oracle.check(cursor <= decision <= tick and (index or decision == cursor) and
+                             decision - start < budget * 1000, "no pop admitted at or beyond the allowance")
             depth = unsigned(row["depth_before_pop"])
             oracle.check(unsigned(row["pop_number"]) == len(pops) + 1 and
                          cursor <= tick <= begin <= finish <= end and 1 <= depth <= LIMIT and
@@ -100,6 +113,13 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
             record += finish - begin
             cursor = finish
             pops.append((tick, depth, begin, finish))
+        if steady:
+            if len(rows) == LIMIT:
+                oracle.check(b["exit_check_us"] is None, "capacity never reads an exit clock")
+            else:
+                last = unsigned(b["exit_check_us"])
+                oracle.check(cursor <= last <= end and (rows or last == cursor) and
+                             checked == (last - start) // 1000, "same-clock exit after the last record")
         if b["exit_reason"] == "empty" and pops:
             oracle.check(pops[-1][1] == 1, "empty only after the last item was removed")
         runs.append(dict(shutdown=shutdown, final=final, count=len(rows), reason=b["exit_reason"],
@@ -122,7 +142,8 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
         if timed:
             values["first_budget_exits"] = sum(not r["count"] and r["reason"] == "budget" for r in group)
             record_schema = actual["record_cost"]["schema"]
-            oracle.check(record_schema in ("kn.record_cost.v3", "kn.record_cost.v4") and
+            oracle.check((not steady or record_schema == "kn.record_cost.v4") and
+                         record_schema in ("kn.record_cost.v3", "kn.record_cost.v4") and
                          record_schema == summary["normal"]["record_cost"]["schema"] and
                          actual["to_first_check"] == histogram([r["to_first_check"] for r in group]),
                          "first check histogram and publication version by phase")
@@ -251,7 +272,11 @@ def analyze(data, *, analysis_budgets=None):
     old = REPORT["analyze"](data)
     controlled = data["schema"] == "kn.page_reporting_test.v1"
     output = []
-    for raw, prior in zip(data["trials" if controlled else "runs"], old["trials"]):
+    trials = data["trials" if controlled else "runs"]
+    versions = {raw["drain_summary"]["schema"] for raw in trials}
+    if "kn.diagnostic_drain.v3" in versions and len(versions) != 1:
+        raise ValueError("mixed drain budget clocks")
+    for raw, prior in zip(trials, old["trials"]):
         oracle.check("drain_summary" in raw and "drain_batches" in raw, "missing diagnostic consumer observations")
         if controlled:
             pages, summary, status = raw["io"], raw["summary"], raw["counters"]
