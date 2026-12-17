@@ -298,6 +298,108 @@ class Boundaries(unittest.TestCase):
                 M["account"](trial, 10)
 
 
+class PostTurn(unittest.TestCase):
+    def test_tied_admissions_and_deadline(self):
+        measure = M["turn_occupancy"]
+        ticks = [1] * 383 + [2, 3, 4, 5, 6]
+        sample = dict(queued_before_deadline=385, admitted_before_deadline=1, at_turn_end=1, at_deadline=1)
+        row = measure(ticks, sample, 0, 383, 4, 6)
+        self.assertEqual(row, dict(turn_depth_min=383, turn_depth_max=384, turn_state="ambiguous",
+                                   queued_before_deadline=385, at_deadline=1, after_deadline_before_wake=1))
+        # The last locked sample saw the tied admission. A coincident
+        # deadline and wake never count the same insertion twice.
+        row = measure(ticks, sample, 0, 384, 4, 4)
+        self.assertEqual((row["turn_state"], row["after_deadline_before_wake"]), ("throttled", 0))
+        row = measure(ticks, dict(sample, queued_before_deadline=2), 383, 0, 4, 5)
+        self.assertEqual(row["turn_state"], "ambiguous")
+        with self.assertRaises(ValueError):
+            measure(ticks, sample, 0, 385, 4, 6)
+        with self.assertRaises(ValueError):
+            measure(ticks, sample, 1, 383, 4, 6)
+
+    def test_throttle_crossing_uses_fifo_ordinal(self):
+        pop = dict(pop_number="2", depth_before_pop="384", removed_us="10", record_begin_us="12",
+                   record_end_us="18", record_cost=dict(prepare_ends_us=dict(identity="14", observation="16")))
+        read = M["last_pop_refill"]
+        for tick, phase in [(11, "before_record"), (13, "identity"), (15, "observation"), (17, "rest_of_record"),
+                            (19, "after_record"), *((t, "boundary") for t in (10, 12, 14, 16, 18))]:
+            row = read([1] * 385 + [tick, 22], 2, pop)
+            self.assertEqual(row, dict(depth_after_pop=383, throttle_phase=phase, pop_to_throttle_us=tick - 10))
+        self.assertEqual(read([1] * 385 + [15], 2, dict(pop, record_cost={}))["throttle_phase"], "in_record")
+        self.assertEqual(read([], 2, dict(pop, depth_before_pop="385"))["throttle_phase"], "still_throttled")
+        with self.assertRaises(ValueError):
+            read([1] * 386, 2, pop)
+
+    def test_refill_before_turn_return_and_mixed_arms(self):
+        pop = dict(pop_number="1", depth_before_pop="384", removed_us="10", record_begin_us="12",
+                   record_end_us="18", record_cost=dict(prepare_ends_us=dict(identity="14", observation="16")))
+        call = dict(reason="end", wake="timeout", entry_us="20", deadline_us="22", end_wake_us="23", return_us="24")
+        window = dict(after_turn="1", return_us="25", deadline_ms="1", wait_requests=[call],
+                      idle_entry_queue=dict(pops="0", depth="384", after_drains="0"))
+        steps = [dict(selected="pipeline_events"), dict(selected=None, events="384")]
+        trial = dict(analysis_turns=[{}, dict(decisions=steps, end_us="19")], idle_windows=[window],
+                     diagnostic_admissions=dict(inserted_us=["1"] * 384 + ["15"]),
+                     drain_batches=[dict(removals=[pop]), dict(removals=[dict(removed_us="27")])])
+        timing = M["ANALYSIS"]["refill_timing"](M["ANALYSIS"]["SCHED"]["Oracle"](), trial)
+        waits = [(4, 17, dict(wait_pops="1", resumed_us="30"))]
+        measured, old = (M["post_turn"](trial, waits, t, dict(first_pop_us=10)) for t in (timing, None))
+        row, = measured["post_turn_windows"]
+        self.assertEqual(row["turn_occupancy"]["last_pop_refill"],
+                         dict(depth_after_pop=383, throttle_phase="observation", pop_to_throttle_us=5))
+        summary = M["post_turn_summary"]([measured, old])
+        self.assertEqual(summary["timed_runs"], 1)
+        self.assertEqual(summary["post_turn_totals"]["until_first_deadline_us"], 6)
+        self.assertEqual(summary["occupancy_totals"]["throttled"]["until_first_deadline_us"], 3)
+        self.assertEqual(summary["post_turn_totals"]["matched_pages"], 2)
+        self.assertIsNone(M["post_turn_summary"]([]))
+
+    def test_expired_repeated_and_unmeasured(self):
+        call = dict(reason="end", wake="timeout", entry_us="10", deadline_us="20", end_wake_us="22", return_us="23")
+        skipped = dict(call, wake="expired")
+        second = dict(call, entry_us="24", deadline_us="26", end_wake_us="28", return_us="29")
+        window = dict(after_turn="1", idle_entry_queue=dict(pops="0", depth="0", after_drains="0"),
+                      return_us="30", deadline_ms="1", wait_requests=[skipped, call, second])
+        trial = dict(analysis_turns=[{}, dict(decisions=[], end_us="9")], idle_windows=[window],
+                     drain_batches=[dict(removals=[dict(removed_us="31")])])
+        wait = dict(wait_pops="0", resumed_us="33")
+        analyze = M["post_turn"]
+        times = dict(first_pop_us=10)
+        older = analyze(trial, [(15, 21, wait)], None, times)
+        self.assertIsNone(older["occupancy_totals"])
+        row, = older["post_turn_windows"]
+        self.assertIsNone(row["turn_occupancy"])
+        self.assertEqual((row["wait_request"], row["end_attempts"]), (2, 2))
+        self.assertEqual([row[k] for k in M["POST_TURN_PARTS"]], [0, 1, 8])
+        trial["diagnostic_admissions"] = dict(inserted_us=["18"] * 383 + ["21"])
+        timing = M["ANALYSIS"]["refill_timing"](M["ANALYSIS"]["SCHED"]["Oracle"](), trial)
+        measured = analyze(trial, [(15, 21, wait)], timing, times)
+        self.assertEqual(measured["post_turn_totals"], older["post_turn_totals"])
+        self.assertEqual(measured["occupancy_totals"]["empty"]["waiting_windows"], 1)
+        self.assertEqual(measured["occupancy_totals"]["empty"]["throttled_before_deadline"], 0)
+        window["wait_requests"] = [skipped]
+        self.assertEqual(analyze(trial, [], None, dict(first_pop_us=0))["post_turn_windows"], [])
+
+    def test_two_windows_one_wait_and_touching_endpoints(self):
+        def delay(start, pop, ordinal=0):
+            windows = [((10, 16, 17, 19), ordinal, dict(after_turn=1, writer_page=None)),
+                       ((26, 28, 30, 31), ordinal, dict(after_turn=3, writer_page=None))]
+            return M["post_turn_delays"](windows, [(7, start, dict(wait_pops="0", resumed_us="36"))],
+                                         [dict(removed_us=str(pop))], dict(first_pop_us=pop - start))
+
+        (row,), outside = delay(8, 35)
+        self.assertEqual(outside, 0)
+        self.assertEqual(row, dict(writer_page=7, after_turns=[1, 3], first_pop_us=27, first_to_resume_us=1,
+                                   before_windows_us=2, between_windows_us=7, until_first_deadline_us=8,
+                                   deadline_to_wake_us=3, wake_to_exit_us=3, exit_to_first_pop_us=4))
+        self.assertEqual(delay(8, 10), ([], 2))
+        self.assertEqual(delay(19, 26), ([], 7))
+        self.assertEqual(delay(31, 31), ([], 0))
+        with self.assertRaises(ValueError):
+            delay(9, 14)
+        with self.assertRaises(ValueError):
+            delay(8, 35, 1)
+
+
 class WriterProgress(unittest.TestCase):
     limits = dict(writer_wait_us=7, run_wait_us=40)
 
@@ -660,6 +762,11 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(arm["page_to_read_us"]["samples"], 6)
                 self.assertEqual(arm["image_timing_totals"]["page_to_read_us"], arm["page_to_read_us"]["total"])
             self.assertEqual(result["image_comparison"]["overall"]["pairs"], 2)
+            comparison = result["post_turn_comparison"]
+            self.assertEqual([p["first"] for p in comparison["post_turn_pairs"]], ["baseline", "candidate"])
+            for pair, a, b in zip(comparison["post_turn_pairs"], (0, 3), (1, 2), strict=True):
+                parts = [result["page_backlog_slots"][i]["post_turn"]["post_turn_totals"] for i in (a, b)]
+                self.assertEqual(pair["candidate_minus_baseline"], {k: parts[1][k] - v for k, v in parts[0].items()})
             origin = result["shutdown_origin_comparison"]
             self.assertEqual([pair["first"] for pair in origin["shutdown_origin_pairs"]], ["baseline", "candidate"])
             for pair, a, b in zip(origin["shutdown_origin_pairs"], (0, 3), (1, 2), strict=True):
@@ -668,6 +775,11 @@ class Campaign(unittest.TestCase):
             for side, arm in result["page_backlog_arms"].items():
                 slots = [r for r in result["page_backlog_slots"] if r["side"] == side]
                 clocks = [r["shutdown_origin"]["refill_timing"] for r in slots if r["shutdown_origin"]["refill_timing"]]
+                self.assertEqual(arm["post_turn"]["timed_runs"], len(clocks))
+                self.assertEqual(arm["post_turn"]["occupancy_totals"] is None, not clocks)
+                if clocks:
+                    self.assertEqual(sum(o["end_windows"] for o in arm["post_turn"]["occupancy_totals"].values()),
+                                     sum(c["measured_turns"] for c in clocks))
                 self.assertEqual(arm["shutdown_origin"]["timed_runs"], len(clocks))
                 self.assertEqual(arm["shutdown_origin"]["refill_totals"] is None, not clocks)
                 if clocks:
@@ -695,6 +807,17 @@ class Campaign(unittest.TestCase):
                 trial = json.loads(C["raw_path"](root, item["slot"]).read_bytes())["runs"][1]
                 origin = item["shutdown_origin"]
                 self.assertEqual(origin["refill_timing"] is not None, "diagnostic_admissions" in trial)
+                post = item["post_turn"]
+                windows = post["post_turn_windows"]
+                self.assertEqual(len(windows), sum(any(c["reason"] == "end" and c["wake"] != "expired"
+                                                       for c in w["wait_requests"]) for w in trial["idle_windows"]))
+                for row in windows:
+                    self.assertEqual(row["turn_occupancy"] is not None, "diagnostic_admissions" in trial)
+                parts = post["post_turn_totals"]
+                self.assertEqual(sum(v for k, v in parts.items() if k.endswith("_us")),
+                                 item["writer_progress"]["writer_progress_totals"]["first_pop_us"])
+                self.assertEqual(parts["matched_pages"], len({r["writer_page"] for r in windows
+                                                             if r["writer_page"] is not None}))
                 q = trial["shutdown_queue"]
                 remaining = list(range(int(q["writer_joined"]["pops"]), 2069))
                 # Assign each surviving ordinal to the first sample that contains it.
@@ -895,6 +1018,9 @@ class Campaign(unittest.TestCase):
             self.assertEqual(base["unobserved_slots"], [1, 4])
             self.assertEqual(base["all_pages"]["pages"], 0)
             self.assertIsNone(base["all_pages"]["page_queue_us"]["maximum"])
+            self.assertIsNone(base["post_turn"])
+            self.assertNotIn("post_turn", failed["page_backlog_slots"][0])
+            self.assertEqual(failed["post_turn_comparison"]["overall"], dict(pairs=0, post_turn_deltas={}))
             self.assertIsNone(base["shutdown_origin"])
             self.assertNotIn("shutdown_origin", failed["page_backlog_slots"][0])
             self.assertEqual(failed["shutdown_origin_comparison"]["overall"], dict(pairs=0, shutdown_origin_deltas={}))

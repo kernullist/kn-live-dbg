@@ -14025,6 +14025,79 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Writer waits after extra turns on 2026-12-17
+
+In the [recordings with insertion clocks](#diagnostic-arrivals-and-shutdown-on-2026-12-17),
+six of the 70 extra turns with a subsequent stop-only wait ended
+with at least 384 entries. Those six windows accounted for 591.004 ms
+of 886.987 ms (66.6%) of writer waiting between turn return and the
+first deadline. In each of those windows, the depth immediately
+after the last pop was below 384. The queue reached 384 again before
+the extra turn returned.
+
+| Depth at turn return | Windows | At least 384 just before deadline | Overlapped a writer before its first pop | Until deadline (ms) | Deadline to wake (ms) | Wake to exit (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Empty | 43 | 2 | 3 | 45.067 | 52.483 | 0.005 |
+| 1–383 | 21 | 6 | 9 | 250.916 | 91.809 | 16.963 |
+| 384 or more | 6 | 6 | 6 | 591.004 | 47.677 | 0.019 |
+
+The last three columns count only time during the writer's wait to
+its next pop. No return tick straddled a class boundary. In slot 6
+after turn 11 an empty queue reached 123 by the deadline. Only later
+did the writer wait, overlapping 39.838 ms before the first wake.
+In slot 30 after turn 9 the 16.939 ms after that wake included a
+second wait in the same window.
+
+### Reaching the writer threshold again
+
+Five crossings fell inside the observation evidence interval of the
+last record. The consumer's thread samples bracketed one to three
+context switches in each case. These clocks cannot isolate CPU cost.
+The sixth crossing came 36.564 ms after the last pop in slot 22
+after turn 7. Recording started 5.484 ms later.
+
+Page 621 of that run waited 3.761 ms before turn return, 154.000 ms
+from return to the deadline, 12.217 ms until wake, 0.002 ms until
+window exit and 4.358 ms until the first pop. The total was 174.338 ms.
+The writer resumed 1.021 ms later. The earlier condition-only measure
+of 153.999 ms before the deadline began one microsecond after turn
+return. In contrast, in slot 19 after turn 2, the queue refilled from
+empty and page 410 waited 21.348 ms before the deadline.
+
+All four runs over the 250 ms cumulative writer limit had at least
+one extra turn ending at or above 384, as did slot 30, which stayed
+within that limit. Across all 16 measured runs, 1,063.131 ms of the
+2,321.896 ms to first pop came from waits that never overlapped any
+measured end window, regardless of depth.
+
+### Paired replay and controls
+
+The [new breakdown](BENCHMARK_CORPUS.md#compare-writer-waits-after-extra-turns)
+matched 22 of the baseline's 71 windows and 18 of the candidate's 70.
+Overlap through the first deadline was lower for the candidate in
+11 pairs, equal in two and higher in three. With the baseline first,
+the counts were 7/1/0 and the total difference was −612.912 ms.
+With the candidate first they were 4/1/3 and −89.447 ms. The
+baseline had no insertion clocks, so it contributed no depth groups.
+The six limits, original verdicts and prior metrics stayed unchanged.
+
+We checked all 121 writer waits by independently splitting the raw
+timeline at each window boundary. We checked the six crossings using
+the depth before insertion and the number of preceding removals.
+The two final queues over 256 still showed 42 entries before the
+deadline plus 256 strictly between deadline and wake in slot 2,
+and 331 before the deadline plus none in that interval in slot 31.
+
+The earlier [page setup series](#page-setup-and-overruns-on-2026-12-17)
+required its own pinned reader. After reproducing its reports we
+checked the new calculation separately on those 32 recordings.
+Of 98 waits, 28 intersected one of 147 qualifying windows. Occupancy
+remained unmeasured throughout. Controls covered tied clocks,
+repeated and skipped requests, one wait across two windows, missing
+slots and mixed clock availability. These are replays of owned
+workloads on one host. No scheduler, driver or limits changed.
+Gate 4 remains open.
+
 ## Diagnostic arrivals and shutdown on 2026-12-17
 
 In two runs of the new build, the final drain removed more than

@@ -824,6 +824,8 @@ P06·P07의 이미지 로드 보관 경로는 원본 JSONL에서 선택한 행, 
 
 [추가 실행의 마지막 이벤트 기록](ARCHITECTURE.md#dispatch-observations-around-the-last-record)은 인출부터 기록 시작, 기록 호출, 반환부터 인출 처리 종료까지 나눠 확인한다. 혼합 부하의 기록 작업자 대기 시험에서는 분석 스레드의 문맥 전환 횟수를 CPU 시간 조회 전후로 읽는다. 조회 실패와 변화량 0, 과거 기록의 측정값 부재를 구분한다. [문맥 전환 관측](VALIDATION.md#dispatch-around-the-last-record-on-2026-12-17)으로 개별 단계에서 스레드가 실행되지 못한 시간을 확정할 수 없다. 인출 종료 뒤의 이미지 작업 시간과 이미지 작업 선택 뒤의 큐 유입 건수도 별도로 집계한다.
 
+[추가 처리 뒤 기록 작업자의 대기](ARCHITECTURE.md#queue-depth-and-writer-waits-after-an-extra-turn)는 첫 인출까지와 인출 후 복귀까지를 구분한다. 추가 처리가 끝났을 때 큐가 비었는지, 1~383건이 남았는지, 이미 384건 이상이었는지를 확인한다. 같은 시각의 삽입 순서에 따라 분류가 달라지면 미확정으로 남긴다. 마지막 인출 직후 384건 미만이었다가 처리 종료 전에 다시 384건에 도달한 경우 해당 삽입 시각을 기록 단계와 대조한다. [기한별 대기 시간](BENCHMARK_CORPUS.md#compare-writer-waits-after-extra-turns)은 같은 창에서 대기를 반복해도 첫 기한과 첫 기상 시각을 기준으로 한 번만 센다.
+
 [종료할 때 남은 진단 이벤트](ARCHITECTURE.md#which-events-remain-at-shutdown)는 마지막 대기 진입, 추가 처리 중 이벤트 호출 복귀, 완료 확인, 두 작업자의 종료 확인 순서로 나눠 집계한다. 각 시점까지 들어온 이벤트 중 종료 처리 전에 이미 꺼낸 건은 제외한다. [혼합 부하 시험](BENCHMARK_CORPUS.md#trace-events-left-for-shutdown)에서는 큐 잠금 안에서 삽입 직전 깊이와 삽입 시각을 기록한다. 추가 처리가 끝난 뒤 첫 대기 기한 전까지 새로 들어온 건수와 기한 직전 큐에 남은 전체 건수를 대조한다. 양 끝 시각과 같은 값은 따로 세며, 삽입 시각이 없는 기록은 기한별 유입량을 미측정으로 남긴다.
 
 [추가 실행 중 진단 큐 변화](ARCHITECTURE.md#diagnostic-queue-depth-after-extra-work)는 작업 선택 시점부터 같은 회차의 마지막 확인까지 측정한다. 상태 보고를 제외한 큐 깊이와 인출 횟수로 유입 건수를 계산하고, 마지막 인출 뒤의 유입을 따로 집계한다. 기록 작업자가 실제로 기다리지 않은 회차도 포함한다. [처리 시간 대조](VALIDATION.md#diagnostic-time-during-idle-windows-on-2026-12-17)에서 조건부로 50ms를 배정한 빌드의 한도 초과 실행이 더 많아 기존 최대 25ms를 유지했다.

@@ -8296,6 +8296,41 @@ describe the fixture's shutdown. A running monitor can also drain
 events while waiting for its workers to finish. Its stop latency needs
 separate measurement.
 
+#### Queue depth and writer waits after an extra turn
+
+The [backlog reader](BENCHMARK_CORPUS.md#compare-writer-waits-after-extra-turns)
+uses the first attempted stop-only wait in each extra turn's window.
+There is no consumer removal from the end of that turn through window
+exit. Subtract the turn's cumulative pop count from all insertions
+through its final tick to get an upper bound on the depth. For the
+lower bound exclude that tick, then retain at least the depth observed
+after the last pop or at idle entry if there was no pop. The final
+selection can raise that lower bound.
+
+Both bounds must agree on the class. An empty queue has no entries,
+`below_throttle` has 1–383 and `throttled` has at least 384. A tie
+across classes gives `ambiguous`. Without insertion clocks the reader
+leaves occupancy null. It still measures writer time.
+
+If an extra turn ended throttled after removing events, check the
+depth immediately after the last pop. A depth of 384 or more means
+the queue stayed throttled after that pop. Otherwise, for a total of
+*N* pops, insertion *N* + 384 in one-based FIFO order restored the
+threshold. Compare its time with the last pop and record boundaries.
+A tie gives `boundary`. The observation interval runs from the end of
+identity preparation to the end of adding observation evidence.
+These are elapsed intervals. They can include time off CPU.
+
+The writer's locked pop cursor identifies the first subsequent pop.
+Intersect the wait up to that pop with each interval from extra turn
+return through window exit. Split each positive overlap at the first
+steady deadline and first wake. A repeated wait stays in the interval
+after that wake. Count the prefix, any gaps between matching windows
+and the time from the last exit to the pop once per page. A wait that
+only touches a boundary contributes no overlap. All these parts and
+the unmatched waits sum to the registered time to first pop. Time
+from that pop to writer resume is separate.
+
 #### Arrivals before the next deadline
 
 In the mixed pressure self-test on current main, each successful

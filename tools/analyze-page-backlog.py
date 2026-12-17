@@ -1,5 +1,6 @@
 """Account for the time each page spent behind earlier work in a frozen pressure series."""
 import argparse
+from bisect import bisect_left
 import json
 from pathlib import Path
 import runpy
@@ -292,6 +293,164 @@ def end_wait_drains(trial, waits, pressure):
           sum(r["late_wake_us"] + r["relock_us"] for r in result) == pressure["end_late"],
           "stop-only waits disagree with writer pressure")
     return result
+
+
+POST_TURN_PARTS = ("until_first_deadline_us", "deadline_to_wake_us", "wake_to_exit_us")
+TURN_STATES = ("empty", "below_throttle", "throttled", "ambiguous")
+
+
+def last_pop_refill(ticks, pops, removal):
+    """Locate the admission that restored writer pressure before the turn ended."""
+    depth = u(removal["depth_before_pop"]) - 1
+    check(pops == u(removal["pop_number"]), "wrong last pop before end wait")
+    if depth >= 384:
+        return dict(depth_after_pop=depth, throttle_phase="still_throttled", pop_to_throttle_us=None)
+    # The next 384 queued entries have one-based ordinals pops+1 ... pops+384.
+    # The admission can tie a clock boundary on the other thread.
+    raised = ticks[pops + 383]
+    start, begin, end = (u(removal[k]) for k in ("removed_us", "record_begin_us", "record_end_us"))
+    check(start <= raised, "throttle crossing precedes last pop")
+    boundaries = [start, begin, end]
+    stages = ["before_record", "in_record"]
+    split = removal["record_cost"].get("prepare_ends_us")
+    if split:
+        boundaries[2:2] = [u(split["identity"]), u(split["observation"])]
+        stages[1:] = ["identity", "observation", "rest_of_record"]
+    phase = ("boundary" if raised in boundaries else "after_record" if raised > end else
+             stages[bisect_left(boundaries, raised) - 1])
+    return dict(depth_after_pop=depth, throttle_phase=phase, pop_to_throttle_us=raised - start)
+
+
+def turn_occupancy(ticks, sample, pops, floor, due, wake):
+    """Bound the depth at turn return. Cross-thread timestamps can tie."""
+    # No consumer pop separates turn return and the first end deadline.
+    # The last locked sample can include some insertions on the same tick.
+    high = sample["queued_before_deadline"] - sample["admitted_before_deadline"]
+    low = max(floor, high - sample["at_turn_end"])
+    before = bisect_left(ticks, due)
+    check(0 <= low <= high <= before - pops == sample["queued_before_deadline"] <= 512,
+          "inconsistent depth at turn return")
+    state = ("empty" if high == 0 else "throttled" if low >= 384 else
+             "below_throttle" if low and high < 384 else "ambiguous")
+    # Ticks at the deadline already have a separate bucket, even if
+    # the first wake and the deadline have the same timestamp.
+    late = max(0, bisect_left(ticks, wake) - before - sample["at_deadline"])
+    return dict(turn_state=state, turn_depth_min=low, turn_depth_max=high,
+                queued_before_deadline=before - pops, at_deadline=sample["at_deadline"],
+                after_deadline_before_wake=late)
+
+
+def post_turn_windows(trial, timing):
+    """Use the first attempted end deadline once, through the entire window exit."""
+    refills = {r["after_turn"]: r for r in timing["extra_turn_refills"]} if timing is not None else {}
+    ticks = list(map(u, trial["diagnostic_admissions"]["inserted_us"])) if timing is not None else None
+    previous = 0
+    for window in trial["idle_windows"]:
+        if window["deadline_ms"] is None:
+            continue
+        ends = [(n, c) for n, c in enumerate(window["wait_requests"], 1)
+                if c["reason"] == "end" and c["wake"] != "expired"]
+        if not ends:
+            continue
+        request, call = ends[0]
+        index = u(window["after_turn"])
+        turn = trial["analysis_turns"][index]
+        finish, leave = u(turn["end_us"]), u(window["return_us"])
+        due, wake = u(call["deadline_us"]), u(call["end_wake_us"])
+        check(previous <= finish <= u(call["entry_us"]) < due <= wake <= u(call["return_us"]) <= leave,
+              "invalid post-turn interval")
+        previous = leave
+        point = window["idle_entry_queue"]
+        steps = turn["decisions"]
+        count = sum(d["selected"] == "pipeline_events" for d in steps)
+        first = u(point["after_drains"])
+        removed = [r for batch in trial["drain_batches"][first:first + count] for r in batch["removals"]]
+        pops = u(point["pops"]) + len(removed)
+        occupancy = None
+        if ticks is not None:
+            row = refills[index]
+            sample = row["first_end"]
+            check(row["end_attempts"] == len(ends) and sample and sample["wait_request"] == request and
+                  sample["remaining_us"] == due - finish, "different end deadline")
+            floor = u(removed[-1]["depth_before_pop"]) - 1 if removed else u(point["depth"])
+            if steps and steps[-1]["selected"] is None:
+                floor = max(floor, u(steps[-1]["events"]))
+            occupancy = turn_occupancy(ticks, sample, pops, floor, due, wake)
+            occupancy["last_pop_refill"] = (last_pop_refill(ticks, pops, removed[-1])
+                                           if removed and occupancy["turn_state"] == "throttled" else None)
+        yield (finish, due, wake, leave), pops, dict(after_turn=index, wait_request=request, end_attempts=len(ends),
+                                                    turn_occupancy=occupancy, writer_page=None)
+
+
+def occupancy_totals(windows):
+    groups = {}
+    for state in TURN_STATES:
+        rows = [r for r in windows if r["turn_occupancy"]["turn_state"] == state]
+        groups[state] = dict(end_windows=len(rows), waiting_windows=sum(r["writer_page"] is not None for r in rows),
+                             throttled_before_deadline=sum(r["turn_occupancy"]["queued_before_deadline"] >= 384
+                                                           for r in rows),
+                             **{key: sum(r[key] for r in rows) for key in POST_TURN_PARTS})
+    return groups
+
+
+def post_turn_delays(windows, waits, removals, totals):
+    """Partition the wait to the next FIFO pop. A wait may span several windows."""
+    matched = []
+    unmatched = 0
+    for _, _, row in windows:
+        row.update(dict.fromkeys(POST_TURN_PARTS, 0))
+    for page, start, cursor in waits:
+        before, resumed = u(cursor["wait_pops"]), u(cursor["resumed_us"])
+        first = u(removals[before]["removed_us"])
+        check(start <= first <= resumed, "first pop outside writer wait")
+        hits = []
+        for bounds, pops, row in windows:
+            if max(start, bounds[0]) >= min(first, bounds[-1]):
+                continue
+            check(before == pops and bounds[-1] <= first and row["writer_page"] is None,
+                  "unexpected pop or second wait during end window")
+            row["writer_page"] = page
+            for key, a, b in zip(POST_TURN_PARTS, bounds[:-1], bounds[1:], strict=True):
+                row[key] = max(0, b - max(a, start))
+            hits.append((bounds, row))
+        if not hits:
+            unmatched += first - start
+            continue
+        parts = {key: sum(row[key] for _, row in hits) for key in POST_TURN_PARTS}
+        intervals = [span for span, _ in hits]
+        parts["before_windows_us"] = max(0, intervals[0][0] - start)
+        parts["between_windows_us"] = sum(b[0] - a[-1] for a, b in zip(intervals, intervals[1:]))
+        parts["exit_to_first_pop_us"] = first - intervals[-1][-1]
+        check(sum(parts.values()) == first - start, "post-turn wait counted twice")
+        matched.append(dict(writer_page=page, after_turns=[row["after_turn"] for _, row in hits],
+                            first_pop_us=first - start, first_to_resume_us=resumed - first, **parts))
+    check(unmatched + sum(r["first_pop_us"] for r in matched) == totals["first_pop_us"],
+          "wrong post-turn writer population")
+    return matched, unmatched
+
+
+def post_turn(trial, waits, timing, totals):
+    windows = list(post_turn_windows(trial, timing))
+    removals = [r for batch in trial["drain_batches"] for r in batch["removals"]]
+    matched, unmatched = post_turn_delays(windows, waits, removals, totals)
+    rows = [row for _, _, row in windows]
+    parts = (*POST_TURN_PARTS, "before_windows_us", "between_windows_us", "exit_to_first_pop_us")
+    sums = dict(end_windows=len(rows), waiting_windows=sum(r["writer_page"] is not None for r in rows),
+                matched_pages=len(matched), unmatched_first_pop_us=unmatched,
+                **{key: sum(r[key] for r in matched) for key in parts})
+    check(timing is None or len(rows) == timing["measured_turns"], "missing measured end wait")
+    return dict(post_turn_totals=sums, post_turn_windows=rows, post_turn_waits=matched,
+                occupancy_totals=occupancy_totals(rows) if timing is not None else None)
+
+
+def post_turn_summary(runs):
+    if not runs:
+        return None
+    values = [r["post_turn_totals"] for r in runs]
+    timed = [r for r in runs if r["occupancy_totals"] is not None]
+    return dict(post_turn_totals={k: sum(row[k] for row in values) for k in values[0]}, timed_runs=len(timed),
+                occupancy_totals=occupancy_totals([row for r in timed for row in r["post_turn_windows"]])
+                if timed else None)
 
 
 def crossing_samples(trial, waits):
@@ -736,6 +895,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             item["writer_progress"] = progress
             item["shutdown_origin"] = ANALYSIS["shutdown_origin"](
                 ANALYSIS["SCHED"]["Oracle"](), trial, result["pressure_totals"]["shutdown_pops"])
+            item["post_turn"] = post_turn(trial, waits, item["shutdown_origin"]["refill_timing"],
+                                          result["pressure_totals"])
             pages = [j for j in trial["jobs"] if j.get("family", PAGE) == PAGE]
             item["capture_timing"] = capture_timing(pages, trial["status"], origin, page)
             check(max(r["page_to_read_us"] for r in timing["scheduled_reads"]) ==
@@ -788,6 +949,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                 if clocks else None)
         else:
             summary["shutdown_origin"] = None
+        summary["post_turn"] = post_turn_summary([s["post_turn"] for s in slots
+                                                  if s["side"] == side and s["outcome"] == "observed"])
         arms[side] = summary
     slots.sort(key=lambda s: s["slot"])
     return dict(schema="kn.page_backlog.v1", plan_sha256=plan_sha, snapshot_sha256=snapshot_sha,
@@ -797,6 +960,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                 page_backlog_slots=slots, image_comparison=compare_images(slots, report["pressure_pairs"]),
                 shutdown_origin_comparison=compare_progress(slots, report["pressure_pairs"], "shutdown_origin",
                                                             "shutdown_origin"),
+                post_turn_comparison=compare_progress(slots, report["pressure_pairs"], "post_turn", "post_turn"),
                 page_cost_comparison=compare_progress(slots, report["pressure_pairs"], "page_cost", "page_cost"),
                 capture_comparison=compare_progress(slots, report["pressure_pairs"], "capture", "capture_timing"),
                 writer_progress_comparison=compare_progress(slots, report["pressure_pairs"], "writer_progress",

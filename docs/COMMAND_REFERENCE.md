@@ -2273,6 +2273,16 @@ to see which earlier jobs occupied the writer before dispatch. For an
 observed slot, inspect the extra turns and stop-only waits in
 `end_wait_drains`. Several waits can follow one turn.
 
+The [paired backlog reader](BENCHMARK_CORPUS.md#compare-writer-waits-after-extra-turns)
+adds `post_turn` to observed slots and their arm summaries. It splits
+writer time to the next pop around the first attempted end deadline
+and wake. `post_turn_comparison` uses both launch orders. With
+insertion clocks, inspect `turn_occupancy` for the depth bounds,
+arrivals strictly between deadline and wake, and any return to the
+writer threshold [after the last pop](ARCHITECTURE.md#queue-depth-and-writer-waits-after-an-extra-turn).
+Missing slots contribute no time or occupancy. Exit codes and the six
+registered limits are unchanged.
+
 In a v11 mixed pressure run, `shutdown_origin` divides the final
 removals into [five groups](ARCHITECTURE.md#which-events-remain-at-shutdown).
 The optional `kn.diagnostic_admissions.v1` recording also supplies

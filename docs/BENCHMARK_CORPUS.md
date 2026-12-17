@@ -1240,6 +1240,53 @@ See [time ahead of a queued page](ARCHITECTURE.md#time-ahead-of-a-queued-page)
 for interval definitions and [the drain comparison](VALIDATION.md#diagnostic-wake-timing-on-2026-12-17)
 for results on owned inputs.
 
+### Compare writer waits after extra turns
+
+Use the [paired backlog report](#explain-a-page-backlog) to see
+whether the queue had already reached 384 when an extra turn ended.
+The table keeps the slot and turn so you can find the corresponding
+event in `idle_diagnostic_drains`. A blank state means the run lacks
+insertion clocks. A blank page means no writer wait up to its first
+pop overlapped that interval.
+
+```powershell
+$backlog.page_backlog_arms.candidate.post_turn.occupancy_totals | Format-List
+$backlog.post_turn_comparison.by_first.baseline.post_turn_deltas.until_first_deadline_us
+$backlog.post_turn_comparison.by_first.candidate.post_turn_deltas.until_first_deadline_us
+$windows = foreach ($run in $backlog.page_backlog_slots) {
+    if ($run.outcome -ne 'observed') { continue }
+    foreach ($window in $run.post_turn.post_turn_windows) {
+        $depth = $window.turn_occupancy
+        [pscustomobject]@{
+            Slot = $run.slot
+            Turn = $window.after_turn
+            Page = $window.writer_page
+            State = if ($depth) { $depth.turn_state }
+            Phase = if ($depth -and $depth.last_pop_refill) { $depth.last_pop_refill.throttle_phase }
+            BeforeUs = $window.until_first_deadline_us
+            LateUs = $window.deadline_to_wake_us
+            TailUs = $window.wake_to_exit_us
+        }
+    }
+}
+$windows | Where-Object { $_.State -eq 'throttled' } | Format-Table
+```
+
+`BeforeUs` starts at the later of the writer wait and extra turn end.
+`LateUs` covers the overlap from the first deadline to the first wake.
+`TailUs` continues to window exit and includes any repeated request.
+These intervals extend beyond the condition calls reported in
+`end_wait_drains`. Adding those two reports would double count time.
+
+Use `post_turn_waits` for one row per matched page. Its `after_turns`
+lists all the windows that contributed. Compare `exit_to_first_pop_us`
+with `first_to_resume_us` to distinguish the remaining wait for the
+consumer from the time after the first pop. `post_turn_totals` also
+includes `unmatched_first_pop_us`. Only complete pairs enter the time
+differences. The [occupancy groups](ARCHITECTURE.md#queue-depth-and-writer-waits-after-an-extra-turn)
+cover only `timed_runs` and stay separate from the paired differences.
+See the [original recordings](VALIDATION.md#writer-waits-after-extra-turns-on-2026-12-17).
+
 ### Trace events left for shutdown
 
 Start with the [paired backlog report](#explain-a-page-backlog).
