@@ -14025,6 +14025,170 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Watch list snapshots during recording on 2026-12-17
+
+On current main the recorder skips the [watch list snapshot](ARCHITECTURE.md#watch-lists-during-recording)
+when the event kind alone guarantees retention. We compared the 53
+alternatives and the conditional matching body with the parent. The
+[recording test](COMMAND_REFERENCE.md#measure-event-recording) published
+a coverage event while the test thread held the watch lock and all
+three lists were populated. A window event missed, matched by PID,
+matched by name and missed again after removing the name. Rejections
+spent no sequence. An active watch still recorded a synthetic write,
+added the watch ID and preserved a producer override.
+
+The core test rejected missing or extra watch endpoints and a filtered
+row with no snapshot. The reader also rejects a fabricated snapshot
+with zero elapsed time and consistent totals on an owned coverage row.
+It replayed the earlier record, page and publication workloads using
+their original v3 rules. Versions must agree across both drain phases
+even if shutdown has no samples.
+
+### Fixed event workloads
+
+We ran two x64 Release builds in 16 pairs on one Windows host,
+alternating which build started first. Each run covered 656 events
+across 12 trials. The earlier build sampled both watch stages 656
+times. The new build sampled them four times, all on the deliberately
+filtered inputs. The first exported lines, full export and log hashes,
+file sizes, rotations, filter, display and eviction counts agreed in
+all 32 recordings.
+
+The figures are medians of per-run sums in microseconds. The filter
+interval here starts at the end of `prepare` and ends at `filter`,
+including state access. Each “Lower” column counts pairs where the
+new sum was smaller. The idle and logging rows each cover
+256 events. The last two rows each cover 16.
+
+| Trial | Filter interval earlier / current | Lower of 16 | Full calls earlier / current | Lower of 16 |
+| --- | ---: | ---: | ---: | ---: |
+| Idle | 53 / 35 | 14 | 329 / 296 | 9 |
+| Logging | 244.5 / 168.5 | 16 | 109,174 / 109,465 | 8 |
+| Display | 6 / 6 | 6 | 139 / 134 | 9 |
+| Suppressed pipeline | 6 / 3 | 13 | 104 / 99.5 | 8 |
+
+The shorter filtering interval in every logging pair did not translate
+into consistently shorter log calls. The fixed timed trials used empty
+watch lists. The separate held-lock check tests progress with populated
+lists and does not measure a throughput gain.
+
+### Mixed pressure and the first pop
+
+We kept one extra turn per window, the 25 ms diagnostic allowance,
+the stop behavior and [all six limits](#diagnostic-arrivals-and-shutdown-on-2026-12-17).
+The first series had 16 pairs in alternating launch order, 16,384
+pages and 33,104 diagnostic removals per build. The worker fixtures
+used neither event logging nor live display. The earlier build took
+33,104 watch snapshots and the new build took none.
+
+From the end of preparation through filtering the elapsed sums were
+584.216 and 301.160 ms. In the earlier build the intervals to acquire the watch
+lock totaled 2.898 ms, with a maximum of 168 µs. Copying the lists
+and releasing the locks totaled 411.069 ms and reached 129.646 ms
+in one call. Those wall times include any time off CPU.
+
+Complete recording time rose from 2,258.408 to 2,418.451 ms despite
+a lower sum in nine pairs. The median call took 2 µs on both builds
+and the p99 was 145 and 143 µs. Of the calls over 25 ms, 14 of 15
+earlier calls and all 18 new calls had unchanged thread CPU counters.
+The longest new call spent 336.361 of 336.832 ms in ring publication.
+These counters bracket a whole call and cannot identify the CPU cost
+of an individual stage.
+
+We intersected each writer wait through the first pop with the
+preceding event and with notifications observed at wake. Every
+intersection stops at that pop. The remainder includes end waits,
+which react only to stop. The values below are sums in milliseconds.
+
+| Interval before the first pop | Earlier, 37 waits | Current, 41 waits |
+| --- | ---: | ---: |
+| Notification marker to wake | 793.182 | 767.074 |
+| Wake to return under the state lock | 0.003 | 0.009 |
+| Preparation endpoint through filtering | 133.443 | 42.651 |
+| Other parts of the preceding record | 410.122 | 198.776 |
+| Remaining time | 646.714 | 1,400.183 |
+| Total | 1,983.464 | 2,408.693 |
+
+Across all 60 earlier and 58 current first posts observed at wake,
+the longest interval from post to the marker immediately before
+notification was 1 µs on both builds. The maximum from that marker
+to wake was 175.344 and 220.285 ms. That interval includes the
+notification itself, scheduling and reacquiring the wait mutex.
+It does not isolate lock contention or thread dispatch.
+
+### Read and wait overruns in the first series
+
+| Registered measure | Earlier maximum | Current maximum | Runs over limit, earlier / current |
+| --- | ---: | ---: | ---: |
+| Poll gap | 654.920 ms | 862.606 ms | 0 / 0 |
+| Page to image read | 1,776.265 ms | 1,611.563 ms | 0 / 0 |
+| Individual writer wait | 177.085 ms | 408.666 ms | 0 / 1 |
+| Cumulative writer wait | 343.855 ms | 550.392 ms | 2 / 3 |
+| Read to page close | 1,592.142 ms | 4,348.903 ms | 0 / 2 |
+| Shutdown removals | 339 | 364 | 1 / 1 |
+
+Three earlier and four current runs crossed a limit. Writer wait
+fell in nine pairs. The sum rose by 411.134 ms with the earlier
+build first and 52.242 ms with the current build first.
+
+- Slot 2 accumulated 478.130 ms of writer wait. Slot 18 accumulated
+  261.542 ms and removed 364 events at shutdown.
+- Slot 30 had no writer waits, yet 518 pages crossed the two-second
+  read-to-close limit. Page 545 took 4,348.903 ms. Only 10.113 ms of
+  the excess went to its own file operations. The rest preceded
+  dispatch, including 570.821 ms of image reads and 510.968 ms of
+  manifest work.
+- Slot 31 had 385 late pages and 550.392 ms of writer wait. Page 455
+  waited 408.666 ms. It started waiting 83.321 ms after the deadline
+  of an end wait. Another 406.621 ms elapsed before the wake sample.
+  The next pop arrived 408.092 ms after writer wait began.
+
+Across the 903 late pages, none of the time **after** the two-second
+deadline overlapped writer backpressure. The per-page intervals can
+overlap one another. They cannot be added to estimate run duration.
+
+### Second series and shutdown timing
+
+We registered a second 16-pair series to check the late pages. Only the
+campaign identifier changed in the plan. Both series retained every
+slot. The late pages did not recur. This leaves the first series'
+overruns unexplained. Neither series isolates the cause.
+
+| Registered measure | Earlier maximum | Current maximum | Runs over limit, earlier / current |
+| --- | ---: | ---: | ---: |
+| Poll gap | 974.474 ms | 474.798 ms | 0 / 0 |
+| Page to image read | 1,413.259 ms | 1,445.687 ms | 0 / 0 |
+| Individual writer wait | 361.006 ms | 111.640 ms | 2 / 0 |
+| Cumulative writer wait | 701.146 ms | 243.556 ms | 4 / 0 |
+| Read to page close | 1,588.522 ms | 1,931.404 ms | 0 / 0 |
+| Shutdown removals | 318 | 368 | 2 / 1 |
+
+Six earlier and one current run crossed a limit. Total writer wait
+fell by 751.456 ms with the earlier build first and 1,496.750 ms in
+the other order. Nine current runs had no writer waits. Across the
+33,104 calls per build the interval from preparation end to filtering
+end fell from 566.355 to 119.807 ms and complete recording time fell
+from 1,712.256 to 1,267.035 ms. The variation across series precludes
+a general claim about end-to-end latency.
+
+We compared the last regular drain with insertion times in the two
+current runs that exceeded 256 shutdown removals. Neither had an
+insertion on the deadline tick. All remaining events arrived before
+the wake sample.
+
+| Series and slot | Last drain exit | Queued before deadline | Arrived after deadline | Deadline to wake | Shutdown removals |
+| --- | --- | ---: | ---: | ---: | ---: |
+| First, 18 | Budget | 186 | 178 | 137.462 ms | 364 |
+| Second, 22 | Empty | 366 | 2 | 40.152 ms | 368 |
+
+In the second case the queue was already over the shutdown limit at
+the deadline. A timely wake alone would leave that backlog. Independent
+replay checked the six measures, both orders, FIFO ordinals, stage
+durations and page overruns. Repeating the registered evaluations
+reproduced both reports with exit code 2. These results cover one
+host, owned files and synthetic inputs without a loaded test driver.
+Gate 4 remains open.
+
 ## Observation fields in the event ring on 2026-12-17
 
 On current main the private ring keeps [capture and publication

@@ -103,7 +103,7 @@ def publication_controls(oracle):
         row = dict(record_begin_us="0", record_end_us=ticks["return"],
                    record_cost=dict(record_stage_ends_us=ticks, event_sequence="1", log_state="inactive",
                                     print_queued=False, flush_succeeded=None))
-        costs = M["stages"](oracle, row, True)
+        costs = M["stages"](oracle, row, 3)
         oracle.check(list(costs) == steps and costs["ring_unlock"] == 0 and
                      sum(costs.values()) == int(ticks["return"]), "ordered publication partition")
         reject(oracle, lambda: M["stages"](Oracle(), row), "new endpoints in a legacy record")
@@ -114,11 +114,39 @@ def publication_controls(oracle):
                 del ends[key]
             else:
                 ends[key] = ticks["ring_unlock"]
-            reject(oracle, lambda: M["stages"](Oracle(), changed, True), "wrong stage set " + key)
+            reject(oracle, lambda: M["stages"](Oracle(), changed, 3), "wrong stage set " + key)
         for key in steps[6:-3]:
             old, ticks[key] = ticks[key], "0"
-            reject(oracle, lambda: M["stages"](Oracle(), row, True), "reversed " + key)
+            reject(oracle, lambda: M["stages"](Oracle(), row, 3), "reversed " + key)
             ticks[key] = old
+        decision = row["record_cost"]
+        reject(oracle, lambda: M["stages"](Oracle(), row, 4), "omitted v4 snapshot decision")
+        for invalid in (0, 1, None, "false"):
+            decision["watch_snapshot"] = invalid
+            reject(oracle, lambda: M["stages"](Oracle(), row, 4), "non-boolean snapshot decision")
+        decision["watch_snapshot"] = True
+        oracle.check(M["stages"](oracle, row, 4) == costs, "v4 snapshot keeps the earlier stage intervals")
+        reject(oracle, lambda: M["stages"](Oracle(), row, 3), "watch decision on v3")
+        decision["watch_snapshot"] = False
+        reject(oracle, lambda: M["stages"](Oracle(), row, 4), "unexpected snapshot measurements")
+        for key in ("watch_lock", "watch_copy"):
+            old = ticks.pop(key)
+            reject(oracle, lambda: M["stages"](Oracle(), row, 4), "half a watch snapshot")
+            ticks[key] = old
+        del ticks["watch_lock"], ticks["watch_copy"]
+        direct = M["stages"](oracle, row, 4)
+        oracle.check(direct["filter"] == 3 and sum(direct.values()) == int(ticks["return"]) and
+                     not {"watch_lock", "watch_copy"}.intersection(direct), "no samples on the direct path")
+        decision["watch_snapshot"] = True
+        reject(oracle, lambda: M["stages"](Oracle(), row, 4), "snapshot with both measurements missing")
+        del decision["watch_snapshot"]
+        reject(oracle, lambda: M["stages"](Oracle(), row, 3), "missing snapshot on v3")
+    rejected = dict(record_begin_us="0", record_end_us="0",
+                    record_cost=dict(record_stage_ends_us=dict.fromkeys(
+                        ("prepare", "state_lock", "state_copy", "filter", "return"), "0"),
+                        event_sequence="0", log_state="filtered", print_queued=False, flush_succeeded=None,
+                        watch_snapshot=False))
+    reject(oracle, lambda: M["stages"](Oracle(), rejected, 4), "filtered without reading the watch lists")
 
 
 def controls(oracle):
@@ -211,7 +239,7 @@ def replay(oracle, path):
                 oracle.check(sum(v["sum_us"] for v in parts.values()) == view["record_stage_metrics"]["prepare"]["sum_us"]
                              and totals["measured"] + totals["unavailable"] == len(selected)
                              and totals["bracket_us"] >= view["record_time"]["sum_us"], "all native costs accounted for")
-                if M["record_version"](trial) == 3:
+                if M["record_version"](trial) >= 3:
                     stages = [r["record_cost"]["record_stage_ends_us"] for r in selected
                               if r["record_cost"]["log_state"] != "filtered"]
                     timing = view["ring_publication"]
@@ -268,7 +296,7 @@ def replay(oracle, path):
             first["record_cost"]["event_sequence"] = old
     if fixture:
         by_name = {t["name"]: t for t in trials}
-        if M["record_version"](by_name["evict"]) == 3:
+        if M["record_version"](by_name["evict"]) >= 3:
             # Keep the same number and total duration of retirements.
             # A matching phase summary cannot justify eviction on row 4.
             changed = deepcopy(by_name["evict"])
@@ -282,8 +310,21 @@ def replay(oracle, path):
                 totals[key]["elapsed_us"] = str(int(totals[key]["elapsed_us"]) - dt)
                 totals[following]["elapsed_us"] = str(int(totals[following]["elapsed_us"]) + dt)
             for row in rows:
-                M["stages"](Oracle(), row, True)
+                M["stages"](Oracle(), row, M["record_version"](changed))
             reject(oracle, lambda: M["recording"](Oracle(), changed, True), "shifted eviction with matching totals")
+        if M["record_version"](by_name["idle"]) == 4:
+            # Consistent zero-duration measurements still do not belong
+            # to an unconditional event in the fixed workload.
+            changed = deepcopy(by_name["idle"])
+            row = next(r for b in changed["drain_batches"] for r in b["removals"])
+            cost = row["record_cost"]
+            cost["watch_snapshot"] = True
+            ends = cost["record_stage_ends_us"]
+            for stage in ("watch_lock", "watch_copy"):
+                ends[stage] = ends["state_copy"]
+                changed["drain_summary"]["normal"]["record_cost"]["record_stages"][stage]["samples"] = "1"
+            M["stages"](Oracle(), row, 4)
+            reject(oracle, lambda: M["recording"](Oracle(), changed, True), "invented snapshot and matching totals")
         # Recompute the export digest after replacing the synthetic source.
         forged = deepcopy(by_name["idle"])
         first_line = bytes.fromhex(forged["first_utf8_hex"]).replace(b'"fixture"', b'"changed"')
@@ -309,7 +350,7 @@ def replay(oracle, path):
         for name, wrong in (("stop_open", "logging"), ("write_failed", "open_failed"),
                             ("throttled", "quiet"), ("stop_closed", "stop_open")):
             row = next(r for b in by_name[name]["drain_batches"] for r in b["removals"])
-            costs = M["stages"](Oracle(), row, M["record_version"](by_name[name]) == 3)
+            costs = M["stages"](Oracle(), row, M["record_version"](by_name[name]))
             reject(oracle, lambda: M["check_fixture_record"](Oracle(), wrong, row, costs),
                    f"swapped {name} and {wrong}")
         for key in ("driver_loaded", "passed"):

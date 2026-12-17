@@ -9775,7 +9775,8 @@ include counts and the unobserved portions of the workload.
 The queue consumer times each call to `RecordEvent` with the same
 `collector_steady_us` clock as the drain. Each normal and shutdown group
 in `kn.diagnostic_drain.v2` adds a bounded `record_cost` summary
-(`kn.record_cost.v3`). Other callers of `RecordEvent` do not contribute.
+(`kn.record_cost.v4` on current main). Other callers of `RecordEvent`
+do not contribute.
 Only the private [self-tests](COMMAND_REFERENCE.md#measure-event-recording)
 retain individual stage endpoints.
 
@@ -9788,8 +9789,9 @@ a separate count and contribute no stage duration.
 | Interval | Work included |
 | --- | --- |
 | `prepare` | Identity, evidence, display policy and watch bookkeeping |
-| `state_lock`, `state_copy`, `watch_lock`, `watch_copy` | Construct options, acquire the state lock, read capacity, acquire the watch lock, copy live lists and release both locks |
-| `filter` | Watch matching and any matched-event bookkeeping before the ring |
+| `state_lock`, `state_copy` | Choose the watch path, construct options if needed, acquire the state lock and read capacity |
+| `watch_lock`, `watch_copy` | When needed, acquire the watch lock, copy the live lists and release both locks |
+| `filter` | Release the state lock on the direct path or match the snapshot on the other path, then account for retained events and attach any watch ID |
 | `ring_prepare` | Prepare the existing owner for publication after filtering. With drain v1 this included allocating and moving the event |
 | `ring_lock`, `ring_publish` | Acquire the ring lock, then assign the sequence and append a read-only reference |
 | `ring_detach` | Remove the oldest reference if over capacity |
@@ -9838,6 +9840,29 @@ the lock. `closed` identifies a refusal there. `failed` covers conversion,
 open and write failures. `written` requires the full byte count. A separate
 flush result distinguishes success, failure and no attempt. Reading back
 closed files checks visible contents without promising crash durability.
+
+### Watch lists during recording
+
+The public watch predicate and the recorder use the same list of
+unconditional event kinds. For example, all `coverage.` events pass
+regardless of the current process IDs, names or drivers. The recorder
+reads the ring capacity under the state lock on both paths. For other
+kinds it takes the watch lock inside the state lock, copies the three
+lists and evaluates the filter after releasing both locks. A rejected
+event takes no ring sequence.
+
+The direct path skips only the snapshot for filtering. An active watch
+can still need the watch lock to track a write during preparation or
+attach an ID after matching. An existing producer ID takes precedence.
+Display suppression remains independent of retention.
+
+In `kn.record_cost.v4`, each private trace row carries a Boolean
+`watch_snapshot`. Only a true value permits and requires both watch
+endpoints. A filtered row must have both. Earlier versions always
+include the endpoints and have no decision field. On the direct path
+`filter` starts at `state_copy`. A long interval can include time
+when the thread did not run. The two watch intervals alone cannot
+measure contention from other watch operations.
 
 ### Observation fields in the event ring
 

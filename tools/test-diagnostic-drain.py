@@ -52,6 +52,12 @@ def first_check_controls(oracle):
     runs, pops = read()
     oracle.check(len(pops) == 512 and [r["to_first_check"] for r in runs] == [3, 0],
                  "zero-pop first check and count-limit check have separate outcomes")
+    empty["record_cost"] = dict(schema="kn.record_cost.v4")
+    reject(oracle, read, "mixed recording versions even with no shutdown samples")
+    totals["record_cost"] = dict(schema="kn.record_cost.v4")
+    oracle.check(read() == (runs, pops), "both recording versions preserve the batch clock")
+    for group in (totals, empty):
+        group["record_cost"]["schema"] = "kn.record_cost.v3"
     for row, key, value in ((first, "first_check_us", "1"), (first, "first_check_us", "12"),
                             (first, "first_check_ms", "11"), (full, "first_check_ms", "10"),
                             (full, "first_check_us", "15"), (totals, "first_budget_exits", "0"),
@@ -66,6 +72,11 @@ def first_check_controls(oracle):
     reject(oracle, read, "first check summary mislabeled as v1")
     for group in (totals, empty):
         del group["first_budget_exits"], group["to_first_check"]
+    for group in (totals, empty):
+        group["record_cost"]["schema"] = "kn.record_cost.v4"
+    reject(oracle, read, "v4 measurements without a timed drain")
+    for group in (totals, empty):
+        group["record_cost"]["schema"] = "kn.record_cost.v3"
     runs, pops = read()
     oracle.check(len(pops) == 512 and all("to_first_check" not in r for r in runs), "v1 has no first check")
     summary["schema"] = "kn.diagnostic_drain.v2"

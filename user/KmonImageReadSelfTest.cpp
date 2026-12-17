@@ -3213,6 +3213,66 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
     std::wstring results;
     try
     {
+        // Hold the real watch lock until unconditional publication completes.
+        // On failure the lock must unwind before the future joins.
+        {
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            run.WatchPids.insert(71);
+            run.WatchNamesLower = {L"fixture-target.exe"};
+            run.WatchDriversLower = {L"fixture-driver.sys"};
+            const auto record = [&](KmonEvent item, bool snapshot, uint64_t sequence)
+            {
+                KmonRecordCost cost;
+                const auto begin = ObservationPublicationNowUs();
+                run.RecordEventImpl(item, {}, &cost);
+                cost.Mark(KmonRecordCost::Return);
+                require(cost.Ordered(begin, *cost.End[KmonRecordCost::Return]) &&
+                    cost.WatchSnapshot == snapshot && cost.Sequence == sequence, "watch-filter-path");
+            };
+            std::future<void> direct;
+            std::unique_lock<std::mutex> held(run.WatchMutex);
+            direct = std::async(std::launch::async, [&]
+            {
+                KmonEvent item;
+                item.Kind = L"coverage.capture";
+                record(std::move(item), false, 1);
+            });
+            require(direct.wait_for(std::chrono::seconds(15)) == std::future_status::ready,
+                "coverage-blocked-on-watch");
+            held.unlock();
+            direct.get();
+            require(run.Recent(1, true).at(0).Kind == L"coverage.capture", "watch-independent-publication");
+
+            KmonEvent window;
+            window.Kind = L"hook.window";
+            window.Image = L"fixture-source.exe";
+            window.TargetImage = L"fixture-other.exe";
+            window.ProcessId = 7;
+            window.TargetProcessId = 8;
+            record(window, true, 0);
+            window.TargetProcessId = 71;
+            record(window, true, 2);
+            window.TargetProcessId = 8;
+            window.TargetImage = L"FIXTURE-TARGET.EXE";
+            record(window, true, 3);
+            run.WatchNamesLower.clear();
+            record(window, true, 0);
+
+            run.MapperWatchId = L"fixture-watch";
+            run.MapperWatchUntilMs.store(UINT64_MAX);
+            KmonEvent tagged;
+            tagged.Kind = L"coverage.publication";
+            tagged.Task = L"WriteVM";
+            tagged.TargetProcessId = 71;
+            record(tagged, false, 4);
+            require(run.Recent(1, true).at(0).Evidence.at(L"watch_id") == L"fixture-watch" &&
+                run.MapperWatchTiWritePids.count(71) == 1, "watch-tag-and-accounting");
+            tagged.Evidence[L"watch_id"] = L"producer";
+            record(tagged, false, 5);
+            require(run.Recent(1, true).at(0).Evidence.at(L"watch_id") == L"producer" &&
+                run.EventsKept.load() == 5 && run.EventsWatchMatched.load() == 5, "watch-id-precedence");
+        }
         // The ring retains the frozen context once. Test the map and JSONL
         // consumers on both sides of colliding producer keys, including
         // optional defaults that are absent on ordinary page receipts.

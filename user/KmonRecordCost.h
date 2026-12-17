@@ -53,7 +53,7 @@ struct KmonRecordCost
 
     Result Outcome = Filtered;
     uint64_t Sequence = 0;
-    bool Printed = false, FlushOk = false;
+    bool WatchSnapshot = false, Printed = false, FlushOk = false;
 
     void Mark(Stage step) noexcept { End[step] = ObservationPublicationNowUs(); }
 
@@ -61,6 +61,8 @@ struct KmonRecordCost
     {
         if (Cpu && (Cpu->StartUs > begin || Cpu->FinishUs < end ||
             (Cpu->Before && Cpu->After && *Cpu->After < *Cpu->Before))) { return false; }
+        if (End[WatchLock].has_value() != WatchSnapshot || End[WatchCopy].has_value() != WatchSnapshot ||
+            (Outcome == Filtered && !WatchSnapshot)) { return false; }
         uint64_t last = begin;
         for (size_t i = 0; i < Parts; ++i)
         {
@@ -75,7 +77,7 @@ struct KmonRecordCost
                 if (*End[i] < last || *End[i] > end) { return false; }
                 last = *End[i];
             }
-            else if (i <= Filter || i == Return) { return false; }
+            else if (i <= StateCopy || i == Filter || i == Return) { return false; }
         }
         if (*End[Return] != end || (Printed && !End[Output]) || (FlushOk && !End[Flush])) { return false; }
         if (Outcome == Filtered)
@@ -120,6 +122,7 @@ struct KmonRecordCost
         }
         return L"{\"log_state\":" + mcpjson::Quote(Outcomes[Outcome]) +
             L",\"event_sequence\":" + mcpjson::Quote(std::to_wstring(Sequence)) +
+            L",\"watch_snapshot\":" + (WatchSnapshot ? L"true" : L"false") +
             L",\"print_queued\":" + (Printed ? L"true" : L"false") +
             L",\"flush_succeeded\":" + (End[Flush] ? (FlushOk ? L"true" : L"false") : L"null") +
             L",\"prepare_ends_us\":{" + parts + L"}" + counter +
@@ -190,7 +193,7 @@ struct KmonRecordTotals
     std::wstring Json() const
     {
         const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
-        std::wstring result = L"{\"schema\":\"kn.record_cost.v3\",\"invalid_timelines\":" + n(Invalid) +
+        std::wstring result = L"{\"schema\":\"kn.record_cost.v4\",\"invalid_timelines\":" + n(Invalid) +
             L",\"print_queued\":" + n(Printed) + L",\"flush_succeeded\":" + n(Flushed) + L",\"log_states\":{";
         for (size_t i = 0; i < Cost::Results; ++i)
         {

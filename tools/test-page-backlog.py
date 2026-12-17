@@ -158,7 +158,8 @@ class Boundaries(unittest.TestCase):
         batch = dict(drain_start_us="12", drain_end_us="92", budget_ms="50", exit_reason="budget",
                      removals=[removal(v, 20) for v in (384, 384, 383)],
                      shutdown=False)
-        trial = dict(idle_windows=[dict(deadline_ms=None), window], analysis_turns=[{}, turn],
+        summary = {phase: dict(record_cost=dict(schema="kn.record_cost.v3")) for phase in ("normal", "shutdown")}
+        trial = dict(drain_summary=summary, idle_windows=[dict(deadline_ms=None), window], analysis_turns=[{}, turn],
                      drain_batches=[{}, batch])
         def read(data):
             return M["idle_diagnostic_drains"](data, [(92, 93, "events")])
@@ -187,7 +188,7 @@ class Boundaries(unittest.TestCase):
         for error, count, expected in ((5, None, "profile_unavailable"), (0, None, "read_failed"),
                                        (0, 0, "measured"), (0, 4, "measured")):
             profile = dict(enable_win32=error, by_pop={3: dict(switch_delta=count, dispatch_bracket_us=12)})
-            observed = M["terminal_record"](first, 92, profile)
+            observed = M["terminal_record"](first, 92, profile, 3)
             self.assertEqual((observed["dispatch_status"], observed["switch_delta"], observed["dispatch_bracket_us"]),
                              (expected, count, None if error else 12))
         first["record_cost"]["record_thread_cpu"]["before_100ns"] = None
@@ -897,6 +898,9 @@ class Campaign(unittest.TestCase):
                     self.assertEqual(sum(row["exit_to_decision_parts_us"].values()), row["exit_to_last_decision_us"])
                     self.assertEqual(record is None, not row["pops"])
                     if record:
+                        schema = trial["drain_summary"]["normal"]["record_cost"]["schema"]
+                        for key in ("watch_lock", "watch_copy"):
+                            self.assertEqual(key in record["record_parts_us"], schema != "kn.record_cost.v4")
                         self.assertEqual(sum(record["record_parts_us"].values()), record["record_us"])
                         self.assertEqual(sum(record[key] for key in ("before_record_us", "record_us", "after_record_us")),
                                          row["last_pop_to_exit_us"])

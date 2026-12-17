@@ -166,11 +166,11 @@ def account(trial, limit):
     return rows, work, pressure_parts(work["pressure"], observed)
 
 
-def terminal_record(removal, finish, profile):
+def terminal_record(removal, finish, profile, version):
     cost = removal["record_cost"]
     cpu = cost["record_thread_cpu"]
     start, end = u(removal["record_begin_us"]), u(removal["record_end_us"])
-    parts = ANALYSIS["GAP"]["RECORD"]["stages"](ANALYSIS["SCHED"]["Oracle"](), removal, published=True)
+    parts = ANALYSIS["GAP"]["RECORD"]["stages"](ANALYSIS["SCHED"]["Oracle"](), removal, version)
     pop = u(removal["pop_number"])
     # CPU ticks and switch counts both enclose the record. Neither
     # measures the time spent off CPU, or the cost of a single stage.
@@ -192,6 +192,7 @@ def terminal_record(removal, finish, profile):
 
 def idle_diagnostic_drains(trial, spans):
     """One row per event dispatch in an extra turn, even without a writer wait."""
+    version = ANALYSIS["GAP"]["RECORD"]["record_version"](trial)
     profile = None
     if "last_record_dispatch" in trial:
         profile = ANALYSIS["last_record_dispatch"](ANALYSIS["SCHED"]["Oracle"](), trial)
@@ -227,7 +228,7 @@ def idle_diagnostic_drains(trial, spans):
             admitted = C["uint"](last + len(depths) - initial)
             tail = C["uint"](last + 1 - depths[-1]) if depths else None
             check(tail is None or tail <= admitted, "inconsistent arrivals after final removal")
-            record = terminal_record(batch["removals"][-1], finish, profile) if depths else None
+            record = terminal_record(batch["removals"][-1], finish, profile, version) if depths else None
             # An image selection is a depth sample, not an insertion timestamp.
             image = next((d for d in decisions[i + 1:] if d["selected"] == "image_sweeps"), None)
             later = C["uint"](last - u(image["events"])) if image else None

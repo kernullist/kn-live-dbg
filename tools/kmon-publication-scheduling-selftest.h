@@ -517,6 +517,7 @@ inline bool KmonPublicationSchedulingSelfTest()
         using Cost = KmonRecordCost;
         KmonRecordTotals recorded;
         Cost item;
+        item.WatchSnapshot = true;
         item.Boundaries.fill(0);
         for (size_t i = 0; i <= Cost::Filter; ++i) { item.End[i] = i; }
         item.End[Cost::Return] = 20;
@@ -545,6 +546,27 @@ inline bool KmonPublicationSchedulingSelfTest()
             "a displaced event leaves the ring before unlock and releases its pin afterwards");
         item.End[Cost::Probe] = 8;
         item.End[Cost::LogReturn] = 14;
+        KmonRecordTotals independent;
+        auto direct = item;
+        direct.WatchSnapshot = false;
+        independent.Add(direct, 0, 20);
+        direct.End[Cost::WatchLock].reset();
+        independent.Add(direct, 0, 20);
+        direct.End[Cost::WatchCopy].reset();
+        independent.Add(direct, 0, 20);
+        direct.WatchSnapshot = true;
+        independent.Add(direct, 0, 20);
+        direct.End[Cost::WatchLock] = 3;
+        independent.Add(direct, 0, 20);
+        direct.WatchSnapshot = false;
+        direct.End[Cost::WatchLock].reset();
+        direct.Outcome = Cost::Filtered;
+        direct.Sequence = 0;
+        for (size_t i = Cost::RingPrepare; i < Cost::Return; ++i) { direct.End[i].reset(); }
+        independent.Add(direct, 0, 20);
+        check(independent.Invalid == 5 && independent.Outcomes[Cost::Inactive] == 1 &&
+            independent.Samples[Cost::WatchLock] == 0 && independent.Samples[Cost::WatchCopy] == 0 &&
+            independent.Elapsed[Cost::Filter] == 3, "watch snapshots require both endpoints and all rejections use one");
         recorded.Add(item, 0, 20);
         check(recorded.Outcomes[Cost::Inactive] == 1 && recorded.Elapsed[Cost::LogReturn] == 6 &&
             recorded.Samples[Cost::Encode] == 0, "no encoding sample for an inactive log");
@@ -587,6 +609,7 @@ inline bool KmonPublicationSchedulingSelfTest()
             "reversed, incomplete or out-of-range clocks cannot add duration");
 
         Cost timed;
+        timed.WatchSnapshot = true;
         timed.Boundaries = {10, 12, 12, 15};
         for (size_t i = 0; i <= Cost::Filter; ++i) { timed.End[i] = 16 + i; }
         timed.End[Cost::Return] = 24;

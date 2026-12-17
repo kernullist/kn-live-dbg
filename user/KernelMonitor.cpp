@@ -7872,7 +7872,66 @@ bool KmonClassifyLiveEvent(const TimelineEvent& event, KmonEvent* out)
     return classified;
 }
 
-bool KmonWatchMatches(const KmonEvent& event, const KmonOptions& options)
+// Retention for these kinds never depends on the current watch lists.
+// Watch tagging and write accounting are separate decisions.
+static bool KmonWatchUnconditional(const KmonEvent& event)
+{
+    return event.Kind.rfind(L"sensor.", 0) == 0 ||
+        event.Kind.rfind(L"coverage.", 0) == 0 ||
+        event.Kind.rfind(L"finding.", 0) == 0 ||
+        event.Kind == L"gap.kernel_rw" ||
+        event.Kind == L"sensor.ti" ||
+        event.Kind == L"sensor.posture" ||
+        event.Kind == L"sensor.coverage" ||
+        event.Kind == L"driver.integrity" ||
+        event.Kind == L"memory.executable_unowned" ||
+        event.Kind == L"memory.transition" ||
+        event.Kind == L"process.execution" ||
+        event.Kind == L"process.provenance" ||
+        event.Kind == L"hook.lifecycle" ||
+        event.Kind == L"process.hidden" ||
+        event.Kind == L"process.syscall_unnamed" ||
+        event.Kind == L"driver.drop_load" ||
+        event.Kind == L"driver.captured" ||
+        event.Kind == L"driver.official_load" ||
+        event.Kind == L"driver.official_unload" ||
+        event.Kind == L"driver.device" ||
+        event.Kind == L"driver.image_only" ||
+        event.Kind == L"driver.short_lived" ||
+        event.Kind == L"driver.mapped_residue" ||
+        event.Kind == L"pool.hidden" ||
+        event.Kind == L"mapper.stub" ||
+        event.Kind == L"driver.vanished" ||
+        event.Kind == L"driver.unnotified_load" ||
+        event.Kind == L"driver.remap" ||
+        event.Kind == L"driver.tampered" ||
+        event.Kind == L"driver.evidence_asymmetry" ||
+        event.Kind == L"driver.inventory_divergence" ||
+        event.Kind == L"driver.module_chain_broken" ||
+        event.Kind == L"driver.handle" ||
+        event.Kind == L"driver.ioctl" ||
+        event.Kind == L"mapper.watch" ||
+        event.Kind == L"hook.unbacked" ||
+        event.Kind == L"hook.dataptr" ||
+        event.Kind == L"hook.inline" ||
+        event.Kind == L"hook.breakpoint" ||
+        event.Kind == L"hook.scan" ||
+        event.Kind == L"finding.unexplained_memory" ||
+        event.Kind == L"integrity.ci" ||
+        event.Kind == L"integrity.cr" ||
+        event.Kind == L"process.masquerade" ||
+        event.Kind == L"process.hollow" ||
+        event.Kind == L"process.implant" ||
+        event.Kind == L"thread.unbacked" ||
+        event.Kind == L"thread.hidden" ||
+        event.Kind == L"thread.dkom" ||
+        event.Kind == L"thread.scan" ||
+        event.Kind == L"io.request_observation" ||
+        event.Kind == L"observation.game_object" ||
+        event.Kind == L"io.claim_assessment";
+}
+
+static bool KmonMatchesWatchSnapshot(const KmonEvent& event, const KmonOptions& options)
 {
     bool matched = false;
 
@@ -7880,64 +7939,6 @@ bool KmonWatchMatches(const KmonEvent& event, const KmonOptions& options)
     {
         if (event.Kind.empty())
         {
-            break;
-        }
-
-        if (event.Kind.rfind(L"sensor.", 0) == 0 ||
-            event.Kind.rfind(L"coverage.", 0) == 0 ||
-            event.Kind.rfind(L"finding.", 0) == 0 ||
-            event.Kind == L"gap.kernel_rw" ||
-            event.Kind == L"sensor.ti" ||
-            event.Kind == L"sensor.posture" ||
-            event.Kind == L"sensor.coverage" ||
-            event.Kind == L"driver.integrity" ||
-            event.Kind == L"memory.executable_unowned" ||
-            event.Kind == L"memory.transition" ||
-            event.Kind == L"process.execution" ||
-            event.Kind == L"process.provenance" ||
-            event.Kind == L"hook.lifecycle" ||
-            event.Kind == L"process.hidden" ||
-            event.Kind == L"process.syscall_unnamed" ||
-            event.Kind == L"driver.drop_load" ||
-            event.Kind == L"driver.captured" ||
-            event.Kind == L"driver.official_load" ||
-            event.Kind == L"driver.official_unload" ||
-            event.Kind == L"driver.device" ||
-            event.Kind == L"driver.image_only" ||
-            event.Kind == L"driver.short_lived" ||
-            event.Kind == L"driver.mapped_residue" ||
-            event.Kind == L"pool.hidden" ||
-            event.Kind == L"mapper.stub" ||
-            event.Kind == L"driver.vanished" ||
-            event.Kind == L"driver.unnotified_load" ||
-            event.Kind == L"driver.remap" ||
-            event.Kind == L"driver.tampered" ||
-            event.Kind == L"driver.evidence_asymmetry" ||
-            event.Kind == L"driver.inventory_divergence" ||
-            event.Kind == L"driver.module_chain_broken" ||
-            event.Kind == L"driver.handle" ||
-            event.Kind == L"driver.ioctl" ||
-            event.Kind == L"mapper.watch" ||
-            event.Kind == L"hook.unbacked" ||
-            event.Kind == L"hook.dataptr" ||
-            event.Kind == L"hook.inline" ||
-            event.Kind == L"hook.breakpoint" ||
-            event.Kind == L"hook.scan" ||
-            event.Kind == L"finding.unexplained_memory" ||
-            event.Kind == L"integrity.ci" ||
-            event.Kind == L"integrity.cr" ||
-            event.Kind == L"process.masquerade" ||
-            event.Kind == L"process.hollow" ||
-            event.Kind == L"process.implant" ||
-            event.Kind == L"thread.unbacked" ||
-            event.Kind == L"thread.hidden" ||
-            event.Kind == L"thread.dkom" ||
-            event.Kind == L"thread.scan" ||
-            event.Kind == L"io.request_observation" ||
-            event.Kind == L"observation.game_object" ||
-            event.Kind == L"io.claim_assessment")
-        {
-            matched = true;
             break;
         }
 
@@ -8144,6 +8145,11 @@ bool KmonWatchMatches(const KmonEvent& event, const KmonOptions& options)
     } while (false);
 
     return matched;
+}
+
+bool KmonWatchMatches(const KmonEvent& event, const KmonOptions& options)
+{
+    return KmonWatchUnconditional(event) || KmonMatchesWatchSnapshot(event, options);
 }
 
 bool KmonDriverLoadArmsMapperWatch(const KmonEvent& event)
@@ -21534,24 +21540,27 @@ void KernelMonitor::RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent>
     if (cost) { cost->Split(Cost::DisplayPolicy); }
     NoteWatchTiWriteIfNeeded(event);
     if (cost) { cost->Mark(Cost::Prepare); }
-    KmonOptions options;
+    std::optional<KmonOptions> watch;
+    if (!KmonWatchUnconditional(event)) { watch.emplace(); }
+    if (cost) { cost->WatchSnapshot = watch.has_value(); }
+    uint32_t ringCapacity;
     {
         std::lock_guard<std::mutex> lock(StateMutex);
         if (cost) { cost->Mark(Cost::StateLock); }
-        // This path needs only the capacity and the live watch sets.
-        options.RingCapacity = Options.RingCapacity;
+        ringCapacity = Options.RingCapacity;
         if (cost) { cost->Mark(Cost::StateCopy); }
+        if (watch)
         {
             std::lock_guard<std::mutex> watchLock(WatchMutex);
             if (cost) { cost->Mark(Cost::WatchLock); }
-            options.WatchPids.assign(WatchPids.begin(), WatchPids.end());
-            options.WatchNames = WatchNamesLower;
-            options.WatchDrivers = WatchDriversLower;
+            watch->WatchPids.assign(WatchPids.begin(), WatchPids.end());
+            watch->WatchNames = WatchNamesLower;
+            watch->WatchDrivers = WatchDriversLower;
         }
     }
 
-    if (cost) { cost->Mark(Cost::WatchCopy); }
-    if (!KmonWatchMatches(event, options))
+    if (cost && watch) { cost->Mark(Cost::WatchCopy); }
+    if (watch && !KmonMatchesWatchSnapshot(event, *watch))
     {
         if (cost) { cost->Mark(Cost::Filter); }
         return;
@@ -21587,7 +21596,7 @@ void KernelMonitor::RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent>
         if (assign && ++NextSequence == 0) { NextSequence = 1; }
         EventsKept.fetch_add(1);
         if (cost) { cost->Mark(Cost::RingPublish); }
-        if (Ring.size() > options.RingCapacity)
+        if (Ring.size() > ringCapacity)
         {
             retired = std::move(Ring.front());
             Ring.pop_front();

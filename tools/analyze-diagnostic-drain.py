@@ -121,9 +121,13 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
             values[f"{reason}_exits"] = sum(r["reason"] == reason for r in group)
         if timed:
             values["first_budget_exits"] = sum(not r["count"] and r["reason"] == "budget" for r in group)
-            oracle.check(actual["record_cost"]["schema"] == "kn.record_cost.v3" and
+            record_schema = actual["record_cost"]["schema"]
+            oracle.check(record_schema in ("kn.record_cost.v3", "kn.record_cost.v4") and
+                         record_schema == summary["normal"]["record_cost"]["schema"] and
                          actual["to_first_check"] == histogram([r["to_first_check"] for r in group]),
                          "first check histogram and publication version by phase")
+        elif "record_cost" in actual and actual["record_cost"]["schema"] == "kn.record_cost.v4":
+            raise ValueError("watch decisions require the timed drain format")
         elif {"first_budget_exits", "to_first_check"}.intersection(actual):
             raise ValueError("unexpected first check summary in an older drain")
         oracle.check(all(unsigned(actual[k]) == v for k, v in values.items()), "consumer counts by phase")

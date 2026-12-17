@@ -23,7 +23,8 @@ FIXTURE = dict(idle=256, logging=256, stop_open=32, stop_closed=32, rotate=8, op
 LOGGED = ("logging", "stop_open", "rotate")
 
 
-def stages(oracle, row, published=False):
+def stages(oracle, row, version=1):
+    published = version >= 3
     cost = row["record_cost"]
     ticks = cost["record_stage_ends_us"]
     state = cost["log_state"]
@@ -33,6 +34,14 @@ def stages(oracle, row, published=False):
                  (type(flushed) is bool if "flush" in ticks else flushed is None),
                  "record result, print and flush have explicit types")
     required = set(STAGES[:6]) | {"return"}
+    if version == 4:
+        snapshot = cost["watch_snapshot"]
+        oracle.check(type(snapshot) is bool and (snapshot or state != "filtered"),
+                     "a rejected event always used the watch filter")
+        if not snapshot:
+            required.difference_update(("watch_lock", "watch_copy"))
+    elif "watch_snapshot" in cost:
+        raise ValueError("watch decision requires record cost v4")
     if state != "filtered":
         if published:
             required.update(("ring_prepare", "ring_lock", "ring_publish", "ring_unlock", "log_return"))
@@ -74,6 +83,8 @@ PARTS = ("identity", "observation", "classification", "display_policy", "watch_w
 def record_version(trial):
     summaries = [trial["drain_summary"][phase]["record_cost"] for phase in ("normal", "shutdown")]
     versions = {s["schema"] for s in summaries}
+    if versions == {"kn.record_cost.v4"}:
+        return 4
     if versions == {"kn.record_cost.v3"}:
         return 3
     if versions == {"kn.record_cost.v2"}:
@@ -166,7 +177,7 @@ def first_budget_check(calls):
 def recording(oracle, trial, fixture):
     version = record_version(trial)
     split = version >= 2
-    published = version == 3
+    published = version >= 3
     # Periodic status and captured-region records can take intervening
     # ring slots. Only the private, prefilled queue has contiguous slots.
     previous = 0
@@ -190,8 +201,13 @@ def recording(oracle, trial, fixture):
         printed = flushed = 0
         lengths = []
         for row in rows:
-            costs = stages(oracle, row, published)
+            costs = stages(oracle, row, version)
             cost = row["record_cost"]
+            if version == 4:
+                # Owned workers emit coverage records. Only the explicit
+                # rejection trial supplies an empty kind to the filter.
+                oracle.check(cost["watch_snapshot"] == (fixture and trial["name"] == "filtered"),
+                             "watch snapshot agrees with the independent workload")
             if published:
                 # The evict fixture retains four. The other owned rings
                 # all exceed the entire population of their trial.

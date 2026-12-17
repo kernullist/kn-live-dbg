@@ -1904,7 +1904,16 @@ phase of the recording report. Compare `calls`, `nonempty` and
 budget exits. All three distributions use microseconds. The drain
 summary's older `to_first_pop` starts at entry and overlaps these spans.
 
-With `kn.record_cost.v3`, inspect `ring_publication` for each phase.
+With `kn.record_cost.v4`, check `watch_snapshot` on each removal.
+In the fixed workloads, only the four deliberately filtered events
+take a [watch snapshot](ARCHITECTURE.md#watch-lists-during-recording).
+Expect zero samples for `watch_lock` and `watch_copy` in the other
+trials. Versions 1 through 3 took both measurements on every call.
+The native test also holds the watch lock during a coverage recording
+and checks PID and name matches, removal of a watched name, active
+watch accounting and producer ID precedence.
+
+With versions 3 and 4, inspect `ring_publication` for each phase.
 It gives six stage distributions and the two [publication spans](ARCHITECTURE.md#event-ring-publication).
 The `evict` trial has 12 insertions into four slots. Its last eight
 events each have a detach and a release. The other trials have no
@@ -1921,7 +1930,7 @@ while writing the line. Both must produce identical UTF-8 bytes.
 The additional checks cover producer overrides, optional arrival
 and mapping fields, embedded NULs and display after eviction.
 
-With versions 2 and 3, inspect `prepare_part_metrics` and
+With versions 2 through 4, inspect `prepare_part_metrics` and
 `longest_prepare` in each phase. The latter identifies the first
 longest preparation by removal number. It gives the duration of each
 part, the whole call, the time including both CPU queries and the
