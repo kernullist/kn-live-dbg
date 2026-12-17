@@ -1,4 +1,4 @@
-"""Compare builds or fill timing on a registered, alternating idle-load pressure workload."""
+"""Compare builds, fill timing or cycle sampling on a registered, alternating idle-load pressure workload."""
 import argparse
 import json
 from pathlib import Path
@@ -14,7 +14,8 @@ check, fields, uint, sha = (C[k] for k in ("check", "fields", "uint", "sha"))
 SIDES = ("baseline", "candidate")
 BUILD_PLAN = "kn.paired_idle_plan.v1"
 TIMING_PLAN = "kn.paired_idle_plan.v2"
-TIMING_COMMANDS = dict(baseline=C["COMMAND"], candidate=[*C["COMMAND"][:-1], "pressure-midpoint"])
+CYCLE_PLAN = "kn.paired_idle_plan.v3"
+VARIANTS = {TIMING_PLAN: "pressure-midpoint", CYCLE_PLAN: "pressure-cycles"}
 METRICS = (*C["METRICS"], "run_wait_us", "read_to_close_us")
 REPLAY_FILES = (
     "analyze-analysis-load.py", "analyze-analysis-idle.py", "analyze-consumer-gaps.py",
@@ -22,6 +23,13 @@ REPLAY_FILES = (
     "analyze-publication-load.py", "test-analysis-scheduling.py", "test-image-reference-preparation.py",
     "test-publication-scheduling.py",
 )
+
+
+def commands(schema):
+    if schema == BUILD_PLAN:
+        return C["COMMAND"]
+    check(isinstance(schema, str) and schema in VARIANTS, "unknown comparison")
+    return dict(baseline=C["COMMAND"], candidate=[*C["COMMAND"][:-1], VARIANTS[schema]])
 
 
 def controller():
@@ -37,9 +45,8 @@ def validate_plan(plan):
     fields(plan, "schema campaign_id pressure_builds controller command receipt_schema timeout_seconds "
                  "pair_order attempts idle_load_limits", "paired pressure plan")
     attempts = uint(plan["attempts"], C["MAX_ATTEMPTS"])
-    timing = plan["schema"] == TIMING_PLAN
-    check((timing or plan["schema"] == BUILD_PLAN) and plan["receipt_schema"] == "kn.idle_load_test.v11"
-          and plan["command"] == (TIMING_COMMANDS if timing else C["COMMAND"])
+    check(plan["receipt_schema"] == "kn.idle_load_test.v11"
+          and plan["command"] == commands(plan["schema"])
           and uint(plan["timeout_seconds"]) == C["TIMEOUT"]
           and plan["pair_order"] == "ABBA" and attempts >= 4 and attempts % 4 == 0,
           "expected balanced pairs of pressure runs")
@@ -47,7 +54,7 @@ def validate_plan(plan):
     pins = plan["pressure_builds"]
     fields(pins, "baseline candidate", "pressure builds")
     same = C["pin"](pins["baseline"]) == C["pin"](pins["candidate"])
-    check(same == timing, "fill timing requires one build, build comparison requires two")
+    check(same == (plan["schema"] in VARIANTS), "mode comparisons require one build, build comparison requires two")
     check(plan["controller"] == controller(), "controller or replay files changed")
     limits = plan["idle_load_limits"]
     fields(limits, " ".join(METRICS), "pressure limits")
@@ -56,10 +63,12 @@ def validate_plan(plan):
     return plan
 
 
-def create(root, paths, pairs, limits, midpoint=False):
-    plan = validate_plan(dict(schema=TIMING_PLAN if midpoint else BUILD_PLAN, campaign_id=uuid.uuid4().hex,
+def create(root, paths, pairs, limits, midpoint=False, cycles=False):
+    check(not (midpoint and cycles), "select one pressure variant")
+    schema = TIMING_PLAN if midpoint else CYCLE_PLAN if cycles else BUILD_PLAN
+    plan = validate_plan(dict(schema=schema, campaign_id=uuid.uuid4().hex,
                               pressure_builds=builds(paths), controller=controller(),
-                              command=TIMING_COMMANDS if midpoint else C["COMMAND"],
+                              command=commands(schema),
                               receipt_schema="kn.idle_load_test.v11", timeout_seconds=C["TIMEOUT"],
                               pair_order="ABBA", attempts=2 * uint(pairs), idle_load_limits=limits))
     root.mkdir()
@@ -81,7 +90,9 @@ def acquire(root, plan, digest, paths):
     for slot in range(1, plan["attempts"] + 1):
         side = side_at(slot)
         midpoint = plan["schema"] == TIMING_PLAN and side == "candidate"
-        outcome, raw_pin = C["capture"](C["raw_path"](root, slot), paths[side], pins[side], midpoint=midpoint)
+        cycles = plan["schema"] == CYCLE_PLAN and side == "candidate"
+        outcome, raw_pin = C["capture"](C["raw_path"](root, slot), paths[side], pins[side],
+                                        midpoint=midpoint, cycles=cycles)
         C["publish"](C["outcome_path"](root, slot), dict(schema="kn.idle_load_attempt.v1", plan_sha256=digest,
                                                         slot=slot, outcome=outcome, receipt_sha256=raw_pin))
         recorded += outcome == "recorded"
@@ -125,7 +136,7 @@ def wait_parts(pages, removals, episodes):
 
 def replay(load, raw, plan, side):
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=load["GAP"]["LOAD"]["unique_object"])
-    mode = TIMING_COMMANDS[side][-1] if plan["schema"] == TIMING_PLAN else "pressure"
+    mode = VARIANTS.get(plan["schema"], "pressure") if side == "candidate" else "pressure"
     check(data["schema"] == plan["receipt_schema"] and data["mode"] == mode, "wrong recording")
     report = load["analyze"](data)
     trial = data["runs"][1]
@@ -143,7 +154,7 @@ def replay(load, raw, plan, side):
           sum(parts[k] for k in ("first_pop_us", "pop_to_space_us", "between_reliefs_us",
                                  "last_relief_to_resume_us")) == sum(waits), "writer time not conserved")
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
-    return sha(canonical), values, parts
+    return sha(canonical), values, parts, report.get("consumer_cycle_observations")
 
 
 def compare(rows):
@@ -217,7 +228,7 @@ def evaluate(root, plan, attempts):
             row["outcome"] = "digest_mismatch"
             continue
         try:
-            identity, values, totals = replay(load, raw, plan, row["side"])
+            identity, values, totals, cycles = replay(load, raw, plan, row["side"])
         except (AssertionError, IndexError, KeyError, TypeError, ValueError, AttributeError, ArithmeticError,
                 RecursionError, StopIteration):
             row["outcome"] = "invalid"
@@ -226,6 +237,8 @@ def evaluate(root, plan, attempts):
             row["outcome"] = "duplicate"
             continue
         seen.add(identity)
+        if cycles is not None:
+            row["consumer_cycle_observations"] = cycles
         totals.update(run_wait_us=values["run_wait_us"][0], shutdown_pops=values["shutdown_pops"][0],
                       read_to_close_p99_us=C["summary"](values["read_to_close_us"])["p99"],
                       max_poll_gap_us=max(values["poll_gap_us"]), max_page_to_read_us=max(values["page_to_read_us"]))
@@ -235,6 +248,8 @@ def evaluate(root, plan, attempts):
     report = aggregate(rows, plan["idle_load_limits"])
     if plan["schema"] == TIMING_PLAN:
         report["fill_not_before_ms"] = dict(baseline=0, candidate=100)
+    if plan["schema"] == CYCLE_PLAN:
+        report["consumer_sampling_ms"] = dict(baseline=None, candidate=5)
     return report
 
 
@@ -251,7 +266,9 @@ def main():
             for side in SIDES:
                 cmd.add_argument("--" + side, type=Path, required=True, help="trusted local KnLiveDbg executable")
         if name == "create":
-            cmd.add_argument("--midpoint", action="store_true", help="compare fresh fill timing on one build")
+            variant = cmd.add_mutually_exclusive_group()
+            variant.add_argument("--midpoint", action="store_true", help="compare fresh fill timing on one build")
+            variant.add_argument("--cycles", action="store_true", help="measure consumer cycle sampling on one build")
             cmd.add_argument("--pairs", type=int, required=True, help="even count from 2 through 16")
             for key in METRICS:
                 cmd.add_argument("--max-" + key.replace("_", "-"), type=int, required=True)
@@ -267,7 +284,8 @@ def main():
     if opt.action in ("create", "run"):
         paths = {k: getattr(opt, k) for k in SIDES}
     if opt.action == "create":
-        digest = create(root, paths, opt.pairs, {k: getattr(opt, "max_" + k) for k in METRICS}, opt.midpoint)
+        digest = create(root, paths, opt.pairs, {k: getattr(opt, "max_" + k) for k in METRICS},
+                        opt.midpoint, opt.cycles)
         print(json.dumps(dict(plan_sha256=digest)))
         return 0
     digest = opt.plan_sha256

@@ -881,6 +881,10 @@ class Campaign(unittest.TestCase):
             expected = len(waiting) == 2
             result = self.call(root, pin, saved, "--page", "1024", code=0 if expected else 2)
             self.assertEqual("fill_not_before_ms" in result, plan["schema"] == "kn.paired_idle_plan.v2")
+            cycles = plan["schema"] == "kn.paired_idle_plan.v3"
+            self.assertEqual("consumer_sampling_ms" in result, cycles)
+            for row in result["page_backlog_slots"]:
+                self.assertEqual("consumer_cycle_observations" in row, cycles and row["side"] == "candidate")
             self.assertEqual(result["complete"], expected)
             self.assertEqual(result["verdict"], "within_limits" if expected else "inconclusive")
             for arm in result["page_backlog_arms"].values():

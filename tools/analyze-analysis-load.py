@@ -171,7 +171,7 @@ def stream(trial):
 
 PREP = runpy.run_path(str(Path(__file__).with_name("test-image-reference-preparation.py")))
 LOAD_MODES = ("blocking", "overlap")
-IDLE_MODES = ("timer", "signal", "handoff", "pressure", "pressure-midpoint")
+IDLE_MODES = ("timer", "signal", "handoff", "pressure", "pressure-midpoint", "pressure-cycles")
 TRACE_KEYS = ("queued_us", "started_us", "finished_us", "ready_us", "taken_us")
 COSTS = ("queue_us", "worker_us", "publish_us", "ready_to_take_us")
 
@@ -1695,6 +1695,17 @@ def shutdown_origin(oracle, trial, backlog):
                 refill_timing=refill_timing(oracle, trial) if "diagnostic_admissions" in trial else None)
 
 
+def last_extra_records(trial):
+    for index, window in enumerate(trial["idle_windows"], 1):
+        if window["deadline_ms"] is None:
+            continue
+        turn = trial["analysis_turns"][u(window["after_turn"])]
+        if any(d["selected"] == STAGES[EVENTS] for d in turn["decisions"]):
+            batch = trial["drain_batches"][u(window["idle_entry_queue"]["after_drains"])]
+            if batch["removals"]:
+                yield index, batch["removals"][-1], u(batch["drain_end_us"])
+
+
 def last_record_dispatch(oracle, trial):
     """Validate the two switch readings around the last record of each extra drain."""
     profile = trial["last_record_dispatch"]
@@ -1705,15 +1716,7 @@ def last_record_dispatch(oracle, trial):
     enable_status = u(profile["enable_win32"])
     check(enable_status < 2**32 and profile["disable_win32"] == (None if enable_status else "0"),
           "only an opened profile needs a successful close")
-    expected = []
-    for window in trial["idle_windows"]:
-        if window["deadline_ms"] is None:
-            continue
-        turn = trial["analysis_turns"][u(window["after_turn"])]
-        if any(d["selected"] == STAGES[EVENTS] for d in turn["decisions"]):
-            batch = trial["drain_batches"][u(window["idle_entry_queue"]["after_drains"])]
-            if batch["removals"]:
-                expected.append((batch["removals"][-1], u(batch["drain_end_us"])))
+    expected = [(row, end) for _, row, end in last_extra_records(trial)]
     check(len(profile["samples"]) == (0 if enable_status else len(expected)), "one pair per nonempty extra drain")
     result = dict(enable_win32=enable_status, eligible_records=len(expected), with_switch=0, without_switch=0,
                   unavailable=len(expected) if enable_status else 0, samples=[])
@@ -1750,10 +1753,102 @@ def last_record_dispatch(oracle, trial):
     return result
 
 
+def cycle_readings(oracle, profile, start, finish):
+    """Require the observer to enclose the mixed writer and the final drain."""
+    check = oracle.check
+    check(isinstance(profile, dict) and set(profile) == {
+        "schema", "open_win32", "close_win32", "start_us", "end_us", "interval_ms",
+        "capacity", "capacity_reached", "samples"} and profile["schema"] == "kn.consumer_cycles.v1",
+        "one consumer cycle profile")
+    status, rows = u(profile["open_win32"]), profile["samples"]
+    left, right = u(profile["start_us"]), u(profile["end_us"])
+    check(status < 2**32 and profile["close_win32"] == (None if status else "0") and
+          left <= start <= finish <= right and profile["interval_ms"] == "5" and profile["capacity"] == "8192" and
+          isinstance(rows, list) and len(rows) <= 8192 and profile["capacity_reached"] is (len(rows) == 8192)
+          and (not status or not rows), "profile bounds, handle lifetime and sampling limit")
+    values, previous, earliest = [], 0, left
+    for row in rows:
+        check(isinstance(row, dict) and set(row) == {"start_us", "end_us", "win32_status", "consumer_cycles"},
+              "cycle reading fields")
+        a, b, code = (u(row[k]) for k in ("start_us", "end_us", "win32_status"))
+        check(earliest <= a <= b <= right and code < 2**32 and (row["consumer_cycles"] is None) == bool(code),
+              "ordered cycle queries with explicit failures")
+        cycles = None if code else u(row["consumer_cycles"])
+        if cycles is not None:
+            check(previous <= cycles, "consumer cycle counter decreased")
+            previous = cycles
+        values.append((a, b, cycles))
+        earliest = b + 5000
+    return values
+
+
+def cycle_interval(rows, starts, low, high):
+    """Strictly interior adjacent reads only. Never bridge a failed query."""
+    first = bisect_right(starts, low)
+    limit = bisect_left(starts, high, lo=first)
+    if limit > first and rows[limit - 1][1] >= high:
+        limit -= 1
+    count = limit - first
+    changes = []
+    same = failed = 0
+    for i in range(first + 1, limit):
+        a, _, earlier = rows[i - 1]
+        _, b, later = rows[i]
+        if earlier is None or later is None:
+            failed += 1
+        elif earlier == later:
+            same += 1
+        else:
+            changes.append(dict(first_sample=i, start_offset_us=a - low, end_offset_us=b - low,
+                                added_cycles=later - earlier))
+    state = "increase" if changes else "unchanged" if same else "unmeasured"
+    return dict(duration_us=high - low, observation=state, interior_samples=count,
+                unchanged_pairs=same, failed_pairs=failed, cycle_increases=changes)
+
+
+def consumer_cycles(oracle, trial, dispatch):
+    profile = trial["consumer_cycle_profile"]
+    start = next(u(op["begin_us"]) for op in trial["consumer_activities"] if op["task"] == "writer_start")
+    finish = u(trial["shutdown_queue"]["after_drain"]["at_us"])
+    rows = cycle_readings(oracle, profile, start, finish)
+    starts = [r[0] for r in rows]
+    pages = (j for j in trial["jobs"] if j["schema"] == "kn.page_io.v1")
+    writers = [(i, u(j["reporting"]["first_wait_us"]), u(j["reporting"]["consumer_wait"]["resumed_us"]))
+               for i, j in enumerate(pages, 1) if j["reporting"]["consumer_wait"]]
+    switches = {r["pop_number"]: r["switch_delta"] for r in dispatch["samples"]}
+    waits, records = [], []
+    for wi, window in enumerate(trial["idle_windows"], 1):
+        for ri, call in enumerate(window["wait_requests"], 1):
+            if call["wake"] == "expired":
+                continue
+            due = u(call["deadline_us"])
+            wake = u(call["end_wake_us"] if call["reason"] == "end" else call["notice_handoff"]["wake_us"])
+            if wake <= due:
+                continue
+            overlaps = [dict(writer_page=i, **cycle_interval(rows, starts, max(a, due), min(b, wake)))
+                        for i, a, b in writers if max(a, due) < min(b, wake)]
+            waits.append(dict(window=wi, request=ri, reason=call["reason"], writer_overlaps=overlaps,
+                              **cycle_interval(rows, starts, due, wake)))
+    for wi, record, _ in last_extra_records(trial):
+        pop = u(record["pop_number"])
+        stages = record["record_cost"]["record_stage_ends_us"]
+        whole = cycle_interval(rows, starts, u(record["record_begin_us"]), u(record["record_end_us"]))
+        part = cycle_interval(rows, starts, u(stages["state_copy"]), u(stages["filter"]))
+        records.append(dict(window=wi, pop_number=pop, switch_delta=switches.get(pop),
+                            state_copy_to_filter=part, **whole))
+    oracle.check(len(records) == dispatch["eligible_records"], "all last records even without switch readings")
+    return dict(open_win32=u(profile["open_win32"]), capacity_reached=profile["capacity_reached"],
+                samples=len(rows), failed_samples=sum(r[2] is None for r in rows),
+                query_us=dist(b - a for a, b, _ in rows),
+                between_queries_us=dist(b[0] - a[1] for a, b in zip(rows, rows[1:])),
+                late_wakes=waits, last_records=records)
+
+
 def analyze(data):
     oracle = SCHED["Oracle"]()
     midpoint = data["mode"] == "pressure-midpoint"
-    mode = "pressure" if midpoint else data["mode"]
+    cycles = data["mode"] == "pressure-cycles"
+    mode = "pressure" if midpoint or cycles else data["mode"]
     application = data["schema"] == "kn.idle_load_test.v11"
     timed = application or data["schema"] == "kn.idle_load_test.v10"
     published = timed or data["schema"] == "kn.idle_load_test.v9"
@@ -1775,6 +1870,13 @@ def analyze(data):
         extra = {"analysis_report", "analysis_turns", "peer_ingested", "peer_dropped"}
         keys = {"preparation_waves", "metadata_preparation", "content_preparation"}
         windows = {"idle_report", "idle_windows"}
+        if cycles and run["name"] == "mixed":
+            oracle.check(application and {"consumer_cycle_profile", "last_record_dispatch", "wait_handoff_schema",
+                                          "diagnostic_admissions"} <= run.keys() and
+                         run["drain_summary"]["schema"] == "kn.diagnostic_drain.v3" and
+                         "diagnostic_idle_budget" not in run, "cycle observer requires the steady pressure trial")
+        elif "consumer_cycle_profile" in run:
+            raise ValueError("cycle readings outside the sampled mixed workload")
         if midpoint and run["name"] == "mixed":
             oracle.check(application and run.get("fill_not_before_ms") == "100" and
                          "wait_handoff_schema" in run and "diagnostic_admissions" in run and
@@ -1864,6 +1966,8 @@ def analyze(data):
         extra["shutdown_timing"] = shutdown_timing(oracle, trial, result["shutdown_pops"], tracked and mode == "pressure")
     if application and mode == "pressure":
         extra["shutdown_origin"] = shutdown_origin(oracle, trial, result["shutdown_pops"])
+    if cycles:
+        extra["consumer_cycle_observations"] = consumer_cycles(oracle, trial, extra["last_record_dispatch"])
     if midpoint:
         extra["fill_not_before_ms"] = 100
     return dict(schema=schema, mode=data["mode"], checks=oracle.checks + prior["checks"], **extra,

@@ -14025,6 +14025,88 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Consumer cycle observations on 2026-12-17
+
+We ran [16 alternating pairs](BENCHMARK_CORPUS.md#compare-the-cost-of-cycle-sampling)
+on one Windows host. Both sides used the same current main x64 Release
+executable with immediate service. Only the second mode started a
+[cycle observer](ARCHITECTURE.md#cycle-samples-during-a-late-wake).
+The v3 plan fixed both commands, the executable and reader digests,
+order and six limits before collection. The workload used owned files
+and synthetic input without loading a driver.
+
+All 32 recordings replayed. Each side accounted for 33,104 mixed
+removals and the same 16,384 ordered pages. Independent calculations
+from the raw clocks confirmed the six measures and paired differences
+for each launch order.
+
+| Measure | Limit | Ordinary maximum | Sampled maximum | Runs over limit, ordinary / sampled |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1,000 ms | 917.753 ms | 786.622 ms | 0 / 0 |
+| Page to first image read | 2,000 ms | 1,739.899 ms | 1,761.016 ms | 0 / 0 |
+| One writer wait | 250 ms | 326.491 ms | 178.008 ms | 1 / 0 |
+| Total writer wait per run | 250 ms | 494.091 ms | 382.522 ms | 3 / 2 |
+| Removals at shutdown | 256 | 287 | 222 | 1 / 0 |
+| Page read start to file close | 2,000 ms | 2,467.918 ms | 3,012.820 ms | 3 / 3 |
+
+At least one limit was exceeded in seven ordinary and five sampled
+runs. Total writer waiting was 1,935.967 ms and 1,390.363 ms respectively.
+With the ordinary run first, the sampled run had less waiting in three
+of eight pairs, the same amount in one and more in four. With sampling
+first it had less in four and more in four. The page deadline was
+exceeded by 792 ordinary and 750 sampled pages. Shutdown removals
+totaled 2,097 and 1,566. These measurements cannot establish either
+a performance benefit or a negligible observer cost. Gate 4 remains open.
+
+### What the observer could resolve
+
+All 2,120 queries succeeded. No run reached the cap. The median query
+took 2 µs and the longest took 33.779 ms. The 2,104 gaps from the end
+of one query to the start of the next had a median of 15.818 ms, a
+99th percentile of 215.329 ms and a maximum of 981.926 ms. The
+requested 5 ms delay did not guarantee that sampling frequency.
+
+| Sampled intervals | Total | Increase | Unchanged | Unmeasured |
+| --- | ---: | ---: | ---: | ---: |
+| Deadline to late wake | 263 | 1 | 47 | 215 |
+| Of these, stop-only waits | 62 | 0 | 13 | 49 |
+| Positive overlaps of late wakes with writer waits | 19 | 0 | 4 | 15 |
+| Last records in nonempty extra drains | 62 | 0 | 0 | 62 |
+| State copy to filter completion within those records | 62 | 0 | 0 | 62 |
+
+We independently matched requests, writer pages and removal ordinals
+to the raw samples. A forced zero-duration writer wait initially
+produced an extra overlap in a control. The corrected reader excludes
+that case and retains positive intersections. The comparisons below
+use the corrected reader.
+
+- In run 3 the first request of window 11 waited for a notice and
+  timed out. During the 9.620 ms after its deadline, two queries
+  bracketed an increase of 219,070 cycles between offsets 2.388 ms and
+  9.600 ms. The samples cannot pinpoint the instant of dispatch.
+- Run 22 had the longest late wake, 423.999 ms in a stop-only wait.
+  All 20 interior readings were equal. In a different window of the
+  same run, page 191 waited 178.008 ms. Its overlap with a late
+  notice wake lasted 176.447 ms and contained just one reading.
+- In run 6 page 743 waited 156.791 ms. Seven readings during the
+  154.905 ms overlap with a late stop-only wake were equal.
+  Neither equal counts nor a single reading identifies a wait cause.
+
+The longest terminal recordings were removal 1,581 in run 2 and
+removal 428 in run 27. They took 266.595 ms and 115.916 ms. The
+[preparation](../user/KernelMonitor.cpp) classification interval
+accounted for 266.587 ms and 115.908 ms respectively. During those
+records the queue received 276 and 116 events. In both cases the
+switch count increased by two and charged thread CPU time stayed
+unchanged. One recording contained a single cycle sample and the
+other contained none. The longest state-copy-to-filter interval
+across all 62 records was just 3 µs.
+
+Replaying the frozen series returned the same report and exit code 2.
+Fresh four-run controls for the two-build and midpoint plans also
+replayed with their own commands and no sampling fields. The live
+worker and release validation are unchanged.
+
 ## Steady diagnostic budgets on 2026-12-17
 
 The event drain now uses [one steady clock](ARCHITECTURE.md#first-diagnostic-budget-check)

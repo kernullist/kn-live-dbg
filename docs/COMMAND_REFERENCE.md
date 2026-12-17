@@ -2173,6 +2173,24 @@ python tools/analyze-analysis-load.py --exe .\x64\Release\KnLiveDbg.exe --mode p
 if ($LASTEXITCODE -ne 0) { throw "pressure analysis failed" }
 ```
 
+To check [consumer cycle samples](ARCHITECTURE.md#cycle-samples-during-a-late-wake)
+on one owned workload, use the following command on current main.
+
+```powershell
+python tools/analyze-analysis-load.py --exe .\x64\Release\KnLiveDbg.exe --mode pressure-cycles --writer-waits
+```
+
+This runs `--self-test idle-load pressure-cycles`. Under
+`consumer_cycle_observations`, check `open_win32`, `samples`,
+`failed_samples` and `capacity_reached` before interpreting
+`late_wakes` and `last_records`. Each late wake identifies the
+one-based window and request. Its `writer_overlaps` refer to page
+numbers starting at one. An empty `cycle_increases` list can mean
+equal counts or no usable pair. Read `observation` to distinguish
+them. Use the [paired procedure](BENCHMARK_CORPUS.md#compare-the-cost-of-cycle-sampling)
+to compare timing with and without the observer. Keep raw input and
+both reports private.
+
 On current main, `last_record_dispatch` in a pressure report counts
 nonempty extra drains in `eligible_records`. Each contributes once
 to `with_switch`, `without_switch` or `unavailable`. A failed profile

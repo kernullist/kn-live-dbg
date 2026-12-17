@@ -7730,6 +7730,54 @@ log2 bucket upper bounds. Invalid clock order halts the turn without wrapped
 durations. These are runtime stage diagnostics, not a durable timing journal,
 per-item acquisition times, native API latency or whole-source unobserved bounds.
 
+### Cycle samples during a late wake
+
+In the owned `pressure-cycles` test, one observer thread queries the
+mixed consumer's [cycle count](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-querythreadcycletime).
+The consumer duplicates its own thread handle with limited query access.
+The observer reads through that handle, records the start and end of
+each query on the collector clock, then waits 5 ms before trying again.
+It keeps up to 8,192 readings. Scheduling can stretch the gaps. The
+consumer stops and joins the observer before closing the handle, even
+if the trial unwinds. A close error fails the fixture.
+
+The private `kn.consumer_cycles.v1` profile covers the writer start
+through the final drain. If the handle could not be obtained, the
+profile records the error and no queries. A failed query retains its
+error and has a null count. The [reader](../tools/analyze-analysis-load.py)
+checks the order, separation and bounds of the queries, a nondecreasing
+counter across successful reads and the capacity flag.
+
+The reader measures these intervals separately.
+
+- For each attempted wait that woke late, use the deadline through
+  the wake, excluding the time spent reacquiring the state lock.
+  Intersect that interval with each writer wait and keep positive
+  overlaps. A request that expired before blocking has no wake sample.
+- For each nonempty extra drain, use the recording time of the last
+  removal. Check the smaller interval from state copy to filter
+  completion separately. The [dispatch count](#dispatch-observations-around-the-last-record)
+  covers a wider bracket. A switch can fall outside both intervals.
+
+Both queries in a pair must fall strictly inside the interval.
+The queries must be consecutive and successful. Endpoints tied at
+microsecond precision are excluded. An increase gives a bracket
+from the start of the first query to the end of the second. The
+reported offsets are relative to the interval, with the writer
+overlap using its own origin. `first_sample` starts at one.
+
+| Observation | Evidence |
+| --- | --- |
+| `increase` | At least one qualifying pair had a higher second count. |
+| `unchanged` | At least one pair qualified and all qualifying counts were equal. |
+| `unmeasured` | No pair qualified. A failed read breaks the sequence. |
+
+Equal readings cannot prove the thread was blocked. The cycle count
+does not identify an exact switch time or a wait cause. Keep it in
+cycles. Use the collector clock for elapsed time. The live worker
+and the ordinary pressure test have no cycle observer. See the
+[comparison on one build](VALIDATION.md#consumer-cycle-observations-on-2026-12-17).
+
 ### Dispatch observations around the last record
 
 On current main, only the mixed pressure self-test asks Windows

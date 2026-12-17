@@ -1200,6 +1200,34 @@ authenticate the machine or establish when a local plan was created.
 See [how wait time is partitioned](ARCHITECTURE.md#paired-pressure-accounting)
 and the [paired results](VALIDATION.md#paired-pressure-on-2026-12-17).
 
+### Compare the cost of cycle sampling
+
+Use the [two-build procedure](#compare-two-idle-load-builds) with
+the following registration. Set `$candidate` to one trusted current
+main executable. Use a fresh private directory and the same six limits.
+
+```powershell
+$dir = Join-Path $private 'cycle-comparison'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --cycles --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+Continue with `run`, `snapshot` and `evaluate` using the same inputs.
+Only `create` accepts `--cycles`. Use it separately from `--midpoint`.
+The v3 plan fixes both executable digests to the same value. The
+ABBA sequence alternates the order of `pressure` and `pressure-cycles`.
+Both use immediate service and the same scheduling limits.
+
+The paired and [page backlog](#explain-a-page-backlog) reports mark
+the sampled side in `consumer_sampling_ms`. Inspect each observed
+candidate slot's [cycle observations](ARCHITECTURE.md#cycle-samples-during-a-late-wake).
+Count failed queries and intervals without a qualifying pair even
+when all six performance measures are complete. A missing attempt
+has no cycle report. Keep the registered controller and readers with
+each series. Their digests are part of the plan.
+
 ### Compare fill timing on one build
 
 To compare [immediate and midpoint service](ARCHITECTURE.md#timing-a-fresh-fill-in-the-owned-workload),

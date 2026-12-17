@@ -2995,6 +2995,106 @@ struct PreparationWave
     }
 };
 
+// Opt-in mixed workload only. A separate thread samples the retained
+// consumer handle. Neither side of the sampling loop takes a queue lock.
+class ConsumerCycleProbe
+{
+    static constexpr size_t Capacity = 8192;
+    static constexpr DWORD PeriodMs = 5;
+    struct Reading
+    {
+        uint64_t Start = 0, End = 0;
+        ULONG64 Cycles = 0;
+        DWORD Status = ERROR_SUCCESS;
+    };
+    HANDLE Consumer = nullptr;
+    DWORD OpenStatus = ERROR_SUCCESS;
+    uint64_t Started = 0, Finished = 0;
+    std::mutex Mutex;
+    std::condition_variable Stop;
+    bool Done = false;
+    std::thread Worker;
+    std::vector<Reading> Samples;
+
+    void Observe()
+    {
+        std::unique_lock<std::mutex> lock(Mutex);
+        while (Samples.size() < Capacity && !Done)
+        {
+            auto& reading = Samples.emplace_back();
+            reading.Start = ObservationPublicationNowUs();
+            if (!QueryThreadCycleTime(Consumer, &reading.Cycles))
+            {
+                reading.Status = GetLastError();
+                if (!reading.Status) { reading.Status = ERROR_GEN_FAILURE; }
+            }
+            reading.End = ObservationPublicationNowUs();
+            if (Samples.size() < Capacity)
+            {
+                Stop.wait_for(lock, std::chrono::milliseconds(PeriodMs), [&] { return Done; });
+            }
+        }
+    }
+
+public:
+    ConsumerCycleProbe() = default;
+    ConsumerCycleProbe(const ConsumerCycleProbe&) = delete;
+    ConsumerCycleProbe& operator=(const ConsumerCycleProbe&) = delete;
+    ~ConsumerCycleProbe() { Close(); }
+
+    void Start()
+    {
+        Samples.reserve(Capacity);
+        Started = ObservationPublicationNowUs();
+        HANDLE handle = nullptr;
+        if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
+            &handle, THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0))
+        {
+            OpenStatus = GetLastError();
+            if (!OpenStatus) { OpenStatus = ERROR_GEN_FAILURE; }
+            return;
+        }
+        Consumer = handle;
+        Worker = std::thread(&ConsumerCycleProbe::Observe, this);
+    }
+
+    bool Close()
+    {
+        if (Worker.joinable())
+        {
+            {
+                std::lock_guard<std::mutex> lock(Mutex);
+                Done = true;
+            }
+            Stop.notify_one();
+            Worker.join();
+        }
+        if (Consumer && !CloseHandle(Consumer)) { return false; }
+        Consumer = nullptr;
+        if (!Finished) { Finished = ObservationPublicationNowUs(); }
+        return true;
+    }
+
+    std::wstring Json() const
+    {
+        const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+        std::wstring rows;
+        for (const auto& item : Samples)
+        {
+            if (!rows.empty()) { rows += L","; }
+            rows += L"{\"start_us\":" + n(item.Start) + L",\"end_us\":" + n(item.End) +
+                L",\"win32_status\":" + n(item.Status) + L",\"consumer_cycles\":" +
+                (item.Status ? L"null" : n(item.Cycles)) + L"}";
+        }
+        return L"{\"schema\":\"kn.consumer_cycles.v1\",\"open_win32\":" + n(OpenStatus) +
+            L",\"close_win32\":" + (OpenStatus ? L"null" : n(0)) +
+            L",\"start_us\":" + n(Started) + L",\"end_us\":" + n(Finished) +
+            L",\"interval_ms\":" + n(PeriodMs) + L",\"capacity\":" + n(Capacity) +
+            L",\"capacity_reached\":" + (Samples.size() == Capacity ? L"true" : L"false") +
+            L",\"samples\":[" + rows + L"]}";
+    }
+};
+
 // Only the mixed pressure fixture profiles its own consumer thread. The
 // terminal pop isn't known until the call returns. Keep one pair per
 // nonempty extra drain and do no allocation while reading the counters.
@@ -3602,7 +3702,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const auto require = [](bool ok, const char* stage)
     { if (!ok) { throw std::runtime_error(stage); } };
     const bool midpoint = imageMode == L"pressure-midpoint";
-    const bool pressure = midpoint || imageMode == L"pressure";
+    const bool cycles = imageMode == L"pressure-cycles";
+    const bool pressure = cycles || midpoint || imageMode == L"pressure";
     const bool handoff = pressure || imageMode == L"handoff";
     const bool idleLoad = handoff || imageMode == L"timer" || imageMode == L"signal";
     const bool preparationLoad = idleLoad || imageMode == L"blocking" || imageMode == L"overlap";
@@ -3677,6 +3778,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             const bool preparation = mixed && preparationLoad;
             const bool idle = mixed && idleLoad;
             LastRecordDispatch dispatchProbe(mixed && pressure);
+            std::optional<ConsumerCycleProbe> cycleProbe;
+            if (mixed && cycles) { cycleProbe.emplace().Start(); }
             if (mixed && pressure)
             {
                 // One result and receipt per job, one manifest per image
@@ -4116,6 +4219,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             source.Bytes.clear();
             run.DrainPipelineEvents(true, UINT64_MAX, true, &drainTrace);
             if (idle) { afterDrain = snapshot(); }
+            if (cycleProbe) { require(cycleProbe->Close(), "join-consumer-cycle-observer"); }
             require(dispatchProbe.Close(), "disable-consumer-dispatch-profiling");
             require(run.CaptureWriterDone.load() && (!live || run.CaptureWorkerDone.load()) &&
                 run.PublicationDrainComplete() && run.CapturedFiles.size() == count &&
@@ -4258,6 +4362,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     if (pressure)
                     {
                         studyJson += L",\"last_record_dispatch\":" + dispatchProbe.Json();
+                        if (cycleProbe) { studyJson += L",\"consumer_cycle_profile\":" + cycleProbe->Json(); }
                         require(afterDrain.Pops == run.DiagnosticAdmissions.size(), "one-admission-per-removal");
                         std::wstring inserted, depths;
                         uint64_t previous = 0;

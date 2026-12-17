@@ -29,6 +29,159 @@ def mutations(oracle, verify, cases):
         row[key] = original
 
 
+def cycle_controls(oracle):
+    def sample(i, cycles):
+        return dict(start_us=str(i * 6000 + 100), end_us=str(i * 6000 + 101),
+                    win32_status="5" if cycles is None else "0",
+                    consumer_cycles=str(cycles) if cycles is not None else None)
+
+    raw = [sample(i, v) for i, v in enumerate([8, 10, 10, None, 15, 27, 39])]
+    profile = dict(schema="kn.consumer_cycles.v1", open_win32="0", close_win32="0", interval_ms="5",
+                   start_us="0", end_us="37000", capacity="8192", capacity_reached=False, samples=raw)
+
+    def read():
+        return M["cycle_readings"](oracle, profile, 20, 36800)
+
+    rows = read()
+    starts = [r[0] for r in rows]
+
+    def measure(a, b):
+        return M["cycle_interval"](rows, starts, a, b)
+
+    oracle.check(measure(100, 36101) == dict(
+        duration_us=36001, observation="increase", interior_samples=5, unchanged_pairs=1, failed_pairs=2,
+        cycle_increases=[dict(first_sample=5, start_offset_us=24000, end_offset_us=30001, added_cycles=12)]),
+        "ignore both tied endpoints and never cross a failed read")
+    oracle.check(measure(100, 24102)["observation"] == "unchanged" and
+                 measure(6100, 30101)["observation"] == "unmeasured" and
+                 measure(12099, 24102)["failed_pairs"] == 2 and
+                 measure(100, 6101)["interior_samples"] == 0 and
+                 measure(36099, 36102)["observation"] == "unmeasured" and
+                 measure(37, 37)["observation"] == "unmeasured", "absence is not a zero cycle delta")
+    mutations(oracle, read, [
+        (profile, "schema", "kn.consumer_cycles.v2"), (profile, "interval_ms", "4"),
+        (profile, "capacity", "8191"), (profile, "capacity_reached", 0), (profile, "capacity_reached", True),
+        (profile, "open_win32", "5"), (profile, "close_win32", "5"),
+        (profile, "start_us", "21"), (profile, "end_us", "36799"),
+        (raw[0], "end_us", "99"), (raw[1], "start_us", "5100"), (raw[-1], "end_us", "37001"),
+        (raw[0], "consumer_cycles", None), (raw[3], "consumer_cycles", "10"),
+        (raw[4], "consumer_cycles", "9"), (raw[0], "win32_status", False),
+        (raw[3], "win32_status", "4294967296"), (raw[6], "consumer_cycles", str(2**64))])
+    unavailable = dict(profile, open_win32="5", close_win32=None, samples=[])
+    oracle.check(not M["cycle_readings"](oracle, unavailable, 20, 36800), "unavailable handle yields no samples")
+    reject(oracle, lambda: M["cycle_readings"](oracle, dict(unavailable, samples=raw), 20, 36800),
+           "unopened handle with readings")
+    full = dict(profile, end_us="50000000", samples=[sample(i, i) for i in range(8192)], capacity_reached=True)
+    oracle.check(len(M["cycle_readings"](oracle, full, 20, 49999999)) == 8192, "capped observation")
+    full["samples"].append(sample(8192, 8192))
+    reject(oracle, lambda: M["cycle_readings"](oracle, full, 20, 49999999), "too many cycle queries")
+    oracle.check(read() == rows, "restored cycle profile")
+
+    # Exercise partial intersections and the terminal event without relying
+    # on a particular thread schedule in a native recording.
+    readings = [sample(i, v) for i, v in enumerate([9, 10, 10, 13, 14, 15, 15])]
+    record = dict(pop_number="2", record_begin_us="22200", record_end_us="36500",
+                  record_cost=dict(record_stage_ends_us=dict(state_copy="24200", filter="36300")))
+    jobs = [dict(schema="kn.page_io.v1", reporting=dict(first_wait_us=str(a), consumer_wait=dict(resumed_us=str(b))))
+            for a, b in ((0, 2000), (5800, 14000), (8100, 8100), (20000, 21000))]
+    trial = dict(consumer_cycle_profile=dict(profile, samples=readings),
+                 consumer_activities=[dict(task="writer_start", begin_us="20")],
+                 shutdown_queue=dict(after_drain=dict(at_us="36900")), jobs=jobs,
+                 idle_windows=[dict(after_turn="1", deadline_ms="100", idle_entry_queue=dict(after_drains="0"),
+                                    wait_requests=[
+                                        dict(reason="notice", wake="timeout", deadline_us="2000",
+                                             notice_handoff=dict(wake_us="20000")),
+                                        dict(reason="due", wake="expired"),
+                                        dict(reason="end", wake="timeout", deadline_us="36500", end_wake_us="36600")])],
+                 analysis_turns=[{}, dict(decisions=[dict(selected="pipeline_events")])],
+                 drain_batches=[dict(drain_end_us="36500", removals=[{}, record])])
+    summary = M["consumer_cycles"](oracle, trial, dict(eligible_records=1, samples=[]))
+    notice, end = summary["late_wakes"]
+    overlap, = notice["writer_overlaps"]
+    last, = summary["last_records"]
+    oracle.check(notice["observation"] == "increase" and overlap["writer_page"] == 2 and
+                 overlap["duration_us"] == 8200 and overlap["observation"] == "unchanged" and
+                 end["observation"] == "unmeasured" and not end["writer_overlaps"],
+                 "positive intersections use their own limits and stop at wake")
+    oracle.check(last["switch_delta"] is None and last["pop_number"] == 2 and last["observation"] == "increase"
+                 and last["state_copy_to_filter"]["observation"] == "unchanged",
+                 "the filter interval can differ from the surrounding record")
+
+
+def native_cycles(oracle, data, report):
+    t = data["runs"][1]
+    sampled = data["mode"] == "pressure-cycles"
+    oracle.check(("consumer_cycle_observations" in report) == sampled, "only the sampled mode has cycle observations")
+    if not sampled:
+        return
+    profile, stats = t["consumer_cycle_profile"], report["consumer_cycle_observations"]
+    samples = profile["samples"]
+    oracle.check(stats["samples"] == len(samples) and stats["failed_samples"] ==
+                 sum(r["consumer_cycles"] is None for r in samples), "complete query and error counts")
+
+    def compare(row, lo, hi):
+        positive, same, failed, count = [], 0, 0, 0
+        for index, r in enumerate(samples):
+            if not lo < int(r["start_us"]) <= int(r["end_us"]) < hi:
+                continue
+            count += 1
+            if not index or int(samples[index-1]["start_us"]) <= lo:
+                continue
+            old, new = samples[index-1]["consumer_cycles"], r["consumer_cycles"]
+            if old is None or new is None:
+                failed += 1
+            elif old == new:
+                same += 1
+            else:
+                positive.append(dict(first_sample=index, start_offset_us=int(samples[index-1]["start_us"]) - lo,
+                                     end_offset_us=int(r["end_us"]) - lo, added_cycles=int(new) - int(old)))
+        oracle.check(row["interior_samples"] == count and row["duration_us"] == hi - lo and
+                     row["cycle_increases"] == positive and row["failed_pairs"] == failed and
+                     row["unchanged_pairs"] == same and row["observation"] ==
+                     ("increase" if positive else "unchanged" if same else "unmeasured"), "interior query pairs")
+
+    calls = iter(stats["late_wakes"])
+    pages = [j["reporting"] for j in t["jobs"] if j["schema"] == "kn.page_io.v1"]
+    for wi, w in enumerate(t["idle_windows"], 1):
+        for ri, r in enumerate(w["wait_requests"], 1):
+            if r["wake"] == "expired":
+                continue
+            due = int(r["deadline_us"])
+            wake = int(r["end_wake_us"] if "end_wake_us" in r else r["notice_handoff"]["wake_us"])
+            if due >= wake:
+                continue
+            observed = next(calls)
+            oracle.check((wi, ri, r["reason"]) == (observed["window"], observed["request"], observed["reason"]),
+                         "exact late request")
+            compare(observed, due, wake)
+            affected = iter(observed["writer_overlaps"])
+            for n, p in enumerate(pages, 1):
+                if not p["consumer_wait"]:
+                    continue
+                a, b = max(due, int(p["first_wait_us"])), min(wake, int(p["consumer_wait"]["resumed_us"]))
+                if a < b:
+                    overlap = next(affected)
+                    oracle.check(overlap["writer_page"] == n, "exact writer page")
+                    compare(overlap, a, b)
+            oracle.check(next(affected, None) is None, "no duplicate page overlaps")
+    oracle.check(next(calls, None) is None, "no extra late waits")
+    removals = [r for b in t["drain_batches"] for r in b["removals"]]
+    for row in stats["last_records"]:
+        r = removals[row["pop_number"] - 1]
+        ends = r["record_cost"]["record_stage_ends_us"]
+        compare(row, int(r["record_begin_us"]), int(r["record_end_us"]))
+        compare(row["state_copy_to_filter"], int(ends["state_copy"]), int(ends["filter"]))
+    mutations(oracle, lambda: M["analyze"](data), [
+        (data, "mode", "pressure"), (data, "mode", "pressure-midpoint"),
+        (profile, "interval_ms", "6"), (profile, "capacity_reached", not profile["capacity_reached"])])
+    del t["consumer_cycle_profile"]
+    reject(oracle, lambda: M["analyze"](data), "missing cycle probe")
+    t["consumer_cycle_profile"] = profile
+    data["runs"][0]["consumer_cycle_profile"] = profile
+    reject(oracle, lambda: M["analyze"](data), "cycle probe on control")
+    del data["runs"][0]["consumer_cycle_profile"]
+
+
 def dispatch_controls(oracle):
     def capture(pop, a, b, start):
         sample = dict(pop_number=str(pop),
@@ -107,6 +260,7 @@ def drain_budget_controls(oracle):
 
 
 def controls(oracle):
+    cycle_controls(oracle)
     dispatch_controls(oracle)
     drain_budget_controls(oracle)
     # Separate, deliberately offset clocks. The second check can service
@@ -1137,7 +1291,7 @@ def native_shutdown(oracle, data, report):
 def native_admissions(oracle, data, report):
     t = data["runs"][1]
     waits, turns = t["idle_windows"], t["analysis_turns"]
-    if data["schema"] == "kn.idle_load_test.v11" and data["mode"] in ("pressure", "pressure-midpoint"):
+    if data["schema"] == "kn.idle_load_test.v11" and data["mode"] in ("pressure", "pressure-midpoint", "pressure-cycles"):
         origin = report["shutdown_origin"]
         oracle.check(sum(origin["shutdown_origin_totals"].values()) == report["shutdown_pops"],
                      "all diagnostic events left for cleanup")
@@ -1179,8 +1333,8 @@ def native_admissions(oracle, data, report):
             reject(oracle, lambda: M["analyze"](data), "clock on an unrelated trial")
             del control["diagnostic_admissions"]
             del t["diagnostic_admissions"]
-            if data["mode"] == "pressure-midpoint":
-                reject(oracle, lambda: M["analyze"](data), "midpoint requires measured admissions")
+            if data["mode"] in ("pressure-midpoint", "pressure-cycles"):
+                reject(oracle, lambda: M["analyze"](data), "pressure variant requires measured admissions")
             else:
                 older = M["analyze"](data)["shutdown_origin"]
                 oracle.check(older == dict(origin, refill_timing=None), "no reconstructed insertion times")
@@ -1226,7 +1380,8 @@ def native(oracle, path):
                 reject(oracle, lambda: M["analyze"](data), "shifted midpoint in both clocks")
                 r["until_ms"], r["deadline_us"] = old
     elif data["mode"] == "pressure":
-        mutations(oracle, lambda: M["analyze"](data), [(data, "mode", "pressure-midpoint")])
+        mutations(oracle, lambda: M["analyze"](data), [(data, "mode", "pressure-midpoint"),
+                                                       (data, "mode", "pressure-cycles")])
     if "wait_handoff_schema" in t:
         measured = timing["wait_breakdown"]["notice_handoffs"]
         calls = [(w, i, r) for w in waits for i, r in enumerate(w["wait_requests"], 1)
@@ -1261,6 +1416,7 @@ def native(oracle, path):
     else:
         oracle.check("notice_handoffs" not in timing.get("wait_breakdown", {}), "no reconstructed wake on older data")
     native_admissions(oracle, data, report)
+    native_cycles(oracle, data, report)
     if "last_record_dispatch" in t:
         profile, summary = t["last_record_dispatch"], report["last_record_dispatch"]
         extra = {int(w["after_turn"]) for w in waits if w["deadline_ms"] is not None}
@@ -1276,6 +1432,9 @@ def native(oracle, path):
                      summary["with_switch"] + summary["without_switch"] + summary["unavailable"] and
                      [row["pop_number"] for row in summary["samples"]] ==
                      ([] if int(profile["enable_win32"]) else pops), "exact nonempty extra-drain population")
+        if data["mode"] == "pressure-cycles":
+            oracle.check([r["pop_number"] for r in report["consumer_cycle_observations"]["last_records"]] == pops,
+                         "all terminal records have a cycle window")
         mutations(oracle, lambda: M["analyze"](data), [(profile, "disable_win32", "234")])
         if profile["samples"]:
             first = profile["samples"][0]
@@ -1325,12 +1484,12 @@ def native(oracle, path):
             end = int(record["resumed_us"])
             overlaps.append(sum(max(0, min(end, int(row["return_us"])) - max(start, int(row["entry_us"])))
                                 for window in waits for row in window["wait_requests"]))
-        oracle.check(wake["signals"] == (len(episodes) if data["mode"] in ("pressure", "pressure-midpoint") else 0) and
+        oracle.check(wake["signals"] == (len(episodes) if data["mode"] in ("pressure", "pressure-midpoint", "pressure-cycles") else 0) and
                      wake["wait_in_condition_us"] == M["dist"](overlaps) and
                      wake["writer_wait_us"] == report["writer_wait"], "all actual waits and condition overlaps")
         mutations(oracle, lambda: M["analyze"](data), [
             (ledger["page_pressure"], "signals", "1025"), (ledger["page_pressure"], "page_only_turns", "1025")])
-        if data["mode"] in ("pressure", "pressure-midpoint"):
+        if data["mode"] in ("pressure", "pressure-midpoint", "pressure-cycles"):
             missing = ledger.pop("page_pressure")
             reject(oracle, lambda: M["analyze"](data), "missing pressure ledger")
             ledger["page_pressure"] = missing
