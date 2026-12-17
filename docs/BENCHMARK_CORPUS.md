@@ -1076,6 +1076,12 @@ in `ring_publication` for normal and shutdown work. Version 10 adds
 from time to the first removal or return after an exhausted budget.
 Version 11 adds `metadata_application` for the [worker signals and
 application intervals](COMMAND_REFERENCE.md#inspect-analysis-waits).
+Within version 11, check the idle ledger before comparing retries.
+The v4 ledger records eligibility at entry after an ordinary return.
+`backlog_retry.entry_without_budget` counts eligible intervals with
+no budget exit, including those with no diagnostic call. Earlier
+ledgers keep their original eligibility rule. See the
+[entry comparison](VALIDATION.md#idle-entry-backlog-on-2026-12-17).
 The four limits apply to the same measurements across all versions.
 
 For a v11 recording, check the nested `drain_summary.schema` to

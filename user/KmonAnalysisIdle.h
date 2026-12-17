@@ -383,7 +383,8 @@ public:
             return L"{\"samples\":" + n(x.Samples) + L",\"max_ms\":" + n(x.MaximumMs) +
                 L",\"p95_upper_ms\":" + n(x.UpperPercentile(95)) + L"}";
         };
-        return L"{\"schema\":\"kn.analysis_idle.v3\",\"clock_domain\":\"GetTickCount64_ms\","
+        return L"{\"schema\":\"kn.analysis_idle.v4\",\"clock_domain\":\"GetTickCount64_ms\","
+            L"\"backlog_policy\":\"ordinary_return\","
             L"\"maximum_extra_turns_per_window\":\"1\",\"hard_deadline_enforced\":false,\"windows\":" + n(s.Windows) +
             L",\"suppressed\":" + n(s.Suppressed) + L",\"completed\":" + n(s.Completed) +
             L",\"interrupted\":" + n(s.Interrupted) + L",\"metadata_signals\":" + n(s.MetadataSignals) +

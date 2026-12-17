@@ -1077,6 +1077,21 @@ def retry_controls(oracle):
               (batch, "exit_reason", "empty"), (w, "backlog_turn_ms", None),
               (w, "wait_requests", [dict(reason="notice")]),
               (t["shutdown_queue"], "before_idle", dict(entry, depth="257"))])
+    # Identical queue history. An empty exit could not grant a retry
+    # on v3. A v4 ordinary return can, even without a budget exit.
+    ledger.update(schema="kn.analysis_idle.v4", backlog_policy="ordinary_return")
+    w["entry_backlog"] = True
+    for reason in ("empty", "limit", "budget"):
+        batch["exit_reason"] = reason
+        replay = verify()
+        oracle.check(replay["entry_without_budget"] == int(reason != "budget") and
+                     replay["retry_windows"][0]["ordinary_drain_exit"] == reason and
+                     replay["retry_pops"] == 1, "retry reason and queue position")
+    mutations(oracle, verify, [(ledger, "backlog_policy", "budget"), (ledger, "schema", "kn.analysis_idle.v3"),
+                              (w, "entry_backlog", False), (w, "entry_backlog", 1), (entry, "depth", "255")])
+    del w["entry_backlog"]
+    reject(oracle, verify, "missing locked entry decision")
+    del ledger["schema"], ledger["backlog_policy"]
     w["backlog_turn_ms"] = None
     ledger["backlog_turns"] = "0"
     oracle.check(verify()["notice_turns"] == 1 and not verify()["retry_pops"], "notice uses the slot")
@@ -1089,6 +1104,14 @@ def retry_controls(oracle):
     t["analysis_turns"].append(dict(decisions=[], end_us="21"))
     w.update(after_turn="3", start_us="22")
     oracle.check(not verify()["eligible_windows"], "earlier budget exit cannot rearm a later ordinary window")
+    ledger.update(schema="kn.analysis_idle.v4", backlog_policy="ordinary_return", backlog_windows="1")
+    w["entry_backlog"] = True
+    replay = verify()
+    oracle.check(replay["expired_windows"] == replay["entry_without_budget"] == 1 and
+                 replay["retry_windows"][0]["ordinary_drain_exit"] is None, "no event dispatch before entry")
+    ledger["backlog_windows"] = "0"
+    w["entry_backlog"] = False
+    oracle.check(not verify("handoff")["eligible_windows"], "entry disabled outside the pressure workload")
 
 
 def refill_controls(oracle):
@@ -1258,6 +1281,25 @@ def native_retry(oracle, data, timing):
                  stats["eligible_windows"] == len(local) + stats["notice_turns"] + stats["expired_windows"],
                  "actual drain prefix between local and subsequent ordinary polls")
     entry = windows[0]["idle_entry_queue"]
+    if ledger["schema"] == "kn.analysis_idle.v4":
+        ordinary = []
+        for w in windows:
+            expected = data["mode"] in ("pressure", "pressure-cycles", "pressure-midpoint") and int(
+                w["idle_entry_queue"]["depth"]) >= 256
+            oracle.check(w["entry_backlog"] is expected, "locked depth and workload enable entry retry")
+            if expected:
+                index = int(w["after_turn"])
+                choices = trial["analysis_turns"][index - 1]["decisions"]
+                count = int(w["idle_entry_queue"]["after_drains"])
+                dispatched = any(d["selected"] == "pipeline_events" for d in choices)
+                ordinary.append((index, batches[count - 1]["exit_reason"] if dispatched else None))
+        oracle.check(ordinary == [(r["after_turn"], r["ordinary_drain_exit"]) for r in stats["retry_windows"]] and
+                     stats["entry_without_budget"] == sum(reason != "budget" for _, reason in ordinary),
+                     "every eligible window bound to its own ordinary turn")
+        mutations(oracle, lambda: M["analyze"](data), [
+            (ledger, "schema", "kn.analysis_idle.v3"), (ledger, "backlog_policy", "other"),
+            (windows[0], "entry_backlog", not windows[0]["entry_backlog"]),
+            (windows[0], "entry_backlog", int(windows[0]["entry_backlog"]))])
     mutations(oracle, lambda: M["analyze"](data), [
         (data, "schema", "kn.idle_load_test.v6"), (ledger, "schema", "kn.analysis_idle.v1"),
         (ledger, "backlog_windows", "9999"), (ledger, "backlog_turns", "9999"),

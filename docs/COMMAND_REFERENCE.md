@@ -2421,14 +2421,21 @@ trial has enough space for every event.
 Use `idle_timing.backlog_retry` or the
 corresponding `backlog_retry` in each observed campaign slot to
 check [diagnostic retries](ARCHITECTURE.md#diagnostic-backlog).
-Only pressure mode enables them. The other modes are controls.
+The pressure workload and its midpoint and cycle variants enable
+retries. The other owned modes are controls.
 
-- `eligible_windows` counts ordinary budget exits with at least 256
-  events at idle entry. `backlog_turns`, `notice_turns` and
-  `expired_windows` divide those opportunities by outcome.
-- `retry_windows` lists the ordinary turn number, pending events,
-  service choice, diagnostic calls and removals during the extra turn.
-  `retry_pops` sums removals on local turns alone. Compare removals
+- `eligible_windows` counts entries with at least 256 pending events.
+  With idle ledger v2 or v3 the ordinary drain must also have run out
+  of time. In v4, `backlog_policy` is `ordinary_return`. The reader
+  checks each `entry_backlog` flag against the mode and queue depth.
+  `entry_without_budget` counts eligible entries without a budget exit.
+- `backlog_turns`, `notice_turns` and `expired_windows` divide those
+  opportunities by outcome. Each row of `retry_windows` identifies the
+  ordinary turn, pending events, service choice, diagnostic calls and
+  removals during the extra turn. With ledger v4, `ordinary_drain_exit`
+  gives the last diagnostic exit on that ordinary turn, or `null`
+  if it skipped diagnostics.
+- `retry_pops` sums removals on local turns alone. Compare removals
   with subsequent arrivals when interpreting work left at shutdown.
 
 From version 8 onward, read `idle_timing.queue_refill` or the campaign
@@ -2645,10 +2652,18 @@ executable hash on both sides of that call. File replay accepts
 multiple private records and rejects repeated first-read and queue
 timestamps even when JSON formatting changes.
 
-Current main writes `kn.analysis_idle_test.v3`. Its `fill_idle`
-control starts a waiting consumer with 255 events, admits one
-more and refills the queue after service. Only the first crossing
-can start a turn. The worker then stops during the remaining wait.
+Current main writes `kn.analysis_idle_test.v4`. Its `entry_backlog_idle`
+array covers an ordinary turn with no events and another that removes
+one event. After each, the test admits 255, 256 or 257 events before
+entering the wait. Check for zero, one and one extra turn respectively,
+no claims and the original count in removals plus remaining events.
+[The six cases](VALIDATION.md#idle-entry-backlog-on-2026-12-17)
+use the worker's own wait and stop path.
+
+Version 3 introduced the separate `fill_idle` control. It starts a
+waiting consumer with 255 events, admits one more and refills the
+queue after service. Only the first crossing can start a turn.
+The worker then stops during the remaining wait.
 
 Version 2 introduced the separate `backlog_idle` control.
 This control starts with 256 pending events and no producer

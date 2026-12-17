@@ -8607,7 +8607,7 @@ started with less than 250 ms available because of this deadline.
 effective budget. The maximum normal budget stays at 250 ms.
 
 The private `coverage.pipeline` field `analysis_idle_json` reports
-cumulative `kn.analysis_idle.v3` counters in the scheduler clock domain.
+cumulative `kn.analysis_idle.v4` counters in the scheduler clock domain.
 
 | Fields | Interpretation |
 | --- | --- |
@@ -8628,12 +8628,23 @@ for first reads.
 
 ### Diagnostic backlog
 
-The consumer remembers when the ordinary diagnostic drain runs out
-of time. It samples queue depth before taking the idle mutex. With
-at least 256 of 512 slots occupied, it can use the one analysis turn
-that would otherwise go unused. It discards the decision on entry.
-A new ordinary turn and a session reset both clear the previous
-budget observation.
+After an ordinary analysis call returns, the consumer may use the
+existing idle turn if at least 256 of 512 diagnostic slots are occupied
+at entry. Discovery can run between the call and the wait. In that
+gap the queue can reach half capacity even if the ordinary turn saw
+no events or drained the queue to empty. Waiting for a new crossing
+in this state could leave the queue unattended for the whole interval.
+
+The consumer samples depth and pop count under the queue lock before
+acquiring the idle mutex. It consumes the opportunity at that sample,
+even below 256. A new analysis boundary or session reset clears it.
+An exception or an extra turn cannot grant a retry. Stop, writer
+shutdown and a failed worker iteration suppress the entry retry.
+
+The v4 ledger identifies this rule with `backlog_policy` set to
+`ordinary_return`. For v2 and v3, replay still requires the ordinary
+diagnostic drain to have exhausted its time budget. See the
+[entry controls](VALIDATION.md#idle-entry-backlog-on-2026-12-17).
 
 If the queue starts below 256, the consumer can instead react to a
 successful insertion that brings it to 256 or more. A layout notice

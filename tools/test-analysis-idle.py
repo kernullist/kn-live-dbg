@@ -133,6 +133,31 @@ def native(oracle, paths):
         del data["backlog_idle"]
         reject(oracle, lambda: M["verify"](data), "missing backlog control")
         data["backlog_idle"] = trial
+    if "entry_backlog_idle" in data:
+        entries = data["entry_backlog_idle"]
+        expected = [(str(initial), str(depth)) for initial in (0, 1) for depth in (255, 256, 257)]
+        oracle.check([(e["ordinary_pops"], e["before"]) for e in entries] == expected, "both ordinary histories")
+        for trial in entries:
+            state = trial["idle"]
+            active = int(trial["before"]) >= 256
+            oracle.check(int(trial["after"]) + int(trial["removed"]) == int(trial["before"]) and
+                         int(state["turns"]) == int(active) and bool(int(trial["removed"])) == active,
+                         "entry determines service before the waiter registers")
+        for record, key, bad in ((data, "schema", "kn.analysis_idle_test.v3"),
+                                 (data, "entry_backlog_idle", entries[:-1]),
+                                 (data, "entry_backlog_idle", entries[3:] + entries[:3]),
+                                 (entries[0], "after", "254"), (entries[1], "before", "255"),
+                                 (entries[2], "removed", "0"), (entries[3], "ordinary_pops", "0"),
+                                 (entries[4]["idle"], "backlog_policy", "budget"),
+                                 (entries[4]["idle"], "schema", "kn.analysis_idle.v3"),
+                                 (entries[4]["idle"]["blocking_waits"], "for_notice", "1"),
+                                 (entries[5]["idle"], "backlog_turns", "0")):
+            old, record[key] = record[key], bad
+            reject(oracle, lambda: M["verify"](data), key)
+            record[key] = old
+        del data["entry_backlog_idle"]
+        reject(oracle, lambda: M["verify"](data), "missing entry controls")
+        data["entry_backlog_idle"] = entries
     control, notified = data["trials"]
     for row, key, bad in ((data, "driver_loaded", True), (data, "owned_pages_only", False),
                           (data["worker"], "turns", "2"), (data["stopped"], "interrupted", "0"),

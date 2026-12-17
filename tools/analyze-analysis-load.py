@@ -978,7 +978,8 @@ def idle_plan(oracle, trial, mode, polls):
     check = oracle.check
     check(mode in IDLE_MODES and isinstance(waits, list) and waits and len(polls) == len(turns) + 1,
           "one poll per turn plus final observation")
-    tracked = ledger["schema"] == "kn.analysis_idle.v3"
+    entry = IDLE["ordinary_return"](ledger)
+    tracked = entry or ledger["schema"] == "kn.analysis_idle.v3"
     retry = tracked or ledger["schema"] == "kn.analysis_idle.v2"
     check((retry or ledger["schema"] == "kn.analysis_idle.v1") and ledger["clock_domain"] == "GetTickCount64_ms" and
           ledger["hard_deadline_enforced"] is ledger["waiting"] is False and
@@ -996,6 +997,8 @@ def idle_plan(oracle, trial, mode, polls):
     split = "writer_interrupts" in ledger.get("blocking_waits", {})
     if retry:
         fields.update(("idle_entry_queue", "backlog_turn_ms"))
+    if entry:
+        fields.add("entry_backlog")
     if tracked:
         fields.add("queue_fill")
     if "blocking_waits" in ledger:
@@ -1119,6 +1122,8 @@ def idle_plan(oracle, trial, mode, polls):
 def backlog_retry(oracle, trial, mode):
     """Account for local work separately from file and page notices."""
     check = oracle.check
+    ledger = trial["idle_report"]
+    entry_policy = IDLE["ordinary_return"](ledger)
     batches = trial["drain_batches"]
     prefix = [(0, 0)]
     for turn in trial["analysis_turns"]:
@@ -1144,11 +1149,14 @@ def backlog_retry(oracle, trial, mode):
         decisions = turn["decisions"]
         if decisions and decisions[-1]["selected"] is None:
             check(u(decisions[-1]["events"]) <= depth, "no removals after the terminal selection")
-        spent = calls > prefix[index - 1][0] and batches[calls - 1]["exit_reason"] == "budget"
-        eligible = mode == "pressure" and spent and depth >= 256
+        reason = batches[calls - 1]["exit_reason"] if calls > prefix[index - 1][0] else None
+        eligible = mode == "pressure" and depth >= 256 and (entry_policy or reason == "budget")
+        check(("entry_backlog" in w) == entry_policy and
+              (not entry_policy or w["entry_backlog"] is eligible),
+              "ordinary return and locked entry depth determine the retry")
         local = w["backlog_turn_ms"] is not None
         check(not local or eligible or w.get("queue_fill") is not None,
-              "local work requires a half-full budget exit or a fresh crossing")
+              "local work requires an eligible entry or a fresh crossing")
         if not eligible:
             continue
         check(all(r["reason"] != "notice" for r in w["wait_requests"]),
@@ -1158,14 +1166,18 @@ def backlog_retry(oracle, trial, mode):
         windows.append(dict(after_turn=index, pending=depth,
                             service="backlog" if local else "notice" if extra else "expired",
                             event_calls=end_calls - calls, removals=end_pops - removed))
+        if entry_policy:
+            windows[-1]["ordinary_drain_exit"] = reason
     last = trial["idle_windows"][-1]
     check(last["idle_entry_queue"] == trial["shutdown_queue"]["before_idle"],
           "same final entry sample at both boundaries")
-    ledger = trial["idle_report"]
     retries = [r for r in windows if r["service"] == "backlog"]
     check(u(ledger["backlog_windows"]) == len(windows) and u(ledger["backlog_turns"]) == len(retries),
           "each eligible window and local turn accounted for")
-    return dict(eligible_windows=len(windows), backlog_turns=len(retries),
+    extra_fields = {} if not entry_policy else dict(
+        backlog_policy=ledger["backlog_policy"],
+        entry_without_budget=sum(r["ordinary_drain_exit"] != "budget" for r in windows))
+    return dict(**extra_fields, eligible_windows=len(windows), backlog_turns=len(retries),
                 notice_turns=sum(r["service"] == "notice" for r in windows),
                 expired_windows=sum(r["service"] == "expired" for r in windows),
                 retry_pops=sum(r["removals"] for r in retries), retry_windows=windows)
@@ -1276,9 +1288,9 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
         polls = [(a, b) for task, a, b in ops[index:] if task == "poll"]
         offered, resumed, timing = idle_plan(oracle, t, idle_mode, polls)
         timing.update(extra_pops=0, extra_images=0, extra_peers=0)
-        if t["idle_report"]["schema"] == "kn.analysis_idle.v3":
+        if t["idle_report"]["schema"] in ("kn.analysis_idle.v3", "kn.analysis_idle.v4"):
             timing["queue_refill"] = queue_refill(oracle, t, idle_mode, polls)
-        if t["idle_report"]["schema"] in ("kn.analysis_idle.v2", "kn.analysis_idle.v3"):
+        if t["idle_report"]["schema"] in ("kn.analysis_idle.v2", "kn.analysis_idle.v3", "kn.analysis_idle.v4"):
             timing["backlog_retry"] = backlog_retry(oracle, t, idle_mode)
         if "blocking_waits" in t["idle_report"]:
             timing["wait_breakdown"] = wait_breakdown(oracle, t, idle_mode, polls)
@@ -1909,6 +1921,8 @@ def analyze(data):
     if idle:
         ledger = trial["idle_report"]
         expected = "kn.analysis_idle.v3" if tracked else "kn.analysis_idle.v2" if retry else "kn.analysis_idle.v1"
+        if IDLE["ordinary_return"](ledger) and application:
+            expected = "kn.analysis_idle.v4"
         if ledger["schema"] != expected or any((key in ledger) != tracked for key in ("fill_windows", "fill_turns")):
             raise ValueError("crossing counters require the matching idle workload")
         if any((key in ledger) != retry for key in ("backlog_windows", "backlog_turns")):

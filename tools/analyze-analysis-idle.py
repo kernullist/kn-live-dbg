@@ -65,8 +65,15 @@ def wait_totals(check, row, interrupted, signals, writers=0, fills=0):
     return counts
 
 
+def ordinary_return(row):
+    enabled = row.get("schema") == "kn.analysis_idle.v4"
+    if ("backlog_policy" in row) != enabled or (enabled and row["backlog_policy"] != "ordinary_return"):
+        raise ValueError("entry policy must match the idle ledger")
+    return enabled
+
+
 def idle(check, row, active=False, writer=False, backlog=False, fill=False):
-    tracked = row["schema"] == "kn.analysis_idle.v3"
+    tracked = ordinary_return(row) or row["schema"] == "kn.analysis_idle.v3"
     retry = tracked or row["schema"] == "kn.analysis_idle.v2"
     if tracked:
         check(u(row["fill_windows"]) == u(row["fill_turns"]) == int(fill) and
@@ -174,6 +181,25 @@ def backlog_idle(check, trial):
           "the sole local turn precedes an interrupted stop-only wait")
 
 
+def entry_backlog_idle(check, trials):
+    # One empty poll and one drain to empty, each followed by the
+    # same three queue depths. No file or writer claim can supply work.
+    cases = [(removed, depth) for removed in (0, 1) for depth in (255, 256, 257)]
+    check(isinstance(trials, list) and len(trials) == len(cases), "complete entry boundary matrix")
+    for trial, (ordinary, depth) in zip(trials, cases, strict=True):
+        check(set(trial) == {"ordinary_pops", "before", "after", "removed", "idle"} and
+              u(trial["ordinary_pops"]) == ordinary and u(trial["before"]) == depth and
+              u(trial["after"]) + u(trial["removed"]) == depth, "ordered entry control and conserved queue")
+        local = depth >= 256
+        v = idle(check, trial["idle"], backlog=local)
+        waits = trial["idle"]["blocking_waits"]
+        check(v["windows"] == v["interrupted"] == u(waits["stops"]) == 1 and
+              not (v["metadata_signals"] or v["content_signals"] or v["claims"]) and
+              v["turns"] == int(local) and (u(trial["removed"]) > 0) == local and
+              u(waits["for_due"]) == 0 and u(waits["for_end"]) == int(local) and
+              u(waits["for_notice"]) == int(not local), "only half-full entries take the single idle turn")
+
+
 def fill_idle(check, trial):
     v = idle(check, trial["idle"], fill=True)
     waits = trial["idle"]["blocking_waits"]
@@ -190,7 +216,10 @@ def fill_idle(check, trial):
 def verify(data):
     oracle = SCHED["Oracle"]()
     check = oracle.check
-    tracked = data["schema"] == "kn.analysis_idle_test.v3"
+    entry = data["schema"] == "kn.analysis_idle_test.v4"
+    tracked = entry or data["schema"] == "kn.analysis_idle_test.v3"
+    if ("entry_backlog_idle" in data) != entry:
+        raise ValueError("entry controls must match the test version")
     retry = tracked or data["schema"] == "kn.analysis_idle_test.v2"
     if ("fill_idle" in data) != tracked:
         raise ValueError("crossing control must match the test version")
@@ -223,7 +252,10 @@ def verify(data):
         if tracked:
             fill_idle(check, data["fill_idle"])
             all_idle.append(data["fill_idle"]["idle"])
-        version = "kn.analysis_idle.v3" if tracked else "kn.analysis_idle.v2"
+        if entry:
+            entry_backlog_idle(check, data["entry_backlog_idle"])
+            all_idle.extend(t["idle"] for t in data["entry_backlog_idle"])
+        version = "kn.analysis_idle.v4" if entry else "kn.analysis_idle.v3" if tracked else "kn.analysis_idle.v2"
         waits = "kn.analysis_waits.v4" if tracked else "kn.analysis_waits.v3"
         check("writer_idle" in data and all(row["schema"] == version and
               row["blocking_waits"]["schema"] == waits and "page_pressure" in row

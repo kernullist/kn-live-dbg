@@ -14025,6 +14025,112 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Idle entry backlog on 2026-12-17
+
+A controlled test reproduced a missed opportunity between an ordinary
+analysis call and the following wait. The worker now [checks the queue at idle
+entry](ARCHITECTURE.md#diagnostic-backlog) after a successful ordinary
+return. It still services at most one extra turn in the original
+interval. This change is on current main. It does not describe v0.0.36.
+
+### A queue that filled before the wait
+
+We checked all 32 recording hashes from the earlier [event classification
+comparison](#event-classification-on-2026-12-17). Of 293 idle windows,
+38 began with at least 256 pending diagnostics. The preceding drain
+exhausted its budget in 37. In slot 5 the third ordinary turn drained
+the queue to empty. Another 213.179 ms passed from the empty check
+until insertion at depth 255. That insertion preceded the entry sample
+by 107.540 ms. The worker found 384 events at entry. A writer notice
+started the turn. The prior drain and the depth at entry ruled out
+both paths to local service if that notice had been absent.
+
+We linked the [six entry controls](COMMAND_REFERENCE.md#check-analysis-idle-wakeups)
+against the previous implementation, then used the same assertions in
+the new x64 Release build. The previous implementation failed the
+half-full check in three of three runs. Its original self-test still
+passed. All three runs on the new build passed. We observed one
+blocking wait before stop and join in each case. We checked the
+counts after join.
+
+| Ordinary removals | Queued before idle | Local turns | Removed on each new run |
+| ---: | ---: | ---: | ---: |
+| 0 | 255 | 0 | 0 |
+| 0 | 256 | 1 | 256 |
+| 0 | 257 | 1 | 257 |
+| 1 | 255 | 0 | 0 |
+| 1 | 256 | 1 | 256 |
+| 1 | 257 | 1 | 257 |
+
+There were no file or page claims in these controls. The test requires
+progress and queue conservation where eligible. A complete drain is
+an observation on this host. Other controls exercised a zero budget,
+a throwing callback, a failed iteration, writer shutdown, reset and a
+second crossing after service.
+
+### Mixed pressure after an ordinary return
+
+We used one Windows host, synthetic events and owned files. No driver
+was loaded. We registered both Release executables, the replay tools,
+six limits and [16 alternating pairs](BENCHMARK_CORPUS.md#compare-two-idle-load-builds)
+before the first run. The previous
+executable came from `839f0d2`. The next change through `ed9d045`
+affected the offline tools and documentation. We used ordinary
+`idle-load pressure` for both builds.
+
+All 32 distinct recordings replayed. An independent calculation from
+the raw records checked each insertion and removal prefix at entry,
+all six metrics, the launch order and the pair differences. Each
+build published the same ordered page contents in all 16 runs,
+with 16,384 pages and 33,104 mixed diagnostic removals per build.
+
+| Measure | Limit | Previous maximum | New maximum | Over limit, previous / new |
+| --- | ---: | ---: | ---: | ---: |
+| Poll gap | 1,000 ms | 731.041 ms | 899.896 ms | 0 / 0 |
+| Page milestone to first image read | 2,000 ms | 1,961.773 ms | 1,638.042 ms | 0 / 0 |
+| Individual writer wait | 250 ms | 150.871 ms | 444.412 ms | 0 / 1 |
+| Removals at shutdown | 256 | 321 | 377 | 1 / 2 |
+| Total writer wait per run | 250 ms | 297.375 ms | 689.008 ms | 3 / 3 |
+| Page read through close | 2,000 ms | 3,430.901 ms | 3,233.039 ms | 850 / 575 |
+
+Both builds exceeded a limit in 7 of 16 runs. Three runs per build
+had no writer waits. We counted 43 and 44 individual waits. Total
+wait rose from 1,851.766 to 2,317.578 ms, increasing in 11 pairs.
+The change summed to +554.669 ms when the previous build ran first
+and −88.857 ms in the reverse order. Shutdown removals increased in
+12 pairs, from 1,434 to 2,367 overall. In new slot 2, page 368 waited
+444.412 ms. Of the 443.896 ms before the next removal, 442.534 ms
+overlapped the part of a stop-only wait after its deadline.
+
+| Idle accounting | Previous | New |
+| --- | ---: | ---: |
+| Windows | 182 | 145 |
+| Half full at entry | 14 | 15 |
+| Of those, preceded by a budget exit | 14 | 14 |
+| Entry opportunities used by notices | 12 | 12 |
+| Entry opportunities used locally | 2 | 3 |
+| Fresh crossings observed during the wait | 42 | 45 |
+| Fresh crossings used locally | 22 | 20 |
+
+The only new entry without a budget exit was slot 31 after ordinary
+turn 4. The queue had drained to empty and then reached 384 events.
+A writer notice took priority. Its turn removed 416 events as new
+ones arrived. The [reader](COMMAND_REFERENCE.md#inspect-analysis-waits)
+counted this as an eligible entry served by a notice. It rejected a
+copy with the entry decision cleared. The older slot 5 described
+above also served a writer notice and retained its original v3
+classification. The no-notice controls establish the behavior change.
+The paired runs cannot isolate its timing effect or establish the
+long-run limits.
+
+We also exercised the timer, signal, handoff, pressure, midpoint and
+cycle modes. The two command-line readers rejected 33 altered inputs
+and accepted all eight restored originals across both ledger versions.
+The command self-test passed 3,111 checks. The public-content suite
+passed 149 tests, including checks for the new private fields in
+isolation. The Release build produced the same warning counts by code
+as the previous build, including C4744 for the hunt index.
+
 ## Producer progress on 2026-12-17
 
 The mixed workload missed a limit in 2 of 16 ordinary runs and
