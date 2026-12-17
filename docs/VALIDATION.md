@@ -14025,6 +14025,70 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Fill timing on one build on 2026-12-17
+
+The live worker retains immediate service. In the [single-build
+comparison](BENCHMARK_CORPUS.md#compare-fill-timing-on-one-build),
+the alternative held a newly observed fill in only two of 190 idle
+intervals. Neither was the final interval. Both policies exceeded
+registered limits. This series cannot establish a benefit at shutdown.
+
+We ran one x64 Release executable on one Windows host with owned
+files and synthetic inputs. No driver was loaded. The plan fixed
+the executable, both commands, six limits and 16 alternating pairs
+before capture. All 32 recordings replayed. Each side accounted for
+33,104 diagnostic removals and 16,384 mixed pages. Independent replay
+of the raw clocks matched the six measures and both execution orders.
+
+| Measure | Limit | Immediate maximum | Midpoint maximum | Runs over limit, immediate / midpoint |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1,000 ms | 1,117.701 ms | 809.000 ms | 1 / 0 |
+| Page to first image read | 2,000 ms | 1,785.882 ms | 1,604.221 ms | 0 / 0 |
+| One writer wait | 250 ms | 198.509 ms | 365.267 ms | 0 / 2 |
+| Total writer wait per run | 250 ms | 401.012 ms | 606.402 ms | 3 / 2 |
+| Removals at shutdown | 256 | 274 | 333 | 1 / 2 |
+| Page read start to file close | 2,000 ms | 2,822.940 ms | 4,322.373 ms | 3 / 1 |
+
+At least one limit was exceeded in 7 of 16 immediate runs and 4 of
+16 midpoint runs. The 588 late pages under immediate service came
+from three runs. The 732 late pages under midpoint service all came
+from run 22. Total writer waiting rose from 2,056.237 to 2,741.160 ms
+and shutdown removals from 1,619 to 2,113. With immediate service
+first, the midpoint run had less cumulative waiting in one of eight
+pairs. With midpoint first, it had less in five of eight. Shutdown
+removals were lower in two and four pairs respectively.
+
+### When the midpoint affected service
+
+Immediate service used a fresh fill in 14 of 182 windows, three times
+before the midpoint. Midpoint service used a fresh fill in 12 of 190.
+In runs 3 and 14 the worker began a shorter notice wait 63 ms into
+the interval. Both waits timed out, lasting 63.084 and 96.800 ms.
+The local turns started 125 and 172 ms into the interval. The [policy
+tick](ARCHITECTURE.md#timing-a-fresh-fill-in-the-owned-workload)
+sets the earliest local start. It cannot guarantee timely scheduling.
+
+None of the three excessive shutdown drains followed a midpoint hold
+in the final interval. Times below are relative to the steady deadline
+of the last wait request.
+
+- In immediate run 1, the fill was posted 11.283 ms after the deadline.
+  The worker observed it 29.800 ms after the deadline.
+- In midpoint run 27, the fill was posted 3.447 ms before the deadline.
+  The worker observed it 12.527 ms after the deadline. Both runs
+  returned too late for an extra turn.
+- In midpoint run 30, the worker entered with 265 events. After a
+  stale writer check the local retry removed 42 events before its
+  budget ran out. The terminal selection saw 251. The queue crossed
+  256 again 165.304 ms before the deadline and ended with 333.
+
+The core controls covered stop, file and writer interruption of an
+armed wait, recovery from a stale claim and immediate service for work
+already present at entry. The paired controller rejected a recording
+from the wrong side even after its digest was recomputed. The original
+two-build procedure also replayed all four runs of a separate control.
+Both builds exceeded limits in that control. Gate 4 remains open.
+
 ## Shutdown limits and overlapping page waits on 2026-12-17
 
 We replayed [two 16-pair series](#watch-list-snapshots-during-recording-on-2026-12-17)

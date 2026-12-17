@@ -1079,7 +1079,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         summary["late_queue"] = late_queue_summary([s["late_queue"] for s in observed])
         arms[side] = summary
     slots.sort(key=lambda s: s["slot"])
-    return dict(schema="kn.page_backlog.v1", plan_sha256=plan_sha, snapshot_sha256=snapshot_sha,
+    timing = dict(fill_not_before_ms=report["fill_not_before_ms"]) if "fill_not_before_ms" in report else {}
+    return dict(**timing, schema="kn.page_backlog.v1", plan_sha256=plan_sha, snapshot_sha256=snapshot_sha,
                 reader_sha256=C["sha"](Path(__file__).read_bytes()), pressure_builds=plan["pressure_builds"],
                 idle_load_limits=plan["idle_load_limits"], complete=report["complete"], verdict=report["verdict"],
                 page_backlog_arms=arms,

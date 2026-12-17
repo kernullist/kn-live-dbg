@@ -104,8 +104,9 @@ class Campaign(unittest.TestCase):
         if result.stdout:
             return json.loads(result.stdout)
 
-    def register(self, limits=LIMITS, pairs=2):
-        self.digest = M["create"](self.root, self.paths, pairs, limits)
+    def register(self, limits=LIMITS, pairs=2, midpoint=False):
+        paths = dict.fromkeys(self.paths, self.paths["baseline"]) if midpoint else self.paths
+        self.digest = M["create"](self.root, paths, pairs, limits, midpoint)
         self.plan = M["validate_plan"](C["document"](self.root / C["PLAN"], self.digest))
         self.args = ["--plan-sha256", self.digest]
 
@@ -135,11 +136,41 @@ class Campaign(unittest.TestCase):
         path.write_bytes(C["encoded"](self.plan))
         self.call("snapshot", "--plan-sha256", C["sha"](path.read_bytes()), code=1)
 
+    def test_midpoint_is_one_binary_with_fixed_commands(self):
+        with self.assertRaises(ValueError):
+            M["create"](self.root, self.paths, 2, LIMITS, midpoint=True)
+        self.register(midpoint=True)
+        commands = self.plan["command"]
+        self.assertEqual(commands, dict(baseline=["--self-test", "idle-load", "pressure"],
+                                        candidate=["--self-test", "idle-load", "pressure-midpoint"]))
+        for change in (dict(command=dict(commands, candidate=commands["baseline"])),
+                       dict(command=dict(commands, baseline=commands["candidate"])),
+                       dict(command=dict(commands, candidate=commands["candidate"] + ["extra"])),
+                       dict(schema="kn.paired_idle_plan.v1"), dict(command=commands["baseline"]),
+                       dict(pressure_builds=M["builds"](self.paths))):
+            with self.assertRaises(ValueError):
+                M["validate_plan"](dict(self.plan, **change))
+        self.call("run", *self.args, *self.build_args, code=1)
+        calls = []
+
+        def capture(dest, exe, digest, *, midpoint):
+            calls.append((exe, digest, midpoint))
+            return "failed", None
+
+        path = self.paths["baseline"]
+        with patch.dict(C, capture=capture):
+            self.assertEqual(M["acquire"](self.root, self.plan, self.digest, dict.fromkeys(self.paths, path)), 0)
+        self.assertEqual(calls, [(path, C["binary"](path), flag) for flag in (False, True, True, False)])
+        out = self.call("evaluate", *self.freeze(), code=2)
+        self.assertEqual(out["fill_not_before_ms"], dict(baseline=0, candidate=100))
+        self.assertEqual(out["verdict"], "inconclusive")
+
     def test_failures_do_not_shift_or_repeat_attempts(self):
         self.register()
         calls = []
 
-        def capture(dest, exe, digest):
+        def capture(dest, exe, digest, *, midpoint):
+            self.assertFalse(midpoint)
             calls.append((dest.name, exe.stem, digest))
             return ("timed_out" if len(calls) == 2 else "failed"), None
 
@@ -166,7 +197,7 @@ class Campaign(unittest.TestCase):
     def test_interrupt_freezes_missing_slots_and_no_overwrite(self):
         self.register()
 
-        def interrupted(*args):
+        def interrupted(*args, **kwargs):
             raise KeyboardInterrupt
 
         with patch.dict(C, capture=interrupted):
@@ -211,7 +242,9 @@ class Campaign(unittest.TestCase):
                 break
         else:
             self.fail("expected a waiting page on each side")
-        self.register({k: 2069 if k == "shutdown_pops" else 300_000_000 for k in LIMITS}, pairs=count // 2)
+        midpoint = plan["schema"] == "kn.paired_idle_plan.v2"
+        self.register({k: 2069 if k == "shutdown_pops" else 300_000_000 for k in LIMITS},
+                      pairs=count // 2, midpoint=midpoint)
         for slot in range(1, count + 1):
             raw = C["read_bytes"](C["raw_path"](source, slot), C["MAX_BYTES"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(), rows[slot - 1]["receipt_sha256"])
@@ -219,6 +252,7 @@ class Campaign(unittest.TestCase):
         opts = self.freeze()
         passing = self.call("evaluate", *opts)
         self.assertTrue(passing["complete"])
+        self.assertEqual("fill_not_before_ms" in passing, midpoint)
         self.assertEqual(passing["verdict"], "within_limits")
         self.assertEqual(passing["overall"]["pairs"], count // 2)
         for arm in passing["pressure_arms"].values():
@@ -237,7 +271,8 @@ class Campaign(unittest.TestCase):
         self.call("evaluate", *opts, code=1)
         result = self.call("evaluate", *opts[:-1], C["sha"](path.read_bytes()), code=2)
         self.assertEqual([r["outcome"] for r in result["idle_load_results"]],
-                         ["observed", "duplicate", "invalid", "digest_mismatch"] + ["observed"] * (count - 4))
+                         ["observed", "invalid" if midpoint else "duplicate", "invalid", "digest_mismatch"]
+                         + ["observed"] * (count - 4))
         self.assertEqual(result["verdict"], "inconclusive")
         self.assertEqual(result["overall"]["pairs"], count // 2 - 2)
 

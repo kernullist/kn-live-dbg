@@ -1194,6 +1194,38 @@ authenticate the machine or establish when a local plan was created.
 See [how wait time is partitioned](ARCHITECTURE.md#paired-pressure-accounting)
 and the [paired results](VALIDATION.md#paired-pressure-on-2026-12-17).
 
+### Compare fill timing on one build
+
+To compare [immediate and midpoint service](ARCHITECTURE.md#timing-a-fresh-fill-in-the-owned-workload),
+use one current main executable. Set `$candidate` to its path and
+`$private` to a private parent directory. Use the same `$tool` and
+six `$limits` as [above](#compare-two-idle-load-builds). Register
+the comparison before starting any run in the series.
+
+```powershell
+$dir = Join-Path $private 'fill-timing'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --midpoint --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+Continue with the same `run`, `snapshot` and `evaluate` commands.
+Only `create` takes `--midpoint`. The v2 plan requires identical
+binary digests and fixes the order to ABBA. The controller runs
+`idle-load pressure` for A and `idle-load pressure-midpoint` for B.
+The v1 build comparison still requires distinct binaries and uses
+`pressure` for both. Keep the registered controller and replay files
+with each series.
+
+Both reports identify the timing comparison with `fill_not_before_ms`
+set to 0 for the baseline and 100 for the candidate. All times in that
+field are offsets from the start of an idle interval. Count a held fill
+only when the recording contains a `notice` request ending at the
+midpoint. A late crossing or a pending file can leave the number of
+such requests at zero. Keep those runs in the comparison. See the
+[measured results](VALIDATION.md#fill-timing-on-one-build-on-2026-12-17).
+
 ## Explain a page backlog
 
 Use [the backlog reader](../tools/analyze-page-backlog.py) with a

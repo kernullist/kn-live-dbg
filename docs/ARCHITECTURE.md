@@ -8551,6 +8551,30 @@ records each entry position and the insertion, post and observation
 times for crossings the consumer saw. Replay checks the FIFO position
 and producer interval before attributing the turn.
 
+#### Timing a fresh fill in the owned workload
+
+The live worker and `idle-load pressure` take the first free opportunity.
+The [midpoint experiment](BENCHMARK_CORPUS.md#compare-fill-timing-on-one-build)
+changes only a fresh crossing in the owned workload. An idle worker that
+has observed the crossing waits for a file or writer notice until 100 ms
+from the internal start of the 200 ms interval. A crossing first observed
+at or after that tick adds no delay. A backlog present at entry keeps
+the normal retry policy.
+
+The worker disarms the observed crossing while it waits. Stop still
+wins. A writer can interrupt immediately. File readiness still uses
+the original sweep time. After a stale claim the worker reuses the
+same midpoint. A current claim consumes the single turn, even when
+the worker has already observed a fill. The absolute end and the
+25 ms diagnostic allowance stay fixed. A late wake can still lose
+the opportunity.
+
+The recording marks the mixed trial with `fill_not_before_ms` set to
+the string `100`. A shortened `notice` wait needs a matching crossing
+observed by the decision time. Its first post can only be a file
+or a writer. Replay checks both clocks and rejects an early local
+fill turn. A turn started by a notice can precede the midpoint.
+
 ### Image preparation and delivery
 
 #### Preparation worker notifications

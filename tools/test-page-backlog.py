@@ -880,6 +880,7 @@ class Campaign(unittest.TestCase):
             saved = C["snapshot"](root, plan, pin)
             expected = len(waiting) == 2
             result = self.call(root, pin, saved, "--page", "1024", code=0 if expected else 2)
+            self.assertEqual("fill_not_before_ms" in result, plan["schema"] == "kn.paired_idle_plan.v2")
             self.assertEqual(result["complete"], expected)
             self.assertEqual(result["verdict"], "within_limits" if expected else "inconclusive")
             for arm in result["page_backlog_arms"].values():

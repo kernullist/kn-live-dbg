@@ -1,4 +1,4 @@
-"""Compare two trusted builds on a registered, alternating idle-load pressure workload."""
+"""Compare builds or fill timing on a registered, alternating idle-load pressure workload."""
 import argparse
 import json
 from pathlib import Path
@@ -12,6 +12,9 @@ HERE = Path(__file__).resolve().parent
 C = runpy.run_path(str(HERE / "idle_load_campaign.py"))
 check, fields, uint, sha = (C[k] for k in ("check", "fields", "uint", "sha"))
 SIDES = ("baseline", "candidate")
+BUILD_PLAN = "kn.paired_idle_plan.v1"
+TIMING_PLAN = "kn.paired_idle_plan.v2"
+TIMING_COMMANDS = dict(baseline=C["COMMAND"], candidate=[*C["COMMAND"][:-1], "pressure-midpoint"])
 METRICS = (*C["METRICS"], "run_wait_us", "read_to_close_us")
 REPLAY_FILES = (
     "analyze-analysis-load.py", "analyze-analysis-idle.py", "analyze-consumer-gaps.py",
@@ -34,14 +37,17 @@ def validate_plan(plan):
     fields(plan, "schema campaign_id pressure_builds controller command receipt_schema timeout_seconds "
                  "pair_order attempts idle_load_limits", "paired pressure plan")
     attempts = uint(plan["attempts"], C["MAX_ATTEMPTS"])
-    check(plan["schema"] == "kn.paired_idle_plan.v1" and plan["receipt_schema"] == "kn.idle_load_test.v11"
-          and plan["command"] == C["COMMAND"] and uint(plan["timeout_seconds"]) == C["TIMEOUT"]
+    timing = plan["schema"] == TIMING_PLAN
+    check((timing or plan["schema"] == BUILD_PLAN) and plan["receipt_schema"] == "kn.idle_load_test.v11"
+          and plan["command"] == (TIMING_COMMANDS if timing else C["COMMAND"])
+          and uint(plan["timeout_seconds"]) == C["TIMEOUT"]
           and plan["pair_order"] == "ABBA" and attempts >= 4 and attempts % 4 == 0,
           "expected balanced pairs of pressure runs")
     check(re.fullmatch("[0-9a-f]{32}", plan["campaign_id"]), "invalid campaign identity")
     pins = plan["pressure_builds"]
     fields(pins, "baseline candidate", "pressure builds")
-    check(C["pin"](pins["baseline"]) != C["pin"](pins["candidate"]), "expected distinct builds")
+    same = C["pin"](pins["baseline"]) == C["pin"](pins["candidate"])
+    check(same == timing, "fill timing requires one build, build comparison requires two")
     check(plan["controller"] == controller(), "controller or replay files changed")
     limits = plan["idle_load_limits"]
     fields(limits, " ".join(METRICS), "pressure limits")
@@ -50,9 +56,10 @@ def validate_plan(plan):
     return plan
 
 
-def create(root, paths, pairs, limits):
-    plan = validate_plan(dict(schema="kn.paired_idle_plan.v1", campaign_id=uuid.uuid4().hex,
-                              pressure_builds=builds(paths), controller=controller(), command=C["COMMAND"],
+def create(root, paths, pairs, limits, midpoint=False):
+    plan = validate_plan(dict(schema=TIMING_PLAN if midpoint else BUILD_PLAN, campaign_id=uuid.uuid4().hex,
+                              pressure_builds=builds(paths), controller=controller(),
+                              command=TIMING_COMMANDS if midpoint else C["COMMAND"],
                               receipt_schema="kn.idle_load_test.v11", timeout_seconds=C["TIMEOUT"],
                               pair_order="ABBA", attempts=2 * uint(pairs), idle_load_limits=limits))
     root.mkdir()
@@ -73,7 +80,8 @@ def acquire(root, plan, digest, paths):
     recorded = 0
     for slot in range(1, plan["attempts"] + 1):
         side = side_at(slot)
-        outcome, raw_pin = C["capture"](C["raw_path"](root, slot), paths[side], pins[side])
+        midpoint = plan["schema"] == TIMING_PLAN and side == "candidate"
+        outcome, raw_pin = C["capture"](C["raw_path"](root, slot), paths[side], pins[side], midpoint=midpoint)
         C["publish"](C["outcome_path"](root, slot), dict(schema="kn.idle_load_attempt.v1", plan_sha256=digest,
                                                         slot=slot, outcome=outcome, receipt_sha256=raw_pin))
         recorded += outcome == "recorded"
@@ -115,9 +123,10 @@ def wait_parts(pages, removals, episodes):
     return totals
 
 
-def replay(load, raw, plan):
+def replay(load, raw, plan, side):
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=load["GAP"]["LOAD"]["unique_object"])
-    check(data["schema"] == plan["receipt_schema"] and data["mode"] == "pressure", "wrong recording")
+    mode = TIMING_COMMANDS[side][-1] if plan["schema"] == TIMING_PLAN else "pressure"
+    check(data["schema"] == plan["receipt_schema"] and data["mode"] == mode, "wrong recording")
     report = load["analyze"](data)
     trial = data["runs"][1]
     values, _ = C["measurements"](load, trial, report)
@@ -208,7 +217,7 @@ def evaluate(root, plan, attempts):
             row["outcome"] = "digest_mismatch"
             continue
         try:
-            identity, values, totals = replay(load, raw, plan)
+            identity, values, totals = replay(load, raw, plan, row["side"])
         except (AssertionError, IndexError, KeyError, TypeError, ValueError, AttributeError, ArithmeticError,
                 RecursionError, StopIteration):
             row["outcome"] = "invalid"
@@ -223,7 +232,10 @@ def evaluate(root, plan, attempts):
         row.update(outcome="observed", pressure_totals=totals, idle_measurements=values,
                    max_writer_wait_us=max(values["writer_wait_us"], default=None),
                    max_read_to_close_us=max(values["read_to_close_us"]))
-    return aggregate(rows, plan["idle_load_limits"])
+    report = aggregate(rows, plan["idle_load_limits"])
+    if plan["schema"] == TIMING_PLAN:
+        report["fill_not_before_ms"] = dict(baseline=0, candidate=100)
+    return report
 
 
 def main():
@@ -239,6 +251,7 @@ def main():
             for side in SIDES:
                 cmd.add_argument("--" + side, type=Path, required=True, help="trusted local KnLiveDbg executable")
         if name == "create":
+            cmd.add_argument("--midpoint", action="store_true", help="compare fresh fill timing on one build")
             cmd.add_argument("--pairs", type=int, required=True, help="even count from 2 through 16")
             for key in METRICS:
                 cmd.add_argument("--max-" + key.replace("_", "-"), type=int, required=True)
@@ -254,7 +267,7 @@ def main():
     if opt.action in ("create", "run"):
         paths = {k: getattr(opt, k) for k in SIDES}
     if opt.action == "create":
-        digest = create(root, paths, opt.pairs, {k: getattr(opt, "max_" + k) for k in METRICS})
+        digest = create(root, paths, opt.pairs, {k: getattr(opt, "max_" + k) for k in METRICS}, opt.midpoint)
         print(json.dumps(dict(plan_sha256=digest)))
         return 0
     digest = opt.plan_sha256

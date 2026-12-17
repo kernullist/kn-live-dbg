@@ -104,7 +104,7 @@ def outcome_path(directory, slot):
     return directory / f"slot-{slot:02d}.kncampaign"
 
 
-def capture(path, exe, expected):
+def capture(path, exe, expected, *, midpoint=False):
     # The caller supplies a trusted, private executable. Never take a path
     # or command line from a receipt or a saved plan.
     try:
@@ -112,7 +112,8 @@ def capture(path, exe, expected):
         if binary(exe) != expected:
             return "binary_mismatch", None
         with path.open("xb") as target:
-            result = subprocess.run([str(exe), *COMMAND], stdin=subprocess.DEVNULL, stdout=target,
+            command = [*COMMAND[:-1], "pressure-midpoint"] if midpoint else COMMAND
+            result = subprocess.run([str(exe), *command], stdin=subprocess.DEVNULL, stdout=target,
                                     stderr=subprocess.DEVNULL, timeout=TIMEOUT, check=False)
         if binary(exe) != expected:
             return "binary_mismatch", None

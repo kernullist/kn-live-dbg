@@ -3598,7 +3598,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!list.empty()) { list += L","; } list += row; };
     const auto require = [](bool ok, const char* stage)
     { if (!ok) { throw std::runtime_error(stage); } };
-    const bool pressure = imageMode == L"pressure";
+    const bool midpoint = imageMode == L"pressure-midpoint";
+    const bool pressure = midpoint || imageMode == L"pressure";
     const bool handoff = pressure || imageMode == L"handoff";
     const bool idleLoad = handoff || imageMode == L"timer" || imageMode == L"signal";
     const bool preparationLoad = idleLoad || imageMode == L"blocking" || imageMode == L"overlap";
@@ -4007,7 +4008,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         require(!step(end, interval.StartMs + 50), "idle-turn-after-finish");
                         return true;
                     }, &interval.Trace, retry, pressure && beforeIdle.Depth < KernelMonitor::DiagnosticRetryDepth ?
-                        std::optional<uint64_t>(beforeIdle.Pops) : std::nullopt);
+                        std::optional<uint64_t>(beforeIdle.Pops) : std::nullopt,
+                        midpoint ? KmonAnalysisIdle::FillTiming::Midpoint : KmonAnalysisIdle::FillTiming::Immediate);
                     interval.ReturnMs = GetTickCount64();
                     interval.ReturnUs = ObservationPublicationNowUs();
                     require(!interval.Trace.Overflow, "all-wait-requests-retained");
@@ -4139,6 +4141,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 {
                     std::wstring windows;
                     for (const auto& interval : waits) { append(windows, interval.Json(point(interval.Entry))); }
+                    if (midpoint) { studyJson += L",\"fill_not_before_ms\":\"100\""; }
                     studyJson += L",\"wait_handoff_schema\":\"kn.wait_handoff.v1\",\"idle_windows\":[" + windows + L"]";
                 }
             }

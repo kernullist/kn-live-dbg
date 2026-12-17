@@ -171,7 +171,7 @@ def stream(trial):
 
 PREP = runpy.run_path(str(Path(__file__).with_name("test-image-reference-preparation.py")))
 LOAD_MODES = ("blocking", "overlap")
-IDLE_MODES = ("timer", "signal", "handoff", "pressure")
+IDLE_MODES = ("timer", "signal", "handoff", "pressure", "pressure-midpoint")
 TRACE_KEYS = ("queued_us", "started_us", "finished_us", "ready_us", "taken_us")
 COSTS = ("queue_us", "worker_us", "publish_us", "ready_to_take_us")
 
@@ -757,6 +757,12 @@ def notice_parts(request, start, end):
                 timeout_wait_us=0 if ready else clip(wake) - start, notice_relock_us=end - clip(wake))
 
 
+def holding_fill(trial, window, request):
+    """Only a previously observed crossing can shorten a notice wait."""
+    return (trial.get("fill_not_before_ms") == "100" and request["reason"] == "notice"
+            and u(request["until_ms"]) == u(window["window_tick_ms"]) + 100)
+
+
 def notice_handoffs(oracle, trial, mode):
     """Reconcile the first eligible post with the queue and the subsequent predicate."""
     check = oracle.check
@@ -804,7 +810,9 @@ def notice_handoffs(oracle, trial, mode):
                     check(fill is not None and at == u(fill["posted_us"]), "same fill as the queue crossing")
                 else:
                     check(any(a <= at <= notify <= b for a, b in files), "file post while the result is available")
-                if reason == "notice" and fill is not None:
+                if holding_fill(trial, window, request):
+                    check(kind != "fill", "an observed crossing cannot post again")
+                elif reason == "notice" and fill is not None:
                     check(notify <= u(fill["posted_us"]) or kind == "fill", "an earlier fill wins publication")
             # A known pressure post cannot be skipped. Allow ties with the
             # entry or return sample, which cannot establish lock order.
@@ -886,8 +894,13 @@ def wait_breakdown(oracle, trial, mode, polls):
                 # adding a claim. Distinguish that wait from the tail.
                 post = False
                 check(back <= u(w["backlog_turn_ms"]), "wait returns before the fill turn starts")
+            held = holding_fill(trial, w, request)
+            if held:
+                check(mode == "pressure" and w["queue_fill"] is not None and
+                      u(w["queue_fill"]["seen_us"]) <= decision and wake != "fill",
+                      "only a fresh observed fill can start the midpoint wait")
             check(reason in ("notice", "due", "end") and (reason == "end") == post and
-                  (until == due and mode != "timer" if reason == "due" else until == end) and
+                  (until == due and mode != "timer" if reason == "due" else held or until == end) and
                   (not pending or reason == "due") and (post or not before or not w["checks"][before - 1]["current"]),
                   "wait for a notice, a pending due time, or the remainder")
             if extra:
@@ -1178,11 +1191,14 @@ def queue_refill(oracle, trial, mode, polls):
         inserted, posted, seen = (u(fill[k]) for k in ("inserted_us", "posted_us", "seen_us"))
         check(u(entry["at_us"]) <= inserted <= posted <= seen <= limit and u(window["start_us"]) <= seen and
               len(wakes) <= 1, "fill publication and first observation before service or expiry")
+        if local and "fill_not_before_ms" in trial:
+            check(u(window["backlog_turn_ms"]) >= u(window["window_tick_ms"]) + 100,
+                  "the local fill turn cannot precede the midpoint")
         for request in waits:
             decided = u(request["decided_us"])
             entered, returned = u(request["entry_us"]), u(request["return_us"])
             check(seen <= decided or returned <= seen, "a wait cannot contain a consumer decision")
-            if request["reason"] == "notice":
+            if request["reason"] == "notice" and not holding_fill(trial, window, request):
                 check(entered <= posted and (request["wake"] not in ("timeout", "expired") or returned <= posted),
                       "never wait past an already posted fill")
             if request["wake"] == "fill":
@@ -1733,7 +1749,8 @@ def last_record_dispatch(oracle, trial):
 
 def analyze(data):
     oracle = SCHED["Oracle"]()
-    mode = data["mode"]
+    midpoint = data["mode"] == "pressure-midpoint"
+    mode = "pressure" if midpoint else data["mode"]
     application = data["schema"] == "kn.idle_load_test.v11"
     timed = application or data["schema"] == "kn.idle_load_test.v10"
     published = timed or data["schema"] == "kn.idle_load_test.v9"
@@ -1755,6 +1772,12 @@ def analyze(data):
         extra = {"analysis_report", "analysis_turns", "peer_ingested", "peer_dropped"}
         keys = {"preparation_waves", "metadata_preparation", "content_preparation"}
         windows = {"idle_report", "idle_windows"}
+        if midpoint and run["name"] == "mixed":
+            oracle.check(application and run.get("fill_not_before_ms") == "100" and
+                         "wait_handoff_schema" in run and "diagnostic_admissions" in run and
+                         "diagnostic_idle_budget" not in run, "fixed midpoint pressure workload")
+        elif "fill_not_before_ms" in run:
+            raise ValueError("fill timing outside a midpoint pressure trial")
         if "wait_handoff_schema" in run and not (application and run["name"] == "mixed" and
                                                  run["wait_handoff_schema"] == "kn.wait_handoff.v1"):
             raise ValueError("wait handoffs outside a mixed v11 idle trial")
@@ -1838,7 +1861,9 @@ def analyze(data):
         extra["shutdown_timing"] = shutdown_timing(oracle, trial, result["shutdown_pops"], tracked and mode == "pressure")
     if application and mode == "pressure":
         extra["shutdown_origin"] = shutdown_origin(oracle, trial, result["shutdown_pops"])
-    return dict(schema=schema, mode=mode, checks=oracle.checks + prior["checks"], **extra,
+    if midpoint:
+        extra["fill_not_before_ms"] = 100
+    return dict(schema=schema, mode=data["mode"], checks=oracle.checks + prior["checks"], **extra,
                 events_popped=mixed["events_popped"], diagnostic_drops=mixed["diagnostic_drops"],
                 writer_wait=mixed["wait_decomposition"]["wait_to_resume"],
                 wait_outside=mixed["wait_decomposition"]["outside_drain"],

@@ -2287,6 +2287,13 @@ hashes to check the whole series. The [counting rules](ARCHITECTURE.md#registere
 cover results missing from the individual recordings and runs without
 a writer wait. To measure cumulative waits and page read-to-close times
 across two builds, use a separate [paired pressure plan](BENCHMARK_CORPUS.md#compare-two-idle-load-builds).
+To compare the timing of a fresh queue crossing with the same executable,
+use the [single-build procedure](BENCHMARK_CORPUS.md#compare-fill-timing-on-one-build).
+The owned control uses `--self-test idle-load pressure`. The alternative
+uses `--self-test idle-load pressure-midpoint`. To inspect one alternative
+run, use `python tools/analyze-analysis-load.py --exe .\x64\Release\KnLiveDbg.exe --mode pressure-midpoint --writer-waits`.
+The live worker keeps its existing policy.
+
 Use [page backlog replay](BENCHMARK_CORPUS.md#explain-a-page-backlog)
 to see which earlier jobs occupied the writer before dispatch. For an
 observed slot, inspect the extra turns and stop-only waits in
