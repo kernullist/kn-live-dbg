@@ -1218,10 +1218,14 @@ class Campaign(unittest.TestCase):
             expect_complete = len(waiting) == 2
             result = self.call(root, pin, saved, "--page", "1024", code=0 if expect_complete else 2)
             self.assertEqual("fill_not_before_ms" in result, plan["schema"] == "kn.paired_idle_plan.v2")
-            cycles = plan["schema"] == "kn.paired_idle_plan.v3"
+            states = plan["schema"] == "kn.paired_idle_plan.v4"
+            cycles = states or plan["schema"] == "kn.paired_idle_plan.v3"
             self.assertEqual("consumer_sampling_ms" in result, cycles)
+            self.assertEqual("consumer_state_sampling_ms" in result, states)
             for row in result["page_backlog_slots"]:
-                self.assertEqual("consumer_cycle_observations" in row, cycles and row["side"] == "candidate")
+                self.assertEqual("consumer_cycle_observations" in row, states or cycles and row["side"] == "candidate")
+                self.assertEqual("state_queries" in row.get("consumer_cycle_observations", {}),
+                                 states and row["side"] == "candidate")
             self.assertEqual(result["complete"], expect_complete)
             self.assertEqual(result["verdict"], "within_limits" if expect_complete else "inconclusive")
             for arm in result["page_backlog_arms"].values():
@@ -1535,10 +1539,9 @@ class Campaign(unittest.TestCase):
                 self.assertTrue(changed_slot)
                 return changed_slot, C["snapshot"](other, plan, pin)
 
-            # The first and fourth slots are ordinary pressure controls.
-            # Keep an eligible recording without admission clocks observed
-            # while excluding it from the timed population.
-            if all(result["page_backlog_slots"][i]["diagnostic_residence"] for i in (0, 3)):
+            # Only ordinary pressure controls allow legacy recordings without
+            # admission clocks. Keep those observed but outside timed totals.
+            if not states and all(result["page_backlog_slots"][i]["diagnostic_residence"] for i in (0, 3)):
                 with tempfile.TemporaryDirectory(prefix="kn-backlog-") as second:
                     other = Path(second)
                     changed_slot, other_pin = copy_with_change(other, lambda t: t.pop("diagnostic_admissions", None))
@@ -1603,6 +1606,9 @@ class Campaign(unittest.TestCase):
                 reject_copy(wrong_fill)
             if cycles:
                 reject_copy(wrong_profile)
+            if states:
+                reject_copy(lambda t: t.pop("diagnostic_admissions", None))
+                reject_copy(lambda t: t.pop("consumer_state_profile", None))
 
             def wrong_ticket(trial):
                 record = trial["content_preparation"].get("worker_dispatch")

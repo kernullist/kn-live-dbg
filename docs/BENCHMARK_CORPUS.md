@@ -1277,6 +1277,34 @@ when the thread did not run. The [December comparison](VALIDATION.md#event-class
 changed both the evidence assignments and the instrumentation. It
 cannot isolate the cost of either change.
 
+### Compare cycle and state sampling
+
+Use the [two-build procedure](#compare-two-idle-load-builds) with one
+trusted current main executable, a fresh private directory and the same
+six limits. Replace the registration step with the following commands.
+
+```powershell
+$dir = Join-Path $private 'consumer-states'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --states --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+Use `run`, `snapshot` and `evaluate` as before. The v4 plan fixes A to
+`pressure-cycles` and B to `pressure-state` with identical binary hashes.
+Only `create` takes `--states`. Select one of `--cycles`, `--states` and
+`--midpoint` per comparison. Keep the pinned reader set with the plan.
+
+Both sides have a 5 ms observer wait in `consumer_sampling_ms`. Only B
+adds the state query in `consumer_state_sampling_ms`. In each observed
+B slot, inspect `consumer_cycle_observations` in the paired or
+[backlog report](#explain-a-page-backlog). Compare the distribution of
+state query durations and the gap between cycle queries with the
+number of late wakes covered. The [state observations](ARCHITECTURE.md#consumer-state-samples-during-a-late-wake)
+do not change the six limits or the verdict. Keep all recordings and
+reports private. See the [16-pair results](VALIDATION.md#consumer-state-observations-on-2026-12-17).
+
 ### Compare the cost of cycle sampling
 
 Use the [two-build procedure](#compare-two-idle-load-builds) with
@@ -1292,7 +1320,7 @@ $plan = ($registration | ConvertFrom-Json).plan_sha256
 ```
 
 Continue with `run`, `snapshot` and `evaluate` using the same inputs.
-Only `create` accepts `--cycles`. Use it separately from `--midpoint`.
+Only `create` accepts `--cycles`. Use it separately from `--midpoint` and `--states`.
 The v3 plan fixes both executable digests to the same value. The
 ABBA sequence alternates the order of `pressure` and `pressure-cycles`.
 Both use immediate service and the same scheduling limits.

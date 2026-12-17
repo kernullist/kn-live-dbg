@@ -171,7 +171,7 @@ def stream(trial):
 
 PREP = runpy.run_path(str(Path(__file__).with_name("test-image-reference-preparation.py")))
 LOAD_MODES = ("blocking", "overlap")
-IDLE_MODES = ("timer", "signal", "handoff", "pressure", "pressure-midpoint", "pressure-cycles")
+IDLE_MODES = ("timer", "signal", "handoff", "pressure", "pressure-midpoint", "pressure-cycles", "pressure-state")
 TRACE_KEYS = ("queued_us", "started_us", "finished_us", "ready_us", "taken_us")
 COSTS = ("queue_us", "worker_us", "publish_us", "ready_to_take_us")
 
@@ -1821,12 +1821,69 @@ def cycle_interval(rows, starts, low, high):
                 unchanged_pairs=same, failed_pairs=failed, cycle_increases=changes)
 
 
+STATE_NAMES = {1: "ready", 2: "running", 3: "standby", 5: "waiting", None: "failed"}
+
+
+def state_counts(values):
+    counts = dict.fromkeys((*STATE_NAMES.values(), "other"), 0)
+    for value in values:
+        counts[STATE_NAMES.get(value, "other")] += 1
+    return counts
+
+
+def state_readings(oracle, profile, cycles, close):
+    """Each snapshot follows one cycle query. The observer then waits 5 ms."""
+    check = oracle.check
+    check(isinstance(profile, dict) and set(profile) == {"schema", "state_readings"} and
+          profile["schema"] == "kn.consumer_states.v1" and isinstance(profile["state_readings"], list) and
+          len(profile["state_readings"]) == len(cycles), "one state attempt per cycle attempt")
+    rows = []
+    for i, row in enumerate(profile["state_readings"]):
+        check(isinstance(row, dict) and set(row) == {"start_us", "end_us", "win32_status", "scheduler_state"},
+              "state reading fields")
+        start, end, code = (u(row[k]) for k in ("start_us", "end_us", "win32_status"))
+        right = cycles[i + 1][0] - 5000 if i + 1 < len(cycles) else close
+        check(cycles[i][1] <= start <= end <= right, "state query outside observation interval")
+        # Allocation, invalid record, query failure, insufficient storage,
+        # unavailable provider and missing thread. A failed query has no state.
+        check(code in (0, 8, 13, 31, 122, 127, 1168) and (row["scheduler_state"] is None) == bool(code),
+              "state query status or missing value")
+        value = None if code else u(row["scheduler_state"])
+        check(value is None or value < 2**32, "state value exceeds the native field")
+        rows.append((start, end, value))
+    return rows
+
+
+def state_interval(rows, starts, low, high, notify):
+    """Keep whole query brackets strictly inside the interval. Do not interpolate."""
+    samples, boundary = [], []
+    # Only the immediately preceding query could straddle the left endpoint.
+    first = max(0, bisect_left(starts, low) - 1)
+    for i in range(first, bisect_right(starts, high)):
+        start, end, value = rows[i]
+        if end < low:
+            continue
+        if start <= low or end >= high:
+            boundary.append(i + 1)
+            continue
+        phase = ("unobserved" if notify is None else "before" if end < notify else
+                 "after" if start > notify else "overlap")
+        samples.append(dict(sample=i + 1, start_offset_us=start - low, end_offset_us=end - low,
+                            scheduler_state=value, relative_to_notify=phase))
+    return dict(state_counts=state_counts(r["scheduler_state"] for r in samples),
+                state_boundary_queries=boundary, interior_state_samples=samples)
+
+
 def consumer_cycles(oracle, trial, dispatch):
     profile = trial["consumer_cycle_profile"]
     start = next(u(op["begin_us"]) for op in trial["consumer_activities"] if op["task"] == "writer_start")
     finish = u(trial["shutdown_queue"]["after_drain"]["at_us"])
     rows = cycle_readings(oracle, profile, start, finish)
     starts = [r[0] for r in rows]
+    states = None
+    if "consumer_state_profile" in trial:
+        states = state_readings(oracle, trial["consumer_state_profile"], rows, u(profile["end_us"]))
+        state_starts = [r[0] for r in states]
     pages = (j for j in trial["jobs"] if j["schema"] == "kn.page_io.v1")
     writers = [(i, u(j["reporting"]["first_wait_us"]), u(j["reporting"]["consumer_wait"]["resumed_us"]))
                for i, j in enumerate(pages, 1) if j["reporting"]["consumer_wait"]]
@@ -1844,6 +1901,10 @@ def consumer_cycles(oracle, trial, dispatch):
                         for i, a, b in writers if max(a, due) < min(b, wake)]
             waits.append(dict(window=wi, request=ri, reason=call["reason"], writer_overlaps=overlaps,
                               **cycle_interval(rows, starts, due, wake)))
+            if states is not None:
+                hand = call.get("notice_handoff", {})
+                notify = u(hand["first_post"]["notify_us"]) if hand.get("observed_at_wake") else None
+                waits[-1]["state_observations"] = state_interval(states, state_starts, due, wake, notify)
     for wi, record, _ in last_extra_records(trial):
         pop = u(record["pop_number"])
         stages = record["record_cost"]["record_stage_ends_us"]
@@ -1852,17 +1913,26 @@ def consumer_cycles(oracle, trial, dispatch):
         records.append(dict(window=wi, pop_number=pop, switch_delta=switches.get(pop),
                             state_copy_to_filter=part, **whole))
     oracle.check(len(records) == dispatch["eligible_records"], "all last records even without switch readings")
-    return dict(open_win32=u(profile["open_win32"]), capacity_reached=profile["capacity_reached"],
-                samples=len(rows), failed_samples=sum(r[2] is None for r in rows),
-                query_us=dist(b - a for a, b, _ in rows),
-                between_queries_us=dist(b[0] - a[1] for a, b in zip(rows, rows[1:])),
-                late_wakes=waits, last_records=records)
+    result = dict(open_win32=u(profile["open_win32"]), capacity_reached=profile["capacity_reached"],
+                  samples=len(rows), failed_samples=sum(r[2] is None for r in rows),
+                  query_us=dist(b - a for a, b, _ in rows),
+                  between_queries_us=dist(b[0] - a[1] for a, b in zip(rows, rows[1:])),
+                  late_wakes=waits, last_records=records)
+    if states is not None:
+        groups = [w["state_observations"]["interior_state_samples"] for w in waits]
+        observed = sum(any(r["scheduler_state"] is not None for r in group) for group in groups)
+        result["state_queries"] = dict(
+            state_counts=state_counts(r[2] for r in states), query_us=dist(b - a for a, b, _ in states),
+            late_state_counts=state_counts(r["scheduler_state"] for group in groups for r in group),
+            late_wakes_with_state=observed, late_wakes_without_state=len(waits) - observed)
+    return result
 
 
 def analyze(data):
     oracle = SCHED["Oracle"]()
     midpoint = data["mode"] == "pressure-midpoint"
-    cycles = data["mode"] == "pressure-cycles"
+    states = data["mode"] == "pressure-state"
+    cycles = states or data["mode"] == "pressure-cycles"
     mode = "pressure" if midpoint or cycles else data["mode"]
     application = data["schema"] == "kn.idle_load_test.v11"
     timed = application or data["schema"] == "kn.idle_load_test.v10"
@@ -1885,6 +1955,10 @@ def analyze(data):
         extra = {"analysis_report", "analysis_turns", "peer_ingested", "peer_dropped"}
         keys = {"preparation_waves", "metadata_preparation", "content_preparation"}
         windows = {"idle_report", "idle_windows"}
+        if ("consumer_state_profile" in run) != (states and run["name"] == "mixed"):
+            raise ValueError("state readings required only in the sampled mixed workload")
+        if states and run["name"] == "mixed" and run["idle_report"]["schema"] != "kn.analysis_idle.v4":
+            raise ValueError("state observations require the ordinary return ledger")
         if cycles and run["name"] == "mixed":
             oracle.check(application and {"consumer_cycle_profile", "last_record_dispatch", "wait_handoff_schema",
                                           "diagnostic_admissions"} <= run.keys() and

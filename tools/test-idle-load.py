@@ -106,16 +106,75 @@ def cycle_controls(oracle):
     oracle.check(last["switch_delta"] is None and last["pop_number"] == 2 and last["observation"] == "increase"
                  and last["state_copy_to_filter"]["observation"] == "unchanged",
                  "the filter interval can differ from the surrounding record")
+    state_controls(oracle, trial)
+
+
+def state_controls(oracle, trial):
+    raw = [dict(start_us=str(i * 6000 + 110), end_us=str(i * 6000 + 160),
+                win32_status="31" if value is None else "0", scheduler_state=None if value is None else str(value))
+           for i, value in enumerate((2, 5, 1, None, 3, 0, 4294967295))]
+    profile = dict(schema="kn.consumer_states.v1", state_readings=raw)
+    trial["consumer_state_profile"] = profile
+    hand = trial["idle_windows"][0]["wait_requests"][0]["notice_handoff"]
+    hand.update(observed_at_wake=True, first_post=dict(notify_us="12110"))
+
+    def analyze():
+        return M["consumer_cycles"](oracle, trial, dict(eligible_records=1, samples=[]))
+
+    report = analyze()
+    summary = report["state_queries"]
+    oracle.check(summary["state_counts"] == dict(ready=1, running=1, standby=1, waiting=1, failed=1, other=2)
+                 and summary["late_state_counts"] == dict(ready=1, running=0, standby=0, waiting=1, failed=1, other=0)
+                 and summary["late_wakes_with_state"] == summary["late_wakes_without_state"] == 1,
+                 "independent state counts, including unknown codes, failed attempts and missing coverage")
+    notice, end = [w["state_observations"] for w in report["late_wakes"]]
+    oracle.check([(r["sample"], r["relative_to_notify"]) for r in notice["interior_state_samples"]] ==
+                 [(2, "before"), (3, "overlap"), (4, "after")] and not end["interior_state_samples"],
+                 "notify ties are ambiguous, an unsampled end wait has no evidence")
+    hand["observed_at_wake"] = False
+    oracle.check(all(r["relative_to_notify"] == "unobserved" for r in
+                     analyze()["late_wakes"][0]["state_observations"]["interior_state_samples"]),
+                 "posts during relock do not split a gate wait")
+    interval = M["state_interval"]
+    rows = [(int(r["start_us"]), int(r["end_us"]),
+             None if r["scheduler_state"] is None else int(r["scheduler_state"])) for r in raw]
+    starts = [a for a, _, _ in rows]
+    for a, b in ((6110, 18160), (6160, 18110), (6120, 18120)):
+        span = interval(rows, starts, a, b, None)
+        oracle.check(span["state_boundary_queries"] == [2, 4] and len(span["interior_state_samples"]) == 1
+                     and span["state_counts"]["ready"] == 1,
+                     "queries spanning or touching a boundary excluded")
+    mutations(oracle, analyze, [
+        (profile, "state_readings", raw[1:]), (profile, "schema", "kn.consumer_states.v2"),
+        (raw[0], "start_us", "100"), (raw[0], "end_us", "1101"), (raw[1], "end_us", "6109"),
+        (raw[-1], "end_us", "37001"), (raw[0], "scheduler_state", None), (raw[0], "scheduler_state", True),
+        (raw[3], "scheduler_state", "5"), (raw[3], "win32_status", "1"), (raw[0], "win32_status", "01"),
+        (raw[-1], "scheduler_state", "4294967296"), (raw, 0, dict(raw[0], extra=1))])
+    for status in ("8", "13", "31", "122", "127", "1168"):
+        profile["state_readings"] = [dict(r, win32_status=status, scheduler_state=None) for r in raw]
+        failed = analyze()["state_queries"]
+        oracle.check(failed["late_wakes_with_state"] == 0 and failed["late_state_counts"]["failed"] == 3,
+                     "failed queries cannot establish a state")
+    profile["state_readings"] = []
+    trial["consumer_cycle_profile"].update(samples=[], open_win32="5", close_win32=None)
+    oracle.check(analyze()["state_queries"]["late_wakes_without_state"] == 2, "missing cycle handle")
 
 
 def native_cycles(oracle, data, report):
     t = data["runs"][1]
-    sampled = data["mode"] == "pressure-cycles"
+    states = data["mode"] == "pressure-state"
+    sampled = states or data["mode"] == "pressure-cycles"
     oracle.check(("consumer_cycle_observations" in report) == sampled, "only the sampled mode has cycle observations")
     if not sampled:
         return
     profile, stats = t["consumer_cycle_profile"], report["consumer_cycle_observations"]
     samples = profile["samples"]
+    oracle.check(("state_queries" in stats) == states, "state summary belongs only to the state workload")
+    if states:
+        readings = t["consumer_state_profile"]["state_readings"]
+        oracle.check(len(readings) == len(samples) == sum(stats["state_queries"]["state_counts"].values()),
+                     "every cycle query has one state attempt")
+        covered = 0
     oracle.check(stats["samples"] == len(samples) and stats["failed_samples"] ==
                  sum(r["consumer_cycles"] is None for r in samples), "complete query and error counts")
 
@@ -154,6 +213,26 @@ def native_cycles(oracle, data, report):
             oracle.check((wi, ri, r["reason"]) == (observed["window"], observed["request"], observed["reason"]),
                          "exact late request")
             compare(observed, due, wake)
+            if states:
+                hand = r.get("notice_handoff", {})
+                notify = int(hand["first_post"]["notify_us"]) if hand.get("observed_at_wake") else None
+                attempts, boundary = [], []
+                for i, reading in enumerate(readings, 1):
+                    a, b = int(reading["start_us"]), int(reading["end_us"])
+                    if due < a and b < wake:
+                        value = reading["scheduler_state"]
+                        phase = "unobserved"
+                        if notify is not None:
+                            phase = "overlap" if a <= notify <= b else "before" if b < notify else "after"
+                        attempts.append(dict(sample=i, start_offset_us=a - due, end_offset_us=b - due,
+                                             scheduler_state=None if value is None else int(value),
+                                             relative_to_notify=phase))
+                    elif a <= wake and b >= due:
+                        boundary.append(i)
+                section = observed["state_observations"]
+                covered += any(s["scheduler_state"] is not None for s in attempts)
+                oracle.check(attempts == section["interior_state_samples"] and
+                             boundary == section["state_boundary_queries"], "raw state intervals at late wake")
             affected = iter(observed["writer_overlaps"])
             for n, p in enumerate(pages, 1):
                 if not p["consumer_wait"]:
@@ -165,6 +244,18 @@ def native_cycles(oracle, data, report):
                     compare(overlap, a, b)
             oracle.check(next(affected, None) is None, "no duplicate page overlaps")
     oracle.check(next(calls, None) is None, "no extra late waits")
+    if states:
+        oracle.check(stats["state_queries"]["late_wakes_with_state"] == covered and
+                     stats["state_queries"]["late_wakes_without_state"] == len(stats["late_wakes"]) - covered,
+                     "observed and unobserved waits")
+        saved = t.pop("consumer_state_profile")
+        reject(oracle, lambda: M["analyze"](data), "missing state profile")
+        t["consumer_state_profile"] = data["runs"][0]["consumer_state_profile"] = saved
+        reject(oracle, lambda: M["analyze"](data), "state profile in control")
+        del data["runs"][0]["consumer_state_profile"]
+        if readings:
+            mutations(oracle, lambda: M["analyze"](data), [(saved, "state_readings", readings[1:]),
+                                                           (readings[0], "win32_status", "4294967296")])
     removals = [r for b in t["drain_batches"] for r in b["removals"]]
     for row in stats["last_records"]:
         r = removals[row["pop_number"] - 1]
@@ -173,6 +264,7 @@ def native_cycles(oracle, data, report):
         compare(row["state_copy_to_filter"], int(ends["state_copy"]), int(ends["filter"]))
     mutations(oracle, lambda: M["analyze"](data), [
         (data, "mode", "pressure"), (data, "mode", "pressure-midpoint"),
+        (data, "mode", "pressure-cycles" if states else "pressure-state"),
         (profile, "interval_ms", "6"), (profile, "capacity_reached", not profile["capacity_reached"])])
     del t["consumer_cycle_profile"]
     reject(oracle, lambda: M["analyze"](data), "missing cycle probe")
@@ -1284,7 +1376,7 @@ def native_retry(oracle, data, timing):
     if ledger["schema"] == "kn.analysis_idle.v4":
         ordinary = []
         for w in windows:
-            expected = data["mode"] in ("pressure", "pressure-cycles", "pressure-midpoint") and int(
+            expected = data["mode"] in ("pressure", "pressure-cycles", "pressure-state", "pressure-midpoint") and int(
                 w["idle_entry_queue"]["depth"]) >= 256
             oracle.check(w["entry_backlog"] is expected, "locked depth and workload enable entry retry")
             if expected:
@@ -1338,7 +1430,7 @@ def native_shutdown(oracle, data, report):
 def native_admissions(oracle, data, report):
     t = data["runs"][1]
     waits, turns = t["idle_windows"], t["analysis_turns"]
-    if data["schema"] == "kn.idle_load_test.v11" and data["mode"] in ("pressure", "pressure-midpoint", "pressure-cycles"):
+    if data["schema"] == "kn.idle_load_test.v11" and data["mode"] in ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state"):
         origin = report["shutdown_origin"]
         oracle.check(sum(origin["shutdown_origin_totals"].values()) == report["shutdown_pops"],
                      "all diagnostic events left for cleanup")
@@ -1380,7 +1472,7 @@ def native_admissions(oracle, data, report):
             reject(oracle, lambda: M["analyze"](data), "clock on an unrelated trial")
             del control["diagnostic_admissions"]
             del t["diagnostic_admissions"]
-            if data["mode"] in ("pressure-midpoint", "pressure-cycles"):
+            if data["mode"] in ("pressure-midpoint", "pressure-cycles", "pressure-state"):
                 reject(oracle, lambda: M["analyze"](data), "pressure variant requires measured admissions")
             else:
                 older = M["analyze"](data)["shutdown_origin"]
@@ -1428,7 +1520,8 @@ def native(oracle, path):
                 r["until_ms"], r["deadline_us"] = old
     elif data["mode"] == "pressure":
         mutations(oracle, lambda: M["analyze"](data), [(data, "mode", "pressure-midpoint"),
-                                                       (data, "mode", "pressure-cycles")])
+                                                       (data, "mode", "pressure-cycles"),
+                                                       (data, "mode", "pressure-state")])
     if "wait_handoff_schema" in t:
         measured = timing["wait_breakdown"]["notice_handoffs"]
         calls = [(w, i, r) for w in waits for i, r in enumerate(w["wait_requests"], 1)
@@ -1479,7 +1572,7 @@ def native(oracle, path):
                      summary["with_switch"] + summary["without_switch"] + summary["unavailable"] and
                      [row["pop_number"] for row in summary["samples"]] ==
                      ([] if int(profile["enable_win32"]) else pops), "exact nonempty extra-drain population")
-        if data["mode"] == "pressure-cycles":
+        if data["mode"] in ("pressure-cycles", "pressure-state"):
             oracle.check([r["pop_number"] for r in report["consumer_cycle_observations"]["last_records"]] == pops,
                          "all terminal records have a cycle window")
         mutations(oracle, lambda: M["analyze"](data), [(profile, "disable_win32", "234")])
@@ -1531,12 +1624,12 @@ def native(oracle, path):
             end = int(record["resumed_us"])
             overlaps.append(sum(max(0, min(end, int(row["return_us"])) - max(start, int(row["entry_us"])))
                                 for window in waits for row in window["wait_requests"]))
-        oracle.check(wake["signals"] == (len(episodes) if data["mode"] in ("pressure", "pressure-midpoint", "pressure-cycles") else 0) and
+        oracle.check(wake["signals"] == (len(episodes) if data["mode"] in ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state") else 0) and
                      wake["wait_in_condition_us"] == M["dist"](overlaps) and
                      wake["writer_wait_us"] == report["writer_wait"], "all actual waits and condition overlaps")
         mutations(oracle, lambda: M["analyze"](data), [
             (ledger["page_pressure"], "signals", "1025"), (ledger["page_pressure"], "page_only_turns", "1025")])
-        if data["mode"] in ("pressure", "pressure-midpoint", "pressure-cycles"):
+        if data["mode"] in ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state"):
             missing = ledger.pop("page_pressure")
             reject(oracle, lambda: M["analyze"](data), "missing pressure ledger")
             ledger["page_pressure"] = missing

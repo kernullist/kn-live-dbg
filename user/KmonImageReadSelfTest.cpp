@@ -1,5 +1,6 @@
 #include "KernelMonitor.h"
 #include "KmonImageTestSupport.h"
+#include "KmonOwnedThreadState.h"
 #include "ObservationReadRoutingJson.h"
 #include "ContentHash.h"
 #include "ImageSliceRecipe.h"
@@ -3100,6 +3101,13 @@ class ConsumerCycleProbe
     bool Done = false;
     std::thread Worker;
     std::vector<Reading> Samples;
+    struct StateReading
+    {
+        uint64_t Start = 0, End = 0;
+        KmonOwnedThreadState::Result Value{};
+    };
+    std::optional<KmonOwnedThreadState> StateProbe;
+    std::vector<StateReading> States;
 
     void Observe()
     {
@@ -3114,6 +3122,13 @@ class ConsumerCycleProbe
                 if (!reading.Status) { reading.Status = ERROR_GEN_FAILURE; }
             }
             reading.End = ObservationPublicationNowUs();
+            if (StateProbe)
+            {
+                auto& state = States.emplace_back();
+                state.Start = ObservationPublicationNowUs();
+                state.Value = StateProbe->Sample();
+                state.End = ObservationPublicationNowUs();
+            }
             if (Samples.size() < Capacity)
             {
                 Stop.wait_for(lock, std::chrono::milliseconds(PeriodMs), [&] { return Done; });
@@ -3127,9 +3142,14 @@ public:
     ConsumerCycleProbe& operator=(const ConsumerCycleProbe&) = delete;
     ~ConsumerCycleProbe() { Close(); }
 
-    void Start()
+    void Start(bool states)
     {
         Samples.reserve(Capacity);
+        if (states)
+        {
+            States.reserve(Capacity);
+            StateProbe.emplace();
+        }
         Started = ObservationPublicationNowUs();
         HANDLE handle = nullptr;
         if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
@@ -3158,6 +3178,20 @@ public:
         Consumer = nullptr;
         if (!Finished) { Finished = ObservationPublicationNowUs(); }
         return true;
+    }
+
+    std::wstring StateJson() const
+    {
+        const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+        std::wstring rows;
+        for (const auto& item : States)
+        {
+            if (!rows.empty()) { rows += L","; }
+            rows += L"{\"start_us\":" + n(item.Start) + L",\"end_us\":" + n(item.End) +
+                L",\"win32_status\":" + n(item.Value.Status) + L",\"scheduler_state\":" +
+                (item.Value.Status ? L"null" : n(item.Value.State)) + L"}";
+        }
+        return L"{\"schema\":\"kn.consumer_states.v1\",\"state_readings\":[" + rows + L"]}";
     }
 
     std::wstring Json() const
@@ -3812,7 +3846,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const auto require = [](bool ok, const char* stage)
     { if (!ok) { throw std::runtime_error(stage); } };
     const bool midpoint = imageMode == L"pressure-midpoint";
-    const bool cycles = imageMode == L"pressure-cycles";
+    const bool states = imageMode == L"pressure-state";
+    const bool cycles = states || imageMode == L"pressure-cycles";
     const bool pressure = cycles || midpoint || imageMode == L"pressure";
     const bool handoff = pressure || imageMode == L"handoff";
     const bool idleLoad = handoff || imageMode == L"timer" || imageMode == L"signal";
@@ -3889,7 +3924,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             const bool idle = mixed && idleLoad;
             LastRecordDispatch dispatchProbe(mixed && pressure);
             std::optional<ConsumerCycleProbe> cycleProbe;
-            if (mixed && cycles) { cycleProbe.emplace().Start(); }
+            if (mixed && cycles) { cycleProbe.emplace().Start(states); }
             if (mixed && pressure)
             {
                 // One result and receipt per job, one manifest per image
@@ -4474,6 +4509,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     {
                         studyJson += L",\"last_record_dispatch\":" + dispatchProbe.Json();
                         if (cycleProbe) { studyJson += L",\"consumer_cycle_profile\":" + cycleProbe->Json(); }
+                        if (states) { studyJson += L",\"consumer_state_profile\":" + cycleProbe->StateJson(); }
                         require(afterDrain.Pops == run.DiagnosticAdmissions.size(), "one-admission-per-removal");
                         std::wstring inserted, depths;
                         uint64_t previous = 0;

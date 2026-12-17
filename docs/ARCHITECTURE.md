@@ -7798,6 +7798,46 @@ locked admissions and pop handoffs. Each arm reports the number of
 eligible recordings. A zero count with no eligible recordings gives
 no information about delays.
 
+### Consumer state samples during a late wake
+
+On current main the owned `pressure-state` workload keeps the
+[cycle observer](#cycle-samples-during-a-late-wake) and adds one state
+query after each cycle query. The observer waits 5 ms **after both
+queries**. The interval between samples includes query and scheduling
+time. The mixed run alone carries a private `kn.consumer_states.v1`
+profile. The live monitor has no such observer.
+
+The [probe](../user/KmonOwnedThreadState.h) takes its identity from the
+consumer before the observer starts. It accepts no external target.
+It resolves [NtQuerySystemInformation](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation)
+at runtime. The Windows process information layout can change. A
+system-wide snapshot exists briefly in a single 4 MiB scratch buffer.
+The probe checks record extents, thread counts and the process and
+thread identifiers of the selected entry. It clears the returned bytes
+before finishing the query and the full buffer on a failed call or
+invalid return length. It never retries with a larger buffer. It saves
+only the numeric state or an error and the two collector timestamps.
+The consumer joins the observer before it can exit.
+
+Replay checks the sequence against the cycle readings and final close.
+A failed state attempt carries a null state. A missing cycle handle means
+no attempts. A cycle read failure on an open handle still permits a state
+query. The report groups [states](https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.threadstate)
+1, 2, 3 and 5 as ready, running, standby and waiting. It preserves other
+successful values, including zero. An error never counts as waiting.
+
+A late wake covers the interval from the deadline to gate exit.
+Both ends of a query must fall strictly inside it. The report lists
+one-based query numbers touching or spanning a boundary separately.
+For interior queries it records offsets from the deadline and compares
+the entire bracket with the first notification observed at gate exit.
+Ties and straddles count as overlap. Without an observed notification,
+including a post seen only after reacquiring the lock, the relation is
+unknown. The report keeps waits with no successful interior query in
+the denominator. A sample cannot date a transition, establish how long
+the thread remained ready or waiting, or identify what caused a delay.
+See the [paired comparison](BENCHMARK_CORPUS.md#compare-cycle-and-state-sampling).
+
 ### Cycle samples during a late wake
 
 In the owned `pressure-cycles` test, one observer thread queries the

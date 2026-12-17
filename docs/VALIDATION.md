@@ -14025,6 +14025,128 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Consumer state observations on 2026-12-17
+
+On current main, adding the [state query](ARCHITECTURE.md#consumer-state-samples-during-a-late-wake)
+gave an interior sample for **67 of 278 late wakes**. In 61 of those
+waits the samples showed the consumer ready to run. In six they showed
+it waiting. The other 211 waits have no usable state sample. This
+experiment cannot establish how long the consumer spent in either
+state. The previous queue study's long waits have no state readings
+and cannot be classified retrospectively.
+
+This was a private x64 Release self-test on one Windows host. No driver
+was loaded. The observer and the writer belonged to the test. This
+covers synthetic file and diagnostic work on main. It does not describe
+v0.0.36, the live monitor, sustained load or a supported platform matrix.
+
+### Samples inside the wait
+
+The [registered comparison](BENCHMARK_CORPUS.md#compare-cycle-and-state-sampling)
+used one executable and 16 pairs in ABBA order. Both arms kept cycle
+sampling. Only B queried state. All 32 recordings replayed. Each had
+the same ordered set of 1,024 pages and 2,069 diagnostic removals in
+the mixed trial. All observer handles opened and closed, no cycle or
+state query failed and no sampler reached capacity.
+
+| Observation | A · cycles | B · cycles and state |
+| --- | ---: | ---: |
+| Cycle readings | 2,267 | 786 |
+| Gaps between cycle queries | 2,251 | 770 |
+| Median gap in ms | 15.698 | 25.153 |
+| P99 gap in ms | 263.971 | 838.816 |
+| Late wakes | 290 | 278 |
+| Longest deadline to wake in ms | 812.891 | 576.566 |
+
+The observer waited 5 ms after each iteration. The full state query,
+including collection, decoding and buffer clearing, took a median
+2.716 ms and P99 292.437 ms of elapsed time. Of 786 queries, 253 took
+more than 5 ms. One lasted 907.210 ms. These durations include time
+when the observer itself may have been off CPU. Sampling can perturb
+the workload and leave long gaps.
+
+Across B, the 786 readings comprised 527 waiting, 251 ready and eight
+running. Only 102 query brackets lay strictly between a deadline and
+its gate wake. There were 96 ready and six waiting readings inside
+these intervals. Of the ready readings, three preceded the first
+notification seen at wake, 16 followed it and 77 had no such observed
+notification. All six waiting readings were in the last group. No
+interior query overlapped the notification.
+
+Of the 211 late wakes without a usable observation, 109 had a query
+touch or span an endpoint and 102 had no intersecting query at all.
+Five other wakes had both interior and boundary queries. Eight waits
+exceeded 250 ms from deadline to wake and three of those eight lacked
+an interior sample. A missed deadline alone is independent of the
+registered 250 ms limit on **writer** waits.
+
+### A writer delay and a missing observation
+
+- In slot 23, window 3, request 1, the fill notification came
+  156.515 ms after the deadline and the consumer woke 486.648 ms
+  after it. Ten interior state queries all saw ready, all after the
+  notification. Page 193 waited from +227.304 to +488.802 ms. Eight
+  of the ten state queries fit inside the 259.344 ms overlap with
+  the late wake. Nine cycle readings in that overlap were equal.
+  The full writer wait was 261.498 ms. These samples do not establish
+  continuous readiness, the cause of the delay or a context switch time.
+- Query 26 started at +464.966 ms and ended at +1,032.600 ms relative
+  to the same deadline. It crossed that wake and also spanned the
+  deadline of the next window. It counts toward neither interval.
+  Window 4 woke 491.207 ms late with no interior state sample.
+- In slot 18, all 346 diagnostics removed during shutdown were already
+  present by the final end-wait deadline. The 257th survivor had arrived
+  247.191 ms earlier. Investigate work admitted before that deadline
+  separately from late scheduling after it.
+
+### Limits and replay checks
+
+The six limits were fixed before collection. Equality passed.
+The paired and backlog readers both returned 2 with complete coverage
+and an `exceeded` verdict. Five A runs and six B runs crossed at least
+one limit. Runs can appear in multiple rows.
+
+| Metric | Ceiling | A maximum | B maximum | A slots over | B slots over |
+| --- | ---: | ---: | ---: | --- | --- |
+| Poll gap in ms | 1,000 | 865.825 | 697.505 | None | None |
+| Page to read in ms | 2,000 | 1,498.295 | 1,688.993 | None | None |
+| Writer wait in ms | 250 | 197.597 | 261.498 | None | 23 |
+| Shutdown removals | 256 | 198 | 346 | None | 18 |
+| Total writer wait per run in ms | 250 | 398.340 | 438.556 | 12, 16 | 10, 18, 23 |
+| Read to close in ms | 2,000 | 4,713.513 | 3,794.926 | 20, 21, 29 | 19, 22, 23, 31 |
+
+Read to close exceeded two seconds on 840 of 16,384 A pages and
+1,348 of 16,384 B pages. Pooled P99 was 4,382.422 ms and 3,258.103 ms
+respectively. Comparing run P99s within pairs, B was lower in seven
+pairs and higher in nine. B total writer wait fell in seven pairs,
+tied in two and rose in seven. It rose in five of eight A-first pairs
+and two of eight B-first pairs. Five runs on each side had no writer
+waits. The order and long gaps limit conclusions about observer cost.
+
+An independent calculation from the raw clocks checked all slot
+hashes, page order, six limits, pair deltas by order, query bounds,
+notification relationships and coverage. All 32 backlog slots retained
+the paired observations. The private inputs, snapshots and reports
+stay outside the repository.
+
+The [standalone Windows test](../tools/kmon-owned-thread-state-selftest.cpp)
+built with MSVC x64, C++17, `/W4 /WX` and passed three runs. It checked
+truncated and malformed records, identity mismatches, unavailable
+storage, clearing on insufficient capacity, a running caller and a
+worker waiting on a controlled event. The product build retained the
+existing conversion, shadowing and link warnings.
+
+The command self-test passed 3,111 checks. The scheduler passed 30
+checks, and the idle replay passed 470 controls and 496 replay checks.
+The new state workload passed 36,342 idle load controls and 208,438
+replay checks on a separate recording. The CLI rejected 13 altered
+inputs, accepted a recording of failed queries as unobserved and
+reproduced the original report after restoration. Six existing modes
+and two earlier pressure recordings produced byte-identical reports
+through the parent and current readers. The campaign, pair, backlog
+and public content suites passed 10, 11, 45 and 149 tests respectively.
+Replay of previously pinned plans still requires their matching readers.
+
 ## Diagnostic queue time on 2026-12-17
 
 In [the build comparison](#idle-entry-backlog-on-2026-12-17), slot 12
