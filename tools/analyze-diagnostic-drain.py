@@ -15,6 +15,10 @@ unsigned = REPORT["unsigned"]
 distribution = REPORT["distribution"]
 histogram = CHECK["page_histogram"]
 CLASSIFICATION = ("category_lookup", "event_category", "maliciousness", "assessment_policy")
+ENTRY_PARTS = ("through_unlock", "pop_policy", "to_cpu_query", "cpu_query_to_check", "entry_policy")
+NOTICE_REASONS = ("low_water", "unlock_deadline", "entry_deadline", "completion_deadline", "drain_exit")
+LOW_WATER = 256
+NOTICE_DELAY_US = 1000
 THRESHOLD = 384
 LIMIT = 512
 UNLIMITED = (1 << 64) - 1
@@ -36,6 +40,133 @@ def classification_spans(cost):
     return dict(zip(CLASSIFICATION, zip(ticks, ticks[1:])))
 
 
+def entry_spans(row):
+    """Five wall intervals. The first reading after unlocking may itself be delayed."""
+    hand = row["pop_handoff"]
+    ticks = list(map(unsigned, (row["removed_us"], hand["unlocked_us"], hand["pop_return_us"],
+                                row["record_cost"]["record_thread_cpu"]["start_us"],
+                                hand["entry_check_us"], row["record_begin_us"])))
+    if ticks != sorted(ticks):
+        raise ValueError("unordered pop handoff")
+    return dict(zip(ENTRY_PARTS, zip(ticks, ticks[1:])))
+
+
+def batch_notices(oracle, batch):
+    """One deferred notification can cover multiple registered crossings."""
+    check = oracle.check
+    pending = []
+    origin = None
+    rows = batch["removals"]
+    end = unsigned(batch["drain_end_us"])
+    limit = unsigned(batch["exit_check_us"]) if batch["exit_check_us"] is not None else end
+    for i, row in enumerate(rows):
+        hand = row["pop_handoff"]
+        check(isinstance(hand, dict) and set(hand) == {
+            "unlocked_us", "pop_return_us", "entry_check_us", "completion_check_us", "completion_return_us",
+            "deferred_crossing", "space_notice"} and type(hand["deferred_crossing"]) is bool,
+            "complete private pop handoff")
+        pop, depth = unsigned(row["pop_number"]), unsigned(row["depth_before_pop"])
+        if hand["deferred_crossing"]:
+            check(not batch["shutdown"] and depth == THRESHOLD, "only a normal registered crossing can defer")
+            if not pending:
+                origin = unsigned(row["removed_us"])
+            pending.append(pop)
+        unlocked, returned = unsigned(hand["unlocked_us"]), unsigned(hand["pop_return_us"])
+        ready, entered = unsigned(hand["entry_check_us"]), unsigned(row["record_begin_us"])
+        done, back = unsigned(hand["completion_check_us"]), unsigned(hand["completion_return_us"])
+        cpu = row["record_cost"]["record_thread_cpu"]
+        following = unsigned(rows[i + 1]["pop_check_us"]) if i + 1 < len(rows) else limit
+        check(unsigned(row["record_end_us"]) <= unsigned(cpu["finish_us"]) <= done <= back <= following,
+              "completion check stays between CPU sample and next decision")
+        sent = "none"
+        if pending:
+            if depth - 1 <= LOW_WATER or unlocked - origin >= NOTICE_DELAY_US:
+                sent, a, b = "pop", unlocked, returned
+                reason = "low_water" if depth - 1 <= LOW_WATER else "unlock_deadline"
+            elif ready - origin >= NOTICE_DELAY_US:
+                sent, a, b, reason = "entry", ready, entered, "entry_deadline"
+            elif done - origin >= NOTICE_DELAY_US:
+                sent, a, b, reason = "completion", done, back, "completion_deadline"
+        check(hand["space_notice"] == sent and (sent == "entry" or ready == entered) and
+              (sent == "completion" or done == back), "first eligible check must release exactly once")
+        if sent != "none":
+            yield pending, reason, a, b
+            pending = []
+    check(batch["exit_space_notice"] is bool(pending), "a pending notice must be flushed on exit")
+    if pending:
+        # Empty and budget exits have an exit check. A full batch
+        # flushes after its last completion without an extra check.
+        start = limit if batch["exit_check_us"] is not None else unsigned(rows[-1]["pop_handoff"]["completion_return_us"])
+        yield pending, "drain_exit", start, end
+
+
+def pop_handoffs(oracle, trial, pages):
+    """Relate the last locked crossing to resume without assuming wake causality."""
+    if "pop_handoff_schema" not in trial:
+        return {}
+    notices, rows, spans = {}, [], []
+    normal_crossings = set()
+    counts = dict.fromkeys(NOTICE_REASONS, 0)
+    for batch in trial["drain_batches"]:
+        if not batch["shutdown"]:
+            normal_crossings.update(unsigned(r["pop_number"]) for r in batch["removals"]
+                                    if unsigned(r["depth_before_pop"]) == THRESHOLD)
+        rows.extend(batch["removals"])
+        spans.extend(entry_spans(r) for r in batch["removals"])
+        for crossings, reason, a, b in batch_notices(oracle, batch):
+            counts[reason] += 1
+            for pop in crossings:
+                notices[pop] = (crossings[0], reason, a, b)
+    covered, waits = set(), []
+    for page, job in enumerate(pages, 1):
+        report = job["reporting"]
+        cursor = report["consumer_wait"]
+        if not cursor:
+            continue
+        before = unsigned(cursor["wait_pops"])
+        if report["stop_observed"]:
+            covered.update(n for n in notices if n > before and
+                           unsigned(rows[n - 1]["removed_us"]) <= unsigned(report["push_start_us"]))
+            continue
+        after = unsigned(cursor["resume_pops"])
+        start, resume = unsigned(report["first_wait_us"]), unsigned(cursor["resumed_us"])
+        sleep = unsigned(report["pressure_sleep_us"])
+        # The first failed predicate and resume are sampled under the
+        # same lock as removals. Zero can also mean immediate success.
+        registered = resume - sleep
+        observed = False
+        for n in range(before + 1, after + 1):
+            if n not in normal_crossings:
+                continue
+            when = unsigned(rows[n - 1]["removed_us"])
+            if n in notices:
+                oracle.check(when >= registered, "deferred crossing predates writer registration")
+                covered.add(n)
+                observed = True
+            else:
+                oracle.check(not observed and when <= registered and
+                             not (sleep and n == unsigned(cursor["relief_pop"])),
+                             "registered writer missing its deferred crossing")
+        first = unsigned(rows[before]["removed_us"])
+        previous = spans[before - 1] if before else {k: (start, start) for k in ENTRY_PARTS}
+        overlap = {k: max(0, min(b, first) - max(a, start)) for k, (a, b) in previous.items()}
+        relief, sent = unsigned(cursor["relief_pop"]), None
+        if relief in notices:
+            origin, reason, a, b = notices[relief]
+            released = unsigned(cursor["relief_us"])
+            oracle.check(released <= a <= b and released <= resume, "notice and resume follow the matched crossing")
+            sent = dict(origin_pop=origin, reason=reason, to_notice_us=a - released, notice_bracket_us=b - a,
+                        resume_position="before" if resume < a else "after" if resume > b else "within_or_tied",
+                        after_notice_us=max(0, resume - b))
+        oracle.check(sum(overlap.values()) <= first - start, "entry overlap stays inside wait to first pop")
+        waits.append(dict(writer_page=page, previous_pop=before or None, relief_pop=relief, deferred_notice=sent,
+                          previous_entry_us=overlap, other_to_first_pop_us=first - start - sum(overlap.values())))
+    oracle.check(covered == set(notices), "every registered crossing belongs to a writer wait")
+    return dict(pop_handoff_metrics=dict(
+        entry_parts={key: distribution(r[key][1] - r[key][0] for r in spans) for key in ENTRY_PARTS},
+        deferred_crossings=len(notices), notice_counts=counts, writer_handoffs=waits))
+
+
 def idle_drain_budget(trial):
     # An older recording has the original 25 ms ceiling. Never infer an
     # extension from the observed duration or a reported allowance.
@@ -53,6 +184,10 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
     steady = summary["schema"] == "kn.diagnostic_drain.v3"
     timed = steady or summary["schema"] == "kn.diagnostic_drain.v2"
     classified = "classification_schema" in trial
+    handoff = "pop_handoff_schema" in trial
+    if handoff:
+        oracle.check(classified and trial["pop_handoff_schema"] == "kn.pop_handoff.v1",
+                     "pop handoff requires a classified trial")
     if classified:
         oracle.check(steady and trial["classification_schema"] == "kn.record_classification.v1" and
                      all(summary[p]["record_cost"]["schema"] == "kn.record_cost.v4" for p in ("normal", "shutdown")),
@@ -103,6 +238,8 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
             checked = unsigned(b["exit_check_ms"])
             oracle.check(b["exit_reason"] == ("budget" if checked >= budget else "empty") and (budget or not rows),
                          "exit agrees with the original millisecond check")
+        if ("exit_space_notice" in b) != handoff:
+            raise ValueError("exit notification must match the handoff version")
         oracle.check(("exit_check_us" in b) == steady, "exit clock must match the drain version")
         cursor, record = ready, 0
         if timed:
@@ -118,6 +255,8 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
             raise ValueError("unexpected first check in an older drain")
         for index, row in enumerate(rows):
             tick, begin, finish = (unsigned(row[k]) for k in ("removed_us", "record_begin_us", "record_end_us"))
+            if ("pop_handoff" in row) != handoff:
+                raise ValueError("missing or undeclared pop handoff")
             cost = row.get("record_cost", {})
             if ("classification_ends_us" in cost) != classified:
                 raise ValueError("classification timing must match the trial declaration")
@@ -299,6 +438,8 @@ def analyze(data, *, analysis_budgets=None):
     controlled = data["schema"] == "kn.page_reporting_test.v1"
     output = []
     trials = data["trials" if controlled else "runs"]
+    if len({"pop_handoff_schema" in raw for raw in trials}) > 1:
+        raise ValueError("mixed pop handoff formats")
     if len({"classification_schema" in raw for raw in trials}) > 1:
         raise ValueError("mixed classification timing formats")
     versions = {raw["drain_summary"]["schema"] for raw in trials}
@@ -329,6 +470,7 @@ def analyze(data, *, analysis_budgets=None):
                              for r, b in zip(runs, raw["drain_batches"])),
                          "exact load results, receipts, requests and sweep manifests")
         output.append(dict(name=raw["name"], reporting_coverage=prior["reporting_coverage"],
+                           **pop_handoffs(oracle, raw, pages),
                            missing_receipts=prior["missing_receipts"], diagnostic_drops=unsigned(status["diagnostic_queue_dropped"]),
                            drain_calls=len(runs), events_popped=len(pops), peak_batch=max(r["count"] for r in runs),
                            budget_exits=sum(r["reason"] == "budget" for r in runs),

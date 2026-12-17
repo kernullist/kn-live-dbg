@@ -86,12 +86,13 @@ public:
         PopBatch& operator=(const PopBatch&) = delete;
         ~PopBatch() { Flush(); }
 
-        // The observer returns the removal timestamp sampled under Mutex.
-        // Check at both ends of each record. An individual record can overrun.
-        template<typename Observer>
-        bool PopObserved(T* item, Observer observe)
+        // The crossing starts under Mutex. The consumer can lose time even
+        // before returning from PopImpl, so test the deadline after unlock.
+        template<typename Observer, typename AfterUnlock>
+        bool PopObserved(T* item, Observer observe, AfterUnlock afterUnlock)
         {
             static_assert(noexcept(observe(size_t{})), "a completed pop cannot be rolled back");
+            static_assert(noexcept(afterUnlock(false, false)), "the unlocked clock cannot throw");
             bool crossed = false;
             uint64_t removed = 0;
             size_t remaining = 0;
@@ -106,14 +107,17 @@ public:
                 return false;
             }
             if (crossed && !Pending) { Pending = removed; }
+            const auto now = afterUnlock(crossed, WakePending());
             if (remaining <= LowWater) { Flush(); }
-            else { CheckTime(removed); }
+            else { CheckTime(now); }
             return true;
         }
 
-        void CheckTime(uint64_t nowUs) noexcept
+        bool CheckTime(uint64_t nowUs) noexcept
         {
-            if (Pending && (nowUs < *Pending || nowUs - *Pending >= MaxDelayUs)) { Flush(); }
+            if (!Pending || (nowUs >= *Pending && nowUs - *Pending < MaxDelayUs)) { return false; }
+            Flush();
+            return true;
         }
 
         bool WakePending() const noexcept { return Pending.has_value(); }

@@ -24,6 +24,82 @@ def reject(oracle, check, label):
         raise AssertionError(f"accepted {label}")
 
 
+def handoff_controls(oracle):
+    # Only the first outstanding crossing starts the clock. Keep each
+    # decision distinct, including the probe that ends at exactly 1 ms.
+    def row(n, depth, crossing, sent, removed, unlocked, returned, cpu, ready, begin, done, back):
+        return dict(pop_number=str(n), depth_before_pop=str(depth), removed_us=str(removed),
+                    pop_check_us=str(removed), record_begin_us=str(begin), record_end_us=str(begin),
+                    record_cost=dict(record_thread_cpu=dict(start_us=str(cpu), finish_us=str(begin))),
+                    pop_handoff=dict(deferred_crossing=crossing, space_notice=sent, unlocked_us=str(unlocked),
+                                     pop_return_us=str(returned), entry_check_us=str(ready),
+                                     completion_check_us=str(done), completion_return_us=str(back)))
+
+    first = row(1, 384, True, "none", 0, 1, 2, 3, 4, 4, 5, 5)
+    second = row(2, 384, True, "entry", 998, 999, 999, 999, 1000, 1010, 1010, 1010)
+    batch = dict(removals=[first, second], shutdown=False, exit_check_us="1011",
+                 drain_end_us="1013", exit_space_notice=False)
+    trial = dict(drain_batches=[batch], pop_handoff_schema="kn.pop_handoff.v1")
+    cursor = dict(wait_pops="0", relief_pop="2", relief_us="998", resume_pops="2", resumed_us="1011")
+    page = dict(reporting=dict(consumer_wait=cursor, stop_observed=False, first_wait_us="0"))
+
+    def replay():
+        return M["pop_handoffs"](oracle, trial, [page])["pop_handoff_metrics"]
+
+    def signals():
+        return list(M["batch_notices"](oracle, batch))
+
+    oracle.check(signals() == [([1, 2], "entry_deadline", 1000, 1010)], "refill preserves oldest deadline")
+    for resume, position, after in ((999, "before", 0), (1000, "within_or_tied", 0), (1009, "within_or_tied", 0),
+                                    (1010, "within_or_tied", 0), (1011, "after", 1)):
+        cursor["resumed_us"] = str(resume)
+        page["reporting"]["pressure_sleep_us"] = str(resume)
+        out = replay()
+        oracle.check(out["deferred_crossings"] == 2 and sum(out["notice_counts"].values()) == 1 and
+                     out["writer_handoffs"][0]["deferred_notice"] ==
+                     dict(origin_pop=1, reason="entry_deadline", to_notice_us=2, notice_bracket_us=10,
+                          resume_position=position, after_notice_us=after), "resume compared with notification bracket")
+    page["reporting"]["pressure_sleep_us"] = "1"
+    reject(oracle, replay, "claimed crossing before the writer registered")
+    page["reporting"]["pressure_sleep_us"] = "1011"
+    hand = second["pop_handoff"]
+    for obj, key, value in ((batch, "shutdown", True), (batch, "exit_space_notice", True),
+                            (second, "depth_before_pop", "383"), (hand, "deferred_crossing", 1),
+                            (hand, "unlocked_us", "997"), (hand, "pop_return_us", "1000"),
+                            (hand, "entry_check_us", "999"), (hand, "completion_check_us", "1009"),
+                            (hand, "completion_return_us", "1012"), (hand, "space_notice", "none"),
+                            (first["pop_handoff"], "deferred_crossing", False)):
+        old, obj[key] = obj[key], value
+        reject(oracle, replay, "invalid handoff " + key)
+        obj[key] = old
+    reject(oracle, lambda: M["pop_handoffs"](Oracle(), trial, []), "unmatched registration")
+    batch["removals"] = [row(1, 384, True, "pop", 0, 1000, 1001, 1001, 1002, 1002, 1003, 1003)]
+    oracle.check(signals() == [([1], "unlock_deadline", 1000, 1001)], "unlock delay alone expires the head start")
+    batch["removals"] = [row(1, 384, True, "completion", 0, 1, 2, 3, 999, 999, 1000, 1002)]
+    oracle.check(signals() == [([1], "completion_deadline", 1000, 1002)], "completion check can release")
+    batch.update(removals=[first], exit_space_notice=True)
+    oracle.check(signals() == [([1], "drain_exit", 1011, 1013)], "exit flush after last record")
+    batch["exit_check_us"] = None
+    oracle.check(signals() == [([1], "drain_exit", 5, 1013)], "capacity exit has no last clock check")
+    middle = [row(n, 385 - n, False, "none", *([6] * 8)) for n in range(2, 128)]
+    batch.update(removals=[first, *middle, row(128, 257, False, "pop", 20, 21, 22, 23, 24, 24, 25, 25)],
+                 exit_check_us="1011", exit_space_notice=False)
+    oracle.check(signals() == [([1], "low_water", 21, 22)], "depth release before 1 ms")
+    # A new writer can start waiting after a pop, during the interval
+    # before that event is recorded. Clip the previous entry to that wait.
+    batch["removals"] = [row(1, 385, False, "none", 1, 5, 6, 7, 10, 10, 14, 14),
+                         row(2, 384, False, "none", 20, 21, 22, 23, 24, 24, 25, 25)]
+    cursor.update(wait_pops="1", relief_us="20", resumed_us="22")
+    page["reporting"].update(first_wait_us="4", pressure_sleep_us="2")
+    reject(oracle, replay, "missing last registered crossing even with a tied clock")
+    page["reporting"]["pressure_sleep_us"] = "0"
+    wake = replay()["writer_handoffs"][0]
+    oracle.check(wake["deferred_notice"] is None and wake["other_to_first_pop_us"] == 10 and
+                 wake["previous_entry_us"] == dict(through_unlock=1, pop_policy=1, to_cpu_query=1,
+                                                    cpu_query_to_check=3, entry_policy=0),
+                 "previous removal only and no inferred signal before registration")
+
+
 def steady_check_controls(oracle, empty):
     # A zero-pop budget exit, a late removal admitted 1 us before
     # expiry, then a full queue with no terminal check.
@@ -318,6 +394,15 @@ def native(oracle, path):
             (stopped_pop, "exit_check_us", "0"),
             (resumed["drain_summary"], "schema", "kn.diagnostic_drain.v2"),
         )
+    if "pop_handoff_schema" in resumed:
+        hand = first["pop_handoff"]
+        first_checks += (
+            (resumed, "pop_handoff_schema", "kn.pop_handoff.v2"),
+            (held[0], "exit_space_notice", 0), (held[0], "exit_space_notice", True),
+            (first, "pop_handoff", {}), (hand, "deferred_crossing", 0),
+            (hand, "unlocked_us", str(int(first["removed_us"]) - 1)), (hand, "space_notice", "unknown"),
+            (hand, "completion_return_us", str(int(held[-1]["drain_end_us"]) + 1)),
+        )
     for obj, key, value in (
         *first_checks,
         (resumed, "drain_batches", held[1:]), (draining, "drain_summary", None),
@@ -353,6 +438,7 @@ def main():
     args = parser.parse_args()
     oracle = Oracle()
     first_check_controls(oracle)
+    handoff_controls(oracle)
     wait_controls(oracle)
     depth_controls(oracle)
     interval_controls(oracle)

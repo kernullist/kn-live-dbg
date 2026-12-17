@@ -2401,6 +2401,16 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         std::shared_ptr<KmonEvent> pending;
         KmonDiagnosticRemoval removal;
         removal.CheckUs = checkUs;
+        using Notice = KmonDiagnosticRemoval::Handoff::Notice;
+        auto& wake = removal.Wake;
+        const bool carried = pops.WakePending();
+        const auto afterUnlock = [&](bool crossing, bool outstanding) noexcept -> uint64_t
+        {
+            if (!trace && !outstanding) { return 0; }
+            wake.Unlocked = ObservationPublicationNowUs();
+            wake.DeferredCrossing = crossing;
+            return wake.Unlocked;
+        };
         if (!pops.PopObserved(&pending, [&](size_t before) noexcept
         {
             removal.Before = before;
@@ -2408,20 +2418,32 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
             DiagnosticCursor.Removed(before, removal.Removed);
             removal.Ordinal = DiagnosticCursor.Pops;
             return removal.Removed;
-        }))
+        }, afterUnlock))
         {
+            // PopBatch also flushes on an unsuccessful pop.
+            batch.ExitNotice = carried;
             batch.ExitCheckUs = checkUs;
             batch.Reason = KmonDiagnosticBatch::Exit::Empty;
             break;
         }
         if (trace)
         {
+            wake.PopReturn = ObservationPublicationNowUs();
+            if ((carried || wake.DeferredCrossing) && !pops.WakePending()) { wake.Sent = Notice::Pop; }
             if (trace->RecordObserver) { trace->RecordObserver->Read(removal.Ordinal, false); }
             auto& sample = removal.Cost.Cpu.emplace();
             sample.StartUs = ObservationPublicationNowUs();
             sample.Before = RecordThreadTicks();
         }
-        removal.Begin = ObservationPublicationNowUs();
+        // Time in the optional probes can also consume the head start.
+        // Keep the notification outside the recorded call.
+        wake.EntryCheck = ObservationPublicationNowUs();
+        if (pops.CheckTime(wake.EntryCheck))
+        {
+            wake.Sent = Notice::Entry;
+            removal.Begin = ObservationPublicationNowUs();
+        }
+        else { removal.Begin = wake.EntryCheck; }
         auto& event = *pending;
         RecordEventImpl(event, std::move(pending), &removal.Cost);
         removal.End = ObservationPublicationNowUs();
@@ -2431,10 +2453,20 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
             removal.Cost.Cpu->FinishUs = ObservationPublicationNowUs();
             if (trace->RecordObserver) { trace->RecordObserver->Read(removal.Ordinal, true); }
         }
+        if (trace || pops.WakePending())
+        {
+            wake.CompletionCheck = ObservationPublicationNowUs();
+            if (pops.CheckTime(wake.CompletionCheck))
+            {
+                wake.Sent = Notice::Completion;
+                wake.CompletionReturn = ObservationPublicationNowUs();
+            }
+            else { wake.CompletionReturn = wake.CompletionCheck; }
+        }
         removal.Cost.End[KmonRecordCost::Return] = removal.End;
         batch.Add(removal, trace != nullptr);
-        pops.CheckTime(removal.End);
     }
+    batch.ExitNotice |= pops.WakePending();
     pops.Flush();
     if (batch.Count == KmonDiagnosticCapacity) { batch.Reason = KmonDiagnosticBatch::Exit::Limit; }
     batch.End = ObservationPublicationNowUs();

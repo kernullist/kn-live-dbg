@@ -14025,6 +14025,130 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Deferred writer notifications on 2026-12-17
+
+A registered writer could keep waiting after the consumer had
+already spent its 1 ms head start. The [pop batch](../user/KmonWorkQueue.h)
+used a removal timestamp taken under the queue lock to check the
+deadline after returning from that lock. The consumer also reused
+the end of the recording call after completing optional thread
+queries.
+
+We registered a real writer on a full two-entry queue and waited
+for its registration under the lock. A controlled clock advanced
+from 10 to 1,010 µs between sampling the removal and returning from
+the pop. The old implementation still had a pending notification
+and the test flushed it during cleanup. The new one released it on
+the pop. The consumer returned the same first item in both tests.
+The [core controls](../tools/kmon-publication-scheduling-selftest.h)
+also checked 999 µs, exactly 1,000 µs, a repeated check, immediate
+release during shutdown, refill, stop and unwinding.
+
+The new [private trace](ARCHITECTURE.md#from-queue-removal-to-record-entry)
+measures the interval through the first reading after unlock. The
+reader checks the observed depth and timing at each release decision.
+We also checked a writer returning before, within and after a
+notification bracket. Checking only the last crossing could accept
+a notification before registration. Replay now checks crossings
+against the first failed predicate when it has a measured wait.
+A zero wait alone cannot establish whether the writer blocked.
+
+Four command-line readers rejected all 16 malformed inputs and
+accepted the four restored controls. Replaying earlier files kept
+the new fields absent. Across 12 event recording cases both builds
+retained 644 events and logged 296 lines (985,051 bytes) with the
+same export and log digests.
+
+### Pressure with fresh deadline checks
+
+On one Windows host we ran [16 alternating pairs](BENCHMARK_CORPUS.md#check-the-deferred-writer-notification)
+of x64 Release builds with owned files and synthetic events. Neither
+build loaded a driver. The plan fixed the two executables, readers,
+order and six limits before collection. Both used the ordinary
+pressure workload. The new build includes both the clock change and
+additional private timing. The short run cannot isolate either cost.
+
+All 32 recordings replayed. Each side accounted for 33,104 mixed
+removals and 16,384 pages in the same order. We independently
+recomputed the six measures and the paired changes from the raw
+records. Repeating the evaluation gave the same report and exit
+code 2 for exceeding limits.
+
+| Measure | Limit | Earlier maximum | New maximum | Runs over limit, earlier / new |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1,000 ms | 759.291 ms | 778.214 ms | 0 / 0 |
+| Page to first image read | 2,000 ms | 1,727.502 ms | 1,585.539 ms | 0 / 0 |
+| One writer wait | 250 ms | 173.262 ms | 336.530 ms | 0 / 2 |
+| Total writer wait per run | 250 ms | 466.205 ms | 634.593 ms | 3 / 3 |
+| Removals at shutdown | 256 | 249 | 333 | 0 / 1 |
+| Page read start to file close | 2,000 ms | 4,147.545 ms | 3,272.052 ms | 7 / 6 |
+
+Eight earlier runs and seven new runs exceeded at least one limit.
+The earlier build accumulated 2,431.087 ms in 48 writer waits. The
+new one accumulated 2,303.107 ms in 34 waits. When the earlier build
+ran first, the new build had less waiting in two pairs, equal
+waiting in one and more in five. With the new build first it had
+less waiting in five pairs and more in three. Three new runs and
+four earlier runs had no writer waits. The number of pages over
+two seconds fell from 2,491 to 1,512. Total shutdown removals rose
+from 909 to 2,123. A general speedup is unproven. Gate 4 remains open.
+
+### Release and resume on the new build
+
+Each of the 34 resolved waits included a registered crossing from
+384 entries to 383. The first release condition was the low water
+mark in 30 cases, the deadline at record entry in one and the
+deadline on completion in three. No case needed the unlock deadline
+or an exit flush. The controlled clock and exit tests exercise those
+paths separately.
+
+The writer returned inside or tied with the notification bracket
+in 32 cases and after it in two. These observations describe the
+order of clock readings. They cannot establish why the thread woke.
+
+- In run 2, page 938 reached the record entry check exactly 1,000 µs
+  after the crossing. The notification bracket lasted 542 µs. The
+  writer resumed 3 µs into that interval.
+- In run 14, page 241 reached the completion check 14.300 ms after
+  the crossing. The writer resumed 28 µs into a 1.278 ms bracket.
+  Checking the deadline cannot interrupt a record in progress.
+- In the same run, page 261 waited 336.530 ms. The first removal
+  accounted for 335.737 ms of that wait. The last crossing came
+  9 µs later. Removal 269 reached low water 777 µs after the
+  crossing. The writer resumed 7 µs into a bracket that lasted
+  139.214 ms. Only the part before resume contributed to that
+  writer wait.
+
+### Bounding the time after unlock
+
+We recomputed the [first intervening insertion](ARCHITECTURE.md#from-queue-removal-to-record-entry)
+from the producer's depth at insertion. This independently checked
+the consumer's result from the depth at removal. Out of 33,104
+removals on the new build, 665 had an insertion before the next pop.
+In 12 cases that insertion preceded the consumer's first reading
+after unlocking. Those 12 cases alone place at least 800.319 ms of
+the total 804.139 ms in this interval after release of the lock.
+
+| Run | Removal | First subsequent insertion | Removal to insertion | Removal to first reading | Minimum after unlock |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 14 | 140 | 488 | 0.019 ms | 384.932 ms | 384.913 ms |
+| 31 | 542 | 706 | 0.107 ms | 322.524 ms | 322.417 ms |
+
+Page 261 in run 14 started waiting 49.531 ms after removal 140.
+It spent 335.401 ms of its wait before that first reading. Recording
+the removed event then took 21 µs. Holding the queue lock cannot
+explain the long gap after the insertion. These measurements cannot
+identify the moment the consumer was scheduled.
+
+The other single wait over 250 ms was page 193 in run 18. Its
+258.671 ms included 235.504 ms after a notice wait's deadline
+through the consumer's return. The preceding recording had already
+finished. Run 23 removed 333 events at shutdown. In that run the
+first surviving admission over the limit of 256 was number 1,993,
+95.780 ms before the deadline. These remain distinct sources of
+missed limits. This study does not qualify a live deployment or a
+published release.
+
 ## Event classification on 2026-12-17
 
 We compared the preceding main build with a new x64 Release build

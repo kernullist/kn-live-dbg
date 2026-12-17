@@ -3243,7 +3243,8 @@ private:
 static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const std::wstring& summary)
 {
     const auto number = [](uint64_t v) { return mcpjson::Quote(std::to_wstring(v)); };
-    std::wstring out = L",\"classification_schema\":\"kn.record_classification.v1\",\"drain_summary\":" +
+    std::wstring out = L",\"pop_handoff_schema\":\"kn.pop_handoff.v1\""
+        L",\"classification_schema\":\"kn.record_classification.v1\",\"drain_summary\":" +
         summary + L",\"drain_batches\":[";
     bool first = true;
     for (const auto& batch : trace.Batches)
@@ -3256,6 +3257,7 @@ static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const 
             L",\"first_check_us\":" + number(batch.FirstCheckUs) + L",\"first_check_ms\":" + number(KmonDiagnosticElapsedMs(batch.Start, batch.FirstCheckUs)) +
             L",\"drain_end_us\":" + number(batch.End) + L",\"budget_ms\":" + number(batch.BudgetMs) +
             L",\"drain_tail\":" + batch.Tail.Json(batch.Entry) +
+            L",\"exit_space_notice\":" + (batch.ExitNotice ? L"true" : L"false") +
             L",\"exit_check_us\":" + (batch.ExitCheckUs ? number(*batch.ExitCheckUs) : L"null") +
             L",\"exit_check_ms\":" + (batch.ExitCheckUs ?
                 number(KmonDiagnosticElapsedMs(batch.Start, *batch.ExitCheckUs)) : L"null") +
@@ -3266,7 +3268,17 @@ static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const 
         {
             if (!firstItem) { out += L","; }
             firstItem = false;
+            const auto& wake = item.Wake;
+            using Notice = KmonDiagnosticRemoval::Handoff::Notice;
+            const auto sent = wake.Sent == Notice::Pop ? L"pop" : wake.Sent == Notice::Entry ? L"entry" :
+                wake.Sent == Notice::Completion ? L"completion" : L"none";
             out += L"{\"pop_number\":" + number(item.Ordinal) + L",\"depth_before_pop\":" + number(item.Before) +
+                L",\"pop_handoff\":{\"unlocked_us\":" + number(wake.Unlocked) +
+                L",\"pop_return_us\":" + number(wake.PopReturn) + L",\"entry_check_us\":" + number(wake.EntryCheck) +
+                L",\"completion_check_us\":" + number(wake.CompletionCheck) +
+                L",\"completion_return_us\":" + number(wake.CompletionReturn) +
+                L",\"deferred_crossing\":" + (wake.DeferredCrossing ? L"true" : L"false") +
+                L",\"space_notice\":" + mcpjson::Quote(sent) + L"}" +
                 L",\"pop_check_us\":" + number(item.CheckUs) +
                 L",\"removed_us\":" + number(item.Removed) + L",\"record_begin_us\":" + number(item.Begin) +
                 L",\"record_end_us\":" + number(item.End) + L",\"record_cost\":" + item.Cost.Json() + L"}";

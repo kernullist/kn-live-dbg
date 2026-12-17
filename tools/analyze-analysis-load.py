@@ -1744,8 +1744,11 @@ def last_record_dispatch(oracle, trial):
               sample["pop_number"] == record["pop_number"], "wrong final removal for dispatch sample")
         cpu = record["record_cost"]["record_thread_cpu"]
         a, b = sample["before"], sample["after"]
-        before = reading(a, u(record["removed_us"]), u(cpu["start_us"]))
-        after = reading(b, u(cpu["finish_us"]), end)
+        hand = record.get("pop_handoff")
+        low = u(hand["pop_return_us"]) if hand else u(record["removed_us"])
+        high = u(hand["completion_check_us"]) if hand else end
+        before = reading(a, low, u(cpu["start_us"]))
+        after = reading(b, u(cpu["finish_us"]), high)
         delta = after - before if before is not None and after is not None else None
         result["unavailable" if delta is None else "with_switch" if delta else "without_switch"] += 1
         result["samples"].append(dict(pop_number=u(sample["pop_number"]), switch_delta=delta,
@@ -1953,6 +1956,8 @@ def analyze(data):
         raise ValueError("ring publication stages must match the idle workload version")
     if "ring_publication" in mixed["normal"]:
         extra["ring_publication"] = {p: mixed[p]["ring_publication"] for p in ("normal", "shutdown")}
+    if "pop_handoff_metrics" in mixed:
+        extra["pop_handoff_metrics"] = mixed["pop_handoff_metrics"]
     if "wait_during_record" in mixed:
         fields = ("prepare_part_metrics", "record_cpu_samples", "longest_prepare")
         if "wait_during_classification" in mixed:

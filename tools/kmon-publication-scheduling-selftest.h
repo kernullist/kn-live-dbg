@@ -144,9 +144,9 @@ inline void CheckDiagnosticSpaceWaits(const Check& check)
     // Check notification ownership separately from thread scheduling. A
     // writer may return on a spurious wake as soon as the depth permits.
     using PopBatch = KmonWorkQueue<unsigned>::PopBatch;
-    enum class Release { Clock, NextPop, LowWater, Exit, Throw, Refill, Immediate, Rewind, Empty };
+    enum class Release { Clock, NextPop, LowWater, Exit, Throw, Refill, Immediate, Rewind, Empty, Unlock, Entry };
     for (const auto mode : {Release::Clock, Release::NextPop, Release::LowWater, Release::Exit, Release::Throw,
-                            Release::Refill, Release::Immediate, Release::Rewind, Release::Empty})
+                            Release::Refill, Release::Immediate, Release::Rewind, Release::Empty, Release::Unlock, Release::Entry})
     {
         queue.Reset();
         for (unsigned i = 0; i < 384; ++i) { queue.Push(i); }
@@ -166,11 +166,34 @@ inline void CheckDiagnosticSpaceWaits(const Check& check)
         unsigned value = 0;
         uint64_t tick = mode == Release::Rewind ? 100 : 0;
         const auto sample = [&](size_t) noexcept { return tick; };
+        unsigned returns = 0, crossings = 0;
+        bool pendingAtUnlock = false;
+        const auto unlocked = [&](bool crossed, bool pending) noexcept
+        {
+            ++returns;
+            if (crossed) { ++crossings; }
+            pendingAtUnlock = pending;
+            if (mode == Release::Unlock) { tick = 1000; }
+            if (mode == Release::Entry) { tick = 999; }
+            return tick;
+        };
         try
         {
             PopBatch pops(queue, mode == Release::Empty ? 0 : 256, mode == Release::Immediate ? 0 : 1000);
-            check(pops.PopObserved(&value, sample) && !value &&
-                pops.WakePending() == (mode != Release::Immediate), "only a live batch defers the crossing");
+            check(pops.PopObserved(&value, sample, unlocked) && !value &&
+                pops.WakePending() == (mode != Release::Immediate && mode != Release::Unlock),
+                "an expired head start signals before the first recording");
+            check(returns == 1 && crossings == (mode == Release::Immediate ? 0u : 1u) &&
+                pendingAtUnlock == (mode != Release::Immediate), "distinguish crossing, immediate and deferred release");
+            if (mode == Release::Unlock)
+            {
+                check(!pops.CheckTime(1001) && !pops.WakePending(), "no second signal after delayed unlock");
+            }
+            if (mode == Release::Entry)
+            {
+                check(pops.WakePending() && !pops.CheckTime(999) && pops.CheckTime(1000) &&
+                    !pops.CheckTime(1000), "fresh record clock releases exactly once across a delayed probe");
+            }
             if (mode == Release::Throw) { throw mode; }
             if (mode == Release::Clock || mode == Release::NextPop)
             {
@@ -178,7 +201,7 @@ inline void CheckDiagnosticSpaceWaits(const Check& check)
                 check(pops.WakePending(), "zero timestamp and 999us still pending");
                 tick = 1000;
                 if (mode == Release::Clock) { pops.CheckTime(tick); }
-                else { check(pops.PopObserved(&value, sample) && value == 1, "second record starts at deadline"); }
+                else { check(pops.PopObserved(&value, sample, unlocked) && value == 1, "second record starts at deadline"); }
             }
             if (mode == Release::Rewind) { pops.CheckTime(99); }
             if (mode == Release::LowWater || mode == Release::Empty)
@@ -187,10 +210,14 @@ inline void CheckDiagnosticSpaceWaits(const Check& check)
                 bool ordered = true;
                 for (unsigned i = 1; i < count; ++i)
                 {
-                    ordered = ordered && pops.WakePending() && pops.PopObserved(&value, sample) && value == i;
+                    ordered = ordered && pops.WakePending() && pops.PopObserved(&value, sample, unlocked) && value == i;
                 }
                 check(ordered && queue.Size() == 384 - count, "batch preserves FIFO down to release depth");
-                if (mode == Release::Empty) { check(!pops.PopObserved(&value, sample), "empty retry"); }
+                if (mode == Release::Empty)
+                {
+                    check(!pops.PopObserved(&value, sample, unlocked) && returns == 384 && crossings == 1,
+                        "an empty pop releases without inventing an unlocked item");
+                }
             }
             if (mode == Release::Refill)
             {

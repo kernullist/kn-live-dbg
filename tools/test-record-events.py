@@ -252,6 +252,17 @@ def replay(oracle, path):
     oracle.check(result.returncode == (0 if report["all_receipts_present"] else 3) and
                  json.loads(result.stdout) == expected, "CLI hash and partial reporting coverage")
     oracle.check(len(trials) == len(report["trials"]), "one report per trial")
+    if "pop_handoff_schema" in trials[0]:
+        unmarked = deepcopy(data)
+        trial = unmarked.get("runs", unmarked.get("trials"))[-1]
+        trial.pop("pop_handoff_schema")
+        reject(oracle, lambda: M["analyze"](unmarked), "undeclared handoff traces")
+        for batch in trial["drain_batches"]:
+            del batch["exit_space_notice"]
+            for r in batch["removals"]:
+                del r["pop_handoff"]
+        if len(trials) > 1:
+            reject(oracle, lambda: M["analyze"](unmarked), "mixed handoff formats")
     if "classification_schema" in trials[0]:
         trial = trials[-1]
         cost = next(r["record_cost"] for b in trial["drain_batches"] for r in b["removals"])
@@ -272,6 +283,16 @@ def replay(oracle, path):
         oracle.check(M["analyze"](data) == report, "restored receipt is unchanged")
     for trial, out in zip(trials, report["trials"]):
         rows = [r for b in trial["drain_batches"] for r in b["removals"]]
+        oracle.check(("pop_handoff_metrics" in out) == ("pop_handoff_schema" in trial), "handoff format round trip")
+        if "pop_handoff_schema" in trial:
+            metrics = out["pop_handoff_metrics"]
+            total = sum(int(r["record_begin_us"]) - int(r["removed_us"]) for r in rows)
+            oracle.check(sum(v["sum_us"] for v in metrics["entry_parts"].values()) == total and
+                         all(v["samples"] == len(rows) for v in metrics["entry_parts"].values()),
+                         "all pop-to-entry times include equal clocks")
+            if fixture:
+                oracle.check(not metrics["writer_handoffs"] and not metrics["deferred_crossings"] and
+                             not sum(metrics["notice_counts"].values()), "no writer in prefilled fixture")
         times = [int(r["record_end_us"]) - int(r["record_begin_us"]) for r in rows]
         oracle.check(sum(times) == sum(out[p]["record_time"]["sum_us"] for p in ("normal", "shutdown")),
                      "raw record time reconciles across phases")

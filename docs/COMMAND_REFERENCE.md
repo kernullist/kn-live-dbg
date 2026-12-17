@@ -1946,6 +1946,21 @@ counter change for that call. An empty phase has no longest event.
 pairs with no change. Multiply `elapsed_100ns` by 0.1 to express the
 sum in microseconds.
 
+For new private trials, inspect [`pop_handoff_metrics`](ARCHITECTURE.md#from-queue-removal-to-record-entry)
+in the drain, recording and mixed load reports. `entry_parts` partitions
+the time between removal and entry into the recording call. The five
+parts can include time off CPU. Check `deferred_crossings` against
+`notice_counts`. Several crossings can share one deferred notice.
+
+`writer_handoffs` lists each resolved page wait. `previous_entry_us`
+clips the preceding event's five parts to the wait before the next
+removal. Add `other_to_first_pop_us` to obtain that wait to first
+removal. A null `deferred_notice` means no deferred signal was tied
+to the last crossing. If present, compare `resume_position` with
+`notice_bracket_us`. Only `after` gives a positive delay from
+the end of the bracket. Earlier inputs omit these metrics. See the
+[paired replay](VALIDATION.md#deferred-writer-notifications-on-2026-12-17).
+
 On current main, [classification timing](ARCHITECTURE.md#timing-event-classification)
 adds `classification_metrics` and `longest_classification` to each
 phase. The longest entry gives the first removal with the maximum

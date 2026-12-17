@@ -87,6 +87,15 @@ struct KmonDiagnosticRemoval
     size_t Before = 0;
     uint64_t CheckUs = 0;
     KmonRecordCost Cost;
+
+    // Trace-only brackets. A pop can release at most one deferred notice.
+    struct Handoff
+    {
+        enum class Notice { None, Pop, Entry, Completion };
+        uint64_t Unlocked = 0, PopReturn = 0, EntryCheck = 0, CompletionCheck = 0, CompletionReturn = 0;
+        bool DeferredCrossing = false;
+        Notice Sent = Notice::None;
+    } Wake;
 };
 
 // A status record cannot describe the time spent writing itself. Carry
@@ -188,6 +197,7 @@ struct KmonDiagnosticBatch
     uint64_t Count = 0, CrossingCount = 0, RecordUs = 0;
     bool Shutdown = false, Final = false, Invalid = false;
     std::optional<uint64_t> FirstPop, LastEnd, ExitCheckUs;
+    bool ExitNotice = false;
     std::vector<KmonDiagnosticRemoval> Trace;
     KmonRecordTotals Records;
 

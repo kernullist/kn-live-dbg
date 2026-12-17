@@ -1200,6 +1200,29 @@ authenticate the machine or establish when a local plan was created.
 See [how wait time is partitioned](ARCHITECTURE.md#paired-pressure-accounting)
 and the [paired results](VALIDATION.md#paired-pressure-on-2026-12-17).
 
+### Check the deferred writer notification
+
+Use [two builds](#compare-two-idle-load-builds) with the ordinary
+pressure workload. Keep the same depth threshold, scheduling budget
+and six limits. Compare elapsed time from the locked removal to
+record entry on both builds. Only trials with the [handoff trace](ARCHITECTURE.md#from-queue-removal-to-record-entry)
+can separate the release decision and thread queries.
+
+For each observed slot, open `pop_handoff_metrics` in the page backlog
+report. Reconcile each page in `writer_handoffs` with the locked wait
+and resume removal numbers. Include waits that resolved without a
+deferred notification. Sum the five clipped parts and the remaining
+time over the same pages and check the first removal total in
+`writer_progress`. The last record in each nonempty extra drain
+also has `before_record_parts_us`. Keep those nested durations out
+of the outer total.
+
+When the trial has both insertion and handoff clocks, check
+`unlock_bounds`. Compare `post_unlock_min_us` with `through_unlock_us`.
+Only a producer insertion before the first consumer reading after
+unlock contributes a positive lower bound. A null `largest_bound`
+means no positive bound was observed. See the [bounded results](VALIDATION.md#deferred-writer-notifications-on-2026-12-17).
+
 ### Compare event classification across builds
 
 Follow the [two-build procedure](#compare-two-idle-load-builds) in

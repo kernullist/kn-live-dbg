@@ -217,6 +217,11 @@ def dispatch_controls(oracle):
         (pair["after"], "context_switches", "3"), (next_pair["before"], "context_switches", "5"),
         (pair["before"], "context_switches", None), (pair["after"], "win32_status", "5"),
         (next_pair["after"], "context_switches", "4294967296"), (pair["before"], "win32_status", False)])
+    final = batch["removals"][-1]
+    final["pop_handoff"] = dict(pop_return_us="10", completion_check_us="20")
+    oracle.check(read()["with_switch"] == 1, "dispatch brackets can touch both checks")
+    mutations(oracle, read, [(final["pop_handoff"], "pop_return_us", "11"),
+                             (final["pop_handoff"], "completion_check_us", "19")])
     for key in ("before", "after"):
         original = pair[key]
         pair[key] = dict(original, win32_status="5", context_switches=None)
@@ -1702,6 +1707,27 @@ def native(oracle, path):
         raw = [r for b in t["drain_batches"] for r in b["removals"]]
         parts = report["wait_during_record"]
         windows = [(a, int(c["resumed_us"])) for a, c in M["writer_waits"](t)]
+        oracle.check(("pop_handoff_schema" in t) == ("pop_handoff_metrics" in report),
+                     "earlier measurements have no notification timing")
+        if "pop_handoff_schema" in t:
+            handoffs = report["pop_handoff_metrics"]
+            waits_by_pop = handoffs["writer_handoffs"]
+            oracle.check(len(waits_by_pop) == len(windows) and
+                         sum(v["sum_us"] for v in handoffs["entry_parts"].values()) ==
+                         sum(int(r["record_begin_us"]) - int(r["removed_us"]) for r in raw),
+                         "one handoff per resolved wait and all entry times")
+            for item, (start, c) in zip(waits_by_pop, M["writer_waits"](t), strict=True):
+                n = int(c["wait_pops"])
+                prev = raw[n - 1] if n else None
+                end = int(raw[n]["removed_us"])
+                us = max(0, int(prev["record_begin_us"]) - start) if n else 0
+                oracle.check(item["previous_pop"] == (n or None) and sum(item["previous_entry_us"].values()) == us
+                             and item["other_to_first_pop_us"] == end - start - us, "clipped previous entry")
+                deferred = raw[int(c["relief_pop"]) - 1]["pop_handoff"]["deferred_crossing"]
+                oracle.check((item["deferred_notice"] is not None) is deferred, "match by last crossing ordinal")
+            mutations(oracle, lambda: M["analyze"](data), [
+                (raw[0], "pop_handoff", None), (raw[-1]["pop_handoff"], "space_notice", "entry"),
+                (t, "pop_handoff_schema", None)])
         tagged = "classification_schema" in t
         oracle.check(("wait_during_classification" in report) == tagged, "only recorded timings are reported")
         if tagged:

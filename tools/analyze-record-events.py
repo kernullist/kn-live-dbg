@@ -363,7 +363,7 @@ def fixture_trial(oracle, trial):
     oracle.check([p[1] for p in pops] == list(range(count, 0, -1)) and
                  all(r["reason"] == "budget" for r in runs[:-1]) and
                  sum(r["count"] for r in runs[:-1]) < count, "fixed queue drains once in full")
-    report = dict(name=name, events_popped=len(pops))
+    report = dict(name=name, events_popped=len(pops), **DRAIN["pop_handoffs"](oracle, trial, []))
     for key in ("reference_format_us", "current_format_us"):
         values = trial[key]
         oracle.check(isinstance(values, list) and len(values) == retained, "paired samples for each retained row")
@@ -387,7 +387,8 @@ def analyze(data, *, analysis_budgets=None):
         result = DRAIN["analyze"](data, analysis_budgets=analysis_budgets)
         trials = data["runs" if data["schema"] == "kn.publication_load_test.v1" else "trials"]
     oracle.check(len(trials) == len(result["trials"]), "every workload contributes one report")
-    if len({(record_version(t), t["drain_summary"]["schema"], "classification_schema" in t) for t in trials}) != 1:
+    if len({(record_version(t), t["drain_summary"]["schema"], "classification_schema" in t,
+             "pop_handoff_schema" in t) for t in trials}) != 1:
         raise ValueError("one record format per executable run")
     for trial, out in zip(trials, result["trials"]):
         out.update(recording(oracle, trial, fixture))

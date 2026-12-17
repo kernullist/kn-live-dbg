@@ -7837,11 +7837,14 @@ Each removal from 384 to 383 updates the diagnostic cursor. For a
 registered writer, the live consumer may defer the space notification
 until it has removed a few more events. It keeps the timestamp of the
 first pending crossing even if another producer refills the queue.
-It signals at a removal leaving 256 or fewer entries, on the first
-record boundary at least 1,000 µs after that crossing, or when leaving
-the drain, whichever it observes first. It checks time at removal
-and after recording. A single record or time off CPU can take longer.
-There is no queue lock across recording and no additional timer.
+It signals on a removal leaving 256 or fewer entries, at the first
+check at least 1,000 µs after that crossing, or on leaving the drain,
+whichever comes first. It reads the clock after releasing the queue
+lock and again at record entry and completion. Time between removal
+and unlock can consume the entire allowance. The entry and completion
+checks also include any intervening test probes. A single call or
+time off CPU can still take longer than 1,000 µs. There is no queue
+lock across recording and no additional timer.
 
 The consumer flushes an outstanding notification before status
 accounting and also on stack unwinding. Ordinary queue pops, bulk
@@ -9999,6 +10002,53 @@ the lock. `closed` identifies a refusal there. `failed` covers conversion,
 open and write failures. `written` requires the full byte count. A separate
 flush result distinguishes success, failure and no attempt. Reading back
 closed files checks visible contents without promising crash durability.
+
+### From queue removal to record entry
+
+A private trial marked `kn.pop_handoff.v1` records five intervals.
+The first timestamp is the locked removal. Each endpoint is read
+on the consumer thread using the same steady clock.
+
+| Part | Ends at |
+| --- | --- |
+| `through_unlock` | First reading after the locked pop returns |
+| `pop_policy` | Return from the depth and elapsed time checks, including any deferred notification |
+| `to_cpu_query` | Start of the first CPU query, after any dispatch counter query |
+| `cpu_query_to_check` | Record entry check following the CPU query |
+| `entry_policy` | Start of recording, after a notification if one was due |
+
+A second thread can prove that part of the first interval elapsed
+after unlocking. For removal number N with prior depth D, exactly
+N − 1 + D items have been admitted. In the owned pressure test
+each admission inserts one item under the same lock. If another
+item arrives before the next removal, admission N + D is the first
+such insertion. Its timestamp bounds the release of the lock from
+above. Any positive time from that insertion to the first reading
+after unlock is a lower bound on time since release. A zero bound
+leaves the actual delay unresolved.
+
+The first interval can include time after unlocking. The optional
+dispatch query for the last record lies between pop return and CPU
+query start. The second dispatch query follows the final CPU sample
+and precedes the completion check. The checks bound the observations.
+They cannot identify the instruction that stopped running.
+
+The [drain reader](../tools/analyze-diagnostic-drain.py) replays
+deferred notifications from each registered crossing. It preserves
+the first outstanding timestamp through refills. It checks the release
+point after unlocking, before entry, at completion and on exit, in
+that order. An empty retry can flush a pending notification. A full
+batch uses the final completion as the lower bound for its exit
+bracket because it has no extra budget check.
+
+The writer rechecks queue state independently. Replay matches the
+last crossing the writer saw by removal number. If it carried a
+deferred notification, replay compares the writer's return with the
+interval from the consumer's decision through its return. A writer
+can return before the decision, within that interval or after it.
+A tie remains ambiguous. A crossing before registration or a stop
+cannot establish a deferred notification. Shutdown notifications
+remain immediate and are outside this timing study.
 
 ### Timing event classification
 

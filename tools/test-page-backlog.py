@@ -34,6 +34,32 @@ def example():
 
 
 class Boundaries(unittest.TestCase):
+    def test_post_unlock_lower_bound_uses_the_first_intervening_insertion(self):
+        def row(depth, removed, end):
+            return dict(depth_before_pop=str(depth), removed_us=str(removed),
+                        pop_handoff=dict(unlocked_us=str(end)))
+
+        # The second admission ties removal. The third occurs later in
+        # the same gap. The fourth ties the second unlocked sample.
+        rows = [row(1, 10, 20), row(2, 30, 40), row(2, 45, 50), row(1, 51, 51)]
+        admissions = dict(inserted_us=["1", "10", "18", "40"], depth_before=["0", "0", "1", "1"])
+        raw = dict(drain_batches=[dict(removals=rows[:1]), dict(removals=rows[1:])],
+                   diagnostic_admissions=admissions)
+        result = M["unlock_bounds"](raw)
+        self.assertEqual(result, dict(removals=4, through_unlock_us=25, pops_with_insertion=2, positive_bounds=1,
+                                      post_unlock_min_us=10, largest_bound=dict(
+                                          pop_number=1, admission_number=2, through_unlock_us=10,
+                                          to_insertion_us=0, post_unlock_min_us=10)))
+        admissions["inserted_us"][1:3] = ["21", "22"]
+        self.assertIsNone(M["unlock_bounds"](raw)["largest_bound"])
+        admissions["inserted_us"][1] = "9"
+        with self.assertRaises(ValueError):
+            M["unlock_bounds"](raw)
+        admissions["inserted_us"][1] = "11"
+        admissions["depth_before"][1] = "1"
+        with self.assertRaises(ValueError):
+            M["unlock_bounds"](raw)
+
     def test_service_and_exposure_are_distinct(self):
         rows, work, pressure, _ = M["account"](example(), 55)
         self.assertEqual(pressure["outside"], 5)
@@ -1010,7 +1036,26 @@ class Campaign(unittest.TestCase):
                     for i in range(384, 1024)))
                 self.assertEqual(capture["capture_wait_outcomes"] is None,
                                  "capture_backpressure_relieved" not in trial["status"])
+                self.assertEqual("unlock_bounds" in item, "pop_handoff_schema" in trial and
+                                 "diagnostic_admissions" in trial)
+                if "unlock_bounds" in item:
+                    admissions = trial["diagnostic_admissions"]
+                    by_count = {}
+                    for i, (stamp, prior) in enumerate(zip(admissions["inserted_us"], admissions["depth_before"])):
+                        by_count.setdefault(i - int(prior), int(stamp))
+                    rows = [r for b in trial["drain_batches"] for r in b["removals"]]
+                    lower = [max(0, int(r["pop_handoff"]["unlocked_us"]) - by_count.get(i, 2**64))
+                             for i, r in enumerate(rows, 1)]
+                    self.assertEqual(item["unlock_bounds"]["post_unlock_min_us"], sum(lower))
+                    self.assertEqual(item["unlock_bounds"]["positive_bounds"], sum(v > 0 for v in lower))
                 writer = item["writer_progress"]
+                self.assertEqual("pop_handoff_metrics" in item, "pop_handoff_schema" in trial)
+                if "pop_handoff_schema" in trial:
+                    entries = item["pop_handoff_metrics"]["writer_handoffs"]
+                    self.assertEqual([r["writer_page"] for r in entries],
+                                     [i for i, p in enumerate(pages, 1) if p["reporting"]["consumer_wait"]])
+                    self.assertEqual(sum(sum(r["previous_entry_us"].values()) + r["other_to_first_pop_us"]
+                                         for r in entries), writer["writer_progress_totals"]["first_pop_us"])
                 self.assertEqual(sum(writer["before_first_pop_us"].values()),
                                  writer["writer_progress_totals"]["first_pop_us"])
                 self.assertEqual(writer["selected_writer_wait"] is None,
@@ -1049,6 +1094,9 @@ class Campaign(unittest.TestCase):
                             self.assertEqual(key in record["record_parts_us"], schema != "kn.record_cost.v4")
                         self.assertEqual(sum(record["record_parts_us"].values()), record["record_us"])
                         cost = by_pop[record["pop_number"]]
+                        self.assertEqual("before_record_parts_us" in record, "pop_handoff_schema" in trial)
+                        if "pop_handoff_schema" in trial:
+                            self.assertEqual(sum(record["before_record_parts_us"].values()), record["before_record_us"])
                         self.assertEqual("classification_parts_us" in record, "classification_schema" in trial)
                         if "classification_schema" in trial:
                             outer, inner = cost["prepare_ends_us"], cost["classification_ends_us"]

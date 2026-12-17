@@ -229,6 +229,9 @@ def terminal_record(removal, finish, profile, version):
             switches = profile["by_pop"][pop]
             status = "read_failed" if switches["switch_delta"] is None else "measured"
     detail = {}
+    if "pop_handoff" in removal:
+        spans = ANALYSIS["DRAIN"]["entry_spans"](removal)
+        detail["before_record_parts_us"] = {k: b - a for k, (a, b) in spans.items()}
     if "classification_ends_us" in cost:
         spans = ANALYSIS["DRAIN"]["classification_spans"](cost)
         detail["classification_parts_us"] = {k: b - a for k, (a, b) in spans.items()}
@@ -573,6 +576,41 @@ def post_turn_summary(runs):
     return dict(post_turn_totals={k: sum(row[k] for row in values) for k in values[0]}, timed_runs=len(timed),
                 shutdown_crossings=crossing_totals(windows) if timed else None,
                 occupancy_totals=occupancy_totals(windows) if timed else None)
+
+
+def unlock_bounds(trial):
+    """A subsequent insertion under the same mutex proves the pop lock was released."""
+    profile = trial["diagnostic_admissions"]
+    rows = [r for batch in trial["drain_batches"] for r in batch["removals"]]
+    ticks = list(map(u, profile["inserted_us"]))
+    depths = list(map(u, profile["depth_before"]))
+    check(len(rows) == len(ticks) == len(depths), "unlock bound requires all admissions")
+    # Exactly i removals preceded pop i+1. Adding the observed depth
+    # gives the count already admitted, even if producer clocks tie.
+    admitted = [i + u(row["depth_before_pop"]) for i, row in enumerate(rows)]
+    total = intervening = positive = lower = 0
+    largest = None
+    for i, row in enumerate(rows):
+        start, end = u(row["removed_us"]), u(row["pop_handoff"]["unlocked_us"])
+        total += C["uint"](end - start)
+        first = admitted[i]
+        following = admitted[i + 1] if i + 1 < len(rows) else len(ticks)
+        check(i < first <= following <= len(ticks), "inconsistent locked admission counts")
+        if first == following:
+            continue
+        intervening += 1
+        stamp = ticks[first]
+        check(depths[first] == first - i - 1 and stamp >= start, "first admission after removal")
+        if stamp >= end:
+            continue
+        bound = end - stamp
+        lower += bound
+        positive += 1
+        if largest is None or bound > largest["post_unlock_min_us"]:
+            largest = dict(pop_number=i + 1, admission_number=first + 1, through_unlock_us=end - start,
+                           to_insertion_us=stamp - start, post_unlock_min_us=bound)
+    return dict(removals=len(rows), through_unlock_us=total, pops_with_insertion=intervening,
+                positive_bounds=positive, post_unlock_min_us=lower, largest_bound=largest)
 
 
 def crossing_samples(trial, waits):
@@ -1028,6 +1066,13 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             item["post_turn"] = post_turn(trial, waits, shutdown["refill_timing"],
                                           result["pressure_totals"], shutdown_limit)
             pages = [j for j in trial["jobs"] if j.get("family", PAGE) == PAGE]
+            item.update(ANALYSIS["DRAIN"]["pop_handoffs"](ANALYSIS["SCHED"]["Oracle"](), trial, pages))
+            if "pop_handoff_schema" in trial and "diagnostic_admissions" in trial:
+                bounds = unlock_bounds(trial)
+                check(bounds["through_unlock_us"] ==
+                      item["pop_handoff_metrics"]["entry_parts"]["through_unlock"]["sum_us"],
+                      "unlock bounds must cover the same population")
+                item["unlock_bounds"] = bounds
             item["capture_timing"] = capture_timing(pages, trial["status"], origin, page)
             check(max(r["page_to_read_us"] for r in timing["scheduled_reads"]) ==
                   result["pressure_totals"]["max_page_to_read_us"], "wrong image population")
