@@ -33,6 +33,136 @@ def example():
                 sweeps=[dict(manifest_start_us="38", manifest_end_us="44")])
 
 
+class ConsumerProgress(unittest.TestCase):
+    def progress(self, samples=None):
+        # Event 82 is the sole traversal result. It shares a tick with
+        # a writer admission but has its own FIFO position.
+        queue = dict(capture_result_sequence="82", after_drain=dict(at_us="90000"))
+        rows = [dict(record_cost=dict(event_sequence=str(n))) for n in (80, 81, 82, 83)]
+        data = dict(shutdown_queue=queue, drain_batches=[dict(removals=rows)],
+                    diagnostic_admissions=dict(inserted_us=["10", "20", "20", "30000"]))
+        if samples is not None:
+            readings = [dict(start_us=str(a), end_us=str(b), win32_status="5" if n is None else "0",
+                             consumer_cycles=None if n is None else str(n)) for a, b, n in samples]
+            data["consumer_cycle_profile"] = dict(schema="kn.consumer_cycles.v1", open_win32="0", close_win32="0",
+                                                  start_us="1", end_us="90000", interval_ms="5", capacity="8192",
+                                                  capacity_reached=False, samples=readings)
+        waits = [(3, 15, dict(resumed_us="27")), (4, 500, dict(resumed_us="37000"))]
+        return M["interval_progress"](data, waits, 10)
+
+    def test_locked_producer_ties_and_partial_waits(self):
+        measure = self.progress()
+        result = measure(10, 30000)
+        self.assertEqual(result, dict(duration_us=29990, writer_insertions=1, traversal_inserted=True,
+                                      writer_overlaps=[dict(writer_page=3, overlap_us=12),
+                                                       dict(writer_page=4, overlap_us=29500)], cycle_interval=None))
+        for a, b in ((20, 20), (20, 30000), (10, 20)):
+            self.assertEqual(measure(a, b)["writer_insertions"], 0)
+            self.assertFalse(measure(a, b)["traversal_inserted"])
+        self.assertEqual(measure(21, 26)["writer_overlaps"], [dict(writer_page=3, overlap_us=5)])
+        with self.assertRaises(ValueError):
+            measure(26, 21)
+
+    def test_cycles_require_two_complete_adjacent_reads_inside_the_gap(self):
+        sample = [(10, 11, 100), (6100, 6200, 110), (13000, 14000, None),
+                  (20000, 21000, 115), (27000, 28000, 115), (34000, 35000, 120)]
+        measure = self.progress(sample)
+        gap = measure(10, 21001)["cycle_interval"]
+        self.assertEqual((gap["interior_samples"], gap["failed_pairs"], gap["observation"]), (3, 2, "unmeasured"))
+        self.assertEqual(measure(10, 35000)["cycle_interval"]["observation"], "unchanged")
+        gap = measure(10, 35001)["cycle_interval"]
+        self.assertEqual((gap["unchanged_pairs"], gap["failed_pairs"], gap["observation"]), (1, 2, "increase"))
+        self.assertEqual(gap["cycle_increases"], [dict(first_sample=5, start_offset_us=26990,
+                                                       end_offset_us=34990, added_cycles=5)])
+        self.assertEqual(gap["between_cycle_reads"], [
+            dict(first_sample=4, added_cycles=0, between_reads_us=6000, writer_insertions=0, traversal_inserted=False),
+            dict(first_sample=5, added_cycles=5, between_reads_us=6000, writer_insertions=1, traversal_inserted=False)])
+        sample[-1] = (34000, 35000, 114)
+        with self.assertRaises(AssertionError):
+            self.progress(sample)
+
+    def test_count_only_insertions_provably_between_equal_reads(self):
+        for end, start, count in ((29999, 35000, 1), (30000, 35000, 0), (24000, 30000, 0)):
+            measure = self.progress([(20000, end, 7), (start, start + 1, 7)])
+            span = measure(1000, 40000)
+            pair, = span["cycle_interval"]["between_cycle_reads"]
+            self.assertEqual((span["writer_insertions"], pair["writer_insertions"]), (1, count))
+            record = dict(unlock_bounds=dict(post_unlock_intervals=[dict(post_unlock_progress=span)]))
+            total = M["progress_summary"]([record])["post_unlock_progress"]
+            self.assertEqual((total["equal_cycle_pairs"], total["writer_insertions_between_equal_reads"]), (1, count))
+
+    def fill(self):
+        post = dict(kind="fill", posted_us="70", notify_us="80")
+        hand = dict(first_post=post, wake_us="100", observed_at_wake=True)
+        call = dict(reason="notice", wake="notice", entry_us="40", deadline_us="90",
+                    return_us="110", notice_handoff=hand)
+        window = dict(queue_fill=dict(pops="1", inserted_us="60", posted_us="70", seen_us="120"),
+                      after_turn="4", wait_requests=[call], deadline_ms=None, backlog_turn_ms=None)
+        admissions = dict(inserted_us=["10"] * 256 + ["60"], depth_before=["0"] * 256 + ["255"])
+        raw = dict(idle_windows=[window], diagnostic_admissions=admissions)
+        return raw, window, call, hand, post
+
+    def test_final_predicate_does_not_overwrite_first_post(self):
+        raw, window, call, hand, post = self.fill()
+        result = M["fill_observations"](raw, self.progress())[0]
+        self.assertEqual((result["admission_number"], result["service"], result["fill_deadline_phase"]),
+                         (257, "none", "wake"))
+        receipt = result["fill_notification"]
+        self.assertEqual((receipt["wake"], receipt["notify_minus_deadline_us"],
+                          receipt["wake_minus_deadline_us"], receipt["fill_to_wake"]["duration_us"]),
+                         ("notice", -10, 10, 20))
+        window["deadline_ms"] = "600"
+        self.assertEqual(M["fill_observations"](raw, self.progress())[0]["service"], "notice")
+        window["backlog_turn_ms"] = "500"
+        post["kind"] = "writer"
+        row = M["fill_observations"](raw, self.progress())[0]
+        self.assertEqual((row["service"], row["fill_deadline_phase"], row["fill_notification"]),
+                         ("fill", "other", None))
+        window["wait_requests"] = []
+        self.assertEqual(row, M["fill_observations"](raw, self.progress())[0])
+
+    def test_fill_deadline_boundaries_and_relock(self):
+        raw, window, call, hand, post = self.fill()
+        for t, phase in ((59, "insertion"), (65, "post"), (79, "notify"), (87, "wake"),
+                         (101, "return"), (119, "seen"), (130, "before_deadline")):
+            call["deadline_us"] = str(t)
+            self.assertEqual(M["fill_observations"](raw, self.progress())[0]["fill_deadline_phase"], phase)
+        for tie in (60, 70, 80, 100, 110, 120):
+            call["deadline_us"] = str(tie)
+            self.assertEqual(M["fill_observations"](raw, self.progress())[0]["fill_deadline_phase"], "deadline_tick")
+        hand.update(wake_us="80", observed_at_wake=False)
+        call.update(deadline_us="75")
+        record = M["fill_observations"](raw, self.progress())[0]
+        self.assertEqual(record["fill_deadline_phase"], "relock_only")
+        self.assertIsNone(record["fill_notification"]["fill_to_wake"])
+        hand["observed_at_wake"] = True
+        self.assertEqual(M["fill_observations"](raw, self.progress())[0]["fill_notification"][
+            "fill_to_wake"]["duration_us"], 0)
+
+    def test_inconsistent_admission_and_duplicate_post_refused(self):
+        raw, window, call, hand, post = self.fill()
+        for obj, key, bad in [(raw["diagnostic_admissions"]["depth_before"], 256, "254"),
+                              (post, "posted_us", "71"), (call, "reason", "due"),
+                              (call, "return_us", "121"), (hand, "wake_us", "79"),
+                              (window, "wait_requests", [call, call])]:
+            saved = obj[key]
+            obj[key] = bad
+            with self.assertRaises(ValueError):
+                M["fill_observations"](raw, self.progress())
+            obj[key] = saved
+
+    def test_progress_coverage_excludes_absent_and_missing_measurements(self):
+        raw, *_ = self.fill()
+        slots = [{}, dict(fill_observations=[])]
+        for samples in (None, [], [(10, 11, 0)]):
+            slots.append(dict(fill_observations=M["fill_observations"](raw, self.progress(samples))))
+        summary = M["progress_summary"](slots)
+        self.assertEqual((summary["fill_runs"], summary["unlock_runs"], summary["observed_fills"]), (4, 0, 3))
+        self.assertEqual(summary["unused_fill_deadlines"]["wake"], 3)
+        part = summary["fill_to_wake"]
+        self.assertEqual((part["intervals"], part["no_sampler"], part["unmeasured"]), (3, 1, 2))
+
+
 class Boundaries(unittest.TestCase):
     def test_post_unlock_lower_bound_uses_the_first_intervening_insertion(self):
         def row(depth, removed, end):
@@ -938,6 +1068,19 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(arm["late_queue"]["peak_waiting_pages"], 0)
                 self.assertFalse(any(arm["late_queue"]["late_queue_totals"].values()))
                 self.assertEqual(arm["post_turn"]["timed_runs"], len(clocks))
+                progress = arm["consumer_progress"]
+                fills = [f for slot in slots for f in slot.get("fill_observations", [])]
+                self.assertEqual(progress["observed_fills"], len(fills))
+                self.assertEqual(sum(progress["fill_deadline_counts"].values()), len(fills))
+                self.assertEqual(sum(progress["unused_fill_deadlines"].values()),
+                                 sum(r["service"] == "none" for r in fills))
+                self.assertEqual(progress["post_unlock_progress"]["duration_us"],
+                                 sum(s["unlock_bounds"]["post_unlock_min_us"] for s in slots if "unlock_bounds" in s))
+                for label in ("post_unlock_progress", "fill_to_wake"):
+                    part = progress[label]
+                    self.assertEqual(sum(part[k] for k in ("increase", "unmeasured", "unchanged", "no_sampler")),
+                                     part["intervals"])
+                    self.assertLessEqual(part["writer_insertions_between_equal_reads"], part["writer_insertions"])
                 thresholds = arm["post_turn"]["shutdown_crossings"]
                 self.assertEqual(thresholds is None, not clocks)
                 if clocks:
@@ -1038,6 +1181,24 @@ class Campaign(unittest.TestCase):
                                  "capture_backpressure_relieved" not in trial["status"])
                 self.assertEqual("unlock_bounds" in item, "pop_handoff_schema" in trial and
                                  "diagnostic_admissions" in trial)
+                self.assertEqual("fill_observations" in item, "wait_handoff_schema" in trial and
+                                 "diagnostic_admissions" in trial)
+                if "fill_observations" in item:
+                    expected = [(i, w) for i, w in enumerate(trial["idle_windows"], 1) if w["queue_fill"]]
+                    for (index, w), fill in zip(expected, item["fill_observations"], strict=True):
+                        self.assertEqual(fill["window"], index)
+                        self.assertEqual(fill["admission_number"], int(w["idle_entry_queue"]["pops"]) + 256)
+                        self.assertEqual(fill["service"] == "none", w["deadline_ms"] is None)
+                        calls = [c for c in w["wait_requests"] if
+                                 ((c.get("notice_handoff") or {}).get("first_post") or {}).get("kind") == "fill"]
+                        notice = fill["fill_notification"]
+                        self.assertEqual(notice is None, not calls)
+                        if calls:
+                            hand = calls[0]["notice_handoff"]
+                            self.assertEqual(notice["fill_to_wake"] is not None, hand["observed_at_wake"])
+                            if hand["observed_at_wake"]:
+                                self.assertEqual(notice["fill_to_wake"]["duration_us"],
+                                                 int(hand["wake_us"]) - int(hand["first_post"]["notify_us"]))
                 if "unlock_bounds" in item:
                     admissions = trial["diagnostic_admissions"]
                     by_count = {}
@@ -1048,6 +1209,14 @@ class Campaign(unittest.TestCase):
                              for i, r in enumerate(rows, 1)]
                     self.assertEqual(item["unlock_bounds"]["post_unlock_min_us"], sum(lower))
                     self.assertEqual(item["unlock_bounds"]["positive_bounds"], sum(v > 0 for v in lower))
+                    for interval, (i, delay) in zip(item["unlock_bounds"]["post_unlock_intervals"],
+                                                    ((i, n) for i, n in enumerate(lower, 1) if n), strict=True):
+                        span = interval["post_unlock_progress"]
+                        self.assertEqual((interval["pop_number"], span["duration_us"]), (i, delay))
+                        self.assertEqual(span["writer_insertions"] + int(span["traversal_inserted"]),
+                                         sum(by_count[i] < int(tick) < by_count[i] + delay
+                                             for tick in admissions["inserted_us"]))
+                        self.assertEqual(span["cycle_interval"] is not None, "consumer_cycle_profile" in trial)
                 writer = item["writer_progress"]
                 self.assertEqual("pop_handoff_metrics" in item, "pop_handoff_schema" in trial)
                 if "pop_handoff_schema" in trial:
@@ -1190,6 +1359,10 @@ class Campaign(unittest.TestCase):
                         bad = partial["page_backlog_slots"][broken - 1]
                         self.assertEqual(bad["outcome"], "invalid")
                         self.assertNotIn("shutdown_origin", bad)
+                        self.assertNotIn("fill_observations", bad)
+                        self.assertNotIn("unlock_bounds", bad)
+                        arm = partial["page_backlog_arms"][bad["side"]]["consumer_progress"]
+                        self.assertLessEqual(max(arm["fill_runs"], arm["unlock_runs"]), 1)
                         pairs = partial["shutdown_origin_comparison"]["shutdown_origin_pairs"]
                         self.assertEqual([p["pair"] for p in pairs], [2 if broken <= 2 else 1])
                         return
@@ -1205,6 +1378,26 @@ class Campaign(unittest.TestCase):
 
             if any(item["shutdown_origin"]["refill_timing"] for item in result["page_backlog_slots"]):
                 reject_copy(wrong_admission)
+
+            def wrong_fill(trial):
+                for window in trial["idle_windows"]:
+                    for call in window["wait_requests"]:
+                        post = (call.get("notice_handoff") or {}).get("first_post")
+                        if post and post["kind"] == "fill":
+                            post["posted_us"] = str(int(window["queue_fill"]["posted_us"]) + 1)
+                            return True
+                return False
+
+            def wrong_profile(trial):
+                if "consumer_cycle_profile" not in trial:
+                    return False
+                trial["consumer_cycle_profile"]["close_win32"] = "1"
+                return True
+
+            if any(arm["consumer_progress"]["first_fill_posts"] for arm in result["page_backlog_arms"].values()):
+                reject_copy(wrong_fill)
+            if cycles:
+                reject_copy(wrong_profile)
 
             def wrong_ticket(trial):
                 record = trial["content_preparation"].get("worker_dispatch")
@@ -1270,6 +1463,7 @@ class Campaign(unittest.TestCase):
             self.assertNotIn("image_timing", failed["page_backlog_slots"][0])
             self.assertNotIn("capture_timing", failed["page_backlog_slots"][0])
             self.assertNotIn("writer_progress", failed["page_backlog_slots"][0])
+            self.assertEqual(failed["page_backlog_arms"]["baseline"]["consumer_progress"], M["progress_summary"]([]))
             self.assertEqual(failed["writer_progress_comparison"]["overall"], dict(pairs=0, writer_progress_deltas={}))
             self.assertEqual(failed["capture_comparison"]["overall"], dict(pairs=0, capture_deltas={}))
             self.assertEqual(failed["image_comparison"]["overall"], dict(pairs=0, image_deltas={}))

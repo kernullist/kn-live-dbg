@@ -7730,6 +7730,74 @@ log2 bucket upper bounds. Invalid clock order halts the turn without wrapped
 durations. These are runtime stage diagnostics, not a durable timing journal,
 per-item acquisition times, native API latency or whole-source unobserved bounds.
 
+### Producer progress during consumer delays
+
+The [page backlog reader](../tools/analyze-page-backlog.py) follows two
+intervals in a mixed pressure recording. Both use the collector clock.
+
+- A [fill](#diagnostic-backlog) can be the first publication during a
+  notice wait. If the waiter sees that publication on waking, the
+  interval starts at the reading just before the notification call
+  and ends at the wake reading under the wait mutex. Neither reading
+  measures when the scheduler made the thread runnable.
+- After a [removal](#from-queue-removal-to-record-entry), a subsequent
+  insertion under the same lock proves that the consumer released it.
+  For each positive lower bound, the interval begins with that first
+  intervening insertion and ends with the consumer's first reading
+  after unlocking. The witness insertion is excluded from the count
+  of further progress.
+
+#### Fill deadlines
+
+The reader follows every observed crossing of depth 256. From a
+locked entry with *p* removals, the crossing must be admission
+*p* + 256 in the owned single-insertion workload. Its predecessor
+depth is 255. A fill can win the first publication while a later
+writer or file hint wins the predicate on return. `service` records
+the actual decision to take a local turn (`fill`), use a claim
+(`notice`) or leave without service (`none`). A turn can dispatch
+other work.
+
+`fill_deadline_phase` uses the steady deadline of the matched
+notice wait. The worker still selects turns with its scheduler
+clock. Microsecond offsets alone cannot decide eligibility.
+
+| Phase | What the reader observed |
+| --- | --- |
+| `other` | No first publication for this fill. This includes a competing post, a wait for a file due time and a crossing seen outside a wait. |
+| `relock_only` | The consumer first saw the post on regaining the state mutex. The wake preceded or tied the notification reading. |
+| `deadline_tick` | At least one of the six readings tied the deadline. |
+| `insertion`, `post`, `notify`, `wake`, `return`, `seen` | First reading strictly past the deadline, in that order. Return includes regaining the state mutex. Seen is the decision that observed the fill. |
+| `before_deadline` | All six readings preceded the deadline. |
+
+Only the last three rows of the table have an observed post at wake.
+Signed offsets retain the individual timestamps relative to the deadline,
+including ties. The reader never estimates a wake interval from a post
+seen only during relock.
+
+#### Producer and cycle evidence
+
+The owned workload enqueues one traversal result. Its event sequence
+identifies its FIFO position. All remaining admissions come from the
+writer. Count insertions strictly inside each interval and intersect
+writer waits with it, clipping both ends. A page can overlap several
+intervals. Overlap is already part of elapsed time.
+
+For the [sampled mode](#cycle-samples-during-a-late-wake), retain each
+adjacent successful pair wholly inside the interval. Count progress
+between the **end** of the first query and the **start** of the second.
+Exclude both boundaries. A failed query breaks the pair. Even equal
+cycle readings with intervening insertions establish only what the
+counters and queue recorded. The reader reports `no_sampler` separately
+from `unmeasured`, which includes an unavailable handle or too few
+successful readings.
+
+Older inputs can support either interval independently. Fill analysis
+requires locked admissions and wait handoffs. The lower bound requires
+locked admissions and pop handoffs. Each arm reports the number of
+eligible recordings. A zero count with no eligible recordings gives
+no information about delays.
+
 ### Cycle samples during a late wake
 
 In the owned `pressure-cycles` test, one observer thread queries the

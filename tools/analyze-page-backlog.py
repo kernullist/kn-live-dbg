@@ -578,7 +578,149 @@ def post_turn_summary(runs):
                 occupancy_totals=occupancy_totals(windows) if timed else None)
 
 
-def unlock_bounds(trial):
+def interval_progress(trial, waits, writer_start):
+    """Join producer and optional sampler work strictly inside consumer gaps."""
+    stamps = list(map(u, trial["diagnostic_admissions"]["inserted_us"]))
+    # This workload has one traversal result. Every other diagnostic
+    # comes from the writer. FIFO identifies the producer even on ties.
+    capture = u(trial["shutdown_queue"]["capture_result_sequence"])
+    sequences = [u(r["record_cost"]["event_sequence"]) for b in trial["drain_batches"] for r in b["removals"]]
+    check(len(sequences) == len(stamps) and sequences.count(capture) == 1, "one capture result among admissions")
+    worker = sequences.index(capture)
+    samples = None
+    if "consumer_cycle_profile" in trial:
+        finish = u(trial["shutdown_queue"]["after_drain"]["at_us"])
+        samples = ANALYSIS["cycle_readings"](ANALYSIS["SCHED"]["Oracle"](), trial["consumer_cycle_profile"],
+                                             writer_start, finish)
+        starts = [a for a, _, _ in samples]
+
+    def insertions(low, high):
+        first = bisect_right(stamps, low)
+        end = bisect_left(stamps, high, lo=first)
+        capture_inside = first <= worker < end
+        return dict(writer_insertions=end - first - int(capture_inside), traversal_inserted=capture_inside)
+
+    def cycle_evidence(low, high):
+        if samples is None:
+            return None
+        result = ANALYSIS["cycle_interval"](samples, starts, low, high)
+        first = bisect_right(starts, low)
+        pairs = []
+        for i in range(first + 1, first + result["interior_samples"]):
+            _, end, previous = samples[i - 1]
+            start, _, current = samples[i]
+            if previous is None or current is None:
+                continue
+            # Even with equal readings, do not count an insertion that
+            # could have happened inside either query or on its boundary.
+            pairs.append(dict(first_sample=i, added_cycles=current - previous,
+                              between_reads_us=start - end, **insertions(end, start)))
+        check(len(pairs) == result["unchanged_pairs"] + len(result["cycle_increases"]),
+              "different adjacent cycle populations")
+        return dict(**result, between_cycle_reads=pairs)
+
+    def measure(low, high):
+        check(low <= high, "consumer interval reversed")
+        overlaps = []
+        for page, wait, cursor in waits:
+            left, right = max(low, wait), min(high, u(cursor["resumed_us"]))
+            if left < right:
+                overlaps.append(dict(writer_page=page, overlap_us=right - left))
+        check(sum(r["overlap_us"] for r in overlaps) <= high - low, "overlapping writer waits")
+        return dict(duration_us=high - low, **insertions(low, high), writer_overlaps=overlaps,
+                    cycle_interval=cycle_evidence(low, high))
+    return measure
+
+
+FILL_STEPS = ("insertion", "post", "notify", "wake", "return", "seen")
+FILL_PHASES = ("other", "relock_only", "deadline_tick", *FILL_STEPS, "before_deadline")
+
+
+def fill_observations(trial, measure):
+    """Match the first armed publication, independently of the predicate at return."""
+    rows = []
+    for wi, window in enumerate(trial["idle_windows"], 1):
+        fill = window["queue_fill"]
+        if fill is None:
+            continue
+        service = ("fill" if window["backlog_turn_ms"] is not None else
+                   "notice" if window["deadline_ms"] is not None else "none")
+        pops = u(fill["pops"])
+        inserted, posted, seen = (u(fill[k]) for k in ("inserted_us", "posted_us", "seen_us"))
+        profile = trial["diagnostic_admissions"]
+        check(u(profile["inserted_us"][pops + 255]) == inserted and u(profile["depth_before"][pops + 255]) == 255,
+              "fill at locked admission 256 after last pop")
+        notice, phase = None, "other"
+        for ri, call in enumerate(window["wait_requests"], 1):
+            hand = call.get("notice_handoff")
+            post = hand and hand["first_post"]
+            if not post or post["kind"] != "fill":
+                continue
+            # A fill is latched once per pop generation. It can be the
+            # first post even if a writer wins the final predicate.
+            check(notice is None and call["reason"] == "notice" and u(post["posted_us"]) == posted,
+                  "one first fill publication per window")
+            deadline, back = u(call["deadline_us"]), u(call["return_us"])
+            notify, wake = u(post["notify_us"]), u(hand["wake_us"])
+            observed = hand["observed_at_wake"]
+            check(u(call["entry_us"]) <= posted <= notify <= back <= seen and
+                  (notify <= wake <= back if observed else deadline <= wake <= notify),
+                  "fill publication during wait or state relock")
+            # Only an observed post gives an ordered notify -> wake
+            # interval. Use this request's steady deadline, never the
+            # scheduler ticks used to accept or reject the extra turn.
+            timeline = (inserted, posted, notify, wake, back, seen)
+            if not observed:
+                phase = "relock_only"
+            elif deadline in timeline:
+                phase = "deadline_tick"
+            else:
+                phase = next((key for key, tick in zip(FILL_STEPS, timeline, strict=True)
+                              if tick > deadline), "before_deadline")
+            notice = dict(request=ri, wake=call["wake"], observed_at_wake=observed,
+                          insertion_minus_deadline_us=inserted - deadline, post_minus_deadline_us=posted - deadline,
+                          notify_minus_deadline_us=notify - deadline, wake_minus_deadline_us=wake - deadline,
+                          return_minus_deadline_us=back - deadline, seen_minus_deadline_us=seen - deadline,
+                          fill_to_wake=measure(notify, wake) if observed else None)
+        rows.append(dict(window=wi, after_turn=u(window["after_turn"]), admission_number=pops + 256,
+                         service=service, fill_deadline_phase=phase, fill_notification=notice))
+    return rows
+
+
+def progress_summary(slots):
+    """Keep unsupported receipts and intervals without adjacent cycle reads visible."""
+    fills = [r for s in slots for r in s.get("fill_observations", [])]
+    notices = [r["fill_notification"] for r in fills if r["fill_notification"] is not None]
+    unlocked = [r["post_unlock_progress"] for s in slots
+                for r in s.get("unlock_bounds", {}).get("post_unlock_intervals", [])]
+
+    def summarize_intervals(intervals):
+        measured = [i["cycle_interval"] for i in intervals if i["cycle_interval"] is not None]
+        equal = [p for c in measured for p in c["between_cycle_reads"] if p["added_cycles"] == 0]
+        return dict(intervals=len(intervals), duration_us=sum(i["duration_us"] for i in intervals),
+                    writer_insertions=sum(i["writer_insertions"] for i in intervals),
+                    traversal_insertions=sum(i["traversal_inserted"] for i in intervals),
+                    writer_overlap_us=sum(w["overlap_us"] for i in intervals for w in i["writer_overlaps"]),
+                    equal_cycle_pairs=len(equal),
+                    writer_insertions_between_equal_reads=sum(p["writer_insertions"] for p in equal),
+                    no_sampler=len(intervals) - len(measured),
+                    **{key: sum(c["observation"] == key for c in measured)
+                       for key in ("increase", "unchanged", "unmeasured")})
+
+    def counts(rows):
+        return {key: sum(row["fill_deadline_phase"] == key for row in rows) for key in FILL_PHASES}
+
+    unused = [r for r in fills if r["service"] == "none"]
+    return dict(fill_runs=sum("fill_observations" in s for s in slots),
+                unlock_runs=sum("unlock_bounds" in s for s in slots),
+                observed_fills=len(fills), fills_without_turn=len(unused),
+                fill_deadline_counts=counts(fills), unused_fill_deadlines=counts(unused),
+                first_fill_posts=len(notices), fills_during_relock=sum(not n["observed_at_wake"] for n in notices),
+                fill_to_wake=summarize_intervals([n["fill_to_wake"] for n in notices if n["observed_at_wake"]]),
+                post_unlock_progress=summarize_intervals(unlocked))
+
+
+def unlock_bounds(trial, measure=None):
     """A subsequent insertion under the same mutex proves the pop lock was released."""
     profile = trial["diagnostic_admissions"]
     rows = [r for batch in trial["drain_batches"] for r in batch["removals"]]
@@ -590,6 +732,7 @@ def unlock_bounds(trial):
     admitted = [i + u(row["depth_before_pop"]) for i, row in enumerate(rows)]
     total = intervening = positive = lower = 0
     largest = None
+    intervals = []
     for i, row in enumerate(rows):
         start, end = u(row["removed_us"]), u(row["pop_handoff"]["unlocked_us"])
         total += C["uint"](end - start)
@@ -606,11 +749,17 @@ def unlock_bounds(trial):
         bound = end - stamp
         lower += bound
         positive += 1
+        witness = dict(pop_number=i + 1, admission_number=first + 1, through_unlock_us=end - start,
+                       to_insertion_us=stamp - start, post_unlock_min_us=bound)
         if largest is None or bound > largest["post_unlock_min_us"]:
-            largest = dict(pop_number=i + 1, admission_number=first + 1, through_unlock_us=end - start,
-                           to_insertion_us=stamp - start, post_unlock_min_us=bound)
-    return dict(removals=len(rows), through_unlock_us=total, pops_with_insertion=intervening,
-                positive_bounds=positive, post_unlock_min_us=lower, largest_bound=largest)
+            largest = witness
+        if measure is not None:
+            intervals.append(dict(**witness, post_unlock_progress=measure(stamp, end)))
+    result = dict(removals=len(rows), through_unlock_us=total, pops_with_insertion=intervening,
+                  positive_bounds=positive, post_unlock_min_us=lower, largest_bound=largest)
+    if measure is not None:
+        result["post_unlock_intervals"] = intervals
+    return result
 
 
 def crossing_samples(trial, waits):
@@ -1067,8 +1216,11 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                                           result["pressure_totals"], shutdown_limit)
             pages = [j for j in trial["jobs"] if j.get("family", PAGE) == PAGE]
             item.update(ANALYSIS["DRAIN"]["pop_handoffs"](ANALYSIS["SCHED"]["Oracle"](), trial, pages))
-            if "pop_handoff_schema" in trial and "diagnostic_admissions" in trial:
-                bounds = unlock_bounds(trial)
+            measure = interval_progress(trial, waits, origin) if "diagnostic_admissions" in trial else None
+            if measure and "wait_handoff_schema" in trial:
+                item["fill_observations"] = fill_observations(trial, measure)
+            if measure and "pop_handoff_schema" in trial:
+                bounds = unlock_bounds(trial, measure)
                 check(bounds["through_unlock_us"] ==
                       item["pop_handoff_metrics"]["entry_parts"]["through_unlock"]["sum_us"],
                       "unlock bounds must cover the same population")
@@ -1126,6 +1278,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                 if clocks else None)
         else:
             summary["shutdown_origin"] = None
+        summary["consumer_progress"] = progress_summary(observed)
         summary["post_turn"] = post_turn_summary([s["post_turn"] for s in observed])
         summary["late_queue"] = late_queue_summary([s["late_queue"] for s in observed])
         arms[side] = summary

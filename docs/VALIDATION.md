@@ -14025,6 +14025,113 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Producer progress on 2026-12-17
+
+The mixed workload missed a limit in 2 of 16 ordinary runs and
+8 of 16 runs with cycle sampling. The observer can affect scheduling.
+This comparison leaves its cost and the long-run limits open.
+
+We ran [16 alternating pairs](BENCHMARK_CORPUS.md#compare-the-cost-of-cycle-sampling)
+on one Windows host. Both arms used the same x64 Release executable
+from `839f0d2`, immediate service, synthetic events and owned files.
+No driver was loaded. We registered the executable and controller
+digests, six limits and launch order before collecting the 32
+recordings. All were distinct and replayed. We developed the
+[interval analysis](BENCHMARK_CORPUS.md#compare-producer-progress-with-consumer-cycles)
+separately from the registered verdicts.
+
+| Measure | Limit | Ordinary maximum | Sampled maximum | Over limit, ordinary / sampled |
+| --- | ---: | ---: | ---: | ---: |
+| Poll gap | 1,000 ms | 799.514 ms | 671.779 ms | 0 / 0 |
+| Page milestone to first image read | 2,000 ms | 1,535.216 ms | 1,709.180 ms | 0 / 0 |
+| Individual writer wait | 250 ms | 206.500 ms | 368.865 ms | 0 / 3 |
+| Removals at shutdown | 256 | 252 | 309 | 0 / 1 |
+| Total writer wait per run | 250 ms | 727.693 ms | 693.929 ms | 2 / 7 |
+| Page read through close | 2,000 ms | 1,778.914 ms | 1,537.748 ms | 0 / 0 |
+
+We counted 141 and 132 poll gaps, 48 image observations and 16,384
+pages per arm, and 51 and 58 writer waits. The sampled arm had
+4,094.031 ms of writer waits against 2,405.734 ms in the ordinary arm.
+Wait time increased in 11 pairs and fell in 5. The total difference
+was +1,137.962 ms for the eight pairs with the ordinary run first
+and +550.335 ms for the other eight.
+
+### What preceded a missed turn
+
+Of 49 observed fills in ordinary runs and 44 in sampled runs,
+24 and 25 respectively ended without an extra turn. The table
+groups only those unused opportunities by the [first reading past
+the wait deadline](ARCHITECTURE.md#fill-deadlines).
+
+| Observation | Ordinary | Sampled |
+| --- | ---: | ---: |
+| The insertion itself followed the deadline | 12 | 19 |
+| Notification reading before the deadline, wake after it | 9 | 3 |
+| No matching first fill publication | 3 | 3 |
+
+The first publication was a fill in 41 ordinary and 32 sampled
+waits, including windows that did get a turn. All were visible at
+wake. Of the 32 sampled intervals from the notification reading to
+wake, 4 had comparable consumer readings. The writer inserted 314
+diagnostics strictly between the 17 equal pairs in those intervals.
+The other 28 intervals lacked a qualifying pair.
+
+All three individual waits over 250 ms occurred with sampling.
+
+- Run 7, page 446 waited 326.030 ms. Its wait began 54.324 ms after
+  the deadline of a stop-only wait. The consumer woke 378.772 ms
+  after that deadline.
+- Run 14, page 515 waited 283.419 ms. It started waiting 46.598 ms
+  before the stop-only deadline. The consumer woke 235.444 ms late.
+  In both runs the window had already used its extra turn.
+- Run 27, page 700 waited 368.865 ms. The insertion reaching 256
+  came 60.262 ms after the notice deadline. Its notification reading
+  followed 1 µs later. The consumer woke 476.501 ms past the deadline.
+  The writer spent 367.888 ms waiting before that wake. The fill was
+  the first post, although the predicate on return reported a notice.
+  There was no qualifying pair in the interval.
+
+In run 11 the last extra turn began with 300 entries and removed
+237. At turn return 89 remained. Another 220 arrived before the
+deadline. Admission 2,017 took the remaining population above 256
+with 46.009 ms left. The final drain removed 309 entries. This
+window had already used its turn too.
+
+### Progress after queue unlock
+
+The observer took 1,417 readings without a query error or a full
+sample buffer. We found 8 positive [post-unlock lower bounds](ARCHITECTURE.md#producer-progress-during-consumer-delays)
+in ordinary runs and 13 in sampled runs. The bounds summed to
+416.948 ms and 505.970 ms respectively. Only 1 of the 13 sampled
+intervals contained a qualifying pair.
+
+In sampled run 23, removal 1,128 preceded the consumer's first reading
+after unlock by 156.342 ms. Another thread inserted item 1,217 after
+0.574 ms. In the remaining 155.768 ms, the writer inserted another
+215 items and the traversal worker inserted one. Eleven fully interior
+queries of the consumer returned equal counts. Strictly between those
+queries, the ten gaps totalled 142.949 ms and contained 198 writer
+insertions and the traversal result. These readings do not identify
+the cause of the delay or establish that the consumer never ran.
+
+### Independent checks of the interval report
+
+We reopened the 32 recordings and [32 earlier recordings](#deferred-writer-notifications-on-2026-12-17).
+A separate calculation reconstructed removal counts from producer
+depths, matched traversal results by event sequence and intersected
+each interval with the original page waits and cycle queries. It
+agreed with the new report. All pre-existing results matched the
+previous reader on identical inputs, including the selected page
+625 for the earlier series. Both series retained the exceeded verdict
+and exit code 2.
+
+The [reader tests](../tools/test-page-backlog.py) covered equal
+timestamps, failed and missing readings, a publication during relock,
+a competing post and duplicate notifications. With fresh pins on
+disposable copies, changing a fill post or the observer's handle
+closure invalidated the affected slot. Missing and invalid slots
+contributed no producer measurements.
+
 ## Deferred writer notifications on 2026-12-17
 
 A registered writer could keep waiting after the consumer had

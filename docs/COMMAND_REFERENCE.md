@@ -1961,6 +1961,15 @@ to the last crossing. If present, compare `resume_position` with
 the end of the bracket. Earlier inputs omit these metrics. See the
 [paired replay](VALIDATION.md#deferred-writer-notifications-on-2026-12-17).
 
+The [page backlog report](BENCHMARK_CORPUS.md#compare-producer-progress-with-consumer-cycles)
+joins these removals to producer activity. In each observed slot,
+`unlock_bounds.post_unlock_intervals` covers only positive lower
+bounds. `fill_observations` tracks the first queue fill publication
+and the actual decision in the idle window separately. Compare
+`writer_overlaps` with the corresponding page waits. A null
+`cycle_interval` means the recording lacks a cycle profile.
+An `unmeasured` interval has a profile but no qualifying pair.
+
 On current main, [classification timing](ARCHITECTURE.md#timing-event-classification)
 adds `classification_metrics` and `longest_classification` to each
 phase. The longest entry gives the first removal with the maximum

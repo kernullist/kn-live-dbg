@@ -1200,6 +1200,36 @@ authenticate the machine or establish when a local plan was created.
 See [how wait time is partitioned](ARCHITECTURE.md#paired-pressure-accounting)
 and the [paired results](VALIDATION.md#paired-pressure-on-2026-12-17).
 
+### Compare producer progress with consumer cycles
+
+Use the [cycle comparison](#compare-the-cost-of-cycle-sampling) on
+one build, then [replay the backlog](#explain-a-page-backlog) with
+the original plan and snapshot digests. For each arm, inspect
+`consumer_progress`. Check `fill_runs` and `unlock_runs` against
+the observed slots before comparing totals.
+
+1. Sum `fill_deadline_counts` across [phases](ARCHITECTURE.md#fill-deadlines).
+   The total must match `observed_fills`. Compare `unused_fill_deadlines`
+   with the same population restricted to `service` equal to `none`.
+   These counts include observations outside notice waits.
+2. In each slot, read `fill_observations` alongside the original
+   window. Only a non-null `fill_notification.fill_to_wake` gives
+   a measured interval. Compare the sign of `notify_minus_deadline_us`
+   with that of `wake_minus_deadline_us`.
+3. Sum the durations in `unlock_bounds.post_unlock_intervals` and
+   compare them with `post_unlock_min_us`. Match each removal and
+   admission by their one-based ordinals.
+4. In both interval types, verify `writer_insertions` against the
+   locked insertion sequence. A traversal result has its own flag.
+   In sampled intervals, inspect `cycle_interval.between_cycle_reads`.
+   Use `first_sample` to locate both queries in the original recording.
+   Only the insertions between queries with zero added cycles contribute
+   to `writer_insertions_between_equal_reads`.
+
+Keep the six original limits, both launch orders and all missing
+observations in the comparison. The [Windows measurements](VALIDATION.md#producer-progress-on-2026-12-17)
+show how coverage and overruns can differ even on one build.
+
 ### Check the deferred writer notification
 
 Use [two builds](#compare-two-idle-load-builds) with the ordinary
