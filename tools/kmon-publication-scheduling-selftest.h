@@ -613,7 +613,32 @@ inline bool KmonPublicationSchedulingSelfTest()
         timed.Boundaries = {10, 12, 12, 15};
         for (size_t i = 0; i <= Cost::Filter; ++i) { timed.End[i] = 16 + i; }
         timed.End[Cost::Return] = 24;
-        timed.Cpu = Cost::ThreadSample{7, 27, 100, 123};
+        timed.Cpu = Cost::ThreadSample{7, 27, 100, 123, 12, 12, 12};
+        check(timed.Ordered(8, 24), "all classification boundaries can share a tick");
+        auto classified = timed;
+        classified.Boundaries[Cost::Classification] = 15;
+        classified.Cpu->CategoryStored = 13;
+        classified.Cpu->MaliciousnessStored = 14;
+        check(classified.Ordered(8, 24), "category lookup and three stores fit their parent");
+        KmonRecordTotals badClassification;
+        for (auto member : {&Cost::ThreadSample::CategoryLookup, &Cost::ThreadSample::CategoryStored,
+            &Cost::ThreadSample::MaliciousnessStored})
+        {
+            auto invalidCost = classified;
+            ((*invalidCost.Cpu).*member).reset();
+            badClassification.Add(invalidCost, 8, 24);
+            (*invalidCost.Cpu).*member = 11;
+            badClassification.Add(invalidCost, 8, 24);
+            (*invalidCost.Cpu).*member = 16;
+            badClassification.Add(invalidCost, 8, 24);
+        }
+        classified.Cpu->CategoryStored = 15;
+        badClassification.Add(classified, 8, 24);
+        classified.Cpu->CategoryStored = 12;
+        classified.Cpu->CategoryLookup = 13;
+        badClassification.Add(classified, 8, 24);
+        check(badClassification.Invalid == 11 && !badClassification.Measured &&
+            !badClassification.Samples[Cost::Prepare], "incomplete or reversed classification updates no stage");
         KmonRecordTotals split, extra;
         split.Add(timed, 8, 24);
         timed.Cpu->After = 100;
@@ -634,11 +659,11 @@ inline bool KmonPublicationSchedulingSelfTest()
             incomplete.Boundaries[i] = 17;
             split.Add(incomplete, 8, 24);
         }
-        timed.Cpu = Cost::ThreadSample{9, 27, 100, 123};
+        timed.Cpu = Cost::ThreadSample{9, 27, 100, 123, 12, 12, 12};
         split.Add(timed, 8, 24);
-        timed.Cpu = Cost::ThreadSample{7, 23, 100, 123};
+        timed.Cpu = Cost::ThreadSample{7, 23, 100, 123, 12, 12, 12};
         split.Add(timed, 8, 24);
-        timed.Cpu = Cost::ThreadSample{7, 27, 100, 99};
+        timed.Cpu = Cost::ThreadSample{7, 27, 100, 99, 12, 12, 12};
         split.Add(timed, 8, 24);
         check(split.Invalid == 11 && split.Samples[Cost::Prepare] == 3 && split.Measured == 2 &&
             split.Unavailable == 1 && split.PrepareUs[Cost::DisplayPolicy] == 9 && split.ThreadTicks == 23,

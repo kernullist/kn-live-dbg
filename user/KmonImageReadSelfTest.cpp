@@ -3243,7 +3243,8 @@ private:
 static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const std::wstring& summary)
 {
     const auto number = [](uint64_t v) { return mcpjson::Quote(std::to_wstring(v)); };
-    std::wstring out = L",\"drain_summary\":" + summary + L",\"drain_batches\":[";
+    std::wstring out = L",\"classification_schema\":\"kn.record_classification.v1\",\"drain_summary\":" +
+        summary + L",\"drain_batches\":[";
     bool first = true;
     for (const auto& batch : trace.Batches)
     {
@@ -3339,13 +3340,20 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             {
                 KmonEvent item;
                 item.Kind = L"coverage.capture";
+                item.Evidence = {{L"event_category", L"stale"}, {L"maliciousness", L""},
+                    {L"assessment_policy", L"stale"}, {L"unrelated", L"preserved"}};
                 record(std::move(item), false, 1);
             });
             require(direct.wait_for(std::chrono::seconds(15)) == std::future_status::ready,
                 "coverage-blocked-on-watch");
             held.unlock();
             direct.get();
-            require(run.Recent(1, true).at(0).Kind == L"coverage.capture", "watch-independent-publication");
+            const auto savedEvent = run.Recent(1, true).at(0);
+            require(savedEvent.Kind == L"coverage.capture", "watch-independent-publication");
+            require(savedEvent.Evidence.at(L"event_category") == L"coverage" &&
+                savedEvent.Evidence.at(L"maliciousness") == L"not_established" &&
+                savedEvent.Evidence.at(L"assessment_policy") == L"evidence_v1" &&
+                savedEvent.Evidence.at(L"unrelated") == L"preserved", "replace-previous-classification");
 
             KmonEvent window;
             window.Kind = L"hook.window";
@@ -3559,6 +3567,11 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                     std::wstring controls;
                     for (wchar_t c = 0; c < 32; ++c) { controls.push_back(c); }
                     event.Evidence[L"all\"controls"] = std::move(controls);
+                    // The recording contract replaces producer hints. Vary
+                    // each key independently without changing the saved bytes.
+                    if (i & 1) { event.Evidence[L"event_category"] = L"stale"; }
+                    if (i & 2) { event.Evidence[L"maliciousness"] = L"stale"; }
+                    if (i & 4) { event.Evidence[L"assessment_policy"] = L"stale"; }
                     event.Evidence[L"payload"] = std::wstring(2048, L'x') + L"{\"nested\":\"value\"}";
                     require(run.QueueDiagnostic(std::move(event)), "record-admission");
                 }

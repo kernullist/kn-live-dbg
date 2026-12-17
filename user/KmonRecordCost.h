@@ -48,6 +48,9 @@ struct KmonRecordCost
     {
         uint64_t StartUs = 0, FinishUs = 0;
         std::optional<uint64_t> Before, After;
+        // Private trace only. The last store ends at the existing
+        // Classification boundary, so the outer partition stays intact.
+        std::optional<uint64_t> CategoryLookup, CategoryStored, MaliciousnessStored;
     };
     std::optional<ThreadSample> Cpu;
 
@@ -70,6 +73,10 @@ struct KmonRecordCost
             if (!point || *point < last) { return false; }
             last = *point;
         }
+        if (Cpu && (!Cpu->CategoryLookup || !Cpu->CategoryStored || !Cpu->MaliciousnessStored ||
+            *Cpu->CategoryLookup < *Boundaries[Evidence] || *Cpu->CategoryStored < *Cpu->CategoryLookup ||
+            *Cpu->MaliciousnessStored < *Cpu->CategoryStored ||
+            *Cpu->MaliciousnessStored > *Boundaries[Classification])) { return false; }
         for (size_t i = 0; i < Stages; ++i)
         {
             if (End[i])
@@ -116,7 +123,10 @@ struct KmonRecordCost
         {
             const auto tick = [](const std::optional<uint64_t>& x) -> std::wstring
             { return x ? mcpjson::Quote(std::to_wstring(*x)) : L"null"; };
-            counter = L",\"record_thread_cpu\":{\"start_us\":" + mcpjson::Quote(std::to_wstring(Cpu->StartUs)) +
+            counter = L",\"classification_ends_us\":{\"category_lookup\":" + tick(Cpu->CategoryLookup) +
+                L",\"event_category\":" + tick(Cpu->CategoryStored) +
+                L",\"maliciousness\":" + tick(Cpu->MaliciousnessStored) + L"}" +
+                L",\"record_thread_cpu\":{\"start_us\":" + mcpjson::Quote(std::to_wstring(Cpu->StartUs)) +
                 L",\"finish_us\":" + mcpjson::Quote(std::to_wstring(Cpu->FinishUs)) +
                 L",\"before_100ns\":" + tick(Cpu->Before) + L",\"after_100ns\":" + tick(Cpu->After) + L"}";
         }

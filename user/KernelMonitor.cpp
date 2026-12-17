@@ -21516,9 +21516,14 @@ void KernelMonitor::RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent>
     if (cost) { cost->Split(Cost::Identity); }
     if (!CompactObservation(event)) { AppendObservationEvidence(event.Observation, &event.Evidence); }
     if (cost) { cost->Split(Cost::Evidence); }
-    event.Evidence[L"event_category"] = KmonEventCategory(event.Kind);
-    event.Evidence[L"maliciousness"] = L"not_established";
-    event.Evidence[L"assessment_policy"] = L"evidence_v1";
+    const auto category = KmonEventCategory(event.Kind);
+    auto* sample = cost && cost->Cpu ? &*cost->Cpu : nullptr;
+    if (sample) { sample->CategoryLookup = ObservationPublicationNowUs(); }
+    event.Evidence.insert_or_assign(L"event_category", category);
+    if (sample) { sample->CategoryStored = ObservationPublicationNowUs(); }
+    event.Evidence.insert_or_assign(L"maliciousness", L"not_established");
+    if (sample) { sample->MaliciousnessStored = ObservationPublicationNowUs(); }
+    event.Evidence.insert_or_assign(L"assessment_policy", L"evidence_v1");
     if (cost) { cost->Split(Cost::Classification); }
     const bool quietOverlay = event.Kind == L"hook.window" &&
         KmonLooksLikeOverlayRuntimeDll(KmonBasenameLower(event.Image));

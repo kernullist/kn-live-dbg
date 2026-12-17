@@ -1954,8 +1954,11 @@ def analyze(data):
     if "ring_publication" in mixed["normal"]:
         extra["ring_publication"] = {p: mixed[p]["ring_publication"] for p in ("normal", "shutdown")}
     if "wait_during_record" in mixed:
-        detail = {p: {k: mixed[p][k] for k in ("prepare_part_metrics", "record_cpu_samples", "longest_prepare")}
-                  for p in ("normal", "shutdown")}
+        fields = ("prepare_part_metrics", "record_cpu_samples", "longest_prepare")
+        if "wait_during_classification" in mixed:
+            fields += ("classification_metrics", "longest_classification")
+            extra["wait_during_classification"] = mixed["wait_during_classification"]
+        detail = {p: {k: mixed[p][k] for k in fields} for p in ("normal", "shutdown")}
         extra.update(record_preparation=detail, wait_during_record=mixed["wait_during_record"])
     result = replay(oracle, trial, rotation, ready_ticks, mode if idle else None)
     if "last_record_dispatch" in trial:

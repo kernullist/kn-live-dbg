@@ -1038,6 +1038,7 @@ class Campaign(unittest.TestCase):
                 self.assertEqual([(r["after_turn"], r["selection_depth"], r["budget_ms"], r["pops"])
                                   for r in item["idle_diagnostic_drains"]], expected)
                 self.assertIsNone(next(drains, None))
+                by_pop = {int(r["pop_number"]): r["record_cost"] for b in trial["drain_batches"] for r in b["removals"]}
                 for row in item["idle_diagnostic_drains"]:
                     record = row["terminal_record"]
                     self.assertEqual(sum(row["exit_to_decision_parts_us"].values()), row["exit_to_last_decision_us"])
@@ -1047,6 +1048,15 @@ class Campaign(unittest.TestCase):
                         for key in ("watch_lock", "watch_copy"):
                             self.assertEqual(key in record["record_parts_us"], schema != "kn.record_cost.v4")
                         self.assertEqual(sum(record["record_parts_us"].values()), record["record_us"])
+                        cost = by_pop[record["pop_number"]]
+                        self.assertEqual("classification_parts_us" in record, "classification_schema" in trial)
+                        if "classification_schema" in trial:
+                            outer, inner = cost["prepare_ends_us"], cost["classification_ends_us"]
+                            ticks = list(map(int, [outer["observation"], inner["category_lookup"], inner["event_category"],
+                                                   inner["maliciousness"], outer["classification"]]))
+                            keys = ("category_lookup", "event_category", "maliciousness", "assessment_policy")
+                            self.assertEqual(record["classification_parts_us"],
+                                             {k: ticks[i + 1] - ticks[i] for i, k in enumerate(keys)})
                         self.assertEqual(sum(record[key] for key in ("before_record_us", "record_us", "after_record_us")),
                                          row["last_pop_to_exit_us"])
                         self.assertEqual(record["dispatch_status"] == "not_recorded", "last_record_dispatch" not in trial)

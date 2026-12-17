@@ -14,12 +14,26 @@ CHECK = REPORT["CHECK"]
 unsigned = REPORT["unsigned"]
 distribution = REPORT["distribution"]
 histogram = CHECK["page_histogram"]
+CLASSIFICATION = ("category_lookup", "event_category", "maliciousness", "assessment_policy")
 THRESHOLD = 384
 LIMIT = 512
 UNLIMITED = (1 << 64) - 1
 BATCH_INTERVALS = ("between_drains", "drain_setup", "to_first_pop", "record_calls", "drain_elapsed")
 WAIT_INTERVALS = ("wait_to_first_pop", "first_pop_to_relief", "wait_to_relief", "relief_to_resume",
                   "wait_to_resume", "resume_to_push", "outside_drain", "preparing", "recording", "other_drain")
+
+
+def classification_spans(cost):
+    """The final write boundary is already the end of classification."""
+    ends = cost["classification_ends_us"]
+    if not isinstance(ends, dict) or set(ends) != set(CLASSIFICATION[:-1]):
+        raise ValueError("classification needs exactly three internal boundaries")
+    outer = cost["prepare_ends_us"]
+    ticks = [unsigned(outer["observation"]), *(unsigned(ends[k]) for k in CLASSIFICATION[:-1]),
+             unsigned(outer["classification"])]
+    if any(a > b for a, b in zip(ticks, ticks[1:])):
+        raise ValueError("unordered classification boundaries")
+    return dict(zip(CLASSIFICATION, zip(ticks, ticks[1:])))
 
 
 def idle_drain_budget(trial):
@@ -38,6 +52,11 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
     batches = trial["drain_batches"]
     steady = summary["schema"] == "kn.diagnostic_drain.v3"
     timed = steady or summary["schema"] == "kn.diagnostic_drain.v2"
+    classified = "classification_schema" in trial
+    if classified:
+        oracle.check(steady and trial["classification_schema"] == "kn.record_classification.v1" and
+                     all(summary[p]["record_cost"]["schema"] == "kn.record_cost.v4" for p in ("normal", "shutdown")),
+                     "classification timing requires the steady clock and record cost v4")
     if steady and "diagnostic_idle_budget" in trial:
         raise ValueError("the extended idle slice predates the steady drain clock")
     oracle.check((timed or summary["schema"] == "kn.diagnostic_drain.v1") and
@@ -99,6 +118,13 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
             raise ValueError("unexpected first check in an older drain")
         for index, row in enumerate(rows):
             tick, begin, finish = (unsigned(row[k]) for k in ("removed_us", "record_begin_us", "record_end_us"))
+            cost = row.get("record_cost", {})
+            if ("classification_ends_us" in cost) != classified:
+                raise ValueError("classification timing must match the trial declaration")
+            if classified:
+                spans = classification_spans(cost)
+                oracle.check(begin <= spans["category_lookup"][0] and spans["assessment_policy"][1] <= finish,
+                             "classification stays inside this record")
             oracle.check(("pop_check_us" in row) == steady, "each pop uses the declared budget clock")
             if steady:
                 # Admission precedes the queue lock. A delayed removal can
@@ -273,6 +299,8 @@ def analyze(data, *, analysis_budgets=None):
     controlled = data["schema"] == "kn.page_reporting_test.v1"
     output = []
     trials = data["trials" if controlled else "runs"]
+    if len({"classification_schema" in raw for raw in trials}) > 1:
+        raise ValueError("mixed classification timing formats")
     versions = {raw["drain_summary"]["schema"] for raw in trials}
     if "kn.diagnostic_drain.v3" in versions and len(versions) != 1:
         raise ValueError("mixed drain budget clocks")

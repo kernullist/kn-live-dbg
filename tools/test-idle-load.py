@@ -1702,6 +1702,20 @@ def native(oracle, path):
         raw = [r for b in t["drain_batches"] for r in b["removals"]]
         parts = report["wait_during_record"]
         windows = [(a, int(c["resumed_us"])) for a, c in M["writer_waits"](t)]
+        tagged = "classification_schema" in t
+        oracle.check(("wait_during_classification" in report) == tagged, "only recorded timings are reported")
+        if tagged:
+            times = []
+            for r in raw:
+                outer = r["record_cost"]["prepare_ends_us"]
+                inner = r["record_cost"]["classification_ends_us"]
+                times.append(list(map(int, [outer["observation"], inner["category_lookup"], inner["event_category"],
+                                            inner["maliciousness"], outer["classification"]])))
+            for i, key in enumerate(("category_lookup", "event_category", "maliciousness", "assessment_policy")):
+                expected = [sum(max(0, min(b, row[i+1]) - max(a, row[i])) for row in times) for a, b in windows]
+                oracle.check(M["dist"](expected) == report["wait_during_classification"][key] and
+                             sum(v["classification_metrics"][key]["sum_us"] for v in phases.values()) ==
+                             sum(row[i+1] - row[i] for row in times), "classification and writer waits for " + key)
         for name, start, end in [("observation", "identity", "observation"),
                                  ("after_prepare", "watch_write", None)]:
             spans = [(int(r["record_cost"]["prepare_ends_us"][start]),

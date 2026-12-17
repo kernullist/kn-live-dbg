@@ -10000,6 +10000,30 @@ open and write failures. `written` requires the full byte count. A separate
 flush result distinguishes success, failure and no attempt. Reading back
 closed files checks visible contents without promising crash durability.
 
+### Timing event classification
+
+Within `classification`, the recorder looks up the category once and
+sets three evidence fields in order. Each assignment replaces any
+producer value for that key. Other fields keep their values. The
+result still uses the existing evidence policy and sorted JSON keys.
+
+| Part | Work up to the next clock reading |
+| --- | --- |
+| `category_lookup` | Look up the category of the event kind |
+| `event_category` | Store the lookup result |
+| `maliciousness` | Store `not_established` |
+| `assessment_policy` | Store `evidence_v1` |
+
+The owned diagnostic tests mark each trial with `classification_schema`
+set to `kn.record_classification.v1`. Only the private trace takes the
+three extra readings in `classification_ends_us`. The first part starts
+at the end of `observation`. The final store ends at the existing
+`classification` point. The [reader](../tools/analyze-diagnostic-drain.py)
+requires all three inner points in order within those bounds, including
+ties. It rejects a mixture of marked and unmarked trials in one run.
+Earlier traces retain just the outer interval. The live summary keeps
+the five preparation parts.
+
 ### Watch lists during recording
 
 The public watch predicate and the recorder use the same list of

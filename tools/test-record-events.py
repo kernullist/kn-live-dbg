@@ -23,6 +23,34 @@ def reject(oracle, fn, message):
         raise AssertionError(f"accepted {message}")
 
 
+def classification_controls(oracle):
+    ends = dict(category_lookup="9", event_category="12", maliciousness="12")
+    outer = dict(observation="7", classification="13")
+    cost = dict(prepare_ends_us=outer, classification_ends_us=ends)
+    rows = [dict(pop_number=str(p), record_cost=cost) for p in (4, 5)]
+    metrics = M["classification_metrics"]
+    expected = dict(category_lookup=2, event_category=3, maliciousness=0, assessment_policy=1)
+    parent = dict(samples=2, sum_us=12)
+    out = metrics(oracle, rows, parent)
+    oracle.check(out["classification_metrics"] == {k: M["distribution"]([v, v]) for k, v in expected.items()}
+                 and out["longest_classification"] == dict(pop=4, elapsed_us=6, parts_us=expected),
+                 "equal endpoints, first longest and event count")
+    empty = metrics(oracle, [], dict(samples=0, sum_us=0))
+    oracle.check(empty["longest_classification"] is None and
+                 all(v == M["distribution"]([]) for v in empty["classification_metrics"].values()),
+                 "empty phase has no maximum")
+    for bad in (dict(parent, samples=1), dict(parent, sum_us=11)):
+        reject(oracle, lambda: metrics(Oracle(), rows, bad), "inconsistent classification total")
+    for key in ends:
+        cost["classification_ends_us"] = {k: v for k, v in ends.items() if k != key}
+        reject(oracle, lambda: metrics(Oracle(), rows, parent), "missing " + key)
+    for bad in (None, {}, dict(ends, assessment_policy="13"), dict(ends, category_lookup="6"),
+                dict(ends, event_category="8"), dict(ends, maliciousness="11"), dict(ends, maliciousness="14"),
+                dict(ends, category_lookup=True), dict(ends, category_lookup=9), dict(ends, category_lookup="09")):
+        cost["classification_ends_us"] = bad
+        reject(oracle, lambda: metrics(Oracle(), rows, parent), "invalid classification endpoints")
+
+
 def preparation_controls(oracle):
     # Four event calls. A missing counter on either side differs from a
     # measured zero, and the clock is allowed to advance in coarse ticks.
@@ -151,6 +179,7 @@ def publication_controls(oracle):
 
 def controls(oracle):
     preparation_controls(oracle)
+    classification_controls(oracle)
     publication_controls(oracle)
     keys = M["STAGES"]
     prefix = list(keys[:6])
@@ -223,6 +252,24 @@ def replay(oracle, path):
     oracle.check(result.returncode == (0 if report["all_receipts_present"] else 3) and
                  json.loads(result.stdout) == expected, "CLI hash and partial reporting coverage")
     oracle.check(len(trials) == len(report["trials"]), "one report per trial")
+    if "classification_schema" in trials[0]:
+        trial = trials[-1]
+        cost = next(r["record_cost"] for b in trial["drain_batches"] for r in b["removals"])
+        ends = cost.pop("classification_ends_us")
+        reject(oracle, lambda: M["analyze"](data), "missing endpoints on one event")
+        cost["classification_ends_us"] = ends
+        tag = trial.pop("classification_schema")
+        reject(oracle, lambda: M["analyze"](data), "undeclared classification times")
+        if len(trials) > 1:
+            untagged = deepcopy(data)
+            for b in untagged.get("runs", untagged.get("trials"))[-1]["drain_batches"]:
+                for r in b["removals"]:
+                    del r["record_cost"]["classification_ends_us"]
+            reject(oracle, lambda: M["analyze"](untagged), "mixed receipts in one run")
+        trial["classification_schema"] = "kn.record_classification.v2"
+        reject(oracle, lambda: M["analyze"](data), "unknown classification format")
+        trial["classification_schema"] = tag
+        oracle.check(M["analyze"](data) == report, "restored receipt is unchanged")
     for trial, out in zip(trials, report["trials"]):
         rows = [r for b in trial["drain_batches"] for r in b["removals"]]
         times = [int(r["record_end_us"]) - int(r["record_begin_us"]) for r in rows]
@@ -235,6 +282,18 @@ def replay(oracle, path):
                             for r in b["removals"]]
                 view = out[phase]
                 parts = view["prepare_part_metrics"]
+                tagged = "classification_schema" in trial
+                oracle.check(("classification_metrics" in view) == tagged == ("longest_classification" in view),
+                             "classification detail is absent on older receipts")
+                if tagged:
+                    totals_us = [int(r["record_cost"]["prepare_ends_us"]["classification"]) -
+                                 int(r["record_cost"]["prepare_ends_us"]["observation"]) for r in selected]
+                    peak = view["longest_classification"]
+                    oracle.check(sum(v["sum_us"] for v in view["classification_metrics"].values()) == sum(totals_us)
+                                 and ((peak is None) if not selected else
+                                      (peak["elapsed_us"] == max(totals_us) == sum(peak["parts_us"].values()) and
+                                       peak["pop"] == int(selected[totals_us.index(max(totals_us))]["pop_number"]))),
+                                 "native classification matches outer endpoints")
                 totals = view["record_cpu_samples"]
                 oracle.check(sum(v["sum_us"] for v in parts.values()) == view["record_stage_metrics"]["prepare"]["sum_us"]
                              and totals["measured"] + totals["unavailable"] == len(selected)

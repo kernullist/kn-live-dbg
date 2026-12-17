@@ -14025,6 +14025,129 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Event classification on 2026-12-17
+
+We compared the preceding main build with a new x64 Release build
+on one Windows host using the [paired workload](BENCHMARK_CORPUS.md#compare-event-classification-across-builds).
+Both ran the ordinary pressure test with immediate service, synthetic
+events and owned files. Neither loaded a driver. We fixed the executable
+and reader digests, launch order and six limits before collection.
+The new build uses insert-or-assign for the three evidence fields
+and records [three extra clock readings](ARCHITECTURE.md#timing-event-classification)
+in the private trace. This comparison includes both changes.
+
+The separate recording test offered 656 events across 12 cases.
+The new fixture seeded all eight combinations of existing and absent
+classification keys. Both builds retained the same 644 events and
+logged the same 296 lines (985,051 bytes). The reopened exports and
+logs matched by digest. Independent reconstruction checked field
+values, order and escaping. The direct watch test also checked an
+unrelated field. Tests rejected missing, out-of-range and reversed
+clocks, an unexpected version and mixed trial formats. Old inputs
+still replayed without the new breakdown.
+
+We replayed all 32 attempts and independently recomputed the
+six limits and the paired differences for each launch order from
+the raw clocks. Each build processed 33,104 mixed events and the
+same ordered set of 16,384 pages.
+
+| Measure | Limit | Earlier maximum | New maximum | Runs above limit, earlier / new |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1,000 ms | 774.838 ms | 744.121 ms | 0 / 0 |
+| Page to first image read | 2,000 ms | 1,549.622 ms | 1,663.546 ms | 0 / 0 |
+| One writer wait | 250 ms | 212.847 ms | 166.526 ms | 0 / 0 |
+| Total writer wait per run | 250 ms | 385.148 ms | 349.892 ms | 8 / 2 |
+| Removals at shutdown | 256 | 319 | 265 | 1 / 1 |
+| Page read start to file close | 2,000 ms | 1,595.439 ms | 2,072.089 ms | 0 / 2 |
+
+Eight earlier runs and five new runs exceeded at least one limit.
+Total writer wait fell from 3,959.598 ms across 74 waits to 2,157.587 ms
+across 55 waits. The new build had less waiting in 11 of 16 pairs,
+six when the earlier build ran first and five in the reverse order.
+It also had 46 pages over two seconds across runs 2 and 26, both
+without any writer waits. The earlier build had none. One host and
+one short series cannot establish a speedup. Gate 4 remains open.
+
+### Time within classification
+
+Both builds had a median of 2 µs per event. The 99th percentile was
+99 µs on the earlier build and 98 µs on the new build. The new build
+spent less total time in classification in seven pairs and more in
+nine. We used the nearest rank over individual events, retaining zero
+durations. The longest classification on the earlier build took
+226.492 ms. Its trace cannot resolve the four parts.
+
+| New build, 33,104 events | Total | 99th percentile | Longest | Over 10 ms | Overlap with writer waits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Category lookup | 153.316 ms | 1 µs | 117.261 ms | 2 | 0.427 ms |
+| Store event category | 609.799 ms | 4 µs | 161.941 ms | 10 | 35.552 ms |
+| Store maliciousness | 599.011 ms | 2 µs | 172.126 ms | 6 | 59.354 ms |
+| Store assessment policy | 648.460 ms | 2 µs | 231.268 ms | 5 | 65.526 ms |
+| Entire classification | 2,010.586 ms | 98 µs | 231.268 ms | 23 | 160.859 ms |
+
+The four parts sum to the parent for each record. We checked the
+normal phase (31,844 events, 2,007.836 ms) and shutdown phase (1,260
+events, 2.750 ms) separately. Only totals are additive across parts.
+The 50 last records from nonempty extra drains on the new build
+also matched their raw removal numbers and clocks.
+
+- Run 31, removal 1,163 took 231.280 ms. The assessment policy store
+  interval accounted for 231.268 ms, including 16.525 ms of writer
+  waiting. We counted 287 arrivals strictly inside classification.
+- Run 15, removal 370 took 172.136 ms. The maliciousness store
+  interval accounted for 172.126 ms. The queue received 204 events
+  during classification.
+
+The switch counts increased by three and one respectively. Neither
+record had an increase in the reported thread CPU time. Both counts
+cover the recording call and surrounding work. These clocks cannot
+show where a switch occurred or how much CPU a map operation used.
+
+### Writer delays outside classification
+
+In new run 22, page 639 waited 166.526 ms. The previous removal
+(number 902) was already 77.258 ms old when this wait began. The
+consumer first sampled the dispatch counter 165.806 ms into the
+wait and reached the CPU sample at 165.808 ms. The recording call
+started at 165.831 ms and took 22 µs, including 12 µs in classification.
+The next removal occurred at 165.937 ms. The queue received 128
+events between removal 902 and the start of its recording. The long
+gap preceded the first dispatch query, so that query pair cannot
+explain it. In the same run, 52.070 ms of the wait on page 721 fell
+between the start of the CPU sample and entry to the recording call
+for removal 1,067.
+
+In runs 2 and 26, 23 pages each took over two seconds from read
+start to close. Of these, 15 and 23 were still queued at the
+deadline. After merging concurrent overdue intervals, 18.437 ms
+of 25.795 ms in run 2 and 42.444 ms of 71.752 ms in run 26 overlapped
+earlier page flush calls. Page 384 in run 26 took 2,072.089 ms,
+including 2,071.331 ms in the queue and 0.749 ms from dispatch to
+close. We kept the original durability and scheduling rules.
+
+A second replay returned the same evaluation and exit code 2 for
+exceeding the limits. These measurements cover the private workload
+on current main. They do not qualify a release or a live collector.
+
+### Earlier pages that missed the deadline
+
+In [the earlier cycle experiment](#consumer-cycle-observations-on-2026-12-17),
+runs 18 and 19 had no wait for space in the diagnostic queue. Page
+read start to file close still exceeded two seconds for 360 and 19
+pages. We checked the original recording digests and recomputed the
+intersection of each overdue interval with the period from enqueue
+to dispatch. We merged overlaps before comparing this time with
+earlier page flush calls.
+
+| Earlier run | Pages still queued past two seconds | Peak queued past deadline | Time with at least one such page | Overlap with earlier page flushes |
+| --- | ---: | ---: | ---: | ---: |
+| 18 | 357 | 141 | 1,842.842 ms | 843.527 ms (45.8%) |
+| 19 | 18 | 18 | 91.736 ms | 75.677 ms (82.5%) |
+
+The sum over individual pages in run 18 was 124,507.939 ms. Many
+pages waited at the same time. A flush interval includes any time
+the writer did not run. The overlap cannot establish device latency.
+
 ## Consumer cycle observations on 2026-12-17
 
 We ran [16 alternating pairs](BENCHMARK_CORPUS.md#compare-the-cost-of-cycle-sampling)

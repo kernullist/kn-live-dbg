@@ -158,6 +158,23 @@ def preparation_metrics(oracle, calls, summary, total, last_tick=0):
                 longest_prepare=longest), last_tick
 
 
+def classification_metrics(oracle, rows, expected):
+    durations = {key: [] for key in DRAIN["CLASSIFICATION"]}
+    longest = None
+    for row in rows:
+        spans = DRAIN["classification_spans"](row["record_cost"])
+        parts = {k: end - start for k, (start, end) in spans.items()}
+        for key, us in parts.items():
+            durations[key].append(us)
+        elapsed = sum(parts.values())
+        if longest is None or elapsed > longest["elapsed_us"]:
+            longest = dict(pop=unsigned(row["pop_number"]), elapsed_us=elapsed, parts_us=parts)
+    oracle.check(sum(map(sum, durations.values())) == expected["sum_us"] and len(rows) == expected["samples"],
+                 "classification partitions the parent for every record in this phase")
+    return dict(classification_metrics={k: distribution(v) for k, v in durations.items()},
+                longest_classification=longest)
+
+
 def first_budget_check(calls):
     # The first collector timestamp follows the uptime check in v2.
     # In v3 it is also the exact sample used for admission.
@@ -253,6 +270,9 @@ def recording(oracle, trial, fixture):
         if split:
             values, last_tick = preparation_metrics(oracle, calls, summary, sum(metrics["prepare"]), last_tick)
             results[phase].update(values)
+            if "classification_schema" in trial:
+                parent = values["prepare_part_metrics"]["classification"]
+                results[phase].update(classification_metrics(oracle, rows, parent))
     return results
 
 
@@ -367,7 +387,7 @@ def analyze(data, *, analysis_budgets=None):
         result = DRAIN["analyze"](data, analysis_budgets=analysis_budgets)
         trials = data["runs" if data["schema"] == "kn.publication_load_test.v1" else "trials"]
     oracle.check(len(trials) == len(result["trials"]), "every workload contributes one report")
-    if len({(record_version(trial), trial["drain_summary"]["schema"]) for trial in trials}) != 1:
+    if len({(record_version(t), t["drain_summary"]["schema"], "classification_schema" in t) for t in trials}) != 1:
         raise ValueError("one record format per executable run")
     for trial, out in zip(trials, result["trials"]):
         out.update(recording(oracle, trial, fixture))

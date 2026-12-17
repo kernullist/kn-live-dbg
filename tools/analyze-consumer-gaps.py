@@ -242,6 +242,24 @@ def wait_during_record(oracle, trial, windows, prior):
     return {key: distribution(v) for key, v in columns.items()}
 
 
+def wait_during_classification(oracle, trial, windows, prior):
+    """Intersect each wait with the four classification parts, including zero overlap."""
+    spans = {key: [] for key in RECORD["DRAIN"]["CLASSIFICATION"]}
+    parent = []
+    for batch in trial["drain_batches"]:
+        for row in batch["removals"]:
+            cost = row["record_cost"]
+            outer = cost["prepare_ends_us"]
+            parent.append((unsigned(outer["observation"]), unsigned(outer["classification"])))
+            for key, pair in RECORD["DRAIN"]["classification_spans"](cost).items():
+                spans[key].append(pair)
+    columns = {k: LOAD["covered"](windows, v) for k, v in spans.items()}
+    expected = LOAD["covered"](windows, parent)
+    oracle.check([sum(parts) for parts in zip(*columns.values())] == expected and distribution(expected) == prior,
+                 "writer overlap conserved within each classification interval")
+    return {key: distribution(v) for key, v in columns.items()}
+
+
 def analyze(data, *, image_mode=None, analysis_budgets=None):
     result = RECORD["analyze"](data, analysis_budgets=analysis_budgets)
     oracle = CHECK["Oracle"]()
@@ -266,6 +284,9 @@ def analyze(data, *, image_mode=None, analysis_budgets=None):
         parts = outside(oracle, windows, loops, {**spans, **actions}, report["wait_decomposition"])
         if "prepare_part_metrics" in report["normal"]:
             report["wait_during_record"] = wait_during_record(oracle, trial, windows, report["wait_decomposition"])
+            if "classification_schema" in trial:
+                report["wait_during_classification"] = wait_during_classification(
+                    oracle, trial, windows, report["wait_during_record"]["classification"])
         report.update(wait_outside_stages=parts, observation_delays=delays,
                       caller_metrics={k: distribution(b - a for a, b in v) for k, v in actions.items()})
     result.update(schema="kn.consumer_gap_analysis.v1", checks=result["checks"] + oracle.checks)

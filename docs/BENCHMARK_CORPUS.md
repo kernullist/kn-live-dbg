@@ -1200,6 +1200,24 @@ authenticate the machine or establish when a local plan was created.
 See [how wait time is partitioned](ARCHITECTURE.md#paired-pressure-accounting)
 and the [paired results](VALIDATION.md#paired-pressure-on-2026-12-17).
 
+### Compare event classification across builds
+
+Follow the [two-build procedure](#compare-two-idle-load-builds) in
+ordinary pressure mode. Run both builds through the same replay code.
+For each mixed trial, compare the time from the end of `observation`
+to the end of `classification`. This interval exists on both builds.
+Keep normal and shutdown events separate. Count zero durations and
+report the number of records alongside any percentile.
+
+On a [marked trial](ARCHITECTURE.md#timing-event-classification),
+the page backlog report includes `classification_parts_us` in the
+last record of each nonempty extra drain. Match the removal number
+to the raw trace. The four values already contribute to the record's
+preparation time. A long interval can include clock overhead or time
+when the thread did not run. The [December comparison](VALIDATION.md#event-classification-on-2026-12-17)
+changed both the evidence assignments and the instrumentation. It
+cannot isolate the cost of either change.
+
 ### Compare the cost of cycle sampling
 
 Use the [two-build procedure](#compare-two-idle-load-builds) with

@@ -1946,6 +1946,13 @@ counter change for that call. An empty phase has no longest event.
 pairs with no change. Multiply `elapsed_100ns` by 0.1 to express the
 sum in microseconds.
 
+On current main, [classification timing](ARCHITECTURE.md#timing-event-classification)
+adds `classification_metrics` and `longest_classification` to each
+phase. The longest entry gives the first removal with the maximum
+classification time, its duration in microseconds and its four parts.
+An empty phase has a null entry. Use the removal number to look up
+the entire call. The longest preparation can be a different event.
+
 For the [mixed writer workload](#check-page-writer-wakeups), read
 `record_preparation` in the load report. Both the load report and
 [consumer gap report](#replay-time-between-drains) include
@@ -2190,6 +2197,13 @@ equal counts or no usable pair. Read `observation` to distinguish
 them. Use the [paired procedure](BENCHMARK_CORPUS.md#compare-the-cost-of-cycle-sampling)
 to compare timing with and without the observer. Keep raw input and
 both reports private.
+
+In the same load report, `record_preparation` includes the classification
+breakdown for each phase. `wait_during_classification` measures how much
+of each resolved writer wait coincides with each part. Their sums must
+match the classification entry in `wait_during_record`. Keep the four
+parts separate from the parent when adding up wait time. Earlier inputs
+omit the breakdown. See the [paired example](VALIDATION.md#event-classification-on-2026-12-17).
 
 On current main, `last_record_dispatch` in a pressure report counts
 nonempty extra drains in `eligible_records`. Each contributes once

@@ -73,6 +73,20 @@ def controls(oracle):
     oracle.check(all(not d["samples"] for d in overlap(oracle, source, [], {"recording": dist([])}).values()),
                  "no waits give empty distributions")
 
+    cost = source["drain_batches"][0]["removals"][0]["record_cost"]
+    cost["prepare_ends_us"].update(classification="18")
+    cost["classification_ends_us"] = dict(category_lookup="16", event_category="17", maliciousness="18")
+    cost = source["drain_batches"][1]["removals"][0]["record_cost"]
+    cost["prepare_ends_us"].update(classification="48")
+    cost["classification_ends_us"] = dict(category_lookup="47", event_category="47", maliciousness="47")
+    split = M["wait_during_classification"]
+    windows = [(12, 17), (17, 47), (47, 58), (58, 60)]
+    expected = dict(category_lookup=[0, 1, 0, 0], event_category=[1, 0, 0, 0],
+                    maliciousness=[0, 1, 0, 0], assessment_policy=[0, 0, 1, 0])
+    actual = split(oracle, source, windows, dist([1, 2, 1, 0]))
+    oracle.check(actual == {k: dist(v) for k, v in expected.items()}, "clipped waits and zero-length writes")
+    reject(oracle, lambda: split(Oracle(), source, windows, dist([0, 2, 2, 0])), "misassigned writer overlap")
+
     trial = sample()
     calls, spans, groups = M["consumer"](oracle, trial, False)
     oracle.check(groups["normal"]["caller"] == dist([1, 2]) and

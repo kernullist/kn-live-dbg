@@ -228,7 +228,11 @@ def terminal_record(removal, finish, profile, version):
         if not profile["enable_win32"]:
             switches = profile["by_pop"][pop]
             status = "read_failed" if switches["switch_delta"] is None else "measured"
-    return dict(pop_number=pop, before_record_us=C["uint"](start - u(removal["removed_us"])),
+    detail = {}
+    if "classification_ends_us" in cost:
+        spans = ANALYSIS["DRAIN"]["classification_spans"](cost)
+        detail["classification_parts_us"] = {k: b - a for k, (a, b) in spans.items()}
+    return dict(**detail, pop_number=pop, before_record_us=C["uint"](start - u(removal["removed_us"])),
                 record_us=sum(parts.values()), record_parts_us=parts, after_record_us=C["uint"](finish - end),
                 cpu_bracket_us=C["uint"](u(cpu["finish_us"]) - u(cpu["start_us"])), thread_100ns=ticks,
                 dispatch_status=status, switch_delta=switches["switch_delta"] if switches else None,
