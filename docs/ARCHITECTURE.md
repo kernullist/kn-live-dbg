@@ -8144,6 +8144,36 @@ page in each run may need to create a directory. Report it separately
 from the remaining 1,023 even if both take the same time. Retain zero
 durations in both groups.
 
+#### Concurrent waits of overdue pages
+
+The [backlog reader](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages)
+starts each interval at the later of enqueue and the page's read-to-close
+deadline. It stops at dispatch. A page that first becomes late during
+its own write contributes no queue interval. A dispatch on the starting
+tick also contributes nothing.
+
+Each positive interval adds one waiting page at its start and removes
+one at its end. Changes on a shared tick take effect together. Within
+each run the reader divides the timeline at these ticks and intersects
+each occupied span with the writer's [service intervals](#time-ahead-of-a-queued-page).
+It counts each writer microsecond once in the union. Weighting each
+phase by its simultaneous page count must reproduce the corresponding
+`overrun_waiting_us` value across all pages.
+
+| Measure | Meaning within a run |
+| --- | --- |
+| `waiting_pages` | Pages with positive queue time past their deadline |
+| `page_wait_us` | Sum of those pages' overdue waits |
+| `union_us` | Time with at least one such page waiting |
+| `shared_us` | Part of the union with two or more pages waiting |
+| `repeated_us` | Page wait sum minus the union |
+| `peak_waiting_pages` | Largest simultaneous count over a positive interval |
+
+Three pages waiting together for 10 µs contribute 30 µs of page wait,
+10 µs each of union and shared time, and 20 µs of repeated time.
+Across recordings the reader sums the durations and takes the maximum
+peak. The clocks of different runs are independent.
+
 ### Time ahead of a queued page
 
 The [backlog reader](BENCHMARK_CORPUS.md#explain-a-page-backlog)
@@ -8360,6 +8390,40 @@ report keeps insertions on the two endpoint ticks separately.
 deadline less all removals through the turn. It includes any older
 events still queued. These readings cannot tell when a thread became
 runnable.
+
+#### Shutdown limit during an end wait
+
+For each [post-turn interval](#queue-depth-and-writer-waits-after-an-extra-turn)
+with insertion clocks, compare queue depth with the plan's
+`shutdown_pops` limit. The comparison is strict. For a limit of 256,
+the 257th pending event exceeds it. With *N* completed removals and a
+limit of *L*, look for admission *N + L + 1* in FIFO order. No removal
+can intervene between turn return and the first wake. If the next
+removal and a later insertion share the wake tick, its locked depth
+caps how many admissions could have preceded that removal.
+
+| `crossing_phase` | Observation through the first wake |
+| --- | --- |
+| `over_at_return` | The lower bound at turn return already exceeds the limit. The earlier crossing time is unknown. |
+| `turn_tick` | The decisive insertion shares the return tick and its order is uncertain. |
+| `before_deadline` | Strictly after turn return and before the deadline |
+| `deadline_tick` | On the deadline, including a coincident wake |
+| `after_deadline` | Strictly between deadline and wake |
+| `wake_tick` | On a distinct wake tick, with uncertain order |
+| `not_seen` | No eligible excess through the first wake |
+
+`turn_to_crossing_us` is null for `over_at_return` and `not_seen`.
+`remaining_us` runs from turn return to the first attempted end
+deadline. The two `above_` durations split the time above the limit
+at that deadline and stop at the first wake. A boundary tick adds no
+duration. The wake depth bounds exclude or include eligible ties.
+The limit serves as a reference here. Only the measured shutdown
+removals determine the [registered result](BENCHMARK_CORPUS.md#compare-queue-depth-with-the-shutdown-limit).
+
+For an actual excess, the first over-limit survivor has ordinal
+*removals before shutdown + L + 1*. It can have arrived before the
+last turn, or after the first wake. The reader checks the remaining
+population against the locked sample after both producers joined.
 
 #### Which events remain at shutdown
 

@@ -1287,6 +1287,45 @@ differences. The [occupancy groups](ARCHITECTURE.md#queue-depth-and-writer-waits
 cover only `timed_runs` and stay separate from the paired differences.
 See the [original recordings](VALIDATION.md#writer-waits-after-extra-turns-on-2026-12-17).
 
+### Compare queue depth with the shutdown limit
+
+In the [backlog report](#explain-a-page-backlog), compare the live
+depth after extra work with the registered shutdown limit. For each
+actual shutdown breach, find the first event beyond that limit in the
+surviving queue. The commands below use the plan's own limit.
+
+```powershell
+$backlog.idle_load_limits.shutdown_pops
+$backlog.page_backlog_arms.candidate.post_turn.shutdown_crossings | Format-List
+$atShutdown = foreach ($run in $backlog.page_backlog_slots) {
+    if ($run.outcome -ne 'observed' -or $run.exceeded -notcontains 'shutdown_pops') { continue }
+    $origin = $run.shutdown_origin
+    $final = $run.post_turn.post_turn_windows | Where-Object { $_.final_idle_window }
+    [pscustomobject]@{
+        Slot = $run.slot
+        Build = $run.side
+        Admission = if ($origin.shutdown_excess) { $origin.shutdown_excess.surviving_admission }
+        RelativeUs = if ($origin.shutdown_excess) { $origin.shutdown_excess.admitted_minus_deadline_us }
+        Phase = if ($final -and $final.turn_occupancy) { $final.turn_occupancy.shutdown_crossing.crossing_phase }
+    }
+}
+$atShutdown | Format-Table
+```
+
+`Admission` counts from one in the full insertion sequence.
+`RelativeUs` is negative before the final measured deadline, positive
+after it and zero for a tie. Without a measured final interval it is
+blank. A run without insertion clocks leaves both fields blank.
+
+`Phase` refers to the first attempted end wait after the final extra
+turn. It is blank without a measured final end wait and insertion
+clocks. A run can exceed the limit later. For all measured turns see
+`post_turn_windows[].turn_occupancy.shutdown_crossing` and the
+[phase definitions](ARCHITECTURE.md#shutdown-limit-during-an-end-wait).
+`shutdown_crossings` sums the counts and durations across timed runs,
+including windows without a writer wait. A null summary means no
+timed runs. See the [two recorded series](VALIDATION.md#shutdown-limits-and-overlapping-page-waits-on-2026-12-17).
+
 ### Trace events left for shutdown
 
 Start with the [paired backlog report](#explain-a-page-backlog).
@@ -1363,6 +1402,44 @@ past the limit, inspect `page_cost.page_cost_totals`,
 `page_cost` and a build with no observed runs has a null summary.
 See the [interval definitions](ARCHITECTURE.md#file-preparation-and-page-overruns)
 and [paired results](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
+
+### Compare concurrent waits of overdue pages
+
+Use the [backlog report](#explain-a-page-backlog) to separate time
+when the writer had overdue pages waiting from the sum of individual
+page delays. Keep the same page limit in both arms.
+
+```powershell
+$backlog.page_backlog_arms.candidate.late_queue.late_queue_totals | Format-List
+$backlog.late_queue_comparison.by_first.baseline.late_queue_deltas.union_us
+$backlog.late_queue_comparison.by_first.candidate.late_queue_deltas.union_us
+$late = foreach ($run in $backlog.page_backlog_slots) {
+    if ($run.outcome -ne 'observed') { continue }
+    $totals = $run.late_queue.late_queue_totals
+    if ($totals.waiting_pages -gt 0) {
+        [pscustomobject]@{
+            Slot = $run.slot
+            Build = $run.side
+            Pages = $totals.waiting_pages
+            Peak = $run.late_queue.peak_waiting_pages
+            ElapsedUs = $totals.union_us
+            SharedUs = $totals.shared_us
+            PageUs = $totals.page_wait_us
+        }
+    }
+}
+$late | Format-Table
+```
+
+`ElapsedUs` counts each occupied interval once. `SharedUs` covers
+the part with at least two waiting pages. Compare `flush_us`,
+`image_reads_us` and `manifest_us` in `late_queue_totals` to locate
+earlier work during the [union of waits](ARCHITECTURE.md#concurrent-waits-of-overdue-pages).
+A page can miss its deadline during its own file operations and
+contribute no queue time. The peak is a maximum across runs.
+`late_queue_comparison` uses complete pairs and reports candidate
+minus baseline for the additive measures. Missing slots contribute
+no values. The arm summary is null without observations.
 
 ### Compare capture progress
 

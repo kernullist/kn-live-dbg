@@ -14025,6 +14025,88 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Shutdown limits and overlapping page waits on 2026-12-17
+
+We replayed [two 16-pair series](#watch-list-snapshots-during-recording-on-2026-12-17)
+from one Windows host. Both used a 256-event shutdown limit and a
+two-second page read-to-close limit. We kept every recording, the
+original pairing, the six limits and both over-limit verdicts. The
+new measurements come from the offline reader. The scheduler and the
+recorded workloads did not change.
+
+### When the queue exceeded 256
+
+In the [end waits after extra turns](BENCHMARK_CORPUS.md#compare-queue-depth-with-the-shutdown-limit),
+the reader tracked depth through the first wake. These counts include
+intermediate windows in which a subsequent turn could still remove
+events. No decisive insertion tied a return, deadline or wake tick.
+
+| Series and build | Measured waits | Already over at turn return | Crossed before deadline | Crossed after deadline | No excess through wake |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First, earlier | 70 | 5 | 8 | 10 | 47 |
+| First, current | 72 | 6 | 11 | 6 | 49 |
+| Second, earlier | 61 | 5 | 4 | 5 | 47 |
+| Second, current | 70 | 1 | 4 | 8 | 57 |
+
+Only five runs actually removed more than 256 events at shutdown.
+Each had an extra turn in the final idle window. The table identifies
+the 257th event in the remaining FIFO queue by its original admission
+number. A negative time places its insertion before the first end
+deadline. The remaining time is measured from turn return.
+
+| Series, slot | Build | Remaining ms | Depth before deadline | Admission | Insertion minus deadline, ms | Shutdown removals |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| First, 18 | Current | 28.001 | 186 | 1,962 | +51.767 | 364 |
+| First, 21 | Earlier | 106.000 | 63 | 1,987 | +75.616 | 339 |
+| Second, 20 | Earlier | 184.001 | 314 | 2,008 | −38.191 | 318 |
+| Second, 22 | Current | 184.000 | 366 | 1,958 | −47.011 | 368 |
+| Second, 28 | Earlier | 75.000 | 118 | 2,030 | +59.973 | 296 |
+
+The two early crossings followed turns that ended with an empty queue.
+Even a wake exactly on the deadline would find more than 256 pending
+events on those recorded timelines. The other three queues reached 257
+between the deadline and wake. The timing alone cannot establish what
+a different scheduling policy would have changed.
+
+### Time shared by overdue pages
+
+Only slots 30 and 31 in the first series had [late pages](#read-and-wait-overruns-in-the-first-series).
+Of 903 late pages, 902 still waited in the queue after their deadlines.
+For page 270 of slot 30, dispatch preceded the deadline by 2.454 ms
+and file close followed it by 3.063 ms. This page was already in
+service when the deadline passed.
+The [union of waits](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages)
+counts an interval once regardless of how many pages shared it.
+
+| Slot | Waiting pages | Peak simultaneous | Sum of page waits, ms | Union, ms | At least two waiting, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 30 | 517 | 318 | 616,014.652 | 3,558.689 | 3,557.262 |
+| 31 | 385 | 381 | 409,966.110 | 2,158.130 | 2,141.297 |
+
+The two unions totaled 5,716.819 ms. The writer spent 2,031.647 ms of
+that time in earlier page flushes, 1,319.761 ms on manifests and
+1,000.989 ms on image reads. No part overlapped a writer wait for
+diagnostic queue space. These elapsed intervals do not identify a
+storage fault or predict the time saved by changing any operation.
+
+### Replay controls
+
+A separate calculation merged wait intervals, reconstructed the writer
+phases and checked peak counts, paired differences in both orders,
+FIFO ordinals and deadline positions. Prior results for both series
+agreed field by field except for the changed reader digest. An
+[older series](#diagnostic-arrivals-and-shutdown-on-2026-12-17)
+used its original pinned dependencies. Sixteen runs without insertion
+clocks contributed no crossing measurements. The other 16 supplied
+70 measured windows, bringing the total across three series to 343.
+
+The reader suite ran 31 tests on each series. It used separate copies
+to test a zero shutdown limit, equality at a page deadline, missing
+slots and corrupted receipts. Boundary controls also covered ties
+with the next removal and duplicate charges for concurrent waits.
+This was a replay of owned workloads without a new driver run.
+Gate 4 remains open.
+
 ## Watch list snapshots during recording on 2026-12-17
 
 On current main the recorder skips the [watch list snapshot](ARCHITECTURE.md#watch-lists-during-recording)

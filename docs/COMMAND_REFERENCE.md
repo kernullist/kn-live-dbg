@@ -2302,6 +2302,13 @@ writer threshold [after the last pop](ARCHITECTURE.md#queue-depth-and-writer-wai
 Missing slots contribute no time or occupancy. Exit codes and the six
 registered limits are unchanged.
 
+To locate the first event beyond the registered shutdown limit, read
+[`shutdown_origin.shutdown_excess`](BENCHMARK_CORPUS.md#compare-queue-depth-with-the-shutdown-limit).
+Inspect `turn_occupancy.shutdown_crossing` for each measured end wait.
+To count time behind earlier work once across overlapping overdue
+pages, use [`late_queue`](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages).
+The original `page_cost` breakdown counts that time per affected page.
+
 In a v11 mixed pressure run, `shutdown_origin` divides the final
 removals into [five groups](ARCHITECTURE.md#which-events-remain-at-shutdown).
 The optional `kn.diagnostic_admissions.v1` recording also supplies

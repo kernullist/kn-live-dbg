@@ -35,7 +35,7 @@ def example():
 
 class Boundaries(unittest.TestCase):
     def test_service_and_exposure_are_distinct(self):
-        rows, work, pressure = M["account"](example(), 55)
+        rows, work, pressure, _ = M["account"](example(), 55)
         self.assertEqual(pressure["outside"], 5)
         self.assertEqual([r["page_queue_us"] for r in rows], [7, 44, 56])
         self.assertEqual([r["read_to_close_us"] for r in rows], [18, 55, 71])
@@ -72,11 +72,23 @@ class Boundaries(unittest.TestCase):
         occupied[38:44] = ["manifest"] * 6
 
         for limit in range(1, 73):
-            rows, work, _ = M["account"](trial, limit)
+            rows, work, _, late = M["account"](trial, limit)
             totals = M["page_costs"](rows)["page_cost_totals"]
             self.assertEqual(totals["excess_us"], sum(max(0, v - limit) for v in (18, 55, 71)))
             self.assertEqual(totals["first_setup_us"] + totals["later_setup_us"], work["prepare"])
             self.assertEqual(totals["flush_us"], work["flush"])
+            # Reconstruct one active set per microsecond without interval
+            # arithmetic. Multiple waits can cover the same writer work.
+            depth = [sum(int(p["queued_us"]) <= t < int(p["dispatched_us"]) and
+                         t >= int(p["read_start_us"]) + limit for p in pages) for t in range(100)]
+            union = [phase for phase, d in zip(occupied, depth, strict=True) if d]
+            affected = sum(int(p["dispatched_us"]) > int(p["read_start_us"]) + limit and
+                           int(p["dispatched_us"]) > int(p["queued_us"]) for p in pages)
+            self.assertEqual(late["peak_waiting_pages"], max(depth))
+            self.assertEqual(late["late_queue_totals"], dict(
+                waiting_pages=affected, page_wait_us=sum(depth), union_us=len(union),
+                repeated_us=sum(max(0, d - 1) for d in depth), shared_us=sum(d > 1 for d in depth),
+                **{k + "_us": union.count(k) for k in M["QUEUE"]}))
             for page, row in zip(pages, rows, strict=True):
                 read, queued, dispatch, close = (int(page[k]) for k in
                     ("read_start_us", "queued_us", "dispatched_us", "close_end_us"))
@@ -91,12 +103,39 @@ class Boundaries(unittest.TestCase):
                     before_queue_us=max(0, queued - due), excess_us=close - due,
                     waiting_us={k: waiting.count(k) for k in M["QUEUE"]}, file_us={k: own.count(k) for k in phases}))
 
+    def test_late_queue_ties_and_separate_clocks(self):
+        # Three waits share [5, 8), two end as another starts. A
+        # zero-length wait contributes neither a page nor a time slice.
+        windows = [(1, 8), (3, 8), (5, 10), (8, 11), (11, 11), (13, 14)]
+        service = {k: [] for k in M["QUEUE"]}
+        service["flush"] = [(5, 8)]
+        rows = []
+        for a, b in windows:
+            flush = 3 if a <= 5 and b >= 8 else 0
+            costs = dict.fromkeys(M["QUEUE"], 0)
+            costs.update(flush=flush, between_jobs=b - a - flush)
+            rows.append(dict(page_overrun=dict(waiting_us=costs)))
+        result = M["late_queue"](windows, service, rows)
+        costs = result["late_queue_totals"]
+        self.assertEqual([costs[k] for k in ("waiting_pages", "union_us", "page_wait_us", "repeated_us",
+                                             "shared_us", "flush_us", "between_jobs_us")], [5, 11, 21, 10, 7, 3, 8])
+        summary = M["late_queue_summary"]([result, result])
+        self.assertEqual(summary["late_queue_totals"], {k: v * 2 for k, v in costs.items()})
+        self.assertEqual(summary["peak_waiting_pages"], 3)
+        self.assertIsNone(M["late_queue_summary"]([]))
+        # Same total exposure, wrong phase attribution.
+        service["flush"] = [(6, 9)]
+        with self.assertRaises(ValueError):
+            M["late_queue"](windows, service, rows)
+        with self.assertRaises(ValueError):
+            M["late_queue"]([(1, 0)], service, [])
+
     def test_first_page_per_run_and_tied_clocks(self):
-        a, _, _ = M["account"](example(), 55)
+        a, _, _, _ = M["account"](example(), 55)
         trial = example()
         trial["jobs"][0]["write_start_us"] = "10"
         trial["jobs"][-1]["flush_end_us"] = trial["jobs"][-1]["flush_start_us"]
-        b, _, _ = M["account"](trial, 55)
+        b, _, _, _ = M["account"](trial, 55)
         summary = M["page_costs"](a + b)
         self.assertEqual(summary["first_setup_us"], C["summary"]([2, 0]))
         self.assertEqual(summary["later_setup_us"], C["summary"]([2] * 4))
@@ -107,14 +146,14 @@ class Boundaries(unittest.TestCase):
         self.assertEqual(summary["page_cost_totals"]["excess_us"], 32)
         self.assertEqual(summary["page_cost_totals"]["late_page_count"], 2)
         self.assertIsNone(M["page_costs"]([]))
-        ok, _, _ = M["account"](example(), 71)
+        ok, _, _, _ = M["account"](example(), 71)
         self.assertEqual(M["page_costs"](ok)["page_cost_totals"]["late_page_count"], 0)
 
     def test_clipped_and_touching_waits(self):
         for queued, expected in ((22, 5), (24, 3), (27, 0), (72, 0)):
             trial = example()
             trial["jobs"][-1]["queued_us"] = str(queued)
-            rows, _, _ = M["account"](trial, 10)
+            rows, _, _, _ = M["account"](trial, 10)
             row = rows[-1]
             self.assertEqual(row["page_queue_parts_us"]["pressure"], expected)
             self.assertEqual(sum(row["page_queue_parts_us"].values()), 72 - queued)
@@ -127,7 +166,7 @@ class Boundaries(unittest.TestCase):
                  dict(entry_us="23", deadline_us="23", return_us="24", reason="due", wake="expired"),
                  dict(entry_us="24", deadline_us="26", return_us="29", reason="end", wake="timeout")]
         trial["idle_windows"] = [dict(wait_requests=calls)]
-        rows, work, pressure = M["account"](trial, 10)
+        rows, work, pressure, _ = M["account"](trial, 10)
         self.assertEqual(pressure, dict(notice_before=0, notice_late=1, due_before=0, due_late=0,
                                         end_before=2, end_late=1, outside=1))
         self.assertEqual(sum(pressure.values()), work["pressure"])
@@ -300,6 +339,61 @@ class Boundaries(unittest.TestCase):
 
 
 class PostTurn(unittest.TestCase):
+    def test_shutdown_excess_uses_only_survivors(self):
+        trial = dict(diagnostic_admissions=dict(inserted_us=["1", "2", "8", "11", "15"]),
+                     shutdown_queue=dict(writer_joined=dict(pops="2", depth="3")),
+                     idle_windows=[dict(wait_requests=[dict(deadline_us="4"), dict(deadline_us="11")])])
+        origin = dict(refill_timing=dict(final_interval=dict(wait_request=2)),
+                      shutdown_origin_totals=dict(through_completion_poll=2, through_writer_join=1))
+        read = M["shutdown_excess"]
+        for limit, delta in ((0, -3), (1, 0), (2, 4)):
+            self.assertEqual(read(trial, origin, limit),
+                             dict(surviving_admission=limit + 3, admitted_minus_deadline_us=delta))
+        self.assertIsNone(read(trial, origin, 3))
+        self.assertIsNone(read({}, dict(refill_timing=None), 0))
+        origin["refill_timing"]["final_interval"] = None
+        self.assertEqual(read(trial, origin, 0), dict(surviving_admission=3, admitted_minus_deadline_us=None))
+        trial["shutdown_queue"]["writer_joined"]["pops"] = "1"
+        with self.assertRaises(ValueError):
+            read(trial, origin, 0)
+
+    def test_strict_shutdown_limit_and_ties(self):
+        # Four earlier removals. A tied observation only supplies an
+        # upper bound until a locked sample fixes the order.
+        def measure(ticks, limit=2, floor=0, next_depth=None, wake=30):
+            clock = [1] * 4 + ticks
+            sample = M["ANALYSIS"]["refill_interval"](M["ANALYSIS"]["SCHED"]["Oracle"](), clock, 10, 4, 20)
+            state = M["turn_occupancy"](clock, sample, 4, floor, 20, wake)
+            pop = dict(removed_us=str(max(wake, ticks[-1])), depth_before_pop=str(
+                len(ticks) if next_depth is None else next_depth))
+            return M["shutdown_crossing"](clock, [None] * 4 + [pop], 4, state, (10, 20, wake, wake), limit)
+
+        for third, phase, offset, early, late in (
+                (9, "over_at_return", None, 10, 10), (10, "turn_tick", 0, 10, 10),
+                (17, "before_deadline", 7, 3, 10), (20, "deadline_tick", 10, 0, 10),
+                (24, "after_deadline", 14, 0, 6), (30, "wake_tick", 20, 0, 0),
+                (31, "not_seen", None, 0, 0)):
+            row = measure([2, 3, third])
+            self.assertEqual(row, dict(crossing_phase=phase, turn_to_crossing_us=offset, remaining_us=10,
+                                       wake_depth_min=2 + (third < 30), wake_depth_max=2 + (third <= 30),
+                                       above_before_deadline_us=early, above_after_deadline_us=late))
+        self.assertEqual(measure([2, 3, 10], floor=3)["crossing_phase"], "over_at_return")
+        self.assertEqual(measure([2, 3, 20], wake=20)["crossing_phase"], "deadline_tick")
+        self.assertEqual(measure([2, 3])["crossing_phase"], "not_seen")
+        self.assertEqual(measure([19], limit=0)["turn_to_crossing_us"], 9)
+        self.assertEqual(measure([1] * 512, limit=2069)["crossing_phase"], "not_seen")
+        # A refill on the first pop's tick cannot retroactively make
+        # the queue deeper than it was under the lock before that pop.
+        bounded = measure([2, 3, 30], next_depth=2)
+        self.assertEqual((bounded["crossing_phase"], bounded["wake_depth_max"]), ("not_seen", 2))
+        with self.assertRaises(ValueError):
+            measure([2, 3, 29], next_depth=2)
+        empty = dict(turn_depth_min=0, turn_depth_max=0, queued_before_deadline=0)
+        self.assertEqual(M["shutdown_crossing"]([], [], 0, empty, (1, 2, 3, 4), 0)["crossing_phase"],
+                         "not_seen")
+        with self.assertRaises(ValueError):
+            M["shutdown_crossing"]([2], [dict(removed_us="3", depth_before_pop="1")], 0, empty, (1, 2, 3, 4), 0)
+
     def test_tied_admissions_and_deadline(self):
         measure = M["turn_occupancy"]
         ticks = [1] * 383 + [2, 3, 4, 5, 6]
@@ -340,15 +434,18 @@ class PostTurn(unittest.TestCase):
         steps = [dict(selected="pipeline_events"), dict(selected=None, events="384")]
         trial = dict(analysis_turns=[{}, dict(decisions=steps, end_us="19")], idle_windows=[window],
                      diagnostic_admissions=dict(inserted_us=["1"] * 384 + ["15"]),
-                     drain_batches=[dict(removals=[pop]), dict(removals=[dict(removed_us="27")])])
+                     drain_batches=[dict(removals=[pop]), dict(removals=[dict(removed_us="27", depth_before_pop="384")])])
         timing = M["ANALYSIS"]["refill_timing"](M["ANALYSIS"]["SCHED"]["Oracle"](), trial)
         waits = [(4, 17, dict(wait_pops="1", resumed_us="30"))]
-        measured, old = (M["post_turn"](trial, waits, t, dict(first_pop_us=10)) for t in (timing, None))
+        measured, old = (M["post_turn"](trial, waits, t, dict(first_pop_us=10), 256) for t in (timing, None))
         row, = measured["post_turn_windows"]
         self.assertEqual(row["turn_occupancy"]["last_pop_refill"],
                          dict(depth_after_pop=383, throttle_phase="observation", pop_to_throttle_us=5))
         summary = M["post_turn_summary"]([measured, old])
         self.assertEqual(summary["timed_runs"], 1)
+        self.assertIsNone(old["shutdown_crossings"])
+        self.assertEqual(summary["shutdown_crossings"]["phases"]["over_at_return"], 1)
+        self.assertEqual(summary["shutdown_crossings"]["above_before_deadline_us"], 3)
         self.assertEqual(summary["post_turn_totals"]["until_first_deadline_us"], 6)
         self.assertEqual(summary["occupancy_totals"]["throttled"]["until_first_deadline_us"], 3)
         self.assertEqual(summary["post_turn_totals"]["matched_pages"], 2)
@@ -361,11 +458,11 @@ class PostTurn(unittest.TestCase):
         window = dict(after_turn="1", idle_entry_queue=dict(pops="0", depth="0", after_drains="0"),
                       return_us="30", deadline_ms="1", wait_requests=[skipped, call, second])
         trial = dict(analysis_turns=[{}, dict(decisions=[], end_us="9")], idle_windows=[window],
-                     drain_batches=[dict(removals=[dict(removed_us="31")])])
+                     drain_batches=[dict(removals=[dict(removed_us="31", depth_before_pop="384")])])
         wait = dict(wait_pops="0", resumed_us="33")
         analyze = M["post_turn"]
         times = dict(first_pop_us=10)
-        older = analyze(trial, [(15, 21, wait)], None, times)
+        older = analyze(trial, [(15, 21, wait)], None, times, 256)
         self.assertIsNone(older["occupancy_totals"])
         row, = older["post_turn_windows"]
         self.assertIsNone(row["turn_occupancy"])
@@ -373,12 +470,16 @@ class PostTurn(unittest.TestCase):
         self.assertEqual([row[k] for k in M["POST_TURN_PARTS"]], [0, 1, 8])
         trial["diagnostic_admissions"] = dict(inserted_us=["18"] * 383 + ["21"])
         timing = M["ANALYSIS"]["refill_timing"](M["ANALYSIS"]["SCHED"]["Oracle"](), trial)
-        measured = analyze(trial, [(15, 21, wait)], timing, times)
+        measured = analyze(trial, [(15, 21, wait)], timing, times, 256)
         self.assertEqual(measured["post_turn_totals"], older["post_turn_totals"])
+        self.assertEqual(measured["shutdown_crossings"]["remaining_us"], 11)
+        self.assertEqual(measured["shutdown_crossings"]["above_before_deadline_us"], 2)
+        self.assertEqual(measured["shutdown_crossings"]["above_after_deadline_us"], 2)
+        self.assertEqual(sum(measured["shutdown_crossings"]["phases"].values()), 1)
         self.assertEqual(measured["occupancy_totals"]["empty"]["waiting_windows"], 1)
         self.assertEqual(measured["occupancy_totals"]["empty"]["throttled_before_deadline"], 0)
         window["wait_requests"] = [skipped]
-        self.assertEqual(analyze(trial, [], None, dict(first_pop_us=0))["post_turn_windows"], [])
+        self.assertEqual(analyze(trial, [], None, dict(first_pop_us=0), 256)["post_turn_windows"], [])
 
     def test_two_windows_one_wait_and_touching_endpoints(self):
         def delay(start, pop, ordinal=0):
@@ -730,6 +831,30 @@ class Campaign(unittest.TestCase):
             for args in (("--page", "0"), ("--page", "1025"), ("--page", "2", "--page", "1")):
                 self.assertIsNone(self.call(folder, "0" * 64, "0" * 64, *args, code=2))
 
+    def check_late_queue(self, trial, item, limit):
+        # Merge intersecting page intervals directly, keeping each gap.
+        spans = []
+        for job in trial["jobs"]:
+            if job.get("family", M["PAGE"]) == M["PAGE"]:
+                a = max(int(job["read_start_us"]) + limit, int(job["queued_us"]))
+                b = int(job["dispatched_us"])
+                if a < b:
+                    spans.append((a, b))
+        last = union = 0
+        for a, b in sorted(spans):
+            union += max(0, b - max(last, a))
+            last = max(last, b)
+        peak = max((sum(a <= t < b for a, b in spans) for t, _ in spans), default=0)
+        report = item["late_queue"]
+        totals = report["late_queue_totals"]
+        exposure = sum(b - a for a, b in spans)
+        self.assertEqual(report["peak_waiting_pages"], peak)
+        self.assertEqual(totals["waiting_pages"], len(spans))
+        self.assertEqual(totals["union_us"], union)
+        self.assertEqual(totals["page_wait_us"], exposure)
+        self.assertEqual(totals["repeated_us"], exposure - union)
+        self.assertEqual(sum(totals[k + "_us"] for k in M["QUEUE"]), union)
+
     def test_saved_and_missing(self):
         if SAVED is None:
             self.skipTest("supply a complete frozen series to exercise native replay")
@@ -762,6 +887,9 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(arm["late_pages"]["pages"], 0)
                 self.assertEqual(arm["page_to_read_us"]["samples"], 6)
                 self.assertEqual(arm["image_timing_totals"]["page_to_read_us"], arm["page_to_read_us"]["total"])
+            late = result["late_queue_comparison"]
+            self.assertEqual([p["first"] for p in late["late_queue_pairs"]], ["baseline", "candidate"])
+            self.assertTrue(all(not any(p["candidate_minus_baseline"].values()) for p in late["late_queue_pairs"]))
             self.assertEqual(result["image_comparison"]["overall"]["pairs"], 2)
             comparison = result["post_turn_comparison"]
             self.assertEqual([p["first"] for p in comparison["post_turn_pairs"]], ["baseline", "candidate"])
@@ -776,7 +904,14 @@ class Campaign(unittest.TestCase):
             for side, arm in result["page_backlog_arms"].items():
                 slots = [r for r in result["page_backlog_slots"] if r["side"] == side]
                 clocks = [r["shutdown_origin"]["refill_timing"] for r in slots if r["shutdown_origin"]["refill_timing"]]
+                self.assertEqual(arm["late_queue"]["peak_waiting_pages"], 0)
+                self.assertFalse(any(arm["late_queue"]["late_queue_totals"].values()))
                 self.assertEqual(arm["post_turn"]["timed_runs"], len(clocks))
+                thresholds = arm["post_turn"]["shutdown_crossings"]
+                self.assertEqual(thresholds is None, not clocks)
+                if clocks:
+                    self.assertEqual(thresholds["phases"]["not_seen"], sum(c["measured_turns"] for c in clocks))
+                    self.assertEqual(thresholds["above_before_deadline_us"] + thresholds["above_after_deadline_us"], 0)
                 self.assertEqual(arm["post_turn"]["occupancy_totals"] is None, not clocks)
                 if clocks:
                     self.assertEqual(sum(o["end_windows"] for o in arm["post_turn"]["occupancy_totals"].values()),
@@ -808,12 +943,17 @@ class Campaign(unittest.TestCase):
                 trial = json.loads(C["raw_path"](root, item["slot"]).read_bytes())["runs"][1]
                 origin = item["shutdown_origin"]
                 self.assertEqual(origin["refill_timing"] is not None, "diagnostic_admissions" in trial)
+                self.assertIsNone(origin["shutdown_excess"])
                 post = item["post_turn"]
                 windows = post["post_turn_windows"]
                 self.assertEqual(len(windows), sum(any(c["reason"] == "end" and c["wake"] != "expired"
                                                        for c in w["wait_requests"]) for w in trial["idle_windows"]))
                 for row in windows:
                     self.assertEqual(row["turn_occupancy"] is not None, "diagnostic_admissions" in trial)
+                    self.assertEqual(row["final_idle_window"],
+                                     row["after_turn"] == int(trial["idle_windows"][-1]["after_turn"]))
+                    if row["turn_occupancy"]:
+                        self.assertEqual(row["turn_occupancy"]["shutdown_crossing"]["crossing_phase"], "not_seen")
                 parts = post["post_turn_totals"]
                 self.assertEqual(sum(v for k, v in parts.items() if k.endswith("_us")),
                                  item["writer_progress"]["writer_progress_totals"]["first_pop_us"])
@@ -923,7 +1063,8 @@ class Campaign(unittest.TestCase):
                     durations.append([int(j["close_end_us"]) - int(j["read_start_us"])
                                       for j in json.loads(raw)["runs"][1]["jobs"] if j.get("family", M["PAGE"]) == M["PAGE"]])
                 bound = min(map(min, durations))
-                tight = dict(plan, idle_load_limits=dict(plan["idle_load_limits"], read_to_close_us=bound))
+                tight = dict(plan, idle_load_limits=dict(plan["idle_load_limits"], read_to_close_us=bound,
+                                                        shutdown_pops=0))
                 limited_pin = C["publish"](copy / C["PLAN"], tight)
                 for i, attempt in enumerate(attempts[:4], 1):
                     C["publish"](C["outcome_path"](copy, i), dict(attempt, plan_sha256=limited_pin))
@@ -936,6 +1077,30 @@ class Campaign(unittest.TestCase):
                     self.assertEqual(total["excess_us"], sum(max(0, v - bound) for v in elapsed))
                     selected = item["selected_page"]["page_overrun"]
                     self.assertEqual(selected["excess_us"] if selected else 0, elapsed[383] - bound)
+                    trial = json.loads(C["raw_path"](copy, item["slot"]).read_bytes())["runs"][1]
+                    self.check_late_queue(trial, item, bound)
+                    if "diagnostic_admissions" in trial:
+                        final = [r for b in trial["drain_batches"] if b["shutdown"] for r in b["removals"]]
+                        origin = item["shutdown_origin"]
+                        excess = origin["shutdown_excess"]
+                        self.assertEqual(excess is not None, bool(final))
+                        if final:
+                            number = int(final[0]["pop_number"])
+                            self.assertEqual(excess["surviving_admission"], number)
+                            interval = origin["refill_timing"]["final_interval"]
+                            delta = None
+                            if interval:
+                                tick = int(trial["diagnostic_admissions"]["inserted_us"][number - 1])
+                                call = trial["idle_windows"][-1]["wait_requests"][interval["wait_request"] - 1]
+                                delta = tick - int(call["deadline_us"])
+                            self.assertEqual(excess["admitted_minus_deadline_us"], delta)
+                        for window in item["post_turn"]["post_turn_windows"]:
+                            state = window["turn_occupancy"]
+                            self.assertEqual(state["shutdown_crossing"]["above_before_deadline_us"] > 0,
+                                             state["queued_before_deadline"] > 0)
+                for pair, a, b in zip(over["late_queue_comparison"]["late_queue_pairs"], (0, 3), (1, 2), strict=True):
+                    totals = [over["page_backlog_slots"][i]["late_queue"]["late_queue_totals"] for i in (a, b)]
+                    self.assertEqual(pair["candidate_minus_baseline"], {k: totals[1][k] - v for k, v in totals[0].items()})
 
             # Private copies get fresh pins. Invalid admission clocks
             # are rejected by the paired reader. Extensions interpreted
@@ -1028,6 +1193,9 @@ class Campaign(unittest.TestCase):
             self.assertIsNone(base["shutdown_origin"])
             self.assertNotIn("shutdown_origin", failed["page_backlog_slots"][0])
             self.assertEqual(failed["shutdown_origin_comparison"]["overall"], dict(pairs=0, shutdown_origin_deltas={}))
+            self.assertIsNone(base["late_queue"])
+            self.assertNotIn("late_queue", failed["page_backlog_slots"][0])
+            self.assertEqual(failed["late_queue_comparison"]["overall"], dict(pairs=0, late_queue_deltas={}))
             self.assertIsNone(base["page_cost"])
             self.assertNotIn("page_cost", failed["page_backlog_slots"][0])
             self.assertEqual(failed["page_cost_comparison"]["overall"], dict(pairs=0, page_cost_deltas={}))
