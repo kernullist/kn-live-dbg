@@ -1469,6 +1469,58 @@ clocks. A run can exceed the limit later. For all measured turns see
 including windows without a writer wait. A null summary means no
 timed runs. See the [two recorded series](VALIDATION.md#shutdown-limits-and-overlapping-page-waits-on-2026-12-17).
 
+### Measure diagnostic queue time
+
+Start with [the private backlog report](#explain-a-page-backlog).
+A writer can make progress while events already in the queue wait
+for the consumer. Check both the combined population and the class
+of turn that actually removed the longest waiting event.
+
+```powershell
+$arm = $backlog.page_backlog_arms.candidate
+$arm | Select-Object planned, observed, unobserved_slots, unclocked_slots
+$arm.diagnostic_residence.all_events.diagnostic_age_us | Format-List
+$peak = $arm.diagnostic_residence.all_events.oldest_diagnostic
+$peak | Select-Object slot, admission_number, drain_kind, diagnostic_age_us
+$peak.diagnostic_wait_parts_us | Format-List
+$peak.diagnostic_waits | Format-List after_turn, wait_request, reason, wake, observed_at_wake, first_post_kind, notify_minus_deadline_us, wake_minus_deadline_us, diagnostic_wait_parts_us
+```
+
+Replace `all_events` with `ordinary`, `extra` or `shutdown` to select a
+drain class. Ties keep the first slot and then the earliest FIFO
+ordinal. The request offsets refer to the full wait. Only the
+[duration breakdown](ARCHITECTURE.md#time-in-the-diagnostic-queue)
+is clipped to the event's time in the queue. A null report means
+no insertion clocks were available for the selected run or arm.
+`unclocked_slots` lists observed runs without those clocks.
+`unobserved_slots` also includes failed or missing runs.
+
+For shutdown breaches compare the first surviving event beyond the
+limit with the last window's [three readings](ARCHITECTURE.md#final-survivors-at-the-wait-boundaries).
+
+```powershell
+$arm.shutdown_boundaries.without_extra | Format-List
+$arm.shutdown_boundaries.after_extra | Format-List
+foreach ($run in $backlog.page_backlog_slots) {
+    if ($run.outcome -ne 'observed' -or $run.exceeded -notcontains 'shutdown_pops') { continue }
+    $origin = $run.shutdown_origin
+    $points = $origin.shutdown_boundaries
+    [pscustomobject]@{
+        Slot = $run.slot
+        Extra = $origin.final_extra_turn
+        FromDeadlineUs = if ($points) { $points.deadline.first_excess_offset_us }
+        FromWakeUs = if ($points -and $points.wake) { $points.wake.first_excess_offset_us }
+        FromReturnUs = if ($points) { $points.returned.first_excess_offset_us }
+    }
+}
+```
+
+Each offset is insertion time minus the named reading. A negative
+value places the admission before it. Zero is a tie and a blank
+means unknown. For each reading, `before`, `on`, `after` and `unknown`
+sum to `breaches` in that group. The [two series](VALIDATION.md#diagnostic-queue-time-on-2026-12-17)
+also include shutdown events admitted after their request deadline.
+
 ### Trace events left for shutdown
 
 Start with the [paired backlog report](#explain-a-page-backlog).

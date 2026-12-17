@@ -971,6 +971,140 @@ class ImageTiming(unittest.TestCase):
         self.assertEqual(partial["planned_pairs"], 2)
 
 
+class DiagnosticResidence(unittest.TestCase):
+    @staticmethod
+    def sample():
+        def batch(*times, shutdown=False):
+            return dict(shutdown=shutdown, removals=[dict(pop_number=str(i), removed_us=str(t)) for i, t in times])
+
+        notice = dict(reason="notice", entry_us="2", deadline_us="4", return_us="6", wake="fill",
+                      notice_handoff=dict(wake_us="5"))
+        end = dict(reason="end", entry_us="6", deadline_us="9", return_us="10", end_wake_us="9", wake="timeout")
+        skipped = dict(reason="notice", wake="expired")
+        legacy = dict(reason="due", entry_us="12", deadline_us="14", return_us="14", wake="timeout")
+        turns = [dict(decisions=[dict(selected=kind)]) for kind in
+                 ("pipeline_events", "pipeline_events", "pipeline_events", "live_events")]
+        return dict(diagnostic_admissions=dict(inserted_us="1 2 4 5 8 11 16 16".split()),
+                    idle_windows=[dict(after_turn="1", deadline_ms="10", wait_requests=[notice, end]),
+                                  dict(after_turn="3", deadline_ms="16", wait_requests=[skipped, legacy])],
+                    analysis_turns=turns, drain_batches=[batch((1, 2)), batch((2, 6), (3, 6)),
+                                                         batch((4, 11), (5, 11)),
+                                                         batch((6, 15), (7, 16), (8, 16), shutdown=True)])
+
+    def test_fifo_oracle_includes_final_drain_and_overlapping_events(self):
+        rows = M["diagnostic_rows"](self.sample(), 4)
+        self.assertEqual([r["diagnostic_age_us"] for r in rows], [1, 4, 2, 6, 3, 4, 0, 0])
+        result = M["residence_summary"](rows)
+        self.assertEqual([result[k]["diagnostic_age_us"]["samples"] for k in ("ordinary", "extra", "shutdown")],
+                         [3, 2, 3])
+        all_events = result["all_events"]
+        self.assertEqual(all_events["diagnostic_wait_parts_us"],
+                         dict(until_deadline=6, late_wake=2, relock=5, unknown_wake=2, outside=5))
+        self.assertEqual(all_events["diagnostic_age_us"],
+                         dict(samples=8, total=20, maximum=6, p50=2, p95=6, p99=6))
+        self.assertEqual(all_events["oldest_diagnostic"]["admission_number"], 4)
+        waits = all_events["oldest_diagnostic"]["diagnostic_waits"]
+        self.assertEqual([(w["after_turn"], w["wait_request"], w["reason"]) for w in waits],
+                         [(1, 1, "notice"), (1, 2, "end")])
+        self.assertEqual([sum(w["diagnostic_wait_parts_us"].values()) for w in waits], [1, 4])
+        self.assertEqual(waits[0]["diagnostic_wait_parts_us"]["relock"], 1)
+        self.assertEqual(result["shutdown"]["oldest_diagnostic"]["diagnostic_waits"][0]["wait_request"], 2)
+        # The arms can have different per-run populations. Pool events directly.
+        combined = M["residence_summary"](rows + [rows[-1]] * 9)
+        self.assertEqual(combined["all_events"]["diagnostic_age_us"]["p50"], 0)
+        self.assertEqual(combined["all_events"]["oldest_diagnostic"]["slot"], 4)
+
+    def test_zero_empty_and_unknown_are_distinct(self):
+        trial = self.sample()
+        rows = M["diagnostic_rows"](trial, 4)
+        summary = M["residence_summary"](rows[-2:])
+        self.assertEqual(summary["shutdown"]["diagnostic_age_us"]["maximum"], 0)
+        self.assertEqual(summary["shutdown"]["oldest_diagnostic"]["admission_number"], 7)
+        self.assertIsNone(summary["extra"]["diagnostic_age_us"]["maximum"])
+        self.assertIsNone(summary["extra"]["oldest_diagnostic"])
+        del trial["diagnostic_admissions"]
+        self.assertIsNone(M["residence_summary"](M["diagnostic_rows"](trial, 4)))
+
+    def test_publication_during_relock_keeps_the_earlier_wake(self):
+        trial = self.sample()
+        first = trial["idle_windows"][0]["wait_requests"][0]
+        first["notice_handoff"].update(observed_at_wake=False,
+                                       first_post=dict(kind="writer", posted_us="5", notify_us="6"))
+        first["wake"] = "notice"
+        old = M["residence_summary"](M["diagnostic_rows"](trial, 1))["extra"]["oldest_diagnostic"]
+        request, = old["diagnostic_waits"]
+        self.assertEqual(request["first_post_kind"], "writer")
+        self.assertIs(request["observed_at_wake"], False)
+        self.assertEqual(request["post_minus_deadline_us"], 1)
+        self.assertEqual(request["notify_minus_deadline_us"], 2)
+        self.assertEqual(request["wake_minus_deadline_us"], 1)
+        self.assertEqual(request["return_minus_deadline_us"], 2)
+        self.assertEqual(request["diagnostic_wait_parts_us"]["relock"], 1)
+
+    def test_conflicting_ordinals_waits_and_clocks(self):
+        for field, value in (("pop_number", "3"), ("removed_us", "0")):
+            trial = self.sample()
+            trial["drain_batches"][0]["removals"][0][field] = value
+            with self.assertRaises(ValueError):
+                M["diagnostic_rows"](trial, 1)
+        for change in ("missing", "order", "overlap", "gate", "shutdown"):
+            trial = self.sample()
+            if change == "missing":
+                trial["drain_batches"][-1]["removals"].pop()
+            if change == "order":
+                trial["diagnostic_admissions"]["inserted_us"][0] = "3"
+            if change == "overlap":
+                trial["idle_windows"][0]["wait_requests"][1]["entry_us"] = "5"
+            if change == "gate":
+                trial["idle_windows"][0]["wait_requests"][0]["notice_handoff"]["wake_us"] = "7"
+            if change == "shutdown":
+                trial["drain_batches"][2]["shutdown"] = True
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                M["diagnostic_rows"](trial, 1)
+
+    @staticmethod
+    def measure(limit, wake="12", end=False):
+        call = dict(reason="end" if end else "notice", deadline_us="10", return_us="14")
+        if end:
+            call["end_wake_us"] = wake
+        elif wake is not None:
+            call["notice_handoff"] = dict(wake_us=wake)
+        t = dict(idle_windows=[dict(wait_requests=[{}, call])],
+                 shutdown_queue=dict(writer_joined=dict(pops="1", depth="6")),
+                 diagnostic_admissions=dict(inserted_us="5 7 10 10 12 14 15".split()))
+        o = dict(refill_timing=dict(final_interval=dict(wait_request=2)), shutdown_origin_totals=dict(count=6))
+        o["shutdown_excess"] = M["shutdown_excess"](t, o, limit)
+        return M["shutdown_boundaries"](t, o, limit)
+
+    def test_strict_reference_and_each_boundary_tie(self):
+        for limit, expected in enumerate((7, 10, 10, 12, 14, 15, None)):
+            result = self.measure(limit, end=bool(limit % 2))
+            for key, tick, counts in (("deadline", 10, (1, 2, 3)), ("wake", 12, (3, 1, 2)),
+                                      ("returned", 14, (4, 1, 1))):
+                piece = result[key]
+                self.assertEqual(tuple(piece[k] for k in ("survivors_before", "survivors_on", "survivors_after")),
+                                 counts)
+                self.assertEqual(piece["first_excess_offset_us"], None if expected is None else expected - tick)
+
+    def test_early_wake_absent_sample_and_untimed_breach(self):
+        early = self.measure(1, wake="9")
+        self.assertEqual(early["wake"]["first_excess_offset_us"], 1)
+        self.assertEqual(early["deadline"]["first_excess_offset_us"], 0)
+        missing = self.measure(0, wake=None)
+        self.assertIsNone(missing["wake"])
+        self.assertIsNone(M["shutdown_boundaries"]({}, dict(refill_timing=dict(final_interval=None)), 0))
+        self.assertIsNone(M["shutdown_boundaries"]({}, dict(refill_timing=None), 0))
+        rows = [dict(exceeded=["shutdown_pops"] if exceeded else [],
+                     shutdown_origin=dict(final_extra_turn=extra, shutdown_boundaries=boundary))
+                for exceeded, extra, boundary in [(True, False, early), (True, False, missing),
+                                                  (True, True, None), (False, False, self.measure(6))]]
+        groups = M["shutdown_boundary_summary"](rows)
+        self.assertEqual(groups["after_extra"]["returned"]["unknown"], 1)
+        self.assertEqual(groups["without_extra"]["breaches"], 2)
+        self.assertEqual(groups["without_extra"]["wake"], dict(before=0, on=0, after=1, unknown=1))
+        self.assertEqual(groups["without_extra"]["deadline"], dict(before=1, on=1, after=0, unknown=0))
+
+
 class Campaign(unittest.TestCase):
     def call(self, root, plan, snapshot, *args, code):
         proc = subprocess.run([sys.executable, "-I", "-B", str(TOOL), "--directory", str(root),
@@ -1011,6 +1145,53 @@ class Campaign(unittest.TestCase):
         self.assertEqual(totals["repeated_us"], exposure - union)
         self.assertEqual(sum(totals[k + "_us"] for k in M["QUEUE"]), union)
 
+    def check_residence(self, trial, item, limit):
+        result = item["diagnostic_residence"]
+        bounds = item["shutdown_origin"]["shutdown_boundaries"]
+        if "diagnostic_admissions" not in trial:
+            self.assertIsNone(result)
+            self.assertIsNone(bounds)
+            return
+        ticks = list(map(int, trial["diagnostic_admissions"]["inserted_us"]))
+        batches = trial["drain_batches"]
+        seen = dict(ordinary=[], extra=[], shutdown=[], all_events=[])
+        extra = {int(w["idle_entry_queue"]["after_drains"]) for w in trial["idle_windows"]
+                 if w["deadline_ms"] is not None and any(d["selected"] == "pipeline_events"
+                 for d in trial["analysis_turns"][int(w["after_turn"])]["decisions"])}
+        for index, batch in enumerate(batches):
+            kind = "shutdown" if batch["shutdown"] else "extra" if index in extra else "ordinary"
+            for pop in batch["removals"]:
+                number = int(pop["pop_number"])
+                pair = (int(pop["removed_us"]) - ticks[number - 1], number)
+                seen[kind].append(pair)
+                seen["all_events"].append(pair)
+        for kind, pairs in seen.items():
+            observed = result[kind]
+            ages = [age for age, _ in pairs]
+            self.assertEqual(observed["diagnostic_age_us"], C["summary"](ages))
+            self.assertEqual(sum(observed["diagnostic_wait_parts_us"].values()), sum(ages))
+            if ages:
+                peak = observed["oldest_diagnostic"]
+                self.assertEqual(peak["slot"], item["slot"])
+                self.assertEqual((peak["diagnostic_age_us"], peak["admission_number"]), pairs[ages.index(max(ages))])
+            else:
+                self.assertIsNone(observed["oldest_diagnostic"])
+        final = item["shutdown_origin"]["refill_timing"]["final_interval"]
+        self.assertEqual(bounds is None, final is None)
+        if bounds is not None:
+            stamps = [ticks[n - 1] for _, n in seen["shutdown"]]
+            call = trial["idle_windows"][-1]["wait_requests"][final["wait_request"] - 1]
+            wake = call.get("end_wake_us", call.get("notice_handoff", {}).get("wake_us"))
+            for boundary, raw in (("deadline", call["deadline_us"]), ("wake", wake), ("returned", call["return_us"])):
+                if raw is None:
+                    self.assertIsNone(bounds[boundary])
+                    continue
+                t = int(raw)
+                self.assertEqual(bounds[boundary],
+                                 dict(survivors_before=sum(s < t for s in stamps), survivors_on=stamps.count(t),
+                                      survivors_after=sum(s > t for s in stamps),
+                                      first_excess_offset_us=stamps[limit] - t if len(stamps) > limit else None))
+
     def test_saved_and_missing(self):
         if SAVED is None:
             self.skipTest("supply a complete frozen series to exercise native replay")
@@ -1034,15 +1215,15 @@ class Campaign(unittest.TestCase):
                 C["raw_path"](root, i).write_bytes(raw)
                 C["publish"](C["outcome_path"](root, i), dict(attempt, plan_sha256=pin))
             saved = C["snapshot"](root, plan, pin)
-            expected = len(waiting) == 2
-            result = self.call(root, pin, saved, "--page", "1024", code=0 if expected else 2)
+            expect_complete = len(waiting) == 2
+            result = self.call(root, pin, saved, "--page", "1024", code=0 if expect_complete else 2)
             self.assertEqual("fill_not_before_ms" in result, plan["schema"] == "kn.paired_idle_plan.v2")
             cycles = plan["schema"] == "kn.paired_idle_plan.v3"
             self.assertEqual("consumer_sampling_ms" in result, cycles)
             for row in result["page_backlog_slots"]:
                 self.assertEqual("consumer_cycle_observations" in row, cycles and row["side"] == "candidate")
-            self.assertEqual(result["complete"], expected)
-            self.assertEqual(result["verdict"], "within_limits" if expected else "inconclusive")
+            self.assertEqual(result["complete"], expect_complete)
+            self.assertEqual(result["verdict"], "within_limits" if expect_complete else "inconclusive")
             for arm in result["page_backlog_arms"].values():
                 self.assertEqual(arm["all_pages"]["pages"], 2048)
                 self.assertEqual(arm["late_pages"]["pages"], 0)
@@ -1118,6 +1299,7 @@ class Campaign(unittest.TestCase):
                 origin = item["shutdown_origin"]
                 self.assertEqual(origin["refill_timing"] is not None, "diagnostic_admissions" in trial)
                 self.assertIsNone(origin["shutdown_excess"])
+                self.check_residence(trial, item, 2069)
                 post = item["post_turn"]
                 windows = post["post_turn_windows"]
                 self.assertEqual(len(windows), sum(any(c["reason"] == "end" and c["wake"] != "expired"
@@ -1311,6 +1493,7 @@ class Campaign(unittest.TestCase):
                     self.assertEqual(selected["excess_us"] if selected else 0, elapsed[383] - bound)
                     trial = json.loads(C["raw_path"](copy, item["slot"]).read_bytes())["runs"][1]
                     self.check_late_queue(trial, item, bound)
+                    self.check_residence(trial, item, 0)
                     if "diagnostic_admissions" in trial:
                         final = [r for b in trial["drain_batches"] if b["shutdown"] for r in b["removals"]]
                         origin = item["shutdown_origin"]
@@ -1337,27 +1520,49 @@ class Campaign(unittest.TestCase):
             # Private copies get fresh pins. Invalid admission clocks
             # are rejected by the paired reader. Extensions interpreted
             # only by the backlog reader must fail the entire comparison.
+            def copy_with_change(other, mutate):
+                self.assertEqual(C["publish"](other / C["PLAN"], plan), pin)
+                changed_slot = False
+                for i, attempt in enumerate(attempts[:4], 1):
+                    raw = C["raw_path"](root, i).read_bytes()
+                    doc = json.loads(raw)
+                    if not changed_slot and mutate(doc["runs"][1]):
+                        raw = json.dumps(doc, separators=(",", ":")).encode()
+                        changed_slot = i
+                    C["raw_path"](other, i).write_bytes(raw)
+                    C["publish"](C["outcome_path"](other, i),
+                                 dict(attempt, plan_sha256=pin, receipt_sha256=hashlib.sha256(raw).hexdigest()))
+                self.assertTrue(changed_slot)
+                return changed_slot, C["snapshot"](other, plan, pin)
+
+            # The first and fourth slots are ordinary pressure controls.
+            # Keep an eligible recording without admission clocks observed
+            # while excluding it from the timed population.
+            if all(result["page_backlog_slots"][i]["diagnostic_residence"] for i in (0, 3)):
+                with tempfile.TemporaryDirectory(prefix="kn-backlog-") as second:
+                    other = Path(second)
+                    changed_slot, other_pin = copy_with_change(other, lambda t: t.pop("diagnostic_admissions", None))
+                    self.assertEqual(changed_slot, 1)
+                    mixed = self.call(other, pin, other_pin, code=0 if expect_complete else 2)
+                    arm = mixed["page_backlog_arms"]["baseline"]
+                    self.assertEqual((arm["observed"], arm["unclocked_slots"]), (2, [1]))
+                    self.assertEqual(mixed["verdict"], result["verdict"])
+                    self.assertEqual(arm["diagnostic_residence"], result["page_backlog_slots"][3]["diagnostic_residence"])
+                    untimed = mixed["page_backlog_slots"][0]
+                    self.assertIsNone(untimed["diagnostic_residence"])
+                    self.assertIsNone(untimed["shutdown_origin"]["shutdown_boundaries"])
+                    self.assertEqual(untimed["exceeded"], result["page_backlog_slots"][0]["exceeded"])
+
             def reject_copy(mutate, message=None):
                 with tempfile.TemporaryDirectory(prefix="kn-backlog-") as second:
                     other = Path(second)
-                    self.assertEqual(C["publish"](other / C["PLAN"], plan), pin)
-                    broken = False
-                    for i, attempt in enumerate(attempts[:4], 1):
-                        raw = C["raw_path"](root, i).read_bytes()
-                        doc = json.loads(raw)
-                        if not broken and mutate(doc["runs"][1]):
-                            raw = json.dumps(doc, separators=(",", ":")).encode()
-                            broken = i
-                        C["raw_path"](other, i).write_bytes(raw)
-                        C["publish"](C["outcome_path"](other, i),
-                                     dict(attempt, plan_sha256=pin, receipt_sha256=hashlib.sha256(raw).hexdigest()))
-                    self.assertTrue(broken)
-                    other_pin = C["snapshot"](other, plan, pin)
+                    broken, other_pin = copy_with_change(other, mutate)
                     if message is None:
                         partial = self.call(other, pin, other_pin, code=2)
                         self.assertEqual(partial["verdict"], "inconclusive")
                         bad = partial["page_backlog_slots"][broken - 1]
                         self.assertEqual(bad["outcome"], "invalid")
+                        self.assertNotIn("diagnostic_residence", bad)
                         self.assertNotIn("shutdown_origin", bad)
                         self.assertNotIn("fill_observations", bad)
                         self.assertNotIn("unlock_bounds", bad)
@@ -1441,6 +1646,9 @@ class Campaign(unittest.TestCase):
             self.assertNotIn("selected_page", failed["page_backlog_slots"][0])
             base = failed["page_backlog_arms"]["baseline"]
             self.assertEqual(base["unobserved_slots"], [1, 4])
+            self.assertIsNone(base["diagnostic_residence"])
+            self.assertEqual(base["unclocked_slots"], [])
+            self.assertEqual(sum(group["breaches"] for group in base["shutdown_boundaries"].values()), 0)
             self.assertEqual(base["all_pages"]["pages"], 0)
             self.assertIsNone(base["all_pages"]["page_queue_us"]["maximum"])
             self.assertIsNone(base["post_turn"])

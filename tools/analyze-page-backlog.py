@@ -540,6 +540,173 @@ def shutdown_excess(trial, origin, limit):
     return dict(surviving_admission=position + 1, admitted_minus_deadline_us=delta)
 
 
+def gate_wake(call):
+    # A notice that arrived during relock may win the final predicate.
+    # Only the actual gate reading identifies the end of the wait.
+    raw = (call.get("end_wake_us") if call["reason"] == "end" else
+           call.get("notice_handoff", {}).get("wake_us"))
+    return u(raw) if raw is not None else None
+
+
+DRAIN_KINDS = ("ordinary", "extra", "shutdown")
+
+
+def diagnostic_wait_spans(windows):
+    spans = []
+    previous = 0
+    for window in windows:
+        for request, call in enumerate(window["wait_requests"], 1):
+            if call["wake"] == "expired":
+                continue
+            start, due, end = (u(call[k]) for k in ("entry_us", "deadline_us", "return_us"))
+            check(previous <= start <= end and start < due, "overlapping or expired diagnostic wait")
+            previous = end
+            wake = gate_wake(call)
+            hand = call.get("notice_handoff", {})
+            post = hand.get("first_post")
+            detail = dict(after_turn=u(window["after_turn"]), wait_request=request, reason=call["reason"],
+                          wake=call["wake"], observed_at_wake=hand.get("observed_at_wake"),
+                          first_post_kind=post["kind"] if post else None,
+                          post_minus_deadline_us=u(post["posted_us"]) - due if post else None,
+                          notify_minus_deadline_us=u(post["notify_us"]) - due if post else None,
+                          wake_minus_deadline_us=wake - due if wake is not None else None,
+                          return_minus_deadline_us=end - due)
+            if wake is None:
+                spans.append((start, end, "unknown_wake", detail))
+                continue
+            check(start <= wake <= end, "wake outside the diagnostic wait")
+            cut = min(wake, due)
+            spans.extend(((start, cut, "until_deadline", detail), (cut, wake, "late_wake", detail),
+                          (wake, end, "relock", detail)))
+    return spans
+
+
+RESIDENCE_PARTS = ("until_deadline", "late_wake", "relock", "unknown_wake", "outside")
+
+
+def diagnostic_rows(trial, slot):
+    """Match locked insertions to FIFO removals, including work left for shutdown."""
+    if "diagnostic_admissions" not in trial:
+        return []
+    ticks = list(map(u, trial["diagnostic_admissions"]["inserted_us"]))
+    check(ticks and ticks == sorted(ticks), "unordered diagnostic admissions")
+    spans = diagnostic_wait_spans(trial["idle_windows"])
+    ends = [span[1] for span in spans]
+
+    def overlaps(start, stop):
+        index = bisect_right(ends, start)
+        while index < len(spans) and spans[index][0] < stop:
+            left, right, field, detail = spans[index]
+            duration = min(stop, right) - max(start, left)
+            if duration > 0:
+                yield detail, field, duration
+            index += 1
+
+    # The rotation can visit the diagnostic stage at most once per turn.
+    # An extra turn can have no diagnostic dispatch at all.
+    extras = {u(w["after_turn"]) + 1 for w in trial["idle_windows"] if w["deadline_ms"] is not None}
+    kinds = ["extra" if n in extras else "ordinary"
+             for n, turn in enumerate(trial["analysis_turns"], 1)
+             for d in turn["decisions"] if d["selected"] == "pipeline_events"]
+    rows = []
+    last = 0
+    for batch, kind in zip(trial["drain_batches"], [*kinds, "shutdown"], strict=True):
+        check(batch["shutdown"] is (kind == "shutdown"), "diagnostic drain outside its turn")
+        for event in batch["removals"]:
+            i = len(rows)
+            stop = u(event["removed_us"])
+            check(i < len(ticks) and u(event["pop_number"]) == i + 1 and
+                  max(last, ticks[i]) <= stop, "missing, early or reordered diagnostic removal")
+            start, last = ticks[i], stop
+            # Wait requests are disjoint. Several events can overlap the
+            # same request. Each event gets only its own intersection.
+            parts = dict.fromkeys(RESIDENCE_PARTS, 0)
+            for _, field, duration in overlaps(start, stop):
+                parts[field] += duration
+            parts["outside"] = stop - start - sum(parts.values())
+            check(parts["outside"] >= 0, "diagnostic residence counted twice")
+            rows.append(dict(slot=slot, admission_number=i + 1, drain_kind=kind,
+                             diagnostic_age_us=stop - start, diagnostic_wait_parts_us=parts))
+    check(len(rows) == len(ticks), "unmatched diagnostic admission")
+    # A pooled maximum must be a maximum in its own slot and drain
+    # class. Retain the actual intersecting requests only for those rows.
+    for kind in DRAIN_KINDS:
+        peak = max((r for r in rows if r["drain_kind"] == kind), key=lambda r: r["diagnostic_age_us"], default=None)
+        if peak is None:
+            continue
+        start = ticks[peak["admission_number"] - 1]
+        requests = {}
+        for detail, field, duration in overlaps(start, start + peak["diagnostic_age_us"]):
+            key = detail["after_turn"], detail["wait_request"]
+            if key not in requests:
+                requests[key] = dict(detail, diagnostic_wait_parts_us=dict.fromkeys(RESIDENCE_PARTS[:-1], 0))
+            requests[key]["diagnostic_wait_parts_us"][field] += duration
+        peak["diagnostic_waits"] = list(requests.values())
+    return rows
+
+
+def residence_summary(rows):
+    """Pool raw observations, never per-run percentiles."""
+    if not rows:
+        return None
+
+    def group(members):
+        ages = C["summary"]([r["diagnostic_age_us"] for r in members])
+        parts = {k: sum(r["diagnostic_wait_parts_us"][k] for r in members) for k in RESIDENCE_PARTS}
+        check(sum(parts.values()) == ages["total"], "incomplete diagnostic wait breakdown")
+        return dict(diagnostic_age_us=ages, diagnostic_wait_parts_us=parts,
+                    oldest_diagnostic=max(members, key=lambda r: r["diagnostic_age_us"], default=None))
+
+    return dict(all_events=group(rows), **{kind: group([r for r in rows if r["drain_kind"] == kind])
+                                          for kind in DRAIN_KINDS})
+
+
+def shutdown_boundaries(trial, origin, limit):
+    """Count final survivors at each reading, even when wake precedes the deadline."""
+    timing = origin["refill_timing"]
+    interval = timing and timing["final_interval"]
+    if interval is None:
+        return None
+    call = trial["idle_windows"][-1]["wait_requests"][interval["wait_request"] - 1]
+    joined = trial["shutdown_queue"]["writer_joined"]
+    suffix = list(map(u, trial["diagnostic_admissions"]["inserted_us"][u(joined["pops"]):]))
+    check(len(suffix) == u(joined["depth"]), "incomplete shutdown suffix")
+
+    def at(tick):
+        if tick is None:
+            return None
+        lo, hi = bisect_left(suffix, tick), bisect_right(suffix, tick)
+        return dict(survivors_before=lo, survivors_on=hi - lo, survivors_after=len(suffix) - hi,
+                    first_excess_offset_us=suffix[limit] - tick if limit < len(suffix) else None)
+
+    deadline = at(u(call["deadline_us"]))
+    excess = origin["shutdown_excess"]
+    check(deadline["first_excess_offset_us"] == (excess and excess["admitted_minus_deadline_us"]),
+          "surviving admission differs from the final deadline comparison")
+    return dict(wait_request=interval["wait_request"], reason=call["reason"], deadline=deadline,
+                wake=at(gate_wake(call)), returned=at(u(call["return_us"])))
+
+
+def shutdown_boundary_summary(observed):
+    """Keep every observed breach, including those with no comparable request or wake."""
+    result = {}
+    for used, name in ((False, "without_extra"), (True, "after_extra")):
+        origins = [s["shutdown_origin"] for s in observed if s["shutdown_origin"]["final_extra_turn"] == used
+                   and "shutdown_pops" in s["exceeded"]]
+        group = dict(breaches=len(origins))
+        for point in ("deadline", "wake", "returned"):
+            counts = dict(before=0, on=0, after=0, unknown=0)
+            for origin in origins:
+                boundary = origin["shutdown_boundaries"]
+                row = boundary and boundary[point]
+                offset = row and row["first_excess_offset_us"]
+                key = "unknown" if offset is None else "before" if offset < 0 else "after" if offset > 0 else "on"
+                counts[key] += 1
+            group[point] = counts
+        result[name] = group
+    return result
+
+
 def crossing_totals(windows):
     crossings = [r["turn_occupancy"]["shutdown_crossing"] for r in windows]
     return dict(phases={k: sum(c["crossing_phase"] == k for c in crossings) for k in CROSSING_PHASES},
@@ -1169,6 +1336,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
     slots, arms = [], {}
     for side in PAIRED["SIDES"]:
         all_rows = []
+        diagnostics = []
         service, overlaps, timings = [], [], []
         samples = {"at_resume": [], "other": []}
         arm = report["pressure_arms"][side]
@@ -1209,7 +1377,13 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             shutdown_limit = plan["idle_load_limits"]["shutdown_pops"]
             shutdown = item["shutdown_origin"]
             shutdown["shutdown_excess"] = shutdown_excess(trial, shutdown, shutdown_limit)
+            shutdown["shutdown_boundaries"] = shutdown_boundaries(trial, shutdown, shutdown_limit)
+            events = diagnostic_rows(trial, slot)
+            item["diagnostic_residence"] = residence_summary(events)
+            diagnostics.extend(events)
             if shutdown["refill_timing"] is not None:
+                check(item["diagnostic_residence"]["shutdown"]["diagnostic_age_us"]["samples"] ==
+                      result["pressure_totals"]["shutdown_pops"], "wrong shutdown residence population")
                 check((shutdown["shutdown_excess"] is not None) == ("shutdown_pops" in result["exceeded"]),
                       "registered shutdown verdict differs from surviving admissions")
             item["post_turn"] = post_turn(trial, waits, shutdown["refill_timing"],
@@ -1279,6 +1453,9 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         else:
             summary["shutdown_origin"] = None
         summary["consumer_progress"] = progress_summary(observed)
+        summary["diagnostic_residence"] = residence_summary(diagnostics)
+        summary["unclocked_slots"] = [s["slot"] for s in observed if s["diagnostic_residence"] is None]
+        summary["shutdown_boundaries"] = shutdown_boundary_summary(observed)
         summary["post_turn"] = post_turn_summary([s["post_turn"] for s in observed])
         summary["late_queue"] = late_queue_summary([s["late_queue"] for s in observed])
         arms[side] = summary

@@ -8546,6 +8546,59 @@ For an actual excess, the first over-limit survivor has ordinal
 last turn, or after the first wake. The reader checks the remaining
 population against the locked sample after both producers joined.
 
+#### Time in the diagnostic queue
+
+The [backlog reader](BENCHMARK_CORPUS.md#measure-diagnostic-queue-time)
+measures every diagnostic in an owned pressure run with locked
+insertion times. FIFO admission *i* pairs with removal *i*, even
+on tied clocks. Its queue time starts at insertion and ends at
+removal. It excludes both the producer's earlier wait for space and
+the consumer's later work to record this event.
+
+A removal belongs to the ordinary rotation, the single extra turn
+in a window, or the final drain after producer shutdown. An extra
+turn may skip the diagnostic stage. Each group and the combined
+population report the sample count, total, maximum and nearest-rank
+percentiles in microseconds. The arm pools individual events across
+timed runs. An empty group has no maximum. A zero duration counts.
+
+Intersect each event's lifetime with the consumer's actual wait
+requests. A skipped request contributes nothing. Split the time at
+the gate wake before evaluating the request's steady deadline.
+
+| Field in `diagnostic_wait_parts_us` | Portion of this event's queue time |
+| --- | --- |
+| `until_deadline` | Wait entry to the earlier of deadline and wake |
+| `late_wake` | Deadline to a later gate wake |
+| `relock` | Wake to the return under the state mutex, including an early wake |
+| `unknown_wake` | Inside a wait without a recorded gate wake |
+| `outside` | Outside all measured waits |
+
+The sum equals queue time. A wait can hold up many events at once.
+Their sum measures accumulated delay across events. It can exceed
+the elapsed time of the run. The [oldest event](VALIDATION.md#diagnostic-queue-time-on-2026-12-17)
+keeps each overlapping request with its reason, wake outcome and
+clipped durations. A first post during relock cannot have caused
+the earlier wake. The measurements do not identify a scheduler cause.
+
+#### Final survivors at the wait boundaries
+
+Use the [final interval](#arrivals-before-the-next-deadline) selected
+by the existing refill report. With an extra turn, use the first
+attempted end wait after it. Otherwise use the last attempted request
+if it is the final request and its return reached its deadline. There
+may be no comparable request.
+
+For each of the deadline, gate wake and mutex return, count the
+surviving admissions strictly before, on and strictly after that
+reading. These counts describe the final FIFO suffix. They need not
+equal the live queue depth at the reading. Compare the first excess
+admission independently with all three readings. An early wake can
+precede the deadline, and equal timestamps give no order. Missing
+insertion times, a missing request or an unmeasured wake leave the
+affected comparison unknown. The registered removal count still
+determines whether the run exceeded its limit.
+
 #### Which events remain at shutdown
 
 In the [paired comparison](BENCHMARK_CORPUS.md#trace-events-left-for-shutdown),

@@ -14025,6 +14025,107 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Diagnostic queue time on 2026-12-17
+
+In [the build comparison](#idle-entry-backlog-on-2026-12-17), slot 12
+had no writer wait. Its second diagnostic spent 414.680 ms in the
+queue. Slot 15 recorded 52 events above one second, all consecutive
+admissions from 1,280 through 1,331. The longest took 1,037.893 ms
+to reach removal. Writer waits alone leave these delays unexplained.
+
+We used the [private queue report](BENCHMARK_CORPUS.md#measure-diagnostic-queue-time)
+on those 32 recordings and a new series of [16 alternating pairs](BENCHMARK_CORPUS.md#compare-the-cost-of-cycle-sampling).
+The new series used the same x64 Release executable from `92daabb`
+with cycle sampling off and on. We registered the order, executable,
+replay tools and six limits before collection. Both series used
+synthetic events and owned files on one Windows host without a
+driver. The new analysis runs offline on current main. This step
+kept live scheduling unchanged.
+
+### From insertion to removal
+
+Each row covers 33,104 mixed diagnostics over 16 runs. The three
+counts classify the turn that removed each event. Times are pooled
+across events in milliseconds.
+
+| Series and arm | Ordinary | Extra | Shutdown | Median | P95 | P99 | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Build comparison, previous | 20,459 | 11,211 | 1,434 | 128.940 | 344.889 | 462.954 | 584.165 |
+| Build comparison, new | 16,479 | 14,258 | 2,367 | 121.187 | 396.094 | 808.095 | 1,037.893 |
+| Same build, ordinary | 17,881 | 12,779 | 2,444 | 107.728 | 348.631 | 634.691 | 780.209 |
+| Same build, sampled | 18,120 | 13,455 | 1,529 | 126.719 | 354.099 | 416.571 | 591.872 |
+
+In slot 15, the longest waiting event entered at depth 178. An extra
+turn removed it at depth 311. Its time in the queue overlapped three
+requests, after turns numbered 4, 6 and 7 in the trace. The parts from each
+request deadline to wake were 6.072, 726.264 and 61.264 ms within
+the event's lifetime. Together they accounted for 793.600 ms.
+Another 100 ms came before the respective deadlines, 0.001 ms fell
+in relock and 144.292 ms lay outside measured waits.
+
+The largest overlap came from the request after turn 6. The writer
+notification came 641.061 ms after the 50 ms file eligibility
+deadline. The consumer woke 85.203 ms after that notification.
+The recorded wake reason was `writer`. Treating the entire delay
+as notification latency would include time before the writer posted.
+
+In the new sampled series, slot 14's admission 2,065 spent 591.872 ms
+in the queue. The first 120.115 ms overlapped a stop-only wait before
+its deadline. The consumer woke 471.711 ms after that deadline.
+The remaining 0.046 ms passed outside the request. All 31 successful
+consumer cycle readings strictly inside that late interval had the
+same value. Two diagnostics arrived in the interval. These readings
+cannot locate a context switch or determine the cause of the delay.
+
+### Final queue at each wait reading
+
+Seven runs exceeded the 256-event shutdown limit. The table compares
+the surviving FIFO suffix at the selected [request boundaries](ARCHITECTURE.md#final-survivors-at-the-wait-boundaries).
+Counts exclude events tied with each reading. The two offsets are
+the insertion time of survivor 257 minus the respective reading, in
+milliseconds. A negative offset places insertion before the reading.
+
+| Series | Slot | Final extra turn | Request | Before deadline | Before wake | From deadline | From wake |
+| --- | ---: | --- | --- | ---: | ---: | ---: | ---: |
+| Builds | 6 | No | Notice | 211 | 377 | +17.298 | −102.151 |
+| Builds | 9 | Yes | End | 321 | 321 | −161.788 | −162.423 |
+| Builds | 15 | No | Notice | 128 | 302 | +81.437 | −89.795 |
+| Sampling | 8 | Yes | End | 166 | 266 | +33.594 | −4.417 |
+| Sampling | 11 | No | Due | 3 | 369 | +280.211 | −68.237 |
+| Sampling | 24 | Yes | End | 374 | 374 | −207.831 | −219.544 |
+| Sampling | 31 | No | Notice | 151 | 293 | +57.811 | −56.840 |
+
+Five of the seven insertions followed the selected request deadline.
+All seven preceded the recorded wake and mutex return. In sampling
+slot 11 the reference was a file eligibility deadline inside the
+window. An end wait follows an extra turn that already used the
+opportunity. The count applies only to events that survived through
+shutdown.
+
+### Checks and limits of the queue comparison
+
+We verified all 64 receipt hashes and independently integrated queue
+depth between successive insertion, removal and wait readings. The
+integrals agreed with the summed queue times for all 132,416 events,
+including the separate wait components by drain class. We checked
+the longest events against the original requests and the shutdown
+counts against the final removals. All pre-existing report fields
+except the reader digest matched the prior reader on both series.
+The backlog suite passed 45 tests on each series. A separate
+four-record control used existing inputs with no writer wait in one
+arm. The reader returned `inconclusive` under generous limits. In a
+private copy we omitted the optional insertion clocks from one
+ordinary run. It still counted as observed and the arm's queue times
+came only from the other timed run. These controls did not enter
+either series. The public-content suite passed 149 tests.
+
+Both registered series returned `exceeded`. The build comparison
+had 7 runs over at least one limit per arm. In the new series the
+ordinary and sampled arms had 4 and 7 such runs. The new diagnostic
+queue times are descriptive. They do not change those verdicts.
+These runs leave long-duration performance, the cost of sampling
+and behavior on other hosts open.
+
 ## Idle entry backlog on 2026-12-17
 
 A controlled test reproduced a missed opportunity between an ordinary

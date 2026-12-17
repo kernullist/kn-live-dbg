@@ -2377,6 +2377,11 @@ registered limits are unchanged.
 To locate the first event beyond the registered shutdown limit, read
 [`shutdown_origin.shutdown_excess`](BENCHMARK_CORPUS.md#compare-queue-depth-with-the-shutdown-limit).
 Inspect `turn_occupancy.shutdown_crossing` for each measured end wait.
+The private [diagnostic queue report](BENCHMARK_CORPUS.md#measure-diagnostic-queue-time)
+also shows time from locked insertion to removal and the wait
+requests that overlap the oldest event in each drain class.
+Use `shutdown_origin.shutdown_boundaries` to compare the first
+over-limit survivor with the deadline, wake and return independently.
 To count time behind earlier work once across overlapping overdue
 pages, use [`late_queue`](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages).
 The original `page_cost` breakdown counts that time per affected page.
