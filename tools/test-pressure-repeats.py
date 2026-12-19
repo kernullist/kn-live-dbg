@@ -1,0 +1,264 @@
+"""Exercise repeated pressure comparisons and the CLI on two private frozen series."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+TOOL = Path(__file__).resolve().with_name("analyze-pressure-repeats.py")
+M = runpy.run_path(str(TOOL))
+P, C = M["P"], M["C"]
+SAVED = None
+
+
+def group(values, start=1):
+    rows = []
+    for slot, value in enumerate(values, start):
+        row = dict(slot=slot, side=P["side_at"](slot), outcome="missing" if value is None else "observed")
+        if value is not None:
+            row.update(read_to_close_p99_us=value, run_wait_us=value * 2, shutdown_pops=20,
+                       p99_phase_us=dict(dict.fromkeys(M["PHASES"], 0), queue=value),
+                       p99_queue_parts_us=dict(dict.fromkeys(M["B"]["QUEUE"], 0), flush=value))
+        rows.append(row)
+    return rows
+
+
+def series(rows):
+    pairs, blocks = M["compare_slots"](rows)
+    return dict(repeat_slots=rows, repeat_pairs=pairs, abba_blocks=blocks)
+
+
+class Components(unittest.TestCase):
+    def pages(self):
+        rows = []
+        for i in range(1024):
+            elapsed = i + 100
+            ticks = (0, 11, 14, elapsed - 24, elapsed - 21, elapsed - 17, elapsed - 12, elapsed - 5, elapsed)
+            rows.append(dict(schema="kn.page_io.v1", **dict(zip(M["CLOCKS"], map(str, ticks), strict=True))))
+        return rows
+
+    def test_exact_rank_uses_one_page_and_original_ordinal_on_ties(self):
+        pages = self.pages()
+        pages.reverse()
+        pages[11] = pages[10].copy()
+        data = dict(jobs=[dict(schema="other"), *pages])
+        ranked = M["ranked_page"](data, 1113)
+        self.assertEqual((ranked["writer_page"], ranked["tied_pages"]), (12, 2))
+        self.assertEqual(ranked["p99_phase_us"], dict(read=11, admission=3, queue=1075, prepare=3, write=4,
+                                                     to_flush=5, flush=7, close=5))
+        with self.assertRaises(ValueError):
+            M["ranked_page"](data, 1112)
+
+    def test_missing_page_and_inverted_clock_outside_tail(self):
+        pages = self.pages()
+        with self.assertRaises(ValueError):
+            M["ranked_page"](dict(jobs=pages[:-1]), 1113)
+        pages[0]["queued_us"] = "10"
+        with self.assertRaises(ValueError):
+            M["ranked_page"](dict(jobs=pages), 1113)
+
+    def test_order_and_range_are_distinct(self):
+        a = series(group([10, 14, 17, 18]))
+        b = series(group([10, 14, 17, 11, 14, 7, 8, 16]))
+        self.assertEqual([row["pair"] for row in b["repeat_pairs"]], [1, 2, 3, 4])
+        self.assertEqual([r["p99_phase_delta_us"]["queue"] for r in a["repeat_pairs"]], [4, -1])
+        result = M["summarize"]([a, b])
+        key = "read_to_close_p99_us"
+        self.assertEqual(result["within_arm_span"][key], dict(median_span=dict(baseline=2, candidate=3),
+                         candidate_ranges=dict(lower=1, overlap=1, higher=1)))
+        all_pairs = result["by_pair_order"]["all"]
+        self.assertEqual(all_pairs["signed_changes"][key], dict(lower=3, equal=0, higher=3, median_delta=1.5))
+        self.assertEqual(all_pairs["p99_phase_delta_sum_us"]["queue"], -2)
+        self.assertEqual(all_pairs["p99_queue_delta_sum_us"]["flush"], -2)
+        self.assertEqual(result["by_pair_order"]["baseline"]["signed_changes"]["run_wait_us"]["median_delta"], 8)
+        self.assertEqual(result["by_pair_order"]["candidate"]["signed_changes"][key]["median_delta"], -1)
+
+    def test_touching_ranges_overlap_even_when_one_pair_improves(self):
+        counts = M["summarize"]([series(group([6, 6, 5, 9]))])
+        self.assertEqual(counts["within_arm_span"]["read_to_close_p99_us"]["candidate_ranges"]["overlap"], 1)
+        self.assertEqual(counts["by_pair_order"]["all"]["signed_changes"]["shutdown_pops"]["equal"], 2)
+
+    def test_missing_slots_cannot_form_new_pairs_or_quartets(self):
+        rows = group([8, None, 10, 15, 2, 5, 7, None])
+        other = group([None, 2, 4, None])
+        result = M["summarize"]([series(rows), series(other)])
+        self.assertEqual((result["planned_pairs"], result["intact_blocks"]), (6, 0))
+        self.assertEqual(result["by_pair_order"]["all"]["pairs"], 2)
+        self.assertEqual([p["pair"] for p in series(rows)["repeat_pairs"]], [2, 3])
+        self.assertIsNone(result["within_arm_span"]["shutdown_pops"]["median_span"]["candidate"])
+        empty = M["summarize"]([series(other)])["by_pair_order"]["all"]
+        self.assertIsNone(empty["p99_phase_delta_sum_us"])
+        self.assertIsNone(empty["signed_changes"]["shutdown_pops"]["median_delta"])
+
+    def test_wrong_slot_side_and_inconsistent_components(self):
+        for name, value in (("side", "candidate"), ("slot", 2), ("read_to_close_p99_us", 100)):
+            rows = group([1, 2, 3, 4])
+            rows[0][name] = value
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                series(rows)
+
+    def test_digest_rechecked_before_selecting_page(self):
+        with tempfile.TemporaryDirectory(prefix="kn-repeats-") as tmp:
+            root = Path(tmp)
+            C["raw_path"](root, 1).write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "receipt changed"):
+                M["read_trial"](root, dict(slot=1), C["sha"](b"recorded"), set(), 10)
+
+    def test_queue_must_conserve_the_selected_page_change(self):
+        rows = group([6, 6, 5, 9])
+        rows[1]["p99_queue_parts_us"]["write"] = 1
+        with self.assertRaisesRegex(ValueError, "queue deltas"):
+            series(rows)
+
+
+def cli(inputs, code):
+    args = [sys.executable, "-I", "-B", str(TOOL)]
+    for root, plan, snap in inputs:
+        args.extend(["--series", str(root), plan, snap])
+    call = subprocess.run(args, capture_output=True, timeout=240)
+    if call.returncode != code:
+        raise AssertionError((call.returncode, code, call.stderr[:250]))
+    if code == 1:
+        if call.stdout or b"pressure repeat analysis failed" not in call.stderr:
+            raise AssertionError("unexpected rejection")
+        return None
+    if call.stderr:
+        raise AssertionError(call.stderr[:250])
+    return json.loads(call.stdout)
+
+
+class FrozenInputs(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="kn-repeats-")
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.limits = {key: 2069 if key == "shutdown_pops" else 300_000_000 for key in P["METRICS"]}
+
+    def empty(self, name, attempts=4, **overrides):
+        pins = dict(baseline="a" * 64, candidate="b" * 64)
+        plan = dict(schema=P["BUILD_PLAN"], campaign_id=name * 32, pressure_builds=pins, controller=P["controller"](),
+                    command=C["COMMAND"], receipt_schema="kn.idle_load_test.v11", timeout_seconds=C["TIMEOUT"],
+                    pair_order="ABBA", attempts=attempts, idle_load_limits=self.limits)
+        plan.update(overrides)
+        root = self.root / name
+        root.mkdir()
+        pin = C["publish"](root / C["PLAN"], plan)
+        return root, pin, C["snapshot"](root, plan, pin)
+
+    def test_empty_series_preserve_unknowns(self):
+        result = cli([self.empty("1"), self.empty("2")], 2)
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["verdict"], "inconclusive")
+        self.assertEqual(result["repeat_summary"]["planned_pairs"], 4)
+        self.assertEqual(result["repeat_summary"]["by_pair_order"]["all"]["pairs"], 0)
+        for s in result["repeat_series"]:
+            self.assertEqual([r["outcome"] for r in s["repeat_slots"]], ["missing"] * 4)
+            self.assertEqual(set(s["unmeasured_metrics"]["candidate"]), set(self.limits))
+
+    def test_refuse_incompatible_plans_and_wrong_pins(self):
+        first, second = self.empty("1"), self.empty("2")
+        root, pin, snap = second
+        others = [first, (root, "0" * 64, snap), (root, pin, first[2]), self.empty("3", 8),
+                  self.empty("4", idle_load_limits=dict(self.limits, run_wait_us=100)),
+                  self.empty("5", pressure_builds=dict(baseline="b" * 64, candidate="a" * 64))]
+        for other in others:
+            with self.assertRaises(ValueError):
+                M["analyze"]([first, other])
+        cli([first, first], 1)
+        with self.assertRaises(ValueError):
+            M["analyze"]([second])
+
+    def test_reader_changed_after_replay(self):
+        inputs = [self.empty("1"), self.empty("2")]
+        readers = M["analyze"].__globals__
+        with patch.dict(readers, BACKLOG_PIN="0" * 64), self.assertRaisesRegex(ValueError, "reader changed"):
+            M["analyze"](inputs)
+
+    def test_replay_two_real_blocks(self):
+        if SAVED is None:
+            self.skipTest("supply two frozen series for native replay")
+        inputs, data = [], []
+        for idx, (directory, digest, snapshot) in enumerate(SAVED):
+            source = Path(directory)
+            plan = P["validate_plan"](C["document"](source / C["PLAN"], digest))
+            attempts = C["read_snapshot"](source, plan, digest, snapshot)
+            block = []
+            for i, entry in enumerate(attempts[:4], 1):
+                raw = C["raw_path"](source, i).read_bytes()
+                self.assertEqual(hashlib.sha256(raw).hexdigest(), entry["receipt_sha256"])
+                block.append(raw)
+            data.append(block)
+            root = self.root / str(idx)
+            root.mkdir()
+            inputs.append((root, plan, attempts[:4]))
+
+        def copies(tight=False):
+            params = []
+            for (root, plan, attempts), block in zip(inputs, data, strict=True):
+                limits = dict(self.limits, read_to_close_us=0) if tight else self.limits
+                reduced = dict(plan, attempts=4, idle_load_limits=limits)
+                for path in (root / C["PLAN"], root / C["SNAPSHOT"]):
+                    path.unlink(missing_ok=True)
+                pin = C["publish"](root / C["PLAN"], reduced)
+                for i, (attempt, raw) in enumerate(zip(attempts, block, strict=True), 1):
+                    C["outcome_path"](root, i).unlink(missing_ok=True)
+                    C["raw_path"](root, i).write_bytes(raw)
+                    C["publish"](C["outcome_path"](root, i), dict(attempt, plan_sha256=pin, receipt_sha256=C["sha"](raw)))
+                params.append((root, pin, C["snapshot"](root, reduced, pin)))
+            return params
+
+        # Verify the per-run rank independently by sorting longest first.
+        expected = []
+        full = True
+        for block in data:
+            values, waited = [], set()
+            for i, raw in enumerate(block, 1):
+                pages = [p for p in json.loads(raw)["runs"][1]["jobs"] if p["schema"] == "kn.page_io.v1"]
+                if any(p["reporting"]["consumer_wait"] for p in pages):
+                    waited.add(P["side_at"](i))
+                elapsed = [(int(p["close_end_us"]) - int(p["read_start_us"]), j) for j, p in enumerate(pages, 1)]
+                values.append(sorted(elapsed, reverse=True)[10])
+            expected.append(values)
+            full &= len(waited) == 2
+        report = cli(copies(), 0 if full else 2)
+        self.assertEqual(report["verdict"], "within_limits" if full else "inconclusive")
+        self.assertEqual(report["complete"], full)
+        self.assertEqual(report["repeat_summary"]["intact_blocks"], 2)
+        self.assertEqual(report["reader_sha256"], hashlib.sha256(TOOL.read_bytes()).hexdigest())
+        self.assertEqual(report["backlog_reader_sha256"], hashlib.sha256(M["BACKLOG"].read_bytes()).hexdigest())
+        for s, values in zip(report["repeat_series"], expected, strict=True):
+            self.assertEqual([(r["read_to_close_p99_us"], r["writer_page"]) for r in s["repeat_slots"]], values)
+            for row in s["repeat_slots"]:
+                self.assertEqual(sum(row["p99_queue_parts_us"].values()), row["p99_phase_us"]["queue"])
+        tight = copies(tight=True)
+        failed = cli(tight, 2)
+        self.assertEqual(failed["verdict"], "exceeded")
+        C["raw_path"](inputs[0][0], 2).write_bytes(b"changed")
+        incomplete = cli(tight, 2)
+        self.assertEqual(incomplete["verdict"], "exceeded")
+        self.assertFalse(incomplete["complete"])
+        self.assertEqual(incomplete["repeat_series"][0]["repeat_slots"][1]["outcome"], "digest_mismatch")
+        self.assertEqual(incomplete["repeat_summary"]["by_pair_order"]["all"]["pairs"], 3)
+        self.assertEqual(incomplete["repeat_summary"]["intact_blocks"], 1)
+        original = data[1][0]
+        data[1][0] = b" " + data[0][0]
+        cli(copies(), 1)
+        data[1][0] = original
+        data[0][3] = data[0][0]
+        cli(copies(), 1)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--series", action="append", nargs=3, metavar=("DIRECTORY", "PLAN_SHA256", "SNAPSHOT_SHA256"))
+    args = parser.parse_args()
+    if args.series is not None and len(args.series) != 2:
+        parser.error("provide exactly two --series groups for native replay")
+    SAVED = args.series
+    unittest.main(argv=[sys.argv[0]], verbosity=2)

@@ -8309,6 +8309,40 @@ toward `adjacent_waits`. Its duration is already in the total. Only
 intact pairs contribute signed differences. Exceedances still count
 for individually observed slots.
 
+#### Comparing repeated pressure runs
+
+[Repeated pressure replay](BENCHMARK_CORPUS.md#replay-repeated-pressure-comparisons)
+requires the same registered settings and distinct campaign identities.
+The paired controller determines each slot's outcome and limit status.
+Only observed slots with matching receipt digests enter the comparison.
+One missing slot removes its pair and four-run block. Other intact pairs
+remain in their own series.
+
+* For each run, sort its 1,024 published pages by read-start to close
+  time in ascending order. Break ties by ascending page ordinal. Select
+  rank 1,014 and retain the number of pages tied at its duration. The
+  result must agree with the paired reader's nearest-rank P99.
+* Split that page into read, admission through queue insertion, time
+  queued, preparation after dispatch, write, time before flush, flush
+  and close. Use the [backlog reader](../tools/analyze-page-backlog.py)
+  to partition the queued interval by earlier writer activity. The
+  inner sum must equal the queue component. The outer sum must equal
+  the selected duration.
+* Subtract the baseline run from the candidate within each adjacent
+  pair. The pages at the same rank may have different ordinals.
+  Component sums explain the sum of paired changes. For the median,
+  take the middle signed change or the mean of the two middle changes.
+  A median of differences can differ from the difference of medians.
+* In an intact ABBA block, compare the absolute difference between
+  the two A runs with that between the two B runs. Count a candidate
+  range as higher or lower only when both B values lie strictly on
+  that side of both A values. Touching ranges count as overlapping.
+
+The reader reports these quantities per series and across the intact
+pairs and blocks, with separate pair totals for each starting order.
+The range counts describe observed variation. They cannot assign a
+cause to a change in latency.
+
 ### File preparation and page overruns
 
 For the [page backlog report](BENCHMARK_CORPUS.md#compare-page-setup-and-overruns),

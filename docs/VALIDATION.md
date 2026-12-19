@@ -14025,6 +14025,102 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Repeated pressure comparisons on 2026-12-19
+
+We repeated the [comparison of wait counters](#checking-the-pipeline-counters)
+on one Windows x64 host with synthetic input and no loaded driver.
+A was the Release build from `375a7a0` and B the build with the changes
+in `8e93b15`. Each registration used the same two binary hashes and
+the ordinary `pressure` command. Each had 16 pairs in ABBA blocks.
+We retained the [six original limits](BENCHMARK_CORPUS.md#compare-two-idle-load-builds)
+and the original observations. Both series were complete. Both
+returned `exceeded`.
+
+### Variation in page latency across repetitions
+
+The [repeat reader](BENCHMARK_CORPUS.md#replay-repeated-pressure-comparisons)
+compared the read-start to close time of the page at rank 1,014 in
+each run. We independently sorted all 65,536 page observations within
+their respective runs and checked the selected page, its clocks, the
+intersections with earlier writer activity and every registered limit.
+All 64 selected durations were unique within their run.
+
+| Metric | Original | Repeat | Both |
+| --- | ---: | ---: | ---: |
+| Intact pairs | 16 | 16 | 32 |
+| Lower / equal / higher P99 on B | 6 / 0 / 10 | 7 / 0 / 9 | 13 / 0 / 19 |
+| Median paired change (µs) | +98,473.5 | +40,057.5 | +63,931.5 |
+| Median paired change when A ran first (µs) | +98,473.5 | +60,697 | +84,571 |
+| Median paired change when B ran first (µs) | +73,653.5 | −74,255.5 | +26,343.5 |
+| Median absolute difference between A runs in a block (µs) | 129,214.5 | 326,623 | 185,634.5 |
+| Median absolute difference between B runs in a block (µs) | 166,703.5 | 168,395 | 168,395 |
+| Blocks with B entirely lower / overlapping / entirely higher | 2 / 3 / 3 | 1 / 5 / 2 | 3 / 8 / 5 |
+
+The median paired change was positive in both series. Within the
+repeat, pair 6 fell by 2,356,500 µs and the mean paired change was
+−88,593.0625 µs. Eight of 16 blocks across both series had overlapping
+ranges. The order split changed between series. A single percentage
+would hide this variation.
+
+### Work ahead of the selected pages
+
+Queue residence accounted for at least 99.08% of each selected
+duration. The table shows sums across the 16 selected pages per side,
+in microseconds. The component rows are included in the total.
+
+| Time in queue | Original A | Original B | Repeat A | Repeat B |
+| --- | ---: | ---: | ---: | ---: |
+| Total | 17,355,486 | 18,511,695 | 24,792,083 | 23,350,752 |
+| Flushing earlier pages | 6,405,695 | 7,143,483 | 8,183,529 | 9,094,745 |
+| Processing image reads | 3,700,313 | 3,766,309 | 6,904,562 | 5,674,070 |
+| Publishing sweep manifests | 2,199,336 | 2,508,217 | 3,262,698 | 3,166,816 |
+
+Time overlapping earlier flushes grew by 737,788 µs and 911,216 µs. Total
+flush time across **all** pages grew by 1,453,810 µs in the original
+comparison and fell by 242,664 µs in the repeat. Which earlier flushes
+overlapped the selected pages matters.
+
+* A exceeded the 250 ms cumulative wait limit in repeat slot 8
+  (262,298 µs). In slot 12 its slowest page took 3,554,937 µs.
+  The P99 page was 776. It waited 3,552,374 µs, including 1,635,267 µs
+  during the third image job.
+* B exceeded the 2 s read-to-close limit in repeat slots 19, 26 and 31.
+  The maxima were 2,014,214, 2,176,837 and 2,252,679 µs. In slot 19
+  the P99 was below the limit at 1,798,653 µs. The plan tests every
+  page.
+* In slot 31, page 738 was at P99. Of its 2,178,260 µs, 2,164,186 µs
+  elapsed in the queue. It overlapped 384 earlier flush intervals
+  totaling 1,205,323 µs. Five exceeded 25 ms. The longest was
+  132,132 µs on page 610. The recording cannot distinguish time off
+  CPU from time spent in storage during a flush.
+
+### Isolated cost of the wait counters
+
+A local test compiled the same harness against each revision of
+`KmonAnalysisIdle.h` using MSVC 19.44 x64 with `/O2 /MD`. It replayed
+the fields consumed by `WaitStats::Add` from all 1,010 requests in
+recording order. The inputs comprised 436 notice, 342 due and 232
+stop-only requests. None expired on entry or returned for stop.
+
+After 128 warm-up passes, each process timed 4,096 passes over the
+requests and separately formatted the one-pass statistics 4,096 times.
+We used eight ABBA blocks, with one process per measurement. The
+legacy JSON agreed at one pass and at the end of each batch. B's
+lag counts, sums and peaks matched the replay. Values below are
+medians of 16 runs on each side and of 16 paired changes.
+
+| Operation | A | B | Paired change |
+| --- | ---: | ---: | ---: |
+| Add one request (ns) | 16.78 | 18.31 | +1.70 |
+| Add one request (thread cycles) | 65.11 | 74.50 | +4.05 |
+| Format one report (µs) | 9.23 | 24.56 | +15.57 |
+| Formatted characters | 670 | 1,425 | +755 |
+
+Formatting on B included the additional lag JSON. The harness used a
+single thread in memory. It did not measure lock contention, event
+publication, file I/O or scheduler effects. These figures cannot
+explain the paired page changes on their own. Gate 4 remains open.
+
 ## Late analysis waits and writer delays on 2026-12-19
 
 The question left by the [slice comparison](#remaining-waits-after-the-slice-change)

@@ -1,0 +1,198 @@
+"""Compare repeated frozen ABBA series without pooling pages or pairing across series."""
+import argparse
+import json
+from pathlib import Path
+import runpy
+from statistics import median
+import sys
+
+
+HERE = Path(__file__).resolve()
+BACKLOG = HERE.with_name("analyze-page-backlog.py")
+B = runpy.run_path(str(BACKLOG))
+P = B["PAIRED"]
+C = P["C"]
+READER_PIN = C["sha"](HERE.read_bytes())
+BACKLOG_PIN = C["sha"](BACKLOG.read_bytes())
+check = C["check"]
+SIDES = P["SIDES"]
+METRICS = ("read_to_close_p99_us", "run_wait_us", "shutdown_pops")
+CLOCKS = ("read_start_us", "read_end_us", "queued_us", "dispatched_us", "write_start_us",
+          "write_end_us", "flush_start_us", "flush_end_us", "close_end_us")
+PHASES = ("read", "admission", "queue", "prepare", "write", "to_flush", "flush", "close")
+
+
+def ranked_page(trial, expected):
+    """Explain the order statistic itself. Phase percentiles would select different pages."""
+    pages = [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
+    check(len(pages) == 1024, "incomplete page population")
+    ordered = []
+    for page, job in enumerate(pages, 1):
+        ticks = [int(job[k]) for k in CLOCKS]
+        parts = [b - a for a, b in zip(ticks, ticks[1:])]
+        check(min(parts) >= 0, "reversed page clock")
+        ordered.append((ticks[-1] - ticks[0], page, parts))
+    # Nearest rank. Break ties by the original one-based page ordinal.
+    elapsed, page, parts = sorted(ordered)[(99 * len(pages) - 1) // 100]
+    check(elapsed == expected == sum(parts), "page rank differs from paired replay")
+    return dict(writer_page=page, tied_pages=sum(d == elapsed for d, _, _ in ordered),
+                p99_phase_us=dict(zip(PHASES, parts, strict=True)))
+
+
+def read_trial(root, row, receipt, seen, limit):
+    # Reopen only observed slots. The evaluator already validated this exact
+    # digest. Match its canonical identity even if another file changed spacing.
+    raw = C["read_bytes"](C["raw_path"](root, row["slot"]), C["MAX_BYTES"])
+    check(C["sha"](raw) == receipt, "receipt changed after replay")
+    data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=B["LOAD"]["unique_object"])
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    identity = C["sha"](canonical)
+    check(identity not in seen, "recording reused across comparisons")
+    seen.add(identity)
+    trial = data["runs"][1]
+    p99 = row["pressure_totals"]["read_to_close_p99_us"]
+    ranked = ranked_page(trial, p99)
+    pages, _, _, _ = B["account"](trial, limit)
+    selected = pages[ranked["writer_page"] - 1]
+    parts = selected["page_queue_parts_us"]
+    check(selected["writer_page"] == ranked["writer_page"] and selected["read_to_close_us"] == p99 and
+          sum(parts.values()) == selected["page_queue_us"] == ranked["p99_phase_us"]["queue"],
+          "backlog differs from selected page")
+    return dict(ranked, p99_queue_parts_us=parts)
+
+
+def compare_slots(slots):
+    """Keep intact adjacent pairs. Compare same-side repeats only inside a complete quartet."""
+    pairs, blocks = [], []
+    for start in range(0, len(slots), 4):
+        group = slots[start:start + 4]
+        check([r["side"] for r in group] == ["baseline", "candidate", "candidate", "baseline"]
+              and [r["slot"] for r in group] == list(range(start + 1, start + 5)), "wrong ABBA order")
+        a, b, c, d = group
+        for base, current in ((a, b), (d, c)):
+            if base["outcome"] != "observed" or current["outcome"] != "observed":
+                continue
+            changes = {k: current[k] - base[k] for k in METRICS}
+            portions = {k: current["p99_phase_us"][k] - base["p99_phase_us"][k] for k in PHASES}
+            queue = {k: current["p99_queue_parts_us"][k] - base["p99_queue_parts_us"][k] for k in B["QUEUE"]}
+            check(sum(portions.values()) == changes["read_to_close_p99_us"], "inconsistent page deltas")
+            check(sum(queue.values()) == portions["queue"], "inconsistent queue deltas")
+            pairs.append(dict(pair=(base["slot"] + 1) // 2, first="baseline" if base is a else "candidate",
+                              candidate_minus_baseline=changes, p99_phase_delta_us=portions, p99_queue_delta_us=queue))
+        if any(r["outcome"] != "observed" for r in group):
+            continue
+        metrics = {}
+        for key in METRICS:
+            left, right = (a[key], d[key]), (b[key], c[key])
+            position = ("lower" if max(right) < min(left) else
+                        "higher" if min(right) > max(left) else "overlap")
+            metrics[key] = dict(baseline=abs(left[1] - left[0]), candidate=abs(right[1] - right[0]),
+                                candidate_range=position)
+        blocks.append(dict(block=start // 4 + 1, within_arm_span=metrics))
+    return pairs, blocks
+
+
+def middle(values):
+    return median(values) if values else None
+
+
+def summarize(series):
+    pairs = [p for s in series for p in s["repeat_pairs"]]
+    blocks = [b for s in series for b in s["abba_blocks"]]
+    groups = {}
+    for order in ("all", *SIDES):
+        subset = [p for p in pairs if order == "all" or p["first"] == order]
+        metrics = {}
+        for key in METRICS:
+            differences = [p["candidate_minus_baseline"][key] for p in subset]
+            metrics[key] = dict(lower=sum(d < 0 for d in differences), equal=differences.count(0),
+                                higher=sum(d > 0 for d in differences), median_delta=middle(differences))
+        def totals(name, keys):
+            return {k: sum(p[name][k] for p in subset) for k in keys} if subset else None
+
+        groups[order] = dict(pairs=len(subset), signed_changes=metrics,
+                             p99_phase_delta_sum_us=totals("p99_phase_delta_us", PHASES),
+                             p99_queue_delta_sum_us=totals("p99_queue_delta_us", B["QUEUE"]))
+    spans = {}
+    for key in METRICS:
+        rows = [b["within_arm_span"][key] for b in blocks]
+        spans[key] = dict(median_span={side: middle([r[side] for r in rows]) for side in SIDES},
+                          candidate_ranges={name: sum(r["candidate_range"] == name for r in rows)
+                                            for name in ("lower", "overlap", "higher")})
+    return dict(planned_pairs=sum(len(s["repeat_slots"]) // 2 for s in series),
+                intact_blocks=len(blocks), by_pair_order=groups, within_arm_span=spans)
+
+
+def read_series(root, plan, attempts, seen):
+    evaluated = P["evaluate"](root, plan, attempts)
+    slots = []
+    for row, attempt in zip(evaluated["idle_load_results"], attempts, strict=True):
+        check(row["outcome"] != "duplicate", "recording reused inside a comparison")
+        slot = {k: row[k] for k in ("slot", "side", "outcome")}
+        if row["outcome"] == "observed":
+            slot.update({key: row["pressure_totals"][key] for key in METRICS})
+            slot.update(read_trial(root, row, attempt["receipt_sha256"], seen, plan["idle_load_limits"]["read_to_close_us"]))
+            slot["exceeded"] = row["exceeded"]
+        slots.append(slot)
+    pairs, blocks = compare_slots(slots)
+    reference = evaluated["pressure_pairs"]
+    for pair, source in zip(pairs, reference, strict=True):
+        check(pair["pair"] == source["pair"] and pair["first"] == source["first"] and
+              all(v == source["candidate_minus_baseline"][k] for k, v in pair["candidate_minus_baseline"].items()),
+              "pair differs from original replay")
+    empty = {side: [key for key, stat in arm["idle_load_metrics"].items() if not stat["samples"]]
+             for side, arm in evaluated["pressure_arms"].items()}
+    return dict(complete=evaluated["complete"], verdict=evaluated["verdict"], repeat_slots=slots,
+                unmeasured_metrics=empty,
+                repeat_pairs=pairs, abba_blocks=blocks)
+
+
+def analyze(inputs):
+    check(len(inputs) >= 2, "at least two independently registered series are required")
+    plans, ids, contract = [], set(), None
+    for directory, digest, snapshot in inputs:
+        root = Path(directory)
+        plan = P["validate_plan"](C["document"](root / C["PLAN"], digest))
+        check(plan["campaign_id"] not in ids, "same series supplied twice")
+        ids.add(plan["campaign_id"])
+        common = {k: v for k, v in plan.items() if k != "campaign_id"}
+        if contract is None:
+            contract = common
+        check(common == contract, "campaign settings differ")
+        attempts = C["read_snapshot"](root, plan, digest, snapshot)
+        plans.append((root, plan, digest, snapshot, attempts))
+    series, seen = [], set()
+    for root, plan, digest, snapshot, attempts in plans:
+        result = read_series(root, plan, attempts, seen)
+        result.update(plan_sha256=digest, snapshot_sha256=snapshot)
+        result["repeat_summary"] = summarize([result])
+        series.append(result)
+    complete = all(s["complete"] for s in series)
+    verdict = "exceeded" if any(s["verdict"] == "exceeded" for s in series) else (
+        "within_limits" if complete else "inconclusive")
+    check(C["sha"](HERE.read_bytes()) == READER_PIN and C["sha"](BACKLOG.read_bytes()) == BACKLOG_PIN and
+          P["controller"]() == contract["controller"], "reader changed during analysis")
+    return dict(schema="kn.pressure_repeats.v1", reader_sha256=READER_PIN, backlog_reader_sha256=BACKLOG_PIN,
+                pressure_builds=contract["pressure_builds"], command=contract["command"],
+                idle_load_limits=contract["idle_load_limits"], repeat_series=series,
+                repeat_summary=summarize(series), complete=complete, verdict=verdict)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--series", action="append", nargs=3, metavar=("DIRECTORY", "PLAN_SHA256", "SNAPSHOT_SHA256"),
+                        required=True, help="repeat for each matching frozen comparison")
+    args = parser.parse_args()
+    if len(args.series) < 2:
+        parser.error("provide at least two --series groups")
+    result = analyze(args.series)
+    print(json.dumps(result, separators=(",", ":"), allow_nan=False))
+    return 0 if result["verdict"] == "within_limits" else 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (TypeError, ValueError, OSError, RecursionError) as error:
+        print(f"pressure repeat analysis failed ({type(error).__name__})", file=sys.stderr)
+        sys.exit(1)

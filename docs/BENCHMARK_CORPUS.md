@@ -1365,6 +1365,55 @@ midpoint. A late crossing or a pending file can leave the number of
 such requests at zero. Keep those runs in the comparison. See the
 [measured results](VALIDATION.md#fill-timing-on-one-build-on-2026-12-17).
 
+## Replay repeated pressure comparisons
+
+Keep each [paired comparison](#compare-two-idle-load-builds) in its
+own private directory. Register a fresh series for each repetition.
+Use the same controller, replay files, Python executable, commands,
+binaries in the same roles, limits and attempt count. Keep the original
+plan and snapshot digests for each directory.
+
+Pass at least two groups to [the repeat reader](../tools/analyze-pressure-repeats.py).
+For the first two groups set `$firstDir`, `$firstPlan`, `$firstSnapshot`
+and `$secondDir`, `$secondPlan`, `$secondSnapshot` to the saved directories and digests.
+Keep the JSON private.
+
+```powershell
+$runs = @(
+    '--series', $firstDir, $firstPlan, $firstSnapshot,
+    '--series', $secondDir, $secondPlan, $secondSnapshot
+)
+$raw = python -I -B tools/analyze-pressure-repeats.py @runs
+if ($LASTEXITCODE -notin 0, 2 -or !$raw) { throw 'Repeated pressure replay failed' }
+$comparison = $raw | ConvertFrom-Json
+$comparison | Format-List complete, verdict
+$comparison.repeat_summary.by_pair_order.all.signed_changes | Format-List
+$comparison.repeat_summary.within_arm_span.read_to_close_p99_us | Format-List
+foreach ($run in $comparison.repeat_series) {
+    $run | Format-List plan_sha256, complete, verdict, unmeasured_metrics
+    $run.repeat_summary.by_pair_order.all.p99_queue_delta_sum_us | Format-List
+    $run.repeat_slots | Where-Object { $_.outcome -ne 'observed' -or $_.exceeded.Count } |
+        Format-List slot, side, outcome, exceeded, writer_page, p99_phase_us, p99_queue_parts_us
+}
+```
+
+The reader verifies each manifest and replays the frozen attempts. It
+rejects a reused campaign ID, incompatible settings or an observed
+recording reused with different spacing or key order. Exit 1 indicates
+a rejected input. A report returns 0 for `within_limits` and 2 for
+`exceeded` or `inconclusive`. An argument error can also return 2
+without a report. Check both `complete` and `verdict`. A measured
+breach remains visible when another run is missing. A series with no
+writer waits on one side cannot certify that side's wait limit.
+
+Read `by_pair_order.baseline` and `by_pair_order.candidate` for the
+two starting orders. `within_arm_span` uses complete blocks only. A
+positive `p99_queue_delta_sum_us.flush` means the selected pages on
+the candidate side waited longer in total while the writer flushed
+earlier pages. That time is already included in the queue component.
+See [how the reader selects pages and blocks](ARCHITECTURE.md#comparing-repeated-pressure-runs)
+and [the two recorded series](VALIDATION.md#repeated-pressure-comparisons-on-2026-12-19).
+
 ## Explain a page backlog
 
 Use [the backlog reader](../tools/analyze-page-backlog.py) with a
