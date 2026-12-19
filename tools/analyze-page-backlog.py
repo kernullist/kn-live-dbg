@@ -584,6 +584,14 @@ def diagnostic_wait_spans(windows):
 RESIDENCE_PARTS = ("until_deadline", "late_wake", "relock", "unknown_wake", "outside")
 
 
+def diagnostic_dispatches(trial):
+    # Each turn can select events at most once. Some turns never do.
+    extras = {u(w["after_turn"]) + 1 for w in trial["idle_windows"] if w["deadline_ms"] is not None}
+    return [(n, "extra" if n in extras else "ordinary")
+            for n, turn in enumerate(trial["analysis_turns"], 1)
+            for d in turn["decisions"] if d["selected"] == "pipeline_events"]
+
+
 def diagnostic_rows(trial, slot):
     """Match locked insertions to FIFO removals, including work left for shutdown."""
     if "diagnostic_admissions" not in trial:
@@ -602,12 +610,7 @@ def diagnostic_rows(trial, slot):
                 yield detail, field, duration
             index += 1
 
-    # The rotation can visit the diagnostic stage at most once per turn.
-    # An extra turn can have no diagnostic dispatch at all.
-    extras = {u(w["after_turn"]) + 1 for w in trial["idle_windows"] if w["deadline_ms"] is not None}
-    kinds = ["extra" if n in extras else "ordinary"
-             for n, turn in enumerate(trial["analysis_turns"], 1)
-             for d in turn["decisions"] if d["selected"] == "pipeline_events"]
+    kinds = [kind for _, kind in diagnostic_dispatches(trial)]
     rows = []
     last = 0
     for batch, kind in zip(trial["drain_batches"], [*kinds, "shutdown"], strict=True):
@@ -661,6 +664,116 @@ def residence_summary(rows):
                                           for kind in DRAIN_KINDS})
 
 
+def survivor_counts(suffix, tick, limit):
+    lo, hi = bisect_left(suffix, tick), bisect_right(suffix, tick)
+    return dict(survivors_before=lo, survivors_on=hi - lo, survivors_after=len(suffix) - hi,
+                first_excess_offset_us=suffix[limit] - tick if limit < len(suffix) else None)
+
+
+def budget_expiry(batch, due, unlocks):
+    """Partition elapsed time from expiry through the first denied check."""
+    end = u(batch["exit_check_us"])
+    last = batch["removals"][-1] if batch["removals"] else None
+    if last is None:
+        start = u(batch["drain_start_us"])
+        marks = [("preparation", u(batch["prepared_us"])), ("to_first_check", end)]
+        check(end == u(batch["first_check_us"]), "first decision must deny an empty budget exit")
+    else:
+        # All earlier records finished before this successful admission.
+        start = u(last["pop_check_us"])
+        check(start < due, "last pop admitted at or beyond budget")
+        marks = [("to_removal", u(last["removed_us"]))]
+        if "pop_handoff" in last:
+            spans = ANALYSIS["DRAIN"]["entry_spans"](last)
+            marks.extend((name, stop) for name, (_, stop) in spans.items())
+        else:
+            marks.append(("before_record", u(last["record_begin_us"])))
+        marks.extend([("record", u(last["record_end_us"])), ("to_exit_check", end)])
+
+    check(start <= due <= end <= u(batch["drain_end_us"]), "budget expiry outside check interval")
+    phase = "boundary"
+    parts = {}
+    for key, stop in marks:
+        check(start <= stop, "reversed budget interval")
+        if start < due < stop:
+            phase = key
+        parts[key] = max(0, stop - max(due, start))
+        start = stop
+    check(sum(parts.values()) == end - due, "elapsed time past the allowance does not partition")
+    pop = u(last["pop_number"]) if last else None
+    # A subsequent locked insertion proves release before the observer's
+    # unlocked timestamp. Only the intersection after expiry is relevant.
+    lower = None
+    if unlocks is not None and "through_unlock" in parts:
+        lower = min(parts["through_unlock"], unlocks.get(pop, 0))
+    return dict(last_pop_number=pop, expiry_phase=phase, budget_overrun_us=end - due,
+                overrun_parts_us=parts, unlocked_overrun_min_us=lower)
+
+
+def diagnostic_budgets(trial, limit, measure, bounds):
+    """Keep non-budget exits in the denominator. Shutdown has no finite allowance."""
+    if trial["drain_summary"]["schema"] != "kn.diagnostic_drain.v3":
+        return None
+    calls = diagnostic_dispatches(trial)
+    batches = trial["drain_batches"]
+    check(len(batches) == len(calls) + 1 and batches[-1]["shutdown"], "missing final drain")
+    ticks = None
+    if "diagnostic_admissions" in trial:
+        ticks = list(map(u, trial["diagnostic_admissions"]["inserted_us"]))
+        pops = [u(r["removed_us"]) for b in batches for r in b["removals"]]
+        normal = len(pops) - len(batches[-1]["removals"])
+        check(len(ticks) == len(pops) and ticks == sorted(ticks) and pops == sorted(pops)
+              and normal == u(trial["shutdown_queue"]["writer_joined"]["pops"]), "invalid budget population")
+        suffix = ticks[normal:]
+    unlocks = None if bounds is None else {
+        r["pop_number"]: r["post_unlock_min_us"] for r in bounds["post_unlock_intervals"]}
+    rows = []
+    for i, (turn, kind) in enumerate(calls, 1):
+        batch = batches[i - 1]
+        reason, budget = batch["exit_reason"], u(batch["budget_ms"])
+        check(not batch["shutdown"] and reason in ("budget", "limit", "empty"), "expected a normal drain")
+        expiry = None
+        if reason == "budget":
+            due = u(batch["drain_start_us"]) + budget * 1000
+            expiry = budget_expiry(batch, due, unlocks)
+            expiry["queue_at_expiry"] = None
+            if ticks is not None:
+                # A pop allowed before the deadline can occur on or after
+                # it. Count actual removals and keep equal ticks separate.
+                a, b = bisect_left(ticks, due), bisect_left(pops, due)
+                depth = a - b
+                check(0 <= depth <= 512, "impossible depth before budget expiry")
+                expiry["queue_at_expiry"] = dict(
+                    depth_before_tick=depth, insertions_on_tick=bisect_right(ticks, due) - a,
+                    removals_on_tick=bisect_right(pops, due) - b, **survivor_counts(suffix, due, limit))
+            if measure is not None:
+                expiry["overrun_progress"] = measure(due, u(batch["exit_check_us"]), include_states=True)
+        rows.append(dict(drain_number=i, turn_number=turn, drain_kind=kind, budget_ms=budget,
+                         pops=len(batch["removals"]), exit_reason=reason, budget_expiry=expiry))
+    return rows
+
+
+def budget_summary(observed):
+    def group(kind):
+        calls = [r for s in observed for r in s["diagnostic_budgets"] or [] if r["drain_kind"] == kind]
+        exits = [r["budget_expiry"] for r in calls if r["budget_expiry"] is not None]
+        phases, parts = {}, {}
+        for row in exits:
+            phase = row["expiry_phase"]
+            phases[phase] = phases.get(phase, 0) + 1
+            for key, delay in row["overrun_parts_us"].items():
+                parts[key] = parts.get(key, 0) + delay
+        return dict(drains=len(calls), budget_exits=len(exits), expiry_phases=phases,
+                    budget_overrun_us=C["summary"]([r["budget_overrun_us"] for r in exits]),
+                    overrun_parts_us=parts, unlocked_overrun_min_us=C["summary"]([
+                        r["unlocked_overrun_min_us"] for r in exits if r["unlocked_overrun_min_us"] is not None]),
+                    depth_before_tick=C["summary"]([r["queue_at_expiry"]["depth_before_tick"]
+                                                    for r in exits if r["queue_at_expiry"] is not None]))
+
+    return dict(ordinary=group("ordinary"), extra=group("extra"),
+                unmeasured_budget_slots=[s["slot"] for s in observed if s["diagnostic_budgets"] is None])
+
+
 def shutdown_boundaries(trial, origin, limit):
     """Count final survivors at each reading, even when wake precedes the deadline."""
     timing = origin["refill_timing"]
@@ -673,11 +786,7 @@ def shutdown_boundaries(trial, origin, limit):
     check(len(suffix) == u(joined["depth"]), "incomplete shutdown suffix")
 
     def at(tick):
-        if tick is None:
-            return None
-        lo, hi = bisect_left(suffix, tick), bisect_right(suffix, tick)
-        return dict(survivors_before=lo, survivors_on=hi - lo, survivors_after=len(suffix) - hi,
-                    first_excess_offset_us=suffix[limit] - tick if limit < len(suffix) else None)
+        return None if tick is None else survivor_counts(suffix, tick, limit)
 
     deadline = at(u(call["deadline_us"]))
     excess = origin["shutdown_excess"]
@@ -755,11 +864,16 @@ def interval_progress(trial, waits, writer_start):
     check(len(sequences) == len(stamps) and sequences.count(capture) == 1, "one capture result among admissions")
     worker = sequences.index(capture)
     samples = None
+    states = None
     if "consumer_cycle_profile" in trial:
         finish = u(trial["shutdown_queue"]["after_drain"]["at_us"])
         samples = ANALYSIS["cycle_readings"](ANALYSIS["SCHED"]["Oracle"](), trial["consumer_cycle_profile"],
                                              writer_start, finish)
         starts = [a for a, _, _ in samples]
+        if "consumer_state_profile" in trial:
+            states = ANALYSIS["state_readings"](ANALYSIS["SCHED"]["Oracle"](), trial["consumer_state_profile"],
+                                                samples, u(trial["consumer_cycle_profile"]["end_us"]))
+            state_starts = [a for a, _, _ in states]
 
     def insertions(low, high):
         first = bisect_right(stamps, low)
@@ -786,7 +900,7 @@ def interval_progress(trial, waits, writer_start):
               "different adjacent cycle populations")
         return dict(**result, between_cycle_reads=pairs)
 
-    def measure(low, high):
+    def measure(low, high, *, include_states=False):
         check(low <= high, "consumer interval reversed")
         overlaps = []
         for page, wait, cursor in waits:
@@ -794,8 +908,14 @@ def interval_progress(trial, waits, writer_start):
             if left < right:
                 overlaps.append(dict(writer_page=page, overlap_us=right - left))
         check(sum(r["overlap_us"] for r in overlaps) <= high - low, "overlapping writer waits")
-        return dict(duration_us=high - low, **insertions(low, high), writer_overlaps=overlaps,
-                    cycle_interval=cycle_evidence(low, high))
+        result = dict(duration_us=high - low, **insertions(low, high), writer_overlaps=overlaps,
+                      cycle_interval=cycle_evidence(low, high))
+        if include_states and states is not None:
+            observations = ANALYSIS["state_interval"](states, state_starts, low, high, None)
+            for row in observations["interior_state_samples"]:
+                del row["relative_to_notify"]  # No wake notification inside a drain.
+            result["state_observations"] = observations
+        return result
     return measure
 
 
@@ -1399,6 +1519,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                       item["pop_handoff_metrics"]["entry_parts"]["through_unlock"]["sum_us"],
                       "unlock bounds must cover the same population")
                 item["unlock_bounds"] = bounds
+            item["diagnostic_budgets"] = diagnostic_budgets(trial, shutdown_limit, measure, item.get("unlock_bounds"))
             item["capture_timing"] = capture_timing(pages, trial["status"], origin, page)
             check(max(r["page_to_read_us"] for r in timing["scheduled_reads"]) ==
                   result["pressure_totals"]["max_page_to_read_us"], "wrong image population")
@@ -1454,6 +1575,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             summary["shutdown_origin"] = None
         summary["consumer_progress"] = progress_summary(observed)
         summary["diagnostic_residence"] = residence_summary(diagnostics)
+        summary["diagnostic_budgets"] = budget_summary(observed)
         summary["unclocked_slots"] = [s["slot"] for s in observed if s["diagnostic_residence"] is None]
         summary["shutdown_boundaries"] = shutdown_boundary_summary(observed)
         summary["post_turn"] = post_turn_summary([s["post_turn"] for s in observed])

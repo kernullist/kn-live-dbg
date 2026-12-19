@@ -8586,6 +8586,54 @@ For an actual excess, the first over-limit survivor has ordinal
 last turn, or after the first wake. The reader checks the remaining
 population against the locked sample after both producers joined.
 
+#### When the diagnostic budget expires
+
+The [backlog reader](BENCHMARK_CORPUS.md#inspect-diagnostic-budget-expiry)
+pairs each ordinary or extra diagnostic dispatch with its drain in
+rotation order. A turn can skip diagnostics. The final shutdown drain
+has no finite allowance. Earlier drain formats lack the steady
+[budget checks](#first-diagnostic-budget-check) and have a null
+`diagnostic_budgets` result.
+
+For a v3 drain, expiry falls at the start of the drain plus its
+allowance in microseconds. Use the actual allowance for that dispatch.
+An empty queue or the removal cap can end the drain without a denied
+budget check. Those drains count in the population and have a null
+`budget_expiry`. Only a budget exit measures the interval from expiry
+to the first denied check. It excludes the subsequent flush, accounting
+and status work. A zero interval is a measured result.
+
+If the first check denies service, split excess time between preparation
+and the first check. Otherwise the last admitted pop began before expiry,
+and every earlier record finished before that decision. Split excess time
+at the removal, [handoff readings](#from-queue-removal-to-record-entry),
+record entry, record return and denied check. Older inputs without
+handoff readings combine removal to record entry. A deadline tied with
+a reading has phase `boundary`. The durations still partition the interval.
+
+The first timestamp after unlock can be late. When another insertion
+proves that the mutex was already free, intersect the minimum time after
+unlock with the excess portion through that timestamp. The lower bound is part of this
+duration. Adding it again would double count time. Zero means that
+no positive lower bound was established. Missing clocks yield null.
+
+With insertion clocks, count admissions strictly before expiry minus
+**actual** removals strictly before expiry. Count insertions and
+removals on the tick separately. A pop admitted before expiry may
+still be in the queue then. Compare the same tick with the FIFO
+suffix left for [shutdown](#which-events-remain-at-shutdown).
+The first excess offset uses the registered shutdown limit. A negative
+offset means the first survivor beyond that limit had already arrived.
+A transient queue depth above the limit alone cannot establish a
+shutdown breach.
+
+For each overrun, report concurrent producer insertions, overlapping
+writer waits and any [cycle](#cycle-samples-during-a-late-wake) or
+[state samples](#consumer-state-samples-during-a-late-wake) strictly
+inside the interval. State offsets start at expiry. This comparison
+involves no wake notification. These observations cannot distinguish
+continuous execution from preemption between queries.
+
 #### Time in the diagnostic queue
 
 The [backlog reader](BENCHMARK_CORPUS.md#measure-diagnostic-queue-time)

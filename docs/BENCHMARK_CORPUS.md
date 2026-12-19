@@ -1497,6 +1497,38 @@ clocks. A run can exceed the limit later. For all measured turns see
 including windows without a writer wait. A null summary means no
 timed runs. See the [two recorded series](VALIDATION.md#shutdown-limits-and-overlapping-page-waits-on-2026-12-17).
 
+### Inspect diagnostic budget expiry
+
+Start with [the private backlog report](#explain-a-page-backlog).
+Check both `ordinary` and `extra` for the number of drains, budget
+exits and measured queue depths. The example uses slot 18 from the
+[December replay](VALIDATION.md#diagnostic-budget-expiry-on-2026-12-19).
+Choose an observed slot in your own series.
+
+```powershell
+$arm = $backlog.page_backlog_arms.candidate
+$arm.diagnostic_budgets | Format-List unmeasured_budget_slots
+$arm.diagnostic_budgets.extra | Format-List drains, budget_exits, expiry_phases, budget_overrun_us
+$slot = $backlog.page_backlog_slots | Where-Object { $_.slot -eq 18 -and $_.outcome -eq 'observed' }
+$expired = @($slot.diagnostic_budgets | Where-Object { $_.budget_expiry })
+$expired | Select-Object turn_number, drain_number, drain_kind, budget_ms, pops
+if ($expired.Count) {
+    $last = $expired[-1].budget_expiry
+    $last | Format-List last_pop_number, expiry_phase, budget_overrun_us, unlocked_overrun_min_us
+    $last.overrun_parts_us | Format-List
+    $last.queue_at_expiry | Format-List
+    $last.overrun_progress | Format-List
+}
+```
+
+The example selects the last budget exit in the slot. Check its turn
+number before comparing it with a final idle window. A later drain can
+empty the queue or hit the count limit. `budget_overrun_us` ends at
+the denied check. It does not measure CPU time or predict how many
+more events could have been processed. `unmeasured_budget_slots` lists
+observed runs lacking steady checks. Check `unobserved_slots` separately
+for missing or rejected recordings. See the [counting rules](ARCHITECTURE.md#when-the-diagnostic-budget-expires).
+
 ### Measure diagnostic queue time
 
 Start with [the private backlog report](#explain-a-page-backlog).

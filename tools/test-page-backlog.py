@@ -34,7 +34,7 @@ def example():
 
 
 class ConsumerProgress(unittest.TestCase):
-    def progress(self, samples=None):
+    def progress(self, samples=None, states=None):
         # Event 82 is the sole traversal result. It shares a tick with
         # a writer admission but has its own FIFO position.
         queue = dict(capture_result_sequence="82", after_drain=dict(at_us="90000"))
@@ -47,8 +47,24 @@ class ConsumerProgress(unittest.TestCase):
             data["consumer_cycle_profile"] = dict(schema="kn.consumer_cycles.v1", open_win32="0", close_win32="0",
                                                   start_us="1", end_us="90000", interval_ms="5", capacity="8192",
                                                   capacity_reached=False, samples=readings)
+        if states is not None:
+            rows = [dict(start_us=str(a), end_us=str(b), win32_status="31" if n is None else "0",
+                         scheduler_state=None if n is None else str(n)) for a, b, n in states]
+            data["consumer_state_profile"] = dict(schema="kn.consumer_states.v1", state_readings=rows)
         waits = [(3, 15, dict(resumed_us="27")), (4, 500, dict(resumed_us="37000"))]
         return M["interval_progress"](data, waits, 10)
+
+    def test_overrun_does_not_inherit_wake_or_boundary_observations(self):
+        probe = self.progress([(i, i + 1, 10) for i in (10, 6010, 12010, 18010)],
+                              [(20, 21, 5), (6020, 6021, 1), (12020, 12021, None), (18020, 18021, 5)])
+        self.assertNotIn("state_observations", probe(21, 18020))
+        observations = probe(21, 18020, include_states=True)["state_observations"]
+        self.assertEqual(observations["state_boundary_queries"], [1, 4])
+        self.assertEqual(observations["interior_state_samples"], [
+            dict(sample=2, start_offset_us=5999, end_offset_us=6000, scheduler_state=1),
+            dict(sample=3, start_offset_us=11999, end_offset_us=12000, scheduler_state=None)])
+        self.assertEqual(observations["state_counts"]["ready"], 1)
+        self.assertEqual(observations["state_counts"]["failed"], 1)
 
     def test_locked_producer_ties_and_partial_waits(self):
         measure = self.progress()
@@ -971,6 +987,105 @@ class ImageTiming(unittest.TestCase):
         self.assertEqual(partial["planned_pairs"], 2)
 
 
+class DiagnosticBudgets(unittest.TestCase):
+    def batch(self, **changes):
+        hand = dict(unlocked_us="1120", pop_return_us="1130", entry_check_us="1160")
+        last = dict(pop_number="1", pop_check_us="900", removed_us="1050", pop_handoff=hand,
+                    record_cost=dict(record_thread_cpu=dict(start_us="1140")),
+                    record_begin_us="1170", record_end_us="1200")
+        batch = dict(drain_start_us="100", prepared_us="200", first_check_us="900", budget_ms="1",
+                     exit_check_us="1210", drain_end_us="1240", shutdown=False, exit_reason="budget",
+                     removals=[last])
+        batch.update(changes)
+        return batch
+
+    def trial(self):
+        events = dict(decisions=[dict(selected="pipeline_events")])
+        other = dict(decisions=[dict(selected=None)])
+        final = dict(shutdown=True, removals=[dict(removed_us="4000"), dict(removed_us="4010")])
+        return dict(drain_summary=dict(schema="kn.diagnostic_drain.v3"),
+                    idle_windows=[dict(after_turn="1", deadline_ms="11"), dict(after_turn="3", deadline_ms="15")],
+                    analysis_turns=[events, other, other, events],
+                    drain_batches=[self.batch(), dict(shutdown=False, budget_ms="1", exit_reason="empty", removals=[]),
+                                   final],
+                    diagnostic_admissions=dict(inserted_us=["70", "1100", "1101"]),
+                    shutdown_queue=dict(writer_joined=dict(pops="1")))
+
+    def test_last_successful_decision_and_first_denial(self):
+        batch = self.batch()
+        for due, phase in ((1000, "to_removal"), (1050, "boundary"), (1100, "through_unlock"),
+                           (1124, "pop_policy"), (1135, "to_cpu_query"), (1150, "cpu_query_to_check"),
+                           (1165, "entry_policy"), (1180, "record"), (1205, "to_exit_check"), (1210, "boundary")):
+            with self.subTest(due=due):
+                e = M["budget_expiry"](batch, due, {1: 16})
+                self.assertEqual(e["expiry_phase"], phase)
+                self.assertEqual(e["budget_overrun_us"], 1210 - due)
+                self.assertEqual(sum(e["overrun_parts_us"].values()), 1210 - due)
+                self.assertEqual(e["unlocked_overrun_min_us"], min(max(0, 1120 - due), 16))
+        self.assertEqual(M["budget_expiry"](batch, 1100, {1: 60})["unlocked_overrun_min_us"], 20)
+        self.assertEqual(M["budget_expiry"](batch, 1100, {})["unlocked_overrun_min_us"], 0)
+        del batch["removals"][0]["pop_handoff"]
+        e = M["budget_expiry"](batch, 1100, None)
+        self.assertIsNone(e["unlocked_overrun_min_us"])
+        self.assertEqual(e["expiry_phase"], "before_record")
+        self.assertEqual(e["overrun_parts_us"], dict(to_removal=0, before_record=70, record=30, to_exit_check=10))
+
+    def test_expiry_before_first_removal(self):
+        batch = self.batch(prepared_us="1140", first_check_us="1210", removals=[])
+        for due, phase in ((1100, "preparation"), (1140, "boundary"), (1150, "to_first_check")):
+            e = M["budget_expiry"](batch, due, None)
+            self.assertIsNone(e["last_pop_number"])
+            self.assertEqual(e["expiry_phase"], phase)
+            self.assertEqual(e["overrun_parts_us"], dict(preparation=max(0, 1140 - due),
+                                                       to_first_check=1210 - max(1140, due)))
+
+    def test_actual_removal_and_tied_admissions(self):
+        for removed, depth, tied in ((1050, 0, 0), (1100, 1, 1), (1104, 1, 0)):
+            data = self.trial()
+            data["drain_batches"][0]["removals"][0]["removed_us"] = str(removed)
+            rows = M["diagnostic_budgets"](data, 1, None, None)
+            self.assertEqual([(r["turn_number"], r["drain_kind"]) for r in rows], [(1, "ordinary"), (4, "extra")])
+            self.assertIsNone(rows[-1]["budget_expiry"])
+            self.assertEqual(rows[0]["budget_expiry"]["queue_at_expiry"], dict(
+                depth_before_tick=depth, insertions_on_tick=1, removals_on_tick=tied, survivors_before=0,
+                survivors_on=1, survivors_after=1, first_excess_offset_us=1))
+        del data["diagnostic_admissions"]
+        data["drain_batches"][0].update(exit_reason="limit", removals=[{} for _ in range(512)])
+        self.assertIsNone(M["diagnostic_budgets"](data, 2, None, None)[0]["budget_expiry"])
+
+    def test_untimed_empty_and_pooled_slots(self):
+        measured = self.trial()
+        timed = M["diagnostic_budgets"](measured, 0, None, None)
+        self.assertEqual(timed[0]["budget_expiry"]["queue_at_expiry"]["first_excess_offset_us"], 0)
+        del measured["diagnostic_admissions"]
+        missing = M["diagnostic_budgets"](measured, 2, None, None)
+        self.assertIsNone(missing[0]["budget_expiry"]["queue_at_expiry"])
+        measured["drain_summary"]["schema"] = "kn.diagnostic_drain.v2"
+        self.assertIsNone(M["diagnostic_budgets"](measured, 2, None, None))
+        summary = M["budget_summary"]([dict(slot=i, diagnostic_budgets=rows)
+                                       for i, rows in enumerate((timed, missing, None), 1)])
+        self.assertEqual(summary["unmeasured_budget_slots"], [3])
+        self.assertEqual(summary["ordinary"]["depth_before_tick"]["samples"], 1)
+        self.assertEqual(summary["ordinary"]["budget_overrun_us"]["total"], 220)
+        self.assertEqual(summary["ordinary"]["expiry_phases"], dict(through_unlock=2))
+        self.assertEqual(summary["extra"]["drains"], 2)
+        self.assertEqual(summary["extra"]["budget_exits"], 0)
+        self.assertIsNone(summary["extra"]["budget_overrun_us"]["p99"])
+
+    def test_malformed_expiry_evidence(self):
+        for batch in (self.batch(first_check_us="1100", removals=[]), self.batch(exit_check_us="1090"),
+                      self.batch(exit_check_us="1199"), self.batch(drain_end_us="1200")):
+            with self.assertRaises(ValueError):
+                M["budget_expiry"](batch, 1100, None)
+        with self.assertRaises(ValueError):
+            M["budget_expiry"](self.batch(), 900, None)
+        for key in ("analysis_turns", "drain_batches"):
+            data = self.trial()
+            data[key].pop()
+            with self.assertRaises(ValueError):
+                M["diagnostic_budgets"](data, 1, None, None)
+
+
 class DiagnosticResidence(unittest.TestCase):
     @staticmethod
     def sample():
@@ -1145,6 +1260,51 @@ class Campaign(unittest.TestCase):
         self.assertEqual(totals["repeated_us"], exposure - union)
         self.assertEqual(sum(totals[k + "_us"] for k in M["QUEUE"]), union)
 
+    def check_budgets(self, trial, item, limit):
+        calls = item["diagnostic_budgets"]
+        if trial["drain_summary"]["schema"] != "kn.diagnostic_drain.v3":
+            self.assertIsNone(calls)
+            return
+        batches = trial["drain_batches"]
+        self.assertEqual(len(calls), len(batches) - 1)
+        events = [int(r["removed_us"]) for b in batches for r in b["removals"]]
+        admissions = trial.get("diagnostic_admissions")
+        for i, (row, batch) in enumerate(zip(calls, batches[:-1], strict=True), 1):
+            self.assertEqual((row["drain_number"], row["budget_ms"], row["exit_reason"], row["pops"]),
+                             (i, int(batch["budget_ms"]), batch["exit_reason"], len(batch["removals"])))
+            e = row["budget_expiry"]
+            if batch["exit_reason"] != "budget":
+                self.assertIsNone(e)
+                continue
+            due = int(batch["drain_start_us"]) + 1000 * int(batch["budget_ms"])
+            end = int(batch["exit_check_us"])
+            self.assertEqual(e["budget_overrun_us"], end - due)
+            self.assertEqual(sum(e["overrun_parts_us"].values()), end - due)
+            self.assertEqual(e["last_pop_number"], int(batch["removals"][-1]["pop_number"])
+                             if batch["removals"] else None)
+            if not admissions:
+                self.assertIsNone(e["queue_at_expiry"])
+                self.assertNotIn("overrun_progress", e)
+                continue
+            ticks = list(map(int, admissions["inserted_us"]))
+            suffix = ticks[int(trial["shutdown_queue"]["writer_joined"]["pops"]):]
+            self.assertEqual(e["queue_at_expiry"], dict(
+                depth_before_tick=sum(a < due <= b for a, b in zip(ticks, events, strict=True)),
+                insertions_on_tick=ticks.count(due), removals_on_tick=events.count(due),
+                survivors_before=sum(a < due for a in suffix), survivors_on=suffix.count(due),
+                survivors_after=sum(a > due for a in suffix),
+                first_excess_offset_us=suffix[limit] - due if len(suffix) > limit else None))
+            result = e["overrun_progress"]
+            self.assertEqual(result["duration_us"], end - due)
+            self.assertEqual(result["writer_insertions"] + result["traversal_inserted"],
+                             sum(due < a < end for a in ticks))
+            self.assertEqual("state_observations" in result, "consumer_state_profile" in trial)
+            if "consumer_state_profile" in trial:
+                raw = trial["consumer_state_profile"]["state_readings"]
+                self.assertEqual([d["sample"] for d in result["state_observations"]["interior_state_samples"]],
+                                 [i for i, r in enumerate(raw, 1) if due < int(r["start_us"])
+                                  and int(r["end_us"]) < end])
+
     def check_residence(self, trial, item, limit):
         result = item["diagnostic_residence"]
         bounds = item["shutdown_origin"]["shutdown_boundaries"]
@@ -1304,6 +1464,7 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(origin["refill_timing"] is not None, "diagnostic_admissions" in trial)
                 self.assertIsNone(origin["shutdown_excess"])
                 self.check_residence(trial, item, 2069)
+                self.check_budgets(trial, item, 2069)
                 post = item["post_turn"]
                 windows = post["post_turn_windows"]
                 self.assertEqual(len(windows), sum(any(c["reason"] == "end" and c["wake"] != "expired"
@@ -1566,6 +1727,7 @@ class Campaign(unittest.TestCase):
                         bad = partial["page_backlog_slots"][broken - 1]
                         self.assertEqual(bad["outcome"], "invalid")
                         self.assertNotIn("diagnostic_residence", bad)
+                        self.assertNotIn("diagnostic_budgets", bad)
                         self.assertNotIn("shutdown_origin", bad)
                         self.assertNotIn("fill_observations", bad)
                         self.assertNotIn("unlock_bounds", bad)
@@ -1595,6 +1757,19 @@ class Campaign(unittest.TestCase):
                             post["posted_us"] = str(int(window["queue_fill"]["posted_us"]) + 1)
                             return True
                 return False
+
+            def wrong_budget(trial):
+                if trial["drain_summary"]["schema"] != "kn.diagnostic_drain.v3":
+                    return False
+                for batch in trial["drain_batches"][:-1]:
+                    if batch["exit_reason"] != "limit":
+                        batch["exit_check_us"] = str(int(batch["drain_end_us"]) + 1)
+                        return True
+                return False
+
+            if any(call["exit_reason"] != "limit" for row in result["page_backlog_slots"]
+                   for call in row["diagnostic_budgets"] or []):
+                reject_copy(wrong_budget)
 
             def wrong_profile(trial):
                 if "consumer_cycle_profile" not in trial:
@@ -1662,6 +1837,8 @@ class Campaign(unittest.TestCase):
             self.assertEqual(failed["post_turn_comparison"]["overall"], dict(pairs=0, post_turn_deltas={}))
             self.assertIsNone(base["shutdown_origin"])
             self.assertNotIn("shutdown_origin", failed["page_backlog_slots"][0])
+            self.assertNotIn("diagnostic_budgets", failed["page_backlog_slots"][0])
+            self.assertEqual(base["diagnostic_budgets"], M["budget_summary"]([]))
             self.assertEqual(failed["shutdown_origin_comparison"]["overall"], dict(pairs=0, shutdown_origin_deltas={}))
             self.assertIsNone(base["late_queue"])
             self.assertNotIn("late_queue", failed["page_backlog_slots"][0])

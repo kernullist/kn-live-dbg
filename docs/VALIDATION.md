@@ -14025,6 +14025,90 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Diagnostic budget expiry on 2026-12-19
+
+In slot 18 the [shutdown limit](#a-writer-delay-and-a-missing-observation)
+was already exceeded by the surviving events present when the final
+extra drain exhausted its allowance. All 346 events later removed at
+shutdown had arrived by then. This puts the first excess admission
+before the final stop-only wait and before the end of that drain's
+budget.
+
+This is an offline replay on current main of the [December 17 state
+comparison](#consumer-state-observations-on-2026-12-17). The same 32
+recordings came from one Windows host with an owned synthetic workload.
+A sampled cycles and B sampled both cycles and thread states. No new
+workload or driver ran for this replay. These results do not establish
+long-term performance or describe v0.0.36.
+
+### Time through the denied check
+
+Of 520 ordinary and extra drains, 453 observed an empty queue and 67
+stopped on a budget check. The 32 shutdown drains are excluded.
+The [budget breakdown](ARCHITECTURE.md#when-the-diagnostic-budget-expires)
+uses elapsed time from expiry through the next check.
+
+| Arm and turn | Drains | Budget exits | Total excess in ms | Longest excess in ms | Largest depth just before expiry |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A ordinary | 209 | 23 | 1,651.930 | 212.647 | 293 |
+| A extra | 50 | 6 | 336.180 | 130.219 | 286 |
+| B ordinary | 203 | 27 | 1,936.632 | 208.008 | 297 |
+| B extra | 58 | 11 | 780.571 | 185.634 | 371 |
+
+Expiry fell inside the recording call in 34 cases. It fell between
+the admission check and removal in two, between removal and the first
+timestamp after unlock in eight, between that timestamp and record
+entry in 14, and between record return and the next check in nine.
+Only 10 of B's 38 overruns contained a complete state query. Those
+35 readings all showed ready. The remaining 28 intervals cannot be
+classified from state samples.
+
+Two pops were authorized before expiry but removed later. In slot 14,
+turn 4, pop 409 was authorized 15.692 ms before expiry and removed
+185.604 ms after it. It was one of the 127 events queued immediately
+before expiry. In slot 26, turn 5, pop 529 was authorized 5.465 ms
+before expiry and removed 19.507 ms after it. Both checks met their
+allowance. Neither delay alone measures time blocked on the queue lock.
+
+### Two consecutive drains in slot 18
+
+The [private replay example](BENCHMARK_CORPUS.md#inspect-diagnostic-budget-expiry)
+selects this slot. Both calls had 25 ms allowances.
+
+- Ordinary turn 10 removed 203 events. The allowance expired inside
+  the record for pop 1,644. There were 223 queued events immediately
+  before expiry. Of those, 144 survived to shutdown. During the
+  116.494 ms through the denied check the writer inserted 162 events.
+  Two state queries saw ready. One other query spanned expiry.
+- Extra turn 11 began with 385 events. It removed 79 and 40 arrived
+  before the callback returned. At expiry all 346 shutdown survivors
+  were already in the queue. The 257th arrived 68.167 ms before this
+  expiry and 247.191 ms before the [end-wait deadline](#a-writer-delay-and-a-missing-observation).
+- Pop 1,723 occurred 22.907 ms before expiry. A producer inserted
+  another event 13 µs later under the same mutex. The consumer's
+  first timestamp after unlocking came 9.984 ms after expiry. Hence
+  at least 9.984 ms of the 10.006 ms excess elapsed after unlock.
+  There was no interior state query during that excess. The clocks
+  do not establish what delayed the consumer.
+
+### Replay controls for budget expiry
+
+A separate calculation checked all receipt hashes, the turn and
+drain mapping, time partitions, queue lifetimes, survivors, cycles,
+state samples and concurrent writer waits. It used the producer's
+locked depth to identify the first insertion after each removal.
+Removing the new fields and the reader hash reproduced the previous
+report. The six limits were unchanged. Both reports were complete,
+with an `exceeded` verdict and exit code 2.
+
+The backlog suite passed 51 tests with the frozen comparison, and the
+public content suite passed 149. Three earlier plans failed the
+controller check as expected. Isolated four-slot copies of each used
+the current reader pins solely for compatibility tests. Six v2
+slots lacked the steady budget clock. The six v3 slots without
+handoff timestamps retained timing without an unlock bound. These
+copies contribute no new performance measurements.
+
 ## Consumer state observations on 2026-12-17
 
 On current main, adding the [state query](ARCHITECTURE.md#consumer-state-samples-during-a-late-wake)

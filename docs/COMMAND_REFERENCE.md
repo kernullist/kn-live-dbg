@@ -2391,6 +2391,15 @@ writer threshold [after the last pop](ARCHITECTURE.md#queue-depth-and-writer-wai
 Missing slots contribute no time or occupancy. Exit codes and the six
 registered limits are unchanged.
 
+The [diagnostic budget report](BENCHMARK_CORPUS.md#inspect-diagnostic-budget-expiry)
+is part of the same backlog output on current main. In an observed
+slot, `diagnostic_budgets` lists the turns that dispatched diagnostics.
+Check `exit_reason` before using `budget_expiry`. The arm summary
+separates ordinary and extra turns. Inspect `queue_at_expiry` for
+work already queued and `overrun_progress` for work during the delay
+to the next check. Missing insertion clocks leave those measurements
+unavailable. The registered verdict and exit codes are unchanged.
+
 To locate the first event beyond the registered shutdown limit, read
 [`shutdown_origin.shutdown_excess`](BENCHMARK_CORPUS.md#compare-queue-depth-with-the-shutdown-limit).
 Inspect `turn_occupancy.shutdown_crossing` for each measured end wait.
