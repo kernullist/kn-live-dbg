@@ -2200,6 +2200,41 @@ A registered comparison pins the reader files. Use the matching
 revision to reopen it even if a newer reader accepts the individual
 recordings.
 
+### Inspect overruns before the first removal
+
+Open [the private backlog report](#explain-a-page-backlog) on current main.
+The following example selects time between the first observed notification
+and wake that exceeded a page's limit before the first removal.
+
+```powershell
+foreach ($slot in $backlog.page_backlog_slots) {
+    if ($slot.outcome -ne 'observed') { continue }
+    foreach ($wait in $slot.writer_first_pop.page) {
+        foreach ($part in $wait.first_pop_slices) {
+            if ($part.wait_step -ne 'notify_to_wake') { continue }
+            $post = $part.request_timing
+            [pscustomobject]@{
+                Slot = $slot.slot
+                Page = $wait.writer_page
+                FirstSource = $post.first_source
+                NotifyOffsetUs = $post.notify_from_wait_us
+                WakeOffsetUs = $post.wake_from_wait_us
+                ExcessUs = $part.duration_us
+            }
+        }
+    }
+}
+```
+
+Use `writer_first_pop.run` for cumulative excess. A negative offset means
+the notification preceded this page's wait. For `to_idle_window`, inspect
+`idle_entry_timing` for the queue sample and idle start offsets.
+`first_pop_progress` is null without the insertion profile. When available,
+`state_observations` separates complete state queries from boundary queries.
+Inspect both the [measurement rules](ARCHITECTURE.md#writer-limits-before-the-first-removal)
+and the [recorded coverage](VALIDATION.md#writer-limits-and-the-first-removal-on-2026-12-20)
+before interpreting a gap.
+
 ### Identify arrivals before a writer wait
 
 Open [the private backlog report](#explain-a-page-backlog) on current main.

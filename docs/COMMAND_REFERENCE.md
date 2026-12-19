@@ -2500,6 +2500,13 @@ writer threshold [after the last pop](ARCHITECTURE.md#queue-depth-and-writer-wai
 Missing slots contribute no time or occupancy. Exit codes and the six
 registered limits are unchanged.
 
+On current main, `writer_first_pop.page` and `writer_first_pop.run`
+separate each clock's excess before the first removal, through the last
+downward crossing, and through resume. An observed slot lists only waits
+with positive excess on that clock. Each arm sums the durations and groups
+pre-removal time by step in `first_pop_steps_us`. The [notification example](BENCHMARK_CORPUS.md#inspect-overruns-before-the-first-removal)
+uses the existing backlog output. Neither the limits nor the exit codes change.
+
 On current main, [writer_queue_arrivals](BENCHMARK_CORPUS.md#identify-arrivals-before-a-writer-wait)
 identifies which events brought the diagnostic queue to the writer threshold.
 In each observed slot, match `writer_page` to the wait timeline. Compare

@@ -14558,6 +14558,64 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Writer limits and the first removal on 2026-12-20
+
+We replayed the [32 recorded runs](#diagnostic-arrivals-before-writer-waits-on-2026-12-20)
+from one host without a driver. The [two clocks](ARCHITECTURE.md#writer-limits-before-the-first-removal)
+each had a 250 ms limit. Both used the same 78 writer waits. The cumulative
+clock starts anew for each run and includes all prior waits through resume.
+
+| Excess within each wait | Page clock | Cumulative clock |
+| --- | ---: | ---: |
+| Waits with any excess | 9 | 27 |
+| Waits with excess before the first removal | 8 | 26 |
+| Before first removal (ms) | 2,031.937 | 3,787.684 |
+| First removal to last downward crossing (ms) | 2,980.059 | 3,046.813 |
+| Last crossing to resume (ms) | 12.407 | 58.348 |
+| Total excess (ms) | 5,024.403 | 6,892.845 |
+
+The columns overlap. Page 914 in slot 24 had no excess before the first
+removal. Its delay [between batches](#two-batches-in-slot-24) accounted for
+2,979.953 ms of page excess before the next downward crossing.
+
+### Which notification preceded the wake
+
+The [replay example](BENCHMARK_CORPUS.md#inspect-overruns-before-the-first-removal)
+returned four intervals. Offsets are in microseconds from the writer's
+first observation of pressure. The last column counts only the portion
+after the page limit, before wake and before the first removal.
+
+| Slot | Writer page | First source | Notify offset | Wake offset | Excess (µs) |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 18 | 657 | Writer | 1 | 293,709 | 43,709 |
+| 22 | 191 | Queue fill | −158,664 | 419,354 | 169,354 |
+| 25 | 666 | Writer | 1 | 644,391 | 394,391 |
+| 27 | 191 | Queue fill | −221,733 | 459,721 | 209,721 |
+
+In slots 22 and 27 the first notification preceded writer pressure.
+In slot 26 the consumer sampled an empty queue before the writer waited.
+The idle window opened 465,671 µs after the wait began for page 389 and
+714,291 µs after it began for page 927. The writer checks still found
+current hints 2 and 4 µs after those openings. The other two pages that
+crossed before the first removal did so during a late stop-only wake in
+slot 9 and ring publication in slot 25.
+
+### Observation coverage within the excess
+
+The 135 pre-removal slices on the page clock contained one complete
+state query. It reported ready in slot 22. No slice supplied an eligible
+pair of consecutive cycle or dispatch readings.
+On the cumulative clock the 388 slices contained 20 complete state
+queries and ten adjacent dispatch pairs. All ten pairs were on page 666
+of slot 25 and showed no counter change. That page had already used up
+the run limit when it started waiting. Its page limit came later.
+
+A query spanning an endpoint cannot establish the consumer's state
+inside a slice. The elapsed times and the sparse readings do not
+identify the cause of a delayed wake. The earlier v7 control had no
+excess on either writer clock. Both reports retained the prior
+measurements and verdicts.
+
 ## Diagnostic arrivals before writer waits on 2026-12-20
 
 We replayed [the same 32 recordings](#timing-the-extra-turn-at-depth-128-on-2026-12-20)

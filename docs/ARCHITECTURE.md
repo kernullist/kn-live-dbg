@@ -10567,6 +10567,42 @@ owns the first excess, even when it belongs to a later page. A tied
 registration and resume still count as a wait but add no elapsed time.
 The two excess measures can overlap and must be reported separately.
 
+#### Writer limits before the first removal
+
+On current main, the [backlog reader](BENCHMARK_CORPUS.md#inspect-overruns-before-the-first-removal)
+splits each wait at the first removal, the last downward crossing
+seen at resume, and the writer's actual resume. It applies the page and
+run limits independently. For the run limit, subtract all earlier waits
+through resume, including any time after their first removal. If the run
+has already reached its limit, the next wait counts from its first
+microsecond. Equality at the end of a wait contributes no excess.
+
+Each `first_pop_slices` entry clips an original timeline slice to the
+time past the applicable limit and before the first removal. The reader
+retains the one-based slice number. A wait can exceed a limit entirely
+after the first removal, leaving this list empty. Summing the three
+parts reconstructs that clock's excess through resume.
+
+Offsets are relative to the first observation of writer pressure.
+A negative notification offset means that the queue or file
+notification preceded this page's wait.
+`request_timing` uses the first publication seen at wake. A publication
+first seen during relock cannot account for an earlier wake. A writer
+publication must match the waiting page's crossing count. A check of
+a pending writer hint can occur after resume, so `writer_check_timing`
+retains the observed time and whether the hint was still current.
+Its `current` flag compares the crossing counts at wait entry and at
+the check. A file ready at that check can still trigger service after
+the writer's hint has expired. A missing check says nothing about
+whether the writer raised a hint.
+
+`first_pop_progress` uses the [same observation rules](#consumer-state-samples-during-a-late-wake)
+inside each clipped interval. A state query touching either boundary
+is excluded from the interior sample count. Dispatch counters are
+paired only on consecutive successful observations within that slice.
+The page and run intervals may contain different samples from the same
+wait. The two clocks can overlap and their durations must stay separate.
+
 ## Recording a diagnostic event
 
 The queue consumer times each call to `RecordEvent` with the same

@@ -1599,6 +1599,12 @@ class PublicContentTests(unittest.TestCase):
             "between_check_request", "between_request_acquired", "on_boundary_tick", "threshold_sources",
             "waits_with_insertions", "lock_timed_waits", "first_pops_at_or_after_budget", "later_drain_waits",
             "later_drain_gap_us",
+            "writer_first_pop", "writer_check_timing", "idle_entry_timing", "first_pop_slices", "first_pop_progress",
+            "request_timing", "over_limit_waits",
+            "before_pop_excess_us", "pop_to_relief_excess_us", "relief_to_resume_excess_us", "first_pop_steps_us",
+            "first_notify_sources_us", "waits_over_before_pop", "relief_from_wait_us", "excess_from_wait_us",
+            "deadline_from_wait_us", "wake_from_wait_us", "post_from_wait_us", "notify_from_wait_us",
+            "sample_from_wait_us", "start_from_wait_us", "raised_from_wait_us", "checked_from_wait_us",
         )
         for key in fields:
             for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):

@@ -1646,6 +1646,129 @@ class WriterProgress(unittest.TestCase):
                 M["writer_progress"](*args, self.limits)
 
 
+class FirstPopLimits(unittest.TestCase):
+    @staticmethod
+    def example(step="notify_to_wake", source="fill"):
+        # The first wait spends two units before a pop and five after.
+        # Seven units count against the run cap before the next wait.
+        first = dict(wait_crossings="0", wait_pops="0", resumed_us="17", relief_us="12")
+        second = dict(wait_crossings="1", wait_pops="1", resumed_us="120", relief_us="115")
+        waits = [(4, 10, first), (7, 100, second)]
+        post = dict(kind=source, posted_us="92", notify_us="93")
+        if source == "writer":
+            post.update(wait_crossings="1", posted_us="100", notify_us="100")
+        hand = dict(observed_at_wake=True, wake_us="109", first_post=post)
+        request = dict(deadline_us="90", notice_handoff=hand, end_wake_us="109")
+        claim = dict(current=False, writer_check=dict(wait_crossings="1", raised_us="100", checked_us="123",
+                                                      crossings="2", file_ready=False))
+        window = dict(after_turn="3", idle_entry_queue=dict(at_us="82", depth="12"),
+                      start_us="109", wait_requests=[request], checks=[claim])
+        context = dict(idle_after_turn=3, request_number=1, observed_at_wake=True, first_source=source)
+        if step == "to_idle_window":
+            context = dict(turn_number=3)
+        steps = [(10, 12, "poll", "poll", {}), (100, 109, "unassigned", step, context),
+                 (109, 110, "poll", "poll", {})]
+        rows = [dict(writer_page=i, first_pop_us=pre, wait_to_resume_us=pre + gap + tail,
+                     before_first_pop_us=parts, first_to_last_relief_us=gap,
+                     relief_to_checkpoint_or_resume_us=tail, after_checkpoint_us=0)
+                for i, pre, gap, tail, parts in [(4, 2, 0, 5, {"poll": 2}),
+                                                 (7, 10, 5, 5, {"unassigned": 9, "poll": 1})]]
+        return dict(idle_windows=[window]), waits, rows, steps
+
+    def read(self, case, page=8, run=10, measure=None):
+        trial, waits, rows, steps = case
+        limits = dict(writer_wait_us=page, run_wait_us=run)
+        progress = M["writer_limit_timeline"](waits, rows, steps, limits)
+        return M["first_pop_limits"](trial, waits, progress, limits, measure)
+
+    def test_compare_each_clock_with_individual_microseconds(self):
+        case = self.example()
+        for cap in range(29):
+            out = self.read(case, cap, cap)
+            for clock in ("page", "run"):
+                expected = []
+                for page, prior, pop, relief, stop in ((4, 0, 2, 2, 7), (7, 7, 10, 15, 20)):
+                    ticks = [t for t in range(stop) if t + (prior if clock == "run" else 0) >= cap]
+                    if ticks:
+                        expected.append((page, ticks[0], sum(t < pop for t in ticks),
+                                         sum(pop <= t < relief for t in ticks), sum(t >= relief for t in ticks)))
+                self.assertEqual([(w["writer_page"], w["excess_from_wait_us"], w["before_pop_excess_us"],
+                                   w["pop_to_relief_excess_us"], w["relief_to_resume_excess_us"])
+                                  for w in out[clock]], expected)
+                for row in out[clock]:
+                    self.assertEqual(sum(p["duration_us"] for p in row["first_pop_slices"]), row["before_pop_excess_us"])
+
+    def test_earlier_fill_and_later_stale_check(self):
+        def observe(low, high, *, include_states):
+            self.assertTrue(include_states)
+            return dict(start=low, end=high)
+        report = self.read(self.example(), measure=observe)
+        for key, low in (("page", 108), ("run", 103)):
+            row, = report[key]
+            first, second = row["first_pop_slices"]
+            self.assertEqual(first["first_pop_progress"], dict(start=low, end=109))
+            self.assertEqual(second["first_pop_progress"], dict(start=109, end=110))
+            self.assertEqual(first["request_timing"]["notify_from_wait_us"], -7)
+            self.assertEqual(first["request_timing"]["first_source"], "fill")
+            self.assertEqual(first["request_timing"]["wake_from_wait_us"], 9)
+            self.assertEqual(row["writer_check_timing"]["checked_from_wait_us"], 23)
+            self.assertFalse(row["writer_check_timing"]["current"])
+
+    def test_entry_and_stop_only_offsets_preserve_negative_and_zero(self):
+        case = self.example("to_idle_window")
+        row, = self.read(case)["page"]
+        phase = row["first_pop_slices"][0]
+        self.assertIsNone(phase["first_pop_progress"])
+        self.assertEqual(phase["idle_entry_timing"],
+                         dict(sample_from_wait_us=-18, start_from_wait_us=9, depth=12))
+        case[0]["idle_windows"][0].pop("idle_entry_queue")
+        self.assertIsNone(self.read(case)["page"][0]["first_pop_slices"][0]["idle_entry_timing"]["depth"])
+        stop = self.read(self.example("end_late_wake"))["run"][0]["first_pop_slices"][0]
+        self.assertEqual(stop["request_timing"], dict(deadline_from_wait_us=-10, wake_from_wait_us=9))
+        writer = self.read(self.example(source="writer"))["page"][0]["first_pop_slices"][0]
+        self.assertEqual(writer["request_timing"]["notify_from_wait_us"], 0)
+
+    def test_file_ready_does_not_revive_a_relieved_writer(self):
+        case = self.example()
+        claim = case[0]["idle_windows"][0]["checks"][0]
+        claim["current"] = True
+        claim["writer_check"]["file_ready"] = True
+        for crossings, checked, live in (("2", "123", False), ("1", "109", True)):
+            claim["writer_check"].update(crossings=crossings, checked_us=checked)
+            report = self.read(case)
+            for clock in ("page", "run"):
+                with self.subTest(crossings=crossings, clock=clock):
+                    self.assertIs(report[clock][0]["writer_check_timing"]["current"], live)
+
+    def test_no_inference_from_a_late_or_unrelated_post(self):
+        for change in ("observed", "generation", "wake", "post"):
+            case = self.example(source="writer")
+            hand = case[0]["idle_windows"][0]["wait_requests"][0]["notice_handoff"]
+            if change == "observed":
+                hand["observed_at_wake"] = False
+            elif change == "generation":
+                hand["first_post"]["wait_crossings"] = "0"
+            elif change == "wake":
+                hand["wake_us"] = "108"
+            else:
+                hand["first_post"]["notify_us"] = "109"
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.read(case)
+
+    def test_compare_empty_clocks_and_tails_across_runs(self):
+        first = self.read(self.example())
+        zero = self.read(self.example(), 20, 27)
+        self.assertEqual(zero, dict(page=[], run=[]))
+        summary = M["first_pop_summary"]
+        self.assertIsNone(summary([]))
+        arm = summary([dict(writer_first_pop=x) for x in (first, zero)])
+        self.assertEqual((arm["run"]["over_limit_waits"], arm["run"]["waits_over_before_pop"]), (1, 1))
+        self.assertEqual(arm["run"]["first_pop_steps_us"], dict(notify_to_wake=6, poll=1))
+        self.assertEqual(arm["page"]["first_notify_sources_us"], dict(fill=1))
+        self.assertEqual(arm["page"]["relief_to_resume_excess_us"], 5)
+        self.assertEqual(summary([dict(writer_first_pop=zero)])["page"]["over_limit_waits"], 0)
+
+
 class WriterLimits(unittest.TestCase):
     def test_two_limits_across_noncontiguous_waits(self):
         # Time between waits is never charged. Crossings at a boundary
@@ -2274,6 +2397,61 @@ class Campaign(unittest.TestCase):
             else:
                 self.assertNotIn("p99_late_verification_us", row)
 
+    def check_first_pop_limits(self, trial, item, caps):
+        removed = [r for b in trial["drain_batches"] for r in b["removals"]]
+        pops = [int(r["removed_us"]) for r in removed]
+        probes = {p["wait_crossings"]: p for w in trial["idle_windows"] for c in w["checks"]
+                  if (p := c.get("writer_check"))}
+        reports = [p["reporting"] for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
+        raw_states = trial.get("consumer_state_profile", {}).get("state_readings")
+        prior = 0
+        expected = {"page": [], "run": []}
+        for i, r in enumerate(reports, 1):
+            cursor = r["consumer_wait"]
+            if cursor is None:
+                continue
+            start, end = int(r["first_wait_us"]), int(cursor["resumed_us"])
+            first = pops[int(cursor["wait_pops"])]
+            relief = pops[int(cursor["relief_pop"]) - 1]
+            for name, due in (("page", start + caps["writer_wait_us"]),
+                              ("run", start + caps["run_wait_us"] - prior)):
+                if end <= due:
+                    continue
+                low = max(start, due)
+                expected[name].append((i, max(0, first - low), max(0, relief - max(low, first)), end - max(low, relief)))
+            prior += end - start
+        for key, wanted in expected.items():
+            rows = item["writer_first_pop"][key]
+            actual = [(r["writer_page"], r["before_pop_excess_us"], r["pop_to_relief_excess_us"],
+                       r["relief_to_resume_excess_us"]) for r in rows]
+            self.assertEqual(actual, wanted)
+            for row in rows:
+                report = reports[row["writer_page"] - 1]
+                origin = int(report["first_wait_us"])
+                cursor = report["consumer_wait"]
+                probe = probes.get(cursor["wait_crossings"])
+                timing = row["writer_check_timing"]
+                self.assertEqual(timing is None, probe is None)
+                if probe:
+                    seen = removed[int(cursor["wait_pops"]):int(probe["pops"])]
+                    self.assertIs(timing["current"], all(int(p["depth_before_pop"]) != 384 for p in seen))
+                offset = row["excess_from_wait_us"]
+                for piece in row["first_pop_slices"]:
+                    self.assertEqual(piece["wait_offset_us"], offset)
+                    begin = origin + offset
+                    offset += piece["duration_us"]
+                    progress = piece["first_pop_progress"]
+                    self.assertEqual(progress is not None, "diagnostic_admissions" in trial)
+                    if progress:
+                        self.assertEqual(progress["writer_overlaps"],
+                                         [dict(writer_page=row["writer_page"], overlap_us=piece["duration_us"])])
+                    if raw_states is not None and progress:
+                        states = progress["state_observations"]["interior_state_samples"]
+                        self.assertEqual([s["sample"] for s in states], [
+                            i for i, r in enumerate(raw_states, 1)
+                            if begin < int(r["start_us"]) and int(r["end_us"]) < origin + offset])
+                self.assertEqual(offset, max(row["first_pop_us"], row["excess_from_wait_us"]))
+
     def check_writer_arrivals(self, trial, item):
         arrivals = item["writer_queue_arrivals"]
         if "diagnostic_admissions" not in trial:
@@ -2790,6 +2968,7 @@ class Campaign(unittest.TestCase):
                 self.check_budgets(trial, item, 2069)
                 self.check_writer_timeline(trial, item["writer_progress"], plan["idle_load_limits"])
                 self.check_writer_arrivals(trial, item)
+                self.check_first_pop_limits(trial, item, plan["idle_load_limits"])
                 post = item["post_turn"]
                 windows = post["post_turn_windows"]
                 self.assertEqual(len(windows), sum(any(c["reason"] == "end" and c["wake"] != "expired"
@@ -2971,7 +3150,8 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(set(item["crossing_to_sample_us"]), {"at_resume", "other"})
                 for row in (item["longest_read_to_close"], item["selected_page"]):
                     self.assertEqual(row["page_queue_us"], sum(row["page_queue_parts_us"].values()))
-            # On a separate copy, pin the limit to the shortest page.
+            # On a separate copy, pin the limit to the shortest page
+            # and expose all positive writer waits for interval replay.
             # Cover strict equality and an actual overrun through the CLI.
             with tempfile.TemporaryDirectory(prefix="kn-backlog-") as limited:
                 copy = Path(limited)
@@ -2983,7 +3163,7 @@ class Campaign(unittest.TestCase):
                                       for j in json.loads(raw)["runs"][1]["jobs"] if j.get("family", M["PAGE"]) == M["PAGE"]])
                 bound = min(map(min, durations))
                 tight = dict(plan, idle_load_limits=dict(plan["idle_load_limits"], read_to_close_us=bound,
-                                                        shutdown_pops=0))
+                                                        shutdown_pops=0, writer_wait_us=0, run_wait_us=0))
                 limited_pin = C["publish"](copy / C["PLAN"], tight)
                 for i, attempt in enumerate(attempts[:4], 1):
                     C["publish"](C["outcome_path"](copy, i), dict(attempt, plan_sha256=limited_pin))
@@ -3005,6 +3185,7 @@ class Campaign(unittest.TestCase):
                     self.assertEqual(selected["excess_us"] if selected else 0, elapsed[383] - bound)
                     trial = json.loads(C["raw_path"](copy, item["slot"]).read_bytes())["runs"][1]
                     self.check_late_queue(trial, item, bound)
+                    self.check_first_pop_limits(trial, item, tight["idle_load_limits"])
                     self.check_ranked_deadline(trial, item, bound)
                     self.check_residence(trial, item, 0)
                     if "diagnostic_admissions" in trial:
@@ -3099,6 +3280,7 @@ class Campaign(unittest.TestCase):
                         self.assertNotIn("diagnostic_residence", bad)
                         self.assertNotIn("diagnostic_budgets", bad)
                         self.assertNotIn("pop_lock_peaks", bad)
+                        self.assertNotIn("writer_first_pop", bad)
                         self.assertNotIn("shutdown_origin", bad)
                         self.assertNotIn("poll_gaps", bad)
                         self.assertNotIn("fill_observations", bad)
@@ -3300,6 +3482,8 @@ class Campaign(unittest.TestCase):
             self.assertNotIn("capture_timing", failed["page_backlog_slots"][0])
             self.assertNotIn("writer_progress", failed["page_backlog_slots"][0])
             self.assertNotIn("writer_queue_arrivals", failed["page_backlog_slots"][0])
+            self.assertNotIn("writer_first_pop", failed["page_backlog_slots"][0])
+            self.assertIsNone(base["writer_first_pop"])
             self.assertIsNone(base["writer_queue_arrivals"])
             self.assertEqual(failed["page_backlog_arms"]["baseline"]["consumer_progress"], M["progress_summary"]([]))
             self.assertEqual(failed["writer_progress_comparison"]["overall"], dict(pairs=0, writer_progress_deltas={}))

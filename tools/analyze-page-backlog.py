@@ -2250,6 +2250,118 @@ def writer_limit_timeline(waits, rows, steps, limits):
     return dict(run_wait_crossing=crossing, writer_wait_timeline=result)
 
 
+def first_pop_context(windows, part, start, generation, low, high):
+    """Retain the original clocks around a clipped interval, relative to this writer."""
+    step = part["wait_step"]
+    if step == "to_idle_window":
+        window = windows[part["turn_number"]]
+        entry = window.get("idle_entry_queue")
+        opened = u(window["start_us"])
+        stamp = u(entry["at_us"]) if entry else None
+        check((stamp is None or stamp <= low) and high <= opened, "outside idle entry")
+        return dict(idle_entry_timing=dict(sample_from_wait_us=None if stamp is None else stamp - start,
+                                           start_from_wait_us=opened - start,
+                                           depth=u(entry["depth"]) if entry else None))
+    if step not in ("notify_to_wake", "end_late_wake"):
+        return {}
+    window = windows[part["idle_after_turn"]]
+    call = window["wait_requests"][part["request_number"] - 1]
+    due = u(call["deadline_us"])
+    timing = dict(deadline_from_wait_us=due - start)
+    if step == "end_late_wake":
+        wake = u(call["end_wake_us"])
+        check(due <= low and high <= wake, "outside stop-only wake")
+    else:
+        hand = call["notice_handoff"]
+        post = hand["first_post"]
+        wake = u(hand["wake_us"])
+        check(hand["observed_at_wake"] and post is not None and post["kind"] == part["first_source"],
+              "a post first observed during relock cannot explain the wake")
+        notified = u(post["notify_us"])
+        check(notified <= low and high <= wake, "outside the observed notice")
+        if post["kind"] == "writer":
+            check(u(post["wait_crossings"]) == generation, "writer post belongs to another wait")
+        timing.update(first_source=post["kind"], post_from_wait_us=u(post["posted_us"]) - start,
+                      notify_from_wait_us=notified - start)
+    return dict(request_timing=dict(timing, wake_from_wait_us=wake - start))
+
+
+def first_pop_limits(trial, waits, progress, limits, measure):
+    """Partition actual excess using full prior waits on the cumulative clock."""
+    windows = {u(w["after_turn"]): w for w in trial["idle_windows"]}
+    claims = {}
+    for turn, window in windows.items():
+        for claim in window["checks"]:
+            if "writer_check" in claim:
+                record = claim["writer_check"]
+                generation = u(record["wait_crossings"])
+                check(generation not in claims, "duplicate writer check")
+                claims[generation] = turn, record
+
+    result = dict(page=[], run=[])
+    prior = 0
+    for (page, start, cursor), row in zip(waits, progress["writer_wait_timeline"], strict=True):
+        first, relief, end = row["first_pop_us"], u(cursor["relief_us"]) - start, u(cursor["resumed_us"]) - start
+        check(row["writer_page"] == page and prior == row["run_wait_before_us"] and
+              0 <= first <= relief <= end == row["wait_to_resume_us"], "incorrect writer wait landmarks")
+        generation = u(cursor["wait_crossings"])
+        timing = None
+        if generation in claims:
+            turn, record = claims[generation]
+            # A ready file can keep the combined claim current after writer relief.
+            current = generation == u(record["crossings"])
+            timing = dict(after_turn=turn, current=current, raised_from_wait_us=u(record["raised_us"]) - start,
+                          checked_from_wait_us=u(record["checked_us"]) - start)
+        for clock, cutoff in (("page", limits["writer_wait_us"]), ("run", max(0, limits["run_wait_us"] - prior))):
+            if cutoff >= end:
+                continue
+            parts = []
+            # Clip before asking for observer evidence. A query straddling
+            # a limit may be interior for one clock and outside the other.
+            for number, part in enumerate(row["wait_slices"], 1):
+                left = part["wait_offset_us"]
+                right = left + part["duration_us"]
+                check(part[clock + "_excess_us"] == max(0, right - max(left, cutoff)), "writer excess drift")
+                low, high = max(left, cutoff), min(right, first)
+                if low >= high:
+                    continue
+                detail = first_pop_context(windows, part, start, generation, start + low, start + high)
+                evidence = measure(start + low, start + high, include_states=True) if measure else None
+                parts.append(dict(slice_number=number, wait_step=part["wait_step"], wait_offset_us=low,
+                                  duration_us=high - low, first_pop_progress=evidence, **detail))
+            before = sum(p["duration_us"] for p in parts)
+            between, tail = max(0, relief - max(first, cutoff)), end - max(relief, cutoff)
+            check(before + between + tail == end - cutoff, "incomplete first pop excess partition")
+            result[clock].append(dict(writer_page=page, first_pop_us=first, relief_from_wait_us=relief,
+                                      wait_to_resume_us=end, excess_from_wait_us=cutoff, writer_check_timing=timing,
+                                      before_pop_excess_us=before, pop_to_relief_excess_us=between,
+                                      relief_to_resume_excess_us=tail, first_pop_slices=parts))
+        prior += end
+    return result
+
+
+def first_pop_summary(observed):
+    if not observed:
+        return None
+    summary = {}
+    for clock in ("page", "run"):
+        rows = [w for s in observed for w in s["writer_first_pop"][clock]]
+        steps, sources = Counter(), Counter()
+        for w in rows:
+            for part in w["first_pop_slices"]:
+                steps[part["wait_step"]] += part["duration_us"]
+                if part["wait_step"] == "notify_to_wake":
+                    sources[part["request_timing"]["first_source"]] += part["duration_us"]
+        totals = {key: sum(w[key] for w in rows) for key in
+                  ("before_pop_excess_us", "pop_to_relief_excess_us", "relief_to_resume_excess_us")}
+        check(sum(steps.values()) == totals["before_pop_excess_us"] and
+              sum(sources.values()) == steps["notify_to_wake"], "wrong first pop population")
+        summary[clock] = dict(over_limit_waits=len(rows), waits_over_before_pop=sum(
+            w["before_pop_excess_us"] > 0 for w in rows), first_pop_steps_us=dict(steps),
+            first_notify_sources_us=dict(sources), **totals)
+    return summary
+
+
 def writer_overruns(rows, limits):
     # A prefix can explain an existing breach, never turn an unobserved
     # wait into a pass. Keep page identity even if the durations tie.
@@ -2654,6 +2766,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             pages = [j for j in trial["jobs"] if j.get("family", PAGE) == PAGE]
             item.update(ANALYSIS["DRAIN"]["pop_handoffs"](ANALYSIS["SCHED"]["Oracle"](), trial, pages))
             measure = interval_progress(trial, waits, origin) if "diagnostic_admissions" in trial else None
+            item["writer_first_pop"] = first_pop_limits(trial, waits, progress, plan["idle_load_limits"], measure)
             item["dispatch_totals"] = dispatch_totals(trial)
             item["shutdown_dispatch"] = shutdown_dispatch(trial, shutdown, measure) if measure else None
             item["analysis_wait_lag"] = wait_lag(trial, waits, pressure, measure)
@@ -2736,6 +2849,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         summary["analysis_wait_lag"] = wait_lag_summary(observed)
         summary["late_wake_queues"] = wake_queue_summary(observed)
         summary["writer_queue_arrivals"] = arrival_summary(observed)
+        summary["writer_first_pop"] = first_pop_summary(observed)
         summary["poll_gap_summary"] = poll_summary(observed, arm["idle_load_metrics"]["poll_gap_us"])
         summary["dispatch_coverage"] = dispatch_coverage(observed)
         summary["writer_files"] = writer_file_totals(observed)
