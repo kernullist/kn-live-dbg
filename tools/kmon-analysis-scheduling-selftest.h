@@ -336,11 +336,13 @@ inline bool KmonAnalysisSchedulingSelfTest()
             (!fill || (trace.ObservedFill && trace.ObservedFill->PostedUs == request.First.PostedUs)),
             "only the first eligible publication wakes a registered waiter, including after reset");
     }
-    // Reserve only a fresh crossing. Observe the armed wait before
-    // racing stop, writer pressure or a file with the delayed turn.
-    for (unsigned trial = 0; trial < 24; ++trial)
+    // Observe registration before racing stop, writer pressure or a
+    // file with either kind of deferred local turn.
+    for (unsigned trial = 0; trial < 72; ++trial)
     {
         idle.Reset();
+        const bool backlog = trial >= 48;
+        const auto timing = trial < 24 ? Idle::FillTiming::Midpoint : Idle::FillTiming::BacklogAndFillMidpoint;
         idle.NotifyFill(31, ObservationPublicationNowUs());
         Idle::WaitTrace trace;
         const bool stop = trial % 3 == 0, writer = trial % 3 == 1;
@@ -352,7 +354,7 @@ inline bool KmonAnalysisSchedulingSelfTest()
             {
                 claimed = notice.Mask;
                 return true;
-            }, [&](uint64_t) { idle.RequestStop(); return true; }, &trace, false, 31, Idle::FillTiming::Midpoint);
+            }, [&](uint64_t) { idle.RequestStop(); return true; }, &trace, backlog, 31, timing);
         });
         const auto started = GetTickCount64();
         while (!idle.Read().Waiting && GetTickCount64() - started < 5000) { std::this_thread::yield(); }
@@ -363,20 +365,23 @@ inline bool KmonAnalysisSchedulingSelfTest()
         waiting.join();
         const auto result = idle.Read();
         const auto& request = trace.Samples[0];
-        check(armed.Waiting && armed.FillWindows == 1 && !armed.Turns && trace.Count == 1 &&
+        check(armed.Waiting && armed.FillWindows == unsigned(!backlog) && armed.BacklogWindows == unsigned(backlog) &&
+            !armed.Turns && trace.Count == 1 && !trace.Overflow &&
             request.Reason == Action::WaitForNotice && request.UntilMs == trace.StartMs + 10000 &&
             request.Outcome == (stop ? Idle::Wake::Stop : Idle::Wake::Notice) &&
             request.First.Kind == (stop ? Idle::Post::None : writer ? Idle::Post::Writer : Idle::Post::File) &&
-            !trace.BacklogTurn && !result.FillTurns && !result.Blocking.FillWakes &&
+            !trace.BacklogTurn && !result.BacklogTurns && !result.FillTurns && !result.Blocking.FillWakes &&
             result.Interrupted == 1 && result.Claims == result.Turns && result.Turns == (stop ? 0ull : 1ull) &&
-            claimed == expectedMask, "a held fill never masks stop, writer pressure or a file");
+            claimed == expectedMask, "a local hold never masks stop, writer pressure or a file");
     }
-    // Same 200 ms window and pop generation as the owned load. A stale
-    // claim must preserve the crossing. The original deadline never moves.
-    for (unsigned trial = 0; trial < 3; ++trial)
+    // Retry a stale claim without extending the window. The legacy
+    // midpoint comparison still serves entry backlog immediately.
+    for (unsigned trial = 0; trial < 5; ++trial)
     {
         idle.Reset();
-        const bool immediate = trial == 0, backlog = trial == 2;
+        const bool immediate = trial == 0, backlog = trial == 2 || trial == 4;
+        const auto timing = immediate ? Idle::FillTiming::Immediate :
+            trial < 3 ? Idle::FillTiming::Midpoint : Idle::FillTiming::BacklogAndFillMidpoint;
         idle.NotifyFill(14, ObservationPublicationNowUs());
         idle.NotifyPageWait(9);
         Idle::WaitTrace trace;
@@ -386,16 +391,16 @@ inline bool KmonAnalysisSchedulingSelfTest()
             deadline = end;
             idle.RequestStop();
             return true;
-        }, &trace, backlog, 14, immediate ? Idle::FillTiming::Immediate : Idle::FillTiming::Midpoint);
+        }, &trace, backlog, 14, timing);
         const auto result = idle.Read();
         const auto& first = trace.Samples[0];
-        const bool held = !immediate && !backlog;
+        const bool held = trial == 1 || trial >= 3;
         check(result.Stale == 1 && result.Turns == 1 && result.Interrupted == 1 &&
             result.BacklogTurns == unsigned(backlog) && result.FillTurns == unsigned(!backlog) &&
             trace.BacklogTurn && !trace.Overflow && deadline == trace.StartMs + 200 &&
             (held ? trace.Count && first.UntilMs == trace.StartMs + 100 && first.Outcome == Idle::Wake::Timeout &&
                 trace.BacklogMs >= trace.StartMs + 100 && !result.Blocking.FillWakes : !trace.Count),
-            "only a new fill waits for midpoint after a stale claim");
+            "stale claim preserves local eligibility and the selected start time");
     }
     // Once the extra turn is spent (or suppressed), both producers
     // can post while the consumer waits only for stop or the original end.

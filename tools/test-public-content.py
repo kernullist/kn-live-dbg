@@ -1564,7 +1564,7 @@ class PublicContentTests(unittest.TestCase):
                     "kn.idle_load_evaluation.v5", "kn.idle_load_test.v9", "kn.idle_load_analysis.v9",
                     "kn.page_backlog.v1",
                     "kn.paired_idle_plan.v1", "kn.paired_idle_plan.v2", "kn.paired_idle_plan.v3", "kn.paired_idle_plan.v4", "kn.paired_idle_plan.v5",
-                    "kn.paired_idle_plan.v6", "kn.paired_idle_plan.v7", "kn.consumer_states.v2",
+                    "kn.paired_idle_plan.v6", "kn.paired_idle_plan.v7", "kn.paired_idle_plan.v8", "kn.consumer_states.v2",
                     "kn.paired_idle_evaluation.v1", "kn.consumer_states.v1",
                     "kn.consumer_dispatch.v1",
                     "kn.writer_intervals.v1",
@@ -1590,6 +1590,20 @@ class PublicContentTests(unittest.TestCase):
             for encoding in ("utf-8", "utf-16"):
                 self.assertIn("private-evidence-bundle",
                               {f["rule"] for f in AUDIT.inspect("renamed.json", data.encode(encoding))})
+
+    def test_paired_idle_plan_fragments(self):
+        for version in (1, 7, 8):
+            schema = "kn.paired_idle_plan.v" + str(version)
+            row = {"other": 1, "schema": schema}
+            for body in (json.dumps({"data": [row]}), json.dumps([row]),
+                         "Probe: " + json.dumps(row), json.dumps(row, indent=2).rstrip("}\n")):
+                for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+                    with self.subTest(version=version, body=body, encoding=encoding):
+                        flags = AUDIT.inspect("renamed.txt", body.encode(encoding))
+                        self.assertIn("private-evidence-bundle", {f["rule"] for f in flags})
+        for body in ("See kn.paired_idle_plan.v8.", json.dumps({"label": schema}),
+                     json.dumps({"schema": schema + "0"})):
+            self.assertEqual(AUDIT.inspect("guide.md", body.encode()), [])
 
     def test_game_manifest_and_registry_evidence(self):
         self.assertEqual(AUDIT.path_rule("owned.KNMANIFEST"), "private-container-or-capture")
@@ -2947,6 +2961,7 @@ class PublicContentTests(unittest.TestCase):
                     dict(idle_report=1), dict(idle_windows=1), dict(idle_timing=1),
                     dict(fill_idle=1), dict(fill_windows=1), dict(fill_turns=1), dict(fill_wakes=1),
                     dict(diagnostic_fill_depth=1), dict(fill_not_before_ms=1), dict(queue_fill=1), dict(queue_refill=1), dict(fill_pops=1), dict(insert_to_post_us=1),
+                    dict(diagnostic_not_before_ms=1),
                     dict(post_to_seen_us=1), dict(post_to_poll_us=1), dict(woke_wait=1),
                     dict(backlog_windows=1), dict(backlog_turns=1), dict(backlog_idle=1),
                     dict(idle_entry_queue=1), dict(backlog_turn_ms=1), dict(backlog_retry=1),

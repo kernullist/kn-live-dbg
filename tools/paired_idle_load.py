@@ -19,10 +19,13 @@ STATE_PLAN = "kn.paired_idle_plan.v4"
 EARLY_PLAN = "kn.paired_idle_plan.v5"
 SAMPLED_EARLY_PLAN = "kn.paired_idle_plan.v6"
 OBSERVER_PLAN = "kn.paired_idle_plan.v7"
-SAMPLED_DEPTHS = (SAMPLED_EARLY_PLAN, OBSERVER_PLAN)
+HOLD_PLAN = "kn.paired_idle_plan.v8"
+SAMPLED_DEPTHS = (SAMPLED_EARLY_PLAN, OBSERVER_PLAN, HOLD_PLAN)
+TIMED_PLANS = (OBSERVER_PLAN, HOLD_PLAN)
 VARIANTS = {TIMING_PLAN: "pressure-midpoint", CYCLE_PLAN: "pressure-cycles",
             STATE_PLAN: "pressure-state", EARLY_PLAN: "pressure-early",
-            **dict.fromkeys(SAMPLED_DEPTHS, "pressure-early-state")}
+            SAMPLED_EARLY_PLAN: "pressure-early-state", OBSERVER_PLAN: "pressure-early-state",
+            HOLD_PLAN: "pressure-held-state"}
 METRICS = (*C["METRICS"], "run_wait_us", "read_to_close_us")
 REPLAY_FILES = (
     "analyze-analysis-load.py", "analyze-analysis-idle.py", "analyze-consumer-gaps.py",
@@ -34,6 +37,8 @@ REPLAY_FILES = (
 
 def mode_for(schema, side):
     if side == "baseline":
+        if schema == HOLD_PLAN:
+            return "pressure-early-state"
         if schema in SAMPLED_DEPTHS:
             return "pressure-state"
         return "pressure-cycles" if schema == STATE_PLAN else "pressure"
@@ -79,10 +84,11 @@ def validate_plan(plan):
 
 
 def create(root, paths, pairs, limits, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
-           observer_timing=False):
-    check(sum((midpoint, cycles, states, early, sampled_early)) <= 1, "select one pressure variant")
+           observer_timing=False, hold_early=False):
+    check(sum((midpoint, cycles, states, early, sampled_early, hold_early)) <= 1, "select one pressure variant")
     check(not observer_timing or sampled_early, "--observer-timing requires --sampled-early")
-    schema = (OBSERVER_PLAN if observer_timing else SAMPLED_EARLY_PLAN if sampled_early else
+    schema = (HOLD_PLAN if hold_early else OBSERVER_PLAN if observer_timing else
+              SAMPLED_EARLY_PLAN if sampled_early else
               EARLY_PLAN if early else STATE_PLAN if states else
               TIMING_PLAN if midpoint else CYCLE_PLAN if cycles else BUILD_PLAN)
     plan = validate_plan(dict(schema=schema, campaign_id=uuid.uuid4().hex,
@@ -112,7 +118,7 @@ def acquire(root, plan, digest, paths):
         outcome, raw_pin = C["capture"](C["raw_path"](root, slot), paths[side], pins[side],
                                         midpoint=mode == "pressure-midpoint", cycles=mode == "pressure-cycles",
                                         states=mode == "pressure-state", early=mode == "pressure-early",
-                                        sampled_early=mode == "pressure-early-state")
+                                        sampled_early=mode == "pressure-early-state", hold_early=mode == "pressure-held-state")
         C["publish"](C["outcome_path"](root, slot), dict(schema="kn.idle_load_attempt.v1", plan_sha256=digest,
                                                         slot=slot, outcome=outcome, receipt_sha256=raw_pin))
         recorded += outcome == "recorded"
@@ -160,7 +166,7 @@ def replay(load, raw, plan, side):
     check(data["schema"] == plan["receipt_schema"] and data["mode"] == mode, "wrong recording")
     report = load["analyze"](data, require_dispatch=plan["schema"] in SAMPLED_DEPTHS)
     trial = data["runs"][1]
-    if plan["schema"] == OBSERVER_PLAN:
+    if plan["schema"] in TIMED_PLANS:
         check(trial["consumer_state_profile"]["schema"] == load["TIMED_STATES"] and
               "observer_timing_us" in report["consumer_cycle_observations"]["state_queries"],
               "missing observer timing")
@@ -270,7 +276,10 @@ def evaluate(root, plan, attempts):
                    max_writer_wait_us=max(values["writer_wait_us"], default=None),
                    max_read_to_close_us=max(values["read_to_close_us"]))
     report = aggregate(rows, plan["idle_load_limits"])
-    if plan["schema"] in (EARLY_PLAN, *SAMPLED_DEPTHS):
+    if plan["schema"] == HOLD_PLAN:
+        report["diagnostic_fill_depth"] = dict(baseline=128, candidate=128)
+        report["diagnostic_not_before_ms"] = dict(baseline=0, candidate=100)
+    elif plan["schema"] in (EARLY_PLAN, *SAMPLED_DEPTHS):
         report["diagnostic_fill_depth"] = dict(baseline=256, candidate=128)
     if plan["schema"] == TIMING_PLAN:
         report["fill_not_before_ms"] = dict(baseline=0, candidate=100)
@@ -280,7 +289,7 @@ def evaluate(root, plan, attempts):
         report["consumer_sampling_ms"] = dict(baseline=5, candidate=5)
         report["consumer_state_sampling_ms"] = dict(baseline=5 if plan["schema"] in SAMPLED_DEPTHS else None,
                                                     candidate=5)
-    if plan["schema"] == OBSERVER_PLAN:
+    if plan["schema"] in TIMED_PLANS:
         report["observer_timing_required"] = True
     return report
 
@@ -303,6 +312,8 @@ def main():
                                  help="compare queue depths with consumer observations on both sides")
             cmd.add_argument("--observer-timing", action="store_true",
                              help="require state call and sampling wait clocks on both sides of --sampled-early")
+            variant.add_argument("--hold-early", action="store_true",
+                                 help="compare immediate and midpoint service at depth 128 with observer clocks")
             variant.add_argument("--early", action="store_true", help="compare 256 and 128 event triggers on one build")
             variant.add_argument("--midpoint", action="store_true", help="compare fresh fill timing on one build")
             variant.add_argument("--cycles", action="store_true", help="measure consumer cycle sampling on one build")
@@ -323,7 +334,8 @@ def main():
         paths = {k: getattr(opt, k) for k in SIDES}
     if opt.action == "create":
         digest = create(root, paths, opt.pairs, {k: getattr(opt, "max_" + k) for k in METRICS},
-                        opt.midpoint, opt.cycles, opt.states, opt.early, opt.sampled_early, opt.observer_timing)
+                        opt.midpoint, opt.cycles, opt.states, opt.early, opt.sampled_early, opt.observer_timing,
+                        opt.hold_early)
         print(json.dumps(dict(plan_sha256=digest)))
         return 0
     digest = opt.plan_sha256

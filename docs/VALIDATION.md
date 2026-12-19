@@ -14558,6 +14558,51 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Timing the extra turn at depth 128 on 2026-12-20
+
+The [earlier sampled comparison](#remaining-limits-in-the-sampled-comparison) ended with 272 and 278 diagnostic events in slots 11 and 15. The last extra turns removed 186 and 128 events and left empty queues. Slot 11 entered the window with 184 events. Slot 15 entered empty and reached 128 during the window. After the extra turn the 257th surviving event arrived in 184.050 and 128.821 ms, before the respective stop-only deadlines.
+
+We tested [both triggers](ARCHITECTURE.md#timing-entry-backlog-and-fresh-fills-together) on one Windows host with the same x64 Release executable, without a driver. The [v8 plan](BENCHMARK_CORPUS.md#compare-when-to-use-the-extra-turn) registered 16 pairs in ABBA order. Both arms used a depth of 128, the same consumer and observer clocks and the same six limits. Only the earliest time for a local turn changed. Both readers accepted all 32 attempts and returned `exceeded` (exit code 2).
+
+### Which turns actually waited
+
+| Mixed workload | Immediate | Midpoint |
+| --- | ---: | ---: |
+| Idle windows | 145 | 147 |
+| Extra turns after a current claim | 44 | 40 |
+| Local turns from entry backlog | 2 | 2 |
+| Local turns from a new fill | 36 | 41 |
+| Local turns before the midpoint | 17 | 0 |
+
+Eleven of the 16 midpoint runs actually held work. Four windows held an eligible entry and 16 held a new fill. Across these 20 windows there were 22 shortened waits. Nineteen timed out, two saw a writer and one saw a file. Seventeen windows used the local turn and three used a notice instead. The two writer waits overlapped the shortened requests for 14 and 10 µs. No cumulative writer limit was reached inside a hold.
+
+### Six registered limits at depth 128
+
+Each count is the number of runs over the limit out of 16. A single run can exceed several limits. Times are in milliseconds.
+
+| Measurement | Limit | Immediate maximum | Midpoint maximum | Runs over, immediate / midpoint |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1,000 | 3,620.857 | 1,123.390 | 4 / 2 |
+| Page to image read | 2,000 | 4,530.857 | 2,636.012 | 2 / 1 |
+| Single writer wait | 250 | 3,230.304 | 715.225 | 3 / 4 |
+| Shutdown removals | 256 | 371 | 144 | 2 / 0 |
+| Cumulative writer wait | 250 | 3,296.942 | 1,310.241 | 5 / 6 |
+| Read to file close | 2,000 | 5,116.392 | 1,737.570 | 1 / 0 |
+
+Seven immediate runs and six midpoint runs exceeded at least one limit. Shutdown removals fell in ten pairs and rose in six. Cumulative writer waiting fell in eight pairs and rose in eight. The per-run P99 for read to file close rose in ten pairs. Four midpoint runs that exceeded the cumulative writer limit never held a turn. In the other two, slots 22 and 27, the limit was reached in the first window and the first hold came later.
+
+### Two shutdown overruns and the longest writer wait
+
+The immediate arm exceeded the shutdown limit in two different ways. Slot 5 emptied its queue during a local turn. It had 228 surviving events by the stop-only deadline and another 56 by wake. The 257th arrived 13.201 ms after the deadline. Slot 21 had 385 events at entry. A current writer claim used the turn and 371 events remained when it finished.
+
+In slot 24, page 914 accounted for 3,230.304 ms of writer waiting. The FIFO order, publication intervals and locked insertion depths agree on the last two arrivals before this wait. The result for page 913 raised the depth from 383 to 384. Its receipt raised it to 385 another 18 µs later. The writer started waiting 3.593 ms after the receipt.
+
+The consumer checked the 25 ms budget 6.635 ms into the batch. Another 26.829 ms elapsed before it requested the queue lock. Acquisition took 1 µs. The removal occurred 33.466 ms into the batch, 8.224 ms after the writer began waiting. It left 384 events, still at the writer threshold. The next budget check ended the batch at 33.483 ms. The timestamps locate the long interval before the lock request but do not explain its cause.
+
+The next removal came 3,221.729 ms after the first, in the next batch. Only then did the queue fall below 384. The writer resumed 0.351 ms later. The intervening stop-only request returned 2,982.624 ms past its deadline.
+
+Independent replay checked the raw digests, six limits, hold predicates, deadlines, writer crossings and diagnostic budgets. These intervals establish the order of events. They cannot establish the cause of a late wake or a durable performance improvement. The live policy stays at depth 256 with immediate service.
+
 ## Queue depth during late wakes on 2026-12-20
 
 One Windows host ran 16 alternating pairs with the same x64 Release executable on both sides and no driver. The [registered comparison](BENCHMARK_CORPUS.md#measure-state-queries-and-sampling-waits) sampled the consumer and timed the observer in both modes. The two fill notification depths were 256 and 128. The writer threshold stayed at 384. The earlier notification is a test setting. Both readers accepted all 32 attempts and returned `exceeded` (exit code 2).

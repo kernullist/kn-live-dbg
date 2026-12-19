@@ -1300,7 +1300,7 @@ $plan = ($registration | ConvertFrom-Json).plan_sha256
 Use `run`, `snapshot` and `evaluate` as before. The v4 plan fixes A to
 `pressure-cycles` and B to `pressure-state` with identical binary hashes.
 Only `create` takes `--states`. Select one of `--cycles`, `--states`,
-`--early`, `--sampled-early` and `--midpoint` per comparison. Keep the pinned readers with the plan.
+`--early`, `--sampled-early`, `--hold-early` and `--midpoint` per comparison. Keep the pinned readers with the plan.
 
 Both sides wait 5 ms after each observation. Only B adds a state
 query and, on current main, a dispatch counter read. In each observed
@@ -1481,6 +1481,34 @@ notification observed there. Check the state queries and adjacent counter
 readings within that phase. If the sampler itself was waiting, retain
 the gap as unobserved. [Three recorded examples](VALIDATION.md#three-writer-limits-during-late-wakes)
 show why the nearest state sample can fall on either side of the limit.
+
+### Compare when to use the extra turn
+
+To isolate timing at depth 128, use the same executable and the
+[six registered limits](#compare-fill-timing-on-one-build) on both sides.
+
+```powershell
+$dir = Join-Path $private 'idle-hold'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --hold-early --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+Continue with `run`, `snapshot`, `evaluate` and the backlog reader.
+Use `--hold-early` only at registration, on its own. The v8 plan
+requires the [observer clocks](#measure-state-queries-and-sampling-waits)
+in both modes. It alternates `pressure-early-state` and
+`pressure-held-state` in ABBA order. Look for
+`diagnostic_fill_depth` of 128 on both sides and
+`diagnostic_not_before_ms` of 0 and 100 in the comparison reports.
+
+Count an actual [hold](ARCHITECTURE.md#timing-entry-backlog-and-fresh-fills-together)
+when a notice wait targeting the midpoint enters before its deadline.
+Keep requests that expired at entry separate. Check whether the queue
+was already eligible on entry or crossed during the window. A notice
+can consume the turn and a late return can lose it. Retain every slot,
+including those with no hold, in the [paired results](VALIDATION.md#timing-the-extra-turn-at-depth-128-on-2026-12-20).
 
 ### Compare fill timing on one build
 

@@ -2390,15 +2390,20 @@ class Campaign(unittest.TestCase):
             expect_complete = len(waiting) == 2
             result = self.call(root, pin, saved, "--page", "1024", code=0 if expect_complete else 2)
             self.assertEqual("fill_not_before_ms" in result, plan["schema"] == "kn.paired_idle_plan.v2")
-            timed_plan = plan["schema"] == "kn.paired_idle_plan.v7"
+            held = plan["schema"] == "kn.paired_idle_plan.v8"
+            timed_plan = held or plan["schema"] == "kn.paired_idle_plan.v7"
             sampled_early = timed_plan or plan["schema"] == "kn.paired_idle_plan.v6"
             self.assertEqual("observer_timing_required" in result, timed_plan)
             if timed_plan:
                 self.assertIs(result["observer_timing_required"], True)
             early = sampled_early or plan["schema"] == "kn.paired_idle_plan.v5"
+            expected_depths = dict(baseline=128 if held else 256, candidate=128 if early else 256)
             self.assertEqual("diagnostic_fill_depth" in result, early)
             if early:
-                self.assertEqual(result["diagnostic_fill_depth"], dict(baseline=256, candidate=128))
+                self.assertEqual(result["diagnostic_fill_depth"], expected_depths)
+            self.assertEqual("diagnostic_not_before_ms" in result, held)
+            if held:
+                self.assertEqual(result["diagnostic_not_before_ms"], dict(baseline=0, candidate=100))
             states = sampled_early or plan["schema"] == "kn.paired_idle_plan.v4"
             cycles = states or plan["schema"] == "kn.paired_idle_plan.v3"
             self.assertEqual("consumer_sampling_ms" in result, cycles)
@@ -2668,7 +2673,7 @@ class Campaign(unittest.TestCase):
                     expected = [(i, w) for i, w in enumerate(trial["idle_windows"], 1) if w["queue_fill"]]
                     for (index, w), fill in zip(expected, item["fill_observations"], strict=True):
                         self.assertEqual(fill["window"], index)
-                        depth = 128 if early and item["side"] == "candidate" else 256
+                        depth = expected_depths[item["side"]]
                         self.assertEqual(fill["admission_number"], int(w["idle_entry_queue"]["pops"]) + depth)
                         i = fill["admission_number"] - 1
                         self.assertEqual(int(trial["diagnostic_admissions"]["depth_before"][i]), depth - 1)

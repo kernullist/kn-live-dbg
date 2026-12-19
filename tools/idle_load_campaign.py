@@ -104,8 +104,9 @@ def outcome_path(directory, slot):
     return directory / f"slot-{slot:02d}.kncampaign"
 
 
-def capture(path, exe, expected, *, midpoint=False, cycles=False, states=False, early=False, sampled_early=False):
-    check(sum((midpoint, cycles, states, early, sampled_early)) <= 1, "select one pressure variant")
+def capture(path, exe, expected, *, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
+            hold_early=False):
+    check(sum((midpoint, cycles, states, early, sampled_early, hold_early)) <= 1, "select one pressure variant")
     # The caller supplies a trusted, private executable. Never take a path
     # or command line from a receipt or a saved plan.
     try:
@@ -113,7 +114,8 @@ def capture(path, exe, expected, *, midpoint=False, cycles=False, states=False, 
         if binary(exe) != expected:
             return "binary_mismatch", None
         with path.open("xb") as target:
-            mode = ("pressure-early-state" if sampled_early else "pressure-early" if early else
+            mode = ("pressure-held-state" if hold_early else "pressure-early-state" if sampled_early else
+                    "pressure-early" if early else
                     "pressure-state" if states else "pressure-midpoint" if midpoint else
                     "pressure-cycles" if cycles else "pressure")
             command = [*COMMAND[:-1], mode]

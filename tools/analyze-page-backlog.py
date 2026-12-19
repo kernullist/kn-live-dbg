@@ -2479,7 +2479,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             trial = data["runs"][1]
             check(all("consumer_dispatch_profile" not in run for run in data["runs"] if run is not trial)
                   and ("consumer_dispatch_profile" not in trial or
-                       (data["mode"] in ("pressure-state", "pressure-early-state") and "diagnostic_admissions" in trial)),
+                       (data["mode"] in ("pressure-state", "pressure-early-state", "pressure-held-state") and
+                        "diagnostic_admissions" in trial)),
                   "dispatch sampling outside the owned state trial")
             rows, work, pressure, late = account(trial, limit)
             reports = (j["reporting"] for j in trial["jobs"] if j.get("family", PAGE) == PAGE)
@@ -2611,7 +2612,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         summary["late_queue"] = late_queue_summary([s["late_queue"] for s in observed])
         arms[side] = summary
     slots.sort(key=lambda s: s["slot"])
-    timing = {key: report[key] for key in ("diagnostic_fill_depth", "fill_not_before_ms",
+    timing = {key: report[key] for key in ("diagnostic_fill_depth", "fill_not_before_ms", "diagnostic_not_before_ms",
                                           "consumer_sampling_ms", "consumer_state_sampling_ms",
                                           "observer_timing_required")
               if key in report}

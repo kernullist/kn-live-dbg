@@ -11,6 +11,8 @@ import sys
 SCRIPT = Path(__file__).with_name("analyze-analysis-load.py")
 M = runpy.run_path(str(SCRIPT))
 Oracle = M["SCHED"]["Oracle"]
+EARLY_MODES = ("pressure-early", "pressure-early-state", "pressure-held-state")
+PRESSURE_MODES = ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state", *EARLY_MODES)
 
 
 def reject(oracle, operation, why):
@@ -188,7 +190,7 @@ def native_observer_timing(oracle, trial, summary):
 
 def native_cycles(oracle, data, report):
     t = data["runs"][1]
-    states = data["mode"] in ("pressure-state", "pressure-early-state")
+    states = data["mode"] in ("pressure-state", "pressure-early-state", "pressure-held-state")
     sampled = states or data["mode"] == "pressure-cycles"
     oracle.check(("consumer_cycle_observations" in report) == sampled, "only the sampled mode has cycle observations")
     if not sampled:
@@ -710,6 +712,30 @@ def wait_controls(oracle):
     end.update(decided_us="72000", entry_us="75000", deadline_us="201000", return_us="211000")
     oracle.check(run() == result, "same wait trace accepted after all malformed controls")
 
+    # An entry hold and the post-service wait can both have zero
+    # intervening claims. Separate them using the local turn boundary.
+    held = request("notice", "timeout", 0, 701, 801, 801, 1000, 1000, 101000, 101000)
+    tail = request("end", "timeout", 0, 821, 901, 901, 121000, 121000, 201000, 201000)
+    window = dict(first, checks=[], entry_backlog=True, queue_fill=None, backlog_turn_ms="801",
+                  wait_requests=[held, tail])
+    counters = dict(report, for_due="0", for_notice="1", notices="0", expired_at_entry="0",
+                    blocked_us=hist(2, 131071, 131071, 100000), return_lag_us=hist(2, 0, 0, 0))
+    held_trial = dict(diagnostic_not_before_ms="100", idle_windows=[window],
+                      idle_report=dict(blocking_waits=counters, page_pressure=dict(signals="0")),
+                      analysis_turns=[{}, dict(end_us="120000", selection_ms=["820"])])
+    held_polls = [(0, 1), (102000, 102001), (220000, 220001)]
+
+    def delayed():
+        return M["wait_breakdown"](oracle, held_trial, "pressure", held_polls)
+
+    oracle.check(delayed()["post_turn_blocked_us"]["sum_us"] == 80000, "entry hold precedes the only turn")
+    mutations(oracle, delayed, [(window, "entry_backlog", False), (window, "backlog_turn_ms", "800"),
+                                (window, "queue_fill", dict(seen_us="999")), (held, "wake", "fill"),
+                                (held_trial, "diagnostic_not_before_ms", "99")])
+    window.update(entry_backlog=False, queue_fill=dict(seen_us="999"))
+    oracle.check(delayed()["post_turn_blocked_us"]["sum_us"] == 80000, "fresh fill and entry use the same deadline")
+    mutations(oracle, delayed, [(window["queue_fill"], "seen_us", "1001")])
+
     # A writer can also be reported when scheduler time is already past
     # the due tick by the time the waiter reacquires the lock.
     trial["idle_report"]["page_pressure"] = dict(signals="1")
@@ -730,6 +756,13 @@ def wait_controls(oracle):
     oracle.check(interrupt()["writer_interrupts"] == 1, "file and writer can preempt a held fill")
     mutations(oracle, interrupt, [(first, "queue_fill", None), (first["queue_fill"], "seen_us", "1001"),
                                   (notice, "wake", "fill"), (trial, "fill_not_before_ms", "99")])
+    del trial["fill_not_before_ms"]
+    trial["diagnostic_not_before_ms"] = "100"
+    first.update(queue_fill=None, entry_backlog=True)
+    oracle.check(interrupt()["writer_interrupts"] == 1, "file and writer can preempt a held entry")
+    del first["entry_backlog"], trial["diagnostic_not_before_ms"]
+    trial["fill_not_before_ms"] = "100"
+    first["queue_fill"] = dict(seen_us="1000")
     notice.update(until_ms="800", deadline_us="100000")
     reject(oracle, interrupt, "shorter wait even with matching steady clock")
     del trial["fill_not_before_ms"], first["queue_fill"], first["backlog_turn_ms"]
@@ -1212,6 +1245,14 @@ def retry_controls(oracle):
     entry["depth"] = "128"
     oracle.check(verify()["retry_pops"] == 1, "early entry is inclusive at 128")
     mutations(oracle, verify, [(entry, "depth", "127"), (w, "entry_backlog", False)])
+    t["diagnostic_not_before_ms"] = "100"
+    w.update(window_tick_ms="30", backlog_turn_ms="130", wait_requests=[dict(reason="notice", until_ms="130")])
+    oracle.check(verify()["retry_pops"] == 1, "entry hold permits the midpoint")
+    mutations(oracle, verify, [(w, "backlog_turn_ms", "129"), (w["wait_requests"][0], "until_ms", "230"),
+                               (w["wait_requests"][0], "until_ms", "129")])
+    del t["diagnostic_not_before_ms"]
+    reject(oracle, verify, "entry hold needs a registered policy")
+    w.update(backlog_turn_ms="31", wait_requests=[])
     del t["diagnostic_fill_depth"]
     reject(oracle, verify, "default entry must wait at 128")
     entry["depth"] = "256"
@@ -1433,9 +1474,8 @@ def native_retry(oracle, data, timing):
     if ledger["schema"] == "kn.analysis_idle.v4":
         ordinary = []
         for w in windows:
-            threshold = 128 if data["mode"] in ("pressure-early", "pressure-early-state") else 256
-            expected = data["mode"] in ("pressure", "pressure-cycles", "pressure-state", "pressure-midpoint",
-                                        "pressure-early", "pressure-early-state") and int(w["idle_entry_queue"]["depth"]) >= threshold
+            threshold = 128 if data["mode"] in EARLY_MODES else 256
+            expected = data["mode"] in PRESSURE_MODES and int(w["idle_entry_queue"]["depth"]) >= threshold
             oracle.check(w["entry_backlog"] is expected, "locked depth and workload enable entry retry")
             if expected:
                 index = int(w["after_turn"])
@@ -1488,7 +1528,7 @@ def native_shutdown(oracle, data, report):
 def native_admissions(oracle, data, report):
     t = data["runs"][1]
     waits, turns = t["idle_windows"], t["analysis_turns"]
-    if data["schema"] == "kn.idle_load_test.v11" and data["mode"] in ("pressure", "pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state", "pressure-early-state"):
+    if data["schema"] == "kn.idle_load_test.v11" and data["mode"] in PRESSURE_MODES:
         origin = report["shutdown_origin"]
         oracle.check(sum(origin["shutdown_origin_totals"].values()) == report["shutdown_pops"],
                      "all diagnostic events left for cleanup")
@@ -1530,7 +1570,7 @@ def native_admissions(oracle, data, report):
             reject(oracle, lambda: M["analyze"](data), "clock on an unrelated trial")
             del control["diagnostic_admissions"]
             del t["diagnostic_admissions"]
-            if data["mode"] in ("pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state", "pressure-early-state"):
+            if data["mode"] != "pressure":
                 reject(oracle, lambda: M["analyze"](data), "pressure variant requires measured admissions")
             else:
                 older = M["analyze"](data)["shutdown_origin"]
@@ -1553,9 +1593,10 @@ def native(oracle, path):
                  report["schema"] == data["schema"].replace("_test.", "_analysis."), "exact replay through the file reader")
     ledger, waits, turns = t["idle_report"], t["idle_windows"], t["analysis_turns"]
     timing = report["idle_timing"]
-    early = data["mode"] in ("pressure-early", "pressure-early-state")
+    held = data["mode"] == "pressure-held-state"
+    early = data["mode"] in EARLY_MODES
     oracle.check(("diagnostic_fill_depth" in report) == early, "report marks only the early fixture")
-    if data["mode"] == "pressure-early-state":
+    if held or data["mode"] == "pressure-early-state":
         profile = t.pop("consumer_dispatch_profile")
         reject(oracle, lambda: M["analyze"](data), "missing sampled early counter profile")
         t["consumer_dispatch_profile"] = profile
@@ -1574,6 +1615,34 @@ def native(oracle, path):
         data["runs"][0]["diagnostic_fill_depth"] = marker
         reject(oracle, lambda: M["analyze"](data), "early trigger in the control trial")
         del data["runs"][0]["diagnostic_fill_depth"]
+    oracle.check(("diagnostic_not_before_ms" in report) == held, "report marks only the backlog and fill hold")
+    if held:
+        oracle.check(report["diagnostic_not_before_ms"] == 100, "both triggers share the midpoint")
+        mutations(oracle, lambda: M["analyze"](data), [
+            (data, "mode", "pressure-early-state"), (t, "diagnostic_not_before_ms", 100),
+            (t, "diagnostic_not_before_ms", "99"), (t["consumer_state_profile"], "schema", "kn.consumer_states.v1")])
+        marker = t.pop("diagnostic_not_before_ms")
+        reject(oracle, lambda: M["analyze"](data), "missing hold marker")
+        t["diagnostic_not_before_ms"] = marker
+        for target, field in ((data["runs"][0], "diagnostic_not_before_ms"), (t, "fill_not_before_ms")):
+            target[field] = marker
+            reject(oracle, lambda: M["analyze"](data), "misplaced or ambiguous hold marker")
+            del target[field]
+        for w in waits:
+            start = int(w["window_tick_ms"])
+            if w["backlog_turn_ms"] is not None:
+                oracle.check(int(w["backlog_turn_ms"]) >= start + 100, "no early entry or crossing turn")
+                mutations(oracle, lambda: M["analyze"](data), [(w, "backlog_turn_ms", str(start + 99))])
+            for r in w["wait_requests"]:
+                if r["reason"] != "notice" or int(r["until_ms"]) == start + 200:
+                    continue
+                oracle.check(int(r["until_ms"]) == start + 100 and r["wake"] != "fill" and
+                             (w["entry_backlog"] or int(w["queue_fill"]["seen_us"]) <= int(r["decided_us"])),
+                             "a registered hold follows an eligible trigger")
+                saved = dict(r)
+                r.update(until_ms=str(start + 99), deadline_us=str(int(r["deadline_us"]) - 1000))
+                reject(oracle, lambda: M["analyze"](data), "shifted entry or fill hold")
+                r.update(saved)
     midpoint = data["mode"] == "pressure-midpoint"
     oracle.check(report["mode"] == data["mode"] and ("fill_not_before_ms" in report) == midpoint,
                  "report retains the selected fill policy")
@@ -1652,7 +1721,7 @@ def native(oracle, path):
                      summary["with_switch"] + summary["without_switch"] + summary["unavailable"] and
                      [row["pop_number"] for row in summary["samples"]] ==
                      ([] if int(profile["enable_win32"]) else pops), "exact nonempty extra-drain population")
-        if data["mode"] in ("pressure-cycles", "pressure-state", "pressure-early-state"):
+        if data["mode"] in ("pressure-cycles", "pressure-state", "pressure-early-state", "pressure-held-state"):
             oracle.check([r["pop_number"] for r in report["consumer_cycle_observations"]["last_records"]] == pops,
                          "all terminal records have a cycle window")
         mutations(oracle, lambda: M["analyze"](data), [(profile, "disable_win32", "234")])
@@ -1704,12 +1773,12 @@ def native(oracle, path):
             end = int(record["resumed_us"])
             overlaps.append(sum(max(0, min(end, int(row["return_us"])) - max(start, int(row["entry_us"])))
                                 for window in waits for row in window["wait_requests"]))
-        oracle.check(wake["signals"] == (len(episodes) if data["mode"] in ("pressure", "pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state", "pressure-early-state") else 0) and
+        oracle.check(wake["signals"] == (len(episodes) if data["mode"] in PRESSURE_MODES else 0) and
                      wake["wait_in_condition_us"] == M["dist"](overlaps) and
                      wake["writer_wait_us"] == report["writer_wait"], "all actual waits and condition overlaps")
         mutations(oracle, lambda: M["analyze"](data), [
             (ledger["page_pressure"], "signals", "1025"), (ledger["page_pressure"], "page_only_turns", "1025")])
-        if data["mode"] in ("pressure", "pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state", "pressure-early-state"):
+        if data["mode"] in PRESSURE_MODES:
             missing = ledger.pop("page_pressure")
             reject(oracle, lambda: M["analyze"](data), "missing pressure ledger")
             ledger["page_pressure"] = missing

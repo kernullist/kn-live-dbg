@@ -8431,7 +8431,7 @@ without supplying an interior state or a counter delta.
 
 #### Time inside a state observation
 
-The mixed `pressure-state` and `pressure-early-state` trials write
+The mixed `pressure-state`, `pressure-early-state` and `pressure-held-state` trials write
 `kn.consumer_states.v2`. The [sampled comparison with timing](BENCHMARK_CORPUS.md#measure-state-queries-and-sampling-waits)
 requires this profile in both arms. Every state observation still
 uses the original outer brackets for inclusion in an interval.
@@ -9110,7 +9110,7 @@ and producer interval before attributing the turn.
 The [one-build comparison](BENCHMARK_CORPUS.md#compare-two-queue-depths-on-one-build)
 changes the consumer trigger in the mixed `pressure-early` trial.
 The [sampled variant](BENCHMARK_CORPUS.md#compare-queue-depths-with-state-samples)
-uses the same trigger in `pressure-early-state`.
+uses the same trigger in `pressure-early-state` and `pressure-held-state`.
 The fixture sets it to 128 before it starts the producers. The same
 threshold governs the retry at entry, registration below the threshold
 and the producer's first crossing since the last pop. A batch can cross
@@ -9156,6 +9156,31 @@ the string `100`. A shortened `notice` wait needs a matching crossing
 observed by the decision time. Its first post can only be a file
 or a writer. Replay checks both clocks and rejects an early local
 fill turn. A turn started by a notice can precede the midpoint.
+
+#### Timing entry backlog and fresh fills together
+
+The [two-trigger experiment](BENCHMARK_CORPUS.md#compare-when-to-use-the-extra-turn)
+keeps the notification threshold at 128 in both modes. In
+`pressure-held-state` the consumer can reserve its single idle turn
+until 100 ms after the start of a 200 ms window. The reservation
+applies to a queue already eligible at entry and to a fresh crossing
+observed during the window. Both use the same absolute midpoint.
+A late observation never extends the window.
+
+Only a local diagnostic retry waits for that tick. The worker keeps
+the original stop, file and writer predicates. A current notice
+can use the turn earlier. A stale claim leaves the original midpoint
+in place. While holding work, the worker does not arm another fill
+wake. The turn keeps the original window deadline and the diagnostic
+budget stays at most 25 ms.
+
+The mixed receipt records `diagnostic_not_before_ms` as the string
+`100`. This mode requires state and dispatch observations and the
+observer’s query and sleep clocks. A short notice wait must follow
+an eligible entry or an observed fill. There may be no claims
+before or after local service. Replay uses the turn boundary to
+separate the two waits even when their claim counts match. Once
+the turn is spent, only stop can interrupt the remaining wait.
 
 ### Image preparation and delivery
 

@@ -2463,6 +2463,17 @@ Look for `observer_timing_us` in `consumer_cycle_observations.state_queries`.
 A [v7 comparison](BENCHMARK_CORPUS.md#measure-state-queries-and-sampling-waits)
 requires those clocks on both sides.
 
+Use `--self-test idle-load pressure-held-state` to reserve the extra
+diagnostic turn until the midpoint for either eligible entry backlog
+or a fresh fill. The [v8 comparison](BENCHMARK_CORPUS.md#compare-when-to-use-the-extra-turn)
+pairs it with `pressure-early-state` at the same depth of 128.
+Both modes collect the observer clocks. The live worker keeps its
+256-event trigger and immediate service.
+
+```powershell
+python tools/analyze-analysis-load.py --exe .\x64\Release\KnLiveDbg.exe --mode pressure-held-state --writer-waits
+```
+
 Use [page backlog replay](BENCHMARK_CORPUS.md#explain-a-page-backlog)
 to see which earlier jobs occupied the writer before dispatch. For an
 observed slot, inspect the extra turns and stop-only waits in

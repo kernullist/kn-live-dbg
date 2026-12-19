@@ -4030,7 +4030,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!list.empty()) { list += L","; } list += row; };
     const auto require = [](bool ok, const char* stage)
     { if (!ok) { throw std::runtime_error(stage); } };
-    const bool sampledEarly = imageMode == L"pressure-early-state";
+    const bool held = imageMode == L"pressure-held-state";
+    const bool sampledEarly = held || imageMode == L"pressure-early-state";
     const bool early = sampledEarly || imageMode == L"pressure-early";
     const bool midpoint = imageMode == L"pressure-midpoint";
     const bool states = sampledEarly || imageMode == L"pressure-state";
@@ -4452,6 +4453,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         return true;
                     }, &interval.Trace, retry, pressure && beforeIdle.Depth < run.DiagnosticFillDepth ?
                         std::optional<uint64_t>(beforeIdle.Pops) : std::nullopt,
+                        held ? KmonAnalysisIdle::FillTiming::BacklogAndFillMidpoint :
                         midpoint ? KmonAnalysisIdle::FillTiming::Midpoint : KmonAnalysisIdle::FillTiming::Immediate);
                     interval.ReturnMs = GetTickCount64();
                     interval.ReturnUs = ObservationPublicationNowUs();
@@ -4587,6 +4589,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     for (const auto& interval : waits) { append(windows, interval.Json(point(interval.Entry))); }
                     if (early) { studyJson += L",\"diagnostic_fill_depth\":" + number(run.DiagnosticFillDepth); }
                     if (midpoint) { studyJson += L",\"fill_not_before_ms\":\"100\""; }
+                    if (held) { studyJson += L",\"diagnostic_not_before_ms\":\"100\""; }
                     studyJson += L",\"wait_handoff_schema\":\"kn.wait_handoff.v1\",\"idle_windows\":[" + windows + L"]";
                 }
             }

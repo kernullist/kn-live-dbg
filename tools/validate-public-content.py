@@ -118,6 +118,10 @@ BENCHMARK_RECORD_SCHEMAS = frozenset(ETL_COMPARISON_SCHEMAS) | frozenset(
 BENCHMARK_RECORD_START = re.compile(
     r'(?m)^[ \t]*\{\s*"schema"\s*:\s*"(?:' +
     "|".join(re.escape(schema) for schema in sorted(BENCHMARK_RECORD_SCHEMAS)) + r')"\s*(?:[,}]|$)')
+PAIRED_IDLE_PLAN_SCHEMAS = tuple(f"kn.paired_idle_plan.v{i}" for i in range(1, 9))
+PAIRED_IDLE_PLAN_MEMBER = re.compile(
+    r'[{,]\s*("schema")\s*:\s*"(?:' +
+    "|".join(map(re.escape, PAIRED_IDLE_PLAN_SCHEMAS)) + r')"\s*(?:[,}]|$)')
 RULES = {
     "private-key": re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"),
     "provider-token": re.compile(
@@ -1767,6 +1771,7 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"earlier_first_reads"', '"wait_to_return_us"', '"maximum_extra_turns_per_window"',
                     '"idle_report"', '"idle_windows"', '"idle_timing"',
                     '"diagnostic_fill_depth"', '"fill_not_before_ms"', '"fill_idle"', '"fill_windows"', '"fill_turns"', '"fill_wakes"', '"queue_fill"',
+                    '"diagnostic_not_before_ms"',
                     '"queue_refill"', '"fill_pops"', '"insert_to_post_us"', '"post_to_seen_us"',
                     '"post_to_poll_us"', '"woke_wait"',
                     '"backlog_policy"', '"entry_backlog"', '"entry_backlog_idle"',
@@ -2252,6 +2257,7 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("earlier_first_reads",), ("wait_to_return_us",), ("maximum_extra_turns_per_window",),
     ("idle_report",), ("idle_windows",), ("idle_timing",),
     ("diagnostic_fill_depth",), ("fill_not_before_ms",), ("fill_idle",), ("fill_windows",), ("fill_turns",), ("fill_wakes",), ("queue_fill",), ("queue_refill",),
+    ("diagnostic_not_before_ms",),
     ("fill_pops",), ("insert_to_post_us",), ("post_to_seen_us",), ("post_to_poll_us",), ("woke_wait",),
     ("backlog_policy",), ("entry_backlog",), ("entry_backlog_idle",),
     ("entry_without_budget",), ("ordinary_drain_exit",), ("ordinary_pops",),
@@ -2619,7 +2625,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
         for encoding, lane, bom in (("utf-16-le", 1, b"\xff\xfe"), ("utf-16-be", 0, b"\xfe\xff")):
             prefix = data[lane:128:2]
             if (len(prefix) >= 8 and prefix.count(0) * 4 >= len(prefix) * 3 and
-                    any(tag.encode(encoding) in data for tag in (*CLR_WINDOW_TAGS, "kn.etl_clr_windows.v",
+                    any(tag.encode(encoding) in data for tag in (*CLR_WINDOW_TAGS, "kn.etl_clr_windows.v", "kn.paired_idle_plan.",
                                                                   EVENT_XML_NAMESPACE, *CRASH_SCHEMAS, *PENDING_TRACE_MARKERS, "kn.etl_profile.v", "kn.etl_switches.v",
                                                                   "kn.wait_", "ey", "ew", "Files Processed:", *IO_TIMING_MARKERS, *STORE_REPORT_MARKERS, *STORE_RETENTION_MARKERS, *DISCLOSURE_MARKERS, *ETL_COMPARISON_MARKERS, *ETL_ROW_MARKERS, *DUMP_EVIDENCE_MARKERS, *WAIT_PLAN_MARKERS, *RETAINED_MARKERS, '"target_created"', '"begin_qpc"',
                                                                  "KNDBG_GAME_MANIFEST", "game_reported_registry_slot_v1", "v8-version,", "code-creation,", "tick,0x", "code-move,", "code-delete,", "code-source-info,", "code-disassemble,", "Provider", "Data", "ReportId", "AttachedFiles", "StorePath", "param1", "param2", "param3", '"system_time_utc"', '"requested_record_id"', '"virtual"', '"captured_sha256"', '"type_guid"',
@@ -2765,8 +2771,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                     "kn.idle_load_test.v8", "kn.idle_load_analysis.v8", "kn.idle_load_plan.v5",
                     "kn.idle_load_evaluation.v5", "kn.idle_load_test.v9", "kn.idle_load_analysis.v9",
                     "kn.page_backlog.v1",
-                    "kn.paired_idle_plan.v1", "kn.paired_idle_plan.v2", "kn.paired_idle_plan.v3", "kn.paired_idle_plan.v4", "kn.paired_idle_plan.v5",
-                    "kn.paired_idle_plan.v6", "kn.paired_idle_plan.v7", "kn.consumer_states.v2",
+                    *PAIRED_IDLE_PLAN_SCHEMAS, "kn.consumer_states.v2",
                     "kn.paired_idle_evaluation.v1", "kn.consumer_states.v1",
                     "kn.consumer_dispatch.v1",
                     "kn.writer_intervals.v1",
@@ -2794,6 +2799,11 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
             except (ValueError, RecursionError):
                 pass
         # Reports can be logged with a preamble, reordered by a JSON exporter or cut during a write.
+        if ((not binary or view is not data) and "kn.paired_idle_plan." in text and
+                not any(f["rule"] == "private-evidence-bundle" for f in findings)):
+            marker = PAIRED_IDLE_PLAN_MEMBER.search(text)
+            if marker:
+                add("private-evidence-bundle", text.count("\n", 0, marker.start(1)) + 1)
         if ((not binary or view is not data) and ("kn.io_lifetime" in text or "kn.io_thread_wait" in text or "kn.pending_io_trace" in text or any(tag in text for tag in CRASH_SCHEMAS) or "kn.etl_profile" in text or "kn.etl_switches" in text or any(tag in text for tag in TRACE_QUERY_SCHEMAS)) and
                 not any(f["rule"] == "private-evidence-bundle" for f in findings)):
             marker = re.search(r'(?m)^[ \t]*\{\s*"schema"\s*:\s*"kn\.(?:io_lifetime(?:_assessment|_timing|_port(?:_assessment)?|_wait_all(?:_assessment|_timing)?)?\.v1|io_thread_wait(?:(?:s|_capture)(?:_receipt)?|_witness|_all_(?:capture|study))\.v1|pending_io_(?:trace\.v[123456789]|callers\.v[123]|launch\.v1|graph(?:_check)?\.v[123])|crash_diagnosis\.v[123]|(?:whea|reboot)_event_comparison\.v1|v8_profile_query\.v1|etl_profile\.v[123456789]|etl_switches\.v[123]|etl_disk_io\.v1|etl_hard_faults\.v[123]|etl_activity_markers\.v1|etl_activity_comparison(?:_receipt)?\.v[12]|traceprocessor_activity_(?:rows|markers)\.v1|etl_activity_waits(?:_receipt)?\.v[12345678]|etl_(?:operation|fault_file)_records\.v1|traceprocessor_(?:interrupt_window|disk_requests|file_operations)\.v1|owned_etl_handoff\.v[1234]|etl_handoff_markers\.v1|etl_handoff_(?:plan|study)(?:_receipt)?\.v[1234]|etl_handoff_study(?:_receipt)?\.v[56]|etl_handoff_capture(?:_receipt)?\.v1|execution_trace_query\.v2|etl_page_replay\.v[12]|etl_capture_statement\.v1|etl_rotation_(?:set|inventory)\.v1)"\s*(?:[,}]|$)', text)

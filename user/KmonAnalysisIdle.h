@@ -20,9 +20,9 @@ public:
         uint64_t ClaimedMs = 0;
         unsigned HeldFileHints = 0;
     };
-    // The owned pressure comparison can reserve a fresh fill until mid-window.
-    // The live worker and ordinary tests still serve it immediately.
-    enum class FillTiming { Immediate, Midpoint };
+    // Only owned comparisons reserve the idle turn. The live worker
+    // serves entry backlog and new crossings immediately.
+    enum class FillTiming { Immediate, Midpoint, BacklogAndFillMidpoint };
     enum class Action { Stop, Finish, Offer, WaitForDue, WaitForNotice, WaitForEnd };
 
     static Action Decide(uint64_t now, uint64_t end, uint64_t due, bool enabled, unsigned pending, bool stop)
@@ -275,7 +275,8 @@ public:
     {
         const auto start = GetTickCount64();
         const auto end = start + delay;
-        const auto fillDue = timing == FillTiming::Midpoint ? start + delay / 2 : start;
+        const auto localDue = timing == FillTiming::Immediate ? start : start + delay / 2;
+        const bool holdEntry = backlog && timing == FillTiming::BacklogAndFillMidpoint;
         auto waitingSince = start;
         uint64_t waiting = 0;
         std::unique_lock<std::mutex> lock(Mutex);
@@ -354,8 +355,8 @@ public:
             // Unfinished work at entry or a fresh threshold crossing.
             // Prefer writer claims and any file due within this window.
             // Reuse only an otherwise idle turn, without consuming a hint.
-            const bool holdFill = filled && now < fillDue && action == Action::WaitForNotice;
-            if ((backlog || filled) && !holdFill && action == Action::WaitForNotice)
+            const bool holdLocal = (filled || holdEntry) && now < localDue && action == Action::WaitForNotice;
+            if ((backlog || filled) && !holdLocal && action == Action::WaitForNotice)
             {
                 ++(filled ? s.FillTurns : s.BacklogTurns);
                 if (trace) { trace->BacklogTurn = true; trace->BacklogMs = now; }
@@ -367,9 +368,9 @@ public:
             // All waits share the original end. Recheck after an early
             // wake or a spurious notification. Failed ordinary turns and
             // completed extra turns can only be interrupted by stop.
-            // While holding a fill, keep file and writer notices armed. The
+            // While holding local work, keep file and writer notices armed. The
             // observed crossing is not a new post and must not wake us again.
-            const auto until = action == Action::WaitForDue ? due : holdFill ? fillDue : end;
+            const auto until = action == Action::WaitForDue ? due : holdLocal ? localDue : end;
             WaitSample sample{action, decidedUs, now, until, s.Claims - priorClaims};
             // An absolute steady deadline also covers a deschedule between
             // the entry sample and the condition variable implementation.
