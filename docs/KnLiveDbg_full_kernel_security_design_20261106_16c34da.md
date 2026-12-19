@@ -870,6 +870,8 @@ P06·P07의 이미지 로드 보관 경로는 원본 JSONL에서 선택한 행, 
 
 [페이지 작성자 대기 한도](ARCHITECTURE.md#when-a-writer-wait-exceeds-its-limit)는 페이지별 대기 시간과 한 실행에서 대기한 시간의 합에 각각 적용한다. 첫 대기 관측부터 큐의 빈자리를 확인하고 복귀할 때까지 측정하며 페이지 사이의 처리 시간은 합산에서 뺀다. 한도에 도달한 뒤 실제로 시간이 더 지난 첫 구간과 이후 초과분을 따로 기록한다. [대기 구간 재생](BENCHMARK_CORPUS.md#locate-a-writer-wait-limit)에서 소비자 활동으로 분류되지 않은 시간도 확인 종료, 처리 회차 진입, 작업 선택 등 관측된 경계로 나눈다. 두 한도의 초과 시간은 일부가 겹칠 수 있다.
 
+[페이지 저장 지연 분석](ARCHITECTURE.md#earlier-flushes-and-late-pages)은 읽기 시작부터 파일 닫기까지 등록 한도를 넘긴 페이지를 대상으로 한다. 큐에 들어온 시점부터 인출까지의 대기와 그중 기한을 넘긴 구간을 나눠 본다. 각 작업과 겹친 페이지 수를 세고 선행 플러시별로 한 페이지 이상 기다린 경과 시간과 페이지별 대기 합계를 구분한다. [반복 비교 결과](VALIDATION.md#earlier-flushes-across-late-pages-on-2026-12-20)는 플러시 정책을 바꿨을 때의 개선 폭을 보장하지 않는다.
+
 [관측 부하 비교](BENCHMARK_CORPUS.md#compare-consumer-sampling-at-depth-128)에서는 같은 실행 파일에서 진단 큐 기준을 128건으로 고정하고 두 조건 모두 즉시 처리한다. 한쪽에서만 5ms 주기로 소비자의 사이클과 스레드 상태, 문맥 전환을 기록한다. 관측을 끈 쪽의 표본은 미측정으로 남긴다. [등록한 한도와 실행 순서별 차이](VALIDATION.md#consumer-sampling-at-depth-128-on-2026-12-20)를 함께 확인하고 한쪽의 상태 표본으로 다른 실행의 지연 원인을 추정하지 않는다.
 
 [첫 인출 전 한도 초과 구간](ARCHITECTURE.md#writer-limits-before-the-first-removal)은 페이지별 한도와 누적 한도를 따로 적용한다. 누적 한도에는 앞선 작성자 대기의 복귀까지 걸린 시간 전부를 반영한다. 각 대기의 초과분을 첫 인출 전, 마지막 기준 하향 통과까지, 작성자 복귀까지로 나눈다. [재생 결과](BENCHMARK_CORPUS.md#inspect-overruns-before-the-first-removal)에서 통지와 기상 시각을 대기 시작에 맞춰 본다. 대기 전에 큐 채움 통지가 발생한 경우와 해당 작성자 통지로 시작한 구간을 구분한다. 소비자 상태와 문맥 전환은 같은 실행에서 해당 초과 구간 안에 들어온 표본만 사용한다.

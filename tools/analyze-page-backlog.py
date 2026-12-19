@@ -212,9 +212,8 @@ def account(trial, limit):
     return rows, work, pressure_parts(work["pressure"], observed), late_queue(late_waits, service, rows)
 
 
-def flush_exposure(pages, costs, selected=None):
-    """Charge one flush once, then count how long each queued page overlapped it."""
-    windows = [(u(p["queued_us"]), u(p["dispatched_us"])) for p in pages]
+def flush_charges(pages, windows):
+    """Intersect serial flushes with queue intervals ending at page dispatch."""
     check(bool(pages) and all(a <= b for a, b in windows), "invalid queue spans")
     # Exclude empty intervals from the depth and handle simultaneous ticks.
     starts = sorted(a for a, b in windows if a < b)
@@ -222,21 +221,30 @@ def flush_exposure(pages, costs, selected=None):
     inserted = [0]
     for tick in starts:
         inserted.append(inserted[-1] + tick)
-    records = []
     prior = 0
     for page, job in enumerate(pages, 1):
         a, b = u(job["flush_start_us"]), u(job["flush_end_us"])
-        check(prior <= windows[page - 1][1] <= a <= b, "nonserial flush")
+        check(prior <= u(job["dispatched_us"]) <= a <= b, "nonserial flush")
         prior = b
-        full = partial = exposure = 0
+        full = partial = exposure = elapsed = 0
         if a < b:
             # No other page can begin dispatch inside a writer flush.
             left, right = bisect_right(starts, a), bisect_left(starts, b)
             full = left - bisect_right(stops, a)
             partial = right - left
             exposure = full * (b - a) + partial * b - (inserted[right] - inserted[left])
-        records.append(dict(writer_page=page, duration_us=b - a, waiting_through_flush=full,
-                            joined_during_flush=partial, queued_page_us=exposure))
+            # Once a page joins, the union extends to the end of this flush.
+            if full or partial:
+                elapsed = b - (a if full else starts[left])
+        yield page, b - a, full, partial, exposure, elapsed
+
+
+def flush_exposure(pages, costs, selected=None):
+    """Charge one flush once, then count how long each queued page overlapped it."""
+    windows = [(u(p["queued_us"]), u(p["dispatched_us"])) for p in pages]
+    records = [dict(writer_page=page, duration_us=duration, waiting_through_flush=full,
+                    joined_during_flush=partial, queued_page_us=exposure)
+               for page, duration, full, partial, exposure, _ in flush_charges(pages, windows)]
     work = sum(r["duration_us"] for r in records)
     exposure = sum(r["queued_page_us"] for r in records)
     check(len(costs) == len(pages) and work == sum(r["page_file_us"]["flush"] for r in costs) and
@@ -245,6 +253,72 @@ def flush_exposure(pages, costs, selected=None):
                 longest_flush=max(records, key=lambda r: r["duration_us"]),
                 largest_flush_exposure=max(records, key=lambda r: r["queued_page_us"]),
                 selected_flush=records[selected - 1] if selected is not None else None)
+
+
+def prior_flush_summary(records):
+    def top(key):
+        return sorted(records, key=lambda r: (-r[key], r["slot"], r["writer_page"]))[:2]
+
+    return dict(prior_flush_count=len(records), flush_union_us=sum(r["flush_union_us"] for r in records),
+                longest_prior_flushes=top("duration_us"), largest_prior_waits=top("queued_page_us"))
+
+
+def late_page_work(pages, rows, late, slot, selected=None):
+    """Keep the same late pages for both their full and their past-deadline queues."""
+    cohort = [(p, r) for p, r in zip(pages, rows, strict=True) if r["page_overrun"] is not None]
+    result = {}
+    for name, past in (("full_late_wait", False), ("overdue_wait", True)):
+        phases, windows = [], []
+        focus = None
+        for job, row in cohort:
+            start, end = u(job["queued_us"]), u(job["dispatched_us"])
+            over = row["page_overrun"]
+            if past:
+                start = min(end, max(start, u(job["close_end_us"]) - over["excess_us"]))
+            windows.append((start, end))
+            phases.append(over["waiting_us"] if past else row["page_queue_parts_us"])
+            if selected == row["writer_page"]:
+                focus = (start, end, phases[-1]["flush"])
+        counts = {k: sum(p[k] > 0 for p in phases) for k in QUEUE}
+        charged = {k: sum(p[k] for p in phases) for k in QUEUE}
+        records = [dict(slot=slot, writer_page=i, duration_us=d, waiting_pages=full + joined,
+                        flush_union_us=elapsed, queued_page_us=cost)
+                   for i, d, full, joined, cost, elapsed in flush_charges(pages, windows) if cost]
+        view = dict(phase_page_counts=counts, phase_page_wait_us=charged,
+                    prior_flushes=records, **prior_flush_summary(records))
+        check(sum(r["queued_page_us"] for r in records) == charged["flush"] and
+              sum(charged.values()) == sum(b - a for a, b in windows), "late page exposure mismatch")
+        if past:
+            check(view["flush_union_us"] == late["late_queue_totals"]["flush_us"],
+                  "prior flushes do not cover the overdue queue")
+        if selected is not None:
+            view["selected_prior_flushes"] = None
+            if focus is not None:
+                start, end, expected = focus
+                overlaps = []
+                for i, job in enumerate(pages[:selected - 1], 1):
+                    amount = min(end, u(job["flush_end_us"])) - max(start, u(job["flush_start_us"]))
+                    if amount > 0:
+                        overlaps.append(dict(writer_page=i, flush_overlap_us=amount))
+                check(sum(r["flush_overlap_us"] for r in overlaps) == expected,
+                      "selected prior flushes differ from page wait")
+                view["selected_prior_flushes"] = overlaps
+        result[name] = view
+    return result
+
+
+def late_work_summary(observed):
+    if not observed:
+        return None
+    result = {}
+    for name in ("full_late_wait", "overdue_wait"):
+        views = [run["late_page_work"][name] for run in observed]
+        totals = {field: {k: sum(v[field][k] for v in views) for k in QUEUE}
+                  for field in ("phase_page_counts", "phase_page_wait_us")}
+        # Add intersections within each recording. Timestamps are local to a run.
+        records = [r for v in views for r in v["prior_flushes"]]
+        result[name] = dict(**totals, **prior_flush_summary(records))
+    return result
 
 
 JOURNAL_BEFORE = ("commit_entry_us", "members_verified_us", "segment_save_start_us", "segment_flush_start_us",
@@ -2805,6 +2879,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                   bool(totals["late_page_count"]) == ("read_to_close_us" in result["exceeded"]),
                   "file phases or overrun population differ from registered results")
             item.update(**groups(rows, limit), page_cost=cost, late_queue=late,
+                        late_page_work=late_page_work(pages, rows, late, slot, page),
                         writer_work_us=work, longest_read_to_close=longest,
                         idle_diagnostic_drains=idle_diagnostic_drains(trial, spans),
                         end_wait_drains=end_wait_drains(trial, waits, pressure),
@@ -2859,6 +2934,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         summary["shutdown_boundaries"] = shutdown_boundary_summary(observed)
         summary["post_turn"] = post_turn_summary([s["post_turn"] for s in observed])
         summary["late_queue"] = late_queue_summary([s["late_queue"] for s in observed])
+        summary["late_page_work"] = late_work_summary(observed)
         arms[side] = summary
     slots.sort(key=lambda s: s["slot"])
     timing = {key: report[key] for key in ("diagnostic_fill_depth", "fill_not_before_ms", "diagnostic_not_before_ms",

@@ -8585,6 +8585,31 @@ page in each run may need to create a directory. Report it separately
 from the remaining 1,023 even if both take the same time. Retain zero
 durations in both groups.
 
+#### Earlier flushes and late pages
+
+For each page whose close is strictly later than read start plus
+the registered limit, [backlog replay](BENCHMARK_CORPUS.md#trace-earlier-flushes)
+keeps two windows. The full queue runs from enqueue to dispatch.
+The overdue part starts at the later of enqueue and the deadline.
+Both exclude dispatch and ignore empty intervals. A page can miss
+the limit during its own write and have an empty overdue queue.
+
+Within a window the reader counts a page once per phase it intersects.
+It also counts the pages waiting during each earlier flush, including
+a flush by a page that closed on time. The writer is serial. Once a
+page starts waiting inside a flush it stays queued through the end of
+that flush. Sorted start and dispatch times give the number already
+waiting and the number joining. Prefix sums of join times give the
+sum of individual waits. The first overlap through the end of the
+flush gives the elapsed time covered by at least one wait.
+
+The sum charged to earlier flushes must match the per-page phase
+breakdown in each window. The elapsed time covered after deadlines
+must also match the independent [queue depth sweep](#concurrent-waits-of-overdue-pages).
+The reader adds elapsed times across runs only after intersecting
+each writer's own timeline. This analysis leaves file order, flushes,
+acknowledgements, shutdown and the registered limits unchanged.
+
 #### Concurrent waits of overdue pages
 
 The [backlog reader](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages)

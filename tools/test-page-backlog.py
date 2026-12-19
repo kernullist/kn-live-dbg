@@ -33,6 +33,79 @@ def example():
                 sweeps=[dict(manifest_start_us="38", manifest_end_us="44")])
 
 
+class LatePageWork(unittest.TestCase):
+    def replay(self, limit, selected=None, slot=1, trial=None):
+        trial = trial or example()
+        pages = [p for p in trial["jobs"] if "family" not in p]
+        rows, _, _, late = M["account"](trial, limit)
+        return M["late_page_work"](pages, rows, late, slot, selected)
+
+    def test_on_time_source_two_late_pages_and_no_double_counting(self):
+        view = self.replay(18, 3)
+        full, past = view["full_late_wait"], view["overdue_wait"]
+        # The first file closes exactly at its deadline but its flush
+        # overlaps the queues of pages 2 and 3 for three and two ticks.
+        self.assertEqual(full["prior_flushes"], [
+            dict(slot=1, writer_page=1, duration_us=3, waiting_pages=2, flush_union_us=3, queued_page_us=5),
+            dict(slot=1, writer_page=2, duration_us=3, waiting_pages=1, flush_union_us=3, queued_page_us=3)])
+        self.assertEqual(full["phase_page_counts"]["flush"], 2)
+        self.assertEqual(full["phase_page_counts"]["manifest"], 2)
+        self.assertEqual(full["phase_page_wait_us"]["flush"], 8)
+        self.assertEqual(full["flush_union_us"], 6)
+        self.assertEqual(full["selected_prior_flushes"], [
+            dict(writer_page=1, flush_overlap_us=2), dict(writer_page=2, flush_overlap_us=3)])
+        self.assertEqual(past["prior_flushes"], full["prior_flushes"][1:])
+        self.assertEqual(past["selected_prior_flushes"], full["selected_prior_flushes"][1:])
+        self.assertEqual(past["phase_page_counts"]["flush"], 1)
+        self.assertIsNone(self.replay(18, 1)["full_late_wait"]["selected_prior_flushes"])
+
+    def test_deadline_inside_flush_and_overrun_only_during_own_file(self):
+        past = self.replay(12, 2)["overdue_wait"]
+        self.assertEqual(past["prior_flushes"][0], dict(
+            slot=1, writer_page=1, duration_us=3, waiting_pages=1, flush_union_us=2, queued_page_us=2))
+        self.assertEqual(past["selected_prior_flushes"], [dict(writer_page=1, flush_overlap_us=2)])
+        self.assertEqual(past["largest_prior_waits"], past["prior_flushes"][::-1])
+        self.assertEqual(past["longest_prior_flushes"], past["prior_flushes"])
+        self.assertEqual(self.replay(14)["overdue_wait"]["prior_flushes"][0]["writer_page"], 2)
+        view = self.replay(68, 3)
+        self.assertEqual(view["full_late_wait"]["phase_page_counts"]["flush"], 1)
+        self.assertEqual(view["overdue_wait"]["selected_prior_flushes"], [])
+        self.assertFalse(any(view["overdue_wait"]["phase_page_counts"].values()))
+
+    def test_zero_duration_flush_and_wait_do_not_count(self):
+        trial = example()
+        trial["jobs"][0]["flush_end_us"] = "15"
+        trial["jobs"][-1]["queued_us"] = "72"
+        for view in self.replay(5, trial=trial).values():
+            self.assertNotIn("selected_prior_flushes", view)
+            self.assertEqual(view["prior_flush_count"], 0)
+            self.assertEqual(view["prior_flushes"], [])
+            self.assertEqual(view["phase_page_counts"]["flush"], 0)
+
+    def test_inconsistent_elapsed_or_page_cost_is_rejected(self):
+        trial = example()
+        pages = [p for p in trial["jobs"] if "family" not in p]
+        rows, _, _, late = M["account"](trial, 12)
+        late["late_queue_totals"]["flush_us"] += 1
+        with self.assertRaisesRegex(ValueError, "overdue queue"):
+            M["late_page_work"](pages, rows, late, 1)
+        rows[1]["page_queue_parts_us"]["flush"] -= 1
+        with self.assertRaisesRegex(ValueError, "late page exposure"):
+            M["late_page_work"](pages, rows, late, 1)
+
+    def test_independent_runs_have_separate_clocks_and_deterministic_ties(self):
+        runs = [dict(late_page_work=self.replay(18, slot=i)) for i in (3, 1)]
+        summary = M["late_work_summary"](runs)["full_late_wait"]
+        self.assertEqual(summary["flush_union_us"], 12)
+        self.assertEqual(summary["prior_flush_count"], 4)
+        self.assertEqual(summary["phase_page_counts"]["flush"], 4)
+        self.assertEqual([r["slot"] for r in summary["largest_prior_waits"]], [1, 3])
+        self.assertEqual([r["slot"] for r in summary["longest_prior_flushes"]], [1, 1])
+        self.assertNotIn("prior_flushes", summary)
+        self.assertIsNone(M["late_work_summary"]([]))
+        self.assertEqual(self.replay(71)["full_late_wait"]["prior_flush_count"], 0)
+
+
 class ObserverPhases(unittest.TestCase):
     def clock(self, low, high, dispatch=True):
         cycles = [(10, 12, 0), (50, 52, 1)]
@@ -2570,6 +2643,45 @@ class Campaign(unittest.TestCase):
         self.assertEqual(totals["repeated_us"], exposure - union)
         self.assertEqual(sum(totals[k + "_us"] for k in M["QUEUE"]), union)
 
+    def check_prior_flushes(self, trial, item, limit, selected):
+        pages = [j for j in trial["jobs"] if j.get("family", M["PAGE"]) == M["PAGE"]]
+        for name in ("full_late_wait", "overdue_wait"):
+            view = item["late_page_work"][name]
+            windows = {}
+            for i, job in enumerate(pages, 1):
+                cutoff = int(job["read_start_us"]) + limit
+                if int(job["close_end_us"]) > cutoff:
+                    start = int(job["queued_us"])
+                    if name == "overdue_wait":
+                        start = max(start, cutoff)
+                    windows[i] = (start, int(job["dispatched_us"]))
+            # Direct pairwise clipping, independent of the prefix sums in the reader.
+            expected, affected, focus = [], set(), []
+            for i, job in enumerate(pages, 1):
+                a, b = int(job["flush_start_us"]), int(job["flush_end_us"])
+                hits = [(max(a, x), min(b, y), j) for j, (x, y) in windows.items()
+                        if j > i and x < y and x < b and a < y and a < b]
+                if not hits:
+                    continue
+                end = union = charged = 0
+                for start, stop, j in sorted(hits):
+                    union += max(0, stop - max(start, end))
+                    end = max(end, stop)
+                    affected.add(j)
+                    charged += stop - start
+                    if j == selected:
+                        focus.append(dict(writer_page=i, flush_overlap_us=stop - start))
+                expected.append(dict(slot=item["slot"], writer_page=i, duration_us=b - a,
+                                     waiting_pages=len(hits), flush_union_us=union, queued_page_us=charged))
+            self.assertEqual(view["prior_flushes"], expected)
+            self.assertEqual(view["phase_page_counts"]["flush"], len(affected))
+            self.assertEqual(view["selected_prior_flushes"], focus if selected in windows else None)
+            self.assertEqual(view["prior_flush_count"], len(expected))
+            self.assertEqual(view["flush_union_us"], sum(r["flush_union_us"] for r in expected))
+            self.assertEqual(view["phase_page_wait_us"]["flush"], sum(r["queued_page_us"] for r in expected))
+            for field, key in (("longest_prior_flushes", "duration_us"), ("largest_prior_waits", "queued_page_us")):
+                self.assertEqual(view[field], sorted(expected, key=lambda r: r[key], reverse=True)[:2])
+
     def check_locks(self, trial, item):
         enabled = trial.get("pop_handoff_schema") == "kn.pop_handoff.v2"
         self.assertEqual("pop_lock_peaks" in item, enabled)
@@ -3194,6 +3306,7 @@ class Campaign(unittest.TestCase):
                     self.assertEqual(selected["excess_us"] if selected else 0, elapsed[383] - bound)
                     trial = json.loads(C["raw_path"](copy, item["slot"]).read_bytes())["runs"][1]
                     self.check_late_queue(trial, item, bound)
+                    self.check_prior_flushes(trial, item, bound, 384)
                     self.check_first_pop_limits(trial, item, tight["idle_load_limits"])
                     self.check_ranked_deadline(trial, item, bound)
                     self.check_residence(trial, item, 0)
@@ -3483,6 +3596,8 @@ class Campaign(unittest.TestCase):
             self.assertEqual(failed["shutdown_origin_comparison"]["overall"], dict(pairs=0, shutdown_origin_deltas={}))
             self.assertIsNone(base["late_queue"])
             self.assertNotIn("late_queue", failed["page_backlog_slots"][0])
+            self.assertIsNone(base["late_page_work"])
+            self.assertNotIn("late_page_work", failed["page_backlog_slots"][0])
             self.assertEqual(failed["late_queue_comparison"]["overall"], dict(pairs=0, late_queue_deltas={}))
             self.assertIsNone(base["page_cost"])
             self.assertNotIn("page_cost", failed["page_backlog_slots"][0])

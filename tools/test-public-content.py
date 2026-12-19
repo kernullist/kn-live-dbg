@@ -1594,6 +1594,9 @@ class PublicContentTests(unittest.TestCase):
 
     def test_writer_queue_arrival_fragments(self):
         fields = (
+            "late_page_work", "full_late_wait", "overdue_wait", "phase_page_counts", "phase_page_wait_us",
+            "prior_flushes", "prior_flush_count", "flush_union_us", "longest_prior_flushes",
+            "largest_prior_waits", "selected_prior_flushes", "flush_overlap_us",
             "writer_queue_arrivals", "threshold_admission", "last_admission", "wait_admissions", "before_wait_us",
             "first_pop_depth", "first_drain_number", "first_drain_exit", "first_pop_at_or_after_budget",
             "pop_arrivals", "relief_drain_number", "check_to_request_us", "request_to_acquired_us",

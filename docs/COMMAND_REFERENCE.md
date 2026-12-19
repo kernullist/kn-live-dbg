@@ -2549,6 +2549,13 @@ To count time behind earlier work once across overlapping overdue
 pages, use [`late_queue`](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages).
 The original `page_cost` breakdown counts that time per affected page.
 
+On current main, [`late_page_work`](BENCHMARK_CORPUS.md#trace-earlier-flushes)
+counts distinct late pages by phase and lists earlier flushes in
+each observed slot. Compare `full_late_wait` with `overdue_wait` to
+see which overlaps continued past the deadline. With `--page`, each
+view shows the earlier flushes that overlapped the selected page's
+queue. See the [two P99 examples](VALIDATION.md#two-individual-waits-in-the-repeat).
+
 In a v11 mixed pressure run, `shutdown_origin` divides the final
 removals into [five groups](ARCHITECTURE.md#which-events-remain-at-shutdown).
 The optional `kn.diagnostic_admissions.v1` recording also supplies

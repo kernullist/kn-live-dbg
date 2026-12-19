@@ -2060,6 +2060,46 @@ past the limit, inspect `page_cost.page_cost_totals`,
 See the [interval definitions](ARCHITECTURE.md#file-preparation-and-page-overruns)
 and [paired results](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
 
+### Trace earlier flushes
+
+Use the [frozen backlog report](#explain-a-page-backlog) on current
+main. Choose an observed slot and use `--page` to follow a particular
+waiting page in writer order. For example, in the [repeat](VALIDATION.md#earlier-flushes-across-late-pages-on-2026-12-20)
+use slot 2 with `--page 784` or slot 4 with `--page 374`.
+
+```powershell
+$run = $backlog.page_backlog_slots | Where-Object { $_.slot -eq 2 }
+if ($run.outcome -ne 'observed') { throw 'No timings for slot 2' }
+$work = $run.late_page_work
+$work.full_late_wait.phase_page_counts | Format-List
+$work.overdue_wait.phase_page_wait_us | Format-List
+$work.overdue_wait | Format-List prior_flush_count, flush_union_us
+$work.overdue_wait.largest_prior_waits | Format-Table
+$work.full_late_wait.selected_prior_flushes | Sort-Object flush_overlap_us -Descending | Select-Object -First 2
+```
+
+Both views cover pages that closed strictly past the limit.
+`full_late_wait` includes time before the deadline. `overdue_wait`
+keeps only time queued after it. A page can overlap more than one
+phase and multiple flushes. `phase_page_counts` counts each page
+once per phase. `phase_page_wait_us` sums the individual overlaps.
+
+Each `prior_flushes` row identifies one earlier flush by slot and
+writer page. Compare its duration with `flush_union_us` covered by
+at least one waiting page and `queued_page_us` summed over all
+`waiting_pages`. The latter can exceed the duration. Both the slot
+and the arm show the two longest contributing flushes in
+`longest_prior_flushes` and the two with the most accumulated wait
+in `largest_prior_waits`. Ties go to the earlier slot, then the
+earlier page. An observed arm with no late pages has zero totals.
+An unobserved arm has null `late_page_work`.
+
+With `--page`, `selected_prior_flushes` gives the overlap with each
+earlier flush for that waiting page alone. It is null for an on-time
+page and empty for a late page with no overlap in the chosen window.
+The [file report](#compare-page-setup-and-overruns) still shows the
+selected page's own flush.
+
 ### Compare concurrent waits of overdue pages
 
 Use the [backlog report](#explain-a-page-backlog) to separate time

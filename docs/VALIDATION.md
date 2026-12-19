@@ -14558,6 +14558,67 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Earlier flushes across late pages on 2026-12-20
+
+[Backlog replay](BENCHMARK_CORPUS.md#trace-earlier-flushes) on current
+main used the same two [registered comparisons](#consumer-sampling-at-depth-128-on-2026-12-20)
+on one host. No new workload ran. The first comparison had no page
+above two seconds from read start to file close. In the [repeat](#repeat-with-a-separate-registration),
+all **4,557** late pages waited during at least one earlier page flush.
+For **4,524** of them, some overlap remained after their deadline.
+
+The table covers the repeat only. Each arm has 16 runs. The elapsed
+column counts a microsecond once per run while any qualifying page
+waited during a flush. The last two columns sum individual waits in
+page-seconds. They count the same microsecond once per waiting page.
+
+| Sampling | Queue window | Pages overlapping a flush | Earlier flushes | Elapsed (s) | During flushes (page-s) | All queued time (page-s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Off | Full | 2,102 | 3,531 | 17.185209 | 4,299.956135 | 6,211.350858 |
+| On | Full | 2,455 | 4,380 | 29.932148 | 8,864.507595 | 11,708.733281 |
+| Off | After deadline | 2,087 | 2,087 | 11.363303 | 1,538.227934 | 2,007.591704 |
+| On | After deadline | 2,437 | 2,437 | 24.746199 | 5,760.020053 | 6,798.996247 |
+
+After the deadline, earlier flushes overlapped **76.62%** of queued
+time with sampling off and **84.72%** with it on. In the same order,
+image reads overlapped the waits of 602 and 993 pages, manifest work
+722 and 1,195, and page preparation 2,078 and 2,423. No late queue
+interval after the deadline overlapped a writer pressure wait.
+A page can appear in several phase counts.
+
+The two flushes with the largest accumulated waits accounted for
+**2.70%** of the post-deadline flush overlap with sampling off and
+**4.11%** with it on. Duration alone gives a different ranking. In
+control slot 4, page 738 flushed for 127.777 ms with 152 overdue pages
+waiting during some part of it. Page 111 flushed for 76.739 ms with
+273 overdue pages. Their overlaps were 18.208 and 20.950 page-seconds.
+
+### Two individual waits in the repeat
+
+For each P99 page below, the last column divides its two largest
+intersections by its full queue time in the indicated window.
+Only earlier flushes count. The selected page's own file work starts
+at dispatch.
+
+| Slot / page | Window | Queue (ms) | Earlier flushes | Overlap (ms) | Two largest overlaps (ms) | Share of queue |
+| --- | --- | ---: | ---: | ---: | --- | ---: |
+| 2 / 784 | Full | 9,072.121 | 384 | 8,698.046 | 497.488 + 372.594 | 9.59% |
+| 2 / 784 | After deadline | 7,072.133 | 287 | 6,786.090 | 497.488 + 372.594 | 12.30% |
+| 4 / 374 | Full | 5,226.352 | 373 | 3,538.134 | 251.227 + 87.315 | 6.48% |
+| 4 / 374 | After deadline | 3,226.360 | 281 | 2,237.169 | 86.843 + 85.745 | 5.35% |
+
+In slot 2 the two largest overlaps came from pages 633 and 775 in
+both windows. In slot 4 the full queue's two largest overlaps came
+from pages 12 and 42. Both ended before page 374's deadline. Pages
+195 and 355 had the largest remaining intersections.
+
+Independent clipping of all 65,536 pages against writer intervals
+matched the phase counts, sums, individual flushes and elapsed totals.
+Both reports retained the earlier metrics and the `exceeded` verdict.
+The low and changing free space on this host remains a limitation.
+Overlap alone cannot establish the reason for storage latency or
+predict the effect of changing flush policy.
+
 ## Consumer sampling at depth 128 on 2026-12-20
 
 On one Windows host we registered two [16-pair comparisons](BENCHMARK_CORPUS.md#compare-consumer-sampling-at-depth-128)
