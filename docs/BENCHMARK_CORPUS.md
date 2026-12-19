@@ -1880,6 +1880,44 @@ A registered comparison pins the reader files. Use the matching
 revision to reopen it even if a newer reader accepts the individual
 recordings.
 
+### Locate a writer wait limit
+
+Open [the private backlog report](#explain-a-page-backlog). To locate
+the first interval past the cumulative wait limit for each affected
+run, match the page and use its one-based slice number.
+
+```powershell
+$breaches = $backlog.page_backlog_slots | Where-Object { $_.outcome -eq 'observed' -and $_.writer_progress.run_wait_crossing }
+foreach ($slot in $breaches) {
+    $hit = $slot.writer_progress.run_wait_crossing
+    $wait = $slot.writer_progress.writer_wait_timeline | Where-Object { $_.writer_page -eq $hit.writer_page }
+    $part = $wait.wait_slices[$hit.slice_number - 1]
+    [pscustomobject]@{
+        Slot = $slot.slot
+        Page = $hit.writer_page
+        PriorWaitUs = $wait.run_wait_before_us
+        OffsetUs = $hit.wait_offset_us
+        Step = $part.wait_step
+        ExcessInStepUs = $part.run_excess_us
+    }
+}
+```
+
+`PriorWaitUs` plus `OffsetUs` equals the registered run limit. The
+offset is relative to registration on this page. `ExcessInStepUs`
+counts only the excess in that one interval. Sum `run_excess_us`
+over all slices on all waiting pages for the full overrun. The
+[December replay](VALIDATION.md#writer-wait-limits-on-2026-12-19)
+illustrates why the crossing and the largest contribution can occur
+on different pages.
+
+For the individual limit, find rows in `writer_wait_timeline` with
+a non-null `page_crossing_slice`. Use that one-based index in
+`wait_slices` and sum `page_excess_us` on that page. The per-page
+clock resets at registration. See the [boundary rules](ARCHITECTURE.md#when-a-writer-wait-exceeds-its-limit).
+An observed run without waits has an empty list. An unavailable slot
+has no writer report.
+
 ### Compare writer waits by removal count
 
 Use the same frozen report and the page number from

@@ -14025,6 +14025,81 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Writer wait limits on 2026-12-19
+
+**Page 742 first took slot 23 over the cumulative wait limit.**
+The largest contribution to the overrun came later, on page 937.
+Neither page exceeded the individual limit. This distinction matters
+when [locating the interval to investigate](BENCHMARK_CORPUS.md#locate-a-writer-wait-limit).
+
+The current main backlog reader replayed the same 32 private
+[pressure recordings](#diagnostic-lock-timing-on-2026-12-19).
+This was an offline analysis of one host and two owned synthetic
+builds. No new workload ran. Both limits were 250 ms. The paired
+verdict remained `exceeded` and backlog replay returned code 2.
+
+### Which waits crossed a limit
+
+Five runs went over the cumulative limit and three also had a wait
+over the page limit. In all five, the crossing occurred before the
+first removal after registration. The offset is measured from the
+start of that page's wait. A and B identify the two original builds.
+
+| Slot | Build | Page | Earlier waits (ms) | Offset (ms) | Interval containing the first excess | Full run excess (ms) | Page also over |
+| ---: | --- | ---: | ---: | ---: | --- | ---: | --- |
+| 1 | A | 933 | 37.500 | 212.500 | Fill notification to wake reading | 258.199 | Yes |
+| 9 | A | 422 | 25.552 | 224.448 | Maliciousness field in the preceding record | 50.681 | Yes |
+| 23 | B | 742 | 152.373 | 97.627 | End of poll to extra turn entry | 132.126 | No |
+| 25 | A | 628 | 0 | 250.000 | Stop-only deadline to wake reading | 45.469 | Yes |
+| 29 | A | 842 | 236.038 | 13.962 | CPU query start to record entry check | 20.674 | No |
+
+The cumulative excess across these runs was 507.149 ms. Of this,
+291.840 ms fell between notification and the recorded wake, including
+intervals on pages after the crossing. The page limit yielded a
+separate 291.297 ms of excess. The two totals overlap.
+
+### Five waits in slot 23
+
+| Page | Wait (ms) | Cumulative at resume (ms) | Past the run limit on this page (ms) |
+| ---: | ---: | ---: | ---: |
+| 194 | 3.577 | 3.577 | 0 |
+| 279 | 80.857 | 84.434 | 0 |
+| 389 | 67.939 | 152.373 | 0 |
+| 742 | 153.587 | 305.960 | 55.960 |
+| 937 | 76.166 | 382.126 | 76.166 |
+
+For page 742 the poll began and ended on the same microsecond tick.
+The next turn began 199.039 ms after that reading. The writer began
+waiting during this gap, leaving 152.825 ms of overlap. Its first
+97.627 ms used the remaining allowance. The next 55.198 ms fell
+past it. Turn 14 had no budget left at selection and dispatched no
+work. The next ordinary turn removed the event. On page 937, 73.902 ms
+of the wait overlapped a fill notification through the wake reading.
+The [longest interval before a lock request](#three-intervals-before-removal)
+occurred outside these waits.
+
+The [timeline](ARCHITECTURE.md#when-a-writer-wait-exceeds-its-limit)
+locates wall time between observations. The recording cannot determine
+how long the thread was running, why a wake was late or how much time
+a change to a single field write could save.
+
+### Writer interval verification
+
+There were 70 resolved waits, including 32 on A and 38 on B. Six runs
+had no waits. The 1,298 positive intervals covered 4,023.830 ms in
+all, with 3,959.348 ms before the first removal. A separate calculation
+checked the 32 receipt digests, FIFO positions, per-page clocks and
+both excess amounts from the raw waits. Removing the two new fields
+and the reader digest reproduced the previous report. A second check
+of 67 waits in the December 17 cycle and state recordings retained
+the earlier writer totals.
+
+The controls exercised equality at either limit, zero-duration polls
+and waits, posts during relock and a missing final poll. The original
+missing-poll control raised an iterator error. The schedule reader
+now identifies the missing poll. The saved comparison passed 58
+backlog tests and 11 paired tests. The public-content suite passed 149.
+
 ## Diagnostic lock timing on 2026-12-19
 
 In the longest check-to-removal interval on the instrumented build,

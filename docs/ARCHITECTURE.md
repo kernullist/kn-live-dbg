@@ -10153,6 +10153,39 @@ sleep. The two measurements describe the same interval from different
 threads and must never be added. [Measured results](VALIDATION.md#diagnostic-event-consumption-on-2026-12-16)
 include counts and the unobserved portions of the workload.
 
+#### When a writer wait exceeds its limit
+
+The [backlog reader](BENCHMARK_CORPUS.md#locate-a-writer-wait-limit)
+keeps two clocks for each resolved wait. The page clock starts at
+the first observation of pressure and stops at resume. The run clock
+adds these durations in page order. It pauses between waits. A run
+can exceed its limit even if every page is within its own limit.
+
+Before the next removal, replay follows the consumer's recorded
+polls, admissions, turns and decisions. It keeps both ends of a poll
+even when its elapsed time rounds to zero. For example, `poll_to_turn`
+ends at turn entry and excludes the poll itself. A step tagged
+`unassigned` identifies a gap between readings outside the measured
+activities. It cannot establish what occupied the CPU in the gap.
+
+For event drains, only the previous removal and the next attempt
+can overlap the wait before its first pop. The reader also accounts
+for drain setup, exit and status work, including calls with no pops.
+It uses [recording boundaries](#recording-a-diagnostic-event) when
+available. For condition waits the deadline separates on-time and
+late intervals. A post first seen during relock cannot explain the
+earlier wake. Older traces without handoff clocks keep the wider
+intervals. After the first removal, replay uses the last relief,
+the [removal checkpoint](BENCHMARK_CORPUS.md#compare-writer-waits-by-removal-count)
+and resume.
+
+Each positive interval contributes its intersection with the part
+of the wait past each limit. Equality is within bounds. If a limit
+is reached exactly at a boundary, the following positive interval
+owns the first excess, even when it belongs to a later page. A tied
+registration and resume still count as a wait but add no elapsed time.
+The two excess measures can overlap and must be reported separately.
+
 ## Recording a diagnostic event
 
 The queue consumer times each call to `RecordEvent` with the same

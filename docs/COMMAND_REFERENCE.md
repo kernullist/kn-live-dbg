@@ -2399,6 +2399,12 @@ writer threshold [after the last pop](ARCHITECTURE.md#queue-depth-and-writer-wai
 Missing slots contribute no time or occupancy. Exit codes and the six
 registered limits are unchanged.
 
+On current main, `writer_progress.writer_wait_timeline` lists each
+resolved page wait in order. `run_wait_crossing` identifies the first
+page and interval past the cumulative limit, or is null if no limit
+was crossed on that clock. The [replay example](BENCHMARK_CORPUS.md#locate-a-writer-wait-limit)
+uses the existing backlog command, limits and exit codes.
+
 The [diagnostic budget report](BENCHMARK_CORPUS.md#inspect-diagnostic-budget-expiry)
 is part of the same backlog output on current main. In an observed
 slot, `diagnostic_budgets` lists the turns that dispatched diagnostics.

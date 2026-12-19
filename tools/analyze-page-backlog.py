@@ -1154,6 +1154,240 @@ def earlier_work(spans, begin, end, stages=PREVIOUS_WORK):
 WRITER_POP_LIMIT = 32
 
 
+def record_steps(row):
+    """Use the reached stages in execution order, independent of JSON member order."""
+    record = ANALYSIS["GAP"]["RECORD"]
+    cost = row["record_cost"]
+    ends = cost["record_stage_ends_us"]
+    for key in record["PUBLISHED" if "ring_prepare" in ends else "STAGES"]:
+        if key not in ends:
+            continue
+        if key == "prepare" and "prepare_ends_us" in cost:
+            for part in record["PARTS"]:
+                if part == "classification" and "classification_ends_us" in cost:
+                    for name, (_, finish) in ANALYSIS["DRAIN"]["classification_spans"](cost).items():
+                        yield finish, "record_" + name
+                else:
+                    yield u(cost["prepare_ends_us"][part]), "record_" + part
+        yield u(ends[key]), "record_" + key
+
+
+def writer_drain_steps(batch, adjacent):
+    """End readings for the consumer stages that can precede a writer's first pop."""
+    yield u(batch["drain_start_us"]), "drain_entry", None
+    yield u(batch["prepared_us"]), "drain_setup", None
+    for row in batch["removals"]:
+        pop = u(row["pop_number"])
+        # Between registration and the first pop only the preceding
+        # record and the new attempt can contribute. Keep other boundaries
+        # compact, then reject any positive overlap with the skipped work.
+        if pop not in adjacent:
+            yield u(row["record_end_us"]), None, pop
+            continue
+        if "pop_check_us" in row:
+            yield u(row["pop_check_us"]), "to_pop_check", pop
+        if "pop_lock" in row:
+            for key, (_, finish) in pop_lock_intervals(row).items():
+                yield finish, key, pop
+        else:
+            yield u(row["removed_us"]), "to_removal", pop
+        if "pop_handoff" in row:
+            for key, (_, finish) in ANALYSIS["DRAIN"]["entry_spans"](row).items():
+                yield finish, key, pop
+        else:
+            yield u(row["record_begin_us"]), "before_record", pop
+        for tick, key in record_steps(row):
+            yield tick, key, pop
+        if "pop_handoff" in row:
+            yield u(row["record_cost"]["record_thread_cpu"]["finish_us"]), "record_cpu_return", pop
+            yield u(row["pop_handoff"]["completion_check_us"]), "completion_check", pop
+            yield u(row["pop_handoff"]["completion_return_us"]), "completion_policy", pop
+    if batch.get("exit_check_us") is not None:
+        yield u(batch["exit_check_us"]), "to_exit_check", None
+    if batch.get("empty_pop_lock") is not None:
+        yield u(batch["empty_pop_lock"]["lock_request_us"]), "empty_request", None
+        yield u(batch["empty_pop_lock"]["lock_acquired_us"]), "empty_acquisition", None
+    yield u(batch["drain_end_us"]), "drain_exit", None
+    tail = batch["drain_tail"]["post_drain_ends_us"]
+    for key in ANALYSIS["GAP"]["POST"]:
+        if key in tail:
+            yield u(tail[key]), key, None
+
+
+def writer_condition(request):
+    """Keep pre-deadline time and late time separate, including any relock."""
+    entry, due, end = (u(request[k]) for k in ("entry_us", "deadline_us", "return_us"))
+    reason = request["reason"]
+    if reason == "end":
+        yield due, "end_before", "end_before"
+        yield u(request["end_wake_us"]), "end_late_wake", "end_late_wake"
+        yield end, "end_relock", "end_relock"
+        return
+    for a, b, suffix in ((entry, min(end, due), "_before"), (due, end, "_late")):
+        if a >= b:
+            continue
+        if "notice_handoff" not in request:
+            yield b, reason + suffix, reason + suffix
+            continue
+        # Only a post observed at wake can split the wait before relock.
+        tick = a
+        for part, elapsed in ANALYSIS["notice_parts"](request, a, b).items():
+            tick += elapsed
+            if elapsed:
+                yield tick, part.removesuffix("_us"), reason + suffix
+        check(tick == b, "incomplete notice wait")
+
+
+def writer_schedule(trial, actions, waits):
+    """Retain zero-duration polls as boundaries between distinct caller intervals."""
+    if not waits:
+        return []
+    adjacent = {u(c["wait_pops"]) + k for _, _, c in waits for k in (0, 1)}
+    batches = iter(trial["drain_batches"])
+    entry, = (i for i, op in enumerate(actions) if op[0] == "writer_start")
+    _, clock, started = actions[entry]
+    ops = iter(actions[entry + 1:])
+    steps = []
+    context = {}
+
+    def next_task():
+        task = next(ops, None)
+        check(task is not None, "missing final poll on writer timeline")
+        return task
+
+    current = next_task()
+
+    def add(stop, part, source="unassigned", **detail):
+        nonlocal clock
+        check(clock <= stop, "reversed writer schedule interval")
+        if clock < stop:
+            steps.append((clock, stop, source, part, dict(**context, **detail)))
+        clock = stop
+
+    def idle(window, stop, portion):
+        nonlocal context
+        context = dict(idle_after_turn=u(window["after_turn"]), idle_part=portion)
+        for i, request in enumerate(window["wait_requests"], 1):
+            a, b = u(request["entry_us"]), u(request["return_us"])
+            if request["wake"] == "expired" or b <= clock or a >= stop:
+                continue
+            check(clock <= a < b <= stop, "condition crosses an active turn")
+            add(a, "idle_control")
+            hand = request.get("notice_handoff")
+            detail = dict(request_number=i)
+            if hand:
+                detail.update(first_source=(hand["first_post"] or {}).get("kind"),
+                              observed_at_wake=hand["observed_at_wake"])
+            for tick, part, source in writer_condition(request):
+                add(tick, part, source, **detail)
+        add(stop, "idle_control")
+
+    def call(task, before):
+        nonlocal current
+        actual, start, end = current
+        check(actual == task, "unexpected task on the writer timeline")
+        add(start, before)
+        if task == "events":
+            batch = next(batches, None)
+            check(batch is not None and not batch["shutdown"], "missing normal diagnostic drain")
+            for tick, key, pop in writer_drain_steps(batch, adjacent):
+                add(tick, key, task, pop_number=pop)
+            check(clock == end, "drain did not reach the caller return")
+        else:
+            add(end, task, task)
+        current = next_task()
+
+    windows = {u(w["after_turn"]): w for w in trial["idle_windows"]}
+    work = {"live_events": ("live",), "ti_events": ("ti",), "pipeline_events": ("events",),
+            "image_sweeps": ("image", "bundle")}
+    add(started, "writer_start", "writer_start")
+    for i, row in enumerate(trial["analysis_turns"], 1):
+        prior = windows.get(i - 1)
+        extra = prior is not None and prior["deadline_ms"] is not None
+        if extra:
+            idle(prior, current[1], "before_extra")
+        context = dict(turn_number=i, turn_kind="extra" if extra else "ordinary")
+        call("poll", "before_poll")
+        admitted = current[0] == "admit"
+        if admitted:
+            call("admit", "before_admit")
+        add(u(row["begin_us"]), "admit_to_turn" if admitted else "poll_to_turn")
+        previous = "turn_entry"
+        for decision in row["decisions"]:
+            add(u(decision["at_us"]), previous + "_to_decision")
+            if decision["selected"] is not None:
+                for task in work[decision["selected"]]:
+                    call(task, "before_" + task)
+                    previous = task
+        add(u(row["end_us"]), "turn_return")
+        if extra:
+            idle(prior, u(prior["return_us"]), "after_extra")
+        else:
+            window = windows[i]
+            if "idle_entry_queue" in window:
+                add(u(window["idle_entry_queue"]["at_us"]), "idle_queue_sample")
+            add(u(window["start_us"]), "to_idle_window")
+            if window["deadline_ms"] is None:
+                idle(window, u(window["return_us"]), "no_extra")
+    check(current[0] == "poll", "missing final poll")
+    return steps
+
+
+def writer_limit_timeline(waits, rows, steps, limits):
+    """Charge each microsecond once to its page and once to the cumulative clock."""
+    page_cap, run_cap = limits["writer_wait_us"], limits["run_wait_us"]
+    ends = [end for _, end, *_ in steps]
+    total = prior_page = prior_end = 0
+    result = []
+    crossing = None
+    for (page, start, cursor), row in zip(waits, rows, strict=True):
+        check(prior_page < page == row["writer_page"] and prior_end <= start, "writer waits must be serial")
+        first = start + row["first_pop_us"]
+        finish = u(cursor["resumed_us"])
+        check(start <= first <= finish == start + row["wait_to_resume_us"], "writer wait endpoint drift")
+        parts = []
+        accounted = dict.fromkeys(row["before_first_pop_us"], 0)
+        tick = start
+        page_crossing = None
+
+        def charge(stop, activity, key, **detail):
+            nonlocal tick, crossing, page_crossing
+            if tick == stop:
+                return
+            check(tick < stop and key is not None, "unexpected work between registration and first pop")
+            a, b = tick - start, stop - start
+            if a <= page_cap < b:
+                page_crossing = len(parts) + 1
+            if total + a <= run_cap < total + b:
+                crossing = dict(writer_page=page, wait_offset_us=run_cap - total, slice_number=len(parts) + 1)
+            parts.append(dict(activity=activity, wait_step=key, wait_offset_us=a, duration_us=b - a,
+                              page_excess_us=max(0, b - max(a, page_cap)),
+                              run_excess_us=max(0, b - max(a, run_cap - total)), **detail))
+            tick = stop
+
+        for i in range(bisect_right(ends, start), len(steps)):
+            a, b, activity, key, detail = steps[i]
+            if a >= first:
+                break
+            check(max(a, start) == tick, "gap in writer schedule")
+            end = min(b, first)
+            accounted[activity] += end - tick
+            charge(end, activity, key, **detail)
+        check(tick == first and accounted == row["before_first_pop_us"], "writer schedule does not match consumer work")
+        for phase in ("first_to_last_relief", "relief_to_checkpoint_or_resume", "after_checkpoint"):
+            charge(tick + row[phase + "_us"], "after_first_pop", phase)
+        check(tick == finish and sum(p["page_excess_us"] for p in parts) == max(0, finish - start - page_cap),
+              "page excess does not reconcile")
+        result.append(dict(writer_page=page, wait_to_resume_us=finish - start, first_pop_us=first - start,
+                           run_wait_before_us=total, page_crossing_slice=page_crossing,
+                           first_pop_number=u(cursor["wait_pops"]) + 1, wait_slices=parts))
+        total += finish - start
+        prior_page, prior_end = page, finish
+    check(sum(p["run_excess_us"] for r in result for p in r["wait_slices"]) == max(0, total - run_cap),
+          "cumulative writer excess does not reconcile")
+    return dict(run_wait_crossing=crossing, writer_wait_timeline=result)
+
+
 def writer_overruns(rows, limits):
     # A prefix can explain an existing breach, never turn an unobserved
     # wait into a pass. Keep page identity even if the durations tie.
@@ -1166,7 +1400,7 @@ def writer_overruns(rows, limits):
                 through_first_pop=breaches("first_pop_us"))
 
 
-def writer_progress(batches, spans, waits, selected, totals, limits):
+def writer_progress(batches, spans, waits, selected, totals, limits, *, steps=None):
     pops = [(batch, i, p) for batch in batches for i, p in enumerate(batch["removals"])]
     rows = []
     stages = (*PREVIOUS_WORK, "writer_start", "sleep", "worker_join", "writer_join")
@@ -1201,8 +1435,15 @@ def writer_progress(batches, spans, waits, selected, totals, limits):
           sums["relief_to_checkpoint_or_resume_us"] + sums["after_checkpoint_us"] == totals["last_relief_to_resume_us"] and
           sum(sums.values()) == totals["run_wait_us"], "writer progress disagrees with registered totals")
     sums["waits_reaching_checkpoint"] = sum(r["checkpoint_pop"] is not None for r in rows)
-    return dict(writer_pop_limit=WRITER_POP_LIMIT, writer_progress_totals=sums,
-                writer_overruns=writer_overruns(rows, limits),
+    overruns = writer_overruns(rows, limits)
+    detail = {}
+    if steps is not None:
+        detail = writer_limit_timeline(waits, rows, steps, limits)
+        over = [r["writer_page"] for r in detail["writer_wait_timeline"] if r["page_crossing_slice"] is not None]
+        check(overruns["through_resume"] == dict(pages=over, run_over_limit=detail["run_wait_crossing"] is not None),
+              "writer crossings disagree with registered limits")
+    return dict(**detail, writer_pop_limit=WRITER_POP_LIMIT, writer_progress_totals=sums,
+                writer_overruns=overruns,
                 before_first_pop_us={k: sum(row["before_first_pop_us"][k] for row in rows) for k in stages},
                 longest_writer_wait=max(rows, key=lambda r: r["wait_to_resume_us"], default=None),
                 selected_writer_wait=next((r for r in rows if r["writer_page"] == selected), None))
@@ -1520,7 +1761,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             origin, = (a for task, a, _ in actions if task == "writer_start")
             spans = consumer_work(trial, actions)
             progress = writer_progress(trial["drain_batches"], spans, waits, page,
-                                       result["pressure_totals"], plan["idle_load_limits"])
+                                       result["pressure_totals"], plan["idle_load_limits"],
+                                       steps=writer_schedule(trial, actions, waits))
             full = progress["writer_overruns"]["through_resume"]
             check(bool(full["pages"]) == ("writer_wait_us" in result["exceeded"]) and
                   full["run_over_limit"] == ("run_wait_us" in result["exceeded"]), "writer limits disagree")
