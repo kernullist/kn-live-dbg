@@ -2061,6 +2061,48 @@ past the limit, inspect `page_cost.page_cost_totals`,
 See the [interval definitions](ARCHITECTURE.md#file-preparation-and-page-overruns)
 and [paired results](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
 
+### Compare work ahead of a final page
+
+Use the same `$backlog` as in [the final page comparison](#compare-final-pages-by-request).
+Inspect the work overlapping the short request's last page in
+each paired run. The following example shows flush counts and
+times in microseconds. It leaves both terms empty if a mean
+cannot be measured.
+
+```powershell
+$comparison = $backlog.request_close_comparison
+foreach ($pair in $comparison.request_close_pairs) {
+    $flush = $pair.candidate_minus_baseline.short.final_queue_work.flush
+    [pscustomobject]@{
+        Pair = $pair.pair
+        Close = $pair.short_close_change
+        FlushCountChange = $flush.complete_jobs
+        CountUs = if ($null -ne $flush.count_term_us) {
+            $flush.count_term_us.numerator / $flush.count_term_us.denominator
+        }
+        MeanUs = if ($null -ne $flush.mean_term_us) {
+            $flush.mean_term_us.numerator / $flush.mean_term_us.denominator
+        }
+        OneSidedUs = $flush.one_sided_us
+        PartialUs = $flush.partial_job_us
+        TotalUs = $flush.job_overlap_us
+    }
+}
+```
+
+The count and mean columns show each term's contribution to
+the [change in elapsed time](ARCHITECTURE.md#work-while-a-final-page-waits).
+The exact change in the mean itself is in `mean_job_us`.
+For the two raw counts and means, inspect each slot's
+`request_close.short.final_queue_work.flush`. Use `long` for the
+other request. The other entries in `final_queue_work` cover
+pages, image reads, evidence bundles and manifests.
+
+Check `comparable_means` before interpreting `higher_mean` in
+each close group. The nested `longer_job_overlap` counts restrict
+the same comparisons to pairs where that family occupied more
+of the queue interval. See the [two recorded examples](VALIDATION.md#work-ahead-of-final-pages-on-2026-12-20).
+
 ### Compare final pages by request
 
 Use the [backlog reader](#explain-a-page-backlog) on each frozen

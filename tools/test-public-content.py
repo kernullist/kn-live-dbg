@@ -1596,6 +1596,9 @@ class PublicContentTests(unittest.TestCase):
 
     def test_writer_queue_arrival_fragments(self):
         fields = (
+            "final_queue_work", "complete_jobs", "complete_job_us", "partial_jobs", "partial_job_us",
+            "zero_tick_jobs", "job_overlap_us", "mean_job_us", "count_term_us", "mean_term_us", "one_sided_us",
+            "more_complete_jobs", "comparable_means", "higher_mean", "both_increased", "longer_job_overlap",
             "request_close", "request_close_comparison", "request_close_pairs", "by_short_close", "short_close_change",
             "until_last_read_us", "until_last_close_us", "last_page_stages_us", "waits_before_last_read_us",
             "prior_wait_overlap_us", "queued_same", "queued_other", "queue_without_pressure_us", "limit_overlap",

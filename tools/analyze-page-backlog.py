@@ -2,6 +2,7 @@
 import argparse
 from bisect import bisect_left, bisect_right
 from collections import Counter
+from fractions import Fraction
 import json
 from pathlib import Path
 import runpy
@@ -2813,8 +2814,84 @@ def capture_timing(pages, status, origin, selected, *, depth=384):
                 selected_capture=gaps[selected - depth - 1] if selected is not None and selected > depth else None)
 
 
-def request_close(pages, rows, requests, fairness, waits):
+QUEUE_JOBS = ("pages", "flush", IMAGE, BUNDLE, "manifest")
+
+
+def ratio(value):
+    return dict(numerator=value.numerator, denominator=value.denominator)
+
+
+def job_overlap(spans, begin, end):
+    """A writer can finish one job already in progress, then run whole jobs until dispatch."""
+    check(begin <= end, "reversed final page queue")
+    count = total = partial = zero = prior = 0
+    for a, b in spans:
+        check(prior <= a <= b, "nonserial job overlap")
+        prior = b
+        if a >= end:
+            break
+        if a == b:
+            zero += begin <= a
+        elif b > begin and begin < end:
+            check(b <= end, "job overlap past final page dispatch")
+            if a < begin:
+                partial = b - begin
+            else:
+                count += 1
+                total += b - a
+    return dict(complete_jobs=count, complete_job_us=total, partial_jobs=int(partial > 0),
+                partial_job_us=partial, zero_tick_jobs=zero, job_overlap_us=total + partial,
+                mean_job_us=ratio(Fraction(total, count)) if count else None)
+
+
+def final_queue_work(spans, begin, end, parts):
+    result = {k: job_overlap(spans[k], begin, end) for k in QUEUE_JOBS}
+    # A flush is part of page service, including when the queue starts mid-flush.
+    for k, work in result.items():
+        expected = sum(parts[phase] for phase in PHASES) if k == "pages" else parts[k]
+        check(work["job_overlap_us"] == expected, "job overlap disagrees with final page queue")
+    return result
+
+
+def job_delta(base, current):
+    """Split changes in complete work symmetrically, keeping the partial interval separate."""
+    result = {k: current[k] - base[k] for k in ("complete_jobs", "complete_job_us", "partial_jobs",
+                                                "partial_job_us", "zero_tick_jobs", "job_overlap_us")}
+    a, b = base["complete_jobs"], current["complete_jobs"]
+    change = result["complete_job_us"]
+    check(change + result["partial_job_us"] == result["job_overlap_us"], "queue work change mismatch")
+    if a and b:
+        x, y = Fraction(base["complete_job_us"], a), Fraction(current["complete_job_us"], b)
+        count = (b - a) * (x + y) / 2
+        mean = (y - x) * (a + b) / 2
+        check(count + mean == change, "inconsistent count and mean changes")
+        result.update(mean_job_us=ratio(y - x), count_term_us=ratio(count), mean_term_us=ratio(mean), one_sided_us=0)
+    else:
+        result.update(mean_job_us=None, count_term_us=None, mean_term_us=None, one_sided_us=change)
+    return result
+
+
+def job_changes(changes):
+    def counts(rows):
+        comparable = [r for r in rows if r["mean_job_us"] is not None]
+        higher = [r for r in comparable if r["mean_job_us"]["numerator"] > 0]
+        return dict(pairs=len(rows), more_complete_jobs=sum(r["complete_jobs"] > 0 for r in rows),
+                    comparable_means=len(comparable), higher_mean=len(higher),
+                    both_increased=sum(r["complete_jobs"] > 0 for r in higher))
+
+    return dict(**counts(changes), longer_job_overlap=counts([r for r in changes if r["job_overlap_us"] > 0]))
+
+
+def request_close(trial, rows, requests, fairness, waits):
     """Partition each range's final file delay after the paired reader verified both ranges."""
+    pages = [job for job in trial["jobs"] if job.get("family", PAGE) == PAGE]
+    intervals = LOAD["intervals"]
+    spans = {"pages": intervals(pages, "dispatched_us", "writer_return_us"),
+             "flush": intervals(pages, "flush_start_us", "flush_end_us"),
+             "manifest": intervals(trial["sweeps"], "manifest_start_us", "manifest_end_us")}
+    for family in (IMAGE, BUNDLE):
+        jobs = [job for job in trial["jobs"] if job.get("family") == family]
+        spans[family] = intervals(jobs, "dispatched_us", "writer_return_us")
     order = fairness["page_order"]
     check(len(pages) == len(rows) == len(order) and len(requests) == len(fairness["requests"]) == 2,
           "expected two complete request ranges")
@@ -2868,12 +2945,15 @@ def request_close(pages, rows, requests, fairness, waits):
                              last_page_stages_us=stages, read_to_close_us=close - read,
                              page_queue_parts_us=row["page_queue_parts_us"], page_file_us=row["page_file_us"],
                              waits_before_last_read_us=before, prior_wait_overlap_us=exposure,
+                             final_queue_work=final_queue_work(spans, queued, dispatch, row["page_queue_parts_us"]),
                              queue_without_pressure_us=stages["queue"] - pressure)
     return result
 
 
 def close_delta(base, current):
     result = {}
+    result["final_queue_work"] = {k: job_delta(base["final_queue_work"][k], current["final_queue_work"][k])
+                                  for k in QUEUE_JOBS}
     for name in ("until_last_read_us", "until_last_close_us", "waits_before_last_read_us"):
         a, b = base[name], current[name]
         result[name] = dict(lower=b["lower"] - a["upper"], upper=b["upper"] - a["lower"])
@@ -2902,6 +2982,7 @@ def close_group(pairs):
     for role in ("long", "short"):
         changes = [p["candidate_minus_baseline"][role] for p in pairs]
         result[role] = dict(
+            final_queue_work={k: job_changes([d["final_queue_work"][k] for d in changes]) for k in QUEUE_JOBS},
             later_read_starts=sum(d["until_last_read_us"]["lower"] > 0 for d in changes),
             longer_last_page_stages={k: sum(d["last_page_stages_us"][k] > 0 for d in changes)
                                      for k in ("read", "to_queue", "queue", "file")},
@@ -3058,7 +3139,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                                           result["pressure_totals"], shutdown_limit)
             pages = [j for j in trial["jobs"] if j.get("family", PAGE) == PAGE]
             if plan["schema"] in PAIRED["SHORT_PLANS"]:
-                item["request_close"] = request_close(pages, rows, trial["capture_request_profile"]["requests"],
+                item["request_close"] = request_close(trial, rows, trial["capture_request_profile"]["requests"],
                                                       result["request_fairness"], waits)
             item.update(ANALYSIS["DRAIN"]["pop_handoffs"](ANALYSIS["SCHED"]["Oracle"](), trial, pages))
             measure = interval_progress(trial, waits, origin) if "diagnostic_admissions" in trial else None

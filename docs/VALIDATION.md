@@ -14558,6 +14558,73 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Work ahead of final pages on 2026-12-20
+
+**The short request finished later in 10 pairs. In eight of them
+the last page spent more time waiting for earlier flushes. All
+eight had a higher mean flush time, but only four had more
+complete flushes.** The same pattern was less consistent for
+other work. Of the seven pairs with more time spent on image
+jobs, six had more complete jobs. Only four of those seven had
+a complete image job on both sides.
+
+We [replayed](BENCHMARK_CORPUS.md#compare-work-ahead-of-a-final-page)
+the same [64 observed runs](#final-pages-by-request-on-2026-12-20)
+on current main. We checked each of the 128 requests against
+the original job clocks. All earlier queue times, request counts
+and six limit verdicts were unchanged. The comparison still
+groups pairs by when the short request closed relative to its
+own submission.
+
+### Counts and time per job
+
+The first two numeric columns cover all pairs in the group.
+The last three cover the subset where the writing arm spent
+more of the short request's last queue interval on that work.
+Each fraction gives the number of higher means over the number
+of pairs with a [complete job](ARCHITECTURE.md#work-while-a-final-page-waits)
+on both sides. A partial job contributes only its overlap.
+Flush time is included in page service. Rows can cover the
+same pair.
+
+| Short close | Work | More complete jobs | Higher mean | Longer overlap | Of these, more jobs | Of these, higher mean |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Later (10) | Pages | 3 | 8/10 | 8 | 2 | 8/8 |
+| Later (10) | Flushes | 5 | 8/10 | 8 | 4 | 8/8 |
+| Later (10) | Image reads | 6 | 6/7 | 7 | 6 | 4/4 |
+| Later (10) | Evidence bundles | 6 | 6/8 | 7 | 6 | 5/5 |
+| Later (10) | Manifests | 6 | 6/8 | 7 | 6 | 4/5 |
+| Earlier (22) | Pages | 9 | 6/22 | 6 | 3 | 5/6 |
+| Earlier (22) | Flushes | 11 | 6/22 | 8 | 4 | 6/8 |
+| Earlier (22) | Image reads | 7 | 8/18 | 11 | 7 | 7/10 |
+| Earlier (22) | Evidence bundles | 7 | 10/18 | 12 | 6 | 10/11 |
+| Earlier (22) | Manifests | 7 | 6/18 | 9 | 6 | 6/8 |
+
+For the long request's last page, flush overlap increased in
+5 of the 10 later pairs and 11 of the 22 earlier pairs. Of
+those, 3 and 6 had more complete flushes, and 5 and 10 had a
+higher mean. Both sides had complete flushes in every pair.
+
+### Two flush comparisons from the first series
+
+The table gives the writing arm minus the full queue arm in ms.
+We evaluated the count and mean terms as fractions before
+rounding to three decimals. The partial column measures the
+change in remaining time on a flush already underway.
+
+| Pair | Full count | Writing count | Count term | Mean term | Partial | Total change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 7 | 383 | 383 | 0.000 | 103.263 | 0.089 | 103.352 |
+| 15 | 198 | 379 | 118.397 | 52.763 | 0.158 | 171.318 |
+
+In pair 7, complete flush time rose from 258.370 to 361.633 ms
+at the same count. In pair 15, the count term alone exceeded
+the mean term. These terms describe the recorded intervals.
+The two arms differed in work completed at submission and
+writer startup. This single-host replay cannot isolate a
+storage device or scheduler effect. The live queue limit and
+per-page durability policy remain unchanged.
+
 ## Final pages by request on 2026-12-20
 
 **In all 10 pairs where the short request finished later, its

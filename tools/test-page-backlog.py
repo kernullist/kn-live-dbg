@@ -46,7 +46,7 @@ class RequestClose(unittest.TestCase):
         summaries = [dict(request=1, last_page=3, pages=2, from_admission_us=dict(last_close=dict(lower=80, upper=81))),
                      dict(request=2, last_page=2, pages=1, from_admission_us=dict(last_close=dict(lower=40, upper=42)))]
         waits = [(1, 22, dict(resumed_us="27"))]
-        return pages, rows, requests, dict(requests=summaries, page_order=[1, 2, 1]), waits
+        return trial, rows, requests, dict(requests=summaries, page_order=[1, 2, 1]), waits
 
     def test_clipped_wait_follows_the_page_owner(self):
         result = M["request_close"](*self.inputs())
@@ -77,18 +77,16 @@ class RequestClose(unittest.TestCase):
         self.assertEqual(M["request_close"](*args)["short"]["waits_before_last_read_us"], dict(lower=0, upper=1))
 
     def test_wait_from_same_request_ends_while_queued(self):
-        pages, _, requests, fairness, waits = self.inputs()
-        pages[-1].update(read_start_us="23", read_end_us="24", queued_us="25")
-        trial = example()
-        trial["jobs"][0], trial["jobs"][-2], trial["jobs"][-1] = pages
+        trial, _, requests, fairness, waits = self.inputs()
+        trial["jobs"][-1].update(read_start_us="23", read_end_us="24", queued_us="25")
         rows = M["account"](trial, 100)[0]
-        long = M["request_close"](pages, rows, requests, fairness, waits)["long"]
+        long = M["request_close"](trial, rows, requests, fairness, waits)["long"]
         self.assertEqual(long["prior_wait_overlap_us"], dict(read=1, to_queue=1, queued_same=2, queued_other=0))
         self.assertEqual(long["queue_without_pressure_us"], 45)
 
     def test_reject_wrong_terminal_reference_or_pressure(self):
         for bad in ("page", "close", "queue", "receipt", "wait"):
-            pages, rows, requests, fairness, waits = self.inputs()
+            trial, rows, requests, fairness, waits = self.inputs()
             if bad == "page":
                 fairness["requests"][1]["last_page"] = 3
             elif bad == "close":
@@ -96,11 +94,11 @@ class RequestClose(unittest.TestCase):
             elif bad == "queue":
                 rows[1]["page_queue_parts_us"]["flush"] += 1
             elif bad == "receipt":
-                pages[1]["id"] = "2:0"
+                trial["jobs"][-2]["id"] = "2:0"
             else:
                 waits[0][2]["resumed_us"] = "26"
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                M["request_close"](pages, rows, requests, fairness, waits)
+                M["request_close"](trial, rows, requests, fairness, waits)
 
     def test_pairs_preserve_sign_uncertainty_and_missing_slots(self):
         def slot(index, side, delay, exceeded):
@@ -1097,6 +1095,77 @@ class ConsumerProgress(unittest.TestCase):
         self.assertEqual(summary["unused_fill_deadlines"]["wake"], 3)
         part = summary["fill_to_wake"]
         self.assertEqual((part["intervals"], part["no_sampler"], part["unmeasured"]), (3, 1, 2))
+
+
+class FinalQueueWork(unittest.TestCase):
+    def test_boundary_jobs_are_not_complete_samples(self):
+        record = M["request_close"](*RequestClose.inputs())
+        short = record["short"]["final_queue_work"]
+        self.assertEqual(short["pages"], dict(complete_jobs=0, complete_job_us=0, partial_jobs=1, partial_job_us=6,
+                                              zero_tick_jobs=0, job_overlap_us=6, mean_job_us=None))
+        self.assertEqual(short["flush"]["job_overlap_us"], 0)
+        self.assertEqual(short["image_reads"]["mean_job_us"], dict(numerator=3, denominator=1))
+        self.assertEqual(short["evidence_bundle"]["complete_job_us"], 3)
+        self.assertEqual(short["manifest"]["complete_job_us"], 6)
+        long = record["long"]["final_queue_work"]
+        self.assertEqual(long["pages"]["complete_jobs"], 1)
+        self.assertEqual(long["pages"]["complete_job_us"], 20)
+        self.assertEqual(long["pages"]["partial_job_us"], 3)
+        self.assertEqual(long["flush"]["job_overlap_us"], 3)
+
+    def test_tied_endpoints_and_inflight_flush(self):
+        spans = [(1, 4), (4, 4), (4, 7), (7, 9), (9, 9), (9, 10)]
+        sample = M["job_overlap"](spans, 4, 9)
+        self.assertEqual(sample, dict(complete_jobs=2, complete_job_us=5, partial_jobs=0, partial_job_us=0,
+                                      zero_tick_jobs=1, job_overlap_us=5, mean_job_us=dict(numerator=5, denominator=2)))
+        self.assertEqual(M["job_overlap"](spans, 4, 4)["job_overlap_us"], 0)
+        sample = M["job_overlap"](spans, 6, 9)
+        self.assertEqual((sample["complete_jobs"], sample["partial_jobs"], sample["partial_job_us"]), (1, 1, 1))
+        self.assertEqual(sample["mean_job_us"], dict(numerator=2, denominator=1))
+        trial, rows, requests, fairness, waits = RequestClose.inputs()
+        trial["jobs"][-2].update(read_start_us="15", read_end_us="16", queued_us="17")
+        requests[1].update(begin_us="12", end_us="14")
+        fairness["requests"][1]["from_admission_us"]["last_close"] = dict(lower=45, upper=47)
+        work = M["request_close"](trial, M["account"](trial, 100)[0], requests, fairness, waits)
+        flush = work["short"]["final_queue_work"]["flush"]
+        self.assertEqual((flush["partial_job_us"], flush["complete_jobs"], flush["mean_job_us"]), (1, 0, None))
+
+    def test_equal_totals_cannot_hide_changes_in_job_mix(self):
+        one = M["job_overlap"]([(1, 7)], 1, 7)
+        two = M["job_overlap"]([(1, 4), (4, 7)], 1, 7)
+        change = M["job_delta"](one, two)
+        self.assertEqual((change["job_overlap_us"], change["complete_jobs"]), (0, 1))
+        self.assertEqual(change["count_term_us"], dict(numerator=9, denominator=2))
+        self.assertEqual(change["mean_term_us"], dict(numerator=-9, denominator=2))
+        self.assertEqual(change["mean_job_us"], dict(numerator=-3, denominator=1))
+        self.assertEqual(change["one_sided_us"], 0)
+        for name in ("mean_job_us", "count_term_us", "mean_term_us"):
+            self.assertEqual(M["job_delta"](two, one)[name]["numerator"], -change[name]["numerator"])
+
+    def test_missing_mean_and_signed_partial_change(self):
+        a = M["job_overlap"]([(1, 6)], 3, 6)
+        b = M["job_overlap"]([(1, 4), (5, 9)], 3, 9)
+        change = M["job_delta"](a, b)
+        for name in ("mean_job_us", "count_term_us", "mean_term_us"):
+            self.assertIsNone(change[name])
+        self.assertEqual((change["one_sided_us"], change["partial_job_us"], change["job_overlap_us"]), (4, -2, 2))
+        self.assertEqual(M["job_delta"](b, a)["one_sided_us"], -4)
+        summary = M["job_changes"]([change, M["job_delta"](a, a), M["job_delta"](b, b)])
+        self.assertEqual((summary["comparable_means"], summary["higher_mean"]), (1, 0))
+        self.assertEqual(summary["longer_job_overlap"], dict(pairs=1, more_complete_jobs=1, comparable_means=0,
+                                                            higher_mean=0, both_increased=0))
+
+    def test_reject_overlap_or_inconsistent_service(self):
+        for spans in ([(4, 3)], [(1, 4), (3, 5)], [(4, 9)]):
+            with self.subTest(spans=spans), self.assertRaises(ValueError):
+                M["job_overlap"](spans, 2, 7)
+        for key in ("flush", "manifest", "image_reads", "evidence_bundle"):
+            args = RequestClose.inputs()
+            parts = args[1][1]["page_queue_parts_us"]
+            parts[key] += 1
+            parts["between_jobs"] -= 1
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "job overlap"):
+                M["request_close"](*args)
 
 
 class Boundaries(unittest.TestCase):
@@ -3161,6 +3230,11 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(comparison["planned_pairs"], 2)
                 self.assertEqual(sum(v["pairs"] for v in comparison["by_short_close"].values()), 2)
                 self.assertEqual([p["first"] for p in comparison["request_close_pairs"]], ["baseline", "candidate"])
+                for group in comparison["by_short_close"].values():
+                    for role in ("short", "long"):
+                        work = group[role]["final_queue_work"]
+                        self.assertEqual(set(work), {"pages", "flush", "image_reads", "evidence_bundle", "manifest"})
+                        self.assertTrue(all(stat["pairs"] == group["pairs"] for stat in work.values()))
             if writing:
                 self.assertEqual(result["short_after_publications"], dict(baseline=0, candidate=128))
             elif arrival:
@@ -3462,6 +3536,23 @@ class Campaign(unittest.TestCase):
                                                   max(queued, int(info["first_wait_us"])))
                         self.assertEqual({k: close["prior_wait_overlap_us"][k] for k in waits}, waits)
                         self.assertEqual(close["queue_without_pressure_us"], start - queued - sum(waits.values()))
+                        for family, intervals in (
+                            ("pages", [(p["dispatched_us"], p["writer_return_us"]) for p in raw_pages[:index]]),
+                            ("flush", [(p["flush_start_us"], p["flush_end_us"]) for p in raw_pages[:index]]),
+                            ("manifest", [(s["manifest_start_us"], s["manifest_end_us"]) for s in trial["sweeps"]]),
+                        ):
+                            times = [(int(x), int(y)) for x, y in intervals]
+                            whole = [b - a for a, b in times if queued <= a < b <= start]
+                            overlap = sum(max(0, min(b, start) - max(a, queued)) for a, b in times)
+                            jobs = close["final_queue_work"][family]
+                            self.assertEqual((jobs["complete_jobs"], jobs["complete_job_us"]), (len(whole), sum(whole)))
+                            self.assertEqual(jobs["partial_job_us"], overlap - sum(whole))
+                            self.assertEqual(jobs["job_overlap_us"], overlap)
+                            if whole:
+                                mean = jobs["mean_job_us"]
+                                self.assertEqual(mean["numerator"] * len(whole), mean["denominator"] * sum(whole))
+                            else:
+                                self.assertIsNone(jobs["mean_job_us"])
                     if writing and item["side"] == "candidate":
                         for key in ("progress_before", "progress_after"):
                             self.assertGreaterEqual(gate[key]["completed_pages"], 128)

@@ -8585,6 +8585,41 @@ page in each run may need to create a directory. Report it separately
 from the remaining 1,023 even if both take the same time. Retain zero
 durations in both groups.
 
+#### Work while a final page waits
+
+The [request comparison](BENCHMARK_CORPUS.md#compare-work-ahead-of-a-final-page)
+on current main examines each range's final page from its queue
+stamp up to dispatch. It intersects that interval with earlier
+pages, flushes, image jobs, evidence bundles and sweep manifests.
+Page service runs from dispatch through writer return and includes
+reporting and any diagnostic wait. Each flush is part of that
+page. Adding flush time to page time would count it twice.
+
+An operation wholly inside the interval contributes its duration
+and one sample. The job already underway at the queue stamp
+contributes only its remaining time. No job can run across the
+final dispatch on a serial writer. Touching endpoints contribute
+no time. Jobs that start and end on the same tick inside the
+half-open interval have a separate count. The mean uses complete
+jobs with positive duration. The reader checks that complete and
+partial time together reproduce the [queue breakdown](#time-ahead-of-a-queued-page)
+for every family, including the flush component of page service.
+
+For each family let `a` and `b` be the full job counts and `x`
+and `y` their respective mean times in the baseline and candidate.
+The change in full job time is `b*y - a*x`. Split it into the
+change in count at the average of the two means,
+`(b - a)*(x + y)/2`, and the change in mean at the average of
+the two counts, `(y - x)*(a + b)/2`. This gives the same weight
+to either run order. Keep both terms and the mean difference
+as exact fractions until display.
+
+If either arm has no complete job, the reader leaves the mean
+difference and both terms null. It reports the change in complete
+time separately. Adding the change in partial time recovers the
+change in total overlap in either case. Only pairs with two
+observed means enter comparisons of mean cost.
+
 #### Closing the last page of a request
 
 For each observed long and short range in a v12 or v13 plan, the
