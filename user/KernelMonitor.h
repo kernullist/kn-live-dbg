@@ -21,6 +21,7 @@
 #include "EvidenceArrival.h"
 #include "EvidenceMapping.h"
 #include "KmonWorkQueue.h"
+#include "KmonEventRing.h"
 #include "KmonCaptureScheduling.h"
 #include "KmonReferenceScheduling.h"
 #include "KmonImageScheduling.h"
@@ -1244,7 +1245,7 @@ private:
     uint64_t CfgDataPtrNtosBase = 0;
 
     mutable std::mutex RingMutex;
-    std::deque<StoredEvent> Ring;
+    KmonEventStorage<KmonEvent> Ring;
     uint64_t NextSequence = 1;
 
     mutable std::mutex PrintMutex;

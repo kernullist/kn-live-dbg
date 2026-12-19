@@ -3321,7 +3321,7 @@ public:
         Actions.push_back({task, Trace.Batches.size(), before, after});
     }
 
-    std::wstring Json(const std::deque<std::shared_ptr<const KmonEvent>>& ring) const
+    std::wstring Json(const KmonEventStorage<KmonEvent>& ring) const
     {
         const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
         std::wstring result = L",\"consumer_activities\":[";
@@ -3642,6 +3642,54 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                 "display-after-clear");
             run.ClearRing(true);
             require(run.NextSequence == 1 && run.RingSnapshot(1).empty(), "restart-sequence");
+        }
+        // Cross two front block boundaries with a non-aligned capacity.
+        // Compare the public suffix and JSONL readers after the first block
+        // has been released and the oldest retained slot has a nonzero offset.
+        {
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            constexpr size_t block = KmonEventRing<KmonEvent>::BlockSize;
+            constexpr size_t capacity = block + 1, count = 3 * block + 19;
+            run.Options.RingCapacity = static_cast<uint32_t>(capacity);
+            run.LiveOutput.store(false);
+            const auto publish = [&](size_t i)
+            {
+                KmonEvent item;
+                item.Kind = L"coverage.capture";
+                item.Task = std::to_wstring(i);
+                run.RecordEvent(std::move(item));
+            };
+            for (size_t i = 1; i <= capacity; ++i) { publish(i); }
+            auto pins = run.RingSnapshot(0);
+            require(pins.size() == capacity, "full-ring-snapshot");
+            std::weak_ptr<const KmonEvent> evicted = pins.front();
+            for (size_t i = capacity + 1; i <= count; ++i) { publish(i); }
+            require(run.EventsKept.load() == count && run.EventsDropped.load() == count - capacity &&
+                pins.front()->Sequence == 1 && pins.back()->Sequence == capacity, "retained-across-blocks");
+            pins.clear();
+            require(evicted.expired(), "released-front-block");
+            const auto events = run.Recent(0, false);
+            const auto newest = run.Recent(block, true);
+            require(events.size() == capacity && newest.size() == block, "block-suffix-size");
+            std::string expected;
+            for (size_t i = 0; i < events.size(); ++i)
+            {
+                const auto sequence = count - capacity + i + 1;
+                require(events[i].Sequence == sequence && events[i].Task == std::to_wstring(sequence) &&
+                    (i == block || newest[i].Sequence == count - i), "block-suffix-order");
+                uint64_t oldUs = 0, newUs = 0;
+                std::string line;
+                require(KmonCompareEventFormat(*run.Ring[i], true, &oldUs, &newUs, &line), "block-format");
+                expected += line;
+            }
+            const auto saved = root / L"blocks.jsonl";
+            std::wstring error;
+            require(run.SaveTo(saved.wstring(), &error) && read(saved) == expected, "block-save");
+            run.ClearRing(false);
+            publish(count + 1);
+            const auto fresh = run.Recent(0, false);
+            require(fresh.size() == 1 && fresh.front().Sequence == count + 1, "reuse-after-block-clear");
         }
         const auto trial = [&](const std::wstring& name, size_t count)
         {

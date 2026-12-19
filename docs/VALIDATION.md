@@ -14025,6 +14025,208 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Event ring blocks on 2026-12-19
+
+**The default remains the existing deque.** The [comparison build](COMMAND_REFERENCE.md#check-event-ring-allocation-and-recovery)
+keeps [256 event references per block](ARCHITECTURE.md#event-ring-publication).
+A long interval in [the previous comparison](#overlapping-delays-in-slot-14-of-the-new-comparison)
+led us to count allocations during append. That recording has no
+consumer state samples. It cannot identify the cause of the 454.103 ms
+interval.
+
+### Growth, eviction and failure recovery
+
+The [standalone comparison](COMMAND_REFERENCE.md#check-event-ring-allocation-and-recovery)
+appended 2,069 prebuilt shared references with integer payloads.
+With x64 MSVC, the original deque made 2,079 allocation calls during insertion.
+The grouped ring made 11 in both Release and Debug. These counts
+include container growth and exclude owner creation, snapshots,
+event formatting, logs and output.
+
+Both builds matched a deque for seven capacities from 0 to 2,069,
+including 255, 256 and 257. Each of the 11 growth failures left
+the existing suffix intact and a retry produced the original order.
+The test also rejected each allocation for a snapshot individually.
+Release recovered from one rejection and Debug from two, including
+its iterator proxy.
+
+An intermediate version default-constructed a vector and then
+reserved space. In Debug the first rejected allocation terminated
+the process in the default constructor. Direct range construction
+restored the previous behavior. The original and final readers both
+propagated allocation failures and retained their entries.
+
+The product recording test published 787 events at a capacity of
+257, checked the exported JSONL and both query orders, and retained
+an earlier snapshot across eviction. A normal clear preserved the
+next sequence. The existing two-publisher test also checked references
+across concurrent clear and eviction.
+
+### Measurements before selecting the default
+
+The numbers below describe the two initial binaries used to decide
+whether to enable the layout. Each of the three comparisons ran
+16 pairs of synthetic, driverless pressure workloads on one Windows
+host in repeating A, B, B, A order. We applied the [same six limits](#six-limits-on-the-two-builds)
+before collection. All 96 scheduled runs were recorded. Replaying
+the raw files independently matched each limit decision and all
+198,624 diagnostic removals. Each comparison was complete and both
+readers returned code 2 with a verdict of `exceeded`.
+
+A used the original deque and B used the block layout in the first
+comparison and its repeat. Both were x64 Release builds without
+consumer state sampling. The middle comparison held the binary
+fixed to measure the effect of sampling.
+
+### Ring time across builds
+
+We timed publication from acquisition of the ring lock through
+registration and counter updates. Lock acquisition and eviction
+have separate endpoints.
+
+| Ring publication measure | A | B |
+| --- | ---: | ---: |
+| Events | 33,104 | 33,104 |
+| Median of per-run sums (µs) | 522 | 210 |
+| Sum across 16 runs (ms) | 14.788 | 10.555 |
+| Pooled 99th percentile (µs) | 1 | 1 |
+| Longest interval (ms) | 2.829 | 3.057 |
+| Overlap with writer waits (µs) | 371 | 486 |
+
+The publication sum fell in 12 pairs and rose in four. The median
+paired difference was −125 µs. The worst single interval and total
+overlap with writer waits both increased. Neither build reproduced
+the earlier 454.103 ms interval. This comparison cannot assign that
+delay to a memory allocation or bound future tail latency.
+
+### Limits in the first build comparison
+
+A exceeded a limit in one of 16 runs. B exceeded a limit in six.
+The paired comparison and backlog reader both reported `exceeded`.
+
+| Maximum over 16 runs | Limit | A | B |
+| --- | ---: | ---: | ---: |
+| Poll gap (ms) | 1,000 | 447.495 | 675.274 |
+| Page return to image read (ms) | 2,000 | 1,236.749 | 1,142.638 |
+| One writer wait (ms) | 250 | 175.507 | 156.274 |
+| Shutdown removals | 256 | 235 | 342 |
+| Writer wait sum per run (ms) | 250 | 347.486 | 342.349 |
+| Page read start to close (ms) | 2,000 | 1,325.812 | 4,192.466 |
+
+* A exceeded cumulative wait in slot 12. B exceeded it in slots
+  10, 26 and 27. Total writer wait over 16 runs increased from
+  1,004.306 to 1,873.553 ms. Of B's 486 µs of overlap with ring
+  publication, 15 µs fell before the corresponding first removal
+  and 471 µs after it. We intersected the raw publication endpoints
+  with each wait. The [wait timeline](ARCHITECTURE.md#when-a-writer-wait-exceeds-its-limit)
+  labels individual recording stages only up to the first removal.
+* B exceeded shutdown removals in slots 3, 18 and 27. The queue
+  was empty on return from the last event call in all three. The
+  completion polls found 342, 312 and 326 entries respectively.
+* In slot 19 on B, page 640 reached dispatch 4,188.910 ms after
+  the start of its read. The complete 4,192.466 ms interval included
+  1,949.566 ms of page flushes and overlapped 2.032 ms of ring
+  publication. The writer never waited for diagnostic queue space
+  in this run. These measurements describe concurrent work and
+  cannot establish the cause of the delay.
+
+### Consumer samples on the new build
+
+The second comparison used the same new binary on both sides.
+In 16 cycle-only runs the longest measured ring publication was
+14.659 ms and had no interior cycle reading. In 16 runs with cycle
+and state queries the longest was 436 µs. Neither side had a
+publication longer than 25 ms. The two cycle-only runs in slots
+9 and 25 exceeded the shutdown limit with 271 and 318 removals.
+No run on the state side exceeded a limit. The comparison still
+returned `exceeded`.
+
+In the state runs, five individual portions of writer waits lasted
+at least 25 ms. Only the 28.033 ms late wake in slot 19 contained
+a complete state query. It returned Ready. Two other portions
+overlapped a boundary query each, and two contained no query at
+all. We counted only queries that started and finished strictly
+inside the interval. These samples cannot reconstruct execution
+in the earlier long publication or determine how long the consumer
+was runnable.
+
+### Repeating the build comparison
+
+After seeing more runs exceed a limit on B, we registered one more
+16-pair comparison with the same two binaries, limits and order.
+The first results remain in the table above. In the repeat, A
+exceeded a limit in slots 4 and 17. B exceeded a limit in slots
+14, 22 and 30. Both readers again reported `exceeded`.
+
+| Maximum in the repeat | Limit | A | B |
+| --- | ---: | ---: | ---: |
+| Poll gap (ms) | 1,000 | 431.628 | 826.522 |
+| Page return to image read (ms) | 2,000 | 1,292.331 | 1,243.798 |
+| One writer wait (ms) | 250 | 130.966 | 155.792 |
+| Shutdown removals | 256 | 374 | 364 |
+| Writer wait sum per run (ms) | 250 | 272.330 | 216.468 |
+| Page read start to close (ms) | 2,000 | 1,299.855 | 2,072.855 |
+
+The ring publication sum was lower on B in all 16 repeat pairs.
+The median per-run sum went from 771 to 249 µs. The median paired
+difference was −321.5 µs. A's longest interval was 32.345 ms, B's
+was 445 µs and the pooled 99th percentile stayed at 1 µs on both.
+In B's slot 14, page 834 took 2,072.855 ms. The interval included
+1,108.363 ms of page flushes and overlapped 63 µs of ring publication.
+
+In the first comparison B had a higher per-run page read-to-close
+P99 in 10 pairs and more shutdown removals in 12. In the repeat
+those counts were 12 and 10. The lower allocation count and shorter
+median ring time did not translate into consistently better service.
+We kept the deque as the default. These measurements do not establish
+a causal link between the storage layout and individual delays.
+
+### Checking the default and opt-in builds
+
+We rebuilt both x64 Release executables with the project setting
+in place. The compiler log showed the block definition on all 204
+compilations in the opt-in build and none in the default build.
+Both passed 3,111 command checks, the game manifest self-test, event
+recording, publication load, page reporting, scheduling, idle,
+rotation and peer workloads. The standalone allocation hooks were
+absent from both products.
+
+We registered another 16 pairs with the same limits and order.
+A was the default deque and B was the opt-in build. Both readers
+reported a complete comparison and returned code 2 with the verdict
+`exceeded`. Raw replay confirmed the six limit decisions for every
+run and the order and timing of 66,208 diagnostic removals.
+
+| Maximum in the final comparison | Limit | A | B |
+| --- | ---: | ---: | ---: |
+| Poll gap (ms) | 1,000 | 656.561 | 644.902 |
+| Page return to image read (ms) | 2,000 | 1,693.942 | 1,498.133 |
+| One writer wait (ms) | 250 | 304.155 | 151.335 |
+| Shutdown removals | 256 | 280 | 266 |
+| Writer wait sum per run (ms) | 250 | 342.575 | 237.765 |
+| Page read start to close (ms) | 2,000 | 2,114.594 | 2,207.540 |
+
+Each build exceeded a limit twice. The two shutdown cases differed.
+In slot 5 on A, 280 entries remained when the last event call
+returned. The completion poll also found 280. In slot 6 on B, the
+queue was empty when the call returned and held 266 entries by the
+completion poll. A shutdown count alone cannot distinguish these
+cases.
+
+In slot 4 on A, page 802 took 2,114.594 ms from read start to close.
+Dispatch began at 2,113.645 ms. This run also exceeded both writer
+wait limits. In slot 15 on B, page 913 took 2,207.540 ms and dispatch
+began at 2,205.932 ms. The two read-to-close intervals overlapped
+557.196 and 723.006 ms of page flushes, respectively, and 2.143 and
+0.161 ms of ring publication.
+
+The median per-run publication sum fell from 867 to 320 µs.
+B had a lower sum in 11 pairs and a higher per-run page read-to-close
+P99 in nine. B had fewer shutdown removals in eight pairs, the same
+number in one and more in seven. These results leave Gate 4 open.
+They cover one machine and a synthetic workload without a loaded
+driver. They do not establish long-run or live-kernel latency.
+
 ## Publication queue inspection on 2026-12-19
 
 The capture writer can [pick a family by queue size](ARCHITECTURE.md#when-the-writer-reads-queue-timestamps)

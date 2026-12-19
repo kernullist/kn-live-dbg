@@ -101,6 +101,15 @@
       <AdditionalIncludeDirectories>$(SolutionDir).build\generated;$(SolutionDir)shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
   </ItemDefinitionGroup>
+  <PropertyGroup Condition="'$(KmonEventRingBlocks)'=='true'">
+    <OutDir>$(SolutionDir).build\event-ring-blocks\$(Platform)\$(Configuration)\bin\</OutDir>
+    <IntDir>$(SolutionDir).build\event-ring-blocks\$(Platform)\$(Configuration)\obj\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(KmonEventRingBlocks)'=='true'">
+    <ClCompile>
+      <PreprocessorDefinitions>KN_KMON_EVENT_RING_BLOCKS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemGroup>
     <Manifest Include="KnLiveDbg.manifest" />
   </ItemGroup>
@@ -426,6 +435,7 @@
     <ClInclude Include="ExecutableImagePermissions.h" />
     <ClInclude Include="KmonHuntingJson.h" />
     <ClInclude Include="KmonWorkQueue.h" />
+    <ClInclude Include="KmonEventRing.h" />
     <ClInclude Include="KmonCaptureScheduling.h" />
     <ClInclude Include="KmonReferenceScheduling.h" />
     <ClInclude Include="KmonImageScheduling.h" />

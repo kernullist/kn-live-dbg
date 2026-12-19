@@ -10441,6 +10441,21 @@ automatically assigned sequence. The ring then detaches the oldest
 reference if over capacity. The writer releases that reference
 after unlocking.
 
+Default builds keep a deque of individual references. The
+[comparison build](COMMAND_REFERENCE.md#check-event-ring-allocation-and-recovery)
+grows the ring in [blocks of 256 references](../user/KmonEventRing.h).
+A block holds 4 KiB of reference slots in the tested x64 build.
+The logical capacity still counts individual events. A non-aligned
+capacity can leave unused slots in the first and last blocks.
+The first offset and live count locate the next slot and the
+requested suffix without moving the remaining owners on eviction.
+When growth is necessary, the writer obtains the block before
+updating the count. Failure preserves the retained suffix. After
+the last occupied slot of a front block has been moved out, dropping
+that block cannot release a live owner. Clear swaps the blocks,
+first offset and count together, then retires the old contents
+after unlocking.
+
 A concurrent clear or eviction cannot invalidate the writer's own
 reference during logging and display. Display still gets an independent
 value after the throttle check. Clearing the queue does not cancel an

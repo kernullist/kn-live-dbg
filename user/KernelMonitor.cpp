@@ -21597,14 +21597,22 @@ void KernelMonitor::RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent>
         if (assign) { pending->Sequence = NextSequence; }
         stored = std::move(pending);
         // A failed append must not remove an existing event or spend a sequence.
+#ifdef KN_KMON_EVENT_RING_BLOCKS
+        Ring.Append(stored);
+#else
         Ring.push_back(stored);
+#endif
         if (assign && ++NextSequence == 0) { NextSequence = 1; }
         EventsKept.fetch_add(1);
         if (cost) { cost->Mark(Cost::RingPublish); }
         if (Ring.size() > ringCapacity)
         {
+#ifdef KN_KMON_EVENT_RING_BLOCKS
+            retired = Ring.TakeOldest();
+#else
             retired = std::move(Ring.front());
             Ring.pop_front();
+#endif
             EventsDropped.fetch_add(1);
             if (cost) { cost->Mark(Cost::RingDetach); }
         }
@@ -21743,16 +21751,24 @@ uint64_t KernelMonitor::ConsumeThrottleSuppressedCount()
 std::vector<KernelMonitor::StoredEvent> KernelMonitor::RingSnapshot(size_t maxCount) const
 {
     std::lock_guard<std::mutex> lock(RingMutex);
+#ifdef KN_KMON_EVENT_RING_BLOCKS
+    return Ring.Snapshot(maxCount);
+#else
     const auto total = maxCount == 0 ? Ring.size() : (std::min)(maxCount, Ring.size());
     return {Ring.end() - static_cast<std::ptrdiff_t>(total), Ring.end()};
+#endif
 }
 
 void KernelMonitor::ClearRing(bool resetSequence)
 {
-    std::deque<StoredEvent> retired;
+    decltype(Ring) retired;
     {
         std::lock_guard<std::mutex> lock(RingMutex);
+#ifdef KN_KMON_EVENT_RING_BLOCKS
+        retired.Swap(Ring);
+#else
         retired.swap(Ring);
+#endif
         if (resetSequence) { NextSequence = 1; }
     }
 }

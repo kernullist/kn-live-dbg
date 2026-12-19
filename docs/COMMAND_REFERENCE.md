@@ -1857,6 +1857,46 @@ Read `drain_metrics` for elapsed time per consumer call and
 zero samples and null exact percentiles. The [measurement boundaries](ARCHITECTURE.md#diagnostic-event-consumption)
 explain the gap between calls and how a refill changes the relief time.
 
+### Check event ring allocation and recovery
+
+Use an x64 Visual Studio Developer PowerShell at the repository root.
+The [standalone test](../tools/kmon-event-ring-selftest.cpp) replaces
+allocation functions only in its own process. Keep it separate from
+the product and other tests.
+
+```powershell
+$dir = Join-Path $env:TEMP ("kn-event-ring-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $dir | Out-Null
+cl.exe /nologo /std:c++17 /EHsc /W4 /WX /O2 /MD tools\kmon-event-ring-selftest.cpp "/Fo:$dir\ring.obj" "/Fe:$dir\ring.exe"
+if ($LASTEXITCODE -ne 0) { throw "ring test build failed" }
+& "$dir\ring.exe"
+if ($LASTEXITCODE -ne 0) { throw "ring test failed" }
+```
+
+The test constructs 2,069 owners before counting allocations.
+It compares a deque of individual references with the
+[block storage](ARCHITECTURE.md#event-ring-publication), checks
+the retained suffix across evictions and swaps, and retries after
+each allocation failure. Counts depend on the runtime and build.
+The [driverless recording test](#measure-event-recording) also
+checks the public query and file paths with a capacity of 257.
+
+For a comparison build, use the following command in the same
+developer shell. The default build keeps the deque of individual
+references. Setting `KmonEventRingBlocks` to `true` selects the
+block layout for this project and separates the build outputs.
+The [pressure results](VALIDATION.md#event-ring-blocks-on-2026-12-19)
+explain why this remains an experiment.
+
+```powershell
+$root = (Get-Location).Path
+MSBuild.exe user/KnLiveDbg.vcxproj /nologo /v:minimal /m:2 /p:Configuration=Release /p:Platform=x64 "/p:SolutionDir=$root/" /p:KmonEventRingBlocks=true
+if ($LASTEXITCODE -ne 0) { throw "comparison build failed" }
+$blocks = Join-Path $root '.build\event-ring-blocks\x64\Release\bin\KnLiveDbg.exe'
+& $blocks --self-test record-events | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "comparison recording failed" }
+```
+
 ### Measure event recording
 
 Run these current-main self-tests from the repository root with an x64

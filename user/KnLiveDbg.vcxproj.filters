@@ -1096,6 +1096,9 @@
     <ClInclude Include="KmonWorkQueue.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="KmonEventRing.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="ContentHash.h">
       <Filter>Header Files</Filter>
     </ClInclude>
