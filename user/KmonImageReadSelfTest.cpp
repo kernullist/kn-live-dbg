@@ -4032,7 +4032,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!ok) { throw std::runtime_error(stage); } };
     const bool held = imageMode == L"pressure-held-state";
     const bool sampledEarly = held || imageMode == L"pressure-early-state";
-    const bool early = sampledEarly || imageMode == L"pressure-early";
+    const bool shallow = imageMode == L"pressure-pages-192";
+    const bool early = sampledEarly || shallow || imageMode == L"pressure-early";
     const bool midpoint = imageMode == L"pressure-midpoint";
     const bool states = sampledEarly || imageMode == L"pressure-state";
     const bool cycles = states || imageMode == L"pressure-cycles";
@@ -4050,6 +4051,10 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
         {
             const bool mixed = name == L"mixed", full = name == L"capacity", stopping = name == L"stop_in_page";
             const bool live = !full && !stopping;
+            // Keep the pages-only control at the live worker's normal depth.
+            using Throttle = KernelMonitor::CaptureThrottle;
+            const auto throttle = mixed && shallow ? Throttle::HalfForLoadTest : Throttle::Normal;
+            const size_t pageLimit = static_cast<size_t>(throttle);
             const size_t count = live ? 1024 : full ? 512 : 1;
             const size_t images = mixed ? 4 : stopping ? 2 : 0;
             const size_t bundles = mixed ? images : 0;
@@ -4485,8 +4490,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         require(run.QueueCapture(L"owned_publication_load", address, count * 4096, identity, 0, nullptr),
                             "load-page-admission");
                     });
-                    caller.Measure(L"worker_start", [&] { run.CaptureWorker = std::thread(&KernelMonitor::CaptureLoop, &run); });
-                    waitFor([&] { return run.CapturedPages.Size() == 384 && run.CaptureBackpressureWaits.load() != 0; },
+                    caller.Measure(L"worker_start", [&]
+                    {
+                        run.CaptureWorker = std::thread(&KernelMonitor::CaptureLoopWithThrottle, &run, throttle);
+                    });
+                    waitFor([&] { return run.CapturedPages.Size() == pageLimit && run.CaptureBackpressureWaits.load() != 0; },
                         "observe-throttled-producer");
                 }
                 else
@@ -4602,6 +4610,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     std::wstring windows;
                     for (const auto& interval : waits) { append(windows, interval.Json(point(interval.Entry))); }
                     if (early) { studyJson += L",\"diagnostic_fill_depth\":" + number(run.DiagnosticFillDepth); }
+                    if (shallow) { studyJson += L",\"capture_queue_limit\":" + number(pageLimit); }
                     if (midpoint) { studyJson += L",\"fill_not_before_ms\":\"100\""; }
                     if (held) { studyJson += L",\"diagnostic_not_before_ms\":\"100\""; }
                     if (pressure)
@@ -4773,6 +4782,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 "load-denominators");
             // The live producer must have completed a wait before the writer
             // was started. A retained-only trial never runs that producer.
+            require(!live || run.CapturedPages.Peak() == pageLimit, "observed-page-queue-depth");
             require(run.CaptureBackpressureWaits.load() == run.CaptureBackpressureRelieved.load() +
                 run.CaptureBackpressureTimeouts.load() && (run.CaptureBackpressureTimeouts.load() != 0) == live &&
                 (live || !run.CaptureBackpressureWaits.load()), "capture-wait-denominators");

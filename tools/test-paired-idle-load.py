@@ -158,11 +158,11 @@ class Campaign(unittest.TestCase):
             return json.loads(result.stdout)
 
     def register(self, limits=LIMITS, pairs=2, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
-                 observer_timing=False, hold_early=False, observer_cost=False):
-        variant = midpoint or cycles or states or early or sampled_early or hold_early or observer_cost
+                 observer_timing=False, hold_early=False, observer_cost=False, page_depth=False):
+        variant = midpoint or cycles or states or early or sampled_early or hold_early or observer_cost or page_depth
         paths = dict.fromkeys(self.paths, self.paths["baseline"]) if variant else self.paths
         self.digest = M["create"](self.root, paths, pairs, limits, midpoint, cycles, states, early, sampled_early,
-                                  observer_timing, hold_early, observer_cost)
+                                  observer_timing, hold_early, observer_cost, page_depth)
         self.plan = M["validate_plan"](C["document"](self.root / C["PLAN"], self.digest))
         self.args = ["--plan-sha256", self.digest]
 
@@ -343,6 +343,43 @@ class Campaign(unittest.TestCase):
         self.assertEqual(out["diagnostic_fill_depth"], dict(baseline=128, candidate=128))
         self.assertEqual(out["diagnostic_not_before_ms"], dict(baseline=0, candidate=100))
         self.assertEqual(out["consumer_state_sampling_ms"], dict(baseline=5, candidate=5))
+
+    def test_page_depth_keeps_one_binary_and_a_fixed_diagnostic_trigger(self):
+        binary = self.paths["baseline"]
+        paths = dict.fromkeys(self.paths, binary)
+        with self.assertRaises(ValueError):
+            M["create"](self.root, self.paths, 2, LIMITS, page_depth=True)
+        for flag in ("early", "sampled_early", "cycles", "states", "midpoint", "observer_timing",
+                     "hold_early", "observer_cost"):
+            with self.assertRaises(ValueError):
+                M["create"](self.root, paths, 2, LIMITS, page_depth=True, **{flag: True})
+        with self.assertRaises(ValueError):
+            C["capture"](None, None, None, early=True, shallow=True)
+        self.register(page_depth=True)
+        self.assertEqual(self.plan["schema"], "kn.paired_idle_plan.v10")
+        self.assertEqual(self.plan["command"], dict(
+            baseline=["--self-test", "idle-load", "pressure-early"],
+            candidate=["--self-test", "idle-load", "pressure-pages-192"]))
+        for i in range(1, 10):
+            with self.assertRaises(ValueError):
+                M["validate_plan"](dict(self.plan, command=M["commands"](f"kn.paired_idle_plan.v{i}")))
+        calls = []
+
+        def capture(dest, exe, digest, **flags):
+            self.assertEqual((exe, digest), (binary, C["binary"](binary)))
+            calls.append([key for key, value in flags.items() if value])
+            return "unavailable", None
+
+        with patch.dict(C, capture=capture):
+            self.assertEqual(M["acquire"](self.root, self.plan, self.digest, paths), 0)
+        self.assertEqual(calls, [["early"], ["shallow"], ["shallow"], ["early"]])
+        result = self.call("evaluate", *self.freeze(), code=2)
+        self.assertEqual(result["verdict"], "inconclusive")
+        self.assertEqual(result["capture_queue_limit"], dict(baseline=384, candidate=192))
+        self.assertEqual(result["diagnostic_fill_depth"], dict(baseline=128, candidate=128))
+        self.assertEqual(result["diagnostic_not_before_ms"], dict(baseline=0, candidate=0))
+        self.assertNotIn("consumer_sampling_ms", result)
+        self.assertEqual(result["overall"]["pairs"], 0)
 
     def test_observer_cost_fixes_both_triggers_and_samples_only_the_candidate(self):
         exe = self.paths["baseline"]
@@ -597,12 +634,13 @@ class Campaign(unittest.TestCase):
         early = plan["schema"] == "kn.paired_idle_plan.v5"
         held = plan["schema"] == "kn.paired_idle_plan.v8"
         cost = plan["schema"] == "kn.paired_idle_plan.v9"
+        page_depth = plan["schema"] == "kn.paired_idle_plan.v10"
         timed = held or plan["schema"] == "kn.paired_idle_plan.v7"
         sampled_early = timed or plan["schema"] == "kn.paired_idle_plan.v6"
         self.register({k: 2069 if k == "shutdown_pops" else 300_000_000 for k in LIMITS},
                       pairs=count // 2, midpoint=midpoint, cycles=cycles, states=states, early=early,
                       sampled_early=sampled_early and not held, observer_timing=timed and not held, hold_early=held,
-                      observer_cost=cost)
+                      observer_cost=cost, page_depth=page_depth)
         for slot in range(1, count + 1):
             raw = C["read_bytes"](C["raw_path"](source, slot), C["MAX_BYTES"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(), rows[slot - 1]["receipt_sha256"])
@@ -614,16 +652,37 @@ class Campaign(unittest.TestCase):
         self.assertEqual("observer_timing_required_by_side" in passing, cost)
         if cost:
             self.assertEqual(passing["observer_timing_required_by_side"], dict(baseline=False, candidate=True))
-        self.assertEqual("diagnostic_fill_depth" in passing, early or sampled_early or cost)
-        if early or sampled_early or cost:
-            self.assertEqual(passing["diagnostic_fill_depth"], dict(baseline=128 if held or cost else 256, candidate=128))
-        self.assertEqual("diagnostic_not_before_ms" in passing, held or cost)
-        if held or cost:
+        fixed_early = held or cost or page_depth
+        self.assertEqual("capture_queue_limit" in passing, page_depth)
+        if page_depth:
+            self.assertEqual(passing["capture_queue_limit"], dict(baseline=384, candidate=192))
+        self.assertEqual("diagnostic_fill_depth" in passing, early or sampled_early or fixed_early)
+        if early or sampled_early or fixed_early:
+            self.assertEqual(passing["diagnostic_fill_depth"], dict(baseline=128 if fixed_early else 256, candidate=128))
+        self.assertEqual("diagnostic_not_before_ms" in passing, fixed_early)
+        if fixed_early:
             self.assertEqual(passing["diagnostic_not_before_ms"], dict(baseline=0, candidate=100 if held else 0))
         self.assertEqual("fill_not_before_ms" in passing, midpoint)
         self.assertEqual("consumer_sampling_ms" in passing, cycles or states or sampled_early or cost)
         self.assertEqual("consumer_state_sampling_ms" in passing, states or sampled_early or cost)
         for row in passing["idle_load_results"]:
+            totals = row["pressure_totals"]
+            self.assertEqual("capture_queue_limit" in totals, page_depth)
+            if page_depth:
+                run = json.loads(C["raw_path"](source, row["slot"]).read_bytes())["runs"][1]
+                self.assertEqual(totals["capture_queue_limit"], 384 if row["side"] == "baseline" else 192)
+                for suffix in ("waits", "relieved", "timeouts", "us"):
+                    key = "capture_backpressure_" + suffix
+                    self.assertEqual(totals[key], int(run["status"][key]))
+                pages = [p for p in run["jobs"] if p["schema"] == "kn.page_io.v1"]
+                queue = [int(p["dispatched_us"]) - int(p["queued_us"]) for p in pages]
+                self.assertEqual(totals["capture_queue_p99_us"], sorted(queue, reverse=True)[10])
+                self.assertEqual(totals["capture_queue_sum_us"], sum(queue))
+                writer, = (a for a in run["consumer_activities"] if a["task"] == "writer_start")
+                for label, origin in (("writer", writer["begin_us"]), ("first_read", pages[0]["read_start_us"])):
+                    for phase in ("read", "close"):
+                        self.assertEqual(totals[f"{label}_to_last_{phase}_us"],
+                                         int(pages[-1][phase + "_end_us"]) - int(origin))
             sampled_candidate = cost and row["side"] == "candidate"
             if timed or sampled_candidate:
                 obs = row["consumer_cycle_observations"]
@@ -652,7 +711,7 @@ class Campaign(unittest.TestCase):
         self.call("evaluate", *opts, code=1)
         result = self.call("evaluate", *opts[:-1], C["sha"](path.read_bytes()), code=2)
         self.assertEqual([r["outcome"] for r in result["idle_load_results"]],
-                         ["observed", "invalid" if midpoint or cycles or states or early or sampled_early or cost
+                         ["observed", "invalid" if midpoint or cycles or states or early or sampled_early or cost or page_depth
                           else "duplicate", "invalid", "digest_mismatch"]
                          + ["observed"] * (count - 4))
         self.assertEqual(result["verdict"], "inconclusive")

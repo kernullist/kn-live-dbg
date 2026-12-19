@@ -14558,6 +14558,75 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Capture queue limits on 2026-12-20
+
+**Waiting at 192 pages reduced per-page read-to-close P99 in 30
+of 32 pairs. The producer waited longer in 27 pairs.** Time from
+the first read to the last close fell in 16 pairs and rose in 16.
+Both settings exceeded at least one registered limit in six of
+their 32 runs. The live capture worker still waits at 384 pages.
+
+We ran two [16-pair series](BENCHMARK_CORPUS.md#compare-capture-queue-limits)
+on one Windows host with one x64 Release executable and no driver.
+Each series had eight ABBA blocks. Only the mixed trial's
+[capture limit](ARCHITECTURE.md#capture-queue-limit-in-the-pressure-fixture)
+changed. Both sides used immediate diagnostic service at 128 events
+with consumer sampling off. All 64 slots were observed. All 65,536
+mixed pages closed successfully, with no capture, persistence or
+diagnostic queue drops or source continuity losses reported.
+
+Each difference below is the 192-page value minus the 384-page
+value. The two count columns show how often that difference was
+negative in each launch order. The median uses all 32 differences
+and averages the two central values. The paired reader's per-series
+P50 uses nearest rank instead. Each run supplied 1,024 pages for
+each P99, with queue time and read-to-close time ranked separately.
+
+| Measure | Lower with 384 first | Lower with 192 first | Median change (ms) |
+| --- | ---: | ---: | ---: |
+| Page queue P99 | 15/16 | 15/16 | −360.122 |
+| Page read-to-close P99 | 15/16 | 15/16 | −360.859 |
+| Total producer wait | 2/16 | 3/16 | +270.639 |
+| First read to last read | 3/16 | 3/16 | +267.885 |
+| First read to last close | 8/16 | 8/16 | −6.417 |
+
+The 192-page run finished all closes sooner in 11 pairs in the
+first series and five in the second. A producer wait can postpone
+the start of a read, which also postpones the start of that page's
+latency clock. The producer totals below count all waits, including
+the initial fill. The final column counts runs over any limit once.
+
+| Series | Pages | Producer waits | Ended below limit | Timed out | Worst run read-to-close P99 (ms) | Runs over a limit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 384 | 7,065 | 6,386 | 679 | 2,220.520 | 3 |
+| First | 192 | 8,348 | 7,779 | 569 | 756.444 | 1 |
+| Second | 384 | 4,423 | 3,985 | 438 | 1,129.461 | 3 |
+| Second | 192 | 8,260 | 7,592 | 668 | 1,387.030 | 5 |
+
+Both series returned `exceeded`. Each cell below gives the maximum
+and the number of runs over that limit in parentheses. The 381
+pages above two seconds all came from slot 32 of the first series.
+There were 30, 28, 47 and 43 individual writer waits in column
+order. Nine runs had no such wait and contributed no individual
+wait duration. Their total writer wait was zero.
+
+| Measure | Limit | First 384 | First 192 | Second 384 | Second 192 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Poll gap (ms) | 1,000 | 642.857 (0) | 571.660 (0) | 615.193 (0) | 671.819 (0) |
+| Page to image read (ms) | 2,000 | 1,421.820 (0) | 1,340.521 (0) | 1,507.896 (0) | 1,210.244 (0) |
+| Individual writer wait (ms) | 250 | 230.723 (0) | 146.056 (0) | 145.160 (0) | 208.876 (0) |
+| Total writer wait per run (ms) | 250 | 310.577 (1) | 218.568 (0) | 371.925 (2) | 346.107 (3) |
+| Page read to close (ms) | 2,000 | 2,229.943 (1) | 771.385 (0) | 1,145.290 (0) | 1,416.687 (0) |
+| Events removed at shutdown | 256 | 339 (2) | 276 (1) | 296 (1) | 361 (3) |
+
+[Available space](ARCHITECTURE.md#space-on-the-page-volume) ranged
+from 1.914 to 2.242 GB in the first series and 1.730 to 3.712 GB in
+the second. During the second series it rose from 1.913 GB after
+slot 19 to 3.374 GB before slot 20, within pair 10. Both slots
+remain in the comparison. The cause is unknown. The readings
+cannot isolate the effects of other host activity or establish a
+live collection latency guarantee.
+
 ## Page volume observations on 2026-12-20
 
 We registered two [16-pair comparisons](BENCHMARK_CORPUS.md#compare-consumer-sampling-at-depth-128)

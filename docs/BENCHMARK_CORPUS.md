@@ -1300,8 +1300,9 @@ $plan = ($registration | ConvertFrom-Json).plan_sha256
 Use `run`, `snapshot` and `evaluate` as before. The v4 plan fixes A to
 `pressure-cycles` and B to `pressure-state` with identical binary hashes.
 Only `create` takes `--states`. Select one of `--cycles`, `--states`,
-`--early`, `--sampled-early`, `--hold-early`, `--observer-cost` and
-`--midpoint` per comparison. Keep the pinned readers with the plan.
+`--early`, `--sampled-early`, `--hold-early`, `--observer-cost`,
+`--page-depth` and `--midpoint` per comparison. Keep the pinned readers
+with the plan.
 
 Both sides wait 5 ms after each observation. Only B adds a state
 query and, on current main, a dispatch counter read. In each observed
@@ -2060,6 +2061,55 @@ past the limit, inspect `page_cost.page_cost_totals`,
 See the [interval definitions](ARCHITECTURE.md#file-preparation-and-page-overruns)
 and [paired results](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
 
+### Compare capture queue limits
+
+On current main, [the page depth trial](ARCHITECTURE.md#capture-queue-limit-in-the-pressure-fixture)
+measures how an earlier producer wait affects both the time a page
+spends in the queue and the time to finish all 1,024 reads. Set
+`$candidate` to one trusted local executable and `$private` to a
+private directory. Use the controller and [six limits](#compare-two-idle-load-builds)
+from the paired procedure.
+
+```powershell
+$dir = Join-Path $private 'page-depth'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --page-depth --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+Use `--page-depth` only on `create`, as the sole variant. Keep the
+original readers and follow the same `run`, `snapshot` and `evaluate`
+steps. The v10 plan alternates `pressure-early` (384 pages) and
+`pressure-pages-192` (192 pages) in ABBA order. Both use immediate
+diagnostic service at 128 events with consumer sampling off.
+
+With the evaluation in `$report`, a positive difference means the
+192-page run took longer. Keep both orders and all failed attempts
+when interpreting [the results](VALIDATION.md#capture-queue-limits-on-2026-12-20).
+
+```powershell
+foreach ($pair in $report.pressure_pairs) {
+    $d = $pair.candidate_minus_baseline
+    [pscustomobject]@{
+        Pair = $pair.pair
+        First = $pair.first
+        QueueP99Us = $d.capture_queue_p99_us
+        PageP99Us = $d.read_to_close_p99_us
+        ProducerWaitUs = $d.capture_backpressure_us
+        ReadSpanUs = $d.first_read_to_last_read_us
+        CloseSpanUs = $d.first_read_to_last_close_us
+    }
+}
+```
+
+For individual runs inspect `pressure_totals` in the paired report,
+`capture_timing.page_depth_costs` in the backlog report or
+`page_depth_costs` in the repeat report. Check `capture_queue_limit`,
+the producer's wait counts and the [space readings](#check-space-on-the-page-volume)
+alongside each time. The queue P99 and the read-to-close P99 rank
+pages separately. Their difference cannot isolate a processing phase.
+
 ### Check space on the page volume
 
 Use the [paired evaluation](#compare-two-idle-load-builds) in
@@ -2183,10 +2233,11 @@ no values. The arm summary is null without observations.
 
 In the [page backlog report](#explain-a-page-backlog), use the
 `capture_timing` block to check whether a change moved the delay
-ahead of the read. The single producer in this fixture fills 384
-slots before starting the writer. The elapsed time between the queue
-timestamp of page 384 and writer startup is `initial_queue_to_writer_us`.
-The remaining 640 reads use the start of the writer call as their origin.
+ahead of the read. The single producer fills D slots before starting
+the writer. D is 384 except in the [192-page trial](#compare-capture-queue-limits).
+The time from queuing page D to writer startup is
+`initial_queue_to_writer_us`. The remaining reads use the start of
+the writer call as their origin.
 
 ```powershell
 $run = $backlog.page_backlog_slots | Where-Object { $_.side -eq 'candidate' -and $_.outcome -eq 'observed' } | Select-Object -First 1
@@ -2200,10 +2251,10 @@ $backlog.capture_comparison.by_first.baseline.capture_deltas.writer_to_last_clos
 ```
 
 For page N after the initial fill, the producer needs the writer to
-remove page N−384 before the read. The gap starts at the preceding
-queue timestamp, or at writer startup for page 385. It ends at the
+remove page N−D before the read. The gap starts at the preceding
+queue timestamp, or at writer startup for page D+1. It ends at the
 start of read N. The reader splits the gap at the dispatch timestamp
-of page N−384, clipped to those boundaries. The dispatch timestamp
+of page N−D, clipped to those boundaries. The dispatch timestamp
 follows removal. If the read starts before that timestamp,
 `read_minus_dispatch_us` is negative and `after_dispatch_us` is zero.
 
@@ -2214,9 +2265,10 @@ These costs include scheduling and other work. They cannot isolate
 notification latency. Do not add the [producer's wait duration](ARCHITECTURE.md#capture-producer-waits)
 to the gaps.
 
-`after_dispatch_distribution` includes all 640 gaps, including zeros.
-`longest_after_dispatch` keeps the first maximum. Select a page from
-385 through 1,024 with `--page` for the corresponding `selected_capture`.
+`after_dispatch_distribution` includes gaps of zero duration. It covers 640
+reads at depth 384 and 832 at depth 192. `longest_after_dispatch`
+keeps the first maximum. Select a page from D+1 through 1,024 with
+`--page` for the corresponding `selected_capture`.
 Other selections leave that field null. A recording with neither
 wait outcome has null `capture_wait_outcomes`. A partial or contradictory
 pair of counters fails replay. An unobserved slot contributes no times.

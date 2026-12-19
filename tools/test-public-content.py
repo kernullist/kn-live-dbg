@@ -1565,6 +1565,7 @@ class PublicContentTests(unittest.TestCase):
                     "kn.page_backlog.v1",
                     "kn.paired_idle_plan.v1", "kn.paired_idle_plan.v2", "kn.paired_idle_plan.v3", "kn.paired_idle_plan.v4", "kn.paired_idle_plan.v5",
                     "kn.paired_idle_plan.v6", "kn.paired_idle_plan.v7", "kn.paired_idle_plan.v8", "kn.paired_idle_plan.v9",
+                    "kn.paired_idle_plan.v10",
                     "kn.consumer_states.v2",
                     "kn.paired_idle_evaluation.v1", "kn.consumer_states.v1",
                     "kn.consumer_dispatch.v1", "kn.page_volume_space.v1",
@@ -1594,6 +1595,8 @@ class PublicContentTests(unittest.TestCase):
 
     def test_writer_queue_arrival_fragments(self):
         fields = (
+            "capture_queue_limit", "page_depth_costs", "first_read_to_last_read_us", "first_read_to_last_close_us",
+            "capture_queue_p99_us", "capture_queue_sum_us", "writer_to_last_read_us",
             "page_volume_space", "page_volume_ranges", "caller_available_bytes", "volume_free_bytes",
             "late_page_work", "full_late_wait", "overdue_wait", "phase_page_counts", "phase_page_wait_us",
             "prior_flushes", "prior_flush_count", "flush_union_us", "longest_prior_flushes",
@@ -1621,7 +1624,7 @@ class PublicContentTests(unittest.TestCase):
         self.assertEqual(AUDIT.inspect("log.txt", json.dumps({"before_check": 1, "waits": 3}).encode()), [])
 
     def test_paired_idle_plan_fragments(self):
-        for version in (1, 7, 8, 9):
+        for version in (1, 7, 8, 9, 10):
             schema = "kn.paired_idle_plan.v" + str(version)
             row = {"other": 1, "schema": schema}
             for body in (json.dumps({"data": [row]}), json.dumps([row]),

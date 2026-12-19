@@ -172,7 +172,7 @@ def stream(trial):
 PREP = runpy.run_path(str(Path(__file__).with_name("test-image-reference-preparation.py")))
 LOAD_MODES = ("blocking", "overlap")
 IDLE_MODES = ("timer", "signal", "handoff", "pressure", "pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state",
-              "pressure-early-state", "pressure-held-state")
+              "pressure-early-state", "pressure-held-state", "pressure-pages-192")
 TRACE_KEYS = ("queued_us", "started_us", "finished_us", "ready_us", "taken_us")
 COSTS = ("queue_us", "worker_us", "publish_us", "ready_to_take_us")
 
@@ -2072,6 +2072,37 @@ def consumer_cycles(oracle, trial, dispatch, *, require_dispatch=False):
     return result
 
 
+def page_depth_costs(trial, pages, depth):
+    """Compare producer and queue times including the initial fill before writer startup."""
+    status = trial["status"]
+    origin, = (u(a["begin_us"]) for a in trial["consumer_activities"] if a["task"] == "writer_start")
+    if (depth not in (192, 384) or len(pages) != 1024 or u(status["persistence_queue_peak"]) != depth or
+            not u(pages[depth - 1]["queued_us"]) <= origin <= u(pages[depth]["read_start_us"])):
+        raise ValueError("wrong initial capture population")
+    waits = u(status["capture_backpressure_waits"])
+    relieved = u(status["capture_backpressure_relieved"])
+    expired = u(status["capture_backpressure_timeouts"])
+    elapsed = u(status["capture_backpressure_us"])
+    if not expired or not elapsed or waits != relieved + expired or relieved > len(pages) - depth + 1:
+        raise ValueError("wrong producer wait population")
+    first, last = u(pages[0]["read_start_us"]), u(pages[-1]["read_end_us"])
+    close = u(pages[-1]["close_end_us"])
+    queued = [u(p["dispatched_us"]) - u(p["queued_us"]) for p in pages]
+    if not first <= origin <= last <= close or min(queued) < 0:
+        raise ValueError("reversed capture clocks")
+    # The dispatch stamp follows removal. The page just removed can still
+    # lack a stamp when reading resumes, but its predecessor must have one.
+    for i in range(depth + 1, len(pages)):
+        if u(pages[i - depth - 1]["dispatched_us"]) > u(pages[i]["read_start_us"]):
+            raise ValueError("read before the writer could release enough slots")
+    return dict(capture_queue_limit=depth, capture_backpressure_waits=waits,
+                capture_backpressure_relieved=relieved, capture_backpressure_timeouts=expired,
+                capture_backpressure_us=elapsed, capture_queue_sum_us=sum(queued),
+                capture_queue_p99_us=sorted(queued)[(99 * len(queued) - 1) // 100],
+                first_read_to_last_read_us=last - first, first_read_to_last_close_us=close - first,
+                writer_to_last_read_us=last - origin, writer_to_last_close_us=close - origin)
+
+
 def page_volume_space(record):
     if (not isinstance(record, dict) or set(record) != {"schema", "before", "after"} or
             record["schema"] != "kn.page_volume_space.v1"):
@@ -2096,7 +2127,8 @@ def analyze(data, *, require_dispatch=False):
     held = data["mode"] == "pressure-held-state"
     sampled_early = held or data["mode"] == "pressure-early-state"
     require_dispatch = sampled_early or require_dispatch
-    early = sampled_early or data["mode"] == "pressure-early"
+    shallow = data["mode"] == "pressure-pages-192"
+    early = sampled_early or shallow or data["mode"] == "pressure-early"
     midpoint = data["mode"] == "pressure-midpoint"
     states = sampled_early or data["mode"] == "pressure-state"
     cycles = states or data["mode"] == "pressure-cycles"
@@ -2206,7 +2238,8 @@ def analyze(data, *, require_dispatch=False):
     # The rotation below independently recomputes the supplied allowances.
     rotation = "peers" if preparing else mode
     prior = GAP["analyze"](dict(data, schema="kn.publication_load_test.v1", mode=rotation),
-                           image_mode="idle" if idle else rotation, analysis_budgets=budgets)
+                           image_mode="idle" if idle else rotation, analysis_budgets=budgets,
+                           mixed_page_limit=192 if shallow else 384)
     mixed = prior["trials"][1]
     oracle.check(prior["all_receipts_present"] and mixed["name"] == "mixed" and
                  mixed["diagnostic_drops"] == 0 and mixed["events_popped"] == 2069, "complete mixed population")
@@ -2257,6 +2290,9 @@ def analyze(data, *, require_dispatch=False):
             oracle, trial, extra["last_record_dispatch"], require_dispatch=require_dispatch)
     if early:
         extra["diagnostic_fill_depth"] = fill_depth(trial)
+    if shallow:
+        pages = [j for j in trial["jobs"] if j["schema"] == "kn.page_io.v1"]
+        extra.update(page_depth_costs(trial, pages, 192))
     if midpoint:
         extra["fill_not_before_ms"] = 100
     if held:

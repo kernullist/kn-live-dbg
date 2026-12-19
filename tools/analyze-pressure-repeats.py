@@ -51,6 +51,11 @@ def read_trial(root, row, receipt, seen, limit):
     trial = data["runs"][1]
     p99 = row["pressure_totals"]["read_to_close_p99_us"]
     ranked = ranked_page(trial, p99)
+    if "capture_queue_limit" in row["pressure_totals"]:
+        raw_pages = [job for job in trial["jobs"] if job["schema"] == "kn.page_io.v1"]
+        costs = B["ANALYSIS"]["page_depth_costs"](trial, raw_pages, P["PAGE_LIMITS"][row["side"]])
+        check(all(row["pressure_totals"][k] == v for k, v in costs.items()), "producer totals differ from paired replay")
+        ranked["page_depth_costs"] = costs
     pages, _, _, _ = B["account"](trial, limit)
     selected = pages[ranked["writer_page"] - 1]
     parts = selected["page_queue_parts_us"]

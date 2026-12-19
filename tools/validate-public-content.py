@@ -118,7 +118,7 @@ BENCHMARK_RECORD_SCHEMAS = frozenset(ETL_COMPARISON_SCHEMAS) | frozenset(
 BENCHMARK_RECORD_START = re.compile(
     r'(?m)^[ \t]*\{\s*"schema"\s*:\s*"(?:' +
     "|".join(re.escape(schema) for schema in sorted(BENCHMARK_RECORD_SCHEMAS)) + r')"\s*(?:[,}]|$)')
-PAIRED_IDLE_PLAN_SCHEMAS = tuple(f"kn.paired_idle_plan.v{i}" for i in range(1, 10))
+PAIRED_IDLE_PLAN_SCHEMAS = tuple(f"kn.paired_idle_plan.v{i}" for i in range(1, 11))
 PAIRED_IDLE_PLAN_MEMBER = re.compile(
     r'[{,]\s*("schema")\s*:\s*"(?:' +
     "|".join(map(re.escape, PAIRED_IDLE_PLAN_SCHEMAS)) + r')"\s*(?:[,}]|$)')
@@ -1932,6 +1932,8 @@ EVENT_XML_ROOT = re.compile(r"""(?m)(?:^[ \t]*|\?>\s*|-->\s*)<(?:[\w.-]+:)?Event
 RETAINED_MARKERS += tuple(f'"{field}"' for field in EVENT_PARTITION_FIELDS) + ("hunt-journal ", "hunt-native-publication ")
 HUNT_JOURNAL_NOTICE = re.compile(r"\b(?:hunt-journal [0-9]{1,2} (?:registered|admitted|started|completed) [0-8]|hunt-native-publication [0-9a-f]{64}) [0-9a-f]{64}\b")
 WRITER_QUEUE_FIELDS = (
+    "capture_queue_limit", "page_depth_costs", "first_read_to_last_read_us", "first_read_to_last_close_us",
+    "capture_queue_p99_us", "capture_queue_sum_us", "writer_to_last_read_us",
     "page_volume_space", "page_volume_ranges", "caller_available_bytes", "volume_free_bytes",
     "late_page_work", "full_late_wait", "overdue_wait", "phase_page_counts", "phase_page_wait_us",
     "prior_flushes", "prior_flush_count", "flush_union_us", "longest_prior_flushes",

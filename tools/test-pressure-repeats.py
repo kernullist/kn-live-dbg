@@ -232,10 +232,20 @@ class FrozenInputs(unittest.TestCase):
         self.assertEqual(report["repeat_summary"]["intact_blocks"], 2)
         self.assertEqual(report["reader_sha256"], hashlib.sha256(TOOL.read_bytes()).hexdigest())
         self.assertEqual(report["backlog_reader_sha256"], hashlib.sha256(M["BACKLOG"].read_bytes()).hexdigest())
-        for s, values in zip(report["repeat_series"], expected, strict=True):
+        for s, values, block in zip(report["repeat_series"], expected, data, strict=True):
             self.assertEqual([(r["read_to_close_p99_us"], r["writer_page"]) for r in s["repeat_slots"]], values)
-            for row in s["repeat_slots"]:
+            for row, raw in zip(s["repeat_slots"], block, strict=True):
                 self.assertEqual(sum(row["p99_queue_parts_us"].values()), row["p99_phase_us"]["queue"])
+                depth = inputs[0][1]["schema"] == "kn.paired_idle_plan.v10"
+                self.assertEqual("page_depth_costs" in row, depth)
+                if depth:
+                    trial = json.loads(raw)["runs"][1]
+                    pages = [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
+                    costs = row["page_depth_costs"]
+                    self.assertEqual(costs["capture_queue_limit"], 384 if row["side"] == "baseline" else 192)
+                    self.assertEqual(costs["capture_backpressure_us"], int(trial["status"]["capture_backpressure_us"]))
+                    self.assertEqual(costs["first_read_to_last_close_us"],
+                                     int(pages[-1]["close_end_us"]) - int(pages[0]["read_start_us"]))
         tight = copies(tight=True)
         failed = cli(tight, 2)
         self.assertEqual(failed["verdict"], "exceeded")

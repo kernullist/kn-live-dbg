@@ -100,7 +100,7 @@ def measure(pages, images, bundles, sweeps):
                                           for p in pages if p["read_source"])}
 
 
-def check_status(oracle, run, counts):
+def check_status(oracle, run, counts, page_limit=384):
     name, status = run["name"], run["status"]
     live = name in ("pages", "mixed")
     refused = int(name == "capacity")
@@ -111,7 +111,7 @@ def check_status(oracle, run, counts):
                 "capture_pending": 0, "capture_read_bytes": pages * 4096 if live else 0,
                 "capture_read_failed_bytes": 0, "capture_known_unreadable_bytes": 0,
                 "capture_failures": refused, "capture_queue_dropped": 0,
-                "persistence_queue_peak": 384 if live else pages, "persistence_queue_dropped": refused,
+                "persistence_queue_peak": page_limit if live else pages, "persistence_queue_dropped": refused,
                 "diagnostic_queue_dropped": 0, "source_continuity_lost": 0,
                 "image_read_sets_dropped": 0, "evidence_bundles_dropped": 0}
     for key, value in expected.items():
@@ -154,7 +154,7 @@ def check_status(oracle, run, counts):
     return counters
 
 
-def check_pages(oracle, run, pages):
+def check_pages(oracle, run, pages, page_limit=384):
     live = run["name"] in ("pages", "mixed")
     summary = run["status"]["page_publication_json"]
     oracle.check(len(pages) == len(run["reopened"]), "one reopened file per page")
@@ -176,8 +176,8 @@ def check_pages(oracle, run, pages):
     CHECK["page_summary"](oracle, summary, pages)
     first_dispatch = unsigned(run["jobs"][0]["dispatched_us"])
     if live:
-        oracle.check(unsigned(pages[383]["queued_us"]) <= first_dispatch,
-                     "first 384 pages prepared before dispatch")
+        oracle.check(unsigned(pages[page_limit - 1]["queued_us"]) <= first_dispatch,
+                     "initial page population prepared before dispatch")
     else:
         oracle.check(last_queue <= first_dispatch, "retained inputs already queued")
 
@@ -260,14 +260,21 @@ def check_artifacts(oracle, run, pages, images, bundles):
     CHECK["sweep_stats"](oracle, status["sweep_publication_json"], sweeps, "shutdown" if stopping else "normal")
 
 
-def analyze(record):
+def analyze(record, *, mixed_page_limit=384):
     oracle = CHECK["Oracle"]()
+    if mixed_page_limit not in (192, 384):
+        raise ValueError("unknown page throttle")
     oracle.check(record["schema"] == "kn.publication_load_test.v1" and record["passed"] is True and
                  record["driver_loaded"] is False and record["clock_domain"] == "collector_steady_us" and
                  tuple(r["name"] for r in record["runs"]) == NAMES, "complete owned workload")
     output = []
     for run in record["runs"]:
         name, status, jobs = run["name"], run["status"], run["jobs"]
+        page_limit = mixed_page_limit if name == "mixed" else 384
+        if page_limit == 192:
+            oracle.check(run.get("capture_queue_limit") == "192", "missing page depth marker")
+        elif "capture_queue_limit" in run:
+            raise ValueError("unexpected page depth marker")
         oracle.check(len(jobs) == len({j["id"] for j in jobs}), "unique job IDs")
         session = status["collection_timing_json"]
         cid = session["collection_id"]
@@ -276,7 +283,7 @@ def analyze(record):
         counts = {IMAGE: 4 if name == "mixed" else 2 if name == "stop_in_page" else 0,
                   BUNDLE: 4 if name == "mixed" else 0, "irp_capture": 0,
                   PAGE: 512 if name == "capacity" else 1 if name == "stop_in_page" else 1024}
-        counters = check_status(oracle, run, counts)
+        counters = check_status(oracle, run, counts, page_limit)
         grouped = {k: [] for k in counts}
         last = 0
         for job in jobs:
@@ -287,7 +294,7 @@ def analyze(record):
             last = returned
         oracle.check({k: len(v) for k, v in grouped.items()} == counts, f"{name} exact family populations")
         pages, images, bundles = (grouped[k] for k in (PAGE, IMAGE, BUNDLE))
-        check_pages(oracle, run, pages)
+        check_pages(oracle, run, pages, page_limit)
         check_artifacts(oracle, run, pages, images, bundles)
         metrics = measure(pages, images, bundles, run["sweeps"])
         output.append({"name": name, "counters": counters, "publication_outcome": session["publication_outcome"],

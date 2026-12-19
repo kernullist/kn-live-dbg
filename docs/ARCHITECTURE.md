@@ -8585,6 +8585,42 @@ page in each run may need to create a directory. Report it separately
 from the remaining 1,023 even if both take the same time. Retain zero
 durations in both groups.
 
+#### Capture queue limit in the pressure fixture
+
+The [v10 comparison](BENCHMARK_CORPUS.md#compare-capture-queue-limits)
+on current main varies the number of pages that one producer can
+queue before it waits. It uses the same limit for the initial fill
+and the rest of the trial. A smaller limit can reduce time in the
+queue while delaying the start of later reads.
+
+The mixed `pressure-pages-192` trial uses a private worker setting
+of 192. Its v11 receipt must include `capture_queue_limit` with the
+decimal string `192`. Other trials omit that marker. The pages-only
+control and `pressure-early` use 384. Both mixed runs serve
+diagnostics immediately at 128 events and leave cycle, state and
+dispatch sampling off. Production [capture waits](#capture-producer-waits),
+the 512-slot capacity, immediate continuations and shutdown handling
+are unchanged.
+
+The fixture waits for the chosen depth and an observed producer wait
+before starting the writer. Replay checks the peak, wait outcomes and
+page order. The last initial page must already be queued at writer
+startup. The next read can start only after startup. Dispatch is
+stamped after removal, so the first replacement may start before the
+first dispatch stamp. The second replacement requires two removals,
+by which time the first stamp must exist. The same rule applies to
+each later read. Equal timestamps are allowed.
+
+`capture_queue_sum_us` sums each page's time from queue entry to
+dispatch. It can count the same elapsed time for several pages.
+`capture_queue_p99_us` uses the nearest rank of those intervals.
+The two `first_read_to_last_*` spans start at the first read and end
+at the final read or file close. The corresponding `writer_to_last_*`
+spans start at the beginning of the writer startup call. Comparing
+both origins keeps the cost of the initial fill visible. These costs
+explain the [observed differences](VALIDATION.md#capture-queue-limits-on-2026-12-20).
+Only the six registered limits determine the verdict.
+
 #### Space on the page volume
 
 On current main, the owned v11 pressure fixture queries the mixed

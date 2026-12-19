@@ -471,9 +471,9 @@ def controlled_trial(oracle, raw, pages, runs, pops):
                          "only the consumer changes queue depth while this writer waits")
 
 
-def analyze(data, *, analysis_budgets=None):
+def analyze(data, *, analysis_budgets=None, mixed_page_limit=384):
     oracle = CHECK["Oracle"]()
-    old = REPORT["analyze"](data)
+    old = REPORT["analyze"](data, mixed_page_limit=mixed_page_limit)
     controlled = data["schema"] == "kn.page_reporting_test.v1"
     output = []
     trials = data["trials" if controlled else "runs"]

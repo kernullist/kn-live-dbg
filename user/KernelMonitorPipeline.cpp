@@ -595,6 +595,12 @@ uint64_t KernelMonitor::QueueCapturedBytes(const std::wstring& role, uint64_t ad
 
 void KernelMonitor::CaptureLoop()
 {
+    CaptureLoopWithThrottle(CaptureThrottle::Normal);
+}
+
+void KernelMonitor::CaptureLoopWithThrottle(CaptureThrottle throttle)
+{
+    const size_t pageLimit = static_cast<size_t>(throttle);
     CaptureWorkerDone.store(false);
     KmonCapturePicker picker;
     const auto timestamps = [](const CaptureRequest& work)
@@ -653,7 +659,7 @@ void KernelMonitor::CaptureLoop()
         {
             using Space = decltype(CapturedPages)::TimedSpace;
             uint64_t start = 0;
-            const auto space = CapturedPages.WaitBelowFor(haveImmediate ? 388 : 384, std::chrono::milliseconds(2),
+            const auto space = CapturedPages.WaitBelowFor(pageLimit + (haveImmediate ? 4 : 0), std::chrono::milliseconds(2),
                 [&]() noexcept { start = ObservationPublicationNowUs(); });
             if (space != Space::AlreadyBelow)
             {

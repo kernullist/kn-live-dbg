@@ -11,7 +11,7 @@ import sys
 SCRIPT = Path(__file__).with_name("analyze-analysis-load.py")
 M = runpy.run_path(str(SCRIPT))
 Oracle = M["SCHED"]["Oracle"]
-EARLY_MODES = ("pressure-early", "pressure-early-state", "pressure-held-state")
+EARLY_MODES = ("pressure-early", "pressure-early-state", "pressure-held-state", "pressure-pages-192")
 PRESSURE_MODES = ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state", *EARLY_MODES)
 
 
@@ -1582,6 +1582,33 @@ def native_admissions(oracle, data, report):
         oracle.check("shutdown_origin" not in report, "diagnostic admission profile requires v11 pressure")
 
 
+def page_depth_controls(oracle):
+    for depth in (192, 384):
+        # Dispatch timestamps follow removal. The first replacement can
+        # start before that stamp, the next replacement must not.
+        pages = [dict(read_start_us=str(i), read_end_us=str(i), queued_us=str(i),
+                      dispatched_us=str(i + depth + 1), close_end_us=str(i + depth + 2)) for i in range(1024)]
+        status = dict(persistence_queue_peak=str(depth), capture_backpressure_waits="2",
+                      capture_backpressure_relieved="1", capture_backpressure_timeouts="1", capture_backpressure_us="1")
+        start = dict(task="writer_start", begin_us=str(depth))
+        trial = dict(status=status, consumer_activities=[start])
+
+        def costs():
+            return M["page_depth_costs"](trial, pages, depth)
+
+        result = costs()
+        oracle.check(result["capture_queue_p99_us"] == depth + 1 and
+                     result["writer_to_last_close_us"] == 1025 and
+                     result["first_read_to_last_read_us"] == 1023, "depth-specific producer times")
+        mutations(oracle, costs, [(pages[0], "dispatched_us", str(depth + 2)),
+                                  (start, "begin_us", str(depth - 2)), (start, "begin_us", str(depth + 1)),
+                                  (status, "capture_backpressure_relieved", "2"),
+                                  (status, "capture_backpressure_us", "0"),
+                                  (status, "capture_backpressure_timeouts", "0"),
+                                  (status, "persistence_queue_peak", "512")])
+        oracle.check(costs() == result, "restored wait and release boundaries")
+
+
 def native(oracle, path):
     raw = path.read_bytes()
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=M["GAP"]["LOAD"]["unique_object"])
@@ -1613,6 +1640,23 @@ def native(oracle, path):
     timing = report["idle_timing"]
     held = data["mode"] == "pressure-held-state"
     early = data["mode"] in EARLY_MODES
+    shallow = data["mode"] == "pressure-pages-192"
+    oracle.check(("capture_queue_limit" in report) == shallow, "only the shallow capture trial carries a limit")
+    if shallow:
+        oracle.check(report["capture_queue_limit"] == 192 and
+                     report["capture_backpressure_waits"] == int(t["status"]["capture_backpressure_waits"]),
+                     "producer costs on the reduced queue")
+        mutations(oracle, lambda: M["analyze"](data), [
+            (t, "capture_queue_limit", "384"), (t, "capture_queue_limit", 192),
+            (t, "capture_queue_limit", "0192"), (data, "mode", "pressure-early"),
+            (t["status"], "persistence_queue_peak", "384")])
+        marker = t.pop("capture_queue_limit")
+        reject(oracle, lambda: M["analyze"](data), "shallow receipt missing its marker")
+        t["capture_queue_limit"] = marker
+    other = data["runs"][0] if shallow else t
+    other["capture_queue_limit"] = "192"
+    reject(oracle, lambda: M["analyze"](data), "misplaced capture marker")
+    del other["capture_queue_limit"]
     oracle.check(("diagnostic_fill_depth" in report) == early, "report marks only the early fixture")
     if held or data["mode"] == "pressure-early-state":
         profile = t.pop("consumer_dispatch_profile")
@@ -2141,6 +2185,7 @@ def main():
     pop_admission_controls(oracle)
     application_controls(oracle)
     pressure_controls(oracle)
+    page_depth_controls(oracle)
     writer_interval_controls(oracle)
     wait_controls(oracle)
     wait_handoff_controls(oracle)

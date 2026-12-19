@@ -2672,10 +2672,10 @@ def compare_images(slots, registered):
     return compare_series(members, registered, "image")
 
 
-def capture_timing(pages, status, origin, selected):
-    """The pressure fixture fills 384 slots before it starts the only writer."""
+def capture_timing(pages, status, origin, selected, *, depth=384):
+    """Match each post-fill read to the writer removal needed for admission."""
     check(selected is None or 1 <= selected <= 1024, "invalid capture page")
-    check(len(pages) == 1024 and u(status["persistence_queue_peak"]) == 384 and
+    check(depth in (192, 384) and len(pages) == 1024 and u(status["persistence_queue_peak"]) == depth and
           all(p["read_source"] == "ReadProcessMemory" for p in pages), "wrong capture population")
     waits, elapsed = (u(status[k]) for k in ("capture_backpressure_waits", "capture_backpressure_us"))
     check(waits and elapsed, "missing initial capture wait")
@@ -2686,22 +2686,22 @@ def capture_timing(pages, status, origin, selected):
         relieved, timeouts = (u(status[k]) for k in names)
         # A slot release can end at most one wait in this single-producer
         # test. The last page may also be followed by a throttle check.
-        check(timeouts and relieved + timeouts == waits and relieved <= len(pages) - 384 + 1,
+        check(timeouts and relieved + timeouts == waits and relieved <= len(pages) - depth + 1,
               "capture wait population mismatch")
         outcomes = dict(below_limit=relieved, timed_out=timeouts)
 
-    initial = u(pages[383]["queued_us"])
+    initial = u(pages[depth - 1]["queued_us"])
     check(initial <= origin, "writer started before initial backlog")
     previous = origin
     active = 0
     gaps = []
-    for number, page in enumerate(pages[384:], 385):
+    for number, page in enumerate(pages[depth:], depth + 1):
         read, queued = u(page["read_start_us"]), u(page["queued_us"])
         check(previous <= read <= queued, "reversed capture interval")
         # Before reading page N, the single producer needs the writer
-        # to remove page N-384. Dispatch is stamped *after* removal.
+        # to remove page N minus the queue limit. Dispatch is stamped *after* removal.
         # The next read can precede that timestamp even with correct FIFO.
-        needed = number - 384
+        needed = number - depth
         dispatch = u(pages[needed - 1]["dispatched_us"])
         check(origin <= dispatch <= u(page["dispatched_us"]), "invalid predecessor dispatch")
         pivot = max(previous, min(dispatch, read))
@@ -2726,7 +2726,7 @@ def capture_timing(pages, status, origin, selected):
                 longest_with_room=max(room, key=lambda g: g["capture_gap_us"], default=None),
                 after_dispatch_distribution=C["summary"]([g["after_dispatch_us"] for g in gaps]),
                 longest_after_dispatch=max(gaps, key=lambda g: g["after_dispatch_us"]),
-                selected_capture=gaps[selected - 385] if selected is not None and selected >= 385 else None)
+                selected_capture=gaps[selected - depth - 1] if selected is not None and selected > depth else None)
 
 
 def compare_progress(slots, registered, name, field):
@@ -2867,7 +2867,15 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                       "unlock bounds must cover the same population")
                 item["unlock_bounds"] = bounds
             item["diagnostic_budgets"] = diagnostic_budgets(trial, shutdown_limit, measure, item.get("unlock_bounds"))
-            item["capture_timing"] = capture_timing(pages, trial["status"], origin, page)
+            depth = report["capture_queue_limit"][side] if "capture_queue_limit" in report else 384
+            item["capture_timing"] = capture_timing(pages, trial["status"], origin, page, depth=depth)
+            if "capture_queue_limit" in report:
+                costs = ANALYSIS["page_depth_costs"](trial, pages, depth)
+                check(all(result["pressure_totals"][k] == value for k, value in costs.items()) and
+                      costs["capture_queue_sum_us"] == sum(row["page_queue_us"] for row in rows) and
+                      costs["writer_to_last_close_us"] == item["capture_timing"]["capture_totals"]["writer_to_last_close_us"],
+                      "producer accounting differs from the paired series")
+                item["capture_timing"]["page_depth_costs"] = costs
             check(max(r["page_to_read_us"] for r in timing["scheduled_reads"]) ==
                   result["pressure_totals"]["max_page_to_read_us"], "wrong image population")
             longest = max(rows, key=lambda r: r["read_to_close_us"])
@@ -2940,7 +2948,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         summary["late_page_work"] = late_work_summary(observed)
         arms[side] = summary
     slots.sort(key=lambda s: s["slot"])
-    timing = {key: report[key] for key in ("diagnostic_fill_depth", "fill_not_before_ms", "diagnostic_not_before_ms",
+    timing = {key: report[key] for key in ("capture_queue_limit", "diagnostic_fill_depth", "fill_not_before_ms", "diagnostic_not_before_ms",
                                           "consumer_sampling_ms", "consumer_state_sampling_ms",
                                           "observer_timing_required", "observer_timing_required_by_side")
               if key in report}

@@ -494,7 +494,9 @@ private:
     const std::shared_ptr<KmonAnalysisIdle> AnalysisIdle = std::make_shared<KmonAnalysisIdle>();
     void ServiceWatchedReferences();
     bool IsCurrentReferenceWatch(HANDLE process, const ObservationIdentity& identity) const;
+    enum class CaptureThrottle : size_t { Normal = 384, HalfForLoadTest = 192 };
     void CaptureLoop();
+    void CaptureLoopWithThrottle(CaptureThrottle throttle);
     void CaptureWriterLoop();
     void RunCaptureWriter(bool interleave);
     void DrainPipelineEvents(bool finalDrain = false, uint64_t budgetMs = UINT64_MAX, bool includeRegions = true,
