@@ -1091,6 +1091,138 @@ def post_turn_summary(runs):
                 occupancy_totals=occupancy_totals(windows) if timed else None)
 
 
+def dispatch_readings(trial, cycles, states):
+    """Check the observer and the last-record reader against their one shared profile."""
+    if "consumer_dispatch_profile" not in trial:
+        return None
+    profile = trial["consumer_dispatch_profile"]
+    check(states is not None and "last_record_dispatch" in trial and
+          isinstance(profile, dict) and set(profile) == {"schema", "dispatch_readings"} and
+          profile["schema"] == "kn.consumer_dispatch.v1" and isinstance(profile["dispatch_readings"], list),
+          "invalid consumer dispatch profile")
+    source = trial["last_record_dispatch"]
+    rows = profile["dispatch_readings"]
+    enabled = u(source["enable_win32"]) == 0
+    check(len(rows) == (len(states) if enabled else 0), "dispatch and state populations differ")
+    close = u(trial["consumer_cycle_profile"]["end_us"])
+    readings = []
+    prior = 0
+    for i, row in enumerate(rows):
+        check(isinstance(row, dict) and set(row) == {"start_us", "end_us", "win32_status", "context_switches"},
+              "invalid dispatch sample fields")
+        a, b, error = (u(row[k]) for k in ("start_us", "end_us", "win32_status"))
+        limit = cycles[i + 1][0] - 5000 if i + 1 < len(cycles) else close
+        check(states[i][1] <= a <= b <= limit, "dispatch sample outside its observation")
+        check(error < 2**32 and (row["context_switches"] is None) == bool(error), "dispatch failure must lack a count")
+        value = None if error else u(row["context_switches"])
+        if value is not None:
+            check(prior <= value < 2**32, "dispatch counter discontinuity")
+            prior = value
+        readings.append((a, b, value, error))
+
+    # The native readers exclude one another for successful reads. A
+    # simultaneous failed attempt may overlap any bracket. On equal ticks
+    # the two streams alone do not establish an order between point reads.
+    ordered = [(a, b, v) for a, b, v, _ in readings if v is not None]
+    for record in source["samples"]:
+        for key in ("before", "after"):
+            row = record[key]
+            if row["context_switches"] is not None:
+                ordered.append(tuple(u(row[k]) for k in ("start_us", "end_us", "context_switches")))
+    finish = last = 0
+    for a, b, value in sorted(ordered):
+        check(finish <= a and last <= value, "conflicting dispatch readers")
+        finish, last = b, value
+    return readings
+
+
+def join_dispatch(observations, readings, low, high):
+    """Pair only consecutive successes. Keep boundary and failure reasons visible."""
+    previous = None
+    pairs = []
+    for sample in observations["interior_state_samples"]:
+        number = sample["sample"]
+        if not readings:
+            sample["counter_status"] = "disabled"
+            continue
+        a, b, value, error = readings[number - 1]
+        check(low < a and a <= b, "dispatch read precedes state query")
+        if b >= high:
+            sample["counter_status"] = "boundary"
+            previous = None
+            continue
+        sample.update(counter_status="failed" if error else "observed",
+                      dispatch_start_offset_us=a - low, dispatch_end_offset_us=b - low,
+                      dispatch_win32=error, context_switches=value)
+        if error or sample["scheduler_state"] is None:
+            previous = None
+            continue
+        if previous is not None and previous["sample"] + 1 == number:
+            pairs.append(dict(first_sample=number - 1, switch_delta=value - previous["context_switches"],
+                              dispatch_bracket_us=b - low - previous["dispatch_start_offset_us"]))
+        previous = sample
+    observations["adjacent_dispatch_pairs"] = pairs
+
+
+def shutdown_dispatch(trial, origin, measure):
+    """Use the same request as the shutdown comparison, even if it woke early."""
+    boundary = origin["shutdown_boundaries"]
+    if boundary is None:
+        return None
+    index = boundary["wait_request"]
+    call = trial["idle_windows"][-1]["wait_requests"][index - 1]
+    wake = gate_wake(call)
+    if wake is None:
+        return None
+    hand = call.get("notice_handoff")
+    post = hand["first_post"] if hand and hand["observed_at_wake"] else None
+    low = u(post["notify_us"] if post else call["entry_us"])
+    deadline = u(call["deadline_us"])
+    check(u(call["entry_us"]) <= low <= wake <= u(call["return_us"]), "misordered shutdown wait")
+    excess = origin["shutdown_excess"]
+    delta = excess and excess["admitted_minus_deadline_us"]
+    if delta is not None:
+        check(delta == boundary["deadline"]["first_excess_offset_us"], "inconsistent shutdown crossing")
+    return dict(wait_request=index, reason=call["reason"], observed_post=post and post["kind"],
+                from_deadline_us=low - deadline, wake_minus_deadline_us=wake - deadline,
+                first_excess_from_start_us=None if delta is None else deadline + delta - low,
+                **measure(low, wake, include_states=True))
+
+
+def dispatch_totals(trial):
+    if "consumer_dispatch_profile" not in trial:
+        return None
+    rows = trial["consumer_dispatch_profile"]["dispatch_readings"]
+    return dict(enable_win32=u(trial["last_record_dispatch"]["enable_win32"]), dispatch_attempts=len(rows),
+                failed_dispatch_reads=sum(row["context_switches"] is None for row in rows))
+
+
+def dispatch_coverage(observed):
+    """Missing profiles, single observations and zero deltas mean different things."""
+    def totals(intervals):
+        samples = [r.get("state_observations", {}) for r in intervals]
+        pairs = [r.get("adjacent_dispatch_pairs", []) for r in samples]
+        return dict(intervals=len(intervals),
+                    with_dispatch_profile=sum("adjacent_dispatch_pairs" in r for r in samples),
+                    with_dispatch_pair=sum(bool(p) for p in pairs),
+                    with_switch_increase=sum(any(x["switch_delta"] for x in p) for p in pairs),
+                    unchanged_dispatch_pairs=sum(x["switch_delta"] == 0 for p in pairs for x in p),
+                    increasing_dispatch_pairs=sum(x["switch_delta"] > 0 for p in pairs for x in p))
+
+    shutdown = [s for s in observed if "shutdown_pops" in s["exceeded"]]
+    late = [r for s in observed if s["analysis_wait_lag"] for r in s["analysis_wait_lag"]["late_writer_intervals"]]
+    fills = [notice["fill_to_wake"] for s in observed for f in s.get("fill_observations", [])
+             if (notice := f["fill_notification"]) and notice["fill_to_wake"] is not None]
+    profiles = [s["dispatch_totals"] for s in observed if s["dispatch_totals"] is not None]
+    missing = [s["slot"] for s in shutdown if s["shutdown_dispatch"] is None]
+    return dict(profiled_dispatch_runs=len(profiles), disabled_dispatch_runs=sum(bool(p["enable_win32"]) for p in profiles),
+                dispatch_attempts=sum(p["dispatch_attempts"] for p in profiles),
+                failed_dispatch_reads=sum(p["failed_dispatch_reads"] for p in profiles),
+                shutdown_over_limit=len(shutdown), missing_shutdown_waits=missing,
+                shutdown_waits=totals([s["shutdown_dispatch"] for s in shutdown if s["shutdown_dispatch"] is not None]),
+                fill_wake_intervals=totals(fills), late_writer_intersections=totals(late))
+
+
 def interval_progress(trial, waits, writer_start):
     """Join producer and optional sampler work strictly inside consumer gaps."""
     stamps = list(map(u, trial["diagnostic_admissions"]["inserted_us"]))
@@ -1111,6 +1243,7 @@ def interval_progress(trial, waits, writer_start):
             states = ANALYSIS["state_readings"](ANALYSIS["SCHED"]["Oracle"](), trial["consumer_state_profile"],
                                                 samples, u(trial["consumer_cycle_profile"]["end_us"]))
             state_starts = [a for a, _, _ in states]
+    dispatch = dispatch_readings(trial, samples, states)
 
     def insertions(low, high):
         first = bisect_right(stamps, low)
@@ -1151,6 +1284,8 @@ def interval_progress(trial, waits, writer_start):
             observations = ANALYSIS["state_interval"](states, state_starts, low, high, None)
             for row in observations["interior_state_samples"]:
                 del row["relative_to_notify"]  # The caller supplies the phase being measured.
+            if dispatch is not None:
+                join_dispatch(observations, dispatch, low, high)
             result["state_observations"] = observations
         return result
     return measure
@@ -1952,6 +2087,10 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             check(C["sha"](raw) == roster[slot - 1]["receipt_sha256"], "recording changed during replay")
             data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=LOAD["unique_object"])
             trial = data["runs"][1]
+            check(all("consumer_dispatch_profile" not in run for run in data["runs"] if run is not trial)
+                  and ("consumer_dispatch_profile" not in trial or
+                       (data["mode"] == "pressure-state" and "diagnostic_admissions" in trial)),
+                  "dispatch sampling outside the owned state trial")
             rows, work, pressure, late = account(trial, limit)
             reports = (j["reporting"] for j in trial["jobs"] if j.get("family", PAGE) == PAGE)
             waits = [(i, u(r["first_wait_us"]), r["consumer_wait"]) for i, r in enumerate(reports, 1)
@@ -1990,12 +2129,15 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             pages = [j for j in trial["jobs"] if j.get("family", PAGE) == PAGE]
             item.update(ANALYSIS["DRAIN"]["pop_handoffs"](ANALYSIS["SCHED"]["Oracle"](), trial, pages))
             measure = interval_progress(trial, waits, origin) if "diagnostic_admissions" in trial else None
+            item["dispatch_totals"] = dispatch_totals(trial)
+            item["shutdown_dispatch"] = shutdown_dispatch(trial, shutdown, measure) if measure else None
             item["analysis_wait_lag"] = wait_lag(trial, waits, pressure, measure)
             item["writer_files"] = writer_files(trial, pages, rows, result["pressure_totals"]["read_to_close_p99_us"], page)
             if trial.get("pop_handoff_schema") == ANALYSIS["DRAIN"]["LOCK_SCHEMA"]:
                 item["pop_lock_peaks"] = pop_lock_peaks(trial, measure)
             if measure and "wait_handoff_schema" in trial:
-                item["fill_observations"] = fill_observations(trial, measure)
+                item["fill_observations"] = fill_observations(
+                    trial, lambda low, high: measure(low, high, include_states=True))
             if measure and "pop_handoff_schema" in trial:
                 bounds = unlock_bounds(trial, measure)
                 check(bounds["through_unlock_us"] ==
@@ -2058,6 +2200,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             summary["shutdown_origin"] = None
         summary["consumer_progress"] = progress_summary(observed)
         summary["analysis_wait_lag"] = wait_lag_summary(observed)
+        summary["dispatch_coverage"] = dispatch_coverage(observed)
         summary["writer_files"] = writer_file_totals(observed)
         summary["diagnostic_residence"] = residence_summary(diagnostics)
         summary["diagnostic_budgets"] = budget_summary(observed)

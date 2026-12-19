@@ -14025,6 +14025,149 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Consumer dispatch during waits on 2026-12-19
+
+We ran [the state comparison](BENCHMARK_CORPUS.md#compare-cycle-and-state-sampling)
+on one Windows host using the same Release x64 executable in both
+arms. Each series registered 16 pairs in ABBA order with the existing
+six limits. The periodic observer sampled consumer cycles in A. In B
+it also read the state and [context switch count](ARCHITECTURE.md#context-switches-during-a-queue-wait)
+of the same consumer. Both arms kept the existing readings around
+the final event of each nonempty extra drain. Neither mode loaded a driver. Both kept the
+25 ms diagnostic budget, stop priority and one extra turn per idle
+window. We registered a second series after the first had no shutdown
+breach. Both series contribute every attempt. These are descriptive
+results from one host. They cannot isolate the cost of a counter read.
+
+| Series | Arm | Runs over any limit out of 16 | Runs over 256 at shutdown | Largest shutdown queue | Largest page writer wait |
+| --- | --- | ---: | ---: | ---: | ---: |
+| First | A | 5 | 0 | 206 | 322.641 ms |
+| First | B | 4 | 0 | 230 | 353.169 ms |
+| Repeat | A | 5 | 1 | 260 | 205.140 ms |
+| Repeat | B | 10 | 6 | 328 | 376.696 ms |
+
+Both series were complete. Both readers returned `exceeded` (exit 2)
+in both series. The 64 canonical recordings were distinct. Only the
+campaign ID differed between plans. Median paired differences in
+shutdown removals (B minus A) were +23.5 and +52. Median paired
+differences in cumulative writer wait were 0 and +36.2385 ms.
+Gate 4 remains open.
+
+### What the first series showed
+
+All 32 runs were observed. Five A runs and four B runs exceeded a
+limit. The largest shutdown queues held 206 and 230 events respectively,
+both below 256. Run 22 on B ended with 224 events after an extra turn.
+Of these, 138 arrived before the selected stop-only deadline. There
+were two adjacent pairs inside that wait. Both counts were unchanged.
+
+The 16 B runs recorded 671 successful state queries and 671 observer
+counter reads without errors. There were 134 retained counter reads around final
+records. We checked all readings in timestamp order against the
+same thread's counter.
+
+- Of 41 observed fill notifications, two intervals contained at least
+  one pair. Run 23, window 2, took 123.326 ms from notification to
+  wake. Four samples showed the consumer ready. Run 27, window 3,
+  took 108.637 ms with three ready samples. All five adjacent pairs
+  had unchanged counts.
+- Of 34 intersections with late writer waits, two had a pair. Run 7,
+  page 386, overlapped 141.505 ms after notification with five ready
+  observations. Run 3, page 386, overlapped 106.801 ms with six.
+  All nine adjacent pairs had unchanged counts. The longest overlap,
+  159.471 ms on page 466 in run 27, had no pair.
+
+In run 18, page 592 waited 353.169 ms for space. The first removal
+came 352.146 ms after the writer began waiting. The filter stage for
+the preceding event, removal 812, overlapped the wait for 351.699 ms.
+The entire filter interval lasted 499.572 ms. Its enclosing record
+had equal thread CPU readings. No state query fell inside the page
+wait. The last counter read before that wait was 94. The first one
+afterwards was 103. That gap covers time outside the wait, so it
+cannot place any particular switch inside the wait or establish
+how much CPU time the filter consumed.
+
+### When the repeat exceeded the shutdown limit
+
+There were 729 more successful state and counter observations in B.
+The largest shutdown queue contained 328 events. Each row below counts
+only the final FIFO suffix. Negative offsets precede the selected
+request's deadline. The observation starts at the notification seen
+at wake, or at entry for a stop-only wait.
+
+| Arm and slot | Selected wait | Final removals | Already present before deadline | 257th admission | Observation start | Wake | Adjacent pairs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A 1 | Stop only | 260 | 16 | +152.420 ms | −13.000 ms | +174.736 ms | Not sampled |
+| B 3 | Fill | 274 | 188 | +36.803 ms | +35.888 ms | +80.719 ms | 0 |
+| B 11 | Stop only | 328 | 28 | +219.543 ms | −28.000 ms | +371.493 ms | 0 |
+| B 15 | Fill | 306 | 266 | −10.634 ms | −11.488 ms | +71.184 ms | 0 |
+| B 18 | Stop only | 304 | 94 | +123.295 ms | −122.000 ms | +192.590 ms | 1 |
+| B 30 | Stop only | 316 | 316 | −181.891 ms | −122.000 ms | +18.018 ms | 2 |
+| B 31 | Stop only | 266 | 48 | +230.773 ms | −43.999 ms | +250.347 ms | 1 |
+
+In B 3 and B 15 the queue exceeded 256 just 0.915 and 0.854 ms after
+notification. The respective waits from notification to wake were
+44.831 and 82.672 ms. Neither interval contained an interior state
+query. B 15 already carried 194 of the final events into the idle
+window. In B 30, 232 carried over and the other 84 were present by the
+last event callback's return. The first excess admission came 59.891 ms
+before the stop-only wait began. Faster return from this wait alone
+could not have prevented the crossing.
+
+The queue in B 30 held 260 events at entry. The extra turn removed
+28. There were 84 admissions between entry and callback return. The
+exit check came 54.082 ms after the 25 ms allowance expired. Of the
+overrun, 50.932 ms overlapped recording the last removal, number
+1,753. The remaining 3.150 ms preceded the exit check.
+
+The last-record readings for removal 1,753 went from
+118 to 120 over 74.823 ms. The 257th surviving admission came
+14.960 ms after the first reading. There were 74 admissions strictly
+inside that bracket and no overlapping state query. The log probe
+to log return took 71.669 ms with logging inactive. Neither the
+counter difference nor the elapsed interval establishes a disk write
+or locates a switch inside that stage.
+
+B 18 and B 31 each had a waiting sample followed by a ready sample.
+B 30 had two waiting samples followed by a ready sample. None of the
+four adjacent pairs showed a higher count. These samples do not show
+when readiness changed or how long it lasted.
+
+### Coverage of writer delays
+
+Across both B series, four of 85 observed fill-to-wake intervals and
+seven of 102 late writer intersections contained a usable pair. The
+15 pairs in the first group and 33 in the second all had equal counts.
+The groups may overlap.
+
+In repeat B 19, page 735 waited 376.696 ms. The part after the stop-only
+deadline through wake occupied 347.394 ms. Twelve samples showed the
+consumer ready and yielded eleven unchanged pairs. In repeat B 18,
+page 791 waited 301.832 ms, including 301.151 ms after a notification.
+There was no pair in that intersection. This page wait and the final
+stop-only wait in the table are separate intervals.
+
+### Replay and controls
+
+An independent calculation rechecked slot digests, raw admissions,
+notifications, wake times, the six limits, pages and removal counts.
+For each of the three interval groups it derived counter differences
+from the original samples and checked them against the report. The [backlog tests](../tools/test-page-backlog.py)
+passed 73 cases on the first series and another 73 on the earlier
+[journal comparison](#page-flushes-and-journal-work-on-2026-12-19).
+A four-run control omitted the new profile from one of the two
+state recordings. State evidence and verdicts were unchanged. Only
+the other state recording supplied dispatch counts. A partial list
+or a profile in a cycle-only run failed replay.
+
+The [native control](../tools/kmon-owned-thread-state-selftest.cpp)
+observed the consumer parked before signalling it. Eight runs had
+equal readings while parked, a larger count after resumption and
+successful close. A held reader flag returned a busy status twice
+without clearing the first reader's ownership. Seven idle modes
+passed 56,372 controls and 1,480,912 replay checks. The paired,
+repetition and public content suites passed 11, 12 and 149 tests.
+
 ## Page flushes and journal work on 2026-12-19
 
 We compared the Release x64 executable from [the wait measurement](#checking-the-pipeline-counters) with a build that also times journal publication. The intervening [repetition study](#repeated-pressure-comparisons-on-2026-12-19) changed the analysis tools and documentation. The new plan used the same six limits, 16 pairs in ABBA order and one Windows host. All 32 synthetic pressure runs completed without loading a driver or enabling the optional cycle or state observers. Both readers returned `exceeded` with exit code 2.
@@ -15012,7 +15155,7 @@ copies contribute no new performance measurements.
 
 ## Consumer state observations on 2026-12-17
 
-On current main, adding the [state query](ARCHITECTURE.md#consumer-state-samples-during-a-late-wake)
+In this earlier build, adding the [state query](ARCHITECTURE.md#consumer-state-samples-during-a-late-wake)
 gave an interior sample for **67 of 278 late wakes**. In 61 of those
 waits the samples showed the consumer ready to run. In six they showed
 it waiting. The other 211 waits have no usable state sample. This

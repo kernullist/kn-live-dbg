@@ -33,6 +33,128 @@ def example():
                 sweeps=[dict(manifest_start_us="38", manifest_end_us="44")])
 
 
+class ConsumerDispatch(unittest.TestCase):
+    def source(self):
+        cycles = [(10, 11, 80), (6020, 6022, 90), (12030, 12032, 90)]
+        states = [(13, 15, 5), (6025, 6026, 1), (12035, 12037, 2)]
+        series = [dict(start_us=str(b + 1), end_us=str(b + 2), win32_status="0", context_switches=str(value))
+                  for (_, b, _), value in zip(states, (2, 2, 4), strict=True)]
+        return (dict(consumer_cycle_profile=dict(end_us="13000"),
+                     last_record_dispatch=dict(enable_win32="0", samples=[]),
+                     consumer_dispatch_profile=dict(schema="kn.consumer_dispatch.v1", dispatch_readings=series)),
+                cycles, states)
+
+    def test_switch_query_order_and_null_counts(self):
+        for key, value in [("start_us", "14"), ("end_us", "1021"), ("end_us", "12"),
+                           ("context_switches", "01"), ("context_switches", None), ("win32_status", "1"),
+                           ("context_switches", "4294967296"), ("win32_status", "4294967296"), ("extra", "1")]:
+            trial, cycles, states = self.source()
+            trial["consumer_dispatch_profile"]["dispatch_readings"][0][key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                M["dispatch_readings"](trial, cycles, states)
+        trial, cycles, states = self.source()
+        profile = trial["consumer_dispatch_profile"]
+        profile["dispatch_readings"][-1]["end_us"] = "13001"
+        with self.assertRaisesRegex(ValueError, "outside"):
+            M["dispatch_readings"](trial, cycles, states)
+        profile["dispatch_readings"].pop()
+        with self.assertRaisesRegex(ValueError, "populations"):
+            M["dispatch_readings"](trial, cycles, states)
+
+    def test_shared_counter_checks_both_readers_even_across_failure(self):
+        trial, cycles, states = self.source()
+        series = trial["consumer_dispatch_profile"]["dispatch_readings"]
+        series[1].update(win32_status="170", context_switches=None)
+        series[2]["context_switches"] = "1"
+        with self.assertRaisesRegex(ValueError, "discontinuity"):
+            M["dispatch_readings"](trial, cycles, states)
+        series[2]["context_switches"] = "4"
+        first = dict(series[0], start_us="30", end_us="34", context_switches="3")
+        second = dict(first, start_us="40", end_us="45", context_switches="4")
+        trial["last_record_dispatch"]["samples"] = [dict(before=first, after=second)]
+        self.assertEqual(M["dispatch_readings"](trial, cycles, states)[1], (6027, 6028, None, 170))
+        second["context_switches"] = "5"
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            M["dispatch_readings"](trial, cycles, states)
+        second.update(context_switches="4", end_us="12040")
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            M["dispatch_readings"](trial, cycles, states)
+
+    def test_same_tick_bounds_and_no_bridging(self):
+        trial, cycles, states = self.source()
+        def sample(low, high):
+            readings = M["dispatch_readings"](trial, cycles, states)
+            result = M["ANALYSIS"]["state_interval"](states, [s[0] for s in states], low, high, None)
+            M["join_dispatch"](result, readings, low, high)
+            return result["interior_state_samples"], result["adjacent_dispatch_pairs"]
+        rows, pairs = sample(12, 12040)
+        self.assertEqual([p["switch_delta"] for p in pairs], [0, 2])
+        self.assertEqual(pairs[1], dict(first_sample=2, switch_delta=2, dispatch_bracket_us=6012))
+        rows, pairs = sample(13, 12039)
+        self.assertEqual([r["counter_status"] for r in rows], ["observed", "boundary"])
+        self.assertNotIn("context_switches", rows[1])
+        self.assertEqual(pairs, [])
+        states[1] = (*states[1][:2], None)
+        self.assertEqual(sample(12, 13000)[1], [])
+        states[1] = (*states[1][:2], 1)
+        series = trial["consumer_dispatch_profile"]["dispatch_readings"]
+        series[1].update(win32_status="170", context_switches=None)
+        rows, pairs = sample(12, 13000)
+        self.assertEqual((rows[1]["counter_status"], rows[1]["dispatch_win32"], pairs), ("failed", 170, []))
+        self.assertEqual(M["dispatch_totals"](trial)["failed_dispatch_reads"], 1)
+
+    def test_legacy_absent_disabled_and_misplaced(self):
+        trial, cycles, states = self.source()
+        with self.assertRaisesRegex(ValueError, "profile"):
+            M["dispatch_readings"](trial, cycles, None)
+        trial["last_record_dispatch"]["enable_win32"] = "5"
+        with self.assertRaisesRegex(ValueError, "populations"):
+            M["dispatch_readings"](trial, cycles, states)
+        trial["consumer_dispatch_profile"]["dispatch_readings"] = []
+        readings = M["dispatch_readings"](trial, cycles, states)
+        result = dict(interior_state_samples=[dict(sample=1, scheduler_state=5)])
+        M["join_dispatch"](result, readings, 10, 22)
+        self.assertEqual(result["interior_state_samples"][0]["counter_status"], "disabled")
+        self.assertEqual(result["adjacent_dispatch_pairs"], [])
+        del trial["consumer_dispatch_profile"]
+        self.assertIsNone(M["dispatch_readings"](trial, cycles, states))
+        self.assertIsNone(M["dispatch_totals"](trial))
+
+    def test_shutdown_crossing_and_post_during_relock(self):
+        call = dict(entry_us="100", deadline_us="200", return_us="240", reason="notice",
+                    notice_handoff=dict(observed_at_wake=True, wake_us="230",
+                                        first_post=dict(kind="fill", notify_us="210")))
+        trial = dict(idle_windows=[dict(wait_requests=[call])])
+        bound = dict(wait_request=1, deadline=dict(first_excess_offset_us=14))
+        origin = dict(shutdown_boundaries=bound, shutdown_excess=dict(admitted_minus_deadline_us=14))
+        def spans():
+            return M["shutdown_dispatch"](trial, origin, lambda a, b, **kw: dict(span=(a, b)))
+        row = spans()
+        self.assertEqual((row["span"], row["observed_post"], row["first_excess_from_start_us"]), ((210, 230), "fill", 4))
+        call["notice_handoff"].update(observed_at_wake=False, wake_us="205")
+        row = spans()
+        self.assertEqual((row["span"], row["observed_post"], row["first_excess_from_start_us"]), ((100, 205), None, 114))
+        del call["notice_handoff"]
+        call.update(reason="end", end_wake_us="220")
+        self.assertEqual(spans()["span"], (100, 220))
+        origin["shutdown_boundaries"] = None
+        self.assertIsNone(spans())
+
+    def test_coverage_retains_missing_breaches_and_no_pair(self):
+        profile = dict(enable_win32=0, dispatch_attempts=6, failed_dispatch_reads=1)
+        def slot(n, values):
+            joined = dict(state_observations=dict(adjacent_dispatch_pairs=[dict(switch_delta=v) for v in values]))
+            return dict(slot=n, exceeded=["shutdown_pops"], shutdown_dispatch=joined if n != 4 else None,
+                        dispatch_totals=profile if n != 4 else None, analysis_wait_lag=None)
+        counts = M["dispatch_coverage"]([slot(1, [0]), slot(2, [1, 3]), slot(3, []), slot(4, [])])
+        summary = counts["shutdown_waits"]
+        self.assertEqual((counts["shutdown_over_limit"], counts["missing_shutdown_waits"]), (4, [4]))
+        self.assertEqual((summary["intervals"], summary["with_dispatch_pair"], summary["with_switch_increase"]), (3, 2, 1))
+        self.assertEqual((summary["unchanged_dispatch_pairs"], summary["increasing_dispatch_pairs"]), (1, 2))
+        self.assertEqual((counts["dispatch_attempts"], counts["failed_dispatch_reads"]), (18, 3))
+        self.assertEqual(M["dispatch_coverage"]([])["profiled_dispatch_runs"], 0)
+
+
 class WriterFiles(unittest.TestCase):
     def test_queue_exposure_counts_partial_flush_and_boundary_ties(self):
         windows = [(0, 10, 20, 30), (19, 40, 40, 40), (20, 50, 51, 56),
@@ -1836,6 +1958,28 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(item["selected_page"]["writer_page"], 1024)
                 timing = item["image_timing"]
                 trial = json.loads(C["raw_path"](root, item["slot"]).read_bytes())["runs"][1]
+                switches = trial.get("consumer_dispatch_profile")
+                self.assertEqual(item["dispatch_totals"] is not None, switches is not None)
+                window = item["shutdown_dispatch"]
+                if switches is not None:
+                    readings = switches["dispatch_readings"]
+                    self.assertEqual(item["dispatch_totals"]["dispatch_attempts"], len(readings))
+                    self.assertEqual(item["dispatch_totals"]["failed_dispatch_reads"],
+                                     sum(r["win32_status"] != "0" for r in readings))
+                    if window is not None:
+                        request = trial["idle_windows"][-1]["wait_requests"][window["wait_request"] - 1]
+                        hand = request.get("notice_handoff")
+                        start = int(hand["first_post"]["notify_us"] if hand and hand["observed_at_wake"] else
+                                    request["entry_us"])
+                        stop = int(hand["wake_us"] if hand else request["end_wake_us"])
+                        self.assertEqual(window["duration_us"], stop - start)
+                        state_rows = trial["consumer_state_profile"]["state_readings"]
+                        good = {i: int(row["context_switches"]) for i, row in enumerate(readings, 1)
+                                if int(state_rows[i - 1]["start_us"]) > start and int(row["end_us"]) < stop and
+                                state_rows[i - 1]["scheduler_state"] is not None and row["context_switches"] is not None}
+                        expected = [(i, good[i + 1] - value) for i, value in good.items() if i + 1 in good]
+                        pairs = window["state_observations"]["adjacent_dispatch_pairs"]
+                        self.assertEqual([(p["first_sample"], p["switch_delta"]) for p in pairs], expected)
                 files = item["writer_files"]
                 peers = [j for j in trial["jobs"] if j.get("family") == M["IMAGE"]] + trial["sweeps"]
                 self.assertEqual(files["measured_journals"], sum("journal_steps" in p for p in peers))
@@ -2181,6 +2325,23 @@ class Campaign(unittest.TestCase):
                     return next((j.pop("journal_steps") for j in trial["jobs"] if "journal_steps" in j), False)
 
                 reject_copy(remove_steps, "partial journal step coverage")
+
+            if any(s["dispatch_totals"] is not None for s in result["page_backlog_slots"][:4]):
+                def wrong_switches(trial):
+                    if "consumer_dispatch_profile" not in trial:
+                        return False
+                    trial["consumer_dispatch_profile"]["dispatch_readings"].append({})
+                    return True
+
+                reject_copy(wrong_switches, "dispatch and state populations differ")
+
+            def misplaced(trial):
+                if "consumer_state_profile" in trial:
+                    return False
+                trial["consumer_dispatch_profile"] = {}
+                return True
+
+            reject_copy(misplaced, "dispatch sampling outside the owned state trial")
 
             def missing_lock(trial):
                 if trial.get("pop_handoff_schema") != "kn.pop_handoff.v2":

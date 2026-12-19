@@ -1296,14 +1296,46 @@ Use `run`, `snapshot` and `evaluate` as before. The v4 plan fixes A to
 Only `create` takes `--states`. Select one of `--cycles`, `--states` and
 `--midpoint` per comparison. Keep the pinned reader set with the plan.
 
-Both sides have a 5 ms observer wait in `consumer_sampling_ms`. Only B
-adds the state query in `consumer_state_sampling_ms`. In each observed
+Both sides wait 5 ms after each observation. Only B adds a state
+query and, on current main, a dispatch counter read. In each observed
 B slot, inspect `consumer_cycle_observations` in the paired or
 [backlog report](#explain-a-page-backlog). Compare the distribution of
 state query durations and the gap between cycle queries with the
 number of late wakes covered. The [state observations](ARCHITECTURE.md#consumer-state-samples-during-a-late-wake)
 do not change the six limits or the verdict. Keep all recordings and
-reports private. See the [16-pair results](VALIDATION.md#consumer-state-observations-on-2026-12-17).
+reports private. See the [earlier state measurements](VALIDATION.md#consumer-state-observations-on-2026-12-17).
+
+### Inspect context switches during waits
+
+Use the [state comparison](#compare-cycle-and-state-sampling) and the
+private `$backlog` from [the page reader](#explain-a-page-backlog).
+Keep the observed, missing and over-limit counts alongside the table.
+
+```powershell
+$coverage = $backlog.page_backlog_arms.candidate.dispatch_coverage
+$coverage | Format-List profiled_dispatch_runs, disabled_dispatch_runs, dispatch_attempts, failed_dispatch_reads, missing_shutdown_waits
+$coverage.fill_wake_intervals | Format-List
+$coverage.shutdown_waits | Format-List
+$coverage.late_writer_intersections | Format-List
+foreach ($slot in $backlog.page_backlog_slots) {
+    if ($slot.outcome -ne 'observed' -or $slot.side -ne 'candidate') { continue }
+    $slot | Format-List slot, exceeded, shutdown_dispatch
+    foreach ($row in $slot.analysis_wait_lag.late_writer_intervals) {
+        if (!$row.state_observations.adjacent_dispatch_pairs) { continue }
+        $row | Format-List writer_page, reason, lag_part, duration_us
+        $row.state_observations.interior_state_samples | Format-Table sample, scheduler_state, counter_status, context_switches
+        $row.state_observations.adjacent_dispatch_pairs | Format-Table first_sample, switch_delta, dispatch_bracket_us
+    }
+}
+```
+
+`shutdown_waits` counts only runs over the shutdown limit that have a
+comparable wait. The slot also shows the selected wait for runs within
+the limit. A negative `first_excess_from_start_us` puts the first
+excess admission before the interval. Compare the number of intervals
+with at least one pair against all intervals before interpreting the
+deltas. See [which samples qualify](ARCHITECTURE.md#context-switches-during-a-queue-wait)
+and [the two comparisons](VALIDATION.md#consumer-dispatch-during-waits-on-2026-12-19).
 
 ### Compare the cost of cycle sampling
 

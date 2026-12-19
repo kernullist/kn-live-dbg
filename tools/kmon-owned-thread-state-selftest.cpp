@@ -1,5 +1,6 @@
 // Windows x64. This executable observes only threads which it owns.
 #include "../user/KmonOwnedThreadState.h"
+#include "../user/KmonOwnedDispatch.h"
 #include <cstdio>
 #include <future>
 #include <thread>
@@ -121,9 +122,74 @@ struct KmonOwnedThreadStateTest
     }
 };
 
+struct KmonOwnedDispatchTest
+{
+    static bool Live()
+    {
+        KmonOwnedDispatch disabled(false, false);
+        if (disabled.Active() || disabled.Read().Status != ERROR_INVALID_HANDLE || !disabled.Close()) { return false; }
+        KmonOwnedDispatch counter(true, true);
+        if (!counter.Active() || counter.EnableStatus()) { return false; }
+        counter.ReadingNow.test_and_set();
+        const auto busy = counter.Read();
+        const auto stillBusy = counter.Read();
+        counter.ReadingNow.clear();
+        if (busy.Status != ERROR_BUSY || stillBusy.Status != ERROR_BUSY || busy.Switches ||
+            stillBusy.Switches || busy.End < busy.Start) { return false; }
+
+        // The profiler targets this thread. Release it only after observing
+        // its wait and reading it twice while it cannot be dispatched.
+        KmonOwnedThreadState state;
+        const auto gate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!gate) { return false; }
+        std::atomic<bool> armed{false};
+        bool parked = false, signalled = false;
+        KmonOwnedDispatch::Reading a{}, b{};
+        std::thread observer([&]
+        {
+            // Thread creation can itself block the owner. Do not count
+            // a wait until the consumer has returned from that call.
+            while (!armed.load(std::memory_order_acquire)) { std::this_thread::yield(); }
+            const auto until = GetTickCount64() + 10000;
+            while (GetTickCount64() < until)
+            {
+                const auto s = state.Sample();
+                if (s.Status) { break; }
+                if (s.State == 5)
+                {
+                    parked = true;
+                    a = counter.Read();
+                    // The observer may switch. The target remains blocked.
+                    std::this_thread::yield();
+                    b = counter.Read();
+                    break;
+                }
+                std::this_thread::yield();
+            }
+            signalled = SetEvent(gate) != FALSE;
+        });
+        const auto first = counter.Read();
+        armed.store(true, std::memory_order_release);
+        const DWORD result = WaitForSingleObject(gate, 30000);
+        observer.join();
+        const auto last = counter.Read();
+        const BOOL closed = CloseHandle(gate);
+        const bool stopped = counter.Close() && !counter.Active() && counter.Close();
+        std::printf("dispatch parked=%d readings=%lu,%lu,%lu,%lu status=%lu,%lu,%lu,%lu closed=%d\n",
+            parked, first.Switches, a.Switches, b.Switches, last.Switches,
+            first.Status, a.Status, b.Status, last.Status, stopped);
+        return parked && signalled && result == WAIT_OBJECT_0 && closed && stopped &&
+            !first.Status && !a.Status && !b.Status && !last.Status &&
+            first.End <= a.Start && a.Start <= a.End && a.End <= b.Start && b.Start <= b.End &&
+            b.End <= last.Start && first.Switches <= a.Switches && a.Switches == b.Switches &&
+            b.Switches <= last.Switches && last.Switches > first.Switches;
+    }
+};
+
 int main()
 {
     if (!KmonOwnedThreadStateTest::Records()) { return 1; }
     std::puts("record bounds, self identity, failure and buffer clearing passed");
-    return KmonOwnedThreadStateTest::Live() ? 0 : 2;
+    if (!KmonOwnedThreadStateTest::Live()) { return 2; }
+    return KmonOwnedDispatchTest::Live() ? 0 : 3;
 }

@@ -449,6 +449,7 @@
     <ClInclude Include="KmonPublicationScheduling.h" />
     <ClInclude Include="KmonAnalysisIdle.h" />
     <ClInclude Include="KmonOwnedThreadState.h" />
+    <ClInclude Include="KmonOwnedDispatch.h" />
     <ClInclude Include="KmonAnalysisScheduling.h" />
     <ClInclude Include="KmonDiscoveryScheduling.h" />
     <ClInclude Include="KmonUserInventory.h" />

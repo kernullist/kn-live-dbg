@@ -2277,15 +2277,17 @@ on current main, use the following command on an owned test host.
 python tools/analyze-analysis-load.py --exe .\x64\Release\KnLiveDbg.exe --mode pressure-state --writer-waits
 ```
 
-This runs `--self-test idle-load pressure-state`. Each query reads and
+This runs `--self-test idle-load pressure-state`. Each state query reads and
 clears a temporary system process snapshot. The private report retains
 only the test consumer's state, timing and status for that query.
 Under `consumer_cycle_observations`, check `state_queries` for errors,
 query time and late wakes without a successful sample. For each late
 wake, `state_observations` lists interior samples and boundary query
 numbers separately. Repeated values leave gaps between samples.
-Use the [paired procedure](BENCHMARK_CORPUS.md#compare-cycle-and-state-sampling)
-to measure how adding the query affects the workload.
+The mixed recording also captures [dispatch counter reads](ARCHITECTURE.md#context-switches-during-a-queue-wait)
+when available. Use the [paired procedure](BENCHMARK_CORPUS.md#compare-cycle-and-state-sampling)
+to compare both modes and the [backlog reader](BENCHMARK_CORPUS.md#inspect-context-switches-during-waits)
+to check the counter deltas against the recorded waits.
 
 In the same load report, `record_preparation` includes the classification
 breakdown for each phase. `wait_during_classification` measures how much

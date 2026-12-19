@@ -1135,5 +1135,8 @@
     <ClInclude Include="JournalPublicationTiming.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="KmonOwnedDispatch.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
 </Project>

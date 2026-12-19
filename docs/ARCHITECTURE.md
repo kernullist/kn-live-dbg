@@ -7801,11 +7801,12 @@ no information about delays.
 ### Consumer state samples during a late wake
 
 On current main the owned `pressure-state` workload keeps the
-[cycle observer](#cycle-samples-during-a-late-wake) and adds one state
-query after each cycle query. The observer waits 5 ms **after both
-queries**. The interval between samples includes query and scheduling
-time. The mixed run alone carries a private `kn.consumer_states.v1`
-profile. The live monitor has no such observer.
+[cycle observer](#cycle-samples-during-a-late-wake) and adds a state
+query followed by a [dispatch counter read](#context-switches-during-a-queue-wait).
+The observer waits 5 ms after the last query. The interval between
+samples includes query and scheduling time. The mixed run alone
+carries the private `kn.consumer_states.v1` profile. The live monitor
+has no such observer.
 
 The [probe](../user/KmonOwnedThreadState.h) takes its identity from the
 consumer before the observer starts. It accepts no external target.
@@ -7885,6 +7886,49 @@ does not identify an exact switch time or a wait cause. Keep it in
 cycles. Use the collector clock for elapsed time. The live worker
 and the ordinary pressure test have no cycle observer. See the
 [comparison on one build](VALIDATION.md#consumer-cycle-observations-on-2026-12-17).
+
+### Context switches during a queue wait
+
+In the mixed `pressure-state` fixture the [consumer](../user/KmonImageReadSelfTest.cpp)
+owns one [dispatch profile](../user/KmonOwnedDispatch.h). The existing
+[last-record reader](#dispatch-observations-around-the-last-record)
+and the observer use the same cumulative [context switch count](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-performance_data).
+The observer attempts a [counter read](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readthreadprofilingdata)
+after each state query, including a failed query. Each reader tries
+once. If another read is in progress, the caller records `ERROR_BUSY`
+with a null count and proceeds immediately. The consumer joins the
+observer before [disabling the profile](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-disablethreadprofiling),
+including when the fixture unwinds after an error.
+
+The private mixed recording carries `kn.consumer_dispatch.v1`. If the
+profile opened, the backlog reader requires one counter attempt per
+state attempt, after that query and before the 5 ms wait or close.
+It checks that successful reads from the two readers do not overlap
+or contradict the shared counter. Point readings at the same tick
+cannot order the two readers. A profile that failed to open records
+no attempts and keeps its error in `last_record_dispatch`. Older state
+recordings omit the new profile.
+
+In the coverage summary, the [backlog reader](BENCHMARK_CORPUS.md#inspect-context-switches-during-waits)
+compares three kinds of intervals.
+
+- For a fill notification the gate must have observed that post.
+  The interval runs from notification to gate wake.
+- For the request selected by the shutdown comparison, start at the
+  first notification observed at wake, or at wait entry if there was
+  none. End at wake. A post first seen during relock cannot move the
+  start. An admission offset can fall before or after this interval.
+- For a late consumer wait, intersect each part of the delay with
+  the page writer's actual wait for space.
+
+State samples for diagnostic budget overruns and the longest queue
+lock intervals also carry pairs. The same wait can appear in multiple
+groups. Keep their totals separate.
+Both state and counter calls must fit strictly inside the interval.
+Only consecutive successful observations form a pair. A failure or
+a boundary breaks the chain. Each delta counts switches between the
+two counter readings. It does not locate a switch, establish the
+thread's state between samples or measure time off CPU.
 
 ### Dispatch observations around the last record
 
