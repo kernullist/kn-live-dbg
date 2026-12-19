@@ -1596,6 +1596,11 @@ class PublicContentTests(unittest.TestCase):
 
     def test_writer_queue_arrival_fragments(self):
         fields = (
+            "request_close", "request_close_comparison", "request_close_pairs", "by_short_close", "short_close_change",
+            "until_last_read_us", "until_last_close_us", "last_page_stages_us", "waits_before_last_read_us",
+            "prior_wait_overlap_us", "queued_same", "queued_other", "queue_without_pressure_us", "limit_overlap",
+            "longer_last_page_stages", "longer_queue_parts", "longer_queue_without_pressure", "later_read_starts",
+            "baseline_slot", "candidate_slot",
             "writer_limit_shutdown", "writer_limit_groups", "unclocked_crossing_slots", "limit_to_resume_us",
             "admissions_at_limit", "survivors_at_limit", "survivors_unordered", "survivors_after_limit",
             "survivors_after_resume", "normal_pops_after_resume", "first_survivor_minus_resume_us",

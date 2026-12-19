@@ -33,6 +33,106 @@ def example():
                 sweeps=[dict(manifest_start_us="38", manifest_end_us="44")])
 
 
+class RequestClose(unittest.TestCase):
+    @staticmethod
+    def inputs():
+        trial = example()
+        pages = [p for p in trial["jobs"] if "family" not in p]
+        for p, ident, tick in zip(pages, ("1:0", "7:0", "1:4096"), (1, 22, 25)):
+            p.update(id=ident, read_start_us=str(tick), read_end_us=str(tick + 1), queued_us=str(tick + 2))
+        rows = M["account"](trial, 100)[0]
+        requests = [dict(id="1", begin_us="0", end_us="1", pages="2"),
+                    dict(id="7", begin_us="17", end_us="19", pages="1")]
+        summaries = [dict(request=1, last_page=3, pages=2, from_admission_us=dict(last_close=dict(lower=80, upper=81))),
+                     dict(request=2, last_page=2, pages=1, from_admission_us=dict(last_close=dict(lower=40, upper=42)))]
+        waits = [(1, 22, dict(resumed_us="27"))]
+        return pages, rows, requests, dict(requests=summaries, page_order=[1, 2, 1]), waits
+
+    def test_clipped_wait_follows_the_page_owner(self):
+        result = M["request_close"](*self.inputs())
+        short, long = result["short"], result["long"]
+        self.assertEqual((short["writer_page"], long["writer_page"]), (2, 3))
+        self.assertEqual(short["until_last_read_us"], dict(lower=3, upper=5))
+        self.assertEqual(short["last_page_stages_us"], dict(read=1, to_queue=1, queue=26, file=9))
+        self.assertEqual(short["prior_wait_overlap_us"], dict(read=1, to_queue=1, queued_same=0, queued_other=3))
+        self.assertEqual(short["queue_without_pressure_us"], 23)
+        self.assertEqual(long["waits_before_last_read_us"], dict(lower=3, upper=3))
+        self.assertEqual(long["prior_wait_overlap_us"], dict(read=1, to_queue=1, queued_same=0, queued_other=0))
+        self.assertEqual(long["page_queue_parts_us"]["pressure"], 0)
+        self.assertEqual(long["read_to_close_us"], 56)
+        for record in result.values():
+            self.assertEqual(sum(record["last_page_stages_us"].values()), record["read_to_close_us"])
+
+    def test_wait_across_submission_and_read_inside_call(self):
+        args = self.inputs()
+        args[2][1].update(begin_us="20", end_us="24")
+        args[3]["requests"][1]["from_admission_us"]["last_close"] = dict(lower=35, upper=39)
+        short = M["request_close"](*args)["short"]
+        self.assertEqual(short["until_last_read_us"], dict(lower=0, upper=2))
+        self.assertEqual(short["until_last_close_us"], dict(lower=35, upper=39))
+        args = self.inputs()
+        args[2][1].update(begin_us="20", end_us="22")
+        args[3]["requests"][1]["from_admission_us"]["last_close"] = dict(lower=37, upper=39)
+        args[4][0] = (1, 21, dict(resumed_us="27"))
+        self.assertEqual(M["request_close"](*args)["short"]["waits_before_last_read_us"], dict(lower=0, upper=1))
+
+    def test_wait_from_same_request_ends_while_queued(self):
+        pages, _, requests, fairness, waits = self.inputs()
+        pages[-1].update(read_start_us="23", read_end_us="24", queued_us="25")
+        trial = example()
+        trial["jobs"][0], trial["jobs"][-2], trial["jobs"][-1] = pages
+        rows = M["account"](trial, 100)[0]
+        long = M["request_close"](pages, rows, requests, fairness, waits)["long"]
+        self.assertEqual(long["prior_wait_overlap_us"], dict(read=1, to_queue=1, queued_same=2, queued_other=0))
+        self.assertEqual(long["queue_without_pressure_us"], 45)
+
+    def test_reject_wrong_terminal_reference_or_pressure(self):
+        for bad in ("page", "close", "queue", "receipt", "wait"):
+            pages, rows, requests, fairness, waits = self.inputs()
+            if bad == "page":
+                fairness["requests"][1]["last_page"] = 3
+            elif bad == "close":
+                fairness["requests"][1]["from_admission_us"]["last_close"]["upper"] += 1
+            elif bad == "queue":
+                rows[1]["page_queue_parts_us"]["flush"] += 1
+            elif bad == "receipt":
+                pages[1]["id"] = "2:0"
+            else:
+                waits[0][2]["resumed_us"] = "26"
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                M["request_close"](pages, rows, requests, fairness, waits)
+
+    def test_pairs_preserve_sign_uncertainty_and_missing_slots(self):
+        def slot(index, side, delay, exceeded):
+            detail = M["request_close"](*self.inputs())
+            detail["short"]["until_last_close_us"] = dict(lower=delay[0], upper=delay[1])
+            return dict(slot=index, side=side, pair=(index + 1) // 2, outcome="observed",
+                        exceeded=exceeded, request_close=detail)
+        both = ["shutdown_pops", "run_wait_us"]
+        slots = [slot(1, "baseline", (10, 12), []), slot(2, "candidate", (12, 17), both),
+                 slot(3, "candidate", (16, 16), ["shutdown_pops"]), slot(4, "baseline", (19, 21), ["run_wait_us"]),
+                 dict(slot=5, side="baseline", pair=3, outcome="short_request_refused"),
+                 slot(6, "candidate", (30, 40), []), slot(7, "candidate", (9, 9), []), slot(8, "baseline", (9, 9), []),
+                 slot(9, "baseline", (3, 6), []), slot(10, "candidate", (8, 11), both)]
+        registered = [dict(pair=p, first=side, candidate_minus_baseline=dict(
+            short_last_close_lower_us=low, short_last_close_upper_us=high)) for p, side, low, high in
+            [(1, "baseline", 0, 7), (2, "candidate", -5, -3), (4, "candidate", 0, 0), (5, "baseline", 2, 8)]]
+        result = M["compare_request_close"](slots, registered)
+        self.assertEqual(result["planned_pairs"], 5)
+        pairs = result["request_close_pairs"]
+        self.assertEqual([p["pair"] for p in pairs], [1, 2, 4, 5])
+        self.assertEqual([p["short_close_change"] for p in pairs], ["uncertain", "earlier", "equal", "later"])
+        self.assertEqual(pairs[1]["candidate_minus_baseline"]["short"]["until_last_close_us"], dict(lower=-5, upper=-3))
+        for group in result["by_short_close"].values():
+            self.assertEqual(group["pairs"], 1)
+        self.assertEqual(result["by_short_close"]["later"]["limit_overlap"]["candidate"]["both"], 1)
+        self.assertEqual(result["by_short_close"]["earlier"]["limit_overlap"]["baseline"]["run_wait_only"], 1)
+        self.assertEqual(result["by_short_close"]["earlier"]["limit_overlap"]["candidate"]["shutdown_only"], 1)
+        registered[0]["candidate_minus_baseline"]["short_last_close_lower_us"] = 1
+        with self.assertRaises(ValueError):
+            M["compare_request_close"](slots, registered)
+
+
 class LatePageWork(unittest.TestCase):
     def replay(self, limit, selected=None, slot=1, trial=None):
         trial = trial or example()
@@ -3055,6 +3155,12 @@ class Campaign(unittest.TestCase):
             self.assertEqual("capture_request_count" in result, multiple)
             self.assertEqual("short_after_pages" in result, arrival and not writing)
             self.assertEqual("short_after_publications" in result, writing)
+            self.assertEqual("request_close_comparison" in result, arrival)
+            if arrival:
+                comparison = result["request_close_comparison"]
+                self.assertEqual(comparison["planned_pairs"], 2)
+                self.assertEqual(sum(v["pairs"] for v in comparison["by_short_close"].values()), 2)
+                self.assertEqual([p["first"] for p in comparison["request_close_pairs"]], ["baseline", "candidate"])
             if writing:
                 self.assertEqual(result["short_after_publications"], dict(baseline=0, candidate=128))
             elif arrival:
@@ -3328,8 +3434,34 @@ class Campaign(unittest.TestCase):
                 events = 2070 if arrival else 2072 if multiple and item["side"] == "candidate" else 2069
                 remaining = list(range(int(q["writer_joined"]["pops"]), events))
                 self.assertEqual("request_fairness" in item, multiple)
+                self.assertEqual("request_close" in item, arrival)
                 if arrival:
                     gate = item["request_fairness"]["short_arrival"]
+                    raw_pages = [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
+                    for role, source in zip(("long", "short"), trial["capture_request_profile"]["requests"], strict=True):
+                        close = item["request_close"][role]
+                        offset = (int(source["pages"]) - 1) * 4096
+                        page_id = source["id"] + ":" + str(offset)
+                        index = next(j for j, p in enumerate(raw_pages) if p["id"] == page_id)
+                        self.assertEqual(close["writer_page"], index + 1)
+                        last = raw_pages[index]
+                        read, stop, queued, start, end = (int(last[key + "_us"]) for key in
+                            ("read_start", "read_end", "queued", "dispatched", "close_end"))
+                        self.assertEqual(close["last_page_stages_us"], dict(read=stop - read, to_queue=queued - stop,
+                                                                          queue=start - queued, file=end - start))
+                        self.assertEqual(close["until_last_close_us"], dict(lower=max(0, end - int(source["end_us"])),
+                                                                            upper=end - int(source["begin_us"])))
+                        self.assertEqual(close["until_last_read_us"], dict(lower=max(0, read - int(source["end_us"])),
+                                                                           upper=read - int(source["begin_us"])))
+                        waits = dict(queued_same=0, queued_other=0)
+                        for p in raw_pages[:index]:
+                            info = p["reporting"]
+                            if info["consumer_wait"]:
+                                key = "queued_same" if p["id"].split(":")[0] == source["id"] else "queued_other"
+                                waits[key] += max(0, min(start, int(info["consumer_wait"]["resumed_us"])) -
+                                                  max(queued, int(info["first_wait_us"])))
+                        self.assertEqual({k: close["prior_wait_overlap_us"][k] for k in waits}, waits)
+                        self.assertEqual(close["queue_without_pressure_us"], start - queued - sum(waits.values()))
                     if writing and item["side"] == "candidate":
                         for key in ("progress_before", "progress_after"):
                             self.assertGreaterEqual(gate[key]["completed_pages"], 128)
@@ -3888,6 +4020,11 @@ class Campaign(unittest.TestCase):
             self.assertNotIn("writer_progress", failed["page_backlog_slots"][0])
             self.assertNotIn("writer_queue_arrivals", failed["page_backlog_slots"][0])
             self.assertNotIn("writer_first_pop", failed["page_backlog_slots"][0])
+            self.assertNotIn("request_close", failed["page_backlog_slots"][0])
+            if arrival:
+                self.assertFalse(failed["request_close_comparison"]["request_close_pairs"])
+                self.assertTrue(all(group["pairs"] == 0 for group in
+                                    failed["request_close_comparison"]["by_short_close"].values()))
             self.assertIsNone(base["writer_first_pop"])
             self.assertIsNone(base["writer_queue_arrivals"])
             self.assertEqual(failed["page_backlog_arms"]["baseline"]["consumer_progress"], M["progress_summary"]([]))

@@ -14558,6 +14558,72 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Final pages by request on 2026-12-20
+
+**In all 10 pairs where the short request finished later, its
+final page waited longer for dispatch.** The extra queue time
+ranged from 26.104 to 578.940 ms. The change in that page's own
+file work ranged from −0.265 to +0.236 ms. In eight of those
+pairs the final read actually started sooner after submission.
+
+We [replayed](BENCHMARK_CORPUS.md#compare-final-pages-by-request)
+the two [active writer series](#short-requests-during-writing-on-2026-12-20)
+from one host. All 128 requests in 64 runs were observed. We
+compared each delay in the writing arm with its partner in the
+full queue arm, using each request's own submission interval.
+The short request closed later in six pairs in the first series
+and four in the repeat. No close comparison tied or straddled zero.
+
+### What changed before close
+
+Each entry counts pairs. The groups use the short request's
+[final close](ARCHITECTURE.md#closing-the-last-page-of-a-request).
+The long request remains in its partner's group. A pair can
+contribute to several rows.
+
+| Change in the writing arm | Short closed later | Short closed earlier |
+| --- | ---: | ---: |
+| Pairs | 10 | 22 |
+| Full queue ran first | 6 | 10 |
+| Short final read started sooner | 8 | 20 |
+| Short final read start to close took longer | 10 | 9 |
+| Short final page waited longer for dispatch | 10 | 9 |
+| More of that wait overlapped diagnostic pressure | 3 | 9 |
+| More queue time remained after subtracting that overlap | 10 | 7 |
+| More queue time overlapped earlier page flushes | 8 | 8 |
+| More queue time overlapped image work | 7 | 11 |
+| More queue time overlapped evidence bundle work | 7 | 12 |
+| More queue time overlapped manifest work | 7 | 9 |
+| Short final file took longer after dispatch | 5 | 8 |
+| Long final page waited longer for dispatch | 5 | 11 |
+| Long final file closed later after submission | 8 | 11 |
+
+In first series pair 15, the short request in slot 30 reached
+its last read 573.981–574.038 ms sooner than in slot 29. Its
+queue time grew by 578.940 ms. The interval from read start to
+close grew by 578.960 ms, leaving a delay of 4.922–4.979 ms at
+close. The six registered limits apply as before. The two-second
+page deadline starts at read start.
+
+### Overlapping run limits
+
+The columns count runs within each group and arm. Only the
+cumulative writer wait and shutdown count enter this table.
+
+| Short close | Arm | Neither | Wait only | Shutdown only | Both |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Later | Full | 9 | 0 | 1 | 0 |
+| Later | Writing | 6 | 0 | 4 | 0 |
+| Earlier | Full | 17 | 3 | 0 | 2 |
+| Earlier | Writing | 17 | 1 | 4 | 0 |
+
+Repeat slots 17 and 21 exceeded both limits in the full queue
+arm. Their writing partners finished the short request sooner.
+The recorded overlaps describe time on the writer. The two
+submission points differ in writer startup and completed work.
+Removing overlap from a sum cannot predict how a different
+schedule would perform. Both series still exceeded limits.
+
 ## Short requests during writing on 2026-12-20
 
 **Both requests reached their next read sooner in all 32 pairs

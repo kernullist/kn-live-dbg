@@ -2061,6 +2061,43 @@ past the limit, inspect `page_cost.page_cost_totals`,
 See the [interval definitions](ARCHITECTURE.md#file-preparation-and-page-overruns)
 and [paired results](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
 
+### Compare final pages by request
+
+Use the [backlog reader](#explain-a-page-backlog) on each frozen
+[short arrival](#compare-short-request-arrival) or
+[active writer](#submit-a-short-request-during-writing) series.
+Keep the original plan, snapshot and controller pins. Record the
+reader digest separately. The optional page selection does not
+change the final pages. With the resulting `$backlog`, inspect the
+signed changes in microseconds.
+
+```powershell
+$comparison = $backlog.request_close_comparison
+$comparison.by_short_close
+foreach ($pair in $comparison.request_close_pairs) {
+    $short = $pair.candidate_minus_baseline.short
+    $long = $pair.candidate_minus_baseline.long
+    [pscustomobject]@{
+        Pair = $pair.pair
+        First = $pair.first
+        ShortClose = $pair.short_close_change
+        ShortQueueUs = $short.last_page_stages_us.queue
+        ShortQueueExcludingWaitUs = $short.queue_without_pressure_us
+        ShortFileUs = $short.last_page_stages_us.file
+        LongQueueUs = $long.last_page_stages_us.queue
+    }
+}
+```
+
+For a single run inspect `request_close.short` and
+`request_close.long` on its observed slot. Match the baseline and
+candidate by pair number within a series. Positive stage changes
+mean longer elapsed time in the candidate. The [close groups](ARCHITECTURE.md#closing-the-last-page-of-a-request)
+retain submission uncertainty. Check missing and refused requests
+in the paired report before comparing group counts. The two
+[recorded series](VALIDATION.md#final-pages-by-request-on-2026-12-20)
+use the same six limits as the paired report.
+
 ### Submit a short request during writing
 
 Use the [paired procedure](#compare-two-idle-load-builds) on

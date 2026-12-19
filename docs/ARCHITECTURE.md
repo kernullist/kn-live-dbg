@@ -8585,6 +8585,43 @@ page in each run may need to create a directory. Report it separately
 from the remaining 1,023 even if both take the same time. Retain zero
 durations in both groups.
 
+#### Closing the last page of a request
+
+For each observed long and short range in a v12 or v13 plan, the
+[backlog reader](BENCHMARK_CORPUS.md#compare-final-pages-by-request)
+finds the last page in writer order. It checks the submission
+ordinal, capture ID and final byte offset against the verified
+traversal. It measures from that request's own submission to the
+**start** of the final read. The request profile's last read
+milestone uses the end of that read.
+
+The reader splits the time from read start through file close
+into the read, transfer to the queue, [time awaiting dispatch](#time-ahead-of-a-queued-page)
+and file work through close. Each interval has two recorded
+endpoints. A submission has a range of possible admission times.
+Compute lower and upper delays to each milestone separately,
+clipping at zero when the call overlaps the milestone.
+
+The reader intersects earlier writer waits for diagnostic space
+with the time before the final read, the read, the transfer and
+the queue interval. While queued it distinguishes waits on a
+page of the same request from waits on the other request. Their
+sum must match the pressure already charged to the queue.
+Subtracting it gives the remaining measured queue time. The
+writer could have served different work if those waits had
+changed.
+
+Only pairs with both runs observed enter the signed comparison.
+For a bounded delay, subtract the baseline upper endpoint from
+the candidate lower endpoint and vice versa. Classify by the
+short request's final close. An interval wholly below or above
+zero means earlier or later. Only two zero endpoints mean equal.
+All other intervals touching or spanning zero remain uncertain.
+Both requests stay in the same group. For each arm the reader
+also counts runs over the cumulative wait limit, the shutdown
+limit, both or neither. The paired verdict still uses all six
+limits.
+
 #### A short request while pages are being saved
 
 The [active writer comparison](BENCHMARK_CORPUS.md#submit-a-short-request-during-writing)

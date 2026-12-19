@@ -2813,6 +2813,134 @@ def capture_timing(pages, status, origin, selected, *, depth=384):
                 selected_capture=gaps[selected - depth - 1] if selected is not None and selected > depth else None)
 
 
+def request_close(pages, rows, requests, fairness, waits):
+    """Partition each range's final file delay after the paired reader verified both ranges."""
+    order = fairness["page_order"]
+    check(len(pages) == len(rows) == len(order) and len(requests) == len(fairness["requests"]) == 2,
+          "expected two complete request ranges")
+    result = {}
+    for key, label in enumerate(("long", "short"), 1):
+        source = requests[key - 1]
+        request = fairness["requests"][key - 1]
+        number = request["last_page"]
+        check(request["request"] == key and 1 <= number <= len(pages) and order[number - 1] == key and
+              key not in order[number:] and request["pages"] == u(source["pages"]), "wrong final page ordinal")
+        page, row = pages[number - 1], rows[number - 1]
+        terminal = source["id"] + ":" + str((request["pages"] - 1) * 4096)
+        check(page["id"] == terminal and row["writer_page"] == number, "final capture ID or offset mismatch")
+        begin, end = u(source["begin_us"]), u(source["end_us"])
+        read, stopped, queued, dispatch, close = (u(page[k + "_us"]) for k in
+                                                 ("read_start", "read_end", "queued", "dispatched", "close_end"))
+        check(begin <= end and begin <= read <= stopped <= queued <= dispatch <= close, "reversed file milestones")
+        # Submission can return after a read has started. Preserve the
+        # paired reader's clipped bounds separately at each milestone.
+        def delay(tick):
+            return dict(lower=max(0, tick - end), upper=tick - begin)
+
+        stages = dict(read=stopped - read, to_queue=queued - stopped, queue=dispatch - queued, file=close - dispatch)
+        check(delay(close) == request["from_admission_us"]["last_close"] and
+              sum(stages.values()) == row["read_to_close_us"] == close - read and
+              stages["read"] + stages["to_queue"] == row["read_to_queue_us"] and
+              stages["queue"] == row["page_queue_us"] == sum(row["page_queue_parts_us"].values()) and
+              stages["file"] == row["own_dispatch_to_close_us"] == sum(row["page_file_us"].values()),
+              "request close disagrees with page timing")
+
+        # Writer waits belong to earlier pages. Clip the intersection
+        # with each stage. Never add this exposure to elapsed time.
+        before = dict(lower=0, upper=0)
+        exposure = dict(read=0, to_queue=0, queued_same=0, queued_other=0)
+        for writer, start, cursor in waits:
+            if writer >= number:
+                break
+            resume = u(cursor["resumed_us"])
+            check(start <= resume <= dispatch, "prior wait outside writer order")
+            before["lower"] += max(0, min(resume, read) - max(start, end))
+            before["upper"] += max(0, min(resume, read) - max(start, begin))
+            exposure["read"] += max(0, min(resume, stopped) - max(start, read))
+            exposure["to_queue"] += max(0, min(resume, queued) - max(start, stopped))
+            owner = "queued_same" if order[writer - 1] == key else "queued_other"
+            exposure[owner] += max(0, resume - max(start, queued))
+        pressure = exposure["queued_same"] + exposure["queued_other"]
+        check(pressure == row["page_queue_parts_us"]["pressure"] and pressure <= stages["queue"] and
+              exposure["read"] <= stages["read"] and exposure["to_queue"] <= stages["to_queue"] and
+              all(before[k] <= v for k, v in delay(read).items()), "invalid prior writer wait exposure")
+        result[label] = dict(writer_page=number, until_last_read_us=delay(read), until_last_close_us=delay(close),
+                             last_page_stages_us=stages, read_to_close_us=close - read,
+                             page_queue_parts_us=row["page_queue_parts_us"], page_file_us=row["page_file_us"],
+                             waits_before_last_read_us=before, prior_wait_overlap_us=exposure,
+                             queue_without_pressure_us=stages["queue"] - pressure)
+    return result
+
+
+def close_delta(base, current):
+    result = {}
+    for name in ("until_last_read_us", "until_last_close_us", "waits_before_last_read_us"):
+        a, b = base[name], current[name]
+        result[name] = dict(lower=b["lower"] - a["upper"], upper=b["upper"] - a["lower"])
+    for name in ("last_page_stages_us", "page_queue_parts_us", "page_file_us", "prior_wait_overlap_us"):
+        result[name] = {k: current[name][k] - v for k, v in base[name].items()}
+    for name in ("read_to_close_us", "queue_without_pressure_us"):
+        result[name] = current[name] - base[name]
+    return result
+
+
+def close_direction(interval):
+    if interval["lower"] > 0:
+        return "later"
+    if interval["upper"] < 0:
+        return "earlier"
+    return "equal" if interval["lower"] == interval["upper"] == 0 else "uncertain"
+
+
+def close_group(pairs):
+    limits = ("neither", "run_wait_only", "shutdown_only", "both")
+    def counts(side):
+        return {k: sum(p["limit_overlap"][side] == k for p in pairs) for k in limits}
+
+    result = dict(pairs=len(pairs), baseline_first=sum(p["first"] == "baseline" for p in pairs),
+                  limit_overlap={s: counts(s) for s in PAIRED["SIDES"]})
+    for role in ("long", "short"):
+        changes = [p["candidate_minus_baseline"][role] for p in pairs]
+        result[role] = dict(
+            later_read_starts=sum(d["until_last_read_us"]["lower"] > 0 for d in changes),
+            longer_last_page_stages={k: sum(d["last_page_stages_us"][k] > 0 for d in changes)
+                                     for k in ("read", "to_queue", "queue", "file")},
+            longer_queue_parts={k: sum(d["page_queue_parts_us"][k] > 0 for d in changes) for k in QUEUE},
+            longer_queue_without_pressure=sum(d["queue_without_pressure_us"] > 0 for d in changes))
+    return result
+
+
+def compare_request_close(slots, registered):
+    def overlap(slot):
+        run = "run_wait_us" in slot["exceeded"]
+        shutdown = "shutdown_pops" in slot["exceeded"]
+        if run and shutdown:
+            return "both"
+        if run or shutdown:
+            return "run_wait_only" if run else "shutdown_only"
+        return "neither"
+
+    pairs = []
+    for a, b in zip(slots[::2], slots[1::2], strict=True):
+        check(a["pair"] == b["pair"] and {a["side"], b["side"]} == set(PAIRED["SIDES"]), "wrong request pair")
+        if a["outcome"] != "observed" or b["outcome"] != "observed":
+            continue
+        base, current = (a, b) if a["side"] == "baseline" else (b, a)
+        change = {k: close_delta(base["request_close"][k], current["request_close"][k]) for k in ("long", "short")}
+        pairs.append(dict(pair=a["pair"], first=a["side"], baseline_slot=base["slot"], candidate_slot=current["slot"],
+                          short_close_change=close_direction(change["short"]["until_last_close_us"]),
+                          limit_overlap={s["side"]: overlap(s) for s in (a, b)}, candidate_minus_baseline=change))
+    check(len(pairs) == len(registered), "changed request comparison population")
+    for pair, source in zip(pairs, registered):
+        bounds = pair["candidate_minus_baseline"]["short"]["until_last_close_us"]
+        check(pair["pair"] == source["pair"] and pair["first"] == source["first"] and
+              all(v == source["candidate_minus_baseline"][f"short_last_close_{k}_us"] for k, v in bounds.items()),
+              "close interval disagrees with registered pair")
+    return dict(planned_pairs=len(slots) // 2, request_close_pairs=pairs,
+                by_short_close={k: close_group([p for p in pairs if p["short_close_change"] == k])
+                                for k in ("earlier", "later", "equal", "uncertain")})
+
+
 def compare_progress(slots, registered, name, field):
     members = []
     for slot in slots:
@@ -2929,6 +3057,9 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             item["post_turn"] = post_turn(trial, waits, shutdown["refill_timing"],
                                           result["pressure_totals"], shutdown_limit)
             pages = [j for j in trial["jobs"] if j.get("family", PAGE) == PAGE]
+            if plan["schema"] in PAIRED["SHORT_PLANS"]:
+                item["request_close"] = request_close(pages, rows, trial["capture_request_profile"]["requests"],
+                                                      result["request_fairness"], waits)
             item.update(ANALYSIS["DRAIN"]["pop_handoffs"](ANALYSIS["SCHED"]["Oracle"](), trial, pages))
             measure = interval_progress(trial, waits, origin) if "diagnostic_admissions" in trial else None
             item["writer_first_pop"] = first_pop_limits(trial, waits, progress, plan["idle_load_limits"], measure)
@@ -3046,6 +3177,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                                           "consumer_sampling_ms", "consumer_state_sampling_ms",
                                           "observer_timing_required", "observer_timing_required_by_side")
               if key in report}
+    if plan["schema"] in PAIRED["SHORT_PLANS"]:
+        timing["request_close_comparison"] = compare_request_close(slots, report["pressure_pairs"])
     return dict(**timing, schema="kn.page_backlog.v1", plan_sha256=plan_sha, snapshot_sha256=snapshot_sha,
                 reader_sha256=C["sha"](Path(__file__).read_bytes()), pressure_builds=plan["pressure_builds"],
                 idle_load_limits=plan["idle_load_limits"], complete=report["complete"], verdict=report["verdict"],

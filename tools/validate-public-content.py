@@ -1932,6 +1932,11 @@ EVENT_XML_ROOT = re.compile(r"""(?m)(?:^[ \t]*|\?>\s*|-->\s*)<(?:[\w.-]+:)?Event
 RETAINED_MARKERS += tuple(f'"{field}"' for field in EVENT_PARTITION_FIELDS) + ("hunt-journal ", "hunt-native-publication ")
 HUNT_JOURNAL_NOTICE = re.compile(r"\b(?:hunt-journal [0-9]{1,2} (?:registered|admitted|started|completed) [0-8]|hunt-native-publication [0-9a-f]{64}) [0-9a-f]{64}\b")
 WRITER_QUEUE_FIELDS = (
+    "request_close", "request_close_comparison", "request_close_pairs", "by_short_close", "short_close_change",
+    "until_last_read_us", "until_last_close_us", "last_page_stages_us", "waits_before_last_read_us",
+    "prior_wait_overlap_us", "queued_same", "queued_other", "queue_without_pressure_us", "limit_overlap",
+    "longer_last_page_stages", "longer_queue_parts", "longer_queue_without_pressure", "later_read_starts",
+    "baseline_slot", "candidate_slot",
     "read_pages", "queued_pages", "completed_pages", "short_request",
     "short_after_publications", "progress_before", "progress_after", "long_reads_in_call", "short_reads_in_call",
     "short_submission", "short_after_pages", "short_arrival", "short_first_page", "long_next_page",
