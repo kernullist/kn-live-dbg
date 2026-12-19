@@ -1591,6 +1591,24 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-evidence-bundle",
                               {f["rule"] for f in AUDIT.inspect("renamed.json", data.encode(encoding))})
 
+    def test_writer_queue_arrival_fragments(self):
+        fields = (
+            "writer_queue_arrivals", "threshold_admission", "last_admission", "wait_admissions", "before_wait_us",
+            "first_pop_depth", "first_drain_number", "first_drain_exit", "first_pop_at_or_after_budget",
+            "pop_arrivals", "relief_drain_number", "check_to_request_us", "request_to_acquired_us",
+            "between_check_request", "between_request_acquired", "on_boundary_tick", "threshold_sources",
+            "waits_with_insertions", "lock_timed_waits", "first_pops_at_or_after_budget", "later_drain_waits",
+            "later_drain_gap_us",
+        )
+        for key in fields:
+            for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+                with self.subTest(field=key, encoding=encoding):
+                    copy = "record " + json.dumps({"details": [{key: 1}]})
+                    flags = AUDIT.inspect("renamed.txt", copy.encode(encoding))
+                    self.assertIn("private-evidence-bundle", {f["rule"] for f in flags})
+        self.assertEqual(AUDIT.inspect("usage.md", " ".join(fields).encode()), [])
+        self.assertEqual(AUDIT.inspect("log.txt", json.dumps({"before_check": 1, "waits": 3}).encode()), [])
+
     def test_paired_idle_plan_fragments(self):
         for version in (1, 7, 8):
             schema = "kn.paired_idle_plan.v" + str(version)

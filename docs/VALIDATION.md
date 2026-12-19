@@ -14558,6 +14558,54 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Diagnostic arrivals before writer waits on 2026-12-20
+
+We replayed [the same 32 recordings](#timing-the-extra-turn-at-depth-128-on-2026-12-20)
+from one host without a driver. Both arms used depth 128 for notification.
+The writer waited at 384. Of 16 runs per arm, 12 in each had at least one wait.
+
+| Observation | Immediate | Midpoint |
+| --- | ---: | ---: |
+| Writer waits | 41 | 37 |
+| Page result reached 384 | 20 | 17 |
+| Page receipt reached 384 | 21 | 20 |
+| Traversal result arrived during the wait | 3 | 1 |
+| First removal at or past its budget deadline | 2 | 0 |
+| Last downward crossing in a later batch | 2 | 0 |
+
+In all 78 waits the last arrival before the wait was a page receipt.
+A result followed by its receipt left 385 events when the result
+itself reached 384. In four waits the traversal added one more event
+before the first removal. The maximum observed depth at that removal
+was 386. Of nine waits over 250 ms, eight exceeded the limit before
+the first removal. Page 914 in slot 24 exceeded it after that removal.
+
+### Two batches in slot 24
+
+[The first removals](ARCHITECTURE.md#arrivals-at-the-writer-threshold)
+for pages 908 and 914 both took the depth from 385 to 384. Each occurred
+after the budget deadline and ended its batch. The gap to the next
+removal differed sharply.
+
+| Interval or count | Page 908 | Page 914 |
+| --- | ---: | ---: |
+| Budget check to lock request (µs) | 0 | 26,829 |
+| Insertions strictly inside that interval | 0 | 8 |
+| Request to observed acquisition (µs) | 431,794 | 1 |
+| Insertions strictly inside that interval | 335 | 0 |
+| Wait start to first removal (µs) | 60,985 | 8,224 |
+| First removal to last downward crossing (µs) | 274 | 3,221,729 |
+
+The 335 arrivals comprised 167 results, 167 receipts and one traversal
+result. The eight arrivals comprised four results and four receipts.
+Both groups arrived before their respective writer waits. Neither
+interval establishes how long the consumer ran or waited for the lock.
+
+An independent FIFO replay agreed on the sources and removal order.
+A separate four-slot v7 control had one wait and preserved the earlier
+incomplete comparison. The six limits and the v8 verdict of `exceeded`
+were unchanged. The findings describe the recorded workload on this host.
+
 ## Timing the extra turn at depth 128 on 2026-12-20
 
 The [earlier sampled comparison](#remaining-limits-in-the-sampled-comparison) ended with 272 and 278 diagnostic events in slots 11 and 15. The last extra turns removed 186 and 128 events and left empty queues. Slot 11 entered the window with 184 events. Slot 15 entered empty and reached 128 during the window. After the extra turn the 257th surviving event arrived in 184.050 and 128.821 ms, before the respective stop-only deadlines.

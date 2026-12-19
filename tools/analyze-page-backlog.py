@@ -1,6 +1,7 @@
 """Account for the time each page spent behind earlier work in a frozen pressure series."""
 import argparse
 from bisect import bisect_left, bisect_right
+from collections import Counter
 import json
 from pathlib import Path
 import runpy
@@ -1811,6 +1812,138 @@ def unlock_bounds(trial, measure=None):
     return result
 
 
+def writer_arrival_sources(trial, rows):
+    """Label the no-loss FIFO already validated by diagnostic_arrivals."""
+    jobs = trial["jobs"]
+    manifests = set()
+    sweeps = iter(trial["sweeps"])
+    labels = {PAGE: "page", IMAGE: "image", BUNDLE: "bundle"}
+    page = 0
+    sources = []
+    for index, job in enumerate(jobs):
+        family = job.get("family", PAGE)
+        if family == IMAGE:
+            sweep = next(sweeps, None)
+            check(sweep is not None and sweep["trigger_read_set_id"] == job["id"], "manifest without image")
+            other = sweep["interleaved_family"]
+            after = index + int(other is not None)
+            check(after < len(jobs) and after not in manifests and
+                  (other is None or jobs[after].get("family", PAGE) == other), "invalid manifest position")
+            manifests.add(after)
+        page += family == PAGE
+        for kind in ("result", "receipt"):
+            sources.append((labels[family] + "_" + kind, page if family == PAGE else None))
+        if index in manifests:
+            sources.append(("manifest", None))
+    # The traversal is independent of the serial writer. Its event sequence
+    # locates it even between a result and its receipt on the same tick.
+    capture = u(trial["shutdown_queue"]["capture_result_sequence"])
+    positions = [i for i, row in enumerate(rows) if u(row["record_cost"]["event_sequence"]) == capture]
+    check(len(positions) == 1 and len(rows) == len(sources) + 1 and next(sweeps, None) is None,
+          "incomplete diagnostic producer order")
+    sources.insert(positions[0], ("traversal", None))
+    return sources
+
+
+def pop_arrivals(row, ticks, sources, low, high):
+    """Classify insertions since the previous pop, including time before the writer waited."""
+    spans = pop_lock_intervals(row)
+    decision, request = spans["check_to_lock"]
+    acquired = spans["lock_acquisition"][1]
+    groups = {k: Counter() for k in ("before_check", "between_check_request", "between_request_acquired",
+                                    "on_boundary_tick")}
+    for i in range(low, high):
+        tick = ticks[i]
+        check(tick <= acquired, "insertion after the lock was acquired")
+        if tick in (decision, request, acquired):
+            field = "on_boundary_tick"
+        elif tick < decision:
+            field = "before_check"
+        elif tick < request:
+            field = "between_check_request"
+        else:
+            field = "between_request_acquired"
+        groups[field][sources[i][0]] += 1
+    return dict(check_to_request_us=request - decision, request_to_acquired_us=acquired - request,
+                **{k: dict(v) for k, v in groups.items()})
+
+
+def writer_queue_arrivals(trial, waits):
+    """Recover each standing upward crossing and the first pop after the writer blocked."""
+    if "diagnostic_admissions" not in trial:
+        return None
+    if not waits:
+        return []
+    profile = trial["diagnostic_admissions"]
+    ticks = list(map(u, profile["inserted_us"]))
+    depths = list(map(u, profile["depth_before"]))
+    threshold = ANALYSIS["DRAIN"]["THRESHOLD"]
+    batches = trial["drain_batches"]
+    drains = [i for i, batch in enumerate(batches, 1) for _ in batch["removals"]]
+    rows = [p for batch in batches for p in batch["removals"]]
+    check(len(rows) == len(depths) == len(ticks), "one admission per removal")
+    sources = writer_arrival_sources(trial, rows)
+    page_results = {page: i for i, (kind, page) in enumerate(sources) if kind == "page_result"}
+    upward = [i for i, depth in enumerate(depths) if depth == threshold - 1]
+    locked = trial.get("pop_handoff_schema") == ANALYSIS["DRAIN"]["LOCK_SCHEMA"]
+
+    def arrival(i, start):
+        kind, page = sources[i]
+        return dict(admission_number=i + 1, source=kind, writer_page=page, depth_before=depths[i],
+                    before_wait_us=C["uint"](start - ticks[i]))
+
+    result = []
+    for page, start, cursor in waits:
+        before, after, relief = (u(cursor[k]) for k in ("wait_pops", "resume_pops", "relief_pop"))
+        check(before < relief <= after <= len(rows), "missing first pop or relief")
+        first = rows[before]
+        batch = batches[drains[before] - 1]
+        depth = u(cursor["wait_depth"])
+        # Locked snapshots fix the admitted prefix even across ties.
+        previous = before - 1 + u(rows[before - 1]["depth_before_pop"]) if before else 0
+        entry = before + depth
+        at_pop = before + u(first["depth_before_pop"])
+        resumed = after + u(cursor["resume_depth"])
+        check(depth >= threshold and previous <= entry <= at_pop <= resumed <= page_results[page] and
+              all(kind == "traversal" for kind, _ in sources[entry:page_results[page]]),
+              "only the traversal can insert ahead of a blocked writer")
+        rank = bisect_left(upward, entry)
+        check(rank > 0, "missing writer threshold admission")
+        crossing = upward[rank - 1]
+        check(crossing - depths[crossing] <= before, "threshold admission follows the writer observation")
+        first_tick = u(first["removed_us"])
+        due = u(batch["drain_start_us"]) + 1000 * u(batch["budget_ms"])
+        # The paired drain reader checks the exit reason separately. At the
+        # count limit there is no further budget check, even after a late pop.
+        check(not batch["shutdown"] and u(first["pop_check_us"]) < due, "invalid first removal budget")
+        result.append(dict(writer_page=page, wait_depth=depth, threshold_admission=arrival(crossing, start),
+                           last_admission=arrival(entry - 1, start),
+                           wait_admissions=dict(Counter(kind for kind, _ in sources[entry:resumed])),
+                           first_pop_number=before + 1, first_pop_depth=at_pop - before,
+                           first_drain_number=drains[before], first_drain_exit=batch["exit_reason"],
+                           first_pop_at_or_after_budget=first_tick >= due,
+                           pop_arrivals=pop_arrivals(first, ticks, sources, previous, at_pop) if locked else None,
+                           relief_pop=relief, relief_drain_number=drains[relief - 1],
+                           first_to_last_relief_us=C["uint"](u(cursor["relief_us"]) - first_tick)))
+    return result
+
+
+def arrival_summary(observed):
+    measured = [s for s in observed if s["writer_queue_arrivals"] is not None]
+    if not measured:
+        return None
+    rows = [r for s in measured for r in s["writer_queue_arrivals"]]
+    later = [r for r in rows if r["first_drain_number"] != r["relief_drain_number"]]
+    return dict(measured_runs=len(measured), waits=len(rows),
+                unmeasured_slots=[s["slot"] for s in observed if s["writer_queue_arrivals"] is None],
+                threshold_sources=dict(Counter(r["threshold_admission"]["source"] for r in rows)),
+                waits_with_insertions=sum(bool(r["wait_admissions"]) for r in rows),
+                lock_timed_waits=sum(r["pop_arrivals"] is not None for r in rows),
+                first_pops_at_or_after_budget=sum(r["first_pop_at_or_after_budget"] for r in rows),
+                later_drain_waits=len(later),
+                later_drain_gap_us=sum(r["first_to_last_relief_us"] for r in later))
+
+
 def crossing_samples(trial, waits):
     # The receipt identifies the last crossing seen at resume. It does
     # not say when a condition was signalled or which thread ran next.
@@ -2501,6 +2634,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             check(bool(full["pages"]) == ("writer_wait_us" in result["exceeded"]) and
                   full["run_over_limit"] == ("run_wait_us" in result["exceeded"]), "writer limits disagree")
             item["writer_progress"] = progress
+            item["writer_queue_arrivals"] = writer_queue_arrivals(trial, waits)
             item["shutdown_origin"] = ANALYSIS["shutdown_origin"](
                 ANALYSIS["SCHED"]["Oracle"](), trial, result["pressure_totals"]["shutdown_pops"])
             shutdown_limit = plan["idle_load_limits"]["shutdown_pops"]
@@ -2601,6 +2735,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         summary["consumer_progress"] = progress_summary(observed)
         summary["analysis_wait_lag"] = wait_lag_summary(observed)
         summary["late_wake_queues"] = wake_queue_summary(observed)
+        summary["writer_queue_arrivals"] = arrival_summary(observed)
         summary["poll_gap_summary"] = poll_summary(observed, arm["idle_load_metrics"]["poll_gap_us"])
         summary["dispatch_coverage"] = dispatch_coverage(observed)
         summary["writer_files"] = writer_file_totals(observed)

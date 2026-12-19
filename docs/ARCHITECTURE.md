@@ -10503,6 +10503,37 @@ sleep. The two measurements describe the same interval from different
 threads and must never be added. [Measured results](VALIDATION.md#diagnostic-event-consumption-on-2026-12-16)
 include counts and the unobserved portions of the workload.
 
+#### Arrivals at the writer threshold
+
+On current main, the [backlog reader](BENCHMARK_CORPUS.md#identify-arrivals-before-a-writer-wait)
+uses each locked observation to count all events admitted so far. That count
+is the number already removed plus the queue depth. It fixes the FIFO
+prefix even if several insertions and removals share a timestamp. In this
+owned workload the single writer emits a result and a receipt for each
+job. An image manifest may follow one intervening job. The traversal result
+can arrive independently, so the reader locates it by its event sequence.
+
+For a resolved writer wait, `threshold_admission` is the last insertion
+from 383 to 384 in the entry prefix. `last_admission` is its final member.
+Each identifies the source, FIFO position and time to the wait.
+`wait_admissions` counts further insertions through the locked resume check.
+Only the traversal can insert while this writer waits. A second crossing
+during the wait leaves the entry prefix unchanged.
+
+When lock readings are available, `pop_arrivals` groups events admitted
+between the preceding pop and the first removal after the wait began.
+For the first removal in the run, start with an empty queue. Count events
+strictly before the budget check, between check and lock request, or
+between request and observed acquisition. Keep equal ticks in a separate
+group and count shared boundaries once. The request interval can include
+time off CPU. The budget check authorizes one attempt. If that pop reaches
+the count limit, no further budget check follows in the same batch.
+
+`relief_pop` identifies the last downward crossing recorded at resume.
+A gap to a later batch measures time between removals. The writer can
+resume later still. All derived details use the original attempt population,
+limits and verdict.
+
 #### When a writer wait exceeds its limit
 
 The [backlog reader](BENCHMARK_CORPUS.md#locate-a-writer-wait-limit)

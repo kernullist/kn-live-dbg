@@ -2200,6 +2200,37 @@ A registered comparison pins the reader files. Use the matching
 revision to reopen it even if a newer reader accepts the individual
 recordings.
 
+### Identify arrivals before a writer wait
+
+Open [the private backlog report](#explain-a-page-backlog) on current main.
+This example selects waits whose first removal and last downward crossing
+belong to different batches.
+
+```powershell
+foreach ($slot in $backlog.page_backlog_slots) {
+    if ($slot.outcome -ne 'observed') { continue }
+    foreach ($wait in $slot.writer_queue_arrivals) {
+        if ($wait.first_drain_number -eq $wait.relief_drain_number) { continue }
+        [pscustomobject]@{
+            Slot = $slot.slot
+            Page = $wait.writer_page
+            ThresholdSource = $wait.threshold_admission.source
+            LastSource = $wait.last_admission.source
+            DepthAtFirstPop = $wait.first_pop_depth
+            GapUs = $wait.first_to_last_relief_us
+        }
+    }
+}
+```
+
+`Page` identifies the blocked page. `threshold_admission.writer_page` identifies
+the earlier page that supplied the crossing event, if any. Read `wait_admissions`
+for insertions while the writer waited. `pop_arrivals` covers a different span,
+from the preceding removal through acquisition for the first pop. It can include
+insertions before the wait began. A missing insertion profile gives a null
+`writer_queue_arrivals` on an observed slot. A measured run without a wait gives
+an empty list. See [the two waits in slot 24](VALIDATION.md#diagnostic-arrivals-before-writer-waits-on-2026-12-20).
+
 ### Locate a writer wait limit
 
 Open [the private backlog report](#explain-a-page-backlog). To locate

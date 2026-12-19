@@ -2500,6 +2500,13 @@ writer threshold [after the last pop](ARCHITECTURE.md#queue-depth-and-writer-wai
 Missing slots contribute no time or occupancy. Exit codes and the six
 registered limits are unchanged.
 
+On current main, [writer_queue_arrivals](BENCHMARK_CORPUS.md#identify-arrivals-before-a-writer-wait)
+identifies which events brought the diagnostic queue to the writer threshold.
+In each observed slot, match `writer_page` to the wait timeline. Compare
+`first_drain_number` with `relief_drain_number` before interpreting the gap.
+Each arm reports the measured runs and the number of waits by threshold source.
+The fields use the same backlog command and require no new capture options.
+
 On current main, `writer_progress.writer_wait_timeline` lists each
 resolved page wait in order. `run_wait_crossing` identifies the first
 page and interval past the cumulative limit, or is null if no limit

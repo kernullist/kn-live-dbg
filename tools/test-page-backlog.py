@@ -1421,6 +1421,142 @@ class PostTurn(unittest.TestCase):
             delay(8, 35, 1)
 
 
+class WriterQueueArrivals(unittest.TestCase):
+    def fixture(self, worker=0):
+        # 192 completed pages, one independent traversal and page 193.
+        # All producer insertions use the locked depth, even when clocks tie.
+        depth = 385 if worker == 0 else 384
+        ticks = [900] * 382 + [1080, 1090]
+        ticks.insert(worker, 900 if not worker else 1100)
+        ticks += [1110, 1111]
+        rows = [dict(pop_number=str(i + 1), record_cost=dict(event_sequence=str(11 + i)),
+                     depth_before_pop=str(385 - i if i < 2 else 387 - i), removed_us=str(1102 if not i else 1104 if i == 1 else 1120))
+                for i in range(387)]
+        rows[0].update(pop_check_us="1070", pop_lock=dict(lock_request_us="1100", lock_acquired_us="1101"))
+        trial = dict(jobs=[{} for _ in range(193)], sweeps=[], pop_handoff_schema="kn.pop_handoff.v2",
+                     diagnostic_admissions=dict(inserted_us=list(map(str, ticks)),
+                                                depth_before=list(map(str, [*range(385), 383, 384]))),
+                     shutdown_queue=dict(capture_result_sequence=str(11 + worker)),
+                     drain_batches=[dict(drain_start_us="102", budget_ms="1", exit_reason="budget",
+                                         removals=rows[:1], shutdown=False),
+                                    dict(removals=rows[1:2], shutdown=False), dict(removals=rows[2:], shutdown=True)])
+        wait = dict(wait_pops="0", wait_depth=str(depth), relief_pop="2", resume_pops="2",
+                    resume_depth="383", relief_us="1104", resumed_us="1105")
+        return trial, [(193, 1100, wait)]
+
+    def test_receipt_after_the_result_and_budget_tie(self):
+        trial, waits = self.fixture()
+        row, = M["writer_queue_arrivals"](trial, waits)
+        self.assertEqual(row["threshold_admission"], dict(admission_number=384, source="page_result",
+                         writer_page=192, depth_before=383, before_wait_us=20))
+        self.assertEqual((row["last_admission"]["source"], row["last_admission"]["before_wait_us"]),
+                         ("page_receipt", 10))
+        self.assertEqual(row["wait_admissions"], {})
+        self.assertEqual((row["first_pop_depth"], row["first_drain_number"], row["relief_drain_number"],
+                          row["first_to_last_relief_us"]), (385, 1, 2, 2))
+        self.assertTrue(row["first_pop_at_or_after_budget"])
+        lock = row["pop_arrivals"]
+        self.assertEqual((lock["check_to_request_us"], lock["request_to_acquired_us"]), (30, 1))
+        self.assertEqual(lock["between_check_request"], {"page_result": 1, "page_receipt": 1})
+        self.assertFalse(lock["on_boundary_tick"])
+
+    def test_traversal_after_wait_at_same_tick_and_ambiguous_clocks(self):
+        trial, waits = self.fixture(384)
+        read = M["writer_queue_arrivals"]
+        row, = read(trial, waits)
+        self.assertEqual(row["threshold_admission"]["source"], "page_receipt")
+        self.assertEqual(row["wait_admissions"], {"traversal": 1})
+        self.assertEqual(row["pop_arrivals"]["on_boundary_tick"], {"traversal": 1})
+        pop = trial["drain_batches"][0]["removals"][0]
+        pop["pop_check_us"] = pop["pop_lock"]["lock_acquired_us"] = "1100"
+        tied = read(trial, waits)[0]["pop_arrivals"]
+        self.assertEqual(tied["on_boundary_tick"], {"traversal": 1})
+        self.assertEqual(tied["between_check_request"], {})
+        self.assertEqual(tied["between_request_acquired"], {})
+        pop["pop_lock"].update(lock_request_us="1070", lock_acquired_us="1101")
+        pop["pop_check_us"] = "1070"
+        phases = read(trial, waits)[0]["pop_arrivals"]
+        self.assertEqual(phases["between_request_acquired"], {"page_result": 1, "page_receipt": 1, "traversal": 1})
+
+    def test_second_crossing_after_first_relief_does_not_replace_wait_entry(self):
+        trial, waits = self.fixture(384)
+        profile = trial["diagnostic_admissions"]
+        profile["inserted_us"][384] = "1103"
+        profile["depth_before"][384] = "383"
+        trial["drain_batches"][0]["removals"][0]["depth_before_pop"] = "384"
+        row, = M["writer_queue_arrivals"](trial, waits)
+        self.assertEqual(row["threshold_admission"]["admission_number"], 384)
+        self.assertEqual(row["wait_admissions"], {"traversal": 1})
+        self.assertEqual((row["first_pop_depth"], row["relief_pop"]), (384, 2))
+        self.assertFalse(row["pop_arrivals"]["on_boundary_tick"])
+        self.assertEqual(row["first_to_last_relief_us"], 2)
+
+    def test_unclocked_and_zero_wait_denominators(self):
+        read = M["writer_queue_arrivals"]
+        trial, waits = self.fixture()
+        self.assertIsNone(read({}, waits))
+        self.assertEqual(read(trial, []), [])
+        trial.pop("pop_handoff_schema")
+        row, = read(trial, waits)
+        self.assertIsNone(row["pop_arrivals"])
+        summary = M["arrival_summary"]([dict(slot=1, writer_queue_arrivals=None),
+                                        dict(slot=2, writer_queue_arrivals=[]), dict(slot=3, writer_queue_arrivals=[row])])
+        self.assertEqual((summary["measured_runs"], summary["unmeasured_slots"], summary["waits"]), (2, [1], 1))
+        self.assertEqual(summary["threshold_sources"], {"page_result": 1})
+        self.assertEqual(summary["later_drain_waits"], 1)
+        self.assertEqual(summary["lock_timed_waits"], 0)
+        self.assertIsNone(M["arrival_summary"]([]))
+
+    def test_inconsistent_producer_and_locked_counts(self):
+        for key, invalid in (("wait_depth", "384"), ("resume_depth", "382"), ("resume_pops", "1")):
+            trial, waits = self.fixture()
+            waits[0][2][key] = invalid
+            with self.assertRaises(ValueError, msg=key):
+                M["writer_queue_arrivals"](trial, waits)
+        trial, waits = self.fixture()
+        trial["shutdown_queue"]["capture_result_sequence"] = "0"
+        with self.assertRaises(ValueError):
+            M["writer_queue_arrivals"](trial, waits)
+
+    def test_last_allowed_removal_hits_count_limit_before_next_budget_check(self):
+        trial, waits = self.fixture()
+        first, _, shutdown = trial["drain_batches"]
+        prior = [dict(depth_before_pop="1", removed_us=str(i + 200)) for i in range(511)]
+        first["removals"] = prior + first["removals"]
+        first["exit_reason"] = "limit"
+        trial["jobs"] = [{} for _ in range(449)]
+        shutdown["removals"].append(dict(removed_us="1120"))
+        rows = [r for b in trial["drain_batches"] for r in b["removals"]]
+        for i, r in enumerate(rows, 1):
+            r.update(pop_number=str(i), record_cost=dict(event_sequence=str(i)))
+            if i > 513:
+                r["depth_before_pop"] = str(len(rows) - i + 1)
+        trial["shutdown_queue"]["capture_result_sequence"] = "899"
+        profile = trial["diagnostic_admissions"]
+        profile["inserted_us"] = [str(i + 200) for i in range(511)] + profile["inserted_us"] + ["1112"]
+        profile["depth_before"] = ["0"] * 511 + profile["depth_before"] + ["385"]
+        cursor = dict(waits[0][2], wait_pops="511", relief_pop="513", resume_pops="513")
+        row, = M["writer_queue_arrivals"](trial, [(449, 1100, cursor)])
+        self.assertTrue(row["first_pop_at_or_after_budget"])
+        self.assertEqual((row["first_pop_number"], row["threshold_admission"]["admission_number"]), (512, 895))
+        self.assertEqual(row["first_drain_exit"], "limit")
+
+    def test_artifact_and_interleaved_manifest_order(self):
+        trial = dict(jobs=[dict(family=M["IMAGE"], id="7"), {}, dict(family=M["BUNDLE"])],
+                     shutdown_queue=dict(capture_result_sequence="99"),
+                     sweeps=[dict(trigger_read_set_id="7", interleaved_family=M["PAGE"])])
+        rows = [dict(record_cost=dict(event_sequence=str(x))) for x in (1, 2, 3, 99, 4, 5, 6, 7)]
+        read = M["writer_arrival_sources"]
+        self.assertEqual(read(trial, rows), [("image_result", None), ("image_receipt", None),
+                         ("page_result", 1), ("traversal", None), ("page_receipt", 1),
+                         ("manifest", None), ("bundle_result", None), ("bundle_receipt", None)])
+        trial["sweeps"][0]["interleaved_family"] = None
+        self.assertEqual(read(trial, rows)[2], ("manifest", None))
+        trial["sweeps"][0]["interleaved_family"] = M["BUNDLE"]
+        with self.assertRaises(ValueError):
+            read(trial, rows)
+
+
 class WriterProgress(unittest.TestCase):
     limits = dict(writer_wait_us=7, run_wait_us=40)
 
@@ -2138,6 +2274,48 @@ class Campaign(unittest.TestCase):
             else:
                 self.assertNotIn("p99_late_verification_us", row)
 
+    def check_writer_arrivals(self, trial, item):
+        arrivals = item["writer_queue_arrivals"]
+        if "diagnostic_admissions" not in trial:
+            self.assertIsNone(arrivals)
+            return
+        profile = trial["diagnostic_admissions"]
+        depths = list(map(int, profile["depth_before"]))
+        ticks = list(map(int, profile["inserted_us"]))
+        pages = [p["reporting"] for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
+        pops = [(n, pop) for n, batch in enumerate(trial["drain_batches"], 1) for pop in batch["removals"]]
+        timeline = item["writer_progress"]["writer_wait_timeline"]
+        for row, wait in zip(arrivals, timeline, strict=True):
+            self.assertEqual(row["writer_page"], wait["writer_page"])
+            r = pages[wait["writer_page"] - 1]
+            cursor = r["consumer_wait"]
+            index = wait["first_pop_number"] - 1
+            number, first = pops[index]
+            prefix = index + int(cursor["wait_depth"])
+            up = max(i for i in range(prefix) if depths[i] == 383)
+            for key, pos in (("threshold_admission", up), ("last_admission", prefix - 1)):
+                tag = row[key]
+                self.assertEqual(tag["admission_number"], pos + 1)
+                self.assertEqual(tag["before_wait_us"], int(r["first_wait_us"]) - ticks[pos])
+                if tag["source"] == "page_result":
+                    page = pages[tag["writer_page"] - 1]
+                    self.assertLessEqual(int(page["push_start_us"]), ticks[pos])
+                    self.assertLessEqual(ticks[pos], int(page["push_end_us"]))
+                if tag["source"] == "traversal":
+                    self.assertEqual(pops[pos][1]["record_cost"]["event_sequence"],
+                                     trial["shutdown_queue"]["capture_result_sequence"])
+            later = int(cursor["relief_pop"]) - 1
+            self.assertEqual((row["first_drain_number"], row["relief_drain_number"]), (number, pops[later][0]))
+            self.assertEqual(row["first_to_last_relief_us"], int(cursor["relief_us"]) - int(first["removed_us"]))
+            self.assertEqual(sum(row["wait_admissions"].values()),
+                             int(cursor["resume_depth"]) + int(cursor["resume_pops"]) - prefix)
+            self.assertEqual(row["pop_arrivals"] is not None, "pop_lock" in first)
+            if row["pop_arrivals"] is not None:
+                check, request = int(first["pop_check_us"]), int(first["pop_lock"]["lock_request_us"])
+                # Directly count timestamps strictly inside this interval.
+                self.assertEqual(sum(row["pop_arrivals"]["between_check_request"].values()),
+                                 sum(check < t < request for t in ticks))
+
     def check_writer_timeline(self, trial, progress, caps):
         # Recompute both limit intersections directly from the raw wait
         # endpoints, including the first wait after an exact cumulative tie.
@@ -2437,6 +2615,14 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(pair["candidate_minus_baseline"], {k: parts[1][k] - v for k, v in parts[0].items()})
             for side, arm in result["page_backlog_arms"].items():
                 slots = [r for r in result["page_backlog_slots"] if r["side"] == side]
+                measured = [s["writer_queue_arrivals"] for s in slots if s["writer_queue_arrivals"] is not None]
+                arrivals = arm["writer_queue_arrivals"]
+                self.assertEqual(arrivals is not None, bool(measured))
+                if measured:
+                    self.assertEqual(arrivals["measured_runs"], len(measured))
+                    self.assertEqual(sum(arrivals["threshold_sources"].values()), sum(map(len, measured)))
+                    self.assertEqual(arrivals["later_drain_waits"], sum(
+                        r["first_drain_number"] != r["relief_drain_number"] for group in measured for r in group))
                 measured = [s["analysis_wait_lag"] for s in slots if s["analysis_wait_lag"] is not None]
                 lag = arm["analysis_wait_lag"]
                 self.assertEqual(lag is not None, bool(measured))
@@ -2603,6 +2789,7 @@ class Campaign(unittest.TestCase):
                 self.check_residence(trial, item, 2069)
                 self.check_budgets(trial, item, 2069)
                 self.check_writer_timeline(trial, item["writer_progress"], plan["idle_load_limits"])
+                self.check_writer_arrivals(trial, item)
                 post = item["post_turn"]
                 windows = post["post_turn_windows"]
                 self.assertEqual(len(windows), sum(any(c["reason"] == "end" and c["wake"] != "expired"
@@ -3112,6 +3299,8 @@ class Campaign(unittest.TestCase):
             self.assertNotIn("image_timing", failed["page_backlog_slots"][0])
             self.assertNotIn("capture_timing", failed["page_backlog_slots"][0])
             self.assertNotIn("writer_progress", failed["page_backlog_slots"][0])
+            self.assertNotIn("writer_queue_arrivals", failed["page_backlog_slots"][0])
+            self.assertIsNone(base["writer_queue_arrivals"])
             self.assertEqual(failed["page_backlog_arms"]["baseline"]["consumer_progress"], M["progress_summary"]([]))
             self.assertEqual(failed["writer_progress_comparison"]["overall"], dict(pairs=0, writer_progress_deltas={}))
             self.assertEqual(failed["capture_comparison"]["overall"], dict(pairs=0, capture_deltas={}))

@@ -1930,6 +1930,15 @@ EVENT_XML_ROOT = re.compile(r"""(?m)(?:^[ \t]*|\?>\s*|-->\s*)<(?:[\w.-]+:)?Event
                             + re.escape(EVENT_XML_NAMESPACE) + r"""['"]""")
 RETAINED_MARKERS += tuple(f'"{field}"' for field in EVENT_PARTITION_FIELDS) + ("hunt-journal ", "hunt-native-publication ")
 HUNT_JOURNAL_NOTICE = re.compile(r"\b(?:hunt-journal [0-9]{1,2} (?:registered|admitted|started|completed) [0-8]|hunt-native-publication [0-9a-f]{64}) [0-9a-f]{64}\b")
+WRITER_ARRIVAL_FIELDS = (
+    "writer_queue_arrivals", "threshold_admission", "last_admission", "wait_admissions", "before_wait_us",
+    "first_pop_depth", "first_drain_number", "first_drain_exit", "first_pop_at_or_after_budget",
+    "pop_arrivals", "relief_drain_number", "check_to_request_us", "request_to_acquired_us",
+    "between_check_request", "between_request_acquired", "on_boundary_tick", "threshold_sources",
+    "waits_with_insertions", "lock_timed_waits", "first_pops_at_or_after_budget", "later_drain_waits",
+    "later_drain_gap_us",
+)
+RETAINED_MARKERS += tuple(f'"{field}"' for field in WRITER_ARRIVAL_FIELDS)
 RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     *((name,) for name in EVENT_PARTITION_FIELDS),
     *((name,) for name in IMAGE_STREAM_FIELDS),
@@ -2067,6 +2076,7 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("writer_progress_pairs",), ("writer_progress_deltas",),
     ("writer_overruns",), ("through_first_pop",), ("through_resume",),
     ("run_wait_crossing",), ("writer_wait_timeline",), ("wait_slices",),
+    *((field,) for field in WRITER_ARRIVAL_FIELDS),
     ("page_crossing_slice",), ("run_wait_before_us",), ("first_pop_number",),
     ("wait_offset_us",), ("wait_step",), ("slice_number",),
     ("page_excess_us",), ("run_excess_us",), ("idle_after_turn",),
