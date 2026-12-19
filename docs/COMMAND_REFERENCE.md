@@ -2018,6 +2018,12 @@ and the actual decision in the idle window separately. Compare
 `cycle_interval` means the recording lacks a cycle profile.
 An `unmeasured` interval has a profile but no qualifying pair.
 
+The record analysis reports `classification_schema` for each marked
+trial. Version 1 records eager assignments. In version 2 capture and
+publication events discard conflicting producer entries and defer
+expansion until output. Keep trials from one executable together. The
+reader rejects mixed versions within one input.
+
 On current main, [classification timing](ARCHITECTURE.md#timing-event-classification)
 adds `classification_metrics` and `longest_classification` to each
 phase. The longest entry gives the first removal with the maximum

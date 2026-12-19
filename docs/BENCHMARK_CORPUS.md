@@ -1268,6 +1268,12 @@ to the end of `classification`. This interval exists on both builds.
 Keep normal and shutdown events separate. Count zero durations and
 report the number of records alongside any percentile.
 
+Read `classification_schema` before comparing field times. Version 1
+stores all three fields during recording. Version 2 drops overrides for
+capture and publication events and computes the fields on output. Check
+recording, encoding and writer waits separately, as in the [paired
+comparison](VALIDATION.md#classification-during-diagnostic-drains-on-2026-12-20).
+
 On a [marked trial](ARCHITECTURE.md#timing-event-classification),
 the page backlog report includes `classification_parts_us` in the
 last record of each nonempty extra drain. Match the removal number

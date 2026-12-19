@@ -14558,6 +14558,70 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Classification during diagnostic drains on 2026-12-20
+
+The [recorder](ARCHITECTURE.md#timing-event-classification) stopped storing three derived classification strings on capture and publication events in the private ring. It also reuses a fixed key when checking for a watch ID. The comparison kept the 25 ms event allowance, one extra turn per idle window and the original writer and stop rules.
+
+### Queue depth before and after the last extra drain
+
+We checked the [three cumulative writer waits from the preceding comparison](#where-cumulative-writer-waits-exceeded-250-ms) against queue and removal counters. The second and third rows use the point at which the page writer began waiting. The first uses the final callback return.
+
+| Earlier slot | At idle entry | At event selection | Removed since entry | New admissions since entry | At the stated endpoint |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 6 | 384 | 384 | 135 | 74 | 323 |
+| 23 | 385 | 385 | 77 | 76 | 384 |
+| 26 | 306 | 308 | 3 | 82 | 385 |
+
+Slot 6 retained 249 of the entries already present. No new entries arrived between the callback return and the final writer join. Slots 23 and 26 exhausted the 25 ms allowance in 67.680 and 82.940 ms respectively. The budget check precedes removal. It cannot interrupt a record already in progress. The difference between 306 and 308 in slot 26 reflects admissions after the entry snapshot.
+
+### Event fields and replay compatibility
+
+The native test combined three event kinds with all eight subsets of conflicting classification keys. The recent-event copy, print queue, JSONL encoder and saved file agreed. The producer retained precedence for ordinary observation defaults. Only the two compact kinds omitted the classification keys from the stored event.
+
+Across 12 fixed trials the previous and updated builds retained 644 events and logged 296 (985,051 bytes). All saved-file and log digests, first-line bytes, sizes and counters matched. These comparisons used fixed inputs, independently of the pressure runs. The [offline tests](COMMAND_REFERENCE.md#measure-event-recording) replayed the earlier and current recording formats and rejected mixed versions, missing endpoints and unsupported tags.
+
+### Paired pressure comparison
+
+Two x64 Release builds ran 16 alternating pairs on one Windows host without the driver. The [registered procedure](BENCHMARK_CORPUS.md#compare-event-classification-across-builds) pinned the binaries, readers and six limits before launch. Both readers accepted all 32 attempts and returned `exceeded` (exit code 2). Independent replay compared the raw timestamps to the limit decisions and recomputed the P99 page and classification intervals.
+
+| Measure | Limit | Previous maximum | Updated maximum | Runs over limit, previous / updated |
+| --- | ---: | ---: | ---: | ---: |
+| Regular poll gap | 1,000 ms | 689.448 ms | 753.992 ms | 0 / 0 |
+| Page to first scheduled read | 2,000 ms | 1,770.252 ms | 1,735.009 ms | 0 / 0 |
+| Single writer wait | 250 ms | 195.206 ms | 225.889 ms | 0 / 0 |
+| Shutdown removals | 256 | 318 | 236 | 1 / 0 |
+| Cumulative writer wait | 250 ms | 501.114 ms | 546.110 ms | 3 / 2 |
+| Page read start to close | 2,000 ms | 2,085.286 ms | 1,761.928 ms | 1 / 0 |
+
+Four previous runs and two updated runs missed at least one limit. Slot 20 on the previous build missed both the shutdown and page limits. Its writer never waited for diagnostic space. A test of the cumulative limit alone would miss that failure.
+
+Each build recorded 33,104 classification intervals in the mixed trials. The table includes zero-duration samples and uses nearest ranks within each population.
+
+| Build and phase | Records | Zero µs | P50 (µs) | P95 (µs) | P99 (µs) | Maximum (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous, normal | 32,020 | 1,112 | 2 | 4 | 91 | 129,478 |
+| Updated, normal | 31,486 | 6,785 | 1 | 2 | 15 | 56,550 |
+| Previous, shutdown | 1,084 | 36 | 2 | 4 | 20 | 321 |
+| Updated, shutdown | 1,618 | 332 | 1 | 2 | 5 | 105 |
+
+Total classification time fell from 663.161 to 319.143 ms across the 16 runs per build. Eight pairs had lower totals and eight had higher totals. The two longest individual intervals did not overlap a writer wait. Classification overlapped 10.623 ms of 2,145.955 ms in writer waits on the previous build and 6.626 ms of 1,896.717 ms on the updated build.
+
+The median paired change in cumulative writer wait was **+4.3945 ms** (seven lower, one tie, eight higher). The P99 page took longer in nine pairs and less time in seven. More events reached shutdown in aggregate on the updated build despite a lower maximum. These runs give no consistent improvement in writer waits or page latency. Clock overhead, differences in work per phase and time off CPU can affect the measured durations.
+
+### Late wakes in slots 27 and 30
+
+The updated build exceeded 250 ms of cumulative writer waiting in two runs. We counted admissions and removals independently at wait entry, the deadline and the wake. Both requests began with an empty queue. No removal occurred until after wake. The following offsets use each consumer wait's deadline as zero.
+
+| Slot and page | Depth at deadline | Reached 256 | Reached 384 | Writer began waiting | Cumulative wait reached 250 ms | Consumer woke | First removal | Writer resumed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 27, page 384 | 30 | +180.558 ms | +259.985 ms | +261.080 ms | +285.191 ms | +344.028 ms | +348.905 ms | +349.623 ms |
+| 30, page 594 | 172 | +57.557 ms | +144.478 ms | +145.447 ms | +200.600 ms | +217.010 ms | +220.909 ms | +221.338 ms |
+
+* Slot 27 spent 546.110 ms in five waits, including 543.200 ms before the respective first removals. The writer posted while the consumer was waiting for image eligibility. The notification came 1 µs after the writer began waiting. The consumer observed it at wake 82.947 ms later.
+* Slot 30 spent 270.738 ms in three waits, including 269.342 ms before the respective first removals. The extra drain removed 392 events in 4.524 ms and observed an empty queue. The writer began waiting during the subsequent [stop-only wait](ARCHITECTURE.md#stop-only-waits). This wait could only be interrupted by stop.
+
+The timestamps locate the delays relative to notification and timeout. They do not identify the consumer's scheduling state during either gap. This comparison did not use a state observer or establish sustained performance on other hosts.
+
 ## Reference reads and journal publication on 2026-12-20
 
 The [writer changes](ARCHITECTURE.md#reference-reads-and-journal-publication) removed a pass over the buffered reference and a second transaction serialization. **Both builds exceeded the same two limits.** No page took longer than two seconds from read start to close. We could not reproduce the long [first reference and index intervals](#what-delayed-the-first-dispatch-in-slot-7) from the previous comparison.

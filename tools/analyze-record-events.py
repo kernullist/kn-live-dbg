@@ -387,11 +387,13 @@ def analyze(data, *, analysis_budgets=None):
         result = DRAIN["analyze"](data, analysis_budgets=analysis_budgets)
         trials = data["runs" if data["schema"] == "kn.publication_load_test.v1" else "trials"]
     oracle.check(len(trials) == len(result["trials"]), "every workload contributes one report")
-    if len({(record_version(t), t["drain_summary"]["schema"], "classification_schema" in t,
+    if len({(record_version(t), t["drain_summary"]["schema"], t.get("classification_schema"),
              t.get("pop_handoff_schema")) for t in trials}) != 1:
         raise ValueError("one record format per executable run")
     for trial, out in zip(trials, result["trials"]):
         out.update(recording(oracle, trial, fixture))
+        if "classification_schema" in trial:
+            out["classification_schema"] = trial["classification_schema"]
     result.update(schema="kn.record_events_analysis.v1", checks=result["checks"] + oracle.checks)
     return result
 

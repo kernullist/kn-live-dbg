@@ -288,11 +288,22 @@ def replay(oracle, path):
                 for r in b["removals"]:
                     del r["record_cost"]["classification_ends_us"]
             reject(oracle, lambda: M["analyze"](untagged), "mixed receipts in one run")
-        trial["classification_schema"] = "kn.record_classification.v2"
+        if len(trials) > 1 and trial.get("pop_handoff_schema") == "kn.pop_handoff.v2":
+            trial["classification_schema"] = ("kn.record_classification.v1" if tag == "kn.record_classification.v2"
+                                              else "kn.record_classification.v2")
+            reject(oracle, lambda: M["analyze"](data), "eager and compact classification cannot mix")
+        trial["classification_schema"] = "kn.record_classification.v3"
         reject(oracle, lambda: M["analyze"](data), "unknown classification format")
         trial["classification_schema"] = tag
+        for row in trials:
+            row["classification_schema"] = "kn.record_classification.v3"
+        reject(oracle, lambda: M["analyze"](data), "uniform unknown classification format")
+        for row in trials:
+            row["classification_schema"] = tag
         oracle.check(M["analyze"](data) == report, "restored receipt is unchanged")
     for trial, out in zip(trials, report["trials"]):
+        oracle.check(out.get("classification_schema") == trial.get("classification_schema"),
+                     "classification policy accompanies the measured intervals")
         rows = [r for b in trial["drain_batches"] for r in b["removals"]]
         oracle.check(("pop_handoff_metrics" in out) == ("pop_handoff_schema" in trial), "handoff format round trip")
         if "pop_handoff_schema" in trial:

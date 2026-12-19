@@ -3446,7 +3446,7 @@ static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const 
             L",\"lock_acquired_us\":" + number(sample.Acquired) + L"}";
     };
     std::wstring out = L",\"pop_handoff_schema\":\"kn.pop_handoff.v2\""
-        L",\"classification_schema\":\"kn.record_classification.v1\",\"drain_summary\":" +
+        L",\"classification_schema\":\"kn.record_classification.v2\",\"drain_summary\":" +
         summary + L",\"drain_batches\":[";
     bool first = true;
     for (const auto& batch : trace.Batches)
@@ -3599,6 +3599,58 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             record(tagged, false, 5);
             require(run.Recent(1, true).at(0).Evidence.at(L"watch_id") == L"producer" &&
                 run.EventsKept.load() == 5 && run.EventsWatchMatched.load() == 5, "watch-id-precedence");
+        }
+        // Test every combination of producer hints in both compact kinds
+        // and a neighboring kind that still stores its fields eagerly.
+        {
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            run.Options.RingCapacity = 32;
+            run.Options.ThrottlePerSecond = 32;
+            run.LiveOutput.store(true);
+            std::string jsonl;
+            for (const auto kind : {L"coverage.capture", L"coverage.publication", L"coverage.other"})
+            {
+                for (unsigned mask = 0; mask < 8; ++mask)
+                {
+                    KmonEvent item;
+                    item.Kind = kind;
+                    item.Timestamp = item.Observation.Timestamp = 116444736000000000ull;
+                    item.Observation.Identity.BootId = L"fixed";
+                    item.Evidence[L"arrival_sequence"] = L"custom";
+                    item.Evidence[L"assessment_policy!"] = L"after";
+                    item.Evidence[L"event_categor"] = L"before";
+                    item.Evidence[std::wstring(L"event_category\0", 15)] = L"suffix";
+                    item.Evidence[L"maliciousness-"] = L"last";
+                    if (mask & 1) { item.Evidence[L"event_category"] = L"lead"; }
+                    if (mask & 2) { item.Evidence[L"maliciousness"] = L""; }
+                    if (mask & 4) { item.Evidence[L"assessment_policy"] = L"producer"; }
+                    auto expected = item.Evidence;
+                    AppendObservationEvidence(item.Observation, &expected);
+                    expected[L"event_category"] = L"coverage";
+                    expected[L"maliciousness"] = L"not_established";
+                    expected[L"assessment_policy"] = L"evidence_v1";
+                    run.RecordEvent(std::move(item));
+                    const auto stored = run.RingSnapshot(1).at(0);
+                    const auto retained = stored->Evidence;
+                    for (const auto key : {L"event_category", L"maliciousness", L"assessment_policy"})
+                    {
+                        require(retained.count(key) == (stored->Kind == L"coverage.other" ? 1u : 0u),
+                            "only-compact-kinds-defer-classification");
+                    }
+                    const auto prints = run.DrainPrintQueue(0);
+                    require(run.Recent(1, true).at(0).Evidence == expected && prints.size() == 1 &&
+                        prints[0].Evidence == expected, "authoritative-classification-precedence");
+                    uint64_t oldUs = 0, newUs = 0;
+                    std::string line;
+                    require(KmonCompareEventFormat(*stored, true, &oldUs, &newUs, &line) &&
+                        stored->Evidence == retained, "immutable-sorted-classification");
+                    jsonl += line;
+                }
+            }
+            std::wstring error;
+            const auto file = root / L"classification.jsonl";
+            require(run.SaveTo(file.wstring(), &error) && read(file) == jsonl, "classification-save");
         }
         // The ring retains the frozen context once. Test the map and JSONL
         // consumers on both sides of colliding producer keys, including

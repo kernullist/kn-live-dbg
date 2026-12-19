@@ -15,6 +15,8 @@ unsigned = REPORT["unsigned"]
 distribution = REPORT["distribution"]
 histogram = CHECK["page_histogram"]
 CLASSIFICATION = ("category_lookup", "event_category", "maliciousness", "assessment_policy")
+EAGER_CLASSIFICATION = "kn.record_classification.v1"
+COMPACT_CLASSIFICATION = "kn.record_classification.v2"
 ENTRY_PARTS = ("through_unlock", "pop_policy", "to_cpu_query", "cpu_query_to_check", "entry_policy")
 LOCK_PARTS = ("check_to_lock", "lock_acquisition", "acquired_to_removal")
 LOCK_SCHEMA = "kn.pop_handoff.v2"
@@ -222,9 +224,13 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
         oracle.check(classified and trial["pop_handoff_schema"] in ("kn.pop_handoff.v1", LOCK_SCHEMA),
                      "pop handoff requires a classified trial")
     if classified:
-        oracle.check(steady and trial["classification_schema"] == "kn.record_classification.v1" and
+        version = trial["classification_schema"]
+        # Both versions time the same four boundaries. In v2 a compact
+        # event finalizes a field by discarding any producer override.
+        oracle.check(steady and version in (EAGER_CLASSIFICATION, COMPACT_CLASSIFICATION) and
+                     (version != COMPACT_CLASSIFICATION or trial.get("pop_handoff_schema") == LOCK_SCHEMA) and
                      all(summary[p]["record_cost"]["schema"] == "kn.record_cost.v4" for p in ("normal", "shutdown")),
-                     "classification timing requires the steady clock and record cost v4")
+                     "classification version requires compatible steady, recording and pop clocks")
     if steady and "diagnostic_idle_budget" in trial:
         raise ValueError("the extended idle slice predates the steady drain clock")
     oracle.check((timed or summary["schema"] == "kn.diagnostic_drain.v1") and
@@ -473,7 +479,7 @@ def analyze(data, *, analysis_budgets=None):
     trials = data["trials" if controlled else "runs"]
     if len({raw.get("pop_handoff_schema") for raw in trials}) > 1:
         raise ValueError("mixed pop handoff formats")
-    if len({"classification_schema" in raw for raw in trials}) > 1:
+    if any(raw.get("classification_schema") != trials[0].get("classification_schema") for raw in trials):
         raise ValueError("mixed classification timing formats")
     versions = {raw["drain_summary"]["schema"] for raw in trials}
     if "kn.diagnostic_drain.v3" in versions and len(versions) != 1:

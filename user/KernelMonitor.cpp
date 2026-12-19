@@ -6721,10 +6721,36 @@ namespace
         return event.Kind == L"coverage.capture" || event.Kind == L"coverage.publication";
     }
 
+    // In the two compact kinds these fields depend only on the frozen kind
+    // and this process's policy. Never retain a producer's conflicting value.
+    struct RecordKeys
+    {
+        const std::wstring Category = L"event_category";
+        const std::wstring Maliciousness = L"maliciousness";
+        const std::wstring Policy = L"assessment_policy";
+        const std::wstring WatchId = L"watch_id";
+    };
+
+    const RecordKeys& RecordFieldNames()
+    {
+        static const RecordKeys names;
+        return names;
+    }
+
+    constexpr wchar_t NoAssessment[] = L"not_established";
+    constexpr wchar_t AssessmentPolicy[] = L"evidence_v1";
+
     KmonEvent CopyRecordedEvent(const KmonEvent& event)
     {
         KmonEvent copy = event;
-        if (CompactObservation(event)) { AppendObservationEvidence(copy.Observation, &copy.Evidence); }
+        if (CompactObservation(event))
+        {
+            AppendObservationEvidence(copy.Observation, &copy.Evidence);
+            const auto& names = RecordFieldNames();
+            copy.Evidence.insert_or_assign(names.Category, KmonEventCategory(copy.Kind));
+            copy.Evidence.insert_or_assign(names.Maliciousness, NoAssessment);
+            copy.Evidence.insert_or_assign(names.Policy, AssessmentPolicy);
+        }
         return copy;
     }
 
@@ -6762,17 +6788,37 @@ namespace
             const auto end = event.Evidence.end();
             if (compact)
             {
-                // Merge in key order. On equality leave the producer's
-                // value for the next iteration or the final suffix.
-                VisitObservationEvidence(event.Observation, [&](std::wstring_view key, std::wstring_view value)
+                // Merge the sorted classification fields and observation
+                // defaults into the producer map without expanding a copy.
+                const auto& names = RecordFieldNames();
+                const std::pair<std::wstring_view, std::wstring_view> policy[] = {
+                    {names.Policy, AssessmentPolicy}, {names.Category, KmonEventCategory(event.Kind)},
+                    {names.Maliciousness, NoAssessment}};
+                auto next = std::begin(policy);
+                const auto emit = [&](std::wstring_view key, std::wstring_view value, bool required)
                 {
                     while (item != end && std::wstring_view(item->first) < key)
                     {
                         field(item->first, item->second);
                         ++item;
                     }
-                    if (item == end || std::wstring_view(item->first) != key) { field(key, value); }
+                    if (item != end && std::wstring_view(item->first) == key)
+                    {
+                        if (!required) { return; } // Producer overrides an observation default.
+                        ++item;
+                    }
+                    field(key, value);
+                };
+                VisitObservationEvidence(event.Observation, [&](std::wstring_view key, std::wstring_view value)
+                {
+                    while (next != std::end(policy) && next->first < key)
+                    {
+                        emit(next->first, next->second, true);
+                        ++next;
+                    }
+                    if (next == std::end(policy) || next->first != key) { emit(key, value, false); }
                 });
+                for (; next != std::end(policy); ++next) { emit(next->first, next->second, true); }
             }
             for (; item != end; ++item) { field(item->first, item->second); }
             line.push_back(L'}');
@@ -8529,7 +8575,12 @@ bool KmonUserInventoryIntegrationSelfTest(std::wstring* diagnostics)
 }
 
 KernelMonitor::KernelMonitor() : UserModuleDebt(std::make_unique<KmonUserModuleDebt>())
-{ PublicationTimings.StartCollection(GetTickCount64()); }
+{
+    // The process-wide monitor may drain its queue from its destructor.
+    // Construct the shared keys first so they outlive that final drain.
+    (void)RecordFieldNames();
+    PublicationTimings.StartCollection(GetTickCount64());
+}
 
 KernelMonitor::~KernelMonitor()
 {
@@ -21514,16 +21565,23 @@ void KernelMonitor::RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent>
     }
     using Cost = KmonRecordCost;
     if (cost) { cost->Split(Cost::Identity); }
-    if (!CompactObservation(event)) { AppendObservationEvidence(event.Observation, &event.Evidence); }
+    const bool compact = CompactObservation(event);
+    if (!compact) { AppendObservationEvidence(event.Observation, &event.Evidence); }
     if (cost) { cost->Split(Cost::Evidence); }
     const auto category = KmonEventCategory(event.Kind);
     auto* sample = cost && cost->Cpu ? &*cost->Cpu : nullptr;
     if (sample) { sample->CategoryLookup = ObservationPublicationNowUs(); }
-    event.Evidence.insert_or_assign(L"event_category", category);
+    const auto& names = RecordFieldNames();
+    const auto classify = [&](const std::wstring& key, const wchar_t* value)
+    {
+        if (compact) { event.Evidence.erase(key); }
+        else { event.Evidence.insert_or_assign(key, value); }
+    };
+    classify(names.Category, category);
     if (sample) { sample->CategoryStored = ObservationPublicationNowUs(); }
-    event.Evidence.insert_or_assign(L"maliciousness", L"not_established");
+    classify(names.Maliciousness, NoAssessment);
     if (sample) { sample->MaliciousnessStored = ObservationPublicationNowUs(); }
-    event.Evidence.insert_or_assign(L"assessment_policy", L"evidence_v1");
+    classify(names.Policy, AssessmentPolicy);
     if (cost) { cost->Split(Cost::Classification); }
     const bool quietOverlay = event.Kind == L"hook.window" &&
         KmonLooksLikeOverlayRuntimeDll(KmonBasenameLower(event.Image));
@@ -21574,13 +21632,13 @@ void KernelMonitor::RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent>
     EventsWatchMatched.fetch_add(1);
     LastEventTickMs.store(GetTickCount64());
 
-    if (event.Evidence.find(L"watch_id") == event.Evidence.end() &&
+    if (event.Evidence.find(names.WatchId) == event.Evidence.end() &&
         IsMapperWatchActive())
     {
         std::lock_guard<std::mutex> watchLock(WatchMutex);
         if (!MapperWatchId.empty())
         {
-            event.Evidence[L"watch_id"] = MapperWatchId;
+            event.Evidence[names.WatchId] = MapperWatchId;
         }
     }
 

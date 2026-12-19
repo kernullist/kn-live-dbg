@@ -10634,27 +10634,22 @@ remain immediate and are outside this timing study.
 
 ### Timing event classification
 
-Within `classification`, the recorder looks up the category once and
-sets three evidence fields in order. Each assignment replaces any
-producer value for that key. Other fields keep their values. The
-result still uses the existing evidence policy and sorted JSON keys.
+The recorder owns three evidence fields. A producer cannot change their values. Other producer fields retain their usual precedence over observation defaults.
 
-| Part | Work up to the next clock reading |
+For `coverage.capture` and `coverage.publication`, the private ring keeps the frozen kind and drops any producer entries for the three fields below. Recent events and display copies expand the fields using the same policy as an ordinary event. The log writer and saved snapshots interleave the three sorted keys with the observation defaults and producer map, including keys with embedded nulls. They never modify a retained event. A different kind, including `coverage.other`, still stores all three entries during recording.
+
+| Timed part | Policy |
 | --- | --- |
-| `category_lookup` | Look up the category of the event kind |
-| `event_category` | Store the lookup result |
-| `maliciousness` | Store `not_established` |
-| `assessment_policy` | Store `evidence_v1` |
+| `category_lookup` | Look up the category for the event kind |
+| `event_category` | Use the category derived from that kind |
+| `maliciousness` | Use `not_established` |
+| `assessment_policy` | Use `evidence_v1` |
 
-The owned diagnostic tests mark each trial with `classification_schema`
-set to `kn.record_classification.v1`. Only the private trace takes the
-three extra readings in `classification_ends_us`. The first part starts
-at the end of `observation`. The final store ends at the existing
-`classification` point. The [reader](../tools/analyze-diagnostic-drain.py)
-requires all three inner points in order within those bounds, including
-ties. It rejects a mixture of marked and unmarked trials in one run.
-Earlier traces retain just the outer interval. The live summary keeps
-the five preparation parts.
+On the owned workload, `classification_schema` identifies how the last three intervals were spent. In `kn.record_classification.v1` the recorder wrote each field to the map. In `kn.record_classification.v2` each interval covers checking and removing a producer value for a compact event or writing the field for another kind. For a compact event the later expansion falls outside the measured classification interval.
+
+The private trace takes three extra readings in `classification_ends_us`. The first part starts at the end of `observation`. The last ends at the existing `classification` point. The [drain reader](../tools/analyze-diagnostic-drain.py) checks all three boundaries in order, allowing ties. The [record reader](../tools/analyze-record-events.py) includes the version alongside its measurements. Versions cannot mix within one execution. Unmarked traces keep only the outer interval. Live summaries retain the five preparation parts.
+
+The [paired publication test](VALIDATION.md#classification-during-diagnostic-drains-on-2026-12-20) checks retained and logged bytes as well as writer waits.
 
 ### Watch lists during recording
 
@@ -10691,8 +10686,9 @@ during preparation.
 
 `Recent` and the print queue expand the defaults on an independent
 copy outside the ring lock. The logger and `SaveTo` emit them directly,
-merging the ordered defaults with the producer's sorted map. A
-producer value wins on equal keys, even if the value is empty.
+merging the ordered defaults with the producer map. A producer
+value wins on equal observation keys, even when empty. The three
+[classification fields](#timing-event-classification) always follow recorder policy.
 This preserves the original JSONL key order and escaping. A pinned
 event stays read-only across simultaneous reads, eviction and clear.
 No reader needs a new clock sample, process lookup or live mapping.

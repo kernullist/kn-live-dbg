@@ -1544,7 +1544,7 @@ class PublicContentTests(unittest.TestCase):
                     "kn.page_reporting.v1", "kn.page_reporting_test.v1", "kn.page_reporting_analysis.v1",
                     "kn.diagnostic_drain.v1", "kn.diagnostic_drain.v2", "kn.diagnostic_drain.v3", "kn.diagnostic_drain_analysis.v1",
                     "kn.record_cost.v1", "kn.record_cost.v2", "kn.record_cost.v3", "kn.record_cost.v4",
-                    "kn.record_classification.v1", "kn.pop_handoff.v1", "kn.pop_handoff.v2",
+                    "kn.record_classification.v1", "kn.record_classification.v2", "kn.pop_handoff.v1", "kn.pop_handoff.v2",
                     "kn.record_events_test.v1", "kn.record_events_analysis.v1",
                     "kn.consumer_gaps.v1", "kn.consumer_gap_analysis.v1",
                     "kn.image_drain_test.v1", "kn.image_drain_analysis.v1", "kn.image_drain_series.v1",
