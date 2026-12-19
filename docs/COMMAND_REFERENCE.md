@@ -2427,7 +2427,7 @@ run, use `python tools/analyze-analysis-load.py --exe .\x64\Release\KnLiveDbg.ex
 The live worker keeps its existing policy.
 
 To compare queue depths, register the [early notification trial](BENCHMARK_CORPUS.md#compare-two-queue-depths-on-one-build).
-Only the mixed trial of `--self-test idle-load pressure-early` uses
+The mixed trial of `--self-test idle-load pressure-early` uses
 128 events for both entry and fresh crossings. Inspect one recording
 with the [analysis reader](../tools/analyze-analysis-load.py).
 
@@ -2437,6 +2437,19 @@ python tools/analyze-analysis-load.py --exe .\x64\Release\KnLiveDbg.exe --mode p
 
 Check for `diagnostic_fill_depth` equal to 128 in the report.
 The default trigger and the shutdown comparison limit stay at 256.
+
+For the [sampled comparison](BENCHMARK_CORPUS.md#compare-queue-depths-with-state-samples),
+use `--self-test idle-load pressure-early-state` to record the same
+128-event trigger with consumer cycles, states and dispatch readings.
+Inspect one run with the following command.
+
+```powershell
+python tools/analyze-analysis-load.py --exe .\x64\Release\KnLiveDbg.exe --mode pressure-early-state --writer-waits
+```
+
+The control mode is `pressure-state` at 256. To see the phase in
+which each [ordinary poll gap](ARCHITECTURE.md#ordinary-poll-gaps-and-wake-times)
+crossed the registered limit, use the backlog report for the series.
 
 Use [page backlog replay](BENCHMARK_CORPUS.md#explain-a-page-backlog)
 to see which earlier jobs occupied the writer before dispatch. For an

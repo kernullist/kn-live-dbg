@@ -33,6 +33,136 @@ def example():
                 sweeps=[dict(manifest_start_us="38", manifest_end_us="44")])
 
 
+class ObserverPhases(unittest.TestCase):
+    def clock(self, low, high, dispatch=True):
+        cycles = [(10, 12, 0), (50, 52, 1)]
+        states = [(13, 27, 5), (52, 54, None)]
+        counters = [(28, 29, 3, 0), (54, 58, None, 170)] if dispatch else None
+        return M["observer_phases"](cycles, [10, 50], states, counters, low, high)
+
+    def test_straddling_query_is_time_without_an_interior_sample(self):
+        self.assertEqual(self.clock(14, 20)["state_query"], 6)
+        self.assertEqual(self.clock(32, 50)["between_attempts"], 18)
+        self.assertEqual(self.clock(52, 54)["state_query"], 2)
+        self.assertEqual(self.clock(56, 62)["dispatch_query"], 2)
+        self.assertEqual(self.clock(56, 62)["after_last"], 4)
+        self.assertEqual(self.clock(12, 30)["between_attempts"], 1)
+        self.assertEqual(self.clock(12, 30, False)["between_attempts"], 3)
+        self.assertNotIn("dispatch_query", self.clock(10, 50, False))
+        self.assertEqual(M["observer_phases"]([], [], [], [], 100, 103), dict(no_attempts=3))
+
+    def test_all_endpoints_with_failures_and_tied_timestamps(self):
+        expected = (["before_first"] * 10 + ["cycle_query"] * 2 + ["cycle_to_state"] +
+                    ["state_query"] * 14 + ["state_to_dispatch", "dispatch_query"] +
+                    ["between_attempts"] * 21 + ["cycle_query"] * 2 + ["state_query"] * 2 +
+                    ["dispatch_query"] * 4 + ["after_last"] * 2)
+        for i in range(61):
+            for j in range(i, 61):
+                actual = self.clock(i, j)
+                self.assertEqual({k: expected[i:j].count(k) for k in actual}, actual)
+        with self.assertRaises(ValueError):
+            self.clock(8, 7)
+
+
+class OrdinaryPolls(unittest.TestCase):
+    def setUp(self):
+        # A bootstrap poll, two ordinary turns, one extra turn and the
+        # final completion poll. Count the extra inside the first gap.
+        self.actions = [("poll", 1, 2), ("writer_start", 12, 19), ("poll", 100, 101),
+                        ("poll", 150, 155), ("poll", 240, 240), ("poll", 320, 321)]
+        self.first = dict(reason="notice", wake="fill", entry_us="120", deadline_us="130", return_us="148",
+                          notice_handoff=dict(wake_us="145", observed_at_wake=True,
+                                              first_post=dict(kind="fill", notify_us="135")))
+        self.last = dict(reason="end", wake="timeout", entry_us="167", deadline_us="170", return_us="210",
+                         end_wake_us="200")
+        self.early = dict(reason="due", wake="writer", entry_us="270", deadline_us="290", return_us="300",
+                          notice_handoff=dict(wake_us="280", observed_at_wake=True,
+                                              first_post=dict(kind="writer", notify_us="279")))
+        self.skip = dict(reason="notice", wake="expired", entry_us="257", deadline_us="256", return_us="257")
+        self.windows = [dict(after_turn="1", deadline_ms="42", start_us="115", return_us="220",
+                             wait_requests=[self.first, self.last]),
+                        dict(after_turn="3", deadline_ms=None, start_us="255", return_us="305",
+                             wait_requests=[self.skip, self.early])]
+        self.trial = dict(analysis_turns=[dict(end_us=str(n)) for n in (110, 160, 252)], idle_windows=self.windows)
+
+    def replay(self, limit=80, measure=None):
+        return M["poll_gaps"](self.trial, self.actions, limit, measure)
+
+    def test_extra_turn_in_gap_and_completion_at_limit(self):
+        a, b = self.replay()
+        self.assertEqual([a["gap_us"], b["gap_us"]], [140, 80])
+        self.assertEqual([a["poll_excess_us"], b["poll_excess_us"]], [60, 0])
+        self.assertEqual({k: v for k, v in a["poll_phases_us"].items() if v},
+                         dict(ordinary_turn=10, to_window=5, to_next_poll=20, idle_control=24, extra_turn=10,
+                              before_deadline=13, before_notify_lag=5, after_notify_lag=10, no_post_lag=30,
+                              relock_lag=13))
+        self.assertEqual([(r["phase"], r["from_poll_us"], r["duration_us"], r["request"])
+                          for r in a["past_poll_limit"]],
+                         [("no_post_lag", 80, 20, 2), ("relock_lag", 100, 10, 2),
+                          ("idle_control", 110, 10, None), ("to_next_poll", 120, 20, None)])
+        self.assertTrue(all(r["poll_progress"] is None for r in a["past_poll_limit"]))
+        self.assertEqual(b["past_poll_limit"], [])
+        self.assertEqual((b["poll_phases_us"]["early_relock"], b["poll_phases_us"]["relock_lag"]), (10, 10))
+
+    def test_every_limit_matches_the_one_microsecond_partition(self):
+        phases = [r["phase"] for row in self.replay(0) for r in row["past_poll_limit"]
+                  for _ in range(r["duration_us"])]
+        self.assertEqual(len(phases), 220)
+        for limit in range(142):
+            for row, source in zip(self.replay(limit), [phases[:140], phases[140:]], strict=True):
+                pieces = row["past_poll_limit"]
+                self.assertEqual([r["phase"] for r in pieces for _ in range(r["duration_us"])], source[limit:])
+                if pieces:
+                    self.assertEqual(pieces[0]["from_poll_us"], limit)
+
+    def test_observe_only_the_clipped_interval(self):
+        calls = []
+
+        def measure(a, b, *, include_states):
+            self.assertTrue(include_states)
+            calls.append((a, b))
+            return dict(duration_us=b - a)
+
+        a, b = self.replay(98, measure)
+        self.assertEqual(calls, [(198, 200), (200, 210), (210, 220), (220, 240)])
+        self.assertEqual([r["poll_progress"]["duration_us"] for r in a["past_poll_limit"]], [2, 10, 10, 20])
+        self.assertFalse(b["past_poll_limit"])
+
+    def test_post_during_relock_and_unmeasured_legacy_wait(self):
+        self.first["notice_handoff"].update(observed_at_wake=False, first_post=dict(kind="writer", notify_us="147"))
+        a, _ = self.replay()
+        self.assertEqual(a["poll_phases_us"]["no_post_lag"], 45)
+        self.assertEqual(a["poll_phases_us"]["after_notify_lag"], 0)
+        del self.first["notice_handoff"]
+        a, _ = self.replay()
+        self.assertEqual(a["poll_phases_us"]["unmeasured_wait"], 28)
+        self.assertEqual(a["poll_phases_us"]["relock_lag"], 10)
+
+    def test_reversed_overlapping_or_missing_boundaries(self):
+        for row, key, bad in [(self.last, "entry_us", "159"), (self.first, "return_us", "151"),
+                              (self.skip, "return_us", "258"), (self.last, "end_wake_us", "211"),
+                              (self.windows[1], "after_turn", "2"), (self.windows[1], "return_us", "321")]:
+            saved, row[key] = row[key], bad
+            with self.assertRaises(ValueError):
+                self.replay()
+            row[key] = saved
+        self.actions.pop()
+        with self.assertRaises(ValueError):
+            self.replay()
+
+    def test_summary_keeps_missing_and_actual_zero_separate(self):
+        summary = M["poll_summary"]
+        self.assertIsNone(summary([], dict(C["summary"]([], 10), exceeded_slots=[]))["poll_excess_by_phase_us"])
+        measured = dict(C["summary"]([140, 80], 80), exceeded_slots=[3])
+        rows = [dict(slot=3, poll_gaps=self.replay())]
+        result = summary(rows, measured)
+        self.assertEqual(result["over_limit"], 1)
+        self.assertEqual(sum(result["poll_excess_by_phase_us"].values()), 60)
+        for key, value in [("samples", 1), ("p50", 140), ("over_limit", 0), ("exceeded_slots", [1])]:
+            with self.assertRaises(ValueError):
+                summary(rows, dict(measured, **{key: value}))
+
+
 class ConsumerDispatch(unittest.TestCase):
     def source(self):
         cycles = [(10, 11, 80), (6020, 6022, 90), (12030, 12032, 90)]
@@ -1792,6 +1922,10 @@ class Campaign(unittest.TestCase):
             self.assertEqual("state_observations" in result, "consumer_state_profile" in trial)
             if "consumer_state_profile" in trial:
                 raw = trial["consumer_state_profile"]["state_readings"]
+                phases = result["state_observations"]["observer_phases_us"]
+                self.assertEqual(sum(phases.values()), end - due)
+                self.assertEqual(phases.get("state_query", 0),
+                                 sum(max(0, min(end, int(r["end_us"])) - max(due, int(r["start_us"]))) for r in raw))
                 self.assertEqual([d["sample"] for d in result["state_observations"]["interior_state_samples"]],
                                  [i for i, r in enumerate(raw, 1) if due < int(r["start_us"])
                                   and int(r["end_us"]) < end])
@@ -1869,18 +2003,19 @@ class Campaign(unittest.TestCase):
             expect_complete = len(waiting) == 2
             result = self.call(root, pin, saved, "--page", "1024", code=0 if expect_complete else 2)
             self.assertEqual("fill_not_before_ms" in result, plan["schema"] == "kn.paired_idle_plan.v2")
-            early = plan["schema"] == "kn.paired_idle_plan.v5"
+            sampled_early = plan["schema"] == "kn.paired_idle_plan.v6"
+            early = sampled_early or plan["schema"] == "kn.paired_idle_plan.v5"
             self.assertEqual("diagnostic_fill_depth" in result, early)
             if early:
                 self.assertEqual(result["diagnostic_fill_depth"], dict(baseline=256, candidate=128))
-            states = plan["schema"] == "kn.paired_idle_plan.v4"
+            states = sampled_early or plan["schema"] == "kn.paired_idle_plan.v4"
             cycles = states or plan["schema"] == "kn.paired_idle_plan.v3"
             self.assertEqual("consumer_sampling_ms" in result, cycles)
             self.assertEqual("consumer_state_sampling_ms" in result, states)
             for row in result["page_backlog_slots"]:
                 self.assertEqual("consumer_cycle_observations" in row, states or cycles and row["side"] == "candidate")
                 self.assertEqual("state_queries" in row.get("consumer_cycle_observations", {}),
-                                 states and row["side"] == "candidate")
+                                 sampled_early or states and row["side"] == "candidate")
             self.assertEqual(result["complete"], expect_complete)
             self.assertEqual(result["verdict"], "within_limits" if expect_complete else "inconclusive")
             for arm in result["page_backlog_arms"].values():
@@ -2009,6 +2144,16 @@ class Campaign(unittest.TestCase):
                     self.assertEqual(record["queued_page_us"], sum(times))
                     self.assertEqual(record["waiting_through_flush"], sum(d == finish - start and d > 0 for d in times))
                     self.assertEqual(record["joined_during_flush"], sum(0 < d < finish - start for d in times))
+                polls = iter(trial["consumer_activities"])
+                next(row for row in polls if row["task"] == "writer_start")
+                starts = [int(row["begin_us"]) for row in polls if row["task"] == "poll"]
+                ordinary = [starts[int(w["after_turn"]) - 1] for w in trial["idle_windows"]] + [starts[-1]]
+                self.assertEqual([r["gap_us"] for r in item["poll_gaps"]],
+                                 [b - a for a, b in zip(ordinary, ordinary[1:])])
+                for r in item["poll_gaps"]:
+                    self.assertEqual(sum(r["poll_phases_us"].values()), r["gap_us"])
+                    self.assertEqual(r["poll_excess_us"], max(0, r["gap_us"] - plan["idle_load_limits"]["poll_gap_us"]))
+                    self.assertEqual(sum(v["duration_us"] for v in r["past_poll_limit"]), r["poll_excess_us"])
                 lag = item["analysis_wait_lag"]
                 self.assertEqual(lag is not None, "wait_handoff_schema" in trial)
                 if lag:
@@ -2317,6 +2462,7 @@ class Campaign(unittest.TestCase):
                         self.assertNotIn("diagnostic_budgets", bad)
                         self.assertNotIn("pop_lock_peaks", bad)
                         self.assertNotIn("shutdown_origin", bad)
+                        self.assertNotIn("poll_gaps", bad)
                         self.assertNotIn("fill_observations", bad)
                         self.assertNotIn("unlock_bounds", bad)
                         arm = partial["page_backlog_arms"][bad["side"]]["consumer_progress"]
@@ -2341,7 +2487,7 @@ class Campaign(unittest.TestCase):
                     trial["consumer_dispatch_profile"]["dispatch_readings"].append({})
                     return True
 
-                reject_copy(wrong_switches, "dispatch and state populations differ")
+                reject_copy(wrong_switches, None if sampled_early else "dispatch and state populations differ")
 
             def misplaced(trial):
                 if "consumer_state_profile" in trial:
@@ -2349,7 +2495,10 @@ class Campaign(unittest.TestCase):
                 trial["consumer_dispatch_profile"] = {}
                 return True
 
-            reject_copy(misplaced, "dispatch sampling outside the owned state trial")
+            if sampled_early:
+                reject_copy(lambda t: t.pop("consumer_dispatch_profile", None))
+            else:
+                reject_copy(misplaced, "dispatch sampling outside the owned state trial")
 
             def missing_lock(trial):
                 if trial.get("pop_handoff_schema") != "kn.pop_handoff.v2":

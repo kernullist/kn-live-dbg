@@ -1294,7 +1294,7 @@ $plan = ($registration | ConvertFrom-Json).plan_sha256
 Use `run`, `snapshot` and `evaluate` as before. The v4 plan fixes A to
 `pressure-cycles` and B to `pressure-state` with identical binary hashes.
 Only `create` takes `--states`. Select one of `--cycles`, `--states`,
-`--early` and `--midpoint` per comparison. Keep the pinned readers with the plan.
+`--early`, `--sampled-early` and `--midpoint` per comparison. Keep the pinned readers with the plan.
 
 Both sides wait 5 ms after each observation. Only B adds a state
 query and, on current main, a dispatch counter read. In each observed
@@ -1352,7 +1352,7 @@ $plan = ($registration | ConvertFrom-Json).plan_sha256
 ```
 
 Continue with `run`, `snapshot` and `evaluate` using the same inputs.
-Only `create` accepts `--cycles`. Use it separately from `--early`, `--midpoint` and `--states`.
+Only `create` accepts `--cycles`. Use it separately from the other comparison options.
 The v3 plan fixes both executable digests to the same value. The
 ABBA sequence alternates the order of `pressure` and `pressure-cycles`.
 Both use immediate service and the same scheduling limits.
@@ -1394,6 +1394,41 @@ in `fill_observations` against the locked entry pop count. A crossing
 may expire, lose priority to a notice or start an extra turn. Count
 backlogs already present at entry separately. Check the last window
 for new admissions after the turn. See the [measured results](VALIDATION.md#earlier-queue-notification-on-2026-12-19).
+
+### Compare queue depths with state samples
+
+Use the same `$private`, `$candidate`, `$tool` and six `$limits` as
+in the [two-depth comparison](#compare-two-queue-depths-on-one-build).
+Register before recording either mode.
+
+```powershell
+$dir = Join-Path $private 'poll-wakes'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --sampled-early --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+Continue with the same `run`, `snapshot` and `evaluate` commands.
+The v6 plan uses `pressure-state` at 256 and `pressure-early-state`
+at 128 in ABBA order. Both sides use the same executable and a
+5 ms delay between observations. Both must record state queries and
+the dispatch profile, including any failed attempts or disabled
+counter. The v4 plan still compares cycles with states. Earlier
+v4 state recordings can lack the counter profile.
+
+Use the [backlog reader](#explain-a-page-backlog) on the frozen plan
+and snapshot. For each observed slot, look up `poll_gaps` by window.
+Inspect `past_poll_limit` for the part of each phase past the poll
+limit. Match request numbers within that window. Compare its wake
+reading with the request deadline, then check any overlapping writer
+pages and observations inside the same piece. Use
+`observer_phases_us` to distinguish a query crossing a boundary
+from a gap between attempts. An empty excess list
+can coexist with a late wake. `poll_gap_summary` reports a null
+phase breakdown for an arm without observations. See the
+[accounting rules](ARCHITECTURE.md#ordinary-poll-gaps-and-wake-times)
+and [measured results](VALIDATION.md#poll-gaps-with-consumer-samples-on-2026-12-19).
 
 ### Compare fill timing on one build
 

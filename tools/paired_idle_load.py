@@ -17,8 +17,10 @@ TIMING_PLAN = "kn.paired_idle_plan.v2"
 CYCLE_PLAN = "kn.paired_idle_plan.v3"
 STATE_PLAN = "kn.paired_idle_plan.v4"
 EARLY_PLAN = "kn.paired_idle_plan.v5"
+SAMPLED_EARLY_PLAN = "kn.paired_idle_plan.v6"
 VARIANTS = {TIMING_PLAN: "pressure-midpoint", CYCLE_PLAN: "pressure-cycles",
-            STATE_PLAN: "pressure-state", EARLY_PLAN: "pressure-early"}
+            STATE_PLAN: "pressure-state", EARLY_PLAN: "pressure-early",
+            SAMPLED_EARLY_PLAN: "pressure-early-state"}
 METRICS = (*C["METRICS"], "run_wait_us", "read_to_close_us")
 REPLAY_FILES = (
     "analyze-analysis-load.py", "analyze-analysis-idle.py", "analyze-consumer-gaps.py",
@@ -30,6 +32,8 @@ REPLAY_FILES = (
 
 def mode_for(schema, side):
     if side == "baseline":
+        if schema == SAMPLED_EARLY_PLAN:
+            return "pressure-state"
         return "pressure-cycles" if schema == STATE_PLAN else "pressure"
     return VARIANTS.get(schema, "pressure")
 
@@ -72,10 +76,10 @@ def validate_plan(plan):
     return plan
 
 
-def create(root, paths, pairs, limits, midpoint=False, cycles=False, states=False, early=False):
-    check(sum((midpoint, cycles, states, early)) <= 1, "select one pressure variant")
-    schema = (EARLY_PLAN if early else STATE_PLAN if states else TIMING_PLAN if midpoint else
-              CYCLE_PLAN if cycles else BUILD_PLAN)
+def create(root, paths, pairs, limits, midpoint=False, cycles=False, states=False, early=False, sampled_early=False):
+    check(sum((midpoint, cycles, states, early, sampled_early)) <= 1, "select one pressure variant")
+    schema = (SAMPLED_EARLY_PLAN if sampled_early else EARLY_PLAN if early else STATE_PLAN if states else
+              TIMING_PLAN if midpoint else CYCLE_PLAN if cycles else BUILD_PLAN)
     plan = validate_plan(dict(schema=schema, campaign_id=uuid.uuid4().hex,
                               pressure_builds=builds(paths), controller=controller(),
                               command=commands(schema),
@@ -102,7 +106,8 @@ def acquire(root, plan, digest, paths):
         mode = mode_for(plan["schema"], side)
         outcome, raw_pin = C["capture"](C["raw_path"](root, slot), paths[side], pins[side],
                                         midpoint=mode == "pressure-midpoint", cycles=mode == "pressure-cycles",
-                                        states=mode == "pressure-state", early=mode == "pressure-early")
+                                        states=mode == "pressure-state", early=mode == "pressure-early",
+                                        sampled_early=mode == "pressure-early-state")
         C["publish"](C["outcome_path"](root, slot), dict(schema="kn.idle_load_attempt.v1", plan_sha256=digest,
                                                         slot=slot, outcome=outcome, receipt_sha256=raw_pin))
         recorded += outcome == "recorded"
@@ -148,7 +153,7 @@ def replay(load, raw, plan, side):
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=load["GAP"]["LOAD"]["unique_object"])
     mode = mode_for(plan["schema"], side)
     check(data["schema"] == plan["receipt_schema"] and data["mode"] == mode, "wrong recording")
-    report = load["analyze"](data)
+    report = load["analyze"](data, require_dispatch=plan["schema"] == SAMPLED_EARLY_PLAN)
     trial = data["runs"][1]
     values, _ = C["measurements"](load, trial, report)
     pages = [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
@@ -256,15 +261,16 @@ def evaluate(root, plan, attempts):
                    max_writer_wait_us=max(values["writer_wait_us"], default=None),
                    max_read_to_close_us=max(values["read_to_close_us"]))
     report = aggregate(rows, plan["idle_load_limits"])
-    if plan["schema"] == EARLY_PLAN:
+    if plan["schema"] in (EARLY_PLAN, SAMPLED_EARLY_PLAN):
         report["diagnostic_fill_depth"] = dict(baseline=256, candidate=128)
     if plan["schema"] == TIMING_PLAN:
         report["fill_not_before_ms"] = dict(baseline=0, candidate=100)
     if plan["schema"] == CYCLE_PLAN:
         report["consumer_sampling_ms"] = dict(baseline=None, candidate=5)
-    if plan["schema"] == STATE_PLAN:
+    if plan["schema"] in (STATE_PLAN, SAMPLED_EARLY_PLAN):
         report["consumer_sampling_ms"] = dict(baseline=5, candidate=5)
-        report["consumer_state_sampling_ms"] = dict(baseline=None, candidate=5)
+        report["consumer_state_sampling_ms"] = dict(baseline=5 if plan["schema"] == SAMPLED_EARLY_PLAN else None,
+                                                    candidate=5)
     return report
 
 
@@ -282,6 +288,8 @@ def main():
                 cmd.add_argument("--" + side, type=Path, required=True, help="trusted local KnLiveDbg executable")
         if name == "create":
             variant = cmd.add_mutually_exclusive_group()
+            variant.add_argument("--sampled-early", action="store_true",
+                                 help="compare queue depths with consumer observations on both sides")
             variant.add_argument("--early", action="store_true", help="compare 256 and 128 event triggers on one build")
             variant.add_argument("--midpoint", action="store_true", help="compare fresh fill timing on one build")
             variant.add_argument("--cycles", action="store_true", help="measure consumer cycle sampling on one build")
@@ -302,7 +310,7 @@ def main():
         paths = {k: getattr(opt, k) for k in SIDES}
     if opt.action == "create":
         digest = create(root, paths, opt.pairs, {k: getattr(opt, "max_" + k) for k in METRICS},
-                        opt.midpoint, opt.cycles, opt.states, opt.early)
+                        opt.midpoint, opt.cycles, opt.states, opt.early, opt.sampled_early)
         print(json.dumps(dict(plan_sha256=digest)))
         return 0
     digest = opt.plan_sha256

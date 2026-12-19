@@ -287,7 +287,7 @@ public:
         else if (backlog) { ++s.BacklogWindows; }
         bool enabled = healthy;
         bool filled = false;
-        // Only watch a queue that was below half at the entry sample.
+        // Watch only a queue below its fill threshold at the entry sample.
         // No pop may separate that observation from the insertion.
         const auto fillReady = [&]
         {

@@ -690,6 +690,105 @@ def lag_spans(call):
     yield "relock_lag_us", max(due, gate), max(due, back)
 
 
+# The paired plan measures ordinary poll starts. An extra poll and
+# the turn it starts belong inside that same interval.
+POLL_PHASES = ("ordinary_turn", "to_window", "idle_control", "extra_turn", "to_next_poll",
+               "before_deadline", "early_relock", "unmeasured_wait", *(name.removesuffix("_us") for name in LAG_PARTS[1:]))
+
+
+def poll_wait_parts(call):
+    """Split only actual blocking attempts. Preserve older waits without a wake clock."""
+    start, due, end = (u(call[k]) for k in ("entry_us", "deadline_us", "return_us"))
+    if call["wake"] == "expired":
+        check(due <= start == end, "expired request blocked")
+        return
+    check(start < due and start <= end, "invalid attempted poll wait")
+    gate = gate_wake(call)
+    if gate is None:
+        yield "unmeasured_wait", start, end
+        return
+    yield "before_deadline", start, min(gate, due)
+    if gate < due:
+        yield "early_relock", gate, min(end, due)
+    for name, a, b in lag_spans(call):
+        if a < b:
+            yield name.removesuffix("_us"), a, b
+
+
+def poll_gaps(trial, actions, limit, measure):
+    """Charge each ordinary gap once, including the poll that discovers completion."""
+    origin, = (i for i, (task, _, _) in enumerate(actions) if task == "writer_start")
+    polls = [a for task, a, _ in actions[origin + 1:] if task == "poll"]
+    turns = trial["analysis_turns"]
+    check(len(polls) == len(turns) + 1 and turns, "ordinary poll population")
+    records = []
+    index = 0
+    for number, window in enumerate(trial["idle_windows"], 1):
+        check(u(window["after_turn"]) == index + 1 and index < len(turns), "wrong ordinary turn")
+        start = polls[index]
+        ordinary_end = u(turns[index]["end_us"])
+        begin, end = u(window["start_us"]), u(window["return_us"])
+        index += 1
+        segments = []
+        if window["deadline_ms"] is not None:
+            check(index < len(turns), "missing extra turn")
+            segments.append((polls[index], u(turns[index]["end_us"]), "extra_turn", None))
+            index += 1
+        stop = polls[index]
+        check(start <= ordinary_end <= begin <= end <= stop, "ordinary poll clock order")
+        for request, call in enumerate(window["wait_requests"], 1):
+            for name, a, b in poll_wait_parts(call):
+                if b > a:
+                    segments.append((a, b, name, request))
+
+        gap = stop - start
+        parts = dict.fromkeys(POLL_PHASES, 0)
+        excess = []
+        clock = start
+
+        def add(next_tick, phase, request=None):
+            nonlocal clock
+            check(clock <= next_tick <= stop, "overlapping poll phases")
+            parts[phase] += next_tick - clock
+            low = max(clock, start + limit)
+            if low < next_tick:
+                row = dict(phase=phase, from_poll_us=low - start, duration_us=next_tick - low,
+                           request=request, reason=window["wait_requests"][request - 1]["reason"] if request else None)
+                row["poll_progress"] = measure(low, next_tick, include_states=True) if measure else None
+                excess.append(row)
+            clock = next_tick
+
+        add(ordinary_end, "ordinary_turn")
+        add(begin, "to_window")
+        for a, b, phase, request in sorted(segments):
+            check(begin <= a <= b <= end, "wait or extra turn outside the idle window")
+            add(a, "idle_control")
+            add(b, phase, request)
+        add(end, "idle_control")
+        add(stop, "to_next_poll")
+        over = max(0, gap - limit)
+        check(sum(parts.values()) == gap and sum(r["duration_us"] for r in excess) == over,
+              "incomplete ordinary poll accounting")
+        records.append(dict(window=number, after_turn=u(window["after_turn"]), gap_us=gap, poll_phases_us=parts,
+                            poll_excess_us=over, past_poll_limit=excess))
+    check(index == len(turns), "incomplete ordinary poll sequence")
+    return records
+
+
+def poll_summary(observed, metric):
+    rows = [r for slot in observed for r in slot["poll_gaps"]]
+    measured = C["summary"]([r["gap_us"] for r in rows], metric["limit"])
+    exceeded = [s["slot"] for s in observed if any(r["poll_excess_us"] for r in s["poll_gaps"])]
+    check(all(metric[k] == v for k, v in measured.items()) and exceeded == metric["exceeded_slots"],
+          "poll gaps differ from paired replay")
+    parts = dict.fromkeys(POLL_PHASES, 0)
+    for row in rows:
+        for piece in row["past_poll_limit"]:
+            parts[piece["phase"]] += piece["duration_us"]
+    check(sum(parts.values()) == sum(r["poll_excess_us"] for r in rows), "wrong poll excess population")
+    return dict(**measured, exceeded_slots=exceeded, poll_excess_by_phase_us=parts if rows else None)
+
+
 def wait_lag(trial, waits, pressure, measure):
     """Replay the pipeline counters and measure only intersections with actual writer waits."""
     if "wait_handoff_schema" not in trial:
@@ -1092,48 +1191,7 @@ def post_turn_summary(runs):
 
 
 def dispatch_readings(trial, cycles, states):
-    """Check the observer and the last-record reader against their one shared profile."""
-    if "consumer_dispatch_profile" not in trial:
-        return None
-    profile = trial["consumer_dispatch_profile"]
-    check(states is not None and "last_record_dispatch" in trial and
-          isinstance(profile, dict) and set(profile) == {"schema", "dispatch_readings"} and
-          profile["schema"] == "kn.consumer_dispatch.v1" and isinstance(profile["dispatch_readings"], list),
-          "invalid consumer dispatch profile")
-    source = trial["last_record_dispatch"]
-    rows = profile["dispatch_readings"]
-    enabled = u(source["enable_win32"]) == 0
-    check(len(rows) == (len(states) if enabled else 0), "dispatch and state populations differ")
-    close = u(trial["consumer_cycle_profile"]["end_us"])
-    readings = []
-    prior = 0
-    for i, row in enumerate(rows):
-        check(isinstance(row, dict) and set(row) == {"start_us", "end_us", "win32_status", "context_switches"},
-              "invalid dispatch sample fields")
-        a, b, error = (u(row[k]) for k in ("start_us", "end_us", "win32_status"))
-        limit = cycles[i + 1][0] - 5000 if i + 1 < len(cycles) else close
-        check(states[i][1] <= a <= b <= limit, "dispatch sample outside its observation")
-        check(error < 2**32 and (row["context_switches"] is None) == bool(error), "dispatch failure must lack a count")
-        value = None if error else u(row["context_switches"])
-        if value is not None:
-            check(prior <= value < 2**32, "dispatch counter discontinuity")
-            prior = value
-        readings.append((a, b, value, error))
-
-    # The native readers exclude one another for successful reads. A
-    # simultaneous failed attempt may overlap any bracket. On equal ticks
-    # the two streams alone do not establish an order between point reads.
-    ordered = [(a, b, v) for a, b, v, _ in readings if v is not None]
-    for record in source["samples"]:
-        for key in ("before", "after"):
-            row = record[key]
-            if row["context_switches"] is not None:
-                ordered.append(tuple(u(row[k]) for k in ("start_us", "end_us", "context_switches")))
-    finish = last = 0
-    for a, b, value in sorted(ordered):
-        check(finish <= a and last <= value, "conflicting dispatch readers")
-        finish, last = b, value
-    return readings
+    return ANALYSIS["dispatch_readings"](trial, cycles, states, check)
 
 
 def join_dispatch(observations, readings, low, high):
@@ -1223,6 +1281,43 @@ def dispatch_coverage(observed):
                 fill_wake_intervals=totals(fills), late_writer_intersections=totals(late))
 
 
+def observer_phases(cycles, starts, states, dispatch, low, high):
+    """Intersect a consumer interval with its observer's ordered query brackets."""
+    check(low <= high, "reversed observer interval")
+    if not cycles:
+        return dict(no_attempts=high - low)
+    parts = dict.fromkeys(("before_first", "cycle_query", "cycle_to_state", "state_query",
+                           "between_attempts", "after_last"), 0)
+    if dispatch:
+        parts.update(state_to_dispatch=0, dispatch_query=0)
+    # Each next cycle starts after the previous observation. The only
+    # earlier attempt that can intersect low is the one just before it.
+    first = max(0, bisect_right(starts, low) - 1)
+    stop = bisect_left(starts, high, lo=first)
+
+    def overlap(a, b):
+        return max(0, min(high, b) - max(low, a))
+
+    parts["before_first"] = overlap(low, starts[0])
+    for i in range(first, stop):
+        a, b, _ = cycles[i]
+        c, d, _ = states[i]
+        parts["cycle_query"] += overlap(a, b)
+        parts["cycle_to_state"] += overlap(b, c)
+        parts["state_query"] += overlap(c, d)
+        if dispatch:
+            e, f, _, _ = dispatch[i]
+            parts["state_to_dispatch"] += overlap(d, e)
+            parts["dispatch_query"] += overlap(e, f)
+            d = f
+        if i + 1 < len(starts):
+            parts["between_attempts"] += overlap(d, starts[i + 1])
+        else:
+            parts["after_last"] = overlap(d, high)
+    check(sum(parts.values()) == high - low, "incomplete observer phase partition")
+    return parts
+
+
 def interval_progress(trial, waits, writer_start):
     """Join producer and optional sampler work strictly inside consumer gaps."""
     stamps = list(map(u, trial["diagnostic_admissions"]["inserted_us"]))
@@ -1286,6 +1381,7 @@ def interval_progress(trial, waits, writer_start):
                 del row["relative_to_notify"]  # The caller supplies the phase being measured.
             if dispatch is not None:
                 join_dispatch(observations, dispatch, low, high)
+            observations["observer_phases_us"] = observer_phases(samples, starts, states, dispatch, low, high)
             result["state_observations"] = observations
         return result
     return measure
@@ -2091,7 +2187,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             trial = data["runs"][1]
             check(all("consumer_dispatch_profile" not in run for run in data["runs"] if run is not trial)
                   and ("consumer_dispatch_profile" not in trial or
-                       (data["mode"] == "pressure-state" and "diagnostic_admissions" in trial)),
+                       (data["mode"] in ("pressure-state", "pressure-early-state") and "diagnostic_admissions" in trial)),
                   "dispatch sampling outside the owned state trial")
             rows, work, pressure, late = account(trial, limit)
             reports = (j["reporting"] for j in trial["jobs"] if j.get("family", PAGE) == PAGE)
@@ -2134,6 +2230,12 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             item["dispatch_totals"] = dispatch_totals(trial)
             item["shutdown_dispatch"] = shutdown_dispatch(trial, shutdown, measure) if measure else None
             item["analysis_wait_lag"] = wait_lag(trial, waits, pressure, measure)
+            poll_limit = plan["idle_load_limits"]["poll_gap_us"]
+            gaps = poll_gaps(trial, actions, poll_limit, measure)
+            check(max(r["gap_us"] for r in gaps) == result["pressure_totals"]["max_poll_gap_us"] and
+                  any(r["poll_excess_us"] for r in gaps) == ("poll_gap_us" in result["exceeded"]),
+                  "poll timing differs from registered gap")
+            item["poll_gaps"] = gaps
             item["writer_files"] = writer_files(trial, pages, rows, result["pressure_totals"]["read_to_close_p99_us"], page)
             if trial.get("pop_handoff_schema") == ANALYSIS["DRAIN"]["LOCK_SCHEMA"]:
                 item["pop_lock_peaks"] = pop_lock_peaks(trial, measure)
@@ -2202,6 +2304,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             summary["shutdown_origin"] = None
         summary["consumer_progress"] = progress_summary(observed)
         summary["analysis_wait_lag"] = wait_lag_summary(observed)
+        summary["poll_gap_summary"] = poll_summary(observed, arm["idle_load_metrics"]["poll_gap_us"])
         summary["dispatch_coverage"] = dispatch_coverage(observed)
         summary["writer_files"] = writer_file_totals(observed)
         summary["diagnostic_residence"] = residence_summary(diagnostics)

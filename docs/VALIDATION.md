@@ -14025,6 +14025,119 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Poll gaps with consumer samples on 2026-12-19
+
+We ran the [sampled depth comparison](BENCHMARK_CORPUS.md#compare-queue-depths-with-state-samples)
+on one Windows host with one x64 Release executable and no driver.
+The v6 plan fixed 16 ABBA pairs before any recording. Both modes
+requested consumer cycles, scheduler state and context switch counts.
+The observer waited 5 ms between attempts. A used 256 diagnostics for
+entry and fresh crossings. B used 128. Both retained the 25 ms
+diagnostic allowance, single extra turn, stop priority and the same
+six limits as the [earlier depth trial](#earlier-queue-notification-on-2026-12-19).
+
+All 32 recordings were distinct and observed. Both readers returned
+`exceeded` (exit 2). Seven A runs and eight B runs exceeded at least
+one limit. The results leave Gate 4 open and the live trigger at 256.
+
+### Measurements with both observers enabled
+
+Times are in milliseconds. A run can exceed several limits.
+
+| Measure | Limit | A maximum | B maximum | A runs over limit | B runs over limit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1,000 | 1,122.858 | 803.203 | 1 | 0 |
+| Page to image read | 2,000 | 2,164.117 | 2,134.503 | 1 | 2 |
+| Individual page writer wait | 250 | 1,018.911 | 319.777 | 1 | 1 |
+| Shutdown removals, events | 256 | 310 | 238 | 1 | 0 |
+| Cumulative writer wait per run | 250 | 1,045.235 | 709.693 | 3 | 3 |
+| Page read to successful close | 2,000 | 2,042.412 | 2,703.856 | 2 | 3 |
+
+A recorded 27 writer waits across ten runs. B recorded 18 across
+seven. The cumulative wait was lower in B in seven pairs, equal
+in five and higher in four. The median paired difference was zero.
+The median difference in shutdown removals (B minus A) was −27.5.
+Page read-to-close P99 improved in eight pairs and increased in eight.
+The median paired change was +5.269 ms. In B slot 6, page 874 spent
+2,691.001 ms before dispatch out of 2,703.856 ms from read to close.
+
+Fresh crossings used 17 extra turns in A and 65 in B. One of
+those A turns made no removals. All 65 B turns removed their first
+event below depth 256. A slot 13 started its last idle window empty.
+The queue reached 257 diagnostics 0.987 ms after publication of the
+fill at 256. This was already 24.026 ms past that request's deadline.
+No extra turn ran and shutdown removed 310.
+
+### The interval beyond the poll limit
+
+The reader reconstructed 203 ordinary poll gaps in A and 195 in B.
+Only A slot 1 crossed the 1,000 ms limit. The gap after ordinary turn
+15 lasted 1,122.858 ms. It included 41.631 ms in the ordinary turn,
+84.890 ms in the extra turn, 75.000 ms waiting before the request
+deadline and 921.324 ms after that deadline before the gate reading.
+The remaining 0.013 ms covered entry, idle control and return to polling.
+
+The [poll excess](ARCHITECTURE.md#ordinary-poll-gaps-and-wake-times)
+was 122.858 ms. Of that, 122.855 ms preceded the gate reading in
+a stop-only wait, 2 µs were in idle control and 1 µs elapsed before
+the next poll. The gate and return readings were equal. The entire
+excess overlapped page 958's 1,018.911 ms writer wait.
+
+We also partitioned 296 original gaps in the [earlier trial](#delays-that-still-exceeded-the-limits)
+without changing its registered results. B slot 22 exceeded the poll
+limit by 218.411 ms, A slot 28 by 93.345 ms. The stop-only wait
+accounted for 218.408 and 93.342 ms respectively before the gate
+reading. Both left 1 µs for relock and 2 µs for idle control. These
+earlier records contain no periodic state samples.
+
+### When the counter could not be compared
+
+All 827 periodic counter reads in A and 754 in B succeeded. Only
+two of the 70 intersections between late waits and writer delays
+contained a usable adjacent pair. Each arm had one such interval.
+The counter stayed unchanged in all seven A pairs and four B pairs.
+No adjacent readings qualified in the following three long delays.
+
+- In A slot 1, state query 40 lasted 1,532.606 ms. It began
+  621.381 ms before the stop-only deadline and overlapped 911.225 ms
+  of the 921.324 ms late portion. The query crossed the left boundary,
+  so its result cannot describe the consumer inside the interval.
+- In B slot 11, page 429 waited 278.969 ms. The 276.293 ms after
+  writer notification and before the gate included one interior
+  ready observation. Its counter read was 74. The previous sampling
+  attempt ended before notification and the next cycle query began
+  270.190 ms after notification.
+- Page 849 in the same slot waited 319.777 ms. A fill had already
+  been posted when that writer wait began. The entire 319.021 ms
+  overlap before the gate fell between two observations 443.217 ms
+  apart. Both B requests returned with the state lock 1 µs after
+  the gate reading.
+
+Across all recordings, the time between one dispatch query ending
+and the next cycle query starting exceeded 250 ms in 20 of 811 A
+intervals and 23 of 738 B intervals. The measured brackets include
+time the observer itself may have been descheduled. They cannot
+establish the cost of the state API, when the consumer became
+runnable or which thread caused a delay.
+
+### Checks on the recorded intervals
+
+An independent pass over the 32 recordings checked the page and
+diagnostic populations (32,768 pages and 66,208 removals), the
+crossings, the extra turns and the six limits. We also checked
+the boundaries and excess times of all 694 gaps across the two
+comparisons. For the sampled comparison we clipped the original
+query brackets to the late writer overlaps and excess pieces.
+Adding the observer breakdown left the earlier measurements on
+those inputs unchanged.
+
+The single-run reader rejected eight altered inputs covering mode,
+depth, trial, interval and profile mismatches. We then replayed the
+unaltered inputs. The three earlier modes we checked kept their
+previous reports. These checks cover synthetic input on one host.
+The comparisons cannot establish a safe change to the live trigger
+or predict performance under sustained driver load.
+
 ## Earlier queue notification on 2026-12-19
 
 The [one-build experiment](BENCHMARK_CORPUS.md#compare-two-queue-depths-on-one-build)

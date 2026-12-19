@@ -3955,9 +3955,10 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!list.empty()) { list += L","; } list += row; };
     const auto require = [](bool ok, const char* stage)
     { if (!ok) { throw std::runtime_error(stage); } };
-    const bool early = imageMode == L"pressure-early";
+    const bool sampledEarly = imageMode == L"pressure-early-state";
+    const bool early = sampledEarly || imageMode == L"pressure-early";
     const bool midpoint = imageMode == L"pressure-midpoint";
-    const bool states = imageMode == L"pressure-state";
+    const bool states = sampledEarly || imageMode == L"pressure-state";
     const bool cycles = states || imageMode == L"pressure-cycles";
     const bool pressure = early || cycles || midpoint || imageMode == L"pressure";
     const bool handoff = pressure || imageMode == L"handoff";

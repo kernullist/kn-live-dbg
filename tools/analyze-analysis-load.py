@@ -171,7 +171,8 @@ def stream(trial):
 
 PREP = runpy.run_path(str(Path(__file__).with_name("test-image-reference-preparation.py")))
 LOAD_MODES = ("blocking", "overlap")
-IDLE_MODES = ("timer", "signal", "handoff", "pressure", "pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state")
+IDLE_MODES = ("timer", "signal", "handoff", "pressure", "pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state",
+              "pressure-early-state")
 TRACE_KEYS = ("queued_us", "started_us", "finished_us", "ready_us", "taken_us")
 COSTS = ("queue_us", "worker_us", "publish_us", "ready_to_take_us")
 
@@ -1895,7 +1896,52 @@ def state_interval(rows, starts, low, high, notify):
                 state_boundary_queries=boundary, interior_state_samples=samples)
 
 
-def consumer_cycles(oracle, trial, dispatch):
+def dispatch_readings(trial, cycles, states, check):
+    """Check the observer and the last-record reader against their one shared profile."""
+    if "consumer_dispatch_profile" not in trial:
+        return None
+    profile = trial["consumer_dispatch_profile"]
+    check(states is not None and "last_record_dispatch" in trial and
+          isinstance(profile, dict) and set(profile) == {"schema", "dispatch_readings"} and
+          profile["schema"] == "kn.consumer_dispatch.v1" and isinstance(profile["dispatch_readings"], list),
+          "invalid consumer dispatch profile")
+    source = trial["last_record_dispatch"]
+    rows = profile["dispatch_readings"]
+    enabled = u(source["enable_win32"]) == 0
+    check(len(rows) == (len(states) if enabled else 0), "dispatch and state populations differ")
+    close = u(trial["consumer_cycle_profile"]["end_us"])
+    readings = []
+    prior = 0
+    for i, row in enumerate(rows):
+        check(isinstance(row, dict) and set(row) == {"start_us", "end_us", "win32_status", "context_switches"},
+              "invalid dispatch sample fields")
+        a, b, error = (u(row[k]) for k in ("start_us", "end_us", "win32_status"))
+        limit = cycles[i + 1][0] - 5000 if i + 1 < len(cycles) else close
+        check(states[i][1] <= a <= b <= limit, "dispatch sample outside its observation")
+        check(error < 2**32 and (row["context_switches"] is None) == bool(error), "dispatch failure must lack a count")
+        value = None if error else u(row["context_switches"])
+        if value is not None:
+            check(prior <= value < 2**32, "dispatch counter discontinuity")
+            prior = value
+        readings.append((a, b, value, error))
+
+    # The native readers exclude one another for successful reads. A
+    # simultaneous failed attempt may overlap any bracket. On equal ticks
+    # the two streams alone do not establish an order between point reads.
+    ordered = [(a, b, v) for a, b, v, _ in readings if v is not None]
+    for record in source["samples"]:
+        for key in ("before", "after"):
+            row = record[key]
+            if row["context_switches"] is not None:
+                ordered.append(tuple(u(row[k]) for k in ("start_us", "end_us", "context_switches")))
+    finish = last = 0
+    for a, b, value in sorted(ordered):
+        check(finish <= a and last <= value, "conflicting dispatch readers")
+        finish, last = b, value
+    return readings
+
+
+def consumer_cycles(oracle, trial, dispatch, *, require_dispatch=False):
     profile = trial["consumer_cycle_profile"]
     start = next(u(op["begin_us"]) for op in trial["consumer_activities"] if op["task"] == "writer_start")
     finish = u(trial["shutdown_queue"]["after_drain"]["at_us"])
@@ -1905,6 +1951,9 @@ def consumer_cycles(oracle, trial, dispatch):
     if "consumer_state_profile" in trial:
         states = state_readings(oracle, trial["consumer_state_profile"], rows, u(profile["end_us"]))
         state_starts = [r[0] for r in states]
+    if require_dispatch:
+        oracle.check(dispatch_readings(trial, rows, states, oracle.check) is not None,
+                     "sampled comparison requires the dispatch profile, including disabled status")
     pages = (j for j in trial["jobs"] if j["schema"] == "kn.page_io.v1")
     writers = [(i, u(j["reporting"]["first_wait_us"]), u(j["reporting"]["consumer_wait"]["resumed_us"]))
                for i, j in enumerate(pages, 1) if j["reporting"]["consumer_wait"]]
@@ -1949,11 +1998,13 @@ def consumer_cycles(oracle, trial, dispatch):
     return result
 
 
-def analyze(data):
+def analyze(data, *, require_dispatch=False):
     oracle = SCHED["Oracle"]()
-    early = data["mode"] == "pressure-early"
+    sampled_early = data["mode"] == "pressure-early-state"
+    require_dispatch = sampled_early or require_dispatch
+    early = sampled_early or data["mode"] == "pressure-early"
     midpoint = data["mode"] == "pressure-midpoint"
-    states = data["mode"] == "pressure-state"
+    states = sampled_early or data["mode"] == "pressure-state"
     cycles = states or data["mode"] == "pressure-cycles"
     mode = "pressure" if early or midpoint or cycles else data["mode"]
     application = data["schema"] == "kn.idle_load_test.v11"
@@ -1977,6 +2028,8 @@ def analyze(data):
         extra = {"analysis_report", "analysis_turns", "peer_ingested", "peer_dropped"}
         keys = {"preparation_waves", "metadata_preparation", "content_preparation"}
         windows = {"idle_report", "idle_windows"}
+        if require_dispatch and (not states or ("consumer_dispatch_profile" in run) != (run["name"] == "mixed")):
+            raise ValueError("sampled depth comparison needs dispatch readings on each mixed trial")
         if ("consumer_state_profile" in run) != (states and run["name"] == "mixed"):
             raise ValueError("state readings required only in the sampled mixed workload")
         if states and run["name"] == "mixed" and run["idle_report"]["schema"] != "kn.analysis_idle.v4":
@@ -2093,7 +2146,8 @@ def analyze(data):
     if application and mode == "pressure":
         extra["shutdown_origin"] = shutdown_origin(oracle, trial, result["shutdown_pops"])
     if cycles:
-        extra["consumer_cycle_observations"] = consumer_cycles(oracle, trial, extra["last_record_dispatch"])
+        extra["consumer_cycle_observations"] = consumer_cycles(
+            oracle, trial, extra["last_record_dispatch"], require_dispatch=require_dispatch)
     if early:
         extra["diagnostic_fill_depth"] = fill_depth(trial)
     if midpoint:

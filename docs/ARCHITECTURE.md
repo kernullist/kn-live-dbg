@@ -8353,6 +8353,51 @@ toward `adjacent_waits`. Its duration is already in the total. Only
 intact pairs contribute signed differences. Exceedances still count
 for individually observed slots.
 
+#### Ordinary poll gaps and wake times
+
+The [backlog reader](BENCHMARK_CORPUS.md#compare-queue-depths-with-state-samples)
+measures one gap from each ordinary poll start to the next. It
+includes the final poll that discovers completion. An extra poll
+belongs to its current window and never starts a new gap. Bootstrap
+polls before writer startup are outside this population.
+
+`poll_phases_us` divides the interval into the ordinary poll and
+turn, time to enter the idle window, idle control, waits, any extra
+poll and turn, and time from window return to the next poll. A wait
+ends at the recorded return with the state lock held. The gate
+reading separates time in the predicate wait from time reacquiring
+the state lock. It records when the consumer observed the predicate
+result under the wait lock. It cannot establish the instant the
+scheduler made that thread runnable.
+
+Time before the wait deadline is split at the gate reading if it
+came early. After the deadline the reader uses the same
+lag accounting as for a writer wait. A post seen only
+during relock cannot explain the earlier gate result. A request that
+expired at entry adds no blocking time. Its surrounding work remains
+in idle control. If an older recording lacks the gate clock, its
+attempt stays in `unmeasured_wait`.
+
+The poll gap limit and each request deadline are independent.
+`past_poll_limit` starts at the registered poll limit and ends at the
+next ordinary poll. A gap exactly at the limit has no excess. Each
+piece reports its phase and offset in the gap. Where admission clocks
+are available, `poll_progress` uses that piece alone for producer
+insertions, writer overlap and any [consumer samples](#context-switches-during-a-queue-wait).
+A failed or missing sample cannot establish that the thread stayed
+in one state. The sum of all pieces is the gap's excess. The arm
+summary reconciles gap counts, ranks, total, maximum and exceeded
+slots with the paired report.
+
+Where state queries were recorded, `observer_phases_us` accounts
+for time inside the cycle, state and any dispatch queries, the gaps
+between those calls, the time between attempts and time before
+the first or after the last attempt. No attempts means the entire
+interval is unobserved. An older or disabled dispatch profile adds
+no dispatch fields. Each bracket is clipped to the measured piece,
+including failed queries. A straddling query can account for time
+without supplying an interior state or a counter delta.
+
 #### Comparing repeated pressure runs
 
 [Repeated pressure replay](BENCHMARK_CORPUS.md#replay-repeated-pressure-comparisons)
@@ -8952,6 +8997,8 @@ and producer interval before attributing the turn.
 
 The [one-build comparison](BENCHMARK_CORPUS.md#compare-two-queue-depths-on-one-build)
 changes the consumer trigger in the mixed `pressure-early` trial.
+The [sampled variant](BENCHMARK_CORPUS.md#compare-queue-depths-with-state-samples)
+uses the same trigger in `pressure-early-state`.
 The fixture sets it to 128 before it starts the producers. The same
 threshold governs the retry at entry, registration below the threshold
 and the producer's first crossing since the last pop. A batch can cross
