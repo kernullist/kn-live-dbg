@@ -2060,6 +2060,47 @@ past the limit, inspect `page_cost.page_cost_totals`,
 See the [interval definitions](ARCHITECTURE.md#file-preparation-and-page-overruns)
 and [paired results](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
 
+### Check space on the page volume
+
+Use the [paired evaluation](#compare-two-idle-load-builds) in
+`$report`. The [pressure fixture](ARCHITECTURE.md#space-on-the-page-volume)
+on current main measures the volume containing the temporary page
+files. To repeat a workload, register a new campaign with the same
+binary, modes, pair count and limits. Keep each snapshot and the
+controller used to register it. Retain all slots, including failed
+attempts and runs with missing space readings.
+
+```powershell
+$report.pressure_arms.baseline.page_volume_ranges | Format-List
+$report.pressure_arms.candidate.page_volume_ranges | Format-List
+foreach ($run in $report.idle_load_results) {
+    $space = $run.page_volume_space
+    [pscustomobject]@{
+        Slot = $run.slot
+        Arm = $run.side
+        Outcome = $run.outcome
+        BeforeBytes = $space.before.caller_available_bytes
+        AfterBytes = $space.after.caller_available_bytes
+        PageP99Us = $run.pressure_totals.read_to_close_p99_us
+    }
+}
+```
+
+`page_volume_space` has a `before` and an `after` sample. Each valid
+sample gives `caller_available_bytes` and `volume_free_bytes` as
+integers. Check explicitly for null to preserve a measured zero.
+An earlier recording can lack the field entirely. The summary
+counts recordings with the field, runs with both samples and
+samples at each endpoint. It gives the minimum and maximum for each
+counter separately. A summary is absent when no observed recording
+has the field. The same per-run readings accompany the P99 page in
+repeat replay and the queue measurements in backlog replay.
+
+Compare the endpoint ranges with the [observed limits](VALIDATION.md#page-volume-observations-on-2026-12-20).
+Other activity can change free space during the run. The difference
+between endpoints cannot measure the bytes written by this workload
+or establish the minimum free space between samples.
+
 ### Trace earlier flushes
 
 Use the [frozen backlog report](#explain-a-page-backlog) on current

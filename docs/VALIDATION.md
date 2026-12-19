@@ -14558,6 +14558,60 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Page volume observations on 2026-12-20
+
+We registered two [16-pair comparisons](BENCHMARK_CORPUS.md#compare-consumer-sampling-at-depth-128)
+on one Windows host. Each used the same x64 Release executable and
+six limits. The mixed trial used immediate service at a diagnostic
+queue depth of 128. Consumer sampling was off in the control and on
+at 5 ms in the other arm. Each arm ran first in eight pairs per
+series. No driver was loaded.
+
+All 64 runs supplied [both space readings](ARCHITECTURE.md#space-on-the-page-volume).
+Available bytes equalled total free bytes at all 128 endpoints.
+Between series we enabled lossless filesystem compression on 256
+older, frozen workload recordings. All their digests matched before
+and after compression. Neither series was running during this step.
+
+**Both series exceeded a limit.** The second series had fewer late
+pages and more runs over at least one limit. The table gives the
+range across both endpoints of each run, in decimal GB. The P99
+column is the maximum of 16 per-run nearest ranks. Each row covers
+16,384 page closes.
+
+| Series | Sampling | Available (GB) | Pages over 2 s | Worst run P99 (ms) | Runs over any limit |
+| --- | --- | ---: | ---: | ---: | ---: |
+| First | Off | 1.869–2.211 | 170 | 2,559.239 | 1 |
+| First | On | 1.880–2.196 | 696 | 3,320.894 | 2 |
+| Second | Off | 2.555–3.466 | 349 | 2,690.410 | 5 |
+| Second | On | 2.544–3.477 | 0 | 1,389.740 | 2 |
+
+Each cell below gives the maximum followed by the number of runs
+over the limit in parentheses. A run can exceed several limits.
+
+| Metric | Limit | First off | First on | Second off | Second on |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary poll gap (ms) | 1,000 | 570.949 (0) | 631.213 (0) | 692.425 (0) | 847.630 (0) |
+| Page return to image read (ms) | 2,000 | 1,044.525 (0) | 1,447.593 (0) | 1,594.208 (0) | 1,563.461 (0) |
+| One writer wait (ms) | 250 | 131.242 (0) | 130.783 (0) | 395.451 (1) | 378.229 (1) |
+| Total writer wait per run (ms) | 250 | 228.085 (0) | 215.164 (0) | 465.891 (3) | 378.229 (1) |
+| Page read to close (ms) | 2,000 | 2,566.480 (1) | 3,355.609 (1) | 2,719.115 (1) | 1,408.416 (0) |
+| Events removed at shutdown | 256 | 240 (0) | 288 (1) | 300 (1) | 302 (1) |
+
+Independent counts from the raw files matched the two endpoints,
+all six metrics, the order of the pairs and the signed differences.
+The paired and backlog readers agreed on the measurements. Repeat
+replay retained the readings of each slot. Four earlier recordings
+without these fields retained their original per-slot results when
+replayed under a separate test registration.
+
+The fixture starts the writer with 384 captured pages queued.
+These trials cover that initial backlog on one host. Both series
+ran in a fixed sequence and other activity could change the
+available space. Neither the minimum space during a run nor the
+cause of any delay follows from two samples. The results do not
+establish a storage threshold or a live collection guarantee.
+
 ## Earlier flushes across late pages on 2026-12-20
 
 [Backlog replay](BENCHMARK_CORPUS.md#trace-earlier-flushes) on current

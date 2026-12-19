@@ -245,6 +245,11 @@ class Campaign(unittest.TestCase):
         self.assertEqual(result["verdict"], "within_limits")
         self.assertEqual(result["schema"], f"kn.idle_load_evaluation.v{version - 3}")
         entry = result["idle_load_results"][0]
+        self.assertEqual(entry.get("page_volume_space"), report.get("page_volume_space"))
+        if "page_volume_space" in report:
+            self.assertEqual(result["page_volume_ranges"]["recordings"], 1)
+            for endpoint, sample in report["page_volume_space"].items():
+                self.assertEqual(result["page_volume_ranges"][endpoint]["samples"], int(sample is not None))
         self.assertEqual("metadata_application" in entry, version >= 11)
         if version >= 11:
             self.assertEqual(entry["metadata_application"], report["metadata_application"])

@@ -26,6 +26,59 @@ def row(slot, waits=(6, 6), closes=(0, 40)):
                 idle_measurements=values, pressure_totals=dict(run_wait_us=sum(waits), waiting_pages=len(waits)))
 
 
+class VolumeSpace(unittest.TestCase):
+    def test_decimal_bytes_and_missing_samples(self):
+        parse = runpy.run_path(str(TOOL.with_name("analyze-analysis-load.py")))["page_volume_space"]
+        maximum = str(2**64 - 1)
+        sample = dict(caller_available_bytes="0", volume_free_bytes=maximum)
+        capture = dict(schema="kn.page_volume_space.v1", before=sample, after=None)
+        self.assertEqual(parse(capture), dict(before=dict(caller_available_bytes=0, volume_free_bytes=int(maximum)),
+                                              after=None))
+        self.assertEqual(parse(dict(capture, before=None)), dict(before=None, after=None))
+        bad = [None, {}, dict(capture, path="extra"), dict(capture, schema="later"),
+               dict(capture, before=dict(sample, directory="extra")), dict(capture, after=False),
+               dict(capture, after=dict(caller_available_bytes="3", volume_free_bytes="2"))]
+        for key in sample:
+            for value in (0, False, None, "01", " 0", "-1", str(2**64)):
+                bad.append(dict(capture, after=dict(sample, **{key: value})))
+        for value in bad:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse(value)
+
+    def test_optional_samples_cannot_turn_one_recording_into_two(self):
+        data = dict(runs=[dict(name="pages"), dict(name="mixed", jobs=[1])])
+        expected = C["sha"](json.dumps(data, sort_keys=True, separators=(",", ":")).encode())
+        self.assertEqual(C["recording_identity"](data), expected)
+        data["runs"][1]["page_volume_space"] = dict(schema="kn.page_volume_space.v1", before=None, after=None)
+        self.assertEqual(C["recording_identity"](data), expected)
+        self.assertIn("page_volume_space", data["runs"][1])
+        data["runs"][1]["jobs"].append(2)
+        self.assertNotEqual(C["recording_identity"](data), expected)
+
+    def test_space_ranges_keep_both_sides_and_zero_separate(self):
+        rows = [row(i) for i in range(1, 9)]
+        plain = M["aggregate"](rows, LIMITS)
+        self.assertNotIn("page_volume_ranges", plain["pressure_arms"]["baseline"])
+        first = dict(caller_available_bytes=0, volume_free_bytes=10)
+        second = dict(caller_available_bytes=15, volume_free_bytes=20)
+        rows[0]["page_volume_space"] = dict(before=first, after=second)
+        rows[3]["page_volume_space"] = dict(before=second, after=None)
+        rows[4]["page_volume_space"] = dict(before=None, after=None)
+        rows[1]["page_volume_space"] = dict(before=None, after=first)
+        result = M["aggregate"](rows, LIMITS)
+        self.assertEqual(result["verdict"], plain["verdict"])
+        self.assertEqual(result["pressure_pairs"], plain["pressure_pairs"])
+        baseline = result["pressure_arms"]["baseline"]["page_volume_ranges"]
+        self.assertEqual((baseline["recordings"], baseline["both_samples"]), (3, 1))
+        self.assertEqual(baseline["before"], dict(samples=2, caller_available_bytes=dict(minimum=0, maximum=15),
+                                                   volume_free_bytes=dict(minimum=10, maximum=20)))
+        self.assertEqual(baseline["after"]["samples"], 1)
+        candidate = result["pressure_arms"]["candidate"]["page_volume_ranges"]
+        self.assertEqual(candidate["both_samples"], 0)
+        self.assertEqual(candidate["before"], dict(samples=0, caller_available_bytes=None, volume_free_bytes=None))
+        self.assertEqual(candidate["after"]["caller_available_bytes"], dict(minimum=0, maximum=0))
+
+
 class Comparison(unittest.TestCase):
     def test_signed_differences_and_boundaries(self):
         rows = [row(1), row(2, (10,)), row(3, (5, 5)), row(4, ()), row(5), row(6), row(7, ()), row(8, ())]
@@ -481,6 +534,41 @@ class Campaign(unittest.TestCase):
         C["raw_path"](self.root, slot).write_bytes(raw)
         C["publish"](C["outcome_path"](self.root, slot), dict(schema="kn.idle_load_attempt.v1", slot=slot,
                      plan_sha256=self.digest, outcome="recorded", receipt_sha256=C["sha"](raw)))
+
+    def test_rehashed_space_changes_do_not_count_as_new_runs(self):
+        if SAVED is None:
+            self.skipTest("supply a frozen series for the storage replay")
+        source, digest, snapshot = SAVED
+        plan = M["validate_plan"](C["document"](source / C["PLAN"], digest))
+        original = C["read_snapshot"](source, plan, digest, snapshot)
+        self.root.mkdir()
+        plan = dict(plan, attempts=4)
+        self.digest = C["publish"](self.root / C["PLAN"], plan)
+        self.args = ["--plan-sha256", self.digest]
+        # Slots 2 and 3 are always the same arm. Replay the exact same
+        # workload with different space readings, including a real zero.
+        for i, src in enumerate((1, 2, 2, 4), 1):
+            raw = C["raw_path"](source, src).read_bytes()
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), original[src - 1]["receipt_sha256"])
+            data = json.loads(raw)
+            trial = data["runs"][1]
+            trial.pop("page_volume_space", None)
+            if i != 1:
+                sample = dict(caller_available_bytes="0", volume_free_bytes=str(i))
+                trial["page_volume_space"] = dict(schema="kn.page_volume_space.v1", before=sample, after=None)
+                if i == 4:
+                    sample["caller_available_bytes"] = "5"
+            self.attempt(i, C["encoded"](data))
+        report = self.call("evaluate", *self.freeze(), code=2)
+        results = report["idle_load_results"]
+        self.assertEqual([r["outcome"] for r in results], ["observed", "observed", "duplicate", "invalid"])
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["overall"]["pairs"], 1)
+        self.assertEqual([r["slot"] for r in results if "page_volume_space" in r], [2])
+        self.assertEqual(results[1]["page_volume_space"],
+                         dict(before=dict(caller_available_bytes=0, volume_free_bytes=2), after=None))
+        self.assertNotIn("page_volume_ranges", report["pressure_arms"]["baseline"])
+        self.assertEqual(report["pressure_arms"]["candidate"]["page_volume_ranges"]["both_samples"], 0)
 
     def test_saved_recordings_and_rehashed_corruption(self):
         if SAVED is None:

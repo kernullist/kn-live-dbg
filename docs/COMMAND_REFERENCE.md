@@ -2549,6 +2549,13 @@ To count time behind earlier work once across overlapping overdue
 pages, use [`late_queue`](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages).
 The original `page_cost` breakdown counts that time per affected page.
 
+On current main, the `idle-load` pressure modes include
+[page volume readings](BENCHMARK_CORPUS.md#check-space-on-the-page-volume)
+in the mixed trial. The single-run, paired, repeat and backlog
+readers preserve the available readings for each observed run.
+The [two comparisons](VALIDATION.md#page-volume-observations-on-2026-12-20)
+show the conditions at the start and end of each workload.
+
 On current main, [`late_page_work`](BENCHMARK_CORPUS.md#trace-earlier-flushes)
 counts distinct late pages by phase and lists earlier flushes in
 each observed slot. Compare `full_late_wait` with `overdue_wait` to

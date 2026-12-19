@@ -2980,6 +2980,13 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(item["selected_page"]["writer_page"], 1024)
                 timing = item["image_timing"]
                 trial = json.loads(C["raw_path"](root, item["slot"]).read_bytes())["runs"][1]
+                self.assertEqual("page_volume_space" in item, "page_volume_space" in trial)
+                if "page_volume_space" in trial:
+                    self.assertIn("page_volume_ranges", result["page_backlog_arms"][item["side"]])
+                    for endpoint in ("before", "after"):
+                        raw = trial["page_volume_space"][endpoint]
+                        self.assertEqual(item["page_volume_space"][endpoint],
+                                         {k: int(v) for k, v in raw.items()} if raw is not None else None)
                 switches = trial.get("consumer_dispatch_profile")
                 self.assertEqual(item["dispatch_totals"] is not None, switches is not None)
                 window = item["shutdown_dispatch"]

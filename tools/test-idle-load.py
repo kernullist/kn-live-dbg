@@ -1591,6 +1591,24 @@ def native(oracle, path):
                          capture_output=True, check=True, timeout=120)
     oracle.check(json.loads(cli.stdout) == dict(report, receipt_sha256=hashlib.sha256(raw).hexdigest()) and
                  report["schema"] == data["schema"].replace("_test.", "_analysis."), "exact replay through the file reader")
+    oracle.check(("page_volume_space" in report) == ("page_volume_space" in t), "retain optional storage context")
+    if "page_volume_space" in t:
+        capture = t["page_volume_space"]
+        for key in ("before", "after"):
+            expected = {k: int(v) for k, v in capture[key].items()} if capture[key] is not None else None
+            oracle.check(report["page_volume_space"][key] == expected, "exact free space reading")
+        del t["page_volume_space"]
+        legacy = M["analyze"](data)
+        oracle.check(legacy == {k: v for k, v in report.items() if k != "page_volume_space"},
+                     "optional space observations cannot change the workload")
+        data["runs"][0]["page_volume_space"] = capture
+        reject(oracle, lambda: M["analyze"](data), "space on the wrong trial")
+        del data["runs"][0]["page_volume_space"]
+        t["page_volume_space"] = capture
+    elif data["mode"] not in PRESSURE_MODES:
+        t["page_volume_space"] = dict(schema="kn.page_volume_space.v1", before=None, after=None)
+        reject(oracle, lambda: M["analyze"](data), "space on the wrong workload")
+        del t["page_volume_space"]
     ledger, waits, turns = t["idle_report"], t["idle_windows"], t["analysis_turns"]
     timing = report["idle_timing"]
     held = data["mode"] == "pressure-held-state"

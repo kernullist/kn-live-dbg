@@ -8585,6 +8585,30 @@ page in each run may need to create a directory. Report it separately
 from the remaining 1,023 even if both take the same time. Retain zero
 durations in both groups.
 
+#### Space on the page volume
+
+On current main, the owned v11 pressure fixture queries the mixed
+trial's page directory immediately after creating it. The second
+query follows the worker joins, final drain, observer shutdown and
+accounting checks. The page files still exist. Both queries fall
+outside the measured worker interval. The destination can be on a
+different volume from the saved campaign.
+
+[GetDiskFreeSpaceExW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw)
+supplies the bytes available to the caller and the total free bytes
+on that volume. Quotas can make those numbers differ. The private
+`kn.page_volume_space.v1` object records both as unsigned decimal
+strings at each endpoint. A failed query leaves that endpoint null.
+No directory name, volume identifier or device serial is recorded.
+
+[Replay](BENCHMARK_CORPUS.md#check-space-on-the-page-volume) validates
+the object only in a mixed v11 pressure trial. The receipt digest
+covers the original bytes including the measurements. The duplicate
+check excludes this optional object within and across series so a
+change in available bytes alone cannot create a second workload
+observation. This context leaves all six limits, pairing and file
+durability unchanged.
+
 #### Earlier flushes and late pages
 
 For each page whose close is strictly later than read start plus

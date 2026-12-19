@@ -238,14 +238,40 @@ def measurements(load, trial, report):
     return values, waves
 
 
+def recording_identity(data):
+    # The receipt digest still covers every byte. Changing only the optional
+    # storage context cannot make a second observation of the same workload.
+    runs = data["runs"]
+    if "page_volume_space" in runs[1]:
+        mixed = {k: v for k, v in runs[1].items() if k != "page_volume_space"}
+        data = dict(data, runs=[runs[0], mixed, *runs[2:]])
+    return sha(json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii"))
+
+
+def page_volume_ranges(observed):
+    readings = [r["page_volume_space"] for r in observed if "page_volume_space" in r]
+    if not readings:
+        return {}
+    ranges = dict(recordings=len(readings),
+                  both_samples=sum(r["before"] is not None and r["after"] is not None for r in readings))
+    for endpoint in ("before", "after"):
+        samples = [r[endpoint] for r in readings if r[endpoint] is not None]
+        result = dict(samples=len(samples))
+        for key in ("caller_available_bytes", "volume_free_bytes"):
+            values = [s[key] for s in samples]
+            result[key] = dict(minimum=min(values), maximum=max(values)) if values else None
+        ranges[endpoint] = result
+    return dict(page_volume_ranges=ranges)
+
+
 def replay(load, raw, plan):
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=load["GAP"]["LOAD"]["unique_object"])
     check(data["schema"] == plan["receipt_schema"] and data["mode"] == "pressure", "wrong recording")
     report = load["analyze"](data)
     values, waves = measurements(load, data["runs"][1], report)
-    # Reformatting the same JSON cannot make it a second observation.
-    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
     detail = {}
+    if "page_volume_space" in report:
+        detail["page_volume_space"] = report["page_volume_space"]
     if "shutdown_timing" in report:
         detail["shutdown_timing"] = report["shutdown_timing"]
     version = ANALYSIS_VERSIONS[report["schema"]]
@@ -259,7 +285,7 @@ def replay(load, raw, plan):
         detail["queue_refill"] = report["idle_timing"]["queue_refill"]
     if version >= 7:
         detail["backlog_retry"] = report["idle_timing"]["backlog_retry"]
-    return sha(canonical), values, waves, detail
+    return recording_identity(data), values, waves, detail
 
 
 def summary(values, limit=None):
@@ -302,7 +328,8 @@ def aggregate(results, limits):
     verdict = "exceeded" if exceeded else "within_limits" if complete else "inconclusive"
     return dict(planned=len(results), observed=len(results) - len(missing), unobserved_slots=missing,
                 exceeded_slots=sorted(exceeded), complete=complete, verdict=verdict,
-                idle_load_metrics=totals, idle_content_groups=groups, idle_load_results=results)
+                idle_load_metrics=totals, idle_content_groups=groups, idle_load_results=results,
+                **page_volume_ranges([r for r in results if "idle_measurements" in r]))
 
 
 def evaluate(directory, plan, rows):

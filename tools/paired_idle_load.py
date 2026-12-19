@@ -194,8 +194,8 @@ def replay(load, raw, plan, side):
     check([row["wait_to_resume_us"] for row in episodes] == waits and
           sum(parts[k] for k in ("first_pop_us", "pop_to_space_us", "between_reliefs_us",
                                  "last_relief_to_resume_us")) == sum(waits), "writer time not conserved")
-    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
-    return sha(canonical), values, parts, report.get("consumer_cycle_observations")
+    detail = {key: report[key] for key in ("consumer_cycle_observations", "page_volume_space") if key in report}
+    return C["recording_identity"](data), values, parts, detail
 
 
 def compare(rows):
@@ -240,6 +240,7 @@ def aggregate(rows, limits):
         arms[side] = dict(planned=len(members), observed=len(valid), complete=complete,
                           unobserved_slots=[r["slot"] for r in members if r["outcome"] != "observed"],
                           exceeded_slots=exceeded, idle_load_metrics=metrics,
+                          **C["page_volume_ranges"](valid),
                           verdict="exceeded" if exceeded else "within_limits" if complete else "inconclusive")
     comparisons = compare(rows)
     complete = all(a["complete"] for a in arms.values())
@@ -269,7 +270,7 @@ def evaluate(root, plan, attempts):
             row["outcome"] = "digest_mismatch"
             continue
         try:
-            identity, values, totals, cycles = replay(load, raw, plan, row["side"])
+            identity, values, totals, detail = replay(load, raw, plan, row["side"])
         except (AssertionError, IndexError, KeyError, TypeError, ValueError, AttributeError, ArithmeticError,
                 RecursionError, StopIteration):
             row["outcome"] = "invalid"
@@ -278,8 +279,7 @@ def evaluate(root, plan, attempts):
             row["outcome"] = "duplicate"
             continue
         seen.add(identity)
-        if cycles is not None:
-            row["consumer_cycle_observations"] = cycles
+        row.update(detail)
         totals.update(run_wait_us=values["run_wait_us"][0], shutdown_pops=values["shutdown_pops"][0],
                       read_to_close_p99_us=C["summary"](values["read_to_close_us"])["p99"],
                       max_poll_gap_us=max(values["poll_gap_us"]), max_page_to_read_us=max(values["page_to_read_us"]))

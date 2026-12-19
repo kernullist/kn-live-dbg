@@ -2072,6 +2072,25 @@ def consumer_cycles(oracle, trial, dispatch, *, require_dispatch=False):
     return result
 
 
+def page_volume_space(record):
+    if (not isinstance(record, dict) or set(record) != {"schema", "before", "after"} or
+            record["schema"] != "kn.page_volume_space.v1"):
+        raise ValueError("invalid page volume recording")
+    result = {}
+    for endpoint in ("before", "after"):
+        raw = record[endpoint]
+        if raw is None:
+            result[endpoint] = None
+            continue
+        if not isinstance(raw, dict) or set(raw) != {"caller_available_bytes", "volume_free_bytes"}:
+            raise ValueError("invalid page volume sample")
+        available, free = u(raw["caller_available_bytes"]), u(raw["volume_free_bytes"])
+        if available > free:
+            raise ValueError("caller allowance exceeds free space")
+        result[endpoint] = dict(caller_available_bytes=available, volume_free_bytes=free)
+    return result
+
+
 def analyze(data, *, require_dispatch=False):
     oracle = SCHED["Oracle"]()
     held = data["mode"] == "pressure-held-state"
@@ -2104,6 +2123,8 @@ def analyze(data, *, require_dispatch=False):
         require_dispatch = True
     for run in data["runs"]:
         extra = {"analysis_report", "analysis_turns", "peer_ingested", "peer_dropped"}
+        if "page_volume_space" in run and not (application and mode == "pressure" and run["name"] == "mixed"):
+            raise ValueError("page volume sample outside a mixed v11 pressure trial")
         keys = {"preparation_waves", "metadata_preparation", "content_preparation"}
         windows = {"idle_report", "idle_windows"}
         if require_dispatch and (not states or ("consumer_dispatch_profile" in run) != (run["name"] == "mixed")):
@@ -2229,6 +2250,8 @@ def analyze(data, *, require_dispatch=False):
         extra["shutdown_timing"] = shutdown_timing(oracle, trial, result["shutdown_pops"], tracked and mode == "pressure")
     if application and mode == "pressure":
         extra["shutdown_origin"] = shutdown_origin(oracle, trial, result["shutdown_pops"])
+        if "page_volume_space" in trial:
+            extra["page_volume_space"] = page_volume_space(trial["page_volume_space"])
     if cycles:
         extra["consumer_cycle_observations"] = consumer_cycles(
             oracle, trial, extra["last_record_dispatch"], require_dispatch=require_dispatch)

@@ -2787,8 +2787,9 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                 continue
             slot = result["slot"]
             item = dict(slot=slot, pair=result["pair"], side=side, outcome=result["outcome"])
-            if "consumer_cycle_observations" in result:
-                item["consumer_cycle_observations"] = result["consumer_cycle_observations"]
+            for key in ("consumer_cycle_observations", "page_volume_space"):
+                if key in result:
+                    item[key] = result[key]
             slots.append(item)
             if result["outcome"] != "observed":
                 continue
@@ -2891,6 +2892,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             service.append(work)
             overlaps.append(pressure)
         summary = groups(all_rows, limit)
+        if "page_volume_ranges" in arm:
+            summary["page_volume_ranges"] = arm["page_volume_ranges"]
         expected = arm["idle_load_metrics"]["read_to_close_us"]
         check(all(expected[k] == v for k, v in summary["all_pages"]["read_to_close_us"].items()),
               "read-to-close population differs from the registered series")

@@ -1932,6 +1932,7 @@ EVENT_XML_ROOT = re.compile(r"""(?m)(?:^[ \t]*|\?>\s*|-->\s*)<(?:[\w.-]+:)?Event
 RETAINED_MARKERS += tuple(f'"{field}"' for field in EVENT_PARTITION_FIELDS) + ("hunt-journal ", "hunt-native-publication ")
 HUNT_JOURNAL_NOTICE = re.compile(r"\b(?:hunt-journal [0-9]{1,2} (?:registered|admitted|started|completed) [0-8]|hunt-native-publication [0-9a-f]{64}) [0-9a-f]{64}\b")
 WRITER_QUEUE_FIELDS = (
+    "page_volume_space", "page_volume_ranges", "caller_available_bytes", "volume_free_bytes",
     "late_page_work", "full_late_wait", "overdue_wait", "phase_page_counts", "phase_page_wait_us",
     "prior_flushes", "prior_flush_count", "flush_union_us", "longest_prior_flushes",
     "largest_prior_waits", "selected_prior_flushes", "flush_overlap_us",
@@ -2794,7 +2795,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                     "kn.page_backlog.v1",
                     *PAIRED_IDLE_PLAN_SCHEMAS, "kn.consumer_states.v2",
                     "kn.paired_idle_evaluation.v1", "kn.consumer_states.v1",
-                    "kn.consumer_dispatch.v1",
+                    "kn.consumer_dispatch.v1", "kn.page_volume_space.v1",
                     "kn.writer_intervals.v1",
                     "kn.wait_handoff.v1", "kn.last_record_dispatch.v1", "kn.consumer_cycles.v1", "kn.diagnostic_admissions.v1",
                     "kn.idle_load_test.v11", "kn.idle_load_analysis.v11", "kn.idle_load_plan.v8", "kn.idle_load_evaluation.v8",

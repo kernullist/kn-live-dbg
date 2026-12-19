@@ -45,8 +45,7 @@ def read_trial(root, row, receipt, seen, limit):
     raw = C["read_bytes"](C["raw_path"](root, row["slot"]), C["MAX_BYTES"])
     check(C["sha"](raw) == receipt, "receipt changed after replay")
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=B["LOAD"]["unique_object"])
-    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
-    identity = C["sha"](canonical)
+    identity = C["recording_identity"](data)
     check(identity not in seen, "recording reused across comparisons")
     seen.add(identity)
     trial = data["runs"][1]
@@ -132,6 +131,8 @@ def read_series(root, plan, attempts, seen):
         if row["outcome"] == "observed":
             slot.update({key: row["pressure_totals"][key] for key in METRICS})
             slot.update(read_trial(root, row, attempt["receipt_sha256"], seen, plan["idle_load_limits"]["read_to_close_us"]))
+            if "page_volume_space" in row:
+                slot["page_volume_space"] = row["page_volume_space"]
             slot["exceeded"] = row["exceeded"]
         slots.append(slot)
     pairs, blocks = compare_slots(slots)

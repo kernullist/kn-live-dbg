@@ -4058,6 +4058,19 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             const auto directory = root / name;
             std::filesystem::create_directories(directory);
             run.Options.LogDirectory = directory.wstring();
+            // Sample the actual page destination outside the worker interval.
+            // Neither the path nor a device identifier belongs in the recording.
+            const auto pageSpace = [&]() -> std::wstring
+            {
+                ULARGE_INTEGER available{}, freeBytes{};
+                if (!GetDiskFreeSpaceExW((directory.wstring() + L"\\").c_str(), &available, nullptr, &freeBytes))
+                {
+                    return L"null";
+                }
+                return L"{\"caller_available_bytes\":" + number(available.QuadPart) +
+                    L",\"volume_free_bytes\":" + number(freeBytes.QuadPart) + L"}";
+            };
+            const auto beforeSpace = mixed && pressure ? pageSpace() : std::wstring{};
             const auto cid = std::to_wstring(run.EvidenceCollectionEpoch.load());
             KmonDiagnosticTrace drainTrace;
             DiagnosticCallerTrace caller(drainTrace);
@@ -4565,6 +4578,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 run.PipelineEvents.Size() == 0 && run.ImageSweepManifestPending.load() == 0 &&
                 run.ImageRetention.ReferenceHeld() == 0 && run.CapturedKeys.empty() &&
                 run.CapturedBytes == count * (live ? 4096 : 2), "post-join-accounting");
+            const auto afterSpace = mixed && pressure ? pageSpace() : std::wstring{};
             std::wstring studyJson;
             if (study)
             {
@@ -4590,6 +4604,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     if (early) { studyJson += L",\"diagnostic_fill_depth\":" + number(run.DiagnosticFillDepth); }
                     if (midpoint) { studyJson += L",\"fill_not_before_ms\":\"100\""; }
                     if (held) { studyJson += L",\"diagnostic_not_before_ms\":\"100\""; }
+                    if (pressure)
+                    {
+                        studyJson += L",\"page_volume_space\":{\"schema\":\"kn.page_volume_space.v1\",\"before\":" +
+                            beforeSpace + L",\"after\":" + afterSpace + L"}";
+                    }
                     studyJson += L",\"wait_handoff_schema\":\"kn.wait_handoff.v1\",\"idle_windows\":[" + windows + L"]";
                 }
             }

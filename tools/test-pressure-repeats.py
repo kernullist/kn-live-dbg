@@ -249,6 +249,11 @@ class FrozenInputs(unittest.TestCase):
         original = data[1][0]
         data[1][0] = b" " + data[0][0]
         cli(copies(), 1)
+        changed = json.loads(data[0][0])
+        changed["runs"][1]["page_volume_space"] = dict(
+            schema="kn.page_volume_space.v1", before=None, after=dict(caller_available_bytes="0", volume_free_bytes="1"))
+        data[1][0] = C["encoded"](changed)
+        cli(copies(), 1)
         data[1][0] = original
         data[0][3] = data[0][0]
         cli(copies(), 1)
