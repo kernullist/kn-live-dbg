@@ -5,6 +5,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include "ObservationPublicationClock.h"
 
 // Owned pressure self-test only. Construct on the consumer and join
 // the observer before that thread can exit or its ID can be reused.
@@ -17,6 +18,12 @@ public:
         ULONG State = 0;
     };
 
+    struct Timing
+    {
+        uint64_t Request = 0, Response = 0, Clear = 0, Cleared = 0;
+        bool Attempted = false;
+    };
+
     KmonOwnedThreadState() noexcept
     {
         if (const auto module = GetModuleHandleW(L"ntdll.dll"))
@@ -27,20 +34,32 @@ public:
         }
     }
 
-    Result Sample() noexcept
+    Result Sample(Timing& timing) noexcept
     {
+        timing = {};
         if (!Query) { return {ERROR_PROC_NOT_FOUND}; }
         if (!Buffer) { return {ERROR_NOT_ENOUGH_MEMORY}; }
         ULONG used = 0;
+        timing.Attempted = true;
+        timing.Request = ObservationPublicationNowUs();
         const auto status = Query(SystemProcessInformation, Buffer.get(), Capacity, &used);
+        timing.Response = ObservationPublicationNowUs();
         const bool fits = used && used <= Capacity;
         const auto result = status < 0 ?
             (used > Capacity ? Result{ERROR_INSUFFICIENT_BUFFER} : Result{ERROR_GEN_FAILURE}) :
             fits ? Decode(Buffer.get(), used) : Result{ERROR_INVALID_DATA};
         // SystemProcessInformation is a system-wide transient buffer.
-        // Only the numeric state of our still-live consumer may escape.
+        // Retain only the owned state, status and monotonic timing.
+        timing.Clear = ObservationPublicationNowUs();
         SecureZeroMemory(Buffer.get(), status >= 0 && fits ? used : Capacity);
+        timing.Cleared = ObservationPublicationNowUs();
         return result;
+    }
+
+    Result Sample() noexcept
+    {
+        Timing ignored;
+        return Sample(ignored);
     }
 
 private:

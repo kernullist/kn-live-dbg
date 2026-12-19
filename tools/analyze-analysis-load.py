@@ -1853,16 +1853,21 @@ def state_counts(values):
     return counts
 
 
+TIMED_STATES = "kn.consumer_states.v2"
+
+
 def state_readings(oracle, profile, cycles, close):
     """Each snapshot follows one cycle query. The observer then waits 5 ms."""
     check = oracle.check
     check(isinstance(profile, dict) and set(profile) == {"schema", "state_readings"} and
-          profile["schema"] == "kn.consumer_states.v1" and isinstance(profile["state_readings"], list) and
+          profile["schema"] in ("kn.consumer_states.v1", TIMED_STATES) and isinstance(profile["state_readings"], list) and
           len(profile["state_readings"]) == len(cycles), "one state attempt per cycle attempt")
+    fields = {"start_us", "end_us", "win32_status", "scheduler_state"}
+    if profile["schema"] == TIMED_STATES:
+        fields.update(("state_call", "sampler_wait"))
     rows = []
     for i, row in enumerate(profile["state_readings"]):
-        check(isinstance(row, dict) and set(row) == {"start_us", "end_us", "win32_status", "scheduler_state"},
-              "state reading fields")
+        check(isinstance(row, dict) and set(row) == fields, "state reading fields")
         start, end, code = (u(row[k]) for k in ("start_us", "end_us", "win32_status"))
         right = cycles[i + 1][0] - 5000 if i + 1 < len(cycles) else close
         check(cycles[i][1] <= start <= end <= right, "state query outside observation interval")
@@ -1941,6 +1946,62 @@ def dispatch_readings(trial, cycles, states, check):
     return readings
 
 
+OBSERVER_PARTS = ("no_state_call", "to_state_call", "system_query", "response_handling", "buffer_clear",
+                  "from_state_call", "to_sampler_wait", "sampler_period", "past_sampler_period",
+                  "to_next_attempt", "stop_wait", "observer_close")
+
+
+def observer_timing(trial, cycles, states, dispatch, check):
+    """Split the state bracket and each gap after the final query of an attempt."""
+    profile = trial.get("consumer_state_profile")
+    if not profile or profile["schema"] != TIMED_STATES:
+        return None
+    check(dispatch is not None, "timed states need a dispatch profile, even when disabled")
+    close = u(trial["consumer_cycle_profile"]["end_us"])
+    drained = u(trial["shutdown_queue"]["after_drain"]["at_us"])
+    timings = []
+    for i, row in enumerate(profile["state_readings"]):
+        a, b, _ = states[i]
+        call, wait = row["state_call"], row["sampler_wait"]
+        check((call is None) == (u(row["win32_status"]) in (8, 127)), "state call availability")
+        if call is None:
+            parts = [("no_state_call", a, b)]
+        else:
+            fields = ("request_us", "response_us", "clear_us", "cleared_us")
+            check(isinstance(call, dict) and set(call) == set(fields), "state call fields")
+            start, end, clear, cleared = (u(call[k]) for k in fields)
+            check(a <= start <= end <= clear <= cleared <= b, "state call clocks outside state query")
+            parts = [("to_state_call", a, start), ("system_query", start, end),
+                     ("response_handling", end, clear), ("buffer_clear", clear, cleared),
+                     ("from_state_call", cleared, b)]
+
+        # The observer holds its mutex outside wait_for. A timeout always leads
+        # to another attempt. Only the capacity limit skips the final wait.
+        tail = dispatch[i][1] if dispatch else b
+        last = i + 1 == len(cycles)
+        right = close if last else cycles[i + 1][0]
+        check((wait is None) == (i + 1 == 8192), "only capacity ends sampling without waiting")
+        if wait is None:
+            parts.append(("observer_close", tail, close))
+        else:
+            check(isinstance(wait, dict) and set(wait) == {"start_us", "return_us", "stopped"} and
+                  wait["stopped"] is last, "sampler stop must end the observations")
+            begin, resumed = u(wait["start_us"]), u(wait["return_us"])
+            check(tail <= begin <= resumed <= right, "sampler wait outside the observation gap")
+            parts.append(("to_sampler_wait", tail, begin))
+            if last:
+                check(drained <= resumed, "observer stopped before the final drain")
+                parts.extend((("stop_wait", begin, resumed), ("observer_close", resumed, close)))
+            else:
+                due = begin + 5000
+                check(due <= resumed, "sampler returned before the requested period")
+                parts.extend((("sampler_period", begin, due), ("past_sampler_period", due, resumed),
+                              ("to_next_attempt", resumed, right)))
+        check(sum(y - x for _, x, y in parts) == b - a + right - tail, "incomplete observer timing")
+        timings.append(parts)
+    return timings
+
+
 def consumer_cycles(oracle, trial, dispatch, *, require_dispatch=False):
     profile = trial["consumer_cycle_profile"]
     start = next(u(op["begin_us"]) for op in trial["consumer_activities"] if op["task"] == "writer_start")
@@ -1951,9 +2012,11 @@ def consumer_cycles(oracle, trial, dispatch, *, require_dispatch=False):
     if "consumer_state_profile" in trial:
         states = state_readings(oracle, trial["consumer_state_profile"], rows, u(profile["end_us"]))
         state_starts = [r[0] for r in states]
-    if require_dispatch:
-        oracle.check(dispatch_readings(trial, rows, states, oracle.check) is not None,
-                     "sampled comparison requires the dispatch profile, including disabled status")
+    timings = None
+    if require_dispatch or trial.get("consumer_state_profile", {}).get("schema") == TIMED_STATES:
+        switches = dispatch_readings(trial, rows, states, oracle.check)
+        oracle.check(switches is not None, "sampled comparison requires the dispatch profile, including disabled status")
+        timings = observer_timing(trial, rows, states, switches, oracle.check)
     pages = (j for j in trial["jobs"] if j["schema"] == "kn.page_io.v1")
     writers = [(i, u(j["reporting"]["first_wait_us"]), u(j["reporting"]["consumer_wait"]["resumed_us"]))
                for i, j in enumerate(pages, 1) if j["reporting"]["consumer_wait"]]
@@ -1995,6 +2058,12 @@ def consumer_cycles(oracle, trial, dispatch, *, require_dispatch=False):
             state_counts=state_counts(r[2] for r in states), query_us=dist(b - a for a, b, _ in states),
             late_state_counts=state_counts(r["scheduler_state"] for group in groups for r in group),
             late_wakes_with_state=observed, late_wakes_without_state=len(waits) - observed)
+        if timings is not None:
+            durations = {k: [] for k in OBSERVER_PARTS}
+            for attempt in timings:
+                for key, a, b in attempt:
+                    durations[key].append(b - a)
+            result["state_queries"]["observer_timing_us"] = {k: dist(v) for k, v in durations.items()}
     return result
 
 
@@ -2024,6 +2093,9 @@ def analyze(data, *, require_dispatch=False):
     oracle.check(valid and
                  set(data) == {"schema", "mode", "driver_loaded", "clock_domain", "passed", "runs"} and
                  isinstance(data["runs"], list), "private rotation workload")
+    if states and any(isinstance(r.get("consumer_state_profile"), dict) and
+                      r["consumer_state_profile"].get("schema") == TIMED_STATES for r in data["runs"]):
+        require_dispatch = True
     for run in data["runs"]:
         extra = {"analysis_report", "analysis_turns", "peer_ingested", "peer_dropped"}
         keys = {"preparation_waves", "metadata_preparation", "content_preparation"}

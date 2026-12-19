@@ -1318,6 +1318,18 @@ def observer_phases(cycles, starts, states, dispatch, low, high):
     return parts
 
 
+def observer_detail(timings, starts, phases, low, high):
+    """Refine three existing phase totals without adding them twice."""
+    detail = dict.fromkeys(ANALYSIS["OBSERVER_PARTS"], 0)
+    first = max(0, bisect_right(starts, low) - 1)
+    for i in range(first, bisect_left(starts, high, lo=first)):
+        for name, a, b in timings[i]:
+            detail[name] += max(0, min(high, b) - max(low, a))
+    check(sum(detail.values()) == sum(phases.get(k, 0) for k in ("state_query", "between_attempts", "after_last")),
+          "observer timing differs from the query and gap totals")
+    return detail
+
+
 def interval_progress(trial, waits, writer_start):
     """Join producer and optional sampler work strictly inside consumer gaps."""
     stamps = list(map(u, trial["diagnostic_admissions"]["inserted_us"]))
@@ -1339,6 +1351,7 @@ def interval_progress(trial, waits, writer_start):
                                                 samples, u(trial["consumer_cycle_profile"]["end_us"]))
             state_starts = [a for a, _, _ in states]
     dispatch = dispatch_readings(trial, samples, states)
+    timing = ANALYSIS["observer_timing"](trial, samples, states, dispatch, check)
 
     def insertions(low, high):
         first = bisect_right(stamps, low)
@@ -1382,6 +1395,9 @@ def interval_progress(trial, waits, writer_start):
             if dispatch is not None:
                 join_dispatch(observations, dispatch, low, high)
             observations["observer_phases_us"] = observer_phases(samples, starts, states, dispatch, low, high)
+            if timing is not None:
+                observations["observer_detail_us"] = observer_detail(
+                    timing, starts, observations["observer_phases_us"], low, high)
             result["state_observations"] = observations
         return result
     return measure
@@ -2243,7 +2259,9 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                 item["fill_observations"] = fill_observations(
                     trial, lambda low, high: measure(low, high, include_states=True))
             if measure and "pop_handoff_schema" in trial:
-                bounds = unlock_bounds(trial, measure)
+                # An intervening admission proves release. Restrict state and
+                # counter evidence to the interval after that admission.
+                bounds = unlock_bounds(trial, lambda low, high: measure(low, high, include_states=True))
                 check(bounds["through_unlock_us"] ==
                       item["pop_handoff_metrics"]["entry_parts"]["through_unlock"]["sum_us"],
                       "unlock bounds must cover the same population")
@@ -2316,7 +2334,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         arms[side] = summary
     slots.sort(key=lambda s: s["slot"])
     timing = {key: report[key] for key in ("diagnostic_fill_depth", "fill_not_before_ms",
-                                          "consumer_sampling_ms", "consumer_state_sampling_ms")
+                                          "consumer_sampling_ms", "consumer_state_sampling_ms",
+                                          "observer_timing_required")
               if key in report}
     return dict(**timing, schema="kn.page_backlog.v1", plan_sha256=plan_sha, snapshot_sha256=snapshot_sha,
                 reader_sha256=C["sha"](Path(__file__).read_bytes()), pressure_builds=plan["pressure_builds"],

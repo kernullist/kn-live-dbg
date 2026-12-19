@@ -3177,6 +3177,9 @@ class ConsumerCycleProbe
     {
         uint64_t Start = 0, End = 0;
         KmonOwnedThreadState::Result Value{};
+        KmonOwnedThreadState::Timing Call;
+        uint64_t WaitBegin = 0, WaitReturn = 0;
+        bool Waited = false, Stopped = false;
     };
     std::optional<KmonOwnedThreadState> StateProbe;
     std::vector<StateReading> States;
@@ -3200,13 +3203,24 @@ class ConsumerCycleProbe
             {
                 auto& state = States.emplace_back();
                 state.Start = ObservationPublicationNowUs();
-                state.Value = StateProbe->Sample();
+                state.Value = StateProbe->Sample(state.Call);
                 state.End = ObservationPublicationNowUs();
                 if (Dispatch->Active()) { Switches.push_back(Dispatch->Read()); }
             }
             if (Samples.size() < Capacity)
             {
-                Stop.wait_for(lock, std::chrono::milliseconds(PeriodMs), [&] { return Done; });
+                auto* state = StateProbe ? &States.back() : nullptr;
+                if (state)
+                {
+                    state->Waited = true;
+                    state->WaitBegin = ObservationPublicationNowUs();
+                }
+                const bool stopped = Stop.wait_for(lock, std::chrono::milliseconds(PeriodMs), [&] { return Done; });
+                if (state)
+                {
+                    state->WaitReturn = ObservationPublicationNowUs();
+                    state->Stopped = stopped;
+                }
             }
         }
     }
@@ -3275,11 +3289,20 @@ public:
         for (const auto& item : States)
         {
             if (!rows.empty()) { rows += L","; }
+            const auto& call = item.Call;
             rows += L"{\"start_us\":" + n(item.Start) + L",\"end_us\":" + n(item.End) +
                 L",\"win32_status\":" + n(item.Value.Status) + L",\"scheduler_state\":" +
-                (item.Value.Status ? L"null" : n(item.Value.State)) + L"}";
+                (item.Value.Status ? L"null" : n(item.Value.State)) + L",\"state_call\":";
+            rows += call.Attempted ?
+                L"{\"request_us\":" + n(call.Request) + L",\"response_us\":" + n(call.Response) +
+                L",\"clear_us\":" + n(call.Clear) + L",\"cleared_us\":" + n(call.Cleared) + L"}" : L"null";
+            rows += L",\"sampler_wait\":";
+            rows += item.Waited ?
+                L"{\"start_us\":" + n(item.WaitBegin) + L",\"return_us\":" + n(item.WaitReturn) +
+                L",\"stopped\":" + (item.Stopped ? L"true" : L"false") + L"}" : L"null";
+            rows += L"}";
         }
-        return L"{\"schema\":\"kn.consumer_states.v1\",\"state_readings\":[" + rows + L"]}";
+        return L"{\"schema\":\"kn.consumer_states.v2\",\"state_readings\":[" + rows + L"]}";
     }
 
     std::wstring Json() const

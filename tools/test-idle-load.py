@@ -160,6 +160,32 @@ def state_controls(oracle, trial):
     oracle.check(analyze()["state_queries"]["late_wakes_without_state"] == 2, "missing cycle handle")
 
 
+def native_observer_timing(oracle, trial, summary):
+    profile = trial["consumer_state_profile"]
+    timed = profile["schema"] == "kn.consumer_states.v2"
+    oracle.check(("observer_timing_us" in summary) == timed, "only clocked state profiles report timings")
+    if not timed:
+        return
+    rows = profile["state_readings"]
+    calls = [r["state_call"] for r in rows if r["state_call"]]
+    waits = [r["sampler_wait"] for r in rows if r["sampler_wait"]]
+    stopped = int(0 < len(rows) < 8192)
+    oracle.check(len(waits) == min(len(rows), 8191) and sum(w["stopped"] for w in waits) == stopped,
+                 "capacity skips one wait and a stop returns on the last attempt")
+    metrics = summary["observer_timing_us"]
+    for name, start, end in [("system_query", "request_us", "response_us"),
+                             ("response_handling", "response_us", "clear_us"),
+                             ("buffer_clear", "clear_us", "cleared_us")]:
+        durations = [int(c[end]) - int(c[start]) for c in calls]
+        oracle.check(metrics[name]["samples"] == len(calls) and metrics[name]["sum_us"] == sum(durations) and
+                     metrics[name]["max_us"] == max(durations, default=None), "native state call durations")
+    elapsed = [int(w["return_us"]) - int(w["start_us"]) for w in waits if not w["stopped"]]
+    oracle.check(len(elapsed) == max(0, len(rows) - 1) and all(t >= 5000 for t in elapsed) and
+                 metrics["sampler_period"]["sum_us"] == 5000 * len(elapsed) and
+                 metrics["past_sampler_period"]["sum_us"] == sum(t - 5000 for t in elapsed) and
+                 metrics["stop_wait"]["samples"] == stopped, "native predicate waits and time past period")
+
+
 def native_cycles(oracle, data, report):
     t = data["runs"][1]
     states = data["mode"] in ("pressure-state", "pressure-early-state")
@@ -172,6 +198,7 @@ def native_cycles(oracle, data, report):
     oracle.check(("state_queries" in stats) == states, "state summary belongs only to the state workload")
     if states:
         readings = t["consumer_state_profile"]["state_readings"]
+        native_observer_timing(oracle, t, stats["state_queries"])
         oracle.check(len(readings) == len(samples) == sum(stats["state_queries"]["state_counts"].values()),
                      "every cycle query has one state attempt")
         covered = 0

@@ -7805,7 +7805,7 @@ On current main the owned `pressure-state` workload keeps the
 query followed by a [dispatch counter read](#context-switches-during-a-queue-wait).
 The observer waits 5 ms after the last query. The interval between
 samples includes query and scheduling time. The mixed run alone
-carries the private `kn.consumer_states.v1` profile. The live monitor
+carries the private `kn.consumer_states.v2` profile. The live monitor
 has no such observer.
 
 The [probe](../user/KmonOwnedThreadState.h) takes its identity from the
@@ -7817,7 +7817,7 @@ The probe checks record extents, thread counts and the process and
 thread identifiers of the selected entry. It clears the returned bytes
 before finishing the query and the full buffer on a failed call or
 invalid return length. It never retries with a larger buffer. It saves
-only the numeric state or an error and the two collector timestamps.
+only the numeric state or error and the [observation times](#time-inside-a-state-observation).
 The consumer joins the observer before it can exit.
 
 Replay checks the sequence against the cycle readings and final close.
@@ -8397,6 +8397,43 @@ interval is unobserved. An older or disabled dispatch profile adds
 no dispatch fields. Each bracket is clipped to the measured piece,
 including failed queries. A straddling query can account for time
 without supplying an interior state or a counter delta.
+
+#### Time inside a state observation
+
+The mixed `pressure-state` and `pressure-early-state` trials write
+`kn.consumer_states.v2`. The [sampled comparison with timing](BENCHMARK_CORPUS.md#measure-state-queries-and-sampling-waits)
+requires this profile in both arms. Every state observation still
+uses the original outer brackets for inclusion in an interval.
+
+- Within those brackets, `state_call` records four times. The first
+  two surround the system query. The next two surround clearing
+  the temporary buffer. Response handling between the query and
+  clearing includes validation and any decoding. Time before the
+  call and after clearing is separate. A missing provider or buffer
+  gives a null call. A failed system query still has four clocks.
+- After any dispatch counter read, `sampler_wait` records entry and
+  return with the observer mutex held, plus the stop predicate.
+  A timeout precedes the next attempt. Split it at 5 ms from entry.
+  Keep time from return to the next cycle read separate. The final
+  predicate wake follows the final drain and can be shorter than
+  5 ms. Only attempt 8,192 skips the wait. Record time through
+  observer close separately in both cases.
+
+`observer_timing_us` reports the distributions for one run. For
+an interval with state observations, `observer_detail_us` subdivides
+`state_query`, `between_attempts` and `after_last` from
+`observer_phases_us`. These durations count towards the same total.
+A query overlapping a boundary contributes its intersection even
+when it cannot supply a state. All brackets include scheduling time.
+The v1 profile supplies only the outer brackets. Readers omit the
+detail and timing distributions on those recordings.
+
+The backlog reader also checks state and switch observations in
+`post_unlock_progress`. A new insertion under the same mutex proves
+the earlier removal has released it. Start at the first such
+insertion before the consumer's unlock reading and stop at that
+reading. This measures a lower bound on the time after release.
+The original removal time is too early to make that guarantee.
 
 #### Comparing repeated pressure runs
 

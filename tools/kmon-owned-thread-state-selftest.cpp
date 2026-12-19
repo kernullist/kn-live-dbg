@@ -11,12 +11,31 @@ struct KmonOwnedThreadStateTest
     using Probe = KmonOwnedThreadState;
     using Process = SYSTEM_PROCESS_INFORMATION;
     using Thread = SYSTEM_THREAD_INFORMATION;
+    static inline uint64_t Inside = 0;
 
     static NTSTATUS NTAPI TooSmall(SYSTEM_INFORMATION_CLASS, PVOID buffer, ULONG capacity, PULONG used)
     {
+        Inside = ObservationPublicationNowUs();
         std::memset(buffer, 0x5a, capacity);
         *used = capacity + 1;
         return static_cast<NTSTATUS>(0xc0000004u);
+    }
+
+    static NTSTATUS NTAPI Owned(SYSTEM_INFORMATION_CLASS, PVOID buffer, ULONG capacity, PULONG used)
+    {
+        Inside = ObservationPublicationNowUs();
+        Process process{};
+        Thread thread{};
+        process.UniqueProcessId = ULongToHandle(GetCurrentProcessId());
+        process.NumberOfThreads = 1;
+        thread.ClientId.UniqueProcess = process.UniqueProcessId;
+        thread.ClientId.UniqueThread = ULongToHandle(GetCurrentThreadId());
+        thread.ThreadState = 5;
+        *used = sizeof(process) + sizeof(thread);
+        if (capacity < *used) { return static_cast<NTSTATUS>(0xc0000004u); }
+        std::memcpy(buffer, &process, sizeof(process));
+        std::memcpy(static_cast<BYTE*>(buffer) + sizeof(process), &thread, sizeof(thread));
+        return 0;
     }
 
     static bool Records()
@@ -74,13 +93,27 @@ struct KmonOwnedThreadStateTest
         current.ClientId.UniqueProcess = processId;
         other.ClientId.UniqueThread = threadId;
         if (read(size).Status != ERROR_INVALID_DATA) { return false; }
+        Probe::Timing timing;
+        auto timed = [&](DWORD status, ULONG state, bool called)
+        {
+            const auto begin = ObservationPublicationNowUs();
+            const auto result = probe.Sample(timing);
+            const auto end = ObservationPublicationNowUs();
+            if (result.Status != status || result.State != state || timing.Attempted != called) { return false; }
+            if (!called) { return !(timing.Request || timing.Response || timing.Clear || timing.Cleared); }
+            return begin <= timing.Request && timing.Request <= Inside && Inside <= timing.Response &&
+                timing.Response <= timing.Clear && timing.Clear <= timing.Cleared && timing.Cleared <= end;
+        };
+        probe.Query = Owned;
+        if (!timed(ERROR_SUCCESS, 5, true)) { return false; }
+        for (size_t i = 0; i < sizeof(Process) + sizeof(Thread); ++i) { if (probe.Buffer[i]) { return false; } }
         probe.Query = nullptr;
-        if (probe.Sample().Status != ERROR_PROC_NOT_FOUND) { return false; }
+        if (!timed(ERROR_PROC_NOT_FOUND, 0, false)) { return false; }
         probe.Query = TooSmall;
-        if (probe.Sample().Status != ERROR_INSUFFICIENT_BUFFER) { return false; }
+        if (!timed(ERROR_INSUFFICIENT_BUFFER, 0, true)) { return false; }
         for (size_t i = 0; i < Probe::Capacity; ++i) { if (probe.Buffer[i]) { return false; } }
         probe.Buffer.reset();
-        return probe.Sample().Status == ERROR_NOT_ENOUGH_MEMORY;
+        return timed(ERROR_NOT_ENOUGH_MEMORY, 0, false);
     }
 
     static bool Live()

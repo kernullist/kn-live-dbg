@@ -1412,7 +1412,7 @@ $plan = ($registration | ConvertFrom-Json).plan_sha256
 Continue with the same `run`, `snapshot` and `evaluate` commands.
 The v6 plan uses `pressure-state` at 256 and `pressure-early-state`
 at 128 in ABBA order. Both sides use the same executable and a
-5 ms delay between observations. Both must record state queries and
+5 ms wait request between attempts. Both must record state queries and
 the dispatch profile, including any failed attempts or disabled
 counter. The v4 plan still compares cycles with states. Earlier
 v4 state recordings can lack the counter profile.
@@ -1429,6 +1429,35 @@ can coexist with a late wake. `poll_gap_summary` reports a null
 phase breakdown for an arm without observations. See the
 [accounting rules](ARCHITECTURE.md#ordinary-poll-gaps-and-wake-times)
 and [measured results](VALIDATION.md#poll-gaps-with-consumer-samples-on-2026-12-19).
+
+### Measure state queries and sampling waits
+
+For a new [sampled comparison](#compare-queue-depths-with-state-samples)
+on a build with the v2 state profile, use this registration. Keep
+the same candidate on both sides and the same six limits.
+
+```powershell
+$dir = Join-Path $private 'observer-time'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --sampled-early --observer-timing --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+Continue with `run`, `snapshot`, `evaluate` and the backlog reader.
+The v7 plan rejects a recording that omits the detailed clocks,
+even if the original state and counter series are valid. Both arms
+use the same modes as v6. Add `--observer-timing` only to
+`create` with `--sampled-early`. Use the original pinned reader
+and controller for older registered runs.
+
+Check the [observer timings](ARCHITECTURE.md#time-inside-a-state-observation)
+for each observed slot. Compare `system_query`, `response_handling`
+and `buffer_clear` with the full state bracket. For a gap between
+attempts, compare `past_sampler_period` with `to_sampler_wait`
+and `to_next_attempt`. Keep `stop_wait` separate. The
+[one-host results](VALIDATION.md#state-queries-and-sampling-waits-on-2026-12-19)
+show how to interpret these intervals.
 
 ### Compare fill timing on one build
 

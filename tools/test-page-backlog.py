@@ -64,6 +64,82 @@ class ObserverPhases(unittest.TestCase):
             self.clock(8, 7)
 
 
+class ObserverTiming(unittest.TestCase):
+    def setUp(self):
+        self.cycles = [(10, 11, 1), (5050, 5051, 2)]
+        self.states = [(11, 20, 5), (5051, 5053, None)]
+        self.dispatch = [(20, 22, 7, 0), (5053, 5055, None, 170)]
+        self.call = dict(request_us="12", response_us="16", clear_us="17", cleared_us="19")
+        self.pause = dict(start_us="24", return_us="5047", stopped=False)
+        self.stop = dict(start_us="5059", return_us="5066", stopped=True)
+        self.raw = [dict(win32_status="0", state_call=self.call, sampler_wait=self.pause),
+                    dict(win32_status="8", state_call=None, sampler_wait=self.stop)]
+        self.trial = dict(consumer_state_profile=dict(schema="kn.consumer_states.v2", state_readings=self.raw),
+                          shutdown_queue=dict(after_drain=dict(at_us="5065")),
+                          consumer_cycle_profile=dict(end_us="5070"))
+
+    def timing(self):
+        return M["ANALYSIS"]["observer_timing"](self.trial, self.cycles, self.states, self.dispatch, M["check"])
+
+    def test_clipped_state_and_wait_phases_conserve_the_original_brackets(self):
+        expected = ([""] * 11 + ["to_state_call"] + ["system_query"] * 4 + ["response_handling"] +
+                    ["buffer_clear"] * 2 + ["from_state_call"] + [""] * 2 + ["to_sampler_wait"] * 2 +
+                    ["sampler_period"] * 5000 + ["past_sampler_period"] * 23 + ["to_next_attempt"] * 3 +
+                    [""] + ["no_state_call"] * 2 + [""] * 2 + ["to_sampler_wait"] * 4 +
+                    ["stop_wait"] * 7 + ["observer_close"] * 4)
+        self.assertEqual(len(expected), 5070)
+        starts = [10, 5050]
+        timings = self.timing()
+        endpoints = [*range(0, 26), 1300, *range(5023, 5071)]
+        for low in endpoints:
+            for high in endpoints:
+                if low > high:
+                    continue
+                phases = M["observer_phases"](self.cycles, starts, self.states, self.dispatch, low, high)
+                actual = M["observer_detail"](timings, starts, phases, low, high)
+                self.assertEqual(actual, {k: expected[low:high].count(k) for k in actual})
+        self.assertFalse(any(M["observer_detail"]([], [], {"no_attempts": 8}, 1, 9).values()))
+
+    def test_malformed_calls_skipped_waits_and_wrong_stop_order(self):
+        for container, key, value in [
+                (self.call, "request_us", "10"), (self.call, "response_us", "018"),
+                (self.call, "clear_us", "15"), (self.call, "cleared_us", "21"),
+                (self.raw[0], "state_call", None), (self.raw[1], "state_call", self.call),
+                (self.pause, "start_us", "21"), (self.pause, "return_us", "5023"),
+                (self.pause, "return_us", "5051"), (self.pause, "stopped", 0),
+                (self.pause, "stopped", True), (self.raw[1], "sampler_wait", None),
+                (self.stop, "return_us", "5064"), (self.stop, "return_us", "5071"),
+                (self.stop, "stopped", False)]:
+            with self.subTest(key=key, mutation=value), patch.dict(container, {key: value}):
+                with self.assertRaises(ValueError):
+                    self.timing()
+        self.dispatch = None
+        with self.assertRaises(ValueError):
+            self.timing()
+        self.dispatch = []
+        self.raw[0]["win32_status"] = "31"
+        self.call.update(request_us="11", response_us="11", clear_us="11", cleared_us="11")
+        self.assertIn(("to_sampler_wait", 20, 24), self.timing()[0])
+        self.trial["consumer_state_profile"]["schema"] = "kn.consumer_states.v1"
+        self.assertIsNone(self.timing())
+
+    def test_only_capacity_omits_the_last_wait(self):
+        self.dispatch = []
+        self.cycles, self.states = [], []
+        self.raw.clear()
+        for i in range(8192):
+            t = i * 5000
+            self.cycles.append((t, t, 0))
+            self.states.append((t, t, None))
+            self.raw.append(dict(win32_status="127", state_call=None,
+                                 sampler_wait=dict(start_us=str(t), return_us=str(t + 5000), stopped=False)))
+        self.trial["consumer_cycle_profile"]["end_us"] = str(t + 9000)
+        with self.assertRaises(ValueError):
+            self.timing()
+        self.raw[-1]["sampler_wait"] = None
+        self.assertEqual(self.timing()[-1], [("no_state_call", t, t), ("observer_close", t, t + 9000)])
+
+
 class OrdinaryPolls(unittest.TestCase):
     def setUp(self):
         # A bootstrap poll, two ordinary turns, one extra turn and the
@@ -1926,6 +2002,18 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(sum(phases.values()), end - due)
                 self.assertEqual(phases.get("state_query", 0),
                                  sum(max(0, min(end, int(r["end_us"])) - max(due, int(r["start_us"]))) for r in raw))
+                timed = trial["consumer_state_profile"]["schema"] == "kn.consumer_states.v2"
+                self.assertEqual("observer_detail_us" in result["state_observations"], timed)
+                if timed:
+                    detail = result["state_observations"]["observer_detail_us"]
+                    self.assertEqual(sum(detail.values()),
+                                     sum(phases.get(k, 0) for k in ("state_query", "between_attempts", "after_last")))
+                    self.assertEqual(detail["system_query"],
+                                     sum(max(0, min(end, int(c["response_us"])) - max(due, int(c["request_us"])))
+                                         for r in raw if (c := r["state_call"])))
+                    self.assertEqual(detail["past_sampler_period"],
+                                     sum(max(0, min(end, int(w["return_us"])) - max(due, int(w["start_us"]) + 5000))
+                                         for r in raw if (w := r["sampler_wait"]) and not w["stopped"]))
                 self.assertEqual([d["sample"] for d in result["state_observations"]["interior_state_samples"]],
                                  [i for i, r in enumerate(raw, 1) if due < int(r["start_us"])
                                   and int(r["end_us"]) < end])
@@ -2003,7 +2091,11 @@ class Campaign(unittest.TestCase):
             expect_complete = len(waiting) == 2
             result = self.call(root, pin, saved, "--page", "1024", code=0 if expect_complete else 2)
             self.assertEqual("fill_not_before_ms" in result, plan["schema"] == "kn.paired_idle_plan.v2")
-            sampled_early = plan["schema"] == "kn.paired_idle_plan.v6"
+            timed_plan = plan["schema"] == "kn.paired_idle_plan.v7"
+            sampled_early = timed_plan or plan["schema"] == "kn.paired_idle_plan.v6"
+            self.assertEqual("observer_timing_required" in result, timed_plan)
+            if timed_plan:
+                self.assertIs(result["observer_timing_required"], True)
             early = sampled_early or plan["schema"] == "kn.paired_idle_plan.v5"
             self.assertEqual("diagnostic_fill_depth" in result, early)
             if early:
@@ -2274,6 +2366,16 @@ class Campaign(unittest.TestCase):
                                          sum(by_count[i] < int(tick) < by_count[i] + delay
                                              for tick in admissions["inserted_us"]))
                         self.assertEqual(span["cycle_interval"] is not None, "consumer_cycle_profile" in trial)
+                        self.assertEqual("state_observations" in span, "consumer_state_profile" in trial)
+                        if "state_observations" in span:
+                            observed = span["state_observations"]
+                            profile = trial["consumer_state_profile"]
+                            lo, hi = by_count[i], by_count[i] + delay
+                            self.assertEqual([s["sample"] for s in observed["interior_state_samples"]],
+                                             [n for n, r in enumerate(profile["state_readings"], 1)
+                                              if lo < int(r["start_us"]) and int(r["end_us"]) < hi])
+                            self.assertEqual(sum(observed["observer_phases_us"].values()), delay)
+                            self.assertEqual("observer_detail_us" in observed, profile["schema"] == "kn.consumer_states.v2")
                 writer = item["writer_progress"]
                 self.assertEqual("pop_handoff_metrics" in item, "pop_handoff_schema" in trial)
                 if "pop_handoff_schema" in trial:
@@ -2487,7 +2589,19 @@ class Campaign(unittest.TestCase):
                     trial["consumer_dispatch_profile"]["dispatch_readings"].append({})
                     return True
 
-                reject_copy(wrong_switches, None if sampled_early else "dispatch and state populations differ")
+                timed = any("observer_timing_us" in s.get("consumer_cycle_observations", {}).get("state_queries", {})
+                            for s in result["page_backlog_slots"][:4])
+                reject_copy(wrong_switches, None if sampled_early or timed else "dispatch and state populations differ")
+
+            if timed_plan:
+                def downgrade(trial):
+                    profile = trial["consumer_state_profile"]
+                    profile["schema"] = "kn.consumer_states.v1"
+                    for row in profile["state_readings"]:
+                        del row["state_call"], row["sampler_wait"]
+                    return True
+
+                reject_copy(downgrade)
 
             def misplaced(trial):
                 if "consumer_state_profile" in trial:

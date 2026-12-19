@@ -2451,6 +2451,12 @@ The control mode is `pressure-state` at 256. To see the phase in
 which each [ordinary poll gap](ARCHITECTURE.md#ordinary-poll-gaps-and-wake-times)
 crossed the registered limit, use the backlog report for the series.
 
+On a current build the state modes also report the
+[time inside each observation](ARCHITECTURE.md#time-inside-a-state-observation).
+Look for `observer_timing_us` in `consumer_cycle_observations.state_queries`.
+A [v7 comparison](BENCHMARK_CORPUS.md#measure-state-queries-and-sampling-waits)
+requires those clocks on both sides.
+
 Use [page backlog replay](BENCHMARK_CORPUS.md#explain-a-page-backlog)
 to see which earlier jobs occupied the writer before dispatch. For an
 observed slot, inspect the extra turns and stop-only waits in

@@ -14025,6 +14025,156 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## State queries and sampling waits on 2026-12-19
+
+We registered [16 ABBA pairs](BENCHMARK_CORPUS.md#measure-state-queries-and-sampling-waits)
+on one Windows host with one x64 Release build and no driver.
+A posted at a queue depth of 256 diagnostics and B at 128.
+Both arms recorded the [observer's own timing](ARCHITECTURE.md#time-inside-a-state-observation).
+The v7 plan retained all six limits from the
+[previous comparison](#poll-gaps-with-consumer-samples-on-2026-12-19).
+
+Both readers observed 32 distinct recordings and returned `exceeded`
+(exit 2). Eight A runs and nine B runs exceeded one or more limits.
+Gate 4 remains open. Live collection still uses 256.
+
+### Limits with observer timing enabled
+
+Times are in milliseconds. The last two columns count runs.
+
+| Measure | Limit | A maximum | B maximum | A over | B over |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1,000 | 1,085.070 | 856.244 | 1 | 0 |
+| Page to image read | 2,000 | 2,139.666 | 2,807.224 | 1 | 1 |
+| Individual page writer wait | 250 | 435.856 | 383.289 | 1 | 3 |
+| Shutdown removals, events | 256 | 308 | 366 | 3 | 5 |
+| Cumulative writer wait per run | 250 | 619.409 | 611.243 | 4 | 5 |
+| Page read to successful close | 2,000 | 4,162.244 | 2,854.264 | 3 | 2 |
+
+B had fewer shutdown removals in ten pairs and more in six.
+The median paired difference (B minus A) was −41 events. B still
+exceeded the shutdown limit in five runs. The median difference
+in cumulative writer wait was zero. Read-to-close P99 was lower
+in B in ten pairs and higher in six. Its median paired change was
+−101.043 ms.
+
+### Where the observer spent time
+
+The observer recorded 808 state queries in A and 741 in B. All
+succeeded and no run reached capacity. A had an interior state
+sample in 125 of 253 late wakes and B in 116 of 247. An observation
+crossing a boundary can account for time without supplying a state.
+
+The table shows maxima in milliseconds. Query rows cover all
+1,549 attempts. Timeout rows cover 792 intervals in A and 725 in B.
+We separated the last stop in each of the 32 runs.
+
+| Interval | A maximum | B maximum |
+| --- | ---: | ---: |
+| System query | 931.852 | 501.451 |
+| Response validation and decoding | 92.559 | 10.463 |
+| Clearing the transient buffer | 11.045 | 1.389 |
+| Last query end to wait entry, including final attempts | 0.090 | 0.052 |
+| Time past the 5 ms period on timeout | 1,132.343 | 2,411.871 |
+| Timeout return to next cycle query | 0.901 | 2.155 |
+| Wait ending on stop | 768.903 | 721.064 |
+
+Time past the requested period exceeded 250 ms in 26 A and 30 B
+intervals. System query brackets exceeded 250 ms in ten A and six B
+attempts. None of the response or clearing intervals did. These are
+elapsed times. They include time when the observer may have been off
+CPU and cannot identify a scheduler delay or isolate the cost of an API.
+
+### What happened during the longest gaps
+
+In B slot 11, attempt 17 returned 2,411.871 ms past the requested
+period. The next cycle query began 1 µs later. Inside the overrun,
+the consumer started 11 ordinary polls and the writer closed 818
+page files. No diagnostic queue wait by the writer intersected that
+interval. The gap in sampling did not imply a gap in processing.
+
+In A slot 16, attempt 27 returned 552.383 ms late. That overrun
+covered all 435.856 ms of the writer wait on page 686. The wait
+began 182.415 ms after the poll starting window 6 (turn 8) and
+ended at 618.271 ms. The ordinary turn took 617.423 ms. The extra
+poll started at 617.428 ms.
+
+The 1,001st removal in that run was at 17.396 ms. The consumer
+read the clock after releasing the queue mutex at 617.353 ms.
+Admission 1,076 under the same mutex was already recorded at
+17.586 ms. That leaves at least 599.767 ms of the gap after
+release, including 434.938 ms of the writer wait on page 686.
+The writer needed further removals to resume. The elapsed time
+through the consumer's clock reading cannot be counted as time
+holding the lock. In the interval after admission we found one
+interior ready sample and no adjacent counter pair. The observer
+spent 556.784 ms past requested wait periods in that interval.
+
+The same poll gap lasted 1,085.070 ms. The excess fell entirely
+within a different writer wait, on page 879. The first 85.068 ms
+of excess preceded the gate reading in a stop-only wait. The
+remaining 2 µs were in idle control. During the first piece the
+observer spent 56.638 ms past requested periods and 13.299 ms
+inside system queries. Two interior state observations were ready.
+The context switch counter read 109 both times.
+
+B slot 7 had a 383.289 ms writer wait on page 866. Its 382.283 ms
+intersection with a late stop-only wait before the gate fell
+entirely within a sampling timeout overrun. There was no interior
+state sample. B slot 30 had a different pattern. Page 371's
+169.138 ms overlap after notification and before the gate lay
+entirely within a system query.
+
+### Earlier page 874 in slot 6
+
+We reopened the frozen [previous B slot 6](#measurements-with-both-observers-enabled)
+and checked the writer timeline against the per-page breakdown.
+The read and enqueue of page 874 took 8 µs. When it joined the
+queue, page 490 was in service and pages 491 through 873 were
+already queued. Page 874 waited 2,690.993 ms for dispatch and then
+took 12.855 ms through successful close.
+
+| Work overlapping the queue wait | Whole wait (ms) | After the read-to-close limit (ms) |
+| --- | ---: | ---: |
+| Earlier page flushes | 1,343.741 | 490.638 |
+| Earlier page closes | 398.177 | 115.705 |
+| Preparation, writes and time to flush | 263.216 | 69.825 |
+| Page reporting outside pressure | 23.411 | 9.241 |
+| Diagnostic queue pressure | 2.811 | 0 |
+| Image work | 357.552 | 0 |
+| Evidence bundle | 31.392 | 0 |
+| Manifest | 243.526 | 0 |
+| Between jobs | 27.167 | 5.592 |
+| Total | 2,690.993 | 691.001 |
+
+The only diagnostic queue wait was on page 490. After 2,000 ms,
+the remaining queue time covered parts of 114 preceding pages
+(760 through 873). It included 12 flush overlaps longer than
+10 ms. Those overlaps accounted for 261.629 ms. The remaining
+queue time plus page 874's own file work accounts for all
+703.856 ms over the limit. The earlier recording has no clocks
+inside the observer's state queries or waits.
+
+### Checks on observer timing
+
+The native probe test checked the order of clocks around a known
+response and a failed query, clearing on both paths and missing
+provider or buffer handling. It observed running and waiting
+threads owned by the test and joined the worker before release.
+Replay tests covered tied timestamps, the sampling limit, early
+timeouts, false stops, missing clocks and failed dispatch reads.
+
+Independent calculations checked 32,768 pages, 66,208 diagnostic
+removals, 371 ordinary poll gaps and the six limits. We clipped
+the query and wait times to the 74 late writer intersections and
+the two pieces of poll excess. Across all 15 measured intervals
+after release, only five state observations lay wholly inside
+an interval. The single-run reader rejected 14 altered inputs.
+It reproduced four previous reports, including both older
+state modes without the new detail. We also checked
+the original 398 poll gaps from the earlier sampled comparison.
+These results describe a synthetic workload on one host.
+
 ## Poll gaps with consumer samples on 2026-12-19
 
 We ran the [sampled depth comparison](BENCHMARK_CORPUS.md#compare-queue-depths-with-state-samples)
