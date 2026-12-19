@@ -9577,7 +9577,7 @@ void KernelMonitor::WaitForAnalysis(uint32_t delay, bool healthy)
     {
         return KmonRunWorkerBoundary([&]()
         { ServicePendingAnalysis(reason, end); }, KmonWorkerBoundary::Analysis, failure);
-    }, nullptr, retry, depth < DiagnosticRetryDepth ? std::optional<uint64_t>(pops) : std::nullopt);
+    }, nullptr, retry, depth < DiagnosticFillDepth ? std::optional<uint64_t>(pops) : std::nullopt);
 }
 
 void KernelMonitor::WorkerLoop()

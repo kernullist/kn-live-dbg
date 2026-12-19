@@ -1181,6 +1181,13 @@ def retry_controls(oracle):
                      replay["retry_pops"] == 1, "retry reason and queue position")
     mutations(oracle, verify, [(ledger, "backlog_policy", "budget"), (ledger, "schema", "kn.analysis_idle.v3"),
                               (w, "entry_backlog", False), (w, "entry_backlog", 1), (entry, "depth", "255")])
+    t["diagnostic_fill_depth"] = "128"
+    entry["depth"] = "128"
+    oracle.check(verify()["retry_pops"] == 1, "early entry is inclusive at 128")
+    mutations(oracle, verify, [(entry, "depth", "127"), (w, "entry_backlog", False)])
+    del t["diagnostic_fill_depth"]
+    reject(oracle, verify, "default entry must wait at 128")
+    entry["depth"] = "256"
     del w["entry_backlog"]
     reject(oracle, verify, "missing locked entry decision")
     del ledger["schema"], ledger["backlog_policy"]
@@ -1236,10 +1243,9 @@ def refill_controls(oracle):
     def replay(mode="pressure"):
         return M["queue_refill"](oracle, trial, mode, polls)
 
-    def ordered():
-        # The first 255 pushes are committed before entry. Only the
-        # final push can explain this crossing. Its producer returns at 19.
-        bounds = [(1, 9, None)] * 255 + [(15, 19, 255)]
+    def ordered(prior=255):
+        # Only the final push can explain this crossing. Its producer returns at 19.
+        bounds = [(1, 9, None)] * prior + [(15, 19, prior)]
         M["check_admissions"](oracle, trial, [], bounds, {}, True)
 
     ordered()
@@ -1257,6 +1263,15 @@ def refill_controls(oracle):
               (ledger, "fill_turns", "0"), (ledger, "fill_windows", True)])
     mutations(oracle, ordered, [(fill, "inserted_us", "14"), (fill, "posted_us", "20"),
                                 (w, "queue_fill", None)])
+    trial["diagnostic_fill_depth"] = "128"
+    entry["depth"] = "127"
+    ordered(127)
+    oracle.check(replay()["crossings"][0]["entry_depth"] == 127, "quarter-capacity crossing")
+    reject(oracle, ordered, "the 256th insertion cannot explain the earlier notification")
+    mutations(oracle, replay, [(entry, "depth", "128"), (fill, "pops", "1")])
+    mutations(oracle, lambda: ordered(127), [(fill, "posted_us", "20"), (w, "queue_fill", None)])
+    del trial["diagnostic_fill_depth"]
+    entry["depth"] = "255"
     trial["fill_not_before_ms"] = "100"
     w.update(window_tick_ms="100", backlog_turn_ms="200")
     wait["until_ms"] = "300"
@@ -1391,8 +1406,9 @@ def native_retry(oracle, data, timing):
     if ledger["schema"] == "kn.analysis_idle.v4":
         ordinary = []
         for w in windows:
-            expected = data["mode"] in ("pressure", "pressure-cycles", "pressure-state", "pressure-midpoint") and int(
-                w["idle_entry_queue"]["depth"]) >= 256
+            threshold = 128 if data["mode"] == "pressure-early" else 256
+            expected = data["mode"] in ("pressure", "pressure-cycles", "pressure-state", "pressure-midpoint",
+                                        "pressure-early") and int(w["idle_entry_queue"]["depth"]) >= threshold
             oracle.check(w["entry_backlog"] is expected, "locked depth and workload enable entry retry")
             if expected:
                 index = int(w["after_turn"])
@@ -1445,7 +1461,7 @@ def native_shutdown(oracle, data, report):
 def native_admissions(oracle, data, report):
     t = data["runs"][1]
     waits, turns = t["idle_windows"], t["analysis_turns"]
-    if data["schema"] == "kn.idle_load_test.v11" and data["mode"] in ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state"):
+    if data["schema"] == "kn.idle_load_test.v11" and data["mode"] in ("pressure", "pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state"):
         origin = report["shutdown_origin"]
         oracle.check(sum(origin["shutdown_origin_totals"].values()) == report["shutdown_pops"],
                      "all diagnostic events left for cleanup")
@@ -1487,7 +1503,7 @@ def native_admissions(oracle, data, report):
             reject(oracle, lambda: M["analyze"](data), "clock on an unrelated trial")
             del control["diagnostic_admissions"]
             del t["diagnostic_admissions"]
-            if data["mode"] in ("pressure-midpoint", "pressure-cycles", "pressure-state"):
+            if data["mode"] in ("pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state"):
                 reject(oracle, lambda: M["analyze"](data), "pressure variant requires measured admissions")
             else:
                 older = M["analyze"](data)["shutdown_origin"]
@@ -1510,6 +1526,20 @@ def native(oracle, path):
                  report["schema"] == data["schema"].replace("_test.", "_analysis."), "exact replay through the file reader")
     ledger, waits, turns = t["idle_report"], t["idle_windows"], t["analysis_turns"]
     timing = report["idle_timing"]
+    early = data["mode"] == "pressure-early"
+    oracle.check(("diagnostic_fill_depth" in report) == early, "report marks only the early fixture")
+    if early:
+        oracle.check(report["diagnostic_fill_depth"] == 128, "fixed early depth")
+        mutations(oracle, lambda: M["analyze"](data), [
+            (t, "diagnostic_fill_depth", "256"), (t, "diagnostic_fill_depth", 128),
+            (t, "diagnostic_fill_depth", "0128"), (data, "mode", "pressure"),
+            (data, "mode", "pressure-midpoint"), (ledger, "schema", "kn.analysis_idle.v3")])
+        marker = t.pop("diagnostic_fill_depth")
+        reject(oracle, lambda: M["analyze"](data), "early receipt missing its marker")
+        t["diagnostic_fill_depth"] = marker
+        data["runs"][0]["diagnostic_fill_depth"] = marker
+        reject(oracle, lambda: M["analyze"](data), "early trigger in the control trial")
+        del data["runs"][0]["diagnostic_fill_depth"]
     midpoint = data["mode"] == "pressure-midpoint"
     oracle.check(report["mode"] == data["mode"] and ("fill_not_before_ms" in report) == midpoint,
                  "report retains the selected fill policy")
@@ -1534,7 +1564,8 @@ def native(oracle, path):
                 reject(oracle, lambda: M["analyze"](data), "shifted midpoint in both clocks")
                 r["until_ms"], r["deadline_us"] = old
     elif data["mode"] == "pressure":
-        mutations(oracle, lambda: M["analyze"](data), [(data, "mode", "pressure-midpoint"),
+        mutations(oracle, lambda: M["analyze"](data), [(data, "mode", "pressure-early"),
+                                                       (data, "mode", "pressure-midpoint"),
                                                        (data, "mode", "pressure-cycles"),
                                                        (data, "mode", "pressure-state")])
     if "wait_handoff_schema" in t:
@@ -1639,12 +1670,12 @@ def native(oracle, path):
             end = int(record["resumed_us"])
             overlaps.append(sum(max(0, min(end, int(row["return_us"])) - max(start, int(row["entry_us"])))
                                 for window in waits for row in window["wait_requests"]))
-        oracle.check(wake["signals"] == (len(episodes) if data["mode"] in ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state") else 0) and
+        oracle.check(wake["signals"] == (len(episodes) if data["mode"] in ("pressure", "pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state") else 0) and
                      wake["wait_in_condition_us"] == M["dist"](overlaps) and
                      wake["writer_wait_us"] == report["writer_wait"], "all actual waits and condition overlaps")
         mutations(oracle, lambda: M["analyze"](data), [
             (ledger["page_pressure"], "signals", "1025"), (ledger["page_pressure"], "page_only_turns", "1025")])
-        if data["mode"] in ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state"):
+        if data["mode"] in ("pressure", "pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state"):
             missing = ledger.pop("page_pressure")
             reject(oracle, lambda: M["analyze"](data), "missing pressure ledger")
             ledger["page_pressure"] = missing

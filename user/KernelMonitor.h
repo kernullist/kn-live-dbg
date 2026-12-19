@@ -431,8 +431,11 @@ private:
     IdleReadiness CheckAnalysisIdle(const KmonAnalysisIdle::Notice& hint);
     bool PageWaitNotices = true; // Changed only by the owned fixture before starting the writer.
     static constexpr size_t DiagnosticRetryDepth = KmonDiagnosticCapacity / 2;
+    // Only the owned fixture lowers this before starting workers. Keep
+    // PopBatch writer relief independent of the consumer's fill trigger.
+    size_t DiagnosticFillDepth = DiagnosticRetryDepth;
     // Snapshot the pop generation at the insertion, even if a layout
-    // batch jumps past half capacity. Never enter AnalysisIdle under the queue lock.
+    // batch jumps past the threshold. Never enter AnalysisIdle under the queue lock.
     template<typename Submit>
     bool AdmitDiagnostics(size_t count, Submit submit)
     {
@@ -440,7 +443,7 @@ private:
         uint64_t inserted = 0;
         const bool accepted = submit([&](size_t prior) noexcept
         {
-            const bool crossing = prior < DiagnosticRetryDepth && count >= DiagnosticRetryDepth - prior;
+            const bool crossing = prior < DiagnosticFillDepth && count >= DiagnosticFillDepth - prior;
             if (!crossing && DiagnosticAdmissions.empty()) { return; }
             inserted = ObservationPublicationNowUs();
             if (crossing) { pops = DiagnosticCursor.Pops; }
@@ -464,7 +467,7 @@ private:
     {
         const bool armed = DiagnosticRetryArmed;
         DiagnosticRetryArmed = false;
-        return armed && depth >= DiagnosticRetryDepth && !StopRequested.load() && !WriterStopping.load();
+        return armed && depth >= DiagnosticFillDepth && !StopRequested.load() && !WriterStopping.load();
     }
     void WaitForAnalysis(uint32_t delay, bool healthy);
     void WorkerFailure(KmonWorkerBoundary boundary, const char* message);

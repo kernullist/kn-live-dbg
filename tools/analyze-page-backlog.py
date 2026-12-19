@@ -1307,8 +1307,10 @@ def fill_observations(trial, measure):
         pops = u(fill["pops"])
         inserted, posted, seen = (u(fill[k]) for k in ("inserted_us", "posted_us", "seen_us"))
         profile = trial["diagnostic_admissions"]
-        check(u(profile["inserted_us"][pops + 255]) == inserted and u(profile["depth_before"][pops + 255]) == 255,
-              "fill at locked admission 256 after last pop")
+        threshold = ANALYSIS["fill_depth"](trial)
+        index = pops + threshold - 1
+        check(u(profile["inserted_us"][index]) == inserted and u(profile["depth_before"][index]) == threshold - 1,
+              "fill at the locked crossing after the last pop")
         notice, phase = None, "other"
         for ri, call in enumerate(window["wait_requests"], 1):
             hand = call.get("notice_handoff")
@@ -1341,7 +1343,7 @@ def fill_observations(trial, measure):
                           notify_minus_deadline_us=notify - deadline, wake_minus_deadline_us=wake - deadline,
                           return_minus_deadline_us=back - deadline, seen_minus_deadline_us=seen - deadline,
                           fill_to_wake=measure(notify, wake) if observed else None)
-        rows.append(dict(window=wi, after_turn=u(window["after_turn"]), admission_number=pops + 256,
+        rows.append(dict(window=wi, after_turn=u(window["after_turn"]), admission_number=pops + threshold,
                          service=service, fill_deadline_phase=phase, fill_notification=notice))
     return rows
 
@@ -2210,7 +2212,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         summary["late_queue"] = late_queue_summary([s["late_queue"] for s in observed])
         arms[side] = summary
     slots.sort(key=lambda s: s["slot"])
-    timing = {key: report[key] for key in ("fill_not_before_ms", "consumer_sampling_ms", "consumer_state_sampling_ms")
+    timing = {key: report[key] for key in ("diagnostic_fill_depth", "fill_not_before_ms",
+                                          "consumer_sampling_ms", "consumer_state_sampling_ms")
               if key in report}
     return dict(**timing, schema="kn.page_backlog.v1", plan_sha256=plan_sha, snapshot_sha256=snapshot_sha,
                 reader_sha256=C["sha"](Path(__file__).read_bytes()), pressure_builds=plan["pressure_builds"],

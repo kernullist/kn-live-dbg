@@ -14025,6 +14025,133 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Earlier queue notification on 2026-12-19
+
+The [one-build experiment](BENCHMARK_CORPUS.md#compare-two-queue-depths-on-one-build)
+ran 16 ABBA pairs on one Windows host without loading a driver.
+A used 256 diagnostics at idle entry and at a fresh crossing. B used
+128 for both. Neither mode periodically sampled consumer cycles or
+state. Both kept one extra turn per idle window, the 25 ms diagnostic
+allowance and the same publication and stop rules.
+
+In four earlier final windows, the queue reached 257 within 1 ms of
+the insertion at 256. The time from the later of the entry sample
+and insertion 128 to insertion 257 ranged from 77.111 to 191.151 ms.
+At 192, two of the four windows had already passed the notice wait
+deadline. These are observations from the [journal](#page-flushes-and-journal-work-on-2026-12-19)
+and [state](#when-the-repeat-exceeded-the-shutdown-limit) runs, used to
+choose the test depth. They cannot predict when a consumer would
+have run with an earlier notification.
+
+### Limits and paired results
+
+Both readers reported all 32 attempts and returned `exceeded` (exit 2).
+Six A runs and four B runs exceeded at least one registered limit.
+A run can contribute to several rows. Times are in milliseconds.
+
+| Measure | Limit | A maximum | B maximum | A runs over limit | B runs over limit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1,000 | 1,093.345 | 1,218.411 | 1 | 1 |
+| Page to image read | 2,000 | 2,357.084 | 1,787.005 | 2 | 0 |
+| Individual page writer wait | 250 | 771.723 | 320.859 | 2 | 3 |
+| Shutdown removals, events | 256 | 354 | 246 | 2 | 0 |
+| Cumulative writer wait per run | 250 | 865.091 | 528.531 | 3 | 3 |
+| Page read to successful close | 2,000 | 3,053.964 | 1,771.781 | 1 | 0 |
+
+A recorded 35 writer waits across 14 runs and B recorded 33 across
+12. Cumulative wait was lower in B in nine pairs, equal in one and
+higher in six. The median paired change (B minus A) was −18.8455 ms.
+It was +38.340 ms with A first and −66.9985 ms with B first. The median
+paired change in shutdown removals was −59.5 events, with B lower in
+ten pairs. For each run's page read-to-close P99 the median paired
+change was −54.3455 ms, with B lower in nine pairs. Order and run
+variation limit these comparisons. The live trigger remains 256.
+
+### When an earlier notification led to work
+
+The mixed records contained 149 idle windows in A and 147 in B.
+A took an extra turn in 51 windows and B in 85. A crossing could
+arrive too late or a file or writer claim could use the turn.
+
+| Fresh crossing after the entry sample | A | B |
+| --- | ---: | ---: |
+| Observed | 53 | 77 |
+| No turn before expiry | 35 | 25 |
+| Turn used by a claim | 1 | 9 |
+| Turn used by the crossing | 17 | 43 |
+| Diagnostics removed in those crossing turns | 4,274 | 5,741 |
+| Median insertion to first removal in those turns | 0.424 ms | 0.462 ms |
+| Median depth immediately before that removal | 256 | 129 |
+| Largest depth immediately before that removal | 282 | 226 |
+
+All 43 B turns triggered by a fresh crossing removed the first event
+before the queue reached 256. A separate eight windows in A and nine
+in B already met the retry depth at entry. Four B entries were below
+256. Both arms spent two turns on entry backlog. Counts refer to
+different window populations. The comparison changed both triggers
+together and cannot isolate the effect of either one.
+
+### Refills in the final window
+
+A exceeded 256 shutdown removals twice. In slot 1 the last window
+started with 154 diagnostics. A fresh crossing triggered a turn that
+removed 262 and emptied the queue. All 354 diagnostics present at
+shutdown arrived after that turn. Only 128 had arrived by the deadline
+of the subsequent stop-only wait. The 257th arrived 121.681 ms after
+that deadline, 119.987 ms before the wait returned. In slot 5 the
+last window started empty. The post at 256 came 96.430 ms after the
+notice wait deadline. Another 50 µs brought the queue to 257. No turn
+ran and the final drain removed 305.
+
+B had six final windows with an extra turn. Across those windows
+468 events arrived strictly after the turn, with no insertion tied to
+its end. The largest B shutdown queue, 246 in slot 30, accumulated
+during the turn. The window started empty. The 13 ms dispatch
+removed 81 diagnostics. The last removal left 48 and 198 more
+arrived before the turn ended. Two successful readings around that
+last record were 136.070 ms apart, with the context switch count
+rising from 68 to 69. The counter does not identify a cause or
+establish how long the consumer was off CPU.
+
+### Delays that still exceeded the limits
+
+Three B pages exceeded the individual writer wait limit. In slot 6,
+page 572 waited 258.549 ms, including 208.591 ms past the stop-only
+wait deadline following a claim. In slots 10 and 27, pages 191 and
+554 waited 320.859 and 299.556 ms. Of these intervals, 317.973 ms
+and 297.434 ms overlapped the late portion of a notice wait and a
+file eligibility wait respectively. Neither window ran an extra turn.
+The 1,218.411 ms ordinary poll gap in B slot 22 included a stop-only
+wait that returned 1,024.049 ms past its deadline. These overlaps
+do not identify what delayed a return.
+
+A slot 28 alone exceeded five limits. Its 771.723 ms page writer
+wait included 769.685 ms past the stop-only deadline after a fresh
+fill turn. Page 749 spent 3,047.785 ms before writer dispatch out of
+3,053.964 ms from read start to close. We retained the slot in every
+comparison. This single-host trial leaves Gate 4 open.
+
+### Checking the trigger and preserving the default
+
+A separate calculation checked the plan and snapshot hashes,
+32 distinct recordings, 32,768 pages, 66,208 diagnostic removals,
+the six limits and the final-window counts. It matched each observed
+crossing to the original insertion and the number of completed pops.
+The [native controls](../user/KmonImageReadSelfTest.cpp) exercised
+both depths before and during the wait, a layout batch, a second
+crossing in the same window and reset. They retained the original
+default-depth receipt.
+
+The command-line reader rejected seven altered inputs, including a
+missing or mistyped marker, a changed depth and relabelling in both
+directions with inconsistent crossings. It accepted the restored
+inputs. The previous reader gave the same result for the default
+recording. The [paired tests](../tools/test-paired-idle-load.py)
+passed 12 cases, [backlog replay](../tools/test-page-backlog.py)
+passed 73 and the single-build campaign suite passed 10. The public
+content suite passed 149 tests. The x64 Release build retained
+warnings C4244, C4457 and C4744.
+
 ## Consumer dispatch during waits on 2026-12-19
 
 We ran [the state comparison](BENCHMARK_CORPUS.md#compare-cycle-and-state-sampling)

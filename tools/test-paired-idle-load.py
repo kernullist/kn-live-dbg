@@ -104,9 +104,9 @@ class Campaign(unittest.TestCase):
         if result.stdout:
             return json.loads(result.stdout)
 
-    def register(self, limits=LIMITS, pairs=2, midpoint=False, cycles=False, states=False):
-        paths = dict.fromkeys(self.paths, self.paths["baseline"]) if midpoint or cycles or states else self.paths
-        self.digest = M["create"](self.root, paths, pairs, limits, midpoint, cycles, states)
+    def register(self, limits=LIMITS, pairs=2, midpoint=False, cycles=False, states=False, early=False):
+        paths = dict.fromkeys(self.paths, self.paths["baseline"]) if midpoint or cycles or states or early else self.paths
+        self.digest = M["create"](self.root, paths, pairs, limits, midpoint, cycles, states, early)
         self.plan = M["validate_plan"](C["document"](self.root / C["PLAN"], self.digest))
         self.args = ["--plan-sha256", self.digest]
 
@@ -159,7 +159,8 @@ class Campaign(unittest.TestCase):
                 M["validate_plan"](dict(self.plan, **change))
         calls = []
 
-        def capture(dest, exe, digest, *, midpoint, cycles, states):
+        def capture(dest, exe, digest, *, midpoint, cycles, states, early):
+            self.assertFalse(early)
             self.assertFalse(midpoint)
             self.assertEqual((exe, digest), (path, C["binary"](path)))
             calls.append((cycles, states))
@@ -171,6 +172,41 @@ class Campaign(unittest.TestCase):
         out = self.call("evaluate", *self.freeze(), code=2)
         self.assertEqual(out["consumer_sampling_ms"], dict(baseline=5, candidate=5))
         self.assertEqual(out["consumer_state_sampling_ms"], dict(baseline=None, candidate=5))
+        self.assertEqual(out["verdict"], "inconclusive")
+
+    def test_early_is_one_binary_and_one_changed_trigger(self):
+        path = self.paths["baseline"]
+        paths = dict.fromkeys(self.paths, path)
+        with self.assertRaises(ValueError):
+            M["create"](self.root, self.paths, 2, LIMITS, early=True)
+        for flag in ("states", "cycles", "midpoint"):
+            with self.assertRaises(ValueError):
+                M["create"](self.root, paths, 2, LIMITS, early=True, **{flag: True})
+            with self.assertRaises(ValueError):
+                C["capture"](None, None, None, early=True, **{flag: True})
+        self.register(early=True)
+        commands = self.plan["command"]
+        self.assertEqual(self.plan["schema"], "kn.paired_idle_plan.v5")
+        self.assertEqual(commands, dict(baseline=["--self-test", "idle-load", "pressure"],
+                                        candidate=["--self-test", "idle-load", "pressure-early"]))
+        for change in (dict(command=dict(commands, candidate=commands["baseline"])),
+                       dict(command=dict(baseline=commands["candidate"], candidate=commands["baseline"])),
+                       dict(schema="kn.paired_idle_plan.v4"), dict(pressure_builds=M["builds"](self.paths))):
+            with self.assertRaises(ValueError):
+                M["validate_plan"](dict(self.plan, **change))
+        calls = []
+
+        def capture(dest, exe, digest, *, midpoint, cycles, states, early):
+            self.assertFalse(midpoint or cycles or states)
+            self.assertEqual((exe, digest), (path, C["binary"](path)))
+            calls.append(early)
+            return "unavailable", None
+
+        with patch.dict(C, capture=capture):
+            self.assertEqual(M["acquire"](self.root, self.plan, self.digest, paths), 0)
+        self.assertEqual(calls, [False, True, True, False])
+        out = self.call("evaluate", *self.freeze(), code=2)
+        self.assertEqual(out["diagnostic_fill_depth"], dict(baseline=256, candidate=128))
         self.assertEqual(out["verdict"], "inconclusive")
 
     def test_sampling_uses_only_the_second_command(self):
@@ -194,7 +230,8 @@ class Campaign(unittest.TestCase):
                 M["validate_plan"](dict(self.plan, **change))
         calls = []
 
-        def capture(dest, exe, digest, *, midpoint, cycles, states):
+        def capture(dest, exe, digest, *, midpoint, cycles, states, early):
+            self.assertFalse(early)
             self.assertFalse(states)
             self.assertFalse(midpoint)
             calls.append((exe, digest, cycles))
@@ -225,7 +262,8 @@ class Campaign(unittest.TestCase):
         self.call("run", *self.args, *self.build_args, code=1)
         calls = []
 
-        def capture(dest, exe, digest, *, midpoint, cycles, states):
+        def capture(dest, exe, digest, *, midpoint, cycles, states, early):
+            self.assertFalse(early)
             self.assertFalse(states)
             self.assertFalse(cycles)
             calls.append((exe, digest, midpoint))
@@ -243,7 +281,8 @@ class Campaign(unittest.TestCase):
         self.register()
         calls = []
 
-        def capture(dest, exe, digest, *, midpoint, cycles, states):
+        def capture(dest, exe, digest, *, midpoint, cycles, states, early):
+            self.assertFalse(early)
             self.assertFalse(states)
             self.assertFalse(cycles)
             self.assertFalse(midpoint)
@@ -321,8 +360,9 @@ class Campaign(unittest.TestCase):
         midpoint = plan["schema"] == "kn.paired_idle_plan.v2"
         cycles = plan["schema"] == "kn.paired_idle_plan.v3"
         states = plan["schema"] == "kn.paired_idle_plan.v4"
+        early = plan["schema"] == "kn.paired_idle_plan.v5"
         self.register({k: 2069 if k == "shutdown_pops" else 300_000_000 for k in LIMITS},
-                      pairs=count // 2, midpoint=midpoint, cycles=cycles, states=states)
+                      pairs=count // 2, midpoint=midpoint, cycles=cycles, states=states, early=early)
         for slot in range(1, count + 1):
             raw = C["read_bytes"](C["raw_path"](source, slot), C["MAX_BYTES"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(), rows[slot - 1]["receipt_sha256"])
@@ -330,6 +370,9 @@ class Campaign(unittest.TestCase):
         opts = self.freeze()
         passing = self.call("evaluate", *opts)
         self.assertTrue(passing["complete"])
+        self.assertEqual("diagnostic_fill_depth" in passing, early)
+        if early:
+            self.assertEqual(passing["diagnostic_fill_depth"], dict(baseline=256, candidate=128))
         self.assertEqual("fill_not_before_ms" in passing, midpoint)
         self.assertEqual("consumer_sampling_ms" in passing, cycles or states)
         self.assertEqual("consumer_state_sampling_ms" in passing, states)
@@ -355,7 +398,7 @@ class Campaign(unittest.TestCase):
         self.call("evaluate", *opts, code=1)
         result = self.call("evaluate", *opts[:-1], C["sha"](path.read_bytes()), code=2)
         self.assertEqual([r["outcome"] for r in result["idle_load_results"]],
-                         ["observed", "invalid" if midpoint or cycles or states else "duplicate", "invalid", "digest_mismatch"]
+                         ["observed", "invalid" if midpoint or cycles or states or early else "duplicate", "invalid", "digest_mismatch"]
                          + ["observed"] * (count - 4))
         self.assertEqual(result["verdict"], "inconclusive")
         self.assertEqual(result["overall"]["pairs"], count // 2 - 2)

@@ -2426,6 +2426,18 @@ uses `--self-test idle-load pressure-midpoint`. To inspect one alternative
 run, use `python tools/analyze-analysis-load.py --exe .\x64\Release\KnLiveDbg.exe --mode pressure-midpoint --writer-waits`.
 The live worker keeps its existing policy.
 
+To compare queue depths, register the [early notification trial](BENCHMARK_CORPUS.md#compare-two-queue-depths-on-one-build).
+Only the mixed trial of `--self-test idle-load pressure-early` uses
+128 events for both entry and fresh crossings. Inspect one recording
+with the [analysis reader](../tools/analyze-analysis-load.py).
+
+```powershell
+python tools/analyze-analysis-load.py --exe .\x64\Release\KnLiveDbg.exe --mode pressure-early --writer-waits
+```
+
+Check for `diagnostic_fill_depth` equal to 128 in the report.
+The default trigger and the shutdown comparison limit stay at 256.
+
 Use [page backlog replay](BENCHMARK_CORPUS.md#explain-a-page-backlog)
 to see which earlier jobs occupied the writer before dispatch. For an
 observed slot, inspect the extra turns and stop-only waits in

@@ -171,7 +171,7 @@ def stream(trial):
 
 PREP = runpy.run_path(str(Path(__file__).with_name("test-image-reference-preparation.py")))
 LOAD_MODES = ("blocking", "overlap")
-IDLE_MODES = ("timer", "signal", "handoff", "pressure", "pressure-midpoint", "pressure-cycles", "pressure-state")
+IDLE_MODES = ("timer", "signal", "handoff", "pressure", "pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state")
 TRACE_KEYS = ("queued_us", "started_us", "finished_us", "ready_us", "taken_us")
 COSTS = ("queue_us", "worker_us", "publish_us", "ready_to_take_us")
 
@@ -1119,6 +1119,12 @@ def idle_plan(oracle, trial, mode, polls):
                                    end_to_ordinary_poll_us=dist(to_next), ordinary_poll_gap_us=dist(cadence))
 
 
+def fill_depth(trial):
+    # The early fixture is the only mode allowed to carry this marker.
+    # Historical pressure receipts use the half-capacity trigger.
+    return 128 if "diagnostic_fill_depth" in trial else 256
+
+
 def backlog_retry(oracle, trial, mode):
     """Account for local work separately from file and page notices."""
     check = oracle.check
@@ -1150,7 +1156,7 @@ def backlog_retry(oracle, trial, mode):
         if decisions and decisions[-1]["selected"] is None:
             check(u(decisions[-1]["events"]) <= depth, "no removals after the terminal selection")
         reason = batches[calls - 1]["exit_reason"] if calls > prefix[index - 1][0] else None
-        eligible = mode == "pressure" and depth >= 256 and (entry_policy or reason == "budget")
+        eligible = mode == "pressure" and depth >= fill_depth(trial) and (entry_policy or reason == "budget")
         check(("entry_backlog" in w) == entry_policy and
               (not entry_policy or w["entry_backlog"] is eligible),
               "ordinary return and locked entry depth determine the retry")
@@ -1196,7 +1202,7 @@ def queue_refill(oracle, trial, mode, polls):
             continue
         entry = window["idle_entry_queue"]
         depth = u(entry["depth"])
-        check(mode == "pressure" and depth < 256 and
+        check(mode == "pressure" and depth < fill_depth(trial) and
               set(fill) == {"pops", "inserted_us", "posted_us", "seen_us"} and
               u(fill["pops"]) == u(entry["pops"]), "one crossing since the locked entry sample")
         after = u(window["after_turn"])
@@ -1517,23 +1523,24 @@ def check_admissions(oracle, trial, rows, bounds, points, track_fills=False):
             row = window["idle_entry_queue"]
             pops = u(row["pops"])
             observations.append((pops + u(row["depth"]), pops, u(row["at_us"]), False))
+            threshold = fill_depth(trial)
+            index = pops + threshold - 1
             if window.get("queue_fill") is not None:
                 fill = window["queue_fill"]
-                index = pops + 255
                 inserted, posted = u(fill["inserted_us"]), u(fill["posted_us"])
                 check(index < len(bounds), "crossing identifies a real event")
                 begin, end, prior = bounds[index]
-                check(begin <= inserted <= posted <= end and prior in (None, 255),
+                check(begin <= inserted <= posted <= end and prior in (None, threshold - 1),
                       "the producer owns the insertion and posts before returning")
                 # Pin the push itself, including when other samples have
-                # the same tick. Its predecessor depth was exactly 255.
-                bounds[index] = inserted, inserted, 255
+                # the same tick. Only the crossing push can post.
+                bounds[index] = inserted, inserted, threshold - 1
                 observations.append((index + 1, pops, inserted, False))
-            elif track_fills and u(row["depth"]) < 256 and pops + 255 < len(bounds):
+            elif track_fills and u(row["depth"]) < threshold and index < len(bounds):
                 # If the producer already returned while the consumer
                 # was waiting, a delayed notification cannot explain
                 # an absent crossing on the next loop iteration.
-                upper = bounds[pops + 255][1]
+                upper = bounds[index][1]
                 check(u(window["start_us"]) <= upper and all(
                       r["reason"] == "end" or u(r["return_us"]) <= upper for r in window["wait_requests"]),
                       "completed producer cannot hide a fill before entry or during an active wait")
@@ -1944,10 +1951,11 @@ def consumer_cycles(oracle, trial, dispatch):
 
 def analyze(data):
     oracle = SCHED["Oracle"]()
+    early = data["mode"] == "pressure-early"
     midpoint = data["mode"] == "pressure-midpoint"
     states = data["mode"] == "pressure-state"
     cycles = states or data["mode"] == "pressure-cycles"
-    mode = "pressure" if midpoint or cycles else data["mode"]
+    mode = "pressure" if early or midpoint or cycles else data["mode"]
     application = data["schema"] == "kn.idle_load_test.v11"
     timed = application or data["schema"] == "kn.idle_load_test.v10"
     published = timed or data["schema"] == "kn.idle_load_test.v9"
@@ -1980,6 +1988,14 @@ def analyze(data):
                          "diagnostic_idle_budget" not in run, "cycle observer requires the steady pressure trial")
         elif "consumer_cycle_profile" in run:
             raise ValueError("cycle readings outside the sampled mixed workload")
+        if early and run["name"] == "mixed":
+            oracle.check(application and run.get("diagnostic_fill_depth") == "128" and
+                         run["idle_report"]["schema"] == "kn.analysis_idle.v4" and
+                         {"diagnostic_admissions", "last_record_dispatch", "wait_handoff_schema"} <= run.keys() and
+                         run["drain_summary"]["schema"] == "kn.diagnostic_drain.v3" and
+                         "diagnostic_idle_budget" not in run, "fixed early pressure workload")
+        elif "diagnostic_fill_depth" in run:
+            raise ValueError("fill depth outside the early pressure trial")
         if midpoint and run["name"] == "mixed":
             oracle.check(application and run.get("fill_not_before_ms") == "100" and
                          "wait_handoff_schema" in run and "diagnostic_admissions" in run and
@@ -2078,6 +2094,8 @@ def analyze(data):
         extra["shutdown_origin"] = shutdown_origin(oracle, trial, result["shutdown_pops"])
     if cycles:
         extra["consumer_cycle_observations"] = consumer_cycles(oracle, trial, extra["last_record_dispatch"])
+    if early:
+        extra["diagnostic_fill_depth"] = fill_depth(trial)
     if midpoint:
         extra["fill_not_before_ms"] = 100
     return dict(schema=schema, mode=data["mode"], checks=oracle.checks + prior["checks"], **extra,

@@ -1293,8 +1293,8 @@ $plan = ($registration | ConvertFrom-Json).plan_sha256
 
 Use `run`, `snapshot` and `evaluate` as before. The v4 plan fixes A to
 `pressure-cycles` and B to `pressure-state` with identical binary hashes.
-Only `create` takes `--states`. Select one of `--cycles`, `--states` and
-`--midpoint` per comparison. Keep the pinned reader set with the plan.
+Only `create` takes `--states`. Select one of `--cycles`, `--states`,
+`--early` and `--midpoint` per comparison. Keep the pinned readers with the plan.
 
 Both sides wait 5 ms after each observation. Only B adds a state
 query and, on current main, a dispatch counter read. In each observed
@@ -1352,7 +1352,7 @@ $plan = ($registration | ConvertFrom-Json).plan_sha256
 ```
 
 Continue with `run`, `snapshot` and `evaluate` using the same inputs.
-Only `create` accepts `--cycles`. Use it separately from `--midpoint` and `--states`.
+Only `create` accepts `--cycles`. Use it separately from `--early`, `--midpoint` and `--states`.
 The v3 plan fixes both executable digests to the same value. The
 ABBA sequence alternates the order of `pressure` and `pressure-cycles`.
 Both use immediate service and the same scheduling limits.
@@ -1364,6 +1364,36 @@ Count failed queries and intervals without a qualifying pair even
 when all six performance measures are complete. A missing attempt
 has no cycle report. Keep the registered controller and readers with
 each series. Their digests are part of the plan.
+
+### Compare two queue depths on one build
+
+Use the same private directory parent, current main executable,
+`$tool` and six `$limits` as in the [paired procedure](#compare-two-idle-load-builds).
+Register a new directory for this comparison.
+
+```powershell
+$dir = Join-Path $private 'fill-early'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --early --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+Continue with the same `run`, `snapshot` and `evaluate` commands.
+Only `create` accepts `--early`. The v5 plan pins one binary, the
+controller and the replay files. A runs `idle-load pressure` at 256.
+B runs `idle-load pressure-early` at 128. ABBA reverses which arm
+runs first on successive pairs. Both retain the shutdown limit of 256.
+Keep the exact registered tools with each series, including earlier
+plans. A changed digest prevents replay.
+
+The paired report and [backlog report](#explain-a-page-backlog) give
+both values in `diagnostic_fill_depth`. Check the
+[admission numbers](ARCHITECTURE.md#earlier-notification-in-the-owned-workload)
+in `fill_observations` against the locked entry pop count. A crossing
+may expire, lose priority to a notice or start an extra turn. Count
+backlogs already present at entry separately. Check the last window
+for new admissions after the turn. See the [measured results](VALIDATION.md#earlier-queue-notification-on-2026-12-19).
 
 ### Compare fill timing on one build
 

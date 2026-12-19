@@ -8948,6 +8948,32 @@ records each entry position and the insertion, post and observation
 times for crossings the consumer saw. Replay checks the FIFO position
 and producer interval before attributing the turn.
 
+#### Earlier notification in the owned workload
+
+The [one-build comparison](BENCHMARK_CORPUS.md#compare-two-queue-depths-on-one-build)
+changes the consumer trigger in the mixed `pressure-early` trial.
+The fixture sets it to 128 before it starts the producers. The same
+threshold governs the retry at entry, registration below the threshold
+and the producer's first crossing since the last pop. A batch can cross
+in one insertion. The producer posts after releasing the queue lock.
+Reset after join restores 256. The live worker keeps 256 throughout.
+
+The 512 slots, writer pressure at 384, writer wake batching, priority
+of stop and the single extra turn remain unchanged. A turn still
+uses the original deadline and at most 25 ms per diagnostic dispatch.
+An earlier turn can leave more time for the queue to refill. Once
+that turn ends, a fresh crossing cannot start another one in the same
+idle window.
+
+The mixed v11 recording uses the string `128` in `diagnostic_fill_depth`.
+Other modes and control trials omit the field. The reader requires
+the ordinary return policy and the locked admissions for this trial.
+For a fresh crossing after P pops, the one-based admission number
+is P + 128 and the preceding depth is 127. The default is P + 256
+at depth 255. Replay checks the producer interval and insertion
+even when timestamps tie. If a producer completed during an active
+wait, a missing crossing cannot be explained by a late post.
+
 #### Timing a fresh fill in the owned workload
 
 The live worker and `idle-load pressure` take the first free opportunity.

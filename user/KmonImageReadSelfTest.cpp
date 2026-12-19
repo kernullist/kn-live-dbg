@@ -1516,13 +1516,15 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
         // After the ordinary poll the worker can spend time in discovery.
         // A fill here happened too early for an armed notice wait, even
         // when the ordinary rotation saw an empty queue or drained it.
+        const size_t fillDepths[] = {KmonDiagnosticCapacity / 4, KernelMonitor::DiagnosticRetryDepth};
+        for (const size_t threshold : fillDepths)
         for (const bool drained : {false, true})
         {
-            constexpr size_t threshold = KernelMonitor::DiagnosticRetryDepth;
             for (const size_t depth : {threshold - 1, threshold, threshold + 1})
             {
                 const auto owner = std::make_unique<KernelMonitor>();
                 auto& run = *owner;
+                run.DiagnosticFillDepth = threshold;
                 run.NextPipelineStatusMs = run.NextImageSweepMs = UINT64_MAX;
                 const auto push = [&]
                 {
@@ -1557,7 +1559,8 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
                     s.Interrupted == 1 && !s.Faults && !s.FillWindows && !s.Claims && !s.PageSignals &&
                     !run.PipelineEvents.Loss() && removed + run.PipelineEvents.Size() == depth &&
                     (removed != 0) == (eligible != 0),
-                    "half-full-before-idle-lost-service");
+                    "fill-before-idle-lost-service");
+                if (threshold != KernelMonitor::DiagnosticRetryDepth) { continue; } // Preserve the default receipt.
                 if (!entryTrials.empty()) { entryTrials += L","; }
                 entryTrials += L"{\"ordinary_pops\":" + n(initial) + L",\"before\":" + n(depth) +
                     L",\"after\":" + n(run.PipelineEvents.Size()) + L",\"removed\":" + n(removed) +
@@ -1648,13 +1651,13 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
                 !run.AnalysisIdle->Read().BacklogTurns, "reset-clears-diagnostic-retry");
         }
 
-        // A producer reaches half capacity after the consumer is
-        // already waiting. A second crossing must not buy another turn.
+        // Cross after the consumer is waiting. Refilling cannot buy another turn.
+        for (const size_t threshold : fillDepths)
         {
             const auto owner = std::make_unique<KernelMonitor>();
             auto& run = *owner;
             run.NextPipelineStatusMs = run.NextImageSweepMs = UINT64_MAX;
-            constexpr size_t threshold = KernelMonitor::DiagnosticRetryDepth;
+            run.DiagnosticFillDepth = threshold;
             const auto push = [&]
             {
                 KmonEvent event; event.Kind = L"coverage.owned_fill";
@@ -1670,7 +1673,7 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
             try
             {
                 run.Worker = std::thread([&run] { run.WaitForAnalysis(10000, true); });
-                wait([&] { return run.AnalysisIdle->Read().Waiting; }, "waiting-below-half");
+                wait([&] { return run.AnalysisIdle->Read().Waiting; }, "waiting-below-fill-depth");
                 require(!run.AnalysisIdle->Read().Turns, "no-premature-fill-turn");
                 push();
                 wait([&]
@@ -1690,21 +1693,27 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
                 !run.DiagnosticRetryArmed && !run.PipelineEvents.Loss() &&
                 after + run.DiagnosticCursor.Pops == threshold && run.PipelineEvents.Size() == threshold,
                 "one-turn-on-two-crossings");
-            fillReport = L"{\"idle\":" + run.AnalysisIdle->Json() + L",\"before\":" + n(threshold - 1) +
-                L",\"after\":" + n(after) + L",\"removed\":" + n(run.DiagnosticCursor.Pops) +
-                L",\"refilled\":" + n(run.PipelineEvents.Size()) + L"}";
+            if (threshold == KernelMonitor::DiagnosticRetryDepth)
+            {
+                fillReport = L"{\"idle\":" + run.AnalysisIdle->Json() + L",\"before\":" + n(threshold - 1) +
+                    L",\"after\":" + n(after) + L",\"removed\":" + n(run.DiagnosticCursor.Pops) +
+                    L",\"refilled\":" + n(run.PipelineEvents.Size()) + L"}";
+            }
             run.ResetPipeline();
             require(!run.AnalysisIdle->Read().FillTurns && !run.AnalysisIdle->Read().FillWindows &&
-                !run.AnalysisIdle->Read().Blocking.FillWakes, "clear-fill-on-reset");
+                !run.AnalysisIdle->Read().Blocking.FillWakes &&
+                run.DiagnosticFillDepth == KernelMonitor::DiagnosticRetryDepth, "clear-fill-on-reset");
         }
 
         // The layout producer commits the source and its leads together.
-        // No intermediate 255 -> 256 insertion is visible to the worker.
+        // No intermediate single insertion is visible to the worker.
+        for (const size_t threshold : fillDepths)
         {
             const auto owner = std::make_unique<KernelMonitor>();
             auto& run = *owner;
             run.NextPipelineStatusMs = run.NextImageSweepMs = UINT64_MAX;
-            constexpr size_t initial = KernelMonitor::DiagnosticRetryDepth - 2;
+            run.DiagnosticFillDepth = threshold;
+            const size_t initial = threshold - 2;
             for (size_t i = 0; i < initial; ++i)
             {
                 KmonEvent event; event.Kind = L"coverage.owned_fill";
@@ -3946,10 +3955,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!list.empty()) { list += L","; } list += row; };
     const auto require = [](bool ok, const char* stage)
     { if (!ok) { throw std::runtime_error(stage); } };
+    const bool early = imageMode == L"pressure-early";
     const bool midpoint = imageMode == L"pressure-midpoint";
     const bool states = imageMode == L"pressure-state";
     const bool cycles = states || imageMode == L"pressure-cycles";
-    const bool pressure = cycles || midpoint || imageMode == L"pressure";
+    const bool pressure = early || cycles || midpoint || imageMode == L"pressure";
     const bool handoff = pressure || imageMode == L"handoff";
     const bool idleLoad = handoff || imageMode == L"timer" || imageMode == L"signal";
     const bool preparationLoad = idleLoad || imageMode == L"blocking" || imageMode == L"overlap";
@@ -4031,6 +4041,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             if (mixed && cycles) { cycleProbe.emplace().Start(states ? &dispatch : nullptr); }
             if (mixed && pressure)
             {
+                if (early) { run.DiagnosticFillDepth = KmonDiagnosticCapacity / 4; }
                 // One result and receipt per job, one manifest per image
                 // and the traversal result from the capture worker.
                 run.DiagnosticAdmissions.resize(2 * (count + images + bundles) + images + 1);
@@ -4363,7 +4374,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         interval.DeadlineMs = end;
                         require(!step(end, interval.StartMs + 50), "idle-turn-after-finish");
                         return true;
-                    }, &interval.Trace, retry, pressure && beforeIdle.Depth < KernelMonitor::DiagnosticRetryDepth ?
+                    }, &interval.Trace, retry, pressure && beforeIdle.Depth < run.DiagnosticFillDepth ?
                         std::optional<uint64_t>(beforeIdle.Pops) : std::nullopt,
                         midpoint ? KmonAnalysisIdle::FillTiming::Midpoint : KmonAnalysisIdle::FillTiming::Immediate);
                     interval.ReturnMs = GetTickCount64();
@@ -4498,6 +4509,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 {
                     std::wstring windows;
                     for (const auto& interval : waits) { append(windows, interval.Json(point(interval.Entry))); }
+                    if (early) { studyJson += L",\"diagnostic_fill_depth\":" + number(run.DiagnosticFillDepth); }
                     if (midpoint) { studyJson += L",\"fill_not_before_ms\":\"100\""; }
                     studyJson += L",\"wait_handoff_schema\":\"kn.wait_handoff.v1\",\"idle_windows\":[" + windows + L"]";
                 }

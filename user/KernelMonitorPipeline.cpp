@@ -246,6 +246,7 @@ void KernelMonitor::ResetPipeline()
     DiagnosticCursor = {};
     DiagnosticAdmissions.clear();
     DiagnosticRetryArmed = false;
+    DiagnosticFillDepth = DiagnosticRetryDepth;
     PreviousDiagnosticTail = {};
     CapturedRegions.Reset();
     CaptureStopping.store(false);

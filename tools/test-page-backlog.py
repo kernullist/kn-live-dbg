@@ -1869,6 +1869,10 @@ class Campaign(unittest.TestCase):
             expect_complete = len(waiting) == 2
             result = self.call(root, pin, saved, "--page", "1024", code=0 if expect_complete else 2)
             self.assertEqual("fill_not_before_ms" in result, plan["schema"] == "kn.paired_idle_plan.v2")
+            early = plan["schema"] == "kn.paired_idle_plan.v5"
+            self.assertEqual("diagnostic_fill_depth" in result, early)
+            if early:
+                self.assertEqual(result["diagnostic_fill_depth"], dict(baseline=256, candidate=128))
             states = plan["schema"] == "kn.paired_idle_plan.v4"
             cycles = states or plan["schema"] == "kn.paired_idle_plan.v3"
             self.assertEqual("consumer_sampling_ms" in result, cycles)
@@ -2091,7 +2095,11 @@ class Campaign(unittest.TestCase):
                     expected = [(i, w) for i, w in enumerate(trial["idle_windows"], 1) if w["queue_fill"]]
                     for (index, w), fill in zip(expected, item["fill_observations"], strict=True):
                         self.assertEqual(fill["window"], index)
-                        self.assertEqual(fill["admission_number"], int(w["idle_entry_queue"]["pops"]) + 256)
+                        depth = 128 if early and item["side"] == "candidate" else 256
+                        self.assertEqual(fill["admission_number"], int(w["idle_entry_queue"]["pops"]) + depth)
+                        i = fill["admission_number"] - 1
+                        self.assertEqual(int(trial["diagnostic_admissions"]["depth_before"][i]), depth - 1)
+                        self.assertEqual(trial["diagnostic_admissions"]["inserted_us"][i], w["queue_fill"]["inserted_us"])
                         self.assertEqual(fill["service"] == "none", w["deadline_ms"] is None)
                         calls = [c for c in w["wait_requests"] if
                                  ((c.get("notice_handoff") or {}).get("first_post") or {}).get("kind") == "fill"]
