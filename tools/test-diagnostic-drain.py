@@ -100,6 +100,42 @@ def handoff_controls(oracle):
                  "previous removal only and no inferred signal before registration")
 
 
+def lock_controls(oracle):
+    batch = dict(removals=[], shutdown=False, exit_reason="empty", exit_check_us="25",
+                 drain_end_us="30", exit_space_notice=False)
+    trial = dict(drain_batches=[batch], pop_handoff_schema="kn.pop_handoff.v1")
+    lock = dict(lock_request_us="26", lock_acquired_us="28")
+
+    def replay():
+        return M["pop_handoffs"](oracle, trial, [])["pop_handoff_metrics"]
+
+    oracle.check("empty_lock_parts_us" not in replay(), "older traces cannot measure locks")
+    batch["empty_pop_lock"] = lock
+    for schema in ("kn.pop_handoff.v1", None):
+        if schema is None:
+            del trial["pop_handoff_schema"]
+        reject(oracle, replay, "undeclared empty lock")
+    trial["pop_handoff_schema"] = "kn.pop_handoff.v2"
+    result = replay()
+    oracle.check({k: v["sum_us"] for k, v in result["empty_lock_parts_us"].items()} ==
+                 dict(check_to_lock=1, lock_acquisition=2) and
+                 all(v["samples"] == 0 for v in result["pop_lock_parts_us"].values()),
+                 "an empty pop has no removal or measured release")
+    for value in (None, {}, dict(lock, extra="1"), dict(lock, lock_request_us=False),
+                  dict(lock, lock_request_us="026"), dict(lock, lock_request_us="24"),
+                  dict(lock, lock_acquired_us="25"), dict(lock, lock_acquired_us="31")):
+        batch["empty_pop_lock"] = value
+        reject(oracle, replay, "bad empty clock")
+    del batch["empty_pop_lock"]
+    reject(oracle, replay, "missing empty lock")
+    batch.update(empty_pop_lock=lock, exit_reason="budget")
+    reject(oracle, replay, "budget exit has no attempted pop")
+    batch["empty_pop_lock"] = None
+    oracle.check(not replay()["empty_lock_parts_us"]["check_to_lock"]["samples"], "explicit absent attempt")
+    tied = M["pop_lock_spans"](dict(lock_request_us="1", lock_acquired_us="1"), 1, 1)
+    oracle.check(list(tied.values()) == [(1, 1)] * 3, "same clock allowed at every step")
+
+
 def steady_check_controls(oracle, empty):
     # A zero-pop budget exit, a late removal admitted 1 us before
     # expiry, then a full queue with no terminal check.
@@ -397,11 +433,19 @@ def native(oracle, path):
     if "pop_handoff_schema" in resumed:
         hand = first["pop_handoff"]
         first_checks += (
-            (resumed, "pop_handoff_schema", "kn.pop_handoff.v2"),
+            (resumed, "pop_handoff_schema", "kn.pop_handoff.v3"),
             (held[0], "exit_space_notice", 0), (held[0], "exit_space_notice", True),
             (first, "pop_handoff", {}), (hand, "deferred_crossing", 0),
             (hand, "unlocked_us", str(int(first["removed_us"]) - 1)), (hand, "space_notice", "unknown"),
             (hand, "completion_return_us", str(int(held[-1]["drain_end_us"]) + 1)),
+        )
+    if resumed.get("pop_handoff_schema") == "kn.pop_handoff.v2":
+        empty = next(b for b in held if b["exit_reason"] == "empty")
+        first_checks += (
+            (resumed, "pop_handoff_schema", "kn.pop_handoff.v1"), (first, "pop_lock", None),
+            (first["pop_lock"], "lock_request_us", str(int(first["pop_check_us"]) - 1)),
+            (first["pop_lock"], "lock_acquired_us", str(int(first["removed_us"]) + 1)),
+            (empty, "empty_pop_lock", None), (held[0], "empty_pop_lock", first["pop_lock"]),
         )
     for obj, key, value in (
         *first_checks,
@@ -439,6 +483,7 @@ def main():
     oracle = Oracle()
     first_check_controls(oracle)
     handoff_controls(oracle)
+    lock_controls(oracle)
     wait_controls(oracle)
     depth_controls(oracle)
     interval_controls(oracle)

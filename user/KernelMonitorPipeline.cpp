@@ -2411,6 +2411,13 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
             wake.DeferredCrossing = crossing;
             return wake.Unlocked;
         };
+        using PopLock = decltype(PipelineEvents)::PopLock;
+        const auto observeLock = [&](PopLock point) noexcept
+        {
+            if (!trace) { return; }
+            auto& stamp = point == PopLock::Request ? removal.PopLock.Requested : removal.PopLock.Acquired;
+            stamp = ObservationPublicationNowUs();
+        };
         if (!pops.PopObserved(&pending, [&](size_t before) noexcept
         {
             removal.Before = before;
@@ -2418,9 +2425,10 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
             DiagnosticCursor.Removed(before, removal.Removed);
             removal.Ordinal = DiagnosticCursor.Pops;
             return removal.Removed;
-        }, afterUnlock))
+        }, afterUnlock, observeLock))
         {
             // PopBatch also flushes on an unsuccessful pop.
+            if (trace) { batch.EmptyLock = removal.PopLock; }
             batch.ExitNotice = carried;
             batch.ExitCheckUs = checkUs;
             batch.Reason = KmonDiagnosticBatch::Exit::Empty;

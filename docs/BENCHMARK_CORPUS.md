@@ -1529,6 +1529,43 @@ more events could have been processed. `unmeasured_budget_slots` lists
 observed runs lacking steady checks. Check `unobserved_slots` separately
 for missing or rejected recordings. See the [counting rules](ARCHITECTURE.md#when-the-diagnostic-budget-expires).
 
+### Inspect diagnostic lock timing
+
+Use the [private backlog report](#explain-a-page-backlog) from a
+[paired pressure run](#compare-two-idle-load-builds). A new reader
+can compare builds that emit different handoff versions. Use the
+registered reader set to reproduce an older frozen campaign.
+
+```powershell
+$observed = $backlog.page_backlog_slots | Where-Object { $_.outcome -eq 'observed' -and $_.pop_lock_peaks }
+$slot = $observed | Sort-Object { $_.pop_lock_peaks.check_to_lock.duration_us } -Descending | Select-Object -First 1
+if ($slot) {
+    $slot.pop_handoff_metrics.pop_lock_parts_us | Format-List
+    $slot.pop_handoff_metrics.empty_lock_parts_us | Format-List
+    $peak = $slot.pop_lock_peaks.check_to_lock
+    $peak | Format-List
+    $exit = $slot.diagnostic_budgets.budget_expiry | Where-Object { $_.last_pop_number -eq $peak.pop_number }
+    if ($exit) {
+        $exit.last_pop_lock | Format-List
+        $exit.overrun_parts_us | Format-List
+    }
+}
+```
+
+This selects the longest interval before the lock request. The
+example prints the budget details only if that removal was the last
+one before a denied check. In the [December comparison](VALIDATION.md#diagnostic-lock-timing-on-2026-12-19)
+it selects slot 23. The three peaks can come from different removals.
+Compare the pop number, drain number and shutdown flag before using
+them together. See the [interval definitions](ARCHITECTURE.md#before-a-diagnostic-removal).
+
+For a budget exit, negative `end_from_expiry_us` places a reading
+before expiry. `last_pop_lock` covers the full attempt through removal.
+Use `overrun_parts_us` for the time past expiry. Where admission
+clocks are available the counts include only insertions strictly
+inside each interval. Older slots without lock readings cannot
+answer where the consumer spent the time before removal.
+
 ### Measure diagnostic queue time
 
 Start with [the private backlog report](#explain-a-page-backlog).

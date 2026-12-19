@@ -1030,6 +1030,33 @@ class DiagnosticBudgets(unittest.TestCase):
         self.assertEqual(e["expiry_phase"], "before_record")
         self.assertEqual(e["overrun_parts_us"], dict(to_removal=0, before_record=70, record=30, to_exit_check=10))
 
+    def test_attempt_partition_and_full_elapsed_time(self):
+        batch = self.batch()
+        batch["removals"][0]["pop_lock"] = dict(lock_request_us="925", lock_acquired_us="1000")
+        for due, phase in ((910, "check_to_lock"), (925, "boundary"), (994, "lock_acquisition"),
+                           (1000, "boundary"), (1049, "acquired_to_removal"), (1050, "boundary"),
+                           (1150, "cpu_query_to_check")):
+            result = M["budget_expiry"](batch, due, None)
+            self.assertEqual(result["expiry_phase"], phase)
+            self.assertNotIn("to_removal", result["overrun_parts_us"])
+            self.assertEqual(sum(result["overrun_parts_us"].values()), 1210 - due)
+            for key, a, b in (("check_to_lock", 900, 925), ("lock_acquisition", 925, 1000),
+                              ("acquired_to_removal", 1000, 1050)):
+                self.assertEqual(result["last_pop_lock"][key], dict(duration_us=b-a, end_from_expiry_us=b-due))
+                self.assertEqual(result["overrun_parts_us"][key], max(0, b - max(a, due)))
+
+    def test_peak_per_phase_including_shutdown(self):
+        def row(n, a, b):
+            return dict(pop_number=str(n), pop_check_us="1", removed_us="10",
+                        pop_lock=dict(lock_request_us=str(a), lock_acquired_us=str(b)))
+
+        data = dict(drain_batches=[dict(removals=[row(1, 4, 8), row(2, 4, 8)], shutdown=False),
+                                   dict(removals=[row(3, 1, 6), row(4, 2, 3)], shutdown=True)])
+        out = M["pop_lock_peaks"](data, None)
+        self.assertEqual(out["check_to_lock"], dict(drain_number=1, pop_number=1, shutdown=False, duration_us=3))
+        self.assertEqual(out["lock_acquisition"], dict(drain_number=2, pop_number=3, shutdown=True, duration_us=5))
+        self.assertEqual(out["acquired_to_removal"], dict(drain_number=2, pop_number=4, shutdown=True, duration_us=7))
+
     def test_expiry_before_first_removal(self):
         batch = self.batch(prepared_us="1140", first_check_us="1210", removals=[])
         for due, phase in ((1100, "preparation"), (1140, "boundary"), (1150, "to_first_check")):
@@ -1259,6 +1286,48 @@ class Campaign(unittest.TestCase):
         self.assertEqual(totals["page_wait_us"], exposure)
         self.assertEqual(totals["repeated_us"], exposure - union)
         self.assertEqual(sum(totals[k + "_us"] for k in M["QUEUE"]), union)
+
+    def check_locks(self, trial, item):
+        enabled = trial.get("pop_handoff_schema") == "kn.pop_handoff.v2"
+        self.assertEqual("pop_lock_peaks" in item, enabled)
+        if not enabled:
+            return
+        expected = {k: [] for k in ("check_to_lock", "lock_acquisition", "acquired_to_removal")}
+        metrics = item["pop_handoff_metrics"]
+        empty = []
+        calls = item["diagnostic_budgets"]
+        ticks = [int(x) for x in trial.get("diagnostic_admissions", {}).get("inserted_us", [])]
+        for i, batch in enumerate(trial["drain_batches"], 1):
+            if batch["exit_reason"] == "empty":
+                lock = batch["empty_pop_lock"]
+                empty.append((int(batch["exit_check_us"]), int(lock["lock_request_us"]), int(lock["lock_acquired_us"])))
+            for row in batch["removals"]:
+                lock = row["pop_lock"]
+                marks = [int(row["pop_check_us"]), int(lock["lock_request_us"]),
+                         int(lock["lock_acquired_us"]), int(row["removed_us"])]
+                for key, a, b in zip(expected, marks[:-1], marks[1:], strict=True):
+                    expected[key].append((b - a, int(row["pop_number"]), i, batch["shutdown"], a, b))
+                    if batch["exit_reason"] == "budget" and row is batch["removals"][-1]:
+                        due = int(batch["drain_start_us"]) + int(batch["budget_ms"]) * 1000
+                        e = calls[i-1]["budget_expiry"]
+                        part = e["last_pop_lock"][key]
+                        self.assertEqual((part["duration_us"], part["end_from_expiry_us"]), (b - a, b - due))
+                        self.assertEqual(e["overrun_parts_us"][key], max(0, b - max(a, due)))
+                        if ticks:
+                            self.assertEqual(part["writer_insertions"] + part["traversal_inserted"],
+                                             sum(a < t < b for t in ticks))
+        for k, key in enumerate(("check_to_lock", "lock_acquisition")):
+            stats = metrics["empty_lock_parts_us"][key]
+            self.assertEqual((stats["samples"], stats["sum_us"]), (len(empty), sum(t[k+1] - t[k] for t in empty)))
+        for key, rows in expected.items():
+            duration, pop, drain, shutdown, a, b = max(rows, key=lambda r: r[0])
+            peak = item["pop_lock_peaks"][key]
+            self.assertEqual((peak["duration_us"], peak["pop_number"], peak["drain_number"], peak["shutdown"]),
+                             (duration, pop, drain, shutdown))
+            stats = metrics["pop_lock_parts_us"][key]
+            self.assertEqual((stats["samples"], stats["sum_us"]), (len(rows), sum(r[0] for r in rows)))
+            if ticks:
+                self.assertEqual(peak["writer_insertions"] + peak["traversal_inserted"], sum(a < t < b for t in ticks))
 
     def check_budgets(self, trial, item, limit):
         calls = item["diagnostic_budgets"]
@@ -1526,6 +1595,7 @@ class Campaign(unittest.TestCase):
                     for i in range(384, 1024)))
                 self.assertEqual(capture["capture_wait_outcomes"] is None,
                                  "capture_backpressure_relieved" not in trial["status"])
+                self.check_locks(trial, item)
                 self.assertEqual("unlock_bounds" in item, "pop_handoff_schema" in trial and
                                  "diagnostic_admissions" in trial)
                 self.assertEqual("fill_observations" in item, "wait_handoff_schema" in trial and
@@ -1728,6 +1798,7 @@ class Campaign(unittest.TestCase):
                         self.assertEqual(bad["outcome"], "invalid")
                         self.assertNotIn("diagnostic_residence", bad)
                         self.assertNotIn("diagnostic_budgets", bad)
+                        self.assertNotIn("pop_lock_peaks", bad)
                         self.assertNotIn("shutdown_origin", bad)
                         self.assertNotIn("fill_observations", bad)
                         self.assertNotIn("unlock_bounds", bad)
@@ -1739,6 +1810,16 @@ class Campaign(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, message):
                         M["analyze"](other, pin, other_pin)
                     self.call(other, pin, other_pin, code=1)
+
+            def missing_lock(trial):
+                if trial.get("pop_handoff_schema") != "kn.pop_handoff.v2":
+                    return False
+                row = next(r for b in trial["drain_batches"] for r in b["removals"])
+                del row["pop_lock"]
+                return True
+
+            if any("pop_lock_peaks" in item for item in result["page_backlog_slots"]):
+                reject_copy(missing_lock)
 
             def wrong_admission(trial):
                 if "diagnostic_admissions" not in trial:

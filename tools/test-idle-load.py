@@ -1206,6 +1206,21 @@ def retry_controls(oracle):
     oracle.check(not verify("handoff")["eligible_windows"], "entry disabled outside the pressure workload")
 
 
+def pop_admission_controls(oracle):
+    row = dict(depth_before_pop="1", pop_lock=dict(lock_acquired_us="10"), removed_us="14")
+    batch = dict(removals=[row], empty_pop_lock=dict(lock_acquired_us="18"))
+    trial = dict(jobs=[], idle_windows=[], drain_batches=[batch], pop_handoff_schema="kn.pop_handoff.v2")
+
+    def replay(first=10, observed=10, following=18):
+        bounds = [(first, first, 0), (following, following, 0)]
+        M["check_admissions"](oracle, trial, [row], bounds, dict(locked=(0, 1, observed), next=(1, 1, 20)))
+
+    replay()
+    reject(oracle, lambda: replay(11, 11), "a later producer cannot contribute to locked depth")
+    reject(oracle, lambda: replay(observed=11), "a locked sample cannot enter during removal")
+    reject(oracle, lambda: replay(following=17), "a completed refill contradicts the empty attempt")
+
+
 def refill_controls(oracle):
     entry = dict(after_drains="0", pops="0", depth="255", at_us="10")
     fill = dict(pops="0", inserted_us="17", posted_us="19", seen_us="21")
@@ -1863,6 +1878,14 @@ def native(oracle, path):
             mutations(oracle, lambda: M["analyze"](data), [
                 (raw[0], "pop_handoff", None), (raw[-1]["pop_handoff"], "space_notice", "entry"),
                 (t, "pop_handoff_schema", None)])
+            if t["pop_handoff_schema"] == "kn.pop_handoff.v2":
+                observed = handoffs["pop_lock_parts_us"]
+                oracle.check(sum(v["sum_us"] for v in observed.values()) ==
+                             sum(int(r["removed_us"]) - int(r["pop_check_us"]) for r in raw),
+                             "all mixed workload attempts agree with successful pop clocks")
+                mutations(oracle, lambda: M["analyze"](data), [
+                    (raw[0], "pop_lock", {}), (raw[-1]["pop_lock"], "lock_request_us", True),
+                    (t, "pop_handoff_schema", "kn.pop_handoff.v1")])
         tagged = "classification_schema" in t
         oracle.check(("wait_during_classification" in report) == tagged, "only recorded timings are reported")
         if tagged:
@@ -1963,6 +1986,7 @@ def main():
     refill_controls_after_turn(oracle)
     retry_controls(oracle)
     refill_controls(oracle)
+    pop_admission_controls(oracle)
     application_controls(oracle)
     pressure_controls(oracle)
     writer_interval_controls(oracle)

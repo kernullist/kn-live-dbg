@@ -68,6 +68,54 @@ inline void CheckDiagnosticSpaceWaits(const Check& check)
         while (!predicate() && std::chrono::steady_clock::now() < end) { std::this_thread::yield(); }
         return predicate();
     };
+    {
+        using TimedQueue = KmonWorkQueue<unsigned>;
+        TimedQueue target(4);
+        TimedQueue::PopBatch batch(target, 0, 0);
+        std::atomic<bool> held{false}, requested{false}, leaving{false};
+        bool registered = false, inserted = false;
+        std::thread producer([&] {
+            size_t depth = 0;
+            inserted = target.PushObserved(7u, depth, [&](size_t) noexcept {
+                held.store(true);
+                registered = until([&] { return requested.load(); });
+                leaving.store(true);
+            });
+        });
+        // Force a request while the producer owns the queue. Never use
+        // elapsed time to infer whether the callbacks straddled the lock.
+        const bool ready = until([&] { return held.load(); });
+        unsigned order = 0, value = 0;
+        bool beforeRelease = false, afterRelease = false;
+        const auto observe = [&](TimedQueue::PopLock point) noexcept {
+            if (point == TimedQueue::PopLock::Request)
+            {
+                order = order * 10 + 1;
+                beforeRelease = held.load() && !leaving.load();
+                requested.store(true);
+            }
+            else
+            {
+                order = order * 10 + 2;
+                afterRelease = leaving.load();
+            }
+        };
+        const auto pop = [&] {
+            return batch.PopObserved(&value, [&](size_t) noexcept {
+                order = order * 10 + 3;
+                return uint64_t{1};
+            }, [&](bool, bool) noexcept {
+                order = order * 10 + 4;
+                return uint64_t{2};
+            }, observe);
+        };
+        const bool popped = pop();
+        producer.join();
+        check(ready && registered && inserted && popped && value == 7 && order == 1234 &&
+            beforeRelease && afterRelease, "pop request precedes acquisition, removal and unlock");
+        order = 0;
+        check(!pop() && order == 12 && !target.Size(), "an empty attempt only observes request and acquisition");
+    }
     KmonWorkQueue<unsigned> queue(KmonDiagnosticCapacity, KmonDiagnosticThrottle);
     for (unsigned variant = 0; variant < 5; ++variant)
     {
@@ -861,8 +909,9 @@ inline bool KmonPublicationSchedulingSelfTest()
         KmonDiagnosticBatch exampleDrain;
         exampleDrain.Start = 0; exampleDrain.Prepared = 1; exampleDrain.FirstCheckUs = 2; exampleDrain.End = 17;
         exampleDrain.ExitCheckUs = 16; exampleDrain.BudgetMs = 2;
-        exampleDrain.Add({1, 2, 3, 7, 385, 2}, true);
-        exampleDrain.Add({2, 9, 11, 16, 384, 8}, true);
+        exampleDrain.Add({1, 2, 3, 7, 385, 2, {2, 2}}, true);
+        exampleDrain.Add({2, 9, 11, 16, 384, 8, {8, 9}}, true);
+        exampleDrain.EmptyLock = KmonDiagnosticPopLock{16, 17};
         KmonDiagnosticDrainStats drainStats;
         drainStats.Record(exampleDrain, {});
         check(drainStats.Gap.Samples == 0 && drainStats.Setup.MaximumMs == 1 &&
@@ -879,6 +928,15 @@ inline bool KmonPublicationSchedulingSelfTest()
         check(drainStats.FirstBudget == 1 && drainStats.ToFirstCheck.Samples == 2 &&
             drainStats.ToFirstCheck.MaximumMs == 1, "only zero-pop budget exits spent the first check");
         auto late = exampleDrain;
+        late.EmptyLock = KmonDiagnosticPopLock{17, 16};
+        check(!late.Ordered({}), "empty acquisition precedes its request");
+        late = exampleDrain;
+        late.EmptyLock = KmonDiagnosticPopLock{16, 18};
+        check(!late.Ordered({}), "empty acquisition follows drain end");
+        late = exampleDrain;
+        late.Add({3, 16, 16, 16, 383, 16, {16, 17}}, true);
+        check(!late.Ordered({}), "removal before lock acquisition");
+        late = exampleDrain;
         late.FirstCheckUs = 3;
         check(!late.Ordered({}), "cannot remove a record before the first check");
         late = exampleDrain;
@@ -903,9 +961,11 @@ inline bool KmonPublicationSchedulingSelfTest()
             timedDrain.End = originUs + 25000;
             timedDrain.BudgetMs = 25;
             check(timedDrain.AllowPop(originUs + 19550), "19,550 us leaves time in the diagnostic slice");
-            timedDrain.Add({1, originUs + 19551, originUs + 19551, originUs + 24999, 2, originUs + 19550}, true);
+            timedDrain.Add({1, originUs + 19551, originUs + 19551, originUs + 24999, 2, originUs + 19550,
+                {originUs + 19550, originUs + 19551}}, true);
             check(timedDrain.AllowPop(originUs + 24999), "last microsecond permits a cooperative attempt");
-            timedDrain.Add({2, originUs + 25000, originUs + 25000, originUs + 25000, 1, originUs + 24999}, true);
+            timedDrain.Add({2, originUs + 25000, originUs + 25000, originUs + 25000, 1, originUs + 24999,
+                {originUs + 24999, originUs + 25000}}, true);
             check(!timedDrain.AllowPop(originUs + 25000) && timedDrain.Ordered({}) &&
                 timedDrain.Reason == KmonDiagnosticBatch::Exit::Budget, "no admission at equality");
             auto badTiming = timedDrain;

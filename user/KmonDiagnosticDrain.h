@@ -79,6 +79,16 @@ struct KmonDiagnosticWait
     }
 };
 
+struct KmonDiagnosticPopLock
+{
+    uint64_t Requested = 0, Acquired = 0;
+
+    bool Ordered(uint64_t check, uint64_t stop) const noexcept
+    {
+        return check <= Requested && Requested <= Acquired && Acquired <= stop;
+    }
+};
+
 // Elapsed time around RecordEvent is separate from queue removal. Retain
 // individual calls only in owned self-tests that request a trace.
 struct KmonDiagnosticRemoval
@@ -86,6 +96,7 @@ struct KmonDiagnosticRemoval
     uint64_t Ordinal = 0, Removed = 0, Begin = 0, End = 0;
     size_t Before = 0;
     uint64_t CheckUs = 0;
+    KmonDiagnosticPopLock PopLock;
     KmonRecordCost Cost;
 
     // Trace-only brackets. A pop can release at most one deferred notice.
@@ -199,6 +210,7 @@ struct KmonDiagnosticBatch
     std::optional<uint64_t> FirstPop, LastEnd, ExitCheckUs;
     bool ExitNotice = false;
     std::vector<KmonDiagnosticRemoval> Trace;
+    std::optional<KmonDiagnosticPopLock> EmptyLock;
     KmonRecordTotals Records;
 
     bool AllowPop(uint64_t checkUs) noexcept
@@ -222,7 +234,11 @@ struct KmonDiagnosticBatch
         CrossingCount += item.Before == KmonDiagnosticThrottle;
         if (item.Begin <= item.End) { RecordUs += item.End - item.Begin; }
         Records.Add(item.Cost, item.Begin, item.End);
-        if (trace) { Trace.push_back(item); }
+        if (trace)
+        {
+            Invalid |= !item.PopLock.Ordered(item.CheckUs, item.Removed);
+            Trace.push_back(item);
+        }
     }
 
     bool Ordered(std::optional<uint64_t> previous) const noexcept
@@ -237,6 +253,7 @@ struct KmonDiagnosticBatch
             (Reason == Exit::Limit ? !ExitCheckUs : ExitCheckUs &&
                 LastEnd.value_or(FirstCheckUs) <= *ExitCheckUs && *ExitCheckUs <= End &&
                 (KmonDiagnosticElapsedMs(Start, *ExitCheckUs) >= BudgetMs) == (Reason == Exit::Budget)) &&
+            (!EmptyLock || (Reason == Exit::Empty && ExitCheckUs && EmptyLock->Ordered(*ExitCheckUs, End))) &&
             (!Final || Shutdown);
     }
 };

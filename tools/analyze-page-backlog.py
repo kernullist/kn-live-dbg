@@ -670,10 +670,34 @@ def survivor_counts(suffix, tick, limit):
                 first_excess_offset_us=suffix[limit] - tick if limit < len(suffix) else None)
 
 
-def budget_expiry(batch, due, unlocks):
+def pop_lock_intervals(row):
+    return ANALYSIS["DRAIN"]["pop_lock_spans"](row["pop_lock"], u(row["pop_check_us"]), u(row["removed_us"]))
+
+
+def pop_lock_window(start, stop, measure):
+    result = dict(duration_us=stop - start)
+    if measure is not None:
+        result.update(measure(start, stop, include_states=True))
+    return result
+
+
+def pop_lock_peaks(trial, measure):
+    """First longest observed interval per phase, including shutdown removals."""
+    peaks = {}
+    for i, batch in enumerate(trial["drain_batches"], 1):
+        for row in batch["removals"]:
+            for key, (a, b) in pop_lock_intervals(row).items():
+                if key not in peaks or b - a > peaks[key][1] - peaks[key][0]:
+                    peaks[key] = a, b, i, batch["shutdown"], u(row["pop_number"])
+    return {key: dict(drain_number=i, shutdown=shutdown, pop_number=pop, **pop_lock_window(a, b, measure))
+            for key, (a, b, i, shutdown, pop) in peaks.items()}
+
+
+def budget_expiry(batch, due, unlocks, measure=None):
     """Partition elapsed time from expiry through the first denied check."""
     end = u(batch["exit_check_us"])
     last = batch["removals"][-1] if batch["removals"] else None
+    lock_spans = None
     if last is None:
         start = u(batch["drain_start_us"])
         marks = [("preparation", u(batch["prepared_us"])), ("to_first_check", end)]
@@ -682,7 +706,11 @@ def budget_expiry(batch, due, unlocks):
         # All earlier records finished before this successful admission.
         start = u(last["pop_check_us"])
         check(start < due, "last pop admitted at or beyond budget")
-        marks = [("to_removal", u(last["removed_us"]))]
+        if "pop_lock" in last:
+            lock_spans = pop_lock_intervals(last)
+            marks = [(key, b) for key, (_, b) in lock_spans.items()]
+        else:
+            marks = [("to_removal", u(last["removed_us"]))]
         if "pop_handoff" in last:
             spans = ANALYSIS["DRAIN"]["entry_spans"](last)
             marks.extend((name, stop) for name, (_, stop) in spans.items())
@@ -706,8 +734,13 @@ def budget_expiry(batch, due, unlocks):
     lower = None
     if unlocks is not None and "through_unlock" in parts:
         lower = min(parts["through_unlock"], unlocks.get(pop, 0))
-    return dict(last_pop_number=pop, expiry_phase=phase, budget_overrun_us=end - due,
-                overrun_parts_us=parts, unlocked_overrun_min_us=lower)
+    result = dict(last_pop_number=pop, expiry_phase=phase, budget_overrun_us=end - due,
+                  overrun_parts_us=parts, unlocked_overrun_min_us=lower)
+    if lock_spans is not None:
+        # Include the whole attempt, even when only its tail ran past expiry.
+        result["last_pop_lock"] = {key: dict(end_from_expiry_us=b - due, **pop_lock_window(a, b, measure))
+                                   for key, (a, b) in lock_spans.items()}
+    return result
 
 
 def diagnostic_budgets(trial, limit, measure, bounds):
@@ -735,7 +768,7 @@ def diagnostic_budgets(trial, limit, measure, bounds):
         expiry = None
         if reason == "budget":
             due = u(batch["drain_start_us"]) + budget * 1000
-            expiry = budget_expiry(batch, due, unlocks)
+            expiry = budget_expiry(batch, due, unlocks, measure)
             expiry["queue_at_expiry"] = None
             if ticks is not None:
                 # A pop allowed before the deadline can occur on or after
@@ -1511,6 +1544,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             pages = [j for j in trial["jobs"] if j.get("family", PAGE) == PAGE]
             item.update(ANALYSIS["DRAIN"]["pop_handoffs"](ANALYSIS["SCHED"]["Oracle"](), trial, pages))
             measure = interval_progress(trial, waits, origin) if "diagnostic_admissions" in trial else None
+            if trial.get("pop_handoff_schema") == ANALYSIS["DRAIN"]["LOCK_SCHEMA"]:
+                item["pop_lock_peaks"] = pop_lock_peaks(trial, measure)
             if measure and "wait_handoff_schema" in trial:
                 item["fill_observations"] = fill_observations(trial, measure)
             if measure and "pop_handoff_schema" in trial:

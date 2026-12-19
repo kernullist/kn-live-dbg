@@ -1952,6 +1952,14 @@ the time between removal and entry into the recording call. The five
 parts can include time off CPU. Check `deferred_crossings` against
 `notice_counts`. Several crossings can share one deferred notice.
 
+On current main, `kn.pop_handoff.v2` also records the
+[request and acquisition](ARCHITECTURE.md#before-a-diagnostic-removal)
+of the diagnostic queue lock. `pop_lock_parts_us` covers successful
+attempts and `empty_lock_parts_us` covers empty attempts. Both are
+absent on v1. The [backlog example](BENCHMARK_CORPUS.md#inspect-diagnostic-lock-timing)
+shows how to match a peak to its drain. The same commands and exit
+codes apply.
+
 `writer_handoffs` lists each resolved page wait. `previous_entry_us`
 clips the preceding event's five parts to the wait before the next
 removal. Add `other_to_first_pop_us` to obtain that wait to first

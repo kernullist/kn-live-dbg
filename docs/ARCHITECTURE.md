@@ -8606,6 +8606,7 @@ and status work. A zero interval is a measured result.
 If the first check denies service, split excess time between preparation
 and the first check. Otherwise the last admitted pop began before expiry,
 and every earlier record finished before that decision. Split excess time
+at the [lock readings](#before-a-diagnostic-removal) when present,
 at the removal, [handoff readings](#from-queue-removal-to-record-entry),
 record entry, record return and denied check. Older inputs without
 handoff readings combine removal to record entry. A deadline tied with
@@ -10223,9 +10224,43 @@ open and write failures. `written` requires the full byte count. A separate
 flush result distinguishes success, failure and no attempt. Reading back
 closed files checks visible contents without promising crash durability.
 
+### Before a diagnostic removal
+
+The private `kn.pop_handoff.v2` trace samples the same steady clock
+just before the consumer calls the queue mutex and just after it
+acquires the mutex. A successful attempt has three intervals.
+
+| Part | From | Through |
+| --- | --- | --- |
+| `check_to_lock` | Check allowing this pop | Reading before the lock call |
+| `lock_acquisition` | Reading before the call | First reading inside the lock |
+| `acquired_to_removal` | First reading inside the lock | Removal callback under the lock |
+
+The middle interval includes scheduling delays on either side of
+acquisition. It cannot establish how long the mutex was contended.
+The third covers only the observed portion of the critical section.
+A producer insertion strictly inside that portion contradicts the
+queue order. In the pressure replay the depth at acquisition must
+account for the same admissions as the depth at removal. Equal
+microsecond readings are valid.
+
+An empty attempt starts at the exit check. Its two readings must
+precede or coincide with drain end. At acquisition every insertion
+has a matching removal. Budget and count limits end a drain without
+another attempt. The reader keeps empty attempts separate and
+rejects mixed versions within an executable run. Earlier traces
+retain a single `to_removal` interval in the budget report.
+
+The [backlog report](BENCHMARK_CORPUS.md#inspect-diagnostic-lock-timing)
+selects the first maximum of each part over successful attempts,
+including shutdown. For a budget exit with a last pop, it also
+retains the whole attempt and each endpoint relative to expiry.
+Only the intersection after expiry counts toward the overrun.
+
 ### From queue removal to record entry
 
-A private trial marked `kn.pop_handoff.v1` records five intervals.
+Private trials marked `kn.pop_handoff.v1` or `kn.pop_handoff.v2`
+record five intervals after removal.
 The first timestamp is the locked removal. Each endpoint is read
 on the consumer thread using the same steady clock.
 

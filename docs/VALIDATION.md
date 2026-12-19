@@ -14025,6 +14025,98 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Diagnostic lock timing on 2026-12-19
+
+In the longest check-to-removal interval on the instrumented build,
+**41.122 of 41.124 ms passed before the lock request**. During that
+time the writer inserted 38 events. Counting the entire delay as
+mutex contention would misplace almost all of it.
+
+This [paired pressure comparison](BENCHMARK_CORPUS.md#compare-two-idle-load-builds)
+ran on one Windows host with self-test inputs, no loaded test driver
+and x64 Release builds. A emitted `kn.pop_handoff.v1`. B added the
+[request and acquisition readings](ARCHITECTURE.md#before-a-diagnostic-removal)
+to the private trace. Both ran `idle-load pressure` with the same
+budgets and notification policy. All 32 registered attempts in eight
+ABBA blocks were observed. Neither arm sampled consumer states or
+cycles. The results apply to current main development builds. They
+do not establish release performance or the cause of earlier delays.
+
+### Three intervals before removal
+
+Each build removed 33,104 events across its 16 mixed trials. The
+table pools B's successful removals, including shutdown. Equal
+readings contribute zero elapsed microseconds.
+
+| Interval | Total µs | P99 µs | Maximum µs | Slot | Pop |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Check to request | 46,878 | 1 | 41,122 | 23 | 1,683 |
+| Request through acquisition reading | 2,681 | 1 | 400 | 2 | 1,593 |
+| Acquisition reading to removal | 35,708 | 1 | 21,479 | 6 | 1,188 |
+
+B had 198 ordinary or extra drains ending empty and 33 ending on
+budget. Its 16 shutdown drains also ended empty. Across all 214 empty
+attempts, each of the two measured parts peaked at 1 µs. A had 203
+normal empty exits, 27 budget exits and 16 empty shutdown exits.
+Its longest check-to-removal interval was 21.086 ms. The older format
+cannot split that time or the [201.296 ms interval in the earlier
+series](#time-through-the-denied-check).
+
+**Slot 23, turn 16.** Drain 14 authorized pop 1,683 with 11.228 ms
+left in the 25 ms allowance. The writer inserted 10 items before
+expiry and 28 more between expiry and the request. The queue held
+233 events just before expiry and 261 just before removal. The
+request reading was 29.894 ms past expiry. Acquisition and removal
+shared a tick 2 µs later. The first denied check was 54.554 ms late,
+including another 24.638 ms from the CPU query start to the record
+entry check. No writer wait overlapped the check-to-request interval.
+The [replay example](BENCHMARK_CORPUS.md#inspect-diagnostic-lock-timing)
+selects this pop.
+
+**Slot 6, turn 8.** The 21.479 ms from acquisition to removal ended
+626 µs before expiry. The next locked insertion occurred 610 µs
+before expiry. This proves the consumer had released the lock by
+then. Of the 154.167 ms from expiry to denial, 154.142 ms passed
+before the consumer took its first reading after unlock. The trace
+cannot identify when the thread was running during this gap.
+
+### Limits for the two pressure builds
+
+Both arms exceeded the registered limits. At least one limit was
+exceeded in six A runs and three B runs. The counts overlap within
+a run. A smaller count on B in this series cannot establish an
+improvement or isolate the cost of the additional clock reads.
+
+| Measure | Limit | A maximum | B maximum | A slots over | B slots over |
+| --- | ---: | ---: | ---: | --- | --- |
+| Ordinary poll gap (ms) | 1,000 | 851.849 | 688.568 | None | None |
+| Page to scheduled image read (ms) | 2,000 | 1,644.955 | 1,863.823 | None | None |
+| Single writer wait (ms) | 250 | 470.699 | 173.288 | 1, 9, 25 | None |
+| Shutdown removals | 256 | 296 | 380 | 12 | 14 |
+| Total writer wait per run (ms) | 250 | 508.199 | 382.126 | 1, 9, 25, 29 | 23 |
+| Page read to close (ms) | 2,000 | 2,014.705 | 2,113.514 | 8 | 11 |
+
+### Lock timing controls
+
+A separate calculation verified all 32 receipt hashes, recomputed the
+six limit decisions per slot and checked insertion order, the first
+maximum of each part, empty samples and the split at budget expiry.
+The paired and backlog readers both returned `exceeded` with code 2.
+Three older pressure recordings produced identical analysis output
+with the old and current readers. The older reader rejected v2.
+Malformed acquisition times failed at the record, page and pressure
+command lines. A private copy with a missing clock and fresh receipt
+hash lost its slot and its pair.
+
+The first core run exposed four synthetic removals missing lock
+readings. After fixing the fixtures, Debug and Release passed all
+745 publication scheduler checks each, including a producer held
+until the consumer signalled its request. The product command test
+passed 3,111 checks. The frozen series passed 53 backlog and 11
+paired tests. The single-build campaign passed 10 tests and the
+public-content suite passed 149. The Release build retained the
+earlier warning counts, including 20 C4744 linker warnings.
+
 ## Diagnostic budget expiry on 2026-12-19
 
 In slot 18 the [shutdown limit](#a-writer-delay-and-a-missing-observation)

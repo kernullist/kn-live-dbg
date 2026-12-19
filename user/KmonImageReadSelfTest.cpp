@@ -3362,7 +3362,12 @@ private:
 static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const std::wstring& summary)
 {
     const auto number = [](uint64_t v) { return mcpjson::Quote(std::to_wstring(v)); };
-    std::wstring out = L",\"pop_handoff_schema\":\"kn.pop_handoff.v1\""
+    const auto lockJson = [&](const KmonDiagnosticPopLock& sample)
+    {
+        return L"{\"lock_request_us\":" + number(sample.Requested) +
+            L",\"lock_acquired_us\":" + number(sample.Acquired) + L"}";
+    };
+    std::wstring out = L",\"pop_handoff_schema\":\"kn.pop_handoff.v2\""
         L",\"classification_schema\":\"kn.record_classification.v1\",\"drain_summary\":" +
         summary + L",\"drain_batches\":[";
     bool first = true;
@@ -3377,6 +3382,7 @@ static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const 
             L",\"drain_end_us\":" + number(batch.End) + L",\"budget_ms\":" + number(batch.BudgetMs) +
             L",\"drain_tail\":" + batch.Tail.Json(batch.Entry) +
             L",\"exit_space_notice\":" + (batch.ExitNotice ? L"true" : L"false") +
+            L",\"empty_pop_lock\":" + (batch.EmptyLock ? lockJson(*batch.EmptyLock) : L"null") +
             L",\"exit_check_us\":" + (batch.ExitCheckUs ? number(*batch.ExitCheckUs) : L"null") +
             L",\"exit_check_ms\":" + (batch.ExitCheckUs ?
                 number(KmonDiagnosticElapsedMs(batch.Start, *batch.ExitCheckUs)) : L"null") +
@@ -3392,6 +3398,7 @@ static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const 
             const auto sent = wake.Sent == Notice::Pop ? L"pop" : wake.Sent == Notice::Entry ? L"entry" :
                 wake.Sent == Notice::Completion ? L"completion" : L"none";
             out += L"{\"pop_number\":" + number(item.Ordinal) + L",\"depth_before_pop\":" + number(item.Before) +
+                L",\"pop_lock\":" + lockJson(item.PopLock) +
                 L",\"pop_handoff\":{\"unlocked_us\":" + number(wake.Unlocked) +
                 L",\"pop_return_us\":" + number(wake.PopReturn) + L",\"entry_check_us\":" + number(wake.EntryCheck) +
                 L",\"completion_check_us\":" + number(wake.CompletionCheck) +

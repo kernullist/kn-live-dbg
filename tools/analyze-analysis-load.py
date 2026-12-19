@@ -1494,6 +1494,17 @@ def check_admissions(oracle, trial, rows, bounds, points, track_fills=False):
     check = oracle.check
     observations = [(i + u(row["depth_before_pop"]), i, u(row["removed_us"]), True)
                     for i, row in enumerate(rows)]
+    locked = trial.get("pop_handoff_schema") == DRAIN["LOCK_SCHEMA"]
+    if locked:
+        # No other producer or locked observer can enter between the
+        # acquired sample and the removal. An empty attempt sees i arrivals.
+        observations.extend((i + u(row["depth_before_pop"]), i, u(row["pop_lock"]["lock_acquired_us"]), False)
+                            for i, row in enumerate(rows))
+        popped = 0
+        for batch in trial["drain_batches"]:
+            popped += len(batch["removals"])
+            if batch["empty_pop_lock"] is not None:
+                observations.append((popped, popped, u(batch["empty_pop_lock"]["lock_acquired_us"]), False))
     observations.extend((pops + depth, pops, tick, False) for pops, depth, tick in points.values())
     # A plausible depth between adjacent pops can still contradict
     # either the writer's locked wait ledger or a consumer notice check.
@@ -1539,6 +1550,9 @@ def check_admissions(oracle, trial, rows, bounds, points, track_fills=False):
     arrived = removed = clock = 0
     for count, pops, tick, popping in sorted(observations):
         check(arrived <= count <= len(bounds) and removed == pops and clock <= tick, "ordered queue observations")
+        if locked and not popping and pops < len(rows):
+            check(tick <= u(rows[pops]["pop_lock"]["lock_acquired_us"]),
+                  "a locked observation before a pop cannot follow its acquisition")
         for i in range(arrived, count):
             begin, end, depth = bounds[i]
             clock = max(begin, clock)

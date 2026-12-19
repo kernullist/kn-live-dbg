@@ -388,7 +388,7 @@ def analyze(data, *, analysis_budgets=None):
         trials = data["runs" if data["schema"] == "kn.publication_load_test.v1" else "trials"]
     oracle.check(len(trials) == len(result["trials"]), "every workload contributes one report")
     if len({(record_version(t), t["drain_summary"]["schema"], "classification_schema" in t,
-             "pop_handoff_schema" in t) for t in trials}) != 1:
+             t.get("pop_handoff_schema")) for t in trials}) != 1:
         raise ValueError("one record format per executable run")
     for trial, out in zip(trials, result["trials"]):
         out.update(recording(oracle, trial, fixture))

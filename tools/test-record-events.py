@@ -259,10 +259,21 @@ def replay(oracle, path):
         reject(oracle, lambda: M["analyze"](unmarked), "undeclared handoff traces")
         for batch in trial["drain_batches"]:
             del batch["exit_space_notice"]
+            batch.pop("empty_pop_lock", None)
             for r in batch["removals"]:
                 del r["pop_handoff"]
+                r.pop("pop_lock", None)
         if len(trials) > 1:
             reject(oracle, lambda: M["analyze"](unmarked), "mixed handoff formats")
+            if trials[0]["pop_handoff_schema"] == "kn.pop_handoff.v2":
+                mixed = deepcopy(data)
+                old = mixed.get("runs", mixed.get("trials"))[-1]
+                old["pop_handoff_schema"] = "kn.pop_handoff.v1"
+                for batch in old["drain_batches"]:
+                    del batch["empty_pop_lock"]
+                    for row in batch["removals"]:
+                        del row["pop_lock"]
+                reject(oracle, lambda: M["analyze"](mixed), "complete v1 and v2 trials cannot mix")
     if "classification_schema" in trials[0]:
         trial = trials[-1]
         cost = next(r["record_cost"] for b in trial["drain_batches"] for r in b["removals"])
@@ -290,6 +301,18 @@ def replay(oracle, path):
             oracle.check(sum(v["sum_us"] for v in metrics["entry_parts"].values()) == total and
                          all(v["samples"] == len(rows) for v in metrics["entry_parts"].values()),
                          "all pop-to-entry times include equal clocks")
+            locked = trial["pop_handoff_schema"] == "kn.pop_handoff.v2"
+            oracle.check(("pop_lock_parts_us" in metrics) == ("empty_lock_parts_us" in metrics) == locked,
+                         "only declared lock samples")
+            if locked:
+                parts = metrics["pop_lock_parts_us"]
+                oracle.check(sum(v["sum_us"] for v in parts.values()) ==
+                             sum(int(r["removed_us"]) - int(r["pop_check_us"]) for r in rows)
+                             and all(v["samples"] == len(rows) for v in parts.values()),
+                             "all check to removal durations accounted for")
+                count = sum(b["exit_reason"] == "empty" for b in trial["drain_batches"])
+                oracle.check(all(v["samples"] == count for v in metrics["empty_lock_parts_us"].values()),
+                             "empty clocks have their own population")
             if fixture:
                 oracle.check(not metrics["writer_handoffs"] and not metrics["deferred_crossings"] and
                              not sum(metrics["notice_counts"].values()), "no writer in prefilled fixture")

@@ -16,6 +16,8 @@ distribution = REPORT["distribution"]
 histogram = CHECK["page_histogram"]
 CLASSIFICATION = ("category_lookup", "event_category", "maliciousness", "assessment_policy")
 ENTRY_PARTS = ("through_unlock", "pop_policy", "to_cpu_query", "cpu_query_to_check", "entry_policy")
+LOCK_PARTS = ("check_to_lock", "lock_acquisition", "acquired_to_removal")
+LOCK_SCHEMA = "kn.pop_handoff.v2"
 NOTICE_REASONS = ("low_water", "unlock_deadline", "entry_deadline", "completion_deadline", "drain_exit")
 LOW_WATER = 256
 NOTICE_DELAY_US = 1000
@@ -100,8 +102,33 @@ def batch_notices(oracle, batch):
         yield pending, "drain_exit", start, end
 
 
+def pop_lock_spans(lock, decision, stop, *, empty=False):
+    """The acquisition interval includes scheduling on both sides of the mutex call."""
+    if not isinstance(lock, dict) or set(lock) != {"lock_request_us", "lock_acquired_us"}:
+        raise ValueError("incomplete pop lock clocks")
+    request, acquired = unsigned(lock["lock_request_us"]), unsigned(lock["lock_acquired_us"])
+    if not decision <= request <= acquired <= stop:
+        raise ValueError("pop lock clocks outside the attempt")
+    marks = (decision, request, acquired) if empty else (decision, request, acquired, stop)
+    return dict(zip(LOCK_PARTS, zip(marks, marks[1:])))
+
+
 def pop_handoffs(oracle, trial, pages):
     """Relate the last locked crossing to resume without assuming wake causality."""
+    locked = trial.get("pop_handoff_schema") == LOCK_SCHEMA
+    locks, empty_locks = [], []
+    for batch in trial["drain_batches"]:
+        if ("empty_pop_lock" in batch) != locked or any(
+                ("pop_lock" in row) != locked for row in batch["removals"]):
+            raise ValueError("pop lock clocks must match the handoff version")
+        if locked:
+            if batch["exit_reason"] == "empty":
+                empty_locks.append(pop_lock_spans(batch["empty_pop_lock"], unsigned(batch["exit_check_us"]),
+                                                  unsigned(batch["drain_end_us"]), empty=True))
+            elif batch["empty_pop_lock"] is not None:
+                raise ValueError("only an empty exit attempts another pop")
+            locks.extend(pop_lock_spans(row["pop_lock"], unsigned(row["pop_check_us"]), unsigned(row["removed_us"]))
+                         for row in batch["removals"])
     if "pop_handoff_schema" not in trial:
         return {}
     notices, rows, spans = {}, [], []
@@ -162,9 +189,15 @@ def pop_handoffs(oracle, trial, pages):
         waits.append(dict(writer_page=page, previous_pop=before or None, relief_pop=relief, deferred_notice=sent,
                           previous_entry_us=overlap, other_to_first_pop_us=first - start - sum(overlap.values())))
     oracle.check(covered == set(notices), "every registered crossing belongs to a writer wait")
-    return dict(pop_handoff_metrics=dict(
-        entry_parts={key: distribution(r[key][1] - r[key][0] for r in spans) for key in ENTRY_PARTS},
-        deferred_crossings=len(notices), notice_counts=counts, writer_handoffs=waits))
+    def parts(samples, keys):
+        return {key: distribution(r[key][1] - r[key][0] for r in samples) for key in keys}
+
+    metrics = dict(entry_parts=parts(spans, ENTRY_PARTS), deferred_crossings=len(notices),
+                   notice_counts=counts, writer_handoffs=waits)
+    if locked:
+        metrics.update(pop_lock_parts_us=parts(locks, LOCK_PARTS),
+                       empty_lock_parts_us=parts(empty_locks, LOCK_PARTS[:2]))
+    return dict(pop_handoff_metrics=metrics)
 
 
 def idle_drain_budget(trial):
@@ -186,7 +219,7 @@ def drains(oracle, trial, collection, controlled, *, record_fixture=False, allow
     classified = "classification_schema" in trial
     handoff = "pop_handoff_schema" in trial
     if handoff:
-        oracle.check(classified and trial["pop_handoff_schema"] == "kn.pop_handoff.v1",
+        oracle.check(classified and trial["pop_handoff_schema"] in ("kn.pop_handoff.v1", LOCK_SCHEMA),
                      "pop handoff requires a classified trial")
     if classified:
         oracle.check(steady and trial["classification_schema"] == "kn.record_classification.v1" and
@@ -438,7 +471,7 @@ def analyze(data, *, analysis_budgets=None):
     controlled = data["schema"] == "kn.page_reporting_test.v1"
     output = []
     trials = data["trials" if controlled else "runs"]
-    if len({"pop_handoff_schema" in raw for raw in trials}) > 1:
+    if len({raw.get("pop_handoff_schema") for raw in trials}) > 1:
         raise ValueError("mixed pop handoff formats")
     if len({"classification_schema" in raw for raw in trials}) > 1:
         raise ValueError("mixed classification timing formats")

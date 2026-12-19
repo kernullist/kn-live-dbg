@@ -23,6 +23,15 @@ template<typename T>
 class KmonWorkQueue
 {
 public:
+    enum class PopLock { Request, Acquired };
+
+private:
+    struct IgnorePopLock
+    {
+        void operator()(PopLock) const noexcept {}
+    };
+
+public:
     explicit KmonWorkQueue(size_t capacity, size_t resumeBelow = SIZE_MAX) :
         Capacity(capacity), ResumeBelow((std::min)(capacity, resumeBelow))
     {
@@ -88,8 +97,8 @@ public:
 
         // The crossing starts under Mutex. The consumer can lose time even
         // before returning from PopImpl, so test the deadline after unlock.
-        template<typename Observer, typename AfterUnlock>
-        bool PopObserved(T* item, Observer observe, AfterUnlock afterUnlock)
+        template<typename Observer, typename AfterUnlock, typename LockObserver = IgnorePopLock>
+        bool PopObserved(T* item, Observer observe, AfterUnlock afterUnlock, LockObserver observeLock = {})
         {
             static_assert(noexcept(observe(size_t{})), "a completed pop cannot be rolled back");
             static_assert(noexcept(afterUnlock(false, false)), "the unlocked clock cannot throw");
@@ -101,7 +110,7 @@ public:
                 remaining = before - 1;
                 removed = observe(before);
             };
-            if (!Queue.PopImpl(item, sample, MaxDelayUs ? &crossed : nullptr))
+            if (!Queue.PopImpl(item, sample, MaxDelayUs ? &crossed : nullptr, observeLock))
             {
                 Flush();
                 return false;
@@ -393,11 +402,16 @@ public:
     }
 
 private:
-    template<typename Observer>
-    bool PopImpl(T* item, Observer& observe, bool* deferred)
+    template<typename Observer, typename LockObserver = IgnorePopLock>
+    bool PopImpl(T* item, Observer& observe, bool* deferred, LockObserver observeLock = {})
     {
         static_assert(noexcept(observe(size_t{})), "a completed pop cannot be rolled back");
+        static_assert(noexcept(observeLock(PopLock::Request)), "queue clocks cannot throw");
+        // Include empty attempts. The acquired callback runs under Mutex.
+        // Both callbacks must be bounded and must not take any other lock.
+        observeLock(PopLock::Request);
         std::lock_guard<std::mutex> lock(Mutex);
+        observeLock(PopLock::Acquired);
         if (Items.empty()) { return false; }
         const size_t before = Items.size();
         *item = std::move(Items.front());
