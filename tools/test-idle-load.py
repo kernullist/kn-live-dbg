@@ -11,7 +11,8 @@ import sys
 SCRIPT = Path(__file__).with_name("analyze-analysis-load.py")
 M = runpy.run_path(str(SCRIPT))
 Oracle = M["SCHED"]["Oracle"]
-EARLY_MODES = ("pressure-early", "pressure-early-state", "pressure-held-state", "pressure-pages-192")
+EARLY_MODES = ("pressure-early", "pressure-early-state", "pressure-held-state", "pressure-pages-192",
+               "pressure-requests-4")
 PRESSURE_MODES = ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state", *EARLY_MODES)
 
 
@@ -1545,7 +1546,8 @@ def native_admissions(oracle, data, report):
                                  for j in range(prior, end)), "FIFO depth of each locked admission")
                 prior = end
             timing = origin["refill_timing"]
-            oracle.check(prior == len(depth) == len(inserted) == timing["insertions"] == 2069,
+            expected = 2072 if data["mode"] == "pressure-requests-4" else 2069
+            oracle.check(prior == len(depth) == len(inserted) == timing["insertions"] == expected,
                          "one insertion for every removal")
             scheduled = [w for w in waits if w["deadline_ms"] is not None]
             amounts = []
@@ -1609,11 +1611,57 @@ def page_depth_controls(oracle):
         oracle.check(costs() == result, "restored wait and release boundaries")
 
 
+def request_controls(oracle, data, report):
+    t = data["runs"][1]
+    multiple = data["mode"] == "pressure-requests-4"
+    oracle.check(("request_fairness" in report) == multiple, "only the split recording supplies request bounds")
+    if not multiple:
+        t["capture_request_profile"] = None
+        reject(oracle, lambda: M["analyze"](data), "unsolicited request profile")
+        del t["capture_request_profile"]
+        return
+    profile = t.pop("capture_request_profile")
+    reject(oracle, lambda: M["analyze"](data), "absent request profile")
+    t["capture_request_profile"] = profile
+    data["runs"][0]["capture_request_profile"] = profile
+    reject(oracle, lambda: M["analyze"](data), "profile on the pages control")
+    del data["runs"][0]["capture_request_profile"]
+    rows = profile["requests"]
+    result = report["request_fairness"]
+    pages = [p for p in t["jobs"] if p["schema"] == "kn.page_io.v1"]
+    for i, (row, summary) in enumerate(zip(rows, result["requests"], strict=True), 1):
+        indices = [j for j, p in enumerate(pages) if p["id"].startswith(f"{i}:")]
+        gap, a, b = max(((int(pages[b]["read_start_us"]) - int(pages[a]["read_end_us"]), a, b)
+                         for a, b in zip(indices, indices[1:])), key=lambda g: g[0])
+        oracle.check(len(indices) == 256 and summary["revisit_gaps"] == 255 and
+                     (summary["longest_gap_us"], summary["gap_after_page"], summary["gap_before_page"]) ==
+                     (gap, a + 1, b + 1) and summary["max_intervening_pages"] ==
+                     max(b - a for a, b in zip(indices, indices[1:])) - 1, "request revisit interval and ordinal")
+        for name, ordinal, key in (("first_read", 0, "read_start_us"), ("last_read", -1, "read_end_us"),
+                                   ("first_close", 0, "close_end_us"), ("last_close", -1, "close_end_us")):
+            tick = int(pages[indices[ordinal]][key])
+            oracle.check(summary["from_admission_us"][name] == dict(lower=tick - int(row["end_us"]),
+                                                                     upper=tick - int(row["begin_us"])),
+                         "admission bounded by the native submission")
+    swapped = deepcopy(rows)
+    swapped[0]["result_sequence"], swapped[1]["result_sequence"] = rows[1]["result_sequence"], rows[0]["result_sequence"]
+    mutations(oracle, lambda: M["analyze"](data), [
+        (data, "mode", "pressure-early"), (profile, "schema", "kn.capture_requests.v2"),
+        (profile, "requests", rows[:-1]), (profile, "requests", swapped), (rows[0], "pages", "0256"),
+        (rows[1], "id", "1"), (rows[1], "begin_us", str(int(rows[0]["end_us"]) - 1)),
+        (rows[3], "end_us", str(2 ** 64 - 1)), (rows[0], "result_sequence", rows[1]["result_sequence"]),
+        (rows[0], "result_sequence", "0"), (t["status"], "capture_requests_queued", "3"),
+        (t["status"], "capture_requests_traversed", "3"), (pages[0], "id", "5:0"),
+        (t["reopened"][0], "sha256", t["reopened"][1]["sha256"])])
+
+
 def native(oracle, path):
     raw = path.read_bytes()
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=M["GAP"]["LOAD"]["unique_object"])
     t = data["runs"][1]
     report = M["analyze"](data)
+    request_controls(oracle, data, report)
+    events = 2072 if data["mode"] == "pressure-requests-4" else 2069
     cli = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--input", str(path)],
                          capture_output=True, check=True, timeout=120)
     oracle.check(json.loads(cli.stdout) == dict(report, receipt_sha256=hashlib.sha256(raw).hexdigest()) and
@@ -2048,7 +2096,7 @@ def native(oracle, path):
     if "record_preparation" in report:
         phases = report["record_preparation"]
         oracle.check(set(phases) == {"normal", "shutdown"} and
-                     sum(v["prepare_part_metrics"]["identity"]["samples"] for v in phases.values()) == 2069,
+                     sum(v["prepare_part_metrics"]["identity"]["samples"] for v in phases.values()) == events,
                      "every recorded event has one preparation stage sequence")
         raw = [r for b in t["drain_batches"] for r in b["removals"]]
         parts = report["wait_during_record"]
@@ -2116,7 +2164,7 @@ def native(oracle, path):
     oracle.check(len(polls) == len(turns) and timing["windows"] + timing["extra_turns"] == len(turns),
                  "one following poll per turn")
     pops = [int(r["removed_us"]) for b in t["drain_batches"] for r in b["removals"]]
-    oracle.check(len(pops) == report["events_popped"] == 2069 and report["diagnostic_drops"] == 0 and
+    oracle.check(len(pops) == report["events_popped"] == events and report["diagnostic_drops"] == 0 and
                  report["shutdown_pops"] == len(t["drain_batches"][-1]["removals"]) and
                  all(report["stage_opportunities"][k]["items"] == 1920 for k in ("live_events", "ti_events")),
                  "all peer and event work accounted for")

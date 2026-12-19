@@ -371,7 +371,7 @@ def fixture_trial(oracle, trial):
     return report
 
 
-def analyze(data, *, analysis_budgets=None, mixed_page_limit=384):
+def analyze(data, *, analysis_budgets=None, mixed_page_limit=384, mixed_requests=1):
     oracle = CHECK["Oracle"]()
     fixture = data["schema"] == "kn.record_events_test.v1"
     if fixture:
@@ -384,7 +384,8 @@ def analyze(data, *, analysis_budgets=None, mixed_page_limit=384):
                      trials[2]["saved_sha256"] == trials[3]["saved_sha256"],
                      "same retained bytes with logging enabled and disabled")
     else:
-        result = DRAIN["analyze"](data, analysis_budgets=analysis_budgets, mixed_page_limit=mixed_page_limit)
+        result = DRAIN["analyze"](data, analysis_budgets=analysis_budgets, mixed_page_limit=mixed_page_limit,
+                                  mixed_requests=mixed_requests)
         trials = data["runs" if data["schema"] == "kn.publication_load_test.v1" else "trials"]
     oracle.check(len(trials) == len(result["trials"]), "every workload contributes one report")
     if len({(record_version(t), t["drain_summary"]["schema"], t.get("classification_schema"),

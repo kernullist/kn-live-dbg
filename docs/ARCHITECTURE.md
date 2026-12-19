@@ -7777,9 +7777,9 @@ seen only during relock.
 
 #### Producer and cycle evidence
 
-The owned workload enqueues one traversal result. Its event sequence
-identifies its FIFO position. All remaining admissions come from the
-writer. Count insertions strictly inside each interval and intersect
+The worker enqueues one traversal result per request. Each event
+sequence identifies a FIFO position. The writer supplies all other
+admissions. Count insertions strictly inside each interval and intersect
 writer waits with it, clipping both ends. A page can overlap several
 intervals. Overlap is already part of elapsed time.
 
@@ -8585,6 +8585,42 @@ page in each run may need to create a directory. Report it separately
 from the remaining 1,023 even if both take the same time. Retain zero
 durations in both groups.
 
+#### Service across capture requests
+
+In the [request comparison](BENCHMARK_CORPUS.md#compare-capture-requests)
+on current main, one capture worker reads 1,024 private pages. In
+the mixed trial it starts after the caller has submitted either one
+range or four contiguous, disjoint ranges of 256 pages. All are
+ready at launch. The worker still yields between pages. The writer
+still flushes, closes and reports pages in queue order. Both arms
+use the ordinary page threshold of 384 and serve diagnostics at
+128 events without sampling the consumer.
+
+The single request uses the outer call interval. For four requests
+the caller also records a steady clock immediately around each
+submission. If submission starts at A and returns at B, the delay
+to an observed event at T lies between T − B and T − A. The reader
+checks serial submission before worker launch. It follows first
+read start, last read end, first close and last close for each
+request. The time between successive reads of one request includes
+work on other requests and time blocked on the page queue.
+
+For each page, the request number selects the range and the byte
+offset selects the page within it. Replay checks consecutive offsets,
+source bytes and the reopened file digest. It retains the observed
+interleaving without assuming a particular scheduling order. Each
+request adds one traversal event. The reader binds that event to the
+interval from the last page entering the queue to the next read or
+worker join. FIFO removal sequences distinguish the worker's events
+from writer events on the same clock tick. Only the final traversal
+and final publication receipt may arrive after the completion poll.
+
+All controls retain their original request counts. A valid mixed
+recording accounts for every request, page, receipt and diagnostic.
+An incomplete attempt leaves the whole slot unobserved. This test
+cannot resolve individual outcomes within such a slot or measure
+service for requests submitted after the worker starts.
+
 #### Capture queue limit in the pressure fixture
 
 The [v10 comparison](BENCHMARK_CORPUS.md#compare-capture-queue-limits)
@@ -8894,9 +8930,10 @@ In the mixed pressure self-test on current main, each successful
 diagnostic insertion records its steady clock and the preceding depth
 under the queue lock. Its zero-based FIFO position is the number of
 removals so far plus that depth. The capture worker and the writer
-share this order even if their readings tie. The fixture allocates all
-2,069 slots before starting the producers and reads them after both
-joins. The running monitor keeps no per-insertion history.
+share this order even if their readings tie. Before starting the
+producers, the fixture allocates 2,069 slots for one request or
+2,072 for four. It reads them after both joins. The running monitor
+keeps no per-insertion history.
 
 The [reader](COMMAND_REFERENCE.md#inspect-analysis-waits) checks
 each reading against the original producer interval and any recorded

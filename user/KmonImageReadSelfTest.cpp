@@ -4033,7 +4033,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool held = imageMode == L"pressure-held-state";
     const bool sampledEarly = held || imageMode == L"pressure-early-state";
     const bool shallow = imageMode == L"pressure-pages-192";
-    const bool early = sampledEarly || shallow || imageMode == L"pressure-early";
+    const bool multiple = imageMode == L"pressure-requests-4";
+    const bool early = sampledEarly || shallow || multiple || imageMode == L"pressure-early";
     const bool midpoint = imageMode == L"pressure-midpoint";
     const bool states = sampledEarly || imageMode == L"pressure-state";
     const bool cycles = states || imageMode == L"pressure-cycles";
@@ -4056,6 +4057,15 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             const auto throttle = mixed && shallow ? Throttle::HalfForLoadTest : Throttle::Normal;
             const size_t pageLimit = static_cast<size_t>(throttle);
             const size_t count = live ? 1024 : full ? 512 : 1;
+            struct Request
+            {
+                uint64_t Id = 0, Begin = 0, End = 0, Result = 0;
+                size_t Written = 0;
+            };
+            std::array<Request, 4> requests{};
+            const bool split = mixed && multiple;
+            const size_t requestCount = split ? requests.size() : 1;
+            const size_t requestPages = count / requestCount;
             const size_t images = mixed ? 4 : stopping ? 2 : 0;
             const size_t bundles = mixed ? images : 0;
             const auto owner = std::make_unique<KernelMonitor>();
@@ -4139,7 +4149,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 if (early) { run.DiagnosticFillDepth = KmonDiagnosticCapacity / 4; }
                 // One result and receipt per job, one manifest per image
                 // and the traversal result from the capture worker.
-                run.DiagnosticAdmissions.resize(2 * (count + images + bundles) + images + 1);
+                run.DiagnosticAdmissions.resize(2 * (count + images + bundles) + images + requestCount);
             }
             if (idle) { run.PageWaitNotices = pressure; run.MetadataProbe.emplace(); }
             const bool overlap = idle || (preparation && imageMode == L"overlap");
@@ -4276,7 +4286,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             };
             const auto publicationFinished = [&]
             {
-                return (!live || run.CaptureTraversed.load() == 1) && pageCount() == count &&
+                return (!live || run.CaptureTraversed.load() == requestCount) && pageCount() == count &&
                     run.PublicationTimings.Snapshot(KmonPublicationFamily::Image).Attempts == images &&
                     run.PublicationTimings.Snapshot(KmonPublicationFamily::Evidence).Attempts == bundles &&
                     run.ImageJournalSweepsCommitted.load() == images && !run.PublicationTimings.SweepPending();
@@ -4487,8 +4497,21 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 {
                     caller.Measure(L"request", [&]
                     {
-                        require(run.QueueCapture(L"owned_publication_load", address, count * 4096, identity, 0, nullptr),
-                            "load-page-admission");
+                        // This fixture is the only submitter. Queue every range
+                        // before starting the worker to give them the same start.
+                        for (size_t i = 0; i < requestCount; ++i)
+                        {
+                            auto& request = requests[i];
+                            const auto start = address + i * requestPages * 4096;
+                            if (split)
+                            {
+                                request.Id = run.NextCaptureId.load();
+                                request.Begin = ObservationPublicationNowUs();
+                            }
+                            require(run.QueueCapture(L"owned_publication_load", start, requestPages * 4096,
+                                identity, 0, nullptr), "load-page-admission");
+                            if (split) { request.End = ObservationPublicationNowUs(); }
+                        }
                     });
                     caller.Measure(L"worker_start", [&]
                     {
@@ -4632,6 +4655,13 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             std::wstring jobs, sweeps, files, status, analysisReport, preparationReport, idleReport, lagReport, handoffReport;
             size_t pagesSeen = 0, filesSeen = 0, bundlesSeen = 0, imagesSeen = 0, replays = 0;
             uint64_t captureResult = 0, lastReceipt = 0;
+            const auto requestFor = [&](const std::wstring& id) -> Request&
+            {
+                const auto key = std::stoull(id);
+                require(key && key <= requests.size() && key == requests[key - 1].Id &&
+                    id == std::to_wstring(key), "capture-request-id");
+                return requests[key - 1];
+            };
             for (const auto& stored : run.Ring)
             {
                 const auto& event = *stored;
@@ -4640,7 +4670,14 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 // position even when a poll and a removal share a clock tick.
                 if (idle && event.Kind == L"coverage.capture_result")
                 {
-                    require(!captureResult, "one-capture-result");
+                    if (split)
+                    {
+                        auto& request = requestFor(event.Evidence.at(L"capture_id"));
+                        require(!request.Result && event.Evidence.at(L"read_completion") == L"true",
+                            "request-traversal");
+                        request.Result = event.Sequence;
+                    }
+                    else { require(!captureResult, "one-capture-result"); }
                     captureResult = event.Sequence;
                 }
                 if (idle && event.Kind == L"coverage.publication") { lastReceipt = event.Sequence; }
@@ -4712,11 +4749,19 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 if (event.Kind != L"coverage.capture" || !fields.count(L"capture_path")) { continue; }
                 const auto& offset = fields.at(L"chunk_offset");
                 const auto id = fields.at(L"capture_id") + L":" + offset;
-                const auto expected = pattern(filesSeen, live);
+                size_t within = live ? filesSeen : 0, sourceIndex = filesSeen;
+                if (split)
+                {
+                    auto& request = requestFor(fields.at(L"capture_id"));
+                    within = request.Written++;
+                    require(within < requestPages, "request-page-count");
+                    sourceIndex = (request.Id - 1) * requestPages + within;
+                }
+                const auto expected = pattern(sourceIndex, live);
                 const auto hash = ContentHash::Bytes(expected);
                 const auto& path = fields.at(L"capture_path");
                 require(filesSeen < count && path == run.CapturedFiles[filesSeen] && fields.at(L"capture_collection_id") == cid &&
-                    offset == std::to_wstring(live ? filesSeen * 4096 : 0) && fields.at(L"persistence") == L"complete" &&
+                    offset == std::to_wstring(within * 4096) && fields.at(L"persistence") == L"complete" &&
                     hash.size() == 64 && hash == fields.at(L"capture_sha256"), "capture-result-binding");
                 std::ifstream input(path, std::ios::binary);
                 const std::vector<uint8_t> actual((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
@@ -4736,6 +4781,19 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     require(captureResult && lastReceipt && lastEventReturn.Calls && !afterDrain.Depth &&
                         writerJoined.Depth == drainTrace.Batches.back().Count &&
                         writerJoined.Pops + writerJoined.Depth == afterDrain.Pops, "shutdown-queue-accounting");
+                    if (split)
+                    {
+                        std::wstring rows;
+                        for (const auto& request : requests)
+                        {
+                            require(request.Result && request.Written == requestPages, "request-accounting");
+                            append(rows, L"{\"id\":" + number(request.Id) + L",\"pages\":" + number(requestPages) +
+                                L",\"begin_us\":" + number(request.Begin) + L",\"end_us\":" + number(request.End) +
+                                L",\"result_sequence\":" + number(request.Result) + L"}");
+                        }
+                        studyJson += L",\"capture_request_profile\":{\"schema\":\"kn.capture_requests.v1\",\"requests\":[" +
+                            rows + L"]}";
+                    }
                     if (pressure)
                     {
                         studyJson += L",\"last_record_dispatch\":" + dispatchProbe.Json();

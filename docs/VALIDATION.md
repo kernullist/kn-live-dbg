@@ -14558,6 +14558,73 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Capture request service on 2026-12-20
+
+**The four requests took turns one page at a time in every
+observed run. The longest gap between reads of the same request
+was 3.971 seconds.** A regular service order alone gives no
+wall-clock guarantee.
+
+We registered [two comparisons](BENCHMARK_CORPUS.md#compare-capture-requests)
+of 16 pairs each on one host with one x64 Release executable.
+Each series had eight ABBA blocks. A submitted one request for
+1,024 pages. B submitted four for 256 pages each. Both used a
+384-page queue threshold, immediate diagnostic service at 128
+events and no consumer sampling. The driver stayed unloaded.
+All 64 mixed trials completed. We accounted for 160 requests,
+65,536 reopened pages and 132,512 diagnostic removals. No request
+was missing or rejected. Each four-request run had three extra
+traversal events.
+
+### Delay from admission to service
+
+The table shows the maximum across requests in each arm, in ms.
+The [submission clocks](ARCHITECTURE.md#service-across-capture-requests)
+bound each delay. Submission took at most 42 µs for the single
+request and 711 µs for an individual request in the split case.
+A gap runs from the end of one read to the start of the next read
+for the same request. Each row uses its own maximum per column.
+
+| Series | Requests per run | First read start | Last file close | Longest gap | Runs over any limit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 1 | 793.643–793.648 | 5,902.942–5,902.948 | 2,671.313 | 5/16 |
+| First | 4 | 285.167–285.169 | 6,762.071–6,762.073 | 3,970.614 | 6/16 |
+| Repeat | 1 | 73.466–73.472 | 2,140.663–2,140.668 | 698.029 | 4/16 |
+| Repeat | 4 | 180.992–180.993 | 2,858.480–2,858.481 | 752.710 | 2/16 |
+
+Each series covered 16,368 gaps for A and 16,320 for B. Exactly
+three other pages intervened in every B gap. In both series the
+longest gap in each arm spanned the initial 384-page fill. In the
+first series it ran from page 382 to page 386 on request 2 of
+slot 26. It includes the delay until the writer made space.
+
+For each pair we compared the slowest request in B with A.
+The first read came earlier in 8 of 16 pairs in the first series
+and 7 of 16 in the repeat. The last close came earlier in 9 and
+7 pairs respectively. The longest gap shortened in 6 and 7 pairs.
+No paired delay interval included zero.
+
+### Existing limits
+
+Counts below are samples over each limit. A run can exceed several
+limits. The 2 s page clock starts at that page's read. Time waiting
+for a request's first read is outside that clock.
+
+| Series | Requests | Poll gap >1 s | Image read delay >2 s | Writer wait >250 ms | Cumulative wait >250 ms | Shutdown >256 events | Page read to close >2 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 1 | 1 | 0 | 2 | 3 | 1 | 450 |
+| First | 4 | 1 | 1 | 0 | 2 | 2 | 384 |
+| Repeat | 1 | 0 | 0 | 0 | 0 | 4 | 0 |
+| Repeat | 4 | 0 | 0 | 0 | 0 | 2 | 0 |
+
+Both series exceeded the registered limits. The repeat exceeded
+only the shutdown limit. Available space on the page volume ranged
+from 789,774,336 to 1,878,876,160 bytes across 128 endpoint samples.
+Host and storage conditions were uncontrolled. We changed neither
+the production scheduler nor file durability. The observations cover
+equal ranges ready before launch. They leave service for late arrivals,
+unequal ranges and sustained pressure open.
+
 ## Shutdown events after writer limits on 2026-12-20
 
 **All 936 events left for shutdown in the six runs over the

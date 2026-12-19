@@ -1614,6 +1614,23 @@ class WriterQueueArrivals(unittest.TestCase):
         self.assertEqual((row["first_pop_number"], row["threshold_admission"]["admission_number"]), (512, 895))
         self.assertEqual(row["first_drain_exit"], "limit")
 
+    def test_four_traversals_between_result_and_receipt_on_one_tick(self):
+        trial = dict(jobs=[{}], shutdown_queue=dict(capture_result_sequence="5"), sweeps=[],
+                     capture_request_profile=dict(requests=[dict(result_sequence=str(i)) for i in (2, 3, 4, 5)]),
+                     diagnostic_admissions=dict(inserted_us=["10"] * 6))
+        rows = [dict(record_cost=dict(event_sequence=str(i))) for i in range(1, 7)]
+        trial["drain_batches"] = [dict(removals=rows)]
+        self.assertEqual(M["writer_arrival_sources"](trial, rows),
+                         [("page_result", 1)] + [("traversal", None)] * 4 + [("page_receipt", 1)])
+        measure = M["interval_progress"](trial, [], 0)
+        self.assertEqual(measure(9, 11)["traversal_insertions"], 4)
+        self.assertEqual(measure(9, 11)["writer_insertions"], 2)
+        self.assertEqual(measure(10, 11)["traversal_insertions"], 0)
+        self.assertEqual(measure(9, 10)["traversal_insertions"], 0)
+        rows[3]["record_cost"]["event_sequence"] = "2"
+        with self.assertRaises(ValueError):
+            M["writer_arrival_sources"](trial, rows)
+
     def test_artifact_and_interleaved_manifest_order(self):
         trial = dict(jobs=[dict(family=M["IMAGE"], id="7"), {}, dict(family=M["BUNDLE"])],
                      shutdown_queue=dict(capture_result_sequence="99"),
@@ -2678,8 +2695,10 @@ class Campaign(unittest.TestCase):
                     self.assertLessEqual(int(page["push_start_us"]), ticks[pos])
                     self.assertLessEqual(ticks[pos], int(page["push_end_us"]))
                 if tag["source"] == "traversal":
-                    self.assertEqual(pops[pos][1]["record_cost"]["event_sequence"],
-                                     trial["shutdown_queue"]["capture_result_sequence"])
+                    results = [trial["shutdown_queue"]["capture_result_sequence"]]
+                    if "capture_request_profile" in trial:
+                        results = [r["result_sequence"] for r in trial["capture_request_profile"]["requests"]]
+                    self.assertIn(pops[pos][1]["record_cost"]["event_sequence"], results)
             later = int(cursor["relief_pop"]) - 1
             self.assertEqual((row["first_drain_number"], row["relief_drain_number"]), (number, pops[later][0]))
             self.assertEqual(row["first_to_last_relief_us"], int(cursor["relief_us"]) - int(first["removed_us"]))
@@ -2863,7 +2882,7 @@ class Campaign(unittest.TestCase):
                         self.assertEqual((part["duration_us"], part["end_from_expiry_us"]), (b - a, b - due))
                         self.assertEqual(e["overrun_parts_us"][key], max(0, b - max(a, due)))
                         if ticks:
-                            self.assertEqual(part["writer_insertions"] + part["traversal_inserted"],
+                            self.assertEqual(part["writer_insertions"] + part.get("traversal_insertions", part["traversal_inserted"]),
                                              sum(a < t < b for t in ticks))
         for k, key in enumerate(("check_to_lock", "lock_acquisition")):
             stats = metrics["empty_lock_parts_us"][key]
@@ -2876,7 +2895,8 @@ class Campaign(unittest.TestCase):
             stats = metrics["pop_lock_parts_us"][key]
             self.assertEqual((stats["samples"], stats["sum_us"]), (len(rows), sum(r[0] for r in rows)))
             if ticks:
-                self.assertEqual(peak["writer_insertions"] + peak["traversal_inserted"], sum(a < t < b for t in ticks))
+                self.assertEqual(peak["writer_insertions"] + peak.get("traversal_insertions", peak["traversal_inserted"]),
+                                 sum(a < t < b for t in ticks))
 
     def check_budgets(self, trial, item, limit):
         calls = item["diagnostic_budgets"]
@@ -2914,7 +2934,7 @@ class Campaign(unittest.TestCase):
                 first_excess_offset_us=suffix[limit] - due if len(suffix) > limit else None))
             result = e["overrun_progress"]
             self.assertEqual(result["duration_us"], end - due)
-            self.assertEqual(result["writer_insertions"] + result["traversal_inserted"],
+            self.assertEqual(result["writer_insertions"] + result.get("traversal_insertions", result["traversal_inserted"]),
                              sum(due < a < end for a in ticks))
             self.assertEqual("state_observations" in result, "consumer_state_profile" in trial)
             if "consumer_state_profile" in trial:
@@ -3015,7 +3035,11 @@ class Campaign(unittest.TestCase):
             held = plan["schema"] == "kn.paired_idle_plan.v8"
             observer_cost = plan["schema"] == "kn.paired_idle_plan.v9"
             page_depth = plan["schema"] == "kn.paired_idle_plan.v10"
-            fixed_early = held or observer_cost or page_depth
+            multiple = plan["schema"] == "kn.paired_idle_plan.v11"
+            fixed_early = held or observer_cost or page_depth or multiple
+            self.assertEqual("capture_request_count" in result, multiple)
+            if multiple:
+                self.assertEqual(result["capture_request_count"], dict(baseline=1, candidate=4))
             self.assertEqual("capture_queue_limit" in result, page_depth)
             if page_depth:
                 self.assertEqual(result["capture_queue_limit"], dict(baseline=384, candidate=192))
@@ -3117,7 +3141,11 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(arm["shutdown_origin"]["timed_runs"], len(clocks))
                 self.assertEqual(arm["shutdown_origin"]["refill_totals"] is None, not clocks)
                 if clocks:
-                    self.assertEqual(arm["shutdown_origin"]["refill_totals"]["insertions"], len(clocks) * 2069)
+                    events = 2072 if multiple and side == "candidate" else 2069
+                    self.assertEqual(arm["shutdown_origin"]["refill_totals"]["insertions"], len(clocks) * events)
+                if multiple:
+                    total = 8 if side == "candidate" else 2
+                    self.assertEqual(arm["request_coverage"], dict(planned=total, completed=total, unobserved=0))
             costs = result["page_cost_comparison"]
             self.assertEqual([pair["first"] for pair in costs["page_cost_pairs"]], ["baseline", "candidate"])
             for pair, a, b in zip(costs["page_cost_pairs"], (0, 3), (1, 2), strict=True):
@@ -3273,7 +3301,12 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(parts["matched_pages"], len({r["writer_page"] for r in windows
                                                              if r["writer_page"] is not None}))
                 q = trial["shutdown_queue"]
-                remaining = list(range(int(q["writer_joined"]["pops"]), 2069))
+                events = 2072 if multiple and item["side"] == "candidate" else 2069
+                remaining = list(range(int(q["writer_joined"]["pops"]), events))
+                self.assertEqual("request_fairness" in item, multiple)
+                if multiple:
+                    pages = [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
+                    self.assertEqual(item["request_fairness"]["page_order"], [int(p["id"].split(":")[0]) for p in pages])
                 # Assign each surviving ordinal to the first sample that contains it.
                 for marker, key in [("before_idle", "carried_into_idle"),
                                     ("last_event_return", "through_extra_callback"),
@@ -3364,7 +3397,7 @@ class Campaign(unittest.TestCase):
                                                     ((i, n) for i, n in enumerate(lower, 1) if n), strict=True):
                         span = interval["post_unlock_progress"]
                         self.assertEqual((interval["pop_number"], span["duration_us"]), (i, delay))
-                        self.assertEqual(span["writer_insertions"] + int(span["traversal_inserted"]),
+                        self.assertEqual(span["writer_insertions"] + span.get("traversal_insertions", span["traversal_inserted"]),
                                          sum(by_count[i] < int(tick) < by_count[i] + delay
                                              for tick in admissions["inserted_us"]))
                         self.assertEqual(span["cycle_interval"] is not None, "consumer_cycle_profile" in trial)
@@ -3542,7 +3575,7 @@ class Campaign(unittest.TestCase):
                         call.pop("notice_handoff", None)
                 return True
 
-            ordinary_control = not states and not page_depth
+            ordinary_control = not states and not page_depth and not multiple
             if ordinary_control and all(result["page_backlog_slots"][i]["analysis_wait_lag"] for i in (0, 3)):
                 with tempfile.TemporaryDirectory(prefix="kn-backlog-") as second:
                     other = Path(second)
@@ -3657,9 +3690,10 @@ class Campaign(unittest.TestCase):
                 trial["consumer_dispatch_profile"] = {}
                 return True
 
-            if page_depth:
+            if page_depth or multiple:
                 reject_copy(misplaced)
-                reject_copy(lambda t: t.pop("capture_queue_limit", None))
+                marker = "capture_request_profile" if multiple else "capture_queue_limit"
+                reject_copy(lambda t: t.pop(marker, None))
                 reject_copy(remove_handoffs)
                 reject_copy(lambda t: t.pop("diagnostic_admissions", None))
             elif observer_cost:
@@ -3739,7 +3773,7 @@ class Campaign(unittest.TestCase):
             if any(item["image_timing"]["preparation_dispatch"] for item in result["page_backlog_slots"]):
                 reject_copy(wrong_ticket, "worker ledger does not match")
             if any(item["capture_timing"]["capture_wait_outcomes"] for item in result["page_backlog_slots"]):
-                # v10 requires both counters in paired replay. Legacy plans
+                # v10 requires both counters in paired replay. Other plans
                 # leave the optional wait counters to the backlog reader.
                 reject_copy(partial_wait, None if page_depth else "partial capture wait accounting")
 

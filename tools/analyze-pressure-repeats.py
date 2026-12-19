@@ -136,8 +136,9 @@ def read_series(root, plan, attempts, seen):
         if row["outcome"] == "observed":
             slot.update({key: row["pressure_totals"][key] for key in METRICS})
             slot.update(read_trial(root, row, attempt["receipt_sha256"], seen, plan["idle_load_limits"]["read_to_close_us"]))
-            if "page_volume_space" in row:
-                slot["page_volume_space"] = row["page_volume_space"]
+            for key in ("page_volume_space", "request_fairness"):
+                if key in row:
+                    slot[key] = row[key]
             slot["exceeded"] = row["exceeded"]
         slots.append(slot)
     pairs, blocks = compare_slots(slots)
@@ -148,9 +149,12 @@ def read_series(root, plan, attempts, seen):
               "pair differs from original replay")
     empty = {side: [key for key, stat in arm["idle_load_metrics"].items() if not stat["samples"]]
              for side, arm in evaluated["pressure_arms"].items()}
-    return dict(complete=evaluated["complete"], verdict=evaluated["verdict"], repeat_slots=slots,
-                unmeasured_metrics=empty,
-                repeat_pairs=pairs, abba_blocks=blocks)
+    result = dict(complete=evaluated["complete"], verdict=evaluated["verdict"], repeat_slots=slots,
+                  unmeasured_metrics=empty, repeat_pairs=pairs, abba_blocks=blocks)
+    if "capture_request_count" in evaluated:
+        result["capture_request_count"] = evaluated["capture_request_count"]
+        result["request_coverage"] = {side: arm["request_coverage"] for side, arm in evaluated["pressure_arms"].items()}
+    return result
 
 
 def analyze(inputs):

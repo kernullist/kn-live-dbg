@@ -2555,6 +2555,13 @@ To count time behind earlier work once across overlapping overdue
 pages, use [`late_queue`](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages).
 The original `page_cost` breakdown counts that time per affected page.
 
+On current main, `--self-test idle-load pressure-requests-4` queues
+four 256-page ranges before the mixed trial's worker starts. Use
+[`--capture-requests`](BENCHMARK_CORPUS.md#compare-capture-requests)
+on paired registration to compare it with `pressure-early` on one
+executable. The [measurements](VALIDATION.md#capture-request-service-on-2026-12-20)
+include the first read and last file close for each request.
+
 On current main, `--self-test idle-load pressure-pages-192` limits
 the mixed trial's producer to 192 queued pages. The pages-only
 control still uses 384. Use [`--page-depth`](BENCHMARK_CORPUS.md#compare-capture-queue-limits)

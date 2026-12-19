@@ -105,8 +105,9 @@ def outcome_path(directory, slot):
 
 
 def capture(path, exe, expected, *, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
-            hold_early=False, shallow=False):
-    check(sum((midpoint, cycles, states, early, sampled_early, hold_early, shallow)) <= 1, "select one pressure variant")
+            hold_early=False, shallow=False, multiple=False):
+    check(sum((midpoint, cycles, states, early, sampled_early, hold_early, shallow, multiple)) <= 1,
+          "select one pressure variant")
     # The caller supplies a trusted, private executable. Never take a path
     # or command line from a receipt or a saved plan.
     try:
@@ -114,7 +115,8 @@ def capture(path, exe, expected, *, midpoint=False, cycles=False, states=False, 
         if binary(exe) != expected:
             return "binary_mismatch", None
         with path.open("xb") as target:
-            mode = ("pressure-pages-192" if shallow else "pressure-held-state" if hold_early else
+            mode = ("pressure-requests-4" if multiple else "pressure-pages-192" if shallow else
+                    "pressure-held-state" if hold_early else
                     "pressure-early-state" if sampled_early else
                     "pressure-early" if early else
                     "pressure-state" if states else "pressure-midpoint" if midpoint else
@@ -240,11 +242,12 @@ def measurements(load, trial, report):
 
 
 def recording_identity(data):
-    # The receipt digest still covers every byte. Changing only the optional
-    # storage context cannot make a second observation of the same workload.
+    # The receipt digest still covers every byte. Changing only the storage
+    # context or submission bounds cannot make a second observation.
     runs = data["runs"]
-    if "page_volume_space" in runs[1]:
-        mixed = {k: v for k, v in runs[1].items() if k != "page_volume_space"}
+    annotations = {"page_volume_space", "capture_request_profile"}
+    if annotations.intersection(runs[1]):
+        mixed = {k: v for k, v in runs[1].items() if k not in annotations}
         data = dict(data, runs=[runs[0], mixed, *runs[2:]])
     return sha(json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii"))
 

@@ -1763,12 +1763,10 @@ def observer_detail(timings, starts, phases, low, high):
 def interval_progress(trial, waits, writer_start):
     """Join producer and optional sampler work strictly inside consumer gaps."""
     stamps = list(map(u, trial["diagnostic_admissions"]["inserted_us"]))
-    # This workload has one traversal result. Every other diagnostic
-    # comes from the writer. FIFO identifies the producer even on ties.
-    capture = u(trial["shutdown_queue"]["capture_result_sequence"])
+    # FIFO identifies every worker traversal even on a shared tick.
     sequences = [u(r["record_cost"]["event_sequence"]) for b in trial["drain_batches"] for r in b["removals"]]
-    check(len(sequences) == len(stamps) and sequences.count(capture) == 1, "one capture result among admissions")
-    worker = sequences.index(capture)
+    check(len(sequences) == len(stamps), "one removal per admission")
+    workers = ANALYSIS["traversal_positions"](trial, sequences)
     samples = None
     states = None
     if "consumer_cycle_profile" in trial:
@@ -1786,8 +1784,11 @@ def interval_progress(trial, waits, writer_start):
     def insertions(low, high):
         first = bisect_right(stamps, low)
         end = bisect_left(stamps, high, lo=first)
-        capture_inside = first <= worker < end
-        return dict(writer_insertions=end - first - int(capture_inside), traversal_inserted=capture_inside)
+        count = sum(first <= worker < end for worker in workers)
+        result = dict(writer_insertions=end - first - count, traversal_inserted=bool(count))
+        if len(workers) > 1:
+            result["traversal_insertions"] = count
+        return result
 
     def cycle_evidence(low, high):
         if samples is None:
@@ -1902,7 +1903,7 @@ def progress_summary(slots):
         equal = [p for c in measured for p in c["between_cycle_reads"] if p["added_cycles"] == 0]
         return dict(intervals=len(intervals), duration_us=sum(i["duration_us"] for i in intervals),
                     writer_insertions=sum(i["writer_insertions"] for i in intervals),
-                    traversal_insertions=sum(i["traversal_inserted"] for i in intervals),
+                    traversal_insertions=sum(i.get("traversal_insertions", i["traversal_inserted"]) for i in intervals),
                     writer_overlap_us=sum(w["overlap_us"] for i in intervals for w in i["writer_overlaps"]),
                     equal_cycle_pairs=len(equal),
                     writer_insertions_between_equal_reads=sum(p["writer_insertions"] for p in equal),
@@ -1988,13 +1989,12 @@ def writer_arrival_sources(trial, rows):
             sources.append((labels[family] + "_" + kind, page if family == PAGE else None))
         if index in manifests:
             sources.append(("manifest", None))
-    # The traversal is independent of the serial writer. Its event sequence
-    # locates it even between a result and its receipt on the same tick.
-    capture = u(trial["shutdown_queue"]["capture_result_sequence"])
-    positions = [i for i, row in enumerate(rows) if u(row["record_cost"]["event_sequence"]) == capture]
-    check(len(positions) == 1 and len(rows) == len(sources) + 1 and next(sweeps, None) is None,
+    # Traversals can occur between a writer result and its receipt.
+    positions = ANALYSIS["traversal_positions"](trial, [u(row["record_cost"]["event_sequence"]) for row in rows])
+    check(len(rows) == len(sources) + len(positions) and next(sweeps, None) is None,
           "incomplete diagnostic producer order")
-    sources.insert(positions[0], ("traversal", None))
+    for position in sorted(positions):
+        sources.insert(position, ("traversal", None))
     return sources
 
 
@@ -2866,7 +2866,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                 continue
             slot = result["slot"]
             item = dict(slot=slot, pair=result["pair"], side=side, outcome=result["outcome"])
-            for key in ("consumer_cycle_observations", "page_volume_space"):
+            for key in ("consumer_cycle_observations", "page_volume_space", "request_fairness"):
                 if key in result:
                     item[key] = result[key]
             slots.append(item)
@@ -2981,8 +2981,9 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             service.append(work)
             overlaps.append(pressure)
         summary = groups(all_rows, limit)
-        if "page_volume_ranges" in arm:
-            summary["page_volume_ranges"] = arm["page_volume_ranges"]
+        for key in ("page_volume_ranges", "request_coverage"):
+            if key in arm:
+                summary[key] = arm[key]
         expected = arm["idle_load_metrics"]["read_to_close_us"]
         check(all(expected[k] == v for k, v in summary["all_pages"]["read_to_close_us"].items()),
               "read-to-close population differs from the registered series")
@@ -3030,7 +3031,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         summary["late_page_work"] = late_work_summary(observed)
         arms[side] = summary
     slots.sort(key=lambda s: s["slot"])
-    timing = {key: report[key] for key in ("capture_queue_limit", "diagnostic_fill_depth", "fill_not_before_ms", "diagnostic_not_before_ms",
+    timing = {key: report[key] for key in ("capture_queue_limit", "capture_request_count", "diagnostic_fill_depth",
+                                           "fill_not_before_ms", "diagnostic_not_before_ms",
                                           "consumer_sampling_ms", "consumer_state_sampling_ms",
                                           "observer_timing_required", "observer_timing_required_by_side")
               if key in report}

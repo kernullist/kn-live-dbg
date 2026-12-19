@@ -1565,10 +1565,10 @@ class PublicContentTests(unittest.TestCase):
                     "kn.page_backlog.v1",
                     "kn.paired_idle_plan.v1", "kn.paired_idle_plan.v2", "kn.paired_idle_plan.v3", "kn.paired_idle_plan.v4", "kn.paired_idle_plan.v5",
                     "kn.paired_idle_plan.v6", "kn.paired_idle_plan.v7", "kn.paired_idle_plan.v8", "kn.paired_idle_plan.v9",
-                    "kn.paired_idle_plan.v10",
+                    "kn.paired_idle_plan.v10", "kn.paired_idle_plan.v11",
                     "kn.consumer_states.v2",
                     "kn.paired_idle_evaluation.v1", "kn.consumer_states.v1",
-                    "kn.consumer_dispatch.v1", "kn.page_volume_space.v1",
+                    "kn.consumer_dispatch.v1", "kn.page_volume_space.v1", "kn.capture_requests.v1",
                     "kn.writer_intervals.v1",
                     "kn.wait_handoff.v1", "kn.last_record_dispatch.v1", "kn.consumer_cycles.v1", "kn.diagnostic_admissions.v1",
                     "kn.idle_load_test.v11", "kn.idle_load_analysis.v11", "kn.idle_load_plan.v8", "kn.idle_load_evaluation.v8",
@@ -1599,6 +1599,10 @@ class PublicContentTests(unittest.TestCase):
             "admissions_at_limit", "survivors_at_limit", "survivors_unordered", "survivors_after_limit",
             "survivors_after_resume", "normal_pops_after_resume", "first_survivor_minus_resume_us",
             "first_excess_minus_limit_us", "survivor_totals",
+            "capture_request_profile", "capture_request_count", "request_fairness", "request_coverage",
+            "submission_span_us", "from_admission_us", "revisit_gaps", "gap_after_page", "gap_before_page",
+            "max_intervening_pages", "max_revisit_gap_us", "worst_first_read_lower_us", "worst_first_read_upper_us",
+            "worst_last_close_lower_us", "worst_last_close_upper_us", "page_order", "result_sequence",
             "capture_queue_limit", "page_depth_costs", "first_read_to_last_read_us", "first_read_to_last_close_us",
             "capture_queue_p99_us", "capture_queue_sum_us", "writer_to_last_read_us",
             "page_volume_space", "page_volume_ranges", "caller_available_bytes", "volume_free_bytes",
@@ -1628,7 +1632,7 @@ class PublicContentTests(unittest.TestCase):
         self.assertEqual(AUDIT.inspect("log.txt", json.dumps({"before_check": 1, "waits": 3}).encode()), [])
 
     def test_paired_idle_plan_fragments(self):
-        for version in (1, 7, 8, 9, 10):
+        for version in (1, 7, 8, 9, 10, 11):
             schema = "kn.paired_idle_plan.v" + str(version)
             row = {"other": 1, "schema": schema}
             for body in (json.dumps({"data": [row]}), json.dumps([row]),

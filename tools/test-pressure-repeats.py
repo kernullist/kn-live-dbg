@@ -237,6 +237,15 @@ class FrozenInputs(unittest.TestCase):
             for row, raw in zip(s["repeat_slots"], block, strict=True):
                 self.assertEqual(sum(row["p99_queue_parts_us"].values()), row["p99_phase_us"]["queue"])
                 depth = inputs[0][1]["schema"] == "kn.paired_idle_plan.v10"
+                multiple = inputs[0][1]["schema"] == "kn.paired_idle_plan.v11"
+                self.assertEqual("request_fairness" in row, multiple)
+                if multiple:
+                    n = 1 if row["side"] == "baseline" else 4
+                    self.assertEqual(s["capture_request_count"][row["side"]], n)
+                    self.assertEqual(s["request_coverage"][row["side"]],
+                                     dict(planned=2 * n, completed=2 * n, unobserved=0))
+                    pages = [p for p in json.loads(raw)["runs"][1]["jobs"] if p["schema"] == "kn.page_io.v1"]
+                    self.assertEqual(row["request_fairness"]["page_order"], [int(p["id"].split(":")[0]) for p in pages])
                 self.assertEqual("page_depth_costs" in row, depth)
                 if depth:
                     trial = json.loads(raw)["runs"][1]

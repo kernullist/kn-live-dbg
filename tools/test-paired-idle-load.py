@@ -158,11 +158,12 @@ class Campaign(unittest.TestCase):
             return json.loads(result.stdout)
 
     def register(self, limits=LIMITS, pairs=2, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
-                 observer_timing=False, hold_early=False, observer_cost=False, page_depth=False):
-        variant = midpoint or cycles or states or early or sampled_early or hold_early or observer_cost or page_depth
+                 observer_timing=False, hold_early=False, observer_cost=False, page_depth=False, capture_requests=False):
+        variant = (midpoint or cycles or states or early or sampled_early or hold_early or observer_cost or
+                   page_depth or capture_requests)
         paths = dict.fromkeys(self.paths, self.paths["baseline"]) if variant else self.paths
         self.digest = M["create"](self.root, paths, pairs, limits, midpoint, cycles, states, early, sampled_early,
-                                  observer_timing, hold_early, observer_cost, page_depth)
+                                  observer_timing, hold_early, observer_cost, page_depth, capture_requests)
         self.plan = M["validate_plan"](C["document"](self.root / C["PLAN"], self.digest))
         self.args = ["--plan-sha256", self.digest]
 
@@ -343,6 +344,64 @@ class Campaign(unittest.TestCase):
         self.assertEqual(out["diagnostic_fill_depth"], dict(baseline=128, candidate=128))
         self.assertEqual(out["diagnostic_not_before_ms"], dict(baseline=0, candidate=100))
         self.assertEqual(out["consumer_state_sampling_ms"], dict(baseline=5, candidate=5))
+
+    def test_request_order_and_zero_length_gaps(self):
+        load = runpy.run_path(str(TOOL.with_name("analyze-analysis-load.py")))
+        activities = [dict(task="request", begin_us="1", end_us="5"), dict(task="worker_start", begin_us="6")]
+        rows = [dict(id=str(i), begin_us=str(i), end_us=str(i + 1), pages="256", result_sequence=str([2, 1, 3, 4][i - 1]))
+                for i in range(1, 5)]
+        # Serve two adjacent pages, then one entire peer, then return.
+        order = [1, 1] + [2] * 256 + [1] * 254 + [3, 4] * 256
+        jobs = [dict(schema="kn.page_io.v1", id=f"{k}:{order[:i].count(k) * 4096}", read_start_us=str(6 + i),
+                     read_end_us=str(7 + i), close_end_us=str(8 + i)) for i, k in enumerate(order)]
+        trial = dict(consumer_activities=activities, jobs=jobs,
+                     capture_request_profile=dict(schema="kn.capture_requests.v1", requests=rows))
+        result = load["capture_request_fairness"](trial, 4)
+        self.assertEqual(result["page_order"], order)
+        a, b, c, d = result["requests"]
+        self.assertEqual([r["longest_gap_us"] for r in (a, b, c, d)], [256, 0, 1, 1])
+        self.assertEqual((a["gap_after_page"], a["gap_before_page"], a["max_intervening_pages"]), (2, 259, 256))
+        self.assertEqual((b["revisit_gaps"], b["gap_after_page"], b["gap_before_page"]), (255, 3, 4))
+
+    def test_requests_keep_failed_slots_and_bound_differences(self):
+        paths = dict.fromkeys(self.paths, self.paths["baseline"])
+        with self.assertRaises(ValueError):
+            M["create"](self.root, self.paths, 2, LIMITS, capture_requests=True)
+        for flag in ("early", "sampled_early", "midpoint", "cycles", "states", "observer_cost",
+                     "observer_timing", "hold_early", "page_depth"):
+            with self.assertRaises(ValueError):
+                M["create"](self.root, paths, 2, LIMITS, capture_requests=True, **{flag: True})
+        with self.assertRaises(ValueError):
+            C["capture"](None, None, None, shallow=True, multiple=True)
+        self.register(capture_requests=True)
+        self.assertEqual(self.plan["schema"], "kn.paired_idle_plan.v11")
+        self.assertEqual(self.plan["command"], dict(
+            baseline=["--self-test", "idle-load", "pressure-early"],
+            candidate=["--self-test", "idle-load", "pressure-requests-4"]))
+        calls = []
+
+        def capture(dest, exe, digest, **flags):
+            calls.append([k for k, v in flags.items() if v])
+            return "failed", None
+
+        with patch.dict(C, capture=capture):
+            self.assertEqual(M["acquire"](self.root, self.plan, self.digest, paths), 0)
+        self.assertEqual(calls, [["early"], ["multiple"], ["multiple"], ["early"]])
+        result = self.call("evaluate", *self.freeze(), code=2)
+        self.assertEqual(result["verdict"], "inconclusive")
+        for side, n in (("baseline", 2), ("candidate", 8)):
+            self.assertEqual(result["pressure_arms"][side]["request_coverage"],
+                             dict(planned=n, completed=0, unobserved=n))
+
+        def leg(side, low, high):
+            totals = {f"worst_{k}_{bound}_us": v for k in ("first_read", "last_close")
+                      for bound, v in (("lower", low), ("upper", high))}
+            return dict(outcome="observed", pair=1, side=side, pressure_totals=totals, request_fairness={})
+
+        comparison = M["compare"]([leg("candidate", 10, 16), leg("baseline", 12, 15)])
+        delta = comparison["pressure_pairs"][0]["candidate_minus_baseline"]
+        for name in ("first_read", "last_close"):
+            self.assertEqual((delta[f"worst_{name}_lower_us"], delta[f"worst_{name}_upper_us"]), (-5, 4))
 
     def test_page_depth_keeps_one_binary_and_a_fixed_diagnostic_trigger(self):
         binary = self.paths["baseline"]
@@ -635,12 +694,13 @@ class Campaign(unittest.TestCase):
         held = plan["schema"] == "kn.paired_idle_plan.v8"
         cost = plan["schema"] == "kn.paired_idle_plan.v9"
         page_depth = plan["schema"] == "kn.paired_idle_plan.v10"
+        multiple = plan["schema"] == "kn.paired_idle_plan.v11"
         timed = held or plan["schema"] == "kn.paired_idle_plan.v7"
         sampled_early = timed or plan["schema"] == "kn.paired_idle_plan.v6"
         self.register({k: 2069 if k == "shutdown_pops" else 300_000_000 for k in LIMITS},
                       pairs=count // 2, midpoint=midpoint, cycles=cycles, states=states, early=early,
                       sampled_early=sampled_early and not held, observer_timing=timed and not held, hold_early=held,
-                      observer_cost=cost, page_depth=page_depth)
+                      observer_cost=cost, page_depth=page_depth, capture_requests=multiple)
         for slot in range(1, count + 1):
             raw = C["read_bytes"](C["raw_path"](source, slot), C["MAX_BYTES"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(), rows[slot - 1]["receipt_sha256"])
@@ -652,7 +712,15 @@ class Campaign(unittest.TestCase):
         self.assertEqual("observer_timing_required_by_side" in passing, cost)
         if cost:
             self.assertEqual(passing["observer_timing_required_by_side"], dict(baseline=False, candidate=True))
-        fixed_early = held or cost or page_depth
+        fixed_early = held or cost or page_depth or multiple
+        self.assertEqual("capture_request_count" in passing, multiple)
+        if multiple:
+            self.assertEqual(passing["capture_request_count"], dict(baseline=1, candidate=4))
+            copy = json.loads(C["raw_path"](source, 2).read_bytes())
+            original = C["recording_identity"](copy)
+            first = copy["runs"][1]["capture_request_profile"]["requests"][0]
+            first["begin_us"] = first["end_us"]
+            self.assertEqual(original, C["recording_identity"](copy))
         self.assertEqual("capture_queue_limit" in passing, page_depth)
         if page_depth:
             self.assertEqual(passing["capture_queue_limit"], dict(baseline=384, candidate=192))
@@ -667,6 +735,14 @@ class Campaign(unittest.TestCase):
         self.assertEqual("consumer_state_sampling_ms" in passing, states or sampled_early or cost)
         for row in passing["idle_load_results"]:
             totals = row["pressure_totals"]
+            self.assertEqual("request_fairness" in row, multiple)
+            if multiple:
+                side = row["side"]
+                requests = row["request_fairness"]["requests"]
+                n = 1 if side == "baseline" else 4
+                self.assertEqual(len(requests), n)
+                self.assertEqual(totals["max_revisit_gap_us"], max(r["longest_gap_us"] for r in requests))
+                self.assertEqual(passing["pressure_arms"][side]["request_coverage"]["completed"], count * n // 2)
             self.assertEqual("capture_queue_limit" in totals, page_depth)
             if page_depth:
                 run = json.loads(C["raw_path"](source, row["slot"]).read_bytes())["runs"][1]
@@ -711,11 +787,16 @@ class Campaign(unittest.TestCase):
         self.call("evaluate", *opts, code=1)
         result = self.call("evaluate", *opts[:-1], C["sha"](path.read_bytes()), code=2)
         self.assertEqual([r["outcome"] for r in result["idle_load_results"]],
-                         ["observed", "invalid" if midpoint or cycles or states or early or sampled_early or cost or page_depth
+                         ["observed", "invalid" if midpoint or cycles or states or early or sampled_early or fixed_early
                           else "duplicate", "invalid", "digest_mismatch"]
                          + ["observed"] * (count - 4))
         self.assertEqual(result["verdict"], "inconclusive")
         self.assertEqual(result["overall"]["pairs"], count // 2 - 2)
+        if multiple:
+            for side, n, missed in (("baseline", 1, 1), ("candidate", 4, 2)):
+                coverage = result["pressure_arms"][side]["request_coverage"]
+                self.assertEqual(coverage, dict(planned=count * n // 2, completed=(count // 2 - missed) * n,
+                                                unobserved=missed * n))
 
 
 if __name__ == "__main__":

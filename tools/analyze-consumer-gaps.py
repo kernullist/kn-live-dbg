@@ -260,8 +260,9 @@ def wait_during_classification(oracle, trial, windows, prior):
     return {key: distribution(v) for key, v in columns.items()}
 
 
-def analyze(data, *, image_mode=None, analysis_budgets=None, mixed_page_limit=384):
-    result = RECORD["analyze"](data, analysis_budgets=analysis_budgets, mixed_page_limit=mixed_page_limit)
+def analyze(data, *, image_mode=None, analysis_budgets=None, mixed_page_limit=384, mixed_requests=1):
+    result = RECORD["analyze"](data, analysis_budgets=analysis_budgets, mixed_page_limit=mixed_page_limit,
+                               mixed_requests=mixed_requests)
     oracle = CHECK["Oracle"]()
     fixed = data["schema"] == "kn.record_events_test.v1"
     trials = data["runs" if data["schema"] == "kn.publication_load_test.v1" else "trials"]

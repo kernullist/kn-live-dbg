@@ -100,14 +100,14 @@ def measure(pages, images, bundles, sweeps):
                                           for p in pages if p["read_source"])}
 
 
-def check_status(oracle, run, counts, page_limit=384):
+def check_status(oracle, run, counts, page_limit=384, requests=1):
     name, status = run["name"], run["status"]
     live = name in ("pages", "mixed")
     refused = int(name == "capacity")
     stopping = name == "stop_in_page"
     pages = counts[PAGE]
     counters = {k: unsigned(v) for k, v in status.items() if not k.endswith("_json")}
-    expected = {"capture_requests_queued": int(live), "capture_requests_traversed": int(live),
+    expected = {"capture_requests_queued": requests if live else 0, "capture_requests_traversed": requests if live else 0,
                 "capture_pending": 0, "capture_read_bytes": pages * 4096 if live else 0,
                 "capture_read_failed_bytes": 0, "capture_known_unreadable_bytes": 0,
                 "capture_failures": refused, "capture_queue_dropped": 0,
@@ -154,18 +154,28 @@ def check_status(oracle, run, counts, page_limit=384):
     return counters
 
 
-def check_pages(oracle, run, pages, page_limit=384):
+def check_pages(oracle, run, pages, page_limit=384, requests=1):
     live = run["name"] in ("pages", "mixed")
     summary = run["status"]["page_publication_json"]
     oracle.check(len(pages) == len(run["reopened"]), "one reopened file per page")
     first = unsigned(pages[0]["id"].split(":")[0])
     oracle.check(first > 0, "positive capture identity")
+    offsets = {i: 0 for i in range(1, requests + 1)}
     previous = last_queue = 0
     for i, (page, file) in enumerate(zip(pages, run["reopened"])):
-        raw = i.to_bytes(2, "little")
-        if live:
-            raw += bytes([0x31 + i % 127]) * 4094
+        source = i
         expected = f"{first}:{i * 4096}" if live else f"{first + i}:0"
+        if requests > 1:
+            # Bind the payload to the submitted range, independently of
+            # which request the worker actually served at this ordinal.
+            request = unsigned(page["id"].split(":")[0])
+            oracle.check(request in offsets and offsets[request] < 256, "known request and page range")
+            source = (request - 1) * 256 + offsets[request]
+            expected = f"{request}:{offsets[request] * 4096}"
+            offsets[request] += 1
+        raw = source.to_bytes(2, "little")
+        if live:
+            raw += bytes([0x31 + source % 127]) * 4094
         oracle.check(page["id"] == expected == file["id"] and file["sha256"] == hashlib.sha256(raw).hexdigest(),
                      "admitted request, offset, reopened content and hash")
         previous = CHECK["page_row"](oracle, page, summary, raw, "ReadProcessMemory" if live else None,
@@ -260,10 +270,12 @@ def check_artifacts(oracle, run, pages, images, bundles):
     CHECK["sweep_stats"](oracle, status["sweep_publication_json"], sweeps, "shutdown" if stopping else "normal")
 
 
-def analyze(record, *, mixed_page_limit=384):
+def analyze(record, *, mixed_page_limit=384, mixed_requests=1):
     oracle = CHECK["Oracle"]()
     if mixed_page_limit not in (192, 384):
         raise ValueError("unknown page throttle")
+    if mixed_requests not in (1, 4) or (mixed_requests == 4 and mixed_page_limit != 384):
+        raise ValueError("unknown request population")
     oracle.check(record["schema"] == "kn.publication_load_test.v1" and record["passed"] is True and
                  record["driver_loaded"] is False and record["clock_domain"] == "collector_steady_us" and
                  tuple(r["name"] for r in record["runs"]) == NAMES, "complete owned workload")
@@ -271,6 +283,9 @@ def analyze(record, *, mixed_page_limit=384):
     for run in record["runs"]:
         name, status, jobs = run["name"], run["status"], run["jobs"]
         page_limit = mixed_page_limit if name == "mixed" else 384
+        requests = mixed_requests if name == "mixed" else 1
+        if ("capture_request_profile" in run) != (requests == 4):
+            raise ValueError("request profile must match the mixed population")
         if page_limit == 192:
             oracle.check(run.get("capture_queue_limit") == "192", "missing page depth marker")
         elif "capture_queue_limit" in run:
@@ -283,7 +298,7 @@ def analyze(record, *, mixed_page_limit=384):
         counts = {IMAGE: 4 if name == "mixed" else 2 if name == "stop_in_page" else 0,
                   BUNDLE: 4 if name == "mixed" else 0, "irp_capture": 0,
                   PAGE: 512 if name == "capacity" else 1 if name == "stop_in_page" else 1024}
-        counters = check_status(oracle, run, counts, page_limit)
+        counters = check_status(oracle, run, counts, page_limit, requests)
         grouped = {k: [] for k in counts}
         last = 0
         for job in jobs:
@@ -294,7 +309,7 @@ def analyze(record, *, mixed_page_limit=384):
             last = returned
         oracle.check({k: len(v) for k, v in grouped.items()} == counts, f"{name} exact family populations")
         pages, images, bundles = (grouped[k] for k in (PAGE, IMAGE, BUNDLE))
-        check_pages(oracle, run, pages, page_limit)
+        check_pages(oracle, run, pages, page_limit, requests)
         check_artifacts(oracle, run, pages, images, bundles)
         metrics = measure(pages, images, bundles, run["sweeps"])
         output.append({"name": name, "counters": counters, "publication_outcome": session["publication_outcome"],

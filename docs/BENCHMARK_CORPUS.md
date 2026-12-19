@@ -1301,8 +1301,8 @@ Use `run`, `snapshot` and `evaluate` as before. The v4 plan fixes A to
 `pressure-cycles` and B to `pressure-state` with identical binary hashes.
 Only `create` takes `--states`. Select one of `--cycles`, `--states`,
 `--early`, `--sampled-early`, `--hold-early`, `--observer-cost`,
-`--page-depth` and `--midpoint` per comparison. Keep the pinned readers
-with the plan.
+`--page-depth`, `--capture-requests` and `--midpoint` per comparison.
+Keep the pinned readers with the plan.
 
 Both sides wait 5 ms after each observation. Only B adds a state
 query and, on current main, a dispatch counter read. In each observed
@@ -2060,6 +2060,67 @@ past the limit, inspect `page_cost.page_cost_totals`,
 `page_cost` and a build with no observed runs has a null summary.
 See the [interval definitions](ARCHITECTURE.md#file-preparation-and-page-overruns)
 and [paired results](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
+
+### Compare capture requests
+
+Use the [paired procedure](#compare-two-idle-load-builds) with its
+six limits, one trusted executable in `$candidate` and a fresh
+directory under `$private`. On current main the v11 plan compares
+one 1,024-page request with four requests of 256 pages each.
+
+```powershell
+$dir = Join-Path $private 'capture-requests'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --capture-requests --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+Specify `--capture-requests` only on `create` and omit other
+variants. Use the same controller for `run`, `snapshot` and
+`evaluate`. The two modes are `pressure-early` and
+`pressure-requests-4`. Confirm the [queue settings and clocks](ARCHITECTURE.md#service-across-capture-requests)
+and check `request_coverage` in each arm before comparing delays.
+A failed, missing or invalid slot contributes one or four
+unobserved requests. Keep its outcome and exclude its pair from
+the differences.
+
+With the evaluation in `$report`, list the admission bounds and
+longest interval from one read end to the next read start on that
+same request. All times below are in microseconds.
+
+```powershell
+foreach ($run in $report.idle_load_results) {
+    if ($run.outcome -ne 'observed') { continue }
+    foreach ($request in $run.request_fairness.requests) {
+        $time = $request.from_admission_us
+        [pscustomobject]@{
+            Slot = $run.slot
+            Request = $request.request
+            FirstReadMin = $time.first_read.lower
+            FirstReadMax = $time.first_read.upper
+            LastCloseMin = $time.last_close.lower
+            LastCloseMax = $time.last_close.upper
+            Gap = $request.longest_gap_us
+            MaxOtherPages = $request.max_intervening_pages
+        }
+    }
+}
+```
+
+`request_fairness.page_order` lists local request numbers in
+page order. Count pages from one when looking up `gap_after_page`
+and `gap_before_page`. The longest elapsed gap and the most
+intervening pages can occur at different times. The backlog and
+repeat reports preserve these details for each observed slot.
+
+For each milestone take the maximum lower bound and the maximum
+upper bound across requests. In `candidate_minus_baseline` the
+lower endpoint subtracts the single request's upper bound from the
+four requests' lower bound. The upper endpoint uses the opposite
+endpoints. An interval containing zero leaves the direction
+unresolved. Read [both series and their limits](VALIDATION.md#capture-request-service-on-2026-12-20)
+before drawing a scheduling conclusion.
 
 ### Compare capture queue limits
 
