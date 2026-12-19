@@ -10622,6 +10622,8 @@ segment still requires the referenced read sets, recipes and reference
 files. Incomplete sweeps stay in the original accumulator until collection
 close. The bound is one job. Its duration and the manifest's service time
 can both vary. A later page can still wait behind both operations.
+The [slice reader](#slice-validation-within-a-single-read) validates
+each child separately on both reads during claim evaluation.
 
 `coverage.image_sweep_manifest.sweep_io_json` (`kn.sweep_io.v1`) uses the
 collector's steady microsecond clock. Match the collection and sweep ID,
@@ -11204,6 +11206,24 @@ separate these outcomes from comparison and file counters. Slice claim counters
 cover nonempty queued recipes; `slice_recipes_unavailable` separately counts
 inputs that were not recipe-eligible. Missing child evidence never creates an
 original sweep claim or a successful collection dependency.
+
+#### Slice validation within a single read
+
+The [slice reader](../user/ImageScopeClaimPublication.cpp) accepts
+a canonical bare recipe or a publication containing that recipe.
+For a publication it checks the recipe, the report's scope and
+bindings, and the canonical form of the entire envelope. It keeps
+the decoded recipe local until every check succeeds. A malformed
+envelope cannot supply a recipe or an original claim. A subsequent
+bare input clears the previous publication.
+
+[Original-policy replay](../user/ImageSliceRecipe.cpp) uses the same
+decoded recipe to locate the reference and reproduce the comparison.
+Capture still requires a bare recipe. A [sweep](../user/ImageSweepReplay.cpp)
+reads the child separately for membership and replay, verifies both
+reads and compares their recipe and publication digests. No decoded
+result is shared between reads. The [paired measurements](VALIDATION.md#slice-parsing-during-sweep-publication-on-2026-12-19)
+separate the parse counts from the time spent publishing manifests.
 
 Journal v3 and later commit the exact physical publication bytes, including recorded
 claims, and requires already committed child/reference paths before a sweep

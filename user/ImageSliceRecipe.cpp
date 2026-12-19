@@ -262,7 +262,9 @@ std::wstring CaptureImageSliceRecipeJson(const executable_image::DiskPeMetadata&
     return ImageSliceRecipeJson(p);
 }
 
-static ImageRecipeReplay EvaluateImageSliceRecipe(std::wstring json, const std::wstring& referencePath, std::wstring* error,
+// Only the checked values from this particular input may reach evaluation.
+static ImageRecipeReplay EvaluateImageSliceRecipe(const std::wstring& json, const ImageSliceRecipe& p,
+    const ImageScopeClaimPublication& publication, const std::wstring& referencePath, std::wstring* error,
     std::vector<ExecutablePageResult>* verifiedPages, ImageSliceClaimEvidence* verifiedClaims,
     ImageSliceReplayContext* verifiedContext = nullptr)
 {
@@ -274,13 +276,6 @@ static ImageRecipeReplay EvaluateImageSliceRecipe(std::wstring json, const std::
     result.Mode = L"original_policy";
     result.CurrentPolicy.clear();
     if (error != nullptr) { *error = L"slice recipe or original inputs could not be verified"; }
-    ImageSliceRecipe p;
-    ImageScopeClaimPublication publication;
-    if (!UnwrapImageScopeClaimPublication(&json, &publication) || !ParseImageSliceRecipe(json, &p))
-    {
-        result.Status = L"recipe_unavailable_or_corrupt";
-        return result;
-    }
     result.RecordedPolicy = p.Policy;
     result.CurrentPolicy = p.Policy;
     result.RecordedResult = p.RecordedResult;
@@ -355,7 +350,7 @@ std::wstring CaptureImageSliceClaimPublicationJson(const std::wstring& recipeJso
     // Capture accepts a canonical bare recipe, never an imported claim assertion.
     ImageSliceRecipe recipe;
     if (!ParseImageSliceRecipe(recipeJson, &recipe)) { if (error) { *error = L"invalid_slice_recipe"; } return {}; }
-    const auto replay = EvaluateImageSliceRecipe(recipeJson, referencePath, error, nullptr, nullptr);
+    const auto replay = EvaluateImageSliceRecipe(recipeJson, recipe, {}, referencePath, error, nullptr, nullptr);
     const auto json = replay.Status == L"replayed" ? ImageScopeClaimPublicationJson(recipeJson, replay.ClaimAssessmentJson) : L"";
     if (json.empty() && error) { *error = replay.Status == L"replayed" ? L"claim_report_invalid_or_byte_budget" : replay.Status; }
     return json;
@@ -368,17 +363,17 @@ ImageRecipeReplay ReplayImageSliceRecipe(const std::wstring& path, std::wstring*
     if (verifiedPages) { verifiedPages->clear(); }
     if (verifiedClaims) { *verifiedClaims = {}; }
     if (verifiedContext) { *verifiedContext = {}; }
-    std::wstring json, artifactJson;
+    std::wstring json;
     ImageScopeClaimPublication publication;
     ImageSliceRecipe recipe;
     ImageRecipeReplay result;
     result.Schema = L"kn.image_slice_replay.v1"; result.Mode = L"original_policy"; result.CurrentPolicy.clear();
     if (!ReadAnalystSnapshot(path, &json, error, ImageRecipeMaxBytes, nullptr, true))
         { result.Status = L"recipe_unavailable_or_corrupt"; return result; }
-    artifactJson = json;
-    if (!UnwrapImageScopeClaimPublication(&artifactJson, &publication) || !ParseImageSliceRecipe(artifactJson, &recipe))
+    if (!UnwrapImageSliceRecipe(json, publication, recipe))
         { result.Status = L"recipe_unavailable_or_corrupt"; return result; }
     const auto reference = ResolveImageScopeReplayPath(std::filesystem::path(path).parent_path().parent_path(),
         L"image-references/" + recipe.ReferenceSha256 + L".knblob", retainedInputs);
-    return EvaluateImageSliceRecipe(std::move(json), reference.wstring(), error, verifiedPages, verifiedClaims, verifiedContext);
+    return EvaluateImageSliceRecipe(json, recipe, publication, reference.wstring(), error, verifiedPages, verifiedClaims,
+        verifiedContext);
 }

@@ -14025,6 +14025,161 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Slice parsing during sweep publication on 2026-12-19
+
+### Where pages waited in the ring comparisons
+
+We replayed all 128 recordings from the [four ring comparisons](#event-ring-blocks-on-2026-12-19).
+Each mixed run published four sweep manifests. The interval from
+`claim_start_us` to `claim_end_us` occupied 31,303.960 ms of
+46,459.156 ms of manifest service across those runs. It includes
+reading the retained inputs, replaying the comparison and building
+the original claim. It does not measure parsing alone.
+
+For the slowest page in each run that exceeded the two-second
+read-to-close limit, we intersected each writer interval with the
+time between queue admission and dispatch. The claim column is
+part of manifest time. The flush column covers earlier pages only.
+Other work in the queue includes preparation, writing, closing,
+reporting, evidence bundles and gaps between jobs.
+
+| Comparison and slot | Page | Queue (ms) | Earlier page flushes (ms) | Writer wait (ms) | Image jobs (ms) | Manifests (ms) | Of which claims (ms) | Own file through close (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First, 19 | 640 | 4,188.900 | 1,948.978 | 0 | 900.709 | 657.091 | 453.365 | 3.556 |
+| Repeat, 14 | 834 | 2,071.570 | 1,107.561 | 0 | 222.231 | 415.764 | 194.201 | 1.277 |
+| Final, 4 | 802 | 2,113.640 | 556.649 | 325.168 | 358.326 | 573.715 | 313.860 | 0.949 |
+| Final, 15 | 913 | 2,205.927 | 721.808 | 31.272 | 442.211 | 665.225 | 471.928 | 1.608 |
+
+These four pages took another 10, 8, 5 and 5 µs respectively from
+read start to queue admission. All four had already exceeded the
+limit at dispatch.
+
+### Shutdown arrivals in the same recordings
+
+Ten runs exceeded 256 shutdown removals. The table uses the locked
+queue depth at the last event callback return, the count of final
+survivors admitted strictly before the [last wait deadline](BENCHMARK_CORPUS.md#trace-events-left-for-shutdown)
+and the final count. The offset is the admission time of survivor
+257 minus that deadline. A negative value places it before the
+deadline. No such admission tied the deadline in these runs.
+
+| Comparison and slot | Last drain exit | At return | Before deadline | At shutdown | Offset (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| First, 3 | Empty | 0 | 342 | 342 | −58.069 |
+| First, 18 | Empty | 0 | 228 | 312 | +10.431 |
+| First, 27 | Empty | 0 | 198 | 326 | +50.057 |
+| Sampling comparison, 9 | Budget | 271 | 271 | 271 | −106.695 |
+| Sampling comparison, 25 | Empty | 0 | 318 | 318 | −29.094 |
+| Repeat, 17 | Empty | 0 | 78 | 374 | +109.930 |
+| Repeat, 22 | Empty | 0 | 244 | 262 | +7.568 |
+| Repeat, 30 | Empty | 0 | 150 | 364 | +58.260 |
+| Final, 5 | Budget | 280 | 280 | 280 | −139.407 |
+| Final, 6 | Empty | 0 | 266 | 266 | −70.211 |
+
+In the two budget exits, the queue was already above the limit
+when the event callback returned. After the eight empty returns,
+three runs crossed the limit before the deadline and five after it.
+The same count at completion and at join rules out later additions
+to the final suffix in these ten runs. An earlier wake alone could
+not address every crossing.
+
+### Reusing a checked slice within one read
+
+We compared x64 Release executables from the previous default build
+and the change described in [original slice and sweep publication](ARCHITECTURE.md#original-slice-and-sweep-claim-publication).
+Both used the default event deque. All 204 compiler commands matched.
+The incremental build recompiled all 11 translation units that included
+the changed header.
+
+We used the same 11 slice and 11 sweep cases in their bare and
+published forms. The 44 offline `!kmon replay-image` JSON results
+matched byte for byte between the two products. Separate test
+executables counted entries to `ParseImageSliceRecipe` during
+replay. Their only instrumentation was an entry marker in that
+function. Neither product included the marker.
+
+| Input | Roots | Slice recipes across cases | Previous parses | New parses |
+| --- | ---: | ---: | ---: | ---: |
+| Bare slice | 11 | 11 | 22 | 11 |
+| Published slice | 11 | 11 | 66 | 11 |
+| Bare sweep | 11 | 18 | 54 | 36 |
+| Published sweep | 11 | 18 | 162 | 36 |
+
+A sweep still opens each child twice. It validates membership and
+then reopens the child for original-policy replay. The recipe and
+publication digests must agree between the two reads. The counts
+describe parsing and say nothing about the time spent in file I/O.
+
+The [standalone tests](../tools/image-slice-selftest.cpp) passed
+545 checks. They include a damaged outer digest over valid content,
+a valid sweep in place of a slice, a subsequent bare input and
+rejection of a published input at capture. The failure controls
+checked that no typed result survived. The product readers passed
+440 slice, 312 sweep, 1,414 graph, 539 publication and 815 authorized
+change checks. In a separate harness control the filesystem prevented
+renaming the leased parent, so that run did not exercise the alternate
+parent after a rename.
+
+### Paired pressure after the slice change
+
+We registered 16 pairs using the [same six limits](#six-limits-on-the-two-builds)
+before starting collection. Order alternated A then B and B then A.
+A was the previous default build and B used the revised slice reader.
+Both used the same x64 Release settings and ran synthetic pressure
+loads on one Windows host without a loaded driver. The paired and
+backlog readers both completed all 32 runs and returned code 2 with
+the verdict `exceeded`. Independent replay matched the six decisions
+for every run and checked all 66,208 diagnostic removals.
+
+For each run we summed claim and manifest times across four sweeps
+and computed the page percentile across 1,024 pages. The paired
+change is the median of B minus A within each pair.
+
+| Measure | Median A (µs) | Median B (µs) | Median paired change (µs) | Pairs lower on B |
+| --- | ---: | ---: | ---: | ---: |
+| Claim evaluation and publication JSON | 303,906 | 98,938 | −212,250 | 16 |
+| Manifest service including claim | 442,572.5 | 231,283.5 | −183,602 | 15 |
+| Page read start to close P99 | 1,264,724.5 | 1,003,567.5 | −247,402 | 14 |
+| Writer wait sum | 78,365 | 76,631 | +1,637 | 7 |
+
+Page P99 was lower on B in seven of eight pairs in each order.
+Writer wait was higher on B in eight pairs and unchanged in one.
+The maximum cumulative wait also rose. The changes in manifest
+service do not explain all differences in page or wait times.
+
+| Maximum over 16 runs | Limit | A | B |
+| --- | ---: | ---: | ---: |
+| Poll gap (ms) | 1,000 | 672.379 | 741.049 |
+| Page return to image read (ms) | 2,000 | 1,430.830 | 1,830.831 |
+| One writer wait (ms) | 250 | 220.228 | 184.948 |
+| Shutdown removals | 256 | 354 | 310 |
+| Writer wait sum per run (ms) | 250 | 442.752 | 547.432 |
+| Page read start to close (ms) | 2,000 | 2,284.353 | 1,548.314 |
+
+A exceeded at least one limit in slots 5, 8, 13, 17, 20 and 25.
+B exceeded a limit in slots 2, 15 and 26. Gate 4 remains open.
+
+### Remaining waits after the slice change
+
+* In B's slot 2, a fill notification spent the single extra turn.
+  The event callback returned to an empty queue. Another 180
+  diagnostics arrived before the final request deadline. Survivor
+  257 arrived 31.524 ms after the deadline and survivor 310 at
+  50.481 ms. The return from the stop-only wait was observed
+  65.035 ms after the deadline. The completion and join samples
+  both showed 310 entries.
+* In B's slot 15, six waits totaled 276.890 ms. The writer reached
+  250 ms of cumulative waiting 30.910 ms into the wait for page
+  713. The seven waits in slot 26 totaled 547.432 ms. The writer
+  reached 250 ms at 121.933 ms into the wait for page 333.
+* We intersected writer waits with the parts of consumer waits
+  after their deadlines. In slots 15 and 26 the intersections
+  totaled 237.053 and 341.001 ms respectively. Only 2 and 3 µs
+  of those totals fell between the [return under the wait lock](ARCHITECTURE.md#notice-publication-and-return)
+  and the return under the state lock. These are overlapping times
+  within the writer waits. The samples do not distinguish time off
+  CPU from wait-lock contention or timer delays.
+
 ## Event ring blocks on 2026-12-19
 
 **The default remains the existing deque.** The [comparison build](COMMAND_REFERENCE.md#check-event-ring-allocation-and-recovery)

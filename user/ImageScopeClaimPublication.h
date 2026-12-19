@@ -16,5 +16,9 @@ std::wstring ImageScopeClaimPublicationJson(const std::wstring& artifact, const 
 bool ParseImageScopeClaimPublication(const std::wstring& json, ImageScopeClaimPublication* publication);
 // Unwrap only this schema. Legacy inputs are unchanged; malformed publications fail.
 bool UnwrapImageScopeClaimPublication(std::wstring* json, ImageScopeClaimPublication* publication);
+// Accept a canonical bare slice or a checked slice publication. Replace json
+// with the bare recipe only on success. Never return a partially verified slice.
+struct ImageSliceRecipe;
+bool UnwrapImageSliceRecipe(std::wstring& json, ImageScopeClaimPublication& publication, ImageSliceRecipe& recipe);
 // Called only after original comparison replay. Failure clears all derived proof.
 bool ReproduceImageScopeClaim(const ImageScopeClaimPublication& publication, ImageRecipeReplay* replay);

@@ -101,8 +101,7 @@ static ImageRecipeReplay EvaluateImageSweepManifest(std::wstring json, const std
         std::wstring recipeJson;
         ImageSliceRecipe p;
         ImageScopeClaimPublication slicePublication;
-        if (!BoundedRead(recipePath, consumed, &recipeJson) || !UnwrapImageScopeClaimPublication(&recipeJson, &slicePublication) ||
-            !ParseImageSliceRecipe(recipeJson, &p) ||
+        if (!BoundedRead(recipePath, consumed, &recipeJson) || !UnwrapImageSliceRecipe(recipeJson, slicePublication, p) ||
             Field(recipeJson, L"recipe_sha256") != row.RecipeSha256)
         {
             result.Status = L"slice_artifact_missing_corrupt_or_budget"; return result;

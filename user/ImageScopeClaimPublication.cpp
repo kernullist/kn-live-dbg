@@ -14,13 +14,15 @@ namespace
         ContentHash hash;
         return hash.Add(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()) ? hash.Finish() : L"";
     }
-    bool Inputs(const std::wstring& artifact, const std::wstring& report, ImageScopeClaimPublication* out)
+    bool Inputs(const std::wstring& artifact, const std::wstring& report, ImageScopeClaimPublication* out,
+        ImageSliceRecipe* decoded = nullptr)
     {
         if (!out || artifact.size() > ImageRecipeMaxBytes || report.size() > ImageScopeClaimMaximumCharacters ||
             !mcpjson::ValidateDocument(report) || Field(report, L"schema") != L"kn.image_claim_report.v1" ||
             !bounded_observation_json::Text(Field(report, L"registry"), 128) ||
             !bounded_observation_json::Text(Field(report, L"policy"), 128)) { return false; }
         out->Sweep = Field(artifact, L"schema") == L"kn.image_sweep.v1";
+        if (decoded && out->Sweep) { return false; }
         ImageSliceRecipe slice;
         ImageSweepManifest sweep;
         if (out->Sweep ? !ParseImageSweepManifest(artifact, &sweep) : !ParseImageSliceRecipe(artifact, &slice)) { return false; }
@@ -30,7 +32,37 @@ namespace
                 (sweep.Slices.empty() ? L"" : sweep.Slices.front().ReferenceSha256) : slice.ReferenceSha256)) { return false; }
         out->ArtifactJson = artifact; out->ReportJson = report; out->ReportSha256 = Hash(report);
         out->Registry = Field(report, L"registry"); out->Policy = Field(report, L"policy");
-        return !out->ReportSha256.empty();
+        if (out->ReportSha256.empty()) { return false; }
+        if (decoded) { *decoded = std::move(slice); }
+        return true;
+    }
+
+    // Both paths validate the same inputs before constructing the canonical
+    // envelope. Parsing also compares the complete envelope byte for byte.
+    std::wstring Encode(const ImageScopeClaimPublication& parsed)
+    {
+        const auto payload = L"{\"artifact\":" + parsed.ArtifactJson + L",\"recorded_claim\":" + parsed.ReportJson + L"}";
+        const auto digest = Hash(payload);
+        if (digest.empty()) { return {}; }
+        const auto json = L"{\"schema\":" + mcpjson::Quote(ImageScopeClaimPublicationSchema) +
+            L",\"publication_sha256\":" + mcpjson::Quote(digest) + L",\"payload\":" + payload + L"}";
+        return mcpjson::WideToUtf8(json).size() <= ImageScopeClaimPublicationMaxBytes ? json : L"";
+    }
+
+    bool ParsePublication(const std::wstring& json, ImageScopeClaimPublication& publication, ImageSliceRecipe* recipe)
+    {
+        std::wstring payload, artifact, report;
+        ImageScopeClaimPublication parsed;
+        ImageSliceRecipe slice;
+        if (json.size() > ImageScopeClaimPublicationMaxBytes || !mcpjson::ValidateDocument(json) ||
+            Field(json, L"schema") != ImageScopeClaimPublicationSchema ||
+            !mcpjson::FindRawValue(json, L"payload", &payload) || !mcpjson::FindRawValue(payload, L"artifact", &artifact) ||
+            !mcpjson::FindRawValue(payload, L"recorded_claim", &report) ||
+            !Inputs(artifact, report, &parsed, recipe ? &slice : nullptr) || Encode(parsed) != json) { return false; }
+        parsed.Sha256 = Field(json, L"publication_sha256");
+        publication = std::move(parsed);
+        if (recipe) { *recipe = std::move(slice); }
+        return true;
     }
 }
 
@@ -38,26 +70,23 @@ std::wstring ImageScopeClaimPublicationJson(const std::wstring& artifact, const 
 {
     ImageScopeClaimPublication parsed;
     if (!Inputs(artifact, report, &parsed)) { return {}; }
-    const auto payload = L"{\"artifact\":" + artifact + L",\"recorded_claim\":" + report + L"}";
-    const auto digest = Hash(payload);
-    if (digest.empty()) { return {}; }
-    const auto json = L"{\"schema\":" + mcpjson::Quote(ImageScopeClaimPublicationSchema) +
-        L",\"publication_sha256\":" + mcpjson::Quote(digest) + L",\"payload\":" + payload + L"}";
-    return mcpjson::WideToUtf8(json).size() <= ImageScopeClaimPublicationMaxBytes ? json : L"";
+    return Encode(parsed);
 }
 
 bool ParseImageScopeClaimPublication(const std::wstring& json, ImageScopeClaimPublication* publication)
 {
-    if (publication) { *publication = {}; }
-    std::wstring payload, artifact, report;
-    ImageScopeClaimPublication parsed;
-    if (!publication || json.size() > ImageScopeClaimPublicationMaxBytes || !mcpjson::ValidateDocument(json) ||
-        Field(json, L"schema") != ImageScopeClaimPublicationSchema ||
-        !mcpjson::FindRawValue(json, L"payload", &payload) || !mcpjson::FindRawValue(payload, L"artifact", &artifact) ||
-        !mcpjson::FindRawValue(payload, L"recorded_claim", &report) || !Inputs(artifact, report, &parsed) ||
-        ImageScopeClaimPublicationJson(artifact, report) != json) { return false; }
-    parsed.Sha256 = Field(json, L"publication_sha256");
-    *publication = std::move(parsed);
+    if (!publication) { return false; }
+    *publication = {};
+    return ParsePublication(json, *publication, nullptr);
+}
+
+bool UnwrapImageSliceRecipe(std::wstring& json, ImageScopeClaimPublication& publication, ImageSliceRecipe& recipe)
+{
+    publication = {};
+    recipe = {};
+    if (Field(json, L"schema") != ImageScopeClaimPublicationSchema) { return ParseImageSliceRecipe(json, &recipe); }
+    if (!ParsePublication(json, publication, &recipe)) { return false; }
+    json = publication.ArtifactJson;
     return true;
 }
 

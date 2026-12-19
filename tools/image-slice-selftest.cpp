@@ -22,6 +22,43 @@ namespace
         ++Checks;
         if (!pass) { ++Failures; std::cerr << "FAIL " << name << "\n"; }
     }
+    void CheckSliceInput(const std::wstring& artifact, const std::wstring& report)
+    {
+        const auto root = ImageScopeClaimPublicationJson(artifact, report);
+        ImageScopeClaimPublication publication;
+        ImageSliceRecipe recipe;
+        auto input = root;
+        Check(!root.empty() && UnwrapImageSliceRecipe(input, publication, recipe) &&
+            input == artifact && ImageSliceRecipeJson(recipe) == artifact &&
+            !publication.Sweep && !publication.Sha256.empty() && publication.ReportJson == report,
+            "published-slice-returns-the-checked-recipe");
+        std::wstring error;
+        Check(CaptureImageSliceClaimPublicationJson(root, L"", &error).empty() && error == L"invalid_slice_recipe",
+            "capture-does-not-import-an-existing-publication");
+
+        // The inner recipe and report are still valid. Reject the outer
+        // mismatch before exposing either output and leave the input intact.
+        const auto digest = root.find(publication.Sha256);
+        if (publication.Sha256.empty() || digest == std::wstring::npos)
+        {
+            Check(false, "locate-published-slice-digest");
+            return;
+        }
+        auto corrupt = root;
+        corrupt[digest] = corrupt[digest] == L'0' ? L'1' : L'0';
+        input = corrupt;
+        Check(!UnwrapImageSliceRecipe(input, publication, recipe) && input == corrupt &&
+            publication.Sha256.empty() && publication.ReportJson.empty() && recipe.ReferenceSha256.empty() &&
+            recipe.TargetReads.ParserReads.empty(), "outer-mismatch-clears-typed-slice");
+        input = root;
+        Check(UnwrapImageSliceRecipe(input, publication, recipe) && !publication.Sha256.empty() &&
+            UnwrapImageSliceRecipe(input, publication, recipe) && input == artifact &&
+            publication.Sha256.empty() && publication.ReportJson.empty() && ImageSliceRecipeJson(recipe) == artifact,
+            "legacy-reread-does-not-inherit-an-original-claim");
+        input = artifact + L" ";
+        Check(!UnwrapImageSliceRecipe(input, publication, recipe) && input == artifact + L" " &&
+            recipe.ReferenceSha256.empty(), "noncanonical-bare-slice-rejected");
+    }
     bool Write(const std::filesystem::path& path, const std::vector<uint8_t>& bytes)
     {
         std::ofstream out(path, std::ios::binary);
@@ -266,6 +303,12 @@ namespace
             Check(!SaveObservationJson(manifestPath.wstring(), L"{}", nullptr), "sweep-collision-never-replaces-root");
             if (std::wstring(scenario) == L"sweep_clean")
             {
+                auto sweepRoot = ImageScopeClaimPublicationJson(json, replay.ClaimAssessmentJson);
+                ImageScopeClaimPublication publication;
+                ImageSliceRecipe recipe;
+                Check(ParseImageScopeClaimPublication(sweepRoot, &publication) && publication.Sweep &&
+                    !UnwrapImageSliceRecipe(sweepRoot, publication, recipe) && publication.Sha256.empty() &&
+                    recipe.ReferenceSha256.empty(), "valid-sweep-publication-is-not-a-slice");
                 std::vector<ImageSliceClaimEvidence> claims;
                 for (const auto& row : parsed.Slices)
                 {
@@ -460,6 +503,7 @@ int wmain(int argc, wchar_t** argv)
             Check(claims.Valid && mcpjson::ValidateDocument(replay.ClaimAssessmentJson) &&
                 replay.ClaimAssessmentJson.size() <= ImageScopeClaimMaximumCharacters,
                 "slice-common-claims-bind-verified-original-replay");
+            CheckSliceInput(json, replay.ClaimAssessmentJson);
             const bool changed = scenario == L"modified" || scenario == L"secondary_modified" || scenario == L"boundary_modified";
             Check((claims.FirstDifference.Size != 0) == changed &&
                 (!changed || (claims.WitnessParserReads.size() == 2 && claims.WitnessReceipts.size() == 2 &&
