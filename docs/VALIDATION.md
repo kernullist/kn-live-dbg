@@ -14558,6 +14558,40 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Work after the P99 deadline on 2026-12-19
+
+We replayed the [journal comparison](#journal-member-verification-on-2026-12-19) and [the earlier state observation comparison](#state-queries-and-sampling-waits-on-2026-12-19) with their original plans, snapshots and six limits. Both sets of 32 driver-free recordings came from one Windows host. Both retained the verdict `exceeded`. This replay changed no collector code or workload. It includes the [system clock adjustment in journal slot 9](#journal-member-verification-on-2026-12-19). All intervals use the collector's steady clock.
+
+### How the four late pages spent their time
+
+The [ranked page](ARCHITECTURE.md#work-after-the-ranked-page-deadline) was page 1,014 in the order of increasing read-to-close time within each run, with ties broken in writer order. The registered deadline was two seconds after the start of that page's read. Five earlier-build slots in the journal comparison had a late P99 page, totaling 14,882.057 ms of excess. On the candidate, the four late pages spent 7,720.441 ms of their excess in the queue and 28.828 ms on their own files. All four entered the queue before their deadlines.
+
+The table gives milliseconds **past** the deadline for those candidate pages. Earlier pages include their file work and reporting. No earlier page waited for diagnostic queue space during these late intervals.
+
+| Slot | Writer page | Before first dispatch | Earlier pages | Images | Bundles | Manifests | Between jobs | Own file | Total late |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 | 374 | 0.000 | 898.998 | 443.823 | 44.922 | 1,092.294 | 58.802 | 17.859 | 2,556.698 |
+| 7 | 374 | 1,031.014 | 1,375.323 | 1,232.672 | 43.409 | 172.198 | 114.434 | 8.613 | 3,977.663 |
+| 10 | 423 | 0.000 | 136.014 | 117.731 | 6.810 | 102.193 | 14.837 | 1.390 | 378.975 |
+| 11 | 764 | 0.000 | 818.727 | 0.000 | 0.000 | 0.000 | 16.240 | 0.966 | 835.933 |
+| **Total** | | 1,031.014 | 3,229.062 | 1,794.226 | 95.141 | 1,366.685 | 204.313 | 28.828 | 7,749.269 |
+
+Of the 3,229.062 ms spent on earlier pages, 2,059.412 ms went to flushing, 660.003 ms to preparation, 191.848 ms to writing, 0.021 ms to the transition to flush, 263.935 ms to closing and 53.843 ms to reporting. The [328.516 ms of member opens](#which-file-opens-overlapped-a-late-page) fell within image and manifest time.
+
+### What delayed the first dispatch in slot 7
+
+The mixed trial [prepares a first image and bundle before launching the writer](../user/KmonImageReadSelfTest.cpp). At page 374's deadline, the first metadata request was already queued. The remaining image preparation and comparison occupied 707.366 ms. This included 107.937 ms until the metadata worker started, 253.513 ms between metadata pickup and the content request, and 298.794 ms between that request and the content worker starting.
+
+The bundle and transition to launch took another 0.011 ms. The launch call occupied 0.087 ms. Another 323.550 ms passed from its return until the first dispatch. The first job was an image. Its 1,232.672 ms included 879.440 ms through reference preparation and 84.518 ms in the journal. Of the 376 gaps that intersected the late queue wait, the largest contributed 32.277 ms between writer pages 7 and 8.
+
+In slot 3, the second manifest took 894.653 ms past page 374's deadline. Its journal accounted for 744.941 ms, including 653.483 ms from the start of the index chunk save to its flush request. The clocks cannot isolate the cost of a file operation or a scheduling delay inside that interval.
+
+### Checks against the original recordings
+
+A separate calculation ranked all 65,536 pages across the two series and recomputed the late intervals from the raw receipts. In the earlier state observation series, diagnostic queue pressure did overlap the late wait on the 128-event side. It accounted for 252.483 ms on page 762 in slot 6 and 25.728 ms on page 899 in slot 23. The two late pages on that side had a combined excess of 905.875 ms.
+
+Both series retained all prior report values except the reader hash. The [reader tests](../tools/test-page-backlog.py) also vary the deadline at every tick of a short trace, cover a dispatch during thread launch, and check missing recordings and earlier journal formats. These observations describe the owned fixture's scheduling and publication order. They do not establish live latency or justify reducing flush or verification work.
+
 ## Journal member verification on 2026-12-19
 
 We ran the [paired pressure comparison](BENCHMARK_CORPUS.md#compare-a-flush-with-the-pages-waiting-for-it) on one Windows host without a driver. The earlier Release x64 executable came from `3837c2d`. The candidate adds [member clocks](ARCHITECTURE.md#time-spent-verifying-journal-members). Both used ordinary pressure mode at 256 events, with no optional state or cycle sampling. We fixed the two executable hashes, the six limits and 16 ABBA pairs before starting. All 32 recordings replayed. Both readers returned `exceeded` with exit code 2.

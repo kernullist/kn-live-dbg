@@ -2468,6 +2468,11 @@ counts fresh journal calls that include member checks. The
 compares elapsed time with the part that overlapped the P99 page's
 queue wait. Older receipts retain their original timing detail.
 
+For the [ranked page deadline](BENCHMARK_CORPUS.md#inspect-a-late-p99-page),
+inspect `writer_files.p99_overrun` in each observed slot. It is null
+if the page closed on time. The arm summary lists the late slots in
+`writer_files.p99_deadlines.late_p99_slots`.
+
 The [paired backlog reader](BENCHMARK_CORPUS.md#compare-writer-waits-after-extra-turns)
 adds `post_turn` to observed slots and their arm summaries. It splits
 writer time to the next pop around the first attempted end deadline

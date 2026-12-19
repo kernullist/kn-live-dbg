@@ -432,6 +432,85 @@ class WriterFiles(unittest.TestCase):
                     self.assertEqual(row["verified_members"], dict(reads=1, slice=1, sweep=0,
                                      reference=int(not pinned), pinned_reference=int(pinned)))
 
+    def ranked(self):
+        def clocks(start):
+            return dict(zip(("queued_us", "started_us", "finished_us", "ready_us", "taken_us"),
+                            map(str, range(start, start + 5)), strict=True))
+        activities = [dict(task=name, begin_us=str(a), end_us=str(b))
+                      for name, a, b in (("image", 1, 9), ("bundle", 9, 9), ("writer_start", 9, 12))]
+        image = dict(self.detailed(), family=M["IMAGE"], queued_us="8")
+        page = example()["jobs"][0]
+        page.update(reporting=dict(consumer_wait=None), **{k: str(int(page[k]) + 240) for k in M["CLOCKS"]})
+        return dict(consumer_activities=activities, preparation_waves=[dict(metadata=clocks(1), content=clocks(5))],
+                    jobs=[image, page], sweeps=[], idle_windows=[])
+
+    def test_ranked_deadline_at_every_tick(self):
+        # Read at 1, enqueue at 3, first dispatch at 10 inside thread launch,
+        # image returns at 245, page dispatch at 250, close at 259.
+        trial = self.ranked()
+        for due in range(2, 261):
+            rows, *_ = M["account"](trial, due - 1)
+            report = M["writer_files"](trial, trial["jobs"][1:], rows, 258, None, due - 1)
+            late = report["p99_overrun"]
+            peer, = report["journal_service"]
+            if due >= 259:
+                self.assertIsNone(late)
+                self.assertNotIn("p99_late_service_us", peer)
+                continue
+            self.assertEqual(late["excess_us"], 259 - due)
+            self.assertEqual(late["before_queue_us"], int(due < 3))
+            self.assertEqual(sum(late["file_us"].values()), 259 - max(due, 250))
+            startup = late["ranked_startup_us"]
+            self.assertEqual(sum(startup.values()), max(0, 10 - max(3, due)))
+            self.assertEqual(startup["writer_launch"], int(due < 10))
+            self.assertEqual(startup["after_writer_launch"], 0)
+            self.assertEqual(sum(peer["p99_late_service_us"].values()), max(0, 245 - max(10, due)))
+            self.assertEqual(sum(peer["p99_late_journal_us"].values()), max(0, 240 - max(100, due)))
+            self.assertEqual(sum(peer["p99_late_verification_us"].values()), max(0, 120 - max(110, due)))
+            self.assertEqual(peer["p99_late_verification_us"]["file_open"], int(due <= 112))
+            gap = late["ranked_job_gaps"]
+            self.assertEqual(gap["count"], int(due < 250))
+            if due < 250:
+                self.assertEqual(gap["longest"], dict(previous_family=M["IMAGE"], previous_ordinal=1,
+                                 next_family=M["PAGE"], next_ordinal=1, gap_us=5, overlap_us=250 - max(due, 245)))
+            else:
+                self.assertIsNone(gap["longest"])
+
+    def test_legacy_deadline_keeps_unmeasured_parts_absent(self):
+        trial = self.ranked()
+        for steps in (self.sample()["journal_steps"], None):
+            if steps:
+                trial["jobs"][0]["journal_steps"] = steps
+            else:
+                del trial["jobs"][0]["journal_steps"]
+            rows, *_ = M["account"](trial, 110)
+            peer, = M["writer_files"](trial, trial["jobs"][1:], rows, 258, 1, 110)["journal_service"]
+            self.assertEqual("p99_late_journal_us" in peer, bool(steps))
+            self.assertNotIn("p99_late_verification_us", peer)
+
+    def test_ranked_startup_and_gaps_reject_inconsistent_clocks(self):
+        for change in (lambda t: t["consumer_activities"].pop(), lambda t: t["consumer_activities"][2].update(begin_us="11"),
+                       lambda t: t["preparation_waves"][0]["metadata"].update(taken_us="6"),
+                       lambda t: t["consumer_activities"][1].update(begin_us="8")):
+            trial = self.ranked()
+            change(trial)
+            with self.assertRaises(ValueError):
+                M["ranked_startup"](trial, (250, 250))
+        trial = self.ranked()
+        with self.assertRaisesRegex(ValueError, "ranked gaps"):
+            M["ranked_job_gaps"](trial, (246, 250), 5)
+        trial["jobs"][0]["writer_return_us"] = "251"
+        with self.assertRaisesRegex(ValueError, "overlapping jobs"):
+            M["ranked_job_gaps"](trial, (246, 250), 0)
+
+    def test_manifest_splits_gaps_and_equal_overlaps_keep_the_earlier_pair(self):
+        trial = self.ranked()
+        trial["sweeps"] = [dict(manifest_start_us="247", manifest_end_us="248")]
+        result = M["ranked_job_gaps"](trial, (245, 250), 4)
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["longest"], dict(previous_family=M["IMAGE"], previous_ordinal=1,
+                         next_family="manifest", next_ordinal=1, gap_us=2, overlap_us=2))
+
     def test_verification_rejects_malformed_members_and_spurious_reads(self):
         for change in (lambda m: m.reverse(), lambda m: m.pop(), lambda m: m.append(m[0]),
                        lambda m: m[1].update(extra="0"), lambda m: m[1].update(check_start_us="116"),
@@ -467,7 +546,7 @@ class WriterFiles(unittest.TestCase):
         self.assertEqual(old["service_parts_us"], row["service_parts_us"])
         def slot(i, service):
             return dict(slot=i, writer_files=dict(journal_service=[service], measured_journals=int("journal_parts_us" in service),
-                        measured_verifications=int("verification_parts_us" in service),
+                        measured_verifications=int("verification_parts_us" in service), p99_overrun=None,
                         flush_exposure=dict(flush_work_us=5, queued_page_us=17)))
         total = M["writer_file_totals"]([slot(1, old), slot(4, row)])
         self.assertEqual((total["journal_attempts"], total["measured_journals"], total["unmeasured_journal_slots"]),
@@ -1903,6 +1982,50 @@ class DiagnosticResidence(unittest.TestCase):
 
 
 class Campaign(unittest.TestCase):
+    def check_ranked_deadline(self, trial, item, limit):
+        pages = [p for p in trial["jobs"] if p.get("family", M["PAGE"]) == M["PAGE"]]
+        # The nearest rank for the 1,024-page fixture is 1,014, including ties.
+        duration, ordinal = sorted((int(p["close_end_us"]) - int(p["read_start_us"]), i)
+                                   for i, p in enumerate(pages, 1))[1013]
+        page = pages[ordinal - 1]
+        files = item["writer_files"]
+        self.assertEqual((files["p99_read_to_close_us"], files["p99_writer_page"]), (duration, ordinal))
+        late = files["p99_overrun"]
+        if duration <= limit:
+            self.assertIsNone(late)
+            for service in files["journal_service"]:
+                self.assertFalse(any(k.startswith("p99_late_") for k in service))
+            return
+        start = max(int(page["read_start_us"]) + limit, int(page["queued_us"]))
+        end = int(page["dispatched_us"])
+
+        def overlap(a, b):
+            return max(0, min(end, int(b)) - max(start, int(a)))
+
+        self.assertEqual(late["excess_us"], duration - limit)
+        self.assertEqual(sum(late["waiting_us"].values()), max(0, end - start))
+        self.assertEqual(sum(late["ranked_startup_us"].values()), overlap(0, trial["jobs"][0]["dispatched_us"]))
+        self.assertEqual(late["waiting_us"]["flush"], sum(overlap(p["flush_start_us"], p["flush_end_us"]) for p in pages))
+        self.assertEqual(late["waiting_us"]["pressure"], sum(
+            overlap(r["first_wait_us"], r["consumer_wait"]["resumed_us"]) for p in pages
+            if (r := p["reporting"])["consumer_wait"] is not None))
+        peers = {int(j["segment_sequence"]): j for j in trial["jobs"] + trial["sweeps"] if j.get("journal_committed")}
+        for row in files["journal_service"]:
+            job = peers[row["segment_sequence"]]
+            span = (("manifest_start_us", "manifest_end_us") if "manifest_start_us" in job
+                    else ("dispatched_us", "writer_return_us"))
+            self.assertEqual(sum(row["p99_late_service_us"].values()), overlap(*(job[k] for k in span)))
+            detail = job.get("journal_steps")
+            self.assertEqual("p99_late_journal_us" in row, detail is not None)
+            if detail:
+                self.assertEqual(sum(row["p99_late_journal_us"].values()), overlap(job["journal_start_us"], job["journal_return_us"]))
+            if detail and "member_checks" in detail:
+                opens = [m["read"] for m in detail["member_checks"] if m["read"]]
+                self.assertEqual(row["p99_late_verification_us"]["file_open"],
+                                 sum(overlap(r["open_start_us"], r["open_end_us"]) for r in opens))
+            else:
+                self.assertNotIn("p99_late_verification_us", row)
+
     def check_writer_timeline(self, trial, progress, caps):
         # Recompute both limit intersections directly from the raw wait
         # endpoints, including the first wait after an exact cumulative tie.
@@ -2177,6 +2300,8 @@ class Campaign(unittest.TestCase):
             for arm in result["page_backlog_arms"].values():
                 self.assertEqual(arm["all_pages"]["pages"], 2048)
                 self.assertEqual(arm["late_pages"]["pages"], 0)
+                self.assertEqual(arm["writer_files"]["p99_deadlines"]["late_p99_slots"], [])
+                self.assertEqual(arm["writer_files"]["p99_deadlines"]["excess_us"], 0)
                 self.assertEqual(arm["page_to_read_us"]["samples"], 6)
                 self.assertEqual(arm["image_timing_totals"]["page_to_read_us"], arm["page_to_read_us"]["total"])
             late = result["late_queue_comparison"]
@@ -2276,6 +2401,7 @@ class Campaign(unittest.TestCase):
                         pairs = window["state_observations"]["adjacent_dispatch_pairs"]
                         self.assertEqual([(p["first_sample"], p["switch_delta"]) for p in pairs], expected)
                 files = item["writer_files"]
+                self.check_ranked_deadline(trial, item, plan["idle_load_limits"]["read_to_close_us"])
                 peers = [j for j in trial["jobs"] if j.get("family") == M["IMAGE"]] + trial["sweeps"]
                 self.assertEqual(files["measured_journals"], sum("journal_steps" in p for p in peers))
                 self.assertEqual(files["measured_verifications"],
@@ -2540,6 +2666,13 @@ class Campaign(unittest.TestCase):
                 snap = C["snapshot"](copy, tight, limited_pin)
                 over = self.call(copy, limited_pin, snap, "--page", "384", code=2)
                 self.assertEqual(over["verdict"], "exceeded")
+                for side, arm in over["page_backlog_arms"].items():
+                    summary = arm["writer_files"]["p99_deadlines"]
+                    indices = [s["slot"] for s in over["page_backlog_slots"] if s["side"] == side]
+                    expected = {i: sorted(durations[i - 1])[1013] - bound for i in indices}
+                    self.assertEqual(summary["observed_runs"], len(indices))
+                    self.assertEqual(summary["late_p99_slots"], [i for i in indices if expected[i] > 0])
+                    self.assertEqual(summary["excess_us"], sum(expected.values()))
                 for item, elapsed in zip(over["page_backlog_slots"], durations, strict=True):
                     total = item["page_cost"]["page_cost_totals"]
                     self.assertEqual(total["late_page_count"], sum(v > bound for v in elapsed))
@@ -2548,6 +2681,7 @@ class Campaign(unittest.TestCase):
                     self.assertEqual(selected["excess_us"] if selected else 0, elapsed[383] - bound)
                     trial = json.loads(C["raw_path"](copy, item["slot"]).read_bytes())["runs"][1]
                     self.check_late_queue(trial, item, bound)
+                    self.check_ranked_deadline(trial, item, bound)
                     self.check_residence(trial, item, 0)
                     if "diagnostic_admissions" in trial:
                         final = [r for b in trial["drain_batches"] if b["shutdown"] for r in b["removals"]]
@@ -2818,6 +2952,8 @@ class Campaign(unittest.TestCase):
             self.assertEqual(base["all_pages"]["pages"], 0)
             self.assertIsNone(base["all_pages"]["page_queue_us"]["maximum"])
             self.assertIsNone(base["post_turn"])
+            self.assertIsNone(base["writer_files"])
+            self.assertNotIn("writer_files", failed["page_backlog_slots"][0])
             self.assertNotIn("post_turn", failed["page_backlog_slots"][0])
             self.assertEqual(failed["post_turn_comparison"]["overall"], dict(pairs=0, post_turn_deltas={}))
             self.assertIsNone(base["shutdown_origin"])

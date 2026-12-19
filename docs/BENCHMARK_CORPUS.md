@@ -1616,6 +1616,26 @@ if ($timed.Count) {
 
 In [the 16-pair comparison](VALIDATION.md#journal-member-verification-on-2026-12-19), only the candidate has these clocks. Count reads of the raw reference separately from checks of a pinned reference. A zero overlap means the measured work fell outside the selected queue interval or had zero duration. A null total means the arm has no such measurements.
 
+### Inspect a late P99 page
+
+Use the same [frozen report](#explain-a-page-backlog) and registered read-to-close limit. The following example inspects the first candidate run whose P99 page closed late.
+
+```powershell
+$arm = $backlog.page_backlog_arms.candidate.writer_files
+$arm.p99_deadlines | Format-List observed_runs, late_p99_slots, excess_us, before_queue_us, waiting_us, file_us
+$late = @($backlog.page_backlog_slots | Where-Object {
+    $_.outcome -eq 'observed' -and $_.side -eq 'candidate' -and $null -ne $_.writer_files.p99_overrun
+})
+if ($late.Count) {
+    $files = $late[0].writer_files
+    $files | Format-List p99_writer_page, p99_read_to_close_us
+    $files.p99_overrun | Format-List excess_us, waiting_us, file_us, ranked_startup_us, ranked_job_gaps
+    $files.journal_service | Format-List segment_sequence, family, p99_late_service_us, p99_late_journal_us, p99_late_verification_us
+}
+```
+
+The [deadline breakdown](ARCHITECTURE.md#work-after-the-ranked-page-deadline) uses the start of the ranked page's read. Check the time before first dispatch and between jobs separately. Compare `waiting_us.pressure` with the whole run's writer waits. A run can have writer waits with no overlap after this page's deadline, as in [the 16-pair journal comparison](VALIDATION.md#work-after-the-p99-deadline-on-2026-12-19).
+
 ### Match late analysis waits to writer delays
 
 Start with [the private backlog report](#explain-a-page-backlog).

@@ -354,12 +354,75 @@ def journal_service(job, family, ordinal, queue):
     return result
 
 
-def writer_files(trial, pages, costs, expected, selected):
+def ranked_startup(trial, window):
+    """Clip the owned fixture's synchronous first wave and thread launch at first dispatch."""
+    calls = [a for a in trial["consumer_activities"] if a["task"] in ("image", "bundle", "writer_start")][:3]
+    check([a["task"] for a in calls] == ["image", "bundle", "writer_start"], "missing initial publication calls")
+    image, bundle, launch = [(u(a["begin_us"]), u(a["end_us"])) for a in calls]
+    first = u(trial["jobs"][0]["dispatched_us"])
+    check(launch[0] <= launch[1] and launch[0] <= first, "dispatch before writer launch")
+    # The writer can dispatch while its parent is still returning from std::thread.
+    wave = trial["preparation_waves"][0]
+    ends = [("before_initial_image", image[0])]
+    for kind in PREPARATION_KINDS:
+        ends.append(("before_" + kind, u(wave[kind]["queued_us"])))
+        ends.extend((kind + "_" + part, u(wave[kind][key])) for part, key in zip(
+            PREPARATION_PARTS, ("started_us", "finished_us", "ready_us", "taken_us"), strict=True))
+    ends.extend((("after_content_pickup", image[1]), ("before_initial_bundle", bundle[0]),
+                 ("initial_bundle", bundle[1]), ("before_writer_launch", launch[0]),
+                 ("writer_launch", min(first, launch[1])), ("after_writer_launch", first)))
+    parts = {}
+    previous = 0
+    for key, tick in ends:
+        check(previous <= tick, "reversed initial publication clocks")
+        parts[key] = max(0, min(window[1], tick) - max(window[0], previous))
+        previous = tick
+    return parts
+
+
+def ranked_job_gaps(trial, window, expected):
+    """Find the adjacent writer jobs bounding the longest uncovered part of a late queue."""
+    intervals, ordinals = [], dict.fromkeys((PAGE, IMAGE, BUNDLE), 0)
+    for job in trial["jobs"]:
+        family = job.get("family", PAGE)
+        ordinals[family] += 1
+        intervals.append((u(job["dispatched_us"]), u(job["writer_return_us"]), family, ordinals[family]))
+    for i, job in enumerate(trial["sweeps"], 1):
+        intervals.append((u(job["manifest_start_us"]), u(job["manifest_end_us"]), "manifest", i))
+    intervals.sort()
+    total = count = 0
+    longest = None
+    for (_, end, left, i), (start, _, right, j) in zip(intervals, intervals[1:]):
+        check(end <= start, "overlapping jobs in ranked wait")
+        duration = min(start, window[1]) - max(end, window[0])
+        if duration <= 0:
+            continue
+        count += 1
+        total += duration
+        if longest is None or duration > longest["overlap_us"]:
+            longest = dict(previous_family=left, previous_ordinal=i, next_family=right, next_ordinal=j,
+                           gap_us=start - end, overlap_us=duration)
+    check(total == expected, "ranked gaps differ from queued time outside service")
+    return dict(count=count, longest=longest)
+
+
+def writer_files(trial, pages, costs, expected, selected, limit):
     rank = (99 * len(costs) - 1) // 100
     at = sorted(costs, key=lambda r: (r["read_to_close_us"], r["writer_page"]))[rank]
     check(at["read_to_close_us"] == expected, "unexpected P99 page")
     job = pages[at["writer_page"] - 1]
     queue = (u(job["queued_us"]), u(job["dispatched_us"]))
+    due = u(job["read_start_us"]) + limit
+    late = (min(queue[1], max(queue[0], due)), queue[1])
+    overrun = at["page_overrun"]
+    check((overrun is not None) == (expected > limit), "ranked deadline mismatch")
+    startup = ranked_startup(trial, late)
+    if overrun is not None:
+        waiting = overrun["waiting_us"]
+        check(sum(waiting.values()) == late[1] - late[0] and sum(startup.values()) == waiting["before_first_dispatch"],
+              "ranked startup or queue mismatch")
+        overrun = dict(overrun, ranked_startup_us=startup,
+                       ranked_job_gaps=ranked_job_gaps(trial, late, waiting["between_jobs"]))
     check(all("journal_steps" not in j for j in trial["jobs"] if j.get("family") != IMAGE),
           "journal steps outside an image or sweep")
     images = [j for j in trial["jobs"] if j.get("family") == IMAGE]
@@ -368,14 +431,37 @@ def writer_files(trial, pages, costs, expected, selected):
         group = [journal_service(j, family, i, queue) for i, j in enumerate(jobs, 1)]
         check(sum(sum(s["p99_service_overlap_us"].values()) for s in group) == at["page_queue_parts_us"][family],
               "ranked page overlap differs from backlog")
+        if overrun is not None:
+            for row, peer in zip(group, jobs, strict=True):
+                clipped = journal_service(peer, family, row["ordinal"], late)
+                for kind in ("service", "journal", "verification"):
+                    key = f"p99_{kind}_overlap_us"
+                    if key in clipped:
+                        check(all(v <= row[key][k] for k, v in clipped[key].items()), "ranked overlap grew after clipping")
+                        row[f"p99_late_{kind}_us"] = clipped[key]
+            check(sum(sum(s["p99_late_service_us"].values()) for s in group) == waiting[family],
+                  "ranked late peer service differs from queue")
         services.extend(group)
     count = sum("journal_parts_us" in s for s in services)
     check(count in (0, len(services)), "partial journal step coverage")
     measured = sum("verification_parts_us" in s for s in services)
     check(measured in (0, len(services)), "partial verification coverage")
     services.sort(key=lambda s: s["segment_sequence"])
-    return dict(p99_writer_page=at["writer_page"], journal_service=services, measured_journals=count, measured_verifications=measured,
+    return dict(p99_writer_page=at["writer_page"], p99_read_to_close_us=expected, p99_overrun=overrun,
+                journal_service=services, measured_journals=count, measured_verifications=measured,
                 flush_exposure=flush_exposure(pages, costs, selected))
+
+
+def ranked_deadlines(observed):
+    """Sum one ranked page per observed slot, never a pooled percentile."""
+    late = {s["slot"]: s["writer_files"]["p99_overrun"] for s in observed if s["writer_files"]["p99_overrun"] is not None}
+    waiting = {k: sum(r["waiting_us"][k] for r in late.values()) for k in QUEUE}
+    own = {k: sum(r["file_us"][k] for r in late.values()) for k in PHASES[:5]}
+    before = sum(r["before_queue_us"] for r in late.values())
+    total = sum(r["excess_us"] for r in late.values())
+    check(total == before + sum(waiting.values()) + sum(own.values()), "ranked excess mismatch")
+    return dict(observed_runs=len(observed), late_p99_slots=list(late), excess_us=total,
+                before_queue_us=before, waiting_us=waiting, file_us=own)
 
 
 def writer_file_totals(observed):
@@ -388,7 +474,8 @@ def writer_file_totals(observed):
     def totals(key):
         return {k: sum(j[key][k] for j in verified) for k in verified[0][key]} if verified else None
 
-    return dict(flush_work_us=sum(r["flush_exposure"]["flush_work_us"] for r in rows),
+    return dict(p99_deadlines=ranked_deadlines(observed),
+                flush_work_us=sum(r["flush_exposure"]["flush_work_us"] for r in rows),
                 queued_page_us=sum(r["flush_exposure"]["queued_page_us"] for r in rows),
                 measured_journals=len(detail), journal_attempts=sum(len(r["journal_service"]) for r in rows),
                 measured_verifications=len(verified), verified_members=totals("verified_members"),
@@ -2322,7 +2409,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                   any(r["poll_excess_us"] for r in gaps) == ("poll_gap_us" in result["exceeded"]),
                   "poll timing differs from registered gap")
             item["poll_gaps"] = gaps
-            item["writer_files"] = writer_files(trial, pages, rows, result["pressure_totals"]["read_to_close_p99_us"], page)
+            item["writer_files"] = writer_files(trial, pages, rows, result["pressure_totals"]["read_to_close_p99_us"], page, limit)
             if trial.get("pop_handoff_schema") == ANALYSIS["DRAIN"]["LOCK_SCHEMA"]:
                 item["pop_lock_peaks"] = pop_lock_peaks(trial, measure)
             if measure and "wait_handoff_schema" in trial:

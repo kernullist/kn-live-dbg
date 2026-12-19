@@ -8505,6 +8505,18 @@ The collector records one entry per member in sorted path order. Each entry carr
 
 The [backlog reader](BENCHMARK_CORPUS.md#compare-a-flush-with-the-pages-waiting-for-it) checks the specific layout of the owned mixed run. Each image contains a read set, a slice and a reference. The first reference is read once, and the next three remain pinned. Each sweep has one manifest. All clocks must be ordered within the enclosing intervals, allowing equal ticks. Both the complete durations and their intersections with the selected page's queue must sum to the corresponding `through_member_checks` totals. A run mixing the two step versions fails replay. An arm with only older records has zero measured verifications and null inner totals.
 
+### Work after the ranked page deadline
+
+The [backlog reader](BENCHMARK_CORPUS.md#inspect-a-late-p99-page) selects one page per observed mixed run using the same read-to-close rank as the paired reader. It breaks ties in writer order. The page requested with `--page` does not affect this selection.
+
+`writer_files.p99_overrun` is null when the ranked page closes at or before its deadline. A later close has a [page overrun](#file-preparation-and-page-overruns), including work before enqueue, the queue wait and the page's own file work. Only the intersection of the queue wait with the time **after** the deadline can include prior writer work. When the deadline falls after dispatch, that intersection is empty even if the page closes late.
+
+* `ranked_startup_us` divides the part before the first dispatch. The owned mixed fixture prepares its first image and bundle before launching the writer. The reader uses the metadata and content queue, start, finish, publication and pickup times of wave zero. It also reports the time between those operations. If the new thread dispatches during the caller's launch interval, startup ends at dispatch.
+* `ranked_job_gaps` counts gaps between consecutive writer jobs that intersect the late wait. It identifies the two jobs around the longest intersection by family and one-based ordinal, retaining the earlier gap on a tie. `gap_us` measures the whole gap and `overlap_us` measures its contribution. Their boundaries say nothing about whether the thread was running.
+* The journal rows keep their full queue intersections. For a late page, `p99_late_service_us` restricts each image and manifest to the late wait. When the corresponding clocks exist, `p99_late_journal_us` and `p99_late_verification_us` divide the journal and verification portions of that same interval. These are nested measurements. Adding them to service would count time twice.
+
+The reader checks the startup, gap and peer sums against the corresponding queue categories. `writer_files.p99_deadlines` sums elapsed times for one ranked page per observed run within an arm. Its slot list includes only strict overruns. A missing run contributes no duration and an arm with no observations has no writer summary.
+
 ### File preparation and page overruns
 
 For the [page backlog report](BENCHMARK_CORPUS.md#compare-page-setup-and-overruns),
