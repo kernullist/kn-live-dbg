@@ -2463,6 +2463,14 @@ Look for `observer_timing_us` in `consumer_cycle_observations.state_queries`.
 A [v7 comparison](BENCHMARK_CORPUS.md#measure-state-queries-and-sampling-waits)
 requires those clocks on both sides.
 
+On current main, [`--observer-cost`](BENCHMARK_CORPUS.md#compare-consumer-sampling-at-depth-128)
+on the paired controller registers `pressure-early` followed by
+`pressure-early-state` in the first pair. The second pair reverses
+their order. Both modes use depth 128 and immediate service. Only
+the candidate has a 5 ms sampling period. In the evaluation and
+backlog reports, `observer_timing_required_by_side` is false for
+the baseline and true for the candidate.
+
 Use `--self-test idle-load pressure-held-state` to reserve the extra
 diagnostic turn until the midpoint for either eligible entry backlog
 or a fresh fill. The [v8 comparison](BENCHMARK_CORPUS.md#compare-when-to-use-the-extra-turn)

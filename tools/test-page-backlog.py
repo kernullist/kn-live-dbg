@@ -2747,27 +2747,36 @@ class Campaign(unittest.TestCase):
             result = self.call(root, pin, saved, "--page", "1024", code=0 if expect_complete else 2)
             self.assertEqual("fill_not_before_ms" in result, plan["schema"] == "kn.paired_idle_plan.v2")
             held = plan["schema"] == "kn.paired_idle_plan.v8"
+            observer_cost = plan["schema"] == "kn.paired_idle_plan.v9"
             timed_plan = held or plan["schema"] == "kn.paired_idle_plan.v7"
             sampled_early = timed_plan or plan["schema"] == "kn.paired_idle_plan.v6"
             self.assertEqual("observer_timing_required" in result, timed_plan)
             if timed_plan:
                 self.assertIs(result["observer_timing_required"], True)
-            early = sampled_early or plan["schema"] == "kn.paired_idle_plan.v5"
-            expected_depths = dict(baseline=128 if held else 256, candidate=128 if early else 256)
+            self.assertEqual("observer_timing_required_by_side" in result, observer_cost)
+            if observer_cost:
+                self.assertEqual(result["observer_timing_required_by_side"], dict(baseline=False, candidate=True))
+                for field in ("consumer_sampling_ms", "consumer_state_sampling_ms"):
+                    self.assertEqual(result[field], dict(baseline=None, candidate=5))
+            early = observer_cost or sampled_early or plan["schema"] == "kn.paired_idle_plan.v5"
+            expected_depths = dict(baseline=128 if held or observer_cost else 256, candidate=128 if early else 256)
             self.assertEqual("diagnostic_fill_depth" in result, early)
             if early:
                 self.assertEqual(result["diagnostic_fill_depth"], expected_depths)
-            self.assertEqual("diagnostic_not_before_ms" in result, held)
-            if held:
-                self.assertEqual(result["diagnostic_not_before_ms"], dict(baseline=0, candidate=100))
-            states = sampled_early or plan["schema"] == "kn.paired_idle_plan.v4"
+            self.assertEqual("diagnostic_not_before_ms" in result, held or observer_cost)
+            if held or observer_cost:
+                self.assertEqual(result["diagnostic_not_before_ms"], dict(baseline=0, candidate=100 if held else 0))
+            states = observer_cost or sampled_early or plan["schema"] == "kn.paired_idle_plan.v4"
             cycles = states or plan["schema"] == "kn.paired_idle_plan.v3"
             self.assertEqual("consumer_sampling_ms" in result, cycles)
             self.assertEqual("consumer_state_sampling_ms" in result, states)
             for row in result["page_backlog_slots"]:
-                self.assertEqual("consumer_cycle_observations" in row, states or cycles and row["side"] == "candidate")
+                self.assertEqual("consumer_cycle_observations" in row,
+                                 (states and not observer_cost) or cycles and row["side"] == "candidate")
                 self.assertEqual("state_queries" in row.get("consumer_cycle_observations", {}),
                                  sampled_early or states and row["side"] == "candidate")
+                if observer_cost:
+                    self.assertEqual(row["dispatch_totals"] is not None, row["side"] == "candidate")
             self.assertEqual(result["complete"], expect_complete)
             self.assertEqual(result["verdict"], "within_limits" if expect_complete else "inconclusive")
             for arm in result["page_backlog_arms"].values():
@@ -3334,8 +3343,10 @@ class Campaign(unittest.TestCase):
                             for s in result["page_backlog_slots"][:4])
                 reject_copy(wrong_switches, None if sampled_early or timed else "dispatch and state populations differ")
 
-            if timed_plan:
+            if timed_plan or observer_cost:
                 def downgrade(trial):
+                    if "consumer_state_profile" not in trial:
+                        return False
                     profile = trial["consumer_state_profile"]
                     profile["schema"] = "kn.consumer_states.v1"
                     for row in profile["state_readings"]:
@@ -3350,7 +3361,10 @@ class Campaign(unittest.TestCase):
                 trial["consumer_dispatch_profile"] = {}
                 return True
 
-            if sampled_early:
+            if observer_cost:
+                reject_copy(misplaced)
+                reject_copy(lambda t: t.pop("consumer_dispatch_profile", None))
+            elif sampled_early:
                 reject_copy(lambda t: t.pop("consumer_dispatch_profile", None))
             else:
                 reject_copy(misplaced, "dispatch sampling outside the owned state trial")

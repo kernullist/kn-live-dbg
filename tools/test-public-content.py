@@ -1564,7 +1564,8 @@ class PublicContentTests(unittest.TestCase):
                     "kn.idle_load_evaluation.v5", "kn.idle_load_test.v9", "kn.idle_load_analysis.v9",
                     "kn.page_backlog.v1",
                     "kn.paired_idle_plan.v1", "kn.paired_idle_plan.v2", "kn.paired_idle_plan.v3", "kn.paired_idle_plan.v4", "kn.paired_idle_plan.v5",
-                    "kn.paired_idle_plan.v6", "kn.paired_idle_plan.v7", "kn.paired_idle_plan.v8", "kn.consumer_states.v2",
+                    "kn.paired_idle_plan.v6", "kn.paired_idle_plan.v7", "kn.paired_idle_plan.v8", "kn.paired_idle_plan.v9",
+                    "kn.consumer_states.v2",
                     "kn.paired_idle_evaluation.v1", "kn.consumer_states.v1",
                     "kn.consumer_dispatch.v1",
                     "kn.writer_intervals.v1",
@@ -1616,7 +1617,7 @@ class PublicContentTests(unittest.TestCase):
         self.assertEqual(AUDIT.inspect("log.txt", json.dumps({"before_check": 1, "waits": 3}).encode()), [])
 
     def test_paired_idle_plan_fragments(self):
-        for version in (1, 7, 8):
+        for version in (1, 7, 8, 9):
             schema = "kn.paired_idle_plan.v" + str(version)
             row = {"other": 1, "schema": schema}
             for body in (json.dumps({"data": [row]}), json.dumps([row]),
@@ -1625,7 +1626,12 @@ class PublicContentTests(unittest.TestCase):
                     with self.subTest(version=version, body=body, encoding=encoding):
                         flags = AUDIT.inspect("renamed.txt", body.encode(encoding))
                         self.assertIn("private-evidence-bundle", {f["rule"] for f in flags})
-        for body in ("See kn.paired_idle_plan.v8.", json.dumps({"label": schema}),
+        for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+            with self.subTest(timing=encoding):
+                data = dict(observer_timing_required_by_side=dict(baseline=False, candidate=True))
+                flags = AUDIT.inspect("renamed.txt", ("record " + json.dumps(data)).encode(encoding))
+                self.assertIn("private-evidence-bundle", {f["rule"] for f in flags})
+        for body in ("See kn.paired_idle_plan.v9.", json.dumps({"label": schema}),
                      json.dumps({"schema": schema + "0"})):
             self.assertEqual(AUDIT.inspect("guide.md", body.encode()), [])
 

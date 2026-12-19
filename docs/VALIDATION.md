@@ -14558,6 +14558,113 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Consumer sampling at depth 128 on 2026-12-20
+
+On one Windows host we registered two [16-pair comparisons](BENCHMARK_CORPUS.md#compare-consumer-sampling-at-depth-128)
+with separate plans and snapshots. Both used the same executable,
+the same six limits and immediate service at 128 events. The candidate
+enabled the 5 ms consumer sampler. The control left it off. In each
+series eight pairs started with each mode. All 64 driver-free runs
+replayed. Both readers returned `exceeded` for both series.
+
+**The number of runs over a limit was the same with sampling on
+and off in each series.** The first comparison had five such runs
+per arm. The repeat had six per arm. The metrics that crossed their
+limits changed substantially between series.
+
+### First comparison
+
+Both runs exceeded a limit in three pairs, only the control did in
+two, only the sampled run did in two and neither did in nine.
+
+| Metric | Limit | Off, maximum | On, maximum | Runs over, off / on |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary poll gap (ms) | 1,000 | 581.033 | 735.117 | 0 / 0 |
+| Page return to first image read (ms) | 2,000 | 1,453.210 | 1,393.210 | 0 / 0 |
+| Individual writer wait (ms) | 250 | 313.568 | 390.730 | 2 / 1 |
+| Total writer wait per run (ms) | 250 | 451.769 | 434.675 | 4 / 3 |
+| Page read to file close (ms) | 2,000 | 1,178.176 | 1,339.781 | 0 / 0 |
+| Events removed at shutdown | 256 | 310 | 378 | 1 / 3 |
+
+Each arm supplied 35 writer waits, 48 image intervals and 16,384
+page closes. The control supplied 119 poll gaps and the sampled arm
+118. The sampled runs recorded 628 dispatch attempts with no failed
+dispatch reads. The control supplied no dispatch profile.
+
+### Paired differences by run order
+
+Each difference is the sampled value minus the control value in
+the same pair. The median uses the lower middle observation, as
+in the paired reader. For page close time we first took the P99
+within each run.
+
+| Metric | Lower / equal / higher | Median | Control first | Sampled first |
+| --- | ---: | ---: | ---: | ---: |
+| Total writer wait (ms) | 6 / 0 / 10 | +16.483 | +16.483 | +9.547 |
+| Maximum ordinary poll gap (ms) | 9 / 0 / 7 | −17.031 | −17.031 | −106.111 |
+| Maximum page to image interval (ms) | 7 / 0 / 9 | +16.662 | −247.479 | +132.364 |
+| Page close P99 (ms) | 9 / 0 / 7 | −45.920 | −83.566 | −45.920 |
+| Shutdown removals | 9 / 1 / 6 | −48 | +29 | −86 |
+
+The median change in shutdown count and in the longest page to image
+interval changed sign between the two orders. Pooling all pages gives
+a read-to-close P99 of 1,003.396 ms off and 1,153.918 ms on. This
+answers a different question from the paired change in per-run P99.
+
+### Writer pressure with and without the observer
+
+The control spent 278.954 ms over its cumulative writer limits across
+all runs. Of this, 277.268 ms preceded the first removal. The sampled
+arm spent 292.556 ms over, including 290.974 ms before the first
+removal. The [pre-removal breakdown](ARCHITECTURE.md#writer-limits-before-the-first-removal)
+attributed 75.374 ms off and 285.766 ms on to the part of a
+[stop-only wait](ARCHITECTURE.md#stop-only-waits) between its deadline
+and the recorded wake.
+
+### Repeat with a separate registration
+
+Both runs exceeded a limit in four pairs, only the control did in
+two, only the sampled run did in two and neither did in eight.
+The controls supplied 278 ordinary poll gaps and 11 writer waits.
+The sampled runs supplied 330 gaps, six waits and 1,655 dispatch
+readings. Each arm again had 48 image intervals and 16,384 page closes.
+
+| Metric | Off, maximum | On, maximum | Runs over, off / on |
+| --- | ---: | ---: | ---: |
+| Ordinary poll gap (ms) | 886.405 | 823.445 | 0 / 0 |
+| Page return to first image read (ms) | 2,101.704 | 1,526.377 | 1 / 0 |
+| Individual writer wait (ms) | 218.154 | 130.954 | 0 / 0 |
+| Total writer wait per run (ms) | 218.154 | 130.954 | 0 / 0 |
+| Page read to file close (ms) | 5,335.717 | 9,499.673 | 4 / 6 |
+| Events removed at shutdown | 286 | 178 | 1 / 0 |
+
+In this series 2,102 control pages and 2,455 sampled pages took
+more than two seconds from read to close. In the first series none
+did. The paired change in per-run P99 was positive in nine pairs
+and negative in seven. Across all 32 pairs it was positive in 16
+and negative in 16. Each pair stayed within its own series.
+
+The queue interval was the largest phase for the page at the P99
+rank in **all 64 runs**. In the repeat, slot 2 with sampling on,
+page 784 took 9,076.052 ms from read to close. Of this, 9,072.121 ms
+elapsed in the queue, including 8,698.046 ms overlapping earlier
+page flushes. There were 384 such overlaps. The longest was 497.488 ms
+on page 633. Page 784's own flush took 2.646 ms. In control slot 4
+the P99 page was 374. It spent 5,226.352 ms in the queue, including
+3,538.134 ms overlapping 373 earlier page flushes. The longest
+intersection lasted 251.227 ms on page 12.
+
+Free space on the system volume was low and varied during testing.
+The recordings measure elapsed time and do not establish why a flush
+or wake was slow. They cannot isolate the cost of a single probe or
+predict sustained live collection performance.
+
+An independent count from the raw records matched all six metrics,
+the pair order, every P99 page rank and its overlap with earlier
+flushes. Replaying four existing v8 recordings under a new test
+registration reproduced their earlier per-slot results. The original
+pinned plan still requires its own controller.
+
 ## Writer limits and the first removal on 2026-12-20
 
 We replayed the [32 recorded runs](#diagnostic-arrivals-before-writer-waits-on-2026-12-20)

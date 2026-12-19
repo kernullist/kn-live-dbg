@@ -1300,7 +1300,8 @@ $plan = ($registration | ConvertFrom-Json).plan_sha256
 Use `run`, `snapshot` and `evaluate` as before. The v4 plan fixes A to
 `pressure-cycles` and B to `pressure-state` with identical binary hashes.
 Only `create` takes `--states`. Select one of `--cycles`, `--states`,
-`--early`, `--sampled-early`, `--hold-early` and `--midpoint` per comparison. Keep the pinned readers with the plan.
+`--early`, `--sampled-early`, `--hold-early`, `--observer-cost` and
+`--midpoint` per comparison. Keep the pinned readers with the plan.
 
 Both sides wait 5 ms after each observation. Only B adds a state
 query and, on current main, a dispatch counter read. In each observed
@@ -1481,6 +1482,50 @@ notification observed there. Check the state queries and adjacent counter
 readings within that phase. If the sampler itself was waiting, retain
 the gap as unobserved. [Three recorded examples](VALIDATION.md#three-writer-limits-during-late-wakes)
 show why the nearest state sample can fall on either side of the limit.
+
+### Compare consumer sampling at depth 128
+
+To [measure the observer workload](ARCHITECTURE.md#consumer-sampling-at-a-fixed-queue-depth)
+on current main, set `$candidate` to a trusted local build and
+`$private` to a private parent. Use the controller and [six limits](#compare-two-idle-load-builds) above. Register a fresh series.
+
+```powershell
+$dir = Join-Path $private 'observer-cost'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --observer-cost --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+Use `--observer-cost` only on `create`, as the sole variant.
+Continue with `run`, `snapshot` and `evaluate` from the same procedure.
+Keep the original controller and replay files with each plan.
+The v9 baseline runs `pressure-early` and the candidate runs
+`pressure-early-state`. Both use depth 128 and immediate service.
+Only the candidate collects cycle, state and dispatch readings.
+
+Load the private evaluation JSON into `$report`. For each intact
+pair, a positive difference means the measured value was larger
+with sampling enabled.
+
+```powershell
+$pairs = $report.pressure_pairs
+foreach ($pair in $pairs) {
+    $delta = $pair.candidate_minus_baseline
+    [pscustomobject]@{
+        Pair = $pair.pair
+        First = $pair.first
+        WaitDeltaUs = $delta.run_wait_us
+        ShutdownDelta = $delta.shutdown_pops
+    }
+}
+```
+
+Compare `overall` with `by_first` to check the two run orders.
+Include unmatched slots in each arm's limit check and report their
+outcomes. Use [page replay](#explain-a-page-backlog) to inspect an
+individual wait. A baseline with no profile supplies no information
+about thread state. See the [measured comparison](VALIDATION.md#consumer-sampling-at-depth-128-on-2026-12-20).
 
 ### Compare when to use the extra turn
 

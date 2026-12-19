@@ -105,11 +105,11 @@ class Campaign(unittest.TestCase):
             return json.loads(result.stdout)
 
     def register(self, limits=LIMITS, pairs=2, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
-                 observer_timing=False, hold_early=False):
-        variant = midpoint or cycles or states or early or sampled_early or hold_early
+                 observer_timing=False, hold_early=False, observer_cost=False):
+        variant = midpoint or cycles or states or early or sampled_early or hold_early or observer_cost
         paths = dict.fromkeys(self.paths, self.paths["baseline"]) if variant else self.paths
         self.digest = M["create"](self.root, paths, pairs, limits, midpoint, cycles, states, early, sampled_early,
-                                  observer_timing, hold_early)
+                                  observer_timing, hold_early, observer_cost)
         self.plan = M["validate_plan"](C["document"](self.root / C["PLAN"], self.digest))
         self.args = ["--plan-sha256", self.digest]
 
@@ -291,6 +291,48 @@ class Campaign(unittest.TestCase):
         self.assertEqual(out["diagnostic_not_before_ms"], dict(baseline=0, candidate=100))
         self.assertEqual(out["consumer_state_sampling_ms"], dict(baseline=5, candidate=5))
 
+    def test_observer_cost_fixes_both_triggers_and_samples_only_the_candidate(self):
+        exe = self.paths["baseline"]
+        paths = dict.fromkeys(self.paths, exe)
+        with self.assertRaises(ValueError):
+            M["create"](self.root, self.paths, 2, LIMITS, observer_cost=True)
+        for flag in ("early", "sampled_early", "cycles", "states", "midpoint", "observer_timing", "hold_early"):
+            with self.assertRaises(ValueError):
+                M["create"](self.root, paths, 2, LIMITS, observer_cost=True, **{flag: True})
+        self.register(observer_cost=True)
+        self.assertEqual(self.plan["schema"], "kn.paired_idle_plan.v9")
+        commands = self.plan["command"]
+        self.assertEqual(commands, dict(baseline=["--self-test", "idle-load", "pressure-early"],
+                                        candidate=["--self-test", "idle-load", "pressure-early-state"]))
+        for v in (5, 6, 7, 8):
+            with self.assertRaises(ValueError):
+                M["validate_plan"](dict(self.plan, command=M["commands"](f"kn.paired_idle_plan.v{v}")))
+        for changed in (dict(baseline=commands["candidate"], candidate=commands["baseline"]),
+                        dict(commands, candidate=commands["baseline"])):
+            with self.assertRaises(ValueError):
+                M["validate_plan"](dict(self.plan, command=changed))
+        calls = []
+
+        def capture(dest, binary, digest, *, midpoint, cycles, states, early, sampled_early, hold_early):
+            self.assertEqual((binary, digest), (exe, C["binary"](exe)))
+            self.assertFalse(midpoint or cycles or states or hold_early)
+            calls.append((early, sampled_early))
+            return "unavailable", None
+
+        with patch.dict(C, capture=capture):
+            self.assertEqual(M["acquire"](self.root, self.plan, self.digest, paths), 0)
+        self.assertEqual(calls, [(True, False), (False, True), (False, True), (True, False)])
+        out = self.call("evaluate", *self.freeze(), code=2)
+        self.assertEqual(out["verdict"], "inconclusive")
+        self.assertEqual(out["diagnostic_fill_depth"], dict(baseline=128, candidate=128))
+        self.assertEqual(out["diagnostic_not_before_ms"], dict(baseline=0, candidate=0))
+        self.assertEqual(out["consumer_sampling_ms"], dict(baseline=None, candidate=5))
+        self.assertEqual(out["consumer_state_sampling_ms"], dict(baseline=None, candidate=5))
+        self.assertNotIn("observer_timing_required", out)
+        self.assertEqual(out["observer_timing_required_by_side"], dict(baseline=False, candidate=True))
+        self.assertTrue(all(r["outcome"] == "unavailable" and "consumer_cycle_observations" not in r
+                            for r in out["idle_load_results"]))
+
     def test_observer_timing_requires_sampled_depths_and_one_build(self):
         with self.assertRaisesRegex(ValueError, "requires --sampled-early"):
             M["create"](self.root, self.paths, 2, LIMITS, observer_timing=True)
@@ -466,11 +508,13 @@ class Campaign(unittest.TestCase):
         states = plan["schema"] == "kn.paired_idle_plan.v4"
         early = plan["schema"] == "kn.paired_idle_plan.v5"
         held = plan["schema"] == "kn.paired_idle_plan.v8"
+        cost = plan["schema"] == "kn.paired_idle_plan.v9"
         timed = held or plan["schema"] == "kn.paired_idle_plan.v7"
         sampled_early = timed or plan["schema"] == "kn.paired_idle_plan.v6"
         self.register({k: 2069 if k == "shutdown_pops" else 300_000_000 for k in LIMITS},
                       pairs=count // 2, midpoint=midpoint, cycles=cycles, states=states, early=early,
-                      sampled_early=sampled_early and not held, observer_timing=timed and not held, hold_early=held)
+                      sampled_early=sampled_early and not held, observer_timing=timed and not held, hold_early=held,
+                      observer_cost=cost)
         for slot in range(1, count + 1):
             raw = C["read_bytes"](C["raw_path"](source, slot), C["MAX_BYTES"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(), rows[slot - 1]["receipt_sha256"])
@@ -479,24 +523,29 @@ class Campaign(unittest.TestCase):
         passing = self.call("evaluate", *opts)
         self.assertTrue(passing["complete"])
         self.assertEqual("observer_timing_required" in passing, timed)
-        self.assertEqual("diagnostic_fill_depth" in passing, early or sampled_early)
-        if early or sampled_early:
-            self.assertEqual(passing["diagnostic_fill_depth"], dict(baseline=128 if held else 256, candidate=128))
-        self.assertEqual("diagnostic_not_before_ms" in passing, held)
-        if held:
-            self.assertEqual(passing["diagnostic_not_before_ms"], dict(baseline=0, candidate=100))
+        self.assertEqual("observer_timing_required_by_side" in passing, cost)
+        if cost:
+            self.assertEqual(passing["observer_timing_required_by_side"], dict(baseline=False, candidate=True))
+        self.assertEqual("diagnostic_fill_depth" in passing, early or sampled_early or cost)
+        if early or sampled_early or cost:
+            self.assertEqual(passing["diagnostic_fill_depth"], dict(baseline=128 if held or cost else 256, candidate=128))
+        self.assertEqual("diagnostic_not_before_ms" in passing, held or cost)
+        if held or cost:
+            self.assertEqual(passing["diagnostic_not_before_ms"], dict(baseline=0, candidate=100 if held else 0))
         self.assertEqual("fill_not_before_ms" in passing, midpoint)
-        self.assertEqual("consumer_sampling_ms" in passing, cycles or states or sampled_early)
-        self.assertEqual("consumer_state_sampling_ms" in passing, states or sampled_early)
+        self.assertEqual("consumer_sampling_ms" in passing, cycles or states or sampled_early or cost)
+        self.assertEqual("consumer_state_sampling_ms" in passing, states or sampled_early or cost)
         for row in passing["idle_load_results"]:
-            if timed:
+            sampled_candidate = cost and row["side"] == "candidate"
+            if timed or sampled_candidate:
                 obs = row["consumer_cycle_observations"]
                 clocks = obs["state_queries"]["observer_timing_us"]
                 self.assertEqual(clocks["sampler_period"]["samples"], max(0, obs["samples"] - 1))
                 self.assertEqual(clocks["observer_close"]["samples"], int(obs["samples"] > 0))
-            self.assertEqual("consumer_cycle_observations" in row, sampled_early or states or cycles and row["side"] == "candidate")
+            self.assertEqual("consumer_cycle_observations" in row,
+                             sampled_early or states or sampled_candidate or cycles and row["side"] == "candidate")
             self.assertEqual("state_queries" in row.get("consumer_cycle_observations", {}),
-                             sampled_early or states and row["side"] == "candidate")
+                             sampled_early or sampled_candidate or states and row["side"] == "candidate")
         self.assertEqual(passing["verdict"], "within_limits")
         self.assertEqual(passing["overall"]["pairs"], count // 2)
         for arm in passing["pressure_arms"].values():
@@ -515,7 +564,8 @@ class Campaign(unittest.TestCase):
         self.call("evaluate", *opts, code=1)
         result = self.call("evaluate", *opts[:-1], C["sha"](path.read_bytes()), code=2)
         self.assertEqual([r["outcome"] for r in result["idle_load_results"]],
-                         ["observed", "invalid" if midpoint or cycles or states or early or sampled_early else "duplicate", "invalid", "digest_mismatch"]
+                         ["observed", "invalid" if midpoint or cycles or states or early or sampled_early or cost
+                          else "duplicate", "invalid", "digest_mismatch"]
                          + ["observed"] * (count - 4))
         self.assertEqual(result["verdict"], "inconclusive")
         self.assertEqual(result["overall"]["pairs"], count // 2 - 2)

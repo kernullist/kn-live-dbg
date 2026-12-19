@@ -2863,7 +2863,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
     slots.sort(key=lambda s: s["slot"])
     timing = {key: report[key] for key in ("diagnostic_fill_depth", "fill_not_before_ms", "diagnostic_not_before_ms",
                                           "consumer_sampling_ms", "consumer_state_sampling_ms",
-                                          "observer_timing_required")
+                                          "observer_timing_required", "observer_timing_required_by_side")
               if key in report}
     return dict(**timing, schema="kn.page_backlog.v1", plan_sha256=plan_sha, snapshot_sha256=snapshot_sha,
                 reader_sha256=C["sha"](Path(__file__).read_bytes()), pressure_builds=plan["pressure_builds"],

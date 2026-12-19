@@ -118,7 +118,7 @@ BENCHMARK_RECORD_SCHEMAS = frozenset(ETL_COMPARISON_SCHEMAS) | frozenset(
 BENCHMARK_RECORD_START = re.compile(
     r'(?m)^[ \t]*\{\s*"schema"\s*:\s*"(?:' +
     "|".join(re.escape(schema) for schema in sorted(BENCHMARK_RECORD_SCHEMAS)) + r')"\s*(?:[,}]|$)')
-PAIRED_IDLE_PLAN_SCHEMAS = tuple(f"kn.paired_idle_plan.v{i}" for i in range(1, 9))
+PAIRED_IDLE_PLAN_SCHEMAS = tuple(f"kn.paired_idle_plan.v{i}" for i in range(1, 10))
 PAIRED_IDLE_PLAN_MEMBER = re.compile(
     r'[{,]\s*("schema")\s*:\s*"(?:' +
     "|".join(map(re.escape, PAIRED_IDLE_PLAN_SCHEMAS)) + r')"\s*(?:[,}]|$)')
@@ -1767,6 +1767,7 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"poll_gaps"', '"poll_phases_us"', '"poll_excess_us"', '"past_poll_limit"',
                     '"observer_phases_us"', '"poll_progress"', '"poll_excess_by_phase_us"', '"poll_gap_summary"',
                     '"observer_detail_us"', '"observer_timing_us"', '"observer_timing_required"',
+                    '"observer_timing_required_by_side"',
                     '"state_call"', '"sampler_wait"', '"past_sampler_period"', '"to_sampler_wait"',
                     '"earlier_first_reads"', '"wait_to_return_us"', '"maximum_extra_turns_per_window"',
                     '"idle_report"', '"idle_windows"', '"idle_timing"',
@@ -2269,6 +2270,7 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("poll_gaps",), ("poll_phases_us",), ("poll_excess_us",), ("past_poll_limit",),
     ("observer_phases_us",), ("poll_progress",), ("poll_excess_by_phase_us",), ("poll_gap_summary",),
     ("observer_detail_us",), ("observer_timing_us",), ("observer_timing_required",),
+    ("observer_timing_required_by_side",),
     ("state_call",), ("sampler_wait",), ("past_sampler_period",), ("to_sampler_wait",),
     ("earlier_first_reads",), ("wait_to_return_us",), ("maximum_extra_turns_per_window",),
     ("idle_report",), ("idle_windows",), ("idle_timing",),

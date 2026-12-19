@@ -9133,6 +9133,28 @@ at depth 255. Replay checks the producer interval and insertion
 even when timestamps tie. If a producer completed during an active
 wait, a missing crossing cannot be explained by a late post.
 
+#### Consumer sampling at a fixed queue depth
+
+The [observer cost comparison](BENCHMARK_CORPUS.md#compare-consumer-sampling-at-depth-128)
+on current main holds the trigger at 128, with immediate service on
+both sides. Plan v9 uses the same executable for all slots. It alternates
+`pressure-early` and `pressure-early-state` in ABBA blocks. These
+modes share the admissions and publication clocks, stop priority,
+one extra turn per window and the diagnostic dispatch budget.
+
+The candidate adds the 5 ms cycle and thread state sampler, dispatch
+readings and [observer clocks](#time-inside-a-state-observation).
+The baseline has no samples. Both reports carry the per-side sampling
+periods and `observer_timing_required_by_side`. The baseline periods
+are null. Replay rejects a profile on the baseline and missing dispatch
+or timing records on the candidate. A missing or invalid slot keeps its
+place and prevents a delta for its own pair.
+
+A difference measures the combined observation workload and any
+variation between those two runs. Compare both run orders and each
+arm's absolute limits. Only the observed arm can provide state
+evidence about its own waits.
+
 #### Timing a fresh fill in the owned workload
 
 The live worker and `idle-load pressure` take the first free opportunity.

@@ -20,12 +20,13 @@ EARLY_PLAN = "kn.paired_idle_plan.v5"
 SAMPLED_EARLY_PLAN = "kn.paired_idle_plan.v6"
 OBSERVER_PLAN = "kn.paired_idle_plan.v7"
 HOLD_PLAN = "kn.paired_idle_plan.v8"
+COST_PLAN = "kn.paired_idle_plan.v9"
 SAMPLED_DEPTHS = (SAMPLED_EARLY_PLAN, OBSERVER_PLAN, HOLD_PLAN)
 TIMED_PLANS = (OBSERVER_PLAN, HOLD_PLAN)
 VARIANTS = {TIMING_PLAN: "pressure-midpoint", CYCLE_PLAN: "pressure-cycles",
             STATE_PLAN: "pressure-state", EARLY_PLAN: "pressure-early",
             SAMPLED_EARLY_PLAN: "pressure-early-state", OBSERVER_PLAN: "pressure-early-state",
-            HOLD_PLAN: "pressure-held-state"}
+            HOLD_PLAN: "pressure-held-state", COST_PLAN: "pressure-early-state"}
 METRICS = (*C["METRICS"], "run_wait_us", "read_to_close_us")
 REPLAY_FILES = (
     "analyze-analysis-load.py", "analyze-analysis-idle.py", "analyze-consumer-gaps.py",
@@ -37,6 +38,8 @@ REPLAY_FILES = (
 
 def mode_for(schema, side):
     if side == "baseline":
+        if schema == COST_PLAN:
+            return "pressure-early"
         if schema == HOLD_PLAN:
             return "pressure-early-state"
         if schema in SAMPLED_DEPTHS:
@@ -84,10 +87,11 @@ def validate_plan(plan):
 
 
 def create(root, paths, pairs, limits, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
-           observer_timing=False, hold_early=False):
-    check(sum((midpoint, cycles, states, early, sampled_early, hold_early)) <= 1, "select one pressure variant")
+           observer_timing=False, hold_early=False, observer_cost=False):
+    check(sum((midpoint, cycles, states, early, sampled_early, hold_early, observer_cost)) <= 1,
+          "select one pressure variant")
     check(not observer_timing or sampled_early, "--observer-timing requires --sampled-early")
-    schema = (HOLD_PLAN if hold_early else OBSERVER_PLAN if observer_timing else
+    schema = (COST_PLAN if observer_cost else HOLD_PLAN if hold_early else OBSERVER_PLAN if observer_timing else
               SAMPLED_EARLY_PLAN if sampled_early else
               EARLY_PLAN if early else STATE_PLAN if states else
               TIMING_PLAN if midpoint else CYCLE_PLAN if cycles else BUILD_PLAN)
@@ -164,9 +168,16 @@ def replay(load, raw, plan, side):
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=load["GAP"]["LOAD"]["unique_object"])
     mode = mode_for(plan["schema"], side)
     check(data["schema"] == plan["receipt_schema"] and data["mode"] == mode, "wrong recording")
-    report = load["analyze"](data, require_dispatch=plan["schema"] in SAMPLED_DEPTHS)
+    # In the cost comparison the control must carry no sampler output,
+    # including dispatch readings that a legacy reader might otherwise ignore.
+    cost = plan["schema"] == COST_PLAN
+    sampled = cost and side == "candidate"
+    if cost and not sampled:
+        check(all("consumer_dispatch_profile" not in run for run in data["runs"]),
+              "dispatch readings in the unsampled arm")
+    report = load["analyze"](data, require_dispatch=sampled or plan["schema"] in SAMPLED_DEPTHS)
     trial = data["runs"][1]
-    if plan["schema"] in TIMED_PLANS:
+    if sampled or plan["schema"] in TIMED_PLANS:
         check(trial["consumer_state_profile"]["schema"] == load["TIMED_STATES"] and
               "observer_timing_us" in report["consumer_cycle_observations"]["state_queries"],
               "missing observer timing")
@@ -276,7 +287,13 @@ def evaluate(root, plan, attempts):
                    max_writer_wait_us=max(values["writer_wait_us"], default=None),
                    max_read_to_close_us=max(values["read_to_close_us"]))
     report = aggregate(rows, plan["idle_load_limits"])
-    if plan["schema"] == HOLD_PLAN:
+    if plan["schema"] == COST_PLAN:
+        report["diagnostic_fill_depth"] = dict(baseline=128, candidate=128)
+        report["diagnostic_not_before_ms"] = dict(baseline=0, candidate=0)
+        report["consumer_sampling_ms"] = dict(baseline=None, candidate=5)
+        report["consumer_state_sampling_ms"] = dict(baseline=None, candidate=5)
+        report["observer_timing_required_by_side"] = dict(baseline=False, candidate=True)
+    elif plan["schema"] == HOLD_PLAN:
         report["diagnostic_fill_depth"] = dict(baseline=128, candidate=128)
         report["diagnostic_not_before_ms"] = dict(baseline=0, candidate=100)
     elif plan["schema"] in (EARLY_PLAN, *SAMPLED_DEPTHS):
@@ -314,6 +331,8 @@ def main():
                              help="require state call and sampling wait clocks on both sides of --sampled-early")
             variant.add_argument("--hold-early", action="store_true",
                                  help="compare immediate and midpoint service at depth 128 with observer clocks")
+            variant.add_argument("--observer-cost", action="store_true",
+                                 help="compare immediate service at depth 128 with consumer sampling off and on")
             variant.add_argument("--early", action="store_true", help="compare 256 and 128 event triggers on one build")
             variant.add_argument("--midpoint", action="store_true", help="compare fresh fill timing on one build")
             variant.add_argument("--cycles", action="store_true", help="measure consumer cycle sampling on one build")
@@ -335,7 +354,7 @@ def main():
     if opt.action == "create":
         digest = create(root, paths, opt.pairs, {k: getattr(opt, "max_" + k) for k in METRICS},
                         opt.midpoint, opt.cycles, opt.states, opt.early, opt.sampled_early, opt.observer_timing,
-                        opt.hold_early)
+                        opt.hold_early, opt.observer_cost)
         print(json.dumps(dict(plan_sha256=digest)))
         return 0
     digest = opt.plan_sha256
