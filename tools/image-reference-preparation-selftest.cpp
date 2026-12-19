@@ -74,6 +74,39 @@ int wmain(int argc, wchar_t** argv)
             totals.Add(delayed);
             check(delayed.Expired() && totals.Expired == 1 && totals.ReturnLagUs.MaximumMs == 38000 &&
                 !totals.BlockedUs.Samples, "expired-request-only-charged-to-return-lag");
+            delayed.EnterUs = delayed.ReturnUs = 33000;
+            totals.Add(delayed);
+            check(totals.ForDue == 2 && totals.DueLag.Late == 1 && totals.DueLag.SkippedUs == 38000 &&
+                totals.DueLag.TotalUs == 38000 && !totals.DueLag.NoPostUs && !totals.DueLag.RelockUs,
+                "expired-tie-has-no-lag-or-gate");
+            const auto record = [&](uint64_t notifyUs, uint64_t gateUs, uint64_t backUs, bool seen)
+            {
+                Idle::WaitSample sample{Reason::WaitForNotice, 8000, 1100, 1125, 0};
+                sample.EnterUs = 8500;
+                sample.First = {Idle::Post::File, notifyUs - 1, notifyUs};
+                sample.ObservedAtWake = seen;
+                sample.NoticeWakeUs = gateUs;
+                sample.ReturnUs = backUs;
+                sample.Outcome = Wake::Notice;
+                totals.Add(sample);
+            };
+            record(32000, 32990, 33000, true); // Returned exactly at the deadline.
+            record(32999, 33017, 33025, true);
+            record(33019, 33047, 33058, true);
+            record(33012, 33004, 33060, false); // Post only seen after the wait lock was released.
+            record(32970, 32990, 33007, true);  // Only reacquisition crossed the deadline.
+            const auto& notices = totals.NoticeLag;
+            check(totals.ForNotice == 5 && notices.Late == 4 && notices.TotalUs == 150 && notices.MaximumUs == 60 &&
+                !notices.SkippedUs && notices.NoPostUs == 4 && notices.BeforeNotifyUs == 19 &&
+                notices.AfterNotifyUs == 45 && notices.RelockUs == 82, "charge-only-the-overdue-suffix-by-observed-post");
+            Idle::WaitSample stop{Reason::WaitForEnd, 8000, 1100, 1125, 0};
+            stop.EnterUs = 12000;
+            stop.EndWakeUs = 33042;
+            stop.ReturnUs = 33049;
+            stop.Outcome = Wake::Stop;
+            totals.Add(stop);
+            check(totals.EndLag.TotalUs == 49 && totals.EndLag.NoPostUs == 42 && totals.EndLag.RelockUs == 7 &&
+                mcpjson::ValidateDocument(totals.LagJson()), "stop-only-wait-partitions-late-return");
             Idle::WaitTrace bounded;
             for (size_t i = 0; i < bounded.Samples.size(); ++i) { bounded.Add(delayed); }
             check(!bounded.Overflow, "exact-trace-capacity");
@@ -106,6 +139,9 @@ int wmain(int argc, wchar_t** argv)
                 stopped.Blocking.Stops == 1 && stopped.Blocking.BlockedUs.Samples == 2,
                 "notified-turn-reuses-deadline-then-stop-interrupts-final-wait");
             idle.Reset();
+            const auto clear = idle.Read().Blocking;
+            check(!clear.ForEnd && !clear.ForNotice && clear.LagJson() == Idle::WaitStats{}.LagJson(),
+                "reset-clears-all-wait-lag");
             observed = {};
             idle.Notify(true);
             const auto due = GetTickCount64() + 30000;

@@ -1411,6 +1411,50 @@ See [time ahead of a queued page](ARCHITECTURE.md#time-ahead-of-a-queued-page)
 for interval definitions and [the drain comparison](VALIDATION.md#diagnostic-wake-timing-on-2026-12-17)
 for results on owned inputs.
 
+### Match late analysis waits to writer delays
+
+Start with [the private backlog report](#explain-a-page-backlog).
+The [five components](ARCHITECTURE.md#time-past-an-analysis-deadline)
+cover the full return lag for each wait reason. To find out how much
+of that time a writer spent waiting for space, use the intersections
+in `late_writer_intervals`.
+
+```powershell
+$lag = $backlog.page_backlog_arms.candidate.analysis_wait_lag
+if ($null -ne $lag) {
+    $lag.by_reason | Format-List
+    $lag.late_writer_overlap | Format-List
+}
+foreach ($slot in $backlog.page_backlog_slots) {
+    if ($slot.outcome -ne 'observed' -or $null -eq $slot.analysis_wait_lag) { continue }
+    foreach ($part in $slot.analysis_wait_lag.late_writer_intervals) {
+        [pscustomobject]@{
+            Slot = $slot.slot
+            Page = $part.writer_page
+            Window = $part.window
+            Request = $part.request
+            Part = $part.lag_part
+            DurationUs = $part.duration_us
+        }
+    }
+}
+```
+
+Window and request numbers start at one. `after_deadline_us` and
+`wait_offset_us` locate the same start relative to the consumer's deadline
+and the writer's first wait. The durations for each reason add up to its
+`_late` entry in `writer_pressure_parts_us`. An expired entry contributes
+only to the full lag. Runs without handoff clocks have a null
+`analysis_wait_lag`. The arm lists missing observed slots separately or
+returns null if none was measured.
+
+For each component, `intervals_with_profile` counts intervals in runs
+with state sampling enabled. `intervals_with_state` counts those with at
+least one successful query strictly inside that interval. Use each
+interval's `state_observations` to check failed and boundary queries.
+[The recorded example](VALIDATION.md#observing-the-same-interval) shows
+why a run with sampling enabled can still have long unmeasured waits.
+
 ### Compare writer waits after extra turns
 
 Use the [paired backlog report](#explain-a-page-backlog) to see

@@ -548,6 +548,92 @@ def gate_wake(call):
     return u(raw) if raw is not None else None
 
 
+LAG_PARTS = ("skipped_lag_us", "no_post_lag_us", "before_notify_lag_us", "after_notify_lag_us", "relock_lag_us")
+
+
+def lag_spans(call):
+    """Partition time after the request deadline. Only count posts seen under the wait lock."""
+    enter, due, back = (u(call[k]) for k in ("entry_us", "deadline_us", "return_us"))
+    if call["wake"] == "expired":
+        check(due <= enter == back, "unexpected wait after expired entry")
+        yield "skipped_lag_us", due, back
+        return
+    gate = gate_wake(call)
+    check(gate is not None and enter < due and enter <= gate <= back, "invalid wait gate")
+    hand = call.get("notice_handoff")
+    if hand and hand["observed_at_wake"]:
+        post = hand["first_post"]
+        check(post is not None and u(post["notify_us"]) <= gate, "observed post after gate")
+        split = max(due, u(post["notify_us"]))
+        yield "before_notify_lag_us", due, split
+        yield "after_notify_lag_us", split, max(due, gate)
+    else:
+        yield "no_post_lag_us", due, max(due, gate)
+    yield "relock_lag_us", max(due, gate), max(due, back)
+
+
+def wait_lag(trial, waits, pressure, measure):
+    """Replay the pipeline counters and measure only intersections with actual writer waits."""
+    if "wait_handoff_schema" not in trial:
+        return None
+    by_reason = {k: dict(requests=0, late_returns=0, total_lag_us=0, max_lag_us=0,
+                         **dict.fromkeys(LAG_PARTS, 0)) for k in CONDITIONS}
+    overlap = dict.fromkeys(CONDITIONS, 0)
+    intervals = []
+    for wi, window in enumerate(trial["idle_windows"], 1):
+        for ri, call in enumerate(window["wait_requests"], 1):
+            reason = call["reason"]
+            due = u(call["deadline_us"])
+            lag = max(0, u(call["return_us"]) - due)
+            stats = by_reason[reason]
+            stats["requests"] += 1
+            stats["late_returns"] += int(lag > 0)
+            stats["total_lag_us"] += lag
+            stats["max_lag_us"] = max(stats["max_lag_us"], lag)
+            for name, a, b in lag_spans(call):
+                stats[name] += b - a
+                if a == b or name == "skipped_lag_us":
+                    continue
+                for page, start, cursor in waits:
+                    low, high = max(start, a), min(u(cursor["resumed_us"]), b)
+                    if low >= high:
+                        continue
+                    row = dict(window=wi, request=ri, reason=reason, lag_part=name, writer_page=page,
+                               after_deadline_us=low - due, wait_offset_us=low - start, duration_us=high - low)
+                    if "consumer_state_profile" in trial:
+                        row["state_observations"] = measure(low, high, include_states=True)["state_observations"]
+                    intervals.append(row)
+                    overlap[reason] += high - low
+    for reason, row in by_reason.items():
+        check(sum(row[k] for k in LAG_PARTS) == row["total_lag_us"], "incomplete wait lag partition")
+        check(overlap[reason] == pressure[reason + "_late"], "late writer overlap differs from pressure")
+    hist = trial["idle_report"]["blocking_waits"]["return_lag_us"]
+    check(sum(row["requests"] for row in by_reason.values()) == u(hist["samples"]) and
+          max(row["max_lag_us"] for row in by_reason.values()) == u(hist["max_us"]),
+          "return lag differs from the pipeline histogram")
+    return dict(by_reason=by_reason, late_writer_intervals=intervals)
+
+
+def wait_lag_summary(observed):
+    runs = [slot["analysis_wait_lag"] for slot in observed if slot["analysis_wait_lag"] is not None]
+    if not runs:
+        return None
+    totals = {}
+    for reason in CONDITIONS:
+        rows = [run["by_reason"][reason] for run in runs]
+        totals[reason] = {key: (max if key == "max_lag_us" else sum)(r[key] for r in rows) for key in rows[0]}
+    intervals = [r for run in runs for r in run["late_writer_intervals"]]
+    parts = {}
+    for name in LAG_PARTS[1:]:
+        rows = [r for r in intervals if r["lag_part"] == name]
+        sampled = [r["state_observations"] for r in rows if "state_observations" in r]
+        covered = sum(any(x["scheduler_state"] is not None for x in r["interior_state_samples"]) for r in sampled)
+        parts[name] = dict(intervals=len(rows), overlap_us=sum(r["duration_us"] for r in rows),
+                           intervals_with_profile=len(sampled), intervals_with_state=covered)
+    return dict(measured_runs=len(runs), by_reason=totals, late_writer_overlap=parts,
+                unmeasured_slots=[s["slot"] for s in observed if s["analysis_wait_lag"] is None])
+
+
 DRAIN_KINDS = ("ordinary", "extra", "shutdown")
 
 
@@ -946,7 +1032,7 @@ def interval_progress(trial, waits, writer_start):
         if include_states and states is not None:
             observations = ANALYSIS["state_interval"](states, state_starts, low, high, None)
             for row in observations["interior_state_samples"]:
-                del row["relative_to_notify"]  # No wake notification inside a drain.
+                del row["relative_to_notify"]  # The caller supplies the phase being measured.
             result["state_observations"] = observations
         return result
     return measure
@@ -1786,6 +1872,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             pages = [j for j in trial["jobs"] if j.get("family", PAGE) == PAGE]
             item.update(ANALYSIS["DRAIN"]["pop_handoffs"](ANALYSIS["SCHED"]["Oracle"](), trial, pages))
             measure = interval_progress(trial, waits, origin) if "diagnostic_admissions" in trial else None
+            item["analysis_wait_lag"] = wait_lag(trial, waits, pressure, measure)
             if trial.get("pop_handoff_schema") == ANALYSIS["DRAIN"]["LOCK_SCHEMA"]:
                 item["pop_lock_peaks"] = pop_lock_peaks(trial, measure)
             if measure and "wait_handoff_schema" in trial:
@@ -1851,6 +1938,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         else:
             summary["shutdown_origin"] = None
         summary["consumer_progress"] = progress_summary(observed)
+        summary["analysis_wait_lag"] = wait_lag_summary(observed)
         summary["diagnostic_residence"] = residence_summary(diagnostics)
         summary["diagnostic_budgets"] = budget_summary(observed)
         summary["unclocked_slots"] = [s["slot"] for s in observed if s["diagnostic_residence"] is None]

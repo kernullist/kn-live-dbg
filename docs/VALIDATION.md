@@ -14025,6 +14025,114 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Late analysis waits and writer delays on 2026-12-19
+
+The question left by the [slice comparison](#remaining-waits-after-the-slice-change)
+was where the consumer spent the time past its deadline while a writer
+was waiting. The [counter definition](ARCHITECTURE.md#time-past-an-analysis-deadline)
+applies to every request. [Replay](BENCHMARK_CORPUS.md#match-late-analysis-waits-to-writer-delays) clips each
+part to the writer's first wait through resume. All measurements below
+use synthetic mixed input on one Windows x64 host without a loaded driver.
+
+### Replaying the original delays
+
+In slot 2, request 2 of window 7 was a stop-only wait. The wake
+reading was 65,035 µs late and the state lock was held again within
+the same microsecond. The 257th diagnostic arrived 31,524 µs past the
+deadline. This request had no writer overlap. The only late writer
+overlap in this slot was in window 2.
+
+| Slot | Late overlap (µs) | Stop-only through wake | Before notification | After notification through wake | Relock |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 12,327 | 12,326 | 0 | 0 | 1 |
+| 15 | 237,053 | 145,005 | 0 | 92,046 | 2 |
+| 26 | 341,001 | 136,587 | 2 | 204,409 | 3 |
+
+For slot 26, the two largest pieces were 124,408 µs on page 837
+during a stop-only wait and 108,130 µs on page 191 after notification.
+The recorded clocks locate these delays before state lock reacquisition.
+These executions did not record thread state.
+
+### Observing the same interval
+
+A separate 16-pair run used the same Release binary from `375a7a0` on
+both sides. Side A sampled consumer cycles. Side B also queried thread state.
+The four-run order was ABBA throughout. Four runs on each side exceeded
+at least one of the six existing limits.
+
+| Across 16 runs per side | A | B |
+| --- | ---: | ---: |
+| Requests / late returns | 271 / 256 | 269 / 240 |
+| Past deadline through wake (µs) | 15,400,862 | 12,495,312 |
+| Past deadline during relock (µs) | 463 | 124 |
+| Writer waits / total µs | 24 / 1,492,346 | 32 / 1,728,835 |
+| Writer overlap before notification (µs) | 2 | 5 |
+| Writer overlap after notification through wake (µs) | 983,213 | 1,184,037 |
+| Writer overlap through wake with no observed post (µs) | 123,909 | 29,840 |
+| Writer overlap while reacquiring the state lock (µs) | 7 | 12 |
+
+All 1,021 state queries on B succeeded. Of 240 waits that woke past
+the deadline, 92 contained at least one query strictly between the
+deadline and wake. Those 110 readings comprised 101 Ready and nine
+Waiting. Of the other 148 waits, 87 had only boundary observations.
+
+After clipping to writer waits and the time after notification, nine of
+20 intervals contained 17 Ready readings. Eleven had no interior
+reading, including three with only boundary observations. Of the 13
+intervals lasting at least 25 ms, five had an interior reading. The
+longest lasted 286.164 ms in slot 10, window 10, page 796 and contained
+one Ready reading. These are point observations. They do not give the
+duration of a state or establish the cause of a delay in another run.
+
+### Checking the pipeline counters
+
+The new Release build collected counts during ordinary analysis
+waits. The idle-load self-test independently reconstructed the five
+parts from each mixed trace, checked the last pipeline event and
+compared the request count and peak with the existing return-lag
+histogram. We also checked both Release and Debug for expired entry,
+exact deadline ties, a post first seen during relock, early wake and
+reset. The v11 trial format and the six plan limits stayed unchanged.
+
+A second 16-pair ABBA comparison used ordinary `pressure` on both
+sides with cycle and state sampling disabled. A was `375a7a0`. B
+added the counters. All 32 attempts produced usable
+recordings and both readers returned `exceeded`.
+
+| Across 16 runs per side | A | B |
+| --- | ---: | ---: |
+| Requests / late returns | 235 / 202 | 245 / 217 |
+| Total lag (µs) | 10,591,874 | 12,810,145 |
+| Lag during relock (µs) | 300 | 4,536 |
+| Writer overlap during relock (µs) | 19 | 8 |
+| Longest single writer wait (µs) | 218,982 | 195,862 |
+| Largest cumulative writer wait in one run (µs) | 241,106 | 299,341 |
+| Most removals at shutdown | 270 | 230 |
+| Median of run P99 read-to-close times (µs) | 1,048,492 | 1,099,585 |
+
+* In B's slot 26, window 4, request 2 woke 74,829 µs before its
+  deadline. Reacquiring the state lock took another 79,194 µs.
+  Only 4,365 µs counted as lag. This explains the extra late return
+  beyond the 216 late wake readings.
+* A exceeded the 256 shutdown removal limit in slot 28. B exceeded
+  the 250 ms cumulative writer wait limit in slot 30. Its three waits
+  on pages 526, 736 and 927 lasted 33,921, 118,005 and 147,415 µs.
+  Of 299,341 µs total, 116,148 µs overlapped a late stop-only wait,
+  one µs overlapped relock, one µs preceded notification and 146,812 µs
+  followed notification through wake. The remaining 36,379 µs fell
+  outside condition waits. Neither side crossed any other limit.
+* Read-to-close P99 rose in ten pairs and fell in six. The median
+  paired change was +98,473.5 µs. These results leave the cost of the
+  counters under load unresolved. Gate 4 remains open.
+
+A separate calculation from the 96 original recordings checked the
+five components, the writer intersections and the query boundaries.
+It also verified that reprocessing the two older series preserved
+all prior report values except the reader hash. The [private report
+example](BENCHMARK_CORPUS.md#match-late-analysis-waits-to-writer-delays)
+returned 92, 65 and 90 intersections across both sides of the original,
+state-sampled and new-build comparisons respectively.
+
 ## Slice parsing during sweep publication on 2026-12-19
 
 ### Where pages waited in the ring comparisons

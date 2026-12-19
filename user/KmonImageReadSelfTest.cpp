@@ -3024,6 +3024,60 @@ struct AnalysisLoadWait
     }
 };
 
+// Replay the captured intervals against the actual pipeline event. The
+// collector accumulates on return, while this check clips the trace later.
+static bool AnalysisWaitLagMatches(const std::vector<AnalysisLoadWait>& windows,
+    const std::wstring& idle, const std::wstring& lag)
+{
+    using Action = KmonAnalysisIdle::Action;
+    if (!mcpjson::ValidateDocument(lag) || Text(lag, L"schema") != L"kn.analysis_wait_lag.v1" ||
+        Text(lag, L"clock_domain") != L"collector_steady_us") { return false; }
+    uint64_t count = 0, peak = 0;
+    for (const auto reason : {Action::WaitForNotice, Action::WaitForDue, Action::WaitForEnd})
+    {
+        const auto row = Raw(lag, reason == Action::WaitForNotice ? L"notice" :
+            reason == Action::WaitForDue ? L"due" : L"end");
+        uint64_t requests = 0, late = 0, sum = 0, maximum = 0;
+        uint64_t skipped = 0, noPost = 0, before = 0, after = 0, relock = 0;
+        for (const auto& window : windows)
+        {
+            const auto& trace = window.Trace;
+            if (trace.Overflow) { return false; }
+            for (size_t i = 0; i < trace.Count; ++i)
+            {
+                const auto& call = trace.Samples[i];
+                if (call.Reason != reason) { continue; }
+                ++requests;
+                const auto deadline = call.DecidedUs + 1000 * (call.UntilMs - call.DecidedMs);
+                const auto clip = [deadline](uint64_t tick) { return tick > deadline ? tick - deadline : 0; };
+                const auto elapsed = clip(call.ReturnUs);
+                sum += elapsed;
+                maximum = (std::max)(maximum, elapsed);
+                if (elapsed) { ++late; }
+                if (call.EnterUs >= deadline) { skipped += elapsed; continue; }
+                const auto gate = reason == Action::WaitForEnd ? call.EndWakeUs : call.NoticeWakeUs;
+                if (gate < call.EnterUs || gate > call.ReturnUs) { return false; }
+                relock += elapsed - clip(gate);
+                if (!call.ObservedAtWake) { noPost += clip(gate); continue; }
+                if (call.First.Kind == KmonAnalysisIdle::Post::None || call.First.NotifyUs > gate) { return false; }
+                before += clip(call.First.NotifyUs);
+                after += clip(gate) - clip(call.First.NotifyUs);
+            }
+        }
+        if (sum != skipped + noPost + before + after + relock ||
+            Text(row, L"requests") != std::to_wstring(requests) || Text(row, L"late_returns") != std::to_wstring(late) ||
+            Text(row, L"total_lag_us") != std::to_wstring(sum) || Text(row, L"max_lag_us") != std::to_wstring(maximum) ||
+            Text(row, L"skipped_lag_us") != std::to_wstring(skipped) || Text(row, L"no_post_lag_us") != std::to_wstring(noPost) ||
+            Text(row, L"before_notify_lag_us") != std::to_wstring(before) ||
+            Text(row, L"after_notify_lag_us") != std::to_wstring(after) ||
+            Text(row, L"relock_lag_us") != std::to_wstring(relock)) { return false; }
+        count += requests;
+        peak = (std::max)(peak, maximum);
+    }
+    const auto histogram = Raw(Raw(idle, L"blocking_waits"), L"return_lag_us");
+    return Text(histogram, L"samples") == std::to_wstring(count) && Text(histogram, L"max_us") == std::to_wstring(peak);
+}
+
 // Only the single consumer in the fixed fixture reads these clocks.
 struct PreparationWave
 {
@@ -4461,7 +4515,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     journal.CommittedSegments == images * 2 + 1, "recovered-load-journal");
                 recovered = journal.CommittedSegments;
             }
-            std::wstring jobs, sweeps, files, status, analysisReport, preparationReport, idleReport, handoffReport;
+            std::wstring jobs, sweeps, files, status, analysisReport, preparationReport, idleReport, lagReport, handoffReport;
             size_t pagesSeen = 0, filesSeen = 0, bundlesSeen = 0, imagesSeen = 0, replays = 0;
             uint64_t captureResult = 0, lastReceipt = 0;
             for (const auto& stored : run.Ring)
@@ -4486,6 +4540,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         if (idle)
                         {
                             idleReport = fields.at(L"analysis_idle_json");
+                            lagReport = fields.at(L"analysis_wait_lag_json");
                             handoffReport = fields.at(L"image_content_handoff_json");
                         }
                     }
@@ -4556,6 +4611,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 if (idle)
                 {
                     require(!idleReport.empty(), "final-idle-report");
+                    require(AnalysisWaitLagMatches(waits, idleReport, lagReport), "wait-lag-trace-and-pipeline");
                     require(!handoffReport.empty(), "final-handoff-report");
                     require(captureResult && lastReceipt && lastEventReturn.Calls && !afterDrain.Depth &&
                         writerJoined.Depth == drainTrace.Batches.back().Count &&

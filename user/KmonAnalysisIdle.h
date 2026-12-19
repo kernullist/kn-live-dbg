@@ -154,17 +154,62 @@ public:
         }
     };
 
+    // Partition only the part of a request after its steady deadline.
+    // A post first seen during relock did not wake the predicate wait.
+    struct WaitLag
+    {
+        uint64_t Late = 0, TotalUs = 0, MaximumUs = 0;
+        uint64_t SkippedUs = 0, NoPostUs = 0, BeforeNotifyUs = 0, AfterNotifyUs = 0, RelockUs = 0;
+
+        void Add(const WaitSample& sample)
+        {
+            const auto lag = sample.LagUs();
+            if (!lag) { return; }
+            ++Late;
+            TotalUs += lag;
+            MaximumUs = (std::max)(MaximumUs, lag);
+            if (sample.Outcome == Wake::Expired)
+            {
+                SkippedUs += lag;
+                return;
+            }
+            const auto due = sample.DeadlineUs();
+            const auto wake = sample.Reason == Action::WaitForEnd ? sample.EndWakeUs : sample.NoticeWakeUs;
+            RelockUs += sample.ReturnUs - (std::max)(due, wake);
+            if (wake <= due) { return; }
+            if (!sample.ObservedAtWake)
+            {
+                NoPostUs += wake - due;
+                return;
+            }
+            const auto split = (std::max)(due, sample.First.NotifyUs);
+            BeforeNotifyUs += split - due;
+            AfterNotifyUs += wake - split;
+        }
+
+        std::wstring Json(uint64_t requests) const
+        {
+            const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+            return L"{\"requests\":" + n(requests) + L",\"late_returns\":" + n(Late) +
+                L",\"total_lag_us\":" + n(TotalUs) + L",\"max_lag_us\":" + n(MaximumUs) +
+                L",\"skipped_lag_us\":" + n(SkippedUs) + L",\"no_post_lag_us\":" + n(NoPostUs) +
+                L",\"before_notify_lag_us\":" + n(BeforeNotifyUs) +
+                L",\"after_notify_lag_us\":" + n(AfterNotifyUs) + L",\"relock_lag_us\":" + n(RelockUs) + L"}";
+        }
+    };
+
     struct WaitStats
     {
         uint64_t ForDue = 0, ForNotice = 0, ForEnd = 0;
         uint64_t Timeouts = 0, Notices = 0, WriterInterrupts = 0, FillWakes = 0, Stops = 0, Expired = 0;
         KmonLatencyHistogram BlockedUs, ReturnLagUs, EndWaitUs, EndRelockUs;
+        WaitLag DueLag, NoticeLag, EndLag;
 
         void Add(const WaitSample& sample)
         {
-            if (sample.Reason == Action::WaitForDue) { ++ForDue; }
-            else if (sample.Reason == Action::WaitForNotice) { ++ForNotice; }
-            else { ++ForEnd; }
+            if (sample.Reason == Action::WaitForDue) { ++ForDue; DueLag.Add(sample); }
+            else if (sample.Reason == Action::WaitForNotice) { ++ForNotice; NoticeLag.Add(sample); }
+            else { ++ForEnd; EndLag.Add(sample); }
             switch (sample.Outcome)
             {
             case Wake::Timeout: ++Timeouts; break;
@@ -181,6 +226,12 @@ public:
                 EndRelockUs.Add(sample.ReturnUs - sample.EndWakeUs);
             }
             ReturnLagUs.Add(sample.LagUs());
+        }
+
+        std::wstring LagJson() const
+        {
+            return L"{\"schema\":\"kn.analysis_wait_lag.v1\",\"clock_domain\":\"collector_steady_us\",\"notice\":" +
+                NoticeLag.Json(ForNotice) + L",\"due\":" + DueLag.Json(ForDue) + L",\"end\":" + EndLag.Json(ForEnd) + L"}";
         }
 
         std::wstring Json() const
@@ -374,9 +425,10 @@ public:
         }
     }
 
-    std::wstring Json() const
+    std::wstring Json(std::wstring* waitLag = nullptr) const
     {
         const auto s = Read();
+        if (waitLag) { *waitLag = s.Blocking.LagJson(); }
         const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
         const auto h = [&](const KmonLatencyHistogram& x)
         {

@@ -824,6 +824,8 @@ P06·P07의 이미지 로드 보관 경로는 원본 JSONL에서 선택한 행, 
 
 [알림 대기와 상태 잠금 복귀](ARCHITECTURE.md#notice-publication-and-return)를 구분한다. 대기에 들어가기 전에 받을 알림을 정하고, 등록 직후 도착한 첫 유효 알림을 보존한다. 상태 잠금을 다시 얻은 뒤에는 그동안 들어온 다른 알림도 함께 확인한다. [혼합 부하 대조](VALIDATION.md#notice-publication-and-return-on-2026-12-17)에서는 게시 시각, 통지 직전, 대기 함수 반환, 상태 잠금 복귀를 기록한다. 기한이 지나 대기에서 나온 뒤 통지를 받았다면 앞선 대기를 해당 통지에 귀속하지 않는다. 추가 실행 횟수와 원래 기한은 유지한다.
 
+[기한을 넘긴 대기 시간](ARCHITECTURE.md#time-past-an-analysis-deadline)은 진입 시 이미 기한이 지난 경우, 알림을 보지 못한 대기, 확인한 첫 알림의 통지 전과 후, 상태 잠금 재획득으로 나눈다. 각 구간에서 기한 뒤의 시간만 합산한다. [페이지 작성자와 겹친 시간](BENCHMARK_CORPUS.md#match-late-analysis-waits-to-writer-delays)은 실제 작성자 대기 구간과 교차하는 부분만 집계한다. [실측 결과](VALIDATION.md#late-analysis-waits-and-writer-delays-on-2026-12-19)에서 상태 조회가 그 구간 안에서 시작하고 끝났을 때만 해당 시점의 스레드 상태를 기록한다. 상태 조회가 없거나 실패한 구간은 미확인으로 남긴다.
+
 [추가 실행의 마지막 이벤트 기록](ARCHITECTURE.md#dispatch-observations-around-the-last-record)은 인출부터 기록 시작, 기록 호출, 반환부터 인출 처리 종료까지 나눠 확인한다. 혼합 부하의 기록 작업자 대기 시험에서는 분석 스레드의 문맥 전환 횟수를 CPU 시간 조회 전후로 읽는다. 조회 실패와 변화량 0, 과거 기록의 측정값 부재를 구분한다. [문맥 전환 관측](VALIDATION.md#dispatch-around-the-last-record-on-2026-12-17)으로 개별 단계에서 스레드가 실행되지 못한 시간을 확정할 수 없다. 인출 종료 뒤의 이미지 작업 시간과 이미지 작업 선택 뒤의 큐 유입 건수도 별도로 집계한다.
 
 [감시 목록 조회](ARCHITECTURE.md#watch-lists-during-recording)는 이벤트 종류만으로 저장 여부가 확정되면 생략한다. 링 용량은 계속 상태 잠금 아래에서 읽는다. 활성 감시의 쓰기 기록과 감시 ID 부여는 별도로 처리한다. 측정 시 감시 목록을 읽지 않은 경우와 읽는 데 0µs가 걸린 경우를 구분한다.

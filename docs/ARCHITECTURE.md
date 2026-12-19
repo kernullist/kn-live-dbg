@@ -8041,6 +8041,37 @@ outcome yet. A live snapshot can therefore differ from the final one.
   the entry sample is the return. Histograms report bucket upper bounds
   and the observed maximum.
 
+#### Time past an analysis deadline
+
+The private `coverage.pipeline` event carries `analysis_wait_lag_json`
+(`kn.analysis_wait_lag.v1`) alongside `analysis_idle_json`. Both use the
+same snapshot. For each of `notice`, `due` and `end`, the collector reports
+`requests`, `late_returns`, `total_lag_us` and `max_lag_us` as unsigned
+decimal strings. Each request contributes
+`max(0, return_us - deadline_us)` in the collector's steady clock.
+A return exactly on the deadline contributes zero.
+
+| Component | Portion strictly past the deadline |
+| --- | --- |
+| `skipped_lag_us` | Entry was already at or beyond the deadline. The request returned without blocking. |
+| `no_post_lag_us` | Through the wake reading when the predicate saw no post, including stop-only waits. |
+| `before_notify_lag_us` | Up to the first notification seen by the predicate at wake. |
+| `after_notify_lag_us` | From that notification to the wake reading. A notification before the deadline starts contributing at the deadline. |
+| `relock_lag_us` | From the later of wake and deadline through return with the state lock held. |
+
+The five components sum to the total. A post first observed after the
+state lock is reacquired cannot split the earlier wait. The collector
+uses existing clock readings and keeps fixed-size counters. It never
+needs scheduler sampling to compute them.
+
+[Pressure replay](BENCHMARK_CORPUS.md#match-late-analysis-waits-to-writer-delays) also measures
+the intersection with each actual writer wait. A skipped request has no
+such interval. Several pages can spend time queued behind one wait,
+so summing page residence would count the same delay repeatedly.
+A state query inside an intersection describes one observation. The
+elapsed interval alone cannot identify what ran or why the lock became
+available when it did.
+
 #### Notice publication and return
 
 The single consumer registers eligible sources under the state lock

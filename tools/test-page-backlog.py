@@ -54,6 +54,93 @@ class ConsumerProgress(unittest.TestCase):
         waits = [(3, 15, dict(resumed_us="27")), (4, 500, dict(resumed_us="37000"))]
         return M["interval_progress"](data, waits, 10)
 
+    def lag_trial(self):
+        hand = dict(wake_us="18020", observed_at_wake=True, first_post=dict(notify_us="6020"))
+        call = dict(reason="notice", entry_us="20", deadline_us="100", return_us="19000",
+                    wake="notice", notice_handoff=hand)
+        trial = dict(wait_handoff_schema="kn.wait_handoff.v1", idle_windows=[dict(wait_requests=[call])],
+                     idle_report=dict(blocking_waits=dict(return_lag_us=dict(samples="1", max_us="18900"))))
+        return trial, call, dict(notice_late=0, due_late=0, end_late=0)
+
+    def test_late_writer_splits_and_state_boundaries(self):
+        trial, _, pressure = self.lag_trial()
+        trial["consumer_state_profile"] = {}
+        probe = self.progress([(i, i + 1, 10) for i in (10, 6010, 12010, 18010)],
+                              [(20, 21, 5), (6020, 6021, 1), (12020, 12021, None), (18020, 18021, 5)])
+        pressure["notice_late"] = 16500
+        result = M["wait_lag"](trial, [(4, 2000, dict(resumed_us="18500"))], pressure, probe)
+        self.assertEqual(result["by_reason"]["notice"], dict(
+            requests=1, late_returns=1, total_lag_us=18900, max_lag_us=18900, skipped_lag_us=0,
+            no_post_lag_us=0, before_notify_lag_us=5920, after_notify_lag_us=12000, relock_lag_us=980))
+        rows = result["late_writer_intervals"]
+        self.assertEqual([(r["lag_part"], r["after_deadline_us"], r["wait_offset_us"], r["duration_us"])
+                          for r in rows], [("before_notify_lag_us", 1900, 0, 4020),
+                                           ("after_notify_lag_us", 5920, 4020, 12000),
+                                           ("relock_lag_us", 17920, 16020, 480)])
+        states = rows[1]["state_observations"]
+        self.assertEqual(states["state_boundary_queries"], [2, 4])
+        self.assertEqual(states["state_counts"]["failed"], 1)
+        self.assertEqual(states["state_counts"]["ready"], 0)
+        totals = M["wait_lag_summary"]([dict(slot=2, analysis_wait_lag=result)])
+        self.assertEqual(totals["late_writer_overlap"]["after_notify_lag_us"], dict(
+            intervals=1, overlap_us=12000, intervals_with_profile=1, intervals_with_state=0))
+
+    def test_post_first_seen_during_relock_and_early_wake(self):
+        trial, call, pressure = self.lag_trial()
+        call["notice_handoff"].update(observed_at_wake=False, first_post=dict(notify_us="18030"))
+        row = M["wait_lag"](trial, [], pressure, None)["by_reason"]["notice"]
+        self.assertEqual((row["no_post_lag_us"], row["after_notify_lag_us"], row["relock_lag_us"]), (17920, 0, 980))
+        call["reason"] = "due"
+        call["notice_handoff"].update(wake_us="90", observed_at_wake=True, first_post=dict(notify_us="70"))
+        row = M["wait_lag"](trial, [], pressure, None)["by_reason"]["due"]
+        self.assertEqual((row["before_notify_lag_us"], row["after_notify_lag_us"], row["relock_lag_us"]),
+                         (0, 0, 18900))
+
+    def test_stop_and_expired_entry_do_not_imply_notification(self):
+        trial, call, pressure = self.lag_trial()
+        del call["notice_handoff"]
+        call.update(reason="end", end_wake_us="19000")
+        pressure["end_late"] = 18900
+        waits = [(8, 0, dict(resumed_us="20000"))]
+        row, = M["wait_lag"](trial, waits, pressure, None)["late_writer_intervals"]
+        self.assertEqual((row["lag_part"], row["duration_us"]), ("no_post_lag_us", 18900))
+        self.assertNotIn("state_observations", row)
+        del call["end_wake_us"]
+        call.update(wake="expired", entry_us="19000")
+        pressure["end_late"] = 0
+        result = M["wait_lag"](trial, waits, pressure, None)
+        self.assertEqual(result["by_reason"]["end"]["skipped_lag_us"], 18900)
+        self.assertFalse(result["late_writer_intervals"])
+        call.update(entry_us="100", return_us="100")
+        trial["idle_report"]["blocking_waits"]["return_lag_us"]["max_us"] = "0"
+        self.assertEqual(M["wait_lag"](trial, waits, pressure, None)["by_reason"]["end"]["late_returns"], 0)
+
+    def test_wait_lag_summary_excludes_missing_clocks_and_uses_peak(self):
+        trial, _, pressure = self.lag_trial()
+        run = M["wait_lag"](trial, [], pressure, None)
+        del trial["wait_handoff_schema"]
+        self.assertIsNone(M["wait_lag"](trial, [], pressure, None))
+        missing = dict(slot=4, analysis_wait_lag=None)
+        self.assertIsNone(M["wait_lag_summary"]([missing]))
+        total = M["wait_lag_summary"]([missing, dict(slot=5, analysis_wait_lag=run), dict(slot=8, analysis_wait_lag=run)])
+        self.assertEqual((total["measured_runs"], total["unmeasured_slots"]), (2, [4]))
+        row = total["by_reason"]["notice"]
+        self.assertEqual((row["requests"], row["max_lag_us"], row["total_lag_us"]), (2, 18900, 37800))
+
+    def test_wait_lag_rejects_clock_and_accounting_disagreements(self):
+        for case in ("gate", "notify", "samples", "max_us", "writer"):
+            trial, call, pressure = self.lag_trial()
+            if case == "gate":
+                del call["notice_handoff"]["wake_us"]
+            elif case == "notify":
+                call["notice_handoff"]["first_post"]["notify_us"] = "18021"
+            elif case == "writer":
+                pressure["notice_late"] = 1
+            else:
+                trial["idle_report"]["blocking_waits"]["return_lag_us"][case] = "0"
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                M["wait_lag"](trial, [], pressure, None)
+
     def test_overrun_does_not_inherit_wake_or_boundary_observations(self):
         probe = self.progress([(i, i + 1, 10) for i in (10, 6010, 12010, 18010)],
                               [(20, 21, 5), (6020, 6021, 1), (12020, 12021, None), (18020, 18021, 5)])
@@ -1614,6 +1701,13 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(pair["candidate_minus_baseline"], {k: parts[1][k] - v for k, v in parts[0].items()})
             for side, arm in result["page_backlog_arms"].items():
                 slots = [r for r in result["page_backlog_slots"] if r["side"] == side]
+                measured = [s["analysis_wait_lag"] for s in slots if s["analysis_wait_lag"] is not None]
+                lag = arm["analysis_wait_lag"]
+                self.assertEqual(lag is not None, bool(measured))
+                if measured:
+                    self.assertEqual(lag["measured_runs"], len(measured))
+                    self.assertEqual(sum(r["overlap_us"] for r in lag["late_writer_overlap"].values()),
+                                     sum(w["duration_us"] for r in measured for w in r["late_writer_intervals"]))
                 clocks = [r["shutdown_origin"]["refill_timing"] for r in slots if r["shutdown_origin"]["refill_timing"]]
                 self.assertEqual(arm["late_queue"]["peak_waiting_pages"], 0)
                 self.assertFalse(any(arm["late_queue"]["late_queue_totals"].values()))
@@ -1665,6 +1759,16 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(item["selected_page"]["writer_page"], 1024)
                 timing = item["image_timing"]
                 trial = json.loads(C["raw_path"](root, item["slot"]).read_bytes())["runs"][1]
+                lag = item["analysis_wait_lag"]
+                self.assertEqual(lag is not None, "wait_handoff_schema" in trial)
+                if lag:
+                    for reason, row in lag["by_reason"].items():
+                        calls = [r for w in trial["idle_windows"] for r in w["wait_requests"] if r["reason"] == reason]
+                        late = [max(0, int(r["return_us"]) - int(r["deadline_us"])) for r in calls]
+                        self.assertEqual((row["requests"], row["late_returns"], row["total_lag_us"], row["max_lag_us"]),
+                                         (len(calls), sum(x > 0 for x in late), sum(late), max(late, default=0)))
+                        self.assertEqual(sum(w["duration_us"] for w in lag["late_writer_intervals"]
+                                             if w["reason"] == reason), item["writer_pressure_parts_us"][reason + "_late"])
                 origin = item["shutdown_origin"]
                 self.assertEqual(origin["refill_timing"] is not None, "diagnostic_admissions" in trial)
                 self.assertIsNone(origin["shutdown_excess"])
@@ -1906,6 +2010,28 @@ class Campaign(unittest.TestCase):
                                  dict(attempt, plan_sha256=pin, receipt_sha256=hashlib.sha256(raw).hexdigest()))
                 self.assertTrue(changed_slot)
                 return changed_slot, C["snapshot"](other, plan, pin)
+
+            # A missing handoff trace in an ordinary pressure run is
+            # unmeasured. It must not dilute the other run in that arm.
+            def remove_handoffs(trial):
+                if not trial.pop("wait_handoff_schema", None):
+                    return False
+                for window in trial["idle_windows"]:
+                    for call in window["wait_requests"]:
+                        call.pop("notice_handoff", None)
+                return True
+
+            if not states and all(result["page_backlog_slots"][i]["analysis_wait_lag"] for i in (0, 3)):
+                with tempfile.TemporaryDirectory(prefix="kn-backlog-") as second:
+                    other = Path(second)
+                    changed_slot, other_pin = copy_with_change(other, remove_handoffs)
+                    self.assertEqual(changed_slot, 1)
+                    mixed = self.call(other, pin, other_pin, code=0 if expect_complete else 2)
+                    self.assertEqual(mixed["verdict"], result["verdict"])
+                    self.assertIsNone(mixed["page_backlog_slots"][0]["analysis_wait_lag"])
+                    arm = mixed["page_backlog_arms"]["baseline"]["analysis_wait_lag"]
+                    self.assertEqual((arm["measured_runs"], arm["unmeasured_slots"]), (1, [1]))
+                    self.assertEqual(arm["by_reason"], result["page_backlog_slots"][3]["analysis_wait_lag"]["by_reason"])
 
             # Only ordinary pressure controls allow legacy recordings without
             # admission clocks. Keep those observed but outside timed totals.
