@@ -154,6 +154,14 @@ def check_status(oracle, run, counts, page_limit=384, requests=1):
     return counters
 
 
+def request_sizes(count):
+    if count == 2:
+        return (960, 64)
+    if count in (1, 4):
+        return (1024 // count,) * count
+    raise ValueError("unknown capture workload")
+
+
 def check_pages(oracle, run, pages, page_limit=384, requests=1):
     live = run["name"] in ("pages", "mixed")
     summary = run["status"]["page_publication_json"]
@@ -161,6 +169,7 @@ def check_pages(oracle, run, pages, page_limit=384, requests=1):
     first = unsigned(pages[0]["id"].split(":")[0])
     oracle.check(first > 0, "positive capture identity")
     offsets = {i: 0 for i in range(1, requests + 1)}
+    sizes = request_sizes(requests)
     previous = last_queue = 0
     for i, (page, file) in enumerate(zip(pages, run["reopened"])):
         source = i
@@ -169,8 +178,8 @@ def check_pages(oracle, run, pages, page_limit=384, requests=1):
             # Bind the payload to the submitted range, independently of
             # which request the worker actually served at this ordinal.
             request = unsigned(page["id"].split(":")[0])
-            oracle.check(request in offsets and offsets[request] < 256, "known request and page range")
-            source = (request - 1) * 256 + offsets[request]
+            oracle.check(request in offsets and offsets[request] < sizes[request - 1], "known request and page range")
+            source = sum(sizes[:request - 1]) + offsets[request]
             expected = f"{request}:{offsets[request] * 4096}"
             offsets[request] += 1
         raw = source.to_bytes(2, "little")
@@ -274,7 +283,7 @@ def analyze(record, *, mixed_page_limit=384, mixed_requests=1):
     oracle = CHECK["Oracle"]()
     if mixed_page_limit not in (192, 384):
         raise ValueError("unknown page throttle")
-    if mixed_requests not in (1, 4) or (mixed_requests == 4 and mixed_page_limit != 384):
+    if mixed_requests not in (1, 2, 4) or (mixed_requests != 1 and mixed_page_limit != 384):
         raise ValueError("unknown request population")
     oracle.check(record["schema"] == "kn.publication_load_test.v1" and record["passed"] is True and
                  record["driver_loaded"] is False and record["clock_domain"] == "collector_steady_us" and
@@ -284,7 +293,7 @@ def analyze(record, *, mixed_page_limit=384, mixed_requests=1):
         name, status, jobs = run["name"], run["status"], run["jobs"]
         page_limit = mixed_page_limit if name == "mixed" else 384
         requests = mixed_requests if name == "mixed" else 1
-        if ("capture_request_profile" in run) != (requests == 4):
+        if ("capture_request_profile" in run) != (requests > 1):
             raise ValueError("request profile must match the mixed population")
         if page_limit == 192:
             oracle.check(run.get("capture_queue_limit") == "192", "missing page depth marker")

@@ -154,6 +154,8 @@ def read_series(root, plan, attempts, seen):
     if "capture_request_count" in evaluated:
         result["capture_request_count"] = evaluated["capture_request_count"]
         result["request_coverage"] = {side: arm["request_coverage"] for side, arm in evaluated["pressure_arms"].items()}
+    if "short_after_pages" in evaluated:
+        result["short_after_pages"] = evaluated["short_after_pages"]
     return result
 
 

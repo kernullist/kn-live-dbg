@@ -11,8 +11,9 @@ import sys
 SCRIPT = Path(__file__).with_name("analyze-analysis-load.py")
 M = runpy.run_path(str(SCRIPT))
 Oracle = M["SCHED"]["Oracle"]
+ARRIVALS = {"pressure-short-ready": 0, "pressure-short-late": 384}
 EARLY_MODES = ("pressure-early", "pressure-early-state", "pressure-held-state", "pressure-pages-192",
-               "pressure-requests-4")
+               "pressure-requests-4", *ARRIVALS)
 PRESSURE_MODES = ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state", *EARLY_MODES)
 
 
@@ -1546,7 +1547,7 @@ def native_admissions(oracle, data, report):
                                  for j in range(prior, end)), "FIFO depth of each locked admission")
                 prior = end
             timing = origin["refill_timing"]
-            expected = 2072 if data["mode"] == "pressure-requests-4" else 2069
+            expected = 2070 if data["mode"] in ARRIVALS else 2072 if data["mode"] == "pressure-requests-4" else 2069
             oracle.check(prior == len(depth) == len(inserted) == timing["insertions"] == expected,
                          "one insertion for every removal")
             scheduled = [w for w in waits if w["deadline_ms"] is not None]
@@ -1613,7 +1614,8 @@ def page_depth_controls(oracle):
 
 def request_controls(oracle, data, report):
     t = data["runs"][1]
-    multiple = data["mode"] == "pressure-requests-4"
+    arrival = data["mode"] in ARRIVALS
+    multiple = arrival or data["mode"] == "pressure-requests-4"
     oracle.check(("request_fairness" in report) == multiple, "only the split recording supplies request bounds")
     if not multiple:
         t["capture_request_profile"] = None
@@ -1629,11 +1631,46 @@ def request_controls(oracle, data, report):
     rows = profile["requests"]
     result = report["request_fairness"]
     pages = [p for p in t["jobs"] if p["schema"] == "kn.page_io.v1"]
+    oracle.check(("short_arrival" in result) == arrival, "arrival comparison only")
+    if arrival:
+        after = ARRIVALS[data["mode"]]
+        gate = profile["short_submission"]
+        wanted = result["short_arrival"]
+        oracle.check(int(gate["read_pages"]) == int(gate["queued_pages"]) == wanted["read_pages"] ==
+                     wanted["queued_pages"] == after and int(gate["throttle_waits"]) == wanted["throttle_waits"]
+                     and bool(wanted["throttle_waits"]) == bool(after), "actual fill and worker wait")
+        first = next(i for i, p in enumerate(pages) if p["id"] == "2:0")
+        following = next(i for i, p in enumerate(pages) if p["id"] == f"1:{after * 4096}")
+        tick = int(pages[following]["read_start_us"])
+        prior = tick - int(pages[383]["read_end_us"]) if after else None
+        oracle.check(wanted["long_revisit_us"] == prior and wanted["short_first_page"] == first + 1 and
+                     wanted["long_next_page"] == following + 1 and wanted["long_pages_before_short"] == first - after
+                     and wanted["short_pages_before_long"] == following - after and
+                     wanted["long_next_read_us"] == dict(lower=tick - int(rows[1]["end_us"]),
+                                                         upper=tick - int(rows[1]["begin_us"])),
+                     "adjacent long reads and intervening pages at the short request boundary")
+        short, = [a for a in t["consumer_activities"] if a["task"] == "short_request"]
+        other = "pressure-short-ready" if after else "pressure-short-late"
+        mutations(oracle, lambda: M["analyze"](data), [
+            (data, "mode", other), (profile, "schema", "kn.capture_requests.v1"),
+            (profile, "short_submission", None), (gate, "read_pages", str(after + 1)),
+            (gate, "queued_pages", str(after + 1)), (gate, "throttle_waits", "0" if after else "1"),
+            (gate, "throttle_waits", str(int(t["status"]["capture_backpressure_waits"]) + 1)),
+            (short, "task", "poll"), (rows[0], "pages", "64"), (rows[1], "pages", "960"),
+            (rows[1], "end_us", str(int(short["end_us"]) + 1))])
+        # Matching both counters to the opposite arm still conflicts with
+        # the real consumer action and the first 384 page identities.
+        saved = profile["short_submission"]
+        profile["short_submission"] = dict(read_pages=str(384 - after), queued_pages=str(384 - after),
+                                            throttle_waits="0" if after else "1")
+        mutations(oracle, lambda: M["analyze"](data), [(data, "mode", other)])
+        profile["short_submission"] = saved
     for i, (row, summary) in enumerate(zip(rows, result["requests"], strict=True), 1):
         indices = [j for j, p in enumerate(pages) if p["id"].startswith(f"{i}:")]
         gap, a, b = max(((int(pages[b]["read_start_us"]) - int(pages[a]["read_end_us"]), a, b)
                          for a, b in zip(indices, indices[1:])), key=lambda g: g[0])
-        oracle.check(len(indices) == 256 and summary["revisit_gaps"] == 255 and
+        size = (960 if i == 1 else 64) if arrival else 256
+        oracle.check(len(indices) == size and summary["revisit_gaps"] == size - 1 and
                      (summary["longest_gap_us"], summary["gap_after_page"], summary["gap_before_page"]) ==
                      (gap, a + 1, b + 1) and summary["max_intervening_pages"] ==
                      max(b - a for a, b in zip(indices, indices[1:])) - 1, "request revisit interval and ordinal")
@@ -1646,10 +1683,10 @@ def request_controls(oracle, data, report):
     swapped = deepcopy(rows)
     swapped[0]["result_sequence"], swapped[1]["result_sequence"] = rows[1]["result_sequence"], rows[0]["result_sequence"]
     mutations(oracle, lambda: M["analyze"](data), [
-        (data, "mode", "pressure-early"), (profile, "schema", "kn.capture_requests.v2"),
+        (data, "mode", "pressure-early"), (profile, "schema", "kn.capture_requests.v3"),
         (profile, "requests", rows[:-1]), (profile, "requests", swapped), (rows[0], "pages", "0256"),
         (rows[1], "id", "1"), (rows[1], "begin_us", str(int(rows[0]["end_us"]) - 1)),
-        (rows[3], "end_us", str(2 ** 64 - 1)), (rows[0], "result_sequence", rows[1]["result_sequence"]),
+        (rows[-1], "end_us", str(2 ** 64 - 1)), (rows[0], "result_sequence", rows[1]["result_sequence"]),
         (rows[0], "result_sequence", "0"), (t["status"], "capture_requests_queued", "3"),
         (t["status"], "capture_requests_traversed", "3"), (pages[0], "id", "5:0"),
         (t["reopened"][0], "sha256", t["reopened"][1]["sha256"])])
@@ -1661,7 +1698,7 @@ def native(oracle, path):
     t = data["runs"][1]
     report = M["analyze"](data)
     request_controls(oracle, data, report)
-    events = 2072 if data["mode"] == "pressure-requests-4" else 2069
+    events = 2070 if data["mode"] in ARRIVALS else 2072 if data["mode"] == "pressure-requests-4" else 2069
     cli = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--input", str(path)],
                          capture_output=True, check=True, timeout=120)
     oracle.check(json.loads(cli.stdout) == dict(report, receipt_sha256=hashlib.sha256(raw).hexdigest()) and

@@ -2555,6 +2555,15 @@ To count time behind earlier work once across overlapping overdue
 pages, use [`late_queue`](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages).
 The original `page_cost` breakdown counts that time per affected page.
 
+On current main, `--self-test idle-load pressure-short-ready`
+submits 960 pages and then 64 pages before starting the worker.
+`pressure-short-late` waits until 384 long pages fill the queue
+before submitting the short range. Use
+[`--short-arrival`](BENCHMARK_CORPUS.md#compare-short-request-arrival)
+to register both modes on one build. The
+[results](VALIDATION.md#short-request-arrival-on-2026-12-20)
+show when each request next received service.
+
 On current main, `--self-test idle-load pressure-requests-4` queues
 four 256-page ranges before the mixed trial's worker starts. Use
 [`--capture-requests`](BENCHMARK_CORPUS.md#compare-capture-requests)

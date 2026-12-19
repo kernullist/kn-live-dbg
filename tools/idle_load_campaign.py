@@ -26,6 +26,8 @@ TIMEOUT = 300
 VERSIONS = {v: f"kn.idle_load_plan.v{v - 3}" for v in range(4, 12)}
 ANALYSIS_VERSIONS = {f"kn.idle_load_analysis.v{v}": v for v in VERSIONS}
 OUTCOMES = ("recorded", "binary_mismatch", "unavailable", "timed_out", "failed", "invalid_size")
+ARRIVAL_PLAN = "kn.paired_idle_plan.v12"
+REFUSALS = {"long_request_refused", "short_request_refused"}
 
 
 def pin(value):
@@ -105,8 +107,10 @@ def outcome_path(directory, slot):
 
 
 def capture(path, exe, expected, *, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
-            hold_early=False, shallow=False, multiple=False):
-    check(sum((midpoint, cycles, states, early, sampled_early, hold_early, shallow, multiple)) <= 1,
+            hold_early=False, shallow=False, multiple=False, short_after=None):
+    check(short_after is None or (type(short_after) is int and short_after in (0, 384)), "unknown arrival boundary")
+    check(sum((midpoint, cycles, states, early, sampled_early, hold_early, shallow, multiple,
+               short_after is not None)) <= 1,
           "select one pressure variant")
     # The caller supplies a trusted, private executable. Never take a path
     # or command line from a receipt or a saved plan.
@@ -115,7 +119,8 @@ def capture(path, exe, expected, *, midpoint=False, cycles=False, states=False, 
         if binary(exe) != expected:
             return "binary_mismatch", None
         with path.open("xb") as target:
-            mode = ("pressure-requests-4" if multiple else "pressure-pages-192" if shallow else
+            mode = ("pressure-short-ready" if short_after == 0 else "pressure-short-late" if short_after == 384 else
+                    "pressure-requests-4" if multiple else "pressure-pages-192" if shallow else
                     "pressure-held-state" if hold_early else
                     "pressure-early-state" if sampled_early else
                     "pressure-early" if early else
@@ -123,10 +128,16 @@ def capture(path, exe, expected, *, midpoint=False, cycles=False, states=False, 
                     "pressure-cycles" if cycles else "pressure")
             command = [*COMMAND[:-1], mode]
             result = subprocess.run([str(exe), *command], stdin=subprocess.DEVNULL, stdout=target,
-                                    stderr=subprocess.DEVNULL, timeout=TIMEOUT, check=False)
+                                    stderr=subprocess.PIPE if short_after is not None else subprocess.DEVNULL,
+                                    timeout=TIMEOUT, check=False)
         if binary(exe) != expected:
             return "binary_mismatch", None
         if result.returncode:
+            if short_after is not None and result.returncode == 1:
+                for reason in REFUSALS:
+                    marker = b"[publication.load] FAIL " + reason.replace("_", "-").encode("ascii")
+                    if result.stderr in (marker + b"\n", marker + b"\r\n"):
+                        return reason, None
             return "failed", None
         if not 0 < path.stat().st_size <= MAX_BYTES:
             return "invalid_size", None
@@ -152,10 +163,12 @@ def acquire(directory, plan, digest, exe):
     return recorded
 
 
-def validate_outcome(row, slot, digest):
+def validate_outcome(row, slot, digest, schema=None):
     fields(row, "schema plan_sha256 slot outcome receipt_sha256", "pressure attempt")
+    allowed = row["outcome"] in OUTCOMES or (schema == ARRIVAL_PLAN and isinstance(row["outcome"], str)
+                                           and row["outcome"] in REFUSALS)
     check(row["schema"] == "kn.idle_load_attempt.v1" and row["plan_sha256"] == digest and
-          uint(row["slot"]) == slot and row["outcome"] in OUTCOMES, "wrong attempt or plan")
+          uint(row["slot"]) == slot and allowed, "wrong attempt or plan")
     if row["outcome"] == "recorded":
         pin(row["receipt_sha256"])
     else:
@@ -170,7 +183,7 @@ def snapshot(directory, plan, digest):
         except FileNotFoundError:
             row = None
         else:
-            validate_outcome(row, slot, digest)
+            validate_outcome(row, slot, digest, plan.get("schema"))
         rows.append(row)
     return publish(directory / SNAPSHOT, dict(schema="kn.idle_load_snapshot.v1", plan_sha256=digest,
                                               idle_load_attempts=rows))
@@ -184,7 +197,7 @@ def read_snapshot(directory, plan, digest, expected):
           type(rows) is list and len(rows) == plan["attempts"], "wrong plan or roster")
     for slot, row in enumerate(rows, 1):
         if row is not None:
-            validate_outcome(row, slot, digest)
+            validate_outcome(row, slot, digest, plan.get("schema"))
     return rows
 
 

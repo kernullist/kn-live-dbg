@@ -3035,11 +3035,16 @@ class Campaign(unittest.TestCase):
             held = plan["schema"] == "kn.paired_idle_plan.v8"
             observer_cost = plan["schema"] == "kn.paired_idle_plan.v9"
             page_depth = plan["schema"] == "kn.paired_idle_plan.v10"
-            multiple = plan["schema"] == "kn.paired_idle_plan.v11"
+            arrival = plan["schema"] == "kn.paired_idle_plan.v12"
+            multiple = arrival or plan["schema"] == "kn.paired_idle_plan.v11"
             fixed_early = held or observer_cost or page_depth or multiple
             self.assertEqual("capture_request_count" in result, multiple)
+            self.assertEqual("short_after_pages" in result, arrival)
+            if arrival:
+                self.assertEqual(result["short_after_pages"], dict(baseline=0, candidate=384))
             if multiple:
-                self.assertEqual(result["capture_request_count"], dict(baseline=1, candidate=4))
+                self.assertEqual(result["capture_request_count"],
+                                 dict(baseline=2, candidate=2) if arrival else dict(baseline=1, candidate=4))
             self.assertEqual("capture_queue_limit" in result, page_depth)
             if page_depth:
                 self.assertEqual(result["capture_queue_limit"], dict(baseline=384, candidate=192))
@@ -3141,9 +3146,11 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(arm["shutdown_origin"]["timed_runs"], len(clocks))
                 self.assertEqual(arm["shutdown_origin"]["refill_totals"] is None, not clocks)
                 if clocks:
-                    events = 2072 if multiple and side == "candidate" else 2069
+                    events = 2070 if arrival else 2072 if multiple and side == "candidate" else 2069
                     self.assertEqual(arm["shutdown_origin"]["refill_totals"]["insertions"], len(clocks) * events)
-                if multiple:
+                if arrival:
+                    self.assertEqual(arm["request_coverage"], dict(planned=4, completed=4, unobserved=0, refused=0))
+                elif multiple:
                     total = 8 if side == "candidate" else 2
                     self.assertEqual(arm["request_coverage"], dict(planned=total, completed=total, unobserved=0))
             costs = result["page_cost_comparison"]
@@ -3301,9 +3308,13 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(parts["matched_pages"], len({r["writer_page"] for r in windows
                                                              if r["writer_page"] is not None}))
                 q = trial["shutdown_queue"]
-                events = 2072 if multiple and item["side"] == "candidate" else 2069
+                events = 2070 if arrival else 2072 if multiple and item["side"] == "candidate" else 2069
                 remaining = list(range(int(q["writer_joined"]["pops"]), events))
                 self.assertEqual("request_fairness" in item, multiple)
+                if arrival:
+                    gate = item["request_fairness"]["short_arrival"]
+                    self.assertEqual(gate["read_pages"], 0 if item["side"] == "baseline" else 384)
+                    self.assertEqual(gate["long_revisit_us"] is None, item["side"] == "baseline")
                 if multiple:
                     pages = [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
                     self.assertEqual(item["request_fairness"]["page_order"], [int(p["id"].split(":")[0]) for p in pages])

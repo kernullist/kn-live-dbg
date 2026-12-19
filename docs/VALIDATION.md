@@ -14558,6 +14558,67 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Short request arrival on 2026-12-20
+
+**In every late run the short request took the first page after
+the queue filled. The long request took the next one.** In page
+order these were 385 and 386. Before launch the long request
+went first and the short one went second.
+
+We ran [two registered series](BENCHMARK_CORPUS.md#compare-short-request-arrival)
+of 16 pairs each in ABBA order with one x64 Release executable.
+Each mixed run submitted 960 long pages and 64 short pages. Both
+arms used a page threshold of 384 and served diagnostics immediately
+at 128 events with consumer sampling off. Across 64 runs we
+accounted for all 128 requests, 65,536 reopened pages and 132,480
+diagnostic removals. No request was refused or unobserved. The
+driver stayed unloaded.
+
+### Time from short submission
+
+Times are in ms. For the three delays we ranked the lower and
+upper bounds separately and took rank 8 of 16. Each clock starts
+[inside the short submission](ARCHITECTURE.md#a-short-request-during-a-long-capture).
+The last column gives the largest gap from the end of the long
+request's 384th read to the start of its 385th read when the short
+request arrived between them. In the ready arm no read preceded
+submission.
+
+| Series | Arm | Short first read | Long next read | Short last file close | Longest gap at admission |
+| --- | --- | ---: | ---: | ---: | ---: |
+| First | Ready | 4.427–4.428 | 4.408–4.409 | 330.183–330.184 | N/A |
+| First | Late | 170.590–170.594 | 170.645–170.649 | 745.095–745.102 | 356.852 |
+| Repeat | Ready | 1.548–1.549 | 1.529–1.530 | 322.004–322.005 | N/A |
+| Repeat | Late | 180.785–180.798 | 183.500–183.512 | 886.236–886.243 | 243.598 |
+
+In all 32 pairs, both the short request's first read and the
+long request's next read took longer from the late submission.
+The short request's last file closed later relative to submission
+in 15 of 16 pairs in each series. None of these paired intervals
+included zero. The longest individual short submission took 156 µs.
+At the late boundary the worker had completed one or two waits.
+The writer still had to start and make room in the full queue.
+
+### Counts over the six limits
+
+Each metric counts samples over its limit. The last column counts
+runs once even if more than one limit was exceeded.
+
+| Series | Arm | Poll gap >1 s | Image read delay >2 s | Writer wait >250 ms | Cumulative wait >250 ms | Shutdown >256 events | Page read to close >2 s | Runs over any limit |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | Ready | 0 | 0 | 0 | 1 | 3 | 0 | 4/16 |
+| First | Late | 0 | 0 | 0 | 0 | 0 | 0 | 0/16 |
+| Repeat | Ready | 0 | 0 | 0 | 1 | 5 | 0 | 6/16 |
+| Repeat | Late | 0 | 0 | 0 | 1 | 2 | 0 | 3/16 |
+
+Both series exceeded at least one limit. The page deadline starts
+at the page read, so it
+excludes the initial wait for that read. Available space on the
+page volume ranged from 1,304,514,560 to 2,054,742,016 bytes
+across 128 endpoint samples. These two series ran on one host.
+The late request arrived before writer startup. The test leaves
+arrivals during active writing and sustained pressure open.
+
 ## Capture request service on 2026-12-20
 
 **The four requests took turns one page at a time in every

@@ -4034,7 +4034,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool sampledEarly = held || imageMode == L"pressure-early-state";
     const bool shallow = imageMode == L"pressure-pages-192";
     const bool multiple = imageMode == L"pressure-requests-4";
-    const bool early = sampledEarly || shallow || multiple || imageMode == L"pressure-early";
+    const bool late = imageMode == L"pressure-short-late";
+    const bool arrival = late || imageMode == L"pressure-short-ready";
+    const bool early = sampledEarly || shallow || multiple || arrival || imageMode == L"pressure-early";
     const bool midpoint = imageMode == L"pressure-midpoint";
     const bool states = sampledEarly || imageMode == L"pressure-state";
     const bool cycles = states || imageMode == L"pressure-cycles";
@@ -4060,12 +4062,18 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             struct Request
             {
                 uint64_t Id = 0, Begin = 0, End = 0, Result = 0;
-                size_t Written = 0;
+                size_t First = 0, Pages = 0, Written = 0;
             };
             std::array<Request, 4> requests{};
-            const bool split = mixed && multiple;
-            const size_t requestCount = split ? requests.size() : 1;
-            const size_t requestPages = count / requestCount;
+            const bool unequal = mixed && arrival;
+            const bool split = mixed && (multiple || arrival);
+            const size_t requestCount = unequal ? 2 : split ? requests.size() : 1;
+            uint64_t readPages = 0, queuedPages = 0, throttleWaits = 0;
+            for (size_t i = 0; i < requestCount; ++i)
+            {
+                requests[i].First = i ? requests[i - 1].First + requests[i - 1].Pages : 0;
+                requests[i].Pages = unequal ? (i ? 64 : 960) : count / requestCount;
+            }
             const size_t images = mixed ? 4 : stopping ? 2 : 0;
             const size_t bundles = mixed ? images : 0;
             const auto owner = std::make_unique<KernelMonitor>();
@@ -4495,30 +4503,50 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             {
                 if (live)
                 {
+                    const auto submit = [&](size_t i)
+                    {
+                        auto& request = requests[i];
+                        const auto start = address + request.First * 4096;
+                        if (split)
+                        {
+                            request.Id = run.NextCaptureId.load();
+                            request.Begin = ObservationPublicationNowUs();
+                        }
+                        require(run.QueueCapture(L"owned_publication_load", start, request.Pages * 4096,
+                            identity, 0, nullptr), !unequal ? "load-page-admission" :
+                            i ? "short-request-refused" : "long-request-refused");
+                        if (split) { request.End = ObservationPublicationNowUs(); }
+                    };
+                    const auto submitShort = [&]
+                    {
+                        caller.Measure(L"short_request", [&]
+                        {
+                            // Either the worker has not started or the full
+                            // page queue holds it until the writer starts.
+                            const auto expected = late ? pageLimit : 0;
+                            const auto bytesRead = run.CaptureReadBytes.load();
+                            readPages = bytesRead / 4096;
+                            queuedPages = run.CapturedPages.Size();
+                            throttleWaits = run.CaptureBackpressureWaits.load();
+                            require(bytesRead == expected * 4096 && queuedPages == expected &&
+                                (throttleWaits != 0) == late, "short-request-boundary");
+                            submit(1);
+                            require(run.CaptureReadBytes.load() == bytesRead &&
+                                run.CapturedPages.Size() == queuedPages, "stable-short-request-boundary");
+                        });
+                    };
                     caller.Measure(L"request", [&]
                     {
-                        // This fixture is the only submitter. Queue every range
-                        // before starting the worker to give them the same start.
-                        for (size_t i = 0; i < requestCount; ++i)
-                        {
-                            auto& request = requests[i];
-                            const auto start = address + i * requestPages * 4096;
-                            if (split)
-                            {
-                                request.Id = run.NextCaptureId.load();
-                                request.Begin = ObservationPublicationNowUs();
-                            }
-                            require(run.QueueCapture(L"owned_publication_load", start, requestPages * 4096,
-                                identity, 0, nullptr), "load-page-admission");
-                            if (split) { request.End = ObservationPublicationNowUs(); }
-                        }
+                        for (size_t i = 0; i < (unequal ? 1 : requestCount); ++i) { submit(i); }
                     });
+                    if (unequal && !late) { submitShort(); }
                     caller.Measure(L"worker_start", [&]
                     {
                         run.CaptureWorker = std::thread(&KernelMonitor::CaptureLoopWithThrottle, &run, throttle);
                     });
                     waitFor([&] { return run.CapturedPages.Size() == pageLimit && run.CaptureBackpressureWaits.load() != 0; },
                         "observe-throttled-producer");
+                    if (unequal && late) { submitShort(); }
                 }
                 else
                 {
@@ -4658,7 +4686,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             const auto requestFor = [&](const std::wstring& id) -> Request&
             {
                 const auto key = std::stoull(id);
-                require(key && key <= requests.size() && key == requests[key - 1].Id &&
+                require(key && key <= requestCount && key == requests[key - 1].Id &&
                     id == std::to_wstring(key), "capture-request-id");
                 return requests[key - 1];
             };
@@ -4754,8 +4782,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 {
                     auto& request = requestFor(fields.at(L"capture_id"));
                     within = request.Written++;
-                    require(within < requestPages, "request-page-count");
-                    sourceIndex = (request.Id - 1) * requestPages + within;
+                    require(within < request.Pages, "request-page-count");
+                    sourceIndex = request.First + within;
                 }
                 const auto expected = pattern(sourceIndex, live);
                 const auto hash = ContentHash::Bytes(expected);
@@ -4784,15 +4812,23 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     if (split)
                     {
                         std::wstring rows;
-                        for (const auto& request : requests)
+                        for (size_t i = 0; i < requestCount; ++i)
                         {
-                            require(request.Result && request.Written == requestPages, "request-accounting");
-                            append(rows, L"{\"id\":" + number(request.Id) + L",\"pages\":" + number(requestPages) +
+                            const auto& request = requests[i];
+                            require(request.Result && request.Written == request.Pages, "request-accounting");
+                            append(rows, L"{\"id\":" + number(request.Id) + L",\"pages\":" + number(request.Pages) +
                                 L",\"begin_us\":" + number(request.Begin) + L",\"end_us\":" + number(request.End) +
                                 L",\"result_sequence\":" + number(request.Result) + L"}");
                         }
-                        studyJson += L",\"capture_request_profile\":{\"schema\":\"kn.capture_requests.v1\",\"requests\":[" +
-                            rows + L"]}";
+                        studyJson += L",\"capture_request_profile\":{\"schema\":\"kn.capture_requests.";
+                        if (unequal)
+                        {
+                            studyJson += L"v2\",\"short_submission\":{\"read_pages\":" + number(readPages) +
+                                L",\"queued_pages\":" + number(queuedPages) + L",\"throttle_waits\":" + number(throttleWaits) +
+                                L"}";
+                        }
+                        else { studyJson += L"v1\""; }
+                        studyJson += L",\"requests\":[" + rows + L"]}";
                     }
                     if (pressure)
                     {

@@ -118,7 +118,7 @@ BENCHMARK_RECORD_SCHEMAS = frozenset(ETL_COMPARISON_SCHEMAS) | frozenset(
 BENCHMARK_RECORD_START = re.compile(
     r'(?m)^[ \t]*\{\s*"schema"\s*:\s*"(?:' +
     "|".join(re.escape(schema) for schema in sorted(BENCHMARK_RECORD_SCHEMAS)) + r')"\s*(?:[,}]|$)')
-PAIRED_IDLE_PLAN_SCHEMAS = tuple(f"kn.paired_idle_plan.v{i}" for i in range(1, 12))
+PAIRED_IDLE_PLAN_SCHEMAS = tuple(f"kn.paired_idle_plan.v{i}" for i in range(1, 13))
 PAIRED_IDLE_PLAN_MEMBER = re.compile(
     r'[{,]\s*("schema")\s*:\s*"(?:' +
     "|".join(map(re.escape, PAIRED_IDLE_PLAN_SCHEMAS)) + r')"\s*(?:[,}]|$)')
@@ -1932,6 +1932,10 @@ EVENT_XML_ROOT = re.compile(r"""(?m)(?:^[ \t]*|\?>\s*|-->\s*)<(?:[\w.-]+:)?Event
 RETAINED_MARKERS += tuple(f'"{field}"' for field in EVENT_PARTITION_FIELDS) + ("hunt-journal ", "hunt-native-publication ")
 HUNT_JOURNAL_NOTICE = re.compile(r"\b(?:hunt-journal [0-9]{1,2} (?:registered|admitted|started|completed) [0-8]|hunt-native-publication [0-9a-f]{64}) [0-9a-f]{64}\b")
 WRITER_QUEUE_FIELDS = (
+    "short_submission", "short_after_pages", "short_arrival", "short_first_page", "long_next_page",
+    "long_pages_before_short", "short_pages_before_long", "long_next_read_us", "long_revisit_us",
+    "long_next_read_lower_us", "long_next_read_upper_us", "short_first_read_lower_us", "short_first_read_upper_us",
+    "short_last_close_lower_us", "short_last_close_upper_us", "throttle_waits",
     "capture_request_profile", "capture_request_count", "request_fairness", "request_coverage",
     "submission_span_us", "from_admission_us", "revisit_gaps", "gap_after_page", "gap_before_page",
     "max_intervening_pages", "max_revisit_gap_us", "worst_first_read_lower_us", "worst_first_read_upper_us",
@@ -2806,6 +2810,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                     *PAIRED_IDLE_PLAN_SCHEMAS, "kn.consumer_states.v2",
                     "kn.paired_idle_evaluation.v1", "kn.consumer_states.v1",
                     "kn.consumer_dispatch.v1", "kn.page_volume_space.v1", "kn.capture_requests.v1",
+                    "kn.capture_requests.v2",
                     "kn.writer_intervals.v1",
                     "kn.wait_handoff.v1", "kn.last_record_dispatch.v1", "kn.consumer_cycles.v1", "kn.diagnostic_admissions.v1",
                     "kn.idle_load_test.v11", "kn.idle_load_analysis.v11", "kn.idle_load_plan.v8", "kn.idle_load_evaluation.v8",

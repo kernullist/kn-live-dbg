@@ -8585,6 +8585,41 @@ page in each run may need to create a directory. Report it separately
 from the remaining 1,023 even if both take the same time. Retain zero
 durations in both groups.
 
+#### A short request during a long capture
+
+The [arrival comparison](BENCHMARK_CORPUS.md#compare-short-request-arrival)
+on current main changes when a 64-page range joins a 960-page range.
+Both belong to the test process. They cover the same 1,024 distinct
+pages in both arms. The first call submits the long range. A separate
+caller action submits the short range either before worker launch or
+immediately after the consumer observes the first full page queue.
+
+At the second submission the caller reads the completed byte count,
+queue depth and count of producer waits. Before launch all three
+must be zero. At the late boundary 384 long pages must have been
+read and queued, and at least one worker wait must have finished.
+The writer has yet to start. Both progress readings must stay
+unchanged through submission. Replay checks the enclosing actions,
+the last poll before launch, the queue timestamp of page 384 and
+the read start of page 385. The first 384 pages in the late arm
+must all belong to the long request.
+
+The delay to the short request's first read and the delay to the
+long request's next read both start inside the second submission.
+The [same bounds](#service-across-capture-requests) apply to each.
+The next long read is its first read in the ready arm and its
+385th read in the late arm. Only the late arm has a preceding long
+read at this boundary. Its end starts a separate interval that
+includes time before the short request was submitted. Neither
+measure isolates scheduler cost. Writer startup and a full queue
+can delay both requests.
+
+The worker emits one traversal event per request. Either can finish
+first. Replay derives each terminal offset from its own range and
+uses the traversal sequence to join that result to its removal. The
+short request's first byte comes from source page 961. Both ranges
+retain the ordinary file checks and per-request page order.
+
 #### Service across capture requests
 
 In the [request comparison](BENCHMARK_CORPUS.md#compare-capture-requests)
@@ -8931,8 +8966,8 @@ diagnostic insertion records its steady clock and the preceding depth
 under the queue lock. Its zero-based FIFO position is the number of
 removals so far plus that depth. The capture worker and the writer
 share this order even if their readings tie. Before starting the
-producers, the fixture allocates 2,069 slots for one request or
-2,072 for four. It reads them after both joins. The running monitor
+producers, the fixture allocates 2,068 writer slots plus one slot
+per traversal. It reads them after both joins. The running monitor
 keeps no per-insertion history.
 
 The [reader](COMMAND_REFERENCE.md#inspect-analysis-waits) checks

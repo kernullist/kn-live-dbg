@@ -83,7 +83,7 @@ def consumer(oracle, trial, fixed):
     return calls, spans, metrics
 
 
-def activity_pattern(name, image_mode=None):
+def activity_pattern(name, image_mode=None, short_after=None):
     # Each wait loop observes readiness once after its last sleep or drain.
     held, poll = r"(?:PL)*P", r"(?:P[LD])*P"
     if name in ("draining", "resume_waiting", "stop_waiting"):
@@ -98,7 +98,9 @@ def activity_pattern(name, image_mode=None):
         if image_mode == "idle":
             # A fixed-interval poll can find no work. The scheduler replay
             # accounts for each such turn and its enclosing wait.
-            return "RS" + held + r"IBW(?:PO?(?:[VTD]|IB)*)+PJKF"
+            launch = "RHS" if short_after == 0 else "RS"
+            arrival = "H" if short_after == 384 else ""
+            return launch + held + arrival + r"IBW(?:PO?(?:[VTD]|IB)*)+PJKF"
         if image_mode in ("rotation", "peers"):
             return "RS" + held + r"IBW(?:P(?:L|O?(?:[VTD]|IB)+))*PJKF"
         if image_mode in ("notify", "both"):
@@ -110,12 +112,14 @@ def activity_pattern(name, image_mode=None):
     raise ValueError("unrecognized workload")
 
 
-def caller(oracle, trial, calls, image_mode=None):
+def caller(oracle, trial, calls, image_mode=None, short_after=None):
     actions = ACTIONS
     if trial["name"] == "mixed" and image_mode in ("notify", "both"):
         actions = dict(ACTIONS, queue_wait="Q")
     if trial["name"] == "mixed" and image_mode in ("rotation", "peers", "idle"):
         actions = dict(ACTIONS, admit="O", live="V", ti="T")
+        if short_after is not None:
+            actions["short_request"] = "H"
     spans = {k: [] for k in actions}
     acts = trial["consumer_activities"]
     steps = []
@@ -139,7 +143,8 @@ def caller(oracle, trial, calls, image_mode=None):
         budget = unsigned(batch["budget_ms"])
         steps.append("F" if batch["final"] else "U" if budget == UNLIMITED else "Z" if not budget else "D")
         last = call["returned"]
-    oracle.check(index == len(acts) and re.fullmatch(activity_pattern(trial["name"], image_mode), "".join(steps)),
+    pattern = activity_pattern(trial["name"], image_mode, short_after)
+    oracle.check(index == len(acts) and re.fullmatch(pattern, "".join(steps)),
                  "caller order, release and join barriers, every sleep and drain follows a poll")
     return spans
 
@@ -260,7 +265,10 @@ def wait_during_classification(oracle, trial, windows, prior):
     return {key: distribution(v) for key, v in columns.items()}
 
 
-def analyze(data, *, image_mode=None, analysis_budgets=None, mixed_page_limit=384, mixed_requests=1):
+def analyze(data, *, image_mode=None, analysis_budgets=None, mixed_page_limit=384, mixed_requests=1, short_after=None):
+    if (mixed_requests == 2) != (short_after is not None) or (short_after is not None and
+                                                             (short_after not in (0, 384) or image_mode != "idle")):
+        raise ValueError("invalid short request timing")
     result = RECORD["analyze"](data, analysis_budgets=analysis_budgets, mixed_page_limit=mixed_page_limit,
                                mixed_requests=mixed_requests)
     oracle = CHECK["Oracle"]()
@@ -272,7 +280,7 @@ def analyze(data, *, image_mode=None, analysis_budgets=None, mixed_page_limit=38
         report["status_costs"] = {k: distribution(b - a for a, b in spans[k]) for k in POST}
         if fixed:
             continue
-        actions = caller(oracle, trial, calls, image_mode)
+        actions = caller(oracle, trial, calls, image_mode, short_after)
         ring_order(oracle, trial)
         pages = trial["io"] if "io" in trial else [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
         delays = bindings(oracle, trial, actions, pages, calls)

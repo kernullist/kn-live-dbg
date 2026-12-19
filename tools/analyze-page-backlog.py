@@ -3031,7 +3031,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         summary["late_page_work"] = late_work_summary(observed)
         arms[side] = summary
     slots.sort(key=lambda s: s["slot"])
-    timing = {key: report[key] for key in ("capture_queue_limit", "capture_request_count", "diagnostic_fill_depth",
+    timing = {key: report[key] for key in ("capture_queue_limit", "capture_request_count", "short_after_pages",
+                                           "diagnostic_fill_depth",
                                            "fill_not_before_ms", "diagnostic_not_before_ms",
                                           "consumer_sampling_ms", "consumer_state_sampling_ms",
                                           "observer_timing_required", "observer_timing_required_by_side")

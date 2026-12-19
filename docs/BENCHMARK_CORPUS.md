@@ -1301,8 +1301,8 @@ Use `run`, `snapshot` and `evaluate` as before. The v4 plan fixes A to
 `pressure-cycles` and B to `pressure-state` with identical binary hashes.
 Only `create` takes `--states`. Select one of `--cycles`, `--states`,
 `--early`, `--sampled-early`, `--hold-early`, `--observer-cost`,
-`--page-depth`, `--capture-requests` and `--midpoint` per comparison.
-Keep the pinned readers with the plan.
+`--page-depth`, `--capture-requests`, `--short-arrival` and `--midpoint`
+per comparison. Keep the pinned readers with the plan.
 
 Both sides wait 5 ms after each observation. Only B adds a state
 query and, on current main, a dispatch counter read. In each observed
@@ -2060,6 +2060,67 @@ past the limit, inspect `page_cost.page_cost_totals`,
 `page_cost` and a build with no observed runs has a null summary.
 See the [interval definitions](ARCHITECTURE.md#file-preparation-and-page-overruns)
 and [paired results](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
+
+### Compare short request arrival
+
+Use the [paired procedure](#compare-two-idle-load-builds) on
+current main with the same six limits and one trusted local
+executable in `$candidate`. Choose a new directory under `$private`.
+The v12 comparison keeps the long and short ranges at 960 and
+64 pages in both arms.
+
+```powershell
+$dir = Join-Path $private 'short-arrival'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --short-arrival --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+Select `--short-arrival` only on `create`, with no other variant.
+Use the original controller for `run`, `snapshot` and `evaluate`.
+The plan alternates `pressure-short-ready` and `pressure-short-late`
+in ABBA order. Both arms use the 384-page threshold and immediate
+diagnostic service at 128 events without consumer sampling.
+
+Check `short_after_pages` and each arm's `request_coverage` before
+reading the timing results. The collector counts a refusal only
+when the self-test exits with code 1 and reports the exact long or
+short admission failure. The attempt records that outcome without
+a receipt. The peer remains unobserved. Other failed, missing or
+invalid attempts leave both requests unobserved. Only intact pairs
+contribute to the differences.
+
+With the evaluation in `$report`, inspect the two reads timed from
+[the same short submission](ARCHITECTURE.md#a-short-request-during-a-long-capture).
+Page numbers start at one. Times are in microseconds.
+
+```powershell
+foreach ($run in $report.idle_load_results) {
+    if ($run.outcome -ne 'observed') { continue }
+    $service = $run.request_fairness.short_arrival
+    $read = $run.request_fairness.requests[1].from_admission_us.first_read
+    [pscustomobject]@{
+        Slot = $run.slot
+        Queued = $service.queued_pages
+        ShortPage = $service.short_first_page
+        LongPage = $service.long_next_page
+        ShortMin = $read.lower
+        ShortMax = $read.upper
+        LongMin = $service.long_next_read_us.lower
+        LongMax = $service.long_next_read_us.upper
+        LongGap = $service.long_revisit_us
+    }
+}
+```
+
+`LongGap` is absent as a measurement before launch. In the late arm
+it spans consecutive long reads on either side of the submission.
+For each `candidate_minus_baseline` interval subtract opposite
+endpoints as in the [equal ranges comparison](#compare-capture-requests).
+A positive lower bound means service took longer after late
+submission. Compare [both series](VALIDATION.md#short-request-arrival-on-2026-12-20)
+and keep the six original limits separate from these delays.
 
 ### Compare capture requests
 

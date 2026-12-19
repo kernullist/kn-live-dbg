@@ -158,12 +158,13 @@ class Campaign(unittest.TestCase):
             return json.loads(result.stdout)
 
     def register(self, limits=LIMITS, pairs=2, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
-                 observer_timing=False, hold_early=False, observer_cost=False, page_depth=False, capture_requests=False):
+                 observer_timing=False, hold_early=False, observer_cost=False, page_depth=False, capture_requests=False,
+                 short_arrival=False):
         variant = (midpoint or cycles or states or early or sampled_early or hold_early or observer_cost or
-                   page_depth or capture_requests)
+                   page_depth or capture_requests or short_arrival)
         paths = dict.fromkeys(self.paths, self.paths["baseline"]) if variant else self.paths
         self.digest = M["create"](self.root, paths, pairs, limits, midpoint, cycles, states, early, sampled_early,
-                                  observer_timing, hold_early, observer_cost, page_depth, capture_requests)
+                                  observer_timing, hold_early, observer_cost, page_depth, capture_requests, short_arrival)
         self.plan = M["validate_plan"](C["document"](self.root / C["PLAN"], self.digest))
         self.args = ["--plan-sha256", self.digest]
 
@@ -344,6 +345,46 @@ class Campaign(unittest.TestCase):
         self.assertEqual(out["diagnostic_fill_depth"], dict(baseline=128, candidate=128))
         self.assertEqual(out["diagnostic_not_before_ms"], dict(baseline=0, candidate=100))
         self.assertEqual(out["consumer_state_sampling_ms"], dict(baseline=5, candidate=5))
+
+    def test_short_arrival_binds_both_modes_and_refusals(self):
+        paths = dict.fromkeys(self.paths, self.paths["baseline"])
+        with self.assertRaises(ValueError):
+            M["create"](self.root, self.paths, 2, LIMITS, short_arrival=True)
+        for flag in ("early", "sampled_early", "midpoint", "cycles", "states", "observer_cost",
+                     "observer_timing", "hold_early", "page_depth", "capture_requests"):
+            with self.assertRaises(ValueError):
+                M["create"](self.root, paths, 2, LIMITS, short_arrival=True, **{flag: True})
+        self.register(short_arrival=True)
+        self.assertEqual(self.plan["schema"], "kn.paired_idle_plan.v12")
+        self.assertEqual(self.plan["command"], dict(
+            baseline=["--self-test", "idle-load", "pressure-short-ready"],
+            candidate=["--self-test", "idle-load", "pressure-short-late"]))
+        # Only an exact failure marker with exit 1 identifies a refusal.
+        marker = b"[publication.load] FAIL "
+        calls = [subprocess.CompletedProcess([], code, stderr=message) for code, message in (
+            (1, marker + b"long-request-refused\r\n"), (1, marker + b"short-request-refused\n"),
+            (2, marker + b"short-request-refused\n"), (1, marker + b"short-request-refused\nother\n"))]
+        with patch.object(subprocess, "run", side_effect=calls) as run:
+            self.assertEqual(M["acquire"](self.root, self.plan, self.digest, paths), 0)
+        self.assertEqual([call.args[0][-1] for call in run.call_args_list],
+                         ["pressure-short-ready", "pressure-short-late", "pressure-short-late", "pressure-short-ready"])
+        result = self.call("evaluate", *self.freeze(), code=2)
+        self.assertEqual([r["outcome"] for r in result["idle_load_results"]],
+                         ["long_request_refused", "short_request_refused", "failed", "failed"])
+        self.assertEqual(result["verdict"], "inconclusive")
+        self.assertFalse(result["pressure_pairs"])
+        for arm in result["pressure_arms"].values():
+            self.assertEqual(arm["request_coverage"], dict(planned=4, completed=0, unobserved=3, refused=1))
+        refusal = C["document"](C["outcome_path"](self.root, 2))
+        with self.assertRaises(ValueError):
+            C["validate_outcome"](refusal, 2, self.digest, M["REQUEST_PLAN"])
+        with self.assertRaises(ValueError):
+            C["validate_outcome"](dict(refusal, receipt_sha256="1" * 64), 2, self.digest, self.plan["schema"])
+        for value in (False, True, -1, 383, 385, "0"):
+            with self.assertRaises(ValueError):
+                C["capture"](None, None, None, short_after=value)
+        with self.assertRaises(ValueError):
+            C["capture"](None, None, None, multiple=True, short_after=0)
 
     def test_request_order_and_zero_length_gaps(self):
         load = runpy.run_path(str(TOOL.with_name("analyze-analysis-load.py")))
@@ -694,13 +735,15 @@ class Campaign(unittest.TestCase):
         held = plan["schema"] == "kn.paired_idle_plan.v8"
         cost = plan["schema"] == "kn.paired_idle_plan.v9"
         page_depth = plan["schema"] == "kn.paired_idle_plan.v10"
-        multiple = plan["schema"] == "kn.paired_idle_plan.v11"
+        arrival = plan["schema"] == "kn.paired_idle_plan.v12"
+        multiple = arrival or plan["schema"] == "kn.paired_idle_plan.v11"
         timed = held or plan["schema"] == "kn.paired_idle_plan.v7"
         sampled_early = timed or plan["schema"] == "kn.paired_idle_plan.v6"
         self.register({k: 2069 if k == "shutdown_pops" else 300_000_000 for k in LIMITS},
                       pairs=count // 2, midpoint=midpoint, cycles=cycles, states=states, early=early,
                       sampled_early=sampled_early and not held, observer_timing=timed and not held, hold_early=held,
-                      observer_cost=cost, page_depth=page_depth, capture_requests=multiple)
+                      observer_cost=cost, page_depth=page_depth, capture_requests=multiple and not arrival,
+                      short_arrival=arrival)
         for slot in range(1, count + 1):
             raw = C["read_bytes"](C["raw_path"](source, slot), C["MAX_BYTES"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(), rows[slot - 1]["receipt_sha256"])
@@ -714,8 +757,20 @@ class Campaign(unittest.TestCase):
             self.assertEqual(passing["observer_timing_required_by_side"], dict(baseline=False, candidate=True))
         fixed_early = held or cost or page_depth or multiple
         self.assertEqual("capture_request_count" in passing, multiple)
+        self.assertEqual("short_after_pages" in passing, arrival)
+        if arrival:
+            self.assertEqual(passing["short_after_pages"], dict(baseline=0, candidate=384))
+            for pair in passing["pressure_pairs"]:
+                p = 2 * (pair["pair"] - 1)
+                legs = {r["side"]: r for r in passing["idle_load_results"][p:p + 2]}
+                d = pair["candidate_minus_baseline"]
+                for name in ("long_next_read", "short_first_read", "short_last_close"):
+                    low, high = (name + suffix for suffix in ("_lower_us", "_upper_us"))
+                    a, b = (legs[s]["pressure_totals"] for s in ("baseline", "candidate"))
+                    self.assertEqual((d[low], d[high]), (b[low] - a[high], b[high] - a[low]))
         if multiple:
-            self.assertEqual(passing["capture_request_count"], dict(baseline=1, candidate=4))
+            self.assertEqual(passing["capture_request_count"],
+                             dict(baseline=2, candidate=2) if arrival else dict(baseline=1, candidate=4))
             copy = json.loads(C["raw_path"](source, 2).read_bytes())
             original = C["recording_identity"](copy)
             first = copy["runs"][1]["capture_request_profile"]["requests"][0]
@@ -739,7 +794,13 @@ class Campaign(unittest.TestCase):
             if multiple:
                 side = row["side"]
                 requests = row["request_fairness"]["requests"]
-                n = 1 if side == "baseline" else 4
+                n = 2 if arrival else 1 if side == "baseline" else 4
+                if arrival:
+                    gate = row["request_fairness"]["short_arrival"]
+                    self.assertEqual(gate["queued_pages"], 0 if side == "baseline" else 384)
+                    self.assertEqual([r["pages"] for r in requests], [960, 64])
+                    self.assertEqual(totals["short_first_read_lower_us"], requests[1]["from_admission_us"]["first_read"]["lower"])
+                    self.assertEqual(totals["long_next_read_upper_us"], gate["long_next_read_us"]["upper"])
                 self.assertEqual(len(requests), n)
                 self.assertEqual(totals["max_revisit_gap_us"], max(r["longest_gap_us"] for r in requests))
                 self.assertEqual(passing["pressure_arms"][side]["request_coverage"]["completed"], count * n // 2)
@@ -795,8 +856,12 @@ class Campaign(unittest.TestCase):
         if multiple:
             for side, n, missed in (("baseline", 1, 1), ("candidate", 4, 2)):
                 coverage = result["pressure_arms"][side]["request_coverage"]
-                self.assertEqual(coverage, dict(planned=count * n // 2, completed=(count // 2 - missed) * n,
-                                                unobserved=missed * n))
+                if arrival:
+                    n = 2
+                expected = dict(planned=count * n // 2, completed=(count // 2 - missed) * n, unobserved=missed * n)
+                if arrival:
+                    expected["refused"] = 0
+                self.assertEqual(coverage, expected)
 
 
 if __name__ == "__main__":
