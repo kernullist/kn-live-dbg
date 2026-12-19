@@ -79,6 +79,7 @@ def oracle(root, result, index=False):
         if index:
             chunk, _ = envelope(collection / "indexes/chunks" / f"{digest}.knjindex", "kn.evidence_journal_index_chunk.v1")
             check(chunk["transaction"] == transaction and chunk["segment_sha256"] == digest, "derived chunk uses exact committed transaction")
+            check(encoded(chunk["transaction"]) == encoded(transaction), "derived chunk preserves exact transaction byte order")
         closed = transaction["kind"] == "closure"
         check(not closed or sequence == int(result["committed_segments"]), "closure is terminal")
         previous = digest

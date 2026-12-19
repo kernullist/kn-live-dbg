@@ -85,7 +85,8 @@ namespace
         return text;
     }
 
-    bool Read(HANDLE file, std::vector<uint8_t>* bytes, size_t maximumBytes, const std::atomic<bool>* stop = nullptr)
+    bool Read(HANDLE file, std::vector<uint8_t>* bytes, size_t maximumBytes, const std::atomic<bool>* stop = nullptr,
+        ContentHash* hash = nullptr)
     {
         if (stop != nullptr && stop->load()) { SetLastError(ERROR_OPERATION_ABORTED); return false; }
         LARGE_INTEGER size{}, zero{};
@@ -109,6 +110,13 @@ namespace
             {
                 bytes->clear();
                 return false;
+            }
+            // Hash only a complete block. Unchanged() needs a fresh byte
+            // comparison, so its reread does not create or update a hash.
+            if (hash)
+            {
+                if (stop && stop->load()) { SetLastError(ERROR_OPERATION_ABORTED); return false; }
+                if (!hash->Add(bytes->data() + offset, received)) { return false; }
             }
             offset += received;
         }
@@ -221,10 +229,12 @@ bool ReferenceArtifact::Initialize(std::wstring* error, size_t maximumBytes, con
     if (File == INVALID_HANDLE_VALUE || GetFileType(File) != FILE_TYPE_DISK ||
         !GetFileInformationByHandleEx(File, FileAttributeTagInfo, &attributes, sizeof(attributes)) ||
         (attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
-        !GetFileInformationByHandleEx(File, FileIdInfo, &Identity, sizeof(Identity)) || !Read(File, &content->Bytes, maximumBytes, stop))
+        !GetFileInformationByHandleEx(File, FileIdInfo, &Identity, sizeof(Identity)))
     {
         return false;
     }
+    ContentHash hash;
+    if (!Read(File, &content->Bytes, maximumBytes, stop, &hash)) { return false; }
     std::vector<wchar_t> pathBuffer(32768);
     const DWORD length = GetFinalPathNameByHandleW(File, pathBuffer.data(), static_cast<DWORD>(pathBuffer.size()), 0);
     if (length < 7 || length >= pathBuffer.size())
@@ -238,14 +248,7 @@ bool ReferenceArtifact::Initialize(std::wstring* error, size_t maximumBytes, con
         return false;
     }
     content->OriginalPath.erase(0, 4);
-    ContentHash hash;
-    for (size_t offset = 0; offset < content->Bytes.size();)
-    {
-        if (stop != nullptr && stop->load()) { SetLastError(ERROR_OPERATION_ABORTED); return false; }
-        const auto count = (std::min)(content->Bytes.size() - offset, size_t{65536});
-        if (!hash.Add(content->Bytes.data() + offset, count)) { return false; }
-        offset += count;
-    }
+    if (stop != nullptr && stop->load()) { SetLastError(ERROR_OPERATION_ABORTED); return false; }
     content->Sha256 = hash.Finish();
     if (stop != nullptr && stop->load()) { SetLastError(ERROR_OPERATION_ABORTED); return false; }
     if (content->Sha256.empty())
@@ -370,7 +373,8 @@ bool PublishReferenceBlob(const std::wstring& directory, const RetainedReference
     const auto acquire = [&]()
     {
         auto candidate = std::make_unique<ReferenceArtifact>();
-        if (!candidate->Open(path, nullptr) || candidate->Sha256() != artifact.Sha256 || candidate->Bytes() != artifact.Bytes)
+        if (!candidate->Open(path, nullptr, artifact.Bytes.size()) ||
+            candidate->Sha256() != artifact.Sha256 || candidate->Bytes() != artifact.Bytes)
         {
             return false;
         }

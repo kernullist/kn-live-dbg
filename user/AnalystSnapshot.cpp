@@ -583,7 +583,8 @@ namespace
         {
             return false;
         }
-        name = name.substr(0, name.find(L'.'));
+        const auto extension = name.find(L'.');
+        if (extension != std::wstring::npos) { name.resize(extension); }
         for (auto& ch : name)
         {
             if (ch >= L'a' && ch <= L'z')
@@ -591,9 +592,13 @@ namespace
                 ch -= L'a' - L'A';
             }
         }
-        const std::set<std::wstring> devices = {L"CON", L"PRN", L"AUX", L"NUL", L"CONIN$", L"CONOUT$"};
-        return devices.count(name) == 0 && !(name.size() == 4 &&
-            (name.substr(0, 3) == L"COM" || name.substr(0, 3) == L"LPT") &&
+        static constexpr std::wstring_view devices[] = {L"CON", L"PRN", L"AUX", L"NUL", L"CONIN$", L"CONOUT$"};
+        for (const auto device : devices)
+        {
+            if (std::wstring_view(name) == device) { return false; }
+        }
+        return !(name.size() == 4 &&
+            (name.compare(0, 3, L"COM") == 0 || name.compare(0, 3, L"LPT") == 0) &&
             ((name[3] >= L'0' && name[3] <= L'9') || name[3] == 0xB9 || name[3] == 0xB2 || name[3] == 0xB3));
     }
 }

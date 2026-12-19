@@ -8505,6 +8505,16 @@ The collector records one entry per member in sorted path order. Each entry carr
 
 The [backlog reader](BENCHMARK_CORPUS.md#compare-a-flush-with-the-pages-waiting-for-it) checks the specific layout of the owned mixed run. Each image contains a read set, a slice and a reference. The first reference is read once, and the next three remain pinned. Each sweep has one manifest. All clocks must be ordered within the enclosing intervals, allowing equal ticks. Both the complete durations and their intersections with the selected page's queue must sum to the corresponding `through_member_checks` totals. A run mixing the two step versions fails replay. An arm with only older records has zero measured verifications and null inner totals.
 
+### Reference reads and journal publication
+
+A reference open reads up to 64 KiB at a time. The reader adds each complete block, including a shorter final block, to the digest while the bytes are in hand. It still checks the final size, local path and cancellation before accepting the result. Hashing earlier blocks now counts toward the cooperative 30-second check before each subsequent read. A slow open can therefore stop sooner. The final identity and byte check still rereads the file. An existing blob must fit the expected length, reproduce the digest and match all bytes while the reader holds its lease.
+
+A journal and its store lease open each directory with list and attribute access, sharing reads and writes. This permits child publication while excluding new delete access to the directory. Access to list each ancestor is required. The journal can skip another walk for the exact normalized path only while it retains the checked handles for that path and its ancestors. An unfamiliar path still goes through component and reparse checks. Closing the journal releases its handles.
+
+For a fresh commit the writer serializes the sorted, verified transaction once for the segment and its index chunk. One UTF-8 conversion of the segment supplies both its size check and its digest. The segment still goes through publication, flush and verification before indexing. Recovery checks the canonical form from parsed fields. A retry that needs an index rebuilds its input from the accepted record. No serialized transaction survives as a cache for another call.
+
+[The publication comparison](VALIDATION.md#reference-reads-and-journal-publication-on-2026-12-20) checks the on-disk files and the same six pressure limits.
+
 ### Work after the ranked page deadline
 
 The [backlog reader](BENCHMARK_CORPUS.md#inspect-a-late-p99-page) selects one page per observed mixed run using the same read-to-close rank as the paired reader. It breaks ties in writer order. The page requested with `--page` does not affect this selection.

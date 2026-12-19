@@ -499,6 +499,16 @@ namespace
     void Tests(const fs::path& root)
     {
         fs::create_directories(root);
+        const auto directoryAccess = [](const fs::path& directory)
+        {
+            // Probe the share mask without renaming or deleting anything.
+            const auto handle = CreateFileW(directory.c_str(), DELETE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (handle == INVALID_HANDLE_VALUE) { return GetLastError(); }
+            CloseHandle(handle);
+            return DWORD{ERROR_SUCCESS};
+        };
         std::wstring error;
         EvidenceJournalTransaction original;
         {
@@ -590,7 +600,15 @@ namespace
                 next.Steps->Verification->Checks[2].Role == Role::Reference && !next.Steps->Verification->Checks[2].File &&
                 JournalCommitSteps::Member(next.Steps, beforeCommit, next.AcceptedUs, ObservationPublicationNowUs()).find(
                     L"\"read\":null") != std::wstring::npos, "repeated-reference-member");
+            Check(directoryAccess(root / L"image-reads") == ERROR_SHARING_VIOLATION &&
+                directoryAccess(root / L"collections/7/indexes") == ERROR_SHARING_VIOLATION &&
+                directoryAccess(root / L"collections/7/indexes/chunks") == ERROR_SHARING_VIOLATION,
+                "repeat-commit-keeps-member-and-index-directories-pinned");
         }
+        Check(directoryAccess(root / L"image-reads") == ERROR_SUCCESS &&
+            directoryAccess(root / L"collections/7/indexes") == ERROR_SUCCESS &&
+            directoryAccess(root / L"collections/7/indexes/chunks") == ERROR_SUCCESS,
+            "member-and-index-directories-released-on-close");
         const auto prefix = RecoverEvidenceJournal((root / L"collections/7").wstring());
         Check(prefix.Status == L"verified_prefix" && !prefix.Closed && prefix.CanResume && prefix.CommittedSegments == 2 &&
             prefix.UniquePaths == 5 && prefix.MemberReferences == 6 && prefix.LogicalBytes - prefix.UniqueContentBytes == Blob.size(),
@@ -633,10 +651,12 @@ namespace
         {
             EvidenceStoreLease barrier, failed;
             Check(barrier.Acquire(root.wstring(), true, &error), "exclusive-store-barrier-after-journal-release");
+            Check(directoryAccess(root) == ERROR_SHARING_VIOLATION, "store-root-pinned-without-journal");
             Check(!failed.Acquire(root.wstring(), false, &error) && error == L"store_busy", "publisher-excluded-before-files");
             Check(!barrier.Acquire(root.wstring(), true, &error) && error == L"store_lease_already_owned" &&
                 InspectEvidenceStore(root.wstring()).Issue == L"store_busy", "failed-reacquire-keeps-original-lease");
         }
+        Check(directoryAccess(root) == ERROR_SUCCESS, "store-root-released-with-barrier");
         EvidenceStoreLease invalid;
         Check(!invalid.Acquire(root.wstring() + std::wstring(L"\0tail", 5), false, &error) && error == L"invalid_store_root",
             "store-rejects-null-root");

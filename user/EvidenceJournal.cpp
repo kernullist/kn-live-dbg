@@ -44,11 +44,22 @@ namespace
     bool GcIdentity(HANDLE file, std::wstring* identity, uint64_t* lastWrite, bool directory);
     Handle Own(HANDLE handle) { return Handle(handle == INVALID_HANDLE_VALUE ? nullptr : handle, &CloseHandle); }
     using store_catalog::NativePath;
-    std::wstring Hash(const std::wstring& text)
+    Handle OpenDirectoryPin(const std::wstring& native)
     {
-        const auto bytes = mcpjson::WideToUtf8(text);
+        // An attributes-only handle does not enforce the no-delete share.
+        // Allow child publication but keep the checked directory in place.
+        return Own(CreateFileW(native.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    }
+    std::wstring HashUtf8(const std::string& bytes)
+    {
         ContentHash hash;
         return hash.Add(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()) ? hash.Finish() : L"";
+    }
+    std::wstring Hash(const std::wstring& text)
+    {
+        return HashUtf8(mcpjson::WideToUtf8(text));
     }
     bool Digest(const std::wstring& value)
     {
@@ -433,11 +444,11 @@ namespace
         }
         return json + L"]}";
     }
-    std::wstring RecordJson(const std::wstring& id, const Record& r)
+    std::wstring RecordJson(const std::wstring& id, const Record& r, const std::wstring& transaction)
     {
         return Envelope(L"kn.evidence_journal_segment.v1", L"{\"collection_id\":" + mcpjson::Quote(id) +
             L",\"sequence\":" + N(r.Sequence) + L",\"previous_sha256\":" + mcpjson::Quote(r.Previous) +
-            L",\"transaction\":" + TransactionJson(r.Transaction) + L"}");
+            L",\"transaction\":" + transaction + L"}");
     }
     bool ParseRecord(const std::wstring& json, const std::wstring& id, Record* r)
     {
@@ -461,7 +472,8 @@ namespace
             if (!mcpjson::GetString(L"{\"p\":" + raw + L"}", L"p", &path)) { return false; }
             r->Transaction.Requires.push_back(std::move(path));
         }
-        if (RecordJson(id, *r) != json) { return false; }
+        // Rebuild canonical bytes on recovery. The parsed input is not a trusted serialization.
+        if (RecordJson(id, *r, TransactionJson(r->Transaction)) != json) { return false; }
         r->Hash = Hash(json);
         return true;
     }
@@ -504,8 +516,7 @@ bool EvidenceStoreLease::Acquire(const std::wstring& root, bool exclusive, std::
         const auto native = NativePath(path);
         if (createRoot && !CreateDirectoryW(native.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS && path != absolute.root_path())
             { return fail(L"store_directory_creation_failed"); }
-        auto handle = Own(CreateFileW(native.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        auto handle = OpenDirectoryPin(native);
         FILE_ATTRIBUTE_TAG_INFO attributes{};
         if (!handle || !GetFileInformationByHandleEx(handle.get(), FileAttributeTagInfo, &attributes, sizeof(attributes)) ||
             (attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || (attributes.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
@@ -590,6 +601,9 @@ struct EvidenceJournal::Impl
         const auto text = absolute.wstring();
         if (error || text.size() < 3 || text.size() > 30000 || text[1] != L':' || text.find(L':', 2) != std::wstring::npos ||
             text.find(L'\0') != std::wstring::npos || mcpjson::SanitizeUtf16(text) != text) { return Fail(L"nonlocal_directory"); }
+        // Every ancestor was validated and pinned before inserting this exact
+        // path. The journal keeps all of those handles until it is destroyed.
+        if (Directories.count(text)) { return true; }
         auto current = absolute.root_path();
         std::vector<fs::path> paths{current};
         for (const auto& part : absolute.relative_path())
@@ -605,8 +619,7 @@ struct EvidenceJournal::Impl
             const auto native = NativePath(path);
             if (create && !CreateDirectoryW(native.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS && path != absolute.root_path())
                 { return Fail(L"directory_creation_failed"); }
-            auto handle = Own(CreateFileW(native.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            auto handle = OpenDirectoryPin(native);
             FILE_ATTRIBUTE_TAG_INFO attributes{};
             if (!handle || !GetFileInformationByHandleEx(handle.get(), FileAttributeTagInfo, &attributes, sizeof(attributes)) ||
                 (attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || (attributes.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
@@ -1128,11 +1141,12 @@ struct EvidenceJournal::Impl
         if (!PinDirectory(path.parent_path(), true)) { return false; }
         const auto key = L"@index-" + path.wstring();
         if (Files.count(key)) { ++Result.IndexReused; return true; }
-        const auto attr = GetFileAttributesW(NativePath(path).c_str());
+        const auto native = NativePath(path);
+        const auto attr = GetFileAttributesW(native.c_str());
         const bool exists = attr != INVALID_FILE_ATTRIBUTES;
         JournalFileTiming saved;
         if (!exists && (GetLastError() != ERROR_FILE_NOT_FOUND ||
-            !SaveObservationJson(NativePath(path), json, nullptr, AdmitOutput, nullptr, created ? &saved : nullptr)))
+            !SaveObservationJson(native, json, nullptr, AdmitOutput, nullptr, created ? &saved : nullptr)))
             { return Fail(L"derived_index_publication_failed"); }
         Handle lease{nullptr, &CloseHandle};
         uint64_t size = 0;
@@ -1150,12 +1164,16 @@ struct EvidenceJournal::Impl
         }
         return true;
     }
-    bool IndexRecord(const Record& r, std::optional<JournalFileTiming>* created = nullptr)
+    bool IndexRecord(const Record& r, const std::wstring& transaction, std::optional<JournalFileTiming>* created)
     {
         const auto json = Envelope(L"kn.evidence_journal_index_chunk.v1", L"{\"collection_id\":" + mcpjson::Quote(Result.CollectionId) +
             L",\"sequence\":" + N(r.Sequence) + L",\"segment_sha256\":" + mcpjson::Quote(r.Hash) +
-            L",\"transaction\":" + TransactionJson(r.Transaction) + L"}");
+            L",\"transaction\":" + transaction + L"}");
         return PutDerived(Collection / L"indexes" / L"chunks" / (r.Hash + L".knjindex"), json, created);
+    }
+    bool IndexRecord(const Record& r)
+    {
+        return IndexRecord(r, TransactionJson(r.Transaction), nullptr);
     }
     bool IndexHead()
     {
@@ -1240,9 +1258,15 @@ EvidenceJournalCommit EvidenceJournal::Commit(EvidenceJournalTransaction t)
         steps.MembersVerified = ObservationPublicationNowUs();
         Record record;
         record.Sequence = d.Records.size() + 1; record.Previous = d.Result.HeadSha256; record.Transaction = std::move(t);
-        const auto json = RecordJson(d.Result.CollectionId, record);
-        if (mcpjson::WideToUtf8(json).size() > MaxJsonBytes) { result.Issue = L"segment_byte_budget"; return result; }
-        record.Hash = Hash(json);
+        // Keep the validated serialization local to this fresh commit. Retries
+        // and recovery always generate it again from the authoritative record.
+        const auto transaction = TransactionJson(record.Transaction);
+        const auto json = RecordJson(d.Result.CollectionId, record, transaction);
+        {
+            const auto bytes = mcpjson::WideToUtf8(json);
+            if (bytes.size() > MaxJsonBytes) { result.Issue = L"segment_byte_budget"; return result; }
+            record.Hash = HashUtf8(bytes);
+        }
         if (!Digest(record.Hash)) { result.Issue = L"segment_hash_failed"; return result; }
         // On a failure after publication, this instance is poisoned; reopen
         // verifies the record and supports an exact idempotent retry.
@@ -1264,7 +1288,7 @@ EvidenceJournalCommit EvidenceJournal::Commit(EvidenceJournalTransaction t)
         d.Writable = !d.Result.Closed; d.Result.CanResume = d.Writable;
         std::optional<JournalFileTiming> chunk;
         steps.IndexBegin = ObservationPublicationNowUs();
-        const bool indexed = d.IndexRecord(d.Records.back(), &chunk);
+        const bool indexed = d.IndexRecord(d.Records.back(), transaction, &chunk);
         steps.IndexEnd = ObservationPublicationNowUs();
         result.Indexed = indexed && (!d.Result.Closed || d.IndexHead());
         if (result.Indexed && chunk && !d.Result.Closed)
@@ -2471,9 +2495,7 @@ namespace
 
     Handle StoreDirectory(const fs::path& absolute, std::wstring& identity)
     {
-        auto directory = Own(CreateFileW(NativePath(absolute).c_str(), FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        auto directory = OpenDirectoryPin(NativePath(absolute));
         uint64_t ignored = 0;
         if (directory && !GcIdentity(directory.get(), &identity, &ignored, true)) { directory.reset(); }
         return directory;

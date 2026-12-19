@@ -91,6 +91,10 @@ int wmain(int argc, wchar_t** argv)
         Check(!PublishReferenceBlob(store.wstring(), *snapshot, UINT64_MAX, &stored, &created, &error) && !stored && !created &&
             error == L"reference_store_existing_blob_unverified" && ContentHash::File(blob.wstring()) == ContentHash::Bytes(replacement),
             "corrupt-existing-blob-is-rejected-and-preserved");
+        const std::vector<uint8_t> oversized(original.size() + 1, 0x51);
+        Check(Write(blob, oversized) && !PublishReferenceBlob(store.wstring(), *snapshot, UINT64_MAX,
+            &stored, &created, &error) && !stored && !created && error == L"reference_store_existing_blob_unverified" &&
+            ContentHash::File(blob.wstring()) == ContentHash::Bytes(oversized), "longer-blob-with-matching-prefix-is-preserved");
         {
             ReferenceArtifact bounded;
             Check(!bounded.Open(path.wstring(), nullptr, original.size() - 1) && bounded.Snapshot() == nullptr,
@@ -135,7 +139,26 @@ int wmain(int argc, wchar_t** argv)
             Check(!cancelled.OpenHandleCancelable(input.get(), nullptr, stop) && !cancelled.Snapshot(),
                 "cancelled-retention-has-no-partial-snapshot");
         }
-        std::cout << "{\"original_sha256\":" << mcpjson::WideToUtf8(mcpjson::Quote(snapshot->Sha256)) <<
+        std::string edges = "[";
+        for (const size_t size : {1u, 65535u, 65536u, 65537u, 131072u, 131073u})
+        {
+            const auto edgePath = root / (L"edge-" + std::to_wstring(size) + L".bin");
+            const std::vector<uint8_t> bytes(multichunk.begin(), multichunk.begin() + size);
+            ReferenceArtifact edge;
+            Check(Write(edgePath, bytes) && edge.Open(edgePath.wstring(), nullptr, size) && edge.Bytes() == bytes &&
+                edge.Sha256() == ContentHash::Bytes(bytes) && edge.Unchanged(), "exact-block-and-partial-block-digests");
+            const auto retained = edge.Snapshot();
+            if (!retained) { throw std::runtime_error("missing edge snapshot"); }
+            Check(PublishReferenceBlob(store.wstring(), *retained, size, &stored, &created, &error) && created &&
+                stored && stored->Bytes() == bytes && stored->Unchanged(), "boundary-blob-published");
+            stored.reset();
+            Check(PublishReferenceBlob(store.wstring(), *retained, 0, &stored, &created, &error) && !created &&
+                stored && stored->Sha256() == retained->Sha256 && stored->Bytes() == bytes, "boundary-blob-reused");
+            if (edges.size() > 1) { edges += ","; }
+            edges += mcpjson::WideToUtf8(mcpjson::Quote(stored ? stored->Sha256() : L""));
+            stored.reset();
+        }
+        std::cout << "{\"block_sha256\":" << edges << "],\"original_sha256\":" << mcpjson::WideToUtf8(mcpjson::Quote(snapshot->Sha256)) <<
             ",\"retained_bytes\":" << snapshot->Bytes.size() << ",\"retained_byte\":" << unsigned(snapshot->Bytes[0]) <<
             ",\"replacement_sha256\":" << mcpjson::WideToUtf8(mcpjson::Quote(ContentHash::Bytes(replacement))) <<
             ",\"multichunk_sha256\":" << mcpjson::WideToUtf8(mcpjson::Quote(multichunkHash)) << "}\n";

@@ -14558,6 +14558,53 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Reference reads and journal publication on 2026-12-20
+
+The [writer changes](ARCHITECTURE.md#reference-reads-and-journal-publication) removed a pass over the buffered reference and a second transaction serialization. **Both builds exceeded the same two limits.** No page took longer than two seconds from read start to close. We could not reproduce the long [first reference and index intervals](#what-delayed-the-first-dispatch-in-slot-7) from the previous comparison.
+
+### Limits and paired timings
+
+One Windows host ran 16 pairs of the driver-free `idle-load pressure` workload. Each pair used the previous and updated x64 Release builds. The order alternated AB and BA. The plan fixed both binaries and the six limits before launch. We kept all 32 attempts. The [controller](BENCHMARK_CORPUS.md#compare-queue-depth-with-the-shutdown-limit) and the [backlog reader](BENCHMARK_CORPUS.md#inspect-a-late-p99-page) both returned `complete=true`, `exceeded` and exit code 2. Independent replay checked the capture hashes, all six limits, the P99 rank and the member intervals against the original timestamps.
+
+| Measure | Limit | Previous maximum | Updated maximum | Runs over limit, previous / updated |
+| --- | ---: | ---: | ---: | ---: |
+| Regular poll gap | 1,000 ms | 763.972 ms | 560.422 ms | 0 / 0 |
+| Page to first scheduled read | 2,000 ms | 1,542.138 ms | 1,399.693 ms | 0 / 0 |
+| Single writer wait | 250 ms | 212.070 ms | 179.817 ms | 0 / 0 |
+| Shutdown removals | 256 | 374 | 323 | 1 / 1 |
+| Total writer wait in one run | 250 ms | 419.461 ms | 373.434 ms | 3 / 3 |
+| Page read start to close | 2,000 ms | 1,594.280 ms | 1,528.657 ms | 0 / 0 |
+
+Each mixed run contained 1,024 pages and eight measured journal calls. The table uses the 16 run values per build. The paired change is the median of the 16 differences, updated minus previous. It can have a different sign from the difference of the two medians.
+
+| Per-run measure | Previous median (µs) | Updated median (µs) | Median paired change (µs) | Updated lower / tied / higher |
+| --- | ---: | ---: | ---: | ---: |
+| Read to close at rank 1,014 | 1,100,414.5 | 1,098,867.5 | +38,763 | 6 / 0 / 10 |
+| First image dispatch to reference ready | 6,860 | 7,751 | +99.5 | 8 / 0 / 8 |
+| Total journal elapsed time | 342,186.5 | 390,173 | +3,091 | 8 / 0 / 8 |
+| Total index chunk start to flush request | 4,806 | 4,774 | +413 | 7 / 0 / 9 |
+
+For each build the 128 journal calls checked 64 read documents, 64 slices, 64 sweeps and 16 first references. They reused 48 pinned references. The longest first-reference intervals were 36.521 and 59.977 ms. The longest start-to-flush intervals for one index chunk were 9.500 and 7.912 ms. The first interval includes other reference preparation. The second includes work before the file save. Both can include time off CPU. The data do not establish a speedup, a device bottleneck or a cause for the earlier delays.
+
+### Where cumulative writer waits exceeded 250 ms
+
+Slots 5, 24 and 29 on the previous build and 6, 23 and 26 on the updated build crossed the cumulative limit. Only slots 5 and 6 also exceeded the shutdown limit. Each row below follows the page whose wait took the updated build past 250 ms. The offset is measured from the start of that wait.
+
+| Slot | Page | Prior waits (ms) | Offset (ms) | Interval at crossing | Total wait for the run (ms) |
+| ---: | ---: | ---: | ---: | --- | ---: |
+| 6 | 924 | 232.936 | 17.064 | After the drain checkpoint | 257.710 |
+| 23 | 979 | 86.127 | 163.873 | Past the stop-only deadline, before wake | 258.012 |
+| 26 | 939 | 189.585 | 60.415 | Before the stop-only deadline | 373.434 |
+
+In slot 26, page 939 waited 179.817 ms. The first diagnostic removal came 174.517 ms into that wait. The interval before it included 38.005 ms inside the event filter, 122.000 ms before the [stop-only deadline](ARCHITECTURE.md#stop-only-waits) and 14.436 ms from that deadline to wake. The remaining 5.300 ms after the first removal ended when the writer resumed. Slots 23 and 26 warrant separate checks of available work before the deadline and delays after it. No concurrent thread samples were collected in this comparison.
+
+### Publication and recovery checks
+
+* The native reference tests passed 45 checks. Independent SHA-256 values matched at 1, 65,535, 65,536, 65,537, 131,072 and 131,073 bytes. Reuse cost zero new bytes. A longer file with the expected prefix stayed unchanged and was rejected. A lexical comparison of 309 paths per build covered reserved names, extensions and nearby valid names without opening devices.
+* The new directory test reproduced a missing share exclusion with the previous journal code. With the updated code all 116 native checks passed. Directory delete access was denied while the journal held the member, index parent and chunk directories and while the store lease held the root. It succeeded after release. With delete access held first on four independent paths, the CLI rejected recovery or index publication as applicable. After release, recovery succeeded with the original bytes.
+* The previous and updated fixtures matched on all 18 compared files, including four segments and five indexes. Each CLI read the opposite fixture, rebuilt five absent indexes byte for byte, then reused all five. With a damaged second segment both reported `incomplete_prefix` after one verified segment and declined to resume.
+* The journal oracle passed 2,174 checks each through the harness and CLI, including ten interruption stages. IRP journal checks passed 400 times per reader. The store tests passed 530 harness and 553 CLI checks. These controls cover the tested local files and access rights. Power-loss recovery, other permissions, sustained load and performance on other hosts remain open.
+
 ## Work after the P99 deadline on 2026-12-19
 
 We replayed the [journal comparison](#journal-member-verification-on-2026-12-19) and [the earlier state observation comparison](#state-queries-and-sampling-waits-on-2026-12-19) with their original plans, snapshots and six limits. Both sets of 32 driver-free recordings came from one Windows host. Both retained the verdict `exceeded`. This replay changed no collector code or workload. It includes the [system clock adjustment in journal slot 9](#journal-member-verification-on-2026-12-19). All intervals use the collector's steady clock.
