@@ -1301,8 +1301,8 @@ Use `run`, `snapshot` and `evaluate` as before. The v4 plan fixes A to
 `pressure-cycles` and B to `pressure-state` with identical binary hashes.
 Only `create` takes `--states`. Select one of `--cycles`, `--states`,
 `--early`, `--sampled-early`, `--hold-early`, `--observer-cost`,
-`--page-depth`, `--capture-requests`, `--short-arrival` and `--midpoint`
-per comparison. Keep the pinned readers with the plan.
+`--page-depth`, `--capture-requests`, `--short-arrival`, `--during-write`
+and `--midpoint` per comparison. Keep the pinned readers with the plan.
 
 Both sides wait 5 ms after each observation. Only B adds a state
 query and, on current main, a dispatch counter read. In each observed
@@ -2060,6 +2060,65 @@ past the limit, inspect `page_cost.page_cost_totals`,
 `page_cost` and a build with no observed runs has a null summary.
 See the [interval definitions](ARCHITECTURE.md#file-preparation-and-page-overruns)
 and [paired results](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
+
+### Submit a short request during writing
+
+Use the [paired procedure](#compare-two-idle-load-builds) on
+current main with one trusted local build in `$candidate`, a fresh
+directory under `$private` and the same six limits. Select only
+`--during-write` when creating the v13 plan.
+
+```powershell
+$dir = Join-Path $private 'during-write'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --during-write --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+Use the pinned controller to run, freeze and evaluate the series.
+The baseline submits the short range at the first full queue.
+The candidate waits for the ordinary poll that first sees 128 or
+more completed pages. Both keep the same long and short ranges,
+page threshold of 384, immediate diagnostic service at 128 events
+and unsampled consumer. Both use the [same refusal accounting](#compare-short-request-arrival).
+Check each arm's `request_coverage` and the six limits before
+comparing observed pairs.
+
+`short_after_publications` gives the minimum completed pages for
+each arm. For the candidate, inspect the actual progress around
+submission and the [delay bounds](ARCHITECTURE.md#a-short-request-while-pages-are-being-saved)
+in microseconds. Use the paired evaluation in `$report`.
+
+```powershell
+foreach ($run in $report.idle_load_results) {
+    if ($run.outcome -ne 'observed') { continue }
+    if ($run.side -ne 'candidate') { continue }
+    $service = $run.request_fairness.short_arrival
+    $read = $run.request_fairness.requests[1].from_admission_us.first_read
+    [pscustomobject]@{
+        Slot = $run.slot
+        Completed = $service.progress_before.completed_pages
+        ReadBefore = $service.progress_before.read_pages
+        ReadAfter = $service.progress_after.read_pages
+        Queued = $service.progress_before.queued_pages
+        ShortPage = $service.short_first_page
+        LongPage = $service.long_next_page
+        ShortMin = $read.lower
+        ShortMax = $read.upper
+        LongMin = $service.long_next_read_us.lower
+        LongMax = $service.long_next_read_us.upper
+        LongGap = $service.long_revisit_us
+    }
+}
+```
+
+Inspect `long_reads_in_call` and `short_reads_in_call` when a
+read races submission. The first certain long page can follow
+an earlier read whose order against admission is unclear.
+Compare the [two series](VALIDATION.md#short-requests-during-writing-on-2026-12-20)
+using both endpoints of each signed paired difference. A negative
+upper endpoint means a shorter delay in the active writer arm.
 
 ### Compare short request arrival
 

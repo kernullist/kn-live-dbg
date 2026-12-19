@@ -2018,6 +2018,19 @@ class WriterLimits(unittest.TestCase):
             with self.assertRaises(ValueError):
                 replay(steps[:1] + middle + steps[2:])
 
+    def test_short_request_between_poll_and_admission(self):
+        window = dict(after_turn="1", start_us="15", return_us="20", deadline_ms=None, wait_requests=[])
+        turn = dict(begin_us="12", end_us="14", decisions=[dict(selected=None, at_us="13")])
+        trial = dict(idle_windows=[window], analysis_turns=[turn], drain_batches=[])
+        actions = [("writer_start", 1, 2), ("poll", 2, 3), ("short_request", 4, 8),
+                   ("admit", 9, 11), ("poll", 20, 21)]
+        waits = [(5, 3, dict(wait_pops="7"))]
+        steps = M["writer_schedule"](trial, actions, waits)
+        self.assertIn((4, 8, "short_request", "short_request", dict(turn_number=1, turn_kind="ordinary")), steps)
+        self.assertEqual(sum(b - a for a, b, *_ in steps), 19)
+        with self.assertRaises(ValueError):
+            M["writer_schedule"](trial, actions[:3] + actions[4:], waits)
+
     def test_extra_poll_without_measurable_duration(self):
         actions = [("writer_start", 1, 2), ("poll", 2, 3), ("poll", 15, 15), ("poll", 260, 261)]
         window = dict(after_turn="1", start_us="10", return_us="260", deadline_ms="200", wait_requests=[])
@@ -3035,12 +3048,16 @@ class Campaign(unittest.TestCase):
             held = plan["schema"] == "kn.paired_idle_plan.v8"
             observer_cost = plan["schema"] == "kn.paired_idle_plan.v9"
             page_depth = plan["schema"] == "kn.paired_idle_plan.v10"
-            arrival = plan["schema"] == "kn.paired_idle_plan.v12"
+            writing = plan["schema"] == "kn.paired_idle_plan.v13"
+            arrival = writing or plan["schema"] == "kn.paired_idle_plan.v12"
             multiple = arrival or plan["schema"] == "kn.paired_idle_plan.v11"
             fixed_early = held or observer_cost or page_depth or multiple
             self.assertEqual("capture_request_count" in result, multiple)
-            self.assertEqual("short_after_pages" in result, arrival)
-            if arrival:
+            self.assertEqual("short_after_pages" in result, arrival and not writing)
+            self.assertEqual("short_after_publications" in result, writing)
+            if writing:
+                self.assertEqual(result["short_after_publications"], dict(baseline=0, candidate=128))
+            elif arrival:
                 self.assertEqual(result["short_after_pages"], dict(baseline=0, candidate=384))
             if multiple:
                 self.assertEqual(result["capture_request_count"],
@@ -3313,11 +3330,19 @@ class Campaign(unittest.TestCase):
                 self.assertEqual("request_fairness" in item, multiple)
                 if arrival:
                     gate = item["request_fairness"]["short_arrival"]
-                    self.assertEqual(gate["read_pages"], 0 if item["side"] == "baseline" else 384)
-                    self.assertEqual(gate["long_revisit_us"] is None, item["side"] == "baseline")
+                    if writing and item["side"] == "candidate":
+                        for key in ("progress_before", "progress_after"):
+                            self.assertGreaterEqual(gate[key]["completed_pages"], 128)
+                    else:
+                        self.assertEqual(gate["read_pages"], 0 if not writing and item["side"] == "baseline" else 384)
+                    self.assertEqual(gate["long_revisit_us"] is None, not writing and item["side"] == "baseline")
                 if multiple:
                     pages = [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
-                    self.assertEqual(item["request_fairness"]["page_order"], [int(p["id"].split(":")[0]) for p in pages])
+                    order = [int(p["id"].split(":")[0]) for p in pages]
+                    if writing and item["side"] == "candidate":
+                        keys = [int(r["id"]) for r in trial["capture_request_profile"]["requests"]]
+                        order = [keys.index(k) + 1 for k in order]
+                    self.assertEqual(item["request_fairness"]["page_order"], order)
                 # Assign each surviving ordinal to the first sample that contains it.
                 for marker, key in [("before_idle", "carried_into_idle"),
                                     ("last_event_return", "through_extra_callback"),
@@ -3432,6 +3457,19 @@ class Campaign(unittest.TestCase):
                                          for r in entries), writer["writer_progress_totals"]["first_pop_us"])
                 self.assertEqual(sum(writer["before_first_pop_us"].values()),
                                  writer["writer_progress_totals"]["first_pop_us"])
+                self.assertEqual("short_request" in writer["before_first_pop_us"], writing)
+                if writing:
+                    action, = [a for a in trial["consumer_activities"] if a["task"] == "short_request"]
+                    a, b = int(action["begin_us"]), int(action["end_us"])
+                    bundles = [int(op["end_us"]) for op in trial["consumer_activities"] if op["task"] == "bundle"]
+                    for wave, observation in enumerate(timing["scheduled_reads"]):
+                        start = int(pages[observation["writer_page"] - 1]["writer_return_us"])
+                        self.assertEqual(observation["prior_consumer_us"]["short_request"],
+                                         max(0, min(b, bundles[wave]) - max(a, start)))
+                    expected_us = sum(max(0, min(b, start + w["first_pop_us"]) - max(a, start))
+                                      for w in writer["writer_wait_timeline"]
+                                      for start in [int(pages[w["writer_page"] - 1]["reporting"]["first_wait_us"])])
+                    self.assertEqual(writer["before_first_pop_us"]["short_request"], expected_us)
                 self.assertEqual(writer["selected_writer_wait"] is None,
                                  pages[-1]["reporting"]["consumer_wait"] is None)
                 self.assertEqual(capture["capture_totals"]["room_at_start_us"], sum(

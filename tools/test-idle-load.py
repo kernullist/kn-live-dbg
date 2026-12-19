@@ -11,7 +11,7 @@ import sys
 SCRIPT = Path(__file__).with_name("analyze-analysis-load.py")
 M = runpy.run_path(str(SCRIPT))
 Oracle = M["SCHED"]["Oracle"]
-ARRIVALS = {"pressure-short-ready": 0, "pressure-short-late": 384}
+ARRIVALS = {"pressure-short-ready": 0, "pressure-short-late": 384, "pressure-short-writing": "writing"}
 EARLY_MODES = ("pressure-early", "pressure-early-state", "pressure-held-state", "pressure-pages-192",
                "pressure-requests-4", *ARRIVALS)
 PRESSURE_MODES = ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state", *EARLY_MODES)
@@ -1632,7 +1632,32 @@ def request_controls(oracle, data, report):
     result = report["request_fairness"]
     pages = [p for p in t["jobs"] if p["schema"] == "kn.page_io.v1"]
     oracle.check(("short_arrival" in result) == arrival, "arrival comparison only")
-    if arrival:
+    if data["mode"] == "pressure-short-writing":
+        short, = [a for a in t["consumer_activities"] if a["task"] == "short_request"]
+        gate = profile["short_submission"]
+        before, after = gate["before"], gate["after"]
+        service = result["short_arrival"]
+        start, end = int(rows[1]["begin_us"]), int(rows[1]["end_us"])
+        order = [1 if p["id"].startswith("1:") else 2 for p in pages]
+        times = [int(p["read_start_us"]) for p in pages]
+        next_long = next(i for i in range(1024) if order[i] == 1 and times[i] > end)
+        prior = max(i for i in range(next_long) if order[i] == 1)
+        oracle.check(result["page_order"] == order and int(rows[1]["id"]) > 2 and
+                     result["requests"][1]["capture_id"] == int(rows[1]["id"]) and
+                     service["short_first_page"] == order.index(2) + 1 and service["long_next_page"] == next_long + 1
+                     and service["long_revisit_us"] == times[next_long] - int(pages[prior]["read_end_us"]),
+                     "actual capture IDs and request ordinals")
+        for sample, name in ((before, "progress_before"), (after, "progress_after")):
+            oracle.check(service[name] == {k: int(v) for k, v in sample.items()} and
+                         128 <= int(sample["completed_pages"]) and int(sample["queued_pages"]) <= 384,
+                         "writer progress retained on each side of admission")
+        mutations(oracle, lambda: M["analyze"](data), [
+            (data, "mode", "pressure-short-late"), (profile, "schema", "kn.capture_requests.v2"),
+            (gate, "before", None), (gate, "after", None), (short, "task", "poll"), (rows[1], "id", "2"),
+            (before, "completed_pages", "127"), (before, "read_pages", "383"), (before, "queued_pages", "385"),
+            (after, "completed_pages", "1024"), (after, "read_pages", "960"), (after, "throttle_waits", "0"),
+            (before, "end_us", str(start + 1)), (after, "begin_us", str(end - 1))])
+    elif arrival:
         after = ARRIVALS[data["mode"]]
         gate = profile["short_submission"]
         wanted = result["short_arrival"]
@@ -1666,7 +1691,7 @@ def request_controls(oracle, data, report):
         mutations(oracle, lambda: M["analyze"](data), [(data, "mode", other)])
         profile["short_submission"] = saved
     for i, (row, summary) in enumerate(zip(rows, result["requests"], strict=True), 1):
-        indices = [j for j, p in enumerate(pages) if p["id"].startswith(f"{i}:")]
+        indices = [j for j, p in enumerate(pages) if p["id"].startswith(row["id"] + ":")]
         gap, a, b = max(((int(pages[b]["read_start_us"]) - int(pages[a]["read_end_us"]), a, b)
                          for a, b in zip(indices, indices[1:])), key=lambda g: g[0])
         size = (960 if i == 1 else 64) if arrival else 256
@@ -1677,13 +1702,14 @@ def request_controls(oracle, data, report):
         for name, ordinal, key in (("first_read", 0, "read_start_us"), ("last_read", -1, "read_end_us"),
                                    ("first_close", 0, "close_end_us"), ("last_close", -1, "close_end_us")):
             tick = int(pages[indices[ordinal]][key])
-            oracle.check(summary["from_admission_us"][name] == dict(lower=tick - int(row["end_us"]),
+            oracle.check(summary["from_admission_us"][name] == dict(lower=max(0, tick - int(row["end_us"])),
                                                                      upper=tick - int(row["begin_us"])),
                          "admission bounded by the native submission")
     swapped = deepcopy(rows)
     swapped[0]["result_sequence"], swapped[1]["result_sequence"] = rows[1]["result_sequence"], rows[0]["result_sequence"]
     mutations(oracle, lambda: M["analyze"](data), [
-        (data, "mode", "pressure-early"), (profile, "schema", "kn.capture_requests.v3"),
+        (data, "mode", "pressure-early"),
+        (profile, "schema", "kn.capture_requests.v4" if data["mode"] == "pressure-short-writing" else "kn.capture_requests.v3"),
         (profile, "requests", rows[:-1]), (profile, "requests", swapped), (rows[0], "pages", "0256"),
         (rows[1], "id", "1"), (rows[1], "begin_us", str(int(rows[0]["end_us"]) - 1)),
         (rows[-1], "end_us", str(2 ** 64 - 1)), (rows[0], "result_sequence", rows[1]["result_sequence"]),

@@ -171,7 +171,7 @@ def stream(trial):
 
 PREP = runpy.run_path(str(Path(__file__).with_name("test-image-reference-preparation.py")))
 LOAD_MODES = ("blocking", "overlap")
-SHORT_AFTER = {"pressure-short-ready": 0, "pressure-short-late": 384}
+SHORT_AFTER = {"pressure-short-ready": 0, "pressure-short-late": 384, "pressure-short-writing": "writing"}
 IDLE_MODES = ("timer", "signal", "handoff", "pressure", "pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state",
               "pressure-early-state", "pressure-held-state", "pressure-pages-192", "pressure-requests-4", *SHORT_AFTER)
 TRACE_KEYS = ("queued_us", "started_us", "finished_us", "ready_us", "taken_us")
@@ -1263,7 +1263,7 @@ def check_selection_depth(oracle, ticks, arrived, start, finish):
                  "selection depth conflicts with locked insertion clocks")
 
 
-def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
+def replay(oracle, t, mode, ready_ticks=None, idle_mode=None, short_after=None):
     turns, batches = t["analysis_turns"], t["drain_batches"]
     pages = [j for j in t["jobs"] if j["schema"] == "kn.page_io.v1"]
     images = [j for j in t["jobs"] if j.get("family") == "image_reads"]
@@ -1333,6 +1333,10 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
         previous = count
         if not extra and not pending and wave < 3 and count >= (wave + 1) * 128:
             pending = True
+            if short_after == "writing" and not wave:
+                take("short_request")
+                gate = t["capture_request_profile"]["short_submission"]
+                oracle.check(u(gate["before"]["completed_pages"]) >= count, "short request follows the wave poll")
             admitted, b = take("admit")
             eligible = ready_ticks is None or ready_ticks[wave] <= b
             for k in peers:
@@ -1438,6 +1442,65 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
                 read_end_to_close=dist(u(p["close_end_us"]) - u(p["read_end_us"]) for p in pages))
 
 
+def writing_progress(sample, pages, max_waits):
+    """Check one ordered sample while both I/O threads can still advance."""
+    keys = {"begin_us", "end_us", "read_pages", "queued_pages", "completed_pages", "throttle_waits"}
+    if not isinstance(sample, dict) or set(sample) != keys:
+        raise ValueError("missing writer progress")
+    row = {k: u(v) for k, v in sample.items()}
+    a, b = row["begin_us"], row["end_us"]
+    reads, queued, done = row["read_pages"], row["queued_pages"], row["completed_pages"]
+    if not (a <= b and 384 <= reads < 960 and 128 <= done <= 1024 and
+            1 <= row["throttle_waits"] <= max_waits):
+        raise ValueError("arrival requires an unfinished long request and observed page completions")
+    # ReadBytes advances after Push and before the next read. Attempts
+    # advances after writer return and before the next page dispatch.
+    # Each thread can already be working on the next page without
+    # counting it. Starting the page after that proves a missing count.
+    if (u(pages[reads - 1]["queued_us"]) > b or u(pages[reads + 1]["read_start_us"]) < a or
+            u(pages[done - 1]["writer_return_us"]) > b or
+            (done + 1 < len(pages) and u(pages[done + 1]["dispatched_us"]) < a)):
+        raise ValueError("page progress contradicts the worker or writer timeline")
+    # Read count precedes depth, which precedes completed count. One
+    # popped page may still be in service. The queue stamp precedes Push
+    # and the dispatch stamp follows Pop, so neither is a lock timestamp.
+    pushed_at_most = sum(u(p["queued_us"]) <= b for p in pages)
+    popped_at_least = sum(u(p["dispatched_us"]) < a for p in pages)
+    if not max(0, reads - done - 1) <= queued <= min(384, pushed_at_most - popped_at_least):
+        raise ValueError("impossible depth during short submission")
+    return row
+
+
+def writing_service(gate, pages, order, short, begin, end, max_waits):
+    if not isinstance(gate, dict) or set(gate) != {"before", "after"}:
+        raise ValueError("two samples must bracket the short request")
+    before, after = (writing_progress(gate[k], pages, max_waits) for k in ("before", "after"))
+    if not (u(short["begin_us"]) <= before["begin_us"] <= before["end_us"] <= begin <= end <=
+            after["begin_us"] <= after["end_us"] <= u(short["end_us"])):
+        raise ValueError("progress samples must enclose the short submission")
+    if any(after[k] < before[k] for k in ("read_pages", "completed_pages", "throttle_waits")):
+        raise ValueError("progress went backwards")
+    starts = [u(p["read_start_us"]) for p in pages]
+    first = order.index(2)
+    if first < before["read_pages"] or starts[first] < begin:
+        raise ValueError("short read before the short request")
+    # Reads can race QueueCapture, including ties in the microsecond
+    # clock. Keep the first certain long read and widen its lower bound
+    # to zero when an earlier read may have followed admission.
+    definite = next((i for i, t in enumerate(starts) if t > end), len(starts))
+    long_next = order.index(1, definite)
+    prior = max(i for i in range(long_next) if order[i] == 1)
+    long_inside, short_inside = (sum(begin <= t <= end and request == k for t, request in zip(starts, order))
+                                 for k in (1, 2))
+    tick = starts[long_next]
+    return dict(progress_before=before, progress_after=after,
+                long_reads_in_call=long_inside, short_reads_in_call=short_inside,
+                short_first_page=first + 1, long_next_page=long_next + 1,
+                long_pages_before_short=max(0, first - definite), short_pages_before_long=long_next - definite,
+                long_next_read_us=dict(lower=0 if long_inside else tick - end, upper=tick - begin),
+                long_revisit_us=tick - u(pages[prior]["read_end_us"]))
+
+
 def short_request_service(trial, pages, order, after):
     """Reconcile progress on the long request with the second submission."""
     actions = trial["consumer_activities"]
@@ -1445,25 +1508,28 @@ def short_request_service(trial, pages, order, after):
     worker, = [a for a in actions if a["task"] == "worker_start"]
     writer, = [a for a in actions if a["task"] == "writer_start"]
     gate = trial["capture_request_profile"]["short_submission"]
-    if not isinstance(gate, dict) or set(gate) != {"read_pages", "queued_pages", "throttle_waits"}:
-        raise ValueError("missing short request progress")
-    waits = u(gate["throttle_waits"])
-    if (after not in (0, 384) or u(gate["read_pages"]) != after or u(gate["queued_pages"]) != after or
-            (waits > 0) != bool(after) or waits > u(trial["status"]["capture_backpressure_waits"])):
-        raise ValueError("wrong capture progress or queue depth at short submission")
+    row = trial["capture_request_profile"]["requests"][1]
+    begin, end = u(row["begin_us"]), u(row["end_us"])
+    max_waits = u(trial["status"]["capture_backpressure_waits"])
     # The writer cannot remove a page before launch. The worker has
     # already filled the queue at the final successful poll.
     launch = u(writer["begin_us"])
     poll = next(a for a in reversed(actions[:actions.index(writer)]) if a["task"] == "poll")
     if not u(pages[383]["queued_us"]) <= u(poll["end_us"]) <= launch <= u(pages[384]["read_start_us"]):
         raise ValueError("no observed initial fill before the writer")
+    if after == "writing":
+        return writing_service(gate, pages, order, short, begin, end, max_waits)
+    if not isinstance(gate, dict) or set(gate) != {"read_pages", "queued_pages", "throttle_waits"}:
+        raise ValueError("missing short request progress")
+    waits = u(gate["throttle_waits"])
+    if (after not in (0, 384) or u(gate["read_pages"]) != after or u(gate["queued_pages"]) != after or
+            (waits > 0) != bool(after) or waits > max_waits):
+        raise ValueError("wrong capture progress or queue depth at short submission")
     if after:
         if order[:after] != [1] * after or not u(poll["end_us"]) <= u(short["begin_us"]) <= u(short["end_us"]) <= launch:
             raise ValueError("late request must follow the first 384 long pages")
     elif u(short["end_us"]) > u(worker["begin_us"]):
         raise ValueError("ready request must precede worker launch")
-    row = trial["capture_request_profile"]["requests"][1]
-    begin, end = u(row["begin_us"]), u(row["end_us"])
     long_next, first = order.index(1, after), order.index(2)
     long_tick = u(pages[long_next]["read_start_us"])
     if min(long_tick, u(pages[first]["read_start_us"])) < end:
@@ -1488,7 +1554,8 @@ def capture_request_fairness(trial, count, short_after=None):
     if count in (2, 4):
         profile = trial["capture_request_profile"]
         fields = {"schema", "requests", "short_submission"} if count == 2 else {"schema", "requests"}
-        schema = "kn.capture_requests.v2" if count == 2 else "kn.capture_requests.v1"
+        schema = ("kn.capture_requests.v3" if short_after == "writing" else
+                  "kn.capture_requests.v2" if count == 2 else "kn.capture_requests.v1")
         if (not isinstance(profile, dict) or set(profile) != fields or
                 profile["schema"] != schema or not isinstance(profile["requests"], list) or
                 len(profile["requests"]) != count):
@@ -1501,7 +1568,8 @@ def capture_request_fairness(trial, count, short_after=None):
         raise ValueError("unexpected request population")
 
     pages = [j for j in trial["jobs"] if j["schema"] == "kn.page_io.v1"]
-    order = [u(p["id"].split(":")[0]) for p in pages]
+    ordinals = GAP["LOAD"]["request_ordinals"](trial, count)
+    order = [ordinals[u(p["id"].split(":")[0])] for p in pages]
     if len(order) != 1024 or u(pages[0]["read_start_us"]) < u(worker["begin_us"]):
         raise ValueError("complete page population after worker launch required")
     previous, results = start, []
@@ -1511,7 +1579,7 @@ def capture_request_fairness(trial, count, short_after=None):
             previous, stop = u(short["begin_us"]), u(short["end_us"])
         size = sizes[key - 1]
         if (not isinstance(row, dict) or set(row) != {"id", "pages", "begin_us", "end_us", "result_sequence"}
-                or u(row["id"]) != key or u(row["pages"]) != size or not u(row["result_sequence"])):
+                or ordinals.get(u(row["id"])) != key or u(row["pages"]) != size or not u(row["result_sequence"])):
             raise ValueError("wrong request identity, size or traversal")
         begin, end = u(row["begin_us"]), u(row["end_us"])
         if not previous <= begin <= end <= stop:
@@ -1529,12 +1597,15 @@ def capture_request_fairness(trial, count, short_after=None):
                      first_close=u(pages[first]["close_end_us"]), last_close=u(pages[last]["close_end_us"]))
         results.append(dict(request=key, pages=len(indices), submission_us=end - begin,
                             first_page=first + 1, last_page=last + 1,
-                            from_admission_us={k: dict(lower=t - end, upper=t - begin) for k, t in times.items()},
+                            from_admission_us={k: dict(lower=max(0, t - end), upper=t - begin) for k, t in times.items()},
                             revisit_gaps=len(gaps), longest_gap_us=longest, gap_after_page=a + 1,
                             gap_before_page=b + 1, max_intervening_pages=max(j - i - 1 for _, i, j in gaps)))
     result = dict(submission_span_us=stop - start, page_order=order, requests=results)
     if count == 2:
         result["short_arrival"] = short_request_service(trial, pages, order, short_after)
+        if short_after == "writing":
+            for r, source in zip(results, inputs):
+                r["capture_id"] = u(source["id"])
     return result
 
 
@@ -1546,7 +1617,7 @@ def traversal_positions(trial, sequence):
         profile = trial["capture_request_profile"]
         if not isinstance(profile, dict):
             raise ValueError("invalid traversal profile")
-        count = 2 if profile.get("schema") == "kn.capture_requests.v2" else 4
+        count = 2 if profile.get("schema") in ("kn.capture_requests.v2", "kn.capture_requests.v3") else 4
         results = [u(r["result_sequence"]) for r in profile["requests"]]
         if len(results) != count or max(results) != last or len(set(results)) != count:
             raise ValueError("distinct traversal results and final worker sequence required")
@@ -1598,9 +1669,11 @@ def diagnostic_arrivals(oracle, trial, rows, worker_end, writer_end, complete):
     if len(positions) > 1:
         pages = [j for j in jobs if j["schema"] == "kn.page_io.v1"]
         sizes = GAP["LOAD"]["request_sizes"](len(positions))
+        ordinals = GAP["LOAD"]["request_ordinals"](trial, len(positions))
         terminals = []
         for i, page in enumerate(pages):
-            request, offset = map(u, page["id"].split(":"))
+            capture_id, offset = map(u, page["id"].split(":"))
+            request = ordinals[capture_id]
             if offset == (sizes[request - 1] - 1) * 4096:
                 high = u(pages[i + 1]["read_start_us"]) if i + 1 < len(pages) else worker_end
                 terminals.append((positions[request - 1], u(page["queued_us"]), high))
@@ -2408,7 +2481,9 @@ def analyze(data, *, require_dispatch=False):
             extra["wait_during_classification"] = mixed["wait_during_classification"]
         detail = {p: {k: mixed[p][k] for k in fields} for p in ("normal", "shutdown")}
         extra.update(record_preparation=detail, wait_during_record=mixed["wait_during_record"])
-    result = replay(oracle, trial, rotation, ready_ticks, mode if idle else None)
+    if requests > 1:
+        extra["request_fairness"] = capture_request_fairness(trial, requests, short_after)
+    result = replay(oracle, trial, rotation, ready_ticks, mode if idle else None, short_after)
     if "last_record_dispatch" in trial:
         extra["last_record_dispatch"] = last_record_dispatch(oracle, trial)
     if deferred:
@@ -2427,8 +2502,6 @@ def analyze(data, *, require_dispatch=False):
     if shallow:
         pages = [j for j in trial["jobs"] if j["schema"] == "kn.page_io.v1"]
         extra.update(page_depth_costs(trial, pages, 192))
-    if requests > 1:
-        extra["request_fairness"] = capture_request_fairness(trial, requests, short_after)
     if midpoint:
         extra["fill_not_before_ms"] = 100
     if held:

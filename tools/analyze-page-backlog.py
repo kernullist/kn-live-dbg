@@ -2323,6 +2323,10 @@ def writer_schedule(trial, actions, waits):
             idle(prior, current[1], "before_extra")
         context = dict(turn_number=i, turn_kind="extra" if extra else "ordinary")
         call("poll", "before_poll")
+        if current[0] == "short_request":
+            check(not extra, "short submission cannot use an extra turn")
+            call("short_request", "before_short_request")
+            check(current[0] == "admit", "short submission must precede wave admission")
         admitted = current[0] == "admit"
         if admitted:
             call("admit", "before_admit")
@@ -2527,10 +2531,10 @@ def writer_overruns(rows, limits):
                 through_first_pop=breaches("first_pop_us"))
 
 
-def writer_progress(batches, spans, waits, selected, totals, limits, *, steps=None):
+def writer_progress(batches, spans, waits, selected, totals, limits, *, steps=None, consumer_stages=PREVIOUS_WORK):
     pops = [(batch, i, p) for batch in batches for i, p in enumerate(batch["removals"])]
     rows = []
-    stages = (*PREVIOUS_WORK, "writer_start", "sleep", "worker_join", "writer_join")
+    stages = (*consumer_stages, "writer_start", "sleep", "worker_join", "writer_join")
     for page, start, cursor in waits:
         before, relief, after = (u(cursor[k]) for k in ("wait_pops", "relief_pop", "resume_pops"))
         resumed = u(cursor["resumed_us"])
@@ -2672,7 +2676,7 @@ def preparation_stages(trial):
     return stages, dispatch or None
 
 
-def image_timings(trial):
+def image_timings(trial, consumer_stages=PREVIOUS_WORK):
     """The mixed trial pairs each 128th page through page 384 with one scheduled image."""
     actions = list(STREAM(trial))
     origins = [a for task, a, _ in actions if task == "writer_start"]
@@ -2710,7 +2714,8 @@ def image_timings(trial):
                                                 prior_return=returned - origin, admit=admitted - origin,
                                                 first_read=first - origin),
                          prior_call_us=returned - previous, before_prior_call_us=before, in_prior_call_us=inside,
-                         prior_consumer_us=earlier_work(work, start, points[1]), admission_intervals_us=parts))
+                         prior_consumer_us=earlier_work(work, start, points[1], consumer_stages),
+                         admission_intervals_us=parts))
         windows.append((start, first))
     return dict(scheduled_reads=rows, image_occupancy_us=image_occupancy(windows),
                 preparation_dispatch=dispatch)
@@ -2853,6 +2858,10 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
     # The paired reader owns validation, canonical duplicate detection
     # and verdict precedence. Only reopen accepted, byte-identical inputs.
     report = PAIRED["evaluate"](root, plan, roster)
+    # Keep both arms comparable, even if no wait overlaps submission.
+    consumer_stages = PREVIOUS_WORK
+    if plan["schema"] == PAIRED["WRITING_PLAN"]:
+        consumer_stages += ("short_request",)
     limit = plan["idle_load_limits"]["read_to_close_us"]
     slots, arms = [], {}
     for side in PAIRED["SIDES"]:
@@ -2888,14 +2897,14 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             crossings = crossing_samples(trial, waits)
             for key, values in crossings.items():
                 samples[key].extend(values)
-            timing = image_timings(trial)
+            timing = image_timings(trial, consumer_stages)
             timings.append(timing)
             actions = list(STREAM(trial))
             origin, = (a for task, a, _ in actions if task == "writer_start")
             spans = consumer_work(trial, actions)
             progress = writer_progress(trial["drain_batches"], spans, waits, page,
                                        result["pressure_totals"], plan["idle_load_limits"],
-                                       steps=writer_schedule(trial, actions, waits))
+                                       steps=writer_schedule(trial, actions, waits), consumer_stages=consumer_stages)
             full = progress["writer_overruns"]["through_resume"]
             check(bool(full["pages"]) == ("writer_wait_us" in result["exceeded"]) and
                   full["run_over_limit"] == ("run_wait_us" in result["exceeded"]), "writer limits disagree")
@@ -3032,7 +3041,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         arms[side] = summary
     slots.sort(key=lambda s: s["slot"])
     timing = {key: report[key] for key in ("capture_queue_limit", "capture_request_count", "short_after_pages",
-                                           "diagnostic_fill_depth",
+                                           "short_after_publications", "diagnostic_fill_depth",
                                            "fill_not_before_ms", "diagnostic_not_before_ms",
                                           "consumer_sampling_ms", "consumer_state_sampling_ms",
                                           "observer_timing_required", "observer_timing_required_by_side")

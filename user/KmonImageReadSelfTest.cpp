@@ -4035,7 +4035,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool shallow = imageMode == L"pressure-pages-192";
     const bool multiple = imageMode == L"pressure-requests-4";
     const bool late = imageMode == L"pressure-short-late";
-    const bool arrival = late || imageMode == L"pressure-short-ready";
+    const bool writing = imageMode == L"pressure-short-writing";
+    const bool arrival = writing || late || imageMode == L"pressure-short-ready";
     const bool early = sampledEarly || shallow || multiple || arrival || imageMode == L"pressure-early";
     const bool midpoint = imageMode == L"pressure-midpoint";
     const bool states = sampledEarly || imageMode == L"pressure-state";
@@ -4301,6 +4302,41 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             };
             std::vector<AnalysisLoadTurn> turns;
             std::vector<AnalysisLoadWait> waits;
+            const auto submitRange = [&](size_t i)
+            {
+                auto& request = requests[i];
+                const auto start = address + request.First * 4096;
+                if (split)
+                {
+                    request.Id = run.NextCaptureId.load();
+                    request.Begin = ObservationPublicationNowUs();
+                }
+                require(run.QueueCapture(L"owned_publication_load", start, request.Pages * 4096,
+                    identity, 0, nullptr), !unequal ? "load-page-admission" :
+                    i ? "short-request-refused" : "long-request-refused");
+                if (split) { request.End = ObservationPublicationNowUs(); }
+            };
+            struct ProgressSample
+            {
+                uint64_t Begin, Reads, Queued, Completed, Waits, End;
+            };
+            ProgressSample beforeShort{}, afterShort{};
+            const auto sampleProgress = [&]
+            {
+                // The worker and writer keep running. Bound the sample
+                // instead of asserting an atomic view across separate counters.
+                ProgressSample sample{};
+                sample.Begin = ObservationPublicationNowUs();
+                const auto bytes = run.CaptureReadBytes.load();
+                sample.Reads = bytes / 4096;
+                sample.Queued = run.CapturedPages.Size();
+                sample.Completed = pageCount();
+                sample.Waits = run.CaptureBackpressureWaits.load();
+                sample.End = ObservationPublicationNowUs();
+                require(bytes % 4096 == 0 && sample.Completed >= 128 && sample.Queued <= pageLimit &&
+                    sample.Waits != 0 && sample.Reads < requests[0].Pages, "writing-request-boundary");
+                return sample;
+            };
             const auto rotate = [&]
             {
                 using Stage = KmonAnalysisStage;
@@ -4356,6 +4392,17 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     }
                     if (submit)
                     {
+                        // The first normal wave observes 128 completed pages.
+                        // Reuse its poll, without delaying either I/O thread.
+                        if (writing && wave == 1)
+                        {
+                            caller.Measure(L"short_request", [&]
+                            {
+                                beforeShort = sampleProgress();
+                                submitRange(1);
+                                afterShort = sampleProgress();
+                            });
+                        }
                         caller.Measure(L"admit", [&]
                         {
                             admitted = true;
@@ -4503,20 +4550,6 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             {
                 if (live)
                 {
-                    const auto submit = [&](size_t i)
-                    {
-                        auto& request = requests[i];
-                        const auto start = address + request.First * 4096;
-                        if (split)
-                        {
-                            request.Id = run.NextCaptureId.load();
-                            request.Begin = ObservationPublicationNowUs();
-                        }
-                        require(run.QueueCapture(L"owned_publication_load", start, request.Pages * 4096,
-                            identity, 0, nullptr), !unequal ? "load-page-admission" :
-                            i ? "short-request-refused" : "long-request-refused");
-                        if (split) { request.End = ObservationPublicationNowUs(); }
-                    };
                     const auto submitShort = [&]
                     {
                         caller.Measure(L"short_request", [&]
@@ -4530,16 +4563,16 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                             throttleWaits = run.CaptureBackpressureWaits.load();
                             require(bytesRead == expected * 4096 && queuedPages == expected &&
                                 (throttleWaits != 0) == late, "short-request-boundary");
-                            submit(1);
+                            submitRange(1);
                             require(run.CaptureReadBytes.load() == bytesRead &&
                                 run.CapturedPages.Size() == queuedPages, "stable-short-request-boundary");
                         });
                     };
                     caller.Measure(L"request", [&]
                     {
-                        for (size_t i = 0; i < (unequal ? 1 : requestCount); ++i) { submit(i); }
+                        for (size_t i = 0; i < (unequal ? 1 : requestCount); ++i) { submitRange(i); }
                     });
-                    if (unequal && !late) { submitShort(); }
+                    if (unequal && !late && !writing) { submitShort(); }
                     caller.Measure(L"worker_start", [&]
                     {
                         run.CaptureWorker = std::thread(&KernelMonitor::CaptureLoopWithThrottle, &run, throttle);
@@ -4685,10 +4718,15 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             uint64_t captureResult = 0, lastReceipt = 0;
             const auto requestFor = [&](const std::wstring& id) -> Request&
             {
-                const auto key = std::stoull(id);
-                require(key && key <= requestCount && key == requests[key - 1].Id &&
-                    id == std::to_wstring(key), "capture-request-id");
-                return requests[key - 1];
+                // Bootstrap image and evidence jobs share the ID allocator.
+                // The second request need not have capture ID two.
+                const auto end = requests.begin() + requestCount;
+                const auto found = std::find_if(requests.begin(), end, [&](const Request& request)
+                {
+                    return request.Id && id == std::to_wstring(request.Id);
+                });
+                require(found != end, "capture-request-id");
+                return *found;
             };
             for (const auto& stored : run.Ring)
             {
@@ -4821,7 +4859,19 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                                 L",\"result_sequence\":" + number(request.Result) + L"}");
                         }
                         studyJson += L",\"capture_request_profile\":{\"schema\":\"kn.capture_requests.";
-                        if (unequal)
+                        if (writing)
+                        {
+                            const auto progressJson = [&](const ProgressSample& sample)
+                            {
+                                return L"{\"begin_us\":" + number(sample.Begin) + L",\"end_us\":" + number(sample.End) +
+                                    L",\"read_pages\":" + number(sample.Reads) + L",\"queued_pages\":" + number(sample.Queued) +
+                                    L",\"completed_pages\":" + number(sample.Completed) + L",\"throttle_waits\":" +
+                                    number(sample.Waits) + L"}";
+                            };
+                            studyJson += L"v3\",\"short_submission\":{\"before\":" + progressJson(beforeShort) +
+                                L",\"after\":" + progressJson(afterShort) + L"}";
+                        }
+                        else if (unequal)
                         {
                             studyJson += L"v2\",\"short_submission\":{\"read_pages\":" + number(readPages) +
                                 L",\"queued_pages\":" + number(queuedPages) + L",\"throttle_waits\":" + number(throttleWaits) +

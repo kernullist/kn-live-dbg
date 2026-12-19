@@ -8585,6 +8585,44 @@ page in each run may need to create a directory. Report it separately
 from the remaining 1,023 even if both take the same time. Retain zero
 durations in both groups.
 
+#### A short request while pages are being saved
+
+The [active writer comparison](BENCHMARK_CORPUS.md#submit-a-short-request-during-writing)
+on current main holds the two ranges at 960 and 64 pages. Its
+control submits the short range at the [first full queue](#a-short-request-during-a-long-capture).
+The other arm lets the writer run. The first ordinary poll that
+sees at least 128 completed pages already triggers the next image
+wave. The caller submits the short range between that poll and
+wave admission. Extra turns cannot submit it. No new sleep, drain
+or writer barrier controls the timing.
+
+The bootstrap image and evidence bundle use the same ID allocator
+as the two requests. The v3 profile retains both actual capture
+IDs. Replay checks the second against the bootstrap bundle, maps
+each page to its submitted range and verifies the reopened bytes
+and both traversal events. The page order in the report uses
+submission ordinals 1 and 2.
+
+The caller samples progress before and after the short submission.
+Each sample has its own clock interval. It reads the producer count,
+queue depth, completed page count and producer waits in that order.
+The producer increments the count after enqueue. The writer counts
+a page after persistence returns. Each can have one page in flight.
+The queue stamp precedes insertion and the dispatch stamp follows
+removal. Replay bounds possible queue depths using those stamps
+and the two counts. The readings need not add up to an instantaneous
+snapshot.
+
+A short read may start before submission returns. Its lower delay
+bound then falls to zero. The reported next long page is the first
+long read strictly after return. If a long read started inside the
+call, including either clock endpoint, it may have been the first
+one after admission. In that case zero is the lower bound and the
+first certain read supplies the upper bound. The revisit gap ends
+at that certain read and starts at the preceding long read's end.
+Counts of intervening pages in this arm include only reads strictly
+after return. The report counts reads inside the call separately.
+
 #### A short request during a long capture
 
 The [arrival comparison](BENCHMARK_CORPUS.md#compare-short-request-arrival)

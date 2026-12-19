@@ -99,6 +99,9 @@ def activity_pattern(name, image_mode=None, short_after=None):
             # A fixed-interval poll can find no work. The scheduler replay
             # accounts for each such turn and its enclosing wait.
             launch = "RHS" if short_after == 0 else "RS"
+            if short_after == "writing":
+                # Only the first ordinary wave admits the short request.
+                return launch + held + r"IBW(?:P(?:[VTD]|IB)*)*PHO(?:[VTD]|IB)*(?:PO?(?:[VTD]|IB)*)*PJKF"
             arrival = "H" if short_after == 384 else ""
             return launch + held + arrival + r"IBW(?:PO?(?:[VTD]|IB)*)+PJKF"
         if image_mode in ("rotation", "peers"):
@@ -267,7 +270,7 @@ def wait_during_classification(oracle, trial, windows, prior):
 
 def analyze(data, *, image_mode=None, analysis_budgets=None, mixed_page_limit=384, mixed_requests=1, short_after=None):
     if (mixed_requests == 2) != (short_after is not None) or (short_after is not None and
-                                                             (short_after not in (0, 384) or image_mode != "idle")):
+                                                             (short_after not in (0, 384, "writing") or image_mode != "idle")):
         raise ValueError("invalid short request timing")
     result = RECORD["analyze"](data, analysis_budgets=analysis_budgets, mixed_page_limit=mixed_page_limit,
                                mixed_requests=mixed_requests)

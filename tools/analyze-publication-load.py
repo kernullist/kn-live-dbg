@@ -162,6 +162,19 @@ def request_sizes(count):
     raise ValueError("unknown capture workload")
 
 
+def request_ordinals(run, count):
+    if count == 2 and run["capture_request_profile"]["schema"] == "kn.capture_requests.v3":
+        # The bootstrap image and evidence bundle also consume capture
+        # IDs. Use the two observed range IDs, not the first two numbers.
+        long_id, short_id = (unsigned(r["id"]) for r in run["capture_request_profile"]["requests"])
+        bundles = [unsigned(j["id"]) for j in run["jobs"] if j.get("family") == BUNDLE]
+        if (long_id != 1 or short_id != bundles[0] + 1 or
+                any(short_id == unsigned(j["id"]) for j in run["jobs"] if j.get("family") in (IMAGE, BUNDLE))):
+            raise ValueError("short range must follow the bootstrap evidence ID")
+        return {long_id: 1, short_id: 2}
+    return {i: i for i in range(1, count + 1)}
+
+
 def check_pages(oracle, run, pages, page_limit=384, requests=1):
     live = run["name"] in ("pages", "mixed")
     summary = run["status"]["page_publication_json"]
@@ -169,6 +182,7 @@ def check_pages(oracle, run, pages, page_limit=384, requests=1):
     first = unsigned(pages[0]["id"].split(":")[0])
     oracle.check(first > 0, "positive capture identity")
     offsets = {i: 0 for i in range(1, requests + 1)}
+    ordinals = request_ordinals(run, requests)
     sizes = request_sizes(requests)
     previous = last_queue = 0
     for i, (page, file) in enumerate(zip(pages, run["reopened"])):
@@ -177,10 +191,11 @@ def check_pages(oracle, run, pages, page_limit=384, requests=1):
         if requests > 1:
             # Bind the payload to the submitted range, independently of
             # which request the worker actually served at this ordinal.
-            request = unsigned(page["id"].split(":")[0])
+            capture_id = unsigned(page["id"].split(":")[0])
+            request = ordinals.get(capture_id)
             oracle.check(request in offsets and offsets[request] < sizes[request - 1], "known request and page range")
             source = sum(sizes[:request - 1]) + offsets[request]
-            expected = f"{request}:{offsets[request] * 4096}"
+            expected = f"{capture_id}:{offsets[request] * 4096}"
             offsets[request] += 1
         raw = source.to_bytes(2, "little")
         if live:

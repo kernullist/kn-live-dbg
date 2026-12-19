@@ -24,6 +24,8 @@ COST_PLAN = "kn.paired_idle_plan.v9"
 DEPTH_PLAN = "kn.paired_idle_plan.v10"
 REQUEST_PLAN = "kn.paired_idle_plan.v11"
 ARRIVAL_PLAN = C["ARRIVAL_PLAN"]
+WRITING_PLAN = C["WRITING_PLAN"]
+SHORT_PLANS = (ARRIVAL_PLAN, WRITING_PLAN)
 SHORT_AFTER = dict(baseline=0, candidate=384)
 ARRIVAL_CLOCKS = ("short_first_read", "short_last_close", "long_next_read")
 REQUEST_COUNTS = dict(baseline=1, candidate=4)
@@ -34,7 +36,8 @@ VARIANTS = {TIMING_PLAN: "pressure-midpoint", CYCLE_PLAN: "pressure-cycles",
             STATE_PLAN: "pressure-state", EARLY_PLAN: "pressure-early",
             SAMPLED_EARLY_PLAN: "pressure-early-state", OBSERVER_PLAN: "pressure-early-state",
             HOLD_PLAN: "pressure-held-state", COST_PLAN: "pressure-early-state", DEPTH_PLAN: "pressure-pages-192",
-            REQUEST_PLAN: "pressure-requests-4", ARRIVAL_PLAN: "pressure-short-late"}
+            REQUEST_PLAN: "pressure-requests-4", ARRIVAL_PLAN: "pressure-short-late",
+            WRITING_PLAN: "pressure-short-writing"}
 METRICS = (*C["METRICS"], "run_wait_us", "read_to_close_us")
 REPLAY_FILES = (
     "analyze-analysis-load.py", "analyze-analysis-idle.py", "analyze-consumer-gaps.py",
@@ -46,6 +49,8 @@ REPLAY_FILES = (
 
 def mode_for(schema, side):
     if side == "baseline":
+        if schema == WRITING_PLAN:
+            return "pressure-short-late"
         if schema == ARRIVAL_PLAN:
             return "pressure-short-ready"
         if schema in (COST_PLAN, DEPTH_PLAN, REQUEST_PLAN):
@@ -98,12 +103,13 @@ def validate_plan(plan):
 
 def create(root, paths, pairs, limits, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
            observer_timing=False, hold_early=False, observer_cost=False, page_depth=False, capture_requests=False,
-           short_arrival=False):
+           short_arrival=False, during_write=False):
     check(sum((midpoint, cycles, states, early, sampled_early, hold_early, observer_cost, page_depth,
-               capture_requests, short_arrival)) <= 1,
+               capture_requests, short_arrival, during_write)) <= 1,
           "select one pressure variant")
     check(not observer_timing or sampled_early, "--observer-timing requires --sampled-early")
-    schema = (ARRIVAL_PLAN if short_arrival else REQUEST_PLAN if capture_requests else DEPTH_PLAN if page_depth else
+    schema = (WRITING_PLAN if during_write else ARRIVAL_PLAN if short_arrival else
+              REQUEST_PLAN if capture_requests else DEPTH_PLAN if page_depth else
               COST_PLAN if observer_cost else HOLD_PLAN if hold_early else
               OBSERVER_PLAN if observer_timing else
               SAMPLED_EARLY_PLAN if sampled_early else
@@ -142,6 +148,8 @@ def acquire(root, plan, digest, paths):
             options["multiple"] = True
         if plan["schema"] == ARRIVAL_PLAN:
             options["short_after"] = SHORT_AFTER[side]
+        elif plan["schema"] == WRITING_PLAN:
+            options["short_after"] = 384 if side == "baseline" else "writing"
         outcome, raw_pin = C["capture"](C["raw_path"](root, slot), paths[side], pins[side], **options)
         C["publish"](C["outcome_path"](root, slot), dict(schema="kn.idle_load_attempt.v1", plan_sha256=digest,
                                                         slot=slot, outcome=outcome, receipt_sha256=raw_pin))
@@ -192,7 +200,7 @@ def replay(load, raw, plan, side):
     # including dispatch readings that a legacy reader might otherwise ignore.
     cost = plan["schema"] == COST_PLAN
     sampled = cost and side == "candidate"
-    if (cost and not sampled) or plan["schema"] in (DEPTH_PLAN, REQUEST_PLAN, ARRIVAL_PLAN):
+    if (cost and not sampled) or plan["schema"] in (DEPTH_PLAN, REQUEST_PLAN, *SHORT_PLANS):
         check(all("consumer_dispatch_profile" not in run for run in data["runs"]),
               "dispatch readings in the unsampled arm")
     report = load["analyze"](data, require_dispatch=sampled or plan["schema"] in SAMPLED_DEPTHS)
@@ -217,8 +225,8 @@ def replay(load, raw, plan, side):
           sum(parts[k] for k in ("first_pop_us", "pop_to_space_us", "between_reliefs_us",
                                  "last_relief_to_resume_us")) == sum(waits), "writer time not conserved")
     detail = {key: report[key] for key in ("consumer_cycle_observations", "page_volume_space") if key in report}
-    if plan["schema"] in (REQUEST_PLAN, ARRIVAL_PLAN):
-        fairness = (report["request_fairness"] if plan["schema"] == ARRIVAL_PLAN or side == "candidate" else
+    if plan["schema"] in (REQUEST_PLAN, *SHORT_PLANS):
+        fairness = (report["request_fairness"] if plan["schema"] in SHORT_PLANS or side == "candidate" else
                     load["capture_request_fairness"](trial, REQUEST_COUNTS[side]))
         detail["request_fairness"] = fairness
         requests = fairness["requests"]
@@ -228,9 +236,14 @@ def replay(load, raw, plan, side):
             for bound in ("lower", "upper"):
                 parts[f"worst_{milestone}_{bound}_us"] = max(
                     r["from_admission_us"][milestone][bound] for r in requests)
-        if plan["schema"] == ARRIVAL_PLAN:
+        if plan["schema"] in SHORT_PLANS:
             service = fairness["short_arrival"]
-            check(service["read_pages"] == SHORT_AFTER[side], "wrong arrival arm")
+            if plan["schema"] == ARRIVAL_PLAN:
+                check(service["read_pages"] == SHORT_AFTER[side], "wrong arrival arm")
+            elif side == "candidate":
+                check(service["progress_before"]["completed_pages"] >= 128, "missing writing barrier")
+            else:
+                check(service["read_pages"] == 384, "wrong full queue control")
             short = requests[1]["from_admission_us"]
             for key, times in zip(ARRIVAL_CLOCKS, (short["first_read"], short["last_close"],
                                                     service["long_next_read_us"]), strict=True):
@@ -339,12 +352,14 @@ def evaluate(root, plan, attempts):
                    max_writer_wait_us=max(values["writer_wait_us"], default=None),
                    max_read_to_close_us=max(values["read_to_close_us"]))
     report = aggregate(rows, plan["idle_load_limits"])
-    if plan["schema"] in (COST_PLAN, DEPTH_PLAN, REQUEST_PLAN, ARRIVAL_PLAN):
+    if plan["schema"] in (COST_PLAN, DEPTH_PLAN, REQUEST_PLAN, *SHORT_PLANS):
         report["diagnostic_fill_depth"] = dict(baseline=128, candidate=128)
         report["diagnostic_not_before_ms"] = dict(baseline=0, candidate=0)
-    if plan["schema"] in (REQUEST_PLAN, ARRIVAL_PLAN):
-        arrival = plan["schema"] == ARRIVAL_PLAN
-        if arrival:
+    if plan["schema"] in (REQUEST_PLAN, *SHORT_PLANS):
+        arrival = plan["schema"] in SHORT_PLANS
+        if plan["schema"] == WRITING_PLAN:
+            report["short_after_publications"] = dict(baseline=0, candidate=128)
+        elif arrival:
             report["short_after_pages"] = SHORT_AFTER.copy()
         report["capture_request_count"] = dict.fromkeys(SIDES, 2) if arrival else REQUEST_COUNTS.copy()
         for side, arm in report["pressure_arms"].items():
@@ -409,6 +424,8 @@ def main():
                                  help="compare one and four requests for the same 1024 pages at depth 384")
             variant.add_argument("--short-arrival", action="store_true",
                                  help="submit 64 pages before launch or after 384 of 960 long pages")
+            variant.add_argument("--during-write", action="store_true",
+                                 help="submit 64 pages at the first full queue or after observing 128 saved pages")
             variant.add_argument("--early", action="store_true", help="compare 256 and 128 event triggers on one build")
             variant.add_argument("--midpoint", action="store_true", help="compare fresh fill timing on one build")
             variant.add_argument("--cycles", action="store_true", help="measure consumer cycle sampling on one build")
@@ -430,7 +447,8 @@ def main():
     if opt.action == "create":
         digest = create(root, paths, opt.pairs, {k: getattr(opt, "max_" + k) for k in METRICS},
                         opt.midpoint, opt.cycles, opt.states, opt.early, opt.sampled_early, opt.observer_timing,
-                        opt.hold_early, opt.observer_cost, opt.page_depth, opt.capture_requests, opt.short_arrival)
+                        opt.hold_early, opt.observer_cost, opt.page_depth, opt.capture_requests, opt.short_arrival,
+                        opt.during_write)
         print(json.dumps(dict(plan_sha256=digest)))
         return 0
     digest = opt.plan_sha256

@@ -27,6 +27,7 @@ VERSIONS = {v: f"kn.idle_load_plan.v{v - 3}" for v in range(4, 12)}
 ANALYSIS_VERSIONS = {f"kn.idle_load_analysis.v{v}": v for v in VERSIONS}
 OUTCOMES = ("recorded", "binary_mismatch", "unavailable", "timed_out", "failed", "invalid_size")
 ARRIVAL_PLAN = "kn.paired_idle_plan.v12"
+WRITING_PLAN = "kn.paired_idle_plan.v13"
 REFUSALS = {"long_request_refused", "short_request_refused"}
 
 
@@ -108,7 +109,8 @@ def outcome_path(directory, slot):
 
 def capture(path, exe, expected, *, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
             hold_early=False, shallow=False, multiple=False, short_after=None):
-    check(short_after is None or (type(short_after) is int and short_after in (0, 384)), "unknown arrival boundary")
+    check(short_after is None or short_after == "writing" or (type(short_after) is int and short_after in (0, 384)),
+          "unknown arrival boundary")
     check(sum((midpoint, cycles, states, early, sampled_early, hold_early, shallow, multiple,
                short_after is not None)) <= 1,
           "select one pressure variant")
@@ -119,7 +121,8 @@ def capture(path, exe, expected, *, midpoint=False, cycles=False, states=False, 
         if binary(exe) != expected:
             return "binary_mismatch", None
         with path.open("xb") as target:
-            mode = ("pressure-short-ready" if short_after == 0 else "pressure-short-late" if short_after == 384 else
+            mode = ("pressure-short-writing" if short_after == "writing" else
+                    "pressure-short-ready" if short_after == 0 else "pressure-short-late" if short_after == 384 else
                     "pressure-requests-4" if multiple else "pressure-pages-192" if shallow else
                     "pressure-held-state" if hold_early else
                     "pressure-early-state" if sampled_early else
@@ -165,7 +168,7 @@ def acquire(directory, plan, digest, exe):
 
 def validate_outcome(row, slot, digest, schema=None):
     fields(row, "schema plan_sha256 slot outcome receipt_sha256", "pressure attempt")
-    allowed = row["outcome"] in OUTCOMES or (schema == ARRIVAL_PLAN and isinstance(row["outcome"], str)
+    allowed = row["outcome"] in OUTCOMES or (schema in (ARRIVAL_PLAN, WRITING_PLAN) and isinstance(row["outcome"], str)
                                            and row["outcome"] in REFUSALS)
     check(row["schema"] == "kn.idle_load_attempt.v1" and row["plan_sha256"] == digest and
           uint(row["slot"]) == slot and allowed, "wrong attempt or plan")

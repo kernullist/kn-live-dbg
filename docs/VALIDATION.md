@@ -14558,6 +14558,89 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Short requests during writing on 2026-12-20
+
+**Both requests reached their next read sooner in all 32 pairs
+when the short request arrived during writing.** Its last file
+closed sooner in 22 pairs and later in 10. These delays start at
+submission. The two arms submit at different points in the run.
+
+We registered [two ABBA series](BENCHMARK_CORPUS.md#submit-a-short-request-during-writing)
+of 16 pairs on one host with one x64 Release build. The full
+queue arm submitted 64 short pages after the first 384 of 960
+long pages filled the queue, before writer startup. The writing
+arm submitted at the first ordinary poll that observed at least
+128 completed page publications. Both arms served diagnostics
+immediately at 128 events with consumer sampling off.
+
+Across 64 mixed runs we verified all 128 requests, 65,536 reopened
+pages and 132,480 diagnostic removals. There were no refused or
+unobserved requests. The driver stayed unloaded.
+
+### Progress at submission
+
+Both samples in every writing run found 384 pages queued. Before
+submission, the worker had read 518 to 822 pages and the writer
+had completed 133 to 437. In slot 30 of the first series, reads
+advanced from 679 to 680 and completed pages from 294 to 295
+between samples. The short request took page 681 and the long
+request returned at 682. A constant depth did not imply a pause.
+
+In every pair, each arm served the short request first and the
+long request second after submission. No read started inside
+the submission call in these recordings. A separate test covered
+reads tied with both endpoints. The writing arm used capture ID 7
+for the second range because the bootstrap jobs also took IDs.
+
+### Time from short submission
+
+All times are in ms. Each median uses rank 8 of 16 on each
+[endpoint](ARCHITECTURE.md#a-short-request-while-pages-are-being-saved).
+The gap column gives the longest interval from the preceding long
+read's end to its next read start.
+
+| Series | Arm | Short first read | Long next read | Short last file close | Longest long read gap at submission |
+| --- | --- | ---: | ---: | ---: | ---: |
+| First | Full | 296.603–296.614 | 296.683–296.694 | 1,083.080–1,083.087 | 714.869 |
+| First | Writing | 1.018–1.038 | 2.728–2.743 | 998.707–998.715 | 158.965 |
+| Repeat | Full | 244.917–244.929 | 247.108–247.120 | 1,204.344–1,204.354 | 650.889 |
+| Repeat | Writing | 1.316–1.324 | 3.160–3.165 | 987.314–987.374 | 50.414 |
+
+### Counts over the six limits
+
+The first six counts are samples. The last column counts each
+run once, including runs that exceeded multiple limits.
+
+| Series | Arm | Poll gap >1 s | Image read delay >2 s | Writer wait >250 ms | Cumulative wait >250 ms | Shutdown >256 events | Page read to close >2 s | Runs over any limit |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | Full | 0 | 0 | 0 | 2 | 1 | 0 | 3/16 |
+| First | Writing | 0 | 0 | 0 | 0 | 3 | 0 | 3/16 |
+| Repeat | Full | 0 | 0 | 1 | 3 | 2 | 0 | 3/16 |
+| Repeat | Writing | 0 | 0 | 0 | 1 | 5 | 0 | 6/16 |
+
+Both series exceeded limits. Of the 15 runs over a limit, 11
+exceeded the shutdown count and six exceeded the cumulative wait.
+Repeat slots 17 and 21 exceeded both. Repeat slot 28 had the only
+individual wait over 250 ms and also exceeded the cumulative limit.
+No page exceeded two seconds from read start to file close.
+First series slot 20 took 2,037.250–2,037.266 ms from the short
+submission to the last file close. The request includes time
+before its last page starts reading.
+
+In the writing arm, the short request activity, including both
+progress samples, overlapped the wait for a previous image wave
+to finish in 17 of 32 runs. It overlapped a writer wait before
+the first diagnostic removal in 12 runs. The backlog reader
+accounts for the overlapping time in each timeline. These counts
+can include the same run.
+
+The page volume had 299,814,912 to 1,171,582,976 bytes available
+across 128 endpoint samples. We used a compressed directory
+for the private recordings. The arms differ in how much work has
+finished at submission and whether the writer still has to start.
+This comparison cannot isolate scheduler cost or predict sustained
+performance on other hosts.
+
 ## Short request arrival on 2026-12-20
 
 **In every late run the short request took the first page after

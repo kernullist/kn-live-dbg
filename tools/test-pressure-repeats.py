@@ -237,22 +237,35 @@ class FrozenInputs(unittest.TestCase):
             for row, raw in zip(s["repeat_slots"], block, strict=True):
                 self.assertEqual(sum(row["p99_queue_parts_us"].values()), row["p99_phase_us"]["queue"])
                 depth = inputs[0][1]["schema"] == "kn.paired_idle_plan.v10"
-                arrival = inputs[0][1]["schema"] == "kn.paired_idle_plan.v12"
+                writing = inputs[0][1]["schema"] == "kn.paired_idle_plan.v13"
+                arrival = writing or inputs[0][1]["schema"] == "kn.paired_idle_plan.v12"
                 multiple = arrival or inputs[0][1]["schema"] == "kn.paired_idle_plan.v11"
                 self.assertEqual("request_fairness" in row, multiple)
-                self.assertEqual("short_after_pages" in s, arrival)
+                self.assertEqual("short_after_pages" in s, arrival and not writing)
+                self.assertEqual("short_after_publications" in s, writing)
                 if multiple:
                     n = 2 if arrival else 1 if row["side"] == "baseline" else 4
                     self.assertEqual(s["capture_request_count"][row["side"]], n)
                     expected_coverage = dict(planned=2 * n, completed=2 * n, unobserved=0)
                     if arrival:
                         expected_coverage["refused"] = 0
-                        self.assertEqual(s["short_after_pages"], dict(baseline=0, candidate=384))
-                        self.assertEqual(row["request_fairness"]["short_arrival"]["read_pages"],
-                                         s["short_after_pages"][row["side"]])
+                        gate = row["request_fairness"]["short_arrival"]
+                        if writing:
+                            self.assertEqual(s["short_after_publications"], dict(baseline=0, candidate=128))
+                            if row["side"] == "candidate":
+                                self.assertGreaterEqual(gate["progress_before"]["completed_pages"], 128)
+                            else:
+                                self.assertEqual(gate["read_pages"], 384)
+                        else:
+                            self.assertEqual(s["short_after_pages"], dict(baseline=0, candidate=384))
+                            self.assertEqual(gate["read_pages"], s["short_after_pages"][row["side"]])
                     self.assertEqual(s["request_coverage"][row["side"]], expected_coverage)
                     pages = [p for p in json.loads(raw)["runs"][1]["jobs"] if p["schema"] == "kn.page_io.v1"]
-                    self.assertEqual(row["request_fairness"]["page_order"], [int(p["id"].split(":")[0]) for p in pages])
+                    order = [int(p["id"].split(":")[0]) for p in pages]
+                    if writing and row["side"] == "candidate":
+                        keys = [int(r["id"]) for r in json.loads(raw)["runs"][1]["capture_request_profile"]["requests"]]
+                        order = [keys.index(k) + 1 for k in order]
+                    self.assertEqual(row["request_fairness"]["page_order"], order)
                 self.assertEqual("page_depth_costs" in row, depth)
                 if depth:
                     trial = json.loads(raw)["runs"][1]
