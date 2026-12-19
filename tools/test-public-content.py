@@ -2900,6 +2900,8 @@ class PublicContentTests(unittest.TestCase):
                     dict(slot_checks=1), dict(slot_check_span_us=1), dict(slot_denials=1),
                     dict(analysis_idle_json=1), dict(signal_to_claim=1), dict(deadline_limited_turns=1),
                     dict(analysis_wait_lag_json=1), dict(analysis_wait_lag=1), dict(late_writer_intervals=1),
+                    dict(late_wake_queues=1), dict(throttle_from_deadline_us=1), dict(notify_from_deadline_us=1),
+                    dict(throttle_timing=1), dict(throttled_writer_us=1), dict(gate_lag_us=1),
                     dict(repeat_series=1), dict(repeat_summary=1), dict(repeat_pairs=1),
                     dict(journal_steps=1), dict(commit_entry_us=1), dict(members_verified_us=1),
                     dict(transaction_check_start_us=1), dict(transaction_check_end_us=1), dict(member_checks=1),

@@ -988,6 +988,125 @@ def wait_lag(trial, waits, pressure, measure):
     return dict(by_reason=by_reason, late_writer_intervals=intervals)
 
 
+def late_wake_queues(trial, measure):
+    """Follow the diagnostic queue during real waits whose gate opened late."""
+    if measure is None or "wait_handoff_schema" not in trial:
+        return None
+    ticks = list(map(u, trial["diagnostic_admissions"]["inserted_us"]))
+    batches = trial["drain_batches"]
+    removed = [r for b in batches for r in b["removals"]]
+    check(len(ticks) == len(removed) and ticks == sorted(ticks), "invalid admission clock for waits")
+    output = []
+    for wi, window in enumerate(trial["idle_windows"], 1):
+        for ri, call in enumerate(window["wait_requests"], 1):
+            if call["wake"] == "expired":
+                continue
+            start, due, back = (u(call[k]) for k in ("entry_us", "deadline_us", "return_us"))
+            wake = gate_wake(call)
+            check(wake is not None and start < due and start <= wake <= back, "missing or reversed gate wake")
+            if wake <= due:
+                continue
+            # Notice and due waits precede the optional turn. End waits
+            # follow it and must include its removals, even on a clock tie.
+            point = window["idle_entry_queue"]
+            pops, floor = u(point["pops"]), u(point["depth"])
+            if call["reason"] == "end" and window["deadline_ms"] is not None:
+                steps = trial["analysis_turns"][u(window["after_turn"])]["decisions"]
+                if any(d["selected"] == "pipeline_events" for d in steps):
+                    drained = batches[u(point["after_drains"])]["removals"]
+                    pops += len(drained)
+                    if drained:
+                        floor = u(drained[-1]["depth_before_pop"]) - 1
+                if steps and steps[-1]["selected"] is None:
+                    floor = max(floor, u(steps[-1]["events"]))
+            check(0 <= pops <= len(removed) and
+                  (not pops or u(removed[pops - 1]["removed_us"]) <= start) and
+                  (pops == len(removed) or u(removed[pops]["removed_us"]) >= wake),
+                  "consumer removal inside a gate wait")
+            # The first following pop bounds the depth even when several
+            # insertions and removals share the wake timestamp.
+            ceiling = u(removed[pops]["depth_before_pop"]) if pops < len(removed) else 0
+            row = late_wake_depth(ticks, pops, floor, ceiling, start, due, wake, call, measure)
+            output.append(dict(window=wi, request=ri, reason=call["reason"],
+                               after_turn=u(window["after_turn"]), **row))
+    return output
+
+
+def late_wake_depth(ticks, pops, floor, ceiling, start, due, wake, call, measure):
+    """No pop separates the entry, deadline and wake. Ties do not establish order."""
+    def depth(t):
+        lo = max(floor, bisect_left(ticks, t) - pops)
+        hi = min(ceiling, bisect_right(ticks, t) - pops)
+        check(0 <= floor <= lo <= hi <= ceiling <= 512, "inconsistent queue depth at wake boundary")
+        return dict(minimum=lo, maximum=hi)
+
+    check(start < due < wake, "late wake requires an attempted wait")
+    entry, deadline, exit_depth = map(depth, (start, due, wake))
+    # A crossing at a boundary may be on either side of the reading.
+    throttle = 384
+    if deadline["minimum"] >= throttle:
+        status = "already_throttled"
+    elif deadline["maximum"] >= throttle:
+        status = "deadline_tie"
+    elif exit_depth["minimum"] >= throttle:
+        status = "reached_after_deadline"
+    elif exit_depth["maximum"] >= throttle:
+        status = "wake_tie"
+    else:
+        status = "below_throttle"
+    crossing = (ticks[pops + throttle - 1] if entry["minimum"] < throttle <= exit_depth["maximum"]
+                else None)
+    hand = call.get("notice_handoff")
+    post = hand["first_post"] if hand and hand["observed_at_wake"] else None
+    notify = u(post["notify_us"]) if post else None
+    check(notify is None or start <= notify <= wake, "notification outside observed wait")
+    marks = sorted({start, due, wake, *(t for t in (crossing, notify) if t is not None and start < t < wake)})
+    phases = []
+    for left, right in zip(marks, marks[1:]):
+        work = measure(left, right, include_states=True)
+        # Interior observations belong to exactly one phase. Never form
+        # a switch delta across a deadline, notification or throttle crossing.
+        phases.append(dict(from_deadline_us=left - due, duration_us=right - left,
+                           throttled=entry["minimum"] >= throttle or (crossing is not None and crossing <= left),
+                           notified=notify is not None and notify <= left,
+                           writer_overlaps=work["writer_overlaps"],
+                           state_observations=work.get("state_observations")))
+    return dict(entry_depth=entry, deadline_depth=deadline, wake_depth=exit_depth,
+                throttle_timing=status, throttle_from_deadline_us=None if crossing is None else crossing - due,
+                observed_post=post and post["kind"], notify_from_deadline_us=None if notify is None else notify - due,
+                gate_lag_us=wake - due, phases=phases)
+
+
+def wake_queue_summary(observed):
+    measured = [s for s in observed if s["late_wake_queues"] is not None]
+    if not measured:
+        return None
+    def overlap(parts):
+        return sum(w["overlap_us"] for p in parts for w in p["writer_overlaps"])
+
+    totals = {}
+    for reason in CONDITIONS:
+        rows = [r for s in measured for r in s["late_wake_queues"] if r["reason"] == reason]
+        phases = [p for r in rows for p in r["phases"] if p["from_deadline_us"] >= 0]
+        high = [p for p in phases if p["throttled"]]
+        durations = sum(p["duration_us"] for p in phases)
+        expected = [s["analysis_wait_lag"]["by_reason"][reason] for s in measured]
+        check(durations == sum(r["gate_lag_us"] for r in rows) ==
+              sum(r["total_lag_us"] - r["skipped_lag_us"] - r["relock_lag_us"] for r in expected),
+              "queue intervals differ from late gate time")
+        check(overlap(phases) == sum(w["duration_us"] for s in measured
+                                     for w in s["analysis_wait_lag"]["late_writer_intervals"]
+                                     if w["reason"] == reason and w["lag_part"] != "relock_lag_us"),
+              "queue intervals differ from late writer waits")
+        totals[reason] = dict(
+            late_wakes=len(rows), gate_lag_us=durations, writer_overlap_us=overlap(phases),
+            throttled_us=sum(p["duration_us"] for p in high), throttled_writer_us=overlap(high),
+            throttle_timing={k: sum(r["throttle_timing"] == k for r in rows) for k in
+                             ("already_throttled", "deadline_tie", "reached_after_deadline", "wake_tie", "below_throttle")})
+    return dict(measured_runs=len(measured), by_reason=totals,
+                unmeasured_slots=[s["slot"] for s in observed if s["late_wake_queues"] is None])
+
+
 def wait_lag_summary(observed):
     runs = [slot["analysis_wait_lag"] for slot in observed if slot["analysis_wait_lag"] is not None]
     if not runs:
@@ -2403,6 +2522,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             item["dispatch_totals"] = dispatch_totals(trial)
             item["shutdown_dispatch"] = shutdown_dispatch(trial, shutdown, measure) if measure else None
             item["analysis_wait_lag"] = wait_lag(trial, waits, pressure, measure)
+            item["late_wake_queues"] = late_wake_queues(trial, measure)
             poll_limit = plan["idle_load_limits"]["poll_gap_us"]
             gaps = poll_gaps(trial, actions, poll_limit, measure)
             check(max(r["gap_us"] for r in gaps) == result["pressure_totals"]["max_poll_gap_us"] and
@@ -2479,6 +2599,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             summary["shutdown_origin"] = None
         summary["consumer_progress"] = progress_summary(observed)
         summary["analysis_wait_lag"] = wait_lag_summary(observed)
+        summary["late_wake_queues"] = wake_queue_summary(observed)
         summary["poll_gap_summary"] = poll_summary(observed, arm["idle_load_metrics"]["poll_gap_us"])
         summary["dispatch_coverage"] = dispatch_coverage(observed)
         summary["writer_files"] = writer_file_totals(observed)

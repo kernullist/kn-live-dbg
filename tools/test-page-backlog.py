@@ -140,6 +140,99 @@ class ObserverTiming(unittest.TestCase):
         self.assertEqual(self.timing()[-1], [("no_state_call", t, t), ("observer_close", t, t + 9000)])
 
 
+class LateWakeQueues(unittest.TestCase):
+    @staticmethod
+    def activity(a, b, *, include_states):
+        if not include_states:
+            raise AssertionError("need an explicit state query")
+        return dict(writer_overlaps=[], state_observations=dict(bounds=(a, b)))
+
+    def sample(self, last, *, seen=False, notify=31, ceiling=384):
+        call = dict(notice_handoff=dict(observed_at_wake=seen,
+                                        first_post=dict(kind="writer", notify_us=str(notify))))
+        return M["late_wake_depth"]([1] * 383 + [last], 0, 383, ceiling, 10, 20, 30, call, self.activity)
+
+    def test_tied_admissions_are_not_exact_depths(self):
+        for tick, status, offset, high in [
+                (1, "already_throttled", None, 10), (10, "already_throttled", -10, 10),
+                (19, "already_throttled", -1, 10), (20, "deadline_tie", 0, 10),
+                (21, "reached_after_deadline", 1, 9), (30, "wake_tie", 10, 0),
+                (31, "below_throttle", None, 0)]:
+            with self.subTest(tick=tick):
+                row = self.sample(tick)
+                self.assertEqual((row["throttle_timing"], row["throttle_from_deadline_us"]), (status, offset))
+                self.assertEqual(row["deadline_depth"], dict(minimum=383 + (tick < 20), maximum=383 + (tick <= 20)))
+                self.assertEqual(sum(p["duration_us"] for p in row["phases"]
+                                     if p["from_deadline_us"] >= 0 and p["throttled"]), high)
+                self.assertIsNone(row["observed_post"])  # A post during relock does not count.
+        self.assertEqual(self.sample(30, ceiling=383)["throttle_timing"], "below_throttle")
+
+    def test_chronological_cuts_apply_to_sampling(self):
+        for notify, tick in [(10, 21), (16, 21), (21, 21), (24, 21), (24, 30), (30, 17)]:
+            row = self.sample(tick, seen=True, notify=notify)
+            cuts = sorted({10, 20, 30, notify, tick})
+            self.assertEqual([p["state_observations"]["bounds"] for p in row["phases"]],
+                             list(zip(cuts, cuts[1:])))
+            self.assertEqual(sum(p["duration_us"] for p in row["phases"] if p["notified"]), 30 - notify)
+            self.assertEqual(row["notify_from_deadline_us"], notify - 20)
+        with self.assertRaises(ValueError):
+            self.sample(25, seen=True)
+
+    def test_empty_before_extra_then_post_turn_pop_on_boundary(self):
+        call = dict(entry_us="20", deadline_us="25", return_us="35", end_wake_us="30",
+                    reason="end", wake="timeout")
+        point = dict(pops="0", depth="0", after_drains="0")
+        trial = dict(wait_handoff_schema="kn.wait_handoff.v1",
+                     diagnostic_admissions=dict(inserted_us=["15", "20", "25", "30"]),
+                     idle_windows=[dict(idle_entry_queue=point, after_turn="1", deadline_ms="100",
+                                        wait_requests=[dict(wake="expired"), call])],
+                     analysis_turns=[{}, dict(decisions=[dict(selected="pipeline_events"),
+                                                         dict(selected=None, events="1")])],
+                     drain_batches=[dict(removals=[dict(depth_before_pop="2", removed_us="20")]),
+                                    dict(removals=[dict(depth_before_pop=str(n), removed_us="30")
+                                                   for n in (2, 1, 1)])])
+        read = M["late_wake_queues"]
+        row, = read(trial, self.activity)
+        self.assertEqual((row["window"], row["request"], row["after_turn"]), (1, 2, 1))
+        self.assertEqual(row["entry_depth"], dict(minimum=1, maximum=1))
+        self.assertEqual(row["deadline_depth"], dict(minimum=1, maximum=2))
+        self.assertEqual(row["wake_depth"], dict(minimum=2, maximum=2))
+        trial["drain_batches"][1]["removals"][0]["removed_us"] = "29"
+        with self.assertRaises(ValueError):
+            read(trial, self.activity)
+        trial["drain_batches"][1]["removals"][0]["removed_us"] = "30"
+        call["end_wake_us"] = "25"
+        self.assertEqual(read(trial, self.activity), [])
+        self.assertIsNone(read(trial, None))
+        del trial["wait_handoff_schema"]
+        self.assertIsNone(read(trial, self.activity))
+
+    def test_arm_reports_missing_clocks_and_reconciles_overlap(self):
+        row = dict(reason="due", throttle_timing="deadline_tie", gate_lag_us=10, phases=[
+            dict(from_deadline_us=-7, duration_us=7, throttled=False, writer_overlaps=[dict(overlap_us=4)]),
+            dict(from_deadline_us=0, duration_us=10, throttled=True, writer_overlaps=[dict(overlap_us=8)])])
+        totals = {k: dict(total_lag_us=14 if k == "due" else 0, skipped_lag_us=1 if k == "due" else 0,
+                          relock_lag_us=3 if k == "due" else 0) for k in M["CONDITIONS"]}
+        lag = dict(by_reason=totals, late_writer_intervals=[
+            dict(reason="due", lag_part="after_notify_lag_us", duration_us=8),
+            dict(reason="due", lag_part="relock_lag_us", duration_us=3)])
+        missing = dict(slot=2, late_wake_queues=None)
+        data = [dict(slot=1, late_wake_queues=[row], analysis_wait_lag=lag), missing]
+        analyze = M["wake_queue_summary"]
+        self.assertIsNone(analyze([missing]))
+        result = analyze(data)
+        self.assertEqual((result["measured_runs"], result["unmeasured_slots"]), (1, [2]))
+        due = result["by_reason"]["due"]
+        self.assertEqual((due["late_wakes"], due["throttled_us"], due["throttled_writer_us"]), (1, 10, 8))
+        self.assertEqual(due["throttle_timing"]["deadline_tie"], 1)
+        row["phases"][1]["writer_overlaps"][0]["overlap_us"] = 7
+        with self.assertRaises(ValueError):
+            analyze(data)
+        row["phases"][1]["duration_us"] = 11
+        with self.assertRaisesRegex(ValueError, "gate time"):
+            analyze(data)
+
+
 class OrdinaryPolls(unittest.TestCase):
     def setUp(self):
         # A bootstrap poll, two ordinary turns, one extra turn and the
@@ -582,7 +675,7 @@ class WriterFiles(unittest.TestCase):
 
 
 class ConsumerProgress(unittest.TestCase):
-    def progress(self, samples=None, states=None):
+    def progress(self, samples=None, states=None, switches=None):
         # Event 82 is the sole traversal result. It shares a tick with
         # a writer admission but has its own FIFO position.
         queue = dict(capture_result_sequence="82", after_drain=dict(at_us="90000"))
@@ -599,8 +692,27 @@ class ConsumerProgress(unittest.TestCase):
             rows = [dict(start_us=str(a), end_us=str(b), win32_status="31" if n is None else "0",
                          scheduler_state=None if n is None else str(n)) for a, b, n in states]
             data["consumer_state_profile"] = dict(schema="kn.consumer_states.v1", state_readings=rows)
+        if switches is not None:
+            rows = [dict(start_us=str(b + 1), end_us=str(b + 2), win32_status="0", context_switches=str(n))
+                    for (_, b, _), n in zip(states, switches, strict=True)]
+            data["last_record_dispatch"] = dict(enable_win32="0", samples=[])
+            data["consumer_dispatch_profile"] = dict(schema="kn.consumer_dispatch.v1", dispatch_readings=rows)
         waits = [(3, 15, dict(resumed_us="27")), (4, 500, dict(resumed_us="37000"))]
         return M["interval_progress"](data, waits, 10)
+
+    def test_switch_pairs_never_bridge_a_late_wake_boundary(self):
+        starts = range(10, 37000, 6000)
+        probe = self.progress([(a, a + 1, 10) for a in starts], [(a + 10, a + 11, 1) for a in starts],
+                              [2, 2, 4, 5, 7, 8, 9])
+        call = dict(notice_handoff=dict(observed_at_wake=True, first_post=dict(kind="writer", notify_us="18021")))
+        result = M["late_wake_depth"]([1] * 383 + [24023], 0, 383, 384, 10, 11000, 37010, call, probe)
+        parts = [p["state_observations"] for p in result["phases"]]
+        self.assertEqual([[s["sample"] for s in p["interior_state_samples"]] for p in parts],
+                         [[1, 2], [3], [5], [6, 7]])
+        self.assertEqual([p["state_boundary_queries"] for p in parts], [[], [4], [4], []])
+        self.assertEqual(parts[2]["interior_state_samples"][0]["counter_status"], "boundary")
+        self.assertEqual([(r["first_sample"], r["switch_delta"]) for p in parts for r in p["adjacent_dispatch_pairs"]],
+                         [(1, 0), (6, 1)])
 
     def lag_trial(self):
         hand = dict(wake_us="18020", observed_at_wake=True, first_post=dict(notify_us="6020"))
@@ -2460,6 +2572,26 @@ class Campaign(unittest.TestCase):
                                          (len(calls), sum(x > 0 for x in late), sum(late), max(late, default=0)))
                         self.assertEqual(sum(w["duration_us"] for w in lag["late_writer_intervals"]
                                              if w["reason"] == reason), item["writer_pressure_parts_us"][reason + "_late"])
+                late_wakes = item["late_wake_queues"]
+                if lag is None or "diagnostic_admissions" not in trial:
+                    self.assertIsNone(late_wakes)
+                else:
+                    wanted = []
+                    for wi, window in enumerate(trial["idle_windows"], 1):
+                        for ri, request in enumerate(window["wait_requests"], 1):
+                            if request["wake"] == "expired":
+                                continue
+                            gate = (request["end_wake_us"] if request["reason"] == "end"
+                                    else request["notice_handoff"]["wake_us"])
+                            lag_us = int(gate) - int(request["deadline_us"])
+                            if lag_us > 0:
+                                wanted.append((wi, ri, lag_us))
+                    self.assertEqual(wanted, [(r["window"], r["request"], r["gate_lag_us"]) for r in late_wakes])
+                    for r in late_wakes:
+                        self.assertEqual(r["gate_lag_us"], sum(p["duration_us"] for p in r["phases"]
+                                                              if p["from_deadline_us"] >= 0))
+                        for p in r["phases"]:
+                            self.assertEqual("consumer_state_profile" in trial, p["state_observations"] is not None)
                 origin = item["shutdown_origin"]
                 self.assertEqual(origin["refill_timing"] is not None, "diagnostic_admissions" in trial)
                 self.assertIsNone(origin["shutdown_excess"])

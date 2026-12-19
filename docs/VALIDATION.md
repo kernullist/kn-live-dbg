@@ -14558,6 +14558,38 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Queue depth during late wakes on 2026-12-20
+
+One Windows host ran 16 alternating pairs with the same x64 Release executable on both sides and no driver. The [registered comparison](BENCHMARK_CORPUS.md#measure-state-queries-and-sampling-waits) sampled the consumer and timed the observer in both modes. The two fill notification depths were 256 and 128. The writer threshold stayed at 384. The earlier notification is a test setting. Both readers accepted all 32 attempts and returned `exceeded` (exit code 2).
+
+| Fill notification depth | Runs over any limit | Late wakes | Already at 384 or above by the deadline | Reached 384 after the deadline | Below 384 at wake | Writer wait overlapping late wakes |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 | 1 of 16 | 233 | 2 | 15 | 216 | 973.272 ms |
+| 128 | 5 of 16 | 227 | 1 | 20 | 206 | 1,165.386 ms |
+
+Of 548 attempted waits, 460 woke after the deadline. The [queue replay](ARCHITECTURE.md#queue-depth-during-a-late-wake) split those waits into 1,005 intervals. None of the threshold crossings tied a deadline or wake in this series. Of the 35 waits that reached 384 after the deadline, 13 saw a writer notification while awaiting image eligibility, 11 saw a fill notification and 11 accepted only stop. All three waits already at 384 or above by the deadline accepted only stop.
+
+While the queue held at least 384 events past the deadline, 32 complete state queries showed the consumer ready. All 14 adjacent counter pairs within those phases recorded zero change. Of the 51 phases, 33 had no complete state query. These observations cannot establish continuous readiness or identify why a thread ran late.
+
+### Three writer limits during late wakes
+
+The table locates the instant when cumulative writer waiting reached 250 ms in each run that exceeded it. Times are milliseconds from that request’s deadline. The stop-only wait in slot 18 followed an extra turn. Slot 24 saw a fill notification and slot 31 saw a writer notification.
+
+| Slot and page | Entry → deadline → wake depth | First observed notification | Reached 384 | Writer began waiting | Reached 250 ms cumulative | Consumer woke | Total writer wait in run |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 18, page 803 | 0 → 323 → 385 | None | +42.967 | +44.162 | +177.191 | +180.500 | 266.218 |
+| 24, page 241 | 0 → 222 → 384 | +17.674 | +86.008 | +87.200 | +337.200 | +348.573 | 425.985 |
+| 31, page 530 | 115 → 221 → 385 | +70.305 | +69.318 | +70.305 | +301.122 | +315.357 | 265.697 |
+
+The sampler was inside its own wait at all three crossings. Each phase containing a crossing had one complete state query. In slot 18 it ended 40.497 ms before the crossing. In slots 24 and 31 it began 2.746 and 4.874 ms after the crossing. The three readings showed ready. None supplied a within-phase counter pair or a state at the exact crossing. Slot 24 also exceeded the 250 ms single-wait limit at 271.178 ms.
+
+### Remaining limits in the sampled comparison
+
+* Slots 11 and 15 removed 272 and 278 events at shutdown against a limit of 256. The 257th surviving admission preceded the final stop-only deadline by 15.950 and 9.179 ms. The queues already contained enough events to exceed the limit before either late wake.
+* Slots 22 and 24 exceeded the two-second read-to-close limit at 2,157.486 and 2,301.235 ms. Neither arm exceeded the poll-gap or page-to-image-read limit. The 1,000 ms poll gap in slot 22 equaled its limit.
+
+Independent replay checked receipt digests, all six limits, the queue depths, clipped writer waits, state brackets and counter pairs against raw observations. Replaying the [earlier unsampled series](#late-wakes-in-slots-27-and-30) reproduced the two reported queue crossings. All prior report fields except the reader digest matched. Those runs still have no state samples. This one-host comparison includes observer overhead and does not qualify a change to the production threshold or establish sustained performance.
+
 ## Classification during diagnostic drains on 2026-12-20
 
 The [recorder](ARCHITECTURE.md#timing-event-classification) stopped storing three derived classification strings on capture and publication events in the private ring. It also reuses a fixed key when checking for a watch ID. The comparison kept the 25 ms event allowance, one extra turn per idle window and the original writer and stop rules.

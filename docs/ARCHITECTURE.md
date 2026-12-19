@@ -8116,6 +8116,37 @@ A state query inside an intersection describes one observation. The
 elapsed interval alone cannot identify what ran or why the lock became
 available when it did.
 
+#### Queue depth during a late wake
+
+The private page backlog reader follows each attempted wait whose gate
+opened strictly after its deadline. It records the window and request
+numbers, the preceding regular turn and three queue depths in
+`late_wake_queues`. A skipped request or a delay confined to reacquiring
+the state lock contributes no row.
+
+The consumer cannot remove an event between entry and wake. For a stop-only
+wait after an extra turn, replay includes that turn’s removals. It counts
+admissions strictly before each boundary for the minimum depth and includes
+those on the boundary for the maximum. The last known queue depth bounds
+the result from below. The next removal’s pre-pop depth bounds it from
+above. A tie at the deadline or wake can leave the order of admission and
+the clock reading unresolved.
+
+Replay splits the wait at the deadline, the admission that reaches 384 and
+the first notification the gate actually observed. Offsets use the deadline
+as zero. A queue already at 384 on entry can stay above the threshold
+without a new crossing. The threshold describes queue occupancy. The
+writer’s actual wait has its own start and end.
+
+Each phase retains writer overlaps and, when sampled, the state queries
+wholly inside it. A query that touches a cut remains a boundary query.
+Only consecutive successful state and counter observations in the same
+phase can produce a switch delta. Missing clock profiles yield no queue
+measurement. Missing state profiles leave the depths intact. Each arm
+reconciles time past the deadline and writer overlap with the
+[wait accounting](#time-past-an-analysis-deadline) above, excluding
+skipped requests and time spent reacquiring the lock.
+
 #### Notice publication and return
 
 The single consumer registers eligible sources under the state lock

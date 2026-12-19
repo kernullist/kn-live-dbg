@@ -1465,6 +1465,23 @@ and `to_next_attempt`. Keep `stop_wait` separate. The
 [one-host results](VALIDATION.md#state-queries-and-sampling-waits-on-2026-12-19)
 show how to interpret these intervals.
 
+### Check queue depth at a late wake
+
+Run the backlog reader on the same plan and snapshot as the
+[comparison with observer clocks](#measure-state-queries-and-sampling-waits).
+For each arm, check measured runs and unmeasured slots before comparing
+counts by wait reason. In each [late wake](ARCHITECTURE.md#queue-depth-during-a-late-wake),
+match the window and request to the recorded deadline. Compare the minimum
+and maximum depths at entry, deadline and wake. Keep tied readings separate
+from definite crossings.
+
+For a page that exceeded a writer limit, locate the crossing in that
+page’s own wait. Compare its offset with the gate wake and the first
+notification observed there. Check the state queries and adjacent counter
+readings within that phase. If the sampler itself was waiting, retain
+the gap as unobserved. [Three recorded examples](VALIDATION.md#three-writer-limits-during-late-wakes)
+show why the nearest state sample can fall on either side of the limit.
+
 ### Compare fill timing on one build
 
 To compare [immediate and midpoint service](ARCHITECTURE.md#timing-a-fresh-fill-in-the-owned-workload),
