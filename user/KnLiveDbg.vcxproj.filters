@@ -1132,5 +1132,8 @@
     <ClInclude Include="ObservationWindows.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="JournalPublicationTiming.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
 </Project>

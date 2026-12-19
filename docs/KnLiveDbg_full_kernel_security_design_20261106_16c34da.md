@@ -828,6 +828,8 @@ P06·P07의 이미지 로드 보관 경로는 원본 JSONL에서 선택한 행, 
 
 [반복 부하 비교](ARCHITECTURE.md#comparing-repeated-pressure-runs)는 같은 조건으로 독립 등록한 기록을 대조한다. 실행마다 읽기 시작부터 파일을 닫을 때까지 걸린 시간으로 페이지 1,024개를 정렬해 1,014번째 페이지를 선택한다. 해당 페이지가 쓰기 차례를 기다린 동안 앞선 페이지와 이미지 작업이 차지한 시간을 확인한다. [두 차례의 16쌍 비교](VALIDATION.md#repeated-pressure-comparisons-on-2026-12-19)에서 얻은 순서별 차이, 같은 빌드의 반복 편차, 한도 초과와 미관측 여부를 함께 보고한다. 반복 측정에서 원본을 재사용하거나 누락된 실행을 다른 쌍으로 대체하지 않는다.
 
+[페이지 플러시와 대기](ARCHITECTURE.md#queued-pages-during-a-flush)는 한 번의 플러시에 걸린 시간과 해당 구간을 기다린 모든 페이지의 대기 시간 합을 구분한다. [저널 처리 구간](ARCHITECTURE.md#journal-work-while-the-p99-page-waited)은 이미지와 매니페스트가 실행별 P99 페이지의 대기와 겹친 부분만 따로 집계한다. 새 세그먼트와 색인 조각을 모두 저장하고 검증한 경우에만 세부 시각을 남긴다. 기존 기록은 확인 가능한 외부 구간을 유지한다. [16쌍 비교](VALIDATION.md#page-flushes-and-journal-work-on-2026-12-19)의 한도 초과와 미측정 항목을 함께 보고한다.
+
 [추가 실행의 마지막 이벤트 기록](ARCHITECTURE.md#dispatch-observations-around-the-last-record)은 인출부터 기록 시작, 기록 호출, 반환부터 인출 처리 종료까지 나눠 확인한다. 혼합 부하의 기록 작업자 대기 시험에서는 분석 스레드의 문맥 전환 횟수를 CPU 시간 조회 전후로 읽는다. 조회 실패와 변화량 0, 과거 기록의 측정값 부재를 구분한다. [문맥 전환 관측](VALIDATION.md#dispatch-around-the-last-record-on-2026-12-17)으로 개별 단계에서 스레드가 실행되지 못한 시간을 확정할 수 없다. 인출 종료 뒤의 이미지 작업 시간과 이미지 작업 선택 뒤의 큐 유입 건수도 별도로 집계한다.
 
 [감시 목록 조회](ARCHITECTURE.md#watch-lists-during-recording)는 이벤트 종류만으로 저장 여부가 확정되면 생략한다. 링 용량은 계속 상태 잠금 아래에서 읽는다. 활성 감시의 쓰기 기록과 감시 ID 부여는 별도로 처리한다. 측정 시 감시 목록을 읽지 않은 경우와 읽는 데 0µs가 걸린 경우를 구분한다.

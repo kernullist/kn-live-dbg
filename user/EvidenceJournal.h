@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Windows.h>
+#include "JournalPublicationTiming.h"
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -44,6 +45,7 @@ struct EvidenceJournalCommit
     std::wstring Issue;
     uint64_t Sequence = 0;
     std::optional<uint64_t> AcceptedUs; // New, verified segment only. Reuse has no new acceptance.
+    std::optional<JournalCommitSteps> Steps; // Only a fresh segment and a freshly saved, verified index chunk.
 };
 
 struct EvidenceStoreInventory;

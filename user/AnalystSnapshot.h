@@ -21,6 +21,9 @@ bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std
     const std::function<bool(HANDLE)>& admitOutput = {});
 bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std::wstring* error,
     const std::function<bool(HANDLE)>& admitOutput, ObservationFilePublication* publication);
+struct JournalFileTiming;
+bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std::wstring* error,
+    const std::function<bool(HANDLE)>& admitOutput, ObservationFilePublication* publication, JournalFileTiming* timing);
 bool ReadAnalystSnapshot(const std::wstring& path, std::wstring* json, std::wstring* error,
     size_t maximumBytes = 32 * 1024 * 1024, size_t* bytesRead = nullptr, bool directFile = false);
 // Hash the complete on-disk bytes before UTF-8 decoding, including a possible BOM.

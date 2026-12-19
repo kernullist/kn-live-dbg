@@ -2,6 +2,7 @@
 
 #include "KmonCaptureScheduling.h"
 #include "ObservationPublicationClock.h"
+#include "JournalPublicationTiming.h"
 #include <optional>
 
 // Only the live caller supplies these endpoints. One bundle may share its
@@ -45,6 +46,7 @@ struct KmonArtifactIo
     uint64_t ExpectedCount = 0, ExpectedBytes = 0, Sequence = 0;
     Tick Queued, Dispatched, ReferenceReady, SaveStart, Renamed, SaveEnd, SliceReady;
     Tick JournalStart, Accepted, JournalEnd, Returned;
+    std::optional<JournalCommitSteps> Steps;
     bool Image = false, Gaps = false, ReferenceReused = false, PrimaryMember = false;
     bool Reused = false, Indexed = false, WriterShutdown = false;
     bool Published = false, Committed = false, Complete = false;
@@ -117,6 +119,7 @@ struct KmonArtifactIo
             L",\"journal_return_us\":" + Time(JournalEnd) + L",\"journal_committed\":" + b(Committed) +
             L",\"journal_reused\":" + b(Reused) + L",\"journal_indexed\":" + b(Indexed) +
             L",\"segment_sequence\":" + (Sequence ? Number(Sequence) : L"null") +
+            (Image && Committed && Indexed && !Reused ? JournalCommitSteps::Member(Steps, JournalStart, Accepted, JournalEnd) : L"") +
             L",\"writer_return_us\":" + Time(Returned) + L",\"outcome\":" +
             mcpjson::Quote(Complete ? L"complete" : Partial() ? L"partial" : L"failed") +
             L",\"last_read_to_publication_us\":" + (end ? Number(*end - *Reads.Last) : L"null") + L"}";

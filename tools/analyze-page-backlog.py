@@ -211,6 +211,124 @@ def account(trial, limit):
     return rows, work, pressure_parts(work["pressure"], observed), late_queue(late_waits, service, rows)
 
 
+def flush_exposure(pages, costs, selected=None):
+    """Charge one flush once, then count how long each queued page overlapped it."""
+    windows = [(u(p["queued_us"]), u(p["dispatched_us"])) for p in pages]
+    check(bool(pages) and all(a <= b for a, b in windows), "invalid queue spans")
+    # Exclude empty intervals from the depth and handle simultaneous ticks.
+    starts = sorted(a for a, b in windows if a < b)
+    stops = sorted(b for a, b in windows if a < b)
+    inserted = [0]
+    for tick in starts:
+        inserted.append(inserted[-1] + tick)
+    records = []
+    prior = 0
+    for page, job in enumerate(pages, 1):
+        a, b = u(job["flush_start_us"]), u(job["flush_end_us"])
+        check(prior <= windows[page - 1][1] <= a <= b, "nonserial flush")
+        prior = b
+        full = partial = exposure = 0
+        if a < b:
+            # No other page can begin dispatch inside a writer flush.
+            left, right = bisect_right(starts, a), bisect_left(starts, b)
+            full = left - bisect_right(stops, a)
+            partial = right - left
+            exposure = full * (b - a) + partial * b - (inserted[right] - inserted[left])
+        records.append(dict(writer_page=page, duration_us=b - a, waiting_through_flush=full,
+                            joined_during_flush=partial, queued_page_us=exposure))
+    work = sum(r["duration_us"] for r in records)
+    exposure = sum(r["queued_page_us"] for r in records)
+    check(len(costs) == len(pages) and work == sum(r["page_file_us"]["flush"] for r in costs) and
+          exposure == sum(r["page_queue_parts_us"]["flush"] for r in costs), "flush exposure mismatch")
+    return dict(flush_work_us=work, queued_page_us=exposure, flushes=len(records),
+                longest_flush=max(records, key=lambda r: r["duration_us"]),
+                largest_flush_exposure=max(records, key=lambda r: r["queued_page_us"]),
+                selected_flush=records[selected - 1] if selected is not None else None)
+
+
+JOURNAL_BEFORE = ("commit_entry_us", "members_verified_us", "segment_save_start_us", "segment_flush_start_us",
+                  "segment_flush_end_us", "segment_save_end_us")
+JOURNAL_AFTER = ("chunk_start_us", "chunk_save_start_us", "chunk_flush_start_us", "chunk_flush_end_us",
+                 "chunk_save_end_us", "chunk_verified_us")
+JOURNAL_PARTS = ("to_commit", "through_member_checks", "prepare_segment", "segment_before_flush", "segment_flush",
+                 "segment_after_flush", "to_acceptance", "to_chunk", "prepare_chunk", "chunk_before_flush",
+                 "chunk_flush", "chunk_after_flush", "verify_chunk", "to_return")
+
+
+def journal_service(job, family, ordinal, queue):
+    """Return both writer service and its intersection with the ranked page's queue."""
+    image = family == IMAGE
+    a, accept, b = (u(job[k]) for k in ("journal_start_us", "segment_accepted_us", "journal_return_us"))
+    if image:
+        outer = ("dispatched_us", "reference_ready_us", "primary_save_start_us", "primary_save_end_us",
+                 "slice_ready_us", "journal_start_us", "segment_accepted_us", "journal_return_us", "writer_return_us")
+        phases = ("reference", "before_save", "primary_save", "through_slice", "before_journal",
+                  "journal_to_acceptance", "acceptance_to_return", "after_journal")
+    else:
+        outer = ("manifest_start_us", "claim_start_us", "claim_end_us", "save_start_us", "save_end_us",
+                 "journal_start_us", "segment_accepted_us", "journal_return_us", "manifest_end_us")
+        phases = ("before_claim", "claim", "before_save", "manifest_save", "before_journal",
+                  "journal_to_acceptance", "acceptance_to_return", "after_journal")
+    check(job["journal_committed"] is True and job["journal_indexed"] is True and job["journal_reused"] is False,
+          "pressure trial requires fresh journal work")
+
+    def split(names, ticks):
+        check(ticks == sorted(ticks), "reversed journal clocks")
+        spans = list(zip(names, ticks[:-1], ticks[1:], strict=True))
+        return ({name: y - x for name, x, y in spans},
+                {name: max(0, min(y, queue[1]) - max(x, queue[0])) for name, x, y in spans})
+
+    work, overlap = split(phases, [u(job[k]) for k in outer])
+    result = dict(family=family, ordinal=ordinal, segment_sequence=u(job["segment_sequence"]),
+                  service_parts_us=work, p99_service_overlap_us=overlap)
+    if "journal_steps" in job:
+        detail = job["journal_steps"]
+        check(type(detail) is dict and set(detail) == {"schema", *JOURNAL_BEFORE, *JOURNAL_AFTER} and
+              detail["schema"] == "kn.journal_steps.v1", "invalid journal step schema")
+        ticks = [a, *(u(detail[k]) for k in JOURNAL_BEFORE), accept, *(u(detail[k]) for k in JOURNAL_AFTER), b]
+        parts, clipped = split(JOURNAL_PARTS, ticks)
+        for source, totals in ((parts, work), (clipped, overlap)):
+            check(sum(source[k] for k in JOURNAL_PARTS[:7]) == totals["journal_to_acceptance"] and
+                  sum(source[k] for k in JOURNAL_PARTS[7:]) == totals["acceptance_to_return"],
+                  "journal step partition mismatch")
+        result.update(journal_parts_us=parts, p99_journal_overlap_us=clipped)
+    return result
+
+
+def writer_files(trial, pages, costs, expected, selected):
+    rank = (99 * len(costs) - 1) // 100
+    at = sorted(costs, key=lambda r: (r["read_to_close_us"], r["writer_page"]))[rank]
+    check(at["read_to_close_us"] == expected, "unexpected P99 page")
+    job = pages[at["writer_page"] - 1]
+    queue = (u(job["queued_us"]), u(job["dispatched_us"]))
+    check(all("journal_steps" not in j for j in trial["jobs"] if j.get("family") != IMAGE),
+          "journal steps outside an image or sweep")
+    images = [j for j in trial["jobs"] if j.get("family") == IMAGE]
+    services = []
+    for family, jobs in ((IMAGE, images), ("manifest", trial["sweeps"])):
+        group = [journal_service(j, family, i, queue) for i, j in enumerate(jobs, 1)]
+        check(sum(sum(s["p99_service_overlap_us"].values()) for s in group) == at["page_queue_parts_us"][family],
+              "ranked page overlap differs from backlog")
+        services.extend(group)
+    count = sum("journal_parts_us" in s for s in services)
+    check(count in (0, len(services)), "partial journal step coverage")
+    services.sort(key=lambda s: s["segment_sequence"])
+    return dict(p99_writer_page=at["writer_page"], journal_service=services, measured_journals=count,
+                flush_exposure=flush_exposure(pages, costs, selected))
+
+
+def writer_file_totals(observed):
+    if not observed:
+        return None
+    rows = [s["writer_files"] for s in observed]
+    detail = [j for row in rows for j in row["journal_service"] if "journal_parts_us" in j]
+    return dict(flush_work_us=sum(r["flush_exposure"]["flush_work_us"] for r in rows),
+                queued_page_us=sum(r["flush_exposure"]["queued_page_us"] for r in rows),
+                measured_journals=len(detail), journal_attempts=sum(len(r["journal_service"]) for r in rows),
+                unmeasured_journal_slots=[s["slot"] for s in observed if not s["writer_files"]["measured_journals"]],
+                journal_parts_us={k: sum(r["journal_parts_us"][k] for r in detail) for k in JOURNAL_PARTS} if detail else None)
+
+
 def terminal_record(removal, finish, profile, version):
     cost = removal["record_cost"]
     cpu = cost["record_thread_cpu"]
@@ -1873,6 +1991,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             item.update(ANALYSIS["DRAIN"]["pop_handoffs"](ANALYSIS["SCHED"]["Oracle"](), trial, pages))
             measure = interval_progress(trial, waits, origin) if "diagnostic_admissions" in trial else None
             item["analysis_wait_lag"] = wait_lag(trial, waits, pressure, measure)
+            item["writer_files"] = writer_files(trial, pages, rows, result["pressure_totals"]["read_to_close_p99_us"], page)
             if trial.get("pop_handoff_schema") == ANALYSIS["DRAIN"]["LOCK_SCHEMA"]:
                 item["pop_lock_peaks"] = pop_lock_peaks(trial, measure)
             if measure and "wait_handoff_schema" in trial:
@@ -1939,6 +2058,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             summary["shutdown_origin"] = None
         summary["consumer_progress"] = progress_summary(observed)
         summary["analysis_wait_lag"] = wait_lag_summary(observed)
+        summary["writer_files"] = writer_file_totals(observed)
         summary["diagnostic_residence"] = residence_summary(diagnostics)
         summary["diagnostic_budgets"] = budget_summary(observed)
         summary["unclocked_slots"] = [s["slot"] for s in observed if s["diagnostic_residence"] is None]

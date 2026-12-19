@@ -1,5 +1,6 @@
 #include "AnalystSnapshot.h"
 #include "ObservationPublicationClock.h"
+#include "JournalPublicationTiming.h"
 #include "SnapshotFileRead.h"
 #include "ContentHash.h"
 #include "McpJson.h"
@@ -633,6 +634,25 @@ bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std
 bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std::wstring* error,
     const std::function<bool(HANDLE)>& admitOutput, ObservationFilePublication* publication)
 {
+    return SaveObservationJson(path, json, error, admitOutput, publication, nullptr);
+}
+
+bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std::wstring* error,
+    const std::function<bool(HANDLE)>& admitOutput, ObservationFilePublication* publication, JournalFileTiming* timing)
+{
+    JournalFileTiming observed;
+    if (timing)
+    {
+        *timing = {};
+        observed.Begin = ObservationPublicationNowUs();
+    }
+    const auto flush = [&](HANDLE file)
+    {
+        if (timing) { observed.FlushBegin = ObservationPublicationNowUs(); }
+        if (!FlushFileBuffers(file)) { return false; }
+        if (timing) { observed.FlushEnd = ObservationPublicationNowUs(); }
+        return true;
+    };
     if (publication) { *publication = {}; }
     bool ok = false;
     std::wstring ignored;
@@ -674,7 +694,7 @@ bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std
             DWORD written = 0;
             if (GetFileType(file) == FILE_TYPE_DISK && (!admitOutput || admitOutput(file)) &&
                 WriteFile(file, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr) &&
-                written == utf8.size() && FlushFileBuffers(file))
+                written == utf8.size() && flush(file))
             {
                 // KernelBase converts absolute DOS paths with a NUL-terminated helper.
                 const size_t bytes = offsetof(FILE_RENAME_INFO, FileName) + (absolute.size() + 1) * sizeof(wchar_t);
@@ -726,6 +746,11 @@ bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std
     if (ok)
     {
         error->clear();
+        if (timing)
+        {
+            observed.Saved = ObservationPublicationNowUs();
+            *timing = observed;
+        }
     }
     return ok;
 }

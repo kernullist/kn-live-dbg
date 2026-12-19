@@ -1328,6 +1328,7 @@ KmonPublicationResult KernelMonitor::PersistImageReadSet(CapturedImageReads& rea
     const auto commit = JournalImageFiles(std::move(publication));
     reads.Io.JournalEnd = ObservationPublicationNowUs();
     reads.Io.Accepted = commit.AcceptedUs;
+    reads.Io.Steps = commit.Steps;
     reads.Io.Reused = commit.AlreadyCommitted;
     reads.Io.Indexed = commit.Indexed;
     if (commit.Committed) { reads.Io.Sequence = commit.Sequence; }
@@ -1413,6 +1414,7 @@ void KernelMonitor::PersistImageSweepManifest(const ImageSweepManifest& manifest
         io.Written = written;
         io.ClaimWritten = claimWritten;
         io.Accepted = commit.AcceptedUs;
+        io.Steps = commit.Steps;
         io.Committed = commit.Committed;
         io.Indexed = commit.Indexed;
         io.Reused = commit.AlreadyCommitted;

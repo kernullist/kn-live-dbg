@@ -1460,6 +1460,24 @@ See [time ahead of a queued page](ARCHITECTURE.md#time-ahead-of-a-queued-page)
 for interval definitions and [the drain comparison](VALIDATION.md#diagnostic-wake-timing-on-2026-12-17)
 for results on owned inputs.
 
+### Compare a flush with the pages waiting for it
+
+Use `$backlog` from [the page replay](#explain-a-page-backlog). Check the verdict and keep runs with missing receipts in the original report. The example inspects the first observed run and counts measured journals across the candidate runs.
+
+```powershell
+$observed = @($backlog.page_backlog_slots | Where-Object { $_.outcome -eq 'observed' })
+if (!$observed.Count) { throw 'No observed pressure run' }
+$files = $observed[0].writer_files
+$files | Format-List p99_writer_page, measured_journals
+$files.flush_exposure | Format-List flush_work_us, queued_page_us, longest_flush, largest_flush_exposure, selected_flush
+$files.journal_service | Format-List family, ordinal, segment_sequence, service_parts_us, p99_service_overlap_us
+$backlog.page_backlog_arms.candidate.writer_files | Format-List measured_journals, unmeasured_journal_slots, journal_parts_us
+```
+
+`selected_flush` belongs to the writer page passed to `--page`. The [flush totals](ARCHITECTURE.md#queued-pages-during-a-flush) include every page in the mixed trial. Divide `queued_page_us` by positive `flush_work_us` for the time-weighted mean number of waiting pages during flushes.
+
+`p99_writer_page` selects the page at the run's read-to-close P99 independently of `--page`. Use [the service intervals](ARCHITECTURE.md#journal-work-while-the-p99-page-waited) to compare full work with the part that overlaps this page's queue. Where recorded, `journal_parts_us` and `p99_journal_overlap_us` divide those journal calls into smaller intervals. Older recordings retain the outer service intervals. Missing inner intervals stay unmeasured. Check [the paired results](VALIDATION.md#page-flushes-and-journal-work-on-2026-12-19) before drawing conclusions from either total.
+
 ### Match late analysis waits to writer delays
 
 Start with [the private backlog report](#explain-a-page-backlog).

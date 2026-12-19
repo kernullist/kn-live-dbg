@@ -33,6 +33,83 @@ def example():
                 sweeps=[dict(manifest_start_us="38", manifest_end_us="44")])
 
 
+class WriterFiles(unittest.TestCase):
+    def test_queue_exposure_counts_partial_flush_and_boundary_ties(self):
+        windows = [(0, 10, 20, 30), (19, 40, 40, 40), (20, 50, 51, 56),
+                   (25, 60, 61, 66), (30, 70, 80, 120)]
+        pages = [dict(queued_us=str(q), dispatched_us=str(d), flush_start_us=str(a), flush_end_us=str(b))
+                 for q, d, a, b in windows]
+        costs = [dict(page_file_us=dict(flush=b - a),
+                      page_queue_parts_us=dict(flush=sum(max(0, min(d, y) - max(q, x)) for _, _, x, y in windows)))
+                 for q, d, a, b in windows]
+        result = M["flush_exposure"](pages, costs, 2)
+        self.assertEqual(result["flush_work_us"], 60)
+        self.assertEqual(result["queued_page_us"], 40)
+        self.assertEqual(result["longest_flush"]["writer_page"], 5)
+        self.assertEqual(result["largest_flush_exposure"], dict(
+            writer_page=1, duration_us=10, waiting_through_flush=2, joined_during_flush=1, queued_page_us=25))
+        self.assertEqual(result["selected_flush"], dict(
+            writer_page=2, duration_us=0, waiting_through_flush=0, joined_during_flush=0, queued_page_us=0))
+        costs[2]["page_queue_parts_us"]["flush"] += 1
+        with self.assertRaisesRegex(ValueError, "exposure mismatch"):
+            M["flush_exposure"](pages, costs)
+
+    def sample(self):
+        keys = ("commit_entry_us", "members_verified_us", "segment_save_start_us", "segment_flush_start_us",
+                "segment_flush_end_us", "segment_save_end_us", "chunk_start_us", "chunk_save_start_us",
+                "chunk_flush_start_us", "chunk_flush_end_us", "chunk_save_end_us", "chunk_verified_us")
+        clocks = dict(zip(keys, map(str, [*range(110, 170, 10), *range(180, 240, 10)]), strict=True))
+        return dict(dispatched_us="10", reference_ready_us="15", primary_save_start_us="16", primary_save_end_us="25",
+                    slice_ready_us="80", journal_start_us="100", segment_accepted_us="170", journal_return_us="240",
+                    writer_return_us="245", journal_committed=True, journal_indexed=True, journal_reused=False,
+                    segment_sequence="1", journal_steps=dict(schema="kn.journal_steps.v1", **clocks))
+
+    def test_clip_new_steps_at_the_same_queued_page(self):
+        row = M["journal_service"](self.sample(), M["IMAGE"], 1, (145, 202))
+        self.assertEqual(sum(row["service_parts_us"].values()), 235)
+        self.assertEqual(set(row["journal_parts_us"].values()), {10})
+        overlap = row["p99_journal_overlap_us"]
+        self.assertEqual((overlap["segment_flush"], overlap["chunk_flush"], sum(overlap.values())), (5, 2, 57))
+        self.assertEqual(row["p99_service_overlap_us"]["acceptance_to_return"], 32)
+        self.assertEqual(row["p99_service_overlap_us"]["journal_to_acceptance"], 25)
+
+    def test_tied_clock_and_legacy_are_different(self):
+        job = self.sample()
+        job["journal_steps"]["chunk_flush_end_us"] = "200"
+        row = M["journal_service"](job, M["IMAGE"], 1, (0, 300))
+        self.assertEqual(row["journal_parts_us"]["chunk_flush"], 0)
+        del job["journal_steps"]
+        old = M["journal_service"](job, M["IMAGE"], 1, (0, 300))
+        self.assertNotIn("journal_parts_us", old)
+        self.assertEqual(old["service_parts_us"], row["service_parts_us"])
+        def slot(i, service):
+            return dict(slot=i, writer_files=dict(journal_service=[service], measured_journals=int("journal_parts_us" in service),
+                        flush_exposure=dict(flush_work_us=5, queued_page_us=17)))
+        total = M["writer_file_totals"]([slot(1, old), slot(4, row)])
+        self.assertEqual((total["journal_attempts"], total["measured_journals"], total["unmeasured_journal_slots"]),
+                         (2, 1, [1]))
+        self.assertEqual(total["journal_parts_us"], row["journal_parts_us"])
+        self.assertIsNone(M["writer_file_totals"]([slot(1, old)])["journal_parts_us"])
+        self.assertIsNone(M["writer_file_totals"]([]))
+
+    def test_invalid_steps_do_not_create_fresh_measurements(self):
+        for key, value in (("segment_flush_end_us", "139"), ("chunk_start_us", "169"), ("chunk_verified_us", "241"),
+                           ("members_verified_us", "0120"), ("schema", "other"), ("extra", "1")):
+            job = self.sample()
+            job["journal_steps"][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                M["journal_service"](job, M["IMAGE"], 1, (0, 300))
+        for key, value in (("journal_reused", True), ("journal_indexed", False), ("journal_steps", None)):
+            job = self.sample()
+            job[key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                M["journal_service"](job, M["IMAGE"], 1, (0, 300))
+        job = self.sample()
+        del job["journal_steps"]["segment_save_start_us"]
+        with self.assertRaises(ValueError):
+            M["journal_service"](job, M["IMAGE"], 1, (0, 300))
+
+
 class ConsumerProgress(unittest.TestCase):
     def progress(self, samples=None, states=None):
         # Event 82 is the sole traversal result. It shares a tick with
@@ -1759,6 +1836,31 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(item["selected_page"]["writer_page"], 1024)
                 timing = item["image_timing"]
                 trial = json.loads(C["raw_path"](root, item["slot"]).read_bytes())["runs"][1]
+                files = item["writer_files"]
+                peers = [j for j in trial["jobs"] if j.get("family") == M["IMAGE"]] + trial["sweeps"]
+                self.assertEqual(files["measured_journals"], sum("journal_steps" in p for p in peers))
+                self.assertEqual(len(files["journal_service"]), len(peers))
+                journal_by_sequence = {int(j["segment_sequence"]): j for j in peers}
+                for service in files["journal_service"]:
+                    original = journal_by_sequence[service["segment_sequence"]]
+                    self.assertEqual("journal_parts_us" in service, "journal_steps" in original)
+                    if "journal_steps" in original:
+                        steps = original["journal_steps"]
+                        for name in ("segment_flush", "chunk_flush"):
+                            self.assertEqual(service["journal_parts_us"][name],
+                                             int(steps[name + "_end_us"]) - int(steps[name + "_start_us"]))
+                published = [j for j in trial["jobs"] if j.get("family", M["PAGE"]) == M["PAGE"]]
+                exposed = files["flush_exposure"]
+                for key in ("longest_flush", "largest_flush_exposure", "selected_flush"):
+                    record = exposed[key]
+                    p = published[record["writer_page"] - 1]
+                    start, finish = int(p["flush_start_us"]), int(p["flush_end_us"])
+                    times = [max(0, min(finish, int(j["dispatched_us"])) - max(start, int(j["queued_us"])))
+                             for j in published]
+                    self.assertEqual(record["duration_us"], finish - start)
+                    self.assertEqual(record["queued_page_us"], sum(times))
+                    self.assertEqual(record["waiting_through_flush"], sum(d == finish - start and d > 0 for d in times))
+                    self.assertEqual(record["joined_during_flush"], sum(0 < d < finish - start for d in times))
                 lag = item["analysis_wait_lag"]
                 self.assertEqual(lag is not None, "wait_handoff_schema" in trial)
                 if lag:
@@ -2073,6 +2175,12 @@ class Campaign(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, message):
                         M["analyze"](other, pin, other_pin)
                     self.call(other, pin, other_pin, code=1)
+
+            if any(item["writer_files"]["measured_journals"] for item in result["page_backlog_slots"][:4]):
+                def remove_steps(trial):
+                    return next((j.pop("journal_steps") for j in trial["jobs"] if "journal_steps" in j), False)
+
+                reject_copy(remove_steps, "partial journal step coverage")
 
             def missing_lock(trial):
                 if trial.get("pop_handoff_schema") != "kn.pop_handoff.v2":

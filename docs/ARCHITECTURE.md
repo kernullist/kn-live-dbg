@@ -8343,6 +8343,20 @@ pairs and blocks, with separate pair totals for each starting order.
 The range counts describe observed variation. They cannot assign a
 cause to a change in latency.
 
+### Queued pages during a flush
+
+A flush that takes 10 ms with 100 pages already waiting contributes 10 ms to writer time and 1,000 page-ms to their combined wait. A page queued halfway through contributes 5 page-ms. A page already dispatched contributes nothing. In the private backlog report, `writer_files.flush_exposure` records both totals in microseconds and page-microseconds. It identifies the longest flush and the one with the largest combined wait separately. Ties retain the first writer page. `--page` also selects a flush by its writer page number.
+
+The reader intersects each page's half-open queue interval with flushes on the serial writer. For a positive-length flush it counts nonempty waits present at the start and waits added strictly before the end. No page can be dispatched inside another page's flush. Prefix sums of queue entry times give the contribution from new arrivals. A zero-length flush has no overlap. The two totals must agree with the existing per-page file times and queue breakdown. The sum across pages can exceed elapsed time.
+
+### Journal work while the P99 page waited
+
+For each observed pressure run, rank pages by read start to close end, breaking ties by ascending writer page. The nearest rank for 1,024 pages is 1,014. `writer_files.journal_service` gives the full image and sweep service intervals and their intersections with **that page's** queue interval. The intersections must add up to the two corresponding peer totals for the ranked page. They do not measure the waiting time of every page.
+
+A fresh image or sweep receipt may carry `kn.journal_steps.v1`. The collector samples the steady clock on entry to commit, after member checks, around the segment save, around index chunk processing and at the end of chunk verification. Each file save includes the start and successful return of its flush. The existing acceptance timestamp separates the verified segment from subsequent work. The first commit interval includes sorting, transaction lookup and validation through the member checks. These boundaries divide the journal call into 14 intervals. Each side must sum to its enclosing duration, both before and after clipping to the page wait. The intervals include scheduling delays. They cannot establish CPU cost, storage device time or power-loss durability.
+
+The collector returns this detail only for a newly written and verified segment and a newly saved and verified index chunk. Failed saves clear their output. Reuse, retries, incomplete indexing, closure and bundles add no such detail. The measurements stay out of journal files, hashes and recovery decisions. A legacy pressure run with no detail keeps the outer intervals. Missing detail counts separately in the arm summary and contributes no inferred durations. A partial set within one run, malformed clocks or a step outside the enclosing interval fails replay.
+
 ### File preparation and page overruns
 
 For the [page backlog report](BENCHMARK_CORPUS.md#compare-page-setup-and-overruns),

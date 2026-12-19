@@ -1094,14 +1094,17 @@ struct EvidenceJournal::Impl
         Writable = create && Result.CanResume; Healthy = true;
         return true;
     }
-    bool PutDerived(const fs::path& path, const std::wstring& json)
+    bool PutDerived(const fs::path& path, const std::wstring& json, std::optional<JournalFileTiming>* created = nullptr)
     {
+        if (created) { created->reset(); }
         if (!PinDirectory(path.parent_path(), true)) { return false; }
         const auto key = L"@index-" + path.wstring();
         if (Files.count(key)) { ++Result.IndexReused; return true; }
         const auto attr = GetFileAttributesW(NativePath(path).c_str());
         const bool exists = attr != INVALID_FILE_ATTRIBUTES;
-        if (!exists && (GetLastError() != ERROR_FILE_NOT_FOUND || !SaveObservationJson(NativePath(path), json, nullptr, AdmitOutput)))
+        JournalFileTiming saved;
+        if (!exists && (GetLastError() != ERROR_FILE_NOT_FOUND ||
+            !SaveObservationJson(NativePath(path), json, nullptr, AdmitOutput, nullptr, created ? &saved : nullptr)))
             { return Fail(L"derived_index_publication_failed"); }
         Handle lease{nullptr, &CloseHandle};
         uint64_t size = 0;
@@ -1112,15 +1115,19 @@ struct EvidenceJournal::Impl
         {
             ++Result.IndexReused;
         }
-        else { ++Result.IndexCreated; }
+        else
+        {
+            ++Result.IndexCreated;
+            if (created) { *created = saved; }
+        }
         return true;
     }
-    bool IndexRecord(const Record& r)
+    bool IndexRecord(const Record& r, std::optional<JournalFileTiming>* created = nullptr)
     {
         const auto json = Envelope(L"kn.evidence_journal_index_chunk.v1", L"{\"collection_id\":" + mcpjson::Quote(Result.CollectionId) +
             L",\"sequence\":" + N(r.Sequence) + L",\"segment_sha256\":" + mcpjson::Quote(r.Hash) +
             L",\"transaction\":" + TransactionJson(r.Transaction) + L"}");
-        return PutDerived(Collection / L"indexes" / L"chunks" / (r.Hash + L".knjindex"), json);
+        return PutDerived(Collection / L"indexes" / L"chunks" / (r.Hash + L".knjindex"), json, created);
     }
     bool IndexHead()
     {
@@ -1175,6 +1182,8 @@ bool EvidenceJournal::RestrictOutputs(std::function<bool(HANDLE)> admitOutput)
 EvidenceJournalCommit EvidenceJournal::Commit(EvidenceJournalTransaction t)
 {
     EvidenceJournalCommit result;
+    JournalCommitSteps steps;
+    steps.Entered = ObservationPublicationNowUs();
     auto& d = *Data;
     d.Started = GetTickCount64();
     try
@@ -1196,6 +1205,7 @@ EvidenceJournalCommit EvidenceJournal::Commit(EvidenceJournalTransaction t)
         if (!d.ValidateTransaction(t)) { result.Issue = d.Result.Issue; return result; }
         Impl::VerifiedMembers added;
         if (!d.VerifyMembers(t, &added)) { result.Issue = d.Result.Issue; return result; }
+        steps.MembersVerified = ObservationPublicationNowUs();
         Record record;
         record.Sequence = d.Records.size() + 1; record.Previous = d.Result.HeadSha256; record.Transaction = std::move(t);
         const auto json = RecordJson(d.Result.CollectionId, record);
@@ -1206,7 +1216,7 @@ EvidenceJournalCommit EvidenceJournal::Commit(EvidenceJournalTransaction t)
         // verifies the record and supports an exact idempotent retry.
         d.Writable = d.Healthy = d.Result.CanResume = false;
         const auto path = d.Collection / L"journal-segments" / SequenceName(record.Sequence);
-        if (!SaveObservationJson(NativePath(path), json, nullptr, d.AdmitOutput))
+        if (!SaveObservationJson(NativePath(path), json, nullptr, d.AdmitOutput, nullptr, &steps.Segment))
             { result.Issue = L"segment_publication_failed_reopen_required"; return result; }
         result.Sequence = record.Sequence;
         Handle lease{nullptr, &CloseHandle};
@@ -1220,7 +1230,16 @@ EvidenceJournalCommit EvidenceJournal::Commit(EvidenceJournalTransaction t)
         result.AcceptedUs = ObservationPublicationNowUs();
         d.Healthy = true;
         d.Writable = !d.Result.Closed; d.Result.CanResume = d.Writable;
-        result.Indexed = d.IndexRecord(d.Records.back()) && (!d.Result.Closed || d.IndexHead());
+        std::optional<JournalFileTiming> chunk;
+        steps.IndexBegin = ObservationPublicationNowUs();
+        const bool indexed = d.IndexRecord(d.Records.back(), &chunk);
+        steps.IndexEnd = ObservationPublicationNowUs();
+        result.Indexed = indexed && (!d.Result.Closed || d.IndexHead());
+        if (result.Indexed && chunk && !d.Result.Closed)
+        {
+            steps.Chunk = *chunk;
+            result.Steps = steps;
+        }
         if (!result.Indexed) { result.Issue = d.Result.Issue; }
     }
     catch (...) { d.Writable = d.Healthy = false; d.Result.CanResume = false; result.Issue = L"journal_commit_exception_reopen_required"; }

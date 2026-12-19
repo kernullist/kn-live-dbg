@@ -2,6 +2,7 @@
 
 #include "KmonCaptureScheduling.h"
 #include "ObservationPublicationClock.h"
+#include "JournalPublicationTiming.h"
 #include <optional>
 
 // The writer owns a single terminal manifest between the source job and
@@ -12,6 +13,7 @@ struct KmonSweepIo
     uint64_t Trigger = 0, OtherId = 0, OtherOffset = 0, Sequence = 0;
     Tick Ready, OtherStart, OtherEnd, Started, ClaimStart, ClaimEnd, SaveStart, Renamed, SaveEnd;
     Tick JournalStart, Accepted, JournalEnd, Finished;
+    std::optional<JournalCommitSteps> Steps;
     bool Page = false, ReadyShutdown = false, Shutdown = false, AtClose = false;
     bool ClaimWritten = false, Written = false, Committed = false, Indexed = false, Reused = false;
 
@@ -59,6 +61,7 @@ struct KmonSweepIo
             L",\"file_published\":" + b(Written) + L",\"journal_committed\":" + b(Committed) +
             L",\"journal_indexed\":" + b(Indexed) + L",\"journal_reused\":" + b(Reused) +
             L",\"segment_sequence\":" + (Sequence ? n(Sequence) : L"null") +
+            (Committed && Indexed && !Reused ? JournalCommitSteps::Member(Steps, JournalStart, Accepted, JournalEnd) : L"") +
             L",\"timeline_valid\":" + b(Ordered()) + L"}";
     }
 };

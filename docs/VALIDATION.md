@@ -14025,6 +14025,67 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Page flushes and journal work on 2026-12-19
+
+We compared the Release x64 executable from [the wait measurement](#checking-the-pipeline-counters) with a build that also times journal publication. The intervening [repetition study](#repeated-pressure-comparisons-on-2026-12-19) changed the analysis tools and documentation. The new plan used the same six limits, 16 pairs in ABBA order and one Windows host. All 32 synthetic pressure runs completed without loading a driver or enabling the optional cycle or state observers. Both readers returned `exceeded` with exit code 2.
+
+| Build | Run | Writer wait over 250 ms on one page | Cumulative wait over 250 ms | Shutdown removals over 256 |
+| --- | ---: | ---: | ---: | ---: |
+| Earlier | 1 | — | 450.700 ms | — |
+| Earlier | 5 | — | 262.825 ms | — |
+| Earlier | 17 | 250.339 ms | 277.471 ms | — |
+| Instrumented | 10 | — | 366.288 ms | 308 |
+| Instrumented | 15 | — | — | 350 |
+| Instrumented | 18 | — | — | 270 |
+
+Each build exceeded a limit in three runs. No run exceeded the poll gap, page-to-image-read or read-to-close limit. The median of the 16 read-to-close P99s was 1,161.185 ms in the earlier build and 1,209.4775 ms in the instrumented build. This comparison does not isolate instrumentation cost. Gate 4 remains open.
+
+### How many pages waited through a flush
+
+[The backlog reader](BENCHMARK_CORPUS.md#compare-a-flush-with-the-pages-waiting-for-it) counts each flush once for elapsed time and counts the overlap with every waiting page for combined wait. Each build published 16,384 pages in its mixed trials.
+
+| Build | Elapsed time in page flushes | Combined page wait during flushes | Time-weighted mean pages waiting |
+| --- | ---: | ---: | ---: |
+| Earlier | 16.091175 s | 4,826.071669 page-s | 299.92 |
+| Instrumented | 16.558373 s | 4,977.260626 page-s | 300.59 |
+
+The longest instrumented flush took 112.693 ms on page 916 in run 15. It overlapped 108 other pages for a combined 12.170844 page-s. The largest combined wait came from a shorter flush on page 587 in run 11. It took 68.483 ms, with 383 pages waiting throughout and one more arriving during the flush, for 26.297395 page-s.
+
+In [the previous repetition](#work-ahead-of-the-selected-pages), page 738 in candidate run 31 waited 2,164.186 ms. Earlier flushes occupied 1,205.323 ms of this wait. The longest, on page 610, took 132.132 ms. Pages 611 through 993 waited for all of it and one further page waited 124.159 ms. Together they waited 50.730715 page-s. Page 738 alone saw the full 132.132 ms once.
+
+### Journal intervals during image and sweep work
+
+In baseline run 12 of that same **previous** repetition, page 776 waited 3,552.374 ms. The third image occupied 1,635.267 ms of that wait. The primary save took 1.622 ms. The next interval through slice preparation took 18.271 ms. The journal took 471.256 ms through acceptance and 1,142.436 ms from acceptance to return. The third sweep manifest then occupied 223.717 ms, including 139.432 ms in its own journal call. This older recording cannot locate the delay inside journal publication.
+
+Only the new build supplied [the internal intervals](ARCHITECTURE.md#journal-work-while-the-p99-page-waited). All 128 fresh journal calls had complete times. The earlier executable supplied outer service times for all 128 calls.
+
+| New build, 64 calls each | Journal elapsed | Entry through member checks | Segment flush | Index chunk flush | Journal overlap with each run’s P99 page |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Image | 5,032.941 ms | 3,292.459 ms | 74.629 ms | 103.901 ms | 3,077.162 ms |
+| Sweep manifest | 1,960.313 ms | 655.204 ms | 66.846 ms | 62.458 ms | 1,172.131 ms |
+
+Entry through member checks occupied 56.45% of the 6,993.254 ms in journal calls. The two flush intervals together occupied 4.40%. Of the 4,249.293 ms that overlapped the ranked pages, 2,467.695 ms fell between entry and completion of member checks. Entry includes earlier commit work. These elapsed times include scheduling delays and do not identify CPU or device costs. They cannot explain the earlier run retrospectively.
+
+### When the last queue exceeded 256 events
+
+In all three instrumented runs over the shutdown limit, every diagnostic removed at shutdown arrived after the later of entry into the last idle window and return from the last event callback. All were present by the completion poll. We checked the retained FIFO positions against the locked samples and the insertion times against the last wait deadline.
+
+| Run | Last wait | Already queued before its deadline | 257th event relative to deadline | Wait return relative to deadline |
+| ---: | --- | ---: | ---: | ---: |
+| 10 | Notice | 226 | +16.990 ms | +86.740 ms |
+| 15 | Notice | 132 | +65.770 ms | +182.204 ms |
+| 18 | Stop only after an extra turn | 270 | −69.587 ms | +14.677 ms |
+
+In runs 10 and 15 the first fill notification came 16.155 and 64.887 ms past the deadline. The observed wake came another 70.584 and 117.295 ms later. Run 18 entered its final idle window with 357 events. The extra turn emptied the queue. The next 270 arrived before the stop-only wait deadline. Reducing lateness alone would leave that run over the limit at the deadline. These observations do not establish the thread's state throughout any interval.
+
+### Checks on the new measurements
+
+An independent replay verified the plans, snapshots, receipts and six limit decisions in the new comparison and the previous repetition. It directly intersected the queue intervals of 65,536 pages with the flushes in their runs, selected each P99 page and checked the service overlaps and new journal intervals. Removing the new fields and allowing for the changed reader digest reproduced every value in the previous backlog report.
+
+The Release x64 journal harness passed 106 checks, including failure to admit a file, rename collision, exact retry, conflicting transaction, restart and closure. The page reader passed 67 tests with each recording set. They covered partial journal timing, missing legacy detail, tied ticks and queue boundaries. The paired reader passed 11 tests and the repetition reader passed 12 on the two earlier comparisons.
+
+We interrupted a producer at ten observed points, including the gap between a verified segment and index completion. The recovery script passed 2,152 checks against the harness and another 2,152 against the CLI. Neither run left a child process. Store checks passed on both paths (530 and 553), as did the IRP journal checks (400 each). Seven native idle recordings passed 56,509 controls and 1,482,413 replay checks. All 149 public content tests passed. These checks cover process interruption and synthetic inputs on one host. Live collection, sustained load, crash durability and independent environments remain open.
+
 ## Repeated pressure comparisons on 2026-12-19
 
 We repeated the [comparison of wait counters](#checking-the-pipeline-counters)
