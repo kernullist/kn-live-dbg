@@ -253,6 +253,60 @@ JOURNAL_AFTER = ("chunk_start_us", "chunk_save_start_us", "chunk_flush_start_us"
 JOURNAL_PARTS = ("to_commit", "through_member_checks", "prepare_segment", "segment_before_flush", "segment_flush",
                  "segment_after_flush", "to_acceptance", "to_chunk", "prepare_chunk", "chunk_before_flush",
                  "chunk_flush", "chunk_after_flush", "verify_chunk", "to_return")
+VERIFICATION_FIELDS = ("transaction_check_start_us", "transaction_check_end_us", "member_checks")
+MEMBER_READ = ("open_start_us", "open_end_us", "stream_start_us", "stream_end_us", "digest_end_us", "document_end_us")
+READ_PARTS = ("before_open", "file_open", "prepare_stream", "stream_and_hash", "finish_digest", "check_document")
+VERIFICATION_PARTS = ("transaction_setup", "check_transaction", "between_checks", *READ_PARTS,
+                      "finish_member", "pinned_reference")
+
+
+def verification_steps(detail, job, image, ordinal, queue, result):
+    """Partition one fresh commit in the owned mixed workload, including gaps between files."""
+    parts = dict.fromkeys(VERIFICATION_PARTS, 0)
+    clipped = parts.copy()
+    previous = u(detail["commit_entry_us"])
+
+    def advance(name, tick):
+        nonlocal previous
+        end = u(tick)
+        check(previous <= end, "reversed verification clocks")
+        parts[name] += end - previous
+        clipped[name] += max(0, min(end, queue[1]) - max(previous, queue[0]))
+        previous = end
+
+    advance("transaction_setup", detail["transaction_check_start_us"])
+    advance("check_transaction", detail["transaction_check_end_us"])
+    roles = ("reads", "slice", "reference") if image else ("sweep",)
+    members = detail["member_checks"]
+    check(type(members) is list and len(members) == len(roles), "unexpected verification members")
+    if image:
+        # The owned run starts with an empty journal and uses the same reference throughout.
+        check(job.get("primary_in_transaction") is True and job.get("reference_reused") is (ordinal > 1),
+              "unexpected image reference history")
+    counts = dict.fromkeys(("reads", "slice", "reference", "pinned_reference", "sweep"), 0)
+    for member, role in zip(members, roles, strict=True):
+        check(type(member) is dict and set(member) == {"role", "check_start_us", "check_end_us", "read"} and
+              member["role"] == role, "unexpected verification member")
+        advance("between_checks", member["check_start_us"])
+        read = member["read"]
+        if role == "reference" and ordinal > 1:
+            check(read is None, "unexpected read of pinned reference")
+            counts["pinned_reference"] += 1
+            advance("pinned_reference", member["check_end_us"])
+            continue
+        check(type(read) is dict and set(read) == set(MEMBER_READ) and
+              (read["document_end_us"] is None) == (role == "reference"), "invalid verification read")
+        counts[role] += 1
+        for key, part in zip(MEMBER_READ, READ_PARTS, strict=True):
+            if read[key] is None and key == "document_end_us":
+                continue
+            advance(part, read[key])
+        advance("finish_member", member["check_end_us"])
+    advance("between_checks", detail["members_verified_us"])
+    check(sum(parts.values()) == result["journal_parts_us"]["through_member_checks"] and
+          sum(clipped.values()) == result["p99_journal_overlap_us"]["through_member_checks"],
+          "verification partition mismatch")
+    result.update(verified_members=counts, verification_parts_us=parts, p99_verification_overlap_us=clipped)
 
 
 def journal_service(job, family, ordinal, queue):
@@ -283,8 +337,11 @@ def journal_service(job, family, ordinal, queue):
                   service_parts_us=work, p99_service_overlap_us=overlap)
     if "journal_steps" in job:
         detail = job["journal_steps"]
-        check(type(detail) is dict and set(detail) == {"schema", *JOURNAL_BEFORE, *JOURNAL_AFTER} and
-              detail["schema"] == "kn.journal_steps.v1", "invalid journal step schema")
+        check(type(detail) is dict and detail.get("schema") in ("kn.journal_steps.v1", "kn.journal_steps.v2"),
+              "invalid journal step schema")
+        extended = detail["schema"] == "kn.journal_steps.v2"
+        fields = {"schema", *JOURNAL_BEFORE, *JOURNAL_AFTER}
+        check(set(detail) == (fields.union(VERIFICATION_FIELDS) if extended else fields), "invalid journal step schema")
         ticks = [a, *(u(detail[k]) for k in JOURNAL_BEFORE), accept, *(u(detail[k]) for k in JOURNAL_AFTER), b]
         parts, clipped = split(JOURNAL_PARTS, ticks)
         for source, totals in ((parts, work), (clipped, overlap)):
@@ -292,6 +349,8 @@ def journal_service(job, family, ordinal, queue):
                   sum(source[k] for k in JOURNAL_PARTS[7:]) == totals["acceptance_to_return"],
                   "journal step partition mismatch")
         result.update(journal_parts_us=parts, p99_journal_overlap_us=clipped)
+        if extended:
+            verification_steps(detail, job, image, ordinal, queue, result)
     return result
 
 
@@ -312,8 +371,10 @@ def writer_files(trial, pages, costs, expected, selected):
         services.extend(group)
     count = sum("journal_parts_us" in s for s in services)
     check(count in (0, len(services)), "partial journal step coverage")
+    measured = sum("verification_parts_us" in s for s in services)
+    check(measured in (0, len(services)), "partial verification coverage")
     services.sort(key=lambda s: s["segment_sequence"])
-    return dict(p99_writer_page=at["writer_page"], journal_service=services, measured_journals=count,
+    return dict(p99_writer_page=at["writer_page"], journal_service=services, measured_journals=count, measured_verifications=measured,
                 flush_exposure=flush_exposure(pages, costs, selected))
 
 
@@ -322,9 +383,18 @@ def writer_file_totals(observed):
         return None
     rows = [s["writer_files"] for s in observed]
     detail = [j for row in rows for j in row["journal_service"] if "journal_parts_us" in j]
+    verified = [j for j in detail if "verification_parts_us" in j]
+
+    def totals(key):
+        return {k: sum(j[key][k] for j in verified) for k in verified[0][key]} if verified else None
+
     return dict(flush_work_us=sum(r["flush_exposure"]["flush_work_us"] for r in rows),
                 queued_page_us=sum(r["flush_exposure"]["queued_page_us"] for r in rows),
                 measured_journals=len(detail), journal_attempts=sum(len(r["journal_service"]) for r in rows),
+                measured_verifications=len(verified), verified_members=totals("verified_members"),
+                verification_parts_us=totals("verification_parts_us"),
+                p99_verification_overlap_us=totals("p99_verification_overlap_us"),
+                unmeasured_verification_slots=[s["slot"] for s in observed if not s["writer_files"]["measured_verifications"]],
                 unmeasured_journal_slots=[s["slot"] for s in observed if not s["writer_files"]["measured_journals"]],
                 journal_parts_us={k: sum(r["journal_parts_us"][k] for r in detail) for k in JOURNAL_PARTS} if detail else None)
 

@@ -2462,6 +2462,12 @@ to see which earlier jobs occupied the writer before dispatch. For an
 observed slot, inspect the extra turns and stop-only waits in
 `end_wait_drains`. Several waits can follow one turn.
 
+For image and sweep work, `writer_files.measured_verifications`
+counts fresh journal calls that include member checks. The
+[backlog example](BENCHMARK_CORPUS.md#compare-a-flush-with-the-pages-waiting-for-it)
+compares elapsed time with the part that overlapped the P99 page's
+queue wait. Older receipts retain their original timing detail.
+
 The [paired backlog reader](BENCHMARK_CORPUS.md#compare-writer-waits-after-extra-turns)
 adds `post_turn` to observed slots and their arm summaries. It splits
 writer time to the next pop around the first attempted end deadline

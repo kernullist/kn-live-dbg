@@ -4600,7 +4600,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     append(jobs, row);
                     if (Text(row, L"family") == L"image_reads")
                     {
-                        require(Text(Raw(row, L"journal_steps"), L"schema") == L"kn.journal_steps.v1", "image-journal-steps");
+                        require(Text(Raw(row, L"journal_steps"), L"schema") == L"kn.journal_steps.v2", "image-journal-steps");
                         ++imagesSeen;
                     }
                     else { require(Raw(row, L"journal_steps").empty(), "bundle-without-journal-steps"); }
@@ -4609,7 +4609,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 {
                     const auto& row = fields.at(L"sweep_io_json");
                     append(sweeps, row);
-                    require(Text(Raw(row, L"journal_steps"), L"schema") == L"kn.journal_steps.v1", "sweep-journal-steps");
+                    require(Text(Raw(row, L"journal_steps"), L"schema") == L"kn.journal_steps.v2", "sweep-journal-steps");
                     const auto path = directory / L"image-sweeps" / (L"sweep-" + fields.at(L"image_sweep_id") + L".knsweep");
                     const auto replay = ReplayImageRecipe(path.wstring(), false, nullptr);
                     require(Text(row, L"sweep_id") == fields.at(L"image_sweep_id") && replay.Status == L"replayed" &&

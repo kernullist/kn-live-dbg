@@ -1604,6 +1604,18 @@ $backlog.page_backlog_arms.candidate.writer_files | Format-List measured_journal
 
 `p99_writer_page` selects the page at the run's read-to-close P99 independently of `--page`. Use [the service intervals](ARCHITECTURE.md#journal-work-while-the-p99-page-waited) to compare full work with the part that overlaps this page's queue. Where recorded, `journal_parts_us` and `p99_journal_overlap_us` divide those journal calls into smaller intervals. Older recordings retain the outer service intervals. Missing inner intervals stay unmeasured. Check [the paired results](VALIDATION.md#page-flushes-and-journal-work-on-2026-12-19) before drawing conclusions from either total.
 
+For [member verification](ARCHITECTURE.md#time-spent-verifying-journal-members), check which calls have the additional times before comparing the two builds.
+
+```powershell
+$backlog.page_backlog_arms.candidate.writer_files | Format-List measured_verifications, unmeasured_verification_slots, verified_members, verification_parts_us, p99_verification_overlap_us
+$timed = @($observed | Where-Object { $_.writer_files.measured_verifications -gt 0 })
+if ($timed.Count) {
+    $timed[0].writer_files.journal_service | Format-List segment_sequence, family, verified_members, verification_parts_us, p99_verification_overlap_us
+}
+```
+
+In [the 16-pair comparison](VALIDATION.md#journal-member-verification-on-2026-12-19), only the candidate has these clocks. Count reads of the raw reference separately from checks of a pinned reference. A zero overlap means the measured work fell outside the selected queue interval or had zero duration. A null total means the arm has no such measurements.
+
 ### Match late analysis waits to writer delays
 
 Start with [the private backlog report](#explain-a-page-backlog).

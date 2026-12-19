@@ -14558,6 +14558,66 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Journal member verification on 2026-12-19
+
+We ran the [paired pressure comparison](BENCHMARK_CORPUS.md#compare-a-flush-with-the-pages-waiting-for-it) on one Windows host without a driver. The earlier Release x64 executable came from `3837c2d`. The candidate adds [member clocks](ARCHITECTURE.md#time-spent-verifying-journal-members). Both used ordinary pressure mode at 256 events, with no optional state or cycle sampling. We fixed the two executable hashes, the six limits and 16 ABBA pairs before starting. All 32 recordings replayed. Both readers returned `exceeded` with exit code 2.
+
+| Limit | Earlier runs over | Candidate runs over | Earlier maximum | Candidate maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Poll gap, 1 s | 1 | 1 | 2,696.385 ms | 1,691.788 ms |
+| Page to image read, 2 s | 1 | 1 | 5,957.618 ms | 3,446.318 ms |
+| Single page writer wait, 250 ms | 3 | 0 | 506.570 ms | 183.753 ms |
+| Writer waits per run, 250 ms | 5 | 3 | 506.570 ms | 309.339 ms |
+| Shutdown removals, 256 | 0 | 1 | 248 | 280 |
+| Page read to close, 2 s | 5 | 4 | 11,799.210 ms | 6,025.836 ms |
+
+A run can cross several limits. Eight earlier runs and six candidate runs crossed at least one. The candidate's read-to-close P99 was lower in eight pairs and higher in eight. The medians of the per-run P99s were 1,497.8095 ms and 1,509.611 ms respectively. This series does not establish a speedup.
+
+During earlier-build slot 9, Windows logged a forward system clock adjustment of 951,486 ms. The mixed workload's first page read to last page writer return spanned 11,628.608 ms on the collector's steady clock. We kept the slot, including its three limit violations, and used only the recorded steady times for intervals. File timestamps cannot measure that workload.
+
+### Where member verification time went
+
+Each mixed run has four image transactions and four sweeps. The earlier build reported 128 journal calls totaling 12,005.953 ms, including 6,306.265 ms through member verification. Its inner timings are unknown. The candidate reported 128 calls totaling 11,964.026 ms. We measured 256 member checks, with 208 file opens and 48 checks of previously pinned references.
+
+| Candidate interval | Writer elapsed (ms) | Overlap with the 16 ranked page waits (ms) |
+| --- | ---: | ---: |
+| Commit setup | 0.601 | 0.379 |
+| Transaction validation | 5.993 | 4.595 |
+| Time between checks | 0.358 | 0.163 |
+| Before open | 7.056 | 3.620 |
+| File open | 5,425.577 | 3,049.627 |
+| Stream setup | 12.261 | 6.322 |
+| Read blocks and update hashes | 24.507 | 9.712 |
+| Finish digest | 2.445 | 1.605 |
+| Decode and validate JSON | 68.453 | 44.854 |
+| Match expected content, check catalogs and retain handles | 425.621 | 244.141 |
+| Check pinned reference | 0.185 | 0.109 |
+| **Entry through member checks** | **5,973.057** | **3,365.127** |
+| Entire journal call including the above | 11,964.026 | 6,890.991 |
+
+File opening occupied 90.83% of the elapsed interval through member checks and 45.35% of journal time. Of the 5,425.577 ms spent opening files, 3,262.582 ms covered 64 slices, 1,065.766 ms covered 64 read sets, 1,096.390 ms covered 64 manifests and 0.839 ms covered 16 first references. These times include any scheduling delay between the samples. They cannot distinguish CPU, filesystem or device cost. They also cannot explain [the older slot 12](#journal-intervals-during-image-and-sweep-work), which lacks these clocks.
+
+### Which file opens overlapped a late page
+
+The longest open, a read set in candidate slot 7, lasted 467.288 ms. It began 2,651.830 ms after dispatch of the ranked page, page 374. All 184 pages that waited during that open were queued throughout it, adding up to 85,980.992 page-ms. The next longest open, a 312.810 ms sweep in the same slot, also began after that dispatch. Across all 208 opens, summing the intersections with each page queue gave 1,800.787172 page-seconds. Each open counts once in writer time and once per overlapping queue in page time.
+
+The table uses just the page ranked 1,014th in each candidate run that exceeded the two-second read-to-close limit. The deadline is two seconds after the start of that page's read. The last two columns count time inside its queue after the deadline.
+
+| Slot | Page | Read to close (ms) | Whole queue (ms) | Member opens during queue (ms) | Member opens past deadline (ms) | Earlier page flushes past deadline (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 | 374 | 4,556.698 | 4,538.830 | 359.622 | 204.797 | 562.555 |
+| 7 | 374 | 5,977.663 | 5,969.041 | 29.289 | 29.289 | 842.074 |
+| 10 | 423 | 2,378.975 | 2,377.572 | 267.706 | 94.430 | 97.972 |
+| 11 | 764 | 2,835.933 | 2,834.962 | 285.025 | 0 | 556.811 |
+
+These four pages closed a combined 7,749.269 ms late. Member opens intersected 328.516 ms of that time. In slot 11, the full 285.025 ms of overlap occurred before the deadline. The largest aggregate category alone cannot explain the late closes.
+
+### Verification and recovery checks
+
+A separate calculation used all 32 raw receipts to check the six limits, page ranks, member order, complete durations and intersections. The previous reader reproduced all 128 earlier journal calls. With the added fields removed and the older schema restored on private copies, both readers agreed on all 128 candidate calls' outer intervals.
+
+The [native journal controls](../tools/evidence-journal-selftest.cpp) passed 112 checks. They covered a fresh reference, reuse under an existing lease, incomplete timings, a conflicting transaction, exact retries, a restarted sweep and closure. Both the native reader and the offline CLI passed 2,152 [journal recovery checks](../tools/test-evidence-journal.py) with ten interruption points and 400 [IRP checks](../tools/test-irp-journal.py) with eight interruption points and nine mutations each. The [store checks](../tools/test-evidence-store.py) passed 530 cases through the native reader and 553 through the CLI. These are synthetic tests on one machine. They do not establish power-loss durability or live collection latency.
+
 ## Page flushes and journal work on 2026-12-19
 
 We compared the Release x64 executable from [the wait measurement](#checking-the-pipeline-counters) with a build that also times journal publication. The intervening [repetition study](#repeated-pressure-comparisons-on-2026-12-19) changed the analysis tools and documentation. The new plan used the same six limits, 16 pairs in ABBA order and one Windows host. All 32 synthetic pressure runs completed without loading a driver or enabling the optional cycle or state observers. Both readers returned `exceeded` with exit code 2.

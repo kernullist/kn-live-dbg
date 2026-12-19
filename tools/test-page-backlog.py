@@ -401,6 +401,61 @@ class WriterFiles(unittest.TestCase):
         self.assertEqual(row["p99_service_overlap_us"]["acceptance_to_return"], 32)
         self.assertEqual(row["p99_service_overlap_us"]["journal_to_acceptance"], 25)
 
+    def detailed(self, pinned=False):
+        job = self.sample()
+        job.update(primary_in_transaction=True, reference_reused=pinned)
+        members = []
+        for role, left, right in (("reads", "112", "117"), ("slice", "117", "117"), ("reference", "118", "120")):
+            read = dict(open_start_us=left, open_end_us=left, stream_start_us=left,
+                        stream_end_us=right, digest_end_us=right, document_end_us=right)
+            if role == "reads":
+                read.update(open_end_us="113", stream_start_us="113", stream_end_us="115", digest_end_us="116")
+            if role == "reference":
+                read = None if pinned else dict(read, document_end_us=None)
+            members.append(dict(role=role, check_start_us=left, check_end_us=right, read=read))
+        job["journal_steps"].update(schema="kn.journal_steps.v2", transaction_check_start_us="110",
+                                    transaction_check_end_us="111", member_checks=members)
+        return job
+
+    def test_verification_partitions_every_queue_cut_including_ties(self):
+        for pinned in (False, True):
+            job = self.detailed(pinned)
+            last = "pinned_reference" if pinned else "stream_and_hash"
+            timeline = ["check_transaction", "between_checks", "file_open", "stream_and_hash", "stream_and_hash",
+                        "finish_digest", "check_document", "between_checks", last, last]
+            for left in range(109, 122):
+                for right in range(left, 122):
+                    row = M["journal_service"](job, M["IMAGE"], 1 + pinned, (left, right))
+                    inside = [name for i, name in enumerate(timeline, 110) if left <= i < right]
+                    for key, expected in (("verification_parts_us", timeline), ("p99_verification_overlap_us", inside)):
+                        self.assertEqual(row[key], {k: expected.count(k) for k in row[key]})
+                    self.assertEqual(row["verified_members"], dict(reads=1, slice=1, sweep=0,
+                                     reference=int(not pinned), pinned_reference=int(pinned)))
+
+    def test_verification_rejects_malformed_members_and_spurious_reads(self):
+        for change in (lambda m: m.reverse(), lambda m: m.pop(), lambda m: m.append(m[0]),
+                       lambda m: m[1].update(extra="0"), lambda m: m[1].update(check_start_us="116"),
+                       lambda m: m[0].update(read=None), lambda m: m[2].update(read=None),
+                       lambda m: m[2].update(check_end_us="121"), lambda m: m[2]["read"].update(document_end_us="120"),
+                       lambda m: m[0]["read"].update(stream_start_us="112"), lambda m: m[0]["read"].pop("digest_end_us"),
+                       lambda m: m[0]["read"].update(open_start_us="0112"), lambda m: m[2]["read"].update(open_end_us=True),
+                       lambda m: m[1]["read"].update(document_end_us=None), lambda m: m[2]["read"].update(path="x")):
+            job = self.detailed()
+            change(job["journal_steps"]["member_checks"])
+            with self.assertRaises(ValueError):
+                M["journal_service"](job, M["IMAGE"], 1, (0, 1))
+        for pinned in (False, True):
+            job = self.detailed(pinned)
+            job["reference_reused"] = not pinned
+            with self.assertRaises(ValueError):
+                M["journal_service"](job, M["IMAGE"], 2 - pinned, (0, 1))
+        for key, value in (("schema", "kn.journal_steps.v1"), ("transaction_check_start_us", "109"),
+                           ("transaction_check_end_us", "113"), ("member_checks", None)):
+            job = self.detailed()
+            job["journal_steps"][key] = value
+            with self.assertRaises(ValueError):
+                M["journal_service"](job, M["IMAGE"], 1, (0, 1))
+
     def test_tied_clock_and_legacy_are_different(self):
         job = self.sample()
         job["journal_steps"]["chunk_flush_end_us"] = "200"
@@ -412,11 +467,20 @@ class WriterFiles(unittest.TestCase):
         self.assertEqual(old["service_parts_us"], row["service_parts_us"])
         def slot(i, service):
             return dict(slot=i, writer_files=dict(journal_service=[service], measured_journals=int("journal_parts_us" in service),
+                        measured_verifications=int("verification_parts_us" in service),
                         flush_exposure=dict(flush_work_us=5, queued_page_us=17)))
         total = M["writer_file_totals"]([slot(1, old), slot(4, row)])
         self.assertEqual((total["journal_attempts"], total["measured_journals"], total["unmeasured_journal_slots"]),
                          (2, 1, [1]))
         self.assertEqual(total["journal_parts_us"], row["journal_parts_us"])
+        self.assertIsNone(total["verification_parts_us"])
+        self.assertIsNone(total["p99_verification_overlap_us"])
+        self.assertIsNone(total["verified_members"])
+        new = M["journal_service"](self.detailed(), M["IMAGE"], 1, (0, 1))
+        mixed = M["writer_file_totals"]([slot(1, old), slot(4, row), slot(5, new)])
+        self.assertEqual((mixed["measured_verifications"], mixed["unmeasured_verification_slots"]), (1, [1, 4]))
+        self.assertEqual(mixed["verification_parts_us"], new["verification_parts_us"])
+        self.assertEqual(set(mixed["p99_verification_overlap_us"].values()), {0})
         self.assertIsNone(M["writer_file_totals"]([slot(1, old)])["journal_parts_us"])
         self.assertIsNone(M["writer_file_totals"]([]))
 
@@ -2214,11 +2278,25 @@ class Campaign(unittest.TestCase):
                 files = item["writer_files"]
                 peers = [j for j in trial["jobs"] if j.get("family") == M["IMAGE"]] + trial["sweeps"]
                 self.assertEqual(files["measured_journals"], sum("journal_steps" in p for p in peers))
+                self.assertEqual(files["measured_verifications"],
+                                 sum(p.get("journal_steps", {}).get("schema") == "kn.journal_steps.v2" for p in peers))
                 self.assertEqual(len(files["journal_service"]), len(peers))
                 journal_by_sequence = {int(j["segment_sequence"]): j for j in peers}
                 for service in files["journal_service"]:
                     original = journal_by_sequence[service["segment_sequence"]]
                     self.assertEqual("journal_parts_us" in service, "journal_steps" in original)
+                    detailed = original.get("journal_steps", {}).get("schema") == "kn.journal_steps.v2"
+                    self.assertEqual("verification_parts_us" in service, detailed)
+                    if detailed:
+                        detail = original["journal_steps"]
+                        reads = [m["read"] for m in detail["member_checks"] if m["read"] is not None]
+                        parts = service["verification_parts_us"]
+                        self.assertEqual(parts["file_open"], sum(int(r["open_end_us"]) - int(r["open_start_us"]) for r in reads))
+                        self.assertEqual(parts["stream_and_hash"],
+                                         sum(int(r["stream_end_us"]) - int(r["stream_start_us"]) for r in reads))
+                        self.assertEqual(sum(parts.values()), int(detail["members_verified_us"]) - int(detail["commit_entry_us"]))
+                        self.assertEqual(sum(service["p99_verification_overlap_us"].values()),
+                                         service["p99_journal_overlap_us"]["through_member_checks"])
                     if "journal_steps" in original:
                         steps = original["journal_steps"]
                         for name in ("segment_flush", "chunk_flush"):
@@ -2581,6 +2659,29 @@ class Campaign(unittest.TestCase):
                     return next((j.pop("journal_steps") for j in trial["jobs"] if "journal_steps" in j), False)
 
                 reject_copy(remove_steps, "partial journal step coverage")
+
+            if any(item["writer_files"]["measured_verifications"] for item in result["page_backlog_slots"][:4]):
+                def downgrade_steps(trial):
+                    for job in trial["sweeps"]:
+                        detail = job.get("journal_steps", {})
+                        if detail.get("schema") == "kn.journal_steps.v2":
+                            detail["schema"] = "kn.journal_steps.v1"
+                            for key in ("transaction_check_start_us", "transaction_check_end_us", "member_checks"):
+                                del detail[key]
+                            return True
+                    return False
+
+                reject_copy(downgrade_steps, "partial verification coverage")
+
+                def late_open(trial):
+                    for job in trial["sweeps"]:
+                        detail = job.get("journal_steps", {})
+                        if detail.get("schema") == "kn.journal_steps.v2":
+                            detail["member_checks"][0]["read"]["open_end_us"] = str(int(detail["members_verified_us"]) + 1)
+                            return True
+                    return False
+
+                reject_copy(late_open, "reversed verification clocks")
 
             if any(s["dispatch_totals"] is not None for s in result["page_backlog_slots"][:4]):
                 def wrong_switches(trial):

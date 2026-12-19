@@ -616,11 +616,14 @@ struct EvidenceJournal::Impl
         return true;
     }
     bool Read(const fs::path& path, uint64_t maximum, Handle* owner, std::wstring* digest, uint64_t* size, std::wstring* json = nullptr,
-        DWORD additionalAccess = 0, const std::wstring* physicalName = nullptr)
+        DWORD additionalAccess = 0, const std::wstring* physicalName = nullptr, JournalMemberTiming::FileTiming* timing = nullptr)
     {
         if (!PinDirectory(path.parent_path(), false) || !Timely()) { return false; }
-        auto file = Own(CreateFileW(NativePath(path).c_str(), GENERIC_READ | additionalAccess, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        const auto native = NativePath(path);
+        if (timing) { timing->OpenBegin = ObservationPublicationNowUs(); }
+        auto file = Own(CreateFileW(native.c_str(), GENERIC_READ | additionalAccess, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+        if (timing) { timing->OpenEnd = ObservationPublicationNowUs(); }
         FILE_ATTRIBUTE_TAG_INFO attributes{};
         LARGE_INTEGER length{};
         if (!file || GetFileType(file.get()) != FILE_TYPE_DISK ||
@@ -650,6 +653,7 @@ struct EvidenceJournal::Impl
         std::string bytes;
         if (json != nullptr) { bytes.reserve(static_cast<size_t>(*size)); }
         uint64_t remaining = *size;
+        if (timing) { timing->StreamBegin = ObservationPublicationNowUs(); }
         while (remaining)
         {
             const auto count = static_cast<DWORD>((std::min)(remaining, uint64_t(sizeof(buffer))));
@@ -663,6 +667,7 @@ struct EvidenceJournal::Impl
             if (json != nullptr) { bytes.append(reinterpret_cast<const char*>(buffer), received); }
             remaining -= received;
         }
+        if (timing) { timing->StreamEnd = ObservationPublicationNowUs(); }
         *digest = hash.Finish();
         if (!Digest(*digest)) { return Fail(L"file_hash_failed"); }
         if (entry)
@@ -670,10 +675,12 @@ struct EvidenceJournal::Impl
             if (!entry->ObservedChunks.empty() && entry->ObservedChunks != chunks) { return Fail(L"store_file_bytes_changed"); }
             entry->ObservedChunks = std::move(chunks);
         }
+        if (timing) { timing->DigestEnd = ObservationPublicationNowUs(); }
         if (json != nullptr)
         {
             *json = mcpjson::Utf8ToWide(bytes);
             if (mcpjson::WideToUtf8(*json) != bytes || !mcpjson::ValidateDocument(*json)) { return Fail(L"invalid_json_bytes"); }
+            if (timing) { timing->DocumentEnd = ObservationPublicationNowUs(); }
         }
         *owner = std::move(file);
         return true;
@@ -871,13 +878,32 @@ struct EvidenceJournal::Impl
         if (Impact) { Impact->Record(root.Path, catalog.Inputs, StoreMaxReferences); }
         return Timely();
     }
-    bool VerifyMembers(const EvidenceJournalTransaction& t, VerifiedMembers* added, bool ledgersOnly = false)
+    bool VerifyMembers(const EvidenceJournalTransaction& t, VerifiedMembers* added, bool ledgersOnly = false,
+        JournalVerificationTiming* timing = nullptr)
     {
         for (const auto& m : t.Members)
         {
             if (ledgersOnly && !FailureLedger(m.Schema)) { continue; }
+            auto* check = timing && timing->Count < timing->Checks.size() ? &timing->Checks[timing->Count++] : nullptr;
+            if (check) { check->Begin = ObservationPublicationNowUs(); }
             const auto imageKind = ImageArchiveKindForPath(m.Path);
-            if (Members.count(m.Path) && imageKind == ImageArchiveKind::None) { continue; } // Still pinned.
+            if (check)
+            {
+                using Kind = JournalMemberTiming::Kind;
+                switch (imageKind)
+                {
+                case ImageArchiveKind::Reads: check->Role = Kind::Reads; break;
+                case ImageArchiveKind::Slice: check->Role = Kind::Slice; break;
+                case ImageArchiveKind::Sweep: check->Role = Kind::Sweep; break;
+                case ImageArchiveKind::None: if (m.Schema == L"raw.bytes") { check->Role = Kind::Reference; } break;
+                default: break;
+                }
+            }
+            if (Members.count(m.Path) && imageKind == ImageArchiveKind::None)
+            {
+                if (check) { check->End = ObservationPublicationNowUs(); }
+                continue; // Still pinned. ValidateTransaction already checked the exact member.
+            }
             if (SharedMembers != nullptr)
             {
                 const auto found = SharedMembers->find(m.Path);
@@ -899,7 +925,8 @@ struct EvidenceJournal::Impl
             Handle file{nullptr, &CloseHandle};
             std::wstring digest, json, schema;
             uint64_t size = 0;
-            if (!Read(Root / m.Path, m.Bytes, &file, &digest, &size, m.Schema == L"raw.bytes" ? nullptr : &json, 0, &m.Path)) { return false; }
+            if (!Read(Root / m.Path, m.Bytes, &file, &digest, &size, m.Schema == L"raw.bytes" ? nullptr : &json, 0, &m.Path,
+                check ? &check->File.emplace() : nullptr)) { return false; }
             if (digest != m.Sha256 || size != m.Bytes) { return Fail(L"member_hash_or_size_mismatch"); }
             if (m.Schema != L"raw.bytes" && (!mcpjson::GetString(json, L"schema", &schema) || schema != m.Schema))
                 { return Fail(L"member_schema_mismatch"); }
@@ -923,6 +950,7 @@ struct EvidenceJournal::Impl
                 SharedMembers->emplace(m.Path, std::make_pair(m, Own(duplicate)));
             }
             added->Files.emplace(m.Path, std::move(file));
+            if (check) { check->End = ObservationPublicationNowUs(); }
         }
         if (!ledgersOnly && (t.Kind == L"image_approval" || t.Kind == L"image_scope_approval"))
         {
@@ -1202,9 +1230,13 @@ EvidenceJournalCommit EvidenceJournal::Commit(EvidenceJournalTransaction t)
             return result;
         }
         if (!d.Writable || d.Records.size() == MaxSegments) { result.Issue = L"journal_closed_unavailable_or_segment_budget"; return result; }
+        auto* timing = (t.Kind == L"image_reads" || t.Kind == L"image_sweep") &&
+            t.Members.size() <= JournalVerificationTiming::Capacity ? &steps.Verification.emplace() : nullptr;
+        if (timing) { timing->TransactionBegin = ObservationPublicationNowUs(); }
         if (!d.ValidateTransaction(t)) { result.Issue = d.Result.Issue; return result; }
+        if (timing) { timing->TransactionEnd = ObservationPublicationNowUs(); }
         Impl::VerifiedMembers added;
-        if (!d.VerifyMembers(t, &added)) { result.Issue = d.Result.Issue; return result; }
+        if (!d.VerifyMembers(t, &added, false, timing)) { result.Issue = d.Result.Issue; return result; }
         steps.MembersVerified = ObservationPublicationNowUs();
         Record record;
         record.Sequence = d.Records.size() + 1; record.Previous = d.Result.HeadSha256; record.Transaction = std::move(t);

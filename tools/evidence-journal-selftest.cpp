@@ -522,7 +522,8 @@ namespace
             invalid.Members[0].Path = L"image-references/../outside.knblob";
             Check(!journal.Commit(invalid).Committed, "reject-parent-path");
             invalid = original; invalid.Members[1].Sha256[0] = invalid.Members[1].Sha256[0] == L'0' ? L'1' : L'0';
-            Check(!journal.Commit(invalid).Committed, "reject-original-hash-mismatch");
+            const auto mismatch = journal.Commit(invalid);
+            Check(!mismatch.Committed && !mismatch.AcceptedUs && !mismatch.Steps, "reject-original-hash-mismatch");
             invalid = original; invalid.Members[1].Schema = L"kn.image_reads.v1";
             Check(!journal.Commit(invalid).Committed, "reject-artifact-schema-mismatch");
             invalid = original; invalid.Members[1].Bytes += 1;
@@ -542,6 +543,33 @@ namespace
             const auto member = JournalCommitSteps::Member(first.Steps, beforeCommit, first.AcceptedUs, afterCommit);
             Check(!member.empty() && mcpjson::ValidateDocument(L"{\"version\":1" + member + L"}"),
                 "fresh-index-has-serializable-timing");
+            using Role = JournalMemberTiming::Kind;
+            const auto checks = first.Steps.value_or(JournalCommitSteps{}).Verification.value_or(JournalVerificationTiming{});
+            Check(checks.Count == 3 && checks.Checks[0].Role == Role::Reads && checks.Checks[1].Role == Role::Slice &&
+                checks.Checks[2].Role == Role::Reference && checks.Checks[0].File && checks.Checks[0].File->DocumentEnd &&
+                checks.Checks[1].File && checks.Checks[1].File->DocumentEnd && checks.Checks[2].File &&
+                !checks.Checks[2].File->DocumentEnd && member.find(L"kn.journal_steps.v2") != std::wstring::npos &&
+                member.find(L"\"document_end_us\":null") != std::wstring::npos && member.find(L"\"read\":null") == std::wstring::npos &&
+                member.find(BlobMember().Sha256) == std::wstring::npos && member.find(L"image-reads/") == std::wstring::npos,
+                "member-checks-follow-sorted-files-without-identifiers");
+            auto malformed = first.Steps.value_or(JournalCommitSteps{});
+            const auto suppressed = [&]() { return JournalCommitSteps::Member(malformed, beforeCommit, first.AcceptedUs, afterCommit).empty(); };
+            malformed.Verification = checks;
+            malformed.Verification->Checks[1].Begin = checks.Checks[1].End + 1;
+            Check(suppressed(), "reversed-member-timing-suppressed");
+            malformed.Verification = checks;
+            malformed.Verification->Checks[0].File.reset();
+            Check(suppressed(), "missing-json-read-suppressed");
+            malformed.Verification = checks;
+            auto& raw = malformed.Verification->Checks[2].File;
+            if (raw) { raw->DocumentEnd = checks.Checks[2].End; }
+            Check(suppressed(), "raw-reference-cannot-have-document-timing");
+            malformed.Verification = checks;
+            malformed.Verification->Count = JournalVerificationTiming::Capacity + 1;
+            Check(suppressed(), "excess-member-timing-suppressed");
+            malformed.Verification.reset();
+            Check(JournalCommitSteps::Member(malformed, beforeCommit, first.AcceptedUs, afterCommit).find(L"kn.journal_steps.v1") !=
+                std::wstring::npos, "outer-timing-remains-readable");
             auto reversed = first.Steps.value_or(JournalCommitSteps{});
             reversed.Chunk.FlushBegin = reversed.Chunk.FlushEnd + 1;
             Check(JournalCommitSteps::Member(reversed, beforeCommit, first.AcceptedUs, afterCommit).empty() &&
@@ -557,7 +585,11 @@ namespace
             invalid = original; invalid.Members.pop_back();
             const auto conflict = journal.Commit(invalid);
             Check(!conflict.Committed && !conflict.AcceptedUs && !conflict.Steps, "conflicting-id-rejected");
-            Check(journal.Commit(Batch(root, L"2")).Committed, "repeated-reference-member");
+            const auto next = journal.Commit(Batch(root, L"2"));
+            Check(next.Committed && next.Steps && next.Steps->Verification && next.Steps->Verification->Count == 3 &&
+                next.Steps->Verification->Checks[2].Role == Role::Reference && !next.Steps->Verification->Checks[2].File &&
+                JournalCommitSteps::Member(next.Steps, beforeCommit, next.AcceptedUs, ObservationPublicationNowUs()).find(
+                    L"\"read\":null") != std::wstring::npos, "repeated-reference-member");
         }
         const auto prefix = RecoverEvidenceJournal((root / L"collections/7").wstring());
         Check(prefix.Status == L"verified_prefix" && !prefix.Closed && prefix.CanResume && prefix.CommittedSegments == 2 &&
@@ -575,7 +607,11 @@ namespace
             auto extra = sweep;
             extra.Requires.push_back(L"image-reads/reads-7-2.knreads");
             Check(resumed.Commit(extra).Issue == L"image_sweep_dependency_set_mismatch", "sweep-rejects-unrelated-committed-input");
-            Check(resumed.Commit(sweep).Committed, "restart-appends-dependent-sweep");
+            const auto appended = resumed.Commit(sweep);
+            Check(appended.Committed && appended.Steps && appended.Steps->Verification &&
+                appended.Steps->Verification->Count == 1 && appended.Steps->Verification->Checks[0].Role ==
+                JournalMemberTiming::Kind::Sweep && appended.Steps->Verification->Checks[0].File,
+                "restart-appends-dependent-sweep");
             auto closure = Closure(root);
             const auto closed = resumed.Commit(closure);
             Check(closed.Committed && closed.Indexed && closed.AcceptedUs && !closed.Steps &&

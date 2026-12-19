@@ -830,6 +830,8 @@ P06·P07의 이미지 로드 보관 경로는 원본 JSONL에서 선택한 행, 
 
 [페이지 플러시와 대기](ARCHITECTURE.md#queued-pages-during-a-flush)는 한 번의 플러시에 걸린 시간과 해당 구간을 기다린 모든 페이지의 대기 시간 합을 구분한다. [저널 처리 구간](ARCHITECTURE.md#journal-work-while-the-p99-page-waited)은 이미지와 매니페스트가 실행별 P99 페이지의 대기와 겹친 부분만 따로 집계한다. 새 세그먼트와 색인 조각을 모두 저장하고 검증한 경우에만 세부 시각을 남긴다. 기존 기록은 확인 가능한 외부 구간을 유지한다. [16쌍 비교](VALIDATION.md#page-flushes-and-journal-work-on-2026-12-19)의 한도 초과와 미측정 항목을 함께 보고한다.
 
+[저널 구성 파일 검증](ARCHITECTURE.md#time-spent-verifying-journal-members)에서는 트랜잭션 검사, 파일 열기, 읽기와 해시 갱신, 문서 검사, 예상값 대조와 카탈로그 확인에 걸린 시간을 구분한다. 이미 핸들을 보유한 참조 파일은 재사용 확인 시간만 기록한다. [비교 시험](VALIDATION.md#journal-member-verification-on-2026-12-19)에서는 전체 구간과 P99 페이지 대기에 겹친 구간을 각각 합산한다. 기존 기록에서 세부 시간을 추정하지 않는다. 파일 변경과 교체를 차단하고 동일 요청의 재시도는 한 번만 반영한다. 세그먼트를 저장하고 재확인한 뒤 색인을 기록하는 순서는 유지한다.
+
 대기 중인 소비 스레드의 [상태와 문맥 전환 횟수](ARCHITECTURE.md#context-switches-during-a-queue-wait)는 소유한 혼합 부하 시험에서만 함께 측정한다. 큐가 절반 찼다는 통지부터 기상까지, 종료 인출 한도를 확인한 대기, 작성자가 빈자리를 기다린 구간과 기한 초과가 겹친 부분을 구분한다. 두 조회가 모두 구간 안에서 끝난 연속 표본끼리만 계수 차이를 계산한다. [비교 결과](VALIDATION.md#consumer-dispatch-during-waits-on-2026-12-19)에는 표본 부족과 조회 실패도 남긴다. 표본 사이의 실행 상태나 지연 원인을 계수 차만으로 확정하지 않는다.
 
 [진단 큐 통지 기준 비교](ARCHITECTURE.md#earlier-notification-in-the-owned-workload)는 같은 실행 파일의 소유 혼합 부하에서 대기 진입 시 재시도와 이후 큐가 차는 통지를 함께 256건에서 128건으로 앞당긴다. 생산자와 소비자가 같은 기준을 사용한다. 인출 횟수와 삽입 직전 깊이를 함께 확인하고, 추가 처리 뒤 다시 쌓인 건수와 대기 진입 때부터 남은 건수를 구분한다. [16쌍의 비교 결과](VALIDATION.md#earlier-queue-notification-on-2026-12-19)는 한 장비에서 측정했다. 실제 수집의 통지 기준, 작성자 대기 해제 조건과 종료 인출 한도는 유지한다.

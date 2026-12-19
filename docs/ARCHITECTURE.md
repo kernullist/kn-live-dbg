@@ -8479,9 +8479,31 @@ The reader intersects each page's half-open queue interval with flushes on the s
 
 For each observed pressure run, rank pages by read start to close end, breaking ties by ascending writer page. The nearest rank for 1,024 pages is 1,014. `writer_files.journal_service` gives the full image and sweep service intervals and their intersections with **that page's** queue interval. The intersections must add up to the two corresponding peer totals for the ranked page. They do not measure the waiting time of every page.
 
-A fresh image or sweep receipt may carry `kn.journal_steps.v1`. The collector samples the steady clock on entry to commit, after member checks, around the segment save, around index chunk processing and at the end of chunk verification. Each file save includes the start and successful return of its flush. The existing acceptance timestamp separates the verified segment from subsequent work. The first commit interval includes sorting, transaction lookup and validation through the member checks. These boundaries divide the journal call into 14 intervals. Each side must sum to its enclosing duration, both before and after clipping to the page wait. The intervals include scheduling delays. They cannot establish CPU cost, storage device time or power-loss durability.
+Fresh image and sweep receipts can include `kn.journal_steps.v1` or [v2](#time-spent-verifying-journal-members). The collector samples the steady clock on entry to commit, after member checks, around the segment save, around index chunk processing and at the end of chunk verification. Each file save includes the start and successful return of its flush. The existing acceptance timestamp separates the verified segment from subsequent work. The first commit interval includes sorting, transaction lookup and validation through the member checks. These boundaries divide the journal call into 14 intervals. Each side must sum to its enclosing duration, both before and after clipping to the page wait. The intervals include scheduling delays. They cannot establish CPU cost, storage device time or power-loss durability.
 
 The collector returns this detail only for a newly written and verified segment and a newly saved and verified index chunk. Failed saves clear their output. Reuse, retries, incomplete indexing, closure and bundles add no such detail. The measurements stay out of journal files, hashes and recovery decisions. A legacy pressure run with no detail keeps the outer intervals. Missing detail counts separately in the arm summary and contributes no inferred durations. A partial set within one run, malformed clocks or a step outside the enclosing interval fails replay.
+
+### Time spent verifying journal members
+
+For fresh image and sweep transactions with up to three members, `kn.journal_steps.v2` keeps all 14 outer intervals. It divides the time from commit entry through member verification into the following parts.
+
+| Part | Work between the two clock samples |
+| --- | --- |
+| `transaction_setup` | Check journal state, sort inputs and look for an earlier transaction |
+| `check_transaction` | Validate the transaction, including paths, dependencies, prior member identities and limits |
+| `between_checks` | Enter the member loop, move between members and finish transaction-wide checks |
+| `before_open` | Classify a member, check for reuse, prepare its path and pin the directory |
+| `file_open` | Open the file for reading and take ownership of the handle |
+| `prepare_stream` | Check the handle, attributes, admission and read budget, then prepare buffers and hashing |
+| `stream_and_hash` | Read blocks, update the hash and counters, and buffer JSON bytes when needed |
+| `finish_digest` | Finish and validate the digest |
+| `check_document` | Decode the JSON, check the UTF-8 round trip and validate the document |
+| `finish_member` | Return from the read, compare the expected digest and size, check any schema and image catalog, and retain the handle |
+| `pinned_reference` | Recognize a previously committed reference whose original handle the journal still holds |
+
+The collector records one entry per member in sorted path order. Each entry carries only a role and steady-clock times. For a first raw reference, `document_end_us` is null. For a pinned reference, the entire `read` field is null. Transaction validation still checks that the reference matches the committed member. The timing array has three slots. Other transaction kinds and larger transactions retain the original timing format without changing the journal's admission limits.
+
+The [backlog reader](BENCHMARK_CORPUS.md#compare-a-flush-with-the-pages-waiting-for-it) checks the specific layout of the owned mixed run. Each image contains a read set, a slice and a reference. The first reference is read once, and the next three remain pinned. Each sweep has one manifest. All clocks must be ordered within the enclosing intervals, allowing equal ticks. Both the complete durations and their intersections with the selected page's queue must sum to the corresponding `through_member_checks` totals. A run mixing the two step versions fails replay. An arm with only older records has zero measured verifications and null inner totals.
 
 ### File preparation and page overruns
 
