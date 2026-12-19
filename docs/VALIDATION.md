@@ -14558,6 +14558,53 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Shutdown events after writer limits on 2026-12-20
+
+**All 936 events left for shutdown in the six runs over the
+cumulative writer wait limit arrived after the writer resumed
+from the wait that crossed the limit.** Only one run exceeded both
+the 250 ms cumulative limit and the 256-event shutdown limit.
+
+We [replayed](BENCHMARK_CORPUS.md#trace-shutdown-events-after-a-writer-limit)
+the two frozen [page queue series](#capture-queue-limits-on-2026-12-20).
+All 64 runs had insertion clocks and complete FIFO records. Of
+those, 52 stayed within both limits, five exceeded only cumulative
+wait, six exceeded only shutdown depth and one exceeded both.
+No individual writer wait exceeded 250 ms. The original verdict
+for each series remained `exceeded`.
+
+The page column identifies the first wait that passed the cumulative
+limit. Resume depth counts events still queued at the end of that
+wait. Later pops count normal removals from then until the final
+drain. The last column gives the delay from resume to insertion of
+the first event that remained for shutdown.
+
+| Series | Slot | Queue limit | Page | Resume depth | Later pops | Final drain | Delay (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 32 | 384 | 407 | 253 | 1,389 | 116 | 2,497.311 |
+| Second | 3 | 192 | 603 | 256 | 915 | 196 | 606.017 |
+| Second | 5 | 384 | 903 | 377 | 626 | 5 | 578.948 |
+| Second | 12 | 384 | 867 | 251 | 572 | 5 | 489.007 |
+| Second | 23 | 192 | 587 | 256 | 787 | 361 | 821.927 |
+| Second | 30 | 192 | 475 | 256 | 1,119 | 253 | 866.297 |
+
+In slot 23 of the second series, the 257th event in the final drain
+entered the queue 1,075.083 ms after the cumulative wait boundary.
+Every event queued at resume had already been removed by shutdown.
+The recordings show that the two limits can be exceeded in one run
+by different groups of events. They cannot establish whether
+changing the earlier wait would change later arrivals or service.
+
+An independent count matched the [reader's bounds](ARCHITECTURE.md#which-events-survive-a-writer-wait-limit)
+and all earlier report fields apart from the reader digest. A
+separate replay with an exact cumulative tie crossed on the next
+positive wait. It kept the older format without insertion clocks
+and excluded duplicate and invalid slots. A small queue model
+checked 20,160 combinations of admission order, removal times,
+cutoffs and clock availability. In 3,216 cases at least one
+surviving event had unresolved order. These checks use recorded
+and synthetic data from one host.
+
 ## Capture queue limits on 2026-12-20
 
 **Waiting at 192 pages reduced per-page read-to-close P99 in 30

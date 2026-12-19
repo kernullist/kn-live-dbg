@@ -2528,6 +2528,12 @@ page and interval past the cumulative limit, or is null if no limit
 was crossed on that clock. The [replay example](BENCHMARK_CORPUS.md#locate-a-writer-wait-limit)
 uses the existing backlog command, limits and exit codes.
 
+On current main, [`writer_limit_shutdown`](BENCHMARK_CORPUS.md#trace-shutdown-events-after-a-writer-limit)
+in the same backlog report shows which events from the final drain
+were already queued at the cumulative wait limit. Each arm groups
+observed slots by the two limits. Use `unobserved_slots` alongside
+those groups. The command and registered verdict are unchanged.
+
 The [diagnostic budget report](BENCHMARK_CORPUS.md#inspect-diagnostic-budget-expiry)
 is part of the same backlog output on current main. In an observed
 slot, `diagnostic_budgets` lists the turns that dispatched diagnostics.

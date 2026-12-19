@@ -1842,6 +1842,113 @@ class FirstPopLimits(unittest.TestCase):
         self.assertEqual(summary([dict(writer_first_pop=zero)])["page"]["over_limit_waits"], 0)
 
 
+class WriterLimitShutdown(unittest.TestCase):
+    @staticmethod
+    def trial(inserted=15, removed=16, normal=2):
+        # Four events are queued at wait entry. The independent traversal
+        # enters while the writer waits. Two further arrivals follow resume.
+        ticks = [1, 2, 3, 10, inserted, 20, 22]
+        pops = [dict(removed_us=str(removed), depth_before_pop=str(4 + (inserted <= removed)))]
+        pops.extend(dict(removed_us="23", depth_before_pop=str(7 - i)) for i in range(1, normal))
+        joined = dict(pops=str(normal), depth=str(7 - normal), at_us="30")
+        t = dict(diagnostic_admissions=dict(inserted_us=list(map(str, ticks))),
+                 shutdown_queue=dict(writer_joined=joined),
+                 drain_batches=[dict(shutdown=False, removals=pops),
+                                dict(shutdown=True, removals=[{} for _ in range(7 - normal)])])
+        cursor = dict(wait_pops="0", wait_depth="4", resumed_us="20", resume_pops="1", resume_depth="4")
+        return t, [(37, 10, cursor)]
+
+    def read(self, *args, offset=5, limit=2, **kwargs):
+        crossing = dict(writer_page=37, wait_offset_us=offset)
+        t, waits = self.trial(*args, **kwargs)
+        return M["writer_limit_shutdown"](t, waits, crossing, limit)
+
+    def test_tied_arrival_and_strict_sides(self):
+        for inserted, expected in ((14, (3, 0, 2)), (15, (2, 1, 2)), (16, (2, 0, 3))):
+            row = self.read(inserted)
+            self.assertEqual((row["survivors_at_limit"], row["survivors_unordered"],
+                              row["survivors_after_limit"]), expected)
+            self.assertEqual(row["survivors_after_resume"], 2)
+            self.assertEqual(row["normal_pops_after_resume"], 1)
+            self.assertEqual(row["first_survivor_minus_resume_us"], -17)
+            self.assertEqual(row["first_excess_minus_limit_us"], inserted - 15)
+            self.assertEqual(row["limit_to_resume_us"], 5)
+        # The wait entry is a locked reading, even when the next push
+        # has the same timestamp. The first four admissions already exist.
+        self.assertEqual(self.read(10, offset=0)["admissions_at_limit"], dict(minimum=4, maximum=4))
+        self.assertIsNone(M["writer_limit_shutdown"]({}, [], None, 0))
+
+    def test_suffix_clipping_and_empty_shutdown(self):
+        for normal, split in ((4, (0, 1, 2)), (5, (0, 0, 2)), (6, (0, 0, 1)), (7, (0, 0, 0))):
+            row = self.read(normal=normal, limit=7 - normal)
+            self.assertEqual((row["survivors_at_limit"], row["survivors_unordered"],
+                              row["survivors_after_limit"]), split)
+            self.assertIsNone(row["first_excess_minus_limit_us"])
+            self.assertEqual(row["survivors_after_resume"], min(7 - normal, 2))
+        self.assertIsNone(self.read(normal=7)["first_survivor_minus_resume_us"])
+        self.assertEqual(self.read(normal=5)["first_survivor_minus_resume_us"], 0)
+
+    def test_locked_pop_can_resolve_ambiguous_or_unclocked_admissions(self):
+        crossing = dict(writer_page=37, wait_offset_us=5)
+        for inserted, removed, bounds in ((14, 14, (5, 5)), (15, 16, (4, 5)), (19, 16, (4, 4))):
+            t, waits = self.trial(inserted, removed)
+            del t["diagnostic_admissions"]
+            row = M["writer_limit_shutdown"](t, waits, crossing, 0)
+            self.assertEqual(row["admissions_at_limit"], dict(minimum=bounds[0], maximum=bounds[1]))
+            self.assertIsNone(row["first_survivor_minus_resume_us"])
+            self.assertIsNone(row["first_excess_minus_limit_us"])
+        t, waits = self.trial(15, 15)
+        pop = t["drain_batches"][0]["removals"][0]
+        pop["depth_before_pop"] = "4"
+        self.assertEqual(M["writer_limit_shutdown"](t, waits, crossing, 0)["survivors_unordered"], 1)
+        t, waits = self.trial(14, 17)
+        del t["diagnostic_admissions"]
+        t["drain_batches"][0]["removals"][0]["pop_lock"] = dict(lock_acquired_us="14")
+        self.assertEqual(M["writer_limit_shutdown"](t, waits, crossing, 0)["survivors_at_limit"], 3)
+
+    def test_impossible_crossing_and_cursors(self):
+        for change in ("page", "offset", "pops", "suffix", "clock", "order", "count", "conflict"):
+            t, waits = self.trial()
+            c = dict(writer_page=37, wait_offset_us=5)
+            if change == "page":
+                c["writer_page"] = 38
+            elif change == "offset":
+                c["wait_offset_us"] = 10
+            elif change == "pops":
+                waits[0][2]["resume_pops"] = "3"
+            elif change == "suffix":
+                t["drain_batches"][-1]["removals"].pop()
+            elif change == "clock":
+                t["shutdown_queue"]["writer_joined"]["at_us"] = "19"
+            elif change == "order":
+                t["diagnostic_admissions"]["inserted_us"][0] = "3"
+            elif change == "count":
+                t["diagnostic_admissions"]["inserted_us"].pop()
+            else:
+                t["diagnostic_admissions"]["inserted_us"][4] = "13"
+                t["drain_batches"][0]["removals"][0]["depth_before_pop"] = "4"
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                M["writer_limit_shutdown"](t, waits, c, 2)
+
+    def test_groups_keep_nonbreaches_and_missing_clocks_distinct(self):
+        plain = dict(slot=1, exceeded=[], writer_limit_shutdown=None)
+        self.assertIsNone(M["writer_limit_summary"]([plain])["survivor_totals"])
+        both = dict(slot=4, exceeded=["run_wait_us", "shutdown_pops"], writer_limit_shutdown=self.read())
+        timed = self.read(normal=7)
+        only = dict(slot=6, exceeded=["run_wait_us"], writer_limit_shutdown=timed)
+        shutdown = dict(slot=8, exceeded=["shutdown_pops"], writer_limit_shutdown=None)
+        t, waits = self.trial()
+        del t["diagnostic_admissions"]
+        legacy = M["writer_limit_shutdown"](t, waits, dict(writer_page=37, wait_offset_us=5), 6)
+        group = M["writer_limit_summary"]([plain, both, only, shutdown,
+                                           dict(slot=9, exceeded=["run_wait_us"], writer_limit_shutdown=legacy)])
+        self.assertEqual(group["writer_limit_groups"], dict(neither=[1], wait_only=[6, 9], shutdown_only=[8], both=[4]))
+        self.assertEqual(group["unclocked_crossing_slots"], [9])
+        self.assertEqual(group["survivor_totals"], dict(survivors_at_limit=4, survivors_unordered=2,
+                                                        survivors_after_limit=4, survivors_after_resume=4))
+        self.assertIsNone(M["writer_limit_summary"]([])["survivor_totals"])
+
+
 class WriterLimits(unittest.TestCase):
     def test_two_limits_across_noncontiguous_waits(self):
         # Time between waits is never charged. Crossings at a boundary
@@ -2622,6 +2729,35 @@ class Campaign(unittest.TestCase):
             prior += stop - start
         self.assertEqual(progress["run_wait_crossing"], crossing)
 
+    def check_zero_wait_limit(self, trial, item):
+        # The first positive wait crosses a zero limit at its locked
+        # entry. Use FIFO membership directly, including tied readings.
+        pages = [p["reporting"] for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
+        row = item["writer_limit_shutdown"]
+        for page, report in enumerate(pages, 1):
+            cursor = report["consumer_wait"]
+            if not cursor or int(cursor["resumed_us"]) == int(report["first_wait_us"]):
+                continue
+            entry = int(cursor["wait_pops"]) + int(cursor["wait_depth"])
+            resumed = int(cursor["resume_pops"]) + int(cursor["resume_depth"])
+            suffix = [int(p["pop_number"]) for b in trial["drain_batches"] if b["shutdown"] for p in b["removals"]]
+            self.assertEqual((row["writer_page"], row["wait_offset_us"]), (page, 0))
+            self.assertEqual(row["admissions_at_limit"], dict(minimum=entry, maximum=entry))
+            self.assertEqual(row["survivors_at_limit"], sum(i <= entry for i in suffix))
+            self.assertEqual(row["survivors_unordered"], 0)
+            self.assertEqual(row["survivors_after_limit"], sum(i > entry for i in suffix))
+            self.assertEqual(row["survivors_after_resume"], sum(i > resumed for i in suffix))
+            self.assertEqual(row["timed"], "diagnostic_admissions" in trial)
+            if row["timed"] and suffix:
+                first = int(trial["diagnostic_admissions"]["inserted_us"][suffix[0] - 1])
+                self.assertEqual(row["first_excess_minus_limit_us"], first - int(report["first_wait_us"]))
+                self.assertEqual(row["first_survivor_minus_resume_us"], first - int(cursor["resumed_us"]))
+            else:
+                self.assertIsNone(row["first_excess_minus_limit_us"])
+                self.assertIsNone(row["first_survivor_minus_resume_us"])
+            return
+        self.assertIsNone(row)
+
     def call(self, root, plan, snapshot, *args, code):
         proc = subprocess.run([sys.executable, "-I", "-B", str(TOOL), "--directory", str(root),
                                "--plan-sha256", plan, "--snapshot-sha256", snapshot, *args],
@@ -3118,6 +3254,7 @@ class Campaign(unittest.TestCase):
                 self.check_residence(trial, item, 2069)
                 self.check_budgets(trial, item, 2069)
                 self.check_writer_timeline(trial, item["writer_progress"], plan["idle_load_limits"])
+                self.assertIsNone(item["writer_limit_shutdown"])
                 self.check_writer_arrivals(trial, item)
                 self.check_first_pop_limits(trial, item, plan["idle_load_limits"])
                 post = item["post_turn"]
@@ -3331,6 +3468,12 @@ class Campaign(unittest.TestCase):
                 for side, arm in over["page_backlog_arms"].items():
                     summary = arm["writer_files"]["p99_deadlines"]
                     indices = [s["slot"] for s in over["page_backlog_slots"] if s["side"] == side]
+                    groups = arm["writer_limit_shutdown"]["writer_limit_groups"]
+                    self.assertEqual(sorted(i for slots in groups.values() for i in slots), indices)
+                    for i in indices:
+                        exceeded = over["page_backlog_slots"][i - 1]["exceeded"]
+                        self.assertEqual(i in groups["both"] + groups["wait_only"], "run_wait_us" in exceeded)
+                        self.assertEqual(i in groups["both"] + groups["shutdown_only"], "shutdown_pops" in exceeded)
                     expected = {i: sorted(durations[i - 1])[1013] - bound for i in indices}
                     self.assertEqual(summary["observed_runs"], len(indices))
                     self.assertEqual(summary["late_p99_slots"], [i for i in indices if expected[i] > 0])
@@ -3347,6 +3490,7 @@ class Campaign(unittest.TestCase):
                     self.check_first_pop_limits(trial, item, tight["idle_load_limits"])
                     self.check_ranked_deadline(trial, item, bound)
                     self.check_residence(trial, item, 0)
+                    self.check_zero_wait_limit(trial, item)
                     if "diagnostic_admissions" in trial:
                         final = [r for b in trial["drain_batches"] if b["shutdown"] for r in b["removals"]]
                         origin = item["shutdown_origin"]
@@ -3441,6 +3585,7 @@ class Campaign(unittest.TestCase):
                         self.assertNotIn("diagnostic_budgets", bad)
                         self.assertNotIn("pop_lock_peaks", bad)
                         self.assertNotIn("writer_first_pop", bad)
+                        self.assertNotIn("writer_limit_shutdown", bad)
                         self.assertNotIn("shutdown_origin", bad)
                         self.assertNotIn("poll_gaps", bad)
                         self.assertNotIn("fill_observations", bad)
@@ -3624,6 +3769,9 @@ class Campaign(unittest.TestCase):
             self.assertNotIn("selected_page", failed["page_backlog_slots"][0])
             base = failed["page_backlog_arms"]["baseline"]
             self.assertEqual(base["unobserved_slots"], [1, 4])
+            self.assertFalse(any(base["writer_limit_shutdown"]["writer_limit_groups"].values()))
+            self.assertIsNone(base["writer_limit_shutdown"]["survivor_totals"])
+            self.assertNotIn("writer_limit_shutdown", failed["page_backlog_slots"][0])
             self.assertIsNone(base["diagnostic_residence"])
             self.assertEqual(base["unclocked_slots"], [])
             self.assertEqual(sum(group["breaches"] for group in base["shutdown_boundaries"].values()), 0)

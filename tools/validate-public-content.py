@@ -1932,6 +1932,10 @@ EVENT_XML_ROOT = re.compile(r"""(?m)(?:^[ \t]*|\?>\s*|-->\s*)<(?:[\w.-]+:)?Event
 RETAINED_MARKERS += tuple(f'"{field}"' for field in EVENT_PARTITION_FIELDS) + ("hunt-journal ", "hunt-native-publication ")
 HUNT_JOURNAL_NOTICE = re.compile(r"\b(?:hunt-journal [0-9]{1,2} (?:registered|admitted|started|completed) [0-8]|hunt-native-publication [0-9a-f]{64}) [0-9a-f]{64}\b")
 WRITER_QUEUE_FIELDS = (
+    "writer_limit_shutdown", "writer_limit_groups", "unclocked_crossing_slots", "limit_to_resume_us",
+    "admissions_at_limit", "survivors_at_limit", "survivors_unordered", "survivors_after_limit",
+    "survivors_after_resume", "normal_pops_after_resume", "first_survivor_minus_resume_us",
+    "first_excess_minus_limit_us", "survivor_totals",
     "capture_queue_limit", "page_depth_costs", "first_read_to_last_read_us", "first_read_to_last_close_us",
     "capture_queue_p99_us", "capture_queue_sum_us", "writer_to_last_read_us",
     "page_volume_space", "page_volume_ranges", "caller_available_bytes", "volume_free_bytes",

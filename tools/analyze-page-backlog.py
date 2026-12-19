@@ -1483,6 +1483,85 @@ def shutdown_boundaries(trial, origin, limit):
                 wake=at(gate_wake(call)), returned=at(u(call["return_us"])))
 
 
+def writer_limit_shutdown(trial, waits, crossing, limit):
+    """Intersect admissions at the cumulative wait limit with the final FIFO suffix."""
+    if crossing is None:
+        return None
+    (page, start, cursor), = (w for w in waits if w[0] == crossing["writer_page"])
+    tick = start + crossing["wait_offset_us"]
+    end = u(cursor["resumed_us"])
+    before, after = (u(cursor[k]) for k in ("wait_pops", "resume_pops"))
+    entry = before + u(cursor["wait_depth"])
+    resumed = after + u(cursor["resume_depth"])
+    joined = trial["shutdown_queue"]["writer_joined"]
+    removed, depth = u(joined["pops"]), u(joined["depth"])
+    total = removed + depth
+    batches = trial["drain_batches"]
+    pops = [p for b in batches[:-1] for p in b["removals"]]
+    check(start <= tick < end <= u(joined["at_us"]) and before < after <= removed == len(pops)
+          and entry <= resumed <= total and batches[-1]["shutdown"] and len(batches[-1]["removals"]) == depth,
+          "writer limit outside the joined queue history")
+
+    # A locked count of removals plus the current depth fixes the
+    # admission prefix. At offset zero the wait entry is that observation.
+    low, high = entry, entry if tick == start else resumed
+    for i in range(before, after):
+        p = pops[i]
+        count = i + u(p["depth_before_pop"])
+        stop = u(p["removed_us"])
+        acquired = u(p["pop_lock"]["lock_acquired_us"]) if "pop_lock" in p else stop
+        check(start <= acquired <= stop <= end and entry <= count <= resumed, "pop outside writer wait")
+        # The prefix cannot change while the consumer holds the queue lock.
+        if acquired < tick:
+            low = max(low, count)
+        if stop > tick:
+            high = min(high, count)
+
+    times = trial.get("diagnostic_admissions")
+    first = excess = None
+    if times is not None:
+        ticks = list(map(u, times["inserted_us"]))
+        check(len(ticks) == total and ticks == sorted(ticks), "invalid shutdown admission sequence")
+        low = max(low, bisect_left(ticks, tick))
+        high = min(high, bisect_right(ticks, tick))
+        if depth:
+            first = ticks[removed] - end
+        if depth > limit:
+            excess = ticks[removed + limit] - tick
+    check(low <= high, "locked counts contradict the admission clocks")
+
+    # Only ordinals greater than 'removed' survived until shutdown.
+    # Events admitted after resume are a subset of those after the limit.
+    queued = max(0, low - removed)
+    later = total - max(removed, high)
+    return dict(writer_page=page, wait_offset_us=tick - start, limit_to_resume_us=end - tick,
+                admissions_at_limit=dict(minimum=low, maximum=high), timed=times is not None,
+                survivors_at_limit=queued, survivors_unordered=depth - queued - later,
+                survivors_after_limit=later, survivors_after_resume=total - max(removed, resumed),
+                normal_pops_after_resume=removed - after, first_survivor_minus_resume_us=first,
+                first_excess_minus_limit_us=excess)
+
+
+def writer_limit_summary(observed):
+    groups = dict(neither=[], wait_only=[], shutdown_only=[], both=[])
+    rows, unclocked = [], []
+    for slot in observed:
+        row = slot["writer_limit_shutdown"]
+        shutdown = "shutdown_pops" in slot["exceeded"]
+        check((row is not None) == ("run_wait_us" in slot["exceeded"]), "writer limit population mismatch")
+        if row is None:
+            key = "shutdown_only" if shutdown else "neither"
+        else:
+            key = "both" if shutdown else "wait_only"
+            rows.append(row)
+            if not row["timed"]:
+                unclocked.append(slot["slot"])
+        groups[key].append(slot["slot"])
+    fields = ("survivors_at_limit", "survivors_unordered", "survivors_after_limit", "survivors_after_resume")
+    return dict(writer_limit_groups=groups, unclocked_crossing_slots=unclocked,
+                survivor_totals={k: sum(r[k] for r in rows) for k in fields} if rows else None)
+
+
 def shutdown_boundary_summary(observed):
     """Keep every observed breach, including those with no comparable request or wake."""
     result = {}
@@ -2830,6 +2909,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             shutdown["shutdown_boundaries"] = shutdown_boundaries(trial, shutdown, shutdown_limit)
             events = diagnostic_rows(trial, slot)
             item["diagnostic_residence"] = residence_summary(events)
+            item["writer_limit_shutdown"] = writer_limit_shutdown(
+                trial, waits, progress["run_wait_crossing"], shutdown_limit)
             diagnostics.extend(events)
             if shutdown["refill_timing"] is not None:
                 check(item["diagnostic_residence"]["shutdown"]["diagnostic_age_us"]["samples"] ==
@@ -2943,6 +3024,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         summary["diagnostic_budgets"] = budget_summary(observed)
         summary["unclocked_slots"] = [s["slot"] for s in observed if s["diagnostic_residence"] is None]
         summary["shutdown_boundaries"] = shutdown_boundary_summary(observed)
+        summary["writer_limit_shutdown"] = writer_limit_summary(observed)
         summary["post_turn"] = post_turn_summary([s["post_turn"] for s in observed])
         summary["late_queue"] = late_queue_summary([s["late_queue"] for s in observed])
         summary["late_page_work"] = late_work_summary(observed)

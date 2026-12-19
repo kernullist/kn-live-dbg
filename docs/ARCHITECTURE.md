@@ -10674,6 +10674,38 @@ owns the first excess, even when it belongs to a later page. A tied
 registration and resume still count as a wait but add no elapsed time.
 The two excess measures can overlap and must be reported separately.
 
+#### Which events survive a writer wait limit
+
+The [backlog reader](BENCHMARK_CORPUS.md#trace-shutdown-events-after-a-writer-limit)
+on current main follows the diagnostic queue through the first
+interval past the cumulative writer wait limit. This is the same
+boundary as [the writer timeline](#when-a-writer-wait-exceeds-its-limit).
+If the limit falls between waits, the next positive wait owns the
+crossing at offset zero. A run that ends exactly at the limit has
+no crossing.
+
+The pressure trial has one FIFO diagnostic queue and admits no
+drops. A locked snapshot fixes the number of events admitted so
+far by adding the removal count to the queue depth. At offset zero
+the entry snapshot gives the exact count. Otherwise entry and
+resume bound it. A pop's pre-removal depth and ordinal fix another
+count. No admission can occur between acquisition of the queue lock
+and removal. The reader uses these observations to narrow the range.
+
+When insertion clocks exist, admissions strictly before the boundary
+raise the minimum and those strictly after it lower the maximum.
+Ties retain only the order proved by the queue observations.
+Contradictory bounds fail replay. A missing insertion clock ledger
+still permits bounds from the locked counts.
+
+After the writer joins, the final drain removes the remaining FIFO
+suffix. An event in that suffix was already queued at the limit if
+its one-based ordinal is at most the minimum admission count. One
+above the maximum arrived later. The remaining ordinals have
+unresolved order. A separate count uses the resume snapshot to
+identify the subset admitted after resume. This comparison cannot
+show that a delay caused the [final backlog](VALIDATION.md#shutdown-events-after-writer-limits-on-2026-12-20).
+
 #### Writer limits before the first removal
 
 On current main, the [backlog reader](BENCHMARK_CORPUS.md#inspect-overruns-before-the-first-removal)

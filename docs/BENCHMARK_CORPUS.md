@@ -2482,6 +2482,50 @@ clock resets at registration. See the [boundary rules](ARCHITECTURE.md#when-a-wr
 An observed run without waits has an empty list. An unavailable slot
 has no writer report.
 
+### Trace shutdown events after a writer limit
+
+Use [the private backlog report](#explain-a-page-backlog) from the
+same registration. For each arm, check `unobserved_slots` first.
+`writer_limit_groups` lists the observed slots that exceeded
+neither limit, the cumulative wait limit only, the shutdown limit
+only or both. The other four registered limits can still affect
+the verdict. A missing slot belongs to none of these groups.
+
+```powershell
+foreach ($slot in $backlog.page_backlog_slots) {
+    if ($slot.outcome -ne 'observed') { continue }
+    $hit = $slot.writer_limit_shutdown
+    if ($null -eq $hit) { continue }
+    [pscustomobject]@{
+        Slot = $slot.slot
+        Page = $hit.writer_page
+        AlreadyQueued = $hit.survivors_at_limit
+        Uncertain = $hit.survivors_unordered
+        Later = $hit.survivors_after_limit
+        AfterResume = $hit.survivors_after_resume
+        FirstFromResumeUs = $hit.first_survivor_minus_resume_us
+    }
+}
+```
+
+For an observed run, a null `writer_limit_shutdown` means the
+cumulative wait stayed within its limit. Otherwise the first three
+counts partition the final drain using [FIFO order](ARCHITECTURE.md#which-events-survive-a-writer-wait-limit).
+`AfterResume` is part of `Later`. Compare `normal_pops_after_resume`
+with the depth at resume to see whether those earlier events cleared.
+
+`first_survivor_minus_resume_us` measures the first insertion in the
+final drain relative to resume. `first_excess_minus_limit_us` measures
+the insertion of the first event above the shutdown limit relative
+to the cumulative wait boundary. Negative values mean an earlier
+insertion. A zero is a clock tie. Either offset is null if the event
+or its insertion clock is absent.
+
+Each arm's `writer_limit_shutdown.survivor_totals` covers only runs
+over the cumulative wait limit. With no such run it is null. Check
+`unclocked_crossing_slots` for runs with only the locked bounds.
+See the [two recorded series](VALIDATION.md#shutdown-events-after-writer-limits-on-2026-12-20).
+
 ### Compare writer waits by removal count
 
 Use the same frozen report and the page number from
