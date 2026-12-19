@@ -9807,6 +9807,23 @@ their existing slot, memory and file budgets. FIFO order inside each class is
 preserved. A snapshot sees each queue separately; it is not an atomic inventory
 of concurrent admission, dispatch and completion.
 
+### When the writer reads queue timestamps
+
+On an ordinary turn the writer reads each queue's size under its lock.
+Only a fourth turn can change the choice based on age. On that turn the
+writer scans image, evidence and IRP entries, then scans page timestamps
+if any of those three queues had work. Even an entry with a missing or
+future timestamp counts as a competitor. A page with a valid timestamp
+can take the loan in that case. With pages alone the outcome depends
+only on the page count.
+
+Both the normal pick and the preview before a sweep manifest observe
+each queue once, in the same order. An empty pick or a blocked preview
+leaves the turn available. The writer discards these observations after
+the decision. Status reports still inspect every pending timestamp.
+
+### Shutdown and publication timing
+
 The writer exits only after observing the producer-join signal and then taking
 a fresh empty queue snapshot. An empty dispatch snapshot taken before that
 signal cannot discard the last enqueue. Partial startup failures use the same

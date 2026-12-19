@@ -14025,6 +14025,118 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Publication queue inspection on 2026-12-19
+
+The capture writer can [pick a family by queue size](ARCHITECTURE.md#when-the-writer-reads-queue-timestamps)
+on three turns out of four. If only pages are pending, even the
+fourth turn needs no page timestamps. The writer still takes one
+lock per queue. The change leaves the file write, flush, close and
+journal sequence intact.
+
+### Selection and inspection counts
+
+A deterministic test started with 384 pages and replaced each popped
+page until all 1,024 had been admitted. Summing the queue lengths at
+the 1,024 picks gives 319,680 page entries for a full scan each time.
+The new picker made 1,024 size queries and visited **zero** page entries.
+This counts work inside the selection step. It excludes status reads,
+pops, producer work and the final shutdown check.
+
+Both x64 Release and Debug core builds passed 1,779 publication
+checks and 4,444 independent scheduling checks each. The fixed,
+growing, clear and reuse scenarios and 1,024 sweep decisions ran
+through the new selection path. A separate local check compared
+the previous and new picker code for 153,664 cases. It varied
+four cursor positions, four turn positions, seven queue contents
+per family and four normal or preview operations. Each case also
+checked the next five dispatches. All choices and loan counts
+matched. A deliberately faulty version that ignored competitors
+without a valid timestamp disagreed in 640 cases.
+
+### Six limits on the two builds
+
+A new local comparison on one Windows host paired the previous
+full scan (A) with the new picker (B). Both were x64 Release builds
+with the same diagnostic clocks. The [earlier limits](#limits-for-the-two-pressure-builds)
+were fixed before collection. Sixteen pairs ran in repeating A, B,
+B, A order. All 32 driverless synthetic pressure runs were recorded
+and replayed. Independent checks of the raw records agreed on each
+limit and all 66,208 diagnostic removals. The comparison and backlog
+reader both returned code 2 with a complete **exceeded** verdict.
+
+| Maximum over 16 runs | Limit | A | B |
+| --- | ---: | ---: | ---: |
+| Poll gap (ms) | 1,000 | 642.153 | 708.396 |
+| Scheduled page return to image read (ms) | 2,000 | 1,110.308 | 2,060.947 |
+| One writer wait (ms) | 250 | 140.014 | 329.869 |
+| Shutdown removals (count) | 256 | 258 | 224 |
+| Writer wait sum in one run (ms) | 250 | 156.320 | 761.034 |
+| Page read start to close (ms) | 2,000 | 2,734.192 | 1,795.377 |
+
+Twelve pairs stayed within every limit on both sides. A alone
+exceeded a limit in three pairs. Slots 1 and 21 exceeded read to
+close and slot 32 exceeded shutdown removals. B alone exceeded
+limits in one pair, in slot 14.
+
+For a closer look at dispatch, we measured the gap from a page's
+writer return to the next dispatch when the next job was also a
+page and no manifest write intervened. The gap includes reporting
+and scheduling work outside the picker. Pooled medians were 24 µs
+for A (16,313 gaps) and 23 µs for B (16,316 gaps). The nearest-rank
+99th percentiles were 123 and 116 µs. The sum of these gaps per
+run fell in eight pairs and rose in eight. Total writer wait across
+the 16 runs rose from 324.079 ms over 13 waits to 1,365.625 ms
+over 20 waits. Fewer queue entries inspected is a reproducible
+work reduction. This comparison does not establish a general
+latency improvement or an operating bound.
+
+### Overlapping delays in slot 14 of the new comparison
+
+From the return of page 384 to the fourth image read, 2,060.947 ms
+elapsed. Of that, 1,001.509 ms passed before the preceding bundle
+call, which itself took 7 µs. The content was ready 406.744 ms
+before pickup. All five writer waits fell inside the overall
+interval, so adding the 761.034 ms wait sum would double count time.
+
+* Page 396 waited 305.399 ms. The consumer had already been notified
+  when that wait started. Its wake timestamp came 303.954 ms later.
+* Page 530 waited 329.869 ms. The time between acquiring the event
+  ring lock and publishing the event from removal 684 lasted
+  454.103 ms and overlapped 328.846 ms of that wait. The consumer's
+  thread CPU readings around the whole record call were identical.
+  The interval includes assigning the sequence, appending to the
+  ring and updating counters. The readings do not identify a slow
+  instruction or establish why the thread made little progress.
+* Pages 624, 816 and 951 accounted for the other 125.766 ms.
+
+### Earlier limits in slots 11 and 14
+
+The [preceding comparison](#limits-for-the-two-pressure-builds)
+used different builds. The following slot numbers refer only to
+that comparison. Page numbers start at one in writer order.
+For each late page, the deadline is the start of its read plus
+2,000 ms. Clock intervals include their start and exclude their end.
+
+* In slot 11, 23 of 32 late pages reached the deadline during
+  a page flush, five during preparation and four during a write.
+  Page 384 took 2,113.514 ms. Its deadline fell 24 µs into the
+  flush for page 354. Flushes of earlier pages occupied 93.769 ms
+  of the next 113.514 ms, including 70.449 ms for page 360 alone.
+  Page 384's own flush took 1.242 ms. In slot 8 on the other build,
+  11 of 14 deadlines fell during flushes. The slowest page, 683,
+  reached its deadline during the flush for page 678.
+* In slot 14, the last ordinary drain removed 376 entries. The queue
+  was empty on entry to the final wait and held 194 entries at the
+  deadline. The 256th arrived 55.111 ms after the deadline. The
+  capture event for page 963 made it 257 at 57.155 ms. The consumer
+  sampled its wake at 216.829 ms past the deadline. The completion
+  poll saw 380 entries and shutdown drained all 380. In slot 12 on
+  the other build, the event for page 1,005 had already taken the
+  queue to 257 at 26.182 ms **before** the deadline.
+
+These intervals locate busy work or outstanding events. The clocks
+cannot distinguish time spent running, blocked or waiting to run.
+
 ## Writer wait limits on 2026-12-19
 
 **Page 742 first took slot 23 over the cumulative wait limit.**

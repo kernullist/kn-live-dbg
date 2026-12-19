@@ -334,11 +334,71 @@ inline void CheckDiagnosticSpaceWaits(const Check& check)
         queue.Peak() == 385 && queue.Size() == 382 && !queue.Loss(), "bulk release preserves FIFO and wakes both writers");
 }
 
+struct PublicationQueueProbe
+{
+    struct Entry { KmonPublicationStamp Publication; };
+    std::deque<Entry> Items;
+    mutable size_t Counts = 0, Scans = 0, Visits = 0;
+    void Push(uint64_t queued, bool known = true) { Items.push_back({{{}, queued, known}}); }
+    size_t Size() const { ++Counts; return Items.size(); }
+    template<typename Visitor> void Inspect(Visitor visitor) const
+    {
+        ++Scans;
+        for (const auto& item : Items) { ++Visits; visitor(item); }
+    }
+};
+
+template<typename Check> void CheckPublicationDispatch(Check check)
+{
+    KmonPublicationPicker picker;
+    PublicationQueueProbe images, evidence, irps, pages;
+    const auto snapshot = [&] { return picker.PendingForPick(2000, images, evidence, irps, pages); };
+    for (size_t i = 0; i < 384; ++i) { pages.Push(i); }
+    size_t fullVisits = 0;
+    for (size_t i = 0; i < 1024; ++i)
+    {
+        const auto pending = snapshot();
+        fullVisits += pages.Items.size();
+        check(pending[3].Count == pages.Items.size() && picker.Pick(pending) == KmonPublicationFamily::Page,
+            "page-only dispatch preserves the observed depth and family");
+        pages.Items.pop_front();
+        if (i + 384 < 1024) { pages.Push(i + 384); }
+    }
+    check(fullVisits == 319680 && pages.Counts == 1024 && !pages.Scans && !pages.Visits &&
+        pages.Items.empty() && !picker.DebtLoans(), "no page stamp visits for the page-only backlog");
+    for (const auto* queue : {&images, &evidence, &irps})
+    {
+        check(queue->Counts == 768 && queue->Scans == 256, "one observation per queue and ages only on loan turns");
+    }
+
+    for (size_t i = 0; i < 3; ++i)
+    {
+        pages.Push(i);
+        check(picker.Pick(snapshot()) == KmonPublicationFamily::Page, "advance to loan turn");
+        pages.Items.clear();
+    }
+    check(picker.Pick(snapshot()) == KmonPublicationFamily::None, "empty loan turn stays available");
+    images.Push(0, false);
+    images.Push(2001);
+    pages.Push(20);
+    pages.Push(0);
+    const auto loan = snapshot();
+    check(loan[0].UnknownQueued == 1 && loan[0].InvalidClocks == 1 && !loan[0].OldestKnown &&
+        loan[3].OldestKnown && loan[3].OldestQueued == 0 && pages.Visits == 2,
+        "an undated competitor still requires all page stamps, including valid zero");
+    check(picker.BeforeSweep(loan, true, false) == KmonPublicationFamily::None &&
+        picker.BeforeSweep(snapshot(), false, true) == KmonPublicationFamily::None &&
+        picker.BeforeSweep(snapshot(), false, false) == KmonPublicationFamily::Page &&
+        picker.DebtLoans() == 1 && picker.Pick(snapshot()) == KmonPublicationFamily::Image &&
+        pages.Visits == 6 && images.Visits == 6, "blocked previews preserve the loan and ordinary cursor");
+}
+
 inline bool KmonPublicationSchedulingSelfTest()
 {
     size_t checks = 0, failures = 0;
     const auto check = [&](bool ok, const char* message)
     { ++checks; if (!ok) { ++failures; std::cerr << "[publication.scheduler] FAIL " << message << "\n"; } };
+    CheckPublicationDispatch(check);
     KmonPublicationPicker picker;
     std::array<KmonPublicationPending, 4> pending{};
     check(picker.Pick(pending) == KmonPublicationFamily::None && picker.DebtLoans() == 0, "empty does not dispatch or consume a loan slot");
@@ -1080,13 +1140,13 @@ inline std::wstring PublicationSchedulingFixturesJson()
     for (unsigned scenario = 0; scenario < 3; ++scenario)
     {
         KmonPublicationPicker picker;
-        std::array<std::deque<uint64_t>, 4> queues;
+        std::array<PublicationQueueProbe, 4> queues;
         std::wstring operations;
         const auto add = [&](const std::wstring& row) { if (!operations.empty()) { operations += L","; } operations += row; };
         const auto push = [&](size_t family, uint64_t now)
         {
-            const bool admitted = queues[family].size() < 12;
-            if (admitted) { queues[family].push_back(now); }
+            const bool admitted = queues[family].Items.size() < 12;
+            if (admitted) { queues[family].Push(now); }
             add(L"{\"op\":\"push\",\"family\":" + std::to_wstring(family) + L",\"now\":" + std::to_wstring(now) +
                 L",\"admitted\":" + (admitted ? L"true" : L"false") + L"}");
         };
@@ -1101,15 +1161,14 @@ inline std::wstring PublicationSchedulingFixturesJson()
                 if (scenario == 2 && turn % 9 == 0)
                 {
                     const auto family = (turn / 9) % 4;
-                    queues[family].clear();
+                    queues[family].Items.clear();
                     add(L"{\"op\":\"clear\",\"family\":" + std::to_wstring(family) + L"}");
                     push(family, now);
                 }
             }
-            std::array<KmonPublicationPending, 4> ready{};
-            for (size_t i = 0; i < 4; ++i) { for (const auto queued : queues[i]) { ready[i].Add({{}, queued, true}, now); } }
+            const auto ready = picker.PendingForPick(now, queues[0], queues[1], queues[2], queues[3]);
             const auto selected = picker.Pick(ready);
-            if (selected != KmonPublicationFamily::None) { queues[static_cast<size_t>(selected)].pop_front(); }
+            if (selected != KmonPublicationFamily::None) { queues[static_cast<size_t>(selected)].Items.pop_front(); }
             add(L"{\"op\":\"select\",\"family\":" + std::to_wstring(static_cast<size_t>(selected)) +
                 L",\"loans\":" + std::to_wstring(picker.DebtLoans()) + L"}");
         }
@@ -1175,11 +1234,12 @@ inline std::wstring PublicationSchedulingFixturesJson()
     {
         const size_t mask = (i * 13 + i / 16) % 16, oldest = i / 3 % 4;
         const bool before = i % 3 != 0, stopping = i % 7 == 0, pressure = i % 5 == 0;
-        std::array<KmonPublicationPending, 4> pending{};
+        std::array<PublicationQueueProbe, 4> queues;
         for (size_t family = 0; family < 4; ++family)
         {
-            if (mask & (size_t{1} << family)) { pending[family].Add({{}, family == oldest ? 1ull : family + 10, true}, 1000); }
+            if (mask & (size_t{1} << family)) { queues[family].Push(family == oldest ? 1ull : family + 10); }
         }
+        const auto pending = sweepPicker.PendingForPick(1000, queues[0], queues[1], queues[2], queues[3]);
         const auto next = before ? sweepPicker.BeforeSweep(pending, stopping, pressure) : sweepPicker.Pick(pending);
         if (i) { actions += L","; }
         actions += L"[" + std::to_wstring(mask) + L"," + std::to_wstring(oldest) + L"," +

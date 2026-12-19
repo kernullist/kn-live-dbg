@@ -2206,9 +2206,12 @@ void KernelMonitor::RunCaptureWriter(bool interleave)
 {
     CaptureWriterDone.store(false);
     KmonPublicationPicker picker;
+    const auto pendingForPick = [&] {
+        return picker.PendingForPick(GetTickCount64(), CapturedImageReadSets, CapturedEvidenceBundles, CapturedIrps, CapturedPages);
+    };
     for (;;)
     {
-        const auto selected = picker.Pick(PublicationPending(GetTickCount64()));
+        const auto selected = picker.Pick(pendingForPick());
         if (selected == KmonPublicationFamily::None)
         {
             if (PublicationDrainComplete()) { break; }
@@ -2318,7 +2321,7 @@ void KernelMonitor::RunCaptureWriter(bool interleave)
                 // during the intervening job or the original file failed.
                 if (interleave && !ready.Io.ReadyShutdown)
                 {
-                    const auto pending = PublicationPending(GetTickCount64());
+                    const auto pending = pendingForPick();
                     const auto next = picker.BeforeSweep(pending, WriterStopping.load() || StopRequested.load(),
                         PipelineEvents.Size() >= KmonDiagnosticThrottle);
                     if (next != KmonPublicationFamily::None) { independent(next, &ready.Io); }

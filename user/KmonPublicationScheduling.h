@@ -58,6 +58,27 @@ struct KmonPublicationPending
 class KmonPublicationPicker
 {
 public:
+    // Only for the immediately following Pick or BeforeSweep on this picker.
+    // Keep one locked observation per queue, in the same order as the full
+    // status snapshot. Ordinary turns never compare ages. Even on a loan
+    // turn the final family needs no age if it has no observed competitor.
+    template<typename Images, typename Evidence, typename Irps, typename Pages>
+    std::array<KmonPublicationPending, KmonPublicationFamilies> PendingForPick(uint64_t now,
+        const Images& images, const Evidence& evidence, const Irps& irps, const Pages& pages) const
+    {
+        std::array<KmonPublicationPending, KmonPublicationFamilies> pending{};
+        const bool compare = LoanTurn();
+        const auto observe = [&](size_t i, const auto& queue, bool ages)
+        {
+            if (!ages) { pending[i].Count = queue.Size(); return; }
+            queue.Inspect([&](const auto& item) { pending[i].Add(item.Publication, now); });
+        };
+        observe(0, images, compare);
+        observe(1, evidence, compare);
+        observe(2, irps, compare);
+        observe(3, pages, compare && (pending[0].Count || pending[1].Count || pending[2].Count));
+        return pending;
+    }
     KmonPublicationFamily Pick(const std::array<KmonPublicationPending, KmonPublicationFamilies>& pending)
     {
         size_t ordinary = KmonPublicationFamilies, oldest = KmonPublicationFamilies;
@@ -70,7 +91,9 @@ public:
             { oldest = i; }
         }
         if (ordinary == KmonPublicationFamilies) { return KmonPublicationFamily::None; }
-        if (Turns++ % 4 == 3 && oldest != KmonPublicationFamilies && oldest != ordinary)
+        const bool loan = LoanTurn();
+        ++Turns;
+        if (loan && oldest != KmonPublicationFamilies && oldest != ordinary)
         { ++Loans; return static_cast<KmonPublicationFamily>(oldest); }
         Next = (ordinary + 1) % KmonPublicationFamilies;
         return static_cast<KmonPublicationFamily>(ordinary);
@@ -90,6 +113,7 @@ public:
     }
     uint64_t DebtLoans() const { return Loans; }
 private:
+    bool LoanTurn() const { return Turns % 4 == 3; }
     size_t Next = 0;
     uint64_t Turns = 0, Loans = 0;
 };
