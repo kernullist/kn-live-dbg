@@ -6989,6 +6989,76 @@ longest continuous wait lists its first and last serials. The peak
 counts simultaneous scheduled requests still awaiting dispatch.
 [Replayed comparisons](VALIDATION.md#overlapping-clr-waits-on-2026-12-21)
 
+### Measure CLR worker intervals
+
+Set `$exe` to the local x64 KnLiveDbg executable. Choose
+`--worker-timing` when capturing new pairs. Keep the ticket and its
+study digest separately from the private directory. Use the same
+executable and digest for later replays.
+
+```powershell
+$dir = Join-Path $env:TEMP ('KnClrWorker-' + [guid]::NewGuid().ToString('N'))
+$ticket = python -I -B tools/measure-hunt-clr-workload.py capture-pairs --worker-timing --directory $dir --exe $exe --pairs 2 --rounds 2 --pause-ms 2400 --per-gap 2 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or $ticket.schema -ne 'kn.hunt_clr_pairs_capture.v2') { throw 'Worker capture failed' }
+$pin = $ticket.study_sha256
+$details = python -I -B tools/measure-hunt-clr-workload.py replay-pairs --dispatch-timing --directory $dir --exe $exe --sha256 $pin | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0, 1 -or $details.schema -ne 'kn.hunt_clr_dispatch.v2') { throw 'Worker replay failed' }
+$details | Select-Object complete, matched_pairs, registered_pairs
+$details.arms | ForEach-Object {
+    $arm = $_
+    foreach ($wait in $arm.clr_dispatch_timing.clr_dispatch_waits) {
+        $trial = $arm.clr_timed_requests[$wait.serial - 2]
+        [pscustomobject]@{
+            Pair = $arm.pair
+            Arm = $arm.arm
+            Serial = $trial.serial
+            WorkerNs = $trial.worker_interval_ns
+            ReadyToControllerNs = $trial.to_controller_ns
+            Outcome = $trial.clr_slot_outcome
+            OpenSerials = $wait.missed_at_cutoff.serials -join ','
+            WorkerAtCutoff = $wait.missed_at_cutoff.worker_phase
+        }
+    }
+} | Format-List
+```
+
+Replay detects the paired study version from the saved records.
+Without `--dispatch-timing`, the new report uses
+`kn.hunt_clr_pairs_replay.v2` and still includes worker measurements.
+Captures without `--worker-timing` retain the v1 paired format.
+Older studies cannot supply these timestamps.
+
+Each arm's `clr_worker_timing.samples` includes both controls.
+Divide ticks by its `qpc_frequency` for seconds. The scheduled requests
+and eligible pairs also report the following intervals in nanoseconds.
+
+| Field | From | To |
+| --- | --- | --- |
+| `to_worker_ns` | Controller starts request | Worker reads command |
+| `worker_interval_ns` | Worker reads command | Worker updates sum |
+| `to_controller_ns` | Worker updates sum | Controller receives reply |
+| `receive_to_jit_ns` | Worker reads command | JIT start |
+| `load_to_ready_ns` | Method load | Worker updates sum |
+
+The first three intervals partition a round trip. The last two and
+`declaration_ns` partition the worker interval. Sum the original ticks
+for exact totals. Each nanosecond conversion rounds down independently.
+
+A sample with `worker_state` other than `confirmed` excludes the whole
+pair. At a controller boundary within one tick of a worker reading,
+`request_boundary` leaves all three intervals empty. An ambiguous
+declaration edge (`event_boundary`) or missing confirmation
+(`unconfirmed`) leaves the two declaration-dependent fields empty.
+The worker clock cannot restore lost CLR events.
+
+With dispatch timing, `worker_phase` locates an open request at a
+scheduled start or missed cutoff. It can be before receipt, inside the
+worker interval, after the result was ready or within a tick of a worker
+boundary. Check the open serials first. A later request may have missed
+its slot while an earlier one was still open. With no unique open
+request, the phase is null.
+[Measurements and delay controls](VALIDATION.md#clr-worker-intervals-on-2026-12-21)
+
 ## Measure image-path hunt cost during a Freedoom timedemo
 
 The Windows x64 benchmark plays the built-in two-player DEMO2 from

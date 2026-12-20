@@ -1,21 +1,70 @@
 """Account for the time between scheduled and actual CLR requests on the controller QPC clock."""
 from collections import Counter
 
-from owned_module_benchmark import check, decimal
+from owned_module_benchmark import check, decimal, fields, uint
 
 
-SCHEMA = "kn.hunt_clr_dispatch.v1"
+def worker_bounds(call, stamp):
+    fields(stamp, "serial worker_received_qpc worker_ready_qpc", "CLR worker sample")
+    received, ready = decimal(stamp["worker_received_qpc"]), decimal(stamp["worker_ready_qpc"])
+    begin, end = decimal(call["begin_qpc"]), decimal(call["end_qpc"])
+    check(uint(stamp["serial"]) == call["serial"] and 0 < begin <= received <= ready <= end < (1 << 63),
+          "invalid CLR worker response interval")
+    return begin, received, ready, end
+
+
+def worker_timing(calls, rows, clock, hz):
+    """Verify both controls as well as scheduled calls. Keep clock evidence separate from trace coverage."""
+    fields(clock, "qpc_frequency samples", "CLR worker clock")
+    stamps = clock["samples"]
+    check(decimal(clock["qpc_frequency"]) == hz and type(stamps) is list and len(stamps) == len(calls) == len(rows),
+          "CLR worker clock or population mismatch")
+    samples = []
+    for serial, (call, row, stamp) in enumerate(zip(calls, rows, stamps), 1):
+        check(call["serial"] == row["serial"] == serial, "CLR worker order mismatch")
+        begin, received, ready, end = worker_bounds(call, stamp)
+        sample = dict(serial=serial, worker_state="unconfirmed", to_worker_ticks=None, worker_interval_ticks=None,
+                      to_controller_ticks=None, receive_to_jit_ticks=None, load_to_ready_ticks=None)
+        samples.append(sample)
+        event = row["declaration"]
+        if event is not None:
+            jit, load = decimal(event["jit_start_qpc"]), decimal(event["load_qpc"])
+            check(received <= jit + 1 and jit < load <= ready + 1, "CLR declaration outside worker interval")
+        if received <= begin + 1 or end <= ready + 1:
+            sample["worker_state"] = "request_boundary"
+            continue
+        sample.update(to_worker_ticks=received - begin, worker_interval_ticks=ready - received,
+                      to_controller_ticks=end - ready)
+        if row["state"] == "paired":
+            check(event is not None, "missing paired CLR declaration")
+            if jit <= received + 1 or ready <= load + 1:
+                sample["worker_state"] = "event_boundary"
+            else:
+                sample.update(worker_state="confirmed", receive_to_jit_ticks=jit - received, load_to_ready_ticks=ready - load)
+    return dict(qpc_frequency=str(hz), samples=samples)
+
+
+def worker_phase(tick, stamp):
+    received, ready = decimal(stamp["worker_received_qpc"]), decimal(stamp["worker_ready_qpc"])
+    if tick + 1 < received:
+        return "before_worker_receive"
+    if ready + 1 < tick:
+        return "after_worker_ready"
+    if received + 1 < tick < ready - 1:
+        return "within_worker"
+    return "worker_boundary"
 
 
 def overlap(left, right, begin, end):
     return max(0, min(right, end) - max(left, begin))
 
 
-def at_tick(tick, requests):
+def at_tick(tick, requests, clock=None):
     """Classify a point, keeping controller ties and uncertain ETL order explicit."""
+    extra = {} if clock is None else dict(worker_phase=None)
     ties = [row["serial"] for begin, end, row in requests if tick in (begin, end)]
     if ties:
-        return dict(position="request_boundary", serials=ties, declaration_phase=None)
+        return dict(position="request_boundary", serials=ties, declaration_phase=None, **extra)
     for begin, end, row in requests:
         if begin < tick < end:
             phase = "unconfirmed"
@@ -32,8 +81,11 @@ def at_tick(tick, requests):
                     phase = "between_declarations"
                 else:
                     phase = "event_boundary"
-            return dict(position="within_request", serials=[row["serial"]], declaration_phase=phase)
-    return dict(position="outside_requests", serials=[], declaration_phase=None)
+            if clock is not None:
+                # This can be an earlier serial than the one whose deadline was missed.
+                extra["worker_phase"] = worker_phase(tick, clock["samples"][row["serial"] - 1])
+            return dict(position="within_request", serials=[row["serial"]], declaration_phase=phase, **extra)
+    return dict(position="outside_requests", serials=[], declaration_phase=None, **extra)
 
 
 def pending_time(waits, requests):
@@ -64,7 +116,7 @@ def pending_time(waits, requests):
                 longest_pending_span=longest)
 
 
-def dispatch_timing(calls, rows, slots, epoch, hz):
+def dispatch_timing(calls, rows, slots, epoch, hz, clock=None):
     """Use the already verified single-arm requests, excluding both controls."""
     check(len(calls) == len(rows) == len(slots) + 2, "CLR dispatch population mismatch")
     requests, waits, details = [], [], []
@@ -83,12 +135,12 @@ def dispatch_timing(calls, rows, slots, epoch, hz):
                 earlier.append(dict(serial=prev["serial"], ticks=ticks))
         # Earlier calls can be waiting for dispatch themselves at the current target.
         carried = max(0, prior_end - target)
-        prior = at_tick(target, requests)
+        prior = at_tick(target, requests, clock)
         requests.append((begin, end, row))
         waits.append((target, begin, i + 1))
         cutoff = None
         if end >= deadline:
-            cutoff = at_tick(deadline, requests)
+            cutoff = at_tick(deadline, requests, clock)
             missed[cutoff["position"]] += 1
         details.append(dict(serial=i + 1, slot_budget_ticks=deadline - target,
                             dispatch_wait_ticks=begin - target, prior_at_target=prior,

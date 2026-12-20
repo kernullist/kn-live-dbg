@@ -2670,6 +2670,49 @@ cmake --build .build/offline-model --target KnOfflineModelProbe
 python -I -B tools/test-offline-inference.py --exe x64/Release/KnLiveDbg.exe --worker .build/offline-model/KnOfflineModel.exe --worker-sha256 $workerSha256 --model $modelPath --probe .build/offline-model/KnOfflineModelProbe.exe
 ```
 
+## CLR worker intervals on 2026-12-21
+
+We ran a new [worker timing study](BENCHMARK_CORPUS.md#measure-clr-worker-intervals)
+on one Windows x64 host. Each of four alternating pairs used four
+rounds, a 4,000 ms pause and 16 requests per gap. Both arms used the
+same clocked worker. The controller, worker and trace reported a
+10 MHz QPC frequency. All 400 requests had a matching JIT start and
+method load inside the worker interval. This includes 16 controls.
+
+Five of 384 scheduled requests missed their cutoff. The second
+baseline started serials 13 and 14 late. No request was open at
+either cutoff. In the three other misses the result was ready before
+the deadline. The controller had yet to record the response.
+
+| Pair | Run | Serial | Method load to result ready (ms) | Result ready to controller (ms) |
+| ---: | --- | ---: | ---: | ---: |
+| 3 | With reader | 33 | 0.0148 | 168.5654 |
+| 4 | With reader | 21 | 0.0183 | 82.5415 |
+| 4 | Baseline | 38 | 0.0160 | 76.3981 |
+
+Only pair 1 qualified. Of 192 registered same-serial comparisons,
+48 supplied differences. In that pair the median observed minus
+baseline difference was +0.9919 ms for the round trip, +0.0466 ms
+for the worker interval and +1.0445 ms from result readiness to the
+controller timestamp. Each median uses its own ordered differences.
+Medians of the parts need not sum to the median round trip.
+
+The last interval includes response formatting, pipe I/O and waiting
+until the controller samples the clock. We cannot isolate the cause of
+the delay or estimate a general reader effect from one eligible pair.
+The extra samples and longer replies also change the workload. We kept
+this study separate from the [earlier four pairs](#overlapping-clr-waits-on-2026-12-21).
+
+In a separate two-pair control we delayed the first baseline by 900 ms
+before sending request 2 and again after reading reply 3, before the
+controller recorded its timestamp. Both deadlines fell in the expected
+intervals. The second pair retained all four comparisons. We checked
+the worker replies against all 24 saved samples. A separate calculation
+using Windows `tracerpt` on the 12 ETLs from both studies reproduced the
+424 request intervals, cutoff positions, eligible pairs and differences.
+Replaying five earlier paired studies with and without dispatch timing
+and two individual studies preserved the earlier reports byte for byte.
+
 ## Overlapping CLR waits on 2026-12-21
 
 We used the [dispatch timing option](BENCHMARK_CORPUS.md#inspect-overlapping-clr-waits)

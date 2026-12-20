@@ -56,6 +56,19 @@ internal static class HuntClrWorkload
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
 
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern bool QueryPerformanceFrequency(out long frequency);
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern bool QueryPerformanceCounter(out long ticks);
+
+    private static long Counter()
+    {
+        long ticks;
+        if (!QueryPerformanceCounter(out ticks) || ticks <= 0)
+            throw new InvalidOperationException("Workload clock unavailable");
+        return ticks;
+    }
+
     private static string SessionName(Guid run)
     {
         byte[] data = new byte[64];
@@ -142,7 +155,7 @@ internal static class HuntClrWorkload
     {
         Guid session;
         if (args.Length != 3 || !Guid.TryParseExact(args[1], "N", out session) ||
-            (args[2] != "jit" && args[2] != "no-provider" && args[2] != "reuse"
+            (args[2] != "jit" && args[2] != "jit-clock" && args[2] != "no-provider" && args[2] != "reuse"
 #if NET10_0_OR_GREATER
                 && ((args[2] != "sample-reuse" && args[2] != "sample-reuse-code") || session == Guid.Empty)
 #endif
@@ -160,15 +173,31 @@ internal static class HuntClrWorkload
             return Record(path, session, args[2] != "no-provider", true, (handle, clr) =>
             {
                 if (args[2] == "reuse") return Reuse(prefix, Calculate);
-                Console.WriteLine("ready");
+                bool timed = args[2] == "jit-clock";
+                if (timed)
+                {
+                    long frequency;
+                    if (!QueryPerformanceFrequency(out frequency) || frequency <= 0)
+                        throw new InvalidOperationException("Workload frequency unavailable");
+                    Counter();
+                    Console.WriteLine("ready " + frequency.ToString(CultureInfo.InvariantCulture));
+                }
+                else Console.WriteLine("ready");
                 long sum = 0;
                 for (int serial = 1; serial <= 257; ++serial)
                 {
                     var command = Console.ReadLine();
+                    long received = timed ? Counter() : 0;
                     if (command == "stop") return 0;
                     if (command != "next" || serial > 256) return 2;
                     sum += Calculate(prefix + serial.ToString(CultureInfo.InvariantCulture), serial);
-                    Console.WriteLine(String.Format(CultureInfo.InvariantCulture, "{0} {1}", serial, sum));
+                    if (timed)
+                    {
+                        long ready = Counter();
+                        Console.WriteLine(String.Format(CultureInfo.InvariantCulture, "{0} {1} {2} {3}",
+                            serial, sum, received, ready));
+                    }
+                    else Console.WriteLine(String.Format(CultureInfo.InvariantCulture, "{0} {1}", serial, sum));
                 }
                 return 2;
             });

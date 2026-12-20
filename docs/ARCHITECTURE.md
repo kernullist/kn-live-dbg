@@ -7089,6 +7089,26 @@ phase is unconfirmed. Equality with a controller start or response
 retains all tied serials and leaves the phase empty. These checks do
 not change which runs qualify for latency comparisons.
 
+[Worker timing](BENCHMARK_CORPUS.md#measure-clr-worker-intervals)
+selects the v2 paired format before the first arm. The worker reads
+QPC after reading each command and after adding the result to the
+running sum, before formatting the reply. It reports its frequency
+on startup. The controller checks that frequency and each reply's
+serial, sum and timestamps before saving the arm. Both controls
+use the same protocol. Replay binds the plan, study and arms to one
+format and checks the saved worker clock against the controller and
+trace frequency. Legacy pairs contain no worker samples.
+
+Worker timestamps must be ordered inside their controller request.
+A matched declaration more than one tick outside the worker interval
+invalidates the input. A gap of at most one tick at a nested boundary
+leaves that ordering uncertain and excludes the pair. A trace coverage
+failure can still leave the worker round trip measurable. Only a
+confirmed declaration supplies the two intervals on either side of the
+JIT-start and method-load events. When a deadline falls inside a
+request, replay uses the worker readings for the open serial, which
+may precede the serial that missed the deadline.
+
 Each accepted native publication supplies its scan start and the
 timestamp before the closing process check. Subtracting the end
 of one scan from the next start measures the time between two

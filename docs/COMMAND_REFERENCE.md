@@ -11234,6 +11234,9 @@ Both runs keep CLR events enabled. Supply the paired study digest to
 Add `--dispatch-timing` to `replay-pairs` to [locate wait intervals
 and missed cutoffs](BENCHMARK_CORPUS.md#inspect-overlapping-clr-waits)
 in each run. The option also covers runs excluded from paired deltas.
+For new pairs, use [`capture-pairs --worker-timing`](BENCHMARK_CORPUS.md#measure-clr-worker-intervals)
+to record when the worker received each request and prepared its reply.
+Both forms of `replay-pairs` detect these measurements automatically.
 
 The Windows game benchmark measures this image-path reader during a fixed
 Freedoom timedemo. It reports paired game costs, the reader's own process

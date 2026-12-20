@@ -8,7 +8,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 if getattr(sys.flags, "safe_path", sys.flags.isolated):
     sys.path.insert(0, str(HERE))
-from hunt_clr_dispatch import at_tick, dispatch_timing
+from hunt_clr_dispatch import at_tick, dispatch_timing, worker_timing
 
 
 EPOCH = (1 << 60) + 3
@@ -22,6 +22,88 @@ def measure(spans, step=100):
         calls.append(dict(serial=i, begin_qpc=str(EPOCH + begin), end_qpc=str(EPOCH + end)))
         rows.append(dict(serial=i, state="trace_coverage_incomplete", declaration=None))
     return dispatch_timing(calls, rows, slots, EPOCH, 10_000_000)
+
+
+class WorkerClockTests(unittest.TestCase):
+    @staticmethod
+    def window(state="paired"):
+        call = dict(serial=1, begin_qpc=str(EPOCH), end_qpc=str(EPOCH + 100))
+        stamp = dict(serial=1, worker_received_qpc=str(EPOCH + 10), worker_ready_qpc=str(EPOCH + 80))
+        event = dict(jit_start_qpc=str(EPOCH + 30), load_qpc=str(EPOCH + 50))
+        row = dict(serial=1, state=state, declaration=event)
+        return call, row, dict(qpc_frequency="7", samples=[stamp])
+
+    def test_exact_nested_intervals_and_incomplete_coverage(self):
+        call, row, clock = self.window()
+        sample = worker_timing([call], [row], clock, 7)["samples"][0]
+        self.assertEqual(sample, dict(serial=1, worker_state="confirmed", to_worker_ticks=10,
+                                     worker_interval_ticks=70, to_controller_ticks=20,
+                                     receive_to_jit_ticks=20, load_to_ready_ticks=30))
+        row["state"] = "trace_coverage_incomplete"
+        for event in (row["declaration"], None):
+            row["declaration"] = event
+            result = worker_timing([call], [row], clock, 7)["samples"][0]
+            self.assertEqual(result, dict(sample, worker_state="unconfirmed", receive_to_jit_ticks=None,
+                                          load_to_ready_ticks=None))
+
+    def test_uncertain_boundaries_and_conflicts(self):
+        for key, boundary, direction, uncertain in (("worker_received_qpc", 0, 1, "request_boundary"),
+                                                     ("worker_ready_qpc", 100, -1, "request_boundary"),
+                                                     ("worker_received_qpc", 30, -1, "event_boundary"),
+                                                     ("worker_ready_qpc", 50, 1, "event_boundary")):
+            call, row, clock = self.window()
+            for delta in (-2, -1, 0, 1, 2):
+                with self.subTest(key=key, boundary=boundary, delta=delta):
+                    clock["samples"][0][key] = str(EPOCH + boundary + direction * delta)
+                    if delta < (-1 if uncertain == "event_boundary" else 0):
+                        with self.assertRaises(ValueError):
+                            worker_timing([call], [row], clock, 7)
+                        continue
+                    sample = worker_timing([call], [row], clock, 7)["samples"][0]
+                    self.assertEqual(sample["worker_state"], "confirmed" if delta >= 2 else uncertain)
+                    self.assertEqual(sample["load_to_ready_ticks"] is None, delta < 2)
+                    self.assertEqual(sample["to_worker_ticks"] is None, delta < 2 and uncertain == "request_boundary")
+
+    def test_serial_clocks_and_population(self):
+        for field, bad in (("worker_received_qpc", "0"), ("worker_received_qpc", "01"),
+                           ("worker_received_qpc", str(EPOCH + 81)), ("worker_ready_qpc", 90),
+                           ("serial", True), ("serial", 2), ("extra", 1)):
+            call, row, clock = self.window()
+            clock["samples"][0][field] = bad
+            with self.assertRaises(ValueError):
+                worker_timing([call], [row], clock, 7)
+        call, row, clock = self.window()
+        for bad in (None, dict(clock, samples=[]), dict(clock, qpc_frequency="8"), dict(clock, samples=None)):
+            with self.assertRaises(ValueError):
+                worker_timing([call], [row], bad, 7)
+        clock["samples"][0]["worker_ready_qpc"] = call["end_qpc"] = str(1 << 63)
+        with self.assertRaises(ValueError):
+            worker_timing([call], [row], clock, 7)
+
+    def test_point_uses_serial_of_open_request(self):
+        call, row, clock = self.window()
+        points = [(EPOCH, EPOCH + 100, row)]
+        for tick in range(-1, 102):
+            expected = None
+            if 0 < tick < 100:
+                expected = ("before_worker_receive" if tick < 9 else "after_worker_ready" if tick > 81 else
+                            "within_worker" if tick in range(12, 79) else "worker_boundary")
+            self.assertEqual(at_tick(EPOCH + tick, points, clock)["worker_phase"], expected)
+        calls, rows, stamps = [], [], []
+        for i, (start, stop) in enumerate([(1, 10), (100, 405), (407, 420), (421, 450), (460, 495), (500, 510)], 1):
+            calls.append(dict(serial=i, begin_qpc=str(start), end_qpc=str(stop)))
+            rows.append(dict(serial=i, state="declaration_missing", declaration=None))
+            stamps.append(dict(serial=i, worker_received_qpc=str(start + 3), worker_ready_qpc=str(stop - 3)))
+        stamps[1].update(worker_received_qpc="170", worker_ready_qpc="300")
+        clock = dict(qpc_frequency="7", samples=stamps)
+        worker_timing(calls, rows, clock, 7)
+        slots = [(100, 150), (200, 250), (300, 350), (400, 450)]
+        waits = dispatch_timing(calls, rows, slots, 0, 7, clock)["clr_dispatch_waits"]
+        self.assertEqual([v["missed_at_cutoff"]["worker_phase"] for v in waits],
+                         ["before_worker_receive", "within_worker", "after_worker_ready", None])
+        self.assertEqual(waits[2]["prior_at_target"]["worker_phase"], "worker_boundary")
+        self.assertEqual(waits[2]["missed_at_cutoff"]["serials"], [2])
+        self.assertEqual(waits[2]["missed_at_cutoff"]["declaration_phase"], "unconfirmed")
 
 
 class DispatchTests(unittest.TestCase):

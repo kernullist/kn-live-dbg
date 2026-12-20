@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 if getattr(sys.flags, "safe_path", sys.flags.isolated):
     sys.path.insert(0, str(HERE))
 from etl_reader_process import WindowsFiles, check_running_image, clock_reader, file_hash, own_reader_lifetime
+from hunt_clr_dispatch import worker_bounds
 import hunt_clr_pairs as pairs
 from hunt_clr_workload import adjudicate, reader_cost, settings, PRIVATE_FILE, RESULTS, STUDY
 from hunt_workload_process import BURDEN, ProcessSamples
@@ -83,11 +84,18 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role)
     observe = role != "baseline"
     awake = clock_reader(ctypes.WinDLL("api-ms-win-core-realtime-l1-1-1"), "QueryUnbiasedInterruptTimePrecise", False)
     qpc, frequency = samples.qpc, samples.hz
-    requests = []
+    requests, stamps = [], []
+    timed = paired and args.worker_timing
     mode = "no-provider" if not paired and args.no_clr_events else "jit"
+    if timed:
+        mode = "jit-clock"
     with ThreadPoolExecutor(1) as io, child([worker, directory / TRACE, session, mode]) as work:
         def line(pipe, timeout=15):
-            return io.submit(pipe.readline, 256).result(timeout).strip()
+            raw = io.submit(pipe.readline, 256).result(timeout)
+            if timed and pipe is work.stdout:
+                check(raw.endswith(b"\r\n"), "truncated CLR worker line")
+                return raw[:-2]
+            return raw.strip()
 
         def calculate():
             i = len(requests) + 1
@@ -95,11 +103,23 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role)
             work.stdin.write(b"next\n")
             response = line(work.stdout)
             hi, b = qpc(), awake()
-            serial, total = map(int, response.split())
-            check((serial, total) == (i, 7 * i * (i + 1) // 2 + 9 * i), "unexpected arithmetic result")
-            requests.append(dict(serial=i, sum=total, begin_100ns=str(a), end_100ns=str(b), begin_qpc=str(lo), end_qpc=str(hi)))
+            expected = 7 * i * (i + 1) // 2 + 9 * i
+            call = dict(serial=i, sum=expected, begin_100ns=str(a), end_100ns=str(b), begin_qpc=str(lo), end_qpc=str(hi))
+            if timed:
+                serial, total, received, ready = response.decode("ascii").split(" ")
+                check((serial, total) == (str(i), str(expected)), "unexpected timed arithmetic result")
+                stamp = dict(serial=i, worker_received_qpc=received, worker_ready_qpc=ready)
+                worker_bounds(call, stamp)
+                stamps.append(stamp)
+            else:
+                serial, total = map(int, response.split())
+                check((serial, total) == (i, expected), "unexpected arithmetic result")
+            requests.append(call)
 
-        if line(work.stdout) != b"ready":
+        hello = line(work.stdout)
+        if timed:
+            check(hello == f"ready {frequency}".encode("ascii"), "unexpected CLR worker clock")
+        elif hello != b"ready":
             _, error = work.communicate(timeout=5)
             detail = error.strip().decode("ascii", errors="replace")[:80]
             raise ValueError("private CLR trace did not start (" + detail + ")")
@@ -163,6 +183,8 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role)
                    requests=requests, stop_loss=list(map(int, stopped[1:])))
     if paired:
         row["clr_epoch_qpc"] = epoch_qpc
+        if timed:
+            row["clr_worker_clock"] = dict(qpc_frequency=str(frequency), samples=stamps)
     if observe:
         receipt_pin = publish_new(directory / RECEIPT, lambda f: f.write(result))
         receipt = BURDEN["decode"](result)
@@ -185,7 +207,8 @@ def capture(args, directory, exe, files, stack):
         row = run_arm(args, directory, exe, files, worker, binary, samples, uuid.uuid4().hex, None)
         cfg = dict(common, schema=STUDY, provider_requested=not args.no_clr_events, **row)
     else:
-        plan = dict(common, schema=pairs.PLAN, pairs=args.pairs, clr_pair_runs=[uuid.uuid4().hex for _ in schedule])
+        version = pairs.TIMED if args.worker_timing else pairs.LEGACY
+        plan = dict(common, schema=version.plan, pairs=args.pairs, clr_pair_runs=[uuid.uuid4().hex for _ in schedule])
         pairs.validate_plan(plan)
         pin = publish_new(directory / PLAN, lambda f: f.write(encoded(plan)))
         pins = []
@@ -194,14 +217,14 @@ def capture(args, directory, exe, files, stack):
             folder.mkdir()
             with files.hold(folder, directory=True):
                 row = run_arm(args, folder, exe, files, worker, binary, samples, session, role)
-                row.update(schema=pairs.ARM, plan_sha256=pin, pair=pair, arm=role)
+                row.update(schema=version.arm, plan_sha256=pin, pair=pair, arm=role)
                 pins.append(publish_new(folder / ARM, lambda f: f.write(encoded(row))))
-        cfg = dict(schema=pairs.STUDY_PAIRS, plan_sha256=pin, arms=pins)
+        cfg = dict(schema=version.study, plan_sha256=pin, arms=pins)
         total *= len(schedule)
     pin = publish_new(directory / MANIFEST, lambda f: f.write(encoded(cfg)))
     ticket = dict(study_sha256=pin, registered_requests=total)
     if schedule is not None:
-        ticket.update(schema=pairs.CAPTURE, registered_pairs=args.pairs,
+        ticket.update(schema=version.capture, registered_pairs=args.pairs,
                       registered_clr_comparisons=args.pairs * (args.rounds - 1) * args.per_gap)
     return ticket, 0
 
@@ -256,10 +279,10 @@ def replay(args, directory, exe, files, stack):
 def replay_pairs(args, directory, exe, files, stack):
     study = read_json(files, stack, directory, MANIFEST, args.sha256, 16384)
     fields(study, "schema plan_sha256 arms", "CLR pair study")
-    check(study["schema"] == pairs.STUDY_PAIRS, "unknown paired study")
     pin = digest(study["plan_sha256"])
     plan = read_json(files, stack, directory, PLAN, pin, 16384)
     schedule = pairs.validate_plan(plan)
+    check(study["schema"] == pairs.schemas(plan).study, "unknown or mixed paired study")
     check(type(study["arms"]) is list and len(study["arms"]) == len(schedule), "incomplete CLR pair list")
     verify_images(plan, directory, exe, files)
     arms, seen, prior, prior_awake, boot = [], set(), 0, 0, None
@@ -318,6 +341,8 @@ def main():
             p.add_argument("--per-gap", type=int, default=4, help="arithmetic requests per interval between hunt rounds")
             if name == "capture-pairs":
                 p.add_argument("--pairs", type=int, default=2, help="even number of baseline and reader pairs (2 to 8)")
+                p.add_argument("--worker-timing", action="store_true",
+                               help="record worker receipt and result-ready QPC ticks for every request in both arms")
             else:
                 p.add_argument("--no-clr-events", action="store_true", help="negative control with the CLR provider left disabled")
         else:

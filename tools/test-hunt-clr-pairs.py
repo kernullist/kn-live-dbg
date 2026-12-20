@@ -51,7 +51,7 @@ class ScheduleTests(unittest.TestCase):
             return dict(pair=i, arm=role, eligible=True,
                         clr_timed_requests=[dict.fromkeys(pairs.METRICS, t) | dict(serial=n) for n, t in enumerate(values, 2)])
         arms = [arm(i, role, [1, 100, 4] if role == "baseline" else [4, 2, 10]) for i, role in pairs.order(2)]
-        args = dict(pairs=2, rounds=2, per_gap=3)
+        args = dict(schema=pairs.LEGACY.plan, pairs=2, rounds=2, per_gap=3)
         data = pairs.summarize(args, arms, "a", "b")
         self.assertTrue(data["complete"])
         for pair in data["pairs"]:
@@ -71,11 +71,13 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def interrupted(exe, folder):
+def interrupted(exe, folder, *, timed=False):
     # Stop the parent during the first baseline. A registered plan alone must never look like a study.
     handles = runpy.run_path(str(HERE / "test-hunt-observation-recovery.py"))
     kernel, live = handles["kernel"], handles["TEST"]["live_child_of"]
     command = [*CLI, "capture-pairs", "--exe", exe, "--directory", folder, "--rounds", "2", "--pause-ms", "30000"]
+    if timed:
+        command.append("--worker-timing")
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as parent:
         worker = None
         try:
@@ -160,7 +162,7 @@ def exercise(exe, root):
     assert replay(copy, good) == report
     expanded = replay(copy, good, dispatch=True)
     assert expanded["schema"] == "kn.hunt_clr_dispatch.v1"
-    expanded["schema"] = pairs.REPORT
+    expanded["schema"] = "kn.hunt_clr_pairs_replay.v1"
     for arm in expanded["arms"]:
         summary = arm.pop("clr_dispatch_timing")
         assert summary["qpc_frequency"] == str(hz) and not summary["missed_cutoff_positions"]
@@ -233,6 +235,102 @@ def exercise(exe, root):
     interrupted(exe, root / "killed")
 
 
+def exercise_worker(exe, root):
+    directory = root / "timed workers"
+    args = [*CLI, "capture-pairs", "--worker-timing", "--exe", exe, "--directory", directory,
+            "--pairs", "2", "--rounds", "2", "--per-gap", "2", "--pause-ms", "2400"]
+    ticket = run(args, 0)
+    assert ticket["schema"] == "kn.hunt_clr_pairs_capture.v2" and ticket["registered_requests"] == 16
+    manifest = directory / "study.json"
+    study = read(manifest)
+    plan = read(directory / "plan.json")
+    assert study["schema"] == "kn.hunt_clr_pairs.v2" and plan["schema"] == "kn.hunt_clr_pairs_plan.v2"
+    assert ticket["study_sha256"] == pin(manifest) and study["plan_sha256"] == pin(directory / "plan.json")
+
+    def replay(folder, digest, rc=0, why=None, *, dispatch=False):
+        mode = ["--dispatch-timing"] if dispatch else []
+        return run([*CLI, "replay-pairs", "--exe", exe, "--directory", folder, "--sha256", digest, *mode], rc, why)
+
+    report = replay(directory, ticket["study_sha256"])
+    assert report["schema"] == "kn.hunt_clr_pairs_replay.v2" and report["complete"]
+    assert report["matched_clr_comparisons"] == report["registered_clr_comparisons"] == 4
+    detail = replay(directory, ticket["study_sha256"], dispatch=True)
+    assert detail["schema"] == "kn.hunt_clr_dispatch.v2"
+    detail["schema"] = report["schema"]
+    freq = int(plan["qpc_frequency"])
+    for arm in detail["arms"]:
+        entry = read(directory / "{:02}-{}".format(arm["pair"], arm["arm"]) / "arm.json")
+        assert entry["schema"] == "kn.hunt_clr_pairs_arm.v2"
+        clock, timing = entry["clr_worker_clock"], arm["clr_worker_timing"]
+        assert clock["qpc_frequency"] == timing["qpc_frequency"] == str(freq)
+        assert len(timing["samples"]) == len(clock["samples"]) == len(entry["requests"]) == 4
+        for i, (call, stamp, sample) in enumerate(zip(entry["requests"], clock["samples"], timing["samples"])):
+            assert stamp["serial"] == sample["serial"] == call["serial"] == i + 1
+            assert sample["worker_state"] == "confirmed"
+            before, after = int(call["begin_qpc"]), int(call["end_qpc"])
+            a, b = int(stamp["worker_received_qpc"]), int(stamp["worker_ready_qpc"])
+            assert before < a < b < after
+            assert (sample["to_worker_ticks"], sample["worker_interval_ticks"],
+                    sample["to_controller_ticks"]) == (a - before, b - a, after - b)
+            if 0 < i < 3:
+                trial = arm["clr_timed_requests"][i - 1]
+                interval = b - a - sample["receive_to_jit_ticks"] - sample["load_to_ready_ticks"]
+                assert interval > 0 and interval * 10**9 // freq == trial["declaration_ns"]
+                for key in pairs.WORKER_METRICS:
+                    assert sample[key + "_ticks"] * 10**9 // freq == trial[key + "_ns"]
+        waits = arm.pop("clr_dispatch_timing")["clr_dispatch_waits"]
+        assert all(r["prior_at_target"]["worker_phase"] is None for r in waits)
+    assert detail == report
+    for pair in report["pairs"]:
+        base, obs = sorted((a for a in report["arms"] if a["pair"] == pair["pair"]), key=lambda a: a["arm"])
+        for i, delta in enumerate(pair["clr_request_deltas"]):
+            for key in ("to_worker_ns", "worker_interval_ns", "to_controller_ns", "receive_to_jit_ns", "load_to_ready_ns"):
+                assert delta[key] == obs["clr_timed_requests"][i][key] - base["clr_timed_requests"][i][key]
+                assert key in pair["clr_pair_metrics"]
+
+    copy = root / "timing conflicts"
+    shutil.copytree(directory, copy)
+    first = copy / "01-baseline" / "arm.json"
+    original = read(first)
+    original_clock = original["clr_worker_clock"]
+
+    def replace(row):
+        changed = deepcopy(study)
+        changed["arms"][0] = save(first, row)
+        return save(copy / "study.json", changed)
+
+    mixed = save(copy / "study.json", dict(study, schema="kn.hunt_clr_pairs.v1"))
+    replay(copy, mixed, 2, "mixed paired study")
+    replay(copy, replace(dict(original, schema="kn.hunt_clr_pairs_arm.v1")), 2, "pair order")
+    missing = deepcopy(original)
+    del missing["clr_worker_clock"]
+    replay(copy, replace(missing), 2, "fields")
+    stamps = original_clock["samples"]
+    for broken in (dict(original_clock, qpc_frequency=str(freq + 1)), dict(original_clock, samples=stamps[1:]),
+                   dict(original_clock, samples=stamps[::-1])):
+        replay(copy, replace(dict(original, clr_worker_clock=broken)), 2, "worker")
+    conflict = deepcopy(original)
+    # The result cannot have been ready as soon as the first control arrived.
+    sample = conflict["clr_worker_clock"]["samples"][0]
+    sample["worker_ready_qpc"] = sample["worker_received_qpc"]
+    replay(copy, replace(conflict), 2, "outside worker interval", dispatch=True)
+    uncertain = deepcopy(original)
+    uncertain["clr_worker_clock"]["samples"][-1]["worker_ready_qpc"] = original["requests"][-1]["end_qpc"]
+    partial = replay(copy, replace(uncertain), 1)
+    assert partial["arms"][0]["clr_worker_timing"]["samples"][-1]["worker_state"] == "request_boundary"
+    assert partial["arms"][0]["states"] == {"paired": 4} and partial["pairs"][0]["clr_pair_metrics"] is None
+    assert partial["matched_clr_comparisons"] == 2 and partial["registered_clr_comparisons"] == 4
+    lost = replay(copy, replace(dict(original, stop_loss=[1, 0, 0])), 1, dispatch=True)
+    affected = lost["arms"][0]
+    assert lost["matched_pairs"] == 1 and lost["pairs"][1] == report["pairs"][1]
+    assert all(s["worker_state"] == "unconfirmed" for s in affected["clr_worker_timing"]["samples"])
+    assert all(t["worker_interval_ns"] > 0 and t["load_to_ready_ns"] is None for t in affected["clr_timed_requests"])
+    shutil.copyfile(directory / "01-baseline" / "arm.json", first)
+    shutil.copyfile(manifest, copy / "study.json")
+    assert replay(copy, ticket["study_sha256"]) == report
+    interrupted(exe, root / "killed timed worker", timed=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
@@ -242,4 +340,5 @@ if __name__ == "__main__":
         raise SystemExit(1)
     with tempfile.TemporaryDirectory() as tmp:
         exercise(args.exe.resolve(), Path(tmp))
-    print("Passed paired CLR capture, replay, loss, timing, collision and interruption controls.")
+        exercise_worker(args.exe.resolve(), Path(tmp))
+    print("Passed paired CLR capture, replay, loss, timing, worker clocks, collision and interruption controls.")
