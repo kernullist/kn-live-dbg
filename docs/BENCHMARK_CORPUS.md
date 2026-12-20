@@ -1805,6 +1805,47 @@ and role changes with exit 1 and no report. Without `--roster-sha256`
 the reader checks the supplied inputs alone. It cannot tell if an
 entire series is absent. See [the registered comparison](VALIDATION.md#registered-pressure-comparison-on-2026-12-20).
 
+### Locate a delay after notification
+
+On current main, collect a private development recording with
+`KnLiveDbg.exe --self-test idle-load pressure-short-writing-wakes`.
+Run only on an owned test host. Save stdout as UTF-8, check exit
+0 and retain its SHA-256 separately. Give the file path in
+`$recording` and the saved lowercase digest in `$receiptPin`.
+
+```powershell
+$raw = python -I -B tools/analyze-pressure-wakes.py --input $recording $receiptPin
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Wake replay failed' }
+$report = $raw | ConvertFrom-Json
+$row = $report.wake_recordings[0]
+if ($row.receipt_sha256 -cne $receiptPin) { throw 'Unexpected input' }
+$row | Format-List mode, pressure_maxima, exceeded, expired_requests
+$row.gate_observations | Format-Table after_turn, wait_request, reason, first_source, observed_at_wake
+$row.final_wait_members | Format-List
+$row.stop_bounds | Format-List
+```
+
+The [wake reader](../tools/analyze-pressure-wakes.py) accepts up to
+32 repeated `--input` groups. It rejects reused mixed page clocks
+and returns one result per recording in input order. Keep each
+original receipt and the report private. The reference limits
+describe individual runs. A successful replay can include overruns.
+
+Start with the first source seen at wake. A post found only on return
+contributes zero time to `notify_parts`. For an observed post, sum the
+parts' `duration_us`, `writer_overlap_us` and
+`writer_excess_overlap_us` separately. The latter two intersect the
+same intervals with the writer's wait before its first removal and
+with the portion past the cumulative limit. Use
+[the gate observations](ARCHITECTURE.md#observing-the-notification-and-wait-lock)
+to interpret the parts and the two stop brackets.
+
+The two original modes from the [preparation worker comparison](#compare-preparation-worker-activity)
+are also readable. Their notification interval remains `unprofiled`
+and `stop_bounds` is null. These runs can help diagnose prior results.
+They cannot supply a baseline for a new registered comparison after
+tuning. See the [development replay](VALIDATION.md#notification-and-stop-readings-on-2026-12-20).
+
 ### Compare writer waits and shutdown work
 
 On current main, reuse the frozen groups, checks and digest from

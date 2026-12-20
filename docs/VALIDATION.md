@@ -14653,6 +14653,74 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Notification and stop readings on 2026-12-20
+
+**The two new shutdown overruns crossed both queue depths after
+the last wait's deadline and before its wake.** The
+[owned fixture](BENCHMARK_CORPUS.md#locate-a-delay-after-notification)
+ran 16 times in sequence on one Windows host with an x64 Release
+build and no driver. All four trials completed in each recording.
+These are development observations with extra clock readings.
+They do not extend the [registered sample](#registered-pressure-comparison-on-2026-12-20).
+
+Nine runs exceeded at least one reference limit. Seven exceeded
+250 ms of cumulative writer wait, two exceeded 250 ms in a single
+wait, two exceeded 256 removals at shutdown and one exceeded 2 s
+from read start to close. Neither poll gap nor page to image read
+exceeded its reference. A run can appear in several counts.
+
+### When the final queue filled
+
+These are the two runs with more than 256 entries left at shutdown.
+Each had already used its one extra turn. Durations are in ms.
+The last column measures the delay from the 257th insertion in the
+retained suffix to wake.
+
+| Run | Shutdown entries | Retained by deadline | Deadline to entry 128 | Deadline to entry 257 | Entry 257 to wake |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 7 | 301 | 5 | 203.053 | 274.149 | 43.783 |
+| 9 | 370 | 3 | 144.795 | 209.593 | 310.240 |
+
+Run 7 exceeded **both** the cumulative wait and shutdown limits.
+Its four writer waits totaled 317.103 ms. The writer last resumed
+at page 755. Another 502 ordinary or extra turn removals followed.
+None of the 301 final entries was present at that resume.
+Run 9 accumulated 173.207 ms of writer wait.
+
+In all 16 mixed trials the capture stop bracket began within 3 µs
+of the completion sample. Both stop brackets lasted at most 1 µs.
+All final entries were already present by both stores. The brackets
+measure requests to stop. They do not measure thread termination.
+
+### Where the notification interval elapsed
+
+Of 244 active waits, 71 observed a first post at wake. In all 71
+the consumer had acquired the wait lock before publication.
+The first post came from a queue fill 38 times, file preparation
+18 times and a waiting writer 15 times. Totals below are in µs.
+
+| Interval | All observed posts | Overlap with writer before first pop | Of that overlap, past the cumulative limit |
+| --- | ---: | ---: | ---: |
+| Call to notify | 38 | 9 | 3 |
+| Notification return to wake | 3,745,588 | 1,793,920 | 531,301 |
+
+The largest individual notification call bracket was 2 µs.
+The second row can include the publisher releasing the wait
+lock, scheduling delay and consumer lock acquisition. The
+[clock readings](ARCHITECTURE.md#observing-the-notification-and-wait-lock)
+cannot allocate that time among them. Tied readings, a post
+already present on entry and a post first seen during relock
+were also checked with controlled inputs.
+
+Separately, the two previous development series retained all
+64 original limit decisions and final queue summaries. In 10
+of the 29 runs that ended with a stop-only wait, the 128th
+surviving entry arrived strictly between entry and deadline.
+These earlier records have no clocks bracketing the call to
+notify or the stop stores. Replaying all 80 inputs independently
+confirmed the FIFO positions and the overlap sums. New registered
+measurements on fresh inputs are still needed for any policy change.
+
 ## Writer waits and shutdown work on 2026-12-20
 
 **No run exceeded both the 250 ms cumulative writer wait and the

@@ -102,7 +102,7 @@ public:
         WaitCrossings = RaisedUs = 0;
         LatestFill.reset();
         std::lock_guard<std::mutex> gate(WaitMutex);
-        Closed = WatchFile = WatchWriter = false;
+        Closed = WatchFile = WatchWriter = MeasureGate = false;
         WatchFill.reset();
         FirstPost = {};
         Counters = {};
@@ -117,7 +117,7 @@ public:
     struct Publication
     {
         Post Kind = Post::None;
-        uint64_t PostedUs = 0, NotifyUs = 0, Crossings = 0;
+        uint64_t PostedUs = 0, NotifyUs = 0, Crossings = 0, NotifyReturnUs = 0;
     };
     struct WaitSample
     {
@@ -128,6 +128,8 @@ public:
         uint64_t EndWakeUs = 0, NoticeWakeUs = 0;
         Publication First{};
         bool ObservedAtWake = false;
+        uint64_t GateRequestUs = 0, GateAcquiredUs = 0;
+        bool PostedAtEntry = false;
 
         // Carry the remaining duration into the steady clock once. A
         // scheduling gap between decision and entry spends that duration.
@@ -141,7 +143,7 @@ public:
     struct WaitTrace
     {
         uint64_t StartMs = 0, BacklogMs = 0;
-        bool BacklogTurn = false;
+        bool BacklogTurn = false, MeasureGate = false;
         std::optional<Fill> ObservedFill;
         uint64_t FillSeenUs = 0;
         std::array<WaitSample, 32> Samples{};
@@ -386,10 +388,19 @@ public:
                 WatchFile = action == Action::WaitForNotice && due < end;
                 if (action == Action::WaitForNotice && !backlog && !filled) { WatchFill = fillAfterPops; }
                 FirstPost = {};
+                // Only the owned wake study takes extra clock readings. The consumer
+                // sets this under Mutex before unlocking and clears it after relock.
+                MeasureGate = trace && trace->MeasureGate;
                 lock.unlock();
                 bool signalled;
                 {
+                    if (MeasureGate) { sample.GateRequestUs = ObservationPublicationNowUs(); }
                     std::unique_lock<std::mutex> gate(WaitMutex);
+                    if (MeasureGate)
+                    {
+                        sample.GateAcquiredUs = ObservationPublicationNowUs();
+                        sample.PostedAtEntry = FirstPost.Kind != Post::None;
+                    }
                     signalled = Changed.wait_until(gate, deadline, [&]
                     {
                         return Closed || FirstPost.Kind != Post::None;
@@ -405,7 +416,7 @@ public:
                 lock.lock();
                 sample.ReturnUs = ObservationPublicationNowUs();
                 sample.First = FirstPost;
-                WatchFile = WatchWriter = false;
+                WatchFile = WatchWriter = MeasureGate = false;
                 WatchFill.reset();
                 // As before, recheck under the state lock. A writer or file
                 // can win during relock, even after the gate timed out.
@@ -458,7 +469,7 @@ private:
     // One consumer. Only it arms/disarms under Mutex, outside the wait.
     // Publishers hold Mutex then WaitMutex to change the predicate.
     // The consumer always releases WaitMutex before taking Mutex again.
-    bool WatchFile = false, WatchWriter = false;
+    bool WatchFile = false, WatchWriter = false, MeasureGate = false;
     std::optional<uint64_t> WatchFill;
     std::mutex WaitMutex;
     std::condition_variable Changed;
@@ -470,6 +481,8 @@ private:
         std::lock_guard<std::mutex> gate(WaitMutex);
         FirstPost = {kind, postedUs, ObservationPublicationNowUs(), crossings};
         Changed.notify_one();
+        // The gate still excludes the consumer, even if the clocks tie.
+        if (MeasureGate) { FirstPost.NotifyReturnUs = ObservationPublicationNowUs(); }
     }
 
     bool Closed = false;

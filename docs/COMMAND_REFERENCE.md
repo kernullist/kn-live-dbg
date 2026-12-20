@@ -2555,6 +2555,15 @@ To count time behind earlier work once across overlapping overdue
 pages, use [`late_queue`](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages).
 The original `page_cost` breakdown counts that time per affected page.
 
+On current main, `--self-test idle-load pressure-short-writing-wakes`
+adds [wait and stop clocks](ARCHITECTURE.md#observing-the-notification-and-wait-lock)
+to the worker delivery fixture. It emits `kn.pressure_wakes_test.v1`.
+Use [the private reader](BENCHMARK_CORPUS.md#locate-a-delay-after-notification)
+with `python -I -B tools/analyze-pressure-wakes.py --input RECORDING SHA256`.
+Repeat the input group up to 32 times. Exit 0 returns
+`kn.pressure_wakes.v1` even if a reference limit was exceeded.
+An invalid recording or digest returns 1. Usage errors return 2.
+
 On current main, `--self-test idle-load pressure-short-writing-workers`
 adds CPU time and cycle readings for both preparation workers in
 each pool to the mixed trial. The [paired comparison](BENCHMARK_CORPUS.md#compare-preparation-worker-activity)

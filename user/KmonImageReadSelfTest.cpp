@@ -3017,7 +3017,16 @@ struct AnalysisLoadWait
                 L",\"deadline_us\":" + n(item.DeadlineUs()) +
                 (item.Reason == Reason::WaitForEnd && item.Outcome != Wake::Expired ?
                     L",\"end_wake_us\":" + n(item.EndWakeUs) : handoff) +
-                L",\"return_us\":" + n(item.ReturnUs) + L"}";
+                L",\"return_us\":" + n(item.ReturnUs);
+            if (Trace.MeasureGate && item.Outcome != Wake::Expired)
+            {
+                requests += L",\"wait_gate\":{\"gate_request_us\":" + n(item.GateRequestUs) +
+                    L",\"gate_acquired_us\":" + n(item.GateAcquiredUs) +
+                    L",\"posted_at_entry\":" + (item.PostedAtEntry ? L"true" : L"false") +
+                    L",\"notify_return_us\":" + (item.First.Kind == KmonAnalysisIdle::Post::None ?
+                        L"null" : n(item.First.NotifyReturnUs)) + L"}";
+            }
+            requests += L"}";
         }
         const auto& fill = Trace.ObservedFill;
         const std::wstring crossing = fill ?
@@ -4040,7 +4049,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool shortWindow = imageMode == L"pressure-short-writing-100ms";
     const bool runtime = imageMode == L"pressure-short-writing-runtime";
     const bool workers = imageMode == L"pressure-short-writing-workers";
-    const bool workerDelivery = workers || imageMode == L"pressure-short-writing-notify";
+    const bool wakes = imageMode == L"pressure-short-writing-wakes";
+    const bool workerDelivery = workers || wakes || imageMode == L"pressure-short-writing-notify";
     const bool writing = workerDelivery || runtime || shortWindow || writingShallow || imageMode == L"pressure-short-writing";
     const bool arrival = writing || late || imageMode == L"pressure-short-ready";
     const bool early = sampledEarly || shallow || multiple || arrival || imageMode == L"pressure-early";
@@ -4204,6 +4214,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             // until publication completes. No additional drain or wakeup.
             Observation servicePoll{}, beforeIdle{}, lastEventReturn{}, completionPoll{};
             Observation captureJoined{}, writerJoined{}, afterDrain{};
+            uint64_t captureStopBegin = 0, captureStopEnd = 0, writerStopBegin = 0, writerStopEnd = 0;
             std::vector<std::pair<Observation, Observation>> opportunities;
             std::vector<size_t> waitDepths;
             std::array<PreparationWave, 4> timings{};
@@ -4527,6 +4538,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     beforeIdle = snapshot();
                     const bool retry = run.TakeDiagnosticRetry(beforeIdle.Depth) && pressure;
                     auto& interval = waits.emplace_back();
+                    interval.Trace.MeasureGate = wakes;
                     interval.Entry = beforeIdle;
                     interval.EntryBacklog = retry;
                     interval.AfterTurn = turns.size();
@@ -4661,10 +4673,14 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         }
                         waitFor(publicationFinished, "observed-publication-finish");
                     }
+                    if (wakes && idle) { captureStopBegin = ObservationPublicationNowUs(); }
                     run.CaptureStopping.store(true);
+                    if (wakes && idle) { captureStopEnd = ObservationPublicationNowUs(); }
                     if (run.CaptureWorker.joinable()) { caller.Measure(L"worker_join", [&] { run.CaptureWorker.join(); }); }
                     if (idle) { captureJoined = snapshot(); }
+                    if (wakes && idle) { writerStopBegin = ObservationPublicationNowUs(); }
                     run.WriterStopping.store(true);
+                    if (wakes && idle) { writerStopEnd = ObservationPublicationNowUs(); }
                 }
                 caller.Measure(L"writer_join", [&] { run.CaptureWriter.join(); });
                 if (idle) { writerJoined = snapshot(); }
@@ -4716,6 +4732,16 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 {
                     std::wstring windows;
                     for (const auto& interval : waits) { append(windows, interval.Json(point(interval.Entry))); }
+                    if (wakes)
+                    {
+                        require(completionPoll.Tick <= captureStopBegin && captureStopBegin <= captureStopEnd &&
+                            captureStopEnd <= captureJoined.Tick && captureJoined.Tick <= writerStopBegin &&
+                            writerStopBegin <= writerStopEnd && writerStopEnd <= writerJoined.Tick, "stop-store-order");
+                        studyJson += L",\"stop_stores\":{\"capture_stop_begin_us\":" + number(captureStopBegin) +
+                            L",\"capture_stop_end_us\":" + number(captureStopEnd) +
+                            L",\"writer_stop_begin_us\":" + number(writerStopBegin) +
+                            L",\"writer_stop_end_us\":" + number(writerStopEnd) + L"}";
+                    }
                     if (early) { studyJson += L",\"diagnostic_fill_depth\":" + number(run.DiagnosticFillDepth); }
                     if (shallow) { studyJson += L",\"capture_queue_limit\":" + number(pageLimit); }
                     if (workers)
@@ -5006,6 +5032,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
+        wakes ? L"\"schema\":\"kn.pressure_wakes_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         idleLoad ? L"\"schema\":\"kn.idle_load_test.v11\",\"mode\":" + mcpjson::Quote(imageMode) :
         preparationLoad ? L"\"schema\":\"kn.preparation_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         analysisLoad ? L"\"schema\":\"kn.analysis_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :

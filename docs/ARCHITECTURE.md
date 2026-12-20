@@ -8572,6 +8572,55 @@ order. An offset of zero cannot resolve order on that tick. Missing
 admission timing leaves sources and offsets unknown. The completion
 poll bounds the observation here. It supplies no exact stop time.
 
+#### Observing the notification and wait lock
+
+The [owned wake fixture](BENCHMARK_CORPUS.md#locate-a-delay-after-notification)
+uses the same 200 ms window, one possible extra turn and preparation
+delivery readings as `pressure-short-writing-notify`. Only the mixed
+trial enables the additional clocks. The command has its own
+receipt schema. The reader checks the mode and the placement of
+the added fields, then replays the shared data through the v11
+analysis checks. It validates the new readings against that trace.
+
+The consumer arms the observation under the state lock. It releases
+that lock before requesting the wait lock, reads the post predicate
+on acquisition, and records the wake before releasing the wait lock.
+The publisher records the first matching post and brackets
+`notify_one` while holding the wait lock. No additional thread,
+condition or wake is introduced. No probe clock is read in the live
+path. A request already expired at entry has no gate reading.
+
+| First post under the wait lock | Interpretation |
+| --- | --- |
+| Present when the consumer acquired it | The notification returned before acquisition. Separate the interval from notification return to acquisition. |
+| Absent at acquisition and present at wake | The call to notify fits between acquisition and wake. The remaining interval includes releasing the lock and the consumer regaining it. |
+| First seen on state relock | The notification followed the wake. The final predicate can still see the post. |
+
+These orderings hold even when ticks tie. `notify_call` measures
+the bracket around the call. `before_gate_acquired` appears only
+for an already posted predicate. `after_notify_return` starts at
+the later of notification return and consumer acquisition. These
+durations measure elapsed time. They cannot establish time asleep,
+ready to run or executing. The reader checks both writer overlap
+sums against the [writer timeline](#when-a-writer-wait-exceeds-its-limit).
+
+After the last turn, no further normal pops occur in this fixture.
+Locate entries 128 and 257 in the [final FIFO suffix](#which-events-outlast-a-writer-wait).
+An entry strictly after that turn marks when the queue reached the
+corresponding depth. Earlier entries can predate other removals.
+Signed offsets keep deadline and wake separate. A positive
+`before_deadline_us` means the entry preceded the deadline.
+An `end` request already spent the extra turn. A positive interval
+does not establish that the consumer could have drained the queue.
+
+The capture and writer stop flags each have their own pair of
+clock readings before the corresponding join. Each bracket bounds
+how many final entries had arrived by that store. Count insertions
+strictly before the first reading for the lower bound and through
+the second reading for the upper bound. Tighten both with the
+neighboring locked queue samples. A tied timestamp alone cannot
+determine which operation occurred first.
+
 #### Checking for reused pressure recordings
 
 The optional [development check](BENCHMARK_CORPUS.md#exclude-development-recordings)
