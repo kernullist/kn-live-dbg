@@ -12,6 +12,25 @@
 
 namespace
 {
+    // A worker can finish before acquiring Mutex to publish. Never
+    // inspect a running result or assume Ready is in finish order.
+    constexpr uint64_t BusyCheckMs = 100;
+    constexpr uint64_t LeaseCheckMs(uint64_t now, uint64_t finished)
+    {
+        constexpr auto lifetime = ImageReferencePreparation::ContentReadyLifetimeMs;
+        if (finished > now) { return BusyCheckMs; }
+        const auto age = now - finished;
+        return age < lifetime ? lifetime - age : 0;
+    }
+
+#if defined(KN_PREPARATION_TEST)
+    static_assert(LeaseCheckMs(7000, 7000) == 5000);
+    static_assert(LeaseCheckMs(7000, 2001) == 1);
+    static_assert(LeaseCheckMs(7000, 2000) == 0 && LeaseCheckMs(7000, 1999) == 0);
+    static_assert(LeaseCheckMs(UINT64_MAX, UINT64_MAX - 1) == 4999);
+    static_assert(LeaseCheckMs(5, 6) == BusyCheckMs);
+#endif
+
     // Owned fixture only. The observer borrows both worker handles until
     // Close, before either thread is joined. It never takes the queue mutex.
     class WorkerActivity
@@ -518,7 +537,26 @@ void ImageReferencePreparation::Run(size_t worker)
                     window.LastFalseUs = 0;
                     window.EnterUs = ObservationPublicationNowUs();
                 }
-                if (s.Mode == Kind::Content) { s.Changed.wait_for(lock, std::chrono::milliseconds(100), available); }
+                if (s.Mode == Kind::Content)
+                {
+                    // Anchor the wait before sampling the lease clock. With no
+                    // running jobs, future loads cannot finish before this check.
+                    // Keep a finite idle bound even if the other worker takes all
+                    // later submissions. Publishing a result doesn't wake a peer.
+                    const auto begin = std::chrono::steady_clock::now();
+                    const auto now = GetTickCount64();
+                    uint64_t delay = s.Running ? BusyCheckMs : ContentReadyLifetimeMs;
+                    for (const auto id : s.Ready)
+                    {
+                        delay = (std::min)(delay, LeaseCheckMs(now, s.Entries.at(id)->Output->Finished));
+                    }
+#if defined(KN_PREPARATION_TEST)
+                    extern void PreparationContentCheckForTest(size_t, size_t, size_t, uint64_t) noexcept;
+                    if (!s.Closing && !s.Dispatchable())
+                    { PreparationContentCheckForTest(worker, s.Running, s.Ready.size(), delay); }
+#endif
+                    s.Changed.wait_until(lock, begin + std::chrono::milliseconds(delay), available);
+                }
                 else { s.Changed.wait(lock, available); }
                 if (trace) { window.ReturnUs = ObservationPublicationNowUs(); }
             }

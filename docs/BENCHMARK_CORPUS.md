@@ -2953,6 +2953,46 @@ past the limit, inspect `page_cost.page_cost_totals`,
 See the [interval definitions](ARCHITECTURE.md#file-preparation-and-page-overruns)
 and [paired results](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
 
+### Check content worker expiry and delivery
+
+Use the x64 Release [preparation tests](../tools/validate-image-reference-preparation.ps1)
+to check the wait selected under the content pool lock. Both
+workers must register before the first submission. Keep one
+loader running until the other has finished a later ticket and
+parked again. Verify the shorter recheck with a running peer,
+transfer both tickets, reset and repeat the empty registration.
+The suite also checks expiry without a consumer, release of a
+real file handle and progress when all result slots have filled.
+
+To compare builds, use the same [phase workload](#check-consumer-deadlines-and-admissions)
+on one host and boot. Keep the executable digests, order and raw
+results of all attempts. Use the previous build as A and the
+candidate as B. Run ABBA four times serially. For a reverse
+series run BAAB four times with the same binaries. Pair adjacent
+attempts and retain the arm of each observation. Check the
+six limits and the reopened pages, removal ledger, image sweeps
+and bundles before comparing delays.
+
+For the mixed trial, keep bootstrap wave zero separate. For each
+of waves 1 to 3, subtract adjacent timestamps in
+`preparation_waves[].content` in this order.
+
+| Interval | Start | End |
+| --- | --- | --- |
+| Queue | `queued_us` | `started_us` |
+| Worker | `started_us` | `finished_us` |
+| Publication | `finished_us` | `ready_us` |
+| Ready to pickup | `ready_us` | `taken_us` |
+
+Include wave zero when reconciling all four transfers with
+`content_preparation.preparation_delivery.prepared`. Compare the
+three scheduled waves together per run. Keep each original
+page-to-read interval from the writer return of page 128, 256 or
+384 through the corresponding first image read. A change in
+worker time alone cannot establish the effect on that interval.
+The [development comparison](VALIDATION.md#content-worker-expiry-on-2026-12-20)
+does not qualify as an independent evaluation.
+
 ### Compare preparation worker activity
 
 On current main, use the [paired procedure](#compare-two-idle-load-builds)

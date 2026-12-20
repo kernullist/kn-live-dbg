@@ -10373,6 +10373,32 @@ the turn is spent, only stop can interrupt the remaining wait.
 
 ### Image preparation and delivery
 
+#### Content worker expiry checks
+
+A content worker computes its next check under the queue mutex.
+It starts with the 5,000 ms ready lifetime. When a peer is running,
+the wait is capped at 100 ms because that peer may already have
+finished a load and still be waiting for the mutex. Only published
+results have stable finish times. For each ready result the worker
+subtracts its age from the lifetime and keeps the shortest remaining
+time. Results can finish and publish in different orders. A result
+already due gives a zero delay. A finish time ahead of the current
+tick bounds the next check to 100 ms.
+
+The worker samples the steady clock before reading the lease tick
+and adds the computed duration once. Retries use the same deadline.
+The existing predicate rechecks expiry using `GetTickCount64`, stop
+and available work before sleeping and on wake. Submissions and slot
+releases can interrupt the timed wait. Metadata workers continue to
+wait on their predicate without a timer.
+
+An empty pool retains a finite wake time. If no load is running
+under the lock, a later submission cannot finish before the sample.
+Even if a peer handles all subsequent requests, this check was
+scheduled no later than one lease lifetime from the sample.
+The system can delay execution after the deadline. A consumer
+still checks expiry under the lock before taking a result.
+
 #### Preparation worker notifications
 
 The metadata and content pools each have two workers. Running jobs
@@ -10386,9 +10412,9 @@ A take or a ready abandonment releases one slot. Each can signal
 one worker, even when two releases precede either worker's return.
 Removing an unstarted job frees no output slot. A cancelled load
 releases its slot when the worker finishes. One expiry pass can free
-several slots and wake both workers. Content workers keep their periodic
-expiry check. Stop, startup failure and worker failure still wake all
-waiters regardless of pending work.
+several slots and wake both workers. [Content worker expiry checks](#content-worker-expiry-checks)
+continue even without a notification. Stop, startup failure and
+worker failure still wake all waiters regardless of pending work.
 
 Submission records the waiter count and whether this request is the
 only resident entry. It signals a worker under the queue lock if the
@@ -12462,11 +12488,11 @@ handles before queueing immutable original evidence for publication. Source
 leases are never stored in the long-lived image cache. Unrecorded comparisons
 retain their existing behavior; they did not request whole-file retention.
 
-Ready results expire after a cooperative 5,000 ms retention period. Idle content
-dispatchers wake every 100 ms to discard expired results; admission/consumer
-checks also reclaim them. This is an expiry policy, not a guaranteed native
-handle-close deadline. A stale, expired or cancelled result cannot qualify a
-new work episode. Stop closes both pools, joins their running workers and clears
+Ready results expire after a cooperative 5,000 ms retention period.
+[Content workers](#content-worker-expiry-checks) schedule checks against
+the earliest expiry. Admission and consumer checks also reclaim expired
+results. Scheduling and lock delays can postpone native handle closure.
+A stale, expired or cancelled result cannot qualify a new work episode. Stop closes both pools, joins their running workers and clears
 active tickets. Cancellation preserves previous completed outcomes and success
 timestamps instead of turning removed shutdown tickets into expiry samples.
 

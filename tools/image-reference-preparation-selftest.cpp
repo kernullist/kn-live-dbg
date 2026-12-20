@@ -36,9 +36,28 @@ namespace
 #if defined(KN_PREPARATION_TEST)
 namespace
 {
+    std::atomic<bool> ObserveContentChecks{false};
+    std::atomic<unsigned> IdleWorkers{0}, BusyChecks{0}, LeaseChecks{0}, InvalidChecks{0};
     std::atomic<bool> HoldWorkers{false};
     thread_local bool HoldSubmit = false;
     std::atomic<bool> Parked{false}, Proceed{false}, TimedOut{false};
+}
+
+void PreparationContentCheckForTest(size_t worker, size_t running, size_t ready, uint64_t delay) noexcept
+{
+    if (!ObserveContentChecks) { return; }
+    if (worker >= Engine::WorkerCount || delay > Engine::ContentReadyLifetimeMs) { ++InvalidChecks; }
+    else if (running)
+    {
+        if (delay > 100) { ++InvalidChecks; }
+        ++BusyChecks;
+    }
+    else if (ready) { ++LeaseChecks; }
+    else
+    {
+        if (delay != Engine::ContentReadyLifetimeMs) { ++InvalidChecks; }
+        IdleWorkers.fetch_or(1u << worker);
+    }
 }
 
 void PreparationBeforeWaitForTest() noexcept
@@ -170,6 +189,46 @@ int wmain(int argc, wchar_t** argv)
                 "failed-boundary-suppresses-notice-without-suppressing-stop");
         }
 #if defined(KN_PREPARATION_TEST)
+        {
+            // Observe the actual registration under the queue lock. Keep
+            // ticket 1 running until the other worker has parked again.
+            std::atomic<bool> entered{false}, release{false};
+            Engine engine(Engine::Kind::Content, [&](const auto& request, const auto& stop, auto&, auto&)
+            {
+                if (request.Base == 1)
+                {
+                    entered = true;
+                    if (!Wait([&] { return release.load() || stop.load(); })) { TimedOut = true; }
+                }
+                return Engine::Outcome::Unavailable;
+            });
+            ObserveContentChecks = true;
+            engine.Start();
+            const auto parked = [&]
+            {
+                return Wait([&] { return Text(engine.Json(), L"worker_waiters") == L"2"; });
+            };
+            check(parked() && IdleWorkers == 3 && InvalidChecks.exchange(0) == 0, "empty content pool uses full lease interval");
+            const auto first = engine.Submit(Work(500, 1));
+            check(first.Id == 1 && Wait([&] { return entered.load(); }), "submission wakes parked content worker");
+            const auto second = engine.Submit(Work(500, 2));
+            check(second.Id == 2 && Wait([&]
+            {
+                return BusyChecks && engine.IsReady(second.Id) && Text(engine.Json(), L"worker_waiters") == L"1";
+            }) && !InvalidChecks, "busy peer keeps bounded expiry recheck");
+            check(engine.Take(second.Id) != nullptr, "second ticket finishes first");
+            release = true;
+            check(parked() && LeaseChecks && engine.Take(first.Id) && !InvalidChecks && !TimedOut,
+                "ready content lease retains expiry and pickup");
+            engine.Reset();
+            IdleWorkers = 0;
+            engine.Start();
+            check(parked() && IdleWorkers == 3 && !InvalidChecks, "reset registers both idle workers");
+            engine.RequestStop();
+            engine.Join();
+            ObserveContentChecks = false;
+            check(Text(engine.Json(), L"worker_waiters") == L"0", "stop interrupts full content wait");
+        }
         for (auto kind : {Engine::Kind::Metadata, Engine::Kind::Content})
         {
             Engine engine(kind, [](const auto&, const auto&, auto&, auto&) { return Engine::Outcome::Unavailable; });

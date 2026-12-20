@@ -14653,6 +14653,146 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Content worker expiry on 2026-12-20
+
+The [content worker](ARCHITECTURE.md#content-worker-expiry-checks)
+now uses the remaining ready lifetime to schedule an expiry check.
+An empty pool can wait up to 5,000 ms between checks. A running
+peer caps this interval at 100 ms. Notifications, the lease lifetime
+and the consumer's 50 or 200 ms window are unchanged.
+
+### What delayed earlier image reads
+
+We checked [192 development recordings](#consumer-deadlines-and-admissions-on-2026-12-20)
+from the same host. Each contributed one bootstrap transfer and
+three scheduled image waves. The table covers the 576 scheduled
+waves. All durations are in microseconds. The 95th percentile
+uses nearest rank.
+
+| Interval | Median | P95 | Maximum | Over 100,000 µs |
+| --- | ---: | ---: | ---: | ---: |
+| Page to metadata enqueue | 219,642.5 | 788,977 | 2,284,206 | 436 |
+| Content queue | 829 | 160,898 | 874,998 | 51 |
+| Content worker | 246 | 16,910 | 492,295 | 16 |
+| Content publication | 1 | 1 | 480 | 0 |
+| Content ready to pickup | 109,769 | 231,487 | 1,325,856 | 321 |
+| Entire page to read | 390,250.5 | 1,150,379 | 2,590,078 | 572 |
+
+Only three waves exceeded the 2,000,000 µs page-to-read
+limit. In the second and third scheduled waves of flush-window
+run 29, the limit had passed before metadata entered its queue.
+The third scheduled wave in the preceding phase study's run 3
+crossed the limit during content preparation. The worker timer
+does not govern the time before submission or the consumer's
+pickup after publication.
+
+### Worker checks and file lifetime
+
+An instrumented copy of the parent used the original 100 ms
+timeout. We added the same registration observer to both builds.
+The parent failed exactly the two new empty-pool checks at startup
+and after reset. The candidate passed all 219 checks. The combined
+preparation oracle passed 298 checks and a separate reader verified
+11 dispatch snapshots. Tests covered out-of-order completion, a
+running peer, a stop with parked workers, expiry with queued work
+and closure of a real unclaimed file lease without a consumer.
+
+In a separate check, both workers registered before the observation
+period. The table counts additional wait registrations across
+both workers during approximately four seconds without work, then
+while a single unclaimed result waited for expiry. The second
+interval starts after the result is ready and both workers have
+registered. Its end is the first observed empty wait after expiry.
+The observer checked that the queue had actually discarded the
+result. The values count entries into the timed wait path. They
+cannot measure CPU time or include every internal condition check.
+
+| Build in test order | Idle interval (µs) | Idle registrations | Until expiry observed (µs) | Registrations with ready result |
+| --- | ---: | ---: | ---: | ---: |
+| Parent | 4,011,669 | 64 | 5,070,650 | 81 |
+| Candidate | 4,025,083 | 0 | 5,022,766 | 1 |
+| Candidate | 4,005,929 | 0 | 5,008,358 | 1 |
+| Parent | 4,009,262 | 68 | 5,070,607 | 85 |
+
+A separate two-result check used the same candidate worker
+object. After observing the first result and both workers waiting,
+we waited for at least 750 ms on the lease clock before the second
+submission. A control built to use only the last ready result
+selected 5,000 ms when at most 4,250 ms remained for the first.
+The candidate selected 4,234 ms with a measured separation of
+766 ms. The first result expired and the second was still available
+to take.
+
+### Comparison under mixed load
+
+On one Windows host and boot, two x64 Release builds ran the
+[owned phase fixture](BENCHMARK_CORPUS.md#check-content-worker-expiry-and-delivery)
+without a driver. A was the previous build and B the candidate.
+The first series was ABBA four times. After seeing slow pages
+on the first series we repeated the comparison with BAAB four
+times using the same binaries. The second series was a follow-up.
+Both series are development data.
+
+Each series contributed eight adjacent pairs. We checked every
+recording against its digest and independently recomputed the
+six maxima and violations. Across the mixed trials we verified
+32,768 reopened pages against their original bytes, 66,240
+removals, 128 image transfers and evidence publication. Both
+older notification and worker fixtures still passed the wake
+reader. The scheduling oracle passed 30 checks and the command
+suite passed 3,111.
+
+The counts below are runs exceeding the given limit. A run
+can exceed several limits. Each column contains eight attempts.
+
+| Limit | First A | First B | Follow-up A | Follow-up B |
+| --- | ---: | ---: | ---: | ---: |
+| Poll gap over 1,000,000 µs | 0 | 0 | 0 | 1 |
+| Page to first image read over 2,000,000 µs | 1 | 0 | 0 | 0 |
+| Single writer wait over 250,000 µs | 1 | 0 | 3 | 0 |
+| Cumulative writer wait over 250,000 µs | 3 | 1 | 4 | 3 |
+| Shutdown removals over 256 | 0 | 0 | 2 | 0 |
+| Page read to close over 2,000,000 µs | 2 | 4 | 1 | 2 |
+| Any limit | 4 | 5 | 6 | 5 |
+
+Each row below compares 16 pairs. The first four rows sum
+three scheduled transfers per run. The last three take the
+longest interval in each run. Medians are for each build
+separately. Paired directions compare adjacent runs and can
+differ from the direction of the two medians.
+
+| Interval (µs) | A median | B median | B shorter | B longer |
+| --- | ---: | ---: | ---: | ---: |
+| Content queue | 61,770.5 | 687 | 14 | 2 |
+| Content worker | 2,160 | 1,019.5 | 10 | 6 |
+| Content enqueue to publication | 71,250 | 2,070 | 13 | 3 |
+| Content ready to pickup | 511,386.5 | 568,954 | 7 | 9 |
+| Page to first image read | 1,349,690 | 901,330 | 14 | 2 |
+| Mixed page read to close | 1,498,918.5 | 1,375,819.5 | 3 | 13 |
+| Pages-only read to close | 838,145.5 | 995,834.5 | 4 | 12 |
+
+Page closure was slower in most pairs for B, including in
+the pages-only trial with no image preparation. In attempts
+10 and 11 of the first series, both B, the 1,024 flush calls
+in that control took 21,078,318 and 19,083,297 µs in total.
+In the mixed trial, we intersected the slowest page's read
+to close interval with all serialized flush calls. The
+following figures are in microseconds.
+
+| Attempt | Read to close | During any flush | During this page's flush | Outside flush calls |
+| --- | ---: | ---: | ---: | ---: |
+| 10 | 10,279,061 | 9,907,862 | 2,229 | 371,199 |
+| 11 | 10,914,303 | 9,123,498 | 20,637 | 1,790,805 |
+
+We kept both attempts. Overlap with earlier flushes cannot
+establish why the calls took that long. The change reduces
+repeated idle checks and preserves delivery in these tests.
+It does not establish a latency improvement. Both builds
+exceeded at least one limit in 10 of 16 runs. Page closure
+and consumer delays still need investigation before a fresh
+[registered comparison](#registered-pressure-comparison-on-2026-12-20).
+No limit changed.
+
 ## Consumer deadlines and admissions on 2026-12-20
 
 **Two of eight runs exceeded a limit.** In run 4 the writer
