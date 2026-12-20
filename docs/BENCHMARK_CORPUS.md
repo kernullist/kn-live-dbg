@@ -1917,6 +1917,60 @@ at one. Its `preceding_flush_us` sums earlier flush intervals within
 that page's enqueue-to-dispatch interval. This includes elapsed time
 when the writer may have been descheduled.
 
+### Compare initial fills
+
+Use the [page pacing protocol](#compare-page-pacing) with these four
+commands per block. Fix the number of blocks before starting, keep
+all attempts on one host and boot and use one x64 Release build.
+Save stdout to a private file per run and retain its lowercase SHA-256
+in the run log. Stop on a failed attempt. Both modes enforce the
+[adaptive limit](ARCHITECTURE.md#starting-the-writer-with-fewer-pages).
+
+| Order | Command | File | SHA-256 |
+| --- | --- | --- | --- |
+| 1 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-start-192` | `$large1` | `$pin1` |
+| 2 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-start-128` | `$small2` | `$pin2` |
+| 3 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-start-128` | `$small3` | `$pin3` |
+| 4 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-start-192` | `$large4` | `$pin4` |
+
+```powershell
+$raw = python -I -B tools/analyze-page-pacing.py `
+    --input $large1 $pin1 --input $small2 $pin2 --input $small3 $pin3 --input $large4 $pin4
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Pacing replay failed' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.page_pacing.v3' -or $report.pacing_pairs.Count -ne 2) {
+    throw 'Expected one four-run comparison'
+}
+foreach ($run in $report.pacing_recordings) {
+    $run | Format-List mode, exceeded, pressure_maxima
+    $run.page_pacing | Format-List startup_fill_pages, first_128_max_us, next_64_max_us, after_192_max_us
+    $run.page_pacing | Format-List first_128_late, next_64_late, after_192_late, late_initial_pages, late_permitted_pages
+}
+foreach ($pair in $report.pacing_pairs) {
+    $pair | Format-List start_192_recording, start_128_recording, pacing_delta
+    $pair.request_close_delta_us | Format-List long, short
+}
+```
+
+Supply one input for inspection or all blocks in chronological order
+for comparison. Keep the report private. Each pair subtracts the
+192-page run from the 128-page run. The [flush comparison](#compare-flush-feedback)
+explains producer waits and the short and long request bounds.
+
+Use the three fixed ranges to compare the same page positions.
+Pages 1–128 belong to both initial fills. Pages 129–192 need permits
+only in the smaller queue. Pages 193–1,024 need them in both.
+`first_128_elapsed_us` spans the first read through the close of
+page 128. Each maximum measures a single page from its own read to
+close. The late counts use a strict two-second threshold. The
+count `late_initial_pages` covers a different number of pages in each run.
+
+The [development results](VALIDATION.md#initial-fill-on-2026-12-20)
+use a separate recording format. The updated workload readers
+change the file hashes in new paired plans. Keep the original
+controller and reader files with existing plans and use those files
+to replay them. Do not replace their pinned hashes.
+
 ### Compare consumer priority
 
 On current main, choose a fixed number of four-run blocks (one to

@@ -138,6 +138,44 @@ namespace
             (!admitted || (item.FilesAfter == target && item.After == 194));
     }
 
+    bool FirstPermit(bool reduced, bool cancel)
+    {
+        const auto gate = std::make_unique<Gate>(reduced ? Gate::Fill::Reduced : Gate::Fill::Standard);
+        const size_t initial = reduced ? 128 : 192;
+        const size_t need = reduced ? 66 : 194;
+        const size_t closes = reduced ? 17 : 81;
+        if (gate->InitialPages() != initial || gate->PermitCount() != 1024 - initial) { return false; }
+        for (size_t i = 0; i < initial; ++i)
+        {
+            if (!gate->Admit(i)) { return false; }
+        }
+        for (size_t i = 1; i < closes; ++i) { gate->PageClosed(true, i, i + 1); }
+        if (!gate->Publish(need - 1)) { return false; }
+        std::atomic<bool> done{false};
+        bool granted = false;
+        std::thread reader([&] { granted = gate->Admit(initial); done.store(true); });
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!done.load() && !gate->BlockedForTest() && std::chrono::steady_clock::now() < until)
+        { std::this_thread::yield(); }
+        bool ok = gate->BlockedForTest() && gate->Publish(need) && gate->BlockedForTest() && !done.load();
+        if (cancel) { gate->Close(); }
+        else { gate->PageClosed(true, closes, closes + 1); }
+        while (!done.load() && std::chrono::steady_clock::now() < until) { std::this_thread::yield(); }
+        if (!done.load()) { ok = false; gate->Close(); }
+        reader.join();
+        const auto& first = gate->Admissions[0];
+        if (!ok || granted == cancel || first.Before != need - 1 || first.FilesBefore != closes - 1) { return false; }
+        if (cancel) { return gate->Admitted == initial && !gate->Admit(initial); }
+        if (first.After != need || first.FilesAfter != closes) { return false; }
+        for (size_t n = initial + 2; n <= 1024; ++n)
+        {
+            gate->PageClosed(true, n, n + 1);
+            if (!gate->Publish(2 * (n - 96)) || !gate->Admit(n - 1)) { return false; }
+        }
+        const auto& last = gate->Admissions[gate->PermitCount() - 1];
+        return last.After == 1856 && last.FilesAfter == 912 && gate->Admitted == 1024 && !gate->Admit(1024);
+    }
+
     bool Complete(bool paced)
     {
         const auto gate = std::make_unique<Gate>(paced);
@@ -161,10 +199,12 @@ int main()
     if (!Complete(false) || !Complete(true) || !Limits() || !WriterScope()) { return 1; }
     for (size_t i = 0; i < 32; ++i)
     {
+        if (!FirstPermit(true, false) || !FirstPermit(true, true) ||
+            !FirstPermit(false, false) || !FirstPermit(false, true)) { return 4; }
         if (!Overlap(false) || !Overlap(true)) { return 2; }
         if (!WriterOverlap(Finish::Release) || !WriterOverlap(Finish::Cancel) ||
             !WriterOverlap(Finish::Fail) || !WriterOverlap(Finish::Tighten)) { return 3; }
     }
-    std::puts("window, isolation and 32 rounds of release, cancellation, failure and tightening passed");
+    std::puts("both initial fills, window, isolation and 32 rounds of release, cancellation, failure and tightening passed");
     return 0;
 }

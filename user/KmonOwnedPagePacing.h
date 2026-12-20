@@ -11,7 +11,7 @@
 class KmonOwnedPagePacing
 {
 public:
-    static constexpr size_t Initial = 192, Lead = 96, Pages = 1024;
+    static constexpr size_t Initial = 192, ReducedInitial = 128, Lead = 96, Pages = 1024;
     static constexpr size_t Events = 2 * Pages + 22;
     struct Release { uint64_t Pops = 0, At = 0; };
     struct Admission
@@ -22,10 +22,18 @@ public:
     enum class Feedback { None, Observe, Apply };
     static constexpr size_t Window = 32;
     static constexpr uint64_t FlushBudgetUs = 1'000'000, MinAhead = 16, MaxAhead = 112;
+    static_assert(Lead < ReducedInitial && MaxAhead < ReducedInitial && ReducedInitial < Initial);
+    enum class Fill { Standard, Reduced };
     struct Update { uint64_t Posted = 0, Limit = 0; };
 
     explicit KmonOwnedPagePacing(bool paced) : Paced(paced) {}
     explicit KmonOwnedPagePacing(Feedback policy) : Paced(true), Policy(policy) {}
+
+    explicit KmonOwnedPagePacing(Fill fill)
+        : Paced(true), Policy(Feedback::Apply), FirstBatch(fill == Fill::Reduced ? ReducedInitial : Initial) {}
+
+    size_t InitialPages() const noexcept { return FirstBatch; }
+    size_t PermitCount() const noexcept { return Pages - FirstBatch; }
 
     // The caller joins the writer before inspecting or destroying the gate.
     // Only this fixture's writer publishes feedback, never a parallel session.
@@ -95,9 +103,9 @@ public:
     {
         std::unique_lock<std::mutex> lock(Mutex);
         if (Closed || completed != Admitted || completed >= Pages) { return false; }
-        if (completed >= Initial)
+        if (completed >= FirstBatch)
         {
-            auto& item = Admissions[Admitted - Initial];
+            auto& item = Admissions[Admitted - FirstBatch];
             item.Start = ObservationPublicationNowUs();
             item.Before = Removed;
             const uint64_t required = 2 * (completed + 1 - Lead);
@@ -141,7 +149,7 @@ public:
 
     // The fixture reads these after joining the capture thread.
     std::array<Release, Events> Releases{};
-    std::array<Admission, Pages - Initial> Admissions{};
+    std::array<Admission, Pages - ReducedInitial> Admissions{};
     size_t ReleaseCount = 0, Admitted = 0;
     std::array<Update, Pages> Updates{};
     size_t Files = 0;
@@ -151,6 +159,7 @@ private:
     static inline thread_local KmonOwnedPagePacing* ActiveWriter = nullptr;
     const bool Paced;
     const Feedback Policy = Feedback::None;
+    const size_t FirstBatch = Initial;
     std::array<uint64_t, Window> Durations{};
     uint64_t Sum = 0, LastEnd = 0;
     std::mutex Mutex;

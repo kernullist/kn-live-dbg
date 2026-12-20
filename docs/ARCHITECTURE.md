@@ -8752,6 +8752,40 @@ updates. A check that succeeds immediately cannot change either
 count under the mutex. The [development results](VALIDATION.md#flush-feedback-on-2026-12-20)
 separate late pages in the initial fill from those subject to permits.
 
+#### Starting the writer with fewer pages
+
+The [initial fill comparison](BENCHMARK_CORPUS.md#compare-initial-fills)
+starts the writer after the reader has filled the mixed page queue
+and reported a wait for space. One mode uses 192 slots, the other
+128. This changes the physical threshold and the first page that
+requires permission. Both readers apply the same drain and flush
+conditions thereafter. The separate pages-only control keeps 384 slots.
+
+| Mixed queue | First page needing permission | Required removals | Minimum published closes at the 112-page limit | Permit records |
+| ---: | ---: | ---: | ---: | ---: |
+| 192 | 193 | 194 | 81 | 832 |
+| 128 | 129 | 66 | 17 | 896 |
+
+The smaller batch can complete the full first wave of 128 writes.
+The first ordinary poll observing at least that many completions
+admits the short request while the long request still has unread
+pages. Both runs retain the same 200 ms window, 128-event fill
+trigger and last-read requirement of 1,856 removals.
+
+After the first permit, the most recently granted page can be at
+most 112 pages ahead of the published close count at grant time.
+That leaves space under either physical threshold. This argument
+uses one producer, successful sequential writes and the owned
+fixture's fixed event population. It does not justify a queue size
+for production.
+
+Replay checks the observed peak, progress on both sides of the
+short submission, the writer start between the last initial enqueue
+and the next read, and one permit per remaining page. The workload
+reader accepts the new depths for this comparison only through an
+explicit argument from the pacing reader. Ordinary campaign modes
+retain their original limits.
+
 #### Consumer priority during the owned rotation
 
 The private `normal` and `above` variants of the short writing

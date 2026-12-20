@@ -12,7 +12,7 @@ import unittest
 TOOL = Path(__file__).resolve().with_name("analyze-page-pacing.py")
 M = runpy.run_path(str(TOOL))
 C = M["C"]
-SAVED = FEEDBACK = None
+SAVED = FEEDBACK = START = None
 
 
 class PacingTests(unittest.TestCase):
@@ -151,6 +151,102 @@ class FlushFeedbackTests(unittest.TestCase):
         self.assertEqual((costs["late_initial_pages"], costs["late_permitted_pages"]), (2, 0))
 
 
+class InitialFillTests(unittest.TestCase):
+    def test_equal_page_ranges_across_fills(self):
+        pages = [dict(read_start_us=str(i), close_end_us=str(i + 10), queued_us="1", dispatched_us="2",
+                      flush_start_us="1", flush_end_us="1") for i in range(1024)]
+        times = [2_000_000] * 1024
+        times[127], times[128], times[191], times[192] = 2_000_001, 2_000_003, 2_000_002, 2_000_004
+        for fill in (192, 128):
+            row = M["start_costs"](pages, times, fill)
+            self.assertEqual(row["startup_fill_pages"], fill)
+            self.assertEqual(row["first_128_elapsed_us"], 137)
+            self.assertEqual([row[k] for k in M["START_TIMES"][:3]], [2_000_001, 2_000_003, 2_000_004])
+            self.assertEqual([row[k] for k in M["START_LATE"]], [1, 2, 1])
+            cost = M["close_costs"](pages, times, fill)
+            self.assertEqual((cost["late_initial_pages"], cost["late_permitted_pages"]),
+                             (3, 1) if fill == 192 else (1, 3))
+
+    def test_first_reduced_permit_needs_both_credits(self):
+        pages = [dict(queued_us="9", read_start_us="10") for _ in range(1024)]
+        records = [dict(start_us="10", finish_us="10", pops_before="1856", pops_after="1856",
+                        closed_before=str(n - 112), closed_after=str(n - 112)) for n in range(129, 1025)]
+        records[0].update(pops_before="65", pops_after="66", closed_before="16")
+        args = (pages, records, [10] * 3, [0, 65, 66, 1856], True, ([10] * 1024, [112] * 1025, True))
+        row = M["permits"](*args, initial=128)
+        self.assertEqual((row["permit_checks"], row["paced_waits"], row["both_limits_at_entry"]), (896, 1, 1))
+        for key, value in (("pops_after", "65"), ("closed_after", "16")):
+            old = records[0][key]
+            records[0][key] = value
+            with self.subTest(key=key), self.assertRaises((ValueError, AssertionError)):
+                M["permits"](*args, initial=128)
+            records[0][key] = old
+        with self.assertRaises((ValueError, AssertionError)):
+            M["permits"](*args)
+
+
+class NativeStartTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not START:
+            raise unittest.SkipTest("supply four --start recordings for the initial fill comparison")
+        if len(START) != 4:
+            raise ValueError("expected four start recordings")
+        path, digest = START[1]
+        raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
+        if C["sha"](raw) != C["pin"](digest):
+            raise ValueError("wrong reduced fill digest")
+        cls.data = json.loads(raw.decode("utf-8-sig"))
+
+    def test_start_cli(self):
+        args = [sys.executable, "-I", "-B", str(TOOL)]
+        for item in START:
+            args.extend(["--input", *item])
+        result = json.loads(subprocess.run(args, capture_output=True, timeout=180, check=True).stdout)
+        self.assertEqual(result["schema"], "kn.page_pacing.v3")
+        rows = [r["page_pacing"] for r in result["pacing_recordings"]]
+        self.assertEqual([r["startup_fill_pages"] for r in rows], [192, 128, 128, 192])
+        self.assertEqual([r["permit_checks"] for r in rows], [832, 896, 896, 832])
+        self.assertEqual([r["over_limit_at_grant"] for r in rows], [0] * 4)
+        for pair, (a, b) in zip(result["pacing_pairs"], [(1, 2), (4, 3)], strict=True):
+            self.assertEqual((pair["start_192_recording"], pair["start_128_recording"]), (a, b))
+            for key in (*M["START_TIMES"], *M["START_LATE"]):
+                self.assertEqual(pair["pacing_delta"][key], rows[b - 1][key] - rows[a - 1][key])
+
+    def test_reject_wrong_fill_or_family(self):
+        for case in ("peak", "marker", "control", "missing", "excess", "downgrade", "mode", "policy", "hidden"):
+            top = deepcopy(self.data)
+            t = top["runs"][1]
+            q = t["page_pacing"]
+            if case == "peak":
+                t["status"]["persistence_queue_peak"] = "192"
+            elif case == "marker":
+                t["capture_queue_limit"] = "192"
+            elif case == "control":
+                top["runs"][0]["capture_queue_limit"] = "128"
+            elif case == "missing":
+                del q["read_permits"][:64]
+            elif case == "excess":
+                q["read_permits"].append(q["read_permits"][-1])
+            elif case == "downgrade":
+                top.update(schema="kn.page_pacing_test.v2", mode=M["ADAPTIVE"])
+            elif case == "mode":
+                top["mode"] = M["START_192"]
+            elif case == "policy":
+                q["flush_policy"] = "fixed"
+            else:
+                t["jobs"][0]["startup_fill_pages"] = "128"
+            with self.subTest(case=case), self.assertRaises((ValueError, AssertionError)):
+                M["analyze"](C["encoded"](top), set())
+
+    def test_reduced_depth_stays_out_of_ordinary_campaigns(self):
+        ordinary = dict(deepcopy(self.data), schema="kn.idle_load_test.v11")
+        ordinary["runs"][1].pop("page_pacing")
+        for mode in (M["START_128"], "pressure-short-writing-192", "pressure-short-writing"):
+            with self.subTest(mode=mode), self.assertRaises((ValueError, AssertionError)):
+                M["A"]["analyze"](dict(ordinary, mode=mode))
+
+
 class NativeFeedbackTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -277,6 +373,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--input", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--feedback", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
+    parser.add_argument("--start", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     options = parser.parse_args()
-    SAVED, FEEDBACK = options.input, options.feedback
+    SAVED, FEEDBACK, START = options.input, options.feedback, options.start
     unittest.main(argv=[sys.argv[0]], verbosity=2)

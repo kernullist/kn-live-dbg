@@ -1455,7 +1455,7 @@ def writing_progress(sample, pages, max_waits, page_limit=384):
     row = {k: u(v) for k, v in sample.items()}
     a, b = row["begin_us"], row["end_us"]
     reads, queued, done = row["read_pages"], row["queued_pages"], row["completed_pages"]
-    if not (page_limit in (192, 384) and a <= b and page_limit <= reads < 960 and 128 <= done <= 1024 and
+    if not (page_limit in (128, 192, 384) and a <= b and page_limit <= reads < 960 and 128 <= done <= 1024 and
             1 <= row["throttle_waits"] <= max_waits):
         raise ValueError("arrival requires an unfinished long request and observed page completions")
     # ReadBytes advances after Push and before the next read. Attempts
@@ -1554,7 +1554,7 @@ def capture_request_fairness(trial, count, short_after=None, *, page_limit=384):
     if not 0 < start <= stop <= u(worker["begin_us"]):
         raise ValueError("submit the initial request before starting the reader")
     if ((count == 2) != (short_after is not None) or
-            (page_limit != 384 and (page_limit != 192 or short_after != "writing"))):
+            (page_limit != 384 and (page_limit not in (128, 192) or short_after != "writing"))):
         raise ValueError("wrong arrival mode")
     sizes = GAP["LOAD"]["request_sizes"](count)
     if count in (2, 4):
@@ -2284,7 +2284,7 @@ def page_depth_costs(trial, pages, depth):
     """Compare producer and queue times including the initial fill before writer startup."""
     status = trial["status"]
     origin, = (u(a["begin_us"]) for a in trial["consumer_activities"] if a["task"] == "writer_start")
-    if (depth not in (192, 384) or len(pages) != 1024 or u(status["persistence_queue_peak"]) != depth or
+    if (depth not in (128, 192, 384) or len(pages) != 1024 or u(status["persistence_queue_peak"]) != depth or
             not u(pages[depth - 1]["queued_us"]) <= origin <= u(pages[depth]["read_start_us"])):
         raise ValueError("wrong initial capture population")
     waits = u(status["capture_backpressure_waits"])
@@ -2607,18 +2607,22 @@ def worker_delivery(oracle, trial):
     return result
 
 
-def analyze(data, *, require_dispatch=False):
+def analyze(data, *, require_dispatch=False, start_fill=None):
     oracle = SCHED["Oracle"]()
     held = data["mode"] == "pressure-held-state"
     sampled_early = held or data["mode"] == "pressure-early-state"
     require_dispatch = sampled_early or require_dispatch
-    shallow = data["mode"] in ("pressure-pages-192", "pressure-short-writing-192")
+    if start_fill is not None and not (type(start_fill) is int and start_fill in (128, 192) and
+                                       data["mode"] == f"pressure-short-writing-start-{start_fill}" and
+                                       data["schema"] == "kn.idle_load_test.v11"):
+        raise ValueError("wrong initial fill comparison")
+    shallow = start_fill is not None or data["mode"] in ("pressure-pages-192", "pressure-short-writing-192")
     runtime = data["mode"] == "pressure-short-writing-runtime"
     worker_counters = data["mode"] == "pressure-short-writing-workers"
     delivery = worker_counters or data["mode"] == "pressure-short-writing-notify"
     short_window = data["mode"] == "pressure-short-writing-100ms"
-    page_limit = 192 if shallow else 384
-    short_after = SHORT_AFTER.get(data["mode"])
+    page_limit = start_fill if start_fill is not None else (192 if shallow else 384)
+    short_after = "writing" if start_fill is not None else SHORT_AFTER.get(data["mode"])
     requests = 2 if short_after is not None else 4 if data["mode"] == "pressure-requests-4" else 1
     early = sampled_early or shallow or requests > 1 or data["mode"] == "pressure-early"
     midpoint = data["mode"] == "pressure-midpoint"
@@ -2807,7 +2811,7 @@ def analyze(data, *, require_dispatch=False):
         extra["idle_window_ms"] = u(trial["idle_window_ms"])
     if shallow:
         pages = [j for j in trial["jobs"] if j["schema"] == "kn.page_io.v1"]
-        extra.update(page_depth_costs(trial, pages, 192))
+        extra.update(page_depth_costs(trial, pages, page_limit))
     if midpoint:
         extra["fill_not_before_ms"] = 100
     if held:

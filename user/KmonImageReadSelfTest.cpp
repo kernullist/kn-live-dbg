@@ -4077,7 +4077,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!ok) { throw std::runtime_error(stage); } };
     const bool held = imageMode == L"pressure-held-state";
     const bool sampledEarly = held || imageMode == L"pressure-early-state";
-    const bool adaptive = imageMode == L"pressure-short-writing-flush-adaptive";
+    const bool reduced = imageMode == L"pressure-short-writing-start-128";
+    const bool compareFill = reduced || imageMode == L"pressure-short-writing-start-192";
+    const bool adaptive = compareFill || imageMode == L"pressure-short-writing-flush-adaptive";
     const bool feedback = adaptive || imageMode == L"pressure-short-writing-flush-fixed";
     const bool paced = feedback || imageMode == L"pressure-short-writing-paced";
     const bool measurePacing = paced || imageMode == L"pressure-short-writing-unpaced";
@@ -4118,7 +4120,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             const bool live = !full && !stopping;
             // Keep the pages-only control at the live worker's normal depth.
             using Throttle = KernelMonitor::CaptureThrottle;
-            const auto throttle = mixed && shallow ? Throttle::HalfForLoadTest : Throttle::Normal;
+            const auto throttle = mixed && reduced ? Throttle::ThirdForLoadTest :
+                mixed && shallow ? Throttle::HalfForLoadTest : Throttle::Normal;
             const size_t pageLimit = static_cast<size_t>(throttle);
             const uint32_t idleWindowMs = mixed && shortWindow ? 100u : 200u;
             const size_t count = live ? 1024 : full ? 512 : 1;
@@ -4215,12 +4218,18 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             LastRecordDispatch dispatchProbe(dispatch);
             auto writerTrace = mixed && runtime ? std::make_unique<KmonWriterRuntime>() : nullptr;
             std::unique_ptr<KmonOwnedPagePacing> pacing;
-            if (mixed && feedback)
+            if (mixed && compareFill)
+            {
+                using Fill = KmonOwnedPagePacing::Fill;
+                pacing = std::make_unique<KmonOwnedPagePacing>(reduced ? Fill::Reduced : Fill::Standard);
+            }
+            else if (mixed && feedback)
             {
                 using Policy = KmonOwnedPagePacing::Feedback;
                 pacing = std::make_unique<KmonOwnedPagePacing>(adaptive ? Policy::Apply : Policy::Observe);
             }
             else if (mixed && measurePacing) { pacing = std::make_unique<KmonOwnedPagePacing>(paced); }
+            if (pacing) { require(pageLimit == pacing->InitialPages(), "pacing-fill-mismatch"); }
             std::optional<KmonOwnedPriority<>> priorityLevel;
             std::optional<ConsumerCycleProbe> cycleProbe;
             if (mixed && cycles) { cycleProbe.emplace().Start(sampleDispatch ? &dispatch : nullptr, states); }
@@ -4831,7 +4840,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     if (shallow) { studyJson += L",\"capture_queue_limit\":" + number(pageLimit); }
                     if (pacing)
                     {
-                        require(pacing->Admitted == count && pageLimit == pacing->Initial &&
+                        require(pacing->Admitted == count && count == pacing->Pages &&
                             afterDrain.Pops == pacing->Events, "complete-page-pacing");
                         std::wstring releases, admissions;
                         for (size_t i = 0; i < pacing->ReleaseCount; ++i)
@@ -4839,8 +4848,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                             const auto& grant = pacing->Releases[i];
                             append(releases, L"{\"pops\":" + number(grant.Pops) + L",\"at_us\":" + number(grant.At) + L"}");
                         }
-                        for (const auto& item : pacing->Admissions)
+                        for (size_t i = 0; i < pacing->PermitCount(); ++i)
                         {
+                            const auto& item = pacing->Admissions[i];
                             auto permit = L"{\"start_us\":" + number(item.Start) + L",\"pops_before\":" + number(item.Before) +
                                 L",\"finish_us\":" + number(item.Finish) + L",\"pops_after\":" + number(item.After);
                             if (feedback)
@@ -5152,6 +5162,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
+        compareFill ? L"\"schema\":\"kn.page_pacing_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :
         feedback ? L"\"schema\":\"kn.page_pacing_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
         measurePacing ? L"\"schema\":\"kn.page_pacing_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         priority ? L"\"schema\":\"kn.pressure_wakes_test.v4\",\"mode\":" + mcpjson::Quote(imageMode) :

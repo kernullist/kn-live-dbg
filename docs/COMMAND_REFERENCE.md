@@ -2572,6 +2572,13 @@ Only the adaptive mode applies the extra limit. Keep stdout
 (`kn.page_pacing_test.v2`) and the `tools/analyze-page-pacing.py`
 report (`kn.page_pacing.v2`) private. Use one version per comparison.
 
+On current main, `--self-test idle-load pressure-short-writing-start-192`
+and `--self-test idle-load pressure-short-writing-start-128` vary
+the first batch of pages in the driver-free [initial fill comparison](BENCHMARK_CORPUS.md#compare-initial-fills).
+Both apply adaptive pacing. Keep the `kn.page_pacing_test.v3`
+recordings and `kn.page_pacing.v3` report private. Replay with
+`tools/analyze-page-pacing.py` using one mode family per comparison.
+
 On current main, `--self-test idle-load pressure-short-writing-normal`
 and `--self-test idle-load pressure-short-writing-above` vary the
 priority of the owned consumer during the mixed rotation. Each writes

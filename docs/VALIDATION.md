@@ -14653,6 +14653,105 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Initial fill on 2026-12-20
+
+**Starting with 128 pages reduced the longest delay among pages
+129–192 in all 16 pairs.** The median reduction was 454,761.5 µs.
+Each mode still exceeded at least one limit in one of 16 runs.
+No page in either initial fill exceeded two seconds.
+
+One Windows development host ran [eight four-run blocks](BENCHMARK_CORPUS.md#compare-initial-fills)
+without a driver on one x64 Release build. The order in every block
+was 192, 128, 128, 192. All 32 attempts passed the workload checks
+and were retained. Both modes used the [same adaptive rules](ARCHITECTURE.md#starting-the-writer-with-fewer-pages)
+after the queue filled. Both submitted the 64-page request during
+writing after observing at least 128 completions, with part of the
+960-page request still unread.
+
+| Metric | Limit | 192 maximum | Runs over | 128 maximum | Runs over |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Poll gap (µs) | 1,000,000 | 1,141,014 | 1 | 485,682 | 0 |
+| Page to image read (µs) | 2,000,000 | 955,685 | 0 | 1,803,392 | 0 |
+| Single writer wait (µs) | 250,000 | 626,362 | 1 | n/a | 0 |
+| Shutdown pops | 256 | 209 | 0 | 161 | 0 |
+| Total writer wait (µs) | 250,000 | 626,362 | 1 | 0 | 0 |
+| Page read to close (µs) | 2,000,000 | 1,320,981 | 0 | 2,381,277 | 1 |
+
+Only four runs had a writer wait, all with the larger queue.
+The single-wait maximum is absent for the smaller queue.
+Total waits include zeros. The largest shutdown counts were 209
+and 161. In each mode the lowest removal count at the last permit
+was 1,861, above the 1,856 required by this fixed workload.
+
+### Compare the same page positions
+
+The table uses the median of paired differences, 128 minus 192.
+The arm medians use separate orderings. The first three rows take
+the longest individual read-to-close time in each range. Only
+pages 129–192 change from unpaced initial reads to reads requiring
+permission. Combined producer waits include both permission and
+physical queue waits.
+
+| Metric | 192 median | 128 median | Median change | Lower | Tied | Higher |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First 128 pages, maximum (µs) | 470,662.5 | 527,132 | 43,808.5 | 8 | 0 | 8 |
+| Pages 129–192, maximum (µs) | 539,073.5 | 67,130 | −454,761.5 | 16 | 0 | 0 |
+| Pages 193–1,024, maximum (µs) | 306,513 | 299,494.5 | 9,936 | 7 | 0 | 9 |
+| First read to close of page 128 (µs) | 474,863 | 541,343.5 | 35,850.5 | 8 | 0 | 8 |
+| Page read to close P99 (µs) | 513,574.5 | 517,463.5 | 48,973.5 | 7 | 0 | 9 |
+| First read to last close (µs) | 2,309,192.5 | 2,126,426 | 47,222 | 7 | 0 | 9 |
+| Page queue waits (µs) | 373,909 | 380,706 | −11,552.5 | 8 | 0 | 8 |
+| Pacing waits (µs) | 1,733,262.5 | 1,669,914.5 | 122,768 | 6 | 0 | 10 |
+| Combined producer waits (µs) | 2,226,420.5 | 2,004,697.5 | 30,925 | 8 | 0 | 8 |
+| Total writer wait (µs) | 0 | 0 | 0 | 4 | 12 | 0 |
+| Shutdown pops | 116 | 33 | −74 | 12 | 0 | 4 |
+
+The short request finished sooner after admission in nine pairs.
+The long request split evenly. Each pair subtracts opposite bounds
+of the admission-to-last-close estimates. A difference spanning
+zero leaves the ordering unresolved.
+
+| Request | Median lower bound (µs) | Median upper bound (µs) | Shorter | Unresolved | Longer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 960 pages | 24,310.5 | 24,326.5 | 8 | 0 | 8 |
+| 64 pages | −21,916 | −21,883 | 9 | 0 | 7 |
+
+### The two runs over a limit
+
+**Run 2, 128 pages.** All 28 late pages belonged to the long request
+at positions 873–900 in writer order. Page 894 took 2,381,277 µs.
+At grant, the writer had published 788 closes. The preceding 32
+flushes took 235,043 µs in total, allowing up to 112 pages ahead.
+The reader was 106 ahead. During that page's 2,352,661 µs in the
+queue, 105 earlier flushes overlapped for a total of 2,304,762 µs.
+By close 795 the limit had fallen to 59. That change could only
+delay future reads.
+
+**Run 12, 192 pages.** The first ordinary poll gap was 1,141,014 µs.
+The consumer requested a 50,000 µs wait. It returned 1,090,181 µs
+past the recorded deadline. The writer waited 626,362 µs on page
+191, including 624,946 µs inside that poll gap. These elapsed
+intervals do not distinguish time off CPU from device or lock delays.
+
+An independent calculation checked 32,768 reopened page hashes,
+32,768 flush updates, 27,648 permits, 455 drain releases, 436
+permission waits, 319 idle windows, 64 requests and 2,569 shutdown
+entries. Both modes stayed within the published limit at every
+grant. The earlier page pacing and flush reports, 32 runs each,
+replayed byte for byte.
+
+The three changed workload readers alter the controller identity
+for new paired plans. The original tools reproduced the
+[registered result](#registered-pressure-comparison-on-2026-12-20)
+of 23 runs over a limit out of 64. The new readers rejected all
+four earlier plans. A separate four-run 384/192 compatibility
+check completed registration, acquisition, snapshot and evaluation
+with the new controller. It returned a limit exceedance.
+
+Keep the production settings unchanged. This comparison cannot
+establish a general latency improvement. Independent evaluation
+still requires new inputs and the original acceptance limits.
+
 ## Flush feedback on 2026-12-20
 
 **Each mode exceeded the two-second close limit in one of 16 runs.**

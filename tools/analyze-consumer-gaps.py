@@ -269,8 +269,8 @@ def wait_during_classification(oracle, trial, windows, prior):
 
 
 def analyze(data, *, image_mode=None, analysis_budgets=None, mixed_page_limit=384, mixed_requests=1, short_after=None):
-    if mixed_page_limit == 192 and mixed_requests == 2 and short_after != "writing":
-        raise ValueError("expected short submission during writing at half depth")
+    if mixed_page_limit in (128, 192) and mixed_requests == 2 and short_after != "writing":
+        raise ValueError("expected short submission during writing at reduced depth")
     if (mixed_requests == 2) != (short_after is not None) or (short_after is not None and
                                                              (short_after not in (0, 384, "writing") or image_mode != "idle")):
         raise ValueError("invalid short request timing")
