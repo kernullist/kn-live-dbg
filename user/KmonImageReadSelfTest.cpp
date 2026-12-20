@@ -4097,7 +4097,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool unlock = priority || counters || resume || imageMode == L"pressure-short-writing-unlock";
     const bool wakes = unlock || imageMode == L"pressure-short-writing-wakes";
     const bool workerDelivery = workers || wakes || imageMode == L"pressure-short-writing-notify";
-    const bool writing = workerDelivery || runtime || shortWindow || writingShallow || imageMode == L"pressure-short-writing";
+    const bool delays = imageMode == L"pressure-short-writing-delays";
+    const bool writing = delays || workerDelivery || runtime || shortWindow || writingShallow || imageMode == L"pressure-short-writing";
     const bool arrival = writing || late || imageMode == L"pressure-short-ready";
     const bool early = sampledEarly || shallow || multiple || arrival || imageMode == L"pressure-early";
     const bool midpoint = imageMode == L"pressure-midpoint";
@@ -4980,6 +4981,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         L"diagnostic_queue_peak", L"diagnostic_queue_dropped", L"source_continuity_lost",
                         L"image_read_sets_dropped", L"evidence_bundles_dropped"})
                     { append(status, mcpjson::Quote(key) + L":" + mcpjson::Quote(fields.at(key))); }
+                    if (delays)
+                    {
+                        for (const auto key : {L"page_delay_peak_json", L"analysis_wait_peak_json"})
+                        { append(status, mcpjson::Quote(key) + L":" + fields.at(key)); }
+                    }
                     for (const auto key : {L"page_publication_json", L"sweep_publication_json",
                         L"publication_scheduling_json", L"collection_timing_json"})
                     { append(status, mcpjson::Quote(key) + L":" + fields.at(key)); }
@@ -5162,6 +5168,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
+        delays ? L"\"schema\":\"kn.pipeline_delay_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         compareFill ? L"\"schema\":\"kn.page_pacing_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :
         feedback ? L"\"schema\":\"kn.page_pacing_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
         measurePacing ? L"\"schema\":\"kn.page_pacing_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :

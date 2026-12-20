@@ -2579,6 +2579,14 @@ Both apply adaptive pacing. Keep the `kn.page_pacing_test.v3`
 recordings and `kn.page_pacing.v3` report private. Replay with
 `tools/analyze-page-pacing.py` using one mode family per comparison.
 
+On current main, `KnLiveDbg.exe --self-test idle-load pressure-short-writing-delays`
+records the slowest page and largest analysis wait overrun with
+the default 384-page mixed queue. This driver-free run uses the
+same owned workload as `pressure-short-writing`. Keep the
+`kn.pipeline_delay_test.v1` recording and `kn.pipeline_delay_report.v1`
+report private. [Check the status against the recording](BENCHMARK_CORPUS.md#check-pipeline-delays)
+with `tools/analyze-pipeline-delays.py`.
+
 On current main, `--self-test idle-load pressure-short-writing-normal`
 and `--self-test idle-load pressure-short-writing-above` vary the
 priority of the owned consumer during the mixed rotation. Each writes

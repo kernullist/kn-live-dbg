@@ -14653,6 +14653,67 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Pipeline delays on 2026-12-20
+
+**In run 2 of the [initial fill study](#initial-fill-on-2026-12-20),
+105 earlier flushes overlapped 2,304,762 µs of page 894's
+2,352,661 µs in the queue.** The page itself spent 28,217 µs in
+flush and 2,381,277 µs from read start through close. The reader
+had permission to start it. After 788 published closes the limit
+was 112 pages ahead and page 894 was 106 ahead. The first update
+that would have excluded it appeared 66,756 µs after the grant.
+At 791 closes the limit was 94, allowing up to page 885.
+That update could only affect future admissions.
+
+Run 12 exposed a separate delay. The first 50 ms wait returned
+1,090,181 µs past its deadline. The writer notification came
+465,238 µs after the deadline. Another 624,942 µs elapsed before
+the consumer sampled the predicate wake. The remaining 1 µs
+elapsed before it returned under the analysis lock. These clocks
+cannot establish why the consumer did not run sooner.
+
+Both observations come from replay of all 32 earlier recordings
+(32,768 mixed pages and 564 waits). Those files contain no peak
+status. Their original pacing report reproduced byte for byte.
+
+### Checking current status
+
+One Windows x64 Release build ran the [delay workload](BENCHMARK_CORPUS.md#check-pipeline-delays)
+eight times in sequence on one boot without a driver. All attempts
+completed. The four workloads per attempt supplied 20,488 page
+records and 150 wait requests. Recalculation matched the two
+status fields for all 32 workloads, including empty groups. Of
+the 150 waits, 114 returned after their requested deadline.
+
+Each row covers one mixed workload with 1,024 normal live reads.
+The first six measurements after the run number describe the same
+read. The last column is the largest wait overrun anywhere in that
+workload. Durations are in microseconds.
+
+| Run | Page attempt | Read to close | Queue wait | Earlier flushes | Overlap | Own flush | Wait overrun |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 384 | 878,056 | 877,199 | 383 | 286,112 | 558 | 13,415 |
+| 2 | 1,011 | 886,577 | 885,770 | 383 | 532,878 | 480 | 185,121 |
+| 3 | 1,002 | 1,124,603 | 1,123,614 | 384 | 966,860 | 535 | 152,821 |
+| 4 | 384 | 609,348 | 608,764 | 383 | 251,320 | 354 | 123,406 |
+| 5 | 785 | 746,560 | 745,687 | 384 | 241,170 | 497 | 79,147 |
+| 6 | 384 | 1,219,603 | 1,218,878 | 383 | 418,948 | 494 | 16,092 |
+| 7 | 384 | 593,201 | 592,636 | 383 | 203,132 | 324 | 17,528 |
+| 8 | 384 | 709,362 | 708,243 | 383 | 328,346 | 833 | 169,622 |
+
+The [native checks](../tools/kmon-pipeline-delay-selftest.cpp)
+covered clipped intervals, history loss, shutdown, wait partitions,
+snapshot stability and 32 observed waits followed by stop and reset.
+[Replay checks](../tools/test-pipeline-delays.py) covered ties,
+grant boundaries and inconsistent or mixed records. CLI probes
+also rejected 21 altered files with recomputed digests.
+
+These development runs use the ordinary 384-page mixed queue
+without pacing. They do not measure a change in production
+performance or supersede the [registered comparison](#registered-pressure-comparison-on-2026-12-20).
+Separate tests of read admission and consumer progress are still
+needed before independent evaluation under all six limits.
+
 ## Initial fill on 2026-12-20
 
 **Starting with 128 pages reduced the longest delay among pages

@@ -207,6 +207,8 @@ public:
         uint64_t Timeouts = 0, Notices = 0, WriterInterrupts = 0, FillWakes = 0, Stops = 0, Expired = 0;
         KmonLatencyHistogram BlockedUs, ReturnLagUs, EndWaitUs, EndRelockUs;
         WaitLag DueLag, NoticeLag, EndLag;
+        std::optional<WaitSample> Worst;
+        uint64_t WorstIndex = 0;
 
         void Add(const WaitSample& sample)
         {
@@ -228,7 +230,46 @@ public:
                 EndWaitUs.Add(sample.EndWakeUs - sample.EnterUs);
                 EndRelockUs.Add(sample.ReturnUs - sample.EndWakeUs);
             }
+            // Retain the first strictly largest late return, including an
+            // expired entry. A post during relock cannot explain the wake.
+            if (sample.LagUs() && (!Worst || sample.LagUs() > Worst->LagUs()))
+            {
+                Worst = sample;
+                WorstIndex = ForDue + ForNotice + ForEnd;
+            }
             ReturnLagUs.Add(sample.LagUs());
+        }
+
+        std::wstring PeakJson() const
+        {
+            const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+            std::wstring peak = L"null";
+            if (Worst)
+            {
+                const auto& sample = *Worst;
+                const auto action = sample.Reason == Action::WaitForDue ? L"due" :
+                    sample.Reason == Action::WaitForNotice ? L"notice" : L"end";
+                const auto wake = sample.Outcome == Wake::Timeout ? L"timeout" :
+                    sample.Outcome == Wake::Notice ? L"notice" : sample.Outcome == Wake::Writer ? L"writer" :
+                    sample.Outcome == Wake::FillReady ? L"fill" : sample.Outcome == Wake::Stop ? L"stop" : L"expired";
+                const auto woke = sample.Reason == Action::WaitForEnd ? sample.EndWakeUs : sample.NoticeWakeUs;
+                const auto post = sample.First.Kind == Post::Writer ? L"writer" :
+                    sample.First.Kind == Post::Fill ? L"fill" : L"file";
+                WaitLag lag;
+                lag.Add(sample);
+                peak = L"{\"wait_ordinal\":" + n(WorstIndex) + L",\"reason\":" + mcpjson::Quote(action) +
+                    L",\"wake\":" + mcpjson::Quote(wake) + L",\"deadline_us\":" + n(sample.DeadlineUs()) +
+                    L",\"entry_us\":" + n(sample.EnterUs) + L",\"return_us\":" + n(sample.ReturnUs) +
+                    L",\"wake_us\":" + (sample.Outcome == Wake::Expired ? L"null" : n(woke)) +
+                    L",\"post_at_wake\":" + (sample.ObservedAtWake ? mcpjson::Quote(post) : L"null") +
+                    L",\"notify_us\":" + (sample.ObservedAtWake ? n(sample.First.NotifyUs) : L"null") +
+                    L",\"return_lag_us\":" + n(lag.TotalUs) + L",\"skipped_lag_us\":" + n(lag.SkippedUs) +
+                    L",\"no_post_lag_us\":" + n(lag.NoPostUs) + L",\"before_notify_lag_us\":" + n(lag.BeforeNotifyUs) +
+                    L",\"after_notify_lag_us\":" + n(lag.AfterNotifyUs) + L",\"relock_lag_us\":" + n(lag.RelockUs) + L"}";
+            }
+            return L"{\"schema\":\"kn.analysis_wait_peak.v1\",\"clock_domain\":\"collector_steady_us\",\"requests\":" +
+                n(ForDue + ForNotice + ForEnd) + L",\"late_returns\":" + n(DueLag.Late + NoticeLag.Late + EndLag.Late) +
+                L",\"worst_late_return\":" + peak + L"}";
         }
 
         std::wstring LagJson() const
@@ -439,10 +480,11 @@ public:
         }
     }
 
-    std::wstring Json(std::wstring* waitLag = nullptr) const
+    std::wstring Json(std::wstring* waitLag = nullptr, std::wstring* waitPeak = nullptr) const
     {
         const auto s = Read();
         if (waitLag) { *waitLag = s.Blocking.LagJson(); }
+        if (waitPeak) { *waitPeak = s.Blocking.PeakJson(); }
         const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
         const auto h = [&](const KmonLatencyHistogram& x)
         {

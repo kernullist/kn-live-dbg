@@ -2543,8 +2543,9 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         event.Evidence[L"live_analysis_peak"] = std::to_wstring(CollectedLive.Peak());
         event.Evidence[L"analysis_pending"] = std::to_wstring(CollectedTi.Size() + CollectedLive.Size());
         event.Evidence[L"analysis_scheduling_json"] = AnalysisScheduling.Json(now);
-        std::wstring waitLag;
-        event.Evidence[L"analysis_idle_json"] = AnalysisIdle->Json(&waitLag);
+        std::wstring waitLag, waitPeak;
+        event.Evidence[L"analysis_idle_json"] = AnalysisIdle->Json(&waitLag, &waitPeak);
+        event.Evidence[L"analysis_wait_peak_json"] = std::move(waitPeak);
         event.Evidence[L"analysis_wait_lag_json"] = std::move(waitLag);
         event.Evidence[L"discovery_scheduling_json"] = DiscoveryScheduling.Json(now);
         event.Evidence[L"user_inventory_json"] = UserInventoryJson(now);
@@ -2710,6 +2711,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         const auto snapshot = PublicationTimings.StatusSnapshot(tail);
         event.Evidence[L"publication_scheduling_json"] = snapshot->Json(pendingPublication, now);
         event.Evidence[L"page_publication_json"] = snapshot->PageJson(collection);
+        event.Evidence[L"page_delay_peak_json"] = snapshot->PageDelayJson(collection);
         event.Evidence[L"diagnostic_drain_json"] = snapshot->DrainJson(collection);
         event.Evidence[L"artifact_publication_json"] = snapshot->ArtifactJson(collection);
         event.Evidence[L"sweep_publication_json"] = snapshot->SweepJson(collection);

@@ -1971,6 +1971,54 @@ change the file hashes in new paired plans. Keep the original
 controller and reader files with existing plans and use those files
 to replay them. Do not replace their pinned hashes.
 
+### Check pipeline delays
+
+Run `KnLiveDbg.exe --self-test idle-load pressure-short-writing-delays`
+on current main. It uses the 384-page queue without pacing and
+submits the short request while the writer is handling the long
+one. No driver is required. Keep stdout and its lowercase SHA-256
+private. Stop on an unsuccessful run and retain every attempt.
+For multiple inputs use one host and boot, in chronological order
+without overlap.
+
+The reader accepts 1–32 recordings. For two successful runs,
+set `$file1` and `$file2` to the saved paths and `$pin1` and
+`$pin2` to the digests from the run log.
+
+```powershell
+$raw = python -I -B tools/analyze-pipeline-delays.py `
+    --input $file1 $pin1 --input $file2 $pin2
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Delay replay failed' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.pipeline_delay_report.v1' -or $report.delay_recordings.Count -ne 2) {
+    throw 'Expected two delay recordings'
+}
+foreach ($run in $report.delay_recordings) {
+    if (!$run.status_verified) { throw 'Expected current status samples' }
+    $run.mixed_page_peak.normal.slowest_read | Format-List
+    $run.mixed_wait_peak.worst_late_return | Format-List
+}
+```
+
+The reader replays the ordinary workload checks, then recomputes
+the [page and wait peaks](ARCHITECTURE.md#page-and-wait-peaks-in-pipeline-status)
+for all four runs in each recording. The report shows the mixed
+run. `status_verified` means both snapshots matched the recorded
+timelines in all four runs. Use the whole report only after a zero
+exit. A positive wait lag measures time past the requested
+deadline. It may include time before the consumer entered the wait.
+
+To investigate the [initial fill comparison](#compare-initial-fills),
+use a separate invocation with `kn.page_pacing_test.v3` inputs.
+Those recordings lack the snapshots. The reader reconstructs the
+peaks and sets `status_verified` to false. For a mixed normal
+peak after the first batch, `peak_permit` gives the grant time,
+published closes and lead limit. `first_tighter_update` is the
+first later update before that page closed where the published
+close count plus the limit fell below that page number. It is null
+if there was no such update. Earlier grants remain valid. See the
+[measured examples](VALIDATION.md#pipeline-delays-on-2026-12-20).
+
 ### Compare consumer priority
 
 On current main, choose a fixed number of four-run blocks (one to

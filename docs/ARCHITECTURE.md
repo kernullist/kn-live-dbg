@@ -8786,6 +8786,52 @@ reader accepts the new depths for this comparison only through an
 explicit argument from the pacing reader. Ordinary campaign modes
 retain their original limits.
 
+#### Page and wait peaks in pipeline status
+
+On current main the private `coverage.pipeline` event retains the
+timestamps for each maximum. Both reports use `collector_steady_us`.
+The writer and analysis snapshots are taken separately. The two
+maxima may refer to different parts of a collection.
+
+- `page_delay_peak_json` (`kn.page_delay_peak.v1`) shares a snapshot
+  and collection ID with `page_publication_json`. In each of
+  `normal` and `shutdown`, `page_attempts` counts writer calls and
+  `eligible_reads` counts the read-start-to-close samples. Either
+  capture or writer shutdown puts the attempt in the latter group.
+  `slowest_read` selects the first largest duration, including zero,
+  among complete, published pages with an ordered live read. It is
+  null for an empty sample set. `page_attempt` is one-based across
+  both groups and includes failed and retained pages.
+- `analysis_wait_peak_json` (`kn.analysis_wait_peak.v1`) uses the
+  same analysis state as `analysis_idle_json` and
+  `analysis_wait_lag_json`. `worst_late_return` selects the first
+  largest positive return lag or null if none. `wait_ordinal` counts
+  all requests from one. Expiration at entry assigns the entire
+  lag to the skipped wait. Otherwise the wake sample follows the
+  predicate wait under its lock. Return follows reacquisition of
+  the analysis state lock. A matching post seen only during relock
+  can affect `wake` but leaves `post_at_wake` and `notify_us` null.
+  Only the portions after the deadline count toward the lag.
+
+For the selected page, `queue_wait_us` runs from the queue timestamp
+through dispatch. The timestamp precedes insertion. `own_flush_us`
+belongs to that page. The writer retains the last 512 nonempty
+flush intervals from earlier attempts across both groups, including
+failed publications and pages with no live read. It sums only
+positive intersections with the selected queue interval. If the
+last discarded interval ended after the queue timestamp, the
+history is `evicted`. Invalid timing or overlapping writer calls
+mark coverage `invalid` for subsequent selections until reset.
+Both cases leave `earlier_flushes` and `earlier_flush_us` null.
+Otherwise history is `complete`, including a measured zero.
+
+The writer updates these fields with the existing counters under
+one lock. The status copy omits the interval history. Both peaks
+reset with their respective counters and use existing timestamps.
+[Replay](BENCHMARK_CORPUS.md#check-pipeline-delays) compares each
+final status with the owned recording. Overlap measures wall time
+and cannot identify disk service time or CPU scheduling.
+
 #### Consumer priority during the owned rotation
 
 The private `normal` and `above` variants of the short writing

@@ -214,6 +214,79 @@ struct KmonPageIo
     }
 };
 
+// The page writer is serial. Keep a bounded history of completed flush
+// intervals, including those of retained pages and failed publications.
+// The queue timestamp precedes insertion, so history can be insufficient
+// even when the queue itself has not lost a page.
+struct KmonPageDelayPeak
+{
+    enum class Coverage { Complete, Evicted, Invalid };
+    uint64_t Attempt = 0, Start = 0, Queued = 0, Dispatch = 0, Closed = 0, Flush = 0;
+    uint64_t EarlierCount = 0, EarlierUs = 0;
+    Coverage History = Coverage::Complete;
+
+    std::wstring Json() const
+    {
+        if (!Attempt) { return L"null"; }
+        const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+        const auto known = [&](uint64_t x) { return History == Coverage::Complete ? n(x) : L"null"; };
+        const auto why = History == Coverage::Complete ? L"complete" :
+            History == Coverage::Evicted ? L"evicted" : L"invalid";
+        return L"{\"page_attempt\":" + n(Attempt) + L",\"read_start_us\":" + n(Start) +
+            L",\"queued_us\":" + n(Queued) + L",\"dispatched_us\":" + n(Dispatch) +
+            L",\"close_end_us\":" + n(Closed) + L",\"read_to_close_us\":" + n(Closed - Start) +
+            L",\"queue_wait_us\":" + n(Dispatch - Queued) + L",\"own_flush_us\":" + n(Flush) +
+            L",\"flush_history\":" + mcpjson::Quote(why) + L",\"earlier_flushes\":" + known(EarlierCount) +
+            L",\"earlier_flush_us\":" + known(EarlierUs) + L"}";
+    }
+};
+
+class KmonPageFlushHistory
+{
+public:
+    void Record(const KmonPageIo& io, bool complete, KmonPageDelayPeak& peak) noexcept
+    {
+        ++Attempts;
+        if (!io.Ordered()) { Invalid = true; return; }
+        if (*io.Dispatched < LastReturn) { Invalid = true; }
+        LastReturn = *io.Returned;
+        if (io.Source && complete && io.Outcome == KmonPageWriteOutcome::Published &&
+            (!peak.Attempt || *io.Closed - *io.ReadStart > peak.Closed - peak.Start))
+        {
+            peak = {Attempts, *io.ReadStart, *io.Queued, *io.Dispatched, *io.Closed, *io.FlushEnd - *io.FlushStart};
+            if (Invalid) { peak.History = KmonPageDelayPeak::Coverage::Invalid; }
+            else if (peak.Queued < EvictedEnd) { peak.History = KmonPageDelayPeak::Coverage::Evicted; }
+            else
+            {
+                // LastReturn ordering proves each previous end precedes
+                // dispatch. Clip only the first overlapping start.
+                for (size_t i = 0; i < Used; ++i)
+                {
+                    const auto& prior = Recent[(Next + Capacity - 1 - i) % Capacity];
+                    if (prior.End <= peak.Queued) { break; }
+                    ++peak.EarlierCount;
+                    peak.EarlierUs += prior.End - (std::max)(prior.Start, peak.Queued);
+                }
+            }
+        }
+        if (!Invalid && io.FlushStart && *io.FlushStart < *io.FlushEnd)
+        {
+            if (Used == Capacity) { EvictedEnd = Recent[Next].End; }
+            else { ++Used; }
+            Recent[Next] = {*io.FlushStart, *io.FlushEnd};
+            Next = (Next + 1) % Capacity;
+        }
+    }
+
+private:
+    struct Interval { uint64_t Start, End; };
+    static constexpr size_t Capacity = 512;
+    std::array<Interval, Capacity> Recent{};
+    size_t Next = 0, Used = 0;
+    uint64_t Attempts = 0, LastReturn = 0, EvictedEnd = 0;
+    bool Invalid = false;
+};
+
 struct KmonPageIoStats
 {
     using Outcome = KmonPageWriteOutcome;

@@ -169,7 +169,9 @@ public:
         if (family == KmonPublicationFamily::Page && page)
         {
             State->PageWait.reset();
-            State->Pages[shutdown || page->CaptureShutdown ? 1 : 0].Record(*page, shutdown, result.Complete);
+            const size_t group = shutdown || page->CaptureShutdown ? 1 : 0;
+            State->Pages[group].Record(*page, shutdown, result.Complete);
+            State->PageHistory.Record(*page, result.Complete, State->PagePeaks[group]);
         }
         auto& samples = State->Families[static_cast<size_t>(family)][shutdown ? 1 : 0];
         auto& counts = samples.Count;
@@ -370,7 +372,8 @@ public:
         {
             std::lock_guard<std::mutex> lock(Mutex);
             tail.Mark(KmonDiagnosticTail::SnapshotLock);
-            *snapshot->State = *State;
+            // Copy the selected peaks, leaving the writer's interval ring behind.
+            static_cast<SnapshotData&>(*snapshot->State) = *State;
         }
         tail.Mark(KmonDiagnosticTail::SnapshotCopy);
         return snapshot;
@@ -413,6 +416,19 @@ public:
             count += r.ReceiptAccepted + r.ReceiptRejected + r.ReceiptUnknown;
         }
         return count;
+    }
+    std::wstring PageDelayJson(uint64_t collection) const
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+        const auto group = [&](size_t i)
+        {
+            const auto& stats = State->Pages[i];
+            return L"{\"page_attempts\":" + n(stats.Attempts) + L",\"eligible_reads\":" + n(stats.StartToClose.Samples) +
+                L",\"slowest_read\":" + State->PagePeaks[i].Json() + L"}";
+        };
+        return L"{\"schema\":\"kn.page_delay_peak.v1\",\"clock_domain\":\"collector_steady_us\",\"collection_id\":" +
+            n(collection) + L",\"normal\":" + group(0) + L",\"shutdown\":" + group(1) + L"}";
     }
     std::wstring PageJson(uint64_t collection) const
     {
@@ -497,9 +513,10 @@ private:
         std::array<CloseStep, KmonCollectionClosePhases> Close;
         KmonCollectionTotals Totals;
     };
-    struct Data
+    struct SnapshotData
     {
         CollectionData Collection;
+        std::array<KmonPageDelayPeak, 2> PagePeaks;
         std::array<KmonPageIoStats, 2> Pages;
         KmonPageIo::Tick PageWait, PreviousDrain;
         std::array<KmonDiagnosticDrainStats, 2> Drains;
@@ -513,6 +530,10 @@ private:
         KmonPublicationStamp ActiveStamp;
         uint64_t ActiveSince = 0, Loans = 0;
         bool ActiveShutdown = false;
+    };
+    struct Data : SnapshotData
+    {
+        KmonPageFlushHistory PageHistory;
     };
     mutable std::mutex Mutex;
     std::unique_ptr<Data> State = std::make_unique<Data>();
