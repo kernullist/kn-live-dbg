@@ -2107,7 +2107,8 @@ KmonPublicationResult KernelMonitor::PersistCapturedPage(CapturedPage& page) noe
         }
         if (auto* gate = KmonOwnedPagePacing::ForWriter())
         {
-            gate->PageClosed(written, page.Io.FlushStart.value_or(0), page.Io.FlushEnd.value_or(0));
+            gate->PageClosed(written, page.Io.FlushStart.value_or(0), page.Io.FlushEnd.value_or(0),
+                page.Id, page.Offset);
         }
         auto& report = page.Io.Reporting;
         report.HashStart = ObservationPublicationNowUs();

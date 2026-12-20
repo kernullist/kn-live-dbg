@@ -300,6 +300,71 @@ namespace
         return last.After == 1856 && last.FilesAfter == 912 && gate->Admitted == 1024 && !gate->Admit(1024);
     }
 
+    enum class Restore { Release, Cancel, Fail, Reorder, Tighten, Drain };
+
+    bool RestoreWriter(Restore how)
+    {
+        const auto gate = std::make_unique<Gate>(Gate::Ordinary::Pages32);
+        const uint64_t credit = 2 * (226 - Gate::Lead);
+        const bool drain = how == Restore::Drain;
+        if (gate->ArmShortRequest(0, 64) || gate->ArmShortRequest(41, 0) ||
+            !gate->Publish(drain ? credit - 4 : credit)) { return false; }
+        for (size_t i = 0; i < 128; ++i) { if (!gate->Admit(i)) { return false; } }
+        for (size_t i = 1; i <= 192; ++i)
+        {
+            if (i == 129 && (!gate->ArmShortRequest(41, 64) || gate->ArmShortRequest(42, 64))) { return false; }
+            // Page 192 closes at the last short offset, but for another id.
+            const bool part = i > 128 && i < 192;
+            gate->PageClosed(true, 0, 0, part ? 41 : 40, (i > 128 ? i - 129 : i - 1) * 4096);
+            if (gate->RestoredAt || (i > 96 && !gate->Admit(i + 31))) { return false; }
+        }
+        std::atomic<bool> done{false};
+        bool first = false, second = false;
+        std::thread reader([&]
+        {
+            first = gate->Admit(224);
+            second = first && gate->Admit(225);
+            done.store(true);
+        });
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!done.load() && !gate->BlockedForTest() && std::chrono::steady_clock::now() < until)
+        { std::this_thread::yield(); }
+        bool ok = gate->BlockedForTest() && gate->Publish(drain ? credit - 3 : credit + 1) &&
+            gate->BlockedForTest();
+        const bool tighten = how == Restore::Tighten;
+        const bool invalid = how == Restore::Fail || how == Restore::Reorder;
+        if (how == Restore::Cancel || !ok) { gate->Close(); }
+        else
+        {
+            const uint64_t end = tighten ? 500'000 : 0;
+            gate->PageClosed(how != Restore::Fail, 0, end, 41, (how == Restore::Reorder ? 62 : 63) * 4096);
+            if (drain) { ok = ok && gate->BlockedForTest() && gate->Publish(credit); }
+            if (tighten)
+            {
+                for (size_t i = 0; i < 8; ++i)
+                {
+                    ok = ok && gate->BlockedForTest() && !done.load();
+                    gate->PageClosed(true, end, end, 40, (64 + i) * 4096);
+                }
+            }
+        }
+        while (!done.load() && std::chrono::steady_clock::now() < until) { std::this_thread::yield(); }
+        if (!done.load()) { ok = false; gate->Close(); }
+        reader.join();
+        if (!ok || gate->Invalid != invalid || gate->BlockedForTest() || gate->CompletedHolds) { return false; }
+        if (invalid || how == Restore::Cancel)
+        {
+            return !first && !second && !gate->RestoredAt && gate->Files == 192 && !gate->Admit(224);
+        }
+        const auto& a = gate->Admissions[224 - 128];
+        const auto& b = gate->Admissions[225 - 128];
+        const size_t expected = tighten ? 201 : 193;
+        return first && second && gate->RestoredAt == 193 && gate->Files == expected &&
+            gate->Admissions[223 - 128].GrantedCeiling == 32 && a.FilesBefore == 192 &&
+            a.FilesAfter == expected && b.FilesAfter == expected && a.GrantedCeiling == 112 &&
+            b.GrantedCeiling == 112 && gate->Updates[192].Posted <= a.Finish && a.After >= credit;
+    }
+
     bool OrdinaryWriter(Finish how, Gate::Ordinary mode, size_t ceiling)
     {
         const auto gate = std::make_unique<Gate>(mode);
@@ -431,6 +496,10 @@ namespace
 
 int main()
 {
+    for (auto how : {Restore::Release, Restore::Cancel, Restore::Fail, Restore::Reorder, Restore::Tighten, Restore::Drain})
+    {
+        if (!RestoreWriter(how)) { return 10; }
+    }
     for (auto how : {Finish::Release, Finish::Cancel, Finish::Fail, Finish::Tighten})
     {
         if (!OrdinaryWriter(how, Gate::Ordinary::Pages32, 32) ||
@@ -455,6 +524,6 @@ int main()
         if (!WriterOverlap(Finish::Release) || !WriterOverlap(Finish::Cancel) ||
             !WriterOverlap(Finish::Fail) || !WriterOverlap(Finish::Tighten)) { return 3; }
     }
-    std::puts("ordinary 32/112 release, cancellation, failure and tightening, writer hold release, cancellation and failure at 16/32/48/112, all initial fills including 16, single and dual windows, isolation and 32 rounds of release, cancellation, failure and tightening passed");
+    std::puts("restore on short close with failure, cancellation, order, drain and flush checks, ordinary 32/112 release, cancellation, failure and tightening, writer hold release, cancellation and failure at 16/32/48/112, all initial fills including 16, single and dual windows, isolation and 32 rounds of release, cancellation, failure and tightening passed");
     return 0;
 }

@@ -17,7 +17,7 @@ public:
     struct Admission
     {
         uint64_t Start = 0, Before = 0, Finish = 0, After = 0;
-        size_t FilesBefore = 0, FilesAfter = 0;
+        size_t FilesBefore = 0, FilesAfter = 0, GrantedCeiling = 0;
     };
     enum class Feedback { None, Observe, Apply };
     static constexpr size_t Window = 32, RecentWindow = 8;
@@ -61,6 +61,18 @@ public:
     size_t InitialPages() const noexcept { return FirstBatch; }
     size_t PermitCount() const noexcept { return Pages - FirstBatch; }
 
+    // Arm before submitting the short request. The writer can already be
+    // closing long pages. Neither a read nor a queue ordinal can lift the cap.
+    bool ArmShortRequest(uint64_t id, size_t pages)
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        if (Closed || DelayWriter || Ceiling != 32 || ShortId || !id || !pages || pages > Pages - Files)
+        { return false; }
+        ShortId = id;
+        ShortPages = pages;
+        return true;
+    }
+
     // The caller joins the writer before inspecting or destroying the gate.
     // Only this fixture's writer publishes feedback, never a parallel session.
     template<class F>
@@ -79,13 +91,15 @@ public:
 
     // Publish after successful close, without a queue or capture lock. A
     // failed publication cannot supply a sample or keep a reader waiting.
-    void PageClosed(bool written, uint64_t begin, uint64_t end)
+    void PageClosed(bool written, uint64_t begin, uint64_t end, uint64_t id = 0, uint64_t offset = 0)
     {
         bool wake = false;
         {
             std::unique_lock<std::mutex> lock(Mutex);
             if (Closed || Policy == Feedback::None) { return; }
-            if (!written || begin < LastEnd || end < begin || Files == Pages)
+            const bool tracked = ShortId && id == ShortId;
+            if (!written || begin < LastEnd || end < begin || Files == Pages ||
+                (tracked && (ShortClosed == ShortPages || offset != ShortClosed * 4096)))
             {
                 Closed = true;
                 Invalid = true;
@@ -126,6 +140,7 @@ public:
                 auto limit = Ahead(Window, Sum);
                 const auto recent = Ahead(RecentWindow, RecentSum);
                 if (Rule == FlushRule::ApplyRecent && recent < limit) { limit = recent; }
+                if (tracked && ++ShortClosed == ShortPages) { RestoredAt = Files; }
                 Updates[Files - 1] = {ObservationPublicationNowUs(), limit, recent};
             }
             wake = Waiting && (Closed || Policy == Feedback::Apply);
@@ -167,7 +182,8 @@ public:
                 if (Paced && Removed < required) { return false; }
                 if (Policy != Feedback::Apply) { return true; }
                 const auto limit = Files ? Updates[Files - 1].Limit : MaxAhead;
-                return completed + 1 <= Files + (limit < Ceiling ? limit : Ceiling);
+                const auto cap = CurrentCeiling();
+                return completed + 1 <= Files + (limit < cap ? limit : cap);
             };
             if (!ready())
             {
@@ -179,6 +195,7 @@ public:
             item.Finish = ObservationPublicationNowUs();
             item.After = Removed;
             item.FilesAfter = Files;
+            item.GrantedCeiling = CurrentCeiling();
         }
         ++Admitted;
         return true;
@@ -213,10 +230,17 @@ public:
     std::array<Update, Pages> Updates{};
     std::array<Pause, HoldCount> Holds{};
     size_t CompletedHolds = 0;
-    size_t Files = 0;
+    size_t Files = 0, RestoredAt = 0;
     bool Invalid = false;
 
 private:
+    // Called with Mutex held. Recompute for every wake, even when the
+    // permit started before the short request completed.
+    uint64_t CurrentCeiling() const noexcept { return RestoredAt ? MaxAhead : Ceiling; }
+
+    uint64_t ShortId = 0;
+    size_t ShortPages = 0, ShortClosed = 0;
+
     uint64_t Ahead(size_t window, uint64_t total) const noexcept
     {
         if (Files < window || !total) { return MaxAhead; }

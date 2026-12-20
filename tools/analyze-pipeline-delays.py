@@ -30,12 +30,17 @@ def permit_at_peak(trial, mode, row):
     closed = u(grant["closed_after"])
     updates = profile["flush_updates"]
     ceiling = P["ORDINARY"].get(mode, P["HOLDS"].get(mode, 112))
-    cap = min(ceiling, u(updates[closed - 1]["ahead_limit"])) if closed else ceiling
+    restore = u(profile["restore_after_close"]) if mode == P["RESTORE"] else 0
+
+    def active(k, update):
+        return min(P["ceiling_at"](ceiling, k, restore), u(update["ahead_limit"]))
+
+    cap = active(closed, updates[closed - 1]) if closed else ceiling
     check(n <= closed + cap, "invalid adaptive grant")
-    later = next((dict(published_closes=k, ahead_limit=min(ceiling, u(update["ahead_limit"])),
+    later = next((dict(published_closes=k, ahead_limit=active(k, update),
                        flush_post_us=u(update["flush_post_us"]))
                   for k, update in enumerate(updates[closed:n - 1], closed + 1)
-                  if k + min(ceiling, u(update["ahead_limit"])) < n), None)
+                  if k + active(k, update) < n), None)
     return dict(permit_finish_us=u(grant["finish_us"]), published_closes=closed,
                 ahead_limit=cap, pages_ahead_at_grant=n - closed, first_tighter_update=later)
 
@@ -79,7 +84,8 @@ def verify(raw, known, *, progress=False, work=False, phases=False, page_closure
           (progress and mode in P["DEPTHS"] and data["schema"] == "kn.page_pacing_test.v5") or
           (progress and mode in P["LAUNCH"] and data["schema"] == "kn.page_pacing_test.v6") or
           (progress and mode in P["HOLDS"] and data["schema"] == "kn.page_pacing_test.v7") or
-          (progress and ordinary and data["schema"] == "kn.page_pacing_test.v8") or
+          (progress and ordinary and mode != P["RESTORE"] and data["schema"] == "kn.page_pacing_test.v8") or
+          (progress and mode == P["RESTORE"] and data["schema"] == "kn.page_pacing_test.v9") or
           (mode in P["STARTS"] and data["schema"] == "kn.page_pacing_test.v3"), "wrong delay workload")
     expected = 4 if measured or windows or depth else 0
     check(len(data["runs"]) == 4 and occurrences == dict.fromkeys((PAGE, WAIT), expected) |
@@ -172,7 +178,7 @@ def main():
                         help="one to 32 chronological records of the same workload family")
     parser.add_argument("--progress", action="store_true",
                         help="also reconstruct progress in delay, initial-fill, flush-window, queue-depth, launch, "
-                             "writer hold or ordinary read ceiling recordings")
+                             "writer hold, ordinary read ceiling or restoration recordings")
     parser.add_argument("--work", action="store_true",
                         help="include progress, work after poll entry and the six pressure limits")
     parser.add_argument("--phases", action="store_true",

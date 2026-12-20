@@ -2166,6 +2166,67 @@ following analysis polls. These recordings include all three
 status snapshots.
 
 
+### Compare restoration after the short request
+
+Follow the [host and recording procedure](#compare-writer-launch-order)
+for one or two complete 18-run cycles. Select the cycle count
+before starting. Use one executable, boot and host, without a
+driver or added waits. Run each triplet in sequence. Keep every
+attempt and stop on errors. Save stdout verbatim and keep the
+recordings, stderr and reports private.
+
+| Arm | Ceiling in pages | Command |
+| --- | --- | --- |
+| A | Fixed at 112 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-limit-112` |
+| B | Fixed at 32 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-limit-32` |
+| C | 32 until the final short close, then 112 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-restore-112` |
+
+Each cycle runs **ABC, BCA, CAB, CBA, BAC, ACB**. Each arm
+appears twice in each position. Supply the complete paths in
+execution order in `$paths` and the matching original lowercase
+SHA-256 digests in `$pins`.
+
+```powershell
+if ($paths.Count -notin 18, 36 -or $paths.Count -ne $pins.Count) {
+    throw 'Expected one or two cycles with one digest per recording'
+}
+$inputs = for ($i = 0; $i -lt $paths.Count; $i++) {
+    '--input'
+    $paths[$i]
+    $pins[$i]
+}
+$raw = python -I -B tools/analyze-page-pacing.py --compare-restoration @inputs
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Restoration comparison failed' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.page_pacing.v10' -or
+    $report.pacing_recordings.Count -ne $paths.Count -or
+    $report.pacing_pairs.Count -ne 2 * $paths.Count / 3) {
+    throw 'Unexpected restoration report'
+}
+foreach ($item in $report.pacing_recordings) {
+    $item | Format-List mode, exceeded, pressure_maxima
+    $item.page_pacing | Format-List read_ahead_ceiling, restore_after_close,
+        restored_read_ceiling, restored_permits, restored_over_32, restore_crossings,
+        fill_to_first_image_read_us, first_read_to_last_close_us, after_short_close_us
+}
+foreach ($pair in $report.pacing_pairs) {
+    $pair | Format-List restore_block, fixed_recording_index, restored_recording, pacing_delta
+    $pair.request_close_delta_us.short | Format-List
+    $pair.request_close_delta_us.long | Format-List
+}
+```
+
+Each triplet gives two differences, C minus A and C minus B.
+Recording numbers start at one. For each request a negative
+upper bound indicates earlier completion under C. A positive
+lower bound indicates later completion. A range containing zero
+leaves the direction unresolved. Check the [transition](ARCHITECTURE.md#restoring-the-ceiling-at-short-request-completion)
+against the actual close order and check all six mixed limits.
+Run `tools/analyze-pipeline-delays.py --page-closure` with the
+same `--input` pairs for **one cycle at a time** to inspect the
+mixed and page-only timelines. Keep these [development results](VALIDATION.md#restoring-the-read-ceiling-on-2026-12-21)
+out of the independent evaluation.
+
 ### Compare read ceilings without added waits
 
 Follow the [host and recording procedure](#compare-writer-launch-order)

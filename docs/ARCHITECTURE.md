@@ -8930,6 +8930,37 @@ uses these depths. The production capture loop retains its existing
 queue policy.
 
 
+#### Restoring the ceiling at short request completion
+
+The [three-way comparison](BENCHMARK_CORPUS.md#compare-restoration-after-the-short-request)
+changes only the ceiling in the [ordinary writer test](#read-ceilings-without-added-writer-waits).
+The third mode starts at 32. Before submitting the short request
+the fixture registers its ID and expected page count with the
+writer. Only a successful file close for that ID advances the
+count. The writer checks the next byte offset against the number
+of short pages already closed. The last offset alone cannot
+trigger a change. A failed write or an unexpected short offset
+invalidates the run and wakes a waiting reader.
+
+On the final short close the writer records the number of files
+closed across both requests. It publishes this count and the
+flush update under the same mutex. A waiting producer rechecks
+the removal count and both flush windows. It may use a ceiling
+of 112 once it observes that publication. Neither a queued page
+nor a known position in a previous run suffices. The initial
+128 pages and writer launch order stay unchanged.
+
+The reader reconstructs the switch from all 64 short offsets in
+the serial page timeline. It checks the reported close count,
+both ceilings and the ceiling observed at each grant. At equal
+timestamps, the observed count determines which updates the
+producer saw. Entry costs use the count at permit entry. A permit
+can start under 32 and finish under 112. The report counts those
+crossings, all grants under the restored ceiling and the subset
+more than 32 pages ahead. The effective limit may still be lower
+because of either flush window. The peak delay report applies
+the ceiling in force at the grant and again at each later update.
+
 #### Read ceilings without added writer waits
 
 The [ordinary writer comparison](BENCHMARK_CORPUS.md#compare-read-ceilings-without-added-waits)

@@ -29,12 +29,18 @@ LAUNCH = {f"pressure-short-writing-{first}-first-{size}": (size, first + "_first
           for size in (16, 128) for first in ("image", "writer")}
 LIMIT112 = "pressure-short-writing-limit-112"
 LIMIT32 = "pressure-short-writing-limit-32"
-ORDINARY = {LIMIT112: 112, LIMIT32: 32}
+RESTORE = "pressure-short-writing-restore-112"
+ORDINARY = {LIMIT112: 112, LIMIT32: 32, RESTORE: 32}
+RESTORE_FIELDS = "restore_after_close restored_read_ceiling"
+RESTORE_ORDER = (LIMIT112, LIMIT32, RESTORE)
+RESTORE_CYCLE = tuple(RESTORE_ORDER["ABC".index(i)] for i in "ABCBCACABCBABACACB")
 ORDINARY_FIELDS = "read_ahead_ceiling injected_writer_waits"
 ENTRY_COSTS = ("ceiling_only_permits", "ceiling_only_wait_us", "short_ceiling_only_permits", "short_ceiling_only_wait_us")
 REQUEST_SPLIT = ("before_short_submit_us", "after_short_close_us", "pages_after_short_close",
                  "after_short_permit_us", "after_short_flush_us")
 ORDINARY_KEYS = {*ORDINARY_FIELDS.split(), *ENTRY_COSTS, *REQUEST_SPLIT, "limit_112_recording", "limit_32_recording"}
+ORDINARY_KEYS |= {*RESTORE_FIELDS.split(), "granted_ceiling", "restored_permits", "restored_over_32",
+                  "restore_crossings", "restore_block", "fixed_recording_index", "restored_recording"}
 HOLD112 = "pressure-short-writing-hold-112"
 HOLD16 = "pressure-short-writing-hold-16"
 HOLDS = {HOLD112: 112, HOLD16: 16, "pressure-short-writing-hold-32": 32, "pressure-short-writing-hold-48": 48}
@@ -129,7 +135,34 @@ def flush_feedback(pages, updates, adaptive, *, window_mode=None):
     return ticks, limits, adaptive
 
 
-def window_costs(pages, profile, mode, *, initial=128, ceiling=112):
+def ceiling_at(ceiling, closed, restore):
+    return 112 if restore and closed >= restore else ceiling
+
+
+def restoration(trial, pages, profile):
+    """Use the actual short request and the writer's serial publication order."""
+    req = trial["capture_request_profile"]["requests"][1]
+    short = [(n, p["id"]) for n, p in enumerate(pages, 1) if p["id"].split(":")[0] == req["id"]]
+    check([key for _, key in short] == [f"{req['id']}:{4096 * i}" for i in range(64)],
+          "incomplete short close sequence")
+    final = short[-1][0]
+    check(128 < final < len(pages) and u(profile["restore_after_close"]) == final and
+          u(profile["restored_read_ceiling"]) == 112, "wrong restoration boundary")
+    return final
+
+
+def restore_costs(permits, restore):
+    lifted = used = crossing = 0
+    for n, row in enumerate(permits, 129):
+        before, after = u(row["closed_before"]), u(row["closed_after"])
+        lifted += after >= restore
+        used += after >= restore and n - after > 32
+        crossing += before < restore <= after
+    return dict(restore_after_close=restore, restored_read_ceiling=112, restored_permits=lifted,
+                restored_over_32=used, restore_crossings=crossing)
+
+
+def window_costs(pages, profile, mode, *, initial=128, ceiling=112, restore=0):
     """Charge the whole pause to the conditions at entry, including later changes."""
     costs, slow, fast = [], [112], [112]
     for p in pages:
@@ -140,7 +173,7 @@ def window_costs(pages, profile, mode, *, initial=128, ceiling=112):
     for n, row in enumerate(profile["read_permits"], initial + 1):
         left, right = u(row["closed_before"]), u(row["closed_after"])
         if (mode == DUAL and u(row["pops_before"]) >= 2 * max(0, n - LEAD) and
-                fast[left] < n - left <= min(ceiling, slow[left])):
+                fast[left] < n - left <= min(ceiling_at(ceiling, left, restore), slow[left])):
             blocks += 1
             duration += u(row["finish_us"]) - u(row["start_us"])
         excess += n - right > fast[right]
@@ -244,7 +277,7 @@ def launch_costs(trial, pages, initial, order):
                 fill_to_short_us=short - fill, fill_to_first_poll_us=first_poll - fill)
 
 
-def permits(pages, records, times, counts, paced, feedback=None, *, initial=INITIAL):
+def permits(pages, records, times, counts, paced, feedback=None, *, initial=INITIAL, restore=0):
     """An observation tied with a release may precede or follow that release."""
     check(type(records) is list and len(records) == PAGES - initial and len(pages) == PAGES, "wrong permit count")
     position = {total: i for i, total in enumerate(counts)}
@@ -254,6 +287,8 @@ def permits(pages, records, times, counts, paced, feedback=None, *, initial=INIT
     if feedback:
         posts, limits, adaptive = feedback
         fields += " " + CLOSES
+        if restore:
+            fields += " granted_ceiling"
 
     def observed(tick, pops):
         return pops in position and bisect_left(times, tick) <= position[pops] <= bisect_right(times, tick)
@@ -273,6 +308,8 @@ def permits(pages, records, times, counts, paced, feedback=None, *, initial=INIT
             check(last_closed <= left <= right < number and
                   bisect_left(posts, start) <= left <= bisect_right(posts, start) and
                   bisect_left(posts, end) <= right <= bisect_right(posts, end), "wrong closed page count")
+            if restore:
+                check(u(row["granted_ceiling"]) == ceiling_at(32, right, restore), "wrong grant ceiling")
             short = number - left > limits[left]
             limited += short
             both += short and wait
@@ -312,12 +349,12 @@ def short_intervals(trial, pages, reads):
     return request["id"], submit, first, last, close
 
 
-def ceiling_entries(pages, permits, limits, ceiling, short_id):
+def ceiling_entries(pages, permits, limits, ceiling, short_id, restore=0):
     """Classify a permit at entry. Drain or flush constraints can change during its wait."""
     count = elapsed = short_count = short_elapsed = 0
     for n, row in enumerate(permits, 129):
         closed = u(row["closed_before"])
-        if u(row["pops_before"]) >= 2 * (n - LEAD) and ceiling < n - closed <= limits[closed]:
+        if u(row["pops_before"]) >= 2 * (n - LEAD) and ceiling_at(ceiling, closed, restore) < n - closed <= limits[closed]:
             duration = u(row["finish_us"]) - u(row["start_us"])
             count += 1
             elapsed += duration
@@ -345,11 +382,11 @@ def after_short_costs(pages, permits, short_id, submit, close):
                 after_short_flush_us=overlap(pages, "flush_start_us", "flush_end_us"))
 
 
-def ordinary_costs(trial, pages, profile, limits, ceiling):
+def ordinary_costs(trial, pages, profile, limits, ceiling, restore=0):
     reads = B["LOAD"]["intervals"](pages, "read_start_us", "close_end_us")
     short_id, submit, first, last, close = short_intervals(trial, pages, reads)
     late = PEAKS["page_closure"](trial, LIMITS["read_to_close_us"])["late_closure"]
-    entries = ceiling_entries(pages, profile["read_permits"], limits, ceiling, short_id)
+    entries = ceiling_entries(pages, profile["read_permits"], limits, ceiling, short_id, restore)
     split = after_short_costs(pages, profile["read_permits"], short_id, submit, close)
     return dict(read_ahead_ceiling=ceiling, injected_writer_waits=0, **entries, **split,
                 short_submit_to_first_us=first - submit, short_read_span_us=last - first,
@@ -446,7 +483,8 @@ def analyze(raw, known, *, ceilings=False):
           (mode in DEPTHS and data["schema"] == "kn.page_pacing_test.v5") or
           (mode in LAUNCH and data["schema"] == "kn.page_pacing_test.v6") or
           (held and data["schema"] == "kn.page_pacing_test.v7") or
-          (ordinary and data["schema"] == "kn.page_pacing_test.v8"), "wrong pacing fixture")
+          (ordinary and mode != RESTORE and data["schema"] == "kn.page_pacing_test.v8") or
+          (mode == RESTORE and data["schema"] == "kn.page_pacing_test.v9"), "wrong pacing fixture")
     expected = dict.fromkeys(KEYS, 1)
     expected.update(pops_before=PAGES - initial, pops_after=PAGES - initial)
     if sampled:
@@ -464,6 +502,8 @@ def analyze(raw, known, *, ceilings=False):
         expected.update(dict.fromkeys(HOLD_FIELDS.split(), len(HELD_PAGES)))
     if ordinary:
         expected.update(dict.fromkeys(ORDINARY_FIELDS.split(), 1))
+    if mode == RESTORE:
+        expected.update(dict.fromkeys(RESTORE_FIELDS.split(), 1), granted_ceiling=PAGES - initial)
     check(occurrences == expected, "missing or misplaced pacing fields")
     if windows:
         check(len(data["runs"]) == 4, "missing window control")
@@ -478,6 +518,8 @@ def analyze(raw, known, *, ceilings=False):
         fields += " held_read_ceiling writer_holds"
     if ordinary:
         fields += " " + ORDINARY_FIELDS
+        if mode == RESTORE:
+            fields += " " + RESTORE_FIELDS
         check(u(profile["read_ahead_ceiling"]) == ORDINARY[mode] and u(profile["injected_writer_waits"]) == 0,
               "wrong ordinary read ceiling or injected writer wait")
     C["fields"](profile, fields + (" launch_order" if launch else ""), "page pacing")
@@ -502,10 +544,14 @@ def analyze(raw, known, *, ceilings=False):
     feedback = flush_feedback(pages, profile["flush_updates"], start or mode == ADAPTIVE,
                               window_mode=window_mode) if sampled else None
     ceiling = ORDINARY.get(mode, HOLDS.get(mode, 112))
+    restore = restoration(trial, pages, profile) if mode == RESTORE else 0
     if ordinary or held:
         posts, limits, adaptive = feedback
-        feedback = (posts, [min(ceiling, limit) for limit in limits], adaptive)
-    pacing = permits(pages, profile["read_permits"], times, counts, paced, feedback, initial=initial)
+        clipped = [min(ceiling_at(ceiling, i, restore), limit) for i, limit in enumerate(limits)]
+        feedback = (posts, clipped, adaptive)
+    pacing = permits(pages, profile["read_permits"], times, counts, paced, feedback, initial=initial, restore=restore)
+    if restore:
+        pacing.update(restore_costs(profile["read_permits"], restore))
     values, _ = C["measurements"](A, trial, report)
     close = [u(p["close_end_us"]) - u(p["read_start_us"]) for p in pages]
     if sampled:
@@ -534,7 +580,7 @@ def analyze(raw, known, *, ceilings=False):
     if windows:
         page, wait = PEAKS["reconcile"](data, saved)
         result.update(mixed_page_peak=page, mixed_wait_peak=wait)
-        pacing.update(window_costs(pages, profile, window_mode, initial=initial, ceiling=ceiling))
+        pacing.update(window_costs(pages, profile, window_mode, initial=initial, ceiling=ceiling, restore=restore))
     if held:
         pacing.update(hold_costs(trial, pages, profile, HOLDS[mode]))
     if depth:
@@ -543,7 +589,7 @@ def analyze(raw, known, *, ceilings=False):
         result.update(mixed_resume=observed[1], resume_verified=True)
     if ordinary:
         # Classify entry using the recomputed flush limits before clipping.
-        pacing.update(ordinary_costs(trial, pages, profile, limits, ceiling))
+        pacing.update(ordinary_costs(trial, pages, profile, limits, ceiling, restore))
     if ceilings or ordinary:
         return result, ceiling_measurements(data["runs"], pages, pacing, known)
     return result, (actions[0][1], actions[-1][2])
@@ -584,6 +630,30 @@ def compare_ceilings(rows, order):
     return pairs
 
 
+ORDINARY_TIMES = (*ENTRY_COSTS, *REQUEST_SPLIT, "fill_to_first_image_read_us", "max_pages_ahead", "slowest_queue_us",
+                 "short_submit_to_first_us", "short_read_span_us", "short_read_tail_us",
+                 "overdue_pages", "overdue_wall_us", "peak_overdue_pages")
+
+
+def compare_restoration(rows, order):
+    """In every triplet compare restoration with each fixed ceiling."""
+    check(len(rows) == len(order) and len(rows) in (18, 36), "expected complete restoration cycles")
+    check(all(a[1] < b[0] for a, b in zip(order, order[1:])), "restoration recordings out of order")
+    modes = tuple(row["mode"] for row in rows)
+    check(modes == RESTORE_CYCLE * (len(rows) // 18), "wrong restoration order")
+    fields = (*START_TIMES, *START_LATE, *DEPTH_TIMES, *DEPTH_LATE, *LAUNCH_FIELDS, *ORDINARY_TIMES)
+    pairs = []
+    for i in range(0, len(rows), 3):
+        indices = {modes[k]: k for k in range(i, i + 3)}
+        right = indices[RESTORE]
+        for mode in (LIMIT112, LIMIT32):
+            left = indices[mode]
+            delta = differences(rows[left], rows[right], fields, producer=True)
+            pairs.append(dict(restore_block=i // 3 + 1, fixed_recording_index=left + 1,
+                              restored_recording=right + 1, **delta))
+    return pairs
+
+
 def compare(rows, order):
     check(len(rows) == len(order) and 4 <= len(rows) <= 32 and len(rows) % 4 == 0, "incomplete pacing block")
     check(all(a[1] < b[0] for a, b in zip(order, order[1:])), "pacing recordings out of order")
@@ -615,9 +685,7 @@ def compare(rows, order):
     if held:
         extra += HOLD_TIMES
     if ordinary:
-        extra += (*ENTRY_COSTS, *REQUEST_SPLIT, "fill_to_first_image_read_us", "max_pages_ahead", "slowest_queue_us",
-                  "short_submit_to_first_us", "short_read_span_us", "short_read_tail_us",
-                  "overdue_pages", "overdue_wall_us", "peak_overdue_pages")
+        extra += ORDINARY_TIMES
     pairs = []
     for i in range(0, len(rows), 2):
         left, right = (i, i + 1) if i % 4 == 0 else (i + 1, i)
@@ -654,13 +722,19 @@ def main():
                              "unpaced/paced, flush-fixed/adaptive, "
                              "start-192/128, window-32/dual, depth-128/16, image-first/writer-first at one depth, "
                              "hold-112/16 or limit-112/32 without added waits")
-    parser.add_argument("--compare-ceilings", action="store_true",
-                        help="compare 16/32/48/112-page writer hold ceilings in one or two balanced 16-run cycles")
+    comparisons = parser.add_mutually_exclusive_group()
+    comparisons.add_argument("--compare-restoration", action="store_true",
+                             help="compare fixed 112/32 with restore-112 in one or two balanced 18-run cycles")
+    comparisons.add_argument("--compare-ceilings", action="store_true",
+                             help="compare 16/32/48/112-page writer hold ceilings in one or two balanced 16-run cycles")
     options = parser.parse_args(args)
     inputs = options.input
     if options.compare_ceilings:
         check(len(inputs) in (16, 32), "expected one or two complete ceiling cycles")
-    check(len(inputs) == 1 or (len(inputs) <= 32 and len(inputs) % 4 == 0), "expected one record or complete blocks")
+    if options.compare_restoration:
+        check(len(inputs) in (18, 36), "expected one or two complete restoration cycles")
+    else:
+        check(len(inputs) == 1 or (len(inputs) <= 32 and len(inputs) % 4 == 0), "expected one record or complete blocks")
     known, rows, order = set(), [], []
     for path, digest in inputs:
         raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
@@ -668,12 +742,15 @@ def main():
         row, span = analyze(raw, known, ceilings=options.compare_ceilings)
         rows.append(row)
         order.append(span)
-    if options.compare_ceilings:
+    if options.compare_restoration:
+        pairs = compare_restoration(rows, order)
+    elif options.compare_ceilings:
         pairs = compare_ceilings(rows, order)
     else:
         pairs = compare(rows, order) if len(rows) > 1 else []
     first = rows[0]["mode"]
-    schema = ("kn.page_pacing.v9" if first in ORDINARY else "kn.page_pacing.v8" if options.compare_ceilings else
+    schema = ("kn.page_pacing.v10" if options.compare_restoration or first == RESTORE else
+              "kn.page_pacing.v9" if first in ORDINARY else "kn.page_pacing.v8" if options.compare_ceilings else
               "kn.page_pacing.v7" if first in HOLDS else "kn.page_pacing.v6" if first in LAUNCH else
               "kn.page_pacing.v5" if first in DEPTHS else
               "kn.page_pacing.v4" if first in WINDOWS else "kn.page_pacing.v3" if first in STARTS else

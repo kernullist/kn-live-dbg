@@ -12,7 +12,7 @@ import unittest
 TOOL = Path(__file__).resolve().with_name("analyze-page-pacing.py")
 M = runpy.run_path(str(TOOL))
 C = M["C"]
-SAVED = FEEDBACK = START = WINDOW = DEPTH = LAUNCH = HOLD = CEILINGS = ORDINARY = None
+SAVED = FEEDBACK = START = WINDOW = DEPTH = LAUNCH = HOLD = CEILINGS = ORDINARY = RESTORATION = None
 
 
 class PacingTests(unittest.TestCase):
@@ -380,6 +380,141 @@ class OrdinaryLimitTests(unittest.TestCase):
         self.assertEqual(result, dict(ceiling_only_permits=3, ceiling_only_wait_us=8,
                                       short_ceiling_only_permits=1, short_ceiling_only_wait_us=2))
         self.assertEqual(M["ceiling_entries"](pages, records, limits, 112, "short"), dict.fromkeys(result, 0))
+
+
+class RestoreTests(unittest.TestCase):
+    def test_boundary_follows_the_last_offset_of_the_right_request(self):
+        trial = dict(capture_request_profile=dict(requests=[{}, dict(id="7")]))
+        pages = [dict(id=f"3:{i * 4096}") for i in range(130)]
+        pages.extend(dict(id=f"7:{i * 4096}") for i in range(64))
+        pages.insert(193, dict(id="9:258048"))
+        pages.append(dict(id="3:532480"))
+        profile = dict(restore_after_close="195", restored_read_ceiling="112")
+        self.assertEqual(M["restoration"](trial, pages, profile), 195)
+        with self.assertRaisesRegex(ValueError, "wrong restoration boundary"):
+            M["restoration"](trial, pages, dict(profile, restore_after_close="194"))
+        pages[194]["id"] = pages[192]["id"]
+        with self.assertRaisesRegex(ValueError, "incomplete short"):
+            M["restoration"](trial, pages, profile)
+
+    def test_crossing_permit_uses_posted_closes_even_on_equal_ticks(self):
+        pages = [dict(queued_us="10", read_start_us="10") for _ in range(1024)]
+        rows = [dict(start_us="10", finish_us="10", pops_before="1856", pops_after="1856",
+                     closed_before=x, closed_after="991", granted_ceiling="112") for x in ("990", "991")]
+        limits = [32] * 991 + [112] * 34
+
+        def replay():
+            return M["permits"](pages, rows, [10], [0, 1856], True, ([10] * 1024, limits, True),
+                                initial=1022, restore=991)
+
+        self.assertEqual(replay()["max_pages_ahead"], 33)
+        rows[0]["granted_ceiling"] = "32"
+        with self.assertRaisesRegex(ValueError, "wrong grant ceiling"):
+            replay()
+        rows[0]["granted_ceiling"] = "112"
+        limits[991] = 32
+        with self.assertRaisesRegex(ValueError, "exceeds current flush limit"):
+            replay()
+        rows[0]["closed_after"] = "990"
+        with self.assertRaisesRegex(ValueError, "wrong grant ceiling"):
+            replay()
+
+    def test_peak_grant_and_later_tightening_use_different_ceilings(self):
+        delay = runpy.run_path(str(TOOL.with_name("analyze-pipeline-delays.py")))
+        posts = [dict(ahead_limit="112", flush_post_us=str(n)) for n in range(1, 300)]
+        profile = dict(restore_after_close="256", flush_updates=posts,
+                       read_permits=[dict(closed_after="255", finish_us="255")] * 162)
+
+        def observe(n):
+            return delay["permit_at_peak"](dict(page_pacing=profile), M["RESTORE"], dict(page_attempt=str(n)))
+
+        posts[256]["ahead_limit"] = "16"
+        grant = observe(287)
+        self.assertEqual(grant["ahead_limit"], 32)
+        self.assertEqual(grant["first_tighter_update"]["published_closes"], 257)
+        profile["read_permits"][-1] = dict(closed_after="256", finish_us="256")
+        self.assertEqual(observe(290)["ahead_limit"], 112)
+        self.assertEqual(observe(290)["first_tighter_update"]["ahead_limit"], 16)
+
+    def test_cycle_positions_and_order(self):
+        modes = [M["LIMIT112"], M["LIMIT32"], M["RESTORE"]]
+        order = list(M["RESTORE_CYCLE"])
+        self.assertEqual(len(order), 18)
+        triples = [order[i:i + 3] for i in range(0, 18, 3)]
+        self.assertEqual(len(set(map(tuple, triples))), 6)
+        self.assertTrue(all(sorted(group) == sorted(modes) for group in triples))
+        for column in zip(*triples):
+            self.assertEqual([column.count(m) for m in modes], [2, 2, 2])
+        spans = [(i * 2, i * 2 + 1) for i in range(18)]
+        rows = [dict(mode=m) for m in order]
+        with self.assertRaisesRegex(ValueError, "complete restoration cycles"):
+            M["compare_restoration"](rows[:15], spans[:15])
+        with self.assertRaisesRegex(ValueError, "out of order"):
+            M["compare_restoration"](rows, [spans[1], *spans[1:]])
+        with self.assertRaisesRegex(ValueError, "wrong restoration order"):
+            M["compare_restoration"](rows[3:] + rows[:3], spans)
+
+
+class NativeRestoreTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not RESTORATION:
+            raise unittest.SkipTest("supply 18 --restoration recordings in the documented order")
+        if len(RESTORATION) != 18:
+            raise ValueError("expected one restoration cycle")
+        path, digest = RESTORATION[2]
+        cls.raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
+        C["check"](C["sha"](cls.raw) == C["pin"](digest), "wrong restoration digest")
+
+    def test_restoration_report(self):
+        args = [item for pair in RESTORATION for item in ("--input", *pair)]
+        cmd = [sys.executable, "-I", "-B", str(TOOL), "--compare-restoration", *args]
+        comparison = json.loads(subprocess.run(cmd, check=True, capture_output=True, timeout=420).stdout)
+        rows = comparison["pacing_recordings"]
+        self.assertEqual(comparison["schema"], "kn.page_pacing.v10")
+        self.assertEqual([row["mode"] for row in rows], list(M["RESTORE_CYCLE"]))
+        self.assertEqual(len(comparison["pacing_pairs"]), 12)
+        for i, pair in enumerate(comparison["pacing_pairs"]):
+            b, r = pair["fixed_recording_index"] - 1, pair["restored_recording"] - 1
+            self.assertEqual((b // 3, r // 3, pair["restore_block"]), (i // 2, i // 2, i // 2 + 1))
+            self.assertEqual(rows[b]["mode"], M["LIMIT32"] if i % 2 else M["LIMIT112"])
+            self.assertEqual(rows[r]["mode"], M["RESTORE"])
+            p = rows[r]["page_pacing"]
+            self.assertEqual(p["restore_after_close"] + p["pages_after_short_close"], 1024)
+            self.assertLessEqual(p["restore_crossings"], 1)
+            self.assertLessEqual(p["restored_over_32"], p["restored_permits"])
+            for k in ("after_short_close_us", "first_read_to_last_close_us", "ceiling_only_permits"):
+                self.assertEqual(pair["pacing_delta"][k], p[k] - rows[b]["page_pacing"][k])
+
+    def test_forged_cutover_in_both_readers(self):
+        delay = runpy.run_path(str(TOOL.with_name("analyze-pipeline-delays.py")))
+        report, _ = M["analyze"](self.raw, set())
+        other, _ = delay["verify"](self.raw, set(), page_closure=True)
+        self.assertEqual(report["pressure_maxima"], other["pressure_maxima"])
+        for case in ("early", "late", "cap", "before", "after", "derived", "missing", "old", "fixed"):
+            data = json.loads(self.raw)
+            p = data["runs"][1]["page_pacing"]
+            if case in ("early", "late"):
+                p["restore_after_close"] = str(int(p["restore_after_close"]) + (1 if case == "late" else -1))
+            elif case == "cap":
+                p["restored_read_ceiling"] = "32"
+            elif case == "before":
+                p["read_permits"][0]["granted_ceiling"] = "112"
+            elif case == "after":
+                p["read_permits"][-1]["granted_ceiling"] = "32"
+            elif case == "derived":
+                data["runs"][0]["status"]["restored_permits"] = "1"
+            elif case == "missing":
+                p["read_permits"][0].pop("granted_ceiling")
+            elif case == "old":
+                data["schema"] = "kn.page_pacing_test.v8"
+            else:
+                data.update(mode=M["LIMIT32"], schema="kn.page_pacing_test.v8")
+            raw = C["encoded"](data)
+            with self.subTest(pacing=case), self.assertRaises(ValueError):
+                M["analyze"](raw, set())
+            with self.subTest(delay=case), self.assertRaises(ValueError):
+                delay["verify"](raw, set(), page_closure=True)
 
 
 class NativeOrdinaryTests(unittest.TestCase):
@@ -1083,8 +1218,10 @@ if __name__ == "__main__":
     parser.add_argument("--launch", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--hold", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--ceilings", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
+    parser.add_argument("--restoration", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--ordinary", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     options = parser.parse_args()
+    RESTORATION = options.restoration
     ORDINARY = options.ordinary
     CEILINGS = options.ceilings
     HOLD = options.hold

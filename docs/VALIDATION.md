@@ -14653,6 +14653,123 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Restoring the read ceiling on 2026-12-21
+
+**Restoring 112 after the short request did not consistently
+reduce the remaining work time.** It finished the remaining
+pages sooner in two of 12 comparisons with fixed 112 and five
+of 12 with fixed 32. Against fixed 32, the short request itself
+finished earlier eight times and later four times. Both start
+at 32 and the switch follows the short close. These differences
+before the switch cannot establish a benefit from restoring 112.
+
+We kept all 36 consecutive [planned runs](BENCHMARK_CORPUS.md#compare-restoration-after-the-short-request)
+on one Windows host and boot, with the same x64 Release binary
+and no driver. Two cycles of six triplets covered all six orders
+twice. Each triplet supplied two comparisons. All runs used the
+same initial fill, writer launch, removal rule and two flush
+windows. None injected a pause or recorded a blocked writer.
+
+### Did the cap change at the right close?
+
+Across 12 restoration runs, the last short page closed at
+position 256 eleven times and at 261 on run 23. No grant in
+run 23 observed 256 through 260 closes. Each run reached 32
+pages ahead before restoration and 105 or 106 afterwards.
+Of 8,941 permits granted under the restored cap, 6,553 used
+more than 32 pages. Ten permits began under 32 and finished
+under 112. A separate native test put the final short close
+at 193 and checked the waiting producer before and after the
+close. It also exercised cancellation, failure, a repeated
+offset, a different request at the same offset, insufficient
+removals and a slow flush.
+
+### Mixed timings across the three conditions
+
+Durations are in microseconds. The first three columns give
+medians over 12 runs per condition. Each of the last two columns
+counts **lower / tied / higher** values under restoration relative
+to the indicated fixed ceiling within the same triplet.
+
+| Measurement | Fixed 112 | Fixed 32 | Restored | vs 112 | vs 32 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Longest read to close | 428,733 | 369,669.5 | 428,390 | 6 / 0 / 6 | 6 / 0 / 6 |
+| P99 read to close | 416,369.5 | 357,823.5 | 410,165 | 6 / 0 / 6 | 6 / 0 / 6 |
+| Queue time on slowest page | 427,515.5 | 365,149.5 | 426,094.5 | 6 / 0 / 6 | 5 / 0 / 7 |
+| Most pages ahead at grant | 106 | 32 | 106 | 1 / 9 / 2 | 0 / 0 / 12 |
+| Page 128 queued to first image read | 365,587 | 376,535.5 | 393,101.5 | 5 / 0 / 7 | 6 / 0 / 6 |
+| Longest later trigger to image read | 616,724 | 595,265.5 | 682,353.5 | 6 / 0 / 6 | 3 / 0 / 9 |
+| Longest poll gap | 397,072 | 421,920 | 387,385 | 8 / 0 / 4 | 7 / 0 / 5 |
+| Removals at shutdown | 99 | 59 | 56.5 | 8 / 0 / 4 | 5 / 0 / 7 |
+| Short submission to first read | 4,271 | 2,985 | 3,813 | 5 / 0 / 7 | 4 / 0 / 8 |
+| Short first to last read start | 377,639 | 485,663 | 454,243 | 4 / 0 / 8 | 8 / 0 / 4 |
+| Short last read start to close | 124,266.5 | 33,614.5 | 40,820 | 8 / 0 / 4 | 3 / 0 / 9 |
+| Permits blocked only by the cap at entry | 0 | 190.5 | 43 | 0 / 0 / 12 | 12 / 0 / 0 |
+| Time for those permits | 0 | 1,650,359 | 484,553 | 0 / 0 / 12 | 12 / 0 / 0 |
+| Short request subset of those permits | 0 | 12.5 | 15 | 0 / 0 / 12 | 5 / 1 / 6 |
+| Time for that subset | 0 | 66,146.5 | 30,382 | 0 / 0 / 12 | 7 / 0 / 5 |
+| Queue backpressure plus permit waits | 2,431,885 | 2,513,512 | 2,478,091 | 6 / 0 / 6 | 6 / 0 / 6 |
+| First read to last close | 2,572,480 | 2,732,818 | 2,710,119 | 5 / 0 / 7 | 6 / 0 / 6 |
+| First read to short submission | 390,599.5 | 406,904 | 453,947.5 | 4 / 0 / 8 | 6 / 0 / 6 |
+| Pages remaining after short close | 768 | 768 | 768 | 1 / 11 / 0 | 1 / 10 / 1 |
+| Remaining page time | 1,523,503 | 1,664,016.5 | 1,782,233.5 | 2 / 0 / 10 | 5 / 0 / 7 |
+| Remaining permit time | 1,417,978 | 1,470,775.5 | 1,532,565.5 | 4 / 0 / 8 | 5 / 0 / 7 |
+| Remaining flush time | 632,688 | 666,215 | 692,514 | 4 / 0 / 8 | 3 / 0 / 9 |
+
+Median lower and upper bounds on admission to final close were
+559,618.5 and 559,623 µs for the short request at fixed 112,
+518,512 and 518,516.5 µs at fixed 32 and 515,471.5 and 515,476 µs
+under restoration. The corresponding long request bounds were
+2,644,019 and 2,644,025.5 µs, 2,785,984 and 2,785,989 µs, and
+2,753,890.5 and 2,753,896 µs. Against fixed 112, restoration
+finished the short request earlier in six triplets and the long
+request earlier in five. Against fixed 32, the long request
+finished earlier in six. All other completion comparisons were
+later, with no overlap of the admission bounds.
+
+The remaining interval contained 768 pages except on runs 9
+and 23, with 700 and 763 pages respectively. Among triplets
+with 768 pages on both sides, restoration was faster over this
+interval in two of 11 comparisons with fixed 112 and four of
+ten with fixed 32. The median paired difference across all
+triplets was +139,346.5 µs against 112 and +152,947 µs against
+32. Permit and flush times overlap. In the first cycle the
+longest read to close was lower under restoration than at 32
+in five of six triplets. In the second it was lower in one.
+
+### Limit exceedances and controls
+
+The six mixed limits held in 11 of 12 runs with fixed 112 and
+all 12 runs each with fixed 32 and restoration. Run 1 at fixed
+112 had a 1,082,634 µs poll gap. Its pages 896 through 945
+exceeded two seconds from read to close. At least one page was
+overdue for a total of 1,971,136 µs. All 50 pages were 47 to
+106 pages ahead at grant. Another 611 grants more than 32 pages
+ahead closed within two seconds.
+
+The longest read to close was 3,954,550 µs on page 941.
+It spent 3,946,039 µs in the queue, including 3,402,061 µs
+overlapping 105 earlier flushes. Its own flush took 8,114 µs.
+The producer observed 835 closes and a limit of 112 at grant.
+After 839 closes the effective limit fell to 36. It could
+constrain subsequent grants, but the page was already admitted.
+The worst individual times at fixed 32 and restoration were
+1,169,115 and 565,665 µs respectively.
+
+The page-only controls had 334 late pages in run 8 and 385 in
+run 30. Neither had a mixed exceedance. Those controls do not
+use the mixed read policy. The observations cannot isolate a
+cause or establish how another cap would have behaved in run 1.
+
+Independent replay checked all 24 comparisons, 36,864 mixed
+pages against expected bytes and reopened hashes, 36,864 control
+pages, 32,256 permits, 74,520 removals, 72 requests and 144 each
+of image reads, sweeps and evidence bundles. These development
+observations do not change operating settings or the [registered
+result](#registered-pressure-comparison-on-2026-12-20). The next
+step is to support a fresh registered comparison of the two fixed
+ceilings with development inputs excluded.
+
 ## Read ceilings without added waits on 2026-12-20
 
 **Both ceilings stayed within all six mixed limits in all 16
@@ -14738,9 +14855,8 @@ Independent reconstruction checked all 16 pairs and both page
 timelines, including expected page bytes against reopened hashes
 for 32,768 mixed pages, 28,672 permits, 66,240 removals, 64
 requests and 128 each of image reads, sweeps and evidence
-bundles. We kept the operating settings unchanged. The next
-comparison will test restoring the higher ceiling after the
-last short page closes.
+bundles. We kept the operating settings unchanged. The [next comparison](#restoring-the-read-ceiling-on-2026-12-21)
+tested restoring the higher ceiling after the last short page closes.
 
 ## Four read ceilings on 2026-12-20
 

@@ -2610,6 +2610,15 @@ private. Use `tools/analyze-page-pacing.py` to verify a recording
 or compare complete four-run blocks.
 
 
+On current main, `KnLiveDbg.exe --self-test idle-load pressure-short-writing-restore-112`
+runs the [short request restoration test](BENCHMARK_CORPUS.md#compare-restoration-after-the-short-request)
+without a driver. Keep the `kn.page_pacing_test.v9` recording private.
+Replay it alone with `tools/analyze-page-pacing.py --input` and its
+path and SHA-256 digest, or use `--compare-restoration` with 18 or 36
+inputs in the specified order, including both fixed ceilings.
+Both produce a private `kn.page_pacing.v10` report. Use
+`tools/analyze-pipeline-delays.py --page-closure` on one cycle at a time.
+
 On current main, `KnLiveDbg.exe --self-test idle-load` accepts
 `pressure-short-writing-limit-112` and `pressure-short-writing-limit-32`
 for the [read ceiling comparison without added waits](BENCHMARK_CORPUS.md#compare-read-ceilings-without-added-waits).
