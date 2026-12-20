@@ -13,7 +13,7 @@ import unittest
 TOOL = Path(__file__).resolve().with_name("analyze-pressure-wakes.py")
 M = runpy.run_path(str(TOOL))
 C = M["C"]
-SAVED = None
+SAVED = UNLOCK = RESUME = None
 
 
 def call(seen=True, notified=15, wake=20):
@@ -97,6 +97,83 @@ class WakeChecks(unittest.TestCase):
         extra = M["final_wait"](trial, source, ticks + [32])["over_limit_member"]
         self.assertEqual(extra, dict(after_turn_us=22, after_wait_entry_us=20, before_deadline_us=-2, before_wake_us=8))
         self.assertIsNone(M["final_wait"](trial, dict(terminal_backlog=dict(shutdown_boundaries=None)), ticks))
+
+
+class ReleaseChecks(unittest.TestCase):
+    def test_unlock_before_tied_or_after_wake(self):
+        for stamp in (17, 19, 20, 24, 26):
+            gate = sample(gate_released_us=str(stamp))
+            row, parts = M["gate_parts"](call(), gate)
+            end = min(stamp, 20)
+            self.assertEqual(row["wait_gate"]["wake_minus_release_us"], 20 - stamp)
+            self.assertEqual(row["wait_gate"]["notify_unlock_us"], stamp - 17)
+            self.assertEqual(parts, dict(notify_call=(15, 17), unlock_bracket=(17, end), released_to_wake=(end, 20)))
+            self.assertEqual(M["progress_window"](call(), gate, True), ("post_release", end, 20))
+
+    def test_entry_predicate_bounds_unlock_and_is_excluded(self):
+        gate = sample(posted_at_entry=True, notify_return_us="11", gate_released_us="25")
+        item = call(notified=10)
+        _, parts = M["gate_parts"](item, gate)
+        self.assertEqual(parts, dict(notify_call=(10, 11), unlock_bracket=(11, 12),
+                                     before_gate_acquired=(12, 12), released_to_wake=(12, 20)))
+        self.assertIsNone(M["progress_window"](item, gate, True))
+
+    def test_relock_only_no_post_and_end(self):
+        gate = sample(notify_return_us="23", gate_released_us="24")
+        item = call(False, 20)
+        self.assertFalse(M["gate_parts"](item, gate)[1])
+        self.assertIsNone(M["progress_window"](item, gate, False))
+        gate = sample(notify_return_us=None, gate_released_us=None)
+        self.assertFalse(M["gate_parts"](call(False, None), gate)[1])
+        self.assertIsNone(M["progress_window"](call(False, None), gate, False))
+        for due, first in ((10, 12), (15, 15), (20, 20), (21, 20)):
+            item = dict(reason="end", deadline_us=str(due), end_wake_us="20")
+            self.assertEqual(M["progress_window"](item, gate, False), ("end_deadline", first, 20))
+
+    def test_invalid_release_and_nullability(self):
+        for stamp in (None, "16", "27", 18, False, "019"):
+            with self.subTest(stamp=stamp), self.assertRaises(ValueError):
+                M["gate_parts"](call(), sample(gate_released_us=stamp))
+        with self.assertRaises(ValueError):
+            M["gate_parts"](call(False, None), sample(notify_return_us=None, gate_released_us="20"))
+
+    def test_excess_intersections_exclude_outside_and_tied_readings(self):
+        rows = [(12, 13, 1), (14, 15, 1), (18, 19, 2), (21, 22, 5), (25, 26, 2)]
+        indexed = ([], []), (rows, [v[0] for v in rows]), ([], [])
+        spans = [(10, 20, 14), (21, 27, 21), (28, 50, 28)]
+        item = M["resume_window"]("end_deadline", 10, 28, spans, indexed)
+        self.assertEqual(item["consumer_progress"]["state_counts"]["ready"], 2)
+        self.assertEqual(item["writer_excess_overlap_us"], 12)
+        first, second = item["writer_excess_intervals"]
+        self.assertEqual((first["start_offset_us"], second["end_offset_us"]), (4, 17))
+        for part in (first, second):
+            state = part["consumer_progress"]
+            self.assertEqual(state["state_counts"]["ready"], 0)
+            self.assertEqual(state["state_counts"]["running"], 1)
+            self.assertEqual(state["interior_state_samples"][0]["end_offset_us"], 5)
+
+    def test_whole_queries_and_adjacent_successes_only(self):
+        ticks = [(8, 11), (11, 12), (12, 14), (15, 16), (17, 17), (18, 20)]
+
+        def index(values):
+            return [(a, b, v) for (a, b), v in zip(ticks, values, strict=True)], [a for a, _ in ticks]
+        states = index([5, 1, None, 2, 3, 5])
+        counts = index([0, 1, None, 3, 6, 7])
+        row = M["progress_interval"]((counts, states, counts), 10, 20)
+        self.assertEqual(row["state_boundary_queries"], [1, 6])
+        self.assertEqual(row["state_counts"], dict(waiting=0, ready=1, running=1, standby=1, failed=1, other=0))
+        self.assertEqual([s["sample"] for s in row["interior_state_samples"]], [2, 3, 4, 5])
+        for field in ("dispatch", "cycles"):
+            self.assertEqual(row[field]["failed_pairs"], 2)
+            self.assertEqual(row[field]["interior_samples"], 4)
+        self.assertEqual(row["dispatch"]["switch_increases"],
+                         [dict(first_sample=4, start_offset_us=5, end_offset_us=7, added_switches=3)])
+        self.assertEqual(row["cycles"]["cycle_increases"][0]["added_cycles"], 3)
+        for low, high in ((12, 12), (12, 16), (14, 17)):
+            empty = M["progress_interval"]((counts, states, ([], [])), low, high)
+            self.assertEqual(empty["cycles"]["observation"], "unmeasured")
+            self.assertEqual(empty["dispatch"]["interior_samples"], 0)
+            self.assertEqual(empty["dispatch"]["observation"], "unmeasured")
 
 
 class NativeChecks(unittest.TestCase):
@@ -184,8 +261,100 @@ class NativeChecks(unittest.TestCase):
                 M["analyze"](C["encoded"](data), set())
 
 
+class NativeReleaseChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if UNLOCK is None and RESUME is None:
+            raise unittest.SkipTest("supply --unlock and --resume for native release recordings")
+        if not UNLOCK or not RESUME:
+            raise ValueError("both release modes required")
+        cls.cases = []
+        for group, mode in ((UNLOCK, M["UNLOCK"]), (RESUME, M["RESUME"])):
+            raw = C["read_bytes"](Path(group[0]), C["MAX_BYTES"])
+            if C["sha"](raw) != C["pin"](group[1]):
+                raise ValueError("wrong release input digest")
+            data = json.loads(raw.decode("utf-8-sig"))
+            if data["mode"] != mode:
+                raise ValueError("unexpected release mode")
+            cls.cases.append(data)
+
+    def test_cli_mixed_modes_and_release_partition(self):
+        args = [sys.executable, "-I", "-B", str(TOOL), "--input", *UNLOCK, "--input", *RESUME]
+        result = json.loads(subprocess.run(args, capture_output=True, timeout=180, check=True).stdout)
+        self.assertEqual(result["schema"], "kn.pressure_wakes.v2")
+        for data, row in zip(self.cases, result["wake_recordings"], strict=True):
+            sampled = data["mode"] == M["RESUME"]
+            self.assertEqual("consumer_probe" in row, sampled)
+            trial = data["runs"][1]
+            if sampled:
+                self.assertEqual(row["consumer_probe"]["cycle_attempts"], len(trial["consumer_cycle_profile"]["samples"]))
+            active = [c for w in trial["idle_windows"] for c in w["wait_requests"] if c["wake"] != "expired"]
+            for item, observed in zip(active, row["gate_observations"], strict=True):
+                hand = item.get("notice_handoff", {})
+                seen = hand.get("observed_at_wake", False)
+                gate = item["wait_gate"]
+                eligible = item["reason"] == "end" or (seen and not gate["posted_at_entry"])
+                self.assertEqual("resume_window" in observed, eligible)
+                if eligible:
+                    window = observed["resume_window"]
+                    self.assertEqual("consumer_progress" in window, sampled)
+                    excess = sum(p["end_offset_us"] - p["start_offset_us"] for p in window["writer_excess_intervals"])
+                    self.assertEqual(excess, window["writer_excess_overlap_us"])
+                if seen:
+                    start = int(hand["first_post"]["notify_us"])
+                    self.assertEqual(sum(p["duration_us"] for p in observed["notify_parts"].values()),
+                                     int(hand["wake_us"]) - start)
+                    if eligible:
+                        self.assertEqual(window["duration_us"],
+                                         observed["notify_parts"]["released_to_wake"]["duration_us"])
+
+    def test_reject_misplaced_probes_and_mislabeled_modes(self):
+        for bad in ("missing", "version", "downgrade", "unsampled", "missing_states", "misplaced", "clock", "disabled"):
+            data = deepcopy(self.cases[1])
+            trial = data["runs"][1]
+            gate = next(c["wait_gate"] for w in trial["idle_windows"] for c in w["wait_requests"] if "wait_gate" in c)
+            if bad == "missing":
+                del gate["gate_released_us"]
+            elif bad == "version":
+                data["schema"] = "kn.pressure_wakes_test.v1"
+            elif bad == "downgrade":
+                data.update(schema="kn.pressure_wakes_test.v1", mode=M["PROFILE"])
+            elif bad == "unsampled":
+                data["mode"] = M["UNLOCK"]
+            elif bad == "missing_states":
+                del trial["consumer_state_profile"]
+            elif bad == "misplaced":
+                data["runs"][0]["consumer_cycle_profile"] = trial.pop("consumer_cycle_profile")
+            elif bad == "clock":
+                trial["consumer_cycle_profile"]["interval_ms"] = "6"
+            else:
+                trial["consumer_dispatch_profile"]["dispatch_readings"].append({})
+            with self.subTest(bad=bad), self.assertRaises((ValueError, AssertionError)):
+                M["analyze"](C["encoded"](data), set())
+
+    def test_unavailable_observer_has_no_inferred_samples(self):
+        data = deepcopy(self.cases[1])
+        trial = data["runs"][1]
+        trial["consumer_cycle_profile"].update(open_win32="5", close_win32=None, capacity_reached=False, samples=[])
+        trial["consumer_state_profile"]["state_readings"] = []
+        trial["consumer_dispatch_profile"]["dispatch_readings"] = []
+        trial["last_record_dispatch"].update(enable_win32="5", disable_win32=None, samples=[])
+        row = M["analyze"](C["encoded"](data), set())
+        probe = row["consumer_probe"]
+        self.assertEqual((probe["open_win32"], probe["enable_win32"], probe["cycle_attempts"]), (5, 5, 0))
+        for gate in row["gate_observations"]:
+            if "resume_window" in gate:
+                progress = gate["resume_window"]["consumer_progress"]
+                self.assertEqual(progress["cycles"]["observation"], "unmeasured")
+                self.assertEqual(progress["dispatch"]["observation"], "unmeasured")
+                self.assertFalse(progress["interior_state_samples"])
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--input", nargs=2, metavar=("RECORDING", "SHA256"))
-    SAVED = parser.parse_args().input
+    parser.add_argument("--unlock", nargs=2, metavar=("RECORDING", "SHA256"))
+    parser.add_argument("--resume", nargs=2, metavar=("RECORDING", "SHA256"))
+    args = parser.parse_args()
+    SAVED, UNLOCK, RESUME = args.input, args.unlock, args.resume
     unittest.main(argv=[sys.argv[0]], verbosity=2)

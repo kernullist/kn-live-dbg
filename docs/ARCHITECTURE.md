@@ -8621,6 +8621,55 @@ the second reading for the upper bound. Tighten both with the
 neighboring locked queue samples. A tied timestamp alone cannot
 determine which operation occurred first.
 
+#### Consumer observations after the wait lock is released
+
+Two [development modes](BENCHMARK_CORPUS.md#compare-wakeups-with-consumer-samples)
+extend the owned wake fixture. Both keep the same workload and
+record the first publisher's clock immediately after it releases
+the wait lock. The publisher still holds the state lock. A consumer
+holding only the wait lock reads the predicate. It copies the full
+post after reacquiring the state lock. Each active request has a
+`gate_released_us` field. It is null exactly when there is no post.
+
+The actual unlock lies between notification return and the new
+reading. The consumer can acquire the lock or wake **before** that
+reading. Keep the signed difference `wake_minus_release_us` and
+the full bracket `notify_unlock_us`. For a post observed at wake,
+clip `unlock_bracket` at the earlier of the new reading and the
+consumer's first evidence of release. This evidence is acquisition
+for a post already present at entry and wake otherwise.
+`before_gate_acquired` covers any remainder up to acquisition
+in the first case. `released_to_wake` covers the rest of the
+interval through wake. A post seen only on relock contributes
+nothing to these sums.
+
+The reader selects two kinds of `resume_window` for comparison.
+
+| Basis | Start, capped at the wake clock | End |
+| --- | --- | --- |
+| `post_release` | Post-unlock reading for a predicate absent on entry and present at wake | Wake under the wait lock |
+| `end_deadline` | Later of deadline and lock acquisition for a stop-only wait | Wake under the wait lock |
+
+Each window retains its duration and both writer overlaps. The
+offsets of `writer_excess_intervals` start at the window's left
+edge. Only positive intersections with the portion past the
+cumulative writer limit appear. In the sampled mode the reader
+also computes `consumer_progress` independently inside each
+intersection. Sample numbers are one-based within the recording.
+Offsets on readings start at the left edge of the interval being
+examined. The narrower observations are a subset of the full
+window and must not be added to it.
+
+The sampled mode reuses the mixed trial's owned consumer observer.
+It attempts a cycle reading, a state query and, when enabled, a
+context switch reading before waiting 5 ms. It stops after the
+final drain or at 8,192 attempts. A state snapshot counts only
+when the whole query lies strictly inside the selected interval.
+Boundary queries remain separate. Counter changes need consecutive
+successful readings wholly inside that same interval. Neither a
+missing pair nor an unchanged pair establishes the first dispatch
+time. A ready snapshot cannot establish continuous readiness.
+
 #### Checking for reused pressure recordings
 
 The optional [development check](BENCHMARK_CORPUS.md#exclude-development-recordings)

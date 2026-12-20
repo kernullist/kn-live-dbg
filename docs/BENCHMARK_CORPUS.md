@@ -1805,6 +1805,43 @@ and role changes with exit 1 and no report. Without `--roster-sha256`
 the reader checks the supplied inputs alone. It cannot tell if an
 entire series is absent. See [the registered comparison](VALIDATION.md#registered-pressure-comparison-on-2026-12-20).
 
+### Compare wakeups with consumer samples
+
+On current main, save one private recording per invocation using
+the [wake recording procedure](#locate-a-delay-after-notification).
+Both modes emit `kn.pressure_wakes_test.v2` and run without a driver.
+
+| Argument after `--self-test idle-load` | Mixed trial |
+| --- | --- |
+| `pressure-short-writing-unlock` | Record the first publisher's reading immediately after releasing the wait lock. |
+| `pressure-short-writing-resume` | Add the owned consumer sampler and retain query status and timing. |
+
+Supply the paths and separately saved lowercase SHA-256 values
+in the variables below. Keep the report with the private inputs.
+
+```powershell
+$raw = python -I -B tools/analyze-pressure-wakes.py --input $unlockFile $unlockPin --input $resumeFile $resumePin
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Consumer replay failed' }
+$report = $raw | ConvertFrom-Json
+$control, $sampled = $report.wake_recordings
+if ($report.schema -cne 'kn.pressure_wakes.v2' -or $control.receipt_sha256 -cne $unlockPin -or
+    $sampled.receipt_sha256 -cne $resumePin -or $control.mode -cne 'pressure-short-writing-unlock' -or
+    $sampled.mode -cne 'pressure-short-writing-resume') { throw 'Unexpected wake inputs' }
+$sampled.consumer_probe | Format-List
+$windows = $sampled.gate_observations.resume_window | Where-Object { $_ }
+$windows | Format-Table basis, duration_us, writer_overlap_us, writer_excess_overlap_us
+$windows.writer_excess_intervals.consumer_progress | Select-Object state_counts, state_boundary_queries
+```
+
+Check `consumer_probe` for open and enable status, failures, capacity
+and actual state query duration. Compare both kinds of
+[resume window](ARCHITECTURE.md#consumer-observations-after-the-wait-lock-is-released)
+separately. A zero duration is possible when the consumer runs
+before the publisher reads the clock. A window without interior
+samples has no evidence about the consumer's state. See the
+[development comparison](VALIDATION.md#consumer-observations-during-late-wakes-on-2026-12-20)
+for the observed coverage and limits.
+
 ### Locate a delay after notification
 
 On current main, collect a private development recording with

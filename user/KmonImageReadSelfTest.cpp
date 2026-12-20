@@ -3024,7 +3024,13 @@ struct AnalysisLoadWait
                     L",\"gate_acquired_us\":" + n(item.GateAcquiredUs) +
                     L",\"posted_at_entry\":" + (item.PostedAtEntry ? L"true" : L"false") +
                     L",\"notify_return_us\":" + (item.First.Kind == KmonAnalysisIdle::Post::None ?
-                        L"null" : n(item.First.NotifyReturnUs)) + L"}";
+                        L"null" : n(item.First.NotifyReturnUs));
+                if (Trace.MeasureRelease)
+                {
+                    requests += L",\"gate_released_us\":" + (item.First.Kind == KmonAnalysisIdle::Post::None ?
+                        std::wstring(L"null") : n(item.First.GateReleasedUs));
+                }
+                requests += L"}";
             }
             requests += L"}";
         }
@@ -4049,13 +4055,15 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool shortWindow = imageMode == L"pressure-short-writing-100ms";
     const bool runtime = imageMode == L"pressure-short-writing-runtime";
     const bool workers = imageMode == L"pressure-short-writing-workers";
-    const bool wakes = imageMode == L"pressure-short-writing-wakes";
+    const bool resume = imageMode == L"pressure-short-writing-resume";
+    const bool unlock = resume || imageMode == L"pressure-short-writing-unlock";
+    const bool wakes = unlock || imageMode == L"pressure-short-writing-wakes";
     const bool workerDelivery = workers || wakes || imageMode == L"pressure-short-writing-notify";
     const bool writing = workerDelivery || runtime || shortWindow || writingShallow || imageMode == L"pressure-short-writing";
     const bool arrival = writing || late || imageMode == L"pressure-short-ready";
     const bool early = sampledEarly || shallow || multiple || arrival || imageMode == L"pressure-early";
     const bool midpoint = imageMode == L"pressure-midpoint";
-    const bool states = sampledEarly || imageMode == L"pressure-state";
+    const bool states = resume || sampledEarly || imageMode == L"pressure-state";
     const bool cycles = states || imageMode == L"pressure-cycles";
     const bool pressure = early || cycles || midpoint || imageMode == L"pressure";
     const bool handoff = pressure || imageMode == L"handoff";
@@ -4539,6 +4547,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     const bool retry = run.TakeDiagnosticRetry(beforeIdle.Depth) && pressure;
                     auto& interval = waits.emplace_back();
                     interval.Trace.MeasureGate = wakes;
+                    interval.Trace.MeasureRelease = unlock;
                     interval.Entry = beforeIdle;
                     interval.EntryBacklog = retry;
                     interval.AfterTurn = turns.size();
@@ -5032,6 +5041,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
+        unlock ? L"\"schema\":\"kn.pressure_wakes_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
         wakes ? L"\"schema\":\"kn.pressure_wakes_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         idleLoad ? L"\"schema\":\"kn.idle_load_test.v11\",\"mode\":" + mcpjson::Quote(imageMode) :
         preparationLoad ? L"\"schema\":\"kn.preparation_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :

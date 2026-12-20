@@ -102,7 +102,7 @@ public:
         WaitCrossings = RaisedUs = 0;
         LatestFill.reset();
         std::lock_guard<std::mutex> gate(WaitMutex);
-        Closed = WatchFile = WatchWriter = MeasureGate = false;
+        Closed = WatchFile = WatchWriter = MeasureGate = MeasureRelease = false;
         WatchFill.reset();
         FirstPost = {};
         Counters = {};
@@ -118,6 +118,7 @@ public:
     {
         Post Kind = Post::None;
         uint64_t PostedUs = 0, NotifyUs = 0, Crossings = 0, NotifyReturnUs = 0;
+        uint64_t GateReleasedUs = 0;
     };
     struct WaitSample
     {
@@ -143,7 +144,7 @@ public:
     struct WaitTrace
     {
         uint64_t StartMs = 0, BacklogMs = 0;
-        bool BacklogTurn = false, MeasureGate = false;
+        bool BacklogTurn = false, MeasureGate = false, MeasureRelease = false;
         std::optional<Fill> ObservedFill;
         uint64_t FillSeenUs = 0;
         std::array<WaitSample, 32> Samples{};
@@ -391,6 +392,7 @@ public:
                 // Only the owned wake study takes extra clock readings. The consumer
                 // sets this under Mutex before unlocking and clears it after relock.
                 MeasureGate = trace && trace->MeasureGate;
+                MeasureRelease = MeasureGate && trace->MeasureRelease;
                 lock.unlock();
                 bool signalled;
                 {
@@ -416,7 +418,7 @@ public:
                 lock.lock();
                 sample.ReturnUs = ObservationPublicationNowUs();
                 sample.First = FirstPost;
-                WatchFile = WatchWriter = MeasureGate = false;
+                WatchFile = WatchWriter = MeasureGate = MeasureRelease = false;
                 WatchFill.reset();
                 // As before, recheck under the state lock. A writer or file
                 // can win during relock, even after the gate timed out.
@@ -469,7 +471,7 @@ private:
     // One consumer. Only it arms/disarms under Mutex, outside the wait.
     // Publishers hold Mutex then WaitMutex to change the predicate.
     // The consumer always releases WaitMutex before taking Mutex again.
-    bool WatchFile = false, WatchWriter = false, MeasureGate = false;
+    bool WatchFile = false, WatchWriter = false, MeasureGate = false, MeasureRelease = false;
     std::optional<uint64_t> WatchFill;
     std::mutex WaitMutex;
     std::condition_variable Changed;
@@ -478,11 +480,15 @@ private:
     void Publish(Post kind, uint64_t postedUs, uint64_t crossings = 0)
     {
         if (FirstPost.Kind != Post::None) { return; }
-        std::lock_guard<std::mutex> gate(WaitMutex);
-        FirstPost = {kind, postedUs, ObservationPublicationNowUs(), crossings};
-        Changed.notify_one();
-        // The gate still excludes the consumer, even if the clocks tie.
-        if (MeasureGate) { FirstPost.NotifyReturnUs = ObservationPublicationNowUs(); }
+        {
+            std::lock_guard<std::mutex> gate(WaitMutex);
+            FirstPost = {kind, postedUs, ObservationPublicationNowUs(), crossings};
+            Changed.notify_one();
+            if (MeasureGate) { FirstPost.NotifyReturnUs = ObservationPublicationNowUs(); }
+        }
+        // The consumer may already have read Kind under WaitMutex. It copies
+        // this separate field only after regaining Mutex, still held here.
+        if (MeasureRelease) { FirstPost.GateReleasedUs = ObservationPublicationNowUs(); }
     }
 
     bool Closed = false;

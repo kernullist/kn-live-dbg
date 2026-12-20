@@ -2555,13 +2555,23 @@ To count time behind earlier work once across overlapping overdue
 pages, use [`late_queue`](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages).
 The original `page_cost` breakdown counts that time per affected page.
 
+On current main, `--self-test idle-load pressure-short-writing-unlock`
+adds a post-unlock clock to the wake fixture.
+`--self-test idle-load pressure-short-writing-resume` also samples
+the owned consumer. Both write `kn.pressure_wakes_test.v2` to stdout.
+The [wake reader](BENCHMARK_CORPUS.md#compare-wakeups-with-consumer-samples)
+returns `kn.pressure_wakes.v2` if any input uses either mode. It
+retains input order and reports sampler observations only on the
+sampled recordings. Use these modes only for private development.
+
 On current main, `--self-test idle-load pressure-short-writing-wakes`
 adds [wait and stop clocks](ARCHITECTURE.md#observing-the-notification-and-wait-lock)
 to the worker delivery fixture. It emits `kn.pressure_wakes_test.v1`.
 Use [the private reader](BENCHMARK_CORPUS.md#locate-a-delay-after-notification)
 with `python -I -B tools/analyze-pressure-wakes.py --input RECORDING SHA256`.
-Repeat the input group up to 32 times. Exit 0 returns
-`kn.pressure_wakes.v1` even if a reference limit was exceeded.
+Repeat the input group up to 32 times. With only v1 or earlier
+inputs, exit 0 returns `kn.pressure_wakes.v1` even if a reference
+limit was exceeded.
 An invalid recording or digest returns 1. Usage errors return 2.
 
 On current main, `--self-test idle-load pressure-short-writing-workers`

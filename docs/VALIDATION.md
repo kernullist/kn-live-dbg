@@ -14653,6 +14653,87 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Consumer observations during late wakes on 2026-12-20
+
+**Most of the delay after notification occurred after the publisher
+had released the wait lock.** The consumer could still be waiting
+to run or to acquire the lock. The readings below limit how much
+time can be assigned to releasing it.
+
+One Windows host ran 16 sequential [development recordings](BENCHMARK_CORPUS.md#compare-wakeups-with-consumer-samples)
+without a driver. The x64 Release executable ran each of its four
+trials in every recording. Each block of four used the order
+unlock, resume, resume, unlock. Both modes collected the release
+clock. Only resume sampled the consumer. Five of eight recordings
+in each mode exceeded at least one reference limit.
+
+| Mode | Poll gap | Page to read | Single writer wait | Shutdown pops | Total writer wait | Read to close |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Unlock | 0 | 1 | 1 | 1 | 3 | 2 |
+| Resume | 1 | 2 | 2 | 0 | 3 | 2 |
+
+Counts can overlap. Run 5 left 265 entries at shutdown. The last
+wait was for a notice. Entry 257 arrived 229.837 ms after its
+deadline and 80.313 ms before wake. The earlier [two shutdown
+overruns](#notification-and-stop-readings-on-2026-12-20) had
+stop-only waits. Testing only the latter would miss this case.
+
+### Which delays outlasted the publisher's lock
+
+Of 316 active waits, 94 observed a first post at wake. All 94 had
+an empty predicate on entry. In 22 cases the consumer recorded its
+wake before the publisher recorded release. Those cases contributed
+zero time to the final row of their mode. Durations are in µs.
+Writer overlap ends at the first removal that frees capacity.
+The last column counts only the portion past 250 ms cumulative wait.
+
+| Mode | Interval | Duration | Writer overlap | Past limit |
+| --- | --- | ---: | ---: | ---: |
+| Unlock | Call to notify | 36 | 6 | 1 |
+| Unlock | Unlock bracket | 255 | 16 | 6 |
+| Unlock | Released to wake | 3,014,594 | 828,607 | 162,154 |
+| Resume | Call to notify | 22 | 4 | 0 |
+| Resume | Unlock bracket | 705 | 13 | 0 |
+| Resume | Released to wake | 1,673,735 | 713,766 | 32,187 |
+
+### What the observer could see
+
+All 217 sampling attempts returned cycle, state and context switch
+readings. No recording hit capacity. The observer waited 5 ms after
+an attempt. State queries alone took over 5 ms in 108 attempts and
+over 100 ms in 13. The longest took 430.445 ms. The observer can
+change timing and miss long stretches of execution.
+
+| Sampled window | Windows | Positive duration | Windows with interior state queries | Ready | Waiting | Windows with adjacent counter readings |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| After release | 41 | 27 | 3 | 9 | 0 | 1 |
+| After stop-only deadline | 39 | 39 | 8 | 7 | 1 | 0 |
+
+Ready and waiting count individual queries. Both counters were
+unchanged in the single window with usable pairs. Restricting
+the queries to [the overlap past the writer limit](ARCHITECTURE.md#consumer-observations-after-the-wait-lock-is-released)
+leaves four intervals. Each offset below is relative to the start
+of that intersection, in ms.
+
+| Run | Window | Overlap past limit | Interior state query | State |
+| ---: | --- | ---: | --- | --- |
+| 6 | After stop-only deadline | 302.290 | 181.130 to 205.114 | Ready |
+| 7 | After release | 32.187 | None | Unknown |
+| 7 | After stop-only deadline | 112.021 | 78.312 to 92.452 | Ready |
+| 11 | After stop-only deadline | 218.042 | 176.988 to 201.775 | Ready |
+
+The full post-release window in run 7 contained a ready snapshot
+outside its 32.187 ms overlap. None of the four intersections
+contained a valid counter pair. The snapshots cannot establish
+continuous readiness, the first dispatch time or a scheduling cause.
+
+The reader reproduced the reports for 80 earlier development
+recordings byte for byte. Separate calculations checked the 96
+recordings against the original page times, waits and retained
+queue entries. The [registered comparison](#registered-pressure-comparison-on-2026-12-20)
+still has 23 of 64 runs over at least one limit. These development
+runs do not qualify a policy change.
+
 ## Notification and stop readings on 2026-12-20
 
 **The two new shutdown overruns crossed both queue depths after
