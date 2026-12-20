@@ -14653,6 +14653,109 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Four read ceilings on 2026-12-20
+
+**Only the 32-page ceiling stayed within all six mixed limits
+in all eight runs.** It finished the short request later than
+16 pages in five of eight blocks. We kept the operating settings
+unchanged.
+
+We ran the [two planned cycles](BENCHMARK_CORPUS.md#compare-four-read-ceilings)
+serially on one host and boot with the same x64 Release binary
+and no driver. All 32 attempts finished and were retained. Each
+run filled a 128-page queue before starting the writer and
+applied its ceiling only to subsequent reads. All mixed trials
+requested the same eight 400 ms pauses. Actual durations varied.
+
+| Ceiling | Runs over any limit | Over 2 s read to close | Over 1 s poll gap | Overdue pages | Longest pause (µs) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | 1/8 | 1/8 | 1/8 | 15 | 2,060,201 |
+| 32 | 0/8 | 0/8 | 0/8 | 0 | 890,199 |
+| 48 | 2/8 | 2/8 | 1/8 | 60 | 1,137,221 |
+| 112 | 8/8 | 8/8 | 0/8 | 896 | 663,349 |
+
+The poll and page counts overlap. No run exceeded another limit
+or recorded a blocked writer. At 32 pages the longest observed
+read to close took 1,539,033 µs and the longest poll gap took
+930,015 µs. The following totals count concurrent overdue pages
+once within each run, then sum over eight runs per ceiling.
+
+| Ceiling | Elapsed time with an overdue page (µs) | Inside pauses (µs) | Outside pauses (µs) |
+| ---: | ---: | ---: | ---: |
+| 16 | 272,239 | 83,586 | 188,653 |
+| 32 | 0 | 0 | 0 |
+| 48 | 348,108 | 59,411 | 288,697 |
+| 112 | 19,854,396 | 16,174,421 | 3,679,975 |
+
+In run 14 at 16 pages, the pause after page 160 lasted
+2,060,201 µs. Page 161 took 2,248,539 µs from read to close
+and spanned that entire pause. Pages 161 through 175 all
+exceeded two seconds. The longest poll gap overlapped the
+pause for 1,994,987 of its 1,996,159 µs. At 48 pages the
+longest reads in runs 20 and 22 spanned 1,954,147 and
+1,222,457 µs of pauses respectively. Only run 20 also exceeded
+the poll limit. Overlap cannot establish why the writer or
+consumer resumed late.
+
+### Timing by ceiling
+
+Each cell is the median of eight run-level measurements in
+microseconds except the count of pages ahead. The first image
+measurement starts when page 128 enters the queue. The later
+waves retain their original trigger and pressure limit.
+
+| Mixed measurement | 16 pages | 32 pages | 48 pages | 112 pages |
+| --- | ---: | ---: | ---: | ---: |
+| Combined writer pauses | 3,310,275.5 | 3,380,402.5 | 3,373,702.5 | 3,330,553.5 |
+| Most pages ahead at a permit | 16 | 32 | 48 | 106 |
+| Longest read to close | 729,589 | 1,131,699 | 1,631,731 | 3,333,721 |
+| P99 read to close | 642,953.5 | 1,115,937.5 | 1,620,716 | 2,987,199.5 |
+| Queue time on the slowest page | 728,602.5 | 1,128,492.5 | 1,630,706.5 | 3,332,527.5 |
+| Elapsed time with an overdue page | 0 | 0 | 0 | 2,597,545 |
+| Short submission start to first read start | 63,234.5 | 8,875.5 | 3,781.5 | 5,239 |
+| Short first to last read start | 3,161,331.5 | 2,778,279 | 2,298,678.5 | 654,073.5 |
+| Short last read start to close | 22,286.5 | 469,309.5 | 907,907.5 | 2,727,959 |
+| Page 128 queued to first image read | 515,080.5 | 427,383 | 343,944 | 347,181.5 |
+| Longest trigger to image read in later waves | 509,356.5 | 432,164 | 354,920.5 | 407,554.5 |
+| Longest poll gap | 696,391 | 597,111.5 | 559,722.5 | 422,982 |
+| Queue backpressure plus permit waits | 7,330,738 | 6,247,941 | 6,373,849 | 6,477,722 |
+| First read to last close | 7,638,602 | 6,615,942.5 | 6,619,529 | 6,657,113.5 |
+| Short admission to close, lower bound | 3,236,503.5 | 3,385,738 | 3,271,959.5 | 3,414,703.5 |
+| Short admission to close, upper bound | 3,236,507 | 3,385,741.5 | 3,271,964 | 3,415,151 |
+
+### Comparisons within each block
+
+Each cell counts **lower / tied or uncertain / higher** for the
+larger ceiling across eight blocks. For requests we compare the
+[admission-to-close bounds](ARCHITECTURE.md#bounding-reads-while-the-writer-pauses).
+For the first image we compare time from the initial fill.
+Last page close uses elapsed time from the first read.
+
+| Larger vs smaller ceiling | Short request | Long request | First image | Last page close | Longest read to close |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 32 vs 16 | 3 / 0 / 5 | 7 / 0 / 1 | 7 / 0 / 1 | 7 / 0 / 1 | 1 / 0 / 7 |
+| 48 vs 16 | 4 / 0 / 4 | 8 / 0 / 0 | 8 / 0 / 0 | 7 / 0 / 1 | 1 / 0 / 7 |
+| 112 vs 16 | 5 / 0 / 3 | 8 / 0 / 0 | 6 / 0 / 2 | 8 / 0 / 0 | 0 / 0 / 8 |
+| 48 vs 32 | 5 / 0 / 3 | 7 / 0 / 1 | 6 / 0 / 2 | 7 / 0 / 1 | 0 / 0 / 8 |
+| 112 vs 32 | 5 / 0 / 3 | 4 / 0 / 4 | 4 / 0 / 4 | 4 / 0 / 4 | 0 / 0 / 8 |
+| 112 vs 48 | 4 / 0 / 4 | 3 / 0 / 5 | 1 / 0 / 7 | 3 / 0 / 5 | 0 / 0 / 8 |
+
+At 32 pages, the first image read and last page close each
+came sooner than at 16 pages in seven blocks. At 48 pages,
+the short request finished earlier than at 32 in five blocks,
+but the longest page took more time in all eight. The [six
+comparisons per block](ARCHITECTURE.md#comparing-four-read-ceilings)
+share the same four runs. The differences in actual pause lengths
+limit any ranking of the ceilings.
+
+Independent reconstruction checked all 48 comparisons, 32,768
+mixed pages against expected bytes and reopened hashes, 28,672
+permits, 256 pauses, 66,240 removals, 64 requests and 128 each
+of image reads, sweeps and evidence bundles. We will compare
+32 and 112 pages under ordinary writer timing before considering
+a policy change. These development recordings remain separate
+from the [registered comparison](#registered-pressure-comparison-on-2026-12-20).
+
 ## Read ceilings during writer pauses on 2026-12-20
 
 We kept all 16 consecutive driver-free development runs on one

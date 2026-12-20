@@ -12,7 +12,7 @@ import unittest
 TOOL = Path(__file__).resolve().with_name("analyze-page-pacing.py")
 M = runpy.run_path(str(TOOL))
 C = M["C"]
-SAVED = FEEDBACK = START = WINDOW = DEPTH = LAUNCH = HOLD = None
+SAVED = FEEDBACK = START = WINDOW = DEPTH = LAUNCH = HOLD = CEILINGS = None
 
 
 class PacingTests(unittest.TestCase):
@@ -344,6 +344,140 @@ class LaunchTests(unittest.TestCase):
                 pages[-1]["queued_us"] = "4"
             with self.subTest(case=case), self.assertRaises((AssertionError, ValueError)):
                 M["launch_costs"](trial, pages, 3, "image_first" if case == "mode" else "writer_first")
+
+
+class CeilingTests(unittest.TestCase):
+    def setUp(self):
+        self.order = (16, 32, 112, 48, 32, 48, 16, 112, 48, 112, 32, 16, 112, 16, 48, 32)
+        self.spans = [(i * 10, i * 10 + 9) for i in range(16)]
+        self.rows = []
+        for i, cap in enumerate(self.order):
+            values = dict.fromkeys((*M["START_TIMES"], *M["START_LATE"], *M["DEPTH_TIMES"], *M["DEPTH_LATE"],
+                                    *M["LAUNCH_FIELDS"], *M["HOLD_TIMES"], *M["CEILING_TIMES"],
+                                    "page_close_p99_us", "capture_backpressure_us", "paced_wait_us",
+                                    "first_read_to_last_close_us", "max_pages_ahead", "slowest_queue_us"), i)
+            maxima = dict.fromkeys(M["LIMITS"], i)
+            maxima["writer_wait_us"] = None if i == 0 else i
+            bounds = dict(short=dict(lower=100 - i, upper=101 - i), long=dict(lower=i, upper=i))
+            self.rows.append(dict(mode=f"pressure-short-writing-hold-{cap}", page_pacing=values,
+                                  pressure_maxima=maxima, request_close_bounds_us=bounds))
+
+    def test_every_pair_uses_its_own_block_and_ceiling_order(self):
+        pairs = M["compare_ceilings"](self.rows, self.spans)
+        self.assertEqual(len(pairs), 24)
+        seen = set()
+        for p in pairs:
+            a, b = p["lower_ceiling_recording"] - 1, p["higher_ceiling_recording"] - 1
+            self.assertEqual(a // 4, b // 4)
+            self.assertEqual(p["ceiling_block"], a // 4 + 1)
+            self.assertLess(self.order[a], self.order[b])
+            seen.add((a, b))
+            delta = p["pacing_delta"]
+            self.assertEqual(delta["fill_to_first_image_read_us"], b - a)
+            self.assertEqual(delta["writer_wait_us"], b - a if a else None)
+            self.assertEqual(delta["producer_wait_us"], 2 * (b - a))
+            self.assertEqual(p["request_close_delta_us"]["short"], dict(lower=a - b - 1, upper=a - b + 1))
+        self.assertEqual(len(seen), 24)
+
+    def test_reject_wrong_rotation_family_or_boundary(self):
+        for case in ("short", "rotation", "repeated", "mixed", "overlap", "unknown"):
+            rows, spans = deepcopy(self.rows), self.spans[:]
+            if case == "short":
+                rows, spans = rows[:12], spans[:12]
+            elif case == "rotation":
+                rows[0], rows[1] = rows[1], rows[0]
+            elif case == "repeated":
+                rows[4:8] = rows[:4]
+            elif case == "mixed":
+                rows[-1]["mode"] = M["DEPTH_16"]
+            elif case == "overlap":
+                spans[4] = (spans[3][1], spans[4][1])
+            else:
+                rows[1]["mode"] = "pressure-short-writing-hold-31"
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                M["compare_ceilings"](rows, spans)
+        with self.assertRaises(ValueError):
+            M["compare"](self.rows, self.spans)
+
+
+class NativeCeilingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not CEILINGS:
+            raise unittest.SkipTest("supply one complete cycle of 16 --ceilings recordings")
+        if len(CEILINGS) != 16:
+            raise ValueError("expected one 16-run cycle")
+
+    def test_native_cycle_and_first_image(self):
+        inputs = [item for pair in CEILINGS for item in ("--input", *pair)]
+        result = subprocess.run([sys.executable, "-I", "-B", str(TOOL), "--compare-ceilings", *inputs],
+                                capture_output=True, timeout=360, check=True)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["schema"], "kn.page_pacing.v8")
+        self.assertEqual(len(report["pacing_pairs"]), 24)
+        for row, (path, digest) in zip(report["pacing_recordings"], CEILINGS, strict=True):
+            raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
+            self.assertEqual(C["sha"](raw), C["pin"](digest))
+            trial = json.loads(raw.decode("utf-8-sig"))["runs"][1]
+            p = row["page_pacing"]
+            self.assertEqual(p["held_read_ceiling"], int(row["mode"].split("-")[-1]))
+            self.assertLessEqual(p["max_pages_ahead"], p["held_read_ceiling"])
+            pages = [j for j in trial["jobs"] if j["schema"] == "kn.page_io.v1"]
+            image = next(j for j in trial["jobs"] if j.get("family") == "image_reads")
+            self.assertEqual(p["fill_to_first_image_read_us"],
+                             int(image["first_read_start_us"]) - int(pages[127]["queued_us"]))
+            self.assertEqual(p["held_overdue_us"] + p["unheld_overdue_us"], p["overdue_wall_us"])
+
+    def test_ceiling_and_control_identity(self):
+        path, digest = CEILINGS[1]
+        raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
+        self.assertEqual(C["sha"](raw), C["pin"](digest))
+        data = json.loads(raw.decode("utf-8-sig"))
+        known = set()
+        M["R"]["register_page_times"](data["runs"][0], known)
+        with self.assertRaisesRegex(ValueError, "reused"):
+            M["analyze"](raw, known, ceilings=True)
+        for case in ("wrong_cap", "derived", "late_control", "early_read"):
+            other = deepcopy(data)
+            control, run = other["runs"][:2]
+            if case == "wrong_cap":
+                run["page_pacing"]["held_read_ceiling"] = "48"
+            elif case == "derived":
+                run["status"]["fill_to_first_image_read_us"] = "0"
+            elif case == "late_control":
+                control["consumer_activities"][-1]["end_us"] = run["consumer_activities"][0]["begin_us"]
+            else:
+                image = next(j for j in run["jobs"] if j.get("family") == "image_reads")
+                call = next(a for a in run["consumer_activities"] if a["task"] == "image")
+                image["first_read_start_us"] = str(int(call["begin_us"]) - 1)
+            with self.subTest(case=case):
+                if case in ("late_control", "early_read"):
+                    # Shared activity checks run before the comparison.
+                    # Also exercise the interval checks in isolation.
+                    activity, interval = (("caller activity stays between completed calls", "overlapping ceiling trials")
+                                          if case == "late_control" else
+                                          ("image reads within the submitting scan", "first image read outside its call"))
+                    with self.assertRaisesRegex(AssertionError, activity):
+                        M["analyze"](C["encoded"](other), set(), ceilings=True)
+                    pages = [j for j in run["jobs"] if j["schema"] == "kn.page_io.v1"]
+                    with self.assertRaisesRegex(ValueError, interval):
+                        M["ceiling_measurements"](other["runs"], pages, {}, set())
+                else:
+                    message = "wrong hold population" if case == "wrong_cap" else "misplaced pacing fields"
+                    with self.assertRaisesRegex(ValueError, message):
+                        M["analyze"](C["encoded"](other), set(), ceilings=True)
+
+    def test_valid_page_control_from_a_later_recording_is_rejected(self):
+        def recording(index):
+            path, digest = CEILINGS[index]
+            raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
+            self.assertEqual(C["sha"](raw), C["pin"](digest))
+            return json.loads(raw.decode("utf-8-sig"))
+
+        earlier = recording(1)
+        earlier["runs"][0] = recording(2)["runs"][0]
+        with self.assertRaisesRegex(ValueError, "overlapping ceiling trials"):
+            M["analyze"](C["encoded"](earlier), set(), ceilings=True)
 
 
 class NativeHoldTests(unittest.TestCase):
@@ -827,7 +961,9 @@ if __name__ == "__main__":
     parser.add_argument("--depth", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--launch", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--hold", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
+    parser.add_argument("--ceilings", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     options = parser.parse_args()
+    CEILINGS = options.ceilings
     HOLD = options.hold
     WINDOW, DEPTH, LAUNCH = options.window, options.depth, options.launch
     SAVED, FEEDBACK, START = options.input, options.feedback, options.start

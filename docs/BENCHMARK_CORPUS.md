@@ -2166,6 +2166,80 @@ following analysis polls. These recordings include all three
 status snapshots.
 
 
+### Compare four read ceilings
+
+Use the [writer pause setup](#compare-read-ceilings-during-writer-pauses)
+and the same host, boot, binary and private recording procedure.
+Before starting, choose one or two complete cycles of 16 runs.
+Execute these blocks serially from top to bottom. Repeat the
+entire table for a second cycle.
+
+| Block | First | Second | Third | Fourth |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 16 | 32 | 112 | 48 |
+| 2 | 32 | 48 | 16 | 112 |
+| 3 | 48 | 112 | 32 | 16 |
+| 4 | 112 | 16 | 48 | 32 |
+
+Use `KnLiveDbg.exe --self-test idle-load` with the mode matching
+each column entry.
+
+| Ceiling in pages | Mode |
+| ---: | --- |
+| 16 | `pressure-short-writing-hold-16` |
+| 32 | `pressure-short-writing-hold-32` |
+| 48 | `pressure-short-writing-hold-48` |
+| 112 | `pressure-short-writing-hold-112` |
+
+Retain every attempt. Stop on failure and keep the incomplete
+cycle out of the comparison. Preserve the stdout paths in
+`$paths` and their original lowercase SHA-256 digests in
+`$pins`, both in execution order. Check the executable digest
+and boot separately. The reader checks recorded times and input
+digests but cannot identify the machine from those observations.
+
+```powershell
+if ($paths.Count -notin 16, 32 -or $pins.Count -ne $paths.Count) {
+    throw 'Supply paths and original digests for one or two cycles'
+}
+$inputs = for ($i = 0; $i -lt $paths.Count; $i++) {
+    '--input'
+    $paths[$i]
+    $pins[$i]
+}
+$raw = python -I -B tools/analyze-page-pacing.py --compare-ceilings @inputs
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Ceiling comparison failed' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.page_pacing.v8' -or
+    $report.pacing_recordings.Count -ne $paths.Count -or
+    $report.pacing_pairs.Count -ne 6 * ($paths.Count / 4)) {
+    throw 'Unexpected ceiling report'
+}
+foreach ($item in $report.pacing_recordings) {
+    $item | Format-List mode, exceeded, pressure_maxima
+    $item.page_pacing | Format-List held_read_ceiling, held_writer_us, fill_to_first_image_read_us,
+        overdue_pages, overdue_wall_us, held_overdue_us, unheld_overdue_us, first_read_to_last_close_us
+}
+foreach ($pair in $report.pacing_pairs) {
+    $pair | Format-List ceiling_block, lower_ceiling_recording, higher_ceiling_recording, pacing_delta
+    $pair.request_close_delta_us.short | Format-List
+}
+```
+
+Each [comparison](ARCHITECTURE.md#comparing-four-read-ceilings)
+uses one-based recording numbers. For each pair subtract the
+smaller ceiling's result from the larger ceiling's result,
+regardless of execution order. For example, in block one the
+48 versus 112 comparison subtracts recording four from recording
+three. A negative upper bound means the larger ceiling finished
+earlier. A positive lower bound means it finished later.
+Otherwise the direction is unresolved.
+
+Use the same `@inputs` with `tools/analyze-pipeline-delays.py --page-closure`
+to check the six mixed limits and both trials' overdue intervals.
+Keep all files and reports private. See the [development measurements](VALIDATION.md#four-read-ceilings-on-2026-12-20)
+for the limits of this comparison.
+
 ### Compare read ceilings during writer pauses
 
 Follow the [writer launch procedure](#compare-writer-launch-order)

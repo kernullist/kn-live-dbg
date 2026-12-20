@@ -4095,8 +4095,13 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!ok) { throw std::runtime_error(stage); } };
     const bool held = imageMode == L"pressure-held-state";
     const bool sampledEarly = held || imageMode == L"pressure-early-state";
-    const bool narrowHold = imageMode == L"pressure-short-writing-hold-16";
-    const bool compareHolds = narrowHold || imageMode == L"pressure-short-writing-hold-112";
+    using Hold = KmonOwnedPagePacing::Hold;
+    std::optional<Hold> hold;
+    if (imageMode == L"pressure-short-writing-hold-16") { hold = Hold::Limited; }
+    else if (imageMode == L"pressure-short-writing-hold-32") { hold = Hold::Pages32; }
+    else if (imageMode == L"pressure-short-writing-hold-48") { hold = Hold::Pages48; }
+    else if (imageMode == L"pressure-short-writing-hold-112") { hold = Hold::Standard; }
+    const bool compareHolds = hold.has_value();
     const bool writerFirst = compareHolds || imageMode == L"pressure-short-writing-writer-first-128" ||
         imageMode == L"pressure-short-writing-writer-first-16";
     const bool compareLaunch = writerFirst || imageMode == L"pressure-short-writing-image-first-128" ||
@@ -4254,8 +4259,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             std::unique_ptr<KmonOwnedPagePacing> pacing;
             if (mixed && compareHolds)
             {
-                using Hold = KmonOwnedPagePacing::Hold;
-                pacing = std::make_unique<KmonOwnedPagePacing>(narrowHold ? Hold::Limited : Hold::Standard);
+                pacing = std::make_unique<KmonOwnedPagePacing>(*hold);
             }
             else if (mixed && compareDepth)
             {

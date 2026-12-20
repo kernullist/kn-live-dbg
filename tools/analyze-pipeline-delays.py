@@ -162,7 +162,8 @@ def main():
     parser.add_argument("--input", action="append", required=True, nargs=2, metavar=("RECORDING", "SHA256"),
                         help="one to 32 chronological records of the same workload family")
     parser.add_argument("--progress", action="store_true",
-                        help="also reconstruct progress in delay, initial-fill, flush-window, queue-depth or launch recordings")
+                        help="also reconstruct progress in delay, initial-fill, flush-window, queue-depth, launch "
+                             "or writer hold recordings")
     parser.add_argument("--work", action="store_true",
                         help="include progress, work after poll entry and the six pressure limits")
     parser.add_argument("--phases", action="store_true",

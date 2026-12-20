@@ -8930,6 +8930,32 @@ uses these depths. The production capture loop retains its existing
 queue policy.
 
 
+#### Comparing four read ceilings
+
+The [four-ceiling trial](BENCHMARK_CORPUS.md#compare-four-read-ceilings)
+uses the [same pauses](#bounding-reads-while-the-writer-pauses)
+at 16, 32, 48 and 112 pages. The intermediate settings allow
+two or three groups of 16 outstanding pages after the initial
+fill, subject to both flush windows and the required removals.
+The queue itself always holds up to 128 pages.
+
+Each block contains all four ceilings. Over four blocks each
+ceiling appears once in every position and immediately follows
+each other ceiling once within a block. The reader computes the
+six differences within each block. These comparisons share
+observations. Eight blocks give eight observations per ceiling.
+
+The reader checks the order of all four trials in each recording
+and requires the next recording to start after the last trial.
+It rejects reuse of either the page-only or the mixed page
+timeline. The initial image delay runs from queuing page 128
+to the first actual image read inside the first image call.
+The existing page-to-read limit still covers the three later
+image reads measured from their triggering page returns.
+The report splits overdue time by overlap with the measured
+writer pauses. A missing writer wait leaves the corresponding
+difference unavailable.
+
 #### Bounding reads while the writer pauses
 
 The [controlled writer comparison](BENCHMARK_CORPUS.md#compare-read-ceilings-during-writer-pauses)
@@ -8943,7 +8969,7 @@ following.
 - The consumer has reported at least `2 × (N − 96)` removals.
 - N is at most the number of posted closes plus the lowest of
   the 32-sample limit, the 8-sample limit and the selected ceiling
-  of 112 or 16 pages.
+  of 16, 32, 48 or 112 pages.
 
 The [two flush windows](#checking-a-shorter-flush-window-before-reading)
 still sample actual flush calls. The owned writer waits after the

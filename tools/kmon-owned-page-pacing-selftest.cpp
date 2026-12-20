@@ -300,21 +300,23 @@ namespace
         return last.After == 1856 && last.FilesAfter == 912 && gate->Admitted == 1024 && !gate->Admit(1024);
     }
 
-    bool HeldWriter(Finish how)
+    bool HeldWriter(Finish how, Gate::Hold mode, size_t ceiling)
     {
-        // Page 176 cannot be granted under a ceiling of 16 until close
-        // 160 is published. A drain advance alone must not grant it.
-        const auto gate = std::make_unique<Gate>(Gate::Hold::Limited);
-        if (gate->InitialPages() != 128 || gate->ReadCeiling() != 16 || !gate->Publish(160)) { return false; }
+        // The last read at this ceiling needs close 160. The drain
+        // credit is already sufficient, even before its extra advance.
+        const size_t target = 160 + ceiling;
+        const size_t credit = 2 * (target - Gate::Lead);
+        const auto gate = std::make_unique<Gate>(mode);
+        if (gate->InitialPages() != 128 || gate->ReadCeiling() != ceiling || !gate->Publish(credit)) { return false; }
         for (size_t i = 0; i < 128; ++i) { if (!gate->Admit(i)) { return false; } }
         for (size_t closed = 1; closed <= 159; ++closed)
         {
             gate->PageClosed(true, 0, 0);
-            if (closed >= 113 && !gate->Admit(closed + 15)) { return false; }
+            if (closed + ceiling > 128 && !gate->Admit(closed + ceiling - 1)) { return false; }
         }
         std::atomic<bool> done{false};
         bool granted = false;
-        std::thread reader([&] { granted = gate->Admit(175); done = true; });
+        std::thread reader([&] { granted = gate->Admit(target - 1); done = true; });
         const auto observe = [&](auto predicate)
         {
             const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -329,7 +331,7 @@ namespace
         std::thread writer([&] { gate->PageClosed(how != Finish::Fail, 0, 0); });
         if (how != Finish::Fail)
         {
-            ok = ok && observe([&] { return gate->HoldingForTest(); }) && gate->Publish(161) &&
+            ok = ok && observe([&] { return gate->HoldingForTest(); }) && gate->Publish(credit + 1) &&
                 gate->BlockedForTest() && gate->HoldingForTest() && !done.load();
         }
         if (how == Finish::Cancel || !ok) { gate->Close(); }
@@ -345,7 +347,7 @@ namespace
             granted != released || gate->Files != (released ? 160u : 159u) ||
             gate->CompletedHolds != (released ? 1u : 0u)) { return false; }
         if (!released) { return !pause.Return && pause.Page == (how == Finish::Cancel ? 160u : 0u); }
-        const auto& permit = gate->Admissions[175 - 128];
+        const auto& permit = gate->Admissions[target - 1 - 128];
         return pause.Page == 160 && pause.Return >= pause.Begin + 400000 &&
             pause.Return <= gate->Updates[159].Posted && gate->Updates[159].Posted <= permit.Finish &&
             permit.FilesBefore == 159 && permit.FilesAfter == 160;
@@ -371,7 +373,11 @@ namespace
 
 int main()
 {
-    if (!HeldWriter(Finish::Cancel) || !HeldWriter(Finish::Fail) || !HeldWriter(Finish::Release)) { return 8; }
+    for (auto how : {Finish::Cancel, Finish::Fail, Finish::Release})
+    {
+        if (!HeldWriter(how, Gate::Hold::Limited, 16) || !HeldWriter(how, Gate::Hold::Pages32, 32) ||
+            !HeldWriter(how, Gate::Hold::Pages48, 48) || !HeldWriter(how, Gate::Hold::Standard, 112)) { return 8; }
+    }
     if (!RecentWindow()) { return 5; }
     if (!Complete(false) || !Complete(true) || !Limits() || !WriterScope()) { return 1; }
     for (size_t i = 0; i < 32; ++i)
@@ -386,6 +392,6 @@ int main()
         if (!WriterOverlap(Finish::Release) || !WriterOverlap(Finish::Cancel) ||
             !WriterOverlap(Finish::Fail) || !WriterOverlap(Finish::Tighten)) { return 3; }
     }
-    std::puts("writer hold release, cancellation and failure, all initial fills including 16, single and dual windows, isolation and 32 rounds of release, cancellation, failure and tightening passed");
+    std::puts("writer hold release, cancellation and failure at 16/32/48/112, all initial fills including 16, single and dual windows, isolation and 32 rounds of release, cancellation, failure and tightening passed");
     return 0;
 }

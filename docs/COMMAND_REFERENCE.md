@@ -2610,6 +2610,15 @@ private. Use `tools/analyze-page-pacing.py` to verify a recording
 or compare complete four-run blocks.
 
 
+On current main, the [four-ceiling comparison](BENCHMARK_CORPUS.md#compare-four-read-ceilings)
+adds `pressure-short-writing-hold-32` and `pressure-short-writing-hold-48`
+to the driver-free `KnLiveDbg.exe --self-test idle-load` modes.
+Both use the private `kn.page_pacing_test.v7` recording. Replay
+one input as before, or use `tools/analyze-page-pacing.py --compare-ceilings`
+with 16 or 32 inputs in the specified order for a private
+`kn.page_pacing.v8` report. The four-run comparison without
+this switch still requires 112, 16, 16 and 112 in that order.
+
 For the [writer pause comparison](BENCHMARK_CORPUS.md#compare-read-ceilings-during-writer-pauses)
 on current main, use `KnLiveDbg.exe --self-test idle-load` with
 `pressure-short-writing-hold-112` and `pressure-short-writing-hold-16`.

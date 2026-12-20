@@ -1,6 +1,7 @@
 """Reconcile the paced page producer against completed diagnostic drains in the owned fixture."""
 import argparse
 from bisect import bisect_left, bisect_right
+from itertools import combinations
 import json
 from pathlib import Path
 import runpy
@@ -28,13 +29,18 @@ LAUNCH = {f"pressure-short-writing-{first}-first-{size}": (size, first + "_first
           for size in (16, 128) for first in ("image", "writer")}
 HOLD112 = "pressure-short-writing-hold-112"
 HOLD16 = "pressure-short-writing-hold-16"
-HOLDS = {HOLD112: 112, HOLD16: 16}
+HOLDS = {HOLD112: 112, HOLD16: 16, "pressure-short-writing-hold-32": 32, "pressure-short-writing-hold-48": 48}
+# Every ceiling appears once per position and follows every other
+# ceiling once inside a block across each 16-record cycle.
+CEILING_ORDER = (16, 32, 112, 48, 32, 48, 16, 112, 48, 112, 32, 16, 112, 16, 48, 32)
+CEILING_TIMES = ("fill_to_first_image_read_us", "unheld_overdue_us")
+CEILING_KEYS = {*CEILING_TIMES, "ceiling_block", "lower_ceiling_recording", "higher_ceiling_recording"}
 HELD_PAGES = tuple(range(160, 273, 16))
 HOLD_FIELDS = "held_after_page hold_begin_us hold_return_us"
 HOLD_TIMES = ("held_writer_us", "held_at_peak_us", "held_overdue_us", "overdue_wall_us",
               "overdue_pages", "peak_overdue_pages", "short_submit_to_first_us", "short_read_span_us",
               "short_read_tail_us", "held_before_short_read_us", "held_in_short_span_us", "held_in_short_tail_us")
-HOLD_KEYS = {"held_read_ceiling", "writer_holds", *HOLD_FIELDS.split(), *HOLD_TIMES,
+HOLD_KEYS = {*CEILING_KEYS, "held_read_ceiling", "writer_holds", *HOLD_FIELDS.split(), *HOLD_TIMES,
              "hold_112_recording", "hold_16_recording"}
 LAUNCH_FIELDS = ("fill_to_writer_us", "last_fill_to_close_us", "first_image_call_us",
                  "page_service_during_image_us", "closes_during_image", "fill_to_manifest_us",
@@ -330,7 +336,30 @@ def hold_costs(trial, pages, profile, ceiling):
                 peak_overdue_pages=late["peak_overdue_pages"])
 
 
-def analyze(raw, known):
+def ceiling_measurements(runs, pages, pacing, known):
+    """Keep the complete controls and the initial image in the comparison."""
+    check([r["name"] for r in runs] == ["pages", "mixed", "capacity", "stop_in_page"],
+          "wrong ceiling trials")
+    spans = []
+    for run in runs:
+        events = run["consumer_activities"]
+        start, end = u(events[0]["begin_us"]), u(events[-1]["end_us"])
+        check(start <= end and (not spans or spans[-1][1] < start), "overlapping ceiling trials")
+        spans.append((start, end))
+    R["register_page_times"](runs[0], known)
+    mixed = runs[1]
+    fill = u(pages[127]["queued_us"])
+    call = next(x for x in mixed["consumer_activities"] if x["task"] == "image")
+    image = next(x for x in mixed["jobs"] if x.get("family") == "image_reads")
+    first = u(image["first_read_start_us"])
+    check(fill <= u(call["begin_us"]) <= first <= u(image["last_read_end_us"]) <=
+          u(image["queued_us"]) <= u(call["end_us"]), "first image read outside its call")
+    pacing.update(fill_to_first_image_read_us=first - fill,
+                  unheld_overdue_us=pacing["overdue_wall_us"] - pacing["held_overdue_us"])
+    return spans[0][0], spans[-1][1]
+
+
+def analyze(raw, known, *, ceilings=False):
     occurrences = {}
 
     def unique(items):
@@ -342,6 +371,7 @@ def analyze(raw, known):
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
     mode = data["mode"]
     held = mode in HOLDS
+    check(not ceilings or held, "expected a writer hold recording")
     launch = held or mode in LAUNCH
     depth = mode in DEPTHS or launch
     windows = mode in WINDOWS or depth
@@ -443,7 +473,44 @@ def analyze(raw, known):
         observed = [PEAKS["progress_for"](r) for r in data["runs"]]
         check(observed == snapshots, "poll status differs from the recorded timeline")
         result.update(mixed_resume=observed[1], resume_verified=True)
+    if ceilings:
+        return result, ceiling_measurements(data["runs"], pages, pacing, known)
     return result, (actions[0][1], actions[-1][2])
+
+
+def differences(baseline, candidate, extra, *, producer):
+    changes = {}
+    for key in LIMITS:
+        a, b = baseline["pressure_maxima"][key], candidate["pressure_maxima"][key]
+        changes[key] = None if a is None or b is None else b - a
+    for key in ("page_close_p99_us", "capture_backpressure_us", "paced_wait_us",
+                "first_read_to_last_close_us", *extra):
+        changes[key] = candidate["page_pacing"][key] - baseline["page_pacing"][key]
+    if producer:
+        changes["producer_wait_us"] = changes["capture_backpressure_us"] + changes["paced_wait_us"]
+    close = {}
+    for name in ("long", "short"):
+        a, b = (row["request_close_bounds_us"][name] for row in (baseline, candidate))
+        close[name] = dict(lower=b["lower"] - a["upper"], upper=b["upper"] - a["lower"])
+    return dict(pacing_delta=changes, request_close_delta_us=close)
+
+
+def compare_ceilings(rows, order):
+    """Pair only within blocks. Subtract the smaller ceiling from the larger."""
+    check(len(rows) == len(order) and len(rows) in (16, 32), "expected one or two complete ceiling cycles")
+    check(all(a[1] < b[0] for a, b in zip(order, order[1:])), "ceiling recordings out of order")
+    caps = [HOLDS.get(r["mode"]) for r in rows]
+    check(tuple(caps) == CEILING_ORDER * (len(rows) // 16), "wrong ceiling order")
+    fields = (*START_TIMES, *START_LATE, *DEPTH_TIMES, *DEPTH_LATE, *LAUNCH_FIELDS, *HOLD_TIMES,
+              *CEILING_TIMES, "max_pages_ahead", "slowest_queue_us")
+    pairs = []
+    for i in range(0, len(rows), 4):
+        ranked = sorted(range(i, i + 4), key=caps.__getitem__)
+        for left, right in combinations(ranked, 2):
+            delta = differences(rows[left], rows[right], fields, producer=True)
+            pairs.append(dict(ceiling_block=i // 4 + 1, lower_ceiling_recording=left + 1,
+                              higher_ceiling_recording=right + 1, **delta))
+    return pairs
 
 
 def compare(rows, order):
@@ -464,35 +531,21 @@ def compare(rows, order):
     elif launch:
         size = initial_pages(first)
         modes = (f"pressure-short-writing-image-first-{size}", f"pressure-short-writing-writer-first-{size}")
+    extra = ()
+    if start:
+        extra += (*START_TIMES, *START_LATE)
+    if depth:
+        extra += (*DEPTH_TIMES, *DEPTH_LATE)
+    if launch:
+        extra += LAUNCH_FIELDS
+    if held:
+        extra += HOLD_TIMES
     pairs = []
     for i in range(0, len(rows), 2):
         left, right = (i, i + 1) if i % 4 == 0 else (i + 1, i)
         baseline, candidate = rows[left], rows[right]
         check((baseline["mode"], candidate["mode"]) == modes, "expected one pacing family in ABBA order")
-        changes = {}
-        for key in LIMITS:
-            a, b = baseline["pressure_maxima"][key], candidate["pressure_maxima"][key]
-            changes[key] = None if a is None or b is None else b - a
-        for key in ("page_close_p99_us", "capture_backpressure_us", "paced_wait_us", "first_read_to_last_close_us"):
-            changes[key] = candidate["page_pacing"][key] - baseline["page_pacing"][key]
-        if start:
-            for key in (*START_TIMES, *START_LATE):
-                changes[key] = candidate["page_pacing"][key] - baseline["page_pacing"][key]
-        if depth:
-            for key in (*DEPTH_TIMES, *DEPTH_LATE):
-                changes[key] = candidate["page_pacing"][key] - baseline["page_pacing"][key]
-        if launch:
-            for key in LAUNCH_FIELDS:
-                changes[key] = candidate["page_pacing"][key] - baseline["page_pacing"][key]
-        if held:
-            for key in HOLD_TIMES:
-                changes[key] = candidate["page_pacing"][key] - baseline["page_pacing"][key]
-        if sampled or start:
-            changes["producer_wait_us"] = changes["capture_backpressure_us"] + changes["paced_wait_us"]
-        close = {}
-        for name in ("long", "short"):
-            a, b = (row["request_close_bounds_us"][name] for row in (baseline, candidate))
-            close[name] = dict(lower=b["lower"] - a["upper"], upper=b["upper"] - a["lower"])
+        delta = differences(baseline, candidate, extra, producer=sampled or start)
         if held:
             indices = dict(hold_112_recording=left + 1, hold_16_recording=right + 1)
         elif launch:
@@ -507,7 +560,7 @@ def compare(rows, order):
             indices = dict(fixed_recording=left + 1, adaptive_recording=right + 1)
         else:
             indices = dict(unpaced_recording=left + 1, paced_recording=right + 1)
-        pairs.append(dict(**indices, pacing_delta=changes, request_close_delta_us=close))
+        pairs.append(dict(**indices, **delta))
     return pairs
 
 
@@ -517,21 +570,31 @@ def main():
         return 1
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--input", action="append", required=True, nargs=2, metavar=("RECORDING", "SHA256"),
-                        help="one record or ABBA blocks of unpaced/paced, flush-fixed/adaptive, "
+                        help="one recording (including hold-32 or hold-48), or ABBA blocks of "
+                             "unpaced/paced, flush-fixed/adaptive, "
                              "start-192/128, window-32/dual, depth-128/16, image-first/writer-first at one depth "
                              "or hold-112/16")
-    inputs = parser.parse_args(args).input
+    parser.add_argument("--compare-ceilings", action="store_true",
+                        help="compare 16/32/48/112-page writer hold ceilings in one or two balanced 16-run cycles")
+    options = parser.parse_args(args)
+    inputs = options.input
+    if options.compare_ceilings:
+        check(len(inputs) in (16, 32), "expected one or two complete ceiling cycles")
     check(len(inputs) == 1 or (len(inputs) <= 32 and len(inputs) % 4 == 0), "expected one record or complete blocks")
     known, rows, order = set(), [], []
     for path, digest in inputs:
         raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
         check(C["sha"](raw) == C["pin"](digest), "wrong pacing digest")
-        row, span = analyze(raw, known)
+        row, span = analyze(raw, known, ceilings=options.compare_ceilings)
         rows.append(row)
         order.append(span)
-    pairs = compare(rows, order) if len(rows) > 1 else []
+    if options.compare_ceilings:
+        pairs = compare_ceilings(rows, order)
+    else:
+        pairs = compare(rows, order) if len(rows) > 1 else []
     first = rows[0]["mode"]
-    schema = ("kn.page_pacing.v7" if first in HOLDS else "kn.page_pacing.v6" if first in LAUNCH else
+    schema = ("kn.page_pacing.v8" if options.compare_ceilings else
+              "kn.page_pacing.v7" if first in HOLDS else "kn.page_pacing.v6" if first in LAUNCH else
               "kn.page_pacing.v5" if first in DEPTHS else
               "kn.page_pacing.v4" if first in WINDOWS else "kn.page_pacing.v3" if first in STARTS else
               "kn.page_pacing.v2" if first in (FIXED, ADAPTIVE) else "kn.page_pacing.v1")
