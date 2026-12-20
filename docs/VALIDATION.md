@@ -14360,6 +14360,70 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## Private MCP journal upgrades on 2026-12-21
+
+The Windows x64 Release test used the user project from three commits. A
+[test entry point](../tools/mcp-journal-upgrade.cpp) invoked the product
+operation ledger and private journal with synthetic grants, ticks and
+charges. The reader used the user sources at `135b0be`. This exercise
+covers current development sources and two historical source snapshots.
+The historical builds emitted existing compiler warnings and the linker
+reported C4744 on `KmonHuntIndex::NextQueryEpoch`. This run does not
+assess that index or a published installer.
+
+| Writer | Journal modes exercised | Original scoped permission |
+| --- | --- | --- |
+| `eda1d46` | Shared loopback, loopback source, loopback process lifetime | Field absent |
+| `43b5f39` | Loopback source, HTTPS source, HTTPS process lifetime | `both` |
+
+In each case the writer reported six live receipts and signalled after the
+last successful persistence call. A competing opener failed while the
+writer was waiting. The test then terminated the writer without a graceful
+close. The new process rejected both incompatible storage domains and
+reopened the original image. Each lookup used the original operation ID.
+
+| Recorded state at interruption | Expected recovery |
+| --- | --- |
+| Success, failure, or engine return with an unknown outcome | Same outcome, finish tick and settled cost |
+| Explicit cancellation in the queue | Original cancellation time and zero examination and payload cost |
+| Authorized dispatch without an engine return | Unknown outcome, unfinished, no settled cost |
+| Admission only | Cancelled before execution with no invented finish tick and zero examination and payload cost |
+
+The reader checked the historical permission, timestamps, owner and
+request identifiers, generation fields and all other JSON fields. Scoped
+lookups failed with evidence-only access, another fingerprint, or a
+different source or process creation time. Operation-only access allowed
+lookup and could not create a new query identity. None of the receipts
+claimed a retry, a retained payload, rollback or verified effects.
+
+With replacement blocked by a read handle, the next admission failed,
+the journal reported itself unhealthy and the ledger had no new entry.
+The file digest stayed unchanged through the failed admission and a
+fresh recovery. Another process appended a seventh receipt with a new
+controller generation and, on scoped journals, `evidence` access. Two
+further processes each recovered all seven records. The target lifetime
+remained stable for target grants. The reader also rejected a zero-byte
+image and a missing image in the existing private directory. Neither
+failure initialized a fresh journal.
+
+To repeat the [six cases](../tools/test-mcp-journal-upgrade.py), use a
+VS 2022 Developer PowerShell with MSBuild on PATH, the user project's
+SDKs, a local NTFS temporary directory and a Git checkout containing
+both pinned commits. Commit product source changes before testing. The
+runner exports the product files from Git and uses the current test
+entry point. It builds three projects and removes its temporary files
+on normal exit.
+
+```powershell
+python -I -B tools/test-mcp-journal-upgrade.py
+```
+
+The test used a single Windows account and host. HTTPS identifies the
+journal mode here. The fixture opens no listener and runs no query in
+the engine. Network negotiation, cross-host recovery, power failure
+during a write and installed package upgrades remain outside this run.
+See the separate [native HTTPS test](#native-https-and-mcp-receipt-recovery).
+
 ## Native HTTPS and MCP receipt recovery
 
 On 2026-12-07 KST, a disposable Windows Server 2025 x64 machine ran

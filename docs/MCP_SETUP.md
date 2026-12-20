@@ -241,6 +241,13 @@ clears on restart. An explicitly opened observe journal retains the last 256 adm
 payload and does not prove target effects, provide rollback or make repeated
 mutations idempotent. See the [operation contract](MCP_SERVER_DESIGN.md#execution-boundary).
 
+When upgrading, keep the same Windows account, private directory, unlock
+password and journal mode. Stop the previous writer before reopening the
+directory. Use the same owner and scope with operation access for scoped
+lookups. A recovered `dispatch_authorized` receipt without an engine return
+leaves the outcome unknown. Check independent evidence before deciding what
+to do next. [Recovery after an upgrade](MCP_SERVER_DESIGN.md#upgrade-a-private-journal)
+
 The automatic request audit is independent of `ai audit` and is written under
 `<exe-dir>\.kn-live-dbg\mcp-audit-<port>.jsonl`. It records decisions, results and
 bounded argument text in legacy sessions. Observe audit entries contain

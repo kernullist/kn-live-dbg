@@ -213,6 +213,23 @@ Historical scoped records without this field predate the option and were
 admitted under both permissions. Restarting a volatile listener starts an
 empty operation history. [Client configuration](MCP_SETUP.md#choose-evidence-or-operation-access)
 
+### Upgrade a private journal
+
+Opening an existing journal reads the saved receipts without rewriting them.
+For every retained row, a later admission must preserve the historical
+permission field, including its absence. An interrupted admission with no
+dispatch authorization is reported as cancelled before execution. An
+authorized dispatch without a recorded return has an unknown outcome.
+Neither case invents a finish tick.
+An engine that returned an unknown outcome has a recorded finish and a
+settled charge. The last phase distinguishes these cases across restarts.
+
+The [cross-version test](VALIDATION.md#private-mcp-journal-upgrades-on-2026-12-21)
+checks these distinctions through the product ledger, journal and file
+publisher. It holds the old writer open, interrupts it after a persistence
+barrier and blocks replacement on the first new admission. A later process
+must still be able to open the original image and admit a new operation.
+
 ### Process-lifetime observation
 
 A local operator can bind a client to retained TI records from one process
