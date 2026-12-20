@@ -5,7 +5,6 @@ from contextlib import ExitStack, contextmanager
 import ctypes
 import os
 from pathlib import Path
-import runpy
 import subprocess
 import sys
 import tempfile
@@ -17,11 +16,11 @@ HERE = Path(__file__).resolve().parent
 if getattr(sys.flags, "safe_path", sys.flags.isolated):
     sys.path.insert(0, str(HERE))
 from etl_reader_process import WindowsFiles, check_running_image, clock_reader, file_hash, own_reader_lifetime
-from hunt_clr_workload import adjudicate, settings, PRIVATE_FILE, STUDY
+from hunt_clr_workload import adjudicate, reader_cost, settings, PRIVATE_FILE, RESULTS, STUDY
+from hunt_workload_process import BURDEN, ProcessSamples
 from owned_module_benchmark import check, encoded, publish_new, sha
 from saved_etl_comparison import digest, local_path, outputs_safe, write_result
 
-BURDEN = runpy.run_path(str(HERE / "replay-hunt-process-burden.py"))
 SOURCE = HERE / "HuntClrWorkload.cs"
 WORKER, TRACE, HUNT, RECEIPT, MANIFEST = "KnArithmetic.exe", "source.etl", "hunt.json", "receipt.json", "study.json"
 MEMBERS = (WORKER, SOURCE.name, TRACE, HUNT, RECEIPT, MANIFEST)
@@ -72,10 +71,9 @@ def capture(args, directory, exe, files, stack):
     check(comp.returncode == 0, "x64 .NET Framework workload compilation failed")
     binary = stack.enter_context(files.hold(worker))
     session = uuid.uuid4().hex
-    kernel = ctypes.WinDLL("kernel32")
+    samples = ProcessSamples()
     awake = clock_reader(ctypes.WinDLL("api-ms-win-core-realtime-l1-1-1"), "QueryUnbiasedInterruptTimePrecise", False)
-    qpc = clock_reader(kernel, "QueryPerformanceCounter", True)
-    frequency = clock_reader(kernel, "QueryPerformanceFrequency", True)()
+    qpc, frequency = samples.qpc, samples.hz
     requests = []
     with ThreadPoolExecutor(1) as io, child([worker, directory / TRACE, session, "no-provider" if args.no_clr_events else "jit"]) as work:
         def line(pipe, timeout=15):
@@ -99,11 +97,13 @@ def capture(args, directory, exe, files, stack):
         check(identity and identity["process_created"] != "0", "cannot read workload process creation time")
         check_running_image(files, work, binary)
         calculate()
-        before = awake()
         command = [args.exe, "--hunt-process-burden", str(args.rounds), str(args.pause_ms), str(work.pid),
                    identity["process_created"], "--latency", "--qpc-windows", "--notify-round", "--output", directory / HUNT]
+        before, launched = awake(), qpc()
         with child(command) as reader:
             check_running_image(files, reader, exe)
+            live = files.process_identity(reader.pid, process_handle=int(reader._handle))
+            check(live and live["process_created"] != "0", "cannot read CLR reader creation time")
             for n in range(1, args.rounds + 1):
                 check(line(reader.stderr, 20 + args.pause_ms/1000) == f"hunt-burden-round {n}".encode(), "missing native round notice")
                 if n != args.rounds:
@@ -114,8 +114,10 @@ def capture(args, directory, exe, files, stack):
                             time.sleep(delay)
                         calculate()
             result, errors = reader.communicate(timeout=20)
+            waited, after = qpc(), awake()
             check(reader.returncode in (0, 1) and result and not errors, "native hunt failed")
-        after = awake()
+            terminal = dict(launch=[live["pid"], live["process_created"]], process=samples.terminal(files, reader),
+                            qpc=[str(launched), str(waited)], exit_code=reader.returncode)
         calculate()
         work.stdin.write(b"stop\n")
         stopped = line(work.stdout).split()
@@ -132,7 +134,8 @@ def capture(args, directory, exe, files, stack):
                reader_sha256=file_hash(exe), worker_sha256=file_hash(binary), workload_source_sha256=source_pin,
                hunt_sha256=hunt_pin, receipt_sha256=receipt_pin, etl_sha256=trace_pin, rounds=args.rounds, pause_ms=args.pause_ms,
                per_gap=args.per_gap, provider_requested=not args.no_clr_events, reader_bounds=[str(before), str(after)],
-               requests=requests, stop_loss=list(map(int, stopped[1:])))
+               requests=requests, stop_loss=list(map(int, stopped[1:])), clr_reader=terminal)
+    reader_cost(cfg, native_receipt, ())
     pin = publish_new(directory / MANIFEST, lambda f: f.write(encoded(cfg)))
     return dict(study_sha256=pin, registered_requests=len(requests)), 0
 
@@ -145,7 +148,7 @@ def replay(args, directory, exe, files, stack):
         return BURDEN["decode"](raw)
 
     cfg = read_json(MANIFEST, args.sha256, 128 << 10)
-    check(cfg["schema"] == STUDY and file_hash(exe) == digest(cfg["reader_sha256"]), "reader or study identity mismatch")
+    check(cfg["schema"] in RESULTS and file_hash(exe) == digest(cfg["reader_sha256"]), "reader or study identity mismatch")
     for name, key in ((WORKER, "worker_sha256"), (SOURCE.name, "workload_source_sha256")):
         with files.hold(directory / name) as original:
             check(0 < os.fstat(original.fileno()).st_size <= 1 << 20 and file_hash(original) == digest(cfg[key]),

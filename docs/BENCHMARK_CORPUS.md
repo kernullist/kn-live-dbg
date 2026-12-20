@@ -6818,7 +6818,9 @@ Elapsed nanoseconds cover the controller's launch and wait interval.
 The memory statistic is the maximum of individual working set peaks.
 I/O operations and bytes have separate totals. No samples yields a null
 value. CLR v1 retains only the controller's outer awake-time bracket.
-Its requests share one reader slot.
+All requests in a CLR study share one reader slot. CLR v2 supplies
+terminal counters for that slot. CLR has no paired baseline, so its
+eligible reader count and eligible cost summary stay null.
 
 Inspect `reader_slots` for each exit and native publication. The clock
 counts in `scan_window_sum_100ns` cover the timed scans, including attempts
@@ -6854,6 +6856,15 @@ the original ETL, native hunt, publication receipt, workload source, compiled
 workload and the operator-supplied reader binary against the recorded hashes.
 The worker has already exited. A repeat replay needs the same reader and
 the original directory contents.
+
+Capture writes `kn.hunt_clr_workload.v2`. The individual v2 replay
+includes `clr_reader_cost` even when the provider is disabled. It counts
+the native reader process alone. CPU covers its user and kernel time.
+Elapsed nanoseconds include launch, pauses, receipt collection and the
+controller's wait. Missing I/O or peak working set measurements remain
+null. Replay accepts the original v1 format without adding these fields.
+Keep the [v2 measurements](VALIDATION.md#clr-reader-accounting-on-2026-12-21)
+separate from the v1 controller interval.
 
 The ETL header identifies the private run, boot, PID and creation FILETIME.
 Windows `tracerpt` supplies each named JIT start and method load with its raw

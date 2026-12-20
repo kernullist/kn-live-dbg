@@ -4,12 +4,13 @@ import re
 import xml.etree.ElementTree as ET
 
 from hunt_observation_latency import observation_windows, observations
-from owned_module_benchmark import check, decimal, fields, uint
+from hunt_workload_process import process_cost
+from owned_module_benchmark import check, decimal, fields, identity, uint
 from saved_etl_comparison import digest
 
 
-STUDY = "kn.hunt_clr_workload.v1"
-RESULT = "kn.hunt_clr_workload_replay.v1"
+STUDY = "kn.hunt_clr_workload.v2"
+RESULTS = {"kn.hunt_clr_workload.v1": "kn.hunt_clr_workload_replay.v1", STUDY: "kn.hunt_clr_workload_replay.v2"}
 RUNTIME = "e13c0d23-ccbc-4e12-931b-d9cc2eee27e4"
 TRACE = "9e814aad-3204-11d2-9a82-006008a86939"
 NS = "{http://schemas.microsoft.com/win/2004/08/events/event}"
@@ -97,10 +98,43 @@ def position(lo, hi, first, last, skew=0):
     return "boundary_uncertain"
 
 
+def reader_cost(cfg, receipt, points):
+    """Validate the process witnessed at launch and again after the receipt was drained."""
+    reader = cfg["clr_reader"]
+    fields(reader, "launch process qpc exit_code", "CLR reader")
+    pid, created = identity(reader["launch"])
+    proc = reader["process"]
+    values = process_cost(proc, set())
+    check(pid != cfg["pid"] and (pid, created) == (proc["pid"], proc["created_100ns"]),
+          "CLR reader generation mismatch")
+    check(receipt["schema"] == "kn.hunt_process_burden_capture.v1" and
+          uint(reader["exit_code"], 1) == int(not receipt["complete"]), "CLR reader exit mismatch")
+    bounds = reader["qpc"]
+    check(type(bounds) is list and len(bounds) == 2, "invalid CLR reader QPC bounds")
+    begin, end = map(decimal, bounds)
+    check(0 < begin < end < (1 << 63) and all(begin <= tick <= end for _, low, high in points for tick in (low, high) if tick),
+          "native scan outside CLR reader QPC bounds")
+    awake_begin, awake_end = map(decimal, cfg["reader_bounds"])
+    published = decimal(receipt["publication"]["end_100ns"])
+    check(not published or published <= awake_end, "publication outside CLR reader lifetime")
+    # The first and last calls are controls. The controller issues all others between launch and wait.
+    calls = cfg["requests"]
+    for clock, lo, hi in (("100ns", awake_begin, awake_end), ("qpc", begin, end)):
+        check(decimal(calls[0]["end_" + clock]) <= lo <= decimal(calls[1]["begin_" + clock]) and
+              decimal(calls[-2]["end_" + clock]) <= hi <= decimal(calls[-1]["begin_" + clock]),
+              "arithmetic requests contradict CLR reader bounds")
+    values["cpu_100ns"] = values["user_100ns"] + values["kernel_100ns"]
+    values["reader_elapsed_ns"] = (end - begin) * 1_000_000_000 // decimal(cfg["qpc_frequency"])
+    return values
+
+
 def adjudicate(cfg, source, receipt, burden, profile, xml):
+    version = cfg["schema"]
+    check(version in RESULTS, "unknown CLR study")
+    extra = " clr_reader" if version == STUDY else ""
     fields(cfg, "schema run pid created qpc_frequency reader_sha256 worker_sha256 workload_source_sha256 "
-           "hunt_sha256 receipt_sha256 etl_sha256 rounds pause_ms per_gap provider_requested reader_bounds requests stop_loss", "CLR study")
-    check(cfg["schema"] == STUDY and re.fullmatch("[0-9a-f]{32}", cfg["run"]) and
+           "hunt_sha256 receipt_sha256 etl_sha256 rounds pause_ms per_gap provider_requested reader_bounds requests stop_loss" + extra, "CLR study")
+    check(re.fullmatch("[0-9a-f]{32}", cfg["run"]) and
           type(cfg["provider_requested"]) is bool, "invalid CLR study")
     total = settings(cfg["rounds"], cfg["pause_ms"], cfg["per_gap"])
     check(uint(cfg["pid"], 0xffffffff) > 4 and decimal(cfg["created"]) > 0, "invalid arithmetic process generation")
@@ -187,10 +221,11 @@ def adjudicate(cfg, source, receipt, burden, profile, xml):
     controls = rows[0]["request_position"] == "before" and rows[-1]["request_position"] == "after"
     complete = (coverage and timing["complete"] and controls and status["paired"] == total and
                 locations["inside"] == total - 2)
-    return dict(schema=RESULT, complete=bool(complete), study_run=cfg["run"], etl_sha256=cfg["etl_sha256"],
+    counters = dict(clr_reader_cost=reader_cost(cfg, receipt, points)) if version == STUDY else {}
+    return dict(schema=RESULTS[version], complete=bool(complete), study_run=cfg["run"], etl_sha256=cfg["etl_sha256"],
                 hunt_sha256=cfg["hunt_sha256"], registered_requests=total, states=dict(status),
                 paired_inside=locations["inside"], paired_before=locations["before"], paired_after=locations["after"],
                 native_method_loads=loads, trace_records=count, trace_read_complete=coverage,
                 native_qpc_available=native_clock_available, provider_requested=cfg["provider_requested"],
                 observed_process_100ns=target["verified_minimum_100ns"], image_rounds=len(windows),
-                image_path_investigations=verified["linked_investigations"], requests=rows)
+                image_path_investigations=verified["linked_investigations"], requests=rows, **counters)

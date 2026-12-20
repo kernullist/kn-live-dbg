@@ -2670,6 +2670,46 @@ cmake --build .build/offline-model --target KnOfflineModelProbe
 python -I -B tools/test-offline-inference.py --exe x64/Release/KnLiveDbg.exe --worker .build/offline-model/KnOfflineModel.exe --worker-sha256 $workerSha256 --model $modelPath --probe .build/offline-model/KnOfflineModelProbe.exe
 ```
 
+## CLR reader accounting on 2026-12-21
+
+On current main, we ran the [private arithmetic workload](BENCHMARK_CORPUS.md#compare-a-private-clr-workload-with-image-path-hunt-rounds)
+twice on one Windows host with a new x64 Release reader. We recorded
+the settings before launch. Both runs used four scans, a 30 s pause
+and 64 arithmetic requests per interval, plus two outer controls.
+We enabled the CLR provider for the first run and disabled it for the
+second. The worker and reader exited before replay.
+
+| CLR provider | Paired inside / requested inside | Reader CPU (ms) | Controller interval (s) | Peak working set (bytes) | Read (bytes) | Written (bytes) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Enabled | 192/192 | 15.625 | 90.0944407 | 12,701,696 | 7,576 | 4,070 |
+| Disabled | 0/192 | 31.250 | 90.4430510 | 12,349,440 | 7,576 | 4,055 |
+
+With the provider enabled, all 194 requests had matching JIT and load
+events. The first and last were outside the hunt as planned. With the
+provider disabled, all 194 kept the `provider_not_requested` state and
+the study remained incomplete. The cost report counted one reader in
+each run. Each run confirmed its worker in all four scans and recorded
+zero linked image-path investigations. The longest
+observed scan gaps were 30.0161393 s and 30.0569918 s, respectively.
+
+We checked each terminal record against the individual and batch
+reports. Replaying each study twice produced identical bytes. The earlier
+eleven-study report was byte-identical in both modes. In a mixed
+replay, the original eleven rows also matched their earlier results.
+
+In a separate short run we checked process times, six I/O counters
+and peak working set directly through the reader's Windows handle. All
+matched the saved record. Substituting another creation time at exit
+prevented publication of the study. Replay rejected a changed exit
+code, clock bounds excluding a native scan and mixed v1/v2 fields.
+A second use of the same reader generation stopped the cost report.
+A control with unavailable I/O and memory preserved null values,
+while measured zero CPU retained one sample.
+
+These are individual process measurements on one host. Elapsed time
+includes the pauses and controller wait. The two runs cannot establish
+the cost of enabling the provider or a general latency bound.
+
 ## Reader costs and scan gaps on 2026-12-21
 
 We [rechecked the same eleven studies](BENCHMARK_CORPUS.md#measure-reader-costs-and-scan-spacing)

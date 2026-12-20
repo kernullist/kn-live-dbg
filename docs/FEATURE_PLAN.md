@@ -93,6 +93,9 @@ The [December 21 recheck](VALIDATION.md#timedemo-log-compatibility-on-2026-12-21
 reopened eight of eleven studies. Six met all registered conditions.
 The [reader cost check](VALIDATION.md#reader-costs-and-scan-gaps-on-2026-12-21)
 also accounts for terminal counters and the gaps between native scans.
+[CLR v2](VALIDATION.md#clr-reader-accounting-on-2026-12-21) adds reader
+costs to new private arithmetic studies. A disabled CLR provider leaves
+the study incomplete even if the reader counters are available.
 Independent investigation labels, other host environments and display
 latency measurements remain open for Gate 4.
 

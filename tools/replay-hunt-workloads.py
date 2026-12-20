@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 if getattr(sys.flags, "safe_path", sys.flags.isolated):
     sys.path.insert(0, str(HERE))
 from etl_reader_process import WindowsFiles, own_reader_lifetime
+from hunt_clr_workload import RESULTS as CLR_RESULTS
 import hunt_workload_costs as costs
 from hunt_workload_process import BURDEN, read_original
 from owned_module_benchmark import check, decimal, encoded, sha, uint
@@ -29,7 +30,7 @@ READERS = {
     "game": ("game-cost", "kn.hunt_game_cost_replay.v1"),
     "rotation": ("game-rotation", "kn.game_rotation_replay.v1"),
     "frames": ("game-frames", "kn.game_frames_replay.v1"),
-    "clr": ("clr-workload", "kn.hunt_clr_workload_replay.v1"),
+    "clr": ("clr-workload", CLR_RESULTS),
     "defender": ("defender-cost", "kn.defender_scan_replay.v1"),
 }
 FLAGS = {**dict.fromkeys(READERS, ("DIR", "SHA256")), "clr": ("DIR", "SHA256", "EXE")}
@@ -204,7 +205,7 @@ def study_inputs(kind, directory, files, manifest, plan, order, data, reader_cos
     if kind == "clr":
         pins.extend((digest(plan["etl_sha256"]), digest(plan["hunt_sha256"])))
         if reader_costs:
-            slots.append(costs.clr_reader(plan, data, files, directory))
+            slots.append(costs.clr_reader(plan, data, files, directory, seen))
     else:
         check(len(order) == len(manifest["arms"]), "missing arms")
         for (pair, arm), pin, result in zip(order, manifest["arms"], data["arms"]):
@@ -247,7 +248,8 @@ def recheck(kind, pin, folder, programs, files, reader_costs):
                 data = api["replay"](args, directory, files, stack)
             else:
                 data = api["replay"](args, directory, files)
-        equal(data["schema"], READERS[kind][1], "replay schema")
+        expected = READERS[kind][1]
+        equal(data["schema"], expected[plan["schema"]] if kind == "clr" else expected, "replay schema")
         equal(data["original_sha256" if kind == "rotation" else "study_sha256"], pin, "study identity")
         check(type(data["complete"]) is bool, "missing replay outcome")
         coverage = clr_coverage(plan, data) if kind == "clr" else paired_coverage(kind, plan, data, order)

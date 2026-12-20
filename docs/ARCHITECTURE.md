@@ -7046,6 +7046,17 @@ even when its hunt failed to publish or the comparison lost its
 baseline. The report rejects a reused reader process generation.
 Only the original CLR controller interval is available for CLR v1.
 
+[CLR v2 capture](BENCHMARK_CORPUS.md#compare-a-private-clr-workload-with-image-path-hunt-rounds)
+uses the same process handle to check the reader image, record the live
+generation and read terminal counters after receiving the receipt.
+Replay requires the same generation at both observations, a PID distinct
+from the arithmetic worker and an exit code consistent with the receipt.
+The controller samples QPC immediately before launch and on return from
+the wait. Every available native QPC boundary must fit between those
+samples. The initial and final arithmetic requests must surround the
+reader on both clocks. A valid exit can supply cost measurements even
+when CLR declaration coverage is incomplete.
+
 Each accepted native publication supplies its scan start and the
 timestamp before the closing process check. Subtracting the end
 of one scan from the next start measures the time between two

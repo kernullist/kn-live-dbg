@@ -45,6 +45,18 @@ def publication(files, path, pin, limit, plan):
     return sampling(source, plan, target["observed_rounds"])
 
 
+def terminal_values(reader, frequency, seen):
+    values = process_cost(reader["process"], seen)
+    start, end = map(decimal, reader["qpc"])
+    check(0 < start < end, "invalid reader interval")
+    elapsed = (end - start) * 1_000_000_000 // decimal(frequency)
+    return values, elapsed
+
+
+def with_totals(values, elapsed):
+    return dict(values, cpu_100ns=values["user_100ns"] + values["kernel_100ns"], reader_elapsed_ns=elapsed)
+
+
 def terminal(kind, plan, arm, result, seen):
     """Keep failures with an observed reader exit even if they supplied no usable publication."""
     if arm["state"] in ("unavailable", "not_run", "acquisition_error") or arm["reader"] is None:
@@ -52,17 +64,12 @@ def terminal(kind, plan, arm, result, seen):
         return None
     reader = arm["reader"]
     check(reader["state"] in ("exited", "timed_out") and type(reader["exit_code"]) is int, "invalid reader exit")
-    values = process_cost(reader["process"], seen)
-    start, end = map(decimal, reader["qpc"])
-    check(0 < start < end, "invalid reader interval")
-    elapsed = (end - start) * 1_000_000_000 // decimal(plan["qpc_hz"])
+    values, elapsed = terminal_values(reader, plan["qpc_hz"], seen)
     # Paced frame replay checks this process but does not return its counters.
     if kind != "frames":
         name = "launch_to_exit_ns" if kind == "game" else "elapsed_ns"
         equal(result["reader_cost"], {**values, name: elapsed}, "reader process counters")
-    values["cpu_100ns"] = values["user_100ns"] + values["kernel_100ns"]
-    values["reader_elapsed_ns"] = elapsed
-    return values
+    return with_totals(values, elapsed)
 
 
 def observed_reader(kind, plan, arm, result, files, path, seen):
@@ -80,14 +87,21 @@ def observed_reader(kind, plan, arm, result, files, path, seen):
                 terminal_counters=cost, native_sampling=sample)
 
 
-def clr_reader(plan, data, files, directory):
-    # CLR records only an outer awake-clock bracket, not a terminal process handle.
+def clr_reader(plan, data, files, directory, seen):
+    # The original CLR study has only an outer awake-clock bracket.
     start, end = map(decimal, plan["reader_bounds"])
     check(0 < start <= end, "invalid CLR reader interval")
     sample = publication(files, directory, plan["hunt_sha256"], 8 << 20, plan)
     # The CLR report counts original scan windows, including any unmatched target.
     equal(sample["recorded_scans"], data["image_rounds"], "recorded CLR rounds")
-    return dict(pair=None, eligible=None, terminal_state=None, terminal_exit_code=None, terminal_counters=None,
+    reader = plan.get("clr_reader")
+    counters = None
+    if reader is not None:
+        values, elapsed = terminal_values(reader, plan["qpc_frequency"], seen)
+        counters = with_totals(values, elapsed)
+    equal(counters, data.get("clr_reader_cost"), "CLR reader counters")
+    return dict(pair=None, eligible=None, terminal_state="exited" if reader else None,
+                terminal_exit_code=reader["exit_code"] if reader else None, terminal_counters=counters,
                 clr_reader_bracket_100ns=end-start, native_sampling=sample)
 
 

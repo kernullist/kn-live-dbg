@@ -195,12 +195,30 @@ class ReaderCostTests(unittest.TestCase):
     def test_partial_clr_keeps_recorded_and_matching_counts(self):
         plan = dict(rounds=3, pause_ms=1, reader_bounds=["23", "143"], hunt_sha256=A)
         with patch.object(self.costs, "read_original", return_value=encoded(self.samples((True, True, False)))):
-            row = self.costs.clr_reader(plan, dict(image_rounds=3), None, HERE)
+            row = self.costs.clr_reader(plan, dict(image_rounds=3), None, HERE, set())
         self.assertEqual(row["clr_reader_bracket_100ns"], 120)
         self.assertIsNone(row["terminal_counters"])
         report = self.costs.summarize(plan, [row])
         self.assertEqual((report["target_matches"], report["recorded_scans"]), (2, 3))
         self.assertIsNone(report["eligible_reader_costs"])
+
+    def test_clr_rechecks_reader_counters_and_generation(self):
+        reader = dict(qpc=["150", "180"], exit_code=0, process=self.process())
+        plan = dict(rounds=2, pause_ms=1, reader_bounds=["23", "10300"], hunt_sha256=A,
+                    clr_reader=reader, qpc_frequency="3000000")
+        counters = dict.fromkeys(("read_operations", "write_operations", "other_operations",
+                                  "read_bytes", "written_bytes", "other_bytes"))
+        counters.update(user_100ns=7, kernel_100ns=9, cpu_100ns=16, peak_working_set_bytes=128, reader_elapsed_ns=10000)
+        data = dict(image_rounds=2, clr_reader_cost=counters)
+        with patch.object(self.costs, "read_original", return_value=encoded(self.samples((True, True)))):
+            seen = set()
+            self.assertEqual(self.costs.clr_reader(plan, data, None, HERE, seen)["terminal_counters"], counters)
+            with self.assertRaisesRegex(ValueError, "reused process generation"):
+                self.costs.clr_reader(plan, data, None, HERE, seen)
+            for key, value in (("cpu_100ns", 17), ("reader_elapsed_ns", 10001), ("read_bytes", 0)):
+                wrong = dict(data, clr_reader_cost={**counters, key: value})
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "CLR reader counters"):
+                    self.costs.clr_reader(plan, wrong, None, HERE, set())
 
     def test_paced_reader_timeout_and_counter_availability(self):
         plan = dict(pairs=2, rounds=2, pause_ms=1, qpc_hz="3000000")
