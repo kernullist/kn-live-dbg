@@ -154,6 +154,7 @@ PRIVATE_DIRECTORY_NAME = "^" + alternatives(PRIVATE_DIRECTORIES) + END_OF_NAME
 PRIVATE_PARENT = re.compile(PRIVATE_DIRECTORY_NAME + r"|^\.knbench-etl-|^\.knapproval-replay-|^\.kniat-replay-|^\.knquery-replay-|^\.knstore-recovery-|^\.kncase-recovery-|^\.kn-private-")
 PRIVATE_FILE_RULES = (
     ("local-state-directory", re.compile(PRIVATE_DIRECTORY_NAME)),
+    ("private-container-or-capture", re.compile("^" + alternatives(("game.out", "game.err", "reader.err")) + END_OF_NAME)),
     ("private-operation-journal", re.compile(r"\.knmcpjournal" + END_OF_NAME + r"|\.knmcpjournal\.tmp\.")),
     ("private-container-or-capture", re.compile(alternatives((
         ".log.ll", ".etl.zip", ".evtx.zip", ".kncampaign-journal", ".kncampaign-wal", ".kncampaign-shm",

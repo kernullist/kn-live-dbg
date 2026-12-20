@@ -2118,6 +2118,8 @@ Windows 11 실측에서 세 시도 중 첫 번째가 완료됐고, 그 원본 �
 
 ### 23.3. 동일 조건의 비교 실험
 
+게임 데모의 이전 로그 형식도 등록된 파일명으로 원본과 해시를 확인한 다음 각 출력의 역할을 연결한다. 한 시험 안에서 두 형식을 섞을 수 없다. 수집 중에는 원본을 읽어 해시를 계산할 수 있지만, 재생할 때 등록한 해시가 `null`이면 검증을 거절한다. [2026-12-21 이전 형식 재검증](VALIDATION.md#timedemo-log-compatibility-on-2026-12-21)
+
 T30에서 정상 게임·CLR JIT·보안 제품 부하를 다시 평가할 때는 작업 종류와 등록 시점의 시험 해시를 순서대로 지정한다. 판독기는 원본에서 각 시험의 결과를 다시 만들고 같은 실행이나 네이티브 관측을 중복 사용한 목록을 거절한다. 원본을 찾을 수 없는 시험도 분모에 남긴다. 게시된 관측, 구간 조건을 충족한 관측, 비용을 비교할 수 있는 쌍을 구분한다. CLR 요청 수와 프로세스 관측 시간, 보안 제품의 검사 요청 클라이언트 관측 시간을 따로 표시한다. [일괄 재생 방법](BENCHMARK_CORPUS.md#recheck-game-clr-and-defender-studies) · [2026-12-21 재검증](VALIDATION.md#workload-coverage-on-2026-12-21)
 
 T30의 정상 보안 제품 비교는 Microsoft Defender Antivirus에 같은 CSV 묶음의 사용자 지정 검사를 요청한다. 시작·완료 이벤트의 검사 ID와 대상 폴더를 원본 EVTX에서 확인하고, 그 구간에 검사 요청 클라이언트를 관측한 실행을 기준 실행과 짝짓는다. 서비스 엔진의 CPU·I/O·작업 집합은 Windows 성능 카운터에서, 클라이언트와 관측기의 비용은 각 프로세스에서 측정한다. 관측 시간 초과·서비스 중단·정의 버전 변경·원본 누락은 등록한 분모에 남기고 지표별로 비교할 수 있었던 쌍 수를 표시한다. [측정 방법](BENCHMARK_CORPUS.md#measure-image-path-hunt-cost-during-a-defender-custom-scan) · [검증 결과](VALIDATION.md#paired-microsoft-defender-custom-scans)

@@ -7038,6 +7038,13 @@ itself carries the plan. For paired studies the original plan identifies
 the reader that observed the target. Only CLR and graphics replay require
 the operator to supply executable readers again.
 
+The shared file reader distinguishes a capture read made before the
+digest exists from a replay read with a registered digest. A supplied
+null is invalid. The timedemo reader checks membership and hashes using
+the original filenames. It assigns the stream roles in memory and
+requires one naming convention throughout the study.
+[Compatibility and rejection tests](VALIDATION.md#timedemo-log-compatibility-on-2026-12-21)
+
 A study can retain a native publication even when its observation falls
 outside the registered window. An eligible observation can also have an
 unusable baseline. The report therefore counts published and eligible

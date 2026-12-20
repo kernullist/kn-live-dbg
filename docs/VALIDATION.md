@@ -2672,6 +2672,36 @@ python -I -B tools/test-offline-inference.py --exe x64/Release/KnLiveDbg.exe --w
 
 ## Workload coverage on 2026-12-21
 
+### Timedemo log compatibility on 2026-12-21
+
+We repeated the eleven-study check below with the same ordered digest.
+Support for [earlier log names](BENCHMARK_CORPUS.md#measure-image-path-hunt-cost-during-a-freedoom-timedemo)
+changed only the second timedemo row. **Eight studies replayed, six
+met all registered conditions and two remained incomplete.** Both CLR
+source gaps and the missing Defender registration remained open.
+The full command returned 1 on both runs and produced identical output.
+
+Each timedemo supplied eight comparable pairs. The earlier study
+contributed 48 image rounds, 6.4968229 observed process seconds and zero
+linked investigations. All values present in the earlier report agreed,
+including the per-arm measurements. The current naming convention
+produced byte-identical output before and after the change. The median
+elapsed difference between observed and baseline runs was −50.58615 ms
+in the earlier study and +37.98935 ms in the other. These runs do not
+establish a consistent direction of change.
+
+We changed copies to check extra and mixed names, missing entries,
+oversized streams, a changed hunt and a substituted receipt. A bad tick
+count, a nonempty reader diagnostic and an acquisition failure each left
+seven of eight pairs. The original archive stayed intact. A separate
+control replaced plan, arm or log digests with JSON null and regenerated
+the outer hashes. Both timedemos had accepted these six inputs. Both
+now reject them, as do the corresponding scan and rotation controls.
+We checked hard-linked output handles, Git exclusions and the package
+path filters in Windows PowerShell 5 and PowerShell 7.
+
+### Initial eleven-study check
+
 On current main we [replayed an ordered list](BENCHMARK_CORPUS.md#recheck-game-clr-and-defender-studies)
 of eleven saved study identities from the timedemo, CLR, custom scan
 and two one-hour rotation archives. We used the study digests from

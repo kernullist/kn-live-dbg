@@ -170,6 +170,74 @@ class CommandTests(unittest.TestCase):
                 result = self.run_cli("--game", root, sha(study))
                 self.assertEqual(result["workload_studies"][0]["workload_status"], "rejected")
 
+    def test_optional_capture_hash_and_required_replay_hash(self):
+        read = API["read_original"]
+        files = API["WindowsFiles"]()
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample"
+            path.write_bytes(b"data")
+            self.assertEqual(read(files, path, 4), b"data")
+            self.assertEqual(read(files, path, 4, sha(b"data")), b"data")
+            for invalid in (None, False, 0, "", A):
+                with self.subTest(pin=invalid), self.assertRaises(ValueError):
+                    read(files, path, 4, invalid)
+            with self.assertRaises(ValueError):
+                read(files, path, 3)
+
+    def test_timedemo_log_layouts(self):
+        read_logs = API["reader"]("game")["read_logs"]
+        files = API["WindowsFiles"]()
+        modern = ("game.stdout.log", "game.stderr.log", "reader.stderr.log")
+        earlier = ("game.out", "game.err", "reader.err")
+        payload = dict(zip(modern, (b"stdout", b"stderr", b"")))
+        for names in (modern, earlier):
+            with self.subTest(names=names), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                records = dict(zip(names, payload.values()))
+                for name, data in records.items():
+                    (root / name).write_bytes(data)
+                pins = {k: sha(v) for k, v in records.items()}
+                raw, layout = read_logs(files, root, pins, None)
+                self.assertEqual(raw, payload)
+                self.assertEqual(read_logs(files, root, pins, layout), (payload, layout))
+                empty = root / "empty"
+                empty.mkdir()
+                self.assertEqual(read_logs(files, empty, {}, layout), ({}, layout))
+                other = earlier if names == modern else modern
+                (empty / other[0]).write_bytes(b"stdout")
+                with self.assertRaisesRegex(ValueError, "mixed"):
+                    read_logs(files, empty, {other[0]: sha(b"stdout")}, layout)
+                with self.assertRaises(ValueError):
+                    read_logs(files, root, {**pins, "../elsewhere": A}, None)
+                for invalid in (None, A):
+                    with self.subTest(pin=invalid), self.assertRaises(ValueError):
+                        read_logs(files, root, {**pins, names[1]: invalid}, None)
+                (root / other[0]).write_bytes(b"stdout")
+                with self.assertRaisesRegex(ValueError, "membership"):
+                    read_logs(files, root, pins, None)
+                with self.assertRaisesRegex(ValueError, "mixed"):
+                    read_logs(files, root, {**pins, other[0]: sha(b"stdout")}, None)
+
+    def test_earlier_timedemo_output_aliases(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "01-observe"
+            folder.mkdir()
+            for name in ("game.out", "game.err", "reader.err"):
+                source = folder / name
+                source.write_bytes(b"retained")
+                alias = folder / ("copy-" + name)
+                os.link(source, alias)
+                for sink, args in (("stdout", [HERE / "measure-hunt-game-cost.py", "replay", "--directory", tmp, "--help"]),
+                                   ("stderr", [SCRIPT, "--game=" + tmp])):
+                    source.write_bytes(b"retained")
+                    with self.subTest(name=name, sink=sink), alias.open("ab") as stream:
+                        redirects = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                        redirects[sink] = stream
+                        child = subprocess.run([sys.executable, "-I", "-B", *args], **redirects, timeout=30)
+                        self.assertEqual(child.returncode, 2)
+                        self.assertFalse(child.stdout or child.stderr)
+                        self.assertEqual(source.read_bytes(), b"retained")
+
     def test_implicit_alias_even_on_help(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

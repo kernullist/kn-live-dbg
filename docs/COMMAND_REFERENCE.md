@@ -11221,6 +11221,8 @@ the requested order and reports eligible time separately for each target.
 The Windows game benchmark measures this image-path reader during a fixed
 Freedoom timedemo. It reports paired game costs, the reader's own process
 counters and the time for which it observed the game generation.
+The same replay arguments work with earlier timedemo logs. Preserve
+their original filenames and use the final study digest.
 [Capture and replay a game comparison](BENCHMARK_CORPUS.md#measure-image-path-hunt-cost-during-a-freedoom-timedemo)
 
 For normal-speed playback, `tools/measure-hunt-game-frames.py capture`

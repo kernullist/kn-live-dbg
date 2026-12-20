@@ -20,10 +20,14 @@ def store(path, data):
     return publish_new(path, lambda f: f.write(data))
 
 
-def read_original(files, path, limit, pin=None):
+# Capture computes the digest after reading. An explicit JSON null on replay is invalid.
+_NO_PIN = object()
+
+
+def read_original(files, path, limit, pin=_NO_PIN):
     with files.hold(path) as opened:
         data = opened.read(limit + 1)
-    check(len(data) <= limit and (pin is None or sha(data) == digest(pin)), "size or digest mismatch for " + path.name)
+    check(len(data) <= limit and (pin is _NO_PIN or sha(data) == digest(pin)), "size or digest mismatch for " + path.name)
     return data
 
 

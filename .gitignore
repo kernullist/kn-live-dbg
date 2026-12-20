@@ -157,6 +157,10 @@ ipch/
 *.ilk
 *.log
 *.log.ll
+# Earlier private timedemo logs
+game.out
+game.err
+reader.err
 *.knmanifest
 *.knmanifest.pending-*
 *.tlog

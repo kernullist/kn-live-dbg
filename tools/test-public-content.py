@@ -1620,6 +1620,13 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-evidence-bundle",
                               {f["rule"] for f in AUDIT.inspect("renamed.json", data.encode(encoding))})
 
+    def test_earlier_timedemo_logs(self):
+        for name in ("game.out", "game.err", "reader.err"):
+            for path in (name, "study/01-idle/" + name, "private\\01-observe\\" + name.upper()):
+                self.assertEqual(AUDIT.path_rule(path), "private-container-or-capture")
+            self.assertIsNone(AUDIT.path_rule("other-" + name))
+            self.assertIsNone(AUDIT.path_rule(name + ".txt"))
+
     def test_private_workload_coverage(self):
         fields = (
             "workload_roster_sha256", "workload_counts", "workload_studies", "workload_kind", "workload_status",

@@ -6866,6 +6866,15 @@ only the study directory and its digest. Each launch has a 30-second
 deadline by default. An interrupted capture retains its plan and any sealed
 arms. A final study digest is available after all registered arms return.
 
+Leave earlier v1 timedemo logs under their original names. Replay
+recognizes `game.out`, `game.err` and `reader.err` as the earlier names
+for `game.stdout.log`, `game.stderr.log` and `reader.stderr.log`. Keep
+`hunt.json` and `receipt.json` with the original logs. The same command
+handles both conventions. A study mixing conventions, containing
+unregistered copies of recognized files or supplying null digests fails
+verification. A failed arm may lack logs. Keep all of these files private
+and send output to separate files outside the study.
+
 The original demo contains 5,444 game ticks on MAP10. Replay verifies that
 count against the engine's timedemo completion line and checks the reported
 throughput using the engine's 35 Hz clock. Crispy Doom exits with status

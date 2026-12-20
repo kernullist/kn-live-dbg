@@ -22,6 +22,9 @@ from saved_etl_comparison import local_path, outputs_safe, write_result
 
 VIDEO = b"force_software_renderer 1\nfullscreen 0\nwindow_width 640\nwindow_height 480\n"
 PLAN, DEMO, STUDY, ARM = "plan.json", "demo.lmp", "study.json", "arm.json"
+# Earlier v1 studies pinned the same three streams under shorter names.
+EARLIER_LOGS = {"game.out": "game.stdout.log", "game.err": "game.stderr.log", "reader.err": "reader.stderr.log"}
+LOG_NAMES = LOG_LIMITS.keys() | EARLIER_LOGS.keys()
 
 
 def safe_output(arguments):
@@ -37,7 +40,7 @@ def safe_output(arguments):
             paths.extend(base / name for name in (PLAN, DEMO, STUDY))
             for pair in range(1, 33):
                 for arm in ("idle", "observe"):
-                    paths.extend(base / f"{pair:02}-{arm}" / name for name in (ARM, *LOG_LIMITS))
+                    paths.extend(base / f"{pair:02}-{arm}" / name for name in (ARM, *LOG_NAMES))
     return outputs_safe(list(map(str, paths)))
 
 
@@ -148,6 +151,24 @@ def capture(args, directory, files, stack):
     return dict(study_sha256=pin, plan_sha256=plan_pin, registered_pairs=plan["pairs"])
 
 
+def read_logs(files, path, pins, layout):
+    """Verify each registered file at its original path before giving the bytes a common role."""
+    check(type(pins) is dict and pins.keys() <= LOG_NAMES, "unknown game output")
+    check(pins.keys() == {name for name in LOG_NAMES if os.path.lexists(path / name)},
+          "game output membership mismatch")
+    # An interrupted arm may have only shared files or no streams at all.
+    for name in pins:
+        if name in EARLIER_LOGS or name in EARLIER_LOGS.values():
+            recorded = "earlier" if name in EARLIER_LOGS else "current"
+            check(layout is None or layout == recorded, "mixed game log naming conventions")
+            layout = recorded
+    raw = {}
+    for name, pin in pins.items():
+        role = EARLIER_LOGS.get(name, name)
+        raw[role] = read_original(files, path / name, LOG_LIMITS[role], pin)
+    return raw, layout
+
+
 def replay(args, directory, files):
     def get(base, name, limit, pin):
         return BURDEN["decode"](read_original(files, base / name, limit, pin))
@@ -158,15 +179,14 @@ def replay(args, directory, files):
     order = schedule(plan)
     check(type(study["arms"]) is list and len(study["arms"]) == len(order), "registered game arms missing")
     ticks = game_ticks(read_original(files, directory / DEMO, 65536, plan["demo_sha256"]))
-    rows, seen, previous = [], set(), 0
+    rows, seen, previous, layout = [], set(), 0, None
     for (pair, arm), pin in zip(order, study["arms"]):
         path = directory / f"{pair:02}-{arm}"
         with files.hold(path, directory=True):
             row = get(path, ARM, 8192, pin)
             check(row["schema"] == "kn.hunt_game_arm.v1" and row["plan_sha256"] == study["plan_sha256"] and
                   type(row["pair"]) is int and (row["pair"], row["arm"]) == (pair, arm), "game arm differs from registration")
-            check(type(row["logs"]) is dict and row["logs"].keys() <= LOG_LIMITS.keys(), "unknown game output")
-            raw = {k: read_original(files, path / k, LOG_LIMITS[k], v) for k, v in row["logs"].items()}
+            raw, layout = read_logs(files, path, row["logs"], layout)
         result, previous = review_arm(plan, row, raw, ticks, seen, previous)
         rows.append(result)
     return dict(study_sha256=args.sha256, registered_gametics_per_arm=ticks, **summarize(plan, rows))
