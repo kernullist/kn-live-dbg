@@ -12,11 +12,15 @@ A, C, R, B = (W[name] for name in ("A", "C", "R", "B"))
 u, check, LIMITS = W["u"], W["check"], W["LIMITS"]
 FREE = "pressure-short-writing-unpaced"
 PACED = "pressure-short-writing-paced"
+FIXED = "pressure-short-writing-flush-fixed"
+ADAPTIVE = "pressure-short-writing-flush-adaptive"
 INITIAL, LEAD, PAGES = 192, 96, 1024
 EVENTS = 2 * PAGES + 22
 PROFILE = "page_lead drain_releases read_permits"
 KEYS = {"page_pacing", *PROFILE.split(), "pops_before", "pops_after"}
-RESERVED = KEYS | W["PROBE_KEYS"]
+FEEDBACK = "flush_policy flush_updates"
+CLOSES = "closed_before closed_after"
+RESERVED = KEYS | W["PROBE_KEYS"] | {*FEEDBACK.split(), *CLOSES.split(), "ahead_limit", "flush_post_us"}
 
 
 def releases(trial, records, actions):
@@ -43,17 +47,54 @@ def releases(trial, records, actions):
     return times, counts
 
 
-def permits(pages, records, times, counts, paced):
+def flush_feedback(pages, updates, adaptive):
+    """Recompute the reader's budget from the writer's last 32 completed page flushes."""
+    check(type(updates) is list and len(updates) == len(pages) == PAGES, "wrong flush population")
+    ticks, limits, costs = [], [112], []
+    for page, update in zip(pages, updates, strict=True):
+        C["fields"](update, "flush_post_us ahead_limit", "flush update")
+        tick = u(update["flush_post_us"])
+        a, b = u(page["flush_start_us"]), u(page["flush_end_us"])
+        check((not ticks or ticks[-1] <= a) and a <= b <= u(page["close_end_us"]) <= tick <=
+              u(page["reporting"]["hash_start_us"]), "flush update outside completed write")
+        costs.append(b - a)
+        total = sum(costs[-32:])
+        limit = 112 if len(costs) < 32 or not total else max(16, min(112, 32_000_000 // total))
+        check(u(update["ahead_limit"]) == limit, "wrong flush-based limit")
+        ticks.append(tick)
+        limits.append(limit)
+    return ticks, limits, adaptive
+
+
+def close_costs(pages, durations):
+    """Locate the first maximum and clip earlier flushes to its queue residence."""
+    i = durations.index(max(durations))
+    start, end = (u(pages[i][key]) for key in ("queued_us", "dispatched_us"))
+    overlap = sum(max(0, min(end, u(p["flush_end_us"])) - max(start, u(p["flush_start_us"])))
+                  for p in pages[:i])
+    check(0 <= overlap <= end - start, "overlapping writer flushes")
+    limit = LIMITS["read_to_close_us"]
+    return dict(slowest_page=i + 1, slowest_queue_us=end - start, preceding_flush_us=overlap,
+                late_initial_pages=sum(t > limit for t in durations[:INITIAL]),
+                late_permitted_pages=sum(t > limit for t in durations[INITIAL:]))
+
+
+def permits(pages, records, times, counts, paced, feedback=None):
     """An observation tied with a release may precede or follow that release."""
     check(type(records) is list and len(records) == PAGES - INITIAL and len(pages) == PAGES, "wrong permit count")
     position = {total: i for i, total in enumerate(counts)}
     previous = blocked = elapsed = longest = spent = 0
+    last_closed = limited = both = beyond = peak = 0
+    fields = "start_us pops_before finish_us pops_after"
+    if feedback:
+        posts, limits, adaptive = feedback
+        fields += " " + CLOSES
 
     def observed(tick, pops):
         return pops in position and bisect_left(times, tick) <= position[pops] <= bisect_right(times, tick)
 
     for number, row in enumerate(records, INITIAL + 1):
-        C["fields"](row, "start_us pops_before finish_us pops_after", "read permit")
+        C["fields"](row, fields, "read permit")
         start, end = u(row["start_us"]), u(row["finish_us"])
         before, after = u(row["pops_before"]), u(row["pops_after"])
         check(u(pages[number - 2]["queued_us"]) <= start <= end <= u(pages[number - 1]["read_start_us"]),
@@ -61,7 +102,23 @@ def permits(pages, records, times, counts, paced):
         check(previous <= before <= after and observed(start, before) and observed(end, after),
               "permit did not observe completed drains")
         need = 2 * (number - LEAD)
-        if paced and before < need:
+        wait = paced and before < need
+        if feedback:
+            left, right = u(row["closed_before"]), u(row["closed_after"])
+            check(last_closed <= left <= right < number and
+                  bisect_left(posts, start) <= left <= bisect_right(posts, start) and
+                  bisect_left(posts, end) <= right <= bisect_right(posts, end), "wrong closed page count")
+            short = number - left > limits[left]
+            limited += short
+            both += short and wait
+            beyond += number - right > limits[right]
+            peak = max(peak, number - right)
+            wait = wait or (adaptive and short)
+            # Tightening during a drain wait must affect the final grant.
+            check(not adaptive or number - right <= limits[right], "page exceeds current flush limit")
+            check(wait or left == right, "flush update inside a nonwaiting permit")
+            last_closed = right
+        if wait:
             check(after >= need, "read released too soon")
             blocked += 1
             elapsed += end - start
@@ -70,8 +127,12 @@ def permits(pages, records, times, counts, paced):
             check(before == after, "cursor advanced inside a nonwaiting permit")
         previous = after
         spent += end - start
-    return dict(permit_checks=len(records), permit_elapsed_us=spent, paced_waits=blocked,
-                paced_wait_us=elapsed, longest_paced_wait_us=longest, last_permit_pops=previous)
+    result = dict(permit_checks=len(records), permit_elapsed_us=spent, paced_waits=blocked,
+                  paced_wait_us=elapsed, longest_paced_wait_us=longest, last_permit_pops=previous)
+    if feedback:
+        result.update(min_ahead_limit=min(limits), max_pages_ahead=peak, over_limit_at_entry=limited,
+                      both_limits_at_entry=both, over_limit_at_grant=beyond)
+    return result
 
 
 def analyze(raw, known):
@@ -85,15 +146,23 @@ def analyze(raw, known):
 
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
     mode = data["mode"]
-    check(mode in (FREE, PACED) and data["schema"] == "kn.page_pacing_test.v1", "wrong pacing fixture")
+    sampled = mode in (FIXED, ADAPTIVE)
+    check((mode in (FREE, PACED) and data["schema"] == "kn.page_pacing_test.v1") or
+          (sampled and data["schema"] == "kn.page_pacing_test.v2"), "wrong pacing fixture")
     expected = dict.fromkeys(KEYS, 1)
     expected.update(pops_before=PAGES - INITIAL, pops_after=PAGES - INITIAL)
+    if sampled:
+        expected.update(dict.fromkeys(FEEDBACK.split(), 1))
+        expected.update(dict.fromkeys(CLOSES.split(), PAGES - INITIAL))
+        expected.update(ahead_limit=PAGES, flush_post_us=PAGES)
     check(occurrences == expected, "missing or misplaced pacing fields")
     trial = data["runs"][1]
     check("page_pacing" in trial and type(trial["page_pacing"]) is dict, "missing mixed pacing")
     profile = trial.pop("page_pacing")
-    C["fields"](profile, PROFILE, "page pacing")
-    paced = mode == PACED
+    C["fields"](profile, PROFILE + (" " + FEEDBACK if sampled else ""), "page pacing")
+    if sampled:
+        check(profile["flush_policy"] == ("adaptive" if mode == ADAPTIVE else "fixed"), "wrong flush policy")
+    paced = mode != FREE
     check(profile["page_lead"] == ("96" if paced else "0"), "wrong page lead")
     # Keep the frozen campaign controller intact. Replay all the ordinary
     # workload rules before accepting any additional pacing observations.
@@ -102,9 +171,13 @@ def analyze(raw, known):
     actions = list(A["stream"](trial))
     pages = [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
     times, counts = releases(trial, profile["drain_releases"], actions)
-    pacing = permits(pages, profile["read_permits"], times, counts, paced)
+    feedback = flush_feedback(pages, profile["flush_updates"], mode == ADAPTIVE) if sampled else None
+    pacing = permits(pages, profile["read_permits"], times, counts, paced, feedback)
     values, _ = C["measurements"](A, trial, report)
-    close = sorted(u(p["close_end_us"]) - u(p["read_start_us"]) for p in pages)
+    close = [u(p["close_end_us"]) - u(p["read_start_us"]) for p in pages]
+    if sampled:
+        pacing.update(close_costs(pages, close))
+    close.sort()
     values.update(read_to_close_us=close, run_wait_us=[sum(values["writer_wait_us"])])
     maxima = {key: max(items, default=None) for key, items in values.items()}
     exceeded = [k for k, v in maxima.items() if v is not None and v > LIMITS[k]]
@@ -125,23 +198,28 @@ def analyze(raw, known):
 def compare(rows, order):
     check(len(rows) == len(order) and 4 <= len(rows) <= 32 and len(rows) % 4 == 0, "incomplete pacing block")
     check(all(a[1] < b[0] for a, b in zip(order, order[1:])), "pacing recordings out of order")
+    sampled = rows[0]["mode"] == FIXED
+    modes = (FIXED, ADAPTIVE) if sampled else (FREE, PACED)
     pairs = []
     for i in range(0, len(rows), 2):
         left, right = (i, i + 1) if i % 4 == 0 else (i + 1, i)
-        free, paced = rows[left], rows[right]
-        check((free["mode"], paced["mode"]) == (FREE, PACED), "expected unpaced, paced, paced, unpaced")
+        baseline, candidate = rows[left], rows[right]
+        check((baseline["mode"], candidate["mode"]) == modes, "expected one pacing family in ABBA order")
         changes = {}
         for key in LIMITS:
-            a, b = free["pressure_maxima"][key], paced["pressure_maxima"][key]
+            a, b = baseline["pressure_maxima"][key], candidate["pressure_maxima"][key]
             changes[key] = None if a is None or b is None else b - a
         for key in ("page_close_p99_us", "capture_backpressure_us", "paced_wait_us", "first_read_to_last_close_us"):
-            changes[key] = paced["page_pacing"][key] - free["page_pacing"][key]
+            changes[key] = candidate["page_pacing"][key] - baseline["page_pacing"][key]
+        if sampled:
+            changes["producer_wait_us"] = changes["capture_backpressure_us"] + changes["paced_wait_us"]
         close = {}
         for name in ("long", "short"):
-            a, b = (row["request_close_bounds_us"][name] for row in (free, paced))
+            a, b = (row["request_close_bounds_us"][name] for row in (baseline, candidate))
             close[name] = dict(lower=b["lower"] - a["upper"], upper=b["upper"] - a["lower"])
-        pairs.append(dict(unpaced_recording=left + 1, paced_recording=right + 1, pacing_delta=changes,
-                          request_close_delta_us=close))
+        indices = (dict(fixed_recording=left + 1, adaptive_recording=right + 1) if sampled else
+                   dict(unpaced_recording=left + 1, paced_recording=right + 1))
+        pairs.append(dict(**indices, pacing_delta=changes, request_close_delta_us=close))
     return pairs
 
 
@@ -151,7 +229,7 @@ def main():
         return 1
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--input", action="append", required=True, nargs=2, metavar=("RECORDING", "SHA256"),
-                        help="one private recording or chronological unpaced, paced, paced, unpaced blocks")
+                        help="one private recording or ABBA blocks of unpaced/paced or flush-fixed/flush-adaptive")
     inputs = parser.parse_args(args).input
     check(len(inputs) == 1 or (len(inputs) <= 32 and len(inputs) % 4 == 0), "expected one record or complete blocks")
     known, rows, order = set(), [], []
@@ -162,7 +240,8 @@ def main():
         rows.append(row)
         order.append(span)
     pairs = compare(rows, order) if len(rows) > 1 else []
-    result = dict(schema="kn.page_pacing.v1", reference_limits=LIMITS, pacing_recordings=rows, pacing_pairs=pairs)
+    schema = "kn.page_pacing.v2" if rows[0]["mode"] in (FIXED, ADAPTIVE) else "kn.page_pacing.v1"
+    result = dict(schema=schema, reference_limits=LIMITS, pacing_recordings=rows, pacing_pairs=pairs)
     print(json.dumps(result, separators=(",", ":"), allow_nan=False))
     return 0
 

@@ -14653,6 +14653,98 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Flush feedback on 2026-12-20
+
+**Each mode exceeded the two-second close limit in one of 16 runs.**
+The fixed mode had 21 late pages after the initial fill. All 50 late
+pages in the adaptive mode belonged to the first 192 pages, before
+the reader applied either condition. Combined producer waits were
+longer with feedback in 12 of 16 pairs.
+
+One Windows host ran [eight blocks](BENCHMARK_CORPUS.md#compare-flush-feedback)
+of four driver-free trials with one x64 Release build. Each block ran
+fixed, adaptive, adaptive, fixed. All 32 attempts passed the workload
+checks and were retained. Both modes required completed diagnostic
+drains after the initial fill and recorded the same flush updates.
+Only the adaptive reader enforced the [additional limit](ARCHITECTURE.md#using-recent-flush-times-to-limit-reads).
+
+| Metric | Limit | Fixed maximum | Runs over | Adaptive maximum | Runs over |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Poll gap (µs) | 1,000,000 | 742,360 | 0 | 584,689 | 0 |
+| Page to image read (µs) | 2,000,000 | 760,333 | 0 | 960,182 | 0 |
+| Single writer wait (µs) | 250,000 | 84,937 | 0 | 124,534 | 0 |
+| Shutdown pops | 256 | 181 | 0 | 181 | 0 |
+| Total writer wait (µs) | 250,000 | 84,937 | 0 | 124,534 | 0 |
+| Page read to close (µs) | 2,000,000 | 2,170,274 | 1 | 2,233,083 | 1 |
+
+Three fixed runs and six adaptive runs had a writer wait. The single
+wait maximum covers those runs. Total wait includes zeros for all
+other runs. The smallest removal count at the final permit was
+1,863 with fixed pacing and 1,857 with adaptive pacing. Both exceed
+the required 1,856 for the [214-entry shutdown bound](ARCHITECTURE.md#pacing-reads-after-a-diagnostic-drain).
+
+### When the flush limit mattered
+
+The calculated limit fell below 112 in three fixed runs and four
+adaptive runs. At the instant of granting a read, the fixed reader
+exceeded that calculated limit 153 times in two runs. The adaptive
+reader stayed within it on all 13,312 grants. This check covers
+new reads after the initial fill. A later drop in the limit does
+not withdraw a grant.
+
+In the adaptive runs, 26 checks started above the current flush
+limit. Twelve also lacked the required diagnostic removals. The
+other 14 came from a single run. The comparison therefore gives
+little evidence about waits caused by the flush condition alone.
+
+| Run | Mode | Late pages | Slowest page | Read to close (µs) | Enqueue to dispatch (µs) | Earlier flushes during queue wait (µs) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 5 | Fixed | 21 | 425 | 2,170,274 | 2,136,812 | 1,498,813 |
+| 7 | Adaptive | 50 | 192 | 2,233,083 | 2,232,314 | 1,216,624 |
+
+The slowest page is numbered from one in writer order. The last
+column measures elapsed overlap and can include descheduling.
+The measurements cannot establish how quickly those pages would
+have closed under a different policy.
+
+### Producer cost and request completion
+
+Each change is the median of 16 paired differences, adaptive minus
+fixed. The two arm medians use separate orderings. Combined producer
+waits add the physical queue waits and waits for permission to read.
+
+| Metric | Fixed median | Adaptive median | Median change | Lower | Tied | Higher |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Page read to close P99 (µs) | 516,186 | 518,077.5 | −25,097 | 9 | 0 | 7 |
+| First read to last close (µs) | 2,237,836.5 | 2,386,847.5 | 128,766 | 5 | 0 | 11 |
+| Page queue waits (µs) | 370,618.5 | 341,124 | −3,999.5 | 8 | 0 | 8 |
+| Pacing waits (µs) | 1,618,153 | 1,969,205.5 | 147,385 | 6 | 0 | 10 |
+| Combined producer waits (µs) | 2,094,003.5 | 2,304,113.5 | 113,810.5 | 4 | 0 | 12 |
+| Total writer wait (µs) | 0 | 0 | 0 | 2 | 9 | 5 |
+| Shutdown pops | 58 | 74.5 | 29.5 | 7 | 0 | 9 |
+
+For each request the comparison subtracts opposite bounds on the
+elapsed time from admission to last close. A difference containing
+zero leaves the ordering unresolved.
+
+| Request | Median lower bound (µs) | Median upper bound (µs) | Shorter | Unresolved | Longer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 960 pages | 130,010 | 130,020 | 4 | 0 | 12 |
+| 64 pages | 5,323 | 5,346.5 | 7 | 0 | 9 |
+
+Independent calculations reconciled 32,768 pages and flush updates,
+26,624 read permits, 497 drain releases, 448 waits for permission,
+64 requests, 351 idle windows, nine writer waits and 2,270 shutdown
+entries. Replaying the 32 earlier page pacing trials reproduced
+their original report byte for byte.
+
+This development comparison leaves production settings and the
+[registered result](#registered-pressure-comparison-on-2026-12-20)
+unchanged. Of 64 registered runs, 23 exceeded at least one limit.
+The next comparison should measure the cost of the initial fill
+while keeping short request timing and evidence retention observable.
+Independent evaluation remains open.
+
 ## Page pacing on 2026-12-20
 
 **Pacing reduced the number of runs over a limit from six of 16

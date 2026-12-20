@@ -4077,7 +4077,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!ok) { throw std::runtime_error(stage); } };
     const bool held = imageMode == L"pressure-held-state";
     const bool sampledEarly = held || imageMode == L"pressure-early-state";
-    const bool paced = imageMode == L"pressure-short-writing-paced";
+    const bool adaptive = imageMode == L"pressure-short-writing-flush-adaptive";
+    const bool feedback = adaptive || imageMode == L"pressure-short-writing-flush-fixed";
+    const bool paced = feedback || imageMode == L"pressure-short-writing-paced";
     const bool measurePacing = paced || imageMode == L"pressure-short-writing-unpaced";
     const bool writingShallow = measurePacing || imageMode == L"pressure-short-writing-192";
     const bool shallow = writingShallow || imageMode == L"pressure-pages-192";
@@ -4212,7 +4214,13 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             KmonOwnedDispatch dispatch(mixed && pressure, sampleDispatch);
             LastRecordDispatch dispatchProbe(dispatch);
             auto writerTrace = mixed && runtime ? std::make_unique<KmonWriterRuntime>() : nullptr;
-            auto pacing = mixed && measurePacing ? std::make_unique<KmonOwnedPagePacing>(paced) : nullptr;
+            std::unique_ptr<KmonOwnedPagePacing> pacing;
+            if (mixed && feedback)
+            {
+                using Policy = KmonOwnedPagePacing::Feedback;
+                pacing = std::make_unique<KmonOwnedPagePacing>(adaptive ? Policy::Apply : Policy::Observe);
+            }
+            else if (mixed && measurePacing) { pacing = std::make_unique<KmonOwnedPagePacing>(paced); }
             std::optional<KmonOwnedPriority<>> priorityLevel;
             std::optional<ConsumerCycleProbe> cycleProbe;
             if (mixed && cycles) { cycleProbe.emplace().Start(sampleDispatch ? &dispatch : nullptr, states); }
@@ -4694,7 +4702,14 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 {
                     caller.Measure(L"writer_start", [&]
                     {
-                        if (writerTrace)
+                        if (pacing && feedback)
+                        {
+                            run.CaptureWriter = std::thread([&]
+                            {
+                                pacing->RunWriter([&] { run.CaptureWriterLoop(); });
+                            });
+                        }
+                        else if (writerTrace)
                         {
                             run.CaptureWriter = std::thread([&]
                             {
@@ -4826,11 +4841,30 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         }
                         for (const auto& item : pacing->Admissions)
                         {
-                            append(admissions, L"{\"start_us\":" + number(item.Start) + L",\"pops_before\":" + number(item.Before) +
-                                L",\"finish_us\":" + number(item.Finish) + L",\"pops_after\":" + number(item.After) + L"}");
+                            auto permit = L"{\"start_us\":" + number(item.Start) + L",\"pops_before\":" + number(item.Before) +
+                                L",\"finish_us\":" + number(item.Finish) + L",\"pops_after\":" + number(item.After);
+                            if (feedback)
+                            {
+                                permit += L",\"closed_before\":" + number(item.FilesBefore) +
+                                    L",\"closed_after\":" + number(item.FilesAfter);
+                            }
+                            append(admissions, permit + L"}");
                         }
                         studyJson += L",\"page_pacing\":{\"page_lead\":" + number(paced ? pacing->Lead : 0) +
-                            L",\"drain_releases\":[" + releases + L"],\"read_permits\":[" + admissions + L"]}";
+                            L",\"drain_releases\":[" + releases + L"],\"read_permits\":[" + admissions + L"]";
+                        if (feedback)
+                        {
+                            require(!pacing->Invalid && pacing->Files == count, "incomplete-flush-feedback");
+                            std::wstring updates;
+                            for (const auto& sample : pacing->Updates)
+                            {
+                                append(updates, L"{\"flush_post_us\":" + number(sample.Posted) +
+                                    L",\"ahead_limit\":" + number(sample.Limit) + L"}");
+                            }
+                            studyJson += L",\"flush_policy\":" + mcpjson::Quote(adaptive ? L"adaptive" : L"fixed") +
+                                L",\"flush_updates\":[" + updates + L"]";
+                        }
+                        studyJson += L"}";
                     }
                     if (workers)
                     {
@@ -5118,6 +5152,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
+        feedback ? L"\"schema\":\"kn.page_pacing_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
         measurePacing ? L"\"schema\":\"kn.page_pacing_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         priority ? L"\"schema\":\"kn.pressure_wakes_test.v4\",\"mode\":" + mcpjson::Quote(imageMode) :
         counters ? L"\"schema\":\"kn.pressure_wakes_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :

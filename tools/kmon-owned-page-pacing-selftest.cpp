@@ -48,6 +48,96 @@ namespace
             !gate->Publish(195) && row.Before == 192 && (cancel || (row.After == 194 && row.Start <= row.Finish));
     }
 
+    bool Limits()
+    {
+        const auto gate = std::make_unique<Gate>(Gate::Feedback::Observe);
+        for (size_t i = 0; i < 32; ++i) { gate->PageClosed(true, 1, 1); }
+        if (gate->Updates[31].Limit != 112) { return false; }
+        gate->PageClosed(true, 1, 2'000'001);
+        if (gate->Updates[32].Limit != 16) { return false; }
+        for (uint64_t i = 0; i < 32; ++i)
+        {
+            const auto at = 2'000'001 + i * 12'500;
+            gate->PageClosed(true, at, at + 12'500);
+        }
+        if (gate->Updates[63].Limit != 16 || gate->Updates[64].Limit != 80) { return false; }
+        gate->PageClosed(true, 2'400'001, 2'412'502);
+        if (gate->Updates[65].Limit != 79) { return false; }
+        // A fixed reader records the tight limit but only waits on the drain.
+        if (!Fill(*gate) || !gate->Publish(194) || !gate->Admit(192) || gate->Admissions[0].FilesAfter != 66)
+        { return false; }
+        gate->PageClosed(true, 2'412'501, 2'412'510);
+        return gate->Invalid && gate->Files == 66 && !gate->Admit(193);
+    }
+
+    bool WriterScope()
+    {
+        const auto outer = std::make_unique<Gate>(Gate::Feedback::Observe);
+        const auto inner = std::make_unique<Gate>(Gate::Feedback::Apply);
+        if (Gate::ForWriter()) { return false; }
+        bool ok = false;
+        outer->RunWriter([&]
+        {
+            bool isolated = false;
+            std::thread other([&] { isolated = !Gate::ForWriter(); });
+            other.join();
+            try
+            {
+                inner->RunWriter([&]
+                {
+                    if (Gate::ForWriter() == inner.get()) { throw 1; }
+                });
+            }
+            catch (int) { ok = isolated && Gate::ForWriter() == outer.get(); }
+        });
+        return ok && !Gate::ForWriter();
+    }
+
+    enum class Finish { Release, Cancel, Fail, Tighten };
+
+    bool WriterOverlap(Finish how)
+    {
+        const auto gate = std::make_unique<Gate>(Gate::Feedback::Apply);
+        const bool tighten = how == Finish::Tighten;
+        if (!Fill(*gate) || !gate->Publish(tighten ? 192 : 194)) { return false; }
+        uint64_t cursor = 1;
+        const auto post = [&](uint64_t us)
+        {
+            gate->PageClosed(true, cursor, cursor + us);
+            cursor += us;
+        };
+        for (size_t i = 0; i < 96; ++i) { post(tighten ? 1 : 31'250); }
+        std::atomic<bool> done{false};
+        bool admitted = false;
+        std::thread reader([&] { admitted = gate->Admit(192); done.store(true); });
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!done.load() && !gate->BlockedForTest() && std::chrono::steady_clock::now() < until)
+        { std::this_thread::yield(); }
+        bool ok = gate->BlockedForTest();
+        if (tighten)
+        {
+            // A new close tightens the limit while the reader lacks drain
+            // credit. Obtaining that credit alone must no longer suffice.
+            post(2'000'000);
+            ok = ok && gate->Publish(194);
+        }
+        const size_t target = tighten ? 177 : 161;
+        const uint64_t duration = tighten ? 62'500 : 31'250;
+        while (gate->Files + 1 < target) { post(duration); }
+        ok = ok && !done.load() && gate->BlockedForTest();
+        if (how == Finish::Cancel) { gate->Close(); }
+        else if (how == Finish::Fail) { gate->PageClosed(false, 0, 0); }
+        else { post(duration); }
+        while (!done.load() && std::chrono::steady_clock::now() < until) { std::this_thread::yield(); }
+        ok = ok && done.load();
+        gate->Close();
+        reader.join();
+        const auto& item = gate->Admissions[0];
+        return ok && !gate->BlockedForTest() && gate->Invalid == (how == Finish::Fail) &&
+            admitted == (how == Finish::Release || tighten) && item.FilesBefore == 96 &&
+            (!admitted || (item.FilesAfter == target && item.After == 194));
+    }
+
     bool Complete(bool paced)
     {
         const auto gate = std::make_unique<Gate>(paced);
@@ -68,11 +158,13 @@ namespace
 
 int main()
 {
-    if (!Complete(false) || !Complete(true)) { return 1; }
+    if (!Complete(false) || !Complete(true) || !Limits() || !WriterScope()) { return 1; }
     for (size_t i = 0; i < 32; ++i)
     {
         if (!Overlap(false) || !Overlap(true)) { return 2; }
+        if (!WriterOverlap(Finish::Release) || !WriterOverlap(Finish::Cancel) ||
+            !WriterOverlap(Finish::Fail) || !WriterOverlap(Finish::Tighten)) { return 3; }
     }
-    std::puts("paced and unpaced boundaries, 32 releases and 32 cancellations passed");
+    std::puts("window, isolation and 32 rounds of release, cancellation, failure and tightening passed");
     return 0;
 }

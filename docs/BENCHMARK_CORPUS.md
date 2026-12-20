@@ -1864,6 +1864,59 @@ close and the per-run nearest-rank page P99. Keep the raw records
 and report private. This [development comparison](VALIDATION.md#page-pacing-on-2026-12-20)
 does not replace a registered evaluation.
 
+### Compare flush feedback
+
+Follow the [page pacing protocol](#compare-page-pacing) with the
+following four commands per block. Both arms pace reads using
+completed diagnostic drains. The fixed arm records the
+[flush limit](ARCHITECTURE.md#using-recent-flush-times-to-limit-reads)
+and the adaptive arm enforces it after the first 192 pages.
+Keep each private stdout file, its lowercase SHA-256 and the full
+attempt log. Do not combine this comparison with the earlier modes.
+
+| Order | Command | File | SHA-256 |
+| --- | --- | --- | --- |
+| 1 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-flush-fixed` | `$fixed1` | `$pin1` |
+| 2 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-flush-adaptive` | `$adaptive2` | `$pin2` |
+| 3 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-flush-adaptive` | `$adaptive3` | `$pin3` |
+| 4 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-flush-fixed` | `$fixed4` | `$pin4` |
+
+```powershell
+$raw = python -I -B tools/analyze-page-pacing.py `
+    --input $fixed1 $pin1 --input $adaptive2 $pin2 --input $adaptive3 $pin3 --input $fixed4 $pin4
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Pacing replay failed' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.page_pacing.v2' -or $report.pacing_pairs.Count -ne 2) {
+    throw 'Expected one four-run comparison'
+}
+foreach ($run in $report.pacing_recordings) {
+    $run | Format-List mode, exceeded, pressure_maxima
+    $run.page_pacing | Format-List min_ahead_limit, over_limit_at_entry, both_limits_at_entry, over_limit_at_grant, paced_wait_us, capture_backpressure_us, page_close_p99_us
+}
+foreach ($pair in $report.pacing_pairs) {
+    $pair | Format-List fixed_recording, adaptive_recording, pacing_delta
+    $pair.request_close_delta_us | Format-List long, short
+}
+```
+
+Use one input for inspection or include all four inputs for each
+block in chronological order. Pair differences use adaptive minus
+fixed. The `producer_wait_us` difference adds pacing and page queue
+waits. The request bounds use the same admission and last-close
+rules as the page pacing comparison.
+
+Subtract `both_limits_at_entry` from `over_limit_at_entry` to count
+checks where only the flush condition would block the next read.
+When both conditions block a read, the two snapshots cannot separate
+the time spent waiting for each. The fixed reader can exceed the
+calculated limit at grant. An adaptive grant above it invalidates
+the recording. Compare `late_initial_pages` and `late_permitted_pages`
+against the [observed costs](VALIDATION.md#flush-feedback-on-2026-12-20).
+The slowest page uses the first maximum in writer order, starting
+at one. Its `preceding_flush_us` sums earlier flush intervals within
+that page's enqueue-to-dispatch interval. This includes elapsed time
+when the writer may have been descheduled.
+
 ### Compare consumer priority
 
 On current main, choose a fixed number of four-run blocks (one to

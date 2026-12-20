@@ -2088,6 +2088,10 @@ KmonPublicationResult KernelMonitor::PersistCapturedPage(CapturedPage& page) noe
             std::lock_guard<std::mutex> lock(CapturesMutex);
             CapturedBytes -= page.Bytes.size();
         }
+        if (auto* gate = KmonOwnedPagePacing::ForWriter())
+        {
+            gate->PageClosed(written, page.Io.FlushStart.value_or(0), page.Io.FlushEnd.value_or(0));
+        }
         auto& report = page.Io.Reporting;
         report.HashStart = ObservationPublicationNowUs();
         page.PublishedHash = ContentHash::Bytes(page.Bytes);

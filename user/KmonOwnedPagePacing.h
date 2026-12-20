@@ -14,9 +14,66 @@ public:
     static constexpr size_t Initial = 192, Lead = 96, Pages = 1024;
     static constexpr size_t Events = 2 * Pages + 22;
     struct Release { uint64_t Pops = 0, At = 0; };
-    struct Admission { uint64_t Start = 0, Before = 0, Finish = 0, After = 0; };
+    struct Admission
+    {
+        uint64_t Start = 0, Before = 0, Finish = 0, After = 0;
+        size_t FilesBefore = 0, FilesAfter = 0;
+    };
+    enum class Feedback { None, Observe, Apply };
+    static constexpr size_t Window = 32;
+    static constexpr uint64_t FlushBudgetUs = 1'000'000, MinAhead = 16, MaxAhead = 112;
+    struct Update { uint64_t Posted = 0, Limit = 0; };
 
     explicit KmonOwnedPagePacing(bool paced) : Paced(paced) {}
+    explicit KmonOwnedPagePacing(Feedback policy) : Paced(true), Policy(policy) {}
+
+    // The caller joins the writer before inspecting or destroying the gate.
+    // Only this fixture's writer publishes feedback, never a parallel session.
+    template<class F>
+    void RunWriter(F writer)
+    {
+        struct Restore
+        {
+            KmonOwnedPagePacing* Previous;
+            ~Restore() { ActiveWriter = Previous; }
+        } restore{ActiveWriter};
+        ActiveWriter = this;
+        writer();
+    }
+
+    static KmonOwnedPagePacing* ForWriter() noexcept { return ActiveWriter; }
+
+    // Publish after successful close, without a queue or capture lock. A
+    // failed publication cannot supply a sample or keep a reader waiting.
+    void PageClosed(bool written, uint64_t begin, uint64_t end)
+    {
+        bool wake = false;
+        {
+            std::lock_guard<std::mutex> lock(Mutex);
+            if (Closed || Policy == Feedback::None) { return; }
+            if (!written || begin < LastEnd || end < begin || Files == Pages)
+            {
+                Closed = true;
+                Invalid = true;
+            }
+            else
+            {
+                LastEnd = end;
+                auto& old = Durations[Files % Window];
+                Sum -= old;
+                old = end - begin;
+                Sum += old;
+                ++Files;
+                // Nonoverlapping intervals on one clock bound their sum.
+                uint64_t limit = Files < Window || !Sum ? MaxAhead : FlushBudgetUs * Window / Sum;
+                if (limit > MaxAhead) { limit = MaxAhead; }
+                if (limit < MinAhead) { limit = MinAhead; }
+                Updates[Files - 1] = {ObservationPublicationNowUs(), limit};
+            }
+            wake = Waiting && (Closed || Policy == Feedback::Apply);
+        }
+        if (wake) { Changed.notify_one(); }
+    }
 
     // The consumer calls this after the event stage has returned and
     // released the queue mutex. Retain only advances of the pop cursor.
@@ -44,15 +101,24 @@ public:
             item.Start = ObservationPublicationNowUs();
             item.Before = Removed;
             const uint64_t required = 2 * (completed + 1 - Lead);
-            if (Paced && Removed < required)
+            item.FilesBefore = Files;
+            const auto ready = [&]
+            {
+                if (Paced && Removed < required) { return false; }
+                if (Policy != Feedback::Apply) { return true; }
+                const auto limit = Files ? Updates[Files - 1].Limit : MaxAhead;
+                return completed + 1 <= Files + limit;
+            };
+            if (!ready())
             {
                 Waiting = true;
-                Changed.wait(lock, [&] { return Closed || Removed >= required; });
+                Changed.wait(lock, [&] { return Closed || ready(); });
                 Waiting = false;
                 if (Closed) { return false; }
             }
             item.Finish = ObservationPublicationNowUs();
             item.After = Removed;
+            item.FilesAfter = Files;
         }
         ++Admitted;
         return true;
@@ -77,9 +143,16 @@ public:
     std::array<Release, Events> Releases{};
     std::array<Admission, Pages - Initial> Admissions{};
     size_t ReleaseCount = 0, Admitted = 0;
+    std::array<Update, Pages> Updates{};
+    size_t Files = 0;
+    bool Invalid = false;
 
 private:
+    static inline thread_local KmonOwnedPagePacing* ActiveWriter = nullptr;
     const bool Paced;
+    const Feedback Policy = Feedback::None;
+    std::array<uint64_t, Window> Durations{};
+    uint64_t Sum = 0, LastEnd = 0;
     std::mutex Mutex;
     std::condition_variable Changed;
     uint64_t Removed = 0;

@@ -8718,6 +8718,40 @@ admit either order, subject to monotonic counts and the shared
 mutex. A permit that never waited must show the same count at
 both readings.
 
+#### Using recent flush times to limit reads
+
+The [flush comparison](BENCHMARK_CORPUS.md#compare-flush-feedback)
+keeps the drain requirement in both modes. Only the mixed workload's
+writer publishes feedback. It does so after closing each page file
+and releasing the capture lock, before hashing the page. A thread-local
+pointer associates the writer with this run. The wrapper restores the
+previous pointer on return or exception. The owner joins both threads
+before reading the final counts.
+
+Under the permit mutex, the writer publishes one close count and a
+new limit. Let S be the sum of elapsed flush times in microseconds
+for the last 32 pages. The limit is 112 pages before the first full
+window or if S is zero. Otherwise it is `floor(32,000,000 / S)`,
+clamped to 16 through 112. The estimate gives flushes one second
+of the two-second page budget at the recent mean rate. It cannot
+predict a stall or bound the time spent on other work.
+
+For page N after the first 192 pages, the fixed reader checks only
+the drain count. The adaptive reader also requires N to be at most
+the published close count plus the latest limit. A waiting reader
+checks both conditions again on wake. A tighter limit delays new
+reads and leaves outstanding pages intact. A failed store, reversed
+or overlapping interval, or excess update invalidates the run and
+wakes the reader. The ordinary collector never attaches a writer
+to this gate.
+
+Both modes record every update and the close counts at entry and
+grant. Replay recomputes each limit, brackets the update between
+file close and hash start and checks both counts against published
+updates. A check that succeeds immediately cannot change either
+count under the mutex. The [development results](VALIDATION.md#flush-feedback-on-2026-12-20)
+separate late pages in the initial fill from those subject to permits.
+
 #### Consumer priority during the owned rotation
 
 The private `normal` and `above` variants of the short writing

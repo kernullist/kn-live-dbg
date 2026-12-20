@@ -2564,6 +2564,14 @@ Both write private `kn.page_pacing_test.v1` recordings to stdout.
 with `tools/analyze-page-pacing.py`. The report uses `kn.page_pacing.v1`.
 The production collector keeps its current queue and wait policy.
 
+On current main, use `--self-test idle-load pressure-short-writing-flush-fixed`
+and `--self-test idle-load pressure-short-writing-flush-adaptive`
+for the driver-free [flush comparison](BENCHMARK_CORPUS.md#compare-flush-feedback).
+Both pace reads after diagnostic drains and record recent flush times.
+Only the adaptive mode applies the extra limit. Keep stdout
+(`kn.page_pacing_test.v2`) and the `tools/analyze-page-pacing.py`
+report (`kn.page_pacing.v2`) private. Use one version per comparison.
+
 On current main, `--self-test idle-load pressure-short-writing-normal`
 and `--self-test idle-load pressure-short-writing-above` vary the
 priority of the owned consumer during the mixed rotation. Each writes

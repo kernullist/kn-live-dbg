@@ -12,7 +12,7 @@ import unittest
 TOOL = Path(__file__).resolve().with_name("analyze-page-pacing.py")
 M = runpy.run_path(str(TOOL))
 C = M["C"]
-SAVED = None
+SAVED = FEEDBACK = None
 
 
 class PacingTests(unittest.TestCase):
@@ -89,6 +89,125 @@ class PacingTests(unittest.TestCase):
                 M["compare"](group, spans)
 
 
+class FlushFeedbackTests(unittest.TestCase):
+    def test_rolling_limits_and_eviction(self):
+        costs = [0] * 32 + [2_000_000] + [12_500] * 32 + [12_501]
+        costs.extend([0] * (1024 - len(costs)))
+        expected = [112] * 32 + [16] * 32 + [80, 79]
+        pages, posts = [], []
+        at = 1
+        for i, cost in enumerate(costs):
+            start = at
+            at += cost
+            pages.append(dict(flush_start_us=str(start), flush_end_us=str(at), close_end_us=str(at),
+                              reporting=dict(hash_start_us=str(at))))
+            total = sum(costs[max(0, i - 31):i + 1])
+            bound = expected[i] if i < len(expected) else min(112, 32_000_000 // max(1, total))
+            posts.append(dict(flush_post_us=str(at), ahead_limit=str(bound)))
+        _, limits, _ = M["flush_feedback"](pages, posts, True)
+        self.assertEqual(limits[1:67], expected)
+        for field, value in (("ahead_limit", "80"), ("flush_post_us", str(at - 1)), ("extra", "0")):
+            bad = list(posts)
+            bad[65] = dict(bad[65], **{field: value})
+            with self.subTest(field=field), self.assertRaises((ValueError, AssertionError)):
+                M["flush_feedback"](pages, bad, True)
+
+    def replay(self, active, left, right, before=1856, first_limit=96, final_limit=96):
+        pages = [dict(queued_us="10", read_start_us="10") for _ in range(1024)]
+        records = [dict(start_us="10", finish_us="10", pops_before="1856", pops_after="1856",
+                        closed_before=str(i), closed_after=str(i)) for i in range(192, 1024)]
+        records[0].update(closed_before=str(left), closed_after=str(right), pops_before=str(before))
+        caps = [112] * 1025
+        caps[left], caps[right] = first_limit, final_limit
+        feedback = ([10] * 1024, caps, active)
+        return M["permits"](pages, records, [10, 10], [0, 193, 1856], True, feedback)
+
+    def test_limit_only_wait_and_fixed_control(self):
+        fixed = self.replay(False, 90, 90)
+        self.assertEqual((fixed["paced_waits"], fixed["over_limit_at_grant"]), (0, 1))
+        paced = self.replay(True, 90, 97)
+        self.assertEqual((paced["paced_waits"], paced["over_limit_at_grant"]), (1, 0))
+        self.assertEqual(paced["both_limits_at_entry"], 0)
+        self.assertEqual(self.replay(True, 90, 97, before=193)["both_limits_at_entry"], 1)
+        self.assertEqual(self.replay(True, 97, 97)["paced_waits"], 0)
+
+    def test_must_recheck_tighter_limit_after_waiting_for_drain(self):
+        with self.assertRaises((ValueError, AssertionError)):
+            self.replay(True, 90, 176, before=193, first_limit=112, final_limit=16)
+        row = self.replay(True, 90, 177, before=193, first_limit=112, final_limit=16)
+        self.assertEqual(row["paced_waits"], 1)
+        self.assertEqual(row["over_limit_at_entry"], 0)
+
+    def test_reject_impossible_counts_even_on_ties(self):
+        for args in ((True, 90, 96), (False, 90, 91), (True, 97, 98), (True, 193, 193), (True, 100, 99)):
+            with self.subTest(args=args), self.assertRaises((ValueError, AssertionError)):
+                self.replay(*args)
+
+    def test_clip_earlier_flushes_and_count_strictly_late_pages(self):
+        pages = [dict(flush_start_us="2", flush_end_us="7"), dict(flush_start_us="9", flush_end_us="13"),
+                 dict(queued_us="4", dispatched_us="12")]
+        costs = M["close_costs"](pages, [2_000_000, 2_000_001, 2_000_002])
+        self.assertEqual((costs["slowest_page"], costs["preceding_flush_us"]), (3, 6))
+        self.assertEqual((costs["late_initial_pages"], costs["late_permitted_pages"]), (2, 0))
+
+
+class NativeFeedbackTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not FEEDBACK:
+            raise unittest.SkipTest("supply four --feedback recordings for a flush comparison")
+        if len(FEEDBACK) != 4:
+            raise ValueError("expected four feedback recordings")
+        path, digest = FEEDBACK[1]
+        raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
+        if C["sha"](raw) != C["pin"](digest):
+            raise ValueError("wrong adaptive digest")
+        cls.data = json.loads(raw.decode("utf-8-sig"))
+
+    def test_feedback_cli(self):
+        args = [sys.executable, "-I", "-B", str(TOOL)]
+        for item in FEEDBACK:
+            args.extend(["--input", *item])
+        result = json.loads(subprocess.run(args, capture_output=True, timeout=180, check=True).stdout)
+        self.assertEqual(result["schema"], "kn.page_pacing.v2")
+        self.assertEqual([p["adaptive_recording"] for p in result["pacing_pairs"]], [2, 3])
+        for pair in result["pacing_pairs"]:
+            delta = pair["pacing_delta"]
+            self.assertEqual(delta["producer_wait_us"], delta["paced_wait_us"] + delta["capture_backpressure_us"])
+        for i, item in enumerate(result["pacing_recordings"]):
+            info = item["page_pacing"]
+            self.assertEqual(info["permit_checks"], 832)
+            if i in (1, 2):
+                self.assertEqual(info["over_limit_at_grant"], 0)
+            self.assertLessEqual(info["preceding_flush_us"], info["slowest_queue_us"])
+
+    def test_reject_false_feedback(self):
+        for bad in ("policy", "mode", "downgrade", "missing", "post", "limit", "read", "late", "hidden"):
+            data = deepcopy(self.data)
+            t = data["runs"][1]
+            q = t["page_pacing"]
+            if bad == "policy":
+                q["flush_policy"] = "fixed"
+            elif bad == "mode":
+                data["mode"] = M["FIXED"]
+            elif bad == "downgrade":
+                data.update(mode=M["PACED"], schema="kn.page_pacing_test.v1")
+            elif bad == "missing":
+                q["flush_updates"].pop()
+            elif bad == "post":
+                q["flush_updates"][0]["flush_post_us"] = "0"
+            elif bad == "limit":
+                q["flush_updates"][0]["ahead_limit"] = "16"
+            elif bad == "read":
+                q["read_permits"][0]["closed_before"] = "193"
+            elif bad == "late":
+                q["read_permits"][-1]["closed_after"] = "0"
+            else:
+                data["runs"][0]["flush_policy"] = "adaptive"
+            with self.subTest(bad=bad), self.assertRaises((ValueError, AssertionError)):
+                M["analyze"](C["encoded"](data), set())
+
+
 class NativeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -157,5 +276,7 @@ class NativeTests(unittest.TestCase):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--input", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
-    SAVED = parser.parse_args().input
+    parser.add_argument("--feedback", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
+    options = parser.parse_args()
+    SAVED, FEEDBACK = options.input, options.feedback
     unittest.main(argv=[sys.argv[0]], verbosity=2)
