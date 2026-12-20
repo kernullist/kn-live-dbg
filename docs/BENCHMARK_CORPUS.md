@@ -1805,6 +1805,39 @@ and role changes with exit 1 and no report. Without `--roster-sha256`
 the reader checks the supplied inputs alone. It cannot tell if an
 entire series is absent. See [the registered comparison](VALIDATION.md#registered-pressure-comparison-on-2026-12-20).
 
+### Compare writer waits and shutdown work
+
+On current main, reuse the frozen groups, checks and digest from
+[registration](#register-a-pressure-comparison). The
+[shutdown reader](../tools/analyze-pressure-shutdown.py) repeats the
+input checks. Keep the JSON and all derived tables private.
+
+```powershell
+$raw = python -I -B tools/analyze-pressure-shutdown.py @runs @checks --roster-sha256 $rosterPin
+if ($LASTEXITCODE -notin 0, 2 -or !$raw) { throw 'Shutdown analysis failed' }
+$shutdown = $raw | ConvertFrom-Json
+if ($shutdown.pressure_roster_sha256 -cne $rosterPin) { throw 'Unexpected roster' }
+$shutdown | Format-List complete, verdict
+foreach ($study in $shutdown.shutdown_studies) {
+    $study.shutdown_groups | Format-List neither, wait_only, shutdown_only, both
+    $study.shutdown_slots | Format-Table slot, side, outcome, run_wait_us, shutdown_pops, exceeded
+}
+```
+
+Each group lists slot numbers **within one series**. Read the
+`exceeded` list for all six limits. For a cumulative overrun, compare
+`writer_blocked_us` with `cumulative_excess_us` by step. In
+`terminal_backlog`, compare `retained_at_sample` with the number still
+present from the last writer resume and check the sources of later
+arrivals. The [queue calculation](ARCHITECTURE.md#which-events-outlast-a-writer-wait)
+also works when some clocks are unavailable.
+
+For exploratory analysis of older development runs, supply those
+runs alone as two or more compatible `--series` groups in a separate
+invocation without the evaluation roster. Never combine their counts
+with a registered evaluation. Use fresh evaluation recordings after
+tuning. See the [two populations](VALIDATION.md#writer-waits-and-shutdown-work-on-2026-12-20).
+
 ### Exclude development recordings
 
 On current main, prepare `$runs` with at least two evaluation

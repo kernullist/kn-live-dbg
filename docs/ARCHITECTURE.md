@@ -8533,6 +8533,45 @@ Keep acquisition separate from registration and retain the digest
 independently. The reader cannot detect series omitted before
 registration or replacement of the trusted digest itself.
 
+### Which events outlast a writer wait
+
+The [shutdown reader](BENCHMARK_CORPUS.md#compare-writer-waits-and-shutdown-work)
+runs the registered repeat checks first. It reopens the pinned snapshots
+and verifies each observed receipt against its digest before examining
+the mixed run. Its own digest travels in the report alongside the two
+existing reader digests. The original roster covers the repeat and
+backlog readers. Keep the shutdown reader digest separately if the
+diagnostic procedure itself must be reproducible.
+
+The reader compares two strict limits per run. A missing or rejected
+slot keeps its original outcome outside all four groups. A run below
+both limits can still exceed any of the other four. For a writer wait,
+the [timeline](#when-a-writer-wait-exceeds-its-limit) divides the
+interval up to the first pop by consumer step and the remainder by
+relief and resume checkpoints. Summing only the part of each interval
+past the cumulative limit counts each excess microsecond once, even
+when later waits span more pages.
+
+To locate the last active queue sample, take the later of the locked
+reading before idle and the reading at the last event callback return.
+An extra turn can move the latter past idle entry. The completion poll
+and the two joins supply the remaining [queue observations](#which-events-remain-at-shutdown).
+If a reading records `p` pops and depth `d`, the first `p + d`
+admissions have occurred. With `N` normal pops by the writer join,
+`max(0, p + d - N)` of those admissions remain in the shutdown drain.
+Apply the same calculation at the last writer resume, which can occur
+on either side of the active sample. A missing wait has no resume.
+
+When admission timing is available, match the remaining FIFO entries
+to producer order. Include traversal results, artifacts and manifests.
+A page receipt can remain after its result was consumed. Compare the
+close time of each represented page with the sample, keeping ties
+separate. For a limit of `L`, locate entry `L + 1` in that final suffix.
+Its offsets from the sample, deadline and wake describe recorded clock
+order. An offset of zero cannot resolve order on that tick. Missing
+admission timing leaves sources and offsets unknown. The completion
+poll bounds the observation here. It supplies no exact stop time.
+
 #### Checking for reused pressure recordings
 
 The optional [development check](BENCHMARK_CORPUS.md#exclude-development-recordings)

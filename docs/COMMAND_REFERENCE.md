@@ -2644,6 +2644,15 @@ with `--development-series DIRECTORY PLAN_SHA256 SNAPSHOT_SHA256`.
 Use one group per development series in addition to the evaluation
 groups. Reused mixed-run page times stop the comparison.
 
+On current main, `tools/analyze-pressure-shutdown.py` accepts two
+or more `--series DIRECTORY PLAN_SHA256 SNAPSHOT_SHA256` groups,
+optional `--development-series` groups with the same arguments and
+one optional `--roster-sha256 DIGEST`. It [compares the two limits](BENCHMARK_CORPUS.md#compare-writer-waits-and-shutdown-work)
+for each observed run and preserves the repeat verdict. The private
+`kn.pressure_shutdown.v1` report uses exit 0 for `within_limits`
+and 2 for `exceeded` or `inconclusive`. Invalid pins return 1.
+A usage error can return 2 without a report. Check for JSON first.
+
 For two-request plans, the backlog reader on current main reports
 [overdue queue time by request](BENCHMARK_CORPUS.md#separate-overdue-queues-by-request).
 It separates the time each request waited alone from the time

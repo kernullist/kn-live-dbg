@@ -14653,6 +14653,76 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Writer waits and shutdown work on 2026-12-20
+
+**No run exceeded both the 250 ms cumulative writer wait and the
+256-event shutdown limit.** The [shutdown reader](BENCHMARK_CORPUS.md#compare-writer-waits-and-shutdown-work)
+replayed the two development series separately from the
+[registered evaluation](#registered-pressure-comparison-on-2026-12-20).
+Each row contains 32 mixed runs. The four groups concern only these
+two limits. All six limits still apply to the verdict.
+
+| Population | Series | Neither | Wait only | Shutdown only | Both |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Development | 1 | 30 | 2 | 0 | 0 |
+| Development | 2 | 28 | 2 | 2 | 0 |
+| Registered | 1 | 24 | 4 | 4 | 0 |
+| Registered | 2 | 20 | 5 | 7 | 0 |
+
+### Events left after the last active sample
+
+In all 11 registered shutdown overruns, **none of the final entries
+were present at the last active sample**. Between that sample and
+the completion poll, 129 to 179 pages closed. Each contributed its
+result and receipt, accounting for all 258 to 358 shutdown entries.
+Four runs had no writer wait. In the other seven, the writer had
+already resumed before the sample.
+
+In each case the 257th surviving entry was a page result admitted
+before the recorded wake of the final `end` wait. Nine arrived
+before its deadline and two after it. The queue readings establish
+[which entries survived](ARCHITECTURE.md#which-events-outlast-a-writer-wait).
+These mixed runs lack a direct stop timestamp.
+
+Development series 2 slot 1 illustrates why counting page pairs
+alone can mislead. Of 325 entries, 320 belonged to 160 pages.
+The rest were image and bundle results and receipts and a manifest.
+Four entries already survived at the active sample. The 257th entry
+was a receipt. The final wait ended on notice.
+
+### Time beyond the cumulative limit
+
+No entry known to be in the queue when cumulative writer wait
+reached 250 ms survived into shutdown in the four development or
+nine registered wait overruns. Both populations also had zero
+entries of uncertain order at that boundary. After the writer
+resumed from the crossing wait, normal processing removed at least
+286 more events in development and at least 359 in evaluation.
+
+These are sums of time **past** the limit across affected runs, in
+ms. Each run starts with a fresh 250 ms allowance. Each interval
+appears once, including waits on later pages.
+
+| Population | Total excess | Notify to wake | Deadline to wake on an end wait | Other steps |
+| --- | ---: | ---: | ---: | ---: |
+| Development | 398.496 | 195.671 | 179.945 | 22.880 |
+| Registered | 733.205 | 353.640 | 45.196 | 334.369 |
+
+Independent checks reconstructed the FIFO in reverse using traversal
+sequence numbers and manifest placement, checked all 131,072 page
+result insertions and intersected the two wake intervals with the
+raw waits. Replay with the original reader reproduced the registered
+report. Separate scratch copies exercised both simultaneous overruns
+and equality at both limits. The repeated-series regression now
+checks late-page counts against each copy's own limits.
+
+The analysis used retained recordings from one host. No new driver
+or workload ran. The intervals show when the delays occurred and
+cannot assign them to a scheduler or a particular thread. The
+registered result remains 23 of 64 runs over at least one limit.
+Use fresh registered runs to assess changes informed by these data.
+Gate 4 remains open.
+
 ## Registered pressure comparison on 2026-12-20
 
 **23 of 64 new runs exceeded at least one limit.** Both series

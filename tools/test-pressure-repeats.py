@@ -410,6 +410,8 @@ class FrozenInputs(unittest.TestCase):
             expected.append(values)
             full &= len(waited) == 2
         report = cli(copies(), 0 if full else 2)
+        self.assertEqual(report["idle_load_limits"], self.limits)
+        tight_counts = []
         self.assertEqual(report["verdict"], "within_limits" if full else "inconclusive")
         self.assertEqual(report["complete"], full)
         self.assertEqual(report["repeat_summary"]["intact_blocks"], 2)
@@ -493,7 +495,8 @@ class FrozenInputs(unittest.TestCase):
                         order = [keys.index(k) + 1 for k in order]
                     self.assertEqual(row["request_fairness"]["page_order"], order)
                     if arrival:
-                        limit = inputs[0][1]["idle_load_limits"]["read_to_close_us"]
+                        # copies() substitutes the fixture limits before freezing each block.
+                        limit = self.limits["read_to_close_us"]
                         waits = row["overdue_request_totals"]
                         for group in ("both", "long_only", "short_only"):
                             self.assertEqual(waits[group + "_us"],
@@ -502,6 +505,8 @@ class FrozenInputs(unittest.TestCase):
                             late = sum(o == key and int(p["close_end_us"]) - int(p["read_start_us"]) > limit
                                        for p, o in zip(pages, order, strict=True))
                             self.assertEqual(row["overdue_request_totals"][role + "_late_pages"], late)
+                        tight_counts.append([sum(o == key and int(p["close_end_us"]) > int(p["read_start_us"])
+                                                 for p, o in zip(pages, order, strict=True)) for key in (1, 2)])
                 self.assertEqual("page_depth_costs" in row, depth)
                 if depth:
                     trial = json.loads(raw)["runs"][1]
@@ -514,6 +519,10 @@ class FrozenInputs(unittest.TestCase):
         tight = copies(tight=True)
         failed = cli(tight, 2)
         self.assertEqual(failed["verdict"], "exceeded")
+        self.assertEqual(failed["idle_load_limits"], dict(self.limits, read_to_close_us=0))
+        if tight_counts:
+            observed = [r["overdue_request_totals"] for s in failed["repeat_series"] for r in s["repeat_slots"]]
+            self.assertEqual([[r["long_late_pages"], r["short_late_pages"]] for r in observed], tight_counts)
         C["raw_path"](inputs[0][0], 2).write_bytes(b"changed")
         incomplete = cli(tight, 2)
         self.assertEqual(incomplete["verdict"], "exceeded")
