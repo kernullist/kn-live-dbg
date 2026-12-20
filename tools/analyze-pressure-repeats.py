@@ -158,6 +158,8 @@ def read_series(root, plan, attempts, seen):
         result["short_after_pages"] = evaluated["short_after_pages"]
     if "short_after_publications" in evaluated:
         result["short_after_publications"] = evaluated["short_after_publications"]
+        if "capture_queue_limit" in evaluated:
+            result["capture_queue_limit"] = evaluated["capture_queue_limit"]
     return result
 
 

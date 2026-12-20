@@ -1566,6 +1566,7 @@ class PublicContentTests(unittest.TestCase):
                     "kn.paired_idle_plan.v1", "kn.paired_idle_plan.v2", "kn.paired_idle_plan.v3", "kn.paired_idle_plan.v4", "kn.paired_idle_plan.v5",
                     "kn.paired_idle_plan.v6", "kn.paired_idle_plan.v7", "kn.paired_idle_plan.v8", "kn.paired_idle_plan.v9",
                     "kn.paired_idle_plan.v10", "kn.paired_idle_plan.v11", "kn.paired_idle_plan.v12", "kn.paired_idle_plan.v13",
+                    "kn.paired_idle_plan.v14",
                     "kn.consumer_states.v2",
                     "kn.paired_idle_evaluation.v1", "kn.consumer_states.v1",
                     "kn.consumer_dispatch.v1", "kn.page_volume_space.v1", "kn.capture_requests.v1",
@@ -1647,7 +1648,7 @@ class PublicContentTests(unittest.TestCase):
         self.assertEqual(AUDIT.inspect("log.txt", json.dumps({"before_check": 1, "waits": 3}).encode()), [])
 
     def test_paired_idle_plan_fragments(self):
-        for version in (1, 7, 8, 9, 10, 11, 12, 13):
+        for version in (1, 7, 8, 9, 10, 11, 12, 13, 14):
             schema = "kn.paired_idle_plan.v" + str(version)
             row = {"other": 1, "schema": schema}
             for body in (json.dumps({"data": [row]}), json.dumps([row]),

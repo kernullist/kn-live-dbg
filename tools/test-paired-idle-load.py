@@ -159,13 +159,13 @@ class Campaign(unittest.TestCase):
 
     def register(self, limits=LIMITS, pairs=2, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
                  observer_timing=False, hold_early=False, observer_cost=False, page_depth=False, capture_requests=False,
-                 short_arrival=False, during_write=False):
+                 short_arrival=False, during_write=False, during_write_depth=False):
         variant = (midpoint or cycles or states or early or sampled_early or hold_early or observer_cost or
-                   page_depth or capture_requests or short_arrival or during_write)
+                   page_depth or capture_requests or short_arrival or during_write or during_write_depth)
         paths = dict.fromkeys(self.paths, self.paths["baseline"]) if variant else self.paths
         self.digest = M["create"](self.root, paths, pairs, limits, midpoint, cycles, states, early, sampled_early,
                                   observer_timing, hold_early, observer_cost, page_depth, capture_requests, short_arrival,
-                                  during_write)
+                                  during_write, during_write_depth)
         self.plan = M["validate_plan"](C["document"](self.root / C["PLAN"], self.digest))
         self.args = ["--plan-sha256", self.digest]
 
@@ -411,6 +411,56 @@ class Campaign(unittest.TestCase):
                          ["long_request_refused", "short_request_refused", "failed", "failed"])
         for arm in result["pressure_arms"].values():
             self.assertEqual(arm["request_coverage"], dict(planned=4, completed=0, unobserved=3, refused=1))
+
+    def test_depth_during_writing_keeps_the_same_submission_and_counts_refusals(self):
+        paths = dict.fromkeys(self.paths, self.paths["baseline"])
+        with self.assertRaises(ValueError):
+            M["create"](self.root, self.paths, 2, LIMITS, during_write_depth=True)
+        for flag in ("during_write", "short_arrival", "capture_requests", "page_depth", "sampled_early", "early"):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                M["create"](self.root, paths, 2, LIMITS, during_write_depth=True, **{flag: True})
+        for invalid in (0, 384):
+            with self.assertRaises(ValueError):
+                C["capture"](None, None, None, shallow=True, short_after=invalid)
+        self.register(during_write_depth=True)
+        self.assertEqual(self.plan["schema"], "kn.paired_idle_plan.v14")
+        normal, half = "pressure-short-writing", "pressure-short-writing-192"
+        self.assertEqual(self.plan["command"], dict(baseline=["--self-test", "idle-load", normal],
+                                                   candidate=["--self-test", "idle-load", half]))
+        for side, bad in (("baseline", "pressure-short-late"), ("candidate", normal),
+                          ("candidate", "pressure-pages-192")):
+            with self.subTest(side=side, bad=bad), self.assertRaises(ValueError):
+                wrong = dict(self.plan["command"], **{side: ["--self-test", "idle-load", bad]})
+                M["validate_plan"](dict(self.plan, command=wrong))
+        calls = [subprocess.CompletedProcess([], 1, stderr=b"[publication.load] FAIL " + reason + b"\n")
+                 for reason in (b"long-request-refused", b"short-request-refused", b"writing-request-boundary",
+                                b"short-request-refused")]
+        with patch.object(subprocess, "run", side_effect=calls) as run:
+            self.assertEqual(M["acquire"](self.root, self.plan, self.digest, paths), 0)
+        self.assertEqual([call.args[0][-1] for call in run.call_args_list], [normal, half, half, normal])
+        report = self.call("evaluate", *self.freeze(), code=2)
+        self.assertEqual(report["verdict"], "inconclusive")
+        self.assertEqual(report["capture_queue_limit"], dict(baseline=384, candidate=192))
+        self.assertEqual(report["short_after_publications"], dict(baseline=128, candidate=128))
+        self.assertNotIn("short_after_pages", report)
+        self.assertFalse(report["pressure_pairs"])
+        self.assertEqual([r["outcome"] for r in report["idle_load_results"]],
+                         ["long_request_refused", "short_request_refused", "failed", "short_request_refused"])
+        for side, refused in (("baseline", 2), ("candidate", 1)):
+            self.assertEqual(report["pressure_arms"][side]["request_coverage"],
+                             dict(planned=4, completed=0, refused=refused, unobserved=4-refused))
+
+    def test_progress_at_192_does_not_require_384_reads(self):
+        load = runpy.run_path(str(TOOL.with_name("analyze-analysis-load.py")))
+        pages = [dict(read_start_us=str(t), queued_us=str(t + 2), dispatched_us=str(t + 1920),
+                      writer_return_us=str(t + 1922)) for t in range(10, 10241, 10)]
+        sample = dict(begin_us="3206", end_us="3206", read_pages="320", queued_pages="192",
+                      completed_pages="128", throttle_waits="1")
+        self.assertEqual(load["writing_progress"](sample, pages, 1, 192)["read_pages"], 320)
+        with self.assertRaises(ValueError):
+            load["writing_progress"](sample, pages, 1, 384)
+        with self.assertRaises(ValueError):
+            load["writing_progress"](dict(sample, end_us="3215", queued_pages="193"), pages, 1, 192)
 
     def test_reads_can_overlap_the_short_call(self):
         load = runpy.run_path(str(TOOL.with_name("analyze-analysis-load.py")))
@@ -785,8 +835,9 @@ class Campaign(unittest.TestCase):
         early = plan["schema"] == "kn.paired_idle_plan.v5"
         held = plan["schema"] == "kn.paired_idle_plan.v8"
         cost = plan["schema"] == "kn.paired_idle_plan.v9"
-        page_depth = plan["schema"] == "kn.paired_idle_plan.v10"
-        writing = plan["schema"] == "kn.paired_idle_plan.v13"
+        writing_depth = plan["schema"] == "kn.paired_idle_plan.v14"
+        page_depth = writing_depth or plan["schema"] == "kn.paired_idle_plan.v10"
+        writing = writing_depth or plan["schema"] == "kn.paired_idle_plan.v13"
         arrival = writing or plan["schema"] == "kn.paired_idle_plan.v12"
         multiple = arrival or plan["schema"] == "kn.paired_idle_plan.v11"
         timed = held or plan["schema"] == "kn.paired_idle_plan.v7"
@@ -794,8 +845,9 @@ class Campaign(unittest.TestCase):
         self.register({k: 2069 if k == "shutdown_pops" else 300_000_000 for k in LIMITS},
                       pairs=count // 2, midpoint=midpoint, cycles=cycles, states=states, early=early,
                       sampled_early=sampled_early and not held, observer_timing=timed and not held, hold_early=held,
-                      observer_cost=cost, page_depth=page_depth, capture_requests=multiple and not arrival,
-                      short_arrival=arrival and not writing, during_write=writing)
+                      observer_cost=cost, page_depth=page_depth and not writing_depth, capture_requests=multiple and not arrival,
+                      short_arrival=arrival and not writing, during_write=writing and not writing_depth,
+                      during_write_depth=writing_depth)
         for slot in range(1, count + 1):
             raw = C["read_bytes"](C["raw_path"](source, slot), C["MAX_BYTES"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(), rows[slot - 1]["receipt_sha256"])
@@ -812,7 +864,7 @@ class Campaign(unittest.TestCase):
         self.assertEqual("short_after_pages" in passing, arrival and not writing)
         self.assertEqual("short_after_publications" in passing, writing)
         if writing:
-            self.assertEqual(passing["short_after_publications"], dict(baseline=0, candidate=128))
+            self.assertEqual(passing["short_after_publications"], dict(baseline=128 if writing_depth else 0, candidate=128))
         elif arrival:
             self.assertEqual(passing["short_after_pages"], dict(baseline=0, candidate=384))
         if arrival:
@@ -853,8 +905,10 @@ class Campaign(unittest.TestCase):
                 n = 2 if arrival else 1 if side == "baseline" else 4
                 if arrival:
                     gate = row["request_fairness"]["short_arrival"]
-                    if writing and side == "candidate":
+                    if writing_depth or (writing and side == "candidate"):
                         self.assertGreaterEqual(gate["progress_before"]["completed_pages"], 128)
+                        for step in ("progress_before", "progress_after"):
+                            self.assertLessEqual(gate[step]["queued_pages"], 192 if writing_depth and side == "candidate" else 384)
                         self.assertGreater(requests[1]["capture_id"], 2)
                     else:
                         self.assertEqual(gate["queued_pages"], 0 if not writing and side == "baseline" else 384)

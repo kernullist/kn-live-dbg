@@ -1301,8 +1301,9 @@ Use `run`, `snapshot` and `evaluate` as before. The v4 plan fixes A to
 `pressure-cycles` and B to `pressure-state` with identical binary hashes.
 Only `create` takes `--states`. Select one of `--cycles`, `--states`,
 `--early`, `--sampled-early`, `--hold-early`, `--observer-cost`,
-`--page-depth`, `--capture-requests`, `--short-arrival`, `--during-write`
-and `--midpoint` per comparison. Keep the pinned readers with the plan.
+`--page-depth`, `--capture-requests`, `--short-arrival`, `--during-write`,
+`--during-write-depth` and `--midpoint` per comparison. Keep the pinned
+readers with the plan.
 
 Both sides wait 5 ms after each observation. Only B adds a state
 query and, on current main, a dispatch counter read. In each observed
@@ -2060,6 +2061,58 @@ past the limit, inspect `page_cost.page_cost_totals`,
 `page_cost` and a build with no observed runs has a null summary.
 See the [interval definitions](ARCHITECTURE.md#file-preparation-and-page-overruns)
 and [paired results](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
+
+### Compare capture depth during writing
+
+Use one trusted local build on current main. Start with the
+[paired procedure](#compare-two-idle-load-builds) and its six
+limits. Select only `--during-write-depth` to create a v14 plan
+in a fresh private directory.
+
+```powershell
+$dir = Join-Path $private 'during-write-depth'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --during-write-depth --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+Run, freeze and evaluate with the pinned controller. Use a
+second directory and registration for a repeat. Both arms use
+the [same short request trigger](ARCHITECTURE.md#capture-queue-depth-during-writing).
+Verify the two queue limits and progress samples in the paired
+report. Review missing slots, refusal counts and limit breaches
+before comparing observed pairs.
+
+```powershell
+$report.capture_queue_limit
+$report.short_after_publications
+foreach ($run in $report.idle_load_results) {
+    if ($run.outcome -ne 'observed') { continue }
+    $service = $run.request_fairness
+    $before = $service.short_arrival.progress_before
+    $short = $service.requests[1].from_admission_us.last_close
+    $long = $service.requests[0].from_admission_us.last_close
+    [pscustomobject]@{
+        Slot = $run.slot
+        Limit = $run.pressure_totals.capture_queue_limit
+        Saved = $before.completed_pages
+        Queued = $before.queued_pages
+        ProducerWaitUs = $run.pressure_totals.capture_backpressure_us
+        PageP99Us = $run.pressure_totals.read_to_close_p99_us
+        ShortMinUs = $short.lower
+        ShortMaxUs = $short.upper
+        LongMinUs = $long.lower
+        LongMaxUs = $long.upper
+    }
+}
+```
+
+Use the [final page comparison](#compare-final-pages-by-request)
+for signed changes in time before the read and in the queue.
+Inspect [work during that wait](#compare-work-ahead-of-a-final-page)
+for the same pairs. The [recorded comparison](VALIDATION.md#capture-depth-during-writing-on-2026-12-20)
+keeps each arm's observed sample counts and both run orders.
 
 ### Compare work ahead of a final page
 

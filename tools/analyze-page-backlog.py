@@ -3069,7 +3069,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
     report = PAIRED["evaluate"](root, plan, roster)
     # Keep both arms comparable, even if no wait overlaps submission.
     consumer_stages = PREVIOUS_WORK
-    if plan["schema"] == PAIRED["WRITING_PLAN"]:
+    if plan["schema"] in (PAIRED["WRITING_PLAN"], PAIRED["WRITING_DEPTH_PLAN"]):
         consumer_stages += ("short_request",)
     limit = plan["idle_load_limits"]["read_to_close_us"]
     slots, arms = [], {}

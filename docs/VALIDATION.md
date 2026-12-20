@@ -14558,6 +14558,144 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Capture depth during writing on 2026-12-20
+
+**At 192 pages, the page read-to-close P99 fell in 30 of 32
+pairs and the short request finished sooner in 25.** The long
+request finished sooner in 16 pairs and later in 16. Both
+requests finished sooner in 15 pairs. Producer wait grew in 19
+pairs, including 17 where the page P99 fell. The live threshold
+remains 384 pages.
+
+On one Windows host we registered [two ABBA series](BENCHMARK_CORPUS.md#compare-capture-depth-during-writing)
+of 16 pairs each with the same x64 Release executable. The mixed
+trial changed only the producer threshold. Both arms submitted
+64 short pages during the 960-page request at the first ordinary
+poll that observed at least 128 completed page publications.
+Both used immediate diagnostic service at 128 events with
+consumer sampling off. The driver stayed unloaded.
+
+All 64 runs were observed. We verified both traversals in each
+run, all 128 requests, 65,536 reopened pages and 132,480 diagnostic
+removals. No request was refused or unobserved. The pages-only
+control kept its 384-page threshold throughout.
+
+### What the consumer saw
+
+Before short submission, the 384-page arm had read 387 to 719
+pages and saved 140 to 334. Seven of 32 samples found fewer than
+384 pages in the queue. The 192-page arm had read 314 to 542
+pages and saved 136 to 349. Three samples found fewer than 192
+queued. In 12 runs this arm had read fewer than 384 pages.
+
+In first series slot 12, the read count advanced from 484 to
+485 across the call while both samples found 294 queued. In
+repeat slot 21, reads advanced from 387 to 388 and queue depth
+from 196 to 197. Both used the 384-page setting. The reader
+checks each [progress sample](ARCHITECTURE.md#capture-queue-depth-during-writing)
+against its own clock interval.
+
+### Delays for the two requests
+
+Times are in ms. Each column gives rank 8 of the 16 run values
+for that arm. The page P99 uses rank 1,014 of 1,024 pages in
+each run. Request delays start at that request's own submission.
+The last read column uses read start. Lower and upper endpoints
+are ranked independently.
+
+| Series | Pages | Producer wait | Page P99 | Short first read | Short last read | Short last close | Long last close |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 384 | 1,211.633 | 865.932 | 1.593–1.601 | 224.448–224.454 | 896.972–896.979 | 1,907.094–1,907.097 |
+| First | 192 | 1,472.185 | 520.711 | 2.676–2.683 | 189.731–189.742 | 661.587–661.592 | 2,002.593–2,002.597 |
+| Repeat | 384 | 1,330.569 | 1,137.678 | 1.880–1.887 | 216.004–216.585 | 948.597–948.634 | 2,139.676–2,139.680 |
+| Repeat | 192 | 1,527.590 | 661.644 | 1.957–1.968 | 223.412–223.422 | 666.318–666.336 | 2,090.705–2,090.710 |
+
+### Paired changes in delay
+
+Each difference uses 192 minus 384 pages. The two order columns
+count lower values by which arm ran first. The next columns
+count higher and unresolved differences across all 32 pairs.
+The last two columns are rank 8 of 16 signed changes in ms per
+series. The reader subtracts opposite endpoints for bounded
+delays. Repeat pair 14 had overlapping short first-read bounds.
+
+| Measure | Lower with 384 first | Lower with 192 first | Higher | Tied or uncertain | First change (ms) | Repeat change (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Producer wait | 6/16 | 7/16 | 19 | 0 | 200.679 | 132.676 |
+| Page read to close P99 | 15/16 | 15/16 | 2 | 0 | −353.836 | −322.685 |
+| First read to last read | 3/16 | 4/16 | 25 | 0 | 207.348 | 165.152 |
+| First read to last close | 7/16 | 9/16 | 16 | 0 | −82.930 | −41.259 |
+| Short last read start | 5/16 | 12/16 | 15 | 0 | −47.168–−47.151 | −8.551–−8.537 |
+| Short last page queue | 13/16 | 13/16 | 6 | 0 | −339.706 | −224.393 |
+| Short last file close | 12/16 | 13/16 | 7 | 0 | −420.791–−420.554 | −448.850–−448.836 |
+| Long last read start | 3/16 | 4/16 | 25 | 0 | 208.136–208.145 | 196.524–196.623 |
+| Long last page queue | 14/16 | 13/16 | 5 | 0 | −240.054 | −245.585 |
+| Long last file close | 7/16 | 9/16 | 16 | 0 | −71.467–−71.458 | −43.610–−43.602 |
+
+The two spans beginning at the first read cover the whole mixed
+trial. They end when the last read finishes and when the last
+file closes respectively. The short request's first read was earlier
+in 16 pairs and later in 15. We counted 12,164 producer waits at
+384 pages and 15,372 at 192. Of these, 1,130 and 1,191
+respectively ended by timeout.
+
+### Work ahead of each request
+
+The short request's last page waited behind fewer complete
+page jobs in 31 pairs. Its overlap with earlier flushes fell in
+27 pairs. Mean time per complete flush fell in 21. For the long
+request those counts were 32, 30 and 15. The [job comparison](BENCHMARK_CORPUS.md#compare-work-ahead-of-a-final-page)
+counts partial time separately and keeps flush time within page
+service.
+
+In 12 pairs the long request's last page spent less time in the
+queue but closed later after submission. This also happened to
+the short request in repeat pairs 1 and 16. In pair 16 the
+short request reached the last read 424.022–424.053 ms later.
+It spent 224.393 ms less in the queue. Read start to close fell
+by 223.903 ms, leaving the request 200.119–200.150 ms later at
+close.
+
+### Registered limits during writing
+
+Both series exceeded their registered limits. The first had
+five runs over at least one limit and the repeat had three.
+Each limit column counts observations over that limit. The last
+column counts distinct runs.
+
+| Series | Pages | Poll gap >1 s | Image read delay >2 s | Writer wait >250 ms | Cumulative wait >250 ms | Shutdown >256 events | Page read to close >2 s | Runs over any limit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 384 | 0 | 0 | 0 | 2 | 2 | 0 | 3/16 |
+| First | 192 | 0 | 0 | 0 | 2 | 1 | 0 | 2/16 |
+| Repeat | 384 | 0 | 0 | 0 | 0 | 0 | 0 | 0/16 |
+| Repeat | 192 | 0 | 0 | 0 | 2 | 2 | 0 | 3/16 |
+
+In table order the four arms had 129, 123, 132 and 140 poll gaps
+and 27, 29, 35 and 33 individual writer waits. Each arm had
+48 image delays, 16 cumulative waits, 16 shutdown counts and
+16,384 page delays. Writer waits measure pressure on the
+diagnostic queue. Producer waits measure pressure on the page
+queue.
+
+Both the cumulative writer wait and shutdown limits were
+exceeded in first series slots 17 and 31 and repeat slot 11.
+Only cumulative wait exceeded its limit in first series slots
+11 and 32 and repeat slot 26. Only shutdown exceeded its limit
+in first series slot 25 and repeat slot 2.
+
+The longest page delay was 1,733.933 ms at 384 pages and
+1,533.776 ms at 192. From submission through final close, the
+long request took over two seconds in 8, 9, 10 and 11 runs
+respectively. The short request stayed under two seconds.
+The registered page clock starts at read start.
+
+The host was shared and free space available to the caller on
+the page volume varied from 219,869,184 to 1,173,491,712 bytes
+across the before and after samples. The private recordings
+used NTFS compression. These runs do not establish a cause for
+the timing differences, sustained capacity or a production
+latency bound.
+
 ## Work ahead of final pages on 2026-12-20
 
 **The short request finished later in 10 pairs. In eight of them

@@ -11,7 +11,8 @@ import sys
 SCRIPT = Path(__file__).with_name("analyze-analysis-load.py")
 M = runpy.run_path(str(SCRIPT))
 Oracle = M["SCHED"]["Oracle"]
-ARRIVALS = {"pressure-short-ready": 0, "pressure-short-late": 384, "pressure-short-writing": "writing"}
+ARRIVALS = {"pressure-short-ready": 0, "pressure-short-late": 384, "pressure-short-writing": "writing",
+            "pressure-short-writing-192": "writing"}
 EARLY_MODES = ("pressure-early", "pressure-early-state", "pressure-held-state", "pressure-pages-192",
                "pressure-requests-4", *ARRIVALS)
 PRESSURE_MODES = ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state", *EARLY_MODES)
@@ -1632,7 +1633,9 @@ def request_controls(oracle, data, report):
     result = report["request_fairness"]
     pages = [p for p in t["jobs"] if p["schema"] == "kn.page_io.v1"]
     oracle.check(("short_arrival" in result) == arrival, "arrival comparison only")
-    if data["mode"] == "pressure-short-writing":
+    if ARRIVALS.get(data["mode"]) == "writing":
+        limit = 192 if data["mode"] == "pressure-short-writing-192" else 384
+        wrong_mode = "pressure-short-writing" if limit == 192 else "pressure-short-writing-192"
         short, = [a for a in t["consumer_activities"] if a["task"] == "short_request"]
         gate = profile["short_submission"]
         before, after = gate["before"], gate["after"]
@@ -1649,12 +1652,14 @@ def request_controls(oracle, data, report):
                      "actual capture IDs and request ordinals")
         for sample, name in ((before, "progress_before"), (after, "progress_after")):
             oracle.check(service[name] == {k: int(v) for k, v in sample.items()} and
-                         128 <= int(sample["completed_pages"]) and int(sample["queued_pages"]) <= 384,
+                         128 <= int(sample["completed_pages"]) and int(sample["queued_pages"]) <= limit,
                          "writer progress retained on each side of admission")
         mutations(oracle, lambda: M["analyze"](data), [
             (data, "mode", "pressure-short-late"), (profile, "schema", "kn.capture_requests.v2"),
             (gate, "before", None), (gate, "after", None), (short, "task", "poll"), (rows[1], "id", "2"),
-            (before, "completed_pages", "127"), (before, "read_pages", "383"), (before, "queued_pages", "385"),
+            (data, "mode", wrong_mode), (before, "completed_pages", "127"),
+            (before, "read_pages", str(limit - 1)), (before, "queued_pages", str(limit + 1)),
+            (after, "queued_pages", str(limit + 1)),
             (after, "completed_pages", "1024"), (after, "read_pages", "960"), (after, "throttle_waits", "0"),
             (before, "end_us", str(start + 1)), (after, "begin_us", str(end - 1))])
     elif arrival:
@@ -1709,7 +1714,7 @@ def request_controls(oracle, data, report):
     swapped[0]["result_sequence"], swapped[1]["result_sequence"] = rows[1]["result_sequence"], rows[0]["result_sequence"]
     mutations(oracle, lambda: M["analyze"](data), [
         (data, "mode", "pressure-early"),
-        (profile, "schema", "kn.capture_requests.v4" if data["mode"] == "pressure-short-writing" else "kn.capture_requests.v3"),
+        (profile, "schema", "kn.capture_requests.v4" if ARRIVALS.get(data["mode"]) == "writing" else "kn.capture_requests.v3"),
         (profile, "requests", rows[:-1]), (profile, "requests", swapped), (rows[0], "pages", "0256"),
         (rows[1], "id", "1"), (rows[1], "begin_us", str(int(rows[0]["end_us"]) - 1)),
         (rows[-1], "end_us", str(2 ** 64 - 1)), (rows[0], "result_sequence", rows[1]["result_sequence"]),
@@ -1751,7 +1756,7 @@ def native(oracle, path):
     timing = report["idle_timing"]
     held = data["mode"] == "pressure-held-state"
     early = data["mode"] in EARLY_MODES
-    shallow = data["mode"] == "pressure-pages-192"
+    shallow = data["mode"] in ("pressure-pages-192", "pressure-short-writing-192")
     oracle.check(("capture_queue_limit" in report) == shallow, "only the shallow capture trial carries a limit")
     if shallow:
         oracle.check(report["capture_queue_limit"] == 192 and

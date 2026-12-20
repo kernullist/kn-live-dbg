@@ -4032,10 +4032,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!ok) { throw std::runtime_error(stage); } };
     const bool held = imageMode == L"pressure-held-state";
     const bool sampledEarly = held || imageMode == L"pressure-early-state";
-    const bool shallow = imageMode == L"pressure-pages-192";
+    const bool writingShallow = imageMode == L"pressure-short-writing-192";
+    const bool shallow = writingShallow || imageMode == L"pressure-pages-192";
     const bool multiple = imageMode == L"pressure-requests-4";
     const bool late = imageMode == L"pressure-short-late";
-    const bool writing = imageMode == L"pressure-short-writing";
+    const bool writing = writingShallow || imageMode == L"pressure-short-writing";
     const bool arrival = writing || late || imageMode == L"pressure-short-ready";
     const bool early = sampledEarly || shallow || multiple || arrival || imageMode == L"pressure-early";
     const bool midpoint = imageMode == L"pressure-midpoint";

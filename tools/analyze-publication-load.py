@@ -298,7 +298,7 @@ def analyze(record, *, mixed_page_limit=384, mixed_requests=1):
     oracle = CHECK["Oracle"]()
     if mixed_page_limit not in (192, 384):
         raise ValueError("unknown page throttle")
-    if mixed_requests not in (1, 2, 4) or (mixed_requests != 1 and mixed_page_limit != 384):
+    if mixed_requests not in (1, 2, 4) or (mixed_requests == 4 and mixed_page_limit != 384):
         raise ValueError("unknown request population")
     oracle.check(record["schema"] == "kn.publication_load_test.v1" and record["passed"] is True and
                  record["driver_loaded"] is False and record["clock_domain"] == "collector_steady_us" and
@@ -312,6 +312,9 @@ def analyze(record, *, mixed_page_limit=384, mixed_requests=1):
             raise ValueError("request profile must match the mixed population")
         if page_limit == 192:
             oracle.check(run.get("capture_queue_limit") == "192", "missing page depth marker")
+            if requests == 2:
+                oracle.check(run["capture_request_profile"]["schema"] == "kn.capture_requests.v3",
+                             "two requests at half depth require submission while writing")
         elif "capture_queue_limit" in run:
             raise ValueError("unexpected page depth marker")
         oracle.check(len(jobs) == len({j["id"] for j in jobs}), "unique job IDs")

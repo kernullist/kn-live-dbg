@@ -3216,8 +3216,9 @@ class Campaign(unittest.TestCase):
             self.assertEqual("fill_not_before_ms" in result, plan["schema"] == "kn.paired_idle_plan.v2")
             held = plan["schema"] == "kn.paired_idle_plan.v8"
             observer_cost = plan["schema"] == "kn.paired_idle_plan.v9"
-            page_depth = plan["schema"] == "kn.paired_idle_plan.v10"
-            writing = plan["schema"] == "kn.paired_idle_plan.v13"
+            writing_depth = plan["schema"] == "kn.paired_idle_plan.v14"
+            page_depth = writing_depth or plan["schema"] == "kn.paired_idle_plan.v10"
+            writing = writing_depth or plan["schema"] == "kn.paired_idle_plan.v13"
             arrival = writing or plan["schema"] == "kn.paired_idle_plan.v12"
             multiple = arrival or plan["schema"] == "kn.paired_idle_plan.v11"
             fixed_early = held or observer_cost or page_depth or multiple
@@ -3236,7 +3237,7 @@ class Campaign(unittest.TestCase):
                         self.assertEqual(set(work), {"pages", "flush", "image_reads", "evidence_bundle", "manifest"})
                         self.assertTrue(all(stat["pairs"] == group["pairs"] for stat in work.values()))
             if writing:
-                self.assertEqual(result["short_after_publications"], dict(baseline=0, candidate=128))
+                self.assertEqual(result["short_after_publications"], dict(baseline=128 if writing_depth else 0, candidate=128))
             elif arrival:
                 self.assertEqual(result["short_after_pages"], dict(baseline=0, candidate=384))
             if multiple:
@@ -3553,16 +3554,18 @@ class Campaign(unittest.TestCase):
                                 self.assertEqual(mean["numerator"] * len(whole), mean["denominator"] * sum(whole))
                             else:
                                 self.assertIsNone(jobs["mean_job_us"])
-                    if writing and item["side"] == "candidate":
+                    if writing_depth or (writing and item["side"] == "candidate"):
                         for key in ("progress_before", "progress_after"):
                             self.assertGreaterEqual(gate[key]["completed_pages"], 128)
+                            limit = 192 if writing_depth and item["side"] == "candidate" else 384
+                            self.assertLessEqual(gate[key]["queued_pages"], limit)
                     else:
                         self.assertEqual(gate["read_pages"], 0 if not writing and item["side"] == "baseline" else 384)
                     self.assertEqual(gate["long_revisit_us"] is None, not writing and item["side"] == "baseline")
                 if multiple:
                     pages = [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
                     order = [int(p["id"].split(":")[0]) for p in pages]
-                    if writing and item["side"] == "candidate":
+                    if writing_depth or (writing and item["side"] == "candidate"):
                         keys = [int(r["id"]) for r in trial["capture_request_profile"]["requests"]]
                         order = [keys.index(k) + 1 for k in order]
                     self.assertEqual(item["request_fairness"]["page_order"], order)
@@ -3966,6 +3969,8 @@ class Campaign(unittest.TestCase):
                 reject_copy(misplaced)
                 marker = "capture_request_profile" if multiple else "capture_queue_limit"
                 reject_copy(lambda t: t.pop(marker, None))
+                if writing_depth:
+                    reject_copy(lambda t: t.pop("capture_queue_limit", None))
                 reject_copy(remove_handoffs)
                 reject_copy(lambda t: t.pop("diagnostic_admissions", None))
             elif observer_cost:

@@ -8585,6 +8585,38 @@ page in each run may need to create a directory. Report it separately
 from the remaining 1,023 even if both take the same time. Retain zero
 durations in both groups.
 
+#### Capture queue depth during writing
+
+The [two-range depth trial](BENCHMARK_CORPUS.md#compare-capture-depth-during-writing)
+on current main holds the [short submission rule](#a-short-request-while-pages-are-being-saved)
+fixed. Both arms start a 960-page request. The first ordinary
+poll that sees at least 128 completed page publications triggers
+the 64-page submission, before the next image wave. The worker
+and writer can continue during this call.
+
+Only the mixed trial in the candidate uses the existing 192-page
+producer threshold. The baseline and both pages-only controls
+use 384. The collector still starts the writer after the initial
+queue fills and a producer wait has been observed. Both arms
+use the same executable, immediate diagnostic service at 128
+events, and the same rules for ordering and persisting pages.
+
+Replay selects the initial fill from the registered mode. It
+checks the matching peak, the reduced-depth marker on the
+candidate, and the queue stamp of the last page in the initial
+fill and next read start on opposite sides of writer startup. For the two samples around
+short submission it bounds queue depth using this same threshold
+and the recorded operations. The 192-page trial can reach 128
+completed pages before the producer has read 384.
+
+The [paired reader](../tools/paired_idle_load.py) retains the
+producer's wait counts and elapsed time alongside both requests'
+admission intervals. The [last page analysis](#closing-the-last-page-of-a-request)
+uses a request's own submission as its origin. A producer wait
+can delay a read before that page's two-second clock starts.
+Compare both intervals before drawing a conclusion about a
+smaller queue.
+
 #### Work while a final page waits
 
 The [request comparison](BENCHMARK_CORPUS.md#compare-work-ahead-of-a-final-page)
@@ -8622,7 +8654,7 @@ observed means enter comparisons of mean cost.
 
 #### Closing the last page of a request
 
-For each observed long and short range in a v12 or v13 plan, the
+For each observed long and short range in a v12 to v14 plan, the
 [backlog reader](BENCHMARK_CORPUS.md#compare-final-pages-by-request)
 finds the last page in writer order. It checks the submission
 ordinal, capture ID and final byte offset against the verified
