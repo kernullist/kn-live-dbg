@@ -1639,6 +1639,53 @@ earlier pages. That time is already included in the queue component.
 See [how the reader selects pages and blocks](ARCHITECTURE.md#comparing-repeated-pressure-runs)
 and [the two recorded series](VALIDATION.md#repeated-pressure-comparisons-on-2026-12-19).
 
+### Register a pressure comparison
+
+On current main, [create the paired plans](#compare-two-idle-load-builds)
+for at least two evaluation series. Stop before `run`. Set
+`$firstDir`, `$firstPlan`, `$secondDir` and `$secondPlan` from
+those plans. Use [the development groups](#exclude-development-recordings)
+in `$checks` for all previously used series. Use `$checks = @()`
+only if there are none.
+
+```powershell
+$plans = @(
+    '--register-series', $firstDir, $firstPlan,
+    '--register-series', $secondDir, $secondPlan
+)
+$raw = python -I -B tools/analyze-pressure-repeats.py @plans @checks
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Registration failed' }
+$registration = $raw | ConvertFrom-Json
+$rosterPin = $registration.pressure_roster_sha256
+```
+
+Check the evaluation plans, development snapshots and planned run
+count in `$registration.pressure_roster`. Keep the registration
+and its digest outside the acquisition directories. Do this before
+starting any evaluation run. Keep all of these records private.
+
+Run and freeze every evaluation series. If acquisition stopped,
+freeze its actual remaining evidence after the child has exited.
+A snapshot with no observed slots still represents a planned
+series. Build `$runs` from the evaluation plans and their new
+snapshot digests [as above](#replay-repeated-pressure-comparisons).
+Use the original `$checks` and the independently saved `$rosterPin`.
+
+```powershell
+$raw = python -I -B tools/analyze-pressure-repeats.py @runs @checks --roster-sha256 $rosterPin
+if ($LASTEXITCODE -notin 0, 2 -or !$raw) { throw 'Roster check failed' }
+$comparison = $raw | ConvertFrom-Json
+if ($comparison.pressure_roster_sha256 -cne $rosterPin) { throw 'Unexpected roster' }
+$comparison | Format-List complete, verdict
+$comparison.repeat_summary | Format-List planned_pairs, intact_blocks
+```
+
+The [roster check](ARCHITECTURE.md#registering-a-pressure-comparison)
+accepts the groups in any order. It rejects substitutions, omissions
+and role changes with exit 1 and no report. Without `--roster-sha256`
+the reader checks the supplied inputs alone. It cannot tell if an
+entire series is absent. See [the registered comparison](VALIDATION.md#registered-pressure-comparison-on-2026-12-20).
+
 ### Exclude development recordings
 
 On current main, prepare `$runs` with at least two evaluation

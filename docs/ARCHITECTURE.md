@@ -8468,6 +8468,33 @@ insertion before the consumer's unlock reading and stop at that
 reading. This measures a lower bound on the time after release.
 The original removal time is too early to make that guarantee.
 
+#### Registering a pressure comparison
+
+The [repeat reader](BENCHMARK_CORPUS.md#register-a-pressure-comparison)
+can bind the development and evaluation populations before acquisition.
+Each evaluation plan already fixes its executable roles, commands,
+six limits, slot count and ABBA order. The reader checks that the
+plans agree apart from campaign IDs. All IDs must be distinct,
+including those in development.
+
+Registration checks for start markers, slot files and snapshots
+before and after [development replay](#checking-for-reused-pressure-recordings).
+The roster records both reader digests, the sorted evaluation plan
+digests, the sorted pairs of development plan and snapshot digests
+and the planned evaluation run count. The digest covers the encoded
+roster object, including the trailing newline. No local path enters it.
+
+At replay the reader reconstructs that roster from the supplied
+groups. A different role, an omitted group or a changed development
+snapshot invalidates the check. Evaluation snapshots are produced
+after registration and each needs its own trusted digest. Missing
+slots in a submitted snapshot remain in the planned population.
+
+The checks do not lock the directories or attest to wall time.
+Keep acquisition separate from registration and retain the digest
+independently. The reader cannot detect series omitted before
+registration or replacement of the trusted digest itself.
+
 #### Checking for reused pressure recordings
 
 The optional [development check](BENCHMARK_CORPUS.md#exclude-development-recordings)

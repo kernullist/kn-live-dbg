@@ -200,13 +200,32 @@ def read_series(root, plan, attempts, seen, page_times=None):
     return result
 
 
-def registered(inputs, ids):
-    for directory, digest, snapshot in inputs:
-        root = Path(directory)
-        plan = P["validate_plan"](C["document"](root / C["PLAN"], digest))
+def pending_plan(root, digest):
+    plan = P["validate_plan"](C["document"](root / C["PLAN"], digest))
+    # Reject partial starts, including dangling slot names left after
+    # interrupted acquisition. Do not infer freshness from the snapshot alone.
+    for entry in root.iterdir():
+        name = entry.name.casefold()
+        check(name not in ("started.kncampaign", C["SNAPSHOT"]) and
+              not (name.startswith("slot-") and name.endswith(".kncampaign")),
+              "evaluation series already started")
+    return plan
+
+
+def registered(inputs, ids, *, pending=False):
+    for item in inputs:
+        if pending:
+            directory, digest = item
+            snapshot = attempts = None
+            root = Path(directory)
+            plan = pending_plan(root, C["pin"](digest))
+        else:
+            directory, digest, snapshot = item
+            root = Path(directory)
+            plan = P["validate_plan"](C["document"](root / C["PLAN"], C["pin"](digest)))
+            attempts = C["read_snapshot"](root, plan, digest, C["pin"](snapshot))
         check(plan["campaign_id"] not in ids, "same series supplied twice")
         ids.add(plan["campaign_id"])
-        attempts = C["read_snapshot"](root, plan, digest, snapshot)
         yield root, plan, digest, snapshot, attempts
 
 
@@ -231,15 +250,51 @@ def screen_development(roster, page_times):
                 excluded_recordings=count, unrecorded_attempts=failures)
 
 
-def analyze(inputs, development=()):
+def comparison_inputs(inputs, development, *, pending=False):
     check(len(inputs) >= 2, "at least two independently registered series are required")
     ids = set()
-    plans = list(registered(inputs, ids))
+    plans = list(registered(inputs, ids, pending=pending))
     contract = {k: v for k, v in plans[0][1].items() if k != "campaign_id"}
     for _, plan, _, _, _ in plans[1:]:
         check({k: v for k, v in plan.items() if k != "campaign_id"} == contract, "campaign settings differ")
-    page_times = set() if development else None
-    screening = [screen_development(entry, page_times) for entry in registered(development, ids)]
+    return contract, plans, list(registered(development, ids))
+
+
+def roster_record(plans, development):
+    # Bind roles separately. Evaluation snapshots do not exist yet at
+    # registration. Their individual digests are still required at replay.
+    roster = dict(schema="kn.pressure_roster.v1", reader_sha256=READER_PIN, backlog_reader_sha256=BACKLOG_PIN,
+                  evaluation_plans=sorted(digest for _, _, digest, _, _ in plans),
+                  development_snapshots=sorted([digest, snap] for _, _, digest, snap, _ in development),
+                  planned=sum(plan["attempts"] for _, plan, _, _, _ in plans))
+    return dict(pressure_roster=roster, pressure_roster_sha256=C["sha"](C["encoded"](roster)))
+
+
+def check_readers(contract):
+    check(C["sha"](HERE.read_bytes()) == READER_PIN and C["sha"](BACKLOG.read_bytes()) == BACKLOG_PIN and
+          P["controller"]() == contract["controller"], "reader changed during analysis")
+
+
+def register(inputs, development=()):
+    contract, plans, excluded = comparison_inputs(inputs, development, pending=True)
+    page_times = set()
+    for entry in excluded:
+        screen_development(entry, page_times)
+    # Development replay may be long. Check the evaluation plans and
+    # start markers again before returning a digest for independent custody.
+    for root, _, digest, _, _ in plans:
+        pending_plan(root, digest)
+    check_readers(contract)
+    return roster_record(plans, excluded)
+
+
+def analyze(inputs, development=(), *, roster_sha256=None):
+    contract, plans, excluded = comparison_inputs(inputs, development)
+    if roster_sha256 is not None:
+        check(C["pin"](roster_sha256) == roster_record(plans, excluded)["pressure_roster_sha256"],
+              "pressure roster differs from registration")
+    page_times = set() if excluded or roster_sha256 is not None else None
+    screening = [screen_development(entry, page_times) for entry in excluded]
     series, seen = [], set()
     for root, plan, digest, snapshot, attempts in plans:
         result = read_series(root, plan, attempts, seen, page_times)
@@ -249,28 +304,43 @@ def analyze(inputs, development=()):
     complete = all(s["complete"] for s in series)
     verdict = "exceeded" if any(s["verdict"] == "exceeded" for s in series) else (
         "within_limits" if complete else "inconclusive")
-    check(C["sha"](HERE.read_bytes()) == READER_PIN and C["sha"](BACKLOG.read_bytes()) == BACKLOG_PIN and
-          P["controller"]() == contract["controller"], "reader changed during analysis")
+    check_readers(contract)
     report = dict(schema="kn.pressure_repeats.v1", reader_sha256=READER_PIN, backlog_reader_sha256=BACKLOG_PIN,
                   pressure_builds=contract["pressure_builds"], command=contract["command"],
                   idle_load_limits=contract["idle_load_limits"], repeat_series=series,
                   repeat_summary=summarize(series), complete=complete, verdict=verdict)
     if screening:
         report["development_screen"] = screening
+    if roster_sha256 is not None:
+        report["pressure_roster_sha256"] = roster_sha256
     return report
 
 
 def main():
+    args = sys.argv[1:]
+    if not C["FILES"]["safe_outputs"](args, directories=("--series", "--register-series", "--development-series")):
+        return 1
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--series", action="append", nargs=3, metavar=("DIRECTORY", "PLAN_SHA256", "SNAPSHOT_SHA256"),
-                        required=True, help="repeat for each matching frozen comparison")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--register-series", action="append", nargs=2, metavar=("DIRECTORY", "PLAN_SHA256"),
+                      help="repeat for each evaluation plan before starting any evaluation run")
+    mode.add_argument("--series", action="append", nargs=3, metavar=("DIRECTORY", "PLAN_SHA256", "SNAPSHOT_SHA256"),
+                      help="repeat for each matching frozen comparison")
+    parser.add_argument("--roster-sha256", action="append", default=[],
+                        help="check submitted roles against one independently retained registration digest")
     parser.add_argument("--development-series", action="append", nargs=3, default=[],
                         metavar=("DIRECTORY", "PLAN_SHA256", "SNAPSHOT_SHA256"),
                         help="check mixed page times against a frozen development comparison, repeat as needed")
-    args = parser.parse_args()
-    if len(args.series) < 2:
-        parser.error("provide at least two --series groups")
-    result = analyze(args.series, args.development_series)
+    args = parser.parse_args(args)
+    if args.register_series:
+        if len(args.register_series) < 2 or args.roster_sha256:
+            parser.error("registration requires at least two --register-series groups and no roster digest")
+        print(json.dumps(register(args.register_series, args.development_series), separators=(",", ":")))
+        return 0
+    if len(args.series) < 2 or len(args.roster_sha256) > 1:
+        parser.error("provide at least two --series groups and at most one roster digest")
+    pin = args.roster_sha256[0] if args.roster_sha256 else None
+    result = analyze(args.series, args.development_series, roster_sha256=pin)
     print(json.dumps(result, separators=(",", ":"), allow_nan=False))
     return 0 if result["verdict"] == "within_limits" else 2
 

@@ -133,10 +133,12 @@ class Components(unittest.TestCase):
             series(rows)
 
 
-def cli(inputs, code, development=()):
+def cli(inputs, code, development=(), *, register=False, roster=None):
     args = [sys.executable, "-I", "-B", str(TOOL)]
-    for root, plan, snap in inputs:
-        args.extend(["--series", str(root), plan, snap])
+    for root, *pins in inputs:
+        args.extend(["--register-series" if register else "--series", str(root), *pins])
+    if roster is not None:
+        args.extend(["--roster-sha256", roster])
     for root, plan, snap in development:
         args.extend(["--development-series", str(root), plan, snap])
     call = subprocess.run(args, capture_output=True, timeout=240)
@@ -158,7 +160,7 @@ class FrozenInputs(unittest.TestCase):
         self.root = Path(folder.name)
         self.limits = {key: 2069 if key == "shutdown_pops" else 300_000_000 for key in P["METRICS"]}
 
-    def empty(self, name, attempts=4, **overrides):
+    def pending(self, name, attempts=4, **overrides):
         pins = dict(baseline="a" * 64, candidate="b" * 64)
         plan = dict(schema=P["BUILD_PLAN"], campaign_id=name * 32, pressure_builds=pins, controller=P["controller"](),
                     command=C["COMMAND"], receipt_schema="kn.idle_load_test.v11", timeout_seconds=C["TIMEOUT"],
@@ -167,7 +169,78 @@ class FrozenInputs(unittest.TestCase):
         root = self.root / name
         root.mkdir()
         pin = C["publish"](root / C["PLAN"], plan)
+        return root, pin
+
+    def freeze(self, pending):
+        root, pin = pending
+        plan = C["document"](root / C["PLAN"], pin)
         return root, pin, C["snapshot"](root, plan, pin)
+
+    def empty(self, name, attempts=4, **overrides):
+        return self.freeze(self.pending(name, attempts, **overrides))
+
+    def test_roster_preserves_missing_series_and_rejects_omissions(self):
+        plans = [self.pending(k) for k in "123"]
+        registration = cli(plans, 0, register=True)
+        pin = registration["pressure_roster_sha256"]
+        body = dict(schema="kn.pressure_roster.v1",
+                    reader_sha256=hashlib.sha256(TOOL.read_bytes()).hexdigest(),
+                    backlog_reader_sha256=hashlib.sha256(M["BACKLOG"].read_bytes()).hexdigest(),
+                    evaluation_plans=sorted(digest for _, digest in plans), development_snapshots=[], planned=12)
+        self.assertEqual(registration["pressure_roster"], body)
+        self.assertEqual(pin, hashlib.sha256((json.dumps(body, separators=(",", ":")) + "\n").encode()).hexdigest())
+        self.assertEqual(cli(plans[::-1], 0, register=True), registration)
+        frozen = [self.freeze(p) for p in plans]
+        ordinary = cli(frozen, 2)
+        verified = cli(frozen, 2, roster=pin)
+        self.assertEqual(verified.pop("pressure_roster_sha256"), pin)
+        self.assertEqual(verified, ordinary)
+        self.assertEqual(verified["repeat_summary"]["planned_pairs"], 6)
+        self.assertEqual([len(s["repeat_slots"]) for s in verified["repeat_series"]], [4, 4, 4])
+        self.assertEqual(verified["verdict"], "inconclusive")
+        # Any two plans form a valid unregistered comparison. They do
+        # not cover a registered population of three.
+        self.assertEqual(cli(frozen[:2], 2)["repeat_summary"]["planned_pairs"], 4)
+        extra = self.empty("4")
+        for changed in (frozen[:2], [*frozen[:2], extra], [*frozen, extra]):
+            cli(changed, 1, roster=pin)
+        cli(frozen, 1, roster="0" * 64)
+        cli(plans, 1, register=True)
+
+    def test_registration_requires_unstarted_compatible_plans(self):
+        first, second = self.pending("1"), self.pending("2")
+        for other in (first, self.pending("3", 8), self.pending("4", idle_load_limits=dict(self.limits, run_wait_us=1)),
+                      (second[0], "0" * 64)):
+            with self.assertRaises(ValueError):
+                M["register"]([first, other])
+        for filename in ("started.kncampaign", "slot-01.raw.kncampaign", "slot-04.kncampaign", C["SNAPSHOT"]):
+            path = first[0] / filename
+            path.write_bytes(b"present")
+            with self.subTest(filename=filename), self.assertRaisesRegex(ValueError, "already started"):
+                M["register"]([first, second])
+            self.assertEqual(path.read_bytes(), b"present")
+            path.unlink()
+
+    def test_registration_rechecks_evidence_after_development_replay(self):
+        plans = [self.pending(k) for k in "12"]
+        dev = self.empty("3")
+        def starts_during_check(entry, page_times):
+            (plans[1][0] / "started.kncampaign").write_bytes(b"started")
+        with patch.dict(M["register"].__globals__, screen_development=starts_during_check):
+            with self.assertRaisesRegex(ValueError, "already started"):
+                M["register"](plans, [dev])
+
+    def test_registration_output_cannot_append_to_inputs(self):
+        plans = [self.pending(k) for k in "12"]
+        args = [sys.executable, "-I", "-B", str(TOOL)]
+        for root, digest in plans:
+            args.extend(["--register-series", str(root), digest])
+        path = plans[0][0] / C["PLAN"]
+        original = path.read_bytes()
+        with path.open("ab") as sink:
+            rejected = subprocess.run(args, stdout=sink, stderr=subprocess.PIPE, timeout=60)
+        self.assertEqual((rejected.returncode, rejected.stderr), (1, b""))
+        self.assertEqual(path.read_bytes(), original)
 
     def test_empty_series_preserve_unknowns(self):
         result = cli([self.empty("1"), self.empty("2")], 2)
@@ -205,6 +278,48 @@ class FrozenInputs(unittest.TestCase):
             with self.subTest(digest=dev[1]), self.assertRaises(ValueError):
                 M["analyze"](inputs, development=[dev])
         cli(inputs, 1, development=[(root, pin, snap)])
+
+    def test_roster_binds_both_roles_and_development_snapshot(self):
+        if SAVED is None:
+            self.skipTest("supply two frozen series for native replay")
+        source, digest, snap = SAVED[0]
+        plan = P["validate_plan"](C["document"](Path(source) / C["PLAN"], digest))
+        attempts = C["read_snapshot"](Path(source), plan, digest, snap)
+        settings = {k: v for k, v in plan.items() if k not in ("campaign_id", "attempts")}
+
+        def record(pending, slot, failure="failed"):
+            root, pin = pending
+            raw = C["raw_path"](Path(source), slot).read_bytes()
+            self.assertEqual(C["sha"](raw), attempts[slot - 1]["receipt_sha256"])
+            C["raw_path"](root, 1).write_bytes(raw)
+            for n in range(1, 5):
+                row = dict(schema="kn.idle_load_attempt.v1", plan_sha256=pin, slot=n,
+                           outcome="recorded" if n == 1 else failure,
+                           receipt_sha256=C["sha"](raw) if n == 1 else None)
+                C["publish"](C["outcome_path"](root, n), row)
+            return self.freeze(pending)
+
+        first, second, old = [self.pending(k, **settings) for k in "123"]
+        dev = record(old, 1)
+        registration = cli([first, second], 0, [dev], register=True)
+        pin = registration["pressure_roster_sha256"]
+        self.assertEqual(registration["pressure_roster"]["development_snapshots"], [[dev[1], dev[2]]])
+        a, b = record(first, 4), self.freeze(second)
+        actual = cli([a, b], 2, [dev], roster=pin)
+        self.assertEqual(actual.pop("pressure_roster_sha256"), pin)
+        self.assertEqual(actual, cli([a, b], 2, [dev]))
+        cli([a, b], 1, roster=pin)
+        # A and the development series both replay individually and
+        # have identical settings. Swapping them must still fail.
+        cli([dev, b], 2, [a])
+        cli([dev, b], 1, [a], roster=pin)
+        root = self.root / "copy"
+        root.mkdir()
+        (root / C["PLAN"]).write_bytes((old[0] / C["PLAN"]).read_bytes())
+        other = record((root, old[1]), 1, failure="timed_out")
+        self.assertEqual(other[1], dev[1])
+        self.assertNotEqual(other[2], dev[2])
+        cli([a, b], 1, [other], roster=pin)
 
     def test_development_recordings_do_not_enter_the_comparison(self):
         if SAVED is None:

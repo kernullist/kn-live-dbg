@@ -2631,6 +2631,13 @@ readers preserve the available readings for each observed run.
 The [two comparisons](VALIDATION.md#page-volume-observations-on-2026-12-20)
 show the conditions at the start and end of each workload.
 
+For a [registered pressure comparison](BENCHMARK_CORPUS.md#register-a-pressure-comparison)
+on current main, supply `--register-series DIRECTORY PLAN_SHA256`
+once per evaluation series before acquisition. Save the roster
+digest separately. Use `--series` with the frozen snapshots and
+`--roster-sha256` with that digest at replay. Supply the same
+development groups on both calls.
+
 On current main, `tools/analyze-pressure-repeats.py` accepts
 [development comparisons](BENCHMARK_CORPUS.md#exclude-development-recordings)
 with `--development-series DIRECTORY PLAN_SHA256 SNAPSHOT_SHA256`.

@@ -870,6 +870,8 @@ P06·P07의 이미지 로드 보관 경로는 원본 JSONL에서 선택한 행, 
 
 [페이지 작성자 대기 한도](ARCHITECTURE.md#when-a-writer-wait-exceeds-its-limit)는 페이지별 대기 시간과 한 실행에서 대기한 시간의 합에 각각 적용한다. 첫 대기 관측부터 큐의 빈자리를 확인하고 복귀할 때까지 측정하며 페이지 사이의 처리 시간은 합산에서 뺀다. 한도에 도달한 뒤 실제로 시간이 더 지난 첫 구간과 이후 초과분을 따로 기록한다. [대기 구간 재생](BENCHMARK_CORPUS.md#locate-a-writer-wait-limit)에서 소비자 활동으로 분류되지 않은 시간도 확인 종료, 처리 회차 진입, 작업 선택 등 관측된 경계로 나눈다. 두 한도의 초과 시간은 일부가 겹칠 수 있다.
 
+[평가 회차 사전 등록](ARCHITECTURE.md#registering-a-pressure-comparison)은 실행 전 평가용 계획과 개발용 계획·스냅샷의 역할을 구분해 고정한다. 등록 결과와 해시는 수집 경로 밖에 따로 보관한다. [재생 단계](BENCHMARK_CORPUS.md#register-a-pressure-comparison)에서 회차가 통째로 빠지거나 역할이 바뀌면 비교를 거부한다. 제출된 평가용 스냅샷 안의 실패와 미관측 실행은 계획한 분모에 남긴다. [검증 결과](VALIDATION.md#registered-pressure-comparison-on-2026-12-20)와 별도로 등록 시각과 표본의 독립성을 입증할 근거가 필요하다.
+
 [개발용 기록과 평가용 기록의 중복 검사](ARCHITECTURE.md#checking-for-reused-pressure-recordings)는 등록한 계획과 스냅샷을 검증한 뒤 혼합 부하에서 1,024개 페이지의 읽기 시작·배정·닫기 시각을 순서대로 대조한다. 같은 시각열이 다시 나오면 비교를 중단한다. 개발용 실행의 명시된 실패는 해당 회차에 남기고 평가의 분모와 판정은 평가용 실행만으로 계산한다. [기존 자료를 이용한 대조 시험](VALIDATION.md#development-recording-checks-on-2026-12-20)은 검사 동작을 확인한다. 실제 독립성은 평가 전에 분리한 부하와 정답, 실행 이력으로 따로 입증해야 한다.
 
 [기한을 넘긴 요청별 큐 대기](ARCHITECTURE.md#overdue-queue-time-by-request)는 페이지를 읽기 시작한 시점과 등록한 한도를 기준으로 계산한다. 두 요청 중 하나만 기다린 시간과 둘 다 기다린 시간을 분리한다. 같은 요청의 여러 페이지가 동시에 기다려도 해당 구간은 한 번만 센다. 앞서 처리하던 페이지의 플러시와 겹친 구간은 그 페이지가 속한 요청별로 나눈다. [기록 스레드의 작업별 시간](ARCHITECTURE.md#writer-phases-during-an-overdue-wait)은 대기 중인 요청 조합별로 합산한다. 각 조합의 합은 해당 구간 길이와, 각 작업의 합은 중복을 제외한 원래 작업 시간과 일치해야 한다. 보고 중 소비자를 기다린 시간은 따로 센다. [작업 사이 간격](VALIDATION.md#writer-phases-during-overdue-waits-on-2026-12-20)만으로 스레드의 실행 상태를 판단할 수 없다. [두 회차 재생 결과](VALIDATION.md#overdue-queues-by-request-on-2026-12-20)는 페이지별 대기 합계, 중복을 제외한 시간, 기한을 넘긴 페이지 수를 구분한다.

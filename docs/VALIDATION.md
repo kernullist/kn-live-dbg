@@ -14558,6 +14558,70 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Registered pressure comparison on 2026-12-20
+
+**23 of 64 new runs exceeded at least one limit.** Both series
+returned `exceeded`. All 32 pairs and 16 four-run blocks were
+intact. The reader excluded the 64 earlier development recordings
+from the comparison.
+
+We [registered the two evaluation plans](BENCHMARK_CORPUS.md#register-a-pressure-comparison)
+with the plan and snapshot digests of the [earlier series](#preparation-worker-activity-on-2026-12-20).
+Before starting either evaluation series we reproduced the roster
+digest separately and checked both directories for acquisition files.
+We kept the same x64 Release executable, six limits and ABBA order
+on one Windows host. Each run used the owned pressure fixture
+without a driver. Both arms traced preparation worker delivery.
+Only the on arm added worker activity counters in the mixed run.
+
+### Runs over each pressure limit
+
+Each row covers 16 runs. The first count includes each affected
+run once. The remaining columns count runs exceeding each limit,
+so a run may appear in several columns.
+
+| Series | Counters | Any limit | Poll gap | Page to read | Single writer wait | Total writer wait | Shutdown pops | Read start to close |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | off | 6 | 1 | 0 | 0 | 1 | 3 | 1 |
+| 1 | on | 4 | 0 | 0 | 1 | 3 | 1 | 0 |
+| 2 | off | 6 | 0 | 0 | 0 | 2 | 3 | 1 |
+| 2 | on | 7 | 0 | 0 | 0 | 3 | 4 | 0 |
+
+### Measurements over each pressure limit
+
+Time limits and maxima are in ms. The shutdown count measures
+events removed at shutdown. Total writer wait is the sum for one run.
+A run with several individual waits contributes one total.
+
+| Metric | Limit | Samples | Over limit | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Poll gap | 1,000.000 | 532 | 1 | 1,090.673 |
+| Page to read | 2,000.000 | 192 | 0 | 1,701.939 |
+| Single writer wait | 250.000 | 150 | 1 | 472.130 |
+| Total writer wait | 250.000 | 64 | 9 | 549.574 |
+| Shutdown pops | 256 | 64 | 11 | 358 |
+| Read start to close | 2,000.000 | 65,536 | 322 | 2,613.119 |
+
+Series 1 slot 1 accounted for 320 late pages and series 2 slot 21
+for the other two. Both ran with counters off. Two observations
+cannot establish a benefit from enabling counters. In series 1
+slot 30 one writer wait lasted 472.130 ms and total writer wait
+reached 481.111 ms. This run exceeded both wait limits.
+
+Independent replay checked all 65,536 reopened page hashes and
+the six limit decisions for each new run. Across both roles the
+128 ordered sequences of 1,024 page clock triples were distinct.
+The reported P99 pages, signed differences for all 32 pairs and
+ranges for all 16 blocks matched the separate calculation.
+
+Controls rejected missing development groups, role exchanges,
+a changed development snapshot and registration after acquisition.
+An all-missing evaluation snapshot retained its planned slots.
+The [registration checks](ARCHITECTURE.md#registering-a-pressure-comparison)
+cover the supplied groups. This same-host run does not establish
+performance on unseen workloads or investigation accuracy against
+independent ground truth. Gate 4 remains open.
+
 ## Development recording checks on 2026-12-20
 
 **The [repeat reader](BENCHMARK_CORPUS.md#exclude-development-recordings)
