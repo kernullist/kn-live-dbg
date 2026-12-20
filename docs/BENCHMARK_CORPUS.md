@@ -1805,6 +1805,47 @@ and role changes with exit 1 and no report. Without `--roster-sha256`
 the reader checks the supplied inputs alone. It cannot tell if an
 entire series is absent. See [the registered comparison](VALIDATION.md#registered-pressure-comparison-on-2026-12-20).
 
+### Compare consumer counter coverage
+
+On current main, use one x64 Release executable on an owned host.
+Save stdout privately for each of these invocations. Require exit
+0 and retain each recording's lowercase SHA-256 separately. For a
+repeated comparison alternate which mode runs first in each pair.
+
+| Command | Recording | Digest |
+| --- | --- | --- |
+| `KnLiveDbg.exe --self-test idle-load pressure-short-writing-resume` | `$resumeFile` | `$resumePin` |
+| `KnLiveDbg.exe --self-test idle-load pressure-short-writing-counters` | `$counterFile` | `$counterPin` |
+
+```powershell
+$raw = python -I -B tools/analyze-pressure-wakes.py --counter-coverage --input $resumeFile $resumePin --input $counterFile $counterPin
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Counter replay failed' }
+$report = $raw | ConvertFrom-Json
+$withStates, $counters = $report.wake_recordings
+if ($report.schema -cne 'kn.pressure_wakes.v3' -or $withStates.receipt_sha256 -cne $resumePin -or
+    $counters.receipt_sha256 -cne $counterPin -or $withStates.mode -cne 'pressure-short-writing-resume' -or
+    $counters.mode -cne 'pressure-short-writing-counters') { throw 'Unexpected counter inputs' }
+foreach ($run in $report.wake_recordings) {
+    $run | Format-List mode, exceeded
+    $run.consumer_probe | Format-List cycle_attempts, failed_cycles, failed_switches, counter_start_gap_us
+    $windows = $run.gate_observations.resume_window | Where-Object { $_ }
+    $windows.consumer_progress.cycles | Format-Table duration_us, observation, paired_span_us, longest_unpaired_us
+    $windows.writer_excess_intervals.consumer_progress.sampler_elapsed_us | Format-List
+}
+```
+
+`--counter-coverage` accepts only those two modes. The option
+enables the same [timing and coverage calculations](ARCHITECTURE.md#counter-coverage-during-a-late-wake)
+for both. `counter_attempt_us` includes any state query between
+the counter reads. `counter_start_gap_us` measures successive
+attempt starts. `sampler_overrun_us` excludes the requested 5 ms
+and the terminal stop wait. Check the actual counts and failures
+before comparing durations. Inspect `dispatch` independently of
+`cycles`, including when dispatch profiling was disabled.
+
+Keep the output private. These [development measurements](VALIDATION.md#consumer-counter-coverage-on-2026-12-20)
+do not register an evaluation or establish continuous execution.
+
 ### Compare wakeups with consumer samples
 
 On current main, save one private recording per invocation using

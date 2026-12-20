@@ -8670,6 +8670,58 @@ successful readings wholly inside that same interval. Neither a
 missing pair nor an unchanged pair establishes the first dispatch
 time. A ready snapshot cannot establish continuous readiness.
 
+#### Counter coverage during a late wake
+
+The [counter comparison](BENCHMARK_CORPUS.md#compare-consumer-counter-coverage)
+keeps the mixed workload, wait predicates, stop clocks, 5 ms sampler
+wait and limit of 8,192 attempts. The new mode reads the owned
+consumer's cycle count and, if enabled, its context switch count.
+It never requests system thread states. The observer and the
+last-record reader share the existing dispatch profile. A busy
+reader returns a failed observation. The observer joins before the
+profile closes.
+
+The counter receipt has one `consumer_counter_waits` entry per
+attempt. Only reaching capacity skips the wait and yields a null
+entry. Each timeout occurs at least 5 ms after wait entry and
+precedes the next attempt. A stop return follows the final drain.
+An unavailable consumer handle yields no attempts. A disabled
+dispatch profile has no switch readings and can still have cycle
+readings. Neither case produces state observations.
+
+The coverage option uses the [release and stop-only windows](#consumer-observations-after-the-wait-lock-is-released)
+and also measures the time after a notice or due timeout with no
+post observed at wake. These windows start at the later of deadline
+and lock acquisition, capped at wake. A notification already present
+on lock acquisition contributes no post-release window.
+
+For each counter separately, use consecutive successful readings
+strictly inside the window. The gap between the end of the first
+query and the start of the second contributes to `paired_span_us`.
+The subset with equal readings contributes to `unchanged_span_us`.
+`longest_unpaired_us` measures the largest remaining gap, including
+query time, failed pairs and uncovered edges. An increase can only
+be located within the wider bracket from first query start to
+second query end. There is no interpolation across a failed read.
+
+`sampler_elapsed_us` partitions the same elapsed time by observer
+activity. The reader clips each phase to the window and repeats
+the calculation inside each writer excess interval. Only positive
+durations appear. The phases sum to the duration even if there is
+no usable pair.
+
+| Phase | Observation |
+| --- | --- |
+| `counter_batch`, `state_query` | First cycle query start through last query end, with any state query counted separately |
+| `to_sampler_wait`, `to_next_attempt` | Time before entering a wait and after a timeout until the next attempt |
+| `sampler_period`, `past_sampler_period` | First 5 ms of a timed-out wait and any remaining time through return |
+| `stop_wait`, `observer_close` | Final interrupted wait and time after it until close |
+| `before_first_sample`, `after_capacity`, `no_counter_samples` | Time before the first attempt, after the cap or without any attempts |
+
+The observer can remain in a timed wait while its readings on
+either side form a usable pair. Pair coverage and observer activity
+describe different properties of the same interval. Do not add them.
+
 #### Checking for reused pressure recordings
 
 The optional [development check](BENCHMARK_CORPUS.md#exclude-development-recordings)

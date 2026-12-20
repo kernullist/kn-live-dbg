@@ -15,12 +15,14 @@ u, check = B["u"], C["check"]
 PROFILE = "pressure-short-writing-wakes"
 UNLOCK = "pressure-short-writing-unlock"
 RESUME = "pressure-short-writing-resume"
+COUNTERS = "pressure-short-writing-counters"
 PROFILES = ("consumer_cycle_profile", "consumer_state_profile", "consumer_dispatch_profile")
+COUNTER_PROFILES = ("consumer_cycle_profile", "consumer_counter_waits", "consumer_dispatch_profile")
 BASE = "pressure-short-writing-notify"
 LEGACY = (BASE, "pressure-short-writing-workers")
 GATE_FIELDS = "gate_request_us gate_acquired_us posted_at_entry notify_return_us"
 STOP_FIELDS = "capture_stop_begin_us capture_stop_end_us writer_stop_begin_us writer_stop_end_us"
-PROBE_KEYS = frozenset(["wait_gate", "stop_stores", "gate_released_us", *PROFILES,
+PROBE_KEYS = frozenset(["wait_gate", "stop_stores", "gate_released_us", *PROFILES, *COUNTER_PROFILES,
                         *GATE_FIELDS.split(), *STOP_FIELDS.split()])
 # Fixed development references. These reports do not register or score an evaluation.
 LIMITS = dict(poll_gap_us=1_000_000, page_to_read_us=2_000_000, writer_wait_us=250_000,
@@ -93,38 +95,147 @@ def notice_costs(parts, spans):
                        writer_excess_overlap_us=overlap(a, b, True)) for name, (a, b) in parts.items()}
 
 
-def observer(trial):
+def counter_timing(trial, cycles, switches, finish, close):
+    """Validate the wait following the last counter, including stop and capacity."""
+    waits = trial["consumer_counter_waits"]
+    check(type(waits) is list and len(waits) == len(cycles), "wrong number of sampler waits")
+    for i, wait in enumerate(waits):
+        tail = (switches or cycles)[i][1]
+        if i + 1 == 8192:
+            check(wait is None, "sampler waited after capacity")
+            continue
+        check(type(wait) is dict, "missing counter wait")
+        C["fields"](wait, "start_us return_us stopped", "counter wait")
+        begin, end = u(wait["start_us"]), u(wait["return_us"])
+        last = i + 1 == len(cycles)
+        right = close if last else cycles[i + 1][0]
+        check(tail <= begin <= end <= right and wait["stopped"] is last, "invalid sampler lifetime")
+        check(end >= (finish if last else begin + 5000), "early sampler return")
+    return waits
+
+
+def sampler_schedule(opened, close, cycles, states, tails, waits):
+    """Partition the observer clock even where no pair fits inside the target."""
+    rows = []
+    cursor = opened
+
+    def through(label, end):
+        nonlocal cursor
+        check(cursor <= end <= close, "overlapping sampler phases")
+        if cursor < end:
+            rows.append((cursor, end, label))
+        cursor = end
+
+    for i, (cycle, tail, wait) in enumerate(zip(cycles, tails, waits, strict=True)):
+        through("to_next_attempt" if i else "before_first_sample", cycle[0])
+        if states is not None:
+            through("counter_batch", states[i][0])
+            through("state_query", states[i][1])
+        through("counter_batch", tail[1])
+        if wait is None:
+            through("after_capacity", close)
+        else:
+            begin, end = u(wait["start_us"]), u(wait["return_us"])
+            through("to_sampler_wait", begin)
+            if wait["stopped"]:
+                through("stop_wait", end)
+            else:
+                through("sampler_period", begin + 5000)
+                through("past_sampler_period", end)
+    through("observer_close" if cycles else "no_counter_samples", close)
+    return rows, [r[1] for r in rows]
+
+
+def sampler_elapsed(schedule, low, high):
+    rows, ends = schedule
+    parts = {}
+    for i in range(bisect_right(ends, low), len(rows)):
+        a, b, label = rows[i]
+        if a >= high or low == high:
+            break
+        parts[label] = parts.get(label, 0) + min(b, high) - max(a, low)
+    check(sum(parts.values()) == high - low, "incomplete observer interval")
+    return parts
+
+
+def observer(trial, coverage):
     """Validate the owned sampler against the mixed writer and its last-record reader."""
     oracle = A["SCHED"]["Oracle"]()
     profile = trial["consumer_cycle_profile"]
     start = next(u(op["begin_us"]) for op in trial["consumer_activities"] if op["task"] == "writer_start")
     finish = u(trial["shutdown_queue"]["after_drain"]["at_us"])
     cycles = A["cycle_readings"](oracle, profile, start, finish)
-    state_profile = trial["consumer_state_profile"]
-    check(state_profile["schema"] == A["TIMED_STATES"], "missing state query timing")
-    states = A["state_readings"](oracle, state_profile, cycles, u(profile["end_us"]))
-    switches = A["dispatch_readings"](trial, cycles, states, check)
-    A["observer_timing"](trial, cycles, states, switches, check)
+    close = u(profile["end_us"])
+    states = None
+    if "consumer_state_profile" in trial:
+        state_profile = trial["consumer_state_profile"]
+        check(state_profile["schema"] == A["TIMED_STATES"], "missing state query timing")
+        states = A["state_readings"](oracle, state_profile, cycles, close)
+    # The common dispatch validator uses the population and end time of
+    # the immediately preceding queries. Without state queries these are cycles.
+    preceding = cycles if states is None else states
+    switches = A["dispatch_readings"](trial, cycles, preceding, check)
     report = dict(open_win32=u(profile["open_win32"]), capacity_reached=profile["capacity_reached"],
                   enable_win32=u(trial["last_record_dispatch"]["enable_win32"]),
                   cycle_attempts=len(cycles), failed_cycles=sum(x is None for _, _, x in cycles),
-                  dispatch_attempts=len(switches), failed_switches=sum(bool(r[3]) for r in switches),
-                  state_counts=A["state_counts"](x for _, _, x in states),
-                  state_query_us=A["dist"](b - a for a, b, _ in states))
+                  dispatch_attempts=len(switches), failed_switches=sum(bool(r[3]) for r in switches))
+    if states is None:
+        waits = counter_timing(trial, cycles, switches, finish, close)
+    else:
+        A["observer_timing"](trial, cycles, states, switches, check)
+        waits = [r["sampler_wait"] for r in state_profile["state_readings"]]
+        report.update(state_counts=A["state_counts"](x for _, _, x in states),
+                      state_query_us=A["dist"](b - a for a, b, _ in states))
+    schedule = None
+    if coverage:
+        schedule = sampler_schedule(u(profile["start_us"]), close, cycles, states, switches or preceding, waits)
+        report.update(counter_attempt_us=A["dist"](tail[1] - cycle[0]
+                                                   for cycle, tail in zip(cycles, switches or preceding, strict=True)),
+                      counter_start_gap_us=A["dist"](b[0] - a[0] for a, b in zip(cycles, cycles[1:])),
+                      sampler_overrun_us=A["dist"](u(w["return_us"]) - u(w["start_us"]) - 5000 for w in waits[:-1]))
 
     def index(rows):
-        return rows, [r[0] for r in rows]
-    return report, (index(cycles), index(states), index([r[:3] for r in switches]))
+        return (rows, [r[0] for r in rows]) if rows is not None else None
+    return report, (index(cycles), index(states), index([r[:3] for r in switches])), schedule
 
 
-def progress_interval(indexed, low, high):
+def counter_interval(index, low, high, coverage):
+    result = A["cycle_interval"](*index, low, high)
+    if not coverage:
+        return result
+    # Count only the gap from the end of one successful read to the
+    # start of the next. Neither query's own duration is covered.
+    rows, starts = index
+    first = bisect_right(starts, low)
+    stop = first + result["interior_samples"]
+    paired = unchanged = longest = 0
+    cursor = low
+    for i in range(first + 1, stop):
+        _, end, earlier = rows[i - 1]
+        begin, _, later = rows[i]
+        if earlier is None or later is None or end == begin:
+            continue
+        longest = max(longest, end - cursor)
+        paired += begin - end
+        if earlier == later:
+            unchanged += begin - end
+        cursor = begin
+    result.update(paired_span_us=paired, unchanged_span_us=unchanged, longest_unpaired_us=max(longest, high - cursor))
+    return result
+
+
+def progress_interval(indexed, low, high, schedule=None):
     """Only wholly interior queries count. A pair brackets a change, not the instant of dispatch."""
     cycles, states, switches = indexed
-    result = A["state_interval"](*states, low, high, None)
-    for row in result["interior_state_samples"]:
-        del row["relative_to_notify"]
-    result["cycles"] = A["cycle_interval"](*cycles, low, high)
-    dispatch = A["cycle_interval"](*switches, low, high)
+    result = {}
+    if states is not None:
+        result = A["state_interval"](*states, low, high, None)
+        for row in result["interior_state_samples"]:
+            del row["relative_to_notify"]
+    if schedule is not None:
+        result["sampler_elapsed_us"] = sampler_elapsed(schedule, low, high)
+    result["cycles"] = counter_interval(cycles, low, high, schedule is not None)
+    dispatch = counter_interval(switches, low, high, schedule is not None)
     changes = dispatch.pop("cycle_increases")
     for row in changes:
         row["added_switches"] = row.pop("added_cycles")
@@ -132,23 +243,23 @@ def progress_interval(indexed, low, high):
     return result
 
 
-def progress_window(call, sample, seen):
+def progress_window(call, sample, seen, coverage=False):
     wake = B["gate_wake"](call)
     if seen and not sample["posted_at_entry"]:
         # Both clocks follow unlock, but the consumer can run first.
         return "post_release", min(wake, u(sample["gate_released_us"])), wake
-    if call["reason"] == "end":
-        # The stop-only predicate is unrelated to a diagnostic notification.
+    if call["reason"] == "end" or (coverage and not seen and call["wake"] == "timeout"):
+        # Keep timeouts without an observed post separate from notified waits.
         start = max(u(call["deadline_us"]), u(sample["gate_acquired_us"]))
-        return "end_deadline", min(start, wake), wake
+        return call["reason"] + "_deadline", min(start, wake), wake
     return None
 
 
-def resume_window(basis, low, high, spans, indexed):
+def resume_window(basis, low, high, spans, indexed, schedule=None):
     cost = notice_costs({basis: (low, high)}, spans)[basis]
     result = dict(cost, basis=basis, writer_excess_intervals=[])
     if indexed is not None:
-        result["consumer_progress"] = progress_interval(indexed, low, high)
+        result["consumer_progress"] = progress_interval(indexed, low, high, schedule)
     # A reading inside a late wait may precede the writer's cumulative
     # limit. Check each intersection again without crossing its edges.
     for _, end, limit in spans:
@@ -156,12 +267,12 @@ def resume_window(basis, low, high, spans, indexed):
         if left < right:
             interval = dict(start_offset_us=left - low, end_offset_us=right - low)
             if indexed is not None:
-                interval["consumer_progress"] = progress_interval(indexed, left, right)
+                interval["consumer_progress"] = progress_interval(indexed, left, right, schedule)
             result["writer_excess_intervals"].append(interval)
     return result
 
 
-def gates(trial, samples, projection, indexed=None):
+def gates(trial, samples, projection, indexed, schedule):
     spans = list(writer_spans(trial))
     result = []
     for i, window in enumerate(trial["idle_windows"]):
@@ -171,9 +282,9 @@ def gates(trial, samples, projection, indexed=None):
             sample = samples.get((i, number))
             row, parts = gate_parts(call, sample)
             if sample is not None and "gate_released_us" in sample:
-                interval = progress_window(call, sample, row["observed_at_wake"])
+                interval = progress_window(call, sample, row["observed_at_wake"], schedule is not None)
                 if interval:
-                    row["resume_window"] = resume_window(*interval, spans, indexed)
+                    row["resume_window"] = resume_window(*interval, spans, indexed, schedule)
             result.append(dict(row, after_turn=u(window["after_turn"]), wait_request=number,
                                reason=call["reason"], wake=call["wake"], notify_parts=notice_costs(parts, spans)))
     for key, reference in (("writer_overlap_us", "writer_blocked_us"),
@@ -254,7 +365,7 @@ def extract(data, profiled, release):
     return trial, stores, samples
 
 
-def analyze(raw, known):
+def analyze(raw, known, coverage=False):
     # The shared reader tolerates some additional trial annotations.
     # Account for every reserved key, even on controls or nested objects.
     counts = {}
@@ -267,9 +378,14 @@ def analyze(raw, known):
 
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
     mode = data["mode"]
-    release, sampled = mode in (UNLOCK, RESUME), mode == RESUME
+    counters = mode == COUNTERS
+    coverage = coverage or counters
+    required = COUNTER_PROFILES if counters else PROFILES if mode == RESUME else ()
+    check(not coverage or required, "counter coverage requires resume or counters")
+    release = counters or mode in (UNLOCK, RESUME)
     profiled = release or mode == PROFILE
-    check((release and data["schema"] == "kn.pressure_wakes_test.v2") or
+    check((counters and data["schema"] == "kn.pressure_wakes_test.v3") or
+          (mode in (UNLOCK, RESUME) and data["schema"] == "kn.pressure_wakes_test.v2") or
           (mode == PROFILE and data["schema"] == "kn.pressure_wakes_test.v1") or
           (mode in LEGACY and data["schema"] == "kn.idle_load_test.v11"), "wrong pressure fixture")
     trial, stores, samples = extract(data, profiled, release)
@@ -279,16 +395,17 @@ def analyze(raw, known):
         expected.update(dict.fromkeys(["wait_gate", *GATE_FIELDS.split()], len(samples)))
     if release:
         expected["gate_released_us"] = len(samples)
-    if sampled:
-        expected.update(dict.fromkeys(PROFILES, 1))
-        check(all(key in trial for key in PROFILES), "missing consumer profiles")
+    expected.update(dict.fromkeys(required, 1))
+    check(all(key in trial for key in required), "missing consumer profiles")
     check(counts == expected, "misplaced or missing wake probe fields")
-    profiles = {key: trial.pop(key) for key in PROFILES} if sampled else {}
+    profiles = {key: trial.pop(key) for key in required}
     base = dict(data, schema="kn.idle_load_test.v11", mode=BASE) if profiled else data
     report = A["analyze"](base)
-    extra, indexed = {}, None
-    if sampled:
-        extra["consumer_probe"], indexed = observer(dict(trial, **profiles))
+    extra, indexed, schedule = {}, None, None
+    if required:
+        extra["consumer_probe"], indexed, schedule = observer(dict(trial, **profiles), coverage)
+    if coverage:
+        extra["counter_coverage"] = True
     values, _ = C["measurements"](A, trial, report)
     values["read_to_close_us"] = [u(p["close_end_us"]) - u(p["read_start_us"])
                                   for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
@@ -302,7 +419,8 @@ def analyze(raw, known):
     check(len(ticks) == maxima["shutdown_pops"], "wrong shutdown population")
     return dict(receipt_sha256=C["sha"](raw), mode=mode, pressure_maxima=maxima, exceeded=exceeded,
                 expired_requests=sum(r["wake"] == "expired" for w in trial["idle_windows"] for r in w["wait_requests"]),
-                gate_observations=gates(trial, samples, projection, indexed), stop_bounds=stops(trial, stores, ticks),
+                gate_observations=gates(trial, samples, projection, indexed, schedule),
+                stop_bounds=stops(trial, stores, ticks),
                 final_wait_members=final_wait(trial, projection, ticks), terminal_backlog=projection["terminal_backlog"],
                 **extra)
 
@@ -314,16 +432,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--input", action="append", required=True, nargs=2, metavar=("RECORDING", "SHA256"),
                         help="repeat for each private development recording")
-    inputs = parser.parse_args(args).input
+    parser.add_argument("--counter-coverage", action="store_true",
+                        help="compare counter sampling gaps on resume and counters recordings only")
+    options = parser.parse_args(args)
+    inputs = options.input
     check(len(inputs) <= C["MAX_ATTEMPTS"], "too many recordings")
     known, results = set(), []
     for path, digest in inputs:
         raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
         check(C["sha"](raw) == C["pin"](digest), "wrong recording digest")
-        results.append(analyze(raw, known))
+        results.append(analyze(raw, known, options.counter_coverage))
     v2 = any(row["mode"] in (UNLOCK, RESUME) for row in results)
-    result = dict(schema="kn.pressure_wakes.v2" if v2 else "kn.pressure_wakes.v1",
-                  reference_limits=LIMITS, wake_recordings=results)
+    schema = "kn.pressure_wakes.v2" if v2 else "kn.pressure_wakes.v1"
+    if any(row.get("counter_coverage") for row in results):
+        schema = "kn.pressure_wakes.v3"
+    result = dict(schema=schema, reference_limits=LIMITS, wake_recordings=results)
     print(json.dumps(result, separators=(",", ":"), allow_nan=False))
     return 0
 

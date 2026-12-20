@@ -3194,9 +3194,21 @@ class ConsumerCycleProbe
         uint64_t Start = 0, End = 0;
         KmonOwnedThreadState::Result Value{};
         KmonOwnedThreadState::Timing Call;
-        uint64_t WaitBegin = 0, WaitReturn = 0;
-        bool Waited = false, Stopped = false;
     };
+    struct SamplerWait
+    {
+        uint64_t Begin = 0, Return = 0;
+        bool Waited = false, Stopped = false;
+
+        std::wstring Json() const
+        {
+            if (!Waited) { return L"null"; }
+            return L"{\"start_us\":" + mcpjson::Quote(std::to_wstring(Begin)) +
+                L",\"return_us\":" + mcpjson::Quote(std::to_wstring(Return)) +
+                L",\"stopped\":" + (Stopped ? L"true" : L"false") + L"}";
+        }
+    };
+    std::vector<SamplerWait> Waits;
     std::optional<KmonOwnedThreadState> StateProbe;
     std::vector<StateReading> States;
     KmonOwnedDispatch* Dispatch = nullptr;
@@ -3221,21 +3233,23 @@ class ConsumerCycleProbe
                 state.Start = ObservationPublicationNowUs();
                 state.Value = StateProbe->Sample(state.Call);
                 state.End = ObservationPublicationNowUs();
-                if (Dispatch->Active()) { Switches.push_back(Dispatch->Read()); }
             }
+            // Both sampled pressure modes share the last-record profile.
+            // Counter-only attempts skip the system state query entirely.
+            if (Dispatch && Dispatch->Active()) { Switches.push_back(Dispatch->Read()); }
+            auto* wait = Dispatch ? &Waits.emplace_back() : nullptr;
             if (Samples.size() < Capacity)
             {
-                auto* state = StateProbe ? &States.back() : nullptr;
-                if (state)
+                if (wait)
                 {
-                    state->Waited = true;
-                    state->WaitBegin = ObservationPublicationNowUs();
+                    wait->Waited = true;
+                    wait->Begin = ObservationPublicationNowUs();
                 }
                 const bool stopped = Stop.wait_for(lock, std::chrono::milliseconds(PeriodMs), [&] { return Done; });
-                if (state)
+                if (wait)
                 {
-                    state->WaitReturn = ObservationPublicationNowUs();
-                    state->Stopped = stopped;
+                    wait->Return = ObservationPublicationNowUs();
+                    wait->Stopped = stopped;
                 }
             }
         }
@@ -3247,15 +3261,19 @@ public:
     ConsumerCycleProbe& operator=(const ConsumerCycleProbe&) = delete;
     ~ConsumerCycleProbe() { Close(); }
 
-    void Start(KmonOwnedDispatch* dispatch)
+    void Start(KmonOwnedDispatch* dispatch, bool withStates)
     {
         Samples.reserve(Capacity);
         Dispatch = dispatch;
         if (Dispatch)
         {
-            States.reserve(Capacity);
+            Waits.reserve(Capacity);
             Switches.reserve(Capacity);
-            StateProbe.emplace();
+            if (withStates)
+            {
+                States.reserve(Capacity);
+                StateProbe.emplace();
+            }
         }
         Started = ObservationPublicationNowUs();
         HANDLE handle = nullptr;
@@ -3298,10 +3316,22 @@ public:
         return L"{\"schema\":\"kn.consumer_dispatch.v1\",\"dispatch_readings\":[" + rows + L"]}";
     }
 
+    std::wstring WaitsJson() const
+    {
+        std::wstring rows;
+        for (const auto& wait : Waits)
+        {
+            if (!rows.empty()) { rows += L","; }
+            rows += wait.Json();
+        }
+        return L"[" + rows + L"]";
+    }
+
     std::wstring StateJson() const
     {
         const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
         std::wstring rows;
+        size_t attempt = 0;
         for (const auto& item : States)
         {
             if (!rows.empty()) { rows += L","; }
@@ -3312,10 +3342,7 @@ public:
             rows += call.Attempted ?
                 L"{\"request_us\":" + n(call.Request) + L",\"response_us\":" + n(call.Response) +
                 L",\"clear_us\":" + n(call.Clear) + L",\"cleared_us\":" + n(call.Cleared) + L"}" : L"null";
-            rows += L",\"sampler_wait\":";
-            rows += item.Waited ?
-                L"{\"start_us\":" + n(item.WaitBegin) + L",\"return_us\":" + n(item.WaitReturn) +
-                L",\"stopped\":" + (item.Stopped ? L"true" : L"false") + L"}" : L"null";
+            rows += L",\"sampler_wait\":" + Waits.at(attempt++).Json();
             rows += L"}";
         }
         return L"{\"schema\":\"kn.consumer_states.v2\",\"state_readings\":[" + rows + L"]}";
@@ -4056,7 +4083,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool runtime = imageMode == L"pressure-short-writing-runtime";
     const bool workers = imageMode == L"pressure-short-writing-workers";
     const bool resume = imageMode == L"pressure-short-writing-resume";
-    const bool unlock = resume || imageMode == L"pressure-short-writing-unlock";
+    const bool counters = imageMode == L"pressure-short-writing-counters";
+    const bool unlock = counters || resume || imageMode == L"pressure-short-writing-unlock";
     const bool wakes = unlock || imageMode == L"pressure-short-writing-wakes";
     const bool workerDelivery = workers || wakes || imageMode == L"pressure-short-writing-notify";
     const bool writing = workerDelivery || runtime || shortWindow || writingShallow || imageMode == L"pressure-short-writing";
@@ -4064,7 +4092,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool early = sampledEarly || shallow || multiple || arrival || imageMode == L"pressure-early";
     const bool midpoint = imageMode == L"pressure-midpoint";
     const bool states = resume || sampledEarly || imageMode == L"pressure-state";
-    const bool cycles = states || imageMode == L"pressure-cycles";
+    const bool sampleDispatch = states || counters;
+    const bool cycles = sampleDispatch || imageMode == L"pressure-cycles";
     const bool pressure = early || cycles || midpoint || imageMode == L"pressure";
     const bool handoff = pressure || imageMode == L"handoff";
     const bool idleLoad = handoff || imageMode == L"timer" || imageMode == L"signal";
@@ -4174,11 +4203,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             const bool idle = mixed && idleLoad;
             // Declare the profile first so the sampler joins before it is
             // disabled, including when a fixture assertion throws.
-            KmonOwnedDispatch dispatch(mixed && pressure, states);
+            KmonOwnedDispatch dispatch(mixed && pressure, sampleDispatch);
             LastRecordDispatch dispatchProbe(dispatch);
             auto writerTrace = mixed && runtime ? std::make_unique<KmonWriterRuntime>() : nullptr;
             std::optional<ConsumerCycleProbe> cycleProbe;
-            if (mixed && cycles) { cycleProbe.emplace().Start(states ? &dispatch : nullptr); }
+            if (mixed && cycles) { cycleProbe.emplace().Start(sampleDispatch ? &dispatch : nullptr, states); }
             if (mixed && pressure)
             {
                 if (early) { run.DiagnosticFillDepth = KmonDiagnosticCapacity / 4; }
@@ -4966,11 +4995,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     {
                         studyJson += L",\"last_record_dispatch\":" + dispatchProbe.Json();
                         if (cycleProbe) { studyJson += L",\"consumer_cycle_profile\":" + cycleProbe->Json(); }
-                        if (states)
-                        {
-                            studyJson += L",\"consumer_state_profile\":" + cycleProbe->StateJson() +
-                                L",\"consumer_dispatch_profile\":" + cycleProbe->DispatchJson();
-                        }
+                        if (states) { studyJson += L",\"consumer_state_profile\":" + cycleProbe->StateJson(); }
+                        if (counters) { studyJson += L",\"consumer_counter_waits\":" + cycleProbe->WaitsJson(); }
+                        if (sampleDispatch) { studyJson += L",\"consumer_dispatch_profile\":" + cycleProbe->DispatchJson(); }
                         require(afterDrain.Pops == run.DiagnosticAdmissions.size(), "one-admission-per-removal");
                         std::wstring inserted, depths;
                         uint64_t previous = 0;
@@ -5041,6 +5068,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
+        counters ? L"\"schema\":\"kn.pressure_wakes_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :
         unlock ? L"\"schema\":\"kn.pressure_wakes_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
         wakes ? L"\"schema\":\"kn.pressure_wakes_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         idleLoad ? L"\"schema\":\"kn.idle_load_test.v11\",\"mode\":" + mcpjson::Quote(imageMode) :

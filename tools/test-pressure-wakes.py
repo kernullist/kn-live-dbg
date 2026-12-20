@@ -13,7 +13,7 @@ import unittest
 TOOL = Path(__file__).resolve().with_name("analyze-pressure-wakes.py")
 M = runpy.run_path(str(TOOL))
 C = M["C"]
-SAVED = UNLOCK = RESUME = None
+SAVED = UNLOCK = RESUME = COUNTERS = None
 
 
 def call(seen=True, notified=15, wake=20):
@@ -174,6 +174,91 @@ class ReleaseChecks(unittest.TestCase):
             self.assertEqual(empty["cycles"]["observation"], "unmeasured")
             self.assertEqual(empty["dispatch"]["interior_samples"], 0)
             self.assertEqual(empty["dispatch"]["observation"], "unmeasured")
+
+
+class CounterChecks(unittest.TestCase):
+    def test_gap_excludes_queries_failures_and_edges(self):
+        rows = [(10, 11, 0), (12, 13, 1), (18, 19, 1), (21, 22, None), (26, 28, 3), (30, 31, 4), (32, 35, 4)]
+        index = (rows, [x[0] for x in rows])
+        data = M["counter_interval"](index, 10, 35, True)
+        self.assertEqual((data["interior_samples"], data["unchanged_pairs"], data["failed_pairs"]), (5, 1, 2))
+        self.assertEqual(data["paired_span_us"], 7)
+        self.assertEqual(data["unchanged_span_us"], 5)
+        self.assertEqual(data["longest_unpaired_us"], 10)
+        self.assertEqual(data["cycle_increases"],
+                         [dict(first_sample=5, start_offset_us=16, end_offset_us=21, added_cycles=1)])
+        self.assertNotIn("paired_span_us", M["counter_interval"](index, 10, 35, False))
+
+    def test_silence_is_unmeasured(self):
+        for index in (([], []), ([(16, 17, 10)], [16]), ([(15, 16, None), (18, 19, 2)], [15, 18])):
+            for high in (10, 20):
+                data = M["counter_interval"](index, 10, high, True)
+                self.assertEqual(data["observation"], "unmeasured")
+                self.assertEqual((data["paired_span_us"], data["longest_unpaired_us"]), (0, high - 10))
+
+    def test_timeout_basis_and_relock_do_not_extend_a_wait(self):
+        for reason in ("notice", "due"):
+            item = dict(call(False, None), deadline_us="15", reason=reason)
+            self.assertIsNone(M["progress_window"](item, sample(), False))
+            self.assertEqual(M["progress_window"](item, sample(), False, True), (reason + "_deadline", 15, 20))
+            item.update(deadline_us="11")
+            self.assertEqual(M["progress_window"](item, sample(), False, True), (reason + "_deadline", 12, 20))
+            item.update(wake="writer")
+            self.assertIsNone(M["progress_window"](item, sample(), False, True))
+
+    def test_wait_after_dispatch_until_next_cycle_or_stop(self):
+        rows = [(1, 2, 1), (5008, 5009, 1)]
+        switches = [(3, 4, 2, 0), (5010, 5011, 2, 0)]
+        waits = [dict(start_us="5", return_us="5005", stopped=False),
+                 dict(start_us="5011", return_us="5500", stopped=True)]
+
+        def check(values):
+            return M["counter_timing"](dict(consumer_counter_waits=values), rows, switches, 5500, 5510)
+        self.assertEqual(check(waits), waits)
+        for i, fault in ((0, dict(start_us="3")), (0, dict(return_us="5004")), (0, dict(return_us="5010")),
+                         (0, dict(stopped=True)), (1, dict(stopped=1)), (1, dict(return_us="5499")),
+                         (1, dict(return_us="5511")), (1, dict(extra=False))):
+            changed = deepcopy(waits)
+            changed[i].update(fault)
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                check(changed)
+        for bad in ([], [waits[0], None], waits + [None]):
+            with self.assertRaises(ValueError):
+                check(bad)
+
+    def test_elapsed_sampler_phases_clip_at_each_boundary(self):
+        cycles = [(1, 2, 1), (7010, 7011, 2)]
+        states = [(3, 6, 1), (7013, 7014, 5)]
+        tails = [(6, 7, 1), (7014, 7015, 1)]
+        waits = [dict(start_us="10", return_us="7000", stopped=False),
+                 dict(start_us="7016", return_us="8000", stopped=True)]
+        schedule = M["sampler_schedule"](0, 8010, cycles, states, tails, waits)
+        elapsed = M["sampler_elapsed"]
+        self.assertEqual(elapsed(schedule, 3, 3), {})
+        self.assertEqual(elapsed(schedule, 1, 7), dict(counter_batch=3, state_query=3))
+        self.assertEqual(elapsed(schedule, 5000, 7011),
+                         dict(sampler_period=10, past_sampler_period=1990, to_next_attempt=10, counter_batch=1))
+        self.assertEqual(elapsed(schedule, 7016, 8001), dict(stop_wait=984, observer_close=1))
+        with self.assertRaises(ValueError):
+            elapsed(schedule, 0, 8011)
+
+    def test_empty_and_capped_sampler_report_missing_time(self):
+        empty = M["sampler_schedule"](0, 20, [], None, [], [])
+        self.assertEqual(M["sampler_elapsed"](empty, 1, 19), dict(no_counter_samples=18))
+        last = [(8, 10, 12)]
+        tail = M["sampler_schedule"](0, 40, last, None, last, [None])
+        self.assertEqual(M["sampler_elapsed"](tail, 0, 30), dict(before_first_sample=8, counter_batch=2,
+                                                                 after_capacity=20))
+
+    def test_capacity_has_no_stop_wait(self):
+        rows = [(6000 * i, 6000 * i + 1, i) for i in range(8192)]
+        waits = [dict(start_us=str(end), return_us=str(end + 5000), stopped=False) for _, end, _ in rows[:-1]]
+        trial = dict(consumer_counter_waits=waits + [None])
+        end = rows[-1][1]
+        M["counter_timing"](trial, rows, [], end, end)
+        trial["consumer_counter_waits"][-1] = dict(start_us=str(end), return_us=str(end), stopped=True)
+        with self.assertRaises(ValueError):
+            M["counter_timing"](trial, rows, [], end, end)
 
 
 class NativeChecks(unittest.TestCase):
@@ -350,11 +435,108 @@ class NativeReleaseChecks(unittest.TestCase):
                 self.assertFalse(progress["interior_state_samples"])
 
 
+class NativeCounterChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if COUNTERS is None:
+            raise unittest.SkipTest("supply --counters for the native counter recording")
+        raw = C["read_bytes"](Path(COUNTERS[0]), C["MAX_BYTES"])
+        if C["sha"](raw) != C["pin"](COUNTERS[1]):
+            raise ValueError("wrong counters digest")
+        cls.data = json.loads(raw.decode("utf-8-sig"))
+        if cls.data["mode"] != M["COUNTERS"]:
+            raise ValueError("expected a counter recording")
+
+    def test_counter_coverage_cli(self):
+        args = [sys.executable, "-I", "-B", str(TOOL), "--counter-coverage", "--input", *COUNTERS]
+        if RESUME:
+            args.extend(["--input", *RESUME])
+        result = json.loads(subprocess.run(args, capture_output=True, timeout=180, check=True).stdout)
+        self.assertEqual(result["schema"], "kn.pressure_wakes.v3")
+        for i, row in enumerate(result["wake_recordings"]):
+            self.assertIs(row["counter_coverage"], True)
+            probe = row["consumer_probe"]
+            self.assertEqual("state_counts" in probe, i == 1)
+            self.assertEqual(probe["counter_attempt_us"]["samples"], probe["cycle_attempts"])
+            self.assertEqual(probe["sampler_overrun_us"]["samples"], max(0, probe["cycle_attempts"] - 1))
+            for gate in row["gate_observations"]:
+                if "resume_window" not in gate:
+                    continue
+                window = gate["resume_window"]
+                for interval in [window, *window["writer_excess_intervals"]]:
+                    progress = interval["consumer_progress"]
+                    self.assertEqual("state_counts" in progress, i == 1)
+                    self.assertEqual(sum(progress["sampler_elapsed_us"].values()), progress["cycles"]["duration_us"])
+                    for name in ("cycles", "dispatch"):
+                        counter = progress[name]
+                        self.assertLessEqual(counter["unchanged_span_us"], counter["paired_span_us"])
+                        self.assertLessEqual(counter["longest_unpaired_us"] + counter["paired_span_us"],
+                                             counter["duration_us"])
+
+    def test_reject_unsampled_coverage(self):
+        if not UNLOCK:
+            self.skipTest("supply --unlock for unsampled guard")
+        args = [sys.executable, "-I", "-B", str(TOOL), "--counter-coverage", "--input", *UNLOCK]
+        result = subprocess.run(args, capture_output=True, timeout=180)
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+
+    def test_no_counter_handle(self):
+        data = deepcopy(self.data)
+        trial = data["runs"][1]
+        trial["consumer_cycle_profile"].update(open_win32="5", close_win32=None, samples=[], capacity_reached=False)
+        trial["consumer_dispatch_profile"]["dispatch_readings"] = []
+        trial["consumer_counter_waits"] = []
+        row = M["analyze"](C["encoded"](data), set())
+        self.assertTrue(row["counter_coverage"])
+        self.assertEqual(row["consumer_probe"]["open_win32"], 5)
+        self.assertEqual(row["consumer_probe"]["counter_attempt_us"]["samples"], 0)
+        self.assertNotIn("state_counts", row["consumer_probe"])
+
+    def test_disabled_dispatch_preserves_cycle_observation(self):
+        data = deepcopy(self.data)
+        trial = data["runs"][1]
+        trial["last_record_dispatch"].update(enable_win32="5", disable_win32=None, samples=[])
+        trial["consumer_dispatch_profile"]["dispatch_readings"] = []
+        row = M["analyze"](C["encoded"](data), set())
+        probe = row["consumer_probe"]
+        self.assertEqual((probe["enable_win32"], probe["dispatch_attempts"]), (5, 0))
+        self.assertEqual(probe["cycle_attempts"], len(trial["consumer_cycle_profile"]["samples"]))
+        for gate in row["gate_observations"]:
+            if "resume_window" in gate:
+                info = gate["resume_window"]["consumer_progress"]["dispatch"]
+                self.assertEqual((info["observation"], info["paired_span_us"]), ("unmeasured", 0))
+
+    def test_reject_mixed_or_misplaced_sampler_data(self):
+        for bad in ("state", "missing", "misplaced", "wait_count", "downgrade", "mode", "period", "switch"):
+            data = deepcopy(self.data)
+            trial = data["runs"][1]
+            if bad == "state":
+                trial["consumer_state_profile"] = {}
+            elif bad == "missing":
+                del trial["consumer_counter_waits"]
+            elif bad == "misplaced":
+                data["runs"][0]["consumer_counter_waits"] = trial.pop("consumer_counter_waits")
+            elif bad == "wait_count":
+                trial["consumer_counter_waits"].append(None)
+            elif bad == "downgrade":
+                data["schema"] = "kn.pressure_wakes_test.v2"
+            elif bad == "mode":
+                data.update(schema="kn.pressure_wakes_test.v2", mode=M["RESUME"])
+            elif bad == "period":
+                trial["consumer_cycle_profile"]["interval_ms"] = "1"
+            else:
+                trial["consumer_dispatch_profile"]["dispatch_readings"].append({})
+            with self.subTest(bad=bad), self.assertRaises((ValueError, AssertionError)):
+                M["analyze"](C["encoded"](data), set())
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--input", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--unlock", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--resume", nargs=2, metavar=("RECORDING", "SHA256"))
+    parser.add_argument("--counters", nargs=2, metavar=("RECORDING", "SHA256"))
     args = parser.parse_args()
+    COUNTERS = args.counters
     SAVED, UNLOCK, RESUME = args.input, args.unlock, args.resume
     unittest.main(argv=[sys.argv[0]], verbosity=2)

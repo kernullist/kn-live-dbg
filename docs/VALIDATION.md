@@ -14653,6 +14653,95 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Consumer counter coverage on 2026-12-20
+
+**Without the state query, the observer obtained usable counter
+pairs inside three of four writer overruns that overlapped a late
+wake.** No pair showed an increase. In the comparison mode with
+state queries, none of the three such overlaps contained a pair.
+There is no measurement of the first dispatch in either mode.
+
+On one Windows host, a single x64 Release executable ran the
+[owned comparison](BENCHMARK_CORPUS.md#compare-consumer-counter-coverage)
+without a driver. Four blocks each ran resume, counters, counters,
+resume. Each recording completed all four trials. Only the mixed
+trial enabled the observer. These 16 development recordings are
+separate from the [registered comparison](#registered-pressure-comparison-on-2026-12-20).
+
+### Cost and gaps between samples
+
+Resume includes a system state query. Counters skips it. Durations
+in the following tables are in µs. Attempt time includes the interval
+from the cycle query start through the final query return. The sum
+is elapsed time across eight runs, including any descheduling.
+
+| Mode | Attempts | Total attempt time | Longest attempt | Largest gap between starts | Longest wait past 5 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Resume | 251 | 3,034,651 | 365,401 | 738,797 | 718,116 |
+| Counters | 485 | 5,332 | 1,093 | 450,444 | 445,441 |
+
+The 251 state queries accounted for 3,028,488 µs. Both modes
+opened the consumer and enabled dispatch profiling in every mixed
+trial. Neither reached capacity or lost a cycle reading. One
+dispatch read in run 7 returned status 170 and no count. The
+analysis excludes both pairs touching a failed reading.
+
+The 188 active waits include observed posts and timeouts for
+notice, due and stop-only waits. Six post-release windows in
+counters had zero duration. The table counts only adjacent
+successful readings wholly inside each [window](ARCHITECTURE.md#counter-coverage-during-a-late-wake).
+The span excludes the readings' own durations.
+
+| Mode | Windows | Total duration | Windows with cycle pairs | Cycle span | Windows with switch pairs | Switch span |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Resume | 84 | 7,191,343 | 3 | 309,760 | 2 | 158,507 |
+| Counters | 104 | 4,520,026 | 10 | 485,198 | 10 | 485,167 |
+
+### Intersections past the cumulative writer limit
+
+Each row clips one window to the writer wait after 250 ms
+cumulative wait and before the first removal. The final column
+measures time in a sampler wait after the requested 5 ms, excluding
+the terminal stop wait. It can overlap both counter spans.
+
+| Run | Window | Duration | Cycle span | Switch span | Sampler past 5 ms |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 4 | Stop-only deadline | 27,394 | 0 | 0 | 19,760 |
+| 5 | After release | 495 | 0 | 0 | 495 |
+| 7 | Stop-only deadline | 31,375 | 25,704 | 25,706 | 19,582 |
+| 7 | After release | 3,277 | 0 | 0 | 0 |
+| 8 | Stop-only deadline | 438,425 | 0 | 0 | 434,671 |
+| 14 | After release | 202,308 | 112,516 | 112,526 | 162,280 |
+| 14 | After release | 51,813 | 47,007 | 47,015 | 36,242 |
+
+In counters, 218,104 of 288,773 µs fell after the sampler's
+requested period. This limits what an independently scheduled
+observer can resolve. A late sampler does not explain why the
+consumer woke late. The data also cannot establish what happened
+outside a pair.
+
+### Pressure limits and shutdown
+
+Three runs per mode exceeded at least one reference limit.
+Resume exceeded cumulative writer wait three times, a single
+writer wait twice and shutdown pops once. Counters exceeded
+those limits twice, once and once respectively. Neither mode
+exceeded poll gap, page to read or read to close.
+
+Both shutdown overruns followed an extra turn and ended with a
+stop-only wait. In run 4, entry 257 of the 377 retained entries
+arrived 25,905 µs before the last turn ended. In run 10, entry
+257 of 350 arrived 100,648 µs after that turn and 20,352 µs before
+the wait deadline. Waiting past the deadline alone cannot account
+for these two final queues.
+
+An independent calculation checked the sampler phases, counter
+pairs and writer intersections against the 16 original recordings.
+Without the coverage option, the reports for 96 earlier development
+recordings matched the previous output byte for byte. The registered decision remains
+23 of 64 runs over at least one limit. Neither a policy improvement
+nor performance on other hosts has been established.
+
 ## Consumer observations during late wakes on 2026-12-20
 
 **Most of the delay after notification occurred after the publisher
