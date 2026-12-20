@@ -125,6 +125,12 @@ families. Missing answers and unknown labels stay in the full denominator.
 Discovering omitted relationships and measuring accuracy on independently
 approved samples remain open.
 
+P15 and P16 also support [timed evidence review](BENCHMARK_CORPUS.md#time-a-private-claim-review).
+A separate signer records verdicts and proposed next steps with or
+without a model's recorded choices. Windows controls cover interruption,
+missing evidence and replay. An independent reviewer study is still
+needed to measure time savings, decision quality and follow-up value.
+
 For Gate 4, P16 can replay a registered Windows event corpus and check every
 allocated event in its EVTX files for overlap between development and heldout
 partitions. The report retains missing selections, conflicting group assignments

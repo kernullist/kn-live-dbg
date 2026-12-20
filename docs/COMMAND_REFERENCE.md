@@ -9474,6 +9474,14 @@ before signing. After sealing the cohort, use `adjudicate` to compare
 answers by question, family and distinct source. These commands work
 on saved data without starting a model or a live collector.
 
+To [time a private claim review](BENCHMARK_CORPUS.md#time-a-private-claim-review),
+use `tools/review-claim-evidence.py capture` with the same comparison
+inputs, a separate signing key and a fresh session value. Choose
+`--view unaided`, `arm-1` or `arm-2`. Use `--review-mode console` for a
+console session and `scripted` for piped controls. The `replay` action
+requires a retained checkpoint and its independently recorded digest.
+Keep both output streams private.
+
 ## Session and memory
 
 Current main starts with the native mutation gate off. Use `write on` explicitly

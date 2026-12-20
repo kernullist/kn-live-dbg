@@ -1,0 +1,156 @@
+"""Time a private evidence review or replay a signed review checkpoint on Windows."""
+import os
+from pathlib import Path
+import stat
+import sys
+import time
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import claim_cohort as cohort
+import claim_execution as proof
+import claim_references as references
+import claim_review_work as work
+import reviewed_claim_model as model
+from owned_module_benchmark import check, encoded, sha
+from saved_etl_comparison import digest, local_path
+from wait_lab_store import open_store
+
+
+OPTIONS = {
+    "controller-sha256": "approved public key digest of the execution controller",
+    "plan-sha256": "approved digest of the original cohort plan",
+    "challenge": "challenge from the frozen mixed references",
+    "registration-sha256": "approved signed registration digest",
+    "package": "sealed trial snapshot",
+    "package-sha256": "approved snapshot digest",
+    "archive": "references.knclaims from compare-claim-references.py prepare",
+    "archive-sha256": "approved reference archive digest",
+    "reviewer-sha256": "independent digest of the reviewer's raw Ed25519 public key",
+    "review-session": "fresh verifier nonce, 32 random bytes in lowercase hexadecimal",
+    "signing-key": "private Ed25519 review key in PEM format",
+    "out": "new directory for private cumulative checkpoints",
+    "receipt": "one cumulative checkpoint file from capture",
+    "receipt-sha256": "independently retained digest of that checkpoint",
+}
+
+
+def arguments():
+    parser = model.Parser(description=__doc__, allow_abbrev=False)
+    actions = parser.add_subparsers(dest="action", required=True)
+    common = ("controller-sha256", "plan-sha256", "challenge", "registration-sha256", "package",
+              "package-sha256", "archive", "archive-sha256", "reviewer-sha256", "review-session")
+    for action, flags in (("capture", ("signing-key", "out")), ("replay", ("receipt", "receipt-sha256"))):
+        sub = actions.add_parser(action, allow_abbrev=False)
+        proof.add_split_options(sub)
+        for flag in (*common, *flags):
+            sub.add_argument("--" + flag, required=True, action="append", help=OPTIONS[flag])
+        sub.add_argument("--view", choices=("unaided", "arm-1", "arm-2"), required=True, action="append",
+                         help="show evidence alone or include the specified arm's recorded choices")
+        sub.add_argument("--review-mode", choices=("console", "scripted"), required=True, action="append",
+                         help="declare the original input channel, scripted is for piped test inputs")
+    args = parser.parse_args()
+    for name, values in vars(args).items():
+        if name in ("action", "development_plan") or values is None:
+            continue
+        check(len(values) == 1, "duplicate argument")
+        value = values[0]
+        if name.endswith("_sha256") or name in ("challenge", "review_session"):
+            digest(value)
+        setattr(args, name, value)
+    check(args.controller_sha256 != args.reviewer_sha256, "review requires a separate key")
+    check(args.review_session != "0"*64, "missing review nonce")
+    return args
+
+
+def console(stream):
+    import ctypes
+    import msvcrt
+
+    mode = ctypes.c_ulong()
+    handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+    return ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode))
+
+
+def show(data):
+    check(sys.stderr.buffer.write(data) == len(data), "short display write")
+    sys.stderr.buffer.flush()
+
+
+def capture(inputs, study, args):
+    from file_read_scope import signing_key
+
+    check(sys.stdin is not None, "missing review input")
+    if args.review_mode == "console":
+        check(console(sys.stdin) and console(sys.stderr), "expected console")
+    else:
+        check(stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode), "expected scripted pipe")
+    stream, _ = inputs.open(local_path(args.signing_key), 8192)
+    key = signing_key(stream)
+    check(sha(key.public_key().public_bytes_raw()) == args.reviewer_sha256, "wrong reviewer")
+    root = local_path(args.out)
+    policy, _ = open_store(inputs.files, inputs.stack, root, True, share_directory_writes=True)
+    inputs.held.add(root)
+    events = []
+
+    def publish():
+        data = encoded(proof.signed(key, work.RECEIPT, dict(binding=study.binding, events=events)))
+        report = study.replay(data)
+        name = f"review-{len(events):02d}.knclaims"
+        cohort.publish_file(inputs, root / name, policy, data)
+        marker = dict(schema=work.FAMILY + "_checkpoint.v1", file=name, review_receipt_sha256=sha(data))
+        show((b"\n" if events else b"") + encoded(marker))
+        return report
+
+    report = publish()
+    origin = time.perf_counter_ns()
+    for i, text in study.displays.items():
+        begin = time.perf_counter_ns() - origin
+        show(text)
+        try:
+            line = sys.stdin.buffer.readline(9)
+            state, choice, follow = work.response(line)
+        except KeyboardInterrupt:
+            state, choice, follow = "interrupted", None, None
+        end = time.perf_counter_ns() - origin
+        events.append(dict(case=i, state=state, review_choice=choice, review_followup=follow,
+                           review_started_ns=str(begin), review_finished_ns=str(end)))
+        report = publish()
+        if state in work.STOP:
+            break
+    return report
+
+
+def execute(stack):
+    args = arguments()
+    inputs = model.Inputs(stack)
+
+    def read(path, pin, limit):
+        raw = cohort.read_file(inputs, local_path(path), limit)
+        check(sha(raw) == pin, "different review input")
+        return raw
+
+    proof.read_split(inputs, args)
+    archive = read(args.archive, args.archive_sha256, references.ARCHIVE_LIMIT)
+    # Both actions adjudicate against a signed snapshot. Standalone
+    # reference replay uses a separate nonce and has no execution.
+    scope = SimpleNamespace(action="adjudicate", plan_sha256=args.plan_sha256,
+                            controller_sha256=args.controller_sha256)
+    report, _, originals = references.review(archive, scope)
+    check(report["challenge"] == args.challenge, "different frozen references")
+    package = read(args.package, args.package_sha256, proof.PACKAGE_LIMIT)
+    try:
+        registration, execution, _ = proof.replay_with_originals(package, args, allow_repeat=True)
+        references.adjudicate(report, originals, registration, execution)
+        study = work.Study(report, registration, args)
+        if args.action == "capture":
+            result = capture(inputs, study, args)
+        else:
+            result = study.replay(read(args.receipt, args.receipt_sha256, work.LIMIT))
+    except ImportError:
+        raise ValueError("signature support unavailable") from None
+    return result, int(not result["complete"])
+
+
+if __name__ == "__main__":
+    raise SystemExit(model.main(work.FAMILY, execute))

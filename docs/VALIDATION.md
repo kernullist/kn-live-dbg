@@ -1488,6 +1488,48 @@ retained hashes. It covers only the disposable objects in that
 operation. It does not attest to the parent or model worker and
 cannot prove a timeout from the absence of a decrement.
 
+## Timed claim reviews on 2026-12-21
+
+We exercised [private review capture and replay](BENCHMARK_CORPUS.md#time-a-private-claim-review)
+on one Windows x64 host. We reused the signed [two-order comparison](#whole-claim-groups-on-2026-12-21)
+with six questions about three owned originals. A separate test key
+signed each checkpoint. All inputs to the review interface were
+automated, including the console checks.
+
+| Scripted view | Timed prompts | Verdicts | Skips | Stops | Pending | Signed checkpoints |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Evidence alone | 6 | 6 | 0 | 0 | 0 | 7 |
+| First arm | 5 | 3 | 1 | 1 | 1 | 6 |
+| Second arm | 6 | 6 | 0 | 0 | 0 | 7 |
+
+We independently checked 24 signed worker returns and compared the
+selected observations, evidence IDs and visible choices with all
+17 presentations. We verified 20 cumulative signatures and the
+event prefixes. The initial checkpoint for each session had zero
+answers. Each final checkpoint reproduced the original report byte
+for byte. The model choices were fixed before the review inputs.
+
+A controlled clock produced intervals of 10, 30, 45 and 4 ns,
+including a skip and a stop. The reported sum was 89 ns. The
+two-event checkpoint retained 40 ns. Terminating a test process at
+the second presentation left one timed decision and five pending
+questions. A separate run with unknown labels kept three questions
+in the full denominator, presented one and reported a null rate over
+known labels.
+
+The reader rejected a changed session, view, key or input digest,
+a modified signature and newly signed invalid records with overlapping
+intervals, unexpected choices, changed presentation commitments or
+events after a stop. Console capture rejected piped input. We exercised
+the documented console commands in Windows PowerShell 5.1 and
+PowerShell 7.6 and replayed the results.
+
+These controls test capture and accounting. They provide no estimate
+of expert review time, review quality, model benefit or the value of
+a proposed follow-up. The trusted signer can attest to a review record.
+An external study must establish participant identity, task assignment
+and independence.
+
 ## Whole claim groups on 2026-12-21
 
 On one Windows x64 host we ran a new [grouped evaluation](BENCHMARK_CORPUS.md#score-whole-claim-groups)

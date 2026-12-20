@@ -2594,6 +2594,28 @@ comparison. The verifier must retain the approved challenge and
 registration digest independently. The records establish neither the
 chronology of issuance nor the integrity of the acquisition host.
 
+### Signed evidence review
+
+The [review reader](BENCHMARK_CORPUS.md#time-a-private-claim-review)
+first repeats mixed adjudication. It constructs the presentation from
+the matched registration bytes through the same observation policy as
+the model. Only the selected arm's recorded choices can be added.
+The signer commits to the full adjudication digest, the ordered review
+tasks including presentation hashes and citations, the verifier nonce,
+reviewer public key digest, input channel and view. The review key must
+differ from the execution controller's key.
+
+The owner-protected directory receives cumulative
+`kn.claim_review_receipt.v1` files. A file contains the binding and
+a prefix of the eligible cases with verdict, next step and relative
+monotonic intervals. Each file has its own Ed25519 signature and an
+independent digest. Replay rechecks the signed execution, recomputes
+the presentations and validates case order, disjoint time intervals,
+permitted responses and terminal events. A historical prefix cannot
+prove whether more decisions arrived later. The signer and measurement
+host remain trusted for elapsed time. Console access alone cannot
+establish reviewer identity, expertise or attention.
+
 ### Choosing an observation for an inconclusive claim
 
 The optional `plan` member of the v1 investigation report uses

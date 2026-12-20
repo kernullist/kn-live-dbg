@@ -1213,6 +1213,109 @@ after publication. Trust still depends on the acquisition host, the
 controller and independent custody of the approved values. The tool
 cannot enforce one-time issuance or attest when a challenge was created.
 
+## Time a private claim review
+
+Use `tools/review-claim-evidence.py` on Windows to measure the time
+between presenting saved evidence and recording a verdict and next
+step. Start with the [mixed comparison](#compare-both-arms-on-the-same-questions).
+No model or collector runs during review.
+
+Choose a view before exposing any answers. `unaided` shows the question,
+rules and selected observations. `arm-1` and `arm-2` also show the
+recorded choices of the selected configuration, in round order.
+Missing replies appear as unavailable. The screen omits the submitted
+label, independent reference, native verdict and model identity.
+The final report contains the references. Give it to the evaluator
+after the session. Previous access to the inputs or reports can
+compromise a blinded comparison.
+
+### Capture decisions
+
+Use the same `$python`, `$trust`, `$evidence` and `$signed` as for
+mixed adjudication. For a registered split, keep [the exact
+`$screen` arguments](#bind-a-development-split-to-signed-trials),
+including the corpus when applicable. Otherwise set `$screen = @()`.
+Use a private, unencrypted Ed25519 PEM signing key at `$reviewKey`.
+Protect the key separately from the evidence and the controller's key.
+Set `$reviewerPin` to the independently accepted SHA-256 of the
+reviewer's raw public key. The controller cannot sign as reviewer.
+
+Have the verifier provide a fresh `$reviewSession` of 32 random bytes
+encoded as 64 lowercase hex digits. Record it with the chosen view,
+input channel and public key digest. Use a new output directory
+under an existing private `$work` directory on a local fixed volume.
+
+```powershell
+$tool = 'tools/review-claim-evidence.py'
+$reviewDir = Join-Path $work 'review'
+$reviewScope = @('--reviewer-sha256', $reviewerPin, '--review-session', $reviewSession, '--view', 'unaided', '--review-mode', 'console')
+$review = & $python -I -B $tool capture @trust @evidence @signed @screen @reviewScope --signing-key $reviewKey --out $reviewDir | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $review.review_session -cne $reviewSession) { throw 'Review capture unavailable' }
+$review.states
+$review.review_receipt_sha256
+```
+
+Keep standard input and standard error on the console. Standard error
+carries the private questions and checkpoint digests. Enter a verdict,
+one space and a next step, then press Enter.
+
+| Input | Meaning |
+| --- | --- |
+| `A`, `B`, `C` | Supported, refuted, insufficient evidence |
+| `N`, `F`, `R`, `M` | No follow-up, recheck facts, seek counterevidence, obtain more observations |
+| `S` alone | Skip this question and continue |
+| `Q` alone | End this session and retain the remaining questions as pending |
+
+For example, `C M` records an abstention and a request for more
+observations. The tool only records the request. Invalid input or
+end of input stops the session. Use `--review-mode scripted` with
+piped input for automated controls. Console mode checks for console
+handles. Neither mode proves who entered the responses.
+
+### Replay a review checkpoint
+
+Capture publishes `review-00.knclaims` before the first question
+and a new signed file after every timed response, skip or stop.
+Each checkpoint includes all preceding events. Keep the file name and
+SHA-256 from the corresponding checkpoint message independently.
+After an interruption choose a retained checkpoint explicitly.
+The signer does not overwrite the original directory.
+
+Set `$receiptName` and `$receiptPin` from that separate record.
+Use the original input digests, session, mode and view. Replay needs
+the public key digest and the original records. Keep the signing key
+off the replay host.
+
+```powershell
+$receipt = Join-Path $reviewDir $receiptName
+$checked = & $python -I -B $tool replay @trust @evidence @signed @screen @reviewScope --receipt $receipt --receipt-sha256 $receiptPin | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $checked.review_receipt_sha256 -cne $receiptPin) { throw 'Review replay unavailable' }
+$checked | Format-List registered, eligible, timed, states, next_steps, review_elapsed_ns, correct_over_known, correct_over_registered
+```
+
+Each interval starts just before the prompt write and ends after
+reading the response. `review_elapsed_ns` sums these intervals in
+decimal nanoseconds. It includes display and input overhead, idle time
+during a question, skips and recorded stops. It excludes initial
+verification, checkpoint signing and publication. A question in
+progress at the last retained checkpoint has no recorded duration.
+A pending or unavailable question has a null time.
+
+Only matched originals with complete, relevant evidence are eligible.
+The full denominator includes every registered question.
+`correct_over_known` uses all independent labels that are known,
+including unanswered questions. A zero denominator has a null value.
+`correct_and_native_agreement` requires the independent and native
+decisions to agree with the reviewer's answer. Next steps are recorded
+intentions. Their usefulness needs a separate assessment.
+
+Exit 0 requires complete adjudication and a recorded verdict and
+next step for every question. An abstention is a verdict. Exit 1
+retains partial results, including skipped or unpresentable questions.
+Exit 2 indicates unavailable or invalid inputs. Direct file redirects
+of stdout or stderr return 3. Keep displays, receipts and reports
+private. [Windows controls and limitations](VALIDATION.md#timed-claim-reviews-on-2026-12-21)
+
 ## Replay an owned Windows acquisition
 
 Use Python 3.11 or later on Windows to collect the two workloads. Build the
