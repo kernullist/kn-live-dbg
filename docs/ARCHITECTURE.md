@@ -2150,6 +2150,24 @@ budget. One plan fixes those inputs and a separate reference for all
 configurations. The reference and its basis stay in the private plan.
 The model sees only the proposal command's existing projection.
 
+A reviewer can [register the development plans](BENCHMARK_CORPUS.md#exclude-development-originals-from-claim-evaluation)
+before collecting answers. The split digest covers the compact ASCII
+JSON record in writer order with a final LF, before adding the digest
+itself. The fields are `schema` (`kn.claim_cohort_split.v1`),
+`plan_sha256`, `development_plans_sha256` (sorted distinct plan digests),
+`development_originals` and `evaluation_originals` (distinct counts).
+The two sets of original digests must be disjoint. The digest binds the
+roles even when changing a question would leave the counts unchanged.
+
+For this mode, `kn.claim_cohort_package.v2` adds `split_sha256` to the
+envelope. The reader requires the external split pin and reopens all
+supplied development plans under the same input leases as the evaluation
+data. It checks declared digests and hashes all present original files
+before scoring or publishing. The `kn.claim_cohort_report.v2` result
+includes the recomputed registration in `split`. No development paths,
+source lists, reference text or plan bytes enter the package. The
+ordinary v1 reader accepts only the original envelope.
+
 On Windows the writer holds file and directory handles, checks a closed
 directory against the expected filenames and keeps the bytes of each
 present file. It writes and flushes a temporary package, renames it

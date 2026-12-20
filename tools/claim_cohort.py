@@ -72,6 +72,33 @@ def validate_plan(raw, pin):
     return plan
 
 
+def development_sources(inputs, paths):
+    """Validate every development plan but retain only pins and distinct source digests."""
+    check(1 <= len(paths) <= 64, "invalid development roster")
+    pins, sources = set(), set()
+    for path, pin in paths:
+        check(digest(pin) not in pins, "duplicate development plan")
+        plan = validate_plan(read_file(inputs, local_path(path), PLAN_LIMIT), pin)
+        pins.add(pin)
+        sources.update(case["source_sha256"] for case in plan["cases"])
+    return sorted(pins), sources
+
+
+def split_registration(plan, pin, development, records=None):
+    pins, excluded = development
+    originals = {case["source_sha256"] for case in plan["cases"]}
+    check(originals.isdisjoint(excluded), "development original in evaluation plan")
+    if records is not None:
+        # An absent original still counts above. A mislabeled file must also
+        # pass the exclusion check on its actual bytes before any scoring.
+        for name, data in records.items():
+            if name.endswith(".source") and data is not None:
+                check(sha(data) not in excluded, "development original in records")
+    body = dict(schema=FAMILY + "_split.v1", plan_sha256=pin, development_plans_sha256=pins,
+                development_originals=len(excluded), evaluation_originals=len(originals))
+    return dict(body, split_sha256=sha(encoded(body)))
+
+
 def layout(plan):
     slots = {}
     for i, case in enumerate(plan["cases"], 1):
@@ -82,22 +109,30 @@ def layout(plan):
     return slots
 
 
-def pack(plan_raw, records):
+def pack(plan_raw, records, split_pin=None):
     def b64(data):
         return None if data is None else base64.b64encode(data).decode("ascii")
 
-    return encoded(dict(schema=FAMILY + "_package.v1", plan_base64=b64(plan_raw),
-                        records_base64={name: b64(raw) for name, raw in records.items()}))
+    package = dict(schema=FAMILY + "_package.v1", plan_base64=b64(plan_raw),
+                   records_base64={name: b64(raw) for name, raw in records.items()})
+    if split_pin is not None:
+        package.update(schema=FAMILY + "_package.v2", split_sha256=digest(split_pin))
+    return encoded(package)
 
 
-def unpack(data, pin):
+def unpack(data, pin, split_pin=None):
     # The canonical envelope has only two objects and no arrays. Bound
     # structural work before decoding a potentially large base64 payload.
+    screened = split_pin is not None
     check(len(data) <= PACKAGE_LIMIT and data.count(b"{") == 2 and b"[" not in data
-          and data.count(b":") <= 3 + 64 * 5, "invalid envelope")
+          and data.count(b":") <= 3 + int(screened) + 64 * 5, "invalid envelope")
     package = decode(data)
-    fields(package, "schema plan_base64 records_base64", "package")
-    check(package["schema"] == FAMILY + "_package.v1", "wrong package")
+    fields(package, "schema plan_base64 records_base64" + (" split_sha256" if screened else ""), "package")
+    if screened:
+        check(package["schema"] == FAMILY + "_package.v2" and package["split_sha256"] == digest(split_pin),
+              "wrong split")
+    else:
+        check(package["schema"] == FAMILY + "_package.v1", "wrong package")
     raw = base64.b64decode(package["plan_base64"], validate=True)
     plan = validate_plan(raw, pin)
     expected = layout(plan)
@@ -112,7 +147,7 @@ def unpack(data, pin):
             total += len(record)
             check(len(record) <= limit and total <= DATA_LIMIT, "oversized record")
         records[name] = record
-    check(pack(raw, records) == data, "noncanonical package")
+    check(pack(raw, records, split_pin) == data, "noncanonical package")
     return plan, records
 
 
@@ -166,7 +201,7 @@ def collect(inputs, args, dest):
             remaining -= len(value)
         records[name] = value
     check(listing() == names, "roster changed during collection")
-    return pack(raw, records)
+    return pack(raw, records, args.split_sha256)
 
 
 def file_identity(info, limit):
@@ -351,9 +386,16 @@ def rescore(execution, references):
         [attempt["matches_reference"] for attempt in row["attempts"]] for row in rows]
 
 
-def evaluate(data, pin):
-    plan, records = unpack(data, pin)
-    return summarize(plan, records, pin, sha(data))
+def evaluate(data, pin, *, development=None, split_pin=None):
+    check((development is None) == (split_pin is None), "incomplete split")
+    plan, records = unpack(data, pin, split_pin)
+    if development is not None:
+        split = split_registration(plan, pin, development, records)
+        check(split["split_sha256"] == split_pin, "split mismatch")
+    report, status = summarize(plan, records, pin, sha(data))
+    if development is not None:
+        report.update(schema=FAMILY + "_report.v2", split=split)
+    return report, status
 
 
 def summarize(plan, records, pin, package_pin):

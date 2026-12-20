@@ -1562,6 +1562,41 @@ internal computation, external labels or the integrity of the host.
 These tests cover local user-mode calls and controlled interruptions.
 They do not cover a malicious controller, power loss or deployment.
 
+## Claim source exclusion on 2026-12-20
+
+On Windows x64 with Python 3.12.10, the [recorded-choice evaluator](BENCHMARK_CORPUS.md#exclude-development-originals-from-claim-evaluation)
+ran the 13 controlled cases in `tools/test-claim-cohort.py`, including
+four split tests. All passed. The tests used local wait objects,
+directory changes, wait chains and a controlled worker. This run did
+not invoke the optional model or load a driver.
+
+Two development plans shared a source. Reversing their order gave
+the same digest. The evaluation had three questions about two other
+originals. One reference was unknown. Always A verified one of two
+known answers and always C abstained on all three. In a separate case
+one answer verified, one question exhausted its view budget and one
+approval failed. The verified and correct yield was 1/3. The two
+versions returned the same scores and status counts.
+
+Reusing a development digest stopped registration and publication
+even when the evaluation file was missing or the question, budget,
+selection or family changed. A development file submitted under another
+digest failed both sealing and replay. A missing, unrelated original
+stayed in the denominator. The evaluator accepted 64 development plans
+and refused a 65th. Changing a plan after registration invalidated the
+saved split pin.
+
+A separate reader check constructed both maximum slot lists directly
+for 64 questions, two arms and 320 absent records. The v1 output matched
+the preceding evaluator byte for byte. The v2 report matched a separately
+computed registration and the same per-question results. Seven changes
+to the envelope failed even with fresh package hashes. Closing the output
+pipe during sealing left a readable package. Retrying could not replace it.
+
+These checks cover the recorded-choice path on owned inputs. They do
+not measure model accuracy on independent cases or authenticate which
+plans were available before registration.
+
 ## Recorded model choice evaluation
 
 On 2026-12-12 KST the development

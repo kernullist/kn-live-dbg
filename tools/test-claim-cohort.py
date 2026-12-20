@@ -303,6 +303,141 @@ class ClaimCohort(unittest.TestCase):
     def invalid(self, command):
         self.assertEqual(json.loads(launch(command, (2,))), dict(schema="kn.claim_cohort_error.v1", outcome="unavailable"))
 
+    def development(self, name, *cases):
+        path = self.root / name
+        path.write_bytes(encoded(dict(self.plan, cases=cases)))
+        return ["--development-plan", path, pin(path)]
+
+    def register_args(self):
+        return [*CLI, "register-split", "--plan", self.path, "--plan-sha256", self.plan_pin]
+
+    def expected_split(self, pins, development, evaluation):
+        body = dict(schema="kn.claim_cohort_split.v1", plan_sha256=self.plan_pin,
+                    development_plans_sha256=sorted(pins), development_originals=development,
+                    evaluation_originals=evaluation)
+        return dict(body, split_sha256=sha(encoded(body)))
+
+    def test_split_replay(self):
+        self.register(["A", "C"], [1, 5, 4])
+        for j in (1, 2):
+            for i in range(1, 4):
+                self.record(i, j)
+        case = self.plan["cases"][0]
+        first = dict(case, source_sha256=sha(self.raw["port"]))
+        a = self.development("개발 1", first)
+        b = self.development("개발 2", dict(first, reference=U), dict(case, source_sha256=sha(self.raw["partial"])))
+        expected = self.expected_split([a[-1], b[-1]], 2, 2)
+        split = ["--split-sha256", expected["split_sha256"]]
+        for options in ([*a, *b], [*b, *a]):
+            self.assertEqual(launch([*self.register_args(), *options]), encoded(expected))
+        for options in (a, split, [*a, *split], [*b, *split], [*a, *b, *split, *split]):
+            self.invalid([*self.seal_args(), *options])
+            self.assertFalse(self.package.exists())
+        raw = launch([*self.seal_args(), *a, *b, *split])
+        report = json.loads(raw)
+        self.assertEqual(report["schema"], "kn.claim_cohort_report.v2")
+        self.assertEqual(report["split"], expected)
+        self.assertEqual(report["package_sha256"], pin(self.package))
+        self.fraction(report, "original_retention", 2, 2)
+        self.assertEqual(report["scores"][1]["statuses"], dict(abstained=3))
+        self.assertEqual(report["scores"][1]["unknown"], 1)
+        self.fraction(report["scores"][0], "verified_correct_yield", 1, 2)
+        self.fraction(report["scores"][1], "known_correct_yield", 0, 2)
+        bundle = json.loads(self.package.read_bytes())
+        self.assertEqual(bundle["schema"], "kn.claim_cohort_package.v2")
+        self.assertEqual(bundle["split_sha256"], split[-1])
+        for data in (encoded(expected), raw, self.package.read_bytes()):
+            self.assertTrue(PUBLIC("renamed.txt", data))
+            self.assertNotIn(str(self.root).encode(), data)
+        self.invalid([*self.seal_args(), *a, *b, *split])
+        self.assertEqual(pin(self.package), report["package_sha256"])
+        shutil.rmtree(self.batch)
+        self.assertEqual(launch([*self.replay_args(), *b, *a, *split]), raw)
+        self.invalid(self.replay_args())
+        self.invalid([*self.replay_args(), *a, *split])
+        short = self.expected_split([a[-1]], 1, 2)
+        self.invalid([*self.replay_args(), *a, "--split-sha256", short["split_sha256"]])
+        b[1].write_bytes(a[1].read_bytes())
+        self.invalid([*self.replay_args(), *a, *b, *split])
+
+    def test_split_overlap(self):
+        self.register(["A"], [1])
+        case, = self.plan["cases"]
+        (self.records / (case["source_sha256"] + ".source")).unlink()
+        safe = dict(case, source_sha256=sha(self.raw["event"]))
+        for other in (dict(case, claim="final_io_aborted"), dict(case, max_lines=0),
+                      dict(case, generation=2, reference=U), dict(QUESTIONS[2][1], source_sha256=case["source_sha256"])):
+            dev = self.development("prior", safe, other)
+            self.invalid([*self.register_args(), *dev])
+            # Even a correctly computed pin cannot authorize overlapping originals.
+            split = self.expected_split([dev[-1]], 2, 1)
+            self.invalid([*self.seal_args(), *dev, "--split-sha256", split["split_sha256"]])
+            self.assertFalse(self.package.exists())
+        dev = self.development("prior", safe)
+        options = [*dev, "--split-sha256", self.expected_split([dev[-1]], 1, 1)["split_sha256"]]
+        path = self.records / (case["source_sha256"] + ".source")
+        path.write_bytes(self.raw["event"])
+        self.invalid([*self.seal_args(), *options])
+        self.assertFalse(self.package.exists())
+        path.unlink()
+        raw = launch([*self.seal_args(), *options], (1,))
+        self.assertEqual(launch([*self.replay_args(), *options], (1,)), raw)
+        report = json.loads(raw)
+        self.assertEqual(report["scores"][0]["statuses"], dict(source_missing=1))
+        self.fraction(report["scores"][0], "known_correct_yield", 0, 1)
+        bundle = json.loads(self.package.read_bytes())
+        bundle["records_base64"][path.name] = base64.b64encode(self.raw["event"]).decode()
+        self.package.write_bytes(encoded(bundle))
+        self.invalid([*self.replay_args(), *options])
+
+    def test_split_locks_plan_roles(self):
+        self.register(["A"], [0, 2, 1])
+        case = self.plan["cases"][0]
+        self.plan["cases"][1]["max_views"] = 0
+        self.freeze()
+        self.record(1)
+        self.record(2)
+        self.record(3, fail=True)
+        earlier = dict(case, source_sha256=sha(b"earlier"))
+        dev = self.development("prior", earlier)
+        split = json.loads(launch([*self.register_args(), *dev]))
+        options = [*dev, "--split-sha256", split["split_sha256"]]
+        case["basis"] += " Amended."
+        self.freeze()
+        self.invalid([*self.seal_args(), *options])
+        self.assertFalse(self.package.exists())
+        revised = json.loads(launch([*self.register_args(), *dev]))
+        self.assertNotEqual(split["split_sha256"], revised["split_sha256"])
+        options[-1] = revised["split_sha256"]
+        changed = self.development("different", dict(earlier, max_lines=0))
+        self.invalid([*self.seal_args(), *changed, *options[-2:]])
+        self.assertFalse(self.package.exists())
+        baseline = json.loads(launch(self.seal_args(), (1,)))
+        self.invalid([*self.replay_args(), *options])
+        self.package = self.root / "screened.knclaims"
+        raw = launch([*self.seal_args(), *options], (1,))
+        self.assertEqual(launch([*self.replay_args(), *options], (1,)), raw)
+        screened = json.loads(raw)
+        self.assertEqual(screened["scores"][0]["statuses"], dict(verified=1, deferred=1, unavailable=1))
+        self.fraction(screened["scores"][0], "known_correct_yield", 1, 3)
+        self.assertEqual(screened.pop("split"), revised)
+        for key in ("schema", "package_sha256"):
+            self.assertNotEqual(baseline.pop(key), screened.pop(key))
+        self.assertEqual(baseline, screened)
+
+    def test_split_limits(self):
+        self.register(["A"], [0])
+        prior = dict(self.plan["cases"][0], source_sha256=sha(b"prior"))
+        options = [self.development(str(i), dict(prior, basis=str(i))) for i in range(65)]
+        args = self.register_args()
+        many = sum(options[:64], [])
+        value = self.expected_split([opt[-1] for opt in options[:64]], 1, 1)
+        self.assertEqual(launch([*args, *many]), encoded(value))
+        for extra in ([], options[0] * 2, many + options[-1], [*options[0], "--package", self.package],
+                      [*options[0], "--split-sha256", value["split_sha256"]],
+                      self.development("bad", dict(prior, basis=""))):
+            self.invalid([*args, *extra])
+
     def test_plan_pin_shape_and_duplicates(self):
         self.register(["A"], [0, 1, 2])
         baseline = self.plan

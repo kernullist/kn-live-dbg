@@ -9141,6 +9141,13 @@ and the package digest after the target exits. The report gives
 even when individual attempts are missing. Neither command grants
 approval or performs inference.
 
+For [a comparison with development originals excluded](BENCHMARK_CORPUS.md#exclude-development-originals-from-claim-evaluation),
+run `register-split` with the evaluation plan and one or more
+`--development-plan PATH SHA256` pairs before collecting answers.
+Retain the returned digest separately. Pass the same pairs and
+`--split-sha256` to both `seal` and `replay`. Only this mode accepts
+a v2 package. The ordinary recorded-choice commands use v1.
+
 ### Record a local broker execution
 
 Use [signed broker recording](BENCHMARK_CORPUS.md#record-signed-local-broker-executions)

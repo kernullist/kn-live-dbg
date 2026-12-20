@@ -84,6 +84,70 @@ finally { $hash.Dispose() }
 $planPin
 ```
 
+### Exclude development originals from claim evaluation
+
+Use this option on the recorded-choice path when you have development
+plans. Before any evaluation attempts, gather the exact private v1 plans
+used for development and their independently retained hashes. Include
+plans with missing or failed attempts. Keep the development plans outside
+the records directory. The [signed broker path](#record-signed-local-broker-executions)
+uses its own registration and does not enforce this split.
+
+Set `$developmentPlan` to an absolute path and `$developmentPin` to its
+lowercase SHA-256. Repeat the entire `--development-plan PATH SHA256`
+group in `$prior` for each additional plan. Use 1–64 distinct plan
+digests. Order does not matter.
+
+```powershell
+$evaluate = 'tools/evaluate-claim-cohort.py'
+$prior = @('--development-plan', $developmentPlan, $developmentPin)
+$registration = python -I -B $evaluate register-split --plan $plan --plan-sha256 $planPin @prior | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$registration.split_sha256) { throw 'Check plans, hashes and overlapping originals' }
+$registration
+```
+
+Check the evaluation digest, sorted development digests and distinct
+original counts. Keep the returned `split_sha256` independently before
+collecting answers. A source digest shared between plans on the same
+side counts once. Any overlap across the two sides stops registration,
+even if the family, selection, question, budget, arm or label changes.
+Unknown labels and missing records do not remove a registered digest.
+
+After [retaining decisions](#retain-each-decision), use the commands
+below in place of the ordinary [seal and replay](#seal-and-replay)
+commands. Set `$splitPin` from the independent record. Both commands
+require the original development plans and their hashes. Keep them
+available even after removing the evaluation directory.
+
+```powershell
+$screen = $prior + @('--split-sha256', $splitPin)
+$sealed = python -I -B $evaluate seal --plan $plan --plan-sha256 $planPin --records $records --package $package @screen | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1 -or $sealed.split.split_sha256 -cne $splitPin) { throw 'Could not confirm screened publication' }
+$sealed.package_sha256
+```
+
+Retain the package hash separately. Set `$packagePin` to that value on
+the reviewing system and restore the other pins from the same study.
+
+```powershell
+$replayed = python -I -B $evaluate replay --plan-sha256 $planPin --package $package --package-sha256 $packagePin @screen | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1 -or $replayed.split.split_sha256 -cne $splitPin) { throw 'Screened replay unavailable' }
+$replayed.scores
+```
+
+The v2 package carries the split hash. Sealing and replay both recheck
+the declared sources and the bytes of each present original against the
+development digests. A reused original filed under another name stops
+the operation. Other missing or damaged evidence stays in the report
+under the [usual scoring rules](#read-the-denominators). Running both
+commands without split options selects v1, which has no exclusion check
+and cannot read a v2 package.
+
+This check covers byte identity within the supplied plans. It cannot
+detect an omitted development plan at first registration, related captures
+with different bytes or tuning on similar workloads. It does not establish
+the registration date or the independence of the labels.
+
 ### Retain each decision
 
 Preserve one `<source_sha256>.source` per distinct original. Save the
