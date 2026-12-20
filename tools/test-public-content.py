@@ -1621,7 +1621,8 @@ class PublicContentTests(unittest.TestCase):
                               {f["rule"] for f in AUDIT.inspect("renamed.json", data.encode(encoding))})
 
     def test_registered_poll_schema_in_log(self):
-        for schema in ("kn.balanced_ceiling_plan.v1", "kn.balanced_ceiling_evaluation.v1",
+        for schema in ("kn.page_queue_evidence.v1",
+                       "kn.balanced_ceiling_plan.v1", "kn.balanced_ceiling_evaluation.v1",
                        "kn.registered_poll_intervals.v1", "kn.page_ceiling_exclusions.v1", "kn.page_ceiling_guard.v1",
                        "kn.page_ceiling_plan.v1", "kn.page_ceiling_snapshot.v1", "kn.page_ceiling_evaluation.v1"):
             data = json.dumps(dict(schema=schema))
@@ -1765,6 +1766,13 @@ class PublicContentTests(unittest.TestCase):
             "balance_reader_sha256", "position_pairing", "balance_block",
             "block_position", "block_orders", "position_pairs",
             "position_cells", "planned_position_pairs", "pair_order",
+            "queue_reader_sha256", "queue_recordings", "queue_by_mode",
+            "queue_evidence", "startup_depth_bound", "later_depth_bound",
+            "bound_excludes_wait", "observed_queue_peak", "writer_wait_episodes",
+            "bound_excludes_runs", "threshold_reached_runs", "runs_with_writer_wait",
+            "refilled_episodes", "first_crossing_pop", "downward_crossings",
+            "first_removal_us", "wait_to_first_crossing_us", "refill_span_us",
+            "threshold_crossings", "writer_threshold",
             "read_pages", "queued_pages", "completed_pages", "short_request",
             "short_after_publications", "progress_before", "progress_after", "long_reads_in_call", "short_reads_in_call",
             "short_submission", "short_after_pages", "short_arrival", "short_first_page", "long_next_page",

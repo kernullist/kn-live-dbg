@@ -1498,7 +1498,8 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.image_approval_policy.v2", "kn.image_approval_provision.v2", "kn.image_approval_archive_result.v1",
                     "kn.kmon_process_image_context.v1", "kn.kmon_query_input_reads.v1", "kn.timeline_publisher_assessment.v1",
                     "kn.timeline_deployment_assessment.v1", "kn.image_deployment_rule.v1", "kn.timeline_windows_signature.v1")
-RETAINED_SCHEMAS += ("kn.balanced_ceiling_plan.v1", "kn.balanced_ceiling_evaluation.v1",
+RETAINED_SCHEMAS += ("kn.page_queue_evidence.v1",
+                     "kn.balanced_ceiling_plan.v1", "kn.balanced_ceiling_evaluation.v1",
                      "kn.registered_poll_intervals.v1", "kn.page_ceiling_exclusions.v1", "kn.page_ceiling_guard.v1",
                      "kn.page_ceiling_plan.v1", "kn.page_ceiling_snapshot.v1", "kn.page_ceiling_evaluation.v1")
 RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-creation-image:", '"primary_image_file"', '"compare_creation_image"', '"process_creation_image"', "volume-file:", '"original_event_sha256"', '"file_object"', "image-mapping", "file-object-at-load", '"tiSessionLoss"', '"ti_session_loss_json"', '"ti_session_loss_sampled"', '"lastRequestFiletime"', '"kernelRingLoss"', '"kernel_ring_loss_status"', '"tiRecentRing"', '"missingSequences"', '"ti_ring_missing_sequences"', '"ti_generation_changes"', '"snapshotBootSource"', '"comparedEvents"', '"acquisition"', '"local_boot_receipt"', '"baseline_boot_source"', '"current_boot_source"', '"delegated_roles"', '"delegated_role_checks"', '"delegation_search"', '"role_check_indices"', '"delegated_role"', '"snapshot_link"',
@@ -2084,6 +2085,13 @@ WRITER_QUEUE_FIELDS = (
     "balance_reader_sha256", "position_pairing", "balance_block",
     "block_position", "block_orders", "position_pairs",
     "position_cells", "planned_position_pairs", "pair_order",
+    "queue_reader_sha256", "queue_recordings", "queue_by_mode",
+    "queue_evidence", "startup_depth_bound", "later_depth_bound",
+    "bound_excludes_wait", "observed_queue_peak", "writer_wait_episodes",
+    "bound_excludes_runs", "threshold_reached_runs", "runs_with_writer_wait",
+    "refilled_episodes", "first_crossing_pop", "downward_crossings",
+    "first_removal_us", "wait_to_first_crossing_us", "refill_span_us",
+    "threshold_crossings", "writer_threshold",
     "capture_queue_limit", "page_depth_costs", "first_read_to_last_read_us", "first_read_to_last_close_us",
     "capture_queue_p99_us", "capture_queue_sum_us", "writer_to_last_read_us",
     "page_volume_space", "page_volume_ranges", "caller_available_bytes", "volume_free_bytes",

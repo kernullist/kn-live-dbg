@@ -2166,6 +2166,71 @@ following analysis polls. These recordings include all three
 status snapshots.
 
 
+### Replay queue depth and writer waits
+
+Use the [offline queue reader](ARCHITECTURE.md#verifying-diagnostic-queue-depth-and-writer-waits)
+with the same Python and reader versions used for the source
+index or registration. No executable or driver is required.
+Keep all inputs, output, digests and logs in private storage.
+Direct output to a fresh file outside the acquisition directory
+if needed. Opening an input for redirection can truncate it
+before Python starts.
+
+For a development group, use the [original index](#register-two-fixed-read-ceilings)
+as `$index`, its saved digest as `$indexPin`, and the original
+paths in index order as `$paths`. The reader needs every original in
+the group, which holds one to 36 recordings. It checks the byte digest and both
+page timelines for each recording. Success confirms replay only.
+
+```powershell
+$queue = 'tools/analyze-page-queue.py'
+$inputs = foreach ($path in $paths) { '--input'; $path }
+$raw = python -I -B $queue development --index $index --index-sha256 $indexPin @inputs
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Queue replay failed' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.page_queue_evidence.v1' -or $report.scope -cne 'development' -or
+    $report.development.exclusion_indexes[0] -cne $indexPin -or
+    $report.recorded_slots -ne $paths.Count -or $null -ne $report.verdict) {
+    throw 'Unexpected development report'
+}
+$report.queue_by_mode | Format-Table mode, observed, bound_excludes_runs, threshold_reached_runs, runs_with_writer_wait
+```
+
+For a [fixed](#register-two-fixed-read-ceilings) or
+[balanced](#balance-both-read-ceilings-across-positions) registration,
+reuse its directory, saved plan and snapshot digests, and all
+development index pairs in `$checks`. Wait for acquisition to end.
+The reader replays the registration, then reopens the inputs under
+the campaign lock. It never runs the workload.
+
+```powershell
+$queue = 'tools/analyze-page-queue.py'
+$raw = python -I -B $queue registered --directory $dir --plan-sha256 $planPin --snapshot-sha256 $snapshotPin @checks
+$rc = $LASTEXITCODE
+if ($rc -notin 0, 2 -or !$raw) { throw 'No registered queue report' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.page_queue_evidence.v1' -or $report.scope -cne 'registered' -or
+    $report.plan_sha256 -cne $planPin -or $report.snapshot_sha256 -cne $snapshotPin -or
+    $report.verdict -cnotin 'within_limits', 'exceeded', 'inconclusive' -or
+    (($rc -eq 0) -ne ($report.verdict -ceq 'within_limits'))) {
+    throw 'Unexpected registered report'
+}
+$report | Format-List verdict, complete, sealed_by_recorder
+foreach ($series in $report.repeat_series) {
+    $series | Format-List verdict, planned_slots, recorded_slots
+    $series.queue_by_mode | Format-Table mode, observed, bound_excludes_runs, threshold_reached_runs, runs_with_writer_wait
+}
+```
+
+Each `queue_recordings` entry preserves its slot and outcome.
+For a recorded slot, inspect `queue_evidence.writer_wait_episodes`
+and the per-run maxima. An empty list gives zero total wait and
+no single-wait maximum. Use `bound_excludes_wait` to distinguish
+a structural limit from a run whose bound permits the threshold.
+An unrecorded slot has no queue evidence. Compare the [archived
+measurements](VALIDATION.md#queue-depth-and-writer-waits-on-2026-12-21)
+within the same workload and series.
+
 ### Balance both read ceilings across positions
 
 Use the [original host and development index procedure](#register-two-fixed-read-ceilings).

@@ -8930,6 +8930,44 @@ uses these depths. The production capture loop retains its existing
 queue policy.
 
 
+#### Verifying diagnostic queue depth and writer waits
+
+The [queue reader](BENCHMARK_CORPUS.md#replay-queue-depth-and-writer-waits)
+reconstructs each mixed run from the admission and removal records.
+If `i` events have entered and `j` have left, depth is `i - j` and
+the next operation has zero-based position `i + j`. For an insertion
+at depth `d`, that position is `2i - d`. For a removal it is `2j + d`.
+A locked observation after `j` removals belongs at position
+`2j + d` between those operations. The reader checks both neighboring
+times, the consumer lock acquisition where recorded, and the number
+of crossings. A shared microsecond reading cannot break ties.
+
+The owned fixture contributes two events per page and 22 others.
+By admission `k`, at least `max(0, ceil((k - 22) / 2))` pages
+must have started. The reader checks that page's start, the permit
+where required and the completed removal count. With an initial
+fill of `f` pages, startup depth is at most `2f + 22`. Later paced
+reads require two removals per page beyond the 96-page lead.
+Depth is then at most 214, even for fills below the lead. For
+unpaced reads the later bound is the physical capacity of 512.
+
+The writer checks for pressure at depth 384. A bound below 384
+excludes a wait. A higher bound leaves the outcome open. Even
+an observed crossing cannot establish that the writer waited.
+The reader counts actual writer observations and checks the
+two locked cursors against the queue. It records the first
+removal, first drop below 384, last such drop before resumption,
+and the writer's return to the queue. A refill can separate the
+two crossings. Time spent inside the wait call can be shorter
+than the interval between the writer's two observations.
+
+The [fixed and balanced plans](#balancing-both-ceilings-across-block-positions)
+retain their original evaluator, series, failed attempts, request
+coverage and verdict. A development replay checks one complete
+exclusion index and its original inputs separately. Neither reader
+fills missing wait samples from another run or supplies evidence
+for live queues with different producers.
+
 #### Balancing both ceilings across block positions
 
 The [counterbalanced comparison](BENCHMARK_CORPUS.md#balance-both-read-ceilings-across-positions)

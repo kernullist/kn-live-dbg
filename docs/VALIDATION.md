@@ -14653,6 +14653,85 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Queue depth and writer waits on 2026-12-21
+
+**The writer entered a pressure wait 56 times in 28 of 468
+archived runs.** In 388 runs the read policy kept the diagnostic
+queue below the 384-event threshold by construction. Of the other
+80, 52 stayed below the threshold and 28 reached it. Every run
+that reached it in this archive had a writer observation. In
+general, queue depth alone cannot establish a wait.
+
+The [queue reader](BENCHMARK_CORPUS.md#replay-queue-depth-and-writer-waits)
+on current main replayed 340 development recordings from 11
+indexes and all 128 recordings from the separate [fixed](#registered-fixed-read-ceilings-on-2026-12-21)
+and [balanced](#balanced-read-ceilings-on-2026-12-21) registrations.
+The development recordings included versions 1 through 9.
+We checked all original digests and 936 page timelines. This
+offline replay added no runs and loaded no driver.
+
+### When can this workload reach the threshold?
+
+The table groups recordings by initial fill and removal rule.
+It covers mixed runs only. Other settings varied within groups.
+The later bound of 512 for unpaced reads is the physical capacity.
+
+| Initial pages | Read rule | Runs | Startup bound | Later bound | Observed peak | Runs with a wait |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 16 | Paced | 48 | 54 | 214 | 213 | 0 |
+| 128 | Paced | 340 | 278 | 214 | 261 | 0 |
+| 192 | Paced | 64 | 406 | 214 | 385 | 15 |
+| 192 | Unpaced | 16 | 406 | 512 | 385 | 13 |
+
+The [operation order](ARCHITECTURE.md#verifying-diagnostic-queue-depth-and-writer-waits)
+reconciled 968,760 insertions with 968,760 removals. An independent
+calculation advanced the insertion count to the depth recorded
+before each removal. It found 211 adjacent operations sharing a
+microsecond reading and matched every peak and crossing.
+
+### Where did the writer spend the time?
+
+All durations below are sums in microseconds. The middle interval
+starts at the first removal following the writer observation and
+ends at the last drop below 384 before resumption. The writer
+can start above 384, so the first removal need not free space.
+No recorded wait spanned a refill. A test with two crossings
+checked that the reader retains both the first and last.
+
+| Development group | Runs with waits | Waits | To first removal | First removal to relief | Relief to resume | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Page pacing | 15 | 43 | 3,113,767 | 585 | 28,592 | 3,142,944 |
+| Flush pacing | 9 | 9 | 514,953 | 433 | 4,132 | 519,518 |
+| Initial fill | 4 | 4 | 778,326 | 102 | 1,855 | 780,283 |
+| All | 28 | 56 | 4,407,046 | 1,120 | 34,579 | 4,442,745 |
+
+Time measured inside the wait call totaled 4,442,635 microseconds.
+The wider interval from first observation to resumption includes
+110 additional microseconds. The clocks locate elapsed time but
+cannot identify the cause of a delayed removal.
+
+Three individual waits in two runs exceeded 250,000 microseconds.
+Five runs exceeded the separate cumulative limit of 250,000
+microseconds. Each of the three long waits had already exceeded
+the individual limit before its first removal.
+
+| Group | Run | Page | To first removal | First removal to relief | Relief to resume | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Page pacing | 21 | 719 | 600,178 | 0 | 314 | 600,492 |
+| Page pacing | 21 | 807 | 258,306 | 0 | 321 | 258,627 |
+| Initial fill | 12 | 191 | 625,974 | 27 | 361 | 626,362 |
+
+### What did this change in the registered evaluations?
+
+Both registrations retained their original `exceeded` verdicts
+and unmeasured single-wait maxima. No development observation
+entered either evaluation. With only slots 1 and 3 available in
+a recovered copy of the fixed plan, slot 3 still exceeded its
+poll limit and all other missing positions remained empty.
+Altered receipts, swapped inputs, changed exclusions, competing
+access and output aliases failed verification. Operating settings,
+Gate 4 acceptance and the released baseline remain unchanged.
+
 ## Balanced read ceilings on 2026-12-21
 
 **One of 64 runs exceeded the one-second polling limit.** The

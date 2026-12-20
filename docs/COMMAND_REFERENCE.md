@@ -2610,6 +2610,22 @@ private. Use `tools/analyze-page-pacing.py` to verify a recording
 or compare complete four-run blocks.
 
 
+On current main, `python -I -B tools/analyze-page-queue.py`
+[checks mixed queue depth and writer waits](BENCHMARK_CORPUS.md#replay-queue-depth-and-writer-waits)
+offline. It accepts these two actions.
+
+| Action | Required options |
+| --- | --- |
+| `development` | `--index INDEX --index-sha256 HASH` and one `--input FILE` per original in index order |
+| `registered` | `--directory DIR --plan-sha256 HASH --snapshot-sha256 HASH` and all original `--development INDEX SHA256` pairs |
+
+Keep the `kn.page_queue_evidence.v1` output private. Development
+replay returns 0 with a null verdict on successful verification.
+Registered replay returns the original verdict and uses 0 for
+`within_limits`, 2 for `exceeded` or `inconclusive`. Require
+valid JSON with the expected scope and pins. Usage errors can
+also return 2. Invalid evidence returns 1 without a report.
+
 On current main, `python -I -B tools/balanced_page_pacing.py`
 [alternates the two block orders](BENCHMARK_CORPUS.md#balance-both-read-ceilings-across-positions)
 without a driver. All four actions require `--directory DIR`.
