@@ -26,6 +26,8 @@ public:
     static constexpr uint64_t FlushBudgetUs = 1'000'000, MinAhead = 16, MaxAhead = 112;
     static_assert(Lead < ReducedInitial && MaxAhead < ReducedInitial && ReducedInitial < Initial);
     enum class Fill { Standard, Reduced };
+    enum class Depth { Reduced, Minimum };
+    static_assert(MinAhead < Lead);
     struct Update { uint64_t Posted = 0, Limit = 0, RecentLimit = 0; };
 
     explicit KmonOwnedPagePacing(bool paced) : Paced(paced) {}
@@ -36,6 +38,10 @@ public:
 
     explicit KmonOwnedPagePacing(FlushRule rule)
         : Paced(true), Policy(Feedback::Apply), FirstBatch(ReducedInitial), Rule(rule) {}
+
+    explicit KmonOwnedPagePacing(Depth depth)
+        : Paced(true), Policy(Feedback::Apply), FirstBatch(depth == Depth::Minimum ? MinAhead : ReducedInitial),
+          Rule(FlushRule::ApplyRecent) {}
 
     size_t InitialPages() const noexcept { return FirstBatch; }
     size_t PermitCount() const noexcept { return Pages - FirstBatch; }
@@ -120,7 +126,9 @@ public:
             auto& item = Admissions[Admitted - FirstBatch];
             item.Start = ObservationPublicationNowUs();
             item.Before = Removed;
-            const uint64_t required = 2 * (completed + 1 - Lead);
+            // A shallow queue can issue permits before the first drain.
+            // Only pages beyond the lead require completed removals.
+            const uint64_t required = completed < Lead ? 0 : 2 * (completed + 1 - Lead);
             item.FilesBefore = Files;
             const auto ready = [&]
             {
@@ -161,7 +169,7 @@ public:
 
     // The fixture reads these after joining the capture thread.
     std::array<Release, Events> Releases{};
-    std::array<Admission, Pages - ReducedInitial> Admissions{};
+    std::array<Admission, Pages - MinAhead> Admissions{};
     size_t ReleaseCount = 0, Admitted = 0;
     std::array<Update, Pages> Updates{};
     size_t Files = 0;

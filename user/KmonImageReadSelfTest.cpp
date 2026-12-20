@@ -4078,7 +4078,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!ok) { throw std::runtime_error(stage); } };
     const bool held = imageMode == L"pressure-held-state";
     const bool sampledEarly = held || imageMode == L"pressure-early-state";
-    const bool dual = imageMode == L"pressure-short-writing-window-dual";
+    const bool minimum = imageMode == L"pressure-short-writing-depth-16";
+    const bool compareDepth = minimum || imageMode == L"pressure-short-writing-depth-128";
+    const bool dual = compareDepth || imageMode == L"pressure-short-writing-window-dual";
     const bool compareWindows = dual || imageMode == L"pressure-short-writing-window-32";
     const bool reduced = compareWindows || imageMode == L"pressure-short-writing-start-128";
     const bool compareFill = reduced || imageMode == L"pressure-short-writing-start-192";
@@ -4125,7 +4127,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             const bool live = !full && !stopping;
             // Keep the pages-only control at the live worker's normal depth.
             using Throttle = KernelMonitor::CaptureThrottle;
-            const auto throttle = mixed && reduced ? Throttle::ThirdForLoadTest :
+            const auto throttle = mixed && minimum ? Throttle::MinimumForLoadTest :
+                mixed && reduced ? Throttle::ThirdForLoadTest :
                 mixed && shallow ? Throttle::HalfForLoadTest : Throttle::Normal;
             const size_t pageLimit = static_cast<size_t>(throttle);
             const uint32_t idleWindowMs = mixed && shortWindow ? 100u : 200u;
@@ -4223,7 +4226,12 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             LastRecordDispatch dispatchProbe(dispatch);
             auto writerTrace = mixed && runtime ? std::make_unique<KmonWriterRuntime>() : nullptr;
             std::unique_ptr<KmonOwnedPagePacing> pacing;
-            if (mixed && compareWindows)
+            if (mixed && compareDepth)
+            {
+                using Depth = KmonOwnedPagePacing::Depth;
+                pacing = std::make_unique<KmonOwnedPagePacing>(minimum ? Depth::Minimum : Depth::Reduced);
+            }
+            else if (mixed && compareWindows)
             {
                 using Rule = KmonOwnedPagePacing::FlushRule;
                 pacing = std::make_unique<KmonOwnedPagePacing>(dual ? Rule::ApplyRecent : Rule::MeasureRecent);
@@ -4994,7 +5002,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         L"diagnostic_queue_peak", L"diagnostic_queue_dropped", L"source_continuity_lost",
                         L"image_read_sets_dropped", L"evidence_bundles_dropped"})
                     { append(status, mcpjson::Quote(key) + L":" + mcpjson::Quote(fields.at(key))); }
-                    if (progress)
+                    if (progress || compareDepth)
                     {
                         append(status, L"\"analysis_resume_json\":" + fields.at(L"analysis_resume_json"));
                     }
@@ -5187,6 +5195,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
         progress ? L"\"schema\":\"kn.pipeline_delay_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
         delays ? L"\"schema\":\"kn.pipeline_delay_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
+        compareDepth ? L"\"schema\":\"kn.page_pacing_test.v5\",\"mode\":" + mcpjson::Quote(imageMode) :
         compareWindows ? L"\"schema\":\"kn.page_pacing_test.v4\",\"mode\":" + mcpjson::Quote(imageMode) :
         compareFill ? L"\"schema\":\"kn.page_pacing_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :
         feedback ? L"\"schema\":\"kn.page_pacing_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :

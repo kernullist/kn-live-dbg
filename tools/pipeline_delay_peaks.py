@@ -7,7 +7,66 @@ W = runpy.run_path(str(Path(__file__).with_name("analyze-pressure-wakes.py")))
 check, u = W["check"], W["u"]
 PAGE = "page_delay_peak_json"
 WAIT = "analysis_wait_peak_json"
+RESUME = "analysis_resume_json"
 DOMAIN = "collector_steady_us"
+
+
+def resume_summary(windows, polls):
+    """Resolve one subsequent poll per return using turn order, including clock ties."""
+    names = ("posted_at_wake", "no_post_at_wake", "expired_at_entry")
+    groups = {name: dict(wait_returns=0, wait_again=0, stopped_before_poll=0, poll_timing_errors=0,
+                         ordinary_polls=0, idle_polls=0, max_return_to_poll_us=None, worst_late_poll=None)
+              for name in names}
+    count = 0
+    for window in windows:
+        extra = window["deadline_ms"] is not None
+        first = u(window["after_turn"])
+        check(0 < first and first + extra < len(polls), "missing poll after idle")
+        calls = window["wait_requests"]
+        for i, call in enumerate(calls):
+            count += 1
+            expired = call["wake"] == "expired"
+            end = call["reason"] == "end"
+            hand = call.get("notice_handoff") or {}
+            post = hand["first_post"] if hand.get("observed_at_wake") else None
+            name = names[2] if expired else names[0] if post else names[1]
+            group = groups[name]
+            group["wait_returns"] += 1
+            # Only a wait for the remainder can follow the in-window
+            # poll. Two waits on the same side share no intervening poll.
+            if i + 1 < len(calls) and (calls[i + 1]["reason"] == "end") == end:
+                group["wait_again"] += 1
+                continue
+            idle = extra and not end
+            poll = polls[first + int(extra and end)]
+            back, due = u(call["return_us"]), u(call["deadline_us"])
+            check(back <= poll and (not end or extra), "invalid wait to poll order")
+            group["idle_polls" if idle else "ordinary_polls"] += 1
+            group["max_return_to_poll_us"] = max(group["max_return_to_poll_us"] or 0, poll - back)
+            prior = group["worst_late_poll"]
+            if poll > due and (prior is None or poll - due > u(prior["poll_lag_us"])):
+                group["worst_late_poll"] = dict(
+                    wait_ordinal=str(count), poll_kind="idle" if idle else "ordinary", deadline_us=str(due),
+                    notify_us=post["notify_us"] if post else None,
+                    wake_us=None if expired else call["end_wake_us"] if end else hand["wake_us"],
+                    return_us=str(back), poll_entry_us=str(poll), return_to_poll_us=str(poll - back),
+                    poll_lag_us=str(poll - due))
+    for group in groups.values():
+        for key, value in group.items():
+            if type(value) is int:
+                group[key] = str(value)
+    return dict(schema="kn.analysis_resume.v1", clock_domain=DOMAIN,
+                requests=str(count), pending_wait_ordinal=None, **groups)
+
+
+def progress_for(run):
+    if not run.get("idle_windows"):
+        return resume_summary([], [])
+    calls = list(W["A"]["stream"](run))
+    first = next(i for i, call in enumerate(calls) if call[0] == "writer_start")
+    polls = [begin for kind, begin, _ in calls[first:] if kind == "poll"]
+    check(len(polls) == len(run["analysis_turns"]) + 1, "missing final completion poll")
+    return resume_summary(run["idle_windows"], polls)
 
 
 def page_peaks(pages, collection):

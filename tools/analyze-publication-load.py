@@ -296,7 +296,7 @@ def check_artifacts(oracle, run, pages, images, bundles):
 
 def analyze(record, *, mixed_page_limit=384, mixed_requests=1):
     oracle = CHECK["Oracle"]()
-    if mixed_page_limit not in (128, 192, 384) or (mixed_page_limit == 128 and mixed_requests != 2):
+    if mixed_page_limit not in (16, 128, 192, 384) or (mixed_page_limit in (16, 128) and mixed_requests != 2):
         raise ValueError("unknown page throttle")
     if mixed_requests not in (1, 2, 4) or (mixed_requests == 4 and mixed_page_limit != 384):
         raise ValueError("unknown request population")
@@ -310,7 +310,7 @@ def analyze(record, *, mixed_page_limit=384, mixed_requests=1):
         requests = mixed_requests if name == "mixed" else 1
         if ("capture_request_profile" in run) != (requests > 1):
             raise ValueError("request profile must match the mixed population")
-        if page_limit in (128, 192):
+        if page_limit in (16, 128, 192):
             oracle.check(run.get("capture_queue_limit") == str(page_limit), "missing page depth marker")
             if requests == 2:
                 oracle.check(run["capture_request_profile"]["schema"] == "kn.capture_requests.v3",

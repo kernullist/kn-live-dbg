@@ -138,6 +138,60 @@ namespace
             (!admitted || (item.FilesAfter == target && item.After == 194));
     }
 
+    bool DepthBoundary(Finish how)
+    {
+        // The first 16 pages can fill the queue without a writer. The next
+        // permit can precede a drain, but still obeys the latest flush cap.
+        const auto gate = std::make_unique<Gate>(Gate::Depth::Minimum);
+        if (gate->InitialPages() != 16 || gate->PermitCount() != 1008) { return false; }
+        for (size_t i = 0; i < 16; ++i) { if (!gate->Admit(i)) { return false; } }
+        for (uint64_t i = 0; i < 8; ++i) { gate->PageClosed(true, i * 100'000, (i + 1) * 100'000); }
+        if (gate->Updates[7].Limit != 16) { return false; }
+        for (size_t i = 16; i < 24; ++i) { if (!gate->Admit(i)) { return false; } }
+        if (gate->Admissions[0].After || gate->Admissions[7].FilesAfter != 8) { return false; }
+        std::atomic<bool> done{false};
+        bool ok = true, granted = false;
+        const auto checkPermit = [&](size_t i, auto release, bool succeed)
+        {
+            done.store(false);
+            std::thread reader([&] { granted = gate->Admit(i); done.store(true); });
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!done.load() && !gate->BlockedForTest() && std::chrono::steady_clock::now() < until)
+            { std::this_thread::yield(); }
+            ok = ok && gate->BlockedForTest();
+            release();
+            while (!done.load() && std::chrono::steady_clock::now() < until) { std::this_thread::yield(); }
+            if (!done.load()) { ok = false; gate->Close(); }
+            reader.join();
+            return ok && granted == succeed && !gate->BlockedForTest();
+        };
+        if (!checkPermit(24, [&]
+        {
+            if (how == Finish::Cancel) { gate->Close(); }
+            else { gate->PageClosed(how != Finish::Fail, 800'000, 900'000); }
+        }, how == Finish::Release)) { return false; }
+        if (how != Finish::Release)
+        {
+            return gate->Admitted == 24 && !gate->Admit(24) && gate->Invalid == (how == Finish::Fail);
+        }
+        if (gate->Admissions[8].FilesAfter != 9) { return false; }
+        for (size_t i = 25; i < 96; ++i)
+        {
+            gate->PageClosed(true, 900'000, 900'000);
+            if (!gate->Admit(i)) { return false; }
+        }
+        gate->PageClosed(true, 900'000, 900'000);
+        if (gate->Admissions[79].After || !gate->Publish(1) ||
+            !checkPermit(96, [&] { ok = ok && gate->Publish(2); }, true)) { return false; }
+        if (gate->Admissions[80].Before != 1 || gate->Admissions[80].After != 2) { return false; }
+        for (size_t i = 97; i < Gate::Pages; ++i)
+        {
+            gate->PageClosed(true, 900'000, 900'000);
+            if (!gate->Publish(2 * (i + 1 - Gate::Lead)) || !gate->Admit(i)) { return false; }
+        }
+        return gate->Admitted == 1024 && gate->Admissions.back().After == 1856 && !gate->Admit(1024);
+    }
+
     bool RecentWindow()
     {
         using Rule = Gate::FlushRule;
@@ -270,6 +324,8 @@ int main()
     if (!Complete(false) || !Complete(true) || !Limits() || !WriterScope()) { return 1; }
     for (size_t i = 0; i < 32; ++i)
     {
+        if (!DepthBoundary(Finish::Release) || !DepthBoundary(Finish::Cancel) ||
+            !DepthBoundary(Finish::Fail)) { return 7; }
         if (!FirstPermit(true, false) || !FirstPermit(true, true) ||
             !FirstPermit(false, false) || !FirstPermit(false, true)) { return 4; }
         if (!RecentOverlap(Finish::Release) || !RecentOverlap(Finish::Tighten) ||
@@ -278,6 +334,6 @@ int main()
         if (!WriterOverlap(Finish::Release) || !WriterOverlap(Finish::Cancel) ||
             !WriterOverlap(Finish::Fail) || !WriterOverlap(Finish::Tighten)) { return 3; }
     }
-    std::puts("both initial fills, single and dual windows, isolation and 32 rounds of release, cancellation, failure and tightening passed");
+    std::puts("all initial fills including 16, single and dual windows, isolation and 32 rounds of release, cancellation, failure and tightening passed");
     return 0;
 }

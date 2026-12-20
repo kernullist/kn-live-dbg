@@ -8898,6 +8898,37 @@ can include readiness checks. It is distinct from time past the
 deadline and from time spent dispatching work. The [replay](BENCHMARK_CORPUS.md#check-analysis-progress-after-waits)
 uses poll order to resolve equal clock readings.
 
+#### Limiting the page queue before the first permit
+
+The [queue depth comparison](BENCHMARK_CORPUS.md#compare-page-queue-depths)
+uses the [dual flush rule](#checking-a-shorter-flush-window-before-reading)
+at both depths. The mixed workload keeps the same physical queue
+limit throughout each run. The writer starts after the producer
+fills 128 or 16 slots and reports an actual wait for space.
+Sixteen is the lower bound on the lead computed from flush times.
+
+For every read after the initial fill, the producer checks physical
+space before requesting a permit. Read number `n` requires at least
+`2 × max(0, n − 96)` diagnostic removals and enough published closes
+to satisfy the current flush limit. Up to page 96 the event rule
+requires no removals. Page 97 requires two. This allows the writer
+and producer to advance to 128 completed pages even when the initial
+fill is much smaller. The ordinary poll still requires at least 128
+completed pages and an unfinished long request for short submission.
+
+The reader verifies the first permit against writer launch. At
+permit index `i` starting from zero, at least `i` closes must already
+have been published. The producer has queued the initial fill plus
+`i` pages and observed at least one free slot. The single writer
+can hold one removed page that it has yet to close. All other
+removed pages must have closed. Equal timestamps do not waive
+this count.
+
+The [results](VALIDATION.md#page-queue-depths-on-2026-12-20)
+cover both startup and later reads. Only this driver-free fixture
+uses these depths. The production capture loop retains its existing
+queue policy.
+
 #### Consumer priority during the owned rotation
 
 The private `normal` and `above` variants of the short writing

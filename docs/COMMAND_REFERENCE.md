@@ -2601,6 +2601,14 @@ recording and `kn.pipeline_delay_report.v2` report private.
 `tools/analyze-pipeline-delays.py` verifies these reports automatically.
 Use `--progress` to reconstruct the same measurements in earlier recordings.
 
+On current main, use `KnLiveDbg.exe --self-test idle-load` with
+`pressure-short-writing-depth-128` or `pressure-short-writing-depth-16`
+for the [queue depth comparison](BENCHMARK_CORPUS.md#compare-page-queue-depths).
+Both modes use the dual flush limit without a driver. Keep the
+`kn.page_pacing_test.v5` recording and `kn.page_pacing.v5` report
+private. Use `tools/analyze-page-pacing.py` to verify a recording
+or compare complete four-run blocks.
+
 On current main, `--self-test idle-load pressure-short-writing-normal`
 and `--self-test idle-load pressure-short-writing-above` vary the
 priority of the owned consumer during the mixed rotation. Each writes

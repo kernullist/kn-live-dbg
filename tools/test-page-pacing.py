@@ -12,7 +12,7 @@ import unittest
 TOOL = Path(__file__).resolve().with_name("analyze-page-pacing.py")
 M = runpy.run_path(str(TOOL))
 C = M["C"]
-SAVED = FEEDBACK = START = WINDOW = None
+SAVED = FEEDBACK = START = WINDOW = DEPTH = None
 
 
 class PacingTests(unittest.TestCase):
@@ -297,6 +297,133 @@ class NativeWindowTests(unittest.TestCase):
                 M["analyze"](C["encoded"](data), set())
 
 
+class DepthTests(unittest.TestCase):
+    def test_page_97_is_first_to_require_an_event_release(self):
+        pages = [dict(queued_us="1", read_start_us="1") for _ in range(1024)]
+        grants = [dict(start_us="1", finish_us="1", pops_before="0", pops_after="0") for _ in range(1008)]
+        for n, g in enumerate(grants, 17):
+            if n >= 97:
+                g.update(pops_before="2" if n == 97 else "1856", pops_after="2" if n == 97 else "1856")
+        def replay():
+            return M["permits"](pages, grants, [1, 1], [0, 2, 1856], True, initial=16)
+        self.assertEqual(replay()["paced_waits"], 0)
+        grants[80]["pops_before"] = "0"
+        self.assertEqual(replay()["paced_waits"], 1)
+        grants[80]["pops_after"] = "0"
+        with self.assertRaises((ValueError, AssertionError)):
+            replay()
+
+    def test_slowest_page_uses_the_selected_depth(self):
+        reader = runpy.run_path(str(TOOL.with_name("analyze-pipeline-delays.py")))
+        for mode, depth in ((M["DEPTH_16"], 16), (M["DEPTH_128"], 128)):
+            closed = max(0, depth + 1 - 112)
+            updates = [dict(ahead_limit="112", flush_post_us="1") for _ in range(closed)]
+            grants = [dict(finish_us="2", closed_after=str(closed)), dict(finish_us="3", closed_after=str(closed + 1))]
+            updates.append(dict(ahead_limit="112", flush_post_us="2"))
+            trial = dict(page_pacing=dict(read_permits=grants, flush_updates=updates))
+            def permit(n):
+                return reader["permit_at_peak"](trial, mode, dict(page_attempt=str(n)))
+            self.assertIsNone(permit(depth))
+            self.assertEqual(permit(depth + 1), dict(permit_finish_us=2, published_closes=closed,
+                             ahead_limit=112, pages_ahead_at_grant=depth + 1 - closed, first_tighter_update=None))
+            self.assertEqual(permit(depth + 2)["permit_finish_us"], 3)
+
+    def test_depth_segments_and_physical_space(self):
+        trial = dict(consumer_activities=[dict(task="writer_start", begin_us="3")],
+                     capture_request_profile=dict(requests=[{}, dict(begin_us="17")]))
+        pages = [{} for _ in range(1024)]
+        pages[127]["writer_return_us"] = "10"
+        times = [0] * 1024
+        times[30:32] = [2_000_000, 2_000_001]
+        times[127:129] = [2_000_002, 2_000_003]
+        grants = [dict(start_us="3", closed_before=str(i)) for i in range(1008)]
+        def replay():
+            return M["depth_costs"](trial, pages, times, grants)
+        result = replay()
+        self.assertEqual([result[k] for k in M["DEPTH_LATE"]], [0, 2, 1])
+        self.assertEqual([result[k] for k in M["DEPTH_TIMES"]], [2_000_000, 2_000_002, 2_000_003, 7, 7])
+        for obj, key, bad in [(grants[0], "start_us", "2"), (grants[1], "closed_before", "0"),
+                              (pages[127], "writer_return_us", "18")]:
+            old = obj[key]
+            obj[key] = bad
+            with self.subTest(key=key), self.assertRaises((ValueError, AssertionError)):
+                replay()
+            obj[key] = old
+
+
+class NativeDepthTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not DEPTH:
+            raise unittest.SkipTest("supply four --depth recordings for the queue depth comparison")
+        if len(DEPTH) != 4:
+            raise ValueError("expected four depth recordings")
+        path, digest = DEPTH[1]
+        raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
+        if C["sha"](raw) != C["pin"](digest):
+            raise ValueError("wrong depth digest")
+        cls.data = json.loads(raw.decode("utf-8-sig"))
+
+    def test_depth_block_and_delay_reader(self):
+        args = [sys.executable, "-I", "-B", str(TOOL)]
+        for item in DEPTH:
+            args.extend(["--input", *item])
+        result = json.loads(subprocess.run(args, capture_output=True, timeout=180, check=True).stdout)
+        self.assertEqual(result["schema"], "kn.page_pacing.v5")
+        rows, pairs = result["pacing_recordings"], result["pacing_pairs"]
+        self.assertEqual([p["depth_16_recording"] for p in pairs], [2, 3])
+        self.assertEqual([p["depth_128_recording"] for p in pairs], [1, 4])
+        for r, depth in zip(rows, (128, 16, 16, 128), strict=True):
+            q = r["page_pacing"]
+            self.assertEqual((q["startup_fill_pages"], q["permit_checks"]), (depth, 1024 - depth))
+            self.assertEqual(q["recent_excess_at_grant"], 0)
+            self.assertEqual(sum(q[k] for k in M["DEPTH_LATE"]), q["late_initial_pages"] + q["late_permitted_pages"])
+            self.assertTrue(r["resume_verified"])
+        for i, j, pair in [(0, 1, pairs[0]), (3, 2, pairs[1])]:
+            for k in (*M["DEPTH_TIMES"], *M["DEPTH_LATE"]):
+                self.assertEqual(pair["pacing_delta"][k], rows[j]["page_pacing"][k] - rows[i]["page_pacing"][k])
+        reader = TOOL.with_name("analyze-pipeline-delays.py")
+        args = [sys.executable, "-I", "-B", str(reader), "--progress", "--input", *DEPTH[1]]
+        delay = json.loads(subprocess.run(args, capture_output=True, timeout=120, check=True).stdout)
+        z = delay["delay_recordings"][0]
+        self.assertTrue(z["resume_verified"] and z["status_verified"])
+        self.assertEqual(z["mixed_resume"], rows[1]["mixed_resume"])
+        ordinal = int(z["mixed_page_peak"]["normal"]["slowest_read"]["page_attempt"])
+        if ordinal > 16:
+            grant = self.data["runs"][1]["page_pacing"]["read_permits"][ordinal - 17]
+            self.assertEqual(z["peak_permit"]["permit_finish_us"], int(grant["finish_us"]))
+        else:
+            self.assertIsNone(z["peak_permit"])
+
+    def test_reject_wrong_depth_timing_and_controls(self):
+        for bad in ("family", "depth", "control", "early", "policy", "profile", "permit", "nested", "drop", "swap"):
+            data = deepcopy(self.data)
+            t = data["runs"][1]
+            q = t["page_pacing"]
+            if bad == "family":
+                data["schema"] = "kn.page_pacing_test.v4"
+            elif bad == "depth":
+                t["capture_queue_limit"] = "128"
+            elif bad == "control":
+                data["runs"][0]["status"]["analysis_resume_json"]["requests"] = "1"
+            elif bad == "early":
+                t["capture_request_profile"]["short_submission"]["before"]["completed_pages"] = "127"
+            elif bad == "policy":
+                q["flush_policy"] = "mean32"
+            elif bad == "profile":
+                t["status"]["persistence_queue_peak"] = "15"
+            elif bad == "permit":
+                q["read_permits"][80]["pops_after"] = "1"
+            elif bad == "nested":
+                t["jobs"][0]["after_128_late"] = 0
+            elif bad == "drop":
+                q["read_permits"].pop(0)
+            else:
+                data["mode"] = M["DEPTH_128"]
+            with self.subTest(bad=bad), self.assertRaises((ValueError, AssertionError)):
+                M["analyze"](C["encoded"](data), set())
+
+
 class NativeStartTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -487,7 +614,8 @@ if __name__ == "__main__":
     parser.add_argument("--feedback", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--start", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--window", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
+    parser.add_argument("--depth", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     options = parser.parse_args()
-    WINDOW = options.window
+    WINDOW, DEPTH = options.window, options.depth
     SAVED, FEEDBACK, START = options.input, options.feedback, options.start
     unittest.main(argv=[sys.argv[0]], verbosity=2)

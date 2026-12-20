@@ -14653,6 +14653,104 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Page queue depths on 2026-12-20
+
+**The 16-slot queue cut the maximum delay for pages 32–128 in
+all 16 pairs. It also took longer to finish the full workload
+in 15 pairs.** Both depths met all six limits in these runs.
+The [previous overrun](#flush-windows-on-2026-12-20) did not
+recur at either depth.
+
+One Windows development host completed all 32 attempts in
+[eight four-run blocks](BENCHMARK_CORPUS.md#compare-page-queue-depths)
+on one boot, using the same x64 Release binary without a driver.
+Each block ran 128, 16, 16 and 128 slots in that order. The
+[queue depth](ARCHITECTURE.md#limiting-the-page-queue-before-the-first-permit)
+applied throughout the run. Both depths used the dual flush
+limit, the same event lead and the same short submission rule.
+
+| Metric | Limit | 128 maximum | Runs over | 16 maximum | Runs over |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Poll gap (µs) | 1,000,000 | 686,702 | 0 | 702,817 | 0 |
+| Page to image read (µs) | 2,000,000 | 1,736,726 | 0 | 658,310 | 0 |
+| Single writer wait (µs) | 250,000 | n/a | 0 | n/a | 0 |
+| Shutdown pops | 256 | 203 | 0 | 213 | 0 |
+| Total writer wait (µs) | 250,000 | 0 | 0 | 0 | 0 |
+| Page read to close (µs) | 2,000,000 | 838,203 | 0 | 650,745 | 0 |
+
+No writer waits occurred. The single-wait maximum is undefined.
+The independent replay checked 32,768 mixed-workload pages and
+their reopened bytes, 30,464 permits, 459 published drain counts
+and 64 request completion intervals. The last grant in every run
+accounted for at least 1,856 diagnostic removals. All 2,070 events
+per run were accounted for after shutdown. The delay and pacing
+readers agreed on the page and wait peaks and the consumer's
+[progress after each wait](#analysis-progress-after-waits-on-2026-12-20).
+Out of 578 returns, 85 led to another wait and 493 led to a poll.
+
+### Startup and completion
+
+For each metric the first two columns give the median across
+16 runs. The next column takes the median of the 16 paired
+differences, subtracting the 128-slot result from the 16-slot
+result. All times are in microseconds. Lower, equal and higher
+count pairs. The page ranges refer to the same read ordinals
+in both conditions.
+
+| Metric | 128 slots | 16 slots | Paired difference | Lower | Equal | Higher |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pages 1–31, maximum | 372,725 | 344,296.5 | −20,060 | 11 | 0 | 5 |
+| Pages 32–128, maximum | 487,817 | 32,881 | −456,725.5 | 16 | 0 | 0 |
+| Pages 129–1,024, maximum | 285,298 | 170,914.5 | −105,858.5 | 15 | 0 | 1 |
+| Page read to close P99 | 496,995 | 336,151.5 | −138,886.5 | 15 | 0 | 1 |
+| Writer launch to page 128 return | 356,062 | 516,775.5 | 147,416 | 0 | 0 | 16 |
+| Page 128 return to short submission | 63,109 | 148,220 | 65,843.5 | 6 | 0 | 10 |
+| First read to last close | 2,270,226.5 | 2,722,649.5 | 478,860.5 | 1 | 0 | 15 |
+| Page queue waits | 446,187.5 | 2,436,297 | 1,843,461 | 0 | 0 | 16 |
+| Pacing waits | 1,626,871 | 128,302 | −1,500,815.5 | 16 | 0 | 0 |
+| Combined producer waits | 2,061,256 | 2,511,859 | 515,218 | 2 | 0 | 14 |
+
+The smaller queue shifted producer time from waiting for a
+permit to waiting for space. The sum increased in 14 pairs.
+In every pair the writer took longer to return from page 128
+when measured from the start of the launch call. That return
+precedes the ordinary poll that submits the short request.
+
+The following table measures from request admission to the last
+close. The bounds account for uncertainty within the submission
+call. Faster and slower require a difference interval wholly
+below or above zero.
+
+| Request | Median lower bound (µs) | Median upper bound (µs) | Faster | Includes zero | Slower |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 960 pages | 485,700 | 485,711 | 1 | 0 | 15 |
+| 64 pages | 122,150 | 122,173.5 | 5 | 0 | 11 |
+
+The short request took longer in six of the eight pairs that
+started with 128 slots and five of the eight in reverse order.
+
+### Last page in the initial fill
+
+In all 32 runs the first image call fell entirely between queueing
+the last page of the initial fill and entering the writer launch
+call. The table follows that last initial page in each run.
+The ordinal differs by depth. Durations are medians in microseconds
+except for the final column, which divides the sum of image call
+durations by the sum of read-to-close times.
+
+| Slots | Slowest in run | Read to close | Queued to launch | Image call | Launch to close | Image share |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 14 of 16 | 487,817 | 143,458.5 | 105,568 | 356,044.5 | 24.5% |
+| 16 | 16 of 16 | 344,296.5 | 122,910.5 | 96,944 | 210,770 | 32.0% |
+
+This overlap identifies a scheduling constraint in the fixture.
+It does not predict the effect of starting the writer earlier.
+Test that order while retaining the actual full-queue wait, first
+image and bundle, byte checks and short request timing. These
+development runs leave the [registered result](#registered-pressure-comparison-on-2026-12-20)
+and production settings unchanged. Independent evaluation still
+requires fresh inputs.
+
 ## Analysis progress after waits on 2026-12-20
 
 **The two waits that returned more than a second late led to

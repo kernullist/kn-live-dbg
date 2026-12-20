@@ -2110,6 +2110,61 @@ The original delay and initial-fill commands without `--progress`
 retain their v1 report. [Results](VALIDATION.md#analysis-progress-after-waits-on-2026-12-20)
 separate the three kinds of return.
 
+### Compare page queue depths
+
+Use the same inputs, machine and boot as in the
+[flush window procedure](#compare-flush-windows) for each comparison.
+Fix one to eight four-run blocks before starting. Use a single
+x64 Release build. Retain every attempt and its exit status.
+A failed attempt invalidates the block. Keep the stdout files
+private and record their lowercase SHA-256 digests before replay.
+
+| Order | Command | File | Digest |
+| ---: | --- | --- | --- |
+| 1 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-depth-128` | `$deep1` | `$pin1` |
+| 2 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-depth-16` | `$thin2` | `$pin2` |
+| 3 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-depth-16` | `$thin3` | `$pin3` |
+| 4 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-depth-128` | `$deep4` | `$pin4` |
+
+```powershell
+$raw = python -I -B tools/analyze-page-pacing.py `
+    --input $deep1 $pin1 --input $thin2 $pin2 --input $thin3 $pin3 --input $deep4 $pin4
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Depth comparison failed' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.page_pacing.v5' -or $report.pacing_pairs.Count -ne 2) {
+    throw 'Expected a four-run depth comparison'
+}
+foreach ($run in $report.pacing_recordings) {
+    $run | Format-List mode, exceeded, pressure_maxima
+    $run.page_pacing | Format-List startup_fill_pages, pages_32_to_128_max_us, pages_32_to_128_late, writer_start_to_128_us, page_128_to_submit_us
+    $run.mixed_page_peak.normal.slowest_read | Format-List
+    $run.mixed_wait_peak.worst_late_return | Format-List
+    $run.mixed_resume.no_post_at_wake | Format-List
+}
+foreach ($pair in $report.pacing_pairs) {
+    $pair | Format-List depth_128_recording, depth_16_recording, pacing_delta, request_close_delta_us
+}
+```
+
+The reader accepts a single file for inspection or complete blocks
+in the order above. It verifies the [queue and permit conditions](ARCHITECTURE.md#limiting-the-page-queue-before-the-first-permit),
+the four sets of status counters, all page closes and the two
+samples bracketing short submission. The two depths share the
+same 960-page and 64-page requests. Both use the smaller of the
+eight-flush and 32-flush lead limits.
+
+[Compare](VALIDATION.md#page-queue-depths-on-2026-12-20) pages
+1–31, 32–128 and 129–1,024 by the same ordinals in both runs.
+Times are in microseconds. Measure from entry to the writer launch
+call to writer return for page 128, then to the start of short
+submission. Pair differences subtract the 128-slot result from
+the 16-slot result regardless of execution order. Compare both
+queue-space and permit waits when reporting producer cost.
+Use [progress replay](#check-analysis-progress-after-waits) with
+`--progress` for the permit at the slowest normal page and the
+following analysis polls. These recordings include all three
+status snapshots.
+
 ### Compare consumer priority
 
 On current main, choose a fixed number of four-run blocks (one to
