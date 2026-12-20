@@ -132,6 +132,7 @@ public:
         bool ObservedAtWake = false;
         uint64_t GateRequestUs = 0, GateAcquiredUs = 0;
         bool PostedAtEntry = false;
+        uint64_t PredicateChecks = 0, FirstCheckUs = 0, LastCheckUs = 0;
 
         // Carry the remaining duration into the steady clock once. A
         // scheduling gap between decision and entry spends that duration.
@@ -145,7 +146,7 @@ public:
     struct WaitTrace
     {
         uint64_t StartMs = 0, BacklogMs = 0;
-        bool BacklogTurn = false, MeasureGate = false, MeasureRelease = false;
+        bool BacklogTurn = false, MeasureGate = false, MeasureRelease = false, MeasurePredicate = false;
         std::optional<Fill> ObservedFill;
         uint64_t FillSeenUs = 0;
         std::array<WaitSample, 32> Samples{};
@@ -558,6 +559,13 @@ public:
                     }
                     signalled = Changed.wait_until(gate, deadline, [&]
                     {
+                        // Only the owned phase study samples the predicate. The
+                        // interval includes any wait and reacquisition of WaitMutex.
+                        if (trace && trace->MeasurePredicate)
+                        {
+                            sample.LastCheckUs = ObservationPublicationNowUs();
+                            if (++sample.PredicateChecks == 1) { sample.FirstCheckUs = sample.LastCheckUs; }
+                        }
                         return Closed || FirstPost.Kind != Post::None;
                     });
                     const auto wake = ObservationPublicationNowUs();

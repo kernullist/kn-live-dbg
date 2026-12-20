@@ -2620,12 +2620,21 @@ produce private `kn.page_pacing_test.v6` recordings. Replay one
 depth at a time with `tools/analyze-page-pacing.py` and keep the
 `kn.page_pacing.v6` report private.
 
+On current main, `KnLiveDbg.exe --self-test idle-load pressure-short-writing-phases`
+records [consumer waits and admissions](BENCHMARK_CORPUS.md#check-consumer-deadlines-and-admissions)
+without a driver. Keep the `kn.pipeline_delay_test.v4` recording
+and `kn.pipeline_delay_report.v4` report private.
+`tools/analyze-pipeline-delays.py` checks the new observations
+automatically. Use `--phases` on older work inputs to recover
+the available intervals without inferring missing timestamps.
+
 On current main, `KnLiveDbg.exe --self-test idle-load pressure-short-writing-work`
 records [work after poll entry](BENCHMARK_CORPUS.md#check-work-after-poll-entry)
 without a driver. Keep the `kn.pipeline_delay_test.v3` recording
 and `kn.pipeline_delay_report.v3` report private.
 `tools/analyze-pipeline-delays.py` checks these counters automatically.
 Use `--work` to reconstruct the intervals for older recordings.
+
 On current main, `--self-test idle-load pressure-short-writing-normal`
 and `--self-test idle-load pressure-short-writing-above` vary the
 priority of the owned consumer during the mixed rotation. Each writes

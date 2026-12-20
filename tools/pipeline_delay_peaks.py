@@ -1,4 +1,5 @@
 """Rebuild pipeline status from the original ordered page calls and analysis waits."""
+from bisect import bisect_right
 from pathlib import Path
 import runpy
 
@@ -149,6 +150,174 @@ def work_for(run, linked):
             if type(value) is int:
                 group[key] = str(value)
     return dict(schema="kn.analysis_work.v1", clock_domain=DOMAIN, resolved_polls=str(len(turns)), **groups), rows
+
+
+# Private fields belong only to the owned phase fixture. Account for every
+# occurrence, including probes hidden on a control or below another object.
+ADMISSION = ("admission_poll peer_push_begin_us peer_push_end_us "
+             "metadata_submit_begin_us metadata_submit_end_us")
+PREDICATE = "predicate_checks predicate_first_us predicate_last_us"
+PHASE_KEYS = {"admission_phases", *ADMISSION.split(), *PREDICATE.split()}
+PHASE_OUTPUT = {"consumer_phases", "phase_probes_recorded", "consumer_wait_slices", "admission_slices", "writer_slices",
+                "phase_totals_us", "phase_parts_us", "pre_deadline_us", "late_to_predicate_us",
+                "late_in_predicate_wait_us", "late_predicate_exit_us", "late_unsplit_wake_us", "late_state_lock_us",
+                "peer_push_us", "metadata_submit_us", "other_admission_us", "unsplit_admission_us",
+                "other_until_first_pop_us", "first_to_relief_us", "relief_to_resume_us"}
+
+
+def take_probes(trial, recorded, counts):
+    """Remove only the v4 extensions before running the existing v11 workload checks."""
+    samples, admissions, expected = {}, {}, {}
+    if recorded:
+        calls = (c for w in trial["idle_windows"] for c in w["wait_requests"])
+        for index, call in enumerate(calls, 1):
+            if call["wake"] != "expired":
+                samples[index] = call.pop("wait_gate")
+        waves = trial["preparation_waves"]
+        check(len(waves) == 4, "missing admission waves")
+        for index, wave in enumerate(waves[1:], 1):
+            admissions[index] = wave.pop("admission_phases")
+        # A null in the correct position plus relocated child fields
+        # can match the global counts. Never treat a v4 probe as legacy.
+        check(all(type(v) is dict for v in samples.values()) and
+              all(type(v) is dict for v in admissions.values()), "missing phase object")
+        expected.update(dict.fromkeys(["admission_phases", *ADMISSION.split()], 3))
+        if samples:
+            expected.update(dict.fromkeys(["wait_gate", *W["GATE_FIELDS"].split(), *PREDICATE.split()], len(samples)))
+    check(counts == expected, "missing or misplaced phase fields")
+    return samples, admissions
+
+
+def consumer_wait_slices(call, sample):
+    """Partition a real wait at its deadline, predicate observations and state relock."""
+    entry, due, back = (u(call[k]) for k in ("entry_us", "deadline_us", "return_us"))
+    if call["wake"] == "expired":
+        check(sample is None and due <= entry == back, "expired request entered a wait")
+        return []
+    wake = W["B"]["gate_wake"](call)
+    check(entry < due and entry <= wake <= back, "invalid wait boundary")
+    cuts = [("pre_deadline_us", min(due, back))]
+    if sample is not None:
+        W["C"]["fields"](sample, W["GATE_FIELDS"] + " " + PREDICATE, "predicate observations")
+        gate = {k: sample[k] for k in W["GATE_FIELDS"].split()}
+        report, _ = W["gate_parts"](call, gate)
+        count, first, last = (u(sample[k]) for k in PREDICATE.split())
+        check(u(gate["gate_acquired_us"]) <= first <= last <= wake, "predicate outside gate")
+        if gate["posted_at_entry"]:
+            check(count == 1 and first == last, "latched post must satisfy first check")
+        else:
+            check(count >= 2, "wait needs a predicate recheck")
+            if report["observed_at_wake"]:
+                post = call["notice_handoff"]["first_post"]
+                check(first <= u(post["notify_us"]) <= u(gate["notify_return_us"]) <= last,
+                      "post outside predicate checks")
+            else:
+                check(due <= last, "timeout predicate before deadline")
+        cuts.extend([("late_to_predicate_us", first), ("late_in_predicate_wait_us", last),
+                     ("late_predicate_exit_us", wake)])
+    else:
+        cuts.append(("late_unsplit_wake_us", wake))
+    cuts.append(("late_state_lock_us", back))
+    parts = []
+    for name, tick in cuts:
+        stop = max(entry, tick)
+        parts.append((name, entry, stop))
+        entry = stop
+    return parts
+
+
+def admission_slices(begin, end, ordinal, queued, sample):
+    check(begin <= queued <= end, "metadata enqueue outside admission")
+    if sample is None:
+        return [("unsplit_admission_us", begin, end)]
+    W["C"]["fields"](sample, ADMISSION, "admission phases")
+    poll, a, b, x, y = (u(sample[k]) for k in ADMISSION.split())
+    check(poll == ordinal and begin <= a <= b <= x <= queued <= y <= end,
+          "admission outside its poll or metadata submission")
+    return [("other_admission_us", begin, a), ("peer_push_us", a, b), ("other_admission_us", b, x),
+            ("metadata_submit_us", x, y), ("other_admission_us", y, end)]
+
+
+def durations(parts):
+    values = {}
+    for name, begin, end in parts:
+        check(begin <= end, "negative phase")
+        values[name] = values.get(name, 0) + end - begin
+    return values
+
+
+def writer_slices(trial, parts):
+    """Charge consumer intersections only until the first removal in each writer wait."""
+    pops = [(b["shutdown"], p) for b in trial["drain_batches"] for p in b["removals"]]
+    # A producer may push past 384 before the first removal. Only a
+    # removal at exactly 384 updates KmonDiagnosticCursor::ReliefPop.
+    crossings = [i for i, (_, pop) in enumerate(pops, 1) if u(pop["depth_before_pop"]) == 384]
+    rows = []
+    previous = 0
+    for start, cursor in W["A"]["writer_waits"](trial):
+        before, relief, after = (u(cursor[k]) for k in ("wait_pops", "relief_pop", "resume_pops"))
+        resumed = u(cursor["resumed_us"])
+        check(before < relief <= after <= len(pops), "invalid relief cursor")
+        old, new = u(cursor["wait_crossings"]), u(cursor["resume_crossings"])
+        check(old == bisect_right(crossings, before) < new == bisect_right(crossings, after) and
+              crossings[new - 1] == relief and u(pops[before][1]["depth_before_pop"]) >= u(cursor["wait_depth"]) >= 384,
+              "wrong pressure crossing")
+        for index in (before, relief - 1):
+            shutdown, pop = pops[index]
+            check(not shutdown and u(pop["pop_number"]) == index + 1, "missing pressure removal")
+        first, released = (u(pops[i][1]["removed_us"]) for i in (before, relief - 1))
+        check(previous <= start <= first <= released == u(cursor["relief_us"]) <= resumed,
+              "invalid writer interval")
+        previous = resumed
+        costs = durations((name, max(start, a), min(first, b)) for name, a, b in parts
+                          if max(start, a) < min(first, b))
+        residual = first - start - sum(costs.values())
+        check(residual >= 0, "double counted writer interval")
+        costs.update(other_until_first_pop_us=residual, first_to_relief_us=released - first,
+                     relief_to_resume_us=resumed - released)
+        rows.append(dict(first_wait_us=str(start), wait_pops=str(before), relief_pop=str(relief),
+                         resumed_us=str(resumed), phase_parts_us=costs))
+    return rows
+
+
+def consumer_phases(trial, polls, recorded, probes, total):
+    gates, waves = probes
+    waits, admissions, parts = [], [], []
+    calls = (c for w in trial["idle_windows"] for c in w["wait_requests"])
+    for i, call in enumerate(calls, 1):
+        segments = consumer_wait_slices(call, gates.get(i))
+        parts.extend(segments)
+        waits.append(dict(wait_ordinal=str(i), reason=call["reason"], wake=call["wake"],
+                          phase_parts_us=durations(segments)))
+
+    # Use action order even if the admission, queue insertion and next
+    # action share a tick. No idle or terminal poll can admit a new wave.
+    activities = iter(W["A"]["stream"](trial))
+    next(op for op in activities if op[0] == "writer_start")
+    ordinal = 0
+    for task, begin, end in activities:
+        if task == "poll":
+            ordinal += 1
+        if task != "admit":
+            continue
+        i = len(admissions) + 1
+        poll = polls[ordinal - 1]
+        check(0 < ordinal < len(polls) and poll["poll_kind"] == "ordinary" and
+              u(poll["poll_exit_us"]) <= begin <= end <= u(poll["turn_entry_us"]) and
+              (not admissions or ordinal > u(admissions[-1]["poll_ordinal"])), "wrong admission poll")
+        wave = trial["preparation_waves"][i]
+        queued = u(wave["metadata"]["queued_us"])
+        segments = admission_slices(begin, end, ordinal, queued, waves.get(i))
+        parts.extend(segments)
+        admissions.append(dict(wave=str(i), poll_ordinal=str(ordinal), phase_parts_us=durations(segments)))
+    check(len(admissions) == 3, "wrong admission count")
+    parts.sort(key=lambda segment: segment[1:])
+    check(all(a[2] <= b[1] for a, b in zip(parts, parts[1:])), "overlapping consumer phases")
+    writers = writer_slices(trial, parts)
+    totals = durations((name, 0, cost) for row in writers for name, cost in row["phase_parts_us"].items())
+    check(sum(totals.values()) == total, "writer phases disagree with total wait")
+    return dict(phase_probes_recorded=recorded, consumer_wait_slices=waits, admission_slices=admissions,
+                writer_slices=writers, phase_totals_us=totals)
 
 
 def page_peaks(pages, collection):

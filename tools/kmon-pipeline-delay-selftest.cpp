@@ -238,9 +238,30 @@ namespace
             resume.Unposted.Worst.WakeUs == 1222 && resume.Unposted.MaxDelay == 266;
     }
 
-    bool StopAfterReturn(bool poll)
+    bool PredicateTrace(const Idle::WaitTrace& trace, bool stopped)
+    {
+        if (trace.Count != 1 || trace.Overflow) { return false; }
+        const auto& sample = trace.Samples[0];
+        if (!sample.PredicateChecks || sample.EnterUs > sample.GateRequestUs ||
+            sample.GateRequestUs > sample.GateAcquiredUs || sample.GateAcquiredUs > sample.FirstCheckUs ||
+            sample.FirstCheckUs > sample.LastCheckUs || sample.LastCheckUs > sample.NoticeWakeUs ||
+            sample.NoticeWakeUs > sample.ReturnUs) { return false; }
+        // Stop can win before the first check without publishing a post.
+        if (stopped) { return sample.Outcome == Idle::Wake::Stop && !sample.ObservedAtWake; }
+        const auto& post = sample.First;
+        if (post.Kind != Idle::Post::Writer || !sample.ObservedAtWake ||
+            post.NotifyUs > post.NotifyReturnUs || post.NotifyReturnUs > sample.LastCheckUs) { return false; }
+        return sample.PostedAtEntry ?
+            sample.PredicateChecks == 1 && sample.FirstCheckUs == sample.LastCheckUs &&
+                post.NotifyReturnUs <= sample.GateAcquiredUs :
+            sample.PredicateChecks >= 2 && sample.FirstCheckUs <= post.NotifyUs;
+    }
+
+    bool StopAfterReturn(bool poll, bool phases)
     {
         Idle idle;
+        Idle::WaitTrace trace;
+        trace.MeasureGate = trace.MeasurePredicate = phases;
         bool pending = false;
         std::thread worker([&]
         {
@@ -255,7 +276,7 @@ namespace
                 idle.RequestStop();
                 idle.ObservePoll(true, ObservationPublicationNowUs());
                 return true;
-            });
+            }, phases ? &trace : nullptr);
         });
         const auto until = GetTickCount64() + 5000;
         while (!idle.Read().Waiting && GetTickCount64() < until) { std::this_thread::yield(); }
@@ -266,19 +287,22 @@ namespace
         idle.RequestStop();
         const auto after = idle.Read().Resume;
         const auto& g = after.Posted;
-        return waiting && pending && !after.Pending && after.Count == 1 && g.Returns == 1 &&
+        return (!phases || PredicateTrace(trace, false)) && waiting && pending && !after.Pending && after.Count == 1 && g.Returns == 1 &&
             g.Extra == (poll ? 1u : 0u) && g.Stopped == (poll ? 0u : 1u) && !g.Invalid;
     }
 
-    bool StopAndReset()
+    bool StopAndReset(bool phases)
     {
         Idle idle;
+        Idle::WaitTrace trace;
+        trace.MeasureGate = trace.MeasurePredicate = phases;
         std::wstring before, during, after;
         std::wstring original, observedResume;
         idle.Json(nullptr, &before, &original);
         std::thread worker([&]
         {
-            idle.Window(15000, 0, true, [](const Idle::Notice&) { return false; }, [](uint64_t) { return true; });
+            idle.Window(15000, 0, true, [](const Idle::Notice&) { return false; }, [](uint64_t) { return true; },
+                phases ? &trace : nullptr);
         });
         const auto until = GetTickCount64() + 5000;
         while (!idle.Read().Waiting && GetTickCount64() < until) { std::this_thread::yield(); }
@@ -293,7 +317,7 @@ namespace
         if (!observed || during != before || s.Blocking.Stops != 1 || after == before) { return false; }
         idle.Reset();
         idle.Json(nullptr, &after, &observedResume);
-        return after == before && observedResume == original;
+        return (!phases || PredicateTrace(trace, true)) && after == before && observedResume == original;
     }
 }
 
@@ -307,8 +331,11 @@ int main()
     if (!PollWork()) { return 8; }
     for (int i = 0; i < 32; ++i)
     {
-        if (!StopAndReset()) { return 5; }
-        if (!StopAfterReturn(true) || !StopAfterReturn(false)) { return 7; }
+        for (const bool phases : {false, true})
+        {
+            if (!StopAndReset(phases)) { return 5; }
+            if (!StopAfterReturn(true, phases) || !StopAfterReturn(false, phases)) { return 7; }
+        }
     }
-    std::puts("flush history, wait partitions, resume attribution, poll work, snapshots and 32 rounds of wait, stop before and after poll, and reset passed");
+    std::puts("flush history, wait partitions, resume attribution, poll work, snapshots, predicate probes on and off and 32 rounds of wait, stop before and after poll, and reset passed");
 }

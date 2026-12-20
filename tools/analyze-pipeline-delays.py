@@ -11,6 +11,7 @@ check, u = C["check"], P["u"]
 MODE = "pressure-short-writing-delays"
 PROGRESS = "pressure-short-writing-progress"
 WORK_MODE = "pressure-short-writing-work"
+PHASE_MODE = "pressure-short-writing-phases"
 PEAKS = P["PEAKS"]
 RESUME, WORK = PEAKS["RESUME"], PEAKS["WORK"]
 resume_summary, progress_for = PEAKS["resume_summary"], PEAKS["progress_for"]
@@ -38,29 +39,36 @@ def permit_at_peak(trial, mode, row):
                 ahead_limit=cap, pages_ahead_at_grant=n - closed, first_tighter_update=later)
 
 
-def verify(raw, known, *, progress=False, work=False):
+def verify(raw, known, *, progress=False, work=False, phases=False):
     occurrences = {PAGE: 0, WAIT: 0, RESUME: 0, WORK: 0}
-    derived = {"mixed_work", "work_verified", "poll_work"}
+    derived = {"mixed_work", "work_verified", "poll_work"} | PEAKS["PHASE_OUTPUT"]
+    reserved = PEAKS["PHASE_KEYS"] | P["W"]["PROBE_KEYS"]
+    probes = {}
 
     def unique(items):
         obj = B["LOAD"]["unique_object"](items)
         check(not derived.intersection(obj), "derived work fields in a recording")
+        for key in reserved.intersection(obj):
+            probes[key] = probes.get(key, 0) + 1
         for key in occurrences.keys() & obj.keys():
             occurrences[key] += 1
         return obj
 
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
     mode = data["mode"]
-    recorded = mode == WORK_MODE
+    sampled = mode == PHASE_MODE
+    recorded = mode == WORK_MODE or sampled
     current = mode == PROGRESS or recorded
-    work = work or recorded
+    phases = phases or sampled
+    work = work or recorded or phases
     progress = progress or work
     windows = mode in P["WINDOWS"]
     depth = mode in P["DEPTHS"] or mode in P["LAUNCH"]
     measured = current or mode == MODE
     check((mode == MODE and data["schema"] == "kn.pipeline_delay_test.v1") or
           (mode == PROGRESS and data["schema"] == "kn.pipeline_delay_test.v2") or
-          (recorded and data["schema"] == "kn.pipeline_delay_test.v3") or
+          (mode == WORK_MODE and data["schema"] == "kn.pipeline_delay_test.v3") or
+          (sampled and data["schema"] == "kn.pipeline_delay_test.v4") or
           (progress and windows and data["schema"] == "kn.page_pacing_test.v4") or
           (progress and mode in P["DEPTHS"] and data["schema"] == "kn.page_pacing_test.v5") or
           (progress and mode in P["LAUNCH"] and data["schema"] == "kn.page_pacing_test.v6") or
@@ -71,6 +79,7 @@ def verify(raw, known, *, progress=False, work=False):
     if recorded:
         saved_work = [r["status"].pop(WORK) for r in data["runs"]]
     trial = data["runs"][1]
+    samples = PEAKS["take_probes"](trial, sampled, probes)
     if current or depth:
         snapshots = [r["status"].pop(RESUME) for r in data["runs"]]
     if measured:
@@ -108,6 +117,9 @@ def verify(raw, known, *, progress=False, work=False):
         check(maxima.keys() == P["LIMITS"].keys(), "wrong pressure population")
         row.update(mixed_work=work_rows[1][0], poll_work=work_rows[1][1], work_verified=recorded,
                    pressure_maxima=maxima, exceeded=[k for k, v in maxima.items() if v is not None and v > P["LIMITS"][k]])
+    if phases:
+        row["consumer_phases"] = PEAKS["consumer_phases"](trial, row["poll_work"], sampled, samples,
+                                                        maxima["run_wait_us"])
     return row, span
 
 
@@ -134,6 +146,8 @@ def main():
                         help="also reconstruct progress in delay, initial-fill, flush-window, queue-depth or launch recordings")
     parser.add_argument("--work", action="store_true",
                         help="include progress, work after poll entry and the six pressure limits")
+    parser.add_argument("--phases", action="store_true",
+                        help="include work and intersect writer waits with consumer waits and admissions")
     options = parser.parse_args(args)
     inputs = options.input
     check(len(inputs) <= 32, "too many delay recordings")
@@ -141,7 +155,7 @@ def main():
     for path, digest in inputs:
         raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
         check(C["sha"](raw) == C["pin"](digest), "wrong delay digest")
-        row, span = verify(raw, known, progress=options.progress, work=options.work)
+        row, span = verify(raw, known, progress=options.progress, work=options.work, phases=options.phases)
         check(last is None or (last < span[0] and family(rows[0]["mode"]) == family(row["mode"])),
               "out of order or mixed sources")
         rows.append(row)
@@ -150,6 +164,8 @@ def main():
     report = dict(schema=schema, delay_recordings=rows)
     if "mixed_work" in rows[0]:
         report.update(schema="kn.pipeline_delay_report.v3", reference_limits=P["LIMITS"])
+    if "consumer_phases" in rows[0]:
+        report.update(schema="kn.pipeline_delay_report.v4")
     print(json.dumps(report,
                      separators=(",", ":"), allow_nan=False))
     return 0

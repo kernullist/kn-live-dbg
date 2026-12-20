@@ -14653,6 +14653,97 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Consumer deadlines and admissions on 2026-12-20
+
+**Two of eight runs exceeded a limit.** In run 4 the writer
+waited 491,126 µs in total. Of that time 361,827 µs overlapped
+the part of a consumer wait after its deadline and between
+predicate checks. Run 3 had no writer waits. Its third scheduled
+image read began 2,063,349 µs after page 384.
+
+One development PC on one Windows boot ran the
+[phase fixture](BENCHMARK_CORPUS.md#check-consumer-deadlines-and-admissions)
+eight times with the same x64 Release build, without a driver.
+The fixture kept the unpaced 384-slot page queue, the 200 ms
+idle window and the existing pressure limits. All attempts
+completed. The table covers the mixed workload.
+
+| Metric | Limit | Maximum | Runs over |
+| --- | ---: | ---: | ---: |
+| Poll gap (µs) | 1,000,000 | 925,559 | 0 |
+| Page to image read (µs) | 2,000,000 | 2,063,349 | 1 |
+| Single writer wait (µs) | 250,000 | 150,013 | 0 |
+| Shutdown pops | 256 | 102 | 0 |
+| Total writer wait (µs) | 250,000 | 491,126 | 1 |
+| Page read to close (µs) | 2,000,000 | 1,690,503 | 0 |
+
+### Where the writer waited
+
+All 142 consumer waits checked the predicate twice. The
+longest interval from the deadline to the second check was
+748,220 µs in run 7. That run stayed within all six limits.
+The table counts only intersections with the 19 writer waits.
+Each column totals disjoint intervals in microseconds.
+
+| Interval | Run 4 | All eight runs |
+| --- | ---: | ---: |
+| Consumer wait through deadline | 91,000 | 146,930 |
+| After deadline, before first check | 0 | 0 |
+| After deadline, between checks | 361,827 | 789,052 |
+| After deadline, last check to wake sample | 4 | 6 |
+| After deadline, wake sample to state lock return | 5 | 13 |
+| Queueing synthetic event pairs | 9,373 | 19,877 |
+| Submitting metadata work | 658 | 1,511 |
+| Other admission time | 17 | 36 |
+| Other time before first removal | 24,909 | 69,233 |
+| First removal to last crossing below 384 | 120 | 224 |
+| Last crossing to writer resume | 3,213 | 8,664 |
+| Total | 491,126 | 1,035,546 |
+
+In run 4, 254,450 µs of the 361,827 µs came from waits
+for a pending file hint to become eligible, 57,264 µs from
+waits for a notice and 50,113 µs from the remainder of an
+idle window. Across all eight runs, 10 of the 14 intersections
+between late predicate checks and a writer waiting for the
+first removal involved writers that began waiting after the
+deadline. The timestamps cannot distinguish time spent asleep,
+waiting to run or reacquiring the condition variable's mutex.
+
+The 24 scheduled admissions spent a median of 572.5 µs and
+a maximum of 10,636 µs queueing 640 event pairs. The metadata
+submission call took a median of 40 µs and a maximum of 509 µs.
+These are whole calls. Only the overlap with a writer waiting
+for the first removal enters the table.
+
+### A late image without writer pressure
+
+In run 3 the third admission began 781,607 µs after page 384.
+Metadata entered its queue at 788,977 µs and the caller took
+the result at 926,587 µs. The content request entered its
+queue at 926,608 µs. It waited 589,804 µs for the worker,
+spent 492,295 µs in preparation and became available 1 µs
+later. By then 2,008,708 µs had elapsed. The first read followed
+54,641 µs later. This identifies two long intervals on the
+content path. The recording does not resolve CPU time or I/O
+inside preparation.
+
+### Replay coverage
+
+A separate calculation checked 192 mixed runs, including
+[the preceding eight](#work-after-poll-entry-on-2026-12-20)
+and 176 earlier development runs. It matched 3,422 consumer wait
+requests, 576 admissions, 73 writer waits, 397,440 removals,
+196,608 reopened pages and 768 image and sweep pairs. The
+184 earlier runs kept their previous work results. They cannot
+supply the new timestamps. For example, only 25,916 µs of the
+264,753 µs admission in the earlier run 7 overlapped a writer
+waiting for the first removal. The split between event insertion
+and submission in that call remains unknown.
+
+No operating policy changed. These development records stay
+outside the [registered comparison](#registered-pressure-comparison-on-2026-12-20).
+A fresh independent evaluation is still required.
+
 ## Work after poll entry on 2026-12-20
 
 **Two of eight runs exceeded the total writer wait limit.**

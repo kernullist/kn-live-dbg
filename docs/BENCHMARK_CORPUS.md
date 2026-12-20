@@ -2217,6 +2217,45 @@ The short interval ends at submission entry. Use
 records. [Report](VALIDATION.md#writer-launch-order-on-2026-12-20)
 both page and evidence timing with the six limits.
 
+### Check consumer deadlines and admissions
+
+Run `KnLiveDbg.exe --self-test idle-load pressure-short-writing-phases`
+under the [work recording conditions](#check-work-after-poll-entry).
+Preserve each attempt, exit code and stderr. Keep stdout and the
+report private. Set `$file` to a successful recording and `$pin` to
+its lowercase SHA-256 digest from the original run log.
+
+```powershell
+$raw = python -I -B tools/analyze-pipeline-delays.py --input $file $pin
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Phase replay failed' }
+$report = $raw | ConvertFrom-Json
+$record = $report.delay_recordings[0]
+$phases = $record.consumer_phases
+if ($report.schema -cne 'kn.pipeline_delay_report.v4' -or !$phases.phase_probes_recorded) {
+    throw 'Expected predicate and admission observations'
+}
+$record | Format-List pressure_maxima, exceeded
+$phases.phase_totals_us | Format-List
+$phases.writer_slices | Format-List first_wait_us, wait_pops, relief_pop, phase_parts_us
+```
+
+The reader accepts one to 32 ordered, nonoverlapping inputs from
+the same workload family on a single host and boot. It checks
+[the predicate and admission boundaries](ARCHITECTURE.md#consumer-deadlines-and-admission-time)
+and the four workload snapshots before emitting the report.
+`consumer_wait_slices` and `admission_slices` cover whole consumer
+calls. `writer_slices` and `phase_totals_us` cover only writer waits.
+Missing categories in a writer row have zero overlap. An empty
+list of writer waits has an empty totals object.
+
+For earlier inputs accepted by `--work`, use `--phases` to
+reconstruct only the observed intervals. Check
+`phase_probes_recorded` before comparing series. Older recordings
+report unsplit admission time and unsplit time from deadline to
+wake. They cannot distinguish event insertion from submission or
+show when the predicate ran. The [development results](VALIDATION.md#consumer-deadlines-and-admissions-on-2026-12-20)
+remain outside the registered comparison.
+
 ### Check work after poll entry
 
 Run `KnLiveDbg.exe --self-test idle-load pressure-short-writing-work`

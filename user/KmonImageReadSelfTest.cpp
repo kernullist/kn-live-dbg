@@ -3027,6 +3027,12 @@ struct AnalysisLoadWait
                     L",\"posted_at_entry\":" + (item.PostedAtEntry ? L"true" : L"false") +
                     L",\"notify_return_us\":" + (item.First.Kind == KmonAnalysisIdle::Post::None ?
                         L"null" : n(item.First.NotifyReturnUs));
+                if (Trace.MeasurePredicate)
+                {
+                    requests += L",\"predicate_checks\":" + n(item.PredicateChecks) +
+                        L",\"predicate_first_us\":" + n(item.FirstCheckUs) +
+                        L",\"predicate_last_us\":" + n(item.LastCheckUs);
+                }
                 if (Trace.MeasureRelease)
                 {
                     requests += L",\"gate_released_us\":" + (item.First.Kind == KmonAnalysisIdle::Post::None ?
@@ -3113,6 +3119,8 @@ struct PreparationWave
     ImageReferencePreparation::MetadataApplication Application;
     uint64_t EligibleUs = 0, CompareStartUs = 0, CompareEndUs = 0;
     bool HandoffNoBudget = false;
+    // Only scheduled waves in the owned phase study have an admission.
+    uint64_t AdmissionPoll = 0, PeerBeginUs = 0, PeerEndUs = 0, SubmitBeginUs = 0, SubmitEndUs = 0;
     struct Slot { uint64_t Begin, End; bool Available; };
     std::vector<Slot> SlotChecks;
 
@@ -3157,7 +3165,15 @@ struct PreparationWave
                 L",\"handoff_elapsed_ms\":" + (a.HandoffElapsedMs ? n(*a.HandoffElapsedMs) : L"null") +
                 L",\"apply_end_us\":" + n(a.End) + L"}";
         }
-        return L"{\"wave\":" + n(wave) + budget + application + L",\"slot_checks\":[" + slots + L"],\"metadata\":" + trace(Metadata) +
+        std::wstring admission;
+        if (AdmissionPoll)
+        {
+            admission = L",\"admission_phases\":{\"admission_poll\":" + n(AdmissionPoll) +
+                L",\"peer_push_begin_us\":" + n(PeerBeginUs) + L",\"peer_push_end_us\":" + n(PeerEndUs) +
+                L",\"metadata_submit_begin_us\":" + n(SubmitBeginUs) + L",\"metadata_submit_end_us\":" + n(SubmitEndUs) + L"}";
+        }
+        return L"{\"wave\":" + n(wave) + budget + application + admission +
+            L",\"slot_checks\":[" + slots + L"],\"metadata\":" + trace(Metadata) +
             L",\"content\":" + trace(Content) + L",\"eligible_us\":" + (EligibleUs ? n(EligibleUs) : L"null") +
             L",\"compare_start_us\":" + n(CompareStartUs) + L",\"compare_end_us\":" + n(CompareEndUs) + L"}";
     }
@@ -4108,7 +4124,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool unlock = priority || counters || resume || imageMode == L"pressure-short-writing-unlock";
     const bool wakes = unlock || imageMode == L"pressure-short-writing-wakes";
     const bool workerDelivery = workers || wakes || imageMode == L"pressure-short-writing-notify";
-    const bool measureWork = imageMode == L"pressure-short-writing-work";
+    const bool measurePhases = imageMode == L"pressure-short-writing-phases";
+    const bool measureWork = measurePhases || imageMode == L"pressure-short-writing-work";
     const bool progress = measureWork || imageMode == L"pressure-short-writing-progress";
     const bool delays = progress || imageMode == L"pressure-short-writing-delays";
     const bool writing = delays || workerDelivery || runtime || shortWindow || writingShallow || imageMode == L"pressure-short-writing";
@@ -4523,6 +4540,12 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                             admitted = true;
                             eligible = !preparation;
                             if (!peers) { return; }
+                            auto* phase = measurePhases ? &timings.at(wave) : nullptr;
+                            if (phase)
+                            {
+                                phase->AdmissionPoll = turns.size() + 1;
+                                phase->PeerBeginUs = ObservationPublicationNowUs();
+                            }
                             // Three batches fit even when earlier turns made no progress.
                             for (size_t i = 0; i < 640; ++i)
                             {
@@ -4531,6 +4554,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                                 require(run.CollectedLive.Push(std::move(event)) && run.CollectedTi.Push({}),
                                     "analysis-load-admission");
                             }
+                            if (phase) { phase->PeerEndUs = ObservationPublicationNowUs(); }
                             if (overlap)
                             {
                                 KernelMonitor::ImageVerificationWork* work = nullptr;
@@ -4541,8 +4565,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                                     route.TargetId = L"synthetic:42:" + std::to_wstring(wave + 1);
                                     route.AddressSpaceId = route.TargetId + L":user";
                                     const auto reads = source.Calls.size();
-                                    require(run.ScanExecutableImage(reference.native(), Base, waveIdentity(wave), {}, 1,
-                                        &route) == CodeOwnership::OwnedUnverified && source.Calls.size() == reads,
+                                    if (phase) { phase->SubmitBeginUs = ObservationPublicationNowUs(); }
+                                    const auto outcome = run.ScanExecutableImage(reference.native(), Base,
+                                        waveIdentity(wave), {}, 1, &route);
+                                    if (phase) { phase->SubmitEndUs = ObservationPublicationNowUs(); }
+                                    require(outcome == CodeOwnership::OwnedUnverified && source.Calls.size() == reads,
                                         "no-read-at-metadata-admission");
                                     work = &waveWork(wave);
                                     require(work->ContentForMetadata == wave + 1, "routed-metadata-request");
@@ -4634,7 +4661,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     beforeIdle = snapshot();
                     const bool retry = run.TakeDiagnosticRetry(beforeIdle.Depth) && pressure;
                     auto& interval = waits.emplace_back();
-                    interval.Trace.MeasureGate = wakes;
+                    interval.Trace.MeasureGate = wakes || measurePhases;
+                    interval.Trace.MeasurePredicate = measurePhases;
                     interval.Trace.MeasureRelease = unlock;
                     interval.Entry = beforeIdle;
                     interval.EntryBacklog = retry;
@@ -5219,6 +5247,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
+        measurePhases ? L"\"schema\":\"kn.pipeline_delay_test.v4\",\"mode\":" + mcpjson::Quote(imageMode) :
         measureWork ? L"\"schema\":\"kn.pipeline_delay_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :
         progress ? L"\"schema\":\"kn.pipeline_delay_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
         delays ? L"\"schema\":\"kn.pipeline_delay_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :

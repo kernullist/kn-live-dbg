@@ -8957,6 +8957,44 @@ last initial page, the first manifest and bundle, the next poll
 and short submission. This common origin includes the cost of
 the synchronous calls in either order.
 
+#### Consumer deadlines and admission time
+
+The [owned phase fixture](BENCHMARK_CORPUS.md#check-consumer-deadlines-and-admissions)
+uses the same poll ordinals and steady clock as the work counters.
+It adds two sets of timestamps to the mixed workload.
+
+* Under the condition variable's mutex, the consumer records the
+  number of predicate checks and the first and last check. A post
+  already visible on acquiring that mutex satisfies the first check.
+  A timeout requires another check at or after the deadline. If the
+  consumer sees a post only on reacquiring the state lock, the wait
+  still ended without observing that post. A request already expired
+  at entry has no gate sample.
+* For each of the three scheduled image waves, the caller brackets
+  the loop that queues 640 synthetic Live and TI event pairs and
+  the call to `ScanExecutableImage` that submits metadata work.
+  The recorded enqueue must lie inside the second interval. The
+  reader uses action order to match the ordinary poll even when
+  multiple timestamps tie. Bootstrap, idle turns and the final
+  completion check cannot supply a wave.
+
+Replay splits time past the deadline at the first check, last
+check, wake sample and state lock return. The interval between
+checks can include scheduling delay, internal retries and time
+needed to reacquire the condition variable's mutex. It does not
+establish how long the thread slept or when it was ready to run.
+
+For each writer wait the reader intersects those intervals and
+the admission intervals with the time before the next removal.
+The first removal can leave 384 or more items queued. Every
+removal from 384 to 383 advances the crossing counter. The
+writer's cursor identifies the last such crossing before resume.
+Replay accounts separately for the time between the first removal
+and that crossing, and from the crossing to resume. These disjoint
+parts, including time outside the measured calls, must sum to the
+writer's original wait. The six pressure limits apply to the
+original observations.
+
 #### Work after analysis poll entry
 
 On current main, `coverage.pipeline` includes `analysis_work_json`

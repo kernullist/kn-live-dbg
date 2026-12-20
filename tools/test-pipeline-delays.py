@@ -11,7 +11,7 @@ import unittest
 TOOL = Path(__file__).resolve().with_name("analyze-pipeline-delays.py")
 M = runpy.run_path(str(TOOL))
 C, PAGE, WAIT = (M[k] for k in ("C", "PAGE", "WAIT"))
-INPUT = PRIOR = PROGRESS = WINDOWS = WORK = None
+INPUT = PRIOR = PROGRESS = WINDOWS = WORK = PHASES = None
 
 
 def page(queued, dispatched, duration=5, **changes):
@@ -209,6 +209,83 @@ class WorkTests(unittest.TestCase):
                 M["PEAKS"]["work_for"](data, {})
 
 
+class PhaseTests(unittest.TestCase):
+    def wait(self, *, due=10, post=None, seen=False, ready=False, checks=2, first=6, last=15,
+             wake=18, back=20, returned=None):
+        call = dict(entry_us="1", deadline_us=str(due), return_us=str(back), reason="end", wake="timeout")
+        if post is None:
+            call["end_wake_us"] = str(wake)
+        else:
+            call.update(reason="notice", wake="notice",
+                        notice_handoff=dict(wake_us=str(wake), observed_at_wake=seen,
+                                            first_post=dict(kind="file", notify_us=str(post))))
+        sample = dict(gate_request_us="2", gate_acquired_us="5", posted_at_entry=ready,
+                      notify_return_us=str(returned) if returned is not None else None,
+                      predicate_checks=str(checks), predicate_first_us=str(first), predicate_last_us=str(last))
+        return M["PEAKS"]["consumer_wait_slices"](call, sample)
+
+    def test_predicate_deadline_clipping(self):
+        costs = M["PEAKS"]["durations"]
+        self.assertEqual(costs(self.wait(due=4)), dict(pre_deadline_us=3, late_to_predicate_us=2,
+                         late_in_predicate_wait_us=9, late_predicate_exit_us=3, late_state_lock_us=2))
+        self.assertEqual(costs(self.wait())["late_in_predicate_wait_us"], 5)
+        # The post first observed during state relock cannot explain a wake.
+        self.assertEqual(self.wait(post=19, returned=20), self.wait())
+        self.assertEqual(costs(self.wait(post=7, returned=9, seen=True, due=19))["late_state_lock_us"], 1)
+        tied = self.wait(post=5, returned=5, seen=True, ready=True, checks=1, first=5, last=5, wake=5, back=5)
+        self.assertEqual(sum(costs(tied).values()), 4)
+        self.assertEqual(self.wait(first=6, last=6, due=6, checks=3)[2][1:], (6, 6))
+        expired = dict(entry_us="11", deadline_us="10", return_us="11", wake="expired")
+        self.assertEqual(M["PEAKS"]["consumer_wait_slices"](expired, None), [])
+        with self.assertRaises(ValueError):
+            M["PEAKS"]["consumer_wait_slices"](expired, {})
+
+    def test_invalid_predicate_observations(self):
+        for bad in (dict(first=4), dict(last=9), dict(last=19), dict(checks=0), dict(checks=1),
+                    dict(first=16), dict(ready=True), dict(post=5, returned=7, seen=True),
+                    dict(post=9, returned=16, seen=True), dict(post=9, returned=9, seen=False),
+                    dict(post=5, returned=5, ready=True, seen=True, checks=1, first=6, last=7)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.wait(**bad)
+
+    def test_admission_ties_and_writer_intersections(self):
+        phases = M["PEAKS"]
+        split = phases["admission_slices"]
+        sample = dict(admission_poll="8", peer_push_begin_us="22", peer_push_end_us="30",
+                      metadata_submit_begin_us="30", metadata_submit_end_us="35")
+        admit = split(21, 36, 8, 30, sample)
+        self.assertEqual(phases["durations"](admit), dict(other_admission_us=2, peer_push_us=8, metadata_submit_us=5))
+        self.assertEqual(split(21, 36, 8, 30, None), [("unsplit_admission_us", 21, 36)])
+        for key, bad in (("admission_poll", "7"), ("peer_push_end_us", "31"), ("metadata_submit_begin_us", "31"),
+                         ("metadata_submit_end_us", "37"), ("peer_push_begin_us", False)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                split(21, 36, 8, 30, dict(sample, **{key: bad}))
+
+        def job(start, before, pop, released, resumed):
+            cursor = dict(wait_pops=str(before), relief_pop=str(pop), resume_pops=str(pop),
+                          relief_us=str(released), resumed_us=str(resumed),
+                          wait_depth="384", wait_crossings=str(before), resume_crossings=str(before + 1))
+            return dict(schema="kn.page_io.v1", reporting=dict(first_wait_us=str(start), consumer_wait=cursor))
+
+        removals = [dict(removed_us=str(t), depth_before_pop="384", pop_number=str(i))
+                    for i, t in enumerate((21, 32, 34), 1)]
+        removals[1]["depth_before_pop"] = "385"
+        trial = dict(jobs=[job(12, 0, 1, 21, 25), job(26, 1, 3, 34, 37)],
+                     drain_batches=[dict(shutdown=False, removals=removals)])
+        rows = phases["writer_slices"](trial, self.wait() + admit)
+        self.assertEqual(rows[0]["phase_parts_us"], dict(late_in_predicate_wait_us=3, late_predicate_exit_us=3,
+                         late_state_lock_us=2, other_until_first_pop_us=1, first_to_relief_us=0, relief_to_resume_us=4))
+        self.assertEqual(rows[1]["phase_parts_us"], dict(peer_push_us=4, metadata_submit_us=2,
+                         other_until_first_pop_us=0, first_to_relief_us=2, relief_to_resume_us=3))
+        removals[1]["depth_before_pop"] = "384"
+        with self.assertRaises(ValueError):
+            phases["writer_slices"](trial, admit)
+        removals[1]["depth_before_pop"] = "385"
+        removals[2]["removed_us"] = "35"
+        with self.assertRaises(ValueError):
+            phases["writer_slices"](trial, admit)
+
+
 class RecordingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -225,6 +302,91 @@ class RecordingTests(unittest.TestCase):
         else:
             self.assertEqual(run.returncode, 0, run.stderr)
             return json.loads(run.stdout)["delay_recordings"][0]
+
+    def test_native_phase_report_and_legacy_gaps(self):
+        if not PHASES or not WORK:
+            self.skipTest("supply --phases and --work")
+        row = self.cli(PHASES)
+        self.assertTrue(row["work_verified"] and row["status_verified"] and row["resume_verified"])
+        self.assertNotIn("consumer_phases", self.cli(WORK))
+        for pair in (WORK, PHASES):
+            args = [sys.executable, "-I", "-B", str(TOOL), "--phases", "--input", *pair]
+            report = json.loads(subprocess.run(args, capture_output=True, timeout=180, check=True).stdout)
+            self.assertEqual(report["schema"], "kn.pipeline_delay_report.v4")
+            record, = report["delay_recordings"]
+            if pair == PHASES:
+                self.assertEqual(record, row)
+            source = json.loads(Path(pair[0]).read_bytes())["runs"][1]
+            phases = record["consumer_phases"]
+            self.assertEqual(phases["phase_probes_recorded"], pair == PHASES)
+            self.assertEqual(sum(phases["phase_totals_us"].values()), record["pressure_maxima"]["run_wait_us"])
+            requests = [c for win in source["idle_windows"] for c in win["wait_requests"]]
+            for original, result in zip(requests, phases["consumer_wait_slices"], strict=True):
+                values = result["phase_parts_us"]
+                self.assertEqual(sum(values.values()), int(original["return_us"]) - int(original["entry_us"]))
+                if original["wake"] != "expired":
+                    self.assertEqual("late_unsplit_wake_us" in values, pair == WORK)
+                    self.assertEqual("late_in_predicate_wait_us" in values, pair == PHASES)
+            admits = [x for x in source["consumer_activities"] if x["task"] == "admit"]
+            self.assertEqual(len(phases["admission_slices"]), 3)
+            for original, result in zip(admits, phases["admission_slices"], strict=True):
+                values = result["phase_parts_us"]
+                self.assertEqual(sum(values.values()), int(original["end_us"]) - int(original["begin_us"]))
+                self.assertEqual("unsplit_admission_us" in values, pair == WORK)
+                self.assertEqual("peer_push_us" in values, pair == PHASES)
+        self.cli(PHASES, WORK, reject=True)
+
+    def test_reject_misplaced_or_inconsistent_phase_probes(self):
+        if not PHASES or not WORK:
+            self.skipTest("supply --phases and --work")
+        for case in ("gate", "check", "clock", "zero", "unknown", "copied", "order", "missing", "poll", "outside",
+                     "bootstrap", "computed", "hidden", "work", "old", "type", "null_gate", "null_admit"):
+            data = json.loads(Path(PHASES[0]).read_bytes())
+            trial = data["runs"][1]
+            waves = trial["preparation_waves"]
+            admit = waves[1]["admission_phases"]
+            call = next(c for w in trial["idle_windows"] for c in w["wait_requests"] if "wait_gate" in c)
+            gate = call["wait_gate"]
+            if case == "gate":
+                del call["wait_gate"]
+            elif case == "check":
+                gate["predicate_first_us"] = "0"
+            elif case == "clock":
+                gate["predicate_last_us"] = str(int(call["return_us"]) + 1)
+            elif case == "zero":
+                gate["predicate_checks"] = "0"
+            elif case == "unknown":
+                gate["extra"] = None
+            elif case == "copied":
+                data["runs"][0]["status"]["wait_gate"] = gate
+            elif case == "null_gate":
+                trial["misplaced"], call["wait_gate"] = gate, None
+            elif case == "null_admit":
+                trial["misplaced"], waves[1]["admission_phases"] = admit, None
+            elif case == "order":
+                admit["peer_push_end_us"] = str(int(admit["metadata_submit_begin_us"]) + 1)
+            elif case == "missing":
+                del waves[2]["admission_phases"]
+            elif case == "poll":
+                admit["admission_poll"] = waves[2]["admission_phases"]["admission_poll"]
+            elif case == "outside":
+                admit["metadata_submit_end_us"] = str(int(waves[1]["metadata"]["queued_us"]) - 1)
+            elif case == "bootstrap":
+                waves[0]["admission_phases"] = admit
+            elif case == "computed":
+                trial["phase_probes_recorded"] = True
+            elif case == "hidden":
+                data["runs"][3]["jobs"][0]["peer_push_begin_us"] = "1"
+            elif case == "work":
+                data["mode"] = M["WORK_MODE"]
+                data["schema"] = "kn.pipeline_delay_test.v3"
+            elif case == "old":
+                data = json.loads(Path(WORK[0]).read_bytes())
+                data["runs"][1]["status"]["admission_phases"] = admit
+            else:
+                admit["admission_poll"] = True
+            with self.subTest(case=case), self.assertRaises((ValueError, LookupError, AssertionError)):
+                M["verify"](C["encoded"](data), set())
 
     def test_work_snapshot_and_legacy_reconstruction(self):
         if not WORK or not PROGRESS:
@@ -406,7 +568,9 @@ if __name__ == "__main__":
     parser.add_argument("--progress", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--windows", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--work", nargs=2, metavar=("RECORDING", "SHA256"))
+    parser.add_argument("--phases", nargs=2, metavar=("RECORDING", "SHA256"))
     options = parser.parse_args()
+    PHASES = options.phases
     WORK = options.work
     PROGRESS, WINDOWS = options.progress, options.windows
     INPUT, PRIOR = options.input, options.prior
