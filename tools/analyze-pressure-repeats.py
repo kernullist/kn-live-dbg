@@ -56,7 +56,12 @@ def read_trial(root, row, receipt, seen, limit):
         costs = B["ANALYSIS"]["page_depth_costs"](trial, raw_pages, P["PAGE_LIMITS"][row["side"]])
         check(all(row["pressure_totals"][k] == v for k, v in costs.items()), "producer totals differ from paired replay")
         ranked["page_depth_costs"] = costs
-    pages, _, _, _ = B["account"](trial, limit)
+    pages, _, _, late = B["account"](trial, limit)
+    if "short_arrival" in row.get("request_fairness", {}):
+        jobs = [job for job in trial["jobs"] if job.get("family", B["PAGE"]) == B["PAGE"]]
+        result = B["overdue_requests"](jobs, pages, trial["capture_request_profile"]["requests"],
+                                       row["request_fairness"]["page_order"], late)
+        ranked["overdue_request_totals"] = result["overdue_request_totals"]
     selected = pages[ranked["writer_page"] - 1]
     parts = selected["page_queue_parts_us"]
     check(selected["writer_page"] == ranked["writer_page"] and selected["read_to_close_us"] == p99 and

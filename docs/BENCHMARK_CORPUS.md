@@ -2358,6 +2358,48 @@ Inspect [work during that wait](#compare-work-ahead-of-a-final-page)
 for the same pairs. The [recorded comparison](VALIDATION.md#capture-depth-during-writing-on-2026-12-20)
 keeps each arm's observed sample counts and both run orders.
 
+### Separate overdue queues by request
+
+On current main, open a [two-request comparison](#compare-final-pages-by-request)
+with the backlog reader. Plans v12 through v18 use the same
+960-page and 64-page request sizes. Check the verdict and
+missing slots before comparing the observed times.
+
+```powershell
+foreach ($run in $backlog.page_backlog_slots) {
+    if ($run.outcome -ne 'observed') { continue }
+    $t = $run.overdue_requests.overdue_request_totals
+    [pscustomobject]@{
+        Slot = $run.slot
+        Side = $run.side
+        LongLate = $t.long_late_pages
+        ShortLate = $t.short_late_pages
+        LongOnlyUs = $t.long_only_us
+        ShortOnlyUs = $t.short_only_us
+        BothUs = $t.both_us
+        LongFlushBothUs = $t.long_flush_both_us
+        ShortFlushBothUs = $t.short_flush_both_us
+    }
+}
+```
+
+The last two columns divide the part of BothUs spent flushing
+earlier pages by the request that owns each flush. See
+[the interval rules](ARCHITECTURE.md#overdue-queue-time-by-request).
+The per-slot `overdue_flushes` list under `overdue_requests`
+contains only flushes that overlapped an overdue queue. Use
+`writer_page` to match them to the [prior flushes](#trace-earlier-flushes)
+of that slot. The fields ending in `page_wait_us` add individual
+page waits, so simultaneous waits can contribute more than once.
+
+Each arm sums times over its own observed runs. A missing run
+has no measurements. An arm with no observations has a null
+summary. Use `overdue_request_comparison` for changes within
+intact pairs. The [repeat reader](#replay-repeated-pressure-comparisons)
+keeps `overdue_request_totals` per observed two-request slot.
+The [worked example](VALIDATION.md#overdue-queues-by-request-on-2026-12-20)
+uses two frozen series without new captures. Keep the output private.
+
 ### Compare work ahead of a final page
 
 Use the same `$backlog` as in [the final page comparison](#compare-final-pages-by-request).

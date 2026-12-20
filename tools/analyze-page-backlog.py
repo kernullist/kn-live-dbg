@@ -2952,6 +2952,76 @@ def job_changes(changes):
     return dict(**counts(changes), longer_job_overlap=counts([r for r in changes if r["job_overlap_us"] > 0]))
 
 
+def overdue_requests(pages, rows, requests, order, late):
+    """Partition past-deadline queue time by waiting requests and the writer's flush owner."""
+    labels = ("long", "short")
+    groups = ("long_only", "short_only", "both")
+    check(len(requests) == 2 and requests[0]["id"] != requests[1]["id"] and
+          len(pages) == len(rows) == len(order), "two complete request ranges required")
+    totals = {f"{role}_{k}": 0 for role in labels for k in ("late_pages", "waiting_pages", "page_wait_us")}
+    changes, seen = {}, [0, 0]
+    for n, (job, row, key) in enumerate(zip(pages, rows, order, strict=True), 1):
+        check(type(key) is int and key in (1, 2), "invalid request ordinal")
+        index = key - 1
+        role = labels[index]
+        check(row["writer_page"] == n and job["id"] == requests[index]["id"] + ":" + str(seen[index] * 4096),
+              "page does not belong to its request")
+        seen[index] += 1
+        over = row["page_overrun"]
+        if over is None:
+            continue
+        totals[role + "_late_pages"] += 1
+        end = u(job["dispatched_us"])
+        begin = min(end, max(u(job["queued_us"]), u(job["close_end_us"]) - over["excess_us"]))
+        check(end - begin == sum(over["waiting_us"].values()), "overdue request wait differs from page")
+        if begin < end:
+            totals[role + "_waiting_pages"] += 1
+            totals[role + "_page_wait_us"] += end - begin
+            changes.setdefault(begin, [0, 0])[index] += 1
+            changes.setdefault(end, [0, 0])[index] -= 1
+    check(seen == [u(r["pages"]) for r in requests] and min(seen) > 0, "incomplete request page order")
+
+    # A tick can retire and admit many pages. Classify the preceding
+    # interval once using the two depths before applying either change.
+    windows = {name: [] for name in groups}
+    first = second = previous = 0
+    for tick, (a, b) in sorted(changes.items()):
+        if first or second:
+            name = "both" if first and second else "long_only" if first else "short_only"
+            windows[name].append((previous, tick))
+        first, second, previous = first + a, second + b, tick
+    source = late["late_queue_totals"]
+    for k in ("waiting_pages", "page_wait_us"):
+        check(sum(totals[f"{role}_{k}"] for role in labels) == source[k], "request population differs from backlog")
+    check(sum(b - a for spans in windows.values() for a, b in spans) == source["union_us"],
+          "overdue request intervals do not cover the union")
+
+    flushes = LOAD["intervals"](pages, "flush_start_us", "flush_end_us")
+    shares = {}
+    for name, spans in windows.items():
+        totals[name + "_us"] = sum(b - a for a, b in spans)
+        shares[name] = LOAD["covered"](flushes, spans)
+        for k, role in enumerate(labels, 1):
+            totals[f"{role}_flush_{name}_us"] = sum(value for value, owner in zip(shares[name], order, strict=True)
+                                                   if owner == k)
+        check(sum(shares[name]) <= totals[name + "_us"], "flush exceeds overdue interval")
+    records = []
+    for n, ((a, b), owner) in enumerate(zip(flushes, order, strict=True), 1):
+        parts = {k + "_us": shares[k][n - 1] for k in groups}
+        if any(parts.values()):
+            check(sum(parts.values()) <= b - a, "overdue intervals overlap within a flush")
+            records.append(dict(writer_page=n, request=labels[owner - 1], **parts))
+    check(sum(map(sum, shares.values())) == source["flush_us"], "overdue flushes differ from backlog")
+    return dict(overdue_request_totals=totals, overdue_flushes=records)
+
+
+def overdue_summary(observed):
+    if not observed:
+        return None
+    totals = [s["overdue_requests"]["overdue_request_totals"] for s in observed]
+    return dict(observed_runs=len(observed), overdue_request_totals={k: sum(t[k] for t in totals) for k in totals[0]})
+
+
 def request_close(trial, rows, requests, fairness, waits):
     """Partition each range's final file delay after the paired reader verified both ranges."""
     pages = [job for job in trial["jobs"] if job.get("family", PAGE) == PAGE]
@@ -3218,6 +3288,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             if plan["schema"] in PAIRED["SHORT_PLANS"]:
                 item["request_close"] = request_close(trial, rows, trial["capture_request_profile"]["requests"],
                                                       result["request_fairness"], waits)
+                item["overdue_requests"] = overdue_requests(
+                    pages, rows, trial["capture_request_profile"]["requests"], result["request_fairness"]["page_order"], late)
             item.update(ANALYSIS["DRAIN"]["pop_handoffs"](ANALYSIS["SCHED"]["Oracle"](), trial, pages))
             measure = interval_progress(trial, waits, origin) if "diagnostic_admissions" in trial else None
             item["writer_first_pop"] = first_pop_limits(trial, waits, progress, plan["idle_load_limits"], measure)
@@ -3327,6 +3399,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         summary["post_turn"] = post_turn_summary([s["post_turn"] for s in observed])
         summary["late_queue"] = late_queue_summary([s["late_queue"] for s in observed])
         summary["late_page_work"] = late_work_summary(observed)
+        if plan["schema"] in PAIRED["SHORT_PLANS"]:
+            summary["overdue_requests"] = overdue_summary(observed)
         arms[side] = summary
     slots.sort(key=lambda s: s["slot"])
     timing = {key: report[key] for key in ("capture_queue_limit", "capture_request_count", "short_after_pages",
@@ -3339,6 +3413,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
               if key in report}
     if plan["schema"] in PAIRED["SHORT_PLANS"]:
         timing["request_close_comparison"] = compare_request_close(slots, report["pressure_pairs"])
+        timing["overdue_request_comparison"] = compare_progress(
+            slots, report["pressure_pairs"], "overdue_request", "overdue_requests")
     return dict(**timing, schema="kn.page_backlog.v1", plan_sha256=plan_sha, snapshot_sha256=snapshot_sha,
                 reader_sha256=C["sha"](Path(__file__).read_bytes()), pressure_builds=plan["pressure_builds"],
                 idle_load_limits=plan["idle_load_limits"], complete=report["complete"], verdict=report["verdict"],

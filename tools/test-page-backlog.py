@@ -131,6 +131,62 @@ class RequestClose(unittest.TestCase):
             M["compare_request_close"](slots, registered)
 
 
+class OverdueRequests(unittest.TestCase):
+    def inputs(self, limit, order=(1, 2, 1)):
+        trial = example()
+        pages = [p for p in trial["jobs"] if "family" not in p]
+        rows, _, _, late = M["account"](trial, limit)
+        requests = [dict(id="8", pages="2"), dict(id="31", pages="1")]
+        for i, (page, owner) in enumerate(zip(pages, order, strict=True)):
+            page["id"] = requests[owner - 1]["id"] + ":" + str(order[:i].count(owner) * 4096)
+        return pages, rows, requests, list(order), late
+
+    def test_two_waiters_one_flush_and_one_owner_change(self):
+        result = M["overdue_requests"](*self.inputs(5))
+        # Long waits at [6,10) and [16,72). Short waits at [9,50).
+        totals = result["overdue_request_totals"]
+        self.assertEqual((totals["long_only_us"], totals["short_only_us"], totals["both_us"]), (25, 6, 35))
+        self.assertEqual((totals["long_page_wait_us"], totals["short_page_wait_us"]), (60, 41))
+        self.assertEqual(result["overdue_flushes"], [
+            dict(writer_page=1, request="long", long_only_us=0, short_only_us=1, both_us=2),
+            dict(writer_page=2, request="short", long_only_us=3, short_only_us=0, both_us=0)])
+        self.assertEqual((totals["long_flush_short_only_us"], totals["long_flush_both_us"],
+                          totals["short_flush_long_only_us"]), (1, 2, 3))
+
+    def test_overlapping_pages_from_same_request_and_own_late_file(self):
+        result = M["overdue_requests"](*self.inputs(12, (2, 1, 1)))
+        totals = result["overdue_request_totals"]
+        self.assertEqual((totals["short_late_pages"], totals["short_waiting_pages"]), (1, 0))
+        self.assertEqual((totals["long_late_pages"], totals["long_waiting_pages"]), (2, 2))
+        self.assertEqual((totals["long_page_wait_us"], totals["long_only_us"], totals["both_us"]), (84, 56, 0))
+        self.assertEqual((totals["short_flush_long_only_us"], totals["long_flush_long_only_us"]), (2, 3))
+
+    def test_touching_waits_exact_deadline_and_empty_population(self):
+        totals = M["overdue_requests"](*self.inputs(6))["overdue_request_totals"]
+        self.assertEqual((totals["long_only_us"], totals["short_only_us"], totals["both_us"]), (25, 6, 34))
+        empty = M["overdue_requests"](*self.inputs(71))
+        self.assertFalse(empty["overdue_flushes"])
+        self.assertFalse(any(empty["overdue_request_totals"].values()))
+        self.assertIsNone(M["overdue_summary"]([]))
+        observed = M["overdue_summary"]([dict(overdue_requests=empty)])
+        self.assertEqual(observed["observed_runs"], 1)
+        self.assertEqual(observed["overdue_request_totals"], empty["overdue_request_totals"])
+
+    def test_wrong_capture_offset_or_population(self):
+        for change in ("owner", "offset", "count", "union_us", "flush_us", "page_wait_us"):
+            pages, rows, requests, order, late = self.inputs(5)
+            if change == "owner":
+                order[0] = 2
+            elif change == "offset":
+                pages[2]["id"] = "8:0"
+            elif change == "count":
+                requests[0]["pages"] = "3"
+            else:
+                late["late_queue_totals"][change] += 1
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                M["overdue_requests"](pages, rows, requests, order, late)
+
+
 class LatePageWork(unittest.TestCase):
     def replay(self, limit, selected=None, slot=1, trial=None):
         trial = trial or example()
@@ -3284,6 +3340,7 @@ class Campaign(unittest.TestCase):
             if writing_window:
                 self.assertEqual(result["idle_window_ms"], dict(baseline=200, candidate=100))
             self.assertEqual("request_close_comparison" in result, arrival)
+            self.assertEqual("overdue_request_comparison" in result, arrival)
             if arrival:
                 comparison = result["request_close_comparison"]
                 self.assertEqual(comparison["planned_pairs"], 2)
@@ -3567,6 +3624,7 @@ class Campaign(unittest.TestCase):
                 events = 2070 if arrival else 2072 if multiple and item["side"] == "candidate" else 2069
                 remaining = list(range(int(q["writer_joined"]["pops"]), events))
                 self.assertEqual("request_fairness" in item, multiple)
+                self.assertEqual("overdue_requests" in item, arrival)
                 self.assertEqual("request_close" in item, arrival)
                 if arrival:
                     gate = item["request_fairness"]["short_arrival"]
@@ -3926,6 +3984,27 @@ class Campaign(unittest.TestCase):
                             state = window["turn_occupancy"]
                             self.assertEqual(state["shutdown_crossing"]["above_before_deadline_us"] > 0,
                                              state["queued_before_deadline"] > 0)
+                if arrival:
+                    slots = over["page_backlog_slots"]
+                    values = [s["overdue_requests"]["overdue_request_totals"] for s in slots]
+                    for s, t in zip(slots, values, strict=True):
+                        prior = s["late_page_work"]["overdue_wait"]["prior_flushes"]
+                        actual = s["overdue_requests"]["overdue_flushes"]
+                        order = s["request_fairness"]["page_order"]
+                        self.assertEqual(t["long_late_pages"] + t["short_late_pages"], s["late_pages"]["pages"])
+                        self.assertEqual(t["long_only_us"] + t["short_only_us"] + t["both_us"],
+                                         s["late_queue"]["late_queue_totals"]["union_us"])
+                        for f, r in zip(actual, prior, strict=True):
+                            self.assertEqual(f["writer_page"], r["writer_page"])
+                            self.assertEqual(f["request"], ("long", "short")[order[f["writer_page"] - 1] - 1])
+                            self.assertEqual(f["long_only_us"] + f["short_only_us"] + f["both_us"], r["flush_union_us"])
+                    for side, arm in over["page_backlog_arms"].items():
+                        series = [v for s, v in zip(slots, values, strict=True) if s["side"] == side]
+                        self.assertEqual(arm["overdue_requests"], dict(observed_runs=2, overdue_request_totals={
+                            k: sum(v[k] for v in series) for k in values[0]}))
+                    pairs = over["overdue_request_comparison"]["overdue_request_pairs"]
+                    for pair, a, b in zip(pairs, (0, 3), (1, 2), strict=True):
+                        self.assertEqual(pair["candidate_minus_baseline"], {k: values[b][k] - v for k, v in values[a].items()})
                 for pair, a, b in zip(over["late_queue_comparison"]["late_queue_pairs"], (0, 3), (1, 2), strict=True):
                     totals = [over["page_backlog_slots"][i]["late_queue"]["late_queue_totals"] for i in (a, b)]
                     self.assertEqual(pair["candidate_minus_baseline"], {k: totals[1][k] - v for k, v in totals[0].items()})
@@ -4238,6 +4317,10 @@ class Campaign(unittest.TestCase):
             self.assertNotIn("writer_queue_arrivals", failed["page_backlog_slots"][0])
             self.assertNotIn("writer_first_pop", failed["page_backlog_slots"][0])
             self.assertNotIn("request_close", failed["page_backlog_slots"][0])
+            self.assertNotIn("overdue_requests", failed["page_backlog_slots"][0])
+            if arrival:
+                self.assertIsNone(base["overdue_requests"])
+                self.assertEqual(failed["overdue_request_comparison"]["overall"], dict(pairs=0, overdue_request_deltas={}))
             if arrival:
                 self.assertFalse(failed["request_close_comparison"]["request_close_pairs"])
                 self.assertTrue(all(group["pairs"] == 0 for group in

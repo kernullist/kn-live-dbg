@@ -14558,6 +14558,81 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Overdue queues by request on 2026-12-20
+
+**All 100 late pages from the short request waited past their
+deadlines while the long request also had an overdue page in
+the queue.** This happened in two runs. Across all 64 runs the
+short request never waited alone after its deadline.
+
+We replayed [the same two series](#preparation-worker-activity-on-2026-12-20)
+using their original plans, snapshots and 2,000 ms read-to-close
+limit. Each run had a 960-page long request and a 64-page short
+request. Counters denotes the extra worker measurements. Both
+arms recorded delivery. There were no new captures or driver loads.
+
+### Which requests waited
+
+The [backlog reader](BENCHMARK_CORPUS.md#separate-overdue-queues-by-request)
+counts late pages by close time. The two queued columns count
+those still waiting for dispatch after the deadline. The last
+three columns divide the combined overdue wait into disjoint
+intervals in ms. The table shows all six runs with late pages.
+The other 58 had zero late pages.
+
+| Series / slot | Counters | Long late | Short late | Long queued | Short queued | Long only | Short only | Both |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 / 11 | on | 349 | 36 | 348 | 36 | 762.369 | 0.000 | 14,643.430 |
+| 1 / 14 | on | 316 | 0 | 315 | 0 | 4,245.683 | 0.000 | 0.000 |
+| 2 / 5 | off | 60 | 0 | 59 | 0 | 534.880 | 0.000 | 0.000 |
+| 2 / 24 | off | 77 | 0 | 73 | 0 | 97.160 | 0.000 | 0.000 |
+| 2 / 26 | on | 306 | 64 | 305 | 64 | 521.314 | 0.000 | 1,066.569 |
+| 2 / 27 | on | 97 | 0 | 97 | 0 | 785.888 | 0.000 | 0.000 |
+
+Of the 1,205 late long-request pages, 1,197 were still queued
+after their deadlines. The remaining eight had already reached
+dispatch. Across the two series the long request waited alone
+for 6,947.294 ms and both requests waited for 15,709.999 ms.
+The combined wait was 22,657.293 ms. Adding individual page
+waits gives much larger values because pages waited together.
+The sums were 6,349,451.398 ms for the long request and
+568,701.886 ms for the short request.
+
+### Which request owned the flush
+
+For each run below, the table identifies the single flush with
+the largest overlap with an overdue queue. Ties use the first
+page in writer order. Times in ms count only the portion during
+which at least one overdue page was waiting. A page can finish
+on time even if its flush overlaps another page's overdue wait.
+
+| Series / slot | Writer page | Owner | Long only | Short only | Both |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 / 11 | 347 | long | 761.399 | 0.000 | 12,513.902 |
+| 1 / 14 | 709 | long | 3,544.707 | 0.000 | 0.000 |
+| 2 / 5 | 965 | long | 426.802 | 0.000 | 0.000 |
+| 2 / 24 | 768 | long | 9.263 | 0.000 | 0.000 |
+| 2 / 26 | 529 | long | 118.155 | 0.000 | 254.389 |
+| 2 / 27 | 288 | long | 76.518 | 0.000 | 0.000 |
+
+In series 1, slot 11 the flush of page 347 overlapped an overdue
+queue for 13,275.301 ms. Both requests waited for 12,513.902 ms
+of that interval. Across all flushes in both series, 13,233.012 ms
+of the simultaneous wait overlapped long-request flushes and
+313.565 ms overlapped short-request flushes. The remaining
+2,163.422 ms fell outside page flushes. The overlap describes
+the recorded writer sequence. It cannot predict how reordering
+the requests would affect either deadline.
+
+An independent reader reconstructed request membership from
+capture IDs and offsets, merged each range's waits separately
+and used inclusion and exclusion to reproduce the joint time.
+It checked the individual flushes, all 64 slots, four arm
+summaries and 32 pair differences. The two series retained their
+original verdicts. Controls covered shared endpoints, several
+pages of one request, late file operations, missing slots and
+wrong request identities. This single-host replay leaves Gate 4 open.
+
 ## Preparation worker activity on 2026-12-20
 
 **Both workers had enough samples to compare counters in 18 of

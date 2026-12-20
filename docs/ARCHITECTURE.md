@@ -8772,6 +8772,30 @@ can delay a read before that page's two-second clock starts.
 Compare both intervals before drawing a conclusion about a
 smaller queue.
 
+#### Overdue queue time by request
+
+The [two-request comparison](BENCHMARK_CORPUS.md#separate-overdue-queues-by-request)
+uses the frozen page deadline and the verified writer order. A page
+is late if it closes after its deadline. It contributes queue time
+only from the later of queue entry and deadline until dispatch.
+A page can be late entirely during its own file operations.
+
+The reader checks the capture ID and offset of each page against
+the two request ranges. It orders the boundaries of the clipped
+waits and tracks the number of waiting pages from each range.
+At a shared timestamp all changes take effect together. Each
+interval belongs to one of three groups when a page is waiting.
+The long request can wait alone, the short request can wait alone,
+or both can wait. Several pages of one request still count as
+one waiting request.
+
+The total across these groups must match the union of overdue
+queue intervals. The reader also checks the sum of individual
+page waits. It intersects each group with each earlier flush and
+uses the writer page to identify the request being flushed.
+These intersections partition the flush portion of the union.
+A flush can span changes in which requests are waiting.
+
 #### Work while a final page waits
 
 The [request comparison](BENCHMARK_CORPUS.md#compare-work-ahead-of-a-final-page)

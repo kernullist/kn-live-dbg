@@ -247,6 +247,7 @@ class FrozenInputs(unittest.TestCase):
                 arrival = writing or inputs[0][1]["schema"] == "kn.paired_idle_plan.v12"
                 multiple = arrival or inputs[0][1]["schema"] == "kn.paired_idle_plan.v11"
                 self.assertEqual("request_fairness" in row, multiple)
+                self.assertEqual("overdue_request_totals" in row, arrival)
                 self.assertEqual("short_after_pages" in s, arrival and not writing)
                 self.assertEqual("short_after_publications" in s, writing)
                 self.assertEqual("worker_delivery_enabled" in s, delivery)
@@ -308,6 +309,12 @@ class FrozenInputs(unittest.TestCase):
                         self.assertEqual([r["capture_id"] for r in row["request_fairness"]["requests"]], keys)
                         order = [keys.index(k) + 1 for k in order]
                     self.assertEqual(row["request_fairness"]["page_order"], order)
+                    if arrival:
+                        limit = inputs[0][1]["idle_load_limits"]["read_to_close_us"]
+                        for key, role in enumerate(("long", "short"), 1):
+                            late = sum(o == key and int(p["close_end_us"]) - int(p["read_start_us"]) > limit
+                                       for p, o in zip(pages, order, strict=True))
+                            self.assertEqual(row["overdue_request_totals"][role + "_late_pages"], late)
                 self.assertEqual("page_depth_costs" in row, depth)
                 if depth:
                     trial = json.loads(raw)["runs"][1]

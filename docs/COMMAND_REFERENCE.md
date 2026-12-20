@@ -2631,6 +2631,12 @@ readers preserve the available readings for each observed run.
 The [two comparisons](VALIDATION.md#page-volume-observations-on-2026-12-20)
 show the conditions at the start and end of each workload.
 
+For two-request plans, the backlog reader on current main reports
+[overdue queue time by request](BENCHMARK_CORPUS.md#separate-overdue-queues-by-request).
+It separates the time each request waited alone from the time
+both waited, and identifies which request owned each overlapping
+flush. The registered limits and verdict stay unchanged.
+
 On current main, [`late_page_work`](BENCHMARK_CORPUS.md#trace-earlier-flushes)
 counts distinct late pages by phase and lists earlier flushes in
 each observed slot. Compare `full_late_wait` with `overdue_wait` to

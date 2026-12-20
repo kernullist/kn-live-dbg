@@ -1943,6 +1943,11 @@ EVENT_XML_ROOT = re.compile(r"""(?m)(?:^[ \t]*|\?>\s*|-->\s*)<(?:[\w.-]+:)?Event
 RETAINED_MARKERS += tuple(f'"{field}"' for field in EVENT_PARTITION_FIELDS) + ("hunt-journal ", "hunt-native-publication ")
 HUNT_JOURNAL_NOTICE = re.compile(r"\b(?:hunt-journal [0-9]{1,2} (?:registered|admitted|started|completed) [0-8]|hunt-native-publication [0-9a-f]{64}) [0-9a-f]{64}\b")
 WRITER_QUEUE_FIELDS = (
+    "overdue_requests", "overdue_request_totals", "overdue_flushes", "overdue_request_comparison",
+    "overdue_request_pairs", "overdue_request_deltas", "long_late_pages", "long_waiting_pages",
+    "long_page_wait_us", "short_late_pages", "short_waiting_pages", "short_page_wait_us", "long_only_us",
+    "short_only_us", "both_us", "long_flush_long_only_us", "long_flush_short_only_us", "long_flush_both_us",
+    "short_flush_long_only_us", "short_flush_short_only_us", "short_flush_both_us",
     "final_queue_work", "complete_jobs", "complete_job_us", "partial_jobs", "partial_job_us",
     "zero_tick_jobs", "job_overlap_us", "mean_job_us", "count_term_us", "mean_term_us", "one_sided_us",
     "more_complete_jobs", "comparable_means", "higher_mean", "both_increased", "longer_job_overlap",
