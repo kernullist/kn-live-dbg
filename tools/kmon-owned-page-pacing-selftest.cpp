@@ -300,6 +300,64 @@ namespace
         return last.After == 1856 && last.FilesAfter == 912 && gate->Admitted == 1024 && !gate->Admit(1024);
     }
 
+    bool OrdinaryWriter(Finish how, Gate::Ordinary mode, size_t ceiling)
+    {
+        const auto gate = std::make_unique<Gate>(mode);
+        const size_t target = 160 + ceiling;
+        const size_t credit = 2 * (target - Gate::Lead);
+        if (gate->InitialPages() != 128 || gate->ReadCeiling() != ceiling || !gate->Publish(credit)) { return false; }
+        for (size_t i = 0; i < 128; ++i) { if (!gate->Admit(i)) { return false; } }
+        for (size_t closed = 1; closed < 160; ++closed)
+        {
+            gate->PageClosed(true, 0, 0);
+            if (closed + ceiling > 128 && !gate->Admit(closed + ceiling - 1)) { return false; }
+        }
+        std::atomic<bool> done{false};
+        bool granted = false;
+        std::thread reader([&] { granted = gate->Admit(target - 1); done.store(true); });
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!done.load() && !gate->BlockedForTest() && std::chrono::steady_clock::now() < until)
+        { std::this_thread::yield(); }
+        bool ok = gate->BlockedForTest() && gate->Publish(credit + 1) && gate->BlockedForTest();
+        const bool tighten = how == Finish::Tighten;
+        const uint64_t elapsed = tighten ? 500'000 : 0;
+        if (how == Finish::Cancel || !ok) { gate->Close(); }
+        else
+        {
+            gate->PageClosed(how != Finish::Fail, 0, elapsed);
+            if (tighten)
+            {
+                // A single slow flush binds the short window for eight
+                // closes and the long window for 32. Neither cap overrides it.
+                const size_t more = ceiling == 32 ? 8 : 32;
+                for (size_t i = 0; i < more; ++i)
+                {
+                    ok = ok && gate->BlockedForTest() && !done.load();
+                    gate->PageClosed(true, elapsed, elapsed);
+                }
+            }
+        }
+        while (!done.load() && std::chrono::steady_clock::now() < until) { std::this_thread::yield(); }
+        if (!done.load()) { ok = false; gate->Close(); }
+        reader.join();
+        const bool released = how == Finish::Release || tighten;
+        if (!ok || granted != released || gate->Invalid != (how == Finish::Fail) ||
+            gate->BlockedForTest() || gate->HoldingForTest() || gate->CompletedHolds) { return false; }
+        if (!released) { return gate->Files == 159 && !gate->Admit(target - 1); }
+        const auto& permit = gate->Admissions[target - 1 - 128];
+        const size_t expected = tighten ? (ceiling == 32 ? 168 : 192) : 160;
+        if (permit.FilesBefore != 159 || permit.FilesAfter != expected || gate->Files != expected ||
+            gate->Updates[expected - 1].Posted > permit.Finish || !gate->Publish(Gate::Events)) { return false; }
+        // Cross every location used by the paused trials without a hold.
+        for (size_t i = expected; i < Gate::Pages; ++i)
+        {
+            if (i >= target && !gate->Admit(i)) { return false; }
+            gate->PageClosed(true, elapsed, elapsed);
+        }
+        return gate->Files == Gate::Pages && gate->Admitted == Gate::Pages && !gate->Invalid &&
+            !gate->CompletedHolds && !gate->Holds.front().Page;
+    }
+
     bool HeldWriter(Finish how, Gate::Hold mode, size_t ceiling)
     {
         // The last read at this ceiling needs close 160. The drain
@@ -373,6 +431,11 @@ namespace
 
 int main()
 {
+    for (auto how : {Finish::Release, Finish::Cancel, Finish::Fail, Finish::Tighten})
+    {
+        if (!OrdinaryWriter(how, Gate::Ordinary::Pages32, 32) ||
+            !OrdinaryWriter(how, Gate::Ordinary::Standard, 112)) { return 9; }
+    }
     for (auto how : {Finish::Cancel, Finish::Fail, Finish::Release})
     {
         if (!HeldWriter(how, Gate::Hold::Limited, 16) || !HeldWriter(how, Gate::Hold::Pages32, 32) ||
@@ -392,6 +455,6 @@ int main()
         if (!WriterOverlap(Finish::Release) || !WriterOverlap(Finish::Cancel) ||
             !WriterOverlap(Finish::Fail) || !WriterOverlap(Finish::Tighten)) { return 3; }
     }
-    std::puts("writer hold release, cancellation and failure at 16/32/48/112, all initial fills including 16, single and dual windows, isolation and 32 rounds of release, cancellation, failure and tightening passed");
+    std::puts("ordinary 32/112 release, cancellation, failure and tightening, writer hold release, cancellation and failure at 16/32/48/112, all initial fills including 16, single and dual windows, isolation and 32 rounds of release, cancellation, failure and tightening passed");
     return 0;
 }

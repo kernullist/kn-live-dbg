@@ -2610,6 +2610,16 @@ private. Use `tools/analyze-page-pacing.py` to verify a recording
 or compare complete four-run blocks.
 
 
+On current main, `KnLiveDbg.exe --self-test idle-load` accepts
+`pressure-short-writing-limit-112` and `pressure-short-writing-limit-32`
+for the [read ceiling comparison without added waits](BENCHMARK_CORPUS.md#compare-read-ceilings-without-added-waits).
+These driver-free modes write private `kn.page_pacing_test.v8`
+recordings. Replay one or more complete four-run blocks with
+`tools/analyze-page-pacing.py` for a private `kn.page_pacing.v9`
+report. A single recording is also valid. For a private
+`kn.pipeline_delay_report.v5` report use
+`tools/analyze-pipeline-delays.py --page-closure`.
+
 On current main, the [four-ceiling comparison](BENCHMARK_CORPUS.md#compare-four-read-ceilings)
 adds `pressure-short-writing-hold-32` and `pressure-short-writing-hold-48`
 to the driver-free `KnLiveDbg.exe --self-test idle-load` modes.

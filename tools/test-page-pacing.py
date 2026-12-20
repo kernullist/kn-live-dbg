@@ -12,7 +12,7 @@ import unittest
 TOOL = Path(__file__).resolve().with_name("analyze-page-pacing.py")
 M = runpy.run_path(str(TOOL))
 C = M["C"]
-SAVED = FEEDBACK = START = WINDOW = DEPTH = LAUNCH = HOLD = CEILINGS = None
+SAVED = FEEDBACK = START = WINDOW = DEPTH = LAUNCH = HOLD = CEILINGS = ORDINARY = None
 
 
 class PacingTests(unittest.TestCase):
@@ -344,6 +344,127 @@ class LaunchTests(unittest.TestCase):
                 pages[-1]["queued_us"] = "4"
             with self.subTest(case=case), self.assertRaises((AssertionError, ValueError)):
                 M["launch_costs"](trial, pages, 3, "image_first" if case == "mode" else "writer_first")
+
+
+class OrdinaryLimitTests(unittest.TestCase):
+    def test_post_close_intervals_are_clipped_independently(self):
+        def page(name, start, finish):
+            return dict(id=name + ":0", read_start_us="1", close_end_us=str(finish),
+                        flush_start_us=str(start), flush_end_us=str(finish))
+
+        pages = [page("long", 3, 5), page("short", 8, 10), page("long", 12, 16)]
+        permits = [dict(start_us="4", finish_us="10"), dict(start_us="10", finish_us="15")]
+        result = M["after_short_costs"](pages, permits, "short", 6, 10)
+        self.assertEqual(result, dict(before_short_submit_us=5, after_short_close_us=6,
+                                      pages_after_short_close=1, after_short_permit_us=5, after_short_flush_us=4))
+        self.assertEqual(M["after_short_costs"](pages, [dict(start_us="8", finish_us="12")],
+                                                "short", 6, 10)["after_short_permit_us"], 2)
+        self.assertEqual(M["after_short_costs"](pages[:2], permits[:1], "short", 6, 10)["after_short_close_us"], 0)
+        with self.assertRaisesRegex(ValueError, "wrong short close"):
+            M["after_short_costs"](pages, permits, "short", 6, 11)
+
+    def test_only_the_fixed_ceiling_at_entry(self):
+        pages = [dict(id="long:0") for _ in range(134)]
+        pages[129]["id"] = "short:0"
+        limits = [112] * 135
+        limits[99] = 32
+        limits[100] = 33
+        records = []
+        # At 129 and 130 both drain and flush rules permit reading.
+        # At 131 the cap is exactly met, 132 hits the flush rule too,
+        # 133 ties the flush limit and 134 still lacks a removal.
+        for n, closed in enumerate((96, 97, 99, 99, 100, 101), 129):
+            records.append(dict(closed_before=str(closed), pops_before=str(2 * (n - 96) - int(n == 134)),
+                                start_us="10", finish_us=str(10 + n - 128)))
+        result = M["ceiling_entries"](pages, records, limits, 32, "short")
+        self.assertEqual(result, dict(ceiling_only_permits=3, ceiling_only_wait_us=8,
+                                      short_ceiling_only_permits=1, short_ceiling_only_wait_us=2))
+        self.assertEqual(M["ceiling_entries"](pages, records, limits, 112, "short"), dict.fromkeys(result, 0))
+
+
+class NativeOrdinaryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not ORDINARY:
+            raise unittest.SkipTest("supply four --ordinary recordings in 112/32/32/112 order")
+        if len(ORDINARY) != 4:
+            raise ValueError("expected one ordinary ceiling block")
+        cls.saved = []
+        for path, digest in ORDINARY:
+            raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
+            C["check"](C["sha"](raw) == C["pin"](digest), "bad ordinary ceiling digest")
+            cls.saved.append(raw)
+
+    def test_limits_with_no_injected_waits(self):
+        args = [item for pair in ORDINARY for item in ("--input", *pair)]
+
+        def read(tool, *flags):
+            p = subprocess.run([sys.executable, "-I", "-B", str(tool), *flags, *args],
+                               capture_output=True, timeout=240, check=True)
+            return json.loads(p.stdout)
+
+        pacing = read(TOOL)
+        delay = read(TOOL.with_name("analyze-pipeline-delays.py"), "--page-closure")
+        self.assertEqual(pacing["schema"], "kn.page_pacing.v9")
+        self.assertEqual(delay["schema"], "kn.pipeline_delay_report.v5")
+        rows = pacing["pacing_recordings"]
+        for cap, row, other in zip((112, 32, 32, 112), rows, delay["delay_recordings"], strict=True):
+            p = row["page_pacing"]
+            self.assertEqual((p["read_ahead_ceiling"], p["injected_writer_waits"]), (cap, 0))
+            self.assertEqual((p["startup_fill_pages"], p["permit_checks"], p["launch_order"]), (128, 896, "writer_first"))
+            self.assertLessEqual(p["max_pages_ahead"], cap)
+            self.assertLessEqual(p["short_ceiling_only_permits"], p["ceiling_only_permits"])
+            self.assertLessEqual(p["ceiling_only_wait_us"], p["paced_wait_us"])
+            self.assertNotIn("held_writer_us", p)
+            self.assertEqual(p["before_short_submit_us"] + row["request_close_bounds_us"]["short"]["upper"] +
+                             p["after_short_close_us"], p["first_read_to_last_close_us"])
+            for k in ("after_short_permit_us", "after_short_flush_us"):
+                self.assertLessEqual(p[k], p["after_short_close_us"])
+            if cap == 112:
+                self.assertFalse(any(p[key] for key in M["ENTRY_COSTS"]))
+            for k in ("receipt_sha256", "pressure_maxima", "exceeded"):
+                self.assertEqual(row[k], other[k])
+            if other["peak_permit"] is not None:
+                self.assertLessEqual(other["peak_permit"]["ahead_limit"], cap)
+            for k in ("overdue_pages", "overdue_wall_us", "peak_overdue_pages"):
+                self.assertEqual(p[k], other["page_closure"]["mixed"]["late_closure"][k])
+            self.assertEqual(p["short_submit_to_first_us"] + p["short_read_span_us"] + p["short_read_tail_us"],
+                             row["request_close_bounds_us"]["short"]["upper"])
+        for pair, a, b in zip(pacing["pacing_pairs"], (1, 4), (2, 3), strict=True):
+            self.assertEqual((pair["limit_112_recording"], pair["limit_32_recording"]), (a, b))
+            for k in (*M["ENTRY_COSTS"], *M["REQUEST_SPLIT"], "fill_to_first_image_read_us", "slowest_queue_us", "overdue_wall_us"):
+                self.assertEqual(pair["pacing_delta"][k], rows[b - 1]["page_pacing"][k] - rows[a - 1]["page_pacing"][k])
+
+    def test_wrong_mode_wait_or_identity(self):
+        for case in ("ceiling", "wait", "mode", "held", "version", "control", "derived", "future", "missing"):
+            data = json.loads(self.saved[1].decode("utf-8-sig"))
+            profile = data["runs"][1]["page_pacing"]
+            if case == "ceiling":
+                profile["read_ahead_ceiling"] = "112"
+            elif case == "wait":
+                profile["injected_writer_waits"] = "1"
+            elif case == "mode":
+                data["mode"] = M["HOLD16"]
+            elif case == "held":
+                profile["writer_holds"] = []
+            elif case == "version":
+                data["schema"] = "kn.page_pacing_test.v7"
+            elif case == "control":
+                data["runs"][0]["status"]["injected_writer_waits"] = "0"
+            elif case == "derived":
+                data["runs"][1]["status"]["ceiling_only_wait_us"] = "1"
+            elif case == "future":
+                data["runs"][0] = json.loads(self.saved[2].decode("utf-8-sig"))["runs"][0]
+            else:
+                profile.pop("injected_writer_waits")
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                M["analyze"](C["encoded"](data), set())
+        with self.assertRaisesRegex(ValueError, "expected a writer hold recording"):
+            M["analyze"](self.saved[1], set(), ceilings=True)
+        known = set()
+        M["R"]["register_page_times"](json.loads(self.saved[1].decode("utf-8-sig"))["runs"][0], known)
+        with self.assertRaisesRegex(ValueError, "reused"):
+            M["analyze"](self.saved[1], known)
 
 
 class CeilingTests(unittest.TestCase):
@@ -962,7 +1083,9 @@ if __name__ == "__main__":
     parser.add_argument("--launch", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--hold", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--ceilings", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
+    parser.add_argument("--ordinary", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     options = parser.parse_args()
+    ORDINARY = options.ordinary
     CEILINGS = options.ceilings
     HOLD = options.hold
     WINDOW, DEPTH, LAUNCH = options.window, options.depth, options.launch

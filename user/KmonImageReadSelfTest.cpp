@@ -4102,7 +4102,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     else if (imageMode == L"pressure-short-writing-hold-48") { hold = Hold::Pages48; }
     else if (imageMode == L"pressure-short-writing-hold-112") { hold = Hold::Standard; }
     const bool compareHolds = hold.has_value();
-    const bool writerFirst = compareHolds || imageMode == L"pressure-short-writing-writer-first-128" ||
+    const bool limit32 = imageMode == L"pressure-short-writing-limit-32";
+    const bool compareOrdinary = limit32 || imageMode == L"pressure-short-writing-limit-112";
+    const bool writerFirst = compareHolds || compareOrdinary || imageMode == L"pressure-short-writing-writer-first-128" ||
         imageMode == L"pressure-short-writing-writer-first-16";
     const bool compareLaunch = writerFirst || imageMode == L"pressure-short-writing-image-first-128" ||
         imageMode == L"pressure-short-writing-image-first-16";
@@ -4260,6 +4262,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             if (mixed && compareHolds)
             {
                 pacing = std::make_unique<KmonOwnedPagePacing>(*hold);
+            }
+            else if (mixed && compareOrdinary)
+            {
+                using Ordinary = KmonOwnedPagePacing::Ordinary;
+                pacing = std::make_unique<KmonOwnedPagePacing>(limit32 ? Ordinary::Pages32 : Ordinary::Standard);
             }
             else if (mixed && compareDepth)
             {
@@ -4941,6 +4948,12 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         {
                             studyJson += L",\"launch_order\":" + mcpjson::Quote(writerFirst ? L"writer_first" : L"image_first");
                         }
+                        if (compareOrdinary)
+                        {
+                            require(!pacing->CompletedHolds && !pacing->Holds.front().Page, "unexpected-writer-hold");
+                            studyJson += L",\"read_ahead_ceiling\":" + number(pacing->ReadCeiling()) +
+                                L",\"injected_writer_waits\":" + number(pacing->CompletedHolds);
+                        }
                         if (compareHolds)
                         {
                             require(pacing->CompletedHolds == pacing->Holds.size(), "incomplete-writer-holds");
@@ -5275,6 +5288,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
         measureWork ? L"\"schema\":\"kn.pipeline_delay_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :
         progress ? L"\"schema\":\"kn.pipeline_delay_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
         delays ? L"\"schema\":\"kn.pipeline_delay_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
+        compareOrdinary ? L"\"schema\":\"kn.page_pacing_test.v8\",\"mode\":" + mcpjson::Quote(imageMode) :
         compareHolds ? L"\"schema\":\"kn.page_pacing_test.v7\",\"mode\":" + mcpjson::Quote(imageMode) :
         compareLaunch ? L"\"schema\":\"kn.page_pacing_test.v6\",\"mode\":" + mcpjson::Quote(imageMode) :
         compareDepth ? L"\"schema\":\"kn.page_pacing_test.v5\",\"mode\":" + mcpjson::Quote(imageMode) :

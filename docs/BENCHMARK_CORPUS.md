@@ -2166,6 +2166,71 @@ following analysis polls. These recordings include all three
 status snapshots.
 
 
+### Compare read ceilings without added waits
+
+Follow the [host and recording procedure](#compare-writer-launch-order)
+for these driver-free development tests. Fix the executable digest,
+boot and number of blocks before starting. Run one to eight blocks
+serially. Keep every attempt, stop on errors and exclude incomplete
+blocks from comparisons. Each block uses this order.
+
+| Runs | Ceiling | Command |
+| --- | ---: | --- |
+| 1 and 4 | 112 pages | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-limit-112` |
+| 2 and 3 | 32 pages | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-limit-32` |
+
+Save stdout verbatim. Use the paths in execution order in `$paths`
+and the original lowercase SHA-256 digests in `$pins`. Keep the
+recordings, reports and stderr private. For a single recording
+use `--input` once to check it without paired differences.
+
+```powershell
+if ($paths.Count -lt 4 -or $paths.Count -gt 32 -or
+    $paths.Count % 4 -or $paths.Count -ne $pins.Count) {
+    throw 'Expected complete blocks with one digest per recording'
+}
+$inputs = for ($i = 0; $i -lt $paths.Count; $i++) {
+    '--input'
+    $paths[$i]
+    $pins[$i]
+}
+$raw = python -I -B tools/analyze-page-pacing.py @inputs
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Ordinary ceiling comparison failed' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.page_pacing.v9' -or
+    $report.pacing_recordings.Count -ne $paths.Count -or
+    $report.pacing_pairs.Count -ne $paths.Count / 2) {
+    throw 'Unexpected ordinary ceiling report'
+}
+foreach ($item in $report.pacing_recordings) {
+    $item | Format-List mode, exceeded, pressure_maxima
+    $item.page_pacing | Format-List read_ahead_ceiling, injected_writer_waits,
+        max_pages_ahead, ceiling_only_permits, ceiling_only_wait_us,
+        short_ceiling_only_permits, short_ceiling_only_wait_us,
+        fill_to_first_image_read_us, overdue_pages, overdue_wall_us, first_read_to_last_close_us,
+        before_short_submit_us, after_short_close_us, pages_after_short_close,
+        after_short_permit_us, after_short_flush_us
+}
+foreach ($pair in $report.pacing_pairs) {
+    $pair | Format-List limit_112_recording, limit_32_recording, pacing_delta
+    $pair.request_close_delta_us.short | Format-List
+    $pair.request_close_delta_us.long | Format-List
+}
+```
+
+The [ordinary writer comparison](ARCHITECTURE.md#read-ceilings-without-added-writer-waits)
+subtracts each 112-page result from the corresponding 32-page result. Recording numbers start
+at one. Compare runs 2 and 1, then 3 and 4. A negative upper
+bound indicates earlier completion at 32, a positive lower
+bound indicates later completion, and an interval containing
+zero leaves the direction uncertain.
+
+Run `python -I -B tools/analyze-pipeline-delays.py --page-closure @inputs`
+to inspect both page timelines. Check the six limits on the mixed
+trial. The page-only trial is a diagnostic control. The [development
+results](VALIDATION.md#read-ceilings-without-added-waits-on-2026-12-20)
+remain separate from the registered comparison.
+
 ### Compare four read ceilings
 
 Use the [writer pause setup](#compare-read-ceilings-during-writer-pauses)

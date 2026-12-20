@@ -29,7 +29,7 @@ def permit_at_peak(trial, mode, row):
     grant = profile["read_permits"][n - initial - 1]
     closed = u(grant["closed_after"])
     updates = profile["flush_updates"]
-    ceiling = P["HOLDS"].get(mode, 112)
+    ceiling = P["ORDINARY"].get(mode, P["HOLDS"].get(mode, 112))
     cap = min(ceiling, u(updates[closed - 1]["ahead_limit"])) if closed else ceiling
     check(n <= closed + cap, "invalid adaptive grant")
     later = next((dict(published_closes=k, ahead_limit=min(ceiling, u(update["ahead_limit"])),
@@ -44,12 +44,13 @@ def verify(raw, known, *, progress=False, work=False, phases=False, page_closure
     occurrences = {PAGE: 0, WAIT: 0, RESUME: 0, WORK: 0}
     derived = {"mixed_work", "work_verified", "poll_work"} | PEAKS["PHASE_OUTPUT"] | PEAKS["CLOSURE_OUTPUT"]
     reserved = PEAKS["PHASE_KEYS"] | P["W"]["PROBE_KEYS"]
-    probes, hold_keys = {}, set()
+    probes, hold_keys, ordinary_keys = {}, set(), set()
 
     def unique(items):
         obj = B["LOAD"]["unique_object"](items)
         check(not derived.intersection(obj), "derived delay fields in a recording")
         hold_keys.update(P["HOLD_KEYS"].intersection(obj))
+        ordinary_keys.update(P["ORDINARY_KEYS"].intersection(obj))
         for key in reserved.intersection(obj):
             probes[key] = probes.get(key, 0) + 1
         for key in occurrences.keys() & obj.keys():
@@ -59,6 +60,8 @@ def verify(raw, known, *, progress=False, work=False, phases=False, page_closure
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
     mode = data["mode"]
     check(not hold_keys or mode in P["HOLDS"], "writer hold fields outside delayed trial")
+    ordinary = mode in P["ORDINARY"]
+    check(not ordinary_keys or ordinary, "ordinary ceiling fields outside comparison")
     sampled = mode == PHASE_MODE
     recorded = mode == WORK_MODE or sampled
     current = mode == PROGRESS or recorded
@@ -66,7 +69,7 @@ def verify(raw, known, *, progress=False, work=False, phases=False, page_closure
     work = work or recorded or phases
     progress = progress or work
     windows = mode in P["WINDOWS"]
-    depth = mode in P["DEPTHS"] or mode in P["LAUNCH"] or mode in P["HOLDS"]
+    depth = ordinary or mode in P["DEPTHS"] or mode in P["LAUNCH"] or mode in P["HOLDS"]
     measured = current or mode == MODE
     check((mode == MODE and data["schema"] == "kn.pipeline_delay_test.v1") or
           (mode == PROGRESS and data["schema"] == "kn.pipeline_delay_test.v2") or
@@ -76,6 +79,7 @@ def verify(raw, known, *, progress=False, work=False, phases=False, page_closure
           (progress and mode in P["DEPTHS"] and data["schema"] == "kn.page_pacing_test.v5") or
           (progress and mode in P["LAUNCH"] and data["schema"] == "kn.page_pacing_test.v6") or
           (progress and mode in P["HOLDS"] and data["schema"] == "kn.page_pacing_test.v7") or
+          (progress and ordinary and data["schema"] == "kn.page_pacing_test.v8") or
           (mode in P["STARTS"] and data["schema"] == "kn.page_pacing_test.v3"), "wrong delay workload")
     expected = 4 if measured or windows or depth else 0
     check(len(data["runs"]) == 4 and occurrences == dict.fromkeys((PAGE, WAIT), expected) |
@@ -127,10 +131,13 @@ def verify(raw, known, *, progress=False, work=False, phases=False, page_closure
     if page_closure:
         control = data["runs"][0]
         check(control["name"] == "pages" and trial["name"] == "mixed", "wrong page comparison trials")
-        R["register_page_times"](control, known)
-        actions = control["consumer_activities"]
-        check(u(actions[-1]["end_us"]) < span[0], "page control overlaps mixed trial")
-        span = (u(actions[0]["begin_us"]), span[1])
+        # Ordinary ceiling replay already registered both page timelines
+        # and checked the full span through the final stop trial.
+        if not ordinary:
+            R["register_page_times"](control, known)
+            actions = control["consumer_activities"]
+            check(u(actions[-1]["end_us"]) < span[0], "page control overlaps mixed trial")
+            span = (u(actions[0]["begin_us"]), span[1])
         limit = P["LIMITS"]["read_to_close_us"]
         row["page_closure"] = {r["name"]: PEAKS["page_closure"](r, limit) for r in (control, trial)}
         longest = row["page_closure"]["mixed"]["slowest_close"]
@@ -147,6 +154,8 @@ def family(mode):
         return "windows"
     if mode in P["DEPTHS"]:
         return "depth"
+    if mode in P["ORDINARY"]:
+        return "ordinary"
     if mode in P["HOLDS"]:
         return "hold"
     if mode in P["LAUNCH"]:
@@ -162,8 +171,8 @@ def main():
     parser.add_argument("--input", action="append", required=True, nargs=2, metavar=("RECORDING", "SHA256"),
                         help="one to 32 chronological records of the same workload family")
     parser.add_argument("--progress", action="store_true",
-                        help="also reconstruct progress in delay, initial-fill, flush-window, queue-depth, launch "
-                             "or writer hold recordings")
+                        help="also reconstruct progress in delay, initial-fill, flush-window, queue-depth, launch, "
+                             "writer hold or ordinary read ceiling recordings")
     parser.add_argument("--work", action="store_true",
                         help="include progress, work after poll entry and the six pressure limits")
     parser.add_argument("--phases", action="store_true",

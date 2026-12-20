@@ -14653,6 +14653,95 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Read ceilings without added waits on 2026-12-20
+
+**Both ceilings stayed within all six mixed limits in all 16
+runs per ceiling.** With a ceiling of 32 pages the longest
+read to close was shorter in 12 of 16 pairs. The short request
+finished earlier in ten pairs. The long request and the last
+page each finished later in ten pairs.
+
+We ran [eight planned blocks](BENCHMARK_CORPUS.md#compare-read-ceilings-without-added-waits)
+on one Windows host and boot, using the same x64 Release binary
+without a driver. Each block ran 112, 32, 32 and 112 pages in
+that order. We retained all 32 consecutive attempts. The queue
+and initial fill stayed at 128 pages with writer startup before
+the first image call. No run injected a writer wait or recorded
+a blocked writer.
+
+The longest individual read to close across the mixed trials
+was 682,042 µs at 112 and 442,554 µs at 32. None of the 32,768
+page-only control pages exceeded two seconds either. The
+[paused trials](#four-read-ceilings-on-2026-12-20) used a
+different workload. Their results and this series remain
+separate from the [registered comparison](#registered-pressure-comparison-on-2026-12-20).
+
+### Ordinary writer timing
+
+The table gives medians across 16 runs per ceiling. Durations
+are in microseconds. The last three columns count pairs where
+the observation at 32 was lower, tied or higher than at 112.
+
+| Mixed measurement | 112 pages | 32 pages | Lower | Tied | Higher |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Longest read to close | 391,181.5 | 325,747.5 | 12 | 0 | 4 |
+| P99 read to close | 383,313 | 300,394.5 | 12 | 0 | 4 |
+| Queue time on the slowest page | 390,413 | 324,984 | 12 | 0 | 4 |
+| Most pages ahead at a permit | 106 | 32 | 16 | 0 | 0 |
+| Overdue pages | 0 | 0 | 0 | 16 | 0 |
+| Elapsed time with an overdue page | 0 | 0 | 0 | 16 | 0 |
+| Permits blocked only by the ceiling at entry | 0 | 259.5 | 0 | 0 | 16 |
+| Elapsed time for those permits | 0 | 1,282,683.5 | 0 | 0 | 16 |
+| Short request subset of those permits | 0 | 22 | 0 | 0 | 16 |
+| Elapsed time for the short subset | 0 | 39,285 | 0 | 0 | 16 |
+| Short submission start to first read start | 2,806.5 | 3,237 | 6 | 0 | 10 |
+| Short first to last read start | 408,947 | 392,908.5 | 8 | 0 | 8 |
+| Short last read start to close | 53,090 | 34,264.5 | 10 | 0 | 6 |
+| Page 128 queued to first image read | 307,170.5 | 341,721 | 6 | 0 | 10 |
+| Longest later trigger to image read | 569,972.5 | 423,163 | 9 | 0 | 7 |
+| Longest poll gap | 367,177.5 | 386,933 | 6 | 0 | 10 |
+| Queue backpressure plus permit waits | 2,028,521 | 2,172,027.5 | 7 | 0 | 9 |
+| First read to last close | 2,175,402.5 | 2,438,696.5 | 6 | 0 | 10 |
+| First read to start of short submission | 329,684.5 | 357,321.5 | 6 | 0 | 10 |
+| Pages remaining after the short request | 768 | 768 | 0 | 16 | 0 |
+| Last short close to last page close | 1,334,577.5 | 1,526,680.5 | 4 | 0 | 12 |
+| Permit time in that final interval | 1,248,604 | 1,279,820 | 6 | 0 | 10 |
+| Page flush time in that final interval | 558,911 | 509,219.5 | 10 | 0 | 6 |
+
+At 32 pages, 4,290 permits met the drain and both flush
+conditions on entry but exceeded the fixed ceiling. Together
+they took 21,615,179 µs across the 16 runs. The short request
+accounted for 315 of those permits and 705,649 µs. Each run at
+32 had at least one such permit on the short request. At 112
+the flush windows never allow more than the ceiling, so this
+count is always zero. [Entry conditions](ARCHITECTURE.md#read-ceilings-without-added-writer-waits)
+can change while the producer waits. This limits what we can infer about the time saved by
+removing a limit.
+
+### Request completion and remaining pages
+
+The exact admission time lies within the submission call. At
+112 pages the median lower and upper bounds for the short
+request were 486,294.5 and 486,299 µs. At 32 they were 451,282.5
+and 451,286.5 µs. The corresponding long request bounds were
+2,219,944 and 2,219,951.5 µs at 112 and 2,462,827.5 and 2,462,834
+µs at 32. No paired interval included zero.
+
+The final short page was page 256 in every run. The remaining
+768 pages took longer at 32 in 12 pairs, including nine of the
+ten pairs with a later final close. The median paired difference
+in this interval was 165,665.5 µs. Measured permit and page
+flush times within it can overlap. The test does not isolate
+the cause of the longer interval.
+
+Independent reconstruction checked all 16 pairs and both page
+timelines, including expected page bytes against reopened hashes
+for 32,768 mixed pages, 28,672 permits, 66,240 removals, 64
+requests and 128 each of image reads, sweeps and evidence
+bundles. We kept the operating settings unchanged. The next
+comparison will test restoring the higher ceiling after the
+last short page closes.
+
 ## Four read ceilings on 2026-12-20
 
 **Only the 32-page ceiling stayed within all six mixed limits

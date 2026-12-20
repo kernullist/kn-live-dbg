@@ -8930,6 +8930,49 @@ uses these depths. The production capture loop retains its existing
 queue policy.
 
 
+#### Read ceilings without added writer waits
+
+The [ordinary writer comparison](BENCHMARK_CORPUS.md#compare-read-ceilings-without-added-waits)
+uses the owned fixture and the same launch order, queue, drain
+credits and flush windows as the [paused trials](#bounding-reads-while-the-writer-pauses).
+The writer starts before the first image call. It publishes
+feedback as soon as each file closes, with no scheduled pause.
+The test rejects a run if a pause started. The reader checks
+the selected ceiling, zero injected waits and the actual permit
+and flush timelines. A slow real close is still a valid sample.
+
+For each page N from 129 through 1,024, the reader compares
+the producer's entry observations with three requirements.
+A permit counts toward `ceiling_only_permits` if all three
+conditions below hold at entry.
+
+- The consumer has reported at least `2 × (N − 96)` removals.
+- Both flush windows allow page N given the posted close count.
+- The number of pages ahead of posted closes would exceed
+  the fixed ceiling of 32 or 112.
+
+At 112 the third condition cannot hold alongside the second.
+The reader records the whole elapsed time for each such permit
+and the subset belonging to the short request. A flush window
+can tighten during a wait. Entry counts and elapsed times cannot
+tell how much sooner the request would finish under another
+ceiling. The reader checks the permit again against the limits
+and removals at release.
+
+The mixed timeline splits at submission of the short request
+and at the close of its final page. The middle interval is
+the upper bound on time from admission to close. The reader
+counts the remaining pages from their actual order and clips
+each later permit and page flush to the interval ending at the
+last page close. The two activities can overlap, so their
+elapsed times cannot be added. This calculation also permits
+the short request to finish last.
+
+Both readers check the page-only and mixed timelines for reuse
+and the order of all four trials. The initial image clock and
+request bounds follow the [four-ceiling comparison](#comparing-four-read-ceilings).
+The six mixed limits and their denominators stay unchanged.
+
 #### Comparing four read ceilings
 
 The [four-ceiling trial](BENCHMARK_CORPUS.md#compare-four-read-ceilings)

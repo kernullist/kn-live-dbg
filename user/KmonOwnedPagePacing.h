@@ -30,6 +30,7 @@ public:
     static_assert(MinAhead < Lead);
     struct Update { uint64_t Posted = 0, Limit = 0, RecentLimit = 0; };
     enum class Hold : size_t { Limited = MinAhead, Pages32 = 32, Pages48 = 48, Standard = MaxAhead };
+    enum class Ordinary : size_t { Pages32 = 32, Standard = MaxAhead };
     struct Pause { size_t Page = 0; uint64_t Begin = 0, Return = 0; };
     static constexpr size_t FirstHold = 160, HoldStep = 16, HoldCount = 8;
     static constexpr uint64_t HoldUs = 400'000;
@@ -51,6 +52,10 @@ public:
     explicit KmonOwnedPagePacing(Hold mode)
         : Paced(true), Policy(Feedback::Apply), FirstBatch(ReducedInitial), Rule(FlushRule::ApplyRecent),
           DelayWriter(true), Ceiling(static_cast<size_t>(mode)) {}
+
+    explicit KmonOwnedPagePacing(Ordinary mode)
+        : Paced(true), Policy(Feedback::Apply), FirstBatch(ReducedInitial), Rule(FlushRule::ApplyRecent),
+          Ceiling(static_cast<size_t>(mode)) {}
 
     size_t ReadCeiling() const noexcept { return Ceiling; }
     size_t InitialPages() const noexcept { return FirstBatch; }
