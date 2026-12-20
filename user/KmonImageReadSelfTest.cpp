@@ -3436,9 +3436,10 @@ public:
     explicit DiagnosticCallerTrace(const KmonDiagnosticTrace& trace) : Trace(trace) {}
 
     template<class F>
-    void Measure(const wchar_t* task, F operation)
+    void Measure(const wchar_t* task, F operation, KmonAnalysisIdle* idle = nullptr, bool extra = false)
     {
         const auto before = ObservationPublicationNowUs();
+        if (idle) { idle->ObservePoll(extra, before); }
         operation();
         const auto after = ObservationPublicationNowUs();
         Actions.push_back({task, Trace.Batches.size(), before, after});
@@ -4099,7 +4100,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool unlock = priority || counters || resume || imageMode == L"pressure-short-writing-unlock";
     const bool wakes = unlock || imageMode == L"pressure-short-writing-wakes";
     const bool workerDelivery = workers || wakes || imageMode == L"pressure-short-writing-notify";
-    const bool delays = imageMode == L"pressure-short-writing-delays";
+    const bool progress = imageMode == L"pressure-short-writing-progress";
+    const bool delays = progress || imageMode == L"pressure-short-writing-delays";
     const bool writing = delays || workerDelivery || runtime || shortWindow || writingShallow || imageMode == L"pressure-short-writing";
     const bool arrival = writing || late || imageMode == L"pressure-short-ready";
     const bool early = sampledEarly || shallow || multiple || arrival || imageMode == L"pressure-early";
@@ -4477,7 +4479,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                             eligible = timings.at(wave).Offer(run.ImageRetention);
                         }
                         service = idle || submit || eligible || pending || run.PipelineEvents.Size() >= 32;
-                    });
+                    }, idle ? run.AnalysisIdle.get() : nullptr, until != UINT64_MAX);
                     if (ready) { return true; }
                     if (!service)
                     {
@@ -4992,6 +4994,10 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         L"diagnostic_queue_peak", L"diagnostic_queue_dropped", L"source_continuity_lost",
                         L"image_read_sets_dropped", L"evidence_bundles_dropped"})
                     { append(status, mcpjson::Quote(key) + L":" + mcpjson::Quote(fields.at(key))); }
+                    if (progress)
+                    {
+                        append(status, L"\"analysis_resume_json\":" + fields.at(L"analysis_resume_json"));
+                    }
                     if (delays || compareWindows)
                     {
                         for (const auto key : {L"page_delay_peak_json", L"analysis_wait_peak_json"})
@@ -5179,6 +5185,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
+        progress ? L"\"schema\":\"kn.pipeline_delay_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
         delays ? L"\"schema\":\"kn.pipeline_delay_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         compareWindows ? L"\"schema\":\"kn.page_pacing_test.v4\",\"mode\":" + mcpjson::Quote(imageMode) :
         compareFill ? L"\"schema\":\"kn.page_pacing_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :

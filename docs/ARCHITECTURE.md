@@ -8862,6 +8862,42 @@ Both modes retain the [page and wait peaks](#page-and-wait-peaks-in-pipeline-sta
 The rules depend on the fixed event stream in this workload.
 The collector's operating policy is unchanged.
 
+#### From a wait return to the next analysis poll
+
+On current main, `analysis_resume_json` (`kn.analysis_resume.v1`)
+joins the private `coverage.pipeline` snapshot with the existing
+idle, wait-lag and peak reports. The sole consumer retains one
+pending return. It accounts for it once, at the first of three
+boundaries under the idle state lock.
+
+- A poll starts when the worker reaches its next ordinary analysis
+  call or invokes the extra analysis call in an idle window. The
+  timestamp precedes acquisition of the state lock. The first call
+  to record the poll wins unless another boundary has already
+  resolved the return. This records entry, even if no stage runs.
+- Committing to another wait increments `wait_again`. Several waits
+  before one poll cannot all claim the same poll.
+- Stop closes an outstanding return without a poll. A wait that
+  returns after stop also counts in `stopped_before_poll`.
+
+`posted_at_wake` requires a first post visible under the predicate
+lock at wake. A post observed only during relock stays in
+`no_post_at_wake`, along with waits for the end of the window.
+A skipped wait belongs to `expired_at_entry`. A poll time before
+the return increments `poll_timing_errors` and supplies no duration.
+Across the three groups these outcomes plus any pending return
+account for all requests. Stop and repeated observations cannot
+consume a return twice. Session reset clears the counters and pending
+state after the threads join.
+
+The maximum return-to-poll time is null without a timed poll.
+`worst_late_poll` keeps the first largest positive difference
+between poll entry and the **wait deadline** in each group. The
+stored times use `collector_steady_us`. The return-to-poll interval
+can include readiness checks. It is distinct from time past the
+deadline and from time spent dispatching work. The [replay](BENCHMARK_CORPUS.md#check-analysis-progress-after-waits)
+uses poll order to resolve equal clock readings.
+
 #### Consumer priority during the owned rotation
 
 The private `normal` and `above` variants of the short writing

@@ -136,11 +136,97 @@ namespace
                skipped.find(L"\"skipped_lag_us\":\"200\"") != std::wstring::npos;
     }
 
+    bool Progress()
+    {
+        Idle::ResumeStats resume;
+        Idle::WaitSample r{Idle::Action::WaitForDue, 100, 0, 1, 0};
+        r.EnterUs = 150;
+        r.NoticeWakeUs = 999;
+        r.ReturnUs = 1050;
+        r.Outcome = Idle::Wake::Writer;
+        r.ObservedAtWake = true;
+        r.First = {Idle::Post::Writer, 800, 850};
+        resume.Returned(r, false);
+        const auto pending = resume;
+        resume.Poll(true, 1200);
+        resume.Poll(false, 4000);
+        if (!pending.Pending || resume.Pending || resume.Posted.Ordinary || resume.Posted.Extra != 1 ||
+            resume.Posted.Worst.Ordinal != 1 || !resume.Posted.Worst.Extra ||
+            resume.Posted.Worst.NotifyUs != 850 || resume.Posted.MaxDelay != 150 ||
+            resume.Json().find(L"\"poll_lag_us\":\"100\"") == std::wstring::npos) { return false; }
+        resume.Returned(r, false);
+        resume.Poll(false, 1200); // A tied maximum leaves the first ordinal in place.
+        if (resume.Posted.Worst.Ordinal != 1 || resume.Posted.Ordinary != 1) { return false; }
+        r.ObservedAtWake = false;
+        r.NoticeWakeUs = 1110;
+        r.First = {Idle::Post::Writer, 1111, 1112};
+        r.ReturnUs = 1120;
+        resume.Returned(r, false);
+        resume.End(false);
+        resume.Returned(r, false);
+        resume.Poll(false, 1120);
+        if (resume.Unposted.Worst.Ordinal != 4 || resume.Unposted.Worst.NotifyUs ||
+            resume.Unposted.Worst.WakeUs != 1110 || resume.Unposted.Again != 1 ||
+            resume.Unposted.MaxDelay != 0 || resume.Unposted.Ordinary != 1) { return false; }
+        resume.Returned(r, false);
+        resume.Poll(true, 1119);
+        if (resume.Unposted.Invalid != 1 || resume.Unposted.Extra) { return false; }
+        Idle::WaitSample end{Idle::Action::WaitForEnd, 100, 0, 1, 0};
+        end.EnterUs = end.ReturnUs = 1100;
+        resume.Returned(end, false);
+        resume.Poll(false, 1100);
+        if (resume.Expired.Ordinary != 1 || resume.Expired.Worst.Ordinal) { return false; }
+        resume.Returned(end, false);
+        resume.Poll(false, 1220);
+        if (resume.Expired.Worst.WakeUs || resume.Expired.Worst.Ordinal != 7) { return false; }
+        end.Outcome = Idle::Wake::Timeout;
+        end.EnterUs = 500;
+        end.EndWakeUs = 1222;
+        end.ReturnUs = 1234;
+        resume.Returned(end, false);
+        resume.Poll(false, 1500);
+        return resume.Count == 8 && resume.Unposted.Worst.Ordinal == 8 &&
+            resume.Unposted.Worst.WakeUs == 1222 && resume.Unposted.MaxDelay == 266;
+    }
+
+    bool StopAfterReturn(bool poll)
+    {
+        Idle idle;
+        bool pending = false;
+        std::thread worker([&]
+        {
+            idle.Window(15000, 0, true, [](const Idle::Notice&) { return true; }, [&](uint64_t)
+            {
+                // This callback runs outside the state lock. Stop on each
+                // side of poll entry without assuming a wake latency.
+                const auto s = idle.Read().Resume;
+                pending = s.Count == 1 && s.Pending && s.Pending->ObservedAtWake &&
+                    s.Json().find(L"\"pending_wait_ordinal\":\"1\"") != std::wstring::npos;
+                if (poll) { idle.ObservePoll(true, ObservationPublicationNowUs()); }
+                idle.RequestStop();
+                idle.ObservePoll(true, ObservationPublicationNowUs());
+                return true;
+            });
+        });
+        const auto until = GetTickCount64() + 5000;
+        while (!idle.Read().Waiting && GetTickCount64() < until) { std::this_thread::yield(); }
+        const auto waiting = idle.Read().Waiting;
+        if (waiting) { idle.NotifyPageWait(1); }
+        else { idle.RequestStop(); }
+        worker.join();
+        idle.RequestStop();
+        const auto after = idle.Read().Resume;
+        const auto& g = after.Posted;
+        return waiting && pending && !after.Pending && after.Count == 1 && g.Returns == 1 &&
+            g.Extra == (poll ? 1u : 0u) && g.Stopped == (poll ? 0u : 1u) && !g.Invalid;
+    }
+
     bool StopAndReset()
     {
         Idle idle;
         std::wstring before, during, after;
-        idle.Json(nullptr, &before);
+        std::wstring original, observedResume;
+        idle.Json(nullptr, &before, &original);
         std::thread worker([&]
         {
             idle.Window(15000, 0, true, [](const Idle::Notice&) { return false; }, [](uint64_t) { return true; });
@@ -152,11 +238,13 @@ namespace
         idle.RequestStop();
         worker.join();
         const auto s = idle.Read();
-        idle.Json(nullptr, &after);
+        idle.Json(nullptr, &after, &observedResume);
+        if (s.Resume.Pending || s.Resume.Count != 1 || s.Resume.Unposted.Stopped != 1 ||
+            observedResume == original) { return false; }
         if (!observed || during != before || s.Blocking.Stops != 1 || after == before) { return false; }
         idle.Reset();
-        idle.Json(nullptr, &after);
-        return after == before;
+        idle.Json(nullptr, &after, &observedResume);
+        return after == before && observedResume == original;
     }
 }
 
@@ -166,6 +254,11 @@ int main()
     if (!Eviction()) { return 2; }
     if (!Snapshot()) { return 3; }
     if (!Waits()) { return 4; }
-    for (int i = 0; i < 32; ++i) { if (!StopAndReset()) { return 5; } }
-    std::puts("flush history, wait partitions, snapshots and 32 observed stops and resets passed");
+    if (!Progress()) { return 6; }
+    for (int i = 0; i < 32; ++i)
+    {
+        if (!StopAndReset()) { return 5; }
+        if (!StopAfterReturn(true) || !StopAfterReturn(false)) { return 7; }
+    }
+    std::puts("flush history, wait partitions, resume attribution, snapshots and 32 rounds of wait, stop before and after poll, and reset passed");
 }

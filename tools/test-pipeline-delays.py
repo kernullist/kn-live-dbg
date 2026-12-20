@@ -11,7 +11,7 @@ import unittest
 TOOL = Path(__file__).resolve().with_name("analyze-pipeline-delays.py")
 M = runpy.run_path(str(TOOL))
 C, PAGE, WAIT = (M[k] for k in ("C", "PAGE", "WAIT"))
-INPUT = PRIOR = None
+INPUT = PRIOR = PROGRESS = WINDOWS = None
 
 
 def page(queued, dispatched, duration=5, **changes):
@@ -98,6 +98,50 @@ class PeakTests(unittest.TestCase):
         self.assertIsNone(permit(129)["first_tighter_update"])
 
 
+class ResumeTests(unittest.TestCase):
+    def test_one_poll_after_multiple_waits_and_extra_turn(self):
+        calls = [
+            dict(reason="notice", wake="notice", return_us="5", deadline_us="8",
+                 notice_handoff=dict(wake_us="4", observed_at_wake=True, first_post=dict(notify_us="3"))),
+            dict(reason="due", wake="writer", return_us="12", deadline_us="10",
+                 notice_handoff=dict(wake_us="11", observed_at_wake=False, first_post=dict(notify_us="12"))),
+            dict(reason="end", wake="timeout", return_us="23", deadline_us="20", end_wake_us="22")]
+        window = dict(after_turn="1", deadline_ms="1", wait_requests=calls)
+        result = M["resume_summary"]([window], [1, 14, 25])
+        self.assertEqual(result["requests"], "3")
+        self.assertIsNone(result["pending_wait_ordinal"])
+        post = result["posted_at_wake"]
+        self.assertEqual((post["wait_again"], post["max_return_to_poll_us"]), ("1", None))
+        both = result["no_post_at_wake"]
+        self.assertEqual((both["idle_polls"], both["ordinary_polls"]), ("1", "1"))
+        self.assertEqual(both["worst_late_poll"], dict(wait_ordinal="3", poll_kind="ordinary",
+                         notify_us=None, wake_us="22", deadline_us="20", return_us="23",
+                         poll_entry_us="25", return_to_poll_us="2", poll_lag_us="5"))
+        tie = M["resume_summary"]([window], [1, 15, 25])["no_post_at_wake"]["worst_late_poll"]
+        self.assertEqual((tie["wait_ordinal"], tie["notify_us"], tie["poll_kind"]), ("2", None, "idle"))
+
+    def test_zero_delay_and_no_late_poll(self):
+        call = dict(reason="notice", wake="fill", return_us="3", deadline_us="4",
+                    notice_handoff=dict(wake_us="3", observed_at_wake=True, first_post=dict(notify_us="2")))
+        window = dict(after_turn="1", deadline_ms=None, wait_requests=[call])
+        group = M["resume_summary"]([window], [1, 3])["posted_at_wake"]
+        self.assertEqual((group["ordinary_polls"], group["max_return_to_poll_us"]), ("1", "0"))
+        self.assertIsNone(group["worst_late_poll"])
+        self.assertIsNone(M["resume_summary"]([window], [1, 4])["posted_at_wake"]["worst_late_poll"])
+        peak = M["resume_summary"]([window], [1, 7])["posted_at_wake"]["worst_late_poll"]
+        self.assertEqual((peak["notify_us"], peak["return_to_poll_us"], peak["poll_lag_us"]), ("2", "4", "3"))
+
+    def test_expired_return_and_missing_poll(self):
+        call = dict(reason="due", wake="expired", return_us="5", deadline_us="2")
+        window = dict(after_turn="1", deadline_ms=None, wait_requests=[call])
+        group = M["resume_summary"]([window], [1, 6])["expired_at_entry"]
+        peak = group["worst_late_poll"]
+        self.assertEqual((peak["wake_us"], peak["notify_us"], peak["poll_lag_us"]), (None, None, "4"))
+        for polls in ([1], [1, 4]):
+            with self.assertRaises((ValueError, AssertionError)):
+                M["resume_summary"]([window], polls)
+
+
 class RecordingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -154,6 +198,59 @@ class RecordingTests(unittest.TestCase):
             with self.subTest(case=case), self.assertRaises((ValueError, AssertionError)):
                 M["verify"](C["encoded"](data), set())
 
+    def test_verified_resume_and_reconstructed_older_input(self):
+        if not PROGRESS or not WINDOWS:
+            self.skipTest("supply --progress and --windows for the new and earlier recordings")
+        row = self.cli(PROGRESS)
+        self.assertTrue(row["status_verified"] and row["resume_verified"])
+        raw = C["read_bytes"](Path(PROGRESS[0]), C["MAX_BYTES"])
+        self.assertEqual(C["sha"](raw), C["pin"](PROGRESS[1]))
+        status = json.loads(raw)["runs"][1]["status"]
+        self.assertEqual(row["mixed_resume"], status["analysis_resume_json"])
+        self.assertEqual(row["mixed_resume"]["requests"], row["mixed_wait_peak"]["requests"])
+        self.cli(INPUT, PROGRESS, reject=True)
+        self.cli(WINDOWS, reject=True)
+        for record in (INPUT, WINDOWS):
+            args = [sys.executable, "-I", "-B", str(TOOL), "--progress", "--input", *record]
+            report = json.loads(subprocess.run(args, capture_output=True, check=True, timeout=120).stdout)
+            self.assertEqual(report["schema"], "kn.pipeline_delay_report.v2")
+            old = report["delay_recordings"][0]
+            self.assertTrue(old["status_verified"])
+            self.assertFalse(old["resume_verified"])
+            self.assertEqual(old["mixed_resume"]["requests"], old["mixed_wait_peak"]["requests"])
+
+    def test_forged_progress_is_rejected(self):
+        if not PROGRESS:
+            self.skipTest("supply --progress to challenge recorded progress")
+        raw = C["read_bytes"](Path(PROGRESS[0]), C["MAX_BYTES"])
+        self.assertEqual(C["sha"](raw), C["pin"](PROGRESS[1]))
+        key = "analysis_resume_json"
+        for case in ("ordinal", "hidden", "control", "poll", "again", "missing", "version", "pending", "drop"):
+            data = json.loads(raw)
+            trial = data["runs"][1]
+            report = trial["status"][key]
+            if case == "ordinal":
+                report["requests"] = "-1"
+            elif case == "hidden":
+                trial["jobs"][0][key] = None
+            elif case == "control":
+                data["runs"][3]["status"][key]["expired_at_entry"]["wait_returns"] = True
+            elif case == "poll":
+                report["posted_at_wake"]["idle_polls"] = "-1"
+            elif case == "again":
+                report["no_post_at_wake"]["wait_again"] = "999"
+            elif case == "missing":
+                data["runs"][0]["status"].pop(key)
+            elif case == "version":
+                data["schema"] = "kn.pipeline_delay_test.v1"
+            elif case == "pending":
+                report["pending_wait_ordinal"] = "1"
+            else:
+                trial["consumer_activities"].pop(next(i for i, r in enumerate(trial["consumer_activities"])
+                                                      if r["task"] == "poll"))
+            with self.subTest(case=case), self.assertRaises((ValueError, AssertionError, IndexError)):
+                M["verify"](C["encoded"](data), set())
+
     def test_prior_is_reconstructed_only(self):
         if not PRIOR:
             self.skipTest("supply --prior for initial-fill replay")
@@ -167,6 +264,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--input", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--prior", nargs=2, metavar=("RECORDING", "SHA256"))
+    parser.add_argument("--progress", nargs=2, metavar=("RECORDING", "SHA256"))
+    parser.add_argument("--windows", nargs=2, metavar=("RECORDING", "SHA256"))
     options = parser.parse_args()
+    PROGRESS, WINDOWS = options.progress, options.windows
     INPUT, PRIOR = options.input, options.prior
     unittest.main(argv=[sys.argv[0]], verbosity=2)

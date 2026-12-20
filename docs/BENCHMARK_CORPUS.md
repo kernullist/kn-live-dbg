@@ -2072,6 +2072,44 @@ the short limit at that instant. It must be zero under the dual rule.
 Review [the six limits and both request times](VALIDATION.md#flush-windows-on-2026-12-20)
 alongside the waiting costs.
 
+### Check analysis progress after waits
+
+Run `KnLiveDbg.exe --self-test idle-load pressure-short-writing-progress`
+with the [delay workload](#check-pipeline-delays). The new mode
+uses the same 384-page queue, no pacing and no driver. Set `$file`
+to the private stdout capture of a successful run and `$pin` to
+its lowercase SHA-256 from the run log.
+
+```powershell
+$raw = python -I -B tools/analyze-pipeline-delays.py --input $file $pin
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Progress replay failed' }
+$report = $raw | ConvertFrom-Json
+$record = $report.delay_recordings[0]
+if ($report.schema -cne 'kn.pipeline_delay_report.v2' -or !$record.resume_verified) {
+    throw 'Expected a recorded progress snapshot'
+}
+$record.mixed_resume.posted_at_wake | Format-List
+$record.mixed_resume.no_post_at_wake | Format-List
+$record.mixed_resume.expired_at_entry | Format-List
+```
+
+Supply up to 32 chronological nonoverlapping captures from the same
+workload family, host and boot. The reader matches [the live counters](ARCHITECTURE.md#from-a-wait-return-to-the-next-analysis-poll)
+to all four workloads and shows the mixed run. Within one idle
+window, an extra poll separates waits before that poll from any
+wait for the remainder. Only the last return on each side can
+lead directly to a poll. The ordinary completion poll counts even
+when it dispatches no work.
+
+For historical comparison, add `--progress` to the analyzer command
+with a separate set of original delay, initial-fill or flush-window
+recordings. These lack the progress snapshot. The reader sets
+`resume_verified` to false and reconstructs the results from the
+trace. `status_verified` concerns only the page and wait peaks.
+The original delay and initial-fill commands without `--progress`
+retain their v1 report. [Results](VALIDATION.md#analysis-progress-after-waits-on-2026-12-20)
+separate the three kinds of return.
+
 ### Compare consumer priority
 
 On current main, choose a fixed number of four-run blocks (one to

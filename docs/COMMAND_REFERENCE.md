@@ -2594,6 +2594,13 @@ after the same initial 128 pages. Both are driver-free owned tests.
 Keep `kn.page_pacing_test.v4` recordings and `kn.page_pacing.v4`
 reports private. Replay with `tools/analyze-page-pacing.py`.
 
+On current main, `KnLiveDbg.exe --self-test idle-load pressure-short-writing-progress`
+adds [the poll following each wait](BENCHMARK_CORPUS.md#check-analysis-progress-after-waits)
+to the driver-free delay workload. Keep the `kn.pipeline_delay_test.v2`
+recording and `kn.pipeline_delay_report.v2` report private.
+`tools/analyze-pipeline-delays.py` verifies these reports automatically.
+Use `--progress` to reconstruct the same measurements in earlier recordings.
+
 On current main, `--self-test idle-load pressure-short-writing-normal`
 and `--self-test idle-load pressure-short-writing-above` vary the
 priority of the owned consumer during the mixed rotation. Each writes

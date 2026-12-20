@@ -14653,6 +14653,70 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Analysis progress after waits on 2026-12-20
+
+**The two waits that returned more than a second late led to
+ordinary analysis calls within 2 and 4 µs of return.** Both
+delays had already accumulated when the consumer returned from
+the wait. Another call took 103,777 µs to reach after return.
+
+On one Windows development host, all eight attempts with the
+[progress workload](BENCHMARK_CORPUS.md#check-analysis-progress-after-waits)
+completed using one x64 Release build without a driver. The
+[progress counters](ARCHITECTURE.md#from-a-wait-return-to-the-next-analysis-poll)
+matched the traces for all four workloads per attempt. A separate
+check used activity order and the original decision times to
+recompute the counts, peaks and identity of each worst late poll.
+It also checked the pins and reconstructed the mixed workload in
+72 earlier recordings from this host. Those recordings have no
+progress counters to compare.
+
+The table covers the mixed workload only. Progress and Delay have
+eight runs each. Initial fill and Flush windows have 32 each.
+Posted means the consumer saw a matching post at wake. No post
+includes waits for the end of the idle window. Expired means the
+deadline had passed at wait entry. Again counts another wait
+before a poll. Ordinary and Idle count entries to the usual and
+extra analysis calls. Late counts entries past the original wait
+deadline. Each maximum is taken independently.
+
+| Series | At wake | Returns | Again | Ordinary | Idle | Late | Max return to poll (µs) | Max past deadline (µs) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Progress | Posted | 37 | 10 | 8 | 19 | 9 | 109 | 364,091 |
+| Progress | No post | 121 | 17 | 79 | 25 | 104 | 2,299 | 251,658 |
+| Progress | Expired | 0 | 0 | 0 | 0 | 0 | n/a | n/a |
+| Delay | Posted | 43 | 13 | 8 | 22 | 7 | 87 | 185,123 |
+| Delay | No post | 107 | 26 | 58 | 23 | 81 | 373 | 152,823 |
+| Delay | Expired | 0 | 0 | 0 | 0 | 0 | n/a | n/a |
+| Initial fill | Posted | 138 | 19 | 33 | 86 | 30 | 166 | 1,090,183 |
+| Initial fill | No post | 426 | 52 | 284 | 90 | 374 | 520 | 388,139 |
+| Initial fill | Expired | 0 | 0 | 0 | 0 | 0 | n/a | n/a |
+| Flush windows | Posted | 151 | 25 | 28 | 98 | 28 | 374 | 332,667 |
+| Flush windows | No post | 429 | 65 | 278 | 86 | 364 | 103,777 | 1,272,659 |
+| Flush windows | Expired | 0 | 0 | 0 | 0 | 0 | n/a | n/a |
+
+Of 1,452 returns, 227 led to another wait and 1,225 led directly
+to a poll. None remained pending, stopped before the poll or had
+a reversed clock in these runs. Separate controls covered those
+paths, stop during a wait, repeated stop, reset and ties.
+
+- In [initial fill](#initial-fill-on-2026-12-20) run 12, the first
+  wait returned 1,090,181 µs past its deadline. A writer post was
+  visible at wake. Poll entry followed 2 µs later.
+- In [flush windows](#flush-windows-on-2026-12-20) run 29, wait 6
+  returned 1,272,655 µs late with no matching post at wake. The
+  next poll started 4 µs after return.
+- In flush windows run 24, wait 4 for the end of the window
+  returned 165,509 µs late. The next ordinary call started
+  another 103,777 µs later, 269,286 µs past the deadline.
+
+These intervals locate the delay without identifying why the
+thread was late. Poll entry alone establishes neither work
+completion nor evidence delivery. Lateness here is relative to a
+wait deadline. The six limits in the [registered comparison](#registered-pressure-comparison-on-2026-12-20)
+remain unchanged. These development runs do not qualify as an
+independent evaluation.
+
 ## Flush windows on 2026-12-20
 
 **Each rule exceeded a limit in one of 16 runs.** Adding the

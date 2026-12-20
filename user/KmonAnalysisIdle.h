@@ -90,6 +90,7 @@ public:
         {
             std::lock_guard<std::mutex> gate(WaitMutex);
             Closed = true;
+            Counters.Resume.End(true);
         }
         Changed.notify_all();
     }
@@ -293,6 +294,107 @@ public:
         }
     };
 
+    // One consumer. Only the most recent return can lead directly to
+    // another poll. An intervening wait or stop resolves it without one.
+    struct ResumeStats
+    {
+        struct Peak
+        {
+            uint64_t Ordinal = 0, Deadline = 0, Return = 0, Poll = 0;
+            std::optional<uint64_t> WakeUs, NotifyUs;
+            bool Extra = false;
+        };
+        struct Group
+        {
+            uint64_t Returns = 0, Again = 0, Stopped = 0, Invalid = 0;
+            uint64_t Ordinary = 0, Extra = 0, MaxDelay = 0;
+            Peak Worst;
+        };
+        Group Posted, Unposted, Expired;
+        uint64_t Count = 0;
+        std::optional<WaitSample> Pending;
+
+        Group& Current() noexcept
+        {
+            return Pending->Outcome == Wake::Expired ? Expired : Pending->ObservedAtWake ? Posted : Unposted;
+        }
+
+        void End(bool stopped) noexcept
+        {
+            if (!Pending) { return; }
+            auto& g = Current();
+            ++(stopped ? g.Stopped : g.Again);
+            Pending.reset();
+        }
+
+        void Returned(const WaitSample& sample, bool closed) noexcept
+        {
+            ++Count;
+            Pending = sample;
+            ++Current().Returns;
+            if (closed) { End(true); }
+        }
+
+        void Poll(bool extra, uint64_t at) noexcept
+        {
+            if (!Pending) { return; }
+            auto& g = Current();
+            const auto& w = *Pending;
+            if (at < w.ReturnUs) { ++g.Invalid; }
+            else
+            {
+                ++(extra ? g.Extra : g.Ordinary);
+                g.MaxDelay = (std::max)(g.MaxDelay, at - w.ReturnUs);
+                const auto due = w.DeadlineUs();
+                auto& p = g.Worst;
+                if (at > due && at - due > p.Poll - p.Deadline)
+                {
+                    p = {};
+                    p.Ordinal = Count;
+                    p.Deadline = due;
+                    p.Return = w.ReturnUs;
+                    p.Poll = at;
+                    p.Extra = extra;
+                    if (w.Outcome != Wake::Expired)
+                    {
+                        p.WakeUs = w.Reason == Action::WaitForEnd ? w.EndWakeUs : w.NoticeWakeUs;
+                        if (w.ObservedAtWake) { p.NotifyUs = w.First.NotifyUs; }
+                    }
+                }
+            }
+            Pending.reset();
+        }
+
+        std::wstring Json() const
+        {
+            const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+            const auto tick = [&](const std::optional<uint64_t>& x) { return x ? n(*x) : L"null"; };
+            const auto group = [&](const Group& g)
+            {
+                const auto& p = g.Worst;
+                std::wstring peak = L"null";
+                if (p.Ordinal)
+                {
+                    peak = L"{\"wait_ordinal\":" + n(p.Ordinal) + L",\"poll_kind\":" +
+                        mcpjson::Quote(p.Extra ? L"idle" : L"ordinary") + L",\"deadline_us\":" + n(p.Deadline) +
+                        L",\"notify_us\":" + tick(p.NotifyUs) + L",\"wake_us\":" + tick(p.WakeUs) +
+                        L",\"return_us\":" + n(p.Return) + L",\"poll_entry_us\":" + n(p.Poll) +
+                        L",\"return_to_poll_us\":" + n(p.Poll - p.Return) +
+                        L",\"poll_lag_us\":" + n(p.Poll - p.Deadline) + L"}";
+                }
+                return L"{\"wait_returns\":" + n(g.Returns) + L",\"wait_again\":" + n(g.Again) +
+                    L",\"stopped_before_poll\":" + n(g.Stopped) + L",\"poll_timing_errors\":" + n(g.Invalid) +
+                    L",\"ordinary_polls\":" + n(g.Ordinary) + L",\"idle_polls\":" + n(g.Extra) +
+                    L",\"max_return_to_poll_us\":" + (g.Ordinary || g.Extra ? n(g.MaxDelay) : L"null") +
+                    L",\"worst_late_poll\":" + peak + L"}";
+            };
+            return L"{\"schema\":\"kn.analysis_resume.v1\",\"clock_domain\":\"collector_steady_us\",\"requests\":" +
+                n(Count) + L",\"pending_wait_ordinal\":" + (Pending ? n(Count) : L"null") +
+                L",\"posted_at_wake\":" + group(Posted) + L",\"no_post_at_wake\":" + group(Unposted) +
+                L",\"expired_at_entry\":" + group(Expired) + L"}";
+        }
+    };
+
     struct Snapshot
     {
         uint64_t Windows = 0, Suppressed = 0, Completed = 0, Interrupted = 0;
@@ -304,7 +406,16 @@ public:
         bool Waiting = false;
         KmonLatencyHistogram Wait, SignalToClaim, Service;
         WaitStats Blocking;
+        ResumeStats Resume;
     };
+
+    // Called at the worker's ordinary or in-window poll boundary.
+    // No scheduler or producer callback runs with this mutex held.
+    void ObservePoll(bool extra, uint64_t at)
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        Counters.Resume.Poll(extra, at);
+    }
 
     Snapshot Read() const
     {
@@ -415,6 +526,7 @@ public:
             // While holding local work, keep file and writer notices armed. The
             // observed crossing is not a new post and must not wake us again.
             const auto until = action == Action::WaitForDue ? due : holdLocal ? localDue : end;
+            s.Resume.End(false);
             WaitSample sample{action, decidedUs, now, until, s.Claims - priorClaims};
             // An absolute steady deadline also covers a deschedule between
             // the entry sample and the condition variable implementation.
@@ -476,15 +588,18 @@ public:
             else { sample.ReturnUs = sample.EnterUs; }
             sample.ReturnMs = GetTickCount64();
             s.Blocking.Add(sample);
+            s.Resume.Returned(sample, Closed);
             if (trace) { trace->Add(sample); }
         }
     }
 
-    std::wstring Json(std::wstring* waitLag = nullptr, std::wstring* waitPeak = nullptr) const
+    std::wstring Json(std::wstring* waitLag = nullptr, std::wstring* waitPeak = nullptr,
+        std::wstring* resume = nullptr) const
     {
         const auto s = Read();
         if (waitLag) { *waitLag = s.Blocking.LagJson(); }
         if (waitPeak) { *waitPeak = s.Blocking.PeakJson(); }
+        if (resume) { *resume = s.Resume.Json(); }
         const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
         const auto h = [&](const KmonLatencyHistogram& x)
         {

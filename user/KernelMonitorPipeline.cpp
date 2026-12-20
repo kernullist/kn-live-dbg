@@ -2543,8 +2543,9 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         event.Evidence[L"live_analysis_peak"] = std::to_wstring(CollectedLive.Peak());
         event.Evidence[L"analysis_pending"] = std::to_wstring(CollectedTi.Size() + CollectedLive.Size());
         event.Evidence[L"analysis_scheduling_json"] = AnalysisScheduling.Json(now);
-        std::wstring waitLag, waitPeak;
-        event.Evidence[L"analysis_idle_json"] = AnalysisIdle->Json(&waitLag, &waitPeak);
+        std::wstring waitLag, waitPeak, resume;
+        event.Evidence[L"analysis_idle_json"] = AnalysisIdle->Json(&waitLag, &waitPeak, &resume);
+        event.Evidence[L"analysis_resume_json"] = std::move(resume);
         event.Evidence[L"analysis_wait_peak_json"] = std::move(waitPeak);
         event.Evidence[L"analysis_wait_lag_json"] = std::move(waitLag);
         event.Evidence[L"discovery_scheduling_json"] = DiscoveryScheduling.Json(now);
