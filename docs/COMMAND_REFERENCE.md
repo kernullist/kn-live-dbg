@@ -2587,6 +2587,13 @@ same owned workload as `pressure-short-writing`. Keep the
 report private. [Check the status against the recording](BENCHMARK_CORPUS.md#check-pipeline-delays)
 with `tools/analyze-pipeline-delays.py`.
 
+On current main, `--self-test idle-load pressure-short-writing-window-32`
+and `--self-test idle-load pressure-short-writing-window-dual`
+compare [two flush windows](BENCHMARK_CORPUS.md#compare-flush-windows)
+after the same initial 128 pages. Both are driver-free owned tests.
+Keep `kn.page_pacing_test.v4` recordings and `kn.page_pacing.v4`
+reports private. Replay with `tools/analyze-page-pacing.py`.
+
 On current main, `--self-test idle-load pressure-short-writing-normal`
 and `--self-test idle-load pressure-short-writing-above` vary the
 priority of the owned consumer during the mixed rotation. Each writes

@@ -4077,7 +4077,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!ok) { throw std::runtime_error(stage); } };
     const bool held = imageMode == L"pressure-held-state";
     const bool sampledEarly = held || imageMode == L"pressure-early-state";
-    const bool reduced = imageMode == L"pressure-short-writing-start-128";
+    const bool dual = imageMode == L"pressure-short-writing-window-dual";
+    const bool compareWindows = dual || imageMode == L"pressure-short-writing-window-32";
+    const bool reduced = compareWindows || imageMode == L"pressure-short-writing-start-128";
     const bool compareFill = reduced || imageMode == L"pressure-short-writing-start-192";
     const bool adaptive = compareFill || imageMode == L"pressure-short-writing-flush-adaptive";
     const bool feedback = adaptive || imageMode == L"pressure-short-writing-flush-fixed";
@@ -4219,7 +4221,12 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             LastRecordDispatch dispatchProbe(dispatch);
             auto writerTrace = mixed && runtime ? std::make_unique<KmonWriterRuntime>() : nullptr;
             std::unique_ptr<KmonOwnedPagePacing> pacing;
-            if (mixed && compareFill)
+            if (mixed && compareWindows)
+            {
+                using Rule = KmonOwnedPagePacing::FlushRule;
+                pacing = std::make_unique<KmonOwnedPagePacing>(dual ? Rule::ApplyRecent : Rule::MeasureRecent);
+            }
+            else if (mixed && compareFill)
             {
                 using Fill = KmonOwnedPagePacing::Fill;
                 pacing = std::make_unique<KmonOwnedPagePacing>(reduced ? Fill::Reduced : Fill::Standard);
@@ -4869,10 +4876,14 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                             std::wstring updates;
                             for (const auto& sample : pacing->Updates)
                             {
-                                append(updates, L"{\"flush_post_us\":" + number(sample.Posted) +
-                                    L",\"ahead_limit\":" + number(sample.Limit) + L"}");
+                                auto update = L"{\"flush_post_us\":" + number(sample.Posted) +
+                                    L",\"ahead_limit\":" + number(sample.Limit);
+                                if (compareWindows) { update += L",\"recent_ahead_limit\":" + number(sample.RecentLimit); }
+                                append(updates, update + L"}");
                             }
-                            studyJson += L",\"flush_policy\":" + mcpjson::Quote(adaptive ? L"adaptive" : L"fixed") +
+                            const auto policy = compareWindows ? (dual ? L"dual" : L"mean32") :
+                                (adaptive ? L"adaptive" : L"fixed");
+                            studyJson += L",\"flush_policy\":" + mcpjson::Quote(policy) +
                                 L",\"flush_updates\":[" + updates + L"]";
                         }
                         studyJson += L"}";
@@ -4981,7 +4992,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         L"diagnostic_queue_peak", L"diagnostic_queue_dropped", L"source_continuity_lost",
                         L"image_read_sets_dropped", L"evidence_bundles_dropped"})
                     { append(status, mcpjson::Quote(key) + L":" + mcpjson::Quote(fields.at(key))); }
-                    if (delays)
+                    if (delays || compareWindows)
                     {
                         for (const auto key : {L"page_delay_peak_json", L"analysis_wait_peak_json"})
                         { append(status, mcpjson::Quote(key) + L":" + fields.at(key)); }
@@ -5169,6 +5180,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
         delays ? L"\"schema\":\"kn.pipeline_delay_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
+        compareWindows ? L"\"schema\":\"kn.page_pacing_test.v4\",\"mode\":" + mcpjson::Quote(imageMode) :
         compareFill ? L"\"schema\":\"kn.page_pacing_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :
         feedback ? L"\"schema\":\"kn.page_pacing_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
         measurePacing ? L"\"schema\":\"kn.page_pacing_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :

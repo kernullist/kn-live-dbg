@@ -14653,6 +14653,116 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Flush windows on 2026-12-20
+
+**Each rule exceeded a limit in one of 16 runs.** Adding the
+eight-flush limit held back the reader on its own four times, all
+in run 2. Neither rule had a page over two seconds after the first
+128. All 97 late pages belonged to the initial batch in run 31.
+
+One Windows development host ran [eight four-run blocks](BENCHMARK_CORPUS.md#compare-flush-windows)
+on one boot using one x64 Release build and no driver. All 32
+attempts completed and were retained. Both rules used the same
+128-page fill, diagnostic drain requirement and 960-page and
+64-page requests. Only the dual rule applied the shorter window.
+
+| Metric | Limit | Mean32 maximum | Runs over | Dual maximum | Runs over |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Poll gap (µs) | 1,000,000 | 1,327,326 | 1 | 675,992 | 0 |
+| Page to image read (µs) | 2,000,000 | 2,590,078 | 1 | 1,164,697 | 0 |
+| Single writer wait (µs) | 250,000 | n/a | 0 | n/a | 0 |
+| Shutdown pops | 256 | 153 | 0 | 184 | 0 |
+| Total writer wait (µs) | 250,000 | 0 | 0 | 0 | 0 |
+| Page read to close (µs) | 2,000,000 | 1,194,794 | 0 | 2,880,298 | 1 |
+
+No writer waits were recorded. The single-wait maximum is
+undefined and the accumulated wait is zero.
+
+### When the limit took effect
+
+Replay checked 32,768 mixed page closes and reopened files,
+28,672 permits and 459 drain releases. A separate calculation
+used running sums and checked each possible lead against the
+one-second budget. All grants met their active limit. Both
+status snapshots matched the timelines in all 128 workloads
+(81,952 page attempts and 580 wait requests).
+
+| Total across each condition | Mean32 | Dual |
+| --- | ---: | ---: |
+| Tighter updates | 100 | 171 |
+| Waits on short limit alone | 0 | 4 |
+| Time in those waits (µs) | 0 | 124,658 |
+| Grants over short limit | 35 | 0 |
+| All permit waits | 186 | 220 |
+| Pages over two seconds in initial fill | 0 | 97 |
+| Pages over two seconds after fill | 0 | 0 |
+
+All 35 grants over the short limit occurred in run 32, where
+only the longer window governed admission. The four waits in
+run 2 sum to 124,658 µs. This measures whole waits classified
+at entry. The conditions may have changed during each wait.
+
+The two runs over a limit illustrate separate issues.
+
+- In run 29 (mean32), the longest poll gap contained a 50 ms
+  wait that returned 1,272,655 µs late. The consumer observed
+  no matching post at the wake sample. The interval from entry
+  through return was 1,322,654 µs. The recording does not
+  establish when the OS could have scheduled the consumer.
+- In run 31 (dual), pages 32–128 took over two seconds. Page 128
+  waited 2,879,687 µs in the queue. The preceding 127 flushes
+  overlapped 2,204,200 µs of that wait. Its own flush took
+  356 µs. The first permit governed page 129. The slowest page
+  after the fill took 281,342 µs.
+
+### Cost and request completion
+
+Changes are medians of the 16 paired differences, dual minus
+mean32. The first three rows compare the longest individual
+read-to-close times in matching ranges. Combined producer waits
+include queue and permit waits.
+
+| Metric | Mean32 median | Dual median | Median change | Lower | Tied | Higher |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First 128 pages, maximum (µs) | 540,440 | 549,631.5 | 616 | 8 | 0 | 8 |
+| Pages 129–192, maximum (µs) | 97,359.5 | 97,064.5 | 6,533 | 5 | 0 | 11 |
+| Pages 193–1,024, maximum (µs) | 326,749 | 334,123 | 44,081.5 | 6 | 0 | 10 |
+| First read to close of page 128 (µs) | 562,538.5 | 552,956.5 | 3,009 | 7 | 0 | 9 |
+| Page read to close P99 (µs) | 530,667 | 566,508.5 | 3,859 | 7 | 0 | 9 |
+| First read to last close (µs) | 2,578,711.5 | 2,744,070.5 | 91,659.5 | 7 | 0 | 9 |
+| Page queue waits (µs) | 459,911 | 451,436 | −3,306 | 8 | 0 | 8 |
+| Pacing waits (µs) | 1,922,164 | 2,048,929.5 | 55,034.5 | 7 | 0 | 9 |
+| Combined producer waits (µs) | 2,419,057 | 2,570,309 | 70,216 | 6 | 0 | 10 |
+| Total writer wait (µs) | 0 | 0 | 0 | 0 | 16 | 0 |
+| Shutdown pops | 66 | 79.5 | 19 | 6 | 0 | 10 |
+
+The following differences run from request admission to the last
+close. A pair counts as faster or slower only when the entire
+difference interval lies on that side of zero.
+
+| Request | Median lower bound (µs) | Median upper bound (µs) | Faster | Includes zero | Slower |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 960 pages | 122,568.5 | 122,579 | 7 | 0 | 9 |
+| 64 pages | 417 | 480 | 8 | 0 | 8 |
+
+### What the earlier grants tell us
+
+Across 14,336 grants in the reduced-fill arm of the
+[earlier comparison](#initial-fill-on-2026-12-20), 150 exceeded
+the short limit calculated from information available at grant
+time. In its run 2, the short rule would have held pages 885–894
+at those instants, ten of the 28 late pages. For page 894 the
+last eight flushes totaled 178,418 µs and the last 32 totaled
+235,043 µs. The resulting limits were 44 and 112, with the
+page 106 ahead. The other 18 late pages fit both limits.
+Changing an earlier grant could change every subsequent observation.
+
+These are development measurements. The small number of affected
+runs and the different timing of the two overruns do not establish
+a benefit. Retain the production policy and the [registered result](#registered-pressure-comparison-on-2026-12-20).
+Consumer progress during waits and the initial batch still need
+separate tests. Independent evaluation requires fresh inputs.
+
 ## Pipeline delays on 2026-12-20
 
 **In run 2 of the [initial fill study](#initial-fill-on-2026-12-20),

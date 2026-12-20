@@ -2019,6 +2019,59 @@ close count plus the limit fell below that page number. It is null
 if there was no such update. Earlier grants remain valid. See the
 [measured examples](VALIDATION.md#pipeline-delays-on-2026-12-20).
 
+### Compare flush windows
+
+Use the [initial fill procedure](#compare-initial-fills) with
+a constant 128-page fill and these commands, in order. Fix the
+number of four-run blocks in advance, up to eight on one host
+and boot. Use one x64 Release binary, retain every attempt and
+stop at the first failure. Each file variable below is the path
+to a separate private stdout capture. Record its lowercase SHA-256
+in the run log before replay.
+
+| Order | Command | File | Digest |
+| ---: | --- | --- | --- |
+| 1 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-window-32` | `$mean1` | `$pin1` |
+| 2 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-window-dual` | `$dual2` | `$pin2` |
+| 3 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-window-dual` | `$dual3` | `$pin3` |
+| 4 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-window-32` | `$mean4` | `$pin4` |
+
+```powershell
+$raw = python -I -B tools/analyze-page-pacing.py `
+    --input $mean1 $pin1 --input $dual2 $pin2 --input $dual3 $pin3 --input $mean4 $pin4
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Window comparison failed' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.page_pacing.v4' -or $report.pacing_pairs.Count -ne 2) {
+    throw 'Expected a four-run window comparison'
+}
+foreach ($run in $report.pacing_recordings) {
+    $run | Format-List mode, exceeded, pressure_maxima
+    $run.page_pacing | Format-List recent_tighter_updates, recent_only_blocks, recent_only_wait_us, recent_excess_at_grant
+    $run.mixed_page_peak.normal.slowest_read | Format-List
+    $run.mixed_wait_peak.worst_late_return | Format-List
+}
+foreach ($pair in $report.pacing_pairs) {
+    $pair | Format-List mean32_recording, dual_recording, pacing_delta, request_close_delta_us
+}
+```
+
+Supply one input to inspect an individual run, or all complete
+blocks in order for paired differences (dual minus mean32). Keep
+other pacing versions in separate invocations. Both conditions
+[calculate both limits](ARCHITECTURE.md#checking-a-shorter-flush-window-before-reading)
+for each close. Replay checks the posted limits, 896 read permits,
+the drain sequence and both status snapshots for all four workloads.
+
+`recent_tighter_updates` counts closes where the last eight
+flushes imply a smaller limit than the last 32.
+`recent_only_blocks` counts actual waits where only that shorter
+window blocked admission at entry. `recent_only_wait_us` sums those
+whole waits, including time after later updates. It cannot isolate
+the added cost. `recent_excess_at_grant` counts grants that exceed
+the short limit at that instant. It must be zero under the dual rule.
+Review [the six limits and both request times](VALIDATION.md#flush-windows-on-2026-12-20)
+alongside the waiting costs.
+
 ### Compare consumer priority
 
 On current main, choose a fixed number of four-run blocks (one to

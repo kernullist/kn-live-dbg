@@ -7,7 +7,8 @@ import runpy
 import sys
 
 
-W = runpy.run_path(str(Path(__file__).with_name("analyze-pressure-wakes.py")))
+PEAKS = runpy.run_path(str(Path(__file__).with_name("pipeline_delay_peaks.py")))
+W = PEAKS["W"]
 A, C, R, B = (W[name] for name in ("A", "C", "R", "B"))
 u, check, LIMITS = W["u"], W["check"], W["LIMITS"]
 FREE = "pressure-short-writing-unpaced"
@@ -17,6 +18,9 @@ ADAPTIVE = "pressure-short-writing-flush-adaptive"
 START_192 = "pressure-short-writing-start-192"
 START_128 = "pressure-short-writing-start-128"
 STARTS = {START_192: 192, START_128: 128}
+MEAN32 = "pressure-short-writing-window-32"
+DUAL = "pressure-short-writing-window-dual"
+WINDOWS = {MEAN32: "mean32", DUAL: "dual"}
 START_TIMES = ("first_128_max_us", "next_64_max_us", "after_192_max_us", "first_128_elapsed_us")
 START_LATE = ("first_128_late", "next_64_late", "after_192_late")
 INITIAL, LEAD, PAGES = 192, 96, 1024
@@ -27,6 +31,9 @@ FEEDBACK = "flush_policy flush_updates"
 CLOSES = "closed_before closed_after"
 RESERVED = KEYS | W["PROBE_KEYS"] | {*FEEDBACK.split(), *CLOSES.split(), "ahead_limit", "flush_post_us"}
 RESERVED |= {*START_TIMES, *START_LATE, "startup_fill_pages", "start_192_recording", "start_128_recording"}
+WINDOW_FIELDS = ("recent_tighter_updates", "recent_only_blocks", "recent_only_wait_us", "recent_excess_at_grant")
+RESERVED |= {*WINDOW_FIELDS, "recent_ahead_limit", "mean32_recording", "dual_recording",
+             PEAKS["PAGE"], PEAKS["WAIT"], "mixed_page_peak", "mixed_wait_peak"}
 
 
 def releases(trial, records, actions):
@@ -53,23 +60,52 @@ def releases(trial, records, actions):
     return times, counts
 
 
-def flush_feedback(pages, updates, adaptive):
-    """Recompute the reader's budget from the writer's last 32 completed page flushes."""
+def ahead(costs, width):
+    total = sum(costs[-width:])
+    return 112 if len(costs) < width or not total else max(16, min(112, width * 1_000_000 // total))
+
+
+def flush_feedback(pages, updates, adaptive, *, window_mode=None):
+    """Recompute each update from completed, nonoverlapping writer flushes."""
     check(type(updates) is list and len(updates) == len(pages) == PAGES, "wrong flush population")
     ticks, limits, costs = [], [112], []
+    fields = "flush_post_us ahead_limit" + (" recent_ahead_limit" if window_mode else "")
     for page, update in zip(pages, updates, strict=True):
-        C["fields"](update, "flush_post_us ahead_limit", "flush update")
+        C["fields"](update, fields, "flush update")
         tick = u(update["flush_post_us"])
         a, b = u(page["flush_start_us"]), u(page["flush_end_us"])
         check((not ticks or ticks[-1] <= a) and a <= b <= u(page["close_end_us"]) <= tick <=
               u(page["reporting"]["hash_start_us"]), "flush update outside completed write")
         costs.append(b - a)
-        total = sum(costs[-32:])
-        limit = 112 if len(costs) < 32 or not total else max(16, min(112, 32_000_000 // total))
+        limit = ahead(costs, 32)
+        if window_mode:
+            recent = ahead(costs, 8)
+            check(u(update["recent_ahead_limit"]) == recent, "wrong short window")
+            if window_mode == DUAL:
+                limit = min(recent, limit)
         check(u(update["ahead_limit"]) == limit, "wrong flush-based limit")
         ticks.append(tick)
         limits.append(limit)
     return ticks, limits, adaptive
+
+
+def window_costs(pages, profile, mode):
+    """Charge the whole pause to the conditions at entry, including later changes."""
+    costs, slow, fast = [], [112], [112]
+    for p in pages:
+        costs.append(u(p["flush_end_us"]) - u(p["flush_start_us"]))
+        slow.append(ahead(costs, 32))
+        fast.append(ahead(costs, 8))
+    blocks = duration = excess = 0
+    for n, row in enumerate(profile["read_permits"], 129):
+        left, right = u(row["closed_before"]), u(row["closed_after"])
+        if (mode == DUAL and u(row["pops_before"]) >= 2 * (n - LEAD) and
+                fast[left] < n - left <= slow[left]):
+            blocks += 1
+            duration += u(row["finish_us"]) - u(row["start_us"])
+        excess += n - right > fast[right]
+    return dict(recent_tighter_updates=sum(a < b for a, b in zip(fast, slow, strict=True)),
+                recent_only_blocks=blocks, recent_only_wait_us=duration, recent_excess_at_grant=excess)
 
 
 def close_costs(pages, durations, initial=INITIAL):
@@ -162,35 +198,45 @@ def analyze(raw, known):
 
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
     mode = data["mode"]
-    start = mode in STARTS
-    initial = STARTS.get(mode, INITIAL)
+    windows = mode in WINDOWS
+    start = mode in STARTS or windows
+    initial = 128 if windows else STARTS.get(mode, INITIAL)
     sampled = start or mode in (FIXED, ADAPTIVE)
     check((mode in (FREE, PACED) and data["schema"] == "kn.page_pacing_test.v1") or
           (mode in (FIXED, ADAPTIVE) and data["schema"] == "kn.page_pacing_test.v2") or
-          (start and data["schema"] == "kn.page_pacing_test.v3"), "wrong pacing fixture")
+          (mode in STARTS and data["schema"] == "kn.page_pacing_test.v3") or
+          (windows and data["schema"] == "kn.page_pacing_test.v4"), "wrong pacing fixture")
     expected = dict.fromkeys(KEYS, 1)
     expected.update(pops_before=PAGES - initial, pops_after=PAGES - initial)
     if sampled:
         expected.update(dict.fromkeys(FEEDBACK.split(), 1))
         expected.update(dict.fromkeys(CLOSES.split(), PAGES - initial))
         expected.update(ahead_limit=PAGES, flush_post_us=PAGES)
+    if windows:
+        expected.update({PEAKS["PAGE"]: 4, PEAKS["WAIT"]: 4, "recent_ahead_limit": PAGES})
     check(occurrences == expected, "missing or misplaced pacing fields")
+    if windows:
+        check(len(data["runs"]) == 4, "missing window control")
+        saved = [(r["status"].pop(PEAKS["PAGE"]), r["status"].pop(PEAKS["WAIT"])) for r in data["runs"]]
     trial = data["runs"][1]
     check("page_pacing" in trial and type(trial["page_pacing"]) is dict, "missing mixed pacing")
     profile = trial.pop("page_pacing")
     C["fields"](profile, PROFILE + (" " + FEEDBACK if sampled else ""), "page pacing")
     if sampled:
-        check(profile["flush_policy"] == ("adaptive" if start or mode == ADAPTIVE else "fixed"), "wrong flush policy")
+        policy = WINDOWS.get(mode, "adaptive" if start or mode == ADAPTIVE else "fixed")
+        check(profile["flush_policy"] == policy, "wrong flush policy")
     paced = mode != FREE
     check(profile["page_lead"] == ("96" if paced else "0"), "wrong page lead")
-    # Reuse all ordinary workload checks. Only v3 selects a different first
-    # batch. The depth and number of permits come from the mode, never the log.
-    base = dict(data, schema="kn.idle_load_test.v11", mode=mode if start else "pressure-short-writing-192")
+    # The depth and number of permits come from the mode. Both v4
+    # conditions use the v3 reduced-fill workload, including its arrival gate.
+    workload = START_128 if windows else mode if start else "pressure-short-writing-192"
+    base = dict(data, schema="kn.idle_load_test.v11", mode=workload)
     report = A["analyze"](base, start_fill=initial if start else None)
     actions = list(A["stream"](trial))
     pages = [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
     times, counts = releases(trial, profile["drain_releases"], actions)
-    feedback = flush_feedback(pages, profile["flush_updates"], start or mode == ADAPTIVE) if sampled else None
+    feedback = flush_feedback(pages, profile["flush_updates"], start or mode == ADAPTIVE,
+                              window_mode=mode if windows else None) if sampled else None
     pacing = permits(pages, profile["read_permits"], times, counts, paced, feedback, initial=initial)
     values, _ = C["measurements"](A, trial, report)
     close = [u(p["close_end_us"]) - u(p["read_start_us"]) for p in pages]
@@ -213,15 +259,21 @@ def analyze(raw, known):
     R["register_page_times"](trial, known)
     result = dict(receipt_sha256=C["sha"](raw), mode=mode, page_pacing=pacing, pressure_maxima=maxima,
                   exceeded=exceeded, request_close_bounds_us=bounds)
+    if windows:
+        page, wait = PEAKS["reconcile"](data, saved)
+        result.update(mixed_page_peak=page, mixed_wait_peak=wait)
+        pacing.update(window_costs(pages, profile, mode))
     return result, (actions[0][1], actions[-1][2])
 
 
 def compare(rows, order):
     check(len(rows) == len(order) and 4 <= len(rows) <= 32 and len(rows) % 4 == 0, "incomplete pacing block")
     check(all(a[1] < b[0] for a, b in zip(order, order[1:])), "pacing recordings out of order")
-    start = rows[0]["mode"] == START_192
+    windows = rows[0]["mode"] == MEAN32
+    start = windows or rows[0]["mode"] == START_192
     sampled = rows[0]["mode"] == FIXED
-    modes = (START_192, START_128) if start else (FIXED, ADAPTIVE) if sampled else (FREE, PACED)
+    modes = ((MEAN32, DUAL) if windows else (START_192, START_128) if start else
+             (FIXED, ADAPTIVE) if sampled else (FREE, PACED))
     pairs = []
     for i in range(0, len(rows), 2):
         left, right = (i, i + 1) if i % 4 == 0 else (i + 1, i)
@@ -242,7 +294,9 @@ def compare(rows, order):
         for name in ("long", "short"):
             a, b = (row["request_close_bounds_us"][name] for row in (baseline, candidate))
             close[name] = dict(lower=b["lower"] - a["upper"], upper=b["upper"] - a["lower"])
-        if start:
+        if windows:
+            indices = dict(mean32_recording=left + 1, dual_recording=right + 1)
+        elif start:
             indices = dict(start_192_recording=left + 1, start_128_recording=right + 1)
         elif sampled:
             indices = dict(fixed_recording=left + 1, adaptive_recording=right + 1)
@@ -258,7 +312,8 @@ def main():
         return 1
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--input", action="append", required=True, nargs=2, metavar=("RECORDING", "SHA256"),
-                        help="one private recording or ABBA blocks of unpaced/paced, flush-fixed/adaptive or start-192/128")
+                        help="one record or ABBA blocks of unpaced/paced, flush-fixed/adaptive, "
+                             "start-192/128 or window-32/dual")
     inputs = parser.parse_args(args).input
     check(len(inputs) == 1 or (len(inputs) <= 32 and len(inputs) % 4 == 0), "expected one record or complete blocks")
     known, rows, order = set(), [], []
@@ -270,7 +325,7 @@ def main():
         order.append(span)
     pairs = compare(rows, order) if len(rows) > 1 else []
     first = rows[0]["mode"]
-    schema = ("kn.page_pacing.v3" if first in STARTS else
+    schema = ("kn.page_pacing.v4" if first in WINDOWS else "kn.page_pacing.v3" if first in STARTS else
               "kn.page_pacing.v2" if first in (FIXED, ADAPTIVE) else "kn.page_pacing.v1")
     result = dict(schema=schema, reference_limits=LIMITS, pacing_recordings=rows, pacing_pairs=pairs)
     print(json.dumps(result, separators=(",", ":"), allow_nan=False))

@@ -20,17 +20,22 @@ public:
         size_t FilesBefore = 0, FilesAfter = 0;
     };
     enum class Feedback { None, Observe, Apply };
-    static constexpr size_t Window = 32;
+    static constexpr size_t Window = 32, RecentWindow = 8;
+    static_assert(RecentWindow < Window);
+    enum class FlushRule { Original, MeasureRecent, ApplyRecent };
     static constexpr uint64_t FlushBudgetUs = 1'000'000, MinAhead = 16, MaxAhead = 112;
     static_assert(Lead < ReducedInitial && MaxAhead < ReducedInitial && ReducedInitial < Initial);
     enum class Fill { Standard, Reduced };
-    struct Update { uint64_t Posted = 0, Limit = 0; };
+    struct Update { uint64_t Posted = 0, Limit = 0, RecentLimit = 0; };
 
     explicit KmonOwnedPagePacing(bool paced) : Paced(paced) {}
     explicit KmonOwnedPagePacing(Feedback policy) : Paced(true), Policy(policy) {}
 
     explicit KmonOwnedPagePacing(Fill fill)
         : Paced(true), Policy(Feedback::Apply), FirstBatch(fill == Fill::Reduced ? ReducedInitial : Initial) {}
+
+    explicit KmonOwnedPagePacing(FlushRule rule)
+        : Paced(true), Policy(Feedback::Apply), FirstBatch(ReducedInitial), Rule(rule) {}
 
     size_t InitialPages() const noexcept { return FirstBatch; }
     size_t PermitCount() const noexcept { return Pages - FirstBatch; }
@@ -67,16 +72,23 @@ public:
             else
             {
                 LastEnd = end;
+                // Both comparison arms maintain the short window. Remove
+                // its oldest sample before overwriting the shared ring.
+                if (Rule != FlushRule::Original)
+                {
+                    if (Files >= RecentWindow) { RecentSum -= Durations[(Files - RecentWindow) % Window]; }
+                    RecentSum += end - begin;
+                }
                 auto& old = Durations[Files % Window];
                 Sum -= old;
                 old = end - begin;
                 Sum += old;
                 ++Files;
                 // Nonoverlapping intervals on one clock bound their sum.
-                uint64_t limit = Files < Window || !Sum ? MaxAhead : FlushBudgetUs * Window / Sum;
-                if (limit > MaxAhead) { limit = MaxAhead; }
-                if (limit < MinAhead) { limit = MinAhead; }
-                Updates[Files - 1] = {ObservationPublicationNowUs(), limit};
+                auto limit = Ahead(Window, Sum);
+                const auto recent = Ahead(RecentWindow, RecentSum);
+                if (Rule == FlushRule::ApplyRecent && recent < limit) { limit = recent; }
+                Updates[Files - 1] = {ObservationPublicationNowUs(), limit, recent};
             }
             wake = Waiting && (Closed || Policy == Feedback::Apply);
         }
@@ -156,12 +168,20 @@ public:
     bool Invalid = false;
 
 private:
+    uint64_t Ahead(size_t window, uint64_t total) const noexcept
+    {
+        if (Files < window || !total) { return MaxAhead; }
+        const uint64_t limit = FlushBudgetUs * window / total;
+        return limit > MaxAhead ? MaxAhead : limit < MinAhead ? MinAhead : limit;
+    }
+
     static inline thread_local KmonOwnedPagePacing* ActiveWriter = nullptr;
     const bool Paced;
     const Feedback Policy = Feedback::None;
     const size_t FirstBatch = Initial;
+    const FlushRule Rule = FlushRule::Original;
     std::array<uint64_t, Window> Durations{};
-    uint64_t Sum = 0, LastEnd = 0;
+    uint64_t Sum = 0, RecentSum = 0, LastEnd = 0;
     std::mutex Mutex;
     std::condition_variable Changed;
     uint64_t Removed = 0;

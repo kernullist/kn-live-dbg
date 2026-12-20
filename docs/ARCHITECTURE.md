@@ -8832,6 +8832,36 @@ reset with their respective counters and use existing timestamps.
 final status with the owned recording. Overlap measures wall time
 and cannot identify disk service time or CPU scheduling.
 
+#### Checking a shorter flush window before reading
+
+In the [owned comparison](BENCHMARK_CORPUS.md#compare-flush-windows)
+on current main, both readers fill 128 slots before the writer
+starts. For read number `n` from 129 through 1,024 the reader
+needs at least `2 × (n − 96)` diagnostic removals and enough
+completed page closes to keep its lead within the current limit.
+
+Both writers maintain two sums over the same ring of completed
+flush durations. After a successful close, the writer subtracts
+the outgoing eight-sample duration before overwriting the
+32-sample slot. For each width `w`, the limit is 112 until the
+window is full or when its sum is zero. Otherwise it is
+`floor(1,000,000 × w / sum_us)`, clamped to 16–112 pages.
+
+- `mean32` uses the 32-sample limit and records the eight-sample
+  limit for comparison.
+- `dual` takes the smaller of the two limits. A burst can reduce
+  the lead after eight closes. A few fast flushes cannot cancel
+  a lower limit from the longer window.
+
+The reader checks both the removals and the latest published
+limit under the same lock on every wake. If either is insufficient,
+it waits. A failed publication or cancellation ends the wait
+without granting another read. A change after a grant applies to
+future reads. The writer never withdraws a page already admitted.
+Both modes retain the [page and wait peaks](#page-and-wait-peaks-in-pipeline-status).
+The rules depend on the fixed event stream in this workload.
+The collector's operating policy is unchanged.
+
 #### Consumer priority during the owned rotation
 
 The private `normal` and `above` variants of the short writing

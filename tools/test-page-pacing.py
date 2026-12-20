@@ -12,7 +12,7 @@ import unittest
 TOOL = Path(__file__).resolve().with_name("analyze-page-pacing.py")
 M = runpy.run_path(str(TOOL))
 C = M["C"]
-SAVED = FEEDBACK = START = None
+SAVED = FEEDBACK = START = WINDOW = None
 
 
 class PacingTests(unittest.TestCase):
@@ -183,6 +183,118 @@ class InitialFillTests(unittest.TestCase):
             records[0][key] = old
         with self.assertRaises((ValueError, AssertionError)):
             M["permits"](*args)
+
+
+class WindowTests(unittest.TestCase):
+    def test_warmup_floor_and_expiration(self):
+        ahead = M["ahead"]
+        self.assertEqual(ahead([100_000] + [0] * 6, 8), 112)
+        self.assertEqual(ahead([100_000] + [0] * 7, 8), 80)
+        self.assertEqual(ahead([100_001] + [0] * 7, 8), 79)
+        self.assertEqual(ahead([100_001] + [0] * 8, 8), 112)
+        self.assertEqual(ahead([0] * 31 + [2_000_000], 8), 16)
+        self.assertEqual(ahead([0] * 31 + [2_000_000] + [0] * 8, 32), 16)
+
+    def test_short_limit_never_relaxes_the_long_one(self):
+        pages, updates = [], []
+        for i in range(1, 1025):
+            tick = str(i * 2_000_000)
+            start = str((i - 1) * 2_000_000) if i == 31 else tick
+            pages.append(dict(flush_start_us=start, flush_end_us=tick, close_end_us=tick,
+                              reporting=dict(hash_start_us=tick)))
+            updates.append(dict(flush_post_us=tick, recent_ahead_limit="16" if 31 <= i <= 38 else "112",
+                                ahead_limit="16" if 31 <= i <= 62 else "112"))
+        _, limits, _ = M["flush_feedback"](pages, updates, True, window_mode=M["DUAL"])
+        self.assertEqual(limits[30:64], [112] + [16] * 32 + [112])
+        updates[38]["ahead_limit"] = "112"
+        with self.assertRaises((AssertionError, ValueError)):
+            M["flush_feedback"](pages, updates, True, window_mode=M["DUAL"])
+
+    def test_only_one_constraint_at_entry(self):
+        pages = [dict(flush_start_us="0", flush_end_us="0") for _ in range(1024)]
+        pages[17]["flush_end_us"] = "100000"
+        row = dict(start_us="10", finish_us="25", pops_before="66", closed_before="18", closed_after="26")
+        profile = dict(read_permits=[row])
+        stats = M["window_costs"](pages, profile, M["DUAL"])
+        self.assertEqual(stats, dict(recent_tighter_updates=8, recent_only_blocks=1,
+                                     recent_only_wait_us=15, recent_excess_at_grant=0))
+        row["pops_before"] = "65"
+        self.assertEqual(M["window_costs"](pages, profile, M["DUAL"])["recent_only_blocks"], 0)
+        row.update(closed_after="18", pops_before="66")
+        stats = M["window_costs"](pages, profile, M["MEAN32"])
+        self.assertEqual((stats["recent_only_blocks"], stats["recent_excess_at_grant"]), (0, 1))
+
+
+class NativeWindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not WINDOW:
+            raise unittest.SkipTest("supply four --window recordings for the flush window comparison")
+        if len(WINDOW) != 4:
+            raise ValueError("expected four window recordings")
+        path, digest = WINDOW[1]
+        raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
+        C["check"](C["sha"](raw) == C["pin"](digest), "wrong dual window input")
+        cls.data = json.loads(raw.decode("utf-8-sig"))
+
+    def test_window_cli(self):
+        args = [sys.executable, "-I", "-B", str(TOOL)]
+        for item in WINDOW:
+            args.extend(["--input", *item])
+        result = json.loads(subprocess.run(args, capture_output=True, check=True, timeout=240).stdout)
+        self.assertEqual(result["schema"], "kn.page_pacing.v4")
+        rows = result["pacing_recordings"]
+        self.assertEqual([x["receipt_sha256"] for x in rows], [x[1] for x in WINDOW])
+        self.assertEqual([x["page_pacing"]["permit_checks"] for x in rows], [896] * 4)
+        self.assertEqual([x["page_pacing"]["startup_fill_pages"] for x in rows], [128] * 4)
+        status = self.data["runs"][1]["status"]
+        self.assertEqual(rows[1]["mixed_page_peak"], status["page_delay_peak_json"])
+        self.assertEqual(rows[1]["mixed_wait_peak"], status["analysis_wait_peak_json"])
+        for pair, (a, b) in zip(result["pacing_pairs"], [(1, 2), (4, 3)], strict=True):
+            self.assertEqual((pair["mean32_recording"], pair["dual_recording"]), (a, b))
+            left, right = (rows[i - 1]["page_pacing"] for i in (a, b))
+            self.assertEqual(left["recent_only_blocks"], 0)
+            self.assertEqual(right["recent_excess_at_grant"], 0)
+            for field in ("paced_wait_us", "page_close_p99_us", *M["START_TIMES"], *M["START_LATE"]):
+                self.assertEqual(pair["pacing_delta"][field], right[field] - left[field])
+
+    def test_reject_misreported_window_and_snapshot(self):
+        for case in ("wrong_rule", "mode", "legacy", "missing", "wrong_limit", "wrong_short", "bool",
+                     "wrong_group", "peak", "hidden", "wrong_clock", "cut", "premature", "extra"):
+            data = deepcopy(self.data)
+            trial = data["runs"][1]
+            profile = trial["page_pacing"]
+            update = profile["flush_updates"][31]
+            if case == "wrong_rule":
+                profile["flush_policy"] = "mean32"
+            elif case == "mode":
+                data["mode"] = M["MEAN32"]
+            elif case == "legacy":
+                data.update(mode=M["START_128"], schema="kn.page_pacing_test.v3")
+            elif case == "missing":
+                update.pop("recent_ahead_limit")
+            elif case == "wrong_limit":
+                update["ahead_limit"] = "0"
+            elif case == "wrong_short":
+                update["recent_ahead_limit"] = "0"
+            elif case == "bool":
+                update["recent_ahead_limit"] = True
+            elif case == "wrong_group":
+                data["runs"][3]["status"]["page_delay_peak_json"]["normal"]["page_attempts"] = "-1"
+            elif case == "peak":
+                trial["status"]["page_delay_peak_json"]["normal"]["slowest_read"] = None
+            elif case == "hidden":
+                trial["jobs"][0]["recent_ahead_limit"] = "112"
+            elif case == "wrong_clock":
+                trial["status"]["analysis_wait_peak_json"]["clock_domain"] = "other"
+            elif case == "cut":
+                profile["flush_updates"].pop()
+            elif case == "premature":
+                profile["read_permits"][0]["closed_after"] = "16"
+            else:
+                trial["recent_excess_at_grant"] = 0
+            with self.subTest(case=case), self.assertRaises((ValueError, AssertionError)):
+                M["analyze"](C["encoded"](data), set())
 
 
 class NativeStartTests(unittest.TestCase):
@@ -374,6 +486,8 @@ if __name__ == "__main__":
     parser.add_argument("--input", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--feedback", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--start", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
+    parser.add_argument("--window", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     options = parser.parse_args()
+    WINDOW = options.window
     SAVED, FEEDBACK, START = options.input, options.feedback, options.start
     unittest.main(argv=[sys.argv[0]], verbosity=2)

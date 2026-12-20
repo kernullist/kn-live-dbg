@@ -138,6 +138,76 @@ namespace
             (!admitted || (item.FilesAfter == target && item.After == 194));
     }
 
+    bool RecentWindow()
+    {
+        using Rule = Gate::FlushRule;
+        for (const auto rule : {Rule::MeasureRecent, Rule::ApplyRecent})
+        {
+            const auto gate = std::make_unique<Gate>(rule);
+            uint64_t t = 0;
+            const auto post = [&](uint64_t duration)
+            {
+                gate->PageClosed(true, t, t + duration);
+                t += duration;
+            };
+            // The eighth sample completes the short window. The oldest
+            // sample falls out at nine, before the long window is full.
+            post(100'000);
+            for (size_t i = 1; i < 9; ++i) { post(0); }
+            if (gate->Updates[6].RecentLimit != 112 || gate->Updates[7].RecentLimit != 80 ||
+                gate->Updates[7].Limit != (rule == Rule::ApplyRecent ? 80u : 112u) ||
+                gate->Updates[8].RecentLimit != 112) { return false; }
+            while (gate->Files < 756) { post(0); }
+            post(56'625);
+            for (size_t i = 0; i < 23; ++i) { post(0); }
+            for (const auto us : {43'493u, 348u, 49'966u, 388u, 27'749u, 580u, 55'412u, 482u}) { post(us); }
+            const auto& update = gate->Updates[787];
+            if (update.RecentLimit != 44 || update.Limit != (rule == Rule::ApplyRecent ? 44u : 112u))
+            { return false; }
+            post(2'000'000);
+            for (size_t i = 0; i < 8; ++i) { post(0); }
+            // The short window has recovered. The long one still binds.
+            if (gate->Updates[788].RecentLimit != 16 || gate->Updates[796].RecentLimit != 112 ||
+                gate->Updates[796].Limit != 16 || gate->Invalid) { return false; }
+        }
+        return true;
+    }
+
+    bool RecentOverlap(Finish how)
+    {
+        const bool control = how == Finish::Release;
+        const auto gate = std::make_unique<Gate>(control ? Gate::FlushRule::MeasureRecent : Gate::FlushRule::ApplyRecent);
+        for (size_t i = 0; i < 128; ++i) { if (!gate->Admit(i)) { return false; } }
+        for (size_t i = 0; i < 17; ++i) { gate->PageClosed(true, 0, 0); }
+        if (!gate->Publish(65)) { return false; }
+        std::atomic<bool> done{false};
+        bool admitted = false;
+        std::thread reader([&] { admitted = gate->Admit(128); done.store(true); });
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!done.load() && !gate->BlockedForTest() && std::chrono::steady_clock::now() < until)
+        { std::this_thread::yield(); }
+        bool ok = gate->BlockedForTest();
+        gate->PageClosed(true, 0, 100'000);
+        ok = ok && gate->Publish(66);
+        if (!control)
+        {
+            for (size_t i = 0; i < 7; ++i) { gate->PageClosed(true, 100'000, 100'000); }
+            ok = ok && !done.load() && gate->BlockedForTest();
+            if (how == Finish::Cancel) { gate->Close(); }
+            else if (how == Finish::Fail) { gate->PageClosed(false, 0, 0); }
+            else { gate->PageClosed(true, 100'000, 100'000); }
+        }
+        while (!done.load() && std::chrono::steady_clock::now() < until) { std::this_thread::yield(); }
+        ok = ok && done.load();
+        gate->Close();
+        reader.join();
+        const auto& first = gate->Admissions[0];
+        return ok && gate->Invalid == (how == Finish::Fail) && !gate->BlockedForTest() &&
+            admitted == (control || how == Finish::Tighten) && gate->Admitted == (admitted ? 129u : 128u) &&
+            first.Before == 65 && first.FilesBefore == 17 && !gate->Admit(gate->Admitted) &&
+            (!admitted || (first.After == 66 && first.FilesAfter == (control ? 18u : 26u)));
+    }
+
     bool FirstPermit(bool reduced, bool cancel)
     {
         const auto gate = std::make_unique<Gate>(reduced ? Gate::Fill::Reduced : Gate::Fill::Standard);
@@ -196,15 +266,18 @@ namespace
 
 int main()
 {
+    if (!RecentWindow()) { return 5; }
     if (!Complete(false) || !Complete(true) || !Limits() || !WriterScope()) { return 1; }
     for (size_t i = 0; i < 32; ++i)
     {
         if (!FirstPermit(true, false) || !FirstPermit(true, true) ||
             !FirstPermit(false, false) || !FirstPermit(false, true)) { return 4; }
+        if (!RecentOverlap(Finish::Release) || !RecentOverlap(Finish::Tighten) ||
+            !RecentOverlap(Finish::Cancel) || !RecentOverlap(Finish::Fail)) { return 6; }
         if (!Overlap(false) || !Overlap(true)) { return 2; }
         if (!WriterOverlap(Finish::Release) || !WriterOverlap(Finish::Cancel) ||
             !WriterOverlap(Finish::Fail) || !WriterOverlap(Finish::Tighten)) { return 3; }
     }
-    std::puts("both initial fills, window, isolation and 32 rounds of release, cancellation, failure and tightening passed");
+    std::puts("both initial fills, single and dual windows, isolation and 32 rounds of release, cancellation, failure and tightening passed");
     return 0;
 }
