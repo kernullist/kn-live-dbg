@@ -11218,6 +11218,10 @@ CLR and Defender studies. It retains incomplete and missing studies in
 the requested order and reports eligible time separately for each target.
 [Arguments, study pins and exit codes](BENCHMARK_CORPUS.md#recheck-game-clr-and-defender-studies)
 
+Add `--reader-costs` to report the reader's own process counters,
+measurement counts and the [time between native scans](BENCHMARK_CORPUS.md#measure-reader-costs-and-scan-spacing).
+Without this flag the original workload report stays unchanged.
+
 The Windows game benchmark measures this image-path reader during a fixed
 Freedoom timedemo. It reports paired game costs, the reader's own process
 counters and the time for which it observed the game generation.

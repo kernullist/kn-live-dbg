@@ -6780,6 +6780,55 @@ entire `kn.hunt_workload_coverage.v1` report private. Compare its
 `workload_roster_sha256` with the intended list before using
 [per-study measurements](ARCHITECTURE.md#coverage-of-retained-hunt-workloads).
 
+## Measure reader costs and scan spacing
+
+Use the same `$python`, `$studies` and `$coverage` from the
+[workload replay](#recheck-game-clr-and-defender-studies). Keep the
+`kn.hunt_workload_costs.v1` report and its excerpts private.
+
+```powershell
+$costs = & $python -I -B tools/replay-hunt-workloads.py --reader-costs @studies | ConvertFrom-Json
+$code = $LASTEXITCODE
+if ($code -notin 0, 1 -or $null -eq $costs) { throw 'Reader cost replay failed' }
+if ($costs.workload_roster_sha256 -ne $coverage.workload_roster_sha256) { throw 'Study list changed' }
+$costs.workload_studies | ForEach-Object {
+    $row = $_.reader_costs
+    [pscustomobject]@{
+        Study = $_.ordinal
+        Status = $_.workload_status
+        Recorded = $row.recorded_scans
+        Matched = $row.target_matches
+        TerminalRecords = $row.all_reader_costs.terminal_processes
+        CPU100ns = $row.all_reader_costs.reader_metrics.cpu_100ns.total
+        LongestGap100ns = $row.longest_matched_gap.gap_100ns
+    }
+} | Format-Table -AutoSize
+```
+
+The exit codes and `complete` field still describe the registered studies.
+Check each metric's `samples` before using it. Each paired study has one
+reader slot per observed arm. `all_reader_costs` counts every verified
+terminal process, including an unsuccessful reader. `eligible_reader_costs`
+uses only observed arms that met the workload's timing and coverage
+conditions. For paced frames this requires a verified submission interval.
+A comparison also needs a usable baseline.
+
+CPU is the sum of user and kernel process time in 100 ns units.
+Elapsed nanoseconds cover the controller's launch and wait interval.
+The memory statistic is the maximum of individual working set peaks.
+I/O operations and bytes have separate totals. No samples yields a null
+value. CLR v1 retains only the controller's outer awake-time bracket.
+Its requests share one reader slot.
+
+Inspect `reader_slots` for each exit and native publication. The clock
+counts in `scan_window_sum_100ns` cover the timed scans, including attempts
+that could not confirm the target. Each gap runs from the end of a scan
+to the start of the next in the same publication. `longest_matched_gap`
+requires both target matches and identifies the first round of that
+interval. `beyond_pause_100ns` subtracts the planned pause. It cannot
+identify why an interval ran long. Missing studies have no cost block.
+[Checks and examples](VALIDATION.md#reader-costs-and-scan-gaps-on-2026-12-21)
+
 ## Compare a private CLR workload with image-path hunt rounds
 
 On x64 Windows with the .NET Framework compiler installed, the workload

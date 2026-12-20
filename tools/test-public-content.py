@@ -1635,14 +1635,21 @@ class PublicContentTests(unittest.TestCase):
             "eligible_observation", "published_observation", "investigations_per_eligible_hour",
             "unmatched_pair_numbers", "paired_cost_changes", "rotation_observations", "mapped_intervals",
             "intervals_with_scan", "no_scan_ordinals", "compared_submission", "compared_display_sync",
+            "reader_costs", "reader_slots", "all_reader_costs", "eligible_reader_costs", "reader_metrics",
+            "registered_reader_slots", "published_reader_slots", "eligible_reader_slots", "terminal_processes",
+            "terminal_counters", "reader_elapsed_ns", "native_sampling", "clr_reader_bracket_100ns",
+            "registered_scans", "recorded_scans", "timed_scans", "scan_window_sum_100ns", "consecutive_scan_gaps",
+            "registered_scan_gaps", "timed_scan_gaps", "matched_scan_gaps", "longest_matched_gap",
+            "beyond_pause_100ns", "both_targets_matched",
         )
-        schema = "kn.hunt_workload_coverage.v1"
-        for obj in [dict(schema=schema), *({field: 1} for field in fields)]:
+        schemas = ("kn.hunt_workload_coverage.v1", "kn.hunt_workload_costs.v1")
+        for obj in [*(dict(schema=k) for k in schemas), *({field: 1} for field in fields)]:
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
                 for sample in (json.dumps([dict(detail=obj)]), "log " + json.dumps(obj)[:-1]):
                     flags = AUDIT.inspect("renamed.txt", sample.encode(encoding))
                     self.assertIn("private-evidence-bundle", {f["rule"] for f in flags}, obj)
-        self.assertFalse(AUDIT.inspect("help.md", ("Keep " + schema + " private.").encode()))
+        for schema in schemas:
+            self.assertFalse(AUDIT.inspect("help.md", ("Keep " + schema + " private.").encode()))
 
     def test_registered_poll_schema_in_log(self):
         for schema in ("kn.page_queue_evidence.v1",

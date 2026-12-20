@@ -1499,7 +1499,7 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.image_approval_policy.v2", "kn.image_approval_provision.v2", "kn.image_approval_archive_result.v1",
                     "kn.kmon_process_image_context.v1", "kn.kmon_query_input_reads.v1", "kn.timeline_publisher_assessment.v1",
                     "kn.timeline_deployment_assessment.v1", "kn.image_deployment_rule.v1", "kn.timeline_windows_signature.v1")
-RETAINED_SCHEMAS += ("kn.hunt_workload_coverage.v1", "kn.page_queue_evidence.v1",
+RETAINED_SCHEMAS += ("kn.hunt_workload_costs.v1", "kn.hunt_workload_coverage.v1", "kn.page_queue_evidence.v1",
                      "kn.balanced_ceiling_plan.v1", "kn.balanced_ceiling_evaluation.v1",
                      "kn.registered_poll_intervals.v1", "kn.page_ceiling_exclusions.v1", "kn.page_ceiling_guard.v1",
                      "kn.page_ceiling_plan.v1", "kn.page_ceiling_snapshot.v1", "kn.page_ceiling_evaluation.v1")
@@ -2120,6 +2120,12 @@ WORKLOAD_COVERAGE_FIELDS = (
     "eligible_observation", "published_observation", "investigations_per_eligible_hour",
     "unmatched_pair_numbers", "paired_cost_changes", "rotation_observations", "mapped_intervals",
     "intervals_with_scan", "no_scan_ordinals", "compared_submission", "compared_display_sync",
+    "reader_costs", "reader_slots", "all_reader_costs", "eligible_reader_costs", "reader_metrics",
+    "registered_reader_slots", "published_reader_slots", "eligible_reader_slots", "terminal_processes",
+    "terminal_counters", "reader_elapsed_ns", "native_sampling", "clr_reader_bracket_100ns",
+    "registered_scans", "recorded_scans", "timed_scans", "scan_window_sum_100ns", "consecutive_scan_gaps",
+    "registered_scan_gaps", "timed_scan_gaps", "matched_scan_gaps", "longest_matched_gap",
+    "beyond_pause_100ns", "both_targets_matched",
 )
 RETAINED_MARKERS += tuple(f'"{field}"' for field in WORKLOAD_COVERAGE_FIELDS)
 RETAINED_FIELDS = tuple(frozenset(fields) for fields in (

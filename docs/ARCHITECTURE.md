@@ -7038,6 +7038,23 @@ itself carries the plan. For paired studies the original plan identifies
 the reader that observed the target. Only CLR and graphics replay require
 the operator to supply executable readers again.
 
+The optional [reader cost report](BENCHMARK_CORPUS.md#measure-reader-costs-and-scan-spacing)
+reopens each pinned observed arm. It checks the process generation,
+terminal counters and elapsed QPC interval against the individual
+replay where that replay exposes them. Costs belong to the reader
+even when its hunt failed to publish or the comparison lost its
+baseline. The report rejects a reused reader process generation.
+Only the original CLR controller interval is available for CLR v1.
+
+Each accepted native publication supplies its scan start and the
+timestamp before the closing process check. Subtracting the end
+of one scan from the next start measures the time between two
+scan windows on the native awake clock. A missing boundary breaks
+the sequence. The longest interval requires matching target identity
+at both scans. The report leaves the time before the first and after
+the last scan outside this metric.
+[Measured limits](VALIDATION.md#reader-costs-and-scan-gaps-on-2026-12-21)
+
 The shared file reader distinguishes a capture read made before the
 digest exists from a replay read with a registered digest. A supplied
 null is invalid. The timedemo reader checks membership and hashes using

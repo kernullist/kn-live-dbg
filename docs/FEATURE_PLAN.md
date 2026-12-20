@@ -91,6 +91,8 @@ Every meaningful step is reviewed, corrected, validated and committed separately
 On current main, P09 and P16 can [replay retained game, CLR and Defender studies](BENCHMARK_CORPUS.md#recheck-game-clr-and-defender-studies).
 The [December 21 recheck](VALIDATION.md#timedemo-log-compatibility-on-2026-12-21)
 reopened eight of eleven studies. Six met all registered conditions.
+The [reader cost check](VALIDATION.md#reader-costs-and-scan-gaps-on-2026-12-21)
+also accounts for terminal counters and the gaps between native scans.
 Independent investigation labels, other host environments and display
 latency measurements remain open for Gate 4.
 

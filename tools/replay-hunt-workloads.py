@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 if getattr(sys.flags, "safe_path", sys.flags.isolated):
     sys.path.insert(0, str(HERE))
 from etl_reader_process import WindowsFiles, own_reader_lifetime
+import hunt_workload_costs as costs
 from hunt_workload_process import BURDEN, read_original
 from owned_module_benchmark import check, decimal, encoded, sha, uint
 from saved_etl_comparison import digest, local_path, outputs_safe, write_result
@@ -81,10 +82,13 @@ def arguments(argv):
         parser.add_argument("--" + flag, dest="entries", action=Study, nargs=len(names), metavar=names)
     parser.add_argument("--missing", dest="entries", action=Study, nargs=2, metavar=("KIND", "SHA256"),
                         help="keep an absent study in place (" + ", ".join(READERS) + ")")
-    entries = parser.parse_args(argv).entries
+    parser.add_argument("--reader-costs", action="store_true",
+                        help="include reader CPU, I/O, memory and native sampling intervals from the original studies")
+    args = parser.parse_args(argv)
+    entries = args.entries
     check(entries and len(entries) <= 32 and all(k in READERS for k, *_ in entries), "expected 1 to 32 known studies")
     check(len({digest(pin) for _, pin, *_ in entries}) == len(entries), "duplicate study")
-    return entries
+    return args
 
 
 def observations(hunts):
@@ -194,25 +198,29 @@ def paired_coverage(kind, plan, data, order):
     return result
 
 
-def identifiers(kind, directory, files, manifest, plan, order):
-    """Re-read only the pinned arm metadata. The workload replay verifies the actual log bytes."""
-    pins = []
+def study_inputs(kind, directory, files, manifest, plan, order, data, reader_costs):
+    """Collect duplicate checks and, on request, costs from the same pinned inputs as replay."""
+    pins, slots, seen = [], [], set()
     if kind == "clr":
         pins.extend((digest(plan["etl_sha256"]), digest(plan["hunt_sha256"])))
+        if reader_costs:
+            slots.append(costs.clr_reader(plan, data, files, directory))
     else:
         check(len(order) == len(manifest["arms"]), "missing arms")
-        for (pair, arm), pin in zip(order, manifest["arms"]):
+        for (pair, arm), pin, result in zip(order, manifest["arms"], data["arms"]):
             path = directory / (f"{pair:02}-{arm[0]}" if kind == "defender" else f"{pair:02}-{arm}")
             with files.hold(path, directory=True):
                 row = BURDEN["decode"](read_original(files, path / "arm.json", 256 << 10, pin))
+                if reader_costs and arm == "observe":
+                    slots.append(costs.observed_reader(kind, plan, row, result, files, path, seen))
             if "hunt.json" in row["logs"]:
                 original = digest(row["logs"]["hunt.json"])
                 if original != sha(b""):
                     pins.append(original)
-    return pins
+    return [*pins, *seen], costs.summarize(plan, slots) if reader_costs else None
 
 
-def recheck(kind, pin, folder, programs, files):
+def recheck(kind, pin, folder, programs, files, reader_costs):
     with ExitStack() as stack:
         api = reader(kind)
         directory = local_path(folder)
@@ -243,7 +251,8 @@ def recheck(kind, pin, folder, programs, files):
         equal(data["original_sha256" if kind == "rotation" else "study_sha256"], pin, "study identity")
         check(type(data["complete"]) is bool, "missing replay outcome")
         coverage = clr_coverage(plan, data) if kind == "clr" else paired_coverage(kind, plan, data, order)
-        identities = [plan["run"], plan_pin, *identifiers(kind, directory, files, manifest, plan, order)]
+        inputs, measurements = study_inputs(kind, directory, files, manifest, plan, order, data, reader_costs)
+        identities = [plan["run"], plan_pin, *inputs]
         settings = {k: plan[k] for k in ("schema", "rounds", "pause_ms", "timeout_ms", "os_build", "per_gap",
                                          "provider_requested", "intervals", "renderer", "window_ms", "start_trigger",
                                          "layout", "source_reader_sha256", "presentmon_sha256") if k in plan}
@@ -251,10 +260,12 @@ def recheck(kind, pin, folder, programs, files):
             settings["archives_per_scan"] = len(plan["corpus"])
         detail = dict(workload_plan_sha256=plan_pin, workload_reader_sha256=digest(plan["reader_sha256"]),
                       workload_settings=settings, workload_replay_sha256=sha(encoded(data)), workload_metrics=coverage)
+        if reader_costs:
+            detail["reader_costs"] = measurements
         return ("complete" if data["complete"] else "incomplete"), detail, identities
 
 
-def evaluate(entries, files):
+def evaluate(entries, files, reader_costs=False):
     rows, used = [], set()
     for ordinal, (kind, pin, folder, programs) in enumerate(entries, 1):
         row = dict(ordinal=ordinal, workload_kind=kind, study_sha256=pin, workload_status="missing")
@@ -262,7 +273,7 @@ def evaluate(entries, files):
         if folder is None:
             continue
         try:
-            status, detail, identities = recheck(kind, pin, folder, programs, files)
+            status, detail, identities = recheck(kind, pin, folder, programs, files, reader_costs)
         except FileNotFoundError:
             row["workload_status"] = "unavailable"
         except BAD_INPUT:
@@ -277,7 +288,7 @@ def evaluate(entries, files):
         counts[family] = dict(requested=len(subset), replayed=sum(s in ("complete", "incomplete") for s in subset),
                               complete=subset.count("complete"))
     roster = [[r["workload_kind"], r["study_sha256"]] for r in rows]
-    return dict(schema=SCHEMA, workload_roster_sha256=sha(encoded(roster)), workload_counts=counts,
+    return dict(schema=costs.SCHEMA if reader_costs else SCHEMA, workload_roster_sha256=sha(encoded(roster)), workload_counts=counts,
                 workload_studies=rows, complete=all(0 < v["requested"] == v["complete"] for v in counts.values()))
 
 
@@ -285,11 +296,11 @@ def main(argv):
     try:
         if not safe_output(argv):
             return 2
-        entries = arguments(argv)
+        args = arguments(argv)
         check(os.name == "nt", "Windows required")
-        if any(folder and kind in ("rotation", "frames") for kind, _, folder, _ in entries):
+        if any(folder and kind in ("rotation", "frames") for kind, _, folder, _ in args.entries):
             own_reader_lifetime()
-        result = evaluate(entries, WindowsFiles())
+        result = evaluate(args.entries, WindowsFiles(), args.reader_costs)
         if not safe_output(argv):
             return 2
         return write_result(encoded(result)) or int(not result["complete"])

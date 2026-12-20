@@ -2670,6 +2670,56 @@ cmake --build .build/offline-model --target KnOfflineModelProbe
 python -I -B tools/test-offline-inference.py --exe x64/Release/KnLiveDbg.exe --worker .build/offline-model/KnOfflineModel.exe --worker-sha256 $workerSha256 --model $modelPath --probe .build/offline-model/KnOfflineModelProbe.exe
 ```
 
+## Reader costs and scan gaps on 2026-12-21
+
+We [rechecked the same eleven studies](BENCHMARK_CORPUS.md#measure-reader-costs-and-scan-spacing)
+on current main. Six were complete, two incomplete and three lacked
+originals. Two cost replays produced identical bytes. Removing the new
+option reproduced the earlier coverage report byte for byte.
+
+The paired studies supplied 30 terminal reader records. Of these, 27
+belonged to eligible observed arms. CPU below includes user and kernel
+time for all recorded readers in the row. Peak memory is the largest
+individual reader peak. I/O columns sum process transfer byte counts.
+
+| Study | Eligible / recorded readers | CPU (ms) | Peak working set (bytes) | Read (bytes) | Written (bytes) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Current timedemo logs | 8/8 | 218.750 | 14,422,016 | 9,421 | 41,149 |
+| Earlier timedemo logs | 8/8 | 250.000 | 14,422,016 | 0 | 40,953 |
+| Defender, 32 archives | 2/2 | 78.125 | 12,742,656 | 19,362 | 6,660 |
+| Defender, service read trigger | 2/4 | 109.375 | 13,004,800 | 0 | 13,151 |
+| Defender, 48 archives | 6/6 | 203.125 | 12,693,504 | 39,184 | 26,676 |
+| Rotation, 57 s pause | 0/1 | 46.875 | 11,313,152 | 10,428 | 38,051 |
+| Rotation, 59 s pause | 1/1 | 15.625 | 11,157,504 | 10,148 | 37,985 |
+
+The two eligible service read observations accounted for 46.875 ms
+of reader CPU time. Restricting all costs to eligible arms would lose
+the other two readers. CLR v1 recorded an outer interval of 90.7486183
+awake seconds but no terminal counters. Its four image scans account
+for 0.8992 ms of scan windows.
+
+Of 276 recorded scans, 275 confirmed the target generation. The same
+target was confirmed at both ends of 244 of 245 adjacent gaps. The
+service read trial had 11 target matches in 12 scans and seven matched
+gaps in eight intervals. We verified these counts and each interval
+against the original timestamps separately from the reporting code.
+
+| One-hour rotation | Intervals checked | Longest gap (s) | After round | Beyond planned pause (s) |
+| --- | ---: | ---: | ---: | ---: |
+| 57 s pause | 63/63 | 57.9357263 | 8 | 0.9357263 |
+| 59 s pause | 63/63 | 60.8573718 | 56 | 1.8573718 |
+
+These are gaps between recorded scans. A matched process at both
+boundaries does not establish continuous observation. The first rotation
+still lacks a scan in its last map interval. Neither result isolates
+scheduler delay or establishes a performance bound for other hosts.
+
+In altered copies, a missing I/O record left seven byte samples and
+eight CPU samples. A timed-out reader retained its cost without adding
+a publication. We checked duplicate generations, absent clocks, a refused
+graphics session and output aliases. The separate graphics control
+contributed no rows to the tables.
+
 ## Workload coverage on 2026-12-21
 
 ### Timedemo log compatibility on 2026-12-21

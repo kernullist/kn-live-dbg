@@ -116,8 +116,8 @@ class CoverageTests(unittest.TestCase):
 
     def test_order_coverage_and_reused_evidence(self):
         evaluate = API["evaluate"]
-        entries = API["arguments"](["--defender", "d", A, "--game", "g", B, "--clr", "c", C, "reader"])
-        def verify(kind, pin, directory, programs, files):
+        entries = API["arguments"](["--defender", "d", A, "--game", "g", B, "--clr", "c", C, "reader"]).entries
+        def verify(kind, pin, directory, programs, files, reader_costs):
             return "complete", {}, [kind, pin]
         with patch.dict(evaluate.__globals__, recheck=verify):
             full = evaluate(entries, None)
@@ -128,6 +128,111 @@ class CoverageTests(unittest.TestCase):
             with patch.dict(evaluate.__globals__, recheck=lambda *args: ("complete", {}, collision)):
                 with self.assertRaises(ValueError):
                     evaluate(entries, None)
+
+
+class ReaderCostTests(unittest.TestCase):
+    costs = API["costs"]
+
+    @staticmethod
+    def samples(matched=(True, True, False, True), pause=1):
+        rounds = []
+        for i, target in enumerate(matched):
+            start = 100 + i * 10025
+            rounds.append(dict(before_fence_100ns=str(start + 20),
+                               observation_window=dict(begin_100ns=str(start), begin_tick_100ns="1", end_tick_100ns="1"),
+                               targets=[dict(source_generation_matches=target)]))
+        return dict(begin_100ns="90", pause_ms=pause, planned_rounds=len(matched), rounds=rounds, scope="hunt_image_path",
+                    birth_clock="recorded", targets=[dict(observed_rounds=sum(matched))])
+
+    @staticmethod
+    def process(pid=10):
+        return dict(pid=pid, created_100ns="10", exited_100ns="300", user_100ns="7", kernel_100ns="9",
+                    io=None, peak_working_set_bytes="128")
+
+    def test_target_and_timing_denominators(self):
+        source = self.samples()
+        plan = dict(pairs=1, rounds=4, pause_ms=1)
+        sample = self.costs.sampling(source, plan, 3)
+        self.assertEqual((sample["timed_scans"], sample["recorded_scans"], sample["target_matches"]), (4, 4, 3))
+        self.assertEqual(sample["scan_window_sum_100ns"], 80)
+        report = self.costs.summarize(plan, [dict(pair=1, eligible=False, terminal_counters=None, native_sampling=sample)])
+        self.assertEqual((report["registered_scan_gaps"], report["timed_scan_gaps"], report["matched_scan_gaps"]), (3, 3, 1))
+        self.assertEqual(report["longest_matched_gap"], dict(pair=1, after_round=1, gap_100ns=10005,
+                                                            beyond_pause_100ns=5, both_targets_matched=True))
+        for wrong in (True, 4):
+            with self.assertRaises(ValueError):
+                self.costs.sampling(source, plan, wrong)
+
+    def test_no_gap_across_unknown_clock_or_unpublished_slots(self):
+        source = self.samples((True, True, True))
+        source["rounds"][1]["observation_window"]["begin_100ns"] = "0"
+        plan = dict(pairs=3, rounds=3, pause_ms=1)
+        timed = self.costs.sampling(source, plan, 3)
+        self.assertEqual(timed["timed_scans"], 2)
+        self.assertEqual(timed["consecutive_scan_gaps"], [])
+        slots = [dict(pair=n, terminal_counters=None, eligible=False, native_sampling=sample)
+                 for n, sample in enumerate((timed, None, timed), 1)]
+        report = self.costs.summarize(plan, slots)
+        self.assertEqual((report["registered_scans"], report["recorded_scans"], report["timed_scans"]), (9, 6, 4))
+        self.assertEqual(report["published_reader_slots"], 2)
+        self.assertIsNone(report["longest_matched_gap"])
+        self.assertIsNone(report["all_reader_costs"]["reader_metrics"]["cpu_100ns"]["total"])
+        self.assertIsNone(self.costs.sampling({**source, "rounds": []}, plan, 0)["scan_window_sum_100ns"])
+
+    def test_round_order_and_large_integer_clock(self):
+        plan = dict(rounds=2, pause_ms=1)
+        source = self.samples((True, True))
+        for row in source["rounds"]:
+            high = 1 << 60
+            window = row["observation_window"]
+            window["begin_100ns"] = str(int(window["begin_100ns"]) + high)
+            row["before_fence_100ns"] = str(int(row["before_fence_100ns"]) + high)
+        self.assertEqual(self.costs.sampling(source, plan, 2)["consecutive_scan_gaps"][0]["beyond_pause_100ns"], 5)
+        source["rounds"][1]["observation_window"]["begin_100ns"] = str(high + 10119)
+        with self.assertRaises(ValueError):
+            self.costs.sampling(source, plan, 2)
+
+    def test_partial_clr_keeps_recorded_and_matching_counts(self):
+        plan = dict(rounds=3, pause_ms=1, reader_bounds=["23", "143"], hunt_sha256=A)
+        with patch.object(self.costs, "read_original", return_value=encoded(self.samples((True, True, False)))):
+            row = self.costs.clr_reader(plan, dict(image_rounds=3), None, HERE)
+        self.assertEqual(row["clr_reader_bracket_100ns"], 120)
+        self.assertIsNone(row["terminal_counters"])
+        report = self.costs.summarize(plan, [row])
+        self.assertEqual((report["target_matches"], report["recorded_scans"]), (2, 3))
+        self.assertIsNone(report["eligible_reader_costs"])
+
+    def test_paced_reader_timeout_and_counter_availability(self):
+        plan = dict(pairs=2, rounds=2, pause_ms=1, qpc_hz="3000000")
+        proc = self.process()
+        arm = dict(state="exited", pair=1, arm="observe", reader=dict(state="timed_out", exit_code=9,
+                   process=proc, qpc=["10", "110"]))
+        result = dict(pair=1, submission=None, hunt=None)
+        seen = set()
+        row = self.costs.observed_reader("frames", plan, arm, result, None, HERE, seen)
+        self.assertEqual(row["terminal_state"], "timed_out")
+        self.assertIsNone(row["native_sampling"])
+        self.assertEqual(row["terminal_counters"]["reader_elapsed_ns"], 33333)
+        with self.assertRaises(ValueError):
+            self.costs.observed_reader("frames", plan, arm, result, None, HERE, seen)
+        with self.assertRaises(ValueError):
+            self.costs.observed_reader("frames", plan, dict(arm, arm="idle"), result, None, HERE, set())
+        second = dict(row["terminal_counters"], read_bytes=0, peak_working_set_bytes=124)
+        report = self.costs.summarize(plan, [row, dict(row, terminal_counters=second, pair=2, eligible=True)])
+        all_metrics = report["all_reader_costs"]["reader_metrics"]
+        self.assertEqual(all_metrics["cpu_100ns"], dict(samples=2, total=32))
+        self.assertEqual(all_metrics["peak_working_set_bytes"], dict(samples=2, maximum=128))
+        self.assertEqual(all_metrics["read_bytes"], dict(samples=1, total=0))
+        self.assertEqual(all_metrics["written_bytes"], dict(samples=0, total=None))
+        self.assertEqual(report["eligible_reader_costs"]["reader_metrics"]["cpu_100ns"], dict(samples=1, total=16))
+
+    def test_cost_mismatch_and_failure_before_terminal(self):
+        plan = dict(qpc_hz="1000")
+        arm = dict(state="exited", reader=dict(state="exited", exit_code=0, qpc=["1", "5"], process=self.process()))
+        with self.assertRaises(ValueError):
+            self.costs.terminal("game", plan, arm, dict(reader_cost={}), set())
+        self.assertIsNone(self.costs.terminal("game", plan, dict(state="acquisition_error"),
+                                              dict(hunt=None, reader_cost=None), set()))
 
 
 @unittest.skipUnless(os.name == "nt", "Windows offline readers")
@@ -151,6 +256,14 @@ class CommandTests(unittest.TestCase):
             self.assertFalse(data["complete"])
             self.assertTrue(all("workload_metrics" not in r for r in rows))
             self.assertNotIn(tmp, str(data))
+
+    def test_reader_costs_missing_study(self):
+        plain = self.run_cli("--missing", "clr", A)
+        costs = self.run_cli("--reader-costs", "--missing", "clr", A)
+        self.assertEqual(costs["schema"], "kn.hunt_workload_costs.v1")
+        self.assertEqual(plain["schema"], "kn.hunt_workload_coverage.v1")
+        self.assertEqual(plain, dict(costs, schema=plain["schema"]))
+        self.assertNotIn("reader_costs", costs["workload_studies"][0])
 
     def test_bad_roster(self):
         for args in ([], ["--missing", "game", "F" * 64],
