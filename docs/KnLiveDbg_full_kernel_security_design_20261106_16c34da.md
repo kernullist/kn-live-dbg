@@ -2084,6 +2084,8 @@ P16의 원 제출 모드는 판정이 비어 있는 v4 보관본을 먼저 등�
 
 탐지 단위를 case, process, mapping, page, event, claim 중 무엇으로 정했는지 명시한다. 한 sample에서 100개의 modified page를 찾았다고 sample 100개 탐지로 세지 않는다. “변형 바이트 찾기”와 “악성코드 판단”도 다른 task다.
 
+[그룹별 문항 검증](BENCHMARK_CORPUS.md#score-whole-claim-groups)은 독립성 그룹과 표본 계열을 각각 집계한다. 한 그룹의 모든 문항이 모든 실행 순서에서 선택한 정답과 일치하고 근거 검증을 통과해야 그 그룹에 한 번만 점수를 준다. 정답 미상·응답 누락·기권도 전체 분모에 남긴다. 모든 정답을 아는 그룹만의 비율과 CPU 실행 증빙까지 확인한 비율을 별도로 표시한다. [검증 범위](VALIDATION.md#whole-claim-groups-on-2026-12-21)
+
 권장 지표는 다음과 같다.
 
 | 지표 | 정의·주의점 |

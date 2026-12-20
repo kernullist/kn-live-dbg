@@ -12,6 +12,7 @@ import claim_costs as costs
 import claim_execution as proof
 import claim_repeat as repeat
 import claim_worker as worker
+import claim_groups as groups
 import reviewed_claim_model as model
 from owned_module_benchmark import check, encoded, sha
 from saved_etl_comparison import digest, local_path
@@ -53,6 +54,8 @@ def arguments():
     for name, options in ACTIONS.items():
         sub = actions.add_parser(name, allow_abbrev=False)
         proof.add_split_options(sub)
+        if name == "replay":
+            groups.add_option(sub)
         for key in ("plan_sha256", "controller_sha256", "challenge", *options.split()):
             flag = key.replace("_", "-")
             sub.add_argument("--" + flag, action="append", required=True, help=OPTIONS[flag])
@@ -67,9 +70,10 @@ def arguments():
             sub.add_argument("--round", action="append", choices=("1", "2"),
                              help="required only with --reverse-repeat, 2 reverses the first round")
     args = parser.parse_args()
+    groups.validate_option(args)
     check(getattr(args, "reverse_repeat", 0) <= 1, "duplicate repeat option")
     for key, values in vars(args).items():
-        if key in ("action", "worker_receipt", "reverse_repeat", "development_plan") or values is None:
+        if key in ("action", "worker_receipt", "reverse_repeat", "development_plan", "group_results") or values is None:
             continue
         check(len(values) == 1, "duplicate argument")
         value = values[0]
@@ -275,7 +279,8 @@ def execute(stack):
     if args.action == "replay":
         raw = cohort.read_file(inputs, local_path(args.package), proof.PACKAGE_LIMIT)
         check(sha(raw) == args.package_sha256, "package digest mismatch")
-        return proof.replay_package(raw, args, allow_repeat=True)
+        report, status = proof.replay_package(raw, args, allow_repeat=True)
+        return (groups.summarize(report, args.development) if args.group_results else report), status
     key = None
     if hasattr(args, "signing_key"):
         stream, _ = inputs.open(local_path(args.signing_key), 8192)

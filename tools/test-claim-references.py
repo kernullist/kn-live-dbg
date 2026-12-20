@@ -162,6 +162,23 @@ class References(unittest.TestCase):
             self.assertEqual(split["evaluation_sample_families"], 3)
         joined = self.join(code=1, trials=[(1, 1)])
         execution = joined["execution"]
+        self.call(*self.check, "--group-results", "--group-results", code=2)
+        if grouped:
+            summary = self.call(*self.check, "--group-results", code=1)
+            self.assertEqual(summary["claim_group_reference"], "independent_reference")
+            self.assertEqual(summary["archive_sha256"], pin(self.archive))
+            self.assertEqual(summary["claim_report_sha256"], sha(encoded(joined)))
+            self.assertFalse(summary["complete"])
+            view = summary["claim_independence_groups"]
+            self.assertEqual(view["fully_known"]["numerator"], 1)
+            member, = view["groups"]
+            self.assertEqual((member["known"], member["distinct_sources"]), (6, 3))
+            self.assertEqual((member["arms"][0]["verified"], member["arms"][0]["missing_choice"]), (1, 5))
+            self.assertEqual(view["scores"][0]["fully_verified"]["numerator"], 0)
+            registered = self.s.invoke("replay", *self.s.replay_options(), "--group-results", code=1)
+            self.assertEqual(registered["claim_independence_groups"]["fully_known"]["numerator"], 0)
+        else:
+            self.call(*self.check, "--group-results", code=2)
         self.assertEqual(execution["split"], split)
         self.assertEqual(execution["confirmed_brokers"]["denominator"], 6)
         capture = self.root / "retained-wct.json"

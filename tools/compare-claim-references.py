@@ -7,6 +7,7 @@ import claim_cohort as cohort
 import claim_execution as proof
 import claim_references as references
 import mutex_wait_evidence as mutex
+import claim_groups as groups
 import reviewed_claim_model as model
 import wait_claim_references as owner
 from owned_module_benchmark import check, sha
@@ -42,6 +43,7 @@ def arguments():
             sub.add_argument("--" + key, action="append", required=True, help=OPTIONS[key])
         if action == "adjudicate":
             proof.add_split_options(sub)
+            groups.add_option(sub)
         if action == "prepare":
             sub.add_argument("--source", nargs=2, metavar=("FILE", "SHA256"), action="append", default=[],
                              help="directory journal or other additional registered original, repeatable")
@@ -51,8 +53,9 @@ def arguments():
                              help="measure-mutex-waits.py capture and its approved digest, repeatable")
             sub.add_argument("--collector-sha256", action="append", help="approved collector digest for WCT captures")
     args = parser.parse_args()
+    groups.validate_option(args)
     for key, values in vars(args).items():
-        if key in ("action", "source", "wct_capture", "development_plan") or values is None:
+        if key in ("action", "source", "wct_capture", "development_plan", "group_results") or values is None:
             continue
         check(len(values) == 1, "duplicate argument")
         value = values[0]
@@ -128,6 +131,8 @@ def execute(stack):
         except ImportError:
             raise ValueError("signed verification unavailable") from None
         references.adjudicate(report, originals, registration, execution)
+        if args.group_results:
+            report = groups.summarize(report, args.development)
     return report, int(not report["complete"])
 
 

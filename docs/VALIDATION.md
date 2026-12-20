@@ -1488,6 +1488,49 @@ retained hashes. It covers only the disposable objects in that
 operation. It does not attest to the parent or model worker and
 cannot prove a timeout from the absence of a decrement.
 
+## Whole claim groups on 2026-12-21
+
+On one Windows x64 host we ran a new [grouped evaluation](BENCHMARK_CORPUS.md#score-whole-claim-groups)
+in the `owned_fixture` layer. We registered three heldout sources in
+three sample families and two independence groups. We deliberately
+placed the wait and directory I/O sources in one group to exercise
+a group spanning two families. The mutex observation formed the
+other group. A separate development capture stayed outside both.
+
+Both local SmolLM2-Instruct Q4_K_M models answered the six questions
+in each of two opposite orders. The plan had no known labels.
+The separate observations frozen before execution supplied three
+supported and three refuted claims. Using these references produced
+the following counts. Every question in a successful source, family
+or group had to pass verification in both orders.
+
+| Local model | Verified questions | Whole sources | Whole families | Whole groups |
+| --- | ---: | ---: | ---: | ---: |
+| 135M | 1/6 | 0/3 | 0/3 | 0/2 |
+| 360M | 3/6 | 1/3 | 1/3 | 0/2 |
+
+The 360M model passed both wait questions. Directory I/O failures
+kept the five-question group from passing. The single mutex question
+also failed. With the submitted labels, both groups stayed in the
+full denominator and the rate over fully known groups was undefined
+(0/0). Both replays completed. Completion alone says nothing about
+correctness.
+
+We checked the registration, snapshot and 24 pairs of signed
+admissions and returns. A separate calculation reconstructed each
+choice from the worker frame, checked the source assignments and
+compared both sets of scores. Changing the roster stopped replay.
+Without the new option, both readers reproduced the [earlier three-group
+reports](#claim-corpus-partitions-on-2026-12-21) byte for byte.
+
+A separate fixed-answer control passed all questions on three sources
+in one group and received no CPU credit. Other controls retained an
+absent original, an abstention and a missing reply in the second
+order. A 64-question example with 16 groups and no available
+originals kept all groups in the denominator. These checks cover
+the declared roster and scoring rules on one host. They provide no
+population estimates or assurance about omitted relationships.
+
 ## Claim corpus partitions on 2026-12-21
 
 On one Windows x64 host we [registered a corpus](BENCHMARK_CORPUS.md#exclude-related-claim-sources-across-partitions)

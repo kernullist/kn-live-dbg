@@ -203,6 +203,62 @@ split digest. Omitting the corpus or changing its bytes breaks that
 binding. Keep the corpus and all reports private.
 [Validation and limits](VALIDATION.md#claim-corpus-partitions-on-2026-12-21)
 
+### Score whole claim groups
+
+A source with several correct answers can share a group with a source
+that has a missing answer. To see how many groups passed in full,
+add `--group-results` to a replay with the [registered corpus](#exclude-related-claim-sources-across-partitions).
+Use the same package, hashes and `$screen` as above.
+
+```powershell
+$grouped = python -I -B $evaluate replay --plan-sha256 $planPin --package $package --package-sha256 $packagePin @screen --group-results | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $grouped.schema -ne 'kn.claim_group_results.v1' -or $grouped.split.split_sha256 -cne $splitPin) { throw 'Group results unavailable' }
+$grouped.claim_independence_groups.scores
+$grouped.claim_sample_families.scores
+```
+
+The option selects one private summary. The same option works with
+`record-claim-cohort.py replay` on a signed snapshot and
+`compare-claim-references.py adjudicate` on a [mixed reference archive](#freeze-references-for-a-mixed-cohort).
+Check `claim_group_reference` before comparing scores. The two replay
+commands use the plan's `reference`. Adjudication uses
+`independent_reference`, retains the archive digest and counts conflicts
+with submitted labels. A conflict never changes the replayed evidence.
+
+The summary retains the original `complete` flag and exit code. Exit 0
+can include wrong answers. Exit 1 returns a partial report with
+the full roster. An invalid request returns 2 and unavailable output.
+For detailed failures, repeat the command without the option.
+`claim_report_sha256` covers the exact output of that command,
+including its final LF, before any shell conversion.
+
+Read `claim_independence_groups` and `claim_sample_families` separately.
+Each view lists its groups in order of first appearance with one-based
+`cases`, distinct source counts, known answers, conflicts with native
+verdicts and per-arm question counts. The case list identifies membership
+against the private roster. A question with a missing choice in one
+order and an abstention in the other counts once in both diagnostics.
+Only A and B count as answers. A correct answer must match a known
+label. Verification also requires the evidence check to pass.
+For [two orders](#compare-two-models-in-both-orders) the condition
+must hold in both.
+
+| Fraction | What the numerator counts |
+| --- | --- |
+| `fully_known` | Groups with labels for every question |
+| `fully_answered` | Groups with answers to every question |
+| `fully_correct` | Groups with every answer correct |
+| `fully_verified` | Groups with every answer correct and verified |
+| `fully_cpu_verified` | Fully verified groups with replayed CPU worker receipts for every answer |
+| `fully_verified_known` | Same successes as `fully_verified`, restricted to groups with all labels known |
+
+The denominator is every registered heldout group in the selected
+view except for `fully_verified_known`, which uses only fully known
+groups. A zero denominator gives a null value. A forced probe can
+exercise verification but cannot earn CPU credit. Grouping depends on
+declared relationships. These counts alone cannot establish independence
+or forecast performance on other data. [Windows results](VALIDATION.md#whole-claim-groups-on-2026-12-21)
+
 ### Retain each decision
 
 Preserve one `<source_sha256>.source` per distinct original. Save the

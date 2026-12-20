@@ -9390,6 +9390,14 @@ add `--split-corpus PATH SHA256` to the development plan arguments on
 `register-split`, `seal` and `replay`. Check the reported sample family
 and independence group counts on both sides before accepting the digest.
 
+To [score every question in a group](BENCHMARK_CORPUS.md#score-whole-claim-groups),
+add `--group-results` once to `evaluate-claim-cohort.py replay`,
+`record-claim-cohort.py replay` or `compare-claim-references.py adjudicate`.
+Keep the development plans, split digest and corpus arguments.
+The first two use the submitted labels. The third uses independent
+references. Each returns a private summary with the original completion
+status and separate scores for independence groups and sample families.
+
 ### Record a local broker execution
 
 Use [signed broker recording](BENCHMARK_CORPUS.md#record-signed-local-broker-executions)

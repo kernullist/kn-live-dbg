@@ -239,6 +239,8 @@ class Recorded(unittest.TestCase):
         self.assertFalse(self.store.exists())
         path.write_bytes(raw)
         self.screening = original
+        self.register(code=2, extra=["--group-results"])
+        self.assertFalse(self.store.exists())
         self.assertEqual(self.register()["split"], split)
         signed = json.loads((self.store / "registration.knclaims").read_bytes())
         self.assertEqual(signed["body"]["split_sha256"], split["split_sha256"])
@@ -259,7 +261,16 @@ class Recorded(unittest.TestCase):
         saved = self.snapshot()
         self.assertEqual(saved["split"], split)
         self.assertTrue(saved["execution_authenticated"])
+        summary = self.invoke("replay", *self.replay_options(), "--group-results")
+        self.assertEqual(summary["claim_report_sha256"], sha(encoded(saved)))
+        self.assertEqual(summary["split"], split)
+        self.assertTrue(summary["execution_authenticated"])
+        score, = summary["claim_independence_groups"]["scores"]
+        self.assertEqual(score["fully_verified"]["numerator"], 1)
+        self.assertEqual(score["fully_cpu_verified"]["numerator"], 0)
+        self.invoke("replay", *self.replay_options(), "--group-results", "--group-results", code=2)
         self.screening = without_corpus
+        self.invoke("replay", *self.replay_options(), "--group-results", code=2)
         self.invoke("replay", *self.replay_options(), code=2)
         path.write_bytes(encoded(dict(json.loads(raw), cohort_id="another")))
         self.screening = [*original[:5], pin(path), *original[-2:]]

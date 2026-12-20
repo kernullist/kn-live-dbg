@@ -334,6 +334,44 @@ class ClaimCohort(unittest.TestCase):
         path.write_bytes(encoded(corpus))
         return ["--split-corpus", path, pin(path)]
 
+    def test_complete_group(self):
+        self.register(["A", "C"], [0, 2, 5])
+        for i in range(1, 4):
+            for j in (1, 2):
+                self.record(i, j)
+        dev = self.development("prior", dict(self.plan["cases"][0], source_sha256=sha(b"previous")))
+        roster = self.corpus_args(self.corpus(json.loads(dev[1].read_bytes())))
+        split = json.loads(launch([*self.register_args(), *dev, *roster]))
+        options = [*dev, *roster, "--split-sha256", split["split_sha256"]]
+        self.invalid([*self.register_args(), *dev, *roster, "--group-results"])
+        self.invalid([*self.seal_args(), *options, "--group-results"])
+        self.assertFalse(self.package.exists())
+        saved = launch([*self.seal_args(), *options])
+        replay = [*self.replay_args(), *options]
+        self.assertEqual(launch(replay), saved)
+        self.invalid([*replay, "--group-results", "--group-results"])
+        result = launch([*replay, "--group-results"])
+        self.assertTrue(PUBLIC("private.txt", result))
+        report = json.loads(result)
+        self.assertTrue(report["complete"])
+        self.assertFalse(report["execution_authenticated"])
+        self.assertEqual(report["claim_report_sha256"], sha(saved))
+        self.assertEqual(report["claim_group_reference"], "reference")
+        self.assertEqual(report["round_count"], 1)
+        for key, count in (("claim_independence_groups", 1), ("claim_sample_families", 3)):
+            view = report[key]
+            self.fraction(view, "fully_known", count, count)
+            first, second = view["scores"]
+            for metric in ("fully_answered", "fully_correct", "fully_verified", "fully_verified_known"):
+                self.fraction(first, metric, count, count)
+                self.fraction(second, metric, 0, count)
+            self.fraction(first, "fully_cpu_verified", 0, count)
+        group, = report["claim_independence_groups"]["groups"]
+        self.assertEqual((group["cases"], group["distinct_sources"]), ([1, 2, 3], 3))
+        self.assertEqual(group["arms"][1]["abstained"], 3)
+        self.assertEqual(group["arms"][1]["missing_choice"], 0)
+        self.assertNotIn(b"heldout-capture", result)
+
     def test_corpus_replay(self):
         self.register(["A"], [1, 5, 4])
         self.record(1)
@@ -369,7 +407,19 @@ class ClaimCohort(unittest.TestCase):
         shutil.rmtree(self.batch)
         self.assertEqual(launch([*self.replay_args(), *options], (1,)), saved)
         self.invalid([*self.replay_args(), *a, *b, *split])
+        summary = json.loads(launch([*self.replay_args(), *options, "--group-results"], (1,)))
+        self.assertEqual(summary["claim_report_sha256"], sha(saved))
+        self.assertFalse(summary["complete"])
+        view = summary["claim_independence_groups"]
+        self.fraction(view, "fully_known", 0, 1)
+        self.fraction(view["scores"][0], "fully_verified_known", 0, 0)
+        self.fraction(view["scores"][0], "fully_verified", 0, 1)
+        group, = view["groups"]
+        self.assertEqual((group["distinct_sources"], group["known"]), (2, 2))
+        self.assertEqual((group["arms"][0]["missing_choice"], group["arms"][0]["verified"]), (1, 1))
+        self.invalid([*self.replay_args(), *a, *b, *split, "--group-results"])
         changed = self.corpus_args(dict(corpus, cohort_id="different"))
+        self.invalid([*self.replay_args(), *a, *b, *changed, *split, "--group-results"])
         self.invalid([*self.replay_args(), *options])
         self.invalid([*self.replay_args(), *a, *b, *changed, *split])
         self.assertEqual(pin(self.package), report["package_sha256"])

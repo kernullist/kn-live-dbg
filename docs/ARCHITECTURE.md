@@ -2178,6 +2178,18 @@ assignment with the same counts still changes the digest. The corpus
 stays external. No sample labels or groups are sent to a worker.
 The question and source denominators stay unchanged.
 
+After replay, [group scoring](BENCHMARK_CORPUS.md#score-whole-claim-groups)
+uses the same validated corpus in memory. It joins each question to
+its original by digest and checks that case identity and arm order
+agree across rounds. Each question contributes once per arm. The reader
+groups the heldout questions separately by independence group and sample
+family so a group can cross several families. A group earns verified
+credit only if every answer matches the selected label and passes the
+evidence check in every round. A second score requires CPU receipts
+throughout. The summary binds the full report by digest and keeps
+the parent command's completion flag. It adds no fields to the package,
+signed registration or approval request.
+
 For either split, `kn.claim_cohort_package.v2` adds `split_sha256` to the
 envelope. The reader requires the external split pin and reopens all
 supplied development plans under the same input leases as the evaluation

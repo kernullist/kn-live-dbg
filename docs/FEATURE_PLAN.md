@@ -119,8 +119,11 @@ For Gate 4, P15 and P16 can [exclude related claim sources](BENCHMARK_CORPUS.md#
 using a registered corpus. A shared sample family or independence
 group blocks a development and heldout split even when the originals
 have different digests. The [Windows checks](VALIDATION.md#claim-corpus-partitions-on-2026-12-21)
-cover declared relationships. Discovering omitted relationships and
-measuring accuracy on independently approved samples remain open.
+cover declared relationships. [Group scoring](BENCHMARK_CORPUS.md#score-whole-claim-groups)
+counts each registered group once, including groups that span sample
+families. Missing answers and unknown labels stay in the full denominator.
+Discovering omitted relationships and measuring accuracy on independently
+approved samples remain open.
 
 For Gate 4, P16 can replay a registered Windows event corpus and check every
 allocated event in its EVTX files for overlap between development and heldout
