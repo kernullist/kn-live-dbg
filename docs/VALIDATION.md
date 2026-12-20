@@ -14653,6 +14653,69 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Read ceilings during writer pauses on 2026-12-20
+
+We kept all 16 consecutive driver-free development runs on one
+Windows host, boot and x64 Release binary. The [four planned blocks](BENCHMARK_CORPUS.md#compare-read-ceilings-during-writer-pauses)
+each ran 112, 16, 16 and 112 in that order. We paired adjacent
+runs within each block. Both modes filled the same 128-page queue
+before starting the writer, then applied the selected ceiling
+alongside the two flush windows and the same drain rule. Only
+the mixed workload included the eight requested 400 ms pauses.
+
+All eight runs at 112 exceeded the two-second read-to-close limit.
+None exceeded any other mixed limit. At 16, all eight stayed
+within all six limits. Neither mode recorded a blocked writer.
+The highest number of pages ahead of posted closes at a permit
+was 106 at 112 and 16 at 16. The initial fill needs no permit.
+
+The table gives medians of eight per-run observations in
+microseconds. The last columns count pairs in which the value
+at 16 was lower or higher than at 112.
+
+| Mixed measurement | 112 pages | 16 pages | Lower | Higher |
+| --- | ---: | ---: | ---: | ---: |
+| Actual writer pauses combined | 3,301,504.5 | 3,281,382 | 4 | 4 |
+| Longest read to close | 3,344,519 | 700,566.5 | 8 | 0 |
+| P99 read to close | 2,948,493.5 | 661,196.5 | 8 | 0 |
+| Queue time of the longest read to close | 3,343,188.5 | 699,333 | 8 | 0 |
+| Queue backpressure plus permit waits | 6,910,068 | 6,724,971.5 | 5 | 3 |
+| First read to last close | 7,047,700.5 | 7,052,364 | 5 | 3 |
+| Longest page to image read | 420,886.5 | 449,983.5 | 3 | 5 |
+| Longest poll gap | 468,002.5 | 476,452 | 2 | 6 |
+| Short submission start to first read start | 23,888.5 | 44,887.5 | 3 | 5 |
+| Short first to last read start | 669,719 | 3,374,702.5 | 0 | 8 |
+| Short last read start to close | 2,664,485 | 26,561.5 | 8 | 0 |
+| Pauses between short read starts | 83,868.5 | 2,465,827 | 0 | 8 |
+| Pauses after the last short read start until close | 2,385,975 | 0 | 8 | 0 |
+
+Individual pauses ranged from 400,004 to 497,146 µs at 112
+and from 400,270 to 606,453 µs at 16. At 112, 1,014 pages
+exceeded two seconds. The [union of overdue intervals](ARCHITECTURE.md#page-closure-and-consumer-waits)
+totaled 20,959,853 µs across those eight runs. Of that time,
+15,519,726 µs overlapped the pauses and 5,440,127 µs fell
+outside them. At 16 both totals were zero. Coincidence alone
+cannot identify a cause.
+
+The tighter ceiling moved much of the wait for the 64-page
+short request into the interval between reads. Within a run,
+the three [short intervals](ARCHITECTURE.md#bounding-reads-while-the-writer-pauses)
+sum to the upper bound on admission to close. Their medians
+need not add up to the median bound. The median lower and upper
+bounds were 3,357,781.5 and 3,357,785.5 µs at 112, then
+3,405,366.5 and 3,405,371.5 µs at 16. The short request
+finished earlier relative to admission in three pairs and
+later in five. The long request finished earlier in five
+pairs and later in three.
+
+Independent replay checked 16,384 mixed pages against their
+expected bytes and hashes, 14,336 permits, 128 pauses, 33,120
+removals, 32 requests and 64 each of image reads, sweeps and
+evidence bundles. Both readers agreed on the six limits.
+These synthetic runs leave the [registered comparison](#registered-pressure-comparison-on-2026-12-20)
+unchanged. We kept the operating settings and will compare
+intermediate ceilings before a fresh independent evaluation.
+
 ## Page closure and consumer waits on 2026-12-20
 
 In the [32 most recent development recordings](#content-worker-expiry-on-2026-12-20),

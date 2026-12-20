@@ -29,6 +29,11 @@ public:
     enum class Depth { Reduced, Minimum };
     static_assert(MinAhead < Lead);
     struct Update { uint64_t Posted = 0, Limit = 0, RecentLimit = 0; };
+    enum class Hold { Standard, Limited };
+    struct Pause { size_t Page = 0; uint64_t Begin = 0, Return = 0; };
+    static constexpr size_t FirstHold = 160, HoldStep = 16, HoldCount = 8;
+    static constexpr uint64_t HoldUs = 400'000;
+    static_assert(FirstHold > ReducedInitial && FirstHold + (HoldCount - 1) * HoldStep < Pages);
 
     explicit KmonOwnedPagePacing(bool paced) : Paced(paced) {}
     explicit KmonOwnedPagePacing(Feedback policy) : Paced(true), Policy(policy) {}
@@ -43,6 +48,11 @@ public:
         : Paced(true), Policy(Feedback::Apply), FirstBatch(depth == Depth::Minimum ? MinAhead : ReducedInitial),
           Rule(FlushRule::ApplyRecent) {}
 
+    explicit KmonOwnedPagePacing(Hold mode)
+        : Paced(true), Policy(Feedback::Apply), FirstBatch(ReducedInitial), Rule(FlushRule::ApplyRecent),
+          DelayWriter(true), Ceiling(mode == Hold::Limited ? MinAhead : MaxAhead) {}
+
+    size_t ReadCeiling() const noexcept { return Ceiling; }
     size_t InitialPages() const noexcept { return FirstBatch; }
     size_t PermitCount() const noexcept { return Pages - FirstBatch; }
 
@@ -68,7 +78,7 @@ public:
     {
         bool wake = false;
         {
-            std::lock_guard<std::mutex> lock(Mutex);
+            std::unique_lock<std::mutex> lock(Mutex);
             if (Closed || Policy == Feedback::None) { return; }
             if (!written || begin < LastEnd || end < begin || Files == Pages)
             {
@@ -77,6 +87,23 @@ public:
             }
             else
             {
+                // The file has already closed. Hold the owned writer before
+                // publishing this close, without inflating the flush sample.
+                // Use a separate condition so the writer cannot consume a
+                // drain notification intended for the producer.
+                if (DelayWriter && CompletedHolds < Holds.size() &&
+                    Files + 1 == FirstHold + CompletedHolds * HoldStep)
+                {
+                    auto& pause = Holds[CompletedHolds];
+                    pause.Page = Files + 1;
+                    pause.Begin = ObservationPublicationNowUs();
+                    if (WriterStop.wait_for(lock, std::chrono::microseconds(HoldUs), [&] { return Closed; }))
+                    { return; }
+                    pause.Return = ObservationPublicationNowUs();
+                    if (pause.Begin < end || pause.Return < pause.Begin || pause.Return - pause.Begin < HoldUs)
+                    { Invalid = true; }
+                    ++CompletedHolds;
+                }
                 LastEnd = end;
                 // Both comparison arms maintain the short window. Remove
                 // its oldest sample before overwriting the shared ring.
@@ -135,7 +162,7 @@ public:
                 if (Paced && Removed < required) { return false; }
                 if (Policy != Feedback::Apply) { return true; }
                 const auto limit = Files ? Updates[Files - 1].Limit : MaxAhead;
-                return completed + 1 <= Files + limit;
+                return completed + 1 <= Files + (limit < Ceiling ? limit : Ceiling);
             };
             if (!ready())
             {
@@ -159,6 +186,13 @@ public:
             Closed = true;
         }
         Changed.notify_all();
+        WriterStop.notify_all();
+    }
+
+    bool HoldingForTest()
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        return !Closed && CompletedHolds < Holds.size() && Holds[CompletedHolds].Page != 0;
     }
 
     bool BlockedForTest()
@@ -172,6 +206,8 @@ public:
     std::array<Admission, Pages - MinAhead> Admissions{};
     size_t ReleaseCount = 0, Admitted = 0;
     std::array<Update, Pages> Updates{};
+    std::array<Pause, HoldCount> Holds{};
+    size_t CompletedHolds = 0;
     size_t Files = 0;
     bool Invalid = false;
 
@@ -188,10 +224,12 @@ private:
     const Feedback Policy = Feedback::None;
     const size_t FirstBatch = Initial;
     const FlushRule Rule = FlushRule::Original;
+    const bool DelayWriter = false;
+    const uint64_t Ceiling = MaxAhead;
     std::array<uint64_t, Window> Durations{};
     uint64_t Sum = 0, RecentSum = 0, LastEnd = 0;
     std::mutex Mutex;
-    std::condition_variable Changed;
+    std::condition_variable Changed, WriterStop;
     uint64_t Removed = 0;
     bool Waiting = false, Closed = false;
 };

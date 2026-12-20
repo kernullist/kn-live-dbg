@@ -26,6 +26,16 @@ DEPTH_16 = "pressure-short-writing-depth-16"
 DEPTHS = {DEPTH_128: 128, DEPTH_16: 16}
 LAUNCH = {f"pressure-short-writing-{first}-first-{size}": (size, first + "_first")
           for size in (16, 128) for first in ("image", "writer")}
+HOLD112 = "pressure-short-writing-hold-112"
+HOLD16 = "pressure-short-writing-hold-16"
+HOLDS = {HOLD112: 112, HOLD16: 16}
+HELD_PAGES = tuple(range(160, 273, 16))
+HOLD_FIELDS = "held_after_page hold_begin_us hold_return_us"
+HOLD_TIMES = ("held_writer_us", "held_at_peak_us", "held_overdue_us", "overdue_wall_us",
+              "overdue_pages", "peak_overdue_pages", "short_submit_to_first_us", "short_read_span_us",
+              "short_read_tail_us", "held_before_short_read_us", "held_in_short_span_us", "held_in_short_tail_us")
+HOLD_KEYS = {"held_read_ceiling", "writer_holds", *HOLD_FIELDS.split(), *HOLD_TIMES,
+             "hold_112_recording", "hold_16_recording"}
 LAUNCH_FIELDS = ("fill_to_writer_us", "last_fill_to_close_us", "first_image_call_us",
                  "page_service_during_image_us", "closes_during_image", "fill_to_manifest_us",
                  "fill_to_bundle_us", "fill_to_short_us", "fill_to_first_poll_us")
@@ -47,7 +57,7 @@ RESERVED |= {*WINDOW_FIELDS, "recent_ahead_limit", "mean32_recording", "dual_rec
              PEAKS["PAGE"], PEAKS["WAIT"], "mixed_page_peak", "mixed_wait_peak"}
 RESERVED |= {*DEPTH_TIMES, *DEPTH_LATE, "depth_128_recording", "depth_16_recording",
              PEAKS["RESUME"], "mixed_resume", "resume_verified"}
-RESERVED |= PEAKS["PHASE_KEYS"] | PEAKS["PHASE_OUTPUT"]
+RESERVED |= PEAKS["PHASE_KEYS"] | PEAKS["PHASE_OUTPUT"] | PEAKS["CLOSURE_OUTPUT"] | HOLD_KEYS
 RESERVED |= {PEAKS["WORK"], "mixed_work", "work_verified", "poll_work"}
 RESERVED |= {*LAUNCH_FIELDS, "launch_order", "writer_first_recording", "image_first_recording"}
 
@@ -105,7 +115,7 @@ def flush_feedback(pages, updates, adaptive, *, window_mode=None):
     return ticks, limits, adaptive
 
 
-def window_costs(pages, profile, mode, *, initial=128):
+def window_costs(pages, profile, mode, *, initial=128, ceiling=112):
     """Charge the whole pause to the conditions at entry, including later changes."""
     costs, slow, fast = [], [112], [112]
     for p in pages:
@@ -116,7 +126,7 @@ def window_costs(pages, profile, mode, *, initial=128):
     for n, row in enumerate(profile["read_permits"], initial + 1):
         left, right = u(row["closed_before"]), u(row["closed_after"])
         if (mode == DUAL and u(row["pops_before"]) >= 2 * max(0, n - LEAD) and
-                fast[left] < n - left <= slow[left]):
+                fast[left] < n - left <= min(ceiling, slow[left])):
             blocks += 1
             duration += u(row["finish_us"]) - u(row["start_us"])
         excess += n - right > fast[right]
@@ -148,6 +158,8 @@ def start_costs(pages, durations, initial):
 
 
 def initial_pages(mode):
+    if mode in HOLDS:
+        return 128
     if mode in LAUNCH:
         return LAUNCH[mode][0]
     if mode in DEPTHS:
@@ -274,6 +286,50 @@ def permits(pages, records, times, counts, paced, feedback=None, *, initial=INIT
     return result
 
 
+def hold_costs(trial, pages, profile, ceiling):
+    """A hold starts after close and ends before the writer posts that close."""
+    rows = profile["writer_holds"]
+    check(u(profile["held_read_ceiling"]) == ceiling and type(rows) is list and
+          len(rows) == len(HELD_PAGES), "wrong hold population or read ceiling")
+    holds = []
+    for n, row in zip(HELD_PAGES, rows, strict=True):
+        C["fields"](row, HOLD_FIELDS, "writer hold")
+        page, begin, end = (u(row[k]) for k in HOLD_FIELDS.split())
+        post = u(profile["flush_updates"][n - 1]["flush_post_us"])
+        check(page == n and u(pages[n - 1]["close_end_us"]) <= begin <= end <= post and
+              end - begin >= 400000, "hold outside its completed page or shorter than requested")
+        holds.append((begin, end))
+    limit = LIMITS["read_to_close_us"]
+    closure = PEAKS["page_closure"](trial, limit)
+    late = closure["late_closure"]
+    reads = B["LOAD"]["intervals"](pages, "read_start_us", "close_end_us")
+    overdue = [(a + limit, b) for a, b in reads if b - a > limit]
+    # Windows are the disjoint holds. Merge overlapping overdue pages
+    # before measuring time in them, even if hundreds are late together.
+    covered = B["LOAD"]["covered"]
+    peak = closure["slowest_close"]
+    at_peak = sum(covered(holds, [reads[peak["page_attempt"] - 1]]))
+    during = sum(covered(holds, overdue))
+    check(during <= sum(late["outside_page_flush"].values()) and
+          at_peak <= sum(peak["outside_page_flush"].values()), "hold counted as flush")
+    # A tighter ceiling can move the wait before the last read. Start
+    # at the observed call boundary, not the unobserved admission time.
+    request = trial["capture_request_profile"]["requests"][1]
+    short = [period for p, period in zip(pages, reads, strict=True) if p["id"].split(":")[0] == request["id"]]
+    check(len(short) == 64, "wrong short request population")
+    submit, first = u(request["begin_us"]), short[0][0]
+    last, close = short[-1]
+    check(submit <= first <= last <= close, "invalid short read span")
+    before, middle, tail = covered([(submit, first), (first, last), (last, close)], holds)
+    return dict(held_read_ceiling=ceiling, held_writer_us=sum(b - a for a, b in holds),
+                short_submit_to_first_us=first - submit, short_read_span_us=last - first,
+                short_read_tail_us=close - last, held_before_short_read_us=before,
+                held_in_short_span_us=middle, held_in_short_tail_us=tail,
+                held_at_peak_us=at_peak, held_overdue_us=during,
+                overdue_wall_us=late["overdue_wall_us"], overdue_pages=late["overdue_pages"],
+                peak_overdue_pages=late["peak_overdue_pages"])
+
+
 def analyze(raw, known):
     occurrences = {}
 
@@ -285,7 +341,8 @@ def analyze(raw, known):
 
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
     mode = data["mode"]
-    launch = mode in LAUNCH
+    held = mode in HOLDS
+    launch = held or mode in LAUNCH
     depth = mode in DEPTHS or launch
     windows = mode in WINDOWS or depth
     window_mode = DUAL if depth else mode if windows else None
@@ -297,7 +354,8 @@ def analyze(raw, known):
           (mode in STARTS and data["schema"] == "kn.page_pacing_test.v3") or
           (mode in WINDOWS and data["schema"] == "kn.page_pacing_test.v4") or
           (mode in DEPTHS and data["schema"] == "kn.page_pacing_test.v5") or
-          (launch and data["schema"] == "kn.page_pacing_test.v6"), "wrong pacing fixture")
+          (mode in LAUNCH and data["schema"] == "kn.page_pacing_test.v6") or
+          (held and data["schema"] == "kn.page_pacing_test.v7"), "wrong pacing fixture")
     expected = dict.fromkeys(KEYS, 1)
     expected.update(pops_before=PAGES - initial, pops_after=PAGES - initial)
     if sampled:
@@ -310,6 +368,9 @@ def analyze(raw, known):
         expected[PEAKS["RESUME"]] = 4
     if launch:
         expected["launch_order"] = 1
+    if held:
+        expected.update(held_read_ceiling=1, writer_holds=1)
+        expected.update(dict.fromkeys(HOLD_FIELDS.split(), len(HELD_PAGES)))
     check(occurrences == expected, "missing or misplaced pacing fields")
     if windows:
         check(len(data["runs"]) == 4, "missing window control")
@@ -320,10 +381,12 @@ def analyze(raw, known):
     check("page_pacing" in trial and type(trial["page_pacing"]) is dict, "missing mixed pacing")
     profile = trial.pop("page_pacing")
     fields = PROFILE + (" " + FEEDBACK if sampled else "")
+    if held:
+        fields += " held_read_ceiling writer_holds"
     C["fields"](profile, fields + (" launch_order" if launch else ""), "page pacing")
     writer_first = False
     if launch:
-        order = LAUNCH[mode][1]
+        order = "writer_first" if held else LAUNCH[mode][1]
         check(profile["launch_order"] == order, "wrong launch order")
         writer_first = order == "writer_first"
     if sampled:
@@ -341,6 +404,9 @@ def analyze(raw, known):
     times, counts = releases(trial, profile["drain_releases"], actions)
     feedback = flush_feedback(pages, profile["flush_updates"], start or mode == ADAPTIVE,
                               window_mode=window_mode) if sampled else None
+    if held:
+        posts, limits, adaptive = feedback
+        feedback = (posts, [min(HOLDS[mode], limit) for limit in limits], adaptive)
     pacing = permits(pages, profile["read_permits"], times, counts, paced, feedback, initial=initial)
     values, _ = C["measurements"](A, trial, report)
     close = [u(p["close_end_us"]) - u(p["read_start_us"]) for p in pages]
@@ -370,7 +436,9 @@ def analyze(raw, known):
     if windows:
         page, wait = PEAKS["reconcile"](data, saved)
         result.update(mixed_page_peak=page, mixed_wait_peak=wait)
-        pacing.update(window_costs(pages, profile, window_mode, initial=initial))
+        pacing.update(window_costs(pages, profile, window_mode, initial=initial, ceiling=HOLDS.get(mode, 112)))
+    if held:
+        pacing.update(hold_costs(trial, pages, profile, HOLDS[mode]))
     if depth:
         observed = [PEAKS["progress_for"](r) for r in data["runs"]]
         check(observed == snapshots, "poll status differs from the recorded timeline")
@@ -382,7 +450,8 @@ def compare(rows, order):
     check(len(rows) == len(order) and 4 <= len(rows) <= 32 and len(rows) % 4 == 0, "incomplete pacing block")
     check(all(a[1] < b[0] for a, b in zip(order, order[1:])), "pacing recordings out of order")
     first = rows[0]["mode"]
-    launch = first in LAUNCH
+    held = first in HOLDS
+    launch = held or first in LAUNCH
     depth = launch or first == DEPTH_128
     windows = rows[0]["mode"] == MEAN32
     start = depth or windows or rows[0]["mode"] == START_192
@@ -390,7 +459,9 @@ def compare(rows, order):
     modes = ((DEPTH_128, DEPTH_16) if depth else (MEAN32, DUAL) if windows else
              (START_192, START_128) if start else
              (FIXED, ADAPTIVE) if sampled else (FREE, PACED))
-    if launch:
+    if held:
+        modes = (HOLD112, HOLD16)
+    elif launch:
         size = initial_pages(first)
         modes = (f"pressure-short-writing-image-first-{size}", f"pressure-short-writing-writer-first-{size}")
     pairs = []
@@ -413,13 +484,18 @@ def compare(rows, order):
         if launch:
             for key in LAUNCH_FIELDS:
                 changes[key] = candidate["page_pacing"][key] - baseline["page_pacing"][key]
+        if held:
+            for key in HOLD_TIMES:
+                changes[key] = candidate["page_pacing"][key] - baseline["page_pacing"][key]
         if sampled or start:
             changes["producer_wait_us"] = changes["capture_backpressure_us"] + changes["paced_wait_us"]
         close = {}
         for name in ("long", "short"):
             a, b = (row["request_close_bounds_us"][name] for row in (baseline, candidate))
             close[name] = dict(lower=b["lower"] - a["upper"], upper=b["upper"] - a["lower"])
-        if launch:
+        if held:
+            indices = dict(hold_112_recording=left + 1, hold_16_recording=right + 1)
+        elif launch:
             indices = dict(image_first_recording=left + 1, writer_first_recording=right + 1)
         elif depth:
             indices = dict(depth_128_recording=left + 1, depth_16_recording=right + 1)
@@ -442,7 +518,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--input", action="append", required=True, nargs=2, metavar=("RECORDING", "SHA256"),
                         help="one record or ABBA blocks of unpaced/paced, flush-fixed/adaptive, "
-                             "start-192/128, window-32/dual, depth-128/16 or image-first/writer-first at one depth")
+                             "start-192/128, window-32/dual, depth-128/16, image-first/writer-first at one depth "
+                             "or hold-112/16")
     inputs = parser.parse_args(args).input
     check(len(inputs) == 1 or (len(inputs) <= 32 and len(inputs) % 4 == 0), "expected one record or complete blocks")
     known, rows, order = set(), [], []
@@ -454,7 +531,8 @@ def main():
         order.append(span)
     pairs = compare(rows, order) if len(rows) > 1 else []
     first = rows[0]["mode"]
-    schema = ("kn.page_pacing.v6" if first in LAUNCH else "kn.page_pacing.v5" if first in DEPTHS else
+    schema = ("kn.page_pacing.v7" if first in HOLDS else "kn.page_pacing.v6" if first in LAUNCH else
+              "kn.page_pacing.v5" if first in DEPTHS else
               "kn.page_pacing.v4" if first in WINDOWS else "kn.page_pacing.v3" if first in STARTS else
               "kn.page_pacing.v2" if first in (FIXED, ADAPTIVE) else "kn.page_pacing.v1")
     result = dict(schema=schema, reference_limits=LIMITS, pacing_recordings=rows, pacing_pairs=pairs)

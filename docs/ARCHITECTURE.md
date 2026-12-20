@@ -8930,6 +8930,49 @@ uses these depths. The production capture loop retains its existing
 queue policy.
 
 
+#### Bounding reads while the writer pauses
+
+The [controlled writer comparison](BENCHMARK_CORPUS.md#compare-read-ceilings-during-writer-pauses)
+uses an owned, driver-free workload. Both modes fill a 128-page
+queue, start the writer before the first image call and retain the
+same drain requirement. Only the mixed trial pauses the writer.
+After the first 128 pages, a permit for page N requires all of the
+following.
+
+- The capture worker has observed a free slot.
+- The consumer has reported at least `2 × (N − 96)` removals.
+- N is at most the number of posted closes plus the lowest of
+  the 32-sample limit, the 8-sample limit and the selected ceiling
+  of 112 or 16 pages.
+
+The [two flush windows](#checking-a-shorter-flush-window-before-reading)
+still sample actual flush calls. The owned writer waits after the
+file closes and before posting feedback and hashing the page.
+The eight pauses follow pages 160 through 272 at intervals of
+16 pages. Each requests 400 ms. The waiter releases the gate
+mutex and uses its own condition variable so that it cannot take
+a notification meant for the capture worker. Closing the gate
+interrupts both waits. An interrupted pause cannot supply a close
+to the capture worker.
+
+The reader checks both timestamps of every pause against its
+own page and rejects a duration below 400,000 µs. An operating
+system delay can lengthen the wait. The report intersects these
+intervals with the first page having the longest read-to-close time
+and with the
+[union of overdue intervals](#page-closure-and-consumer-waits).
+A pause after closing a page cannot extend that page's own read
+to close time. It can delay a later page already in the queue.
+
+A separate split follows the 64-page short request. Its first
+interval runs from the start of submission to the first read
+start. The second ends when the last read starts. The third
+ends when that page closes. Together they give the upper bound
+from admission to close. The exact instant of admission lies
+within the submission call. The reader also counts how much of
+each interval coincides with a writer pause. This makes a shift
+from waiting after the last read to waiting between reads visible.
+
 #### Launching the writer before the first image
 
 The [launch order comparison](BENCHMARK_CORPUS.md#compare-writer-launch-order)

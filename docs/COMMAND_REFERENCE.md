@@ -2610,6 +2610,15 @@ private. Use `tools/analyze-page-pacing.py` to verify a recording
 or compare complete four-run blocks.
 
 
+For the [writer pause comparison](BENCHMARK_CORPUS.md#compare-read-ceilings-during-writer-pauses)
+on current main, use `KnLiveDbg.exe --self-test idle-load` with
+`pressure-short-writing-hold-112` and `pressure-short-writing-hold-16`.
+These driver-free modes use the same queue and pause schedule.
+Keep the `kn.page_pacing_test.v7` recordings private. Replay with
+`tools/analyze-page-pacing.py` for a private `kn.page_pacing.v7`
+report or `tools/analyze-pipeline-delays.py --page-closure` for
+a private `kn.pipeline_delay_report.v5` report.
+
 For the [writer launch comparison](BENCHMARK_CORPUS.md#compare-writer-launch-order)
 on current main, use `KnLiveDbg.exe --self-test idle-load` with
 `pressure-short-writing-image-first-128` and

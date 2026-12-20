@@ -29,12 +29,13 @@ def permit_at_peak(trial, mode, row):
     grant = profile["read_permits"][n - initial - 1]
     closed = u(grant["closed_after"])
     updates = profile["flush_updates"]
-    cap = u(updates[closed - 1]["ahead_limit"]) if closed else 112
+    ceiling = P["HOLDS"].get(mode, 112)
+    cap = min(ceiling, u(updates[closed - 1]["ahead_limit"])) if closed else ceiling
     check(n <= closed + cap, "invalid adaptive grant")
-    later = next((dict(published_closes=k, ahead_limit=u(update["ahead_limit"]),
+    later = next((dict(published_closes=k, ahead_limit=min(ceiling, u(update["ahead_limit"])),
                        flush_post_us=u(update["flush_post_us"]))
                   for k, update in enumerate(updates[closed:n - 1], closed + 1)
-                  if k + u(update["ahead_limit"]) < n), None)
+                  if k + min(ceiling, u(update["ahead_limit"])) < n), None)
     return dict(permit_finish_us=u(grant["finish_us"]), published_closes=closed,
                 ahead_limit=cap, pages_ahead_at_grant=n - closed, first_tighter_update=later)
 
@@ -43,11 +44,12 @@ def verify(raw, known, *, progress=False, work=False, phases=False, page_closure
     occurrences = {PAGE: 0, WAIT: 0, RESUME: 0, WORK: 0}
     derived = {"mixed_work", "work_verified", "poll_work"} | PEAKS["PHASE_OUTPUT"] | PEAKS["CLOSURE_OUTPUT"]
     reserved = PEAKS["PHASE_KEYS"] | P["W"]["PROBE_KEYS"]
-    probes = {}
+    probes, hold_keys = {}, set()
 
     def unique(items):
         obj = B["LOAD"]["unique_object"](items)
         check(not derived.intersection(obj), "derived delay fields in a recording")
+        hold_keys.update(P["HOLD_KEYS"].intersection(obj))
         for key in reserved.intersection(obj):
             probes[key] = probes.get(key, 0) + 1
         for key in occurrences.keys() & obj.keys():
@@ -56,6 +58,7 @@ def verify(raw, known, *, progress=False, work=False, phases=False, page_closure
 
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
     mode = data["mode"]
+    check(not hold_keys or mode in P["HOLDS"], "writer hold fields outside delayed trial")
     sampled = mode == PHASE_MODE
     recorded = mode == WORK_MODE or sampled
     current = mode == PROGRESS or recorded
@@ -63,7 +66,7 @@ def verify(raw, known, *, progress=False, work=False, phases=False, page_closure
     work = work or recorded or phases
     progress = progress or work
     windows = mode in P["WINDOWS"]
-    depth = mode in P["DEPTHS"] or mode in P["LAUNCH"]
+    depth = mode in P["DEPTHS"] or mode in P["LAUNCH"] or mode in P["HOLDS"]
     measured = current or mode == MODE
     check((mode == MODE and data["schema"] == "kn.pipeline_delay_test.v1") or
           (mode == PROGRESS and data["schema"] == "kn.pipeline_delay_test.v2") or
@@ -72,6 +75,7 @@ def verify(raw, known, *, progress=False, work=False, phases=False, page_closure
           (progress and windows and data["schema"] == "kn.page_pacing_test.v4") or
           (progress and mode in P["DEPTHS"] and data["schema"] == "kn.page_pacing_test.v5") or
           (progress and mode in P["LAUNCH"] and data["schema"] == "kn.page_pacing_test.v6") or
+          (progress and mode in P["HOLDS"] and data["schema"] == "kn.page_pacing_test.v7") or
           (mode in P["STARTS"] and data["schema"] == "kn.page_pacing_test.v3"), "wrong delay workload")
     expected = 4 if measured or windows or depth else 0
     check(len(data["runs"]) == 4 and occurrences == dict.fromkeys((PAGE, WAIT), expected) |
@@ -143,6 +147,8 @@ def family(mode):
         return "windows"
     if mode in P["DEPTHS"]:
         return "depth"
+    if mode in P["HOLDS"]:
+        return "hold"
     if mode in P["LAUNCH"]:
         return "launch", P["initial_pages"](mode)
     return mode

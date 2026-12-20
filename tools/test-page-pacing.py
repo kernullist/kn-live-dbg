@@ -12,7 +12,7 @@ import unittest
 TOOL = Path(__file__).resolve().with_name("analyze-page-pacing.py")
 M = runpy.run_path(str(TOOL))
 C = M["C"]
-SAVED = FEEDBACK = START = WINDOW = DEPTH = LAUNCH = None
+SAVED = FEEDBACK = START = WINDOW = DEPTH = LAUNCH = HOLD = None
 
 
 class PacingTests(unittest.TestCase):
@@ -344,6 +344,105 @@ class LaunchTests(unittest.TestCase):
                 pages[-1]["queued_us"] = "4"
             with self.subTest(case=case), self.assertRaises((AssertionError, ValueError)):
                 M["launch_costs"](trial, pages, 3, "image_first" if case == "mode" else "writer_first")
+
+
+class NativeHoldTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not HOLD:
+            raise unittest.SkipTest("supply four --hold recordings in 112/16/16/112 order")
+        if len(HOLD) != 4:
+            raise ValueError("expected four writer hold recordings")
+        cls.samples = []
+        for path, digest in HOLD:
+            raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
+            C["check"](C["sha"](raw) == C["pin"](digest), "bad writer hold digest")
+            cls.samples.append(json.loads(raw.decode("utf-8-sig")))
+
+    def test_pacing_and_closure_agree(self):
+        inputs = [item for pair in HOLD for item in ("--input", *pair)]
+
+        def report(tool, *flags):
+            proc = subprocess.run([sys.executable, "-I", "-B", str(tool), *flags, *inputs],
+                                  capture_output=True, timeout=180, check=True)
+            return json.loads(proc.stdout)
+
+        result = report(TOOL)
+        delay = report(TOOL.with_name("analyze-pipeline-delays.py"), "--page-closure")
+        self.assertEqual(result["schema"], "kn.page_pacing.v7")
+        self.assertEqual(delay["schema"], "kn.pipeline_delay_report.v5")
+        rows = result["pacing_recordings"]
+        for record, other, cap in zip(rows, delay["delay_recordings"], (112, 16, 16, 112), strict=True):
+            p = record["page_pacing"]
+            self.assertEqual((p["startup_fill_pages"], p["launch_order"]), (128, "writer_first"))
+            self.assertEqual((p["held_read_ceiling"], p["permit_checks"]), (cap, 896))
+            self.assertLessEqual(p["max_pages_ahead"], cap)
+            self.assertGreaterEqual(p["held_writer_us"], 3200000)
+            parts = p["short_submit_to_first_us"], p["short_read_span_us"], p["short_read_tail_us"]
+            holds = p["held_before_short_read_us"], p["held_in_short_span_us"], p["held_in_short_tail_us"]
+            self.assertEqual(sum(parts), record["request_close_bounds_us"]["short"]["upper"])
+            self.assertTrue(all(0 <= held <= cost for held, cost in zip(holds, parts, strict=True)))
+            self.assertLessEqual(sum(holds), p["held_writer_us"])
+            self.assertEqual(record["receipt_sha256"], other["receipt_sha256"])
+            self.assertEqual(record["pressure_maxima"], other["pressure_maxima"])
+            closure = other["page_closure"]["mixed"]
+            for key in ("overdue_pages", "peak_overdue_pages", "overdue_wall_us"):
+                self.assertEqual(p[key], closure["late_closure"][key])
+            self.assertLessEqual(p["held_overdue_us"], sum(closure["late_closure"]["outside_page_flush"].values()))
+            self.assertLessEqual(p["held_at_peak_us"], sum(closure["slowest_close"]["outside_page_flush"].values()))
+            if other["peak_permit"] is not None:
+                self.assertLessEqual(other["peak_permit"]["ahead_limit"], cap)
+        for pair, i, j in zip(result["pacing_pairs"], (1, 4), (2, 3), strict=True):
+            self.assertEqual((pair["hold_112_recording"], pair["hold_16_recording"]), (i, j))
+            for k in M["HOLD_TIMES"]:
+                change = rows[j - 1]["page_pacing"][k] - rows[i - 1]["page_pacing"][k]
+                self.assertEqual(pair["pacing_delta"][k], change)
+
+    def test_hold_schedule_and_mode_are_bound_to_the_trial(self):
+        for case in ("schema", "cap", "wrong", "order", "missing", "early", "short", "late", "moved",
+                     "control", "derived", "span", "noncanonical", "version", "relabel", "grant"):
+            data = deepcopy(self.samples[0])
+            run = data["runs"][1]
+            profile = run["page_pacing"]
+            holds = profile["writer_holds"]
+            first = holds[0]
+            if case == "schema":
+                data["schema"] = "kn.page_pacing_test.v6"
+            elif case == "cap":
+                profile["held_read_ceiling"] = "16"
+            elif case == "wrong":
+                first["held_after_page"] = "161"
+            elif case == "order":
+                holds.reverse()
+            elif case == "missing":
+                holds.pop()
+            elif case == "early":
+                pages = [p for p in run["jobs"] if p["schema"] == "kn.page_io.v1"]
+                first["hold_begin_us"] = str(int(pages[159]["close_end_us"]) - 1)
+            elif case == "short":
+                first["hold_return_us"] = str(int(first["hold_begin_us"]) + 399999)
+            elif case == "late":
+                first["hold_return_us"] = str(int(profile["flush_updates"][159]["flush_post_us"]) + 1)
+            elif case == "moved":
+                holds[0] = None
+                data["runs"][0]["status"]["copy"] = first
+            elif case == "control":
+                data["runs"][2]["status"]["writer_holds"] = []
+            elif case == "derived":
+                run["jobs"][0]["held_overdue_us"] = 0
+            elif case == "span":
+                run["jobs"][1]["held_in_short_span_us"] = 0
+            elif case == "noncanonical":
+                first["hold_begin_us"] = "0" + first["hold_begin_us"]
+            elif case == "version":
+                data.update(mode="pressure-short-writing-writer-first-128", schema="kn.page_pacing_test.v6")
+            elif case == "relabel":
+                profile["launch_order"] = "image_first"
+            else:
+                data = deepcopy(self.samples[1])
+                data["runs"][1]["page_pacing"]["read_permits"][0]["closed_after"] = "112"
+            with self.subTest(case=case), self.assertRaises((ValueError, AssertionError, LookupError, TypeError)):
+                M["analyze"](C["encoded"](data), set())
 
 
 class NativeLaunchTests(unittest.TestCase):
@@ -727,7 +826,9 @@ if __name__ == "__main__":
     parser.add_argument("--window", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--depth", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--launch", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
+    parser.add_argument("--hold", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     options = parser.parse_args()
+    HOLD = options.hold
     WINDOW, DEPTH, LAUNCH = options.window, options.depth, options.launch
     SAVED, FEEDBACK, START = options.input, options.feedback, options.start
     unittest.main(argv=[sys.argv[0]], verbosity=2)

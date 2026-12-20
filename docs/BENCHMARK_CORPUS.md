@@ -2166,6 +2166,61 @@ following analysis polls. These recordings include all three
 status snapshots.
 
 
+### Compare read ceilings during writer pauses
+
+Follow the [writer launch procedure](#compare-writer-launch-order)
+for the host, build, boot and retention rules. Plan one to eight
+blocks before starting. Run each block serially in this order.
+Keep the original stdout files, their lowercase SHA-256 digests,
+exit codes and stderr private. Retain failures and stop on error.
+
+| Order | Command | File | Digest |
+| ---: | --- | --- | --- |
+| 1 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-hold-112` | `$wide1` | `$pin1` |
+| 2 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-hold-16` | `$tight2` | `$pin2` |
+| 3 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-hold-16` | `$tight3` | `$pin3` |
+| 4 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-hold-112` | `$wide4` | `$pin4` |
+
+Use the paths and original digests for one block below. A single
+input checks one recording without producing paired differences.
+Pass all complete blocks in order for a combined comparison.
+
+```powershell
+$inputs = @('--input', $wide1, $pin1, '--input', $tight2, $pin2,
+            '--input', $tight3, $pin3, '--input', $wide4, $pin4)
+$raw = python -I -B tools/analyze-page-pacing.py @inputs
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Writer hold comparison failed' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.page_pacing.v7' -or $report.pacing_pairs.Count -ne 2) {
+    throw 'Expected a four-run comparison'
+}
+foreach ($record in $report.pacing_recordings) {
+    $record | Format-List mode, exceeded, pressure_maxima
+    $p = $record.page_pacing
+    $p | Format-List held_read_ceiling, max_pages_ahead, held_writer_us, held_at_peak_us, overdue_wall_us, held_overdue_us
+    $p | Format-List short_submit_to_first_us, short_read_span_us, short_read_tail_us
+    $p | Format-List held_before_short_read_us, held_in_short_span_us, held_in_short_tail_us
+}
+foreach ($pair in $report.pacing_pairs) {
+    $pair | Format-List hold_112_recording, hold_16_recording, pacing_delta
+    $pair.request_close_delta_us.short | Format-List
+}
+```
+
+The [ceiling](ARCHITECTURE.md#bounding-reads-while-the-writer-pauses)
+applies only after the initial fill. Compare actual pause durations
+before interpreting latency. `held_overdue_us` counts each instant
+once within a trial. For the [page closure report](#compare-page-closure-and-consumer-waits),
+use `tools/analyze-pipeline-delays.py --page-closure` with the same
+input pairs. Check the six mixed limits and both request bounds.
+
+Pair differences subtract the 112-page observation from the
+16-page observation. For the short request, an upper bound below
+zero shows an earlier close relative to admission. A lower bound
+above zero shows a later one. If the interval includes zero the
+direction remains uncertain. The [development results](VALIDATION.md#read-ceilings-during-writer-pauses-on-2026-12-20)
+do not change production limits.
+
 ### Compare writer launch order
 
 Follow the [queue depth procedure](#compare-page-queue-depths)

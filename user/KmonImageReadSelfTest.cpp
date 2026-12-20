@@ -4095,7 +4095,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!ok) { throw std::runtime_error(stage); } };
     const bool held = imageMode == L"pressure-held-state";
     const bool sampledEarly = held || imageMode == L"pressure-early-state";
-    const bool writerFirst = imageMode == L"pressure-short-writing-writer-first-128" ||
+    const bool narrowHold = imageMode == L"pressure-short-writing-hold-16";
+    const bool compareHolds = narrowHold || imageMode == L"pressure-short-writing-hold-112";
+    const bool writerFirst = compareHolds || imageMode == L"pressure-short-writing-writer-first-128" ||
         imageMode == L"pressure-short-writing-writer-first-16";
     const bool compareLaunch = writerFirst || imageMode == L"pressure-short-writing-image-first-128" ||
         imageMode == L"pressure-short-writing-image-first-16";
@@ -4250,7 +4252,12 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             LastRecordDispatch dispatchProbe(dispatch);
             auto writerTrace = mixed && runtime ? std::make_unique<KmonWriterRuntime>() : nullptr;
             std::unique_ptr<KmonOwnedPagePacing> pacing;
-            if (mixed && compareDepth)
+            if (mixed && compareHolds)
+            {
+                using Hold = KmonOwnedPagePacing::Hold;
+                pacing = std::make_unique<KmonOwnedPagePacing>(narrowHold ? Hold::Limited : Hold::Standard);
+            }
+            else if (mixed && compareDepth)
             {
                 using Depth = KmonOwnedPagePacing::Depth;
                 pacing = std::make_unique<KmonOwnedPagePacing>(minimum ? Depth::Minimum : Depth::Reduced);
@@ -4930,6 +4937,19 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         {
                             studyJson += L",\"launch_order\":" + mcpjson::Quote(writerFirst ? L"writer_first" : L"image_first");
                         }
+                        if (compareHolds)
+                        {
+                            require(pacing->CompletedHolds == pacing->Holds.size(), "incomplete-writer-holds");
+                            std::wstring holds;
+                            for (const auto& pause : pacing->Holds)
+                            {
+                                append(holds, L"{\"held_after_page\":" + number(pause.Page) +
+                                    L",\"hold_begin_us\":" + number(pause.Begin) +
+                                    L",\"hold_return_us\":" + number(pause.Return) + L"}");
+                            }
+                            studyJson += L",\"held_read_ceiling\":" + number(pacing->ReadCeiling()) +
+                                L",\"writer_holds\":[" + holds + L"]";
+                        }
                         if (feedback)
                         {
                             require(!pacing->Invalid && pacing->Files == count, "incomplete-flush-feedback");
@@ -5251,6 +5271,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
         measureWork ? L"\"schema\":\"kn.pipeline_delay_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :
         progress ? L"\"schema\":\"kn.pipeline_delay_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
         delays ? L"\"schema\":\"kn.pipeline_delay_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
+        compareHolds ? L"\"schema\":\"kn.page_pacing_test.v7\",\"mode\":" + mcpjson::Quote(imageMode) :
         compareLaunch ? L"\"schema\":\"kn.page_pacing_test.v6\",\"mode\":" + mcpjson::Quote(imageMode) :
         compareDepth ? L"\"schema\":\"kn.page_pacing_test.v5\",\"mode\":" + mcpjson::Quote(imageMode) :
         compareWindows ? L"\"schema\":\"kn.page_pacing_test.v4\",\"mode\":" + mcpjson::Quote(imageMode) :

@@ -300,6 +300,57 @@ namespace
         return last.After == 1856 && last.FilesAfter == 912 && gate->Admitted == 1024 && !gate->Admit(1024);
     }
 
+    bool HeldWriter(Finish how)
+    {
+        // Page 176 cannot be granted under a ceiling of 16 until close
+        // 160 is published. A drain advance alone must not grant it.
+        const auto gate = std::make_unique<Gate>(Gate::Hold::Limited);
+        if (gate->InitialPages() != 128 || gate->ReadCeiling() != 16 || !gate->Publish(160)) { return false; }
+        for (size_t i = 0; i < 128; ++i) { if (!gate->Admit(i)) { return false; } }
+        for (size_t closed = 1; closed <= 159; ++closed)
+        {
+            gate->PageClosed(true, 0, 0);
+            if (closed >= 113 && !gate->Admit(closed + 15)) { return false; }
+        }
+        std::atomic<bool> done{false};
+        bool granted = false;
+        std::thread reader([&] { granted = gate->Admit(175); done = true; });
+        const auto observe = [&](auto predicate)
+        {
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (!done.load() && std::chrono::steady_clock::now() < end)
+            {
+                if (predicate()) { return true; }
+                std::this_thread::yield();
+            }
+            return false;
+        };
+        bool ok = observe([&] { return gate->BlockedForTest(); });
+        std::thread writer([&] { gate->PageClosed(how != Finish::Fail, 0, 0); });
+        if (how != Finish::Fail)
+        {
+            ok = ok && observe([&] { return gate->HoldingForTest(); }) && gate->Publish(161) &&
+                gate->BlockedForTest() && gate->HoldingForTest() && !done.load();
+        }
+        if (how == Finish::Cancel || !ok) { gate->Close(); }
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!done.load() && std::chrono::steady_clock::now() < end) { std::this_thread::yield(); }
+        ok = ok && done.load();
+        gate->Close();
+        reader.join();
+        writer.join();
+        const bool released = how == Finish::Release;
+        const auto& pause = gate->Holds.front();
+        if (!ok || gate->Invalid != (how == Finish::Fail) || gate->BlockedForTest() || gate->HoldingForTest() ||
+            granted != released || gate->Files != (released ? 160u : 159u) ||
+            gate->CompletedHolds != (released ? 1u : 0u)) { return false; }
+        if (!released) { return !pause.Return && pause.Page == (how == Finish::Cancel ? 160u : 0u); }
+        const auto& permit = gate->Admissions[175 - 128];
+        return pause.Page == 160 && pause.Return >= pause.Begin + 400000 &&
+            pause.Return <= gate->Updates[159].Posted && gate->Updates[159].Posted <= permit.Finish &&
+            permit.FilesBefore == 159 && permit.FilesAfter == 160;
+    }
+
     bool Complete(bool paced)
     {
         const auto gate = std::make_unique<Gate>(paced);
@@ -320,6 +371,7 @@ namespace
 
 int main()
 {
+    if (!HeldWriter(Finish::Cancel) || !HeldWriter(Finish::Fail) || !HeldWriter(Finish::Release)) { return 8; }
     if (!RecentWindow()) { return 5; }
     if (!Complete(false) || !Complete(true) || !Limits() || !WriterScope()) { return 1; }
     for (size_t i = 0; i < 32; ++i)
@@ -334,6 +386,6 @@ int main()
         if (!WriterOverlap(Finish::Release) || !WriterOverlap(Finish::Cancel) ||
             !WriterOverlap(Finish::Fail) || !WriterOverlap(Finish::Tighten)) { return 3; }
     }
-    std::puts("all initial fills including 16, single and dual windows, isolation and 32 rounds of release, cancellation, failure and tightening passed");
+    std::puts("writer hold release, cancellation and failure, all initial fills including 16, single and dual windows, isolation and 32 rounds of release, cancellation, failure and tightening passed");
     return 0;
 }
