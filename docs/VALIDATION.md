@@ -2670,6 +2670,47 @@ cmake --build .build/offline-model --target KnOfflineModelProbe
 python -I -B tools/test-offline-inference.py --exe x64/Release/KnLiveDbg.exe --worker .build/offline-model/KnOfflineModel.exe --worker-sha256 $workerSha256 --model $modelPath --probe .build/offline-model/KnOfflineModelProbe.exe
 ```
 
+## CLR checkpoint replay on 2026-12-21
+
+On one Windows x64 host we captured two pairs with worker timing and
+two pairs with controller timing only. The second capture was stopped
+during the third arm. We used the [checkpoint receipts](BENCHMARK_CORPUS.md#replay-a-clr-checkpoint-after-interruption)
+to replay all nine snapshots of the first study and all six snapshots
+of the interrupted study. The table shows selected views. Each row is
+a snapshot of a study and cannot be counted as another trial.
+
+| Capture and index | Sealed arms / planned | Requests in sealed arms / planned | Published readers / planned | Matched serials / planned |
+| --- | ---: | ---: | ---: | ---: |
+| With worker timing, 0 | 0 / 4 | 0 / 16 | 0 / 2 | 0 / 4 |
+| With worker timing, 6 | 3 / 4 | 12 / 16 | 2 / 2 | 2 / 4 |
+| With worker timing, 8 | 4 / 4 | 16 / 16 | 2 / 2 | 4 / 4 |
+| Interrupted, 3 | 1 / 4 | 3 / 12 | 0 / 2 | 0 / 2 |
+| Interrupted, 5 | 2 / 4 | 6 / 12 | 1 / 2 | 1 / 2 |
+
+The first study's final ticket replayed with exit 0. All 15 individual
+checkpoints returned 1. Separate calculations matched the receipt and
+arm digests, slot states, terminal CPU time, process exposure and
+comparison counts. The two captures used different settings and their
+timings were kept separate.
+
+Before terminating the second controller, we matched the worker PID
+in receipt 5's snapshot to a live handle and verified that both the
+worker and reader handles were unsignaled. Both signaled after the
+controller exited. Neither `checkpoint-006.json` nor a final study appeared.
+The observed side of pair 2 remained at worker readiness in the last
+receipt. Its missing counters and the next baseline stayed visible.
+The protocol cannot establish work done after the selected receipt.
+
+Changing a later trace invalidated its own checkpoint while preserving
+an earlier one. Reused plans, mismatched ordinals, incorrect readiness
+records and output aliases were rejected. A short receipt write and a
+pre-existing snapshot both stopped publication and left checkpoint 0
+readable. Windows PowerShell 5.1 and PowerShell 7 replayed the examples
+on a fresh study and an interrupted log with an incomplete trailing
+line. Both 21-entry reports and the three-study complete control retained
+their earlier bytes. The tests exercised process termination on this
+host. Power loss and storage-device failure remain untested.
+
 ## Paired CLR workload coverage on 2026-12-21
 
 We added [eight paired CLR studies](BENCHMARK_CORPUS.md#recheck-paired-clr-studies-in-a-workload-list)

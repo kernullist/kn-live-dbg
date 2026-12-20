@@ -3,6 +3,7 @@ from collections import Counter
 import re
 from typing import NamedTuple
 
+import hunt_clr_checkpoints as checkpoints
 import hunt_clr_dispatch as dispatch_clock
 from hunt_clr_workload import STUDY, adjudicate, settings, verified_calls, verify_trace
 from hunt_workload_process import BURDEN
@@ -172,14 +173,17 @@ def percentile(values, p):
     return sorted(values)[(len(values) * p + 99) // 100 - 1]
 
 
-def summarize(plan, arms, study_pin, plan_pin, *, dispatch=False):
+def summarize(plan, arms, study_pin, plan_pin, *, dispatch=False, checkpoint=None):
     version = schemas(plan)
     check(all(("clr_dispatch_timing" in a) == dispatch and ("clr_worker_timing" in a) == (version == TIMED)
               for a in arms), "mixed CLR timing reports")
     metrics = METRICS
     if version == TIMED:
         metrics += tuple(key + "_ns" for key in WORKER_METRICS)
-    equal([[a["pair"], a["arm"]] for a in arms], [list(x) for x in order(plan["pairs"])], "CLR report order")
+    schedule = order(plan["pairs"])
+    if checkpoint is not None:
+        arms = checkpoints.prefix(plan, schedule, arms, checkpoint)
+    equal([[a["pair"], a["arm"]] for a in arms], [list(x) for x in schedule], "CLR report order")
     pairs = []
     count = (plan["rounds"] - 1) * plan["per_gap"]
     for i in range(0, len(arms), 2):
@@ -199,7 +203,12 @@ def summarize(plan, arms, study_pin, plan_pin, *, dispatch=False):
                   for name, samples in (("baseline", left), ("observe", right), ("delta", deltas))}
             for key in metrics}
     matched = sum(p["clr_pair_metrics"] is not None for p in pairs)
-    schema = version.dispatch if dispatch else version.replay
-    return dict(schema=schema, study_sha256=study_pin, plan_sha256=plan_pin, complete=matched == plan["pairs"],
-                registered_pairs=plan["pairs"], matched_pairs=matched, registered_clr_comparisons=count * len(pairs),
-                matched_clr_comparisons=count * matched, arms=arms, pairs=pairs)
+    if checkpoint is None:
+        result = dict(schema=version.dispatch if dispatch else version.replay, study_sha256=study_pin,
+                      plan_sha256=plan_pin, complete=matched == plan["pairs"])
+    else:
+        result = dict(schema=checkpoints.DISPATCH if dispatch else checkpoints.REPORT,
+                      clr_checkpoint_sha256=study_pin, plan_sha256=plan_pin, complete=False,
+                      **checkpoints.counts(plan, checkpoint))
+    return dict(result, registered_pairs=plan["pairs"], matched_pairs=matched,
+                registered_clr_comparisons=count * len(pairs), matched_clr_comparisons=count * matched, arms=arms, pairs=pairs)

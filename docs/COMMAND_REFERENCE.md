@@ -11233,6 +11233,13 @@ Both runs keep CLR events enabled. Supply the paired study digest to
 `replay-pairs`. In the workload list use `--clr` for an individual
 study and [`--clr-pairs DIR SHA256 EXE`](BENCHMARK_CORPUS.md#recheck-paired-clr-studies-in-a-workload-list)
 for a paired study. Both accept the original KnLiveDbg executable.
+
+Use [`capture-pairs --checkpoint-log PATH`](BENCHMARK_CORPUS.md#replay-a-clr-checkpoint-after-interruption)
+to save receipts to a new file outside the study directory. Supply one
+receipt's index and digest to `replay-pairs --checkpoint INDEX --sha256 SHA256`
+or use `--clr-checkpoint DIR SHA256 EXE INDEX` in the workload list.
+A verified checkpoint returns exit 1 even when all runs have sealed.
+
 Add `--dispatch-timing` to `replay-pairs` to [locate wait intervals
 and missed cutoffs](BENCHMARK_CORPUS.md#inspect-overlapping-clr-waits)
 in each run. The option also covers runs excluded from paired deltas.

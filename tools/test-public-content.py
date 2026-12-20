@@ -1645,6 +1645,8 @@ class PublicContentTests(unittest.TestCase):
             "clr_run_coverage", "clr_slot_outcomes", "scheduled_clr_requests", "clr_control_requests",
             "clr_worker_states", "matched_clr_observation", "clr_pair_summaries",
             "clr_outside_scan_gaps", "workload_source_sha256",
+            "clr_checkpoint_index", "clr_checkpoint_sha256", "clr_ready_worker", "clr_arm_state",
+            "sealed_clr_arms", "sealed_clr_requests", "unsealed_clr_requests", "clr_pair_plan_schema",
             "clr_dispatch_timing", "clr_dispatch_waits", "missed_cutoff_positions", "slot_budget_ticks",
             "dispatch_wait_ticks", "prior_at_target", "missed_at_cutoff", "earlier_roundtrips", "declaration_phase",
             "before_prior_response_ticks", "prior_response_gap_ticks", "after_prior_response_ticks",
@@ -1661,6 +1663,9 @@ class PublicContentTests(unittest.TestCase):
         )
         schemas = ("kn.hunt_workload_coverage.v1", "kn.hunt_workload_costs.v1",
                    "kn.hunt_workload_coverage.v2", "kn.hunt_workload_costs.v2",
+                   "kn.hunt_clr_checkpoint.v1", "kn.hunt_clr_checkpoint_receipt.v1",
+                   "kn.hunt_clr_checkpoint_replay.v1", "kn.hunt_clr_checkpoint_dispatch.v1",
+                   "kn.hunt_workload_coverage.v3", "kn.hunt_workload_costs.v3",
                    "kn.hunt_clr_pairs_plan.v1", "kn.hunt_clr_pairs_arm.v1",
                    "kn.hunt_clr_pairs.v1", "kn.hunt_clr_pairs_replay.v1",
                    "kn.hunt_clr_pairs_capture.v1", "kn.hunt_clr_dispatch.v1",

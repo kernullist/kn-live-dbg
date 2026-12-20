@@ -7054,6 +7054,28 @@ A failure to verify the original study leaves the roster row without
 measurements. A replayed study with no eligible pair retains the
 registered counts and per-arm outcomes.
 
+[Paired CLR checkpoints](BENCHMARK_CORPUS.md#replay-a-clr-checkpoint-after-interruption)
+use a new external receipt log for the duration of one capture.
+The first snapshot binds the plan before any worker starts. After a
+ready response, the controller checks the image and creation time.
+It records that worker's generation before sending the first arithmetic
+request. The next snapshot follows worker exit, trace closure and
+publication of the arm record. Each snapshot contains the ordered
+digests of all sealed arms so far. The controller publishes a new
+snapshot file without replacement, writes one receipt to the new log
+and flushes it to disk before continuing.
+
+The selected receipt supplies the index and digest. Replay checks
+the index against the number of sealed arms and the presence of a
+ready worker in the next registered slot. Only sealed arms enter trace
+decoding, request counts with observed outcomes and reader cost totals.
+An open worker record attests to the controller's observation at
+that point. It cannot establish a completed request or a reader exit.
+The remaining slots retain their registered identities and no measured
+values. Even the last checkpoint lacks final publication status.
+A batch rejects a checkpoint and a second accepted entry for the same
+plan. Earlier paired captures remain readable through their final ticket.
+
 The optional [reader cost report](BENCHMARK_CORPUS.md#measure-reader-costs-and-scan-spacing)
 reopens each pinned observed arm. It checks the process generation,
 terminal counters and elapsed QPC interval against the individual

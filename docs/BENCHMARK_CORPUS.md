@@ -6764,7 +6764,8 @@ original frame reader and PresentMon executables. Use the individual
 for checkpoints.
 
 Use `--missing KIND SHA256` to retain an absent slot. The kinds are
-`game`, `rotation`, `frames`, `clr`, `clr-pairs` and `defender`. Both rotation options
+`game`, `rotation`, `frames`, `clr`, `clr-pairs`, `clr-checkpoint`
+and `defender`. Both rotation options
 use the same kind. A missing original file yields `unavailable`. Other
 reader failures, including a mismatched pin, yield `rejected`. These
 rows carry no measurements. Use the individual replay command to diagnose
@@ -6784,11 +6785,13 @@ entire report private. Compare its
 
 Use `--clr-pairs DIR SHA256 EXE` with a final paired study and its
 original reader. Use `--clr` for an individual CLR capture. Both count
-toward the CLR family. A list containing a paired CLR entry uses
+toward the CLR family. A list with a final paired CLR entry and no
+checkpoints uses
 `kn.hunt_workload_coverage.v2` or, with `--reader-costs`,
 `kn.hunt_workload_costs.v2`. The report version is independent of
 whether the study recorded worker timestamps. Lists without paired CLR
-entries retain the v1 reports.
+studies or checkpoints retain the v1 reports. See the
+[checkpoint procedure](#replay-a-clr-checkpoint-after-interruption) for v3.
 
 Set `$python`, `$gameDir`, `$gamePin`, `$defenderDir` and `$defenderPin`
 as in the [general procedure](#recheck-game-clr-and-defender-studies).
@@ -6838,8 +6841,7 @@ requests or the location of a missed cutoff, use
 
 Use the same `$python`, `$studies` and `$coverage` from the
 [workload replay](#recheck-game-clr-and-defender-studies). Keep the
-`kn.hunt_workload_costs.v1` and `kn.hunt_workload_costs.v2` reports
-and their excerpts private.
+cost reports and their excerpts private.
 
 ```powershell
 $costs = & $python -I -B tools/replay-hunt-workloads.py --reader-costs @studies | ConvertFrom-Json
@@ -6969,7 +6971,9 @@ accepts an even number of pairs from 2 to 8. The baseline runs first in
 odd pairs and second in even pairs. A plan lists all run identifiers
 before launch. Only a finished capture publishes the study digest.
 Retain the plan, worker, source, arm records, ETLs, native reports and
-receipts. An interrupted directory cannot be resumed.
+receipts. An interrupted directory cannot be resumed. Use
+[checkpoint receipts](#replay-a-clr-checkpoint-after-interruption)
+to preserve evidence before the final publication.
 
 Every run starts and ends with a control request. The other requests
 target the midpoints of equal slots in the registered pauses. Each run
@@ -7113,6 +7117,71 @@ boundary. Check the open serials first. A later request may have missed
 its slot while an earlier one was still open. With no unique open
 request, the phase is null.
 [Measurements and delay controls](VALIDATION.md#clr-worker-intervals-on-2026-12-21)
+
+### Replay a CLR checkpoint after interruption
+
+Choose a new log outside the new study directory. Set `$exe` to your
+trusted local x64 KnLiveDbg executable. The examples use the private
+[paired CLR capture](#compare-clr-requests-with-and-without-the-reader).
+You can omit `--worker-timing` if you only need the controller clock.
+
+```powershell
+$dir = Join-Path $env:TEMP ('KnClr-' + [guid]::NewGuid().ToString('N'))
+$log = "$dir.jsonl"
+$ticket = python -I -B tools/measure-hunt-clr-workload.py capture-pairs --checkpoint-log $log --worker-timing --directory $dir --exe $exe --pairs 2 --rounds 2 --pause-ms 2500 --per-gap 1 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'No final CLR ticket. Check for checkpoint receipts.' }
+```
+
+Retain the external JSONL receipts independently, along with the
+directory, plan, worker source and binary, reader and original files.
+Each complete line supplies a checkpoint index and digest. After the
+capture exits, read the last newline-terminated receipt. A torn trailing
+line cannot select a checkpoint. If the capture was interrupted, use
+the original `$dir`, `$log` and `$exe` without rerunning the capture.
+
+```powershell
+$lines = [IO.File]::ReadAllText($log) -split "`n"
+if ($lines.Count -lt 2) { throw 'No complete CLR receipt' }
+$receipt = $lines[$lines.Count - 2] | ConvertFrom-Json
+if ($receipt.schema -ne 'kn.hunt_clr_checkpoint_receipt.v1') { throw 'Unexpected CLR receipt' }
+$index = $receipt.clr_checkpoint_index
+$pin = $receipt.clr_checkpoint_sha256
+$view = python -I -B tools/measure-hunt-clr-workload.py replay-pairs --directory $dir --exe $exe --checkpoint $index --sha256 $pin --dispatch-timing | ConvertFrom-Json
+if ($LASTEXITCODE -ne 1 -or $view.schema -ne 'kn.hunt_clr_checkpoint_dispatch.v1' -or $view.plan_sha256 -ne $receipt.plan_sha256) { throw 'Checkpoint replay failed' }
+$view.arms | Format-Table pair, arm, clr_arm_state, eligible
+$view | Format-List sealed_clr_requests, unsealed_clr_requests, matched_clr_comparisons, registered_clr_comparisons
+```
+
+Index 0 records the plan before the first worker. For each zero-based
+arm number `i`, index `2*i+1` records worker readiness and `2*i+2`
+records the sealed result. At the selected checkpoint, `sealed` arms
+have verified originals. A `worker_ready` arm has a witnessed launch
+but no sealed result. Later arms are `not_started` at that instant.
+Files written later cannot change the selected view. A receipt alone
+cannot establish what happened between its publication and a crash.
+
+For a [batch replay](#recheck-paired-clr-studies-in-a-workload-list)
+include a checkpoint with its own digest, executable and index.
+
+```powershell
+$batch = python -I -B tools/replay-hunt-workloads.py --reader-costs --clr-checkpoint $dir $pin $exe $index | ConvertFrom-Json
+if ($LASTEXITCODE -ne 1 -or $batch.schema -ne 'kn.hunt_workload_costs.v3' -or $batch.workload_studies[0].workload_status -ne 'incomplete') { throw 'Checkpoint unavailable or invalid' }
+$batch.workload_studies[0].reader_costs | Format-List registered_reader_slots, published_reader_slots, eligible_reader_slots
+```
+
+Use `--missing clr-checkpoint SHA256` to retain an absent checkpoint.
+A batch with any checkpoint uses `kn.hunt_workload_coverage.v3` or
+`kn.hunt_workload_costs.v3`. Its row uses the checkpoint digest as the
+registered input. Choose one checkpoint or the final study per plan.
+Unsealed slots keep their registered counts. They contribute no
+observations, terminal counters or request outcomes.
+
+A valid checkpoint always returns exit 1, even after all arms have
+sealed. For the final decision, replay `study.json` with the final
+ticket's digest and omit `--checkpoint`. Invalid individual replays
+return 2. No replay resumes a worker or publishes a final study.
+Keep all receipts, snapshots and reports private.
+[Interruption and replay checks](VALIDATION.md#clr-checkpoint-replay-on-2026-12-21)
 
 ## Measure image-path hunt cost during a Freedoom timedemo
 

@@ -108,6 +108,10 @@ ready. Only one pair qualified for measuring reader differences.
 [Paired CLR batch replay](VALIDATION.md#paired-clr-workload-coverage-on-2026-12-21)
 now checks both paired formats alongside individual studies and keeps
 eligible reader time when the corresponding baseline misses a deadline.
+[CLR checkpoint replay](VALIDATION.md#clr-checkpoint-replay-on-2026-12-21)
+preserves the plan and all sealed results after an interruption. In one
+stopped capture two of four runs had sealed, covering six of twelve
+registered requests. The other two contributed no measurements.
 Independent investigation labels, other host environments and display
 latency measurements remain open for Gate 4.
 

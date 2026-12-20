@@ -17,10 +17,11 @@ if getattr(sys.flags, "safe_path", sys.flags.isolated):
     sys.path.insert(0, str(HERE))
 from etl_reader_process import WindowsFiles, check_running_image, clock_reader, file_hash, own_reader_lifetime
 from hunt_clr_dispatch import worker_bounds
+import hunt_clr_checkpoints as checkpoints
 import hunt_clr_pairs as pairs
 from hunt_clr_workload import adjudicate, reader_cost, settings, PRIVATE_FILE, RESULTS, STUDY
 from hunt_workload_process import BURDEN, ProcessSamples
-from owned_module_benchmark import check, decimal, encoded, fields, publish_new, sha
+from owned_module_benchmark import check, decimal, encoded, fields, publish_new, sha, uint
 from saved_etl_comparison import digest, local_path, outputs_safe, write_result
 
 SOURCE = HERE / "HuntClrWorkload.cs"
@@ -41,6 +42,7 @@ def safe_output(arguments):
         paths.extend(str(Path(directory) / name) for name in MEMBERS)
         if "capture-pairs" in arguments or "replay-pairs" in arguments:
             paths.append(str(Path(directory) / PLAN))
+            paths.extend(str(Path(directory) / checkpoints.filename(n)) for n in range(4 * pairs.MAX_PAIRS + 1))
             for pair, role in pairs.order(pairs.MAX_PAIRS):
                 paths.extend(str(Path(directory) / f"{pair:02}-{role}" / name) for name in (ARM, TRACE, HUNT, RECEIPT))
     return outputs_safe(paths)
@@ -79,7 +81,7 @@ def prepare(directory, files, stack):
     return worker, binary, source_pin
 
 
-def run_arm(args, directory, exe, files, worker, binary, samples, session, role):
+def run_arm(args, directory, exe, files, worker, binary, samples, session, role, *, on_ready=None):
     paired = role is not None
     observe = role != "baseline"
     awake = clock_reader(ctypes.WinDLL("api-ms-win-core-realtime-l1-1-1"), "QueryUnbiasedInterruptTimePrecise", False)
@@ -126,6 +128,8 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role)
         identity = files.process_identity(work.pid, process_handle=int(work._handle))
         check(identity and identity["process_created"] != "0", "cannot read workload process creation time")
         check_running_image(files, work, binary)
+        if on_ready is not None:
+            on_ready(dict(run=session, pid=identity["pid"], created=identity["process_created"]))
         calculate()
 
         def pace():
@@ -199,6 +203,9 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role)
 def capture(args, directory, exe, files, stack):
     total = settings(args.rounds, args.pause_ms, args.per_gap)
     schedule = pairs.order(args.pairs) if args.command == "capture-pairs" else None
+    journal = None
+    if schedule is not None and args.checkpoint_log is not None:
+        journal = checkpoints.open_log(args.checkpoint_log, directory, files, stack)
     worker, binary, source_pin = prepare(directory, files, stack)
     samples = ProcessSamples()
     common = dict(qpc_frequency=str(samples.hz), reader_sha256=file_hash(exe), worker_sha256=file_hash(binary),
@@ -212,13 +219,21 @@ def capture(args, directory, exe, files, stack):
         pairs.validate_plan(plan)
         pin = publish_new(directory / PLAN, lambda f: f.write(encoded(plan)))
         pins = []
+
+        def record(worker=None):
+            if journal is not None:
+                checkpoints.save(journal, directory, pin, pins, worker)
+
+        record()
         for (pair, role), session in zip(schedule, plan["clr_pair_runs"]):
             folder = directory / f"{pair:02}-{role}"
             folder.mkdir()
             with files.hold(folder, directory=True):
-                row = run_arm(args, folder, exe, files, worker, binary, samples, session, role)
+                row = run_arm(args, folder, exe, files, worker, binary, samples, session, role,
+                              on_ready=record if journal is not None else None)
                 row.update(schema=version.arm, plan_sha256=pin, pair=pair, arm=role)
                 pins.append(publish_new(folder / ARM, lambda f: f.write(encoded(row))))
+                record()
         cfg = dict(schema=version.study, plan_sha256=pin, arms=pins)
         total *= len(schedule)
     pin = publish_new(directory / MANIFEST, lambda f: f.write(encoded(cfg)))
@@ -277,13 +292,19 @@ def replay(args, directory, exe, files, stack):
 
 
 def replay_pairs(args, directory, exe, files, stack):
-    study = read_json(files, stack, directory, MANIFEST, args.sha256, 16384)
-    fields(study, "schema plan_sha256 arms", "CLR pair study")
+    index = args.checkpoint
+    name = MANIFEST if index is None else checkpoints.filename(uint(index, 4 * pairs.MAX_PAIRS))
+    study = read_json(files, stack, directory, name, args.sha256, 16384)
     pin = digest(study["plan_sha256"])
     plan = read_json(files, stack, directory, PLAN, pin, 16384)
     schedule = pairs.validate_plan(plan)
-    check(study["schema"] == pairs.schemas(plan).study, "unknown or mixed paired study")
-    check(type(study["arms"]) is list and len(study["arms"]) == len(schedule), "incomplete CLR pair list")
+    if index is None:
+        fields(study, "schema plan_sha256 arms", "CLR pair study")
+        check(study["schema"] == pairs.schemas(plan).study, "unknown or mixed paired study")
+        sealed = len(schedule)
+        check(type(study["arms"]) is list and len(study["arms"]) == sealed, "incomplete CLR pair list")
+    else:
+        sealed = checkpoints.validate(study, index, plan)
     verify_images(plan, directory, exe, files)
     arms, seen, prior, prior_awake, boot = [], set(), 0, 0, None
 
@@ -291,7 +312,10 @@ def replay_pairs(args, directory, exe, files, stack):
         check(value not in seen, "reused CLR run evidence")
         seen.add(value)
 
-    for i, (pair, role) in enumerate(schedule):
+    if index is not None and study["clr_ready_worker"] is not None:
+        ready = study["clr_ready_worker"]
+        distinct((ready["pid"], ready["created"]))
+    for i, (pair, role) in enumerate(schedule[:sealed]):
         path = directory / f"{pair:02}-{role}"
         with ExitStack() as held:
             held.enter_context(files.hold(path, directory=True))
@@ -321,7 +345,7 @@ def replay_pairs(args, directory, exe, files, stack):
                   prior_awake < decimal(calls[0]["begin_100ns"]), "inconsistent CLR boot or execution order")
             boot, prior, prior_awake = this_boot, decimal(calls[-1]["end_qpc"]), decimal(calls[-1]["end_100ns"])
             arms.append(result)
-    report = pairs.summarize(plan, arms, args.sha256, pin, dispatch=args.dispatch_timing)
+    report = pairs.summarize(plan, arms, args.sha256, pin, dispatch=args.dispatch_timing, checkpoint=index)
     return report, int(not report["complete"])
 
 
@@ -341,13 +365,15 @@ def main():
             p.add_argument("--per-gap", type=int, default=4, help="arithmetic requests per interval between hunt rounds")
             if name == "capture-pairs":
                 p.add_argument("--pairs", type=int, default=2, help="even number of baseline and reader pairs (2 to 8)")
+                p.add_argument("--checkpoint-log", help="new external JSONL log for durable paired checkpoint digests")
                 p.add_argument("--worker-timing", action="store_true",
                                help="record worker receipt and result-ready QPC ticks for every request in both arms")
             else:
                 p.add_argument("--no-clr-events", action="store_true", help="negative control with the CLR provider left disabled")
         else:
-            p.add_argument("--sha256", required=True, help="separately retained study digest")
+            p.add_argument("--sha256", required=True, help="separately retained study or selected checkpoint digest")
             if name == "replay-pairs":
+                p.add_argument("--checkpoint", type=decimal, help="replay only the numbered checkpoint using its receipt digest")
                 p.add_argument("--dispatch-timing", action="store_true",
                                help="include overlapping request waits and activity at missed cutoffs")
     args = parser.parse_args()

@@ -1,6 +1,7 @@
 """Account for each registered arm of a freshly replayed paired CLR study."""
 from collections import Counter
 
+import hunt_clr_checkpoints as checkpoints
 import hunt_clr_pairs as pairs
 from hunt_workload_process import BURDEN
 from owned_module_benchmark import check, decimal, uint
@@ -57,7 +58,7 @@ def run_coverage(plan, arm, count, timed):
     return dict(result, eligible=eligible)
 
 
-def coverage(plan, data, order):
+def coverage(plan, data, order, *, checkpoint=None):
     arms = data["arms"]
     number = plan["pairs"]
     count = (plan["rounds"] - 1) * plan["per_gap"]
@@ -67,7 +68,25 @@ def coverage(plan, data, order):
     equal([[a["pair"], a["arm"]] for a in arms], [list(v) for v in order], "CLR arm order")
     equal([a["run"] for a in arms], plan["clr_pair_runs"], "CLR sessions")
     equal([p["pair"] for p in data["pairs"]], list(range(1, number + 1)), "CLR pair order")
-    runs = [run_coverage(plan, arm, count, timed) for arm in arms]
+    counts = {}
+    sealed = len(order)
+    if checkpoint is not None:
+        counts = checkpoints.counts(plan, checkpoint)
+        for key, value in counts.items():
+            equal(data[key], value, key)
+        sealed = counts["sealed_clr_arms"]
+    runs = [run_coverage(plan, arm, count, timed) for arm in arms[:sealed]]
+    if checkpoint is not None:
+        for i, arm in enumerate(arms):
+            state = checkpoints.state(checkpoint, i)
+            equal(arm["clr_arm_state"], state, "CLR checkpoint state")
+            if i < sealed:
+                runs[i]["clr_arm_state"] = state
+            else:
+                pair, role = order[i]
+                empty = dict(pair=pair, arm=role, clr_arm_state=state, eligible=False)
+                equal(arm, dict(empty, run=plan["clr_pair_runs"][i]), "unsealed CLR run")
+                runs.append(empty)
     keys = set(pairs.METRICS)
     if timed:
         keys.update(name + "_ns" for name in pairs.WORKER_METRICS)
@@ -91,18 +110,18 @@ def coverage(plan, data, order):
     matched = number - len(unmatched)
     equal(data["matched_pairs"], matched, "matched CLR pairs")
     equal(data["matched_clr_comparisons"], matched * count, "matched CLR comparisons")
-    equal(data["complete"], matched == number, "CLR pair completion")
+    equal(data["complete"], checkpoint is None and matched == number, "CLR pair completion")
 
     def totals(key):
         counts = Counter()
-        for run in runs:
+        for run in runs[:sealed]:
             counts.update(run[key])
         return dict(counts)
 
-    return dict(observed_role="clr_process", registered_pairs=number, matched_pairs=matched,
+    return dict(counts, observed_role="clr_process", registered_pairs=number, matched_pairs=matched,
                 registered_clr_comparisons=number * count, matched_clr_comparisons=matched * count,
                 registered_requests=len(runs) * (count + 2), scheduled_clr_requests=len(runs) * count,
                 clr_control_requests=len(runs) * 2, request_states=totals("request_states"),
                 clr_slot_outcomes=totals("clr_slot_outcomes"), clr_worker_states=totals("clr_worker_states") if timed else None,
-                clr_outside_scan_gaps=sum(len(r["outside_clr_gaps"]) for r in runs if r["arm"] == "observe"),
+                clr_outside_scan_gaps=sum(len(r["outside_clr_gaps"]) for r in runs[:sealed] if r["arm"] == "observe"),
                 unmatched_pair_numbers=unmatched, clr_run_coverage=runs, clr_pair_summaries=summaries)
