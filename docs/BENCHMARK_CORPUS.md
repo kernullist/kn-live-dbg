@@ -1302,8 +1302,8 @@ Use `run`, `snapshot` and `evaluate` as before. The v4 plan fixes A to
 Only `create` takes `--states`. Select one of `--cycles`, `--states`,
 `--early`, `--sampled-early`, `--hold-early`, `--observer-cost`,
 `--page-depth`, `--capture-requests`, `--short-arrival`, `--during-write`,
-`--during-write-depth`, `--during-write-window` and `--midpoint` per
-comparison. Keep the pinned readers with the plan.
+`--during-write-depth`, `--during-write-window`, `--during-write-runtime`
+and `--midpoint` per comparison. Keep the pinned readers with the plan.
 
 Both sides wait 5 ms after each observation. Only B adds a state
 query and, on current main, a dispatch counter read. In each observed
@@ -2061,6 +2061,69 @@ past the limit, inspect `page_cost.page_cost_totals`,
 `page_cost` and a build with no observed runs has a null summary.
 See the [interval definitions](ARCHITECTURE.md#file-preparation-and-page-overruns)
 and [paired results](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
+
+### Compare writer CPU time during capture
+
+Start with the [paired procedure](#compare-two-idle-load-builds) on
+current main. Use its six limits and one trusted executable. Give
+each registration a fresh private directory. Select only
+`--during-write-runtime` for this v16 comparison.
+
+```powershell
+$dir = Join-Path $private 'during-write-runtime'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --during-write-runtime --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+Run, freeze and evaluate each series as usual. Check the verdict,
+unobserved slots and request coverage on both sides. The baseline
+uses `pressure-short-writing`. The candidate adds
+[writer readings](ARCHITECTURE.md#writer-cpu-time-during-capture)
+to the same mixed workload. The two arms use the same page
+threshold and submission rule. Compare elapsed time in both arms.
+
+```powershell
+$report.writer_runtime_enabled
+foreach ($run in $report.idle_load_results) {
+    if ($run.outcome -ne 'observed') { continue }
+    $t = $run.pressure_totals
+    $flush = $null
+    if ($report.writer_runtime_enabled.($run.side)) {
+        $flush = $run.writer_runtime_observations.flush
+    }
+    [pscustomobject]@{
+        Slot = $run.slot
+        Side = $run.side
+        FlushUs = $t.flush_us
+        ImageUs = $t.image_reads_us
+        BundleUs = $t.evidence_bundle_us
+        ManifestUs = $t.manifest_us
+        PageP99Us = $t.read_to_close_p99_us
+        WriterWaitUs = $t.run_wait_us
+        Shutdown = $t.shutdown_pops
+        FlushReadUs = if ($flush) { $flush.reading_us }
+        TimedFlushes = if ($flush) { $flush.timed_operations }
+        FlushCpuTicks = if ($flush) { $flush.cpu_100ns }
+    }
+}
+```
+
+The three final columns apply only to the instrumented side.
+A blank CPU total means no usable pair of CPU readings. Check
+`cycle_operations` separately. The `longest` entry uses the
+one-based ordinal within its phase, breaking ties in writer order.
+The [repeat reader](#replay-repeated-pressure-comparisons) retains
+the per-slot measurements and the order of the two arms.
+
+For [page backlog](#explain-a-page-backlog), inspect
+`writer_files.queue_writer_runtime.p99` in observed candidate slots.
+The `after_deadline` field is null if the page met the limit.
+It can cover zero queue time when the page closed late after dispatch.
+Pass `--page 384` to inspect `selected` for the 384th writer page as
+well. Keep all plans, traces and reports private. The [two series](VALIDATION.md#writer-cpu-time-during-capture-on-2026-12-20)
+show how to interpret the coverage.
 
 ### Compare idle windows during writing
 

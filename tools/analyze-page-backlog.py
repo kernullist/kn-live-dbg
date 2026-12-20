@@ -482,6 +482,31 @@ def ranked_job_gaps(trial, window, expected):
     return dict(count=count, longest=longest)
 
 
+def queue_runtime(spans, window):
+    """Never prorate thread counters across a page admission, deadline or dispatch."""
+    start, end = window
+    result = {}
+    for phase in ANALYSIS["WRITER_PHASES"]:
+        overlap, whole = 0, []
+        for a, b, kind, row in spans:
+            if kind != phase or b <= start or a >= end or a == b:
+                continue
+            overlap += min(b, end) - max(a, start)
+            if start <= a and b <= end:
+                whole.append(row)
+        timed = [r for r in whole if r["cpu_100ns"] is not None]
+        cycles = [r["cycles"] for r in whole if r["cycles"] is not None]
+        result[phase] = dict(overlap_us=overlap, whole_operations=len(whole),
+                             boundary_us=overlap - sum(r["elapsed_us"] for r in whole),
+                             reading_us=sum(r["reading_us"] for r in whole),
+                             timed_operations=len(timed), timed_elapsed_us=sum(r["elapsed_us"] for r in timed),
+                             cpu_100ns=sum(r["cpu_100ns"] for r in timed) if timed else None,
+                             cycle_operations=len(cycles), cycles=sum(cycles) if cycles else None)
+    outside = end - start - sum(p["overlap_us"] for p in result.values())
+    check(outside >= 0, "writer coverage exceeds queue time")
+    return dict(queue_us=end - start, other_us=outside, phases=result)
+
+
 def writer_files(trial, pages, costs, expected, selected, limit):
     rank = (99 * len(costs) - 1) // 100
     at = sorted(costs, key=lambda r: (r["read_to_close_us"], r["writer_page"]))[rank]
@@ -523,9 +548,24 @@ def writer_files(trial, pages, costs, expected, selected, limit):
     measured = sum("verification_parts_us" in s for s in services)
     check(measured in (0, len(services)), "partial verification coverage")
     services.sort(key=lambda s: s["segment_sequence"])
+    extra = {}
+    if "writer_runtime_profile" in trial:
+        spans = list(ANALYSIS["writer_runtime_rows"](ANALYSIS["SCHED"]["Oracle"](), trial))
+        full = queue_runtime(spans, queue)
+        tail = queue_runtime(spans, late) if overrun is not None else None
+        for phase, part in full["phases"].items():
+            check(part["overlap_us"] == at["page_queue_parts_us"][phase], "writer queue coverage disagrees")
+            if tail is not None:
+                check(tail["phases"][phase]["overlap_us"] == overrun["waiting_us"][phase],
+                      "late writer coverage disagrees")
+        runtime = dict(p99=full, after_deadline=tail)
+        if selected is not None:
+            chosen = pages[selected - 1]
+            runtime["selected"] = queue_runtime(spans, (u(chosen["queued_us"]), u(chosen["dispatched_us"])))
+        extra["queue_writer_runtime"] = runtime
     return dict(p99_writer_page=at["writer_page"], p99_read_to_close_us=expected, p99_overrun=overrun,
                 journal_service=services, measured_journals=count, measured_verifications=measured,
-                flush_exposure=flush_exposure(pages, costs, selected))
+                flush_exposure=flush_exposure(pages, costs, selected), **extra)
 
 
 def ranked_deadlines(observed):
@@ -3084,12 +3124,14 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                 continue
             slot = result["slot"]
             item = dict(slot=slot, pair=result["pair"], side=side, outcome=result["outcome"])
-            for key in ("consumer_cycle_observations", "page_volume_space", "request_fairness"):
+            for key in ("consumer_cycle_observations", "page_volume_space", "request_fairness", "writer_runtime_observations"):
                 if key in result:
                     item[key] = result[key]
             slots.append(item)
             if result["outcome"] != "observed":
                 continue
+            if "writer_runtime_enabled" in report:
+                item["writer_elapsed_us"] = {k: result["pressure_totals"][k] for k in PAIRED["WRITER_METRICS"]}
             if "idle_window_ms" in report:
                 item["window_activity"] = {k: result["pressure_totals"][k] for k in PAIRED["WINDOW_METRICS"]}
             raw = C["read_bytes"](C["raw_path"](root, slot), C["MAX_BYTES"])
@@ -3255,7 +3297,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         arms[side] = summary
     slots.sort(key=lambda s: s["slot"])
     timing = {key: report[key] for key in ("capture_queue_limit", "capture_request_count", "short_after_pages",
-                                           "short_after_publications", "idle_window_ms", "diagnostic_fill_depth",
+                                           "short_after_publications", "idle_window_ms", "writer_runtime_enabled",
+                                           "diagnostic_fill_depth",
                                            "fill_not_before_ms", "diagnostic_not_before_ms",
                                           "consumer_sampling_ms", "consumer_state_sampling_ms",
                                           "observer_timing_required", "observer_timing_required_by_side")

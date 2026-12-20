@@ -172,7 +172,8 @@ def stream(trial):
 PREP = runpy.run_path(str(Path(__file__).with_name("test-image-reference-preparation.py")))
 LOAD_MODES = ("blocking", "overlap")
 SHORT_AFTER = {"pressure-short-ready": 0, "pressure-short-late": 384, "pressure-short-writing": "writing",
-               "pressure-short-writing-192": "writing", "pressure-short-writing-100ms": "writing"}
+               "pressure-short-writing-192": "writing", "pressure-short-writing-100ms": "writing",
+               "pressure-short-writing-runtime": "writing"}
 IDLE_MODES = ("timer", "signal", "handoff", "pressure", "pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state",
               "pressure-early-state", "pressure-held-state", "pressure-pages-192", "pressure-requests-4", *SHORT_AFTER)
 TRACE_KEYS = ("queued_us", "started_us", "finished_us", "ready_us", "taken_us")
@@ -2328,12 +2329,100 @@ def page_volume_space(record):
     return result
 
 
+WRITER_PHASES = {"flush": 1024, "image_reads": 4, "evidence_bundle": 4, "manifest": 4}
+
+
+def writer_phases(trial):
+    """Use the existing file clocks in both arms, including the probe cost when enabled."""
+    spans = []
+    for job in trial["jobs"]:
+        if job["schema"] == "kn.page_io.v1":
+            spans.append((u(job["flush_start_us"]), u(job["flush_end_us"]), "flush"))
+        else:
+            spans.append((u(job["dispatched_us"]), u(job["writer_return_us"]), job["family"]))
+    spans.extend((u(s["manifest_start_us"]), u(s["manifest_end_us"]), "manifest") for s in trial["sweeps"])
+    spans.sort()
+    counts = dict.fromkeys(WRITER_PHASES, 0)
+    previous = 0
+    for start, end, phase in spans:
+        if phase not in counts or not previous <= start <= end:
+            raise ValueError("unexpected or overlapping writer phase")
+        counts[phase] += 1
+        previous = end
+    if counts != WRITER_PHASES:
+        raise ValueError("incomplete writer phases")
+    return spans
+
+
+def writer_runtime_rows(oracle, trial):
+    """Bind each pair of same-thread reads to one operation on the collector clock."""
+    check = oracle.check
+    profile = trial["writer_runtime_profile"]
+    check(set(profile) == {"schema", "spans"} and profile["schema"] == "kn.writer_runtime.v1" and
+          isinstance(profile["spans"], list), "invalid writer runtime profile")
+    previous = dict.fromkeys(("kernel_100ns", "user_100ns", "cycles"), 0)
+
+    def endpoint(r):
+        check(set(r) == {*previous, "start_us", "end_us", "times_win32", "cycles_win32"},
+              "unexpected writer reading")
+        start, end = u(r["start_us"]), u(r["end_us"])
+        times, cycles = u(r["times_win32"]), u(r["cycles_win32"])
+        check(start <= end and max(times, cycles) < 1 << 32, "invalid writer reading")
+        values = {}
+        for field, last in previous.items():
+            failed = cycles if field == "cycles" else times
+            check((r[field] is None) == bool(failed), "writer counter and Win32 status disagree")
+            values[field] = None if failed else u(r[field])
+            if not failed:
+                check(values[field] >= last, "writer counter moved backwards")
+                previous[field] = values[field]
+        return start, end, values
+
+    counts = dict.fromkeys(WRITER_PHASES, 0)
+    for row, (start, end, phase) in zip(profile["spans"], writer_phases(trial), strict=True):
+        check(set(row) == {"phase", "before", "after"} and row["phase"] == phase, "wrong writer operation")
+        a, b, before = endpoint(row["before"])
+        c, d, after = endpoint(row["after"])
+        check(start <= a <= b <= c <= d <= end, "writer readings outside the recorded operation")
+
+        def delta(key):
+            return None if before[key] is None or after[key] is None else after[key] - before[key]
+        kernel, user = delta("kernel_100ns"), delta("user_100ns")
+        counts[phase] += 1
+        measured = dict(ordinal=counts[phase], elapsed_us=end - start, between_reads_us=c - b,
+                        reading_us=b - a + d - c, cpu_100ns=None if kernel is None else kernel + user,
+                        cycles=delta("cycles"))
+        yield start, end, phase, measured
+
+
+def writer_runtime(oracle, trial):
+    groups = {phase: [] for phase in WRITER_PHASES}
+    for _, _, phase, measured in writer_runtime_rows(oracle, trial):
+        groups[phase].append(measured)
+
+    def summarize(rows):
+        timed = [r for r in rows if r["cpu_100ns"] is not None]
+        cycles = [r["cycles"] for r in rows if r["cycles"] is not None]
+        # Accounting ticks are coarse. Do not clamp, infer time asleep or convert cycles to time.
+        return dict(operations=len(rows), elapsed_us=sum(r["elapsed_us"] for r in rows),
+                    reading_us=sum(r["reading_us"] for r in rows),
+                    timed_operations=len(timed), timed_elapsed_us=sum(r["elapsed_us"] for r in timed),
+                    cpu_100ns=sum(r["cpu_100ns"] for r in timed) if timed else None,
+                    cpu_above_elapsed=sum(r["cpu_100ns"] > 10 * r["elapsed_us"] for r in timed),
+                    zero_cpu_with_cycles=sum(r["cpu_100ns"] == 0 and bool(r["cycles"]) for r in timed),
+                    cycle_operations=len(cycles), cycles=sum(cycles) if cycles else None,
+                    longest=max(rows, key=lambda r: r["elapsed_us"]))
+
+    return {phase: summarize(rows) for phase, rows in groups.items()}
+
+
 def analyze(data, *, require_dispatch=False):
     oracle = SCHED["Oracle"]()
     held = data["mode"] == "pressure-held-state"
     sampled_early = held or data["mode"] == "pressure-early-state"
     require_dispatch = sampled_early or require_dispatch
     shallow = data["mode"] in ("pressure-pages-192", "pressure-short-writing-192")
+    runtime = data["mode"] == "pressure-short-writing-runtime"
     short_window = data["mode"] == "pressure-short-writing-100ms"
     page_limit = 192 if shallow else 384
     short_after = SHORT_AFTER.get(data["mode"])
@@ -2384,6 +2473,8 @@ def analyze(data, *, require_dispatch=False):
                          "diagnostic_idle_budget" not in run, "cycle observer requires the steady pressure trial")
         elif "consumer_cycle_profile" in run:
             raise ValueError("cycle readings outside the sampled mixed workload")
+        if ("writer_runtime_profile" in run) != (runtime and run["name"] == "mixed"):
+            raise ValueError("writer readings required only in the instrumented mixed workload")
         if short_window and run["name"] == "mixed":
             oracle.check(run.get("idle_window_ms") == "100", "short window requires its fixed 100 ms marker")
         elif "idle_window_ms" in run:
@@ -2509,6 +2600,8 @@ def analyze(data, *, require_dispatch=False):
             oracle, trial, extra["last_record_dispatch"], require_dispatch=require_dispatch)
     if early:
         extra["diagnostic_fill_depth"] = fill_depth(trial)
+    if runtime:
+        extra["writer_runtime_observations"] = writer_runtime(oracle, trial)
     if short_window:
         extra["idle_window_ms"] = u(trial["idle_window_ms"])
     if shallow:

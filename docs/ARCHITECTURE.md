@@ -8587,6 +8587,48 @@ page in each run may need to create a directory. Report it separately
 from the remaining 1,023 even if both take the same time. Retain zero
 durations in both groups.
 
+#### Writer CPU time during capture
+
+The [writer comparison](BENCHMARK_CORPUS.md#compare-writer-cpu-time-during-capture)
+on current main uses the normal 384-page threshold and 200 ms idle
+window. Both arms add the 64-page request at the first ordinary poll
+that sees at least 128 completed pages of the 960-page request.
+The only experimental change is whether the owned writer measures
+its own thread.
+
+The mixed candidate allocates space before launch for 1,024 page
+flushes, four image jobs, four evidence bundles and four sweep
+manifests. Only its writer binds the recorder. Each operation has
+two readings, each bounded by collector clock samples. The writer
+uses `GetThreadTimes` for cumulative kernel and user time and
+`QueryThreadCycleTime` for cycles. The caller reads the recorder
+after joining the writer. No new worker, log file, driver or live
+option is needed.
+
+Replay matches the readings in writer order to the existing flush,
+artifact service and manifest intervals. Both calls must fit in
+the same operation. Success requires canonical nondecreasing
+counters. A failed query has a Win32 status and null counters.
+It removes that operation from the affected counter total only.
+An invalid or misplaced profile invalidates the slot.
+
+For each phase, compare `elapsed_us` against `timed_elapsed_us`
+before interpreting `cpu_100ns`. The latter two cover only operations
+with two successful thread time queries. One accounting increment
+can exceed a short call's elapsed time. A zero increment can coincide
+with positive cycles. Keep both observations. Neither subtracting
+CPU from elapsed time nor converting cycles to seconds identifies
+a disk wait. The bracket around each reading includes any scheduling
+gap within it. The [paired measurements](VALIDATION.md#writer-cpu-time-during-capture-on-2026-12-20)
+include observer costs outside those brackets too.
+
+For the P99 page, the backlog reader counts overlap with each phase
+from queue admission to dispatch. It repeats the calculation for
+the part after the page deadline if the page closed late. Only whole
+positive-duration operations contribute counter deltas. The reader
+reports partial overlaps as `boundary_us` and time outside the four
+phases as `other_us`. These clocks describe one writer on one run.
+
 #### Idle window length during writing
 
 The [window comparison](BENCHMARK_CORPUS.md#compare-idle-windows-during-writing)
@@ -8688,7 +8730,7 @@ observed means enter comparisons of mean cost.
 
 #### Closing the last page of a request
 
-For each observed long and short range in a v12 to v15 plan, the
+For each observed long and short range in a v12 to v16 plan, the
 [backlog reader](BENCHMARK_CORPUS.md#compare-final-pages-by-request)
 finds the last page in writer order. It checks the submission
 ordinal, capture ID and final byte offset against the verified

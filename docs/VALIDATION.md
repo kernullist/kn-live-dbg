@@ -14558,6 +14558,166 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Writer CPU time during capture on 2026-12-20
+
+**Paired file time rose in 16 comparisons and fell in 16.**
+The median difference was +130.346 ms when the instrumented
+run came second and −85.178 ms when it came first. The readings
+show where the writer accumulated CPU time, but these pairs
+do not establish a fixed cost of turning the probe on.
+
+We ran [two independent registrations](BENCHMARK_CORPUS.md#compare-writer-cpu-time-during-capture)
+on one shared Windows host. Each used the same x64 Release build
+for 16 ABBA-ordered pairs. Off and On refer to CPU and cycle readings
+on the owned writer. Both sides added a 64-page request at the first
+ordinary poll that saw at least 128 pages saved from a 960-page
+request. The queue threshold was 384 pages. Both sides used
+200 ms idle windows, a 250 ms analysis budget, a diagnostic slice
+of up to 25 ms and immediate service at 128 events. The driver
+stayed unloaded.
+
+All 64 mixed runs completed both requests. We verified 128 requests,
+65,536 page hashes after reopen and 132,480 diagnostic removals.
+No request was refused or unobserved. At least one limit was
+exceeded in 15 of 32 runs with readings off and 11 of 32 with
+readings on. Both series exceeded the registered limits.
+
+### Cost of reading writer counters
+
+The first four numeric columns are medians of 16 run values.
+File phases sum the four measured types of work within each run.
+Reading calls sum the elapsed brackets around counter queries
+inside those phases. The Off arm has no counter observations.
+The last two columns are totals. Each page P99 ranks the 1,024
+latencies from read start to file close within one mixed run.
+
+| Series / readings | File phases (ms) | Reading calls (ms) | Page P99 (ms) | Writer wait (ms) | Shutdown removals | Runs over a limit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 / Off | 1,564.108 | — | 1,016.348 | 13.364 | 1935 | 7 |
+| 1 / On | 1,585.553 | 3.203 | 1,170.381 | 96.603 | 1581 | 7 |
+| 2 / Off | 1,456.252 | — | 976.863 | 11.719 | 2538 | 8 |
+| 2 / On | 1,391.720 | 3.236 | 941.017 | 54.293 | 1501 | 4 |
+
+A run can exceed several limits. The first six numeric columns
+count runs above the registered limits. The last counts individual
+pages over two seconds.
+
+| Series / readings | Poll | Image | Single wait | Shutdown | Total wait | Page | Late pages |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 / Off | 0 | 0 | 1 | 2 | 2 | 3 | 524 |
+| 1 / On | 2 | 1 | 2 | 3 | 3 | 3 | 586 |
+| 2 / Off | 0 | 0 | 1 | 7 | 1 | 0 | 0 |
+| 2 / On | 0 | 0 | 0 | 1 | 2 | 1 | 4 |
+
+The limits were one second between ordinary polls, two seconds
+from a page milestone to the next image read, 250 ms per writer
+wait, 256 shutdown removals, 250 ms of cumulative writer wait and
+two seconds from read start to page close. Writer wait here means
+time waiting for diagnostic queue space.
+
+### Paired elapsed time with and without readings
+
+Each difference is On minus Off within the same pair. Counts cover
+both series. The last three columns show median differences across
+all 32 pairs and across the 16 pairs in each order. The sum of
+phase medians can differ from the median of a sum.
+
+| Measure | Lower | Equal | Higher | All (ms) | Off first (ms) | On first (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Page flush | 16 | 0 | 16 | -0.120 | 85.425 | -39.406 |
+| Image | 18 | 0 | 14 | -27.146 | -36.910 | -19.504 |
+| Evidence bundle | 23 | 0 | 9 | -3.913 | -3.679 | -4.607 |
+| Manifest | 20 | 0 | 12 | -14.377 | 7.253 | -23.175 |
+| All four phases | 16 | 0 | 16 | 22.357 | 130.346 | -85.178 |
+| Page P99 | 15 | 0 | 17 | 22.506 | 59.959 | -79.410 |
+| Writer wait | 10 | 3 | 19 | 37.688 | 41.635 | 37.688 |
+| Longest poll gap | 13 | 0 | 19 | 38.916 | 18.128 | 38.916 |
+| Longest image delay | 13 | 0 | 19 | 114.034 | 155.809 | 114.034 |
+
+The short request closed earlier in 15 pairs and later in 16.
+The remaining pair showed no clear difference within the admission bounds.
+The long request closed earlier in 15 pairs and later in 17.
+The writer spent more time waiting for diagnostic space in 19
+pairs even though fewer events remained for shutdown in 21 pairs.
+
+### CPU coverage within file operations
+
+Only the On slots contribute to this table. CPU and cycle pairs
+require both endpoints. Elapsed includes the reading calls.
+CPU sums the kernel and user time increments returned by
+`GetThreadTimes`. Positive cycles with no CPU increment and
+increments above elapsed time are counts of operations.
+
+| Phase | Operations | CPU pairs | Cycle pairs | Elapsed (ms) | Readings (ms) | CPU (ms) | Zero CPU with cycles | CPU above elapsed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Page flush | 32768 | 32768 | 32768 | 27,698.221 | 103.102 | 14,343.7500 | 31853 | 913 |
+| Image | 128 | 128 | 128 | 13,480.656 | 0.523 | 3,421.8750 | 4 | 0 |
+| Evidence bundle | 128 | 128 | 128 | 1,233.130 | 0.563 | 531.2500 | 94 | 32 |
+| Manifest | 128 | 128 | 128 | 6,894.913 | 0.375 | 3,640.6250 | 3 | 7 |
+
+All 33,152 operations had two readings of each counter. The
+reading brackets covered 104.563 ms out of 49,306.920 ms across
+the four phases. Their total ranged from 3.020 to 3.693 ms per
+run. They exclude work such as setting up the recorder.
+
+The longest flush was page 494 in slot 22 of the first series.
+It lasted 115.776 ms. The writer gained 2,235,732 cycles while
+both CPU time counters stayed unchanged. The longest image job
+was the first image in slot 26 of the repeat. Over 1,171.064 ms,
+the writer accrued 15.625 ms each of user and kernel time.
+
+### Writer work while the P99 page was queued
+
+We selected one P99 page in each instrumented run, using writer
+order for ties. The [queue calculation](ARCHITECTURE.md#writer-cpu-time-during-capture)
+intersects earlier operations with that page's wait from admission
+to dispatch. Overlap includes partial work. Timed elapsed and CPU
+require a whole operation with both CPU readings. The columns are
+totals across the selected queues.
+
+| Phase | Overlap (ms) | At a boundary (ms) | Whole operations | CPU pairs | Timed elapsed (ms) | CPU (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Page flush | 11,161.989 | 147.023 | 12044 | 12044 | 11,014.966 | 4,875.0000 |
+| Image | 7,435.438 | 0.000 | 63 | 63 | 7,435.438 | 1,734.3750 |
+| Evidence bundle | 732.449 | 0.000 | 63 | 63 | 732.449 | 234.3750 |
+| Manifest | 3,475.273 | 0.000 | 63 | 63 | 3,475.273 | 1,812.5000 |
+
+The 32 selected queues totaled 37,755.474 ms. Work outside these
+four phases accounted for 14,950.325 ms. Another 147.023 ms
+overlapped flushes that crossed a queue boundary. Neither interval
+contributes a CPU delta to this table. Three selected pages closed
+after two seconds. Their time still in the queue after the deadline
+totaled 750.479 ms.
+
+In the first series, slot 19 had the highest On-arm P99.
+Writer page 374 took 2,353.482 ms from read start to close,
+including 2,352.097 ms in the queue. Of that wait, 1,210.456 ms
+preceded the first dispatch. The initial metadata request spent
+757.260 ms queued before its worker started and the content
+request spent 185.726 ms queued. Both preceded the writer launch.
+The launch call itself overlapped 0.077 ms of this page's wait.
+These intervals locate a delay but do not explain what delayed
+the preparation workers.
+
+### Scope of the writer measurement
+
+We recomputed the four phase totals, counter coverage, admission
+bounds, six limits and signed changes from the frozen recordings.
+We checked the P99 queue, its part after the deadline and the queue
+for writer page 384 separately. The reader rejected swapped arms,
+a reading from an adjacent operation and a zero counter paired with
+a failure status. A valid failure status with null counters preserved
+elapsed work and the independent counter. Missing slots contributed
+no pair in either order.
+
+This comparison cannot identify the cause of the remaining elapsed
+time. CPU accounting is coarse, and the counter reads themselves
+consume time. Cycles establish activity without a conversion to
+milliseconds. Available space on the page destination ranged from
+769,605,632 to 1,712,873,472 bytes at the measurement boundaries. Both series used the same host and volume. Long sessions, independent workloads and deployment limits
+still need separate evaluation. Live scheduling and durability
+settings are unchanged.
+
 ## Idle windows during writing on 2026-12-20
 
 **A 100 ms window reduced both cumulative writer wait and

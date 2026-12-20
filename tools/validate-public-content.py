@@ -118,7 +118,7 @@ BENCHMARK_RECORD_SCHEMAS = frozenset(ETL_COMPARISON_SCHEMAS) | frozenset(
 BENCHMARK_RECORD_START = re.compile(
     r'(?m)^[ \t]*\{\s*"schema"\s*:\s*"(?:' +
     "|".join(re.escape(schema) for schema in sorted(BENCHMARK_RECORD_SCHEMAS)) + r')"\s*(?:[,}]|$)')
-PAIRED_IDLE_PLAN_SCHEMAS = tuple(f"kn.paired_idle_plan.v{i}" for i in range(1, 16))
+PAIRED_IDLE_PLAN_SCHEMAS = tuple(f"kn.paired_idle_plan.v{i}" for i in range(1, 17))
 PAIRED_IDLE_PLAN_MEMBER = re.compile(
     r'[{,]\s*("schema")\s*:\s*"(?:' +
     "|".join(map(re.escape, PAIRED_IDLE_PLAN_SCHEMAS)) + r')"\s*(?:[,}]|$)')
@@ -1590,7 +1590,8 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"idle_diagnostic_drains"', '"admitted_to_last_decision"',
                     '"admitted_after_last_pop"', '"space_crossings"', '"selection_depth"',
                     '"last_pop_to_exit_us"', '"exit_to_last_decision_us"',
-                    '"consumer_cycle_profile"', '"consumer_cycles"', '"consumer_cycle_observations"',
+                    '"writer_runtime_profile"', '"writer_runtime_observations"', '"writer_runtime_enabled"',
+                    '"queue_writer_runtime"', '"writer_elapsed_us"', '"consumer_cycle_profile"', '"consumer_cycles"', '"consumer_cycle_observations"',
                     '"consumer_sampling_ms"', '"cycle_increases"', '"added_cycles"', '"state_copy_to_filter"',
                     '"consumer_state_profile"', '"state_readings"', '"scheduler_state"',
                     '"consumer_dispatch_profile"', '"dispatch_readings"', '"dispatch_totals"',
@@ -2120,7 +2121,8 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("idle_diagnostic_drains",), ("admitted_to_last_decision",),
     ("admitted_after_last_pop",), ("space_crossings",), ("selection_depth",),
     ("last_pop_to_exit_us",), ("exit_to_last_decision_us",),
-    ("consumer_cycle_profile",), ("consumer_cycles",), ("consumer_cycle_observations",),
+    ("writer_runtime_profile",), ("writer_runtime_observations",), ("writer_runtime_enabled",),
+    ("queue_writer_runtime",), ("writer_elapsed_us",), ("consumer_cycle_profile",), ("consumer_cycles",), ("consumer_cycle_observations",),
     ("consumer_sampling_ms",), ("cycle_increases",), ("added_cycles",), ("state_copy_to_filter",),
     ("consumer_state_profile",), ("state_readings",), ("scheduler_state",),
     ("consumer_dispatch_profile",), ("dispatch_readings",), ("dispatch_totals",),
@@ -2822,7 +2824,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                     "kn.consumer_dispatch.v1", "kn.page_volume_space.v1", "kn.capture_requests.v1",
                     "kn.capture_requests.v2", "kn.capture_requests.v3",
                     "kn.writer_intervals.v1",
-                    "kn.wait_handoff.v1", "kn.last_record_dispatch.v1", "kn.consumer_cycles.v1", "kn.diagnostic_admissions.v1",
+                    "kn.wait_handoff.v1", "kn.last_record_dispatch.v1", "kn.consumer_cycles.v1", "kn.writer_runtime.v1", "kn.diagnostic_admissions.v1",
                     "kn.idle_load_test.v11", "kn.idle_load_analysis.v11", "kn.idle_load_plan.v8", "kn.idle_load_evaluation.v8",
                     "kn.idle_load_test.v10", "kn.idle_load_analysis.v10", "kn.idle_load_plan.v7", "kn.idle_load_evaluation.v7",
                     "kn.idle_load_plan.v6", "kn.idle_load_evaluation.v6", "kn.analysis_idle.v3", "kn.analysis_idle_test.v3",

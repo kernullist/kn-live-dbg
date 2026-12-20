@@ -135,10 +135,12 @@ def read_series(root, plan, attempts, seen):
         slot = {k: row[k] for k in ("slot", "side", "outcome")}
         if row["outcome"] == "observed":
             slot.update({key: row["pressure_totals"][key] for key in METRICS})
+            if "writer_runtime_enabled" in evaluated:
+                slot["writer_elapsed_us"] = {k: row["pressure_totals"][k] for k in P["WRITER_METRICS"]}
             if "idle_window_ms" in evaluated:
                 slot["window_activity"] = {k: row["pressure_totals"][k] for k in P["WINDOW_METRICS"]}
             slot.update(read_trial(root, row, attempt["receipt_sha256"], seen, plan["idle_load_limits"]["read_to_close_us"]))
-            for key in ("page_volume_space", "request_fairness"):
+            for key in ("page_volume_space", "request_fairness", "writer_runtime_observations"):
                 if key in row:
                     slot[key] = row[key]
             slot["exceeded"] = row["exceeded"]
@@ -162,6 +164,8 @@ def read_series(root, plan, attempts, seen):
         result["short_after_publications"] = evaluated["short_after_publications"]
         if "capture_queue_limit" in evaluated:
             result["capture_queue_limit"] = evaluated["capture_queue_limit"]
+        if "writer_runtime_enabled" in evaluated:
+            result["writer_runtime_enabled"] = evaluated["writer_runtime_enabled"]
         if "idle_window_ms" in evaluated:
             result["idle_window_ms"] = evaluated["idle_window_ms"]
     return result

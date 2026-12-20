@@ -1,5 +1,6 @@
 #include "KernelMonitor.h"
 #include "KmonImageTestSupport.h"
+#include "KmonWriterRuntime.h"
 #include "ImageSliceRecipe.h"
 #include "ContentHash.h"
 #include "McpJson.h"
@@ -1414,9 +1415,11 @@ void KernelMonitor::PersistImageSweepManifest(const ImageSweepManifest& manifest
     }
     io.Shutdown = io.AtClose || WriterStopping.load() || StopRequested.load();
     io.Started = ObservationPublicationNowUs();
+    auto* trace = KmonWriterRuntime::Begin(KmonWriterRuntime::Phase::Manifest);
     PublicationTimings.BeginSweep(*io.Started);
     const auto finish = [&]
     {
+        KmonWriterRuntime::End(trace);
         io.Finished = ObservationPublicationNowUs();
         io.Written = written;
         io.ClaimWritten = claimWritten;
@@ -2058,7 +2061,13 @@ KmonPublicationResult KernelMonitor::PersistCapturedPage(CapturedPage& page) noe
                     DWORD count = 0;
                     return WriteFile(file, page.Bytes.data(), static_cast<DWORD>(page.Bytes.size()), &count, nullptr) &&
                         count == page.Bytes.size();
-                }, [&] { return FlushFileBuffers(file) != FALSE; }, [&] { return CloseHandle(file) != FALSE; });
+                }, [&]
+                {
+                    auto* trace = KmonWriterRuntime::Begin(KmonWriterRuntime::Phase::Flush);
+                    const bool flushed = FlushFileBuffers(file) != FALSE;
+                    KmonWriterRuntime::End(trace);
+                    return flushed;
+                }, [&] { return CloseHandle(file) != FALSE; });
                 if (written) { result.FilePublished = result.Complete = true; result.FileMs = GetTickCount64(); }
                 if (!written)
                 {
@@ -2235,7 +2244,10 @@ void KernelMonitor::RunCaptureWriter(bool interleave)
             PublicationTimings.Begin(family, item.Publication, started, shutdown, picker.DebtLoans());
             if (page) { page->Io.Dispatched = ObservationPublicationNowUs(); }
             if (artifact) { artifact->Dispatched = ObservationPublicationNowUs(); }
+            auto* trace = artifact ? KmonWriterRuntime::Begin(family == KmonPublicationFamily::Image
+                ? KmonWriterRuntime::Phase::Image : KmonWriterRuntime::Phase::Bundle) : nullptr;
             const auto result = publish();
+            KmonWriterRuntime::End(trace);
             if (page) { page->Io.Returned = ObservationPublicationNowUs(); }
             if (artifact)
             {

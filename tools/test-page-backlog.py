@@ -626,6 +626,24 @@ class ConsumerDispatch(unittest.TestCase):
 
 
 class WriterFiles(unittest.TestCase):
+    def test_runtime_counts_whole_operations_and_keeps_boundary_time_separate(self):
+        def flush(a, b, cpu, cycles):
+            return a, b, "flush", dict(elapsed_us=b - a, reading_us=1, cpu_100ns=cpu, cycles=cycles)
+
+        spans = [flush(0, 5, 100, 7), flush(5, 11, 0, 40), flush(12, 20, None, 11),
+                 flush(21, 24, 500, None), flush(24, 32, 10, 10)]
+        q = M["queue_runtime"](spans, (4, 26))
+        self.assertEqual((q["queue_us"], q["other_us"]), (22, 2))
+        self.assertEqual(q["phases"]["flush"], dict(
+            overlap_us=20, whole_operations=3, boundary_us=3, reading_us=3, timed_operations=2,
+            timed_elapsed_us=9, cpu_100ns=500, cycle_operations=2, cycles=51))
+        for interval in ((1, 4), (0, 0), (5, 5), (11, 13), (32, 42)):
+            part = M["queue_runtime"](spans, interval)["phases"]["flush"]
+            self.assertIsNone(part["cpu_100ns"])
+            self.assertIsNone(part["cycles"])
+            self.assertEqual(part["boundary_us"], part["overlap_us"])
+        self.assertEqual(M["queue_runtime"](spans, (5, 11))["phases"]["flush"]["cpu_100ns"], 0)
+
     def test_queue_exposure_counts_partial_flush_and_boundary_ties(self):
         windows = [(0, 10, 20, 30), (19, 40, 40, 40), (20, 50, 51, 56),
                    (25, 60, 61, 66), (30, 70, 80, 120)]
@@ -3218,7 +3236,8 @@ class Campaign(unittest.TestCase):
             observer_cost = plan["schema"] == "kn.paired_idle_plan.v9"
             writing_depth = plan["schema"] == "kn.paired_idle_plan.v14"
             writing_window = plan["schema"] == "kn.paired_idle_plan.v15"
-            both_writing = writing_depth or writing_window
+            runtime = plan["schema"] == "kn.paired_idle_plan.v16"
+            both_writing = writing_depth or writing_window or runtime
             page_depth = writing_depth or plan["schema"] == "kn.paired_idle_plan.v10"
             writing = both_writing or plan["schema"] == "kn.paired_idle_plan.v13"
             arrival = writing or plan["schema"] == "kn.paired_idle_plan.v12"
@@ -3227,6 +3246,9 @@ class Campaign(unittest.TestCase):
             self.assertEqual("capture_request_count" in result, multiple)
             self.assertEqual("short_after_pages" in result, arrival and not writing)
             self.assertEqual("short_after_publications" in result, writing)
+            self.assertEqual("writer_runtime_enabled" in result, runtime)
+            if runtime:
+                self.assertEqual(result["writer_runtime_enabled"], dict(baseline=False, candidate=True))
             self.assertEqual("idle_window_ms" in result, writing_window)
             if writing_window:
                 self.assertEqual(result["idle_window_ms"], dict(baseline=200, candidate=100))
@@ -3559,6 +3581,19 @@ class Campaign(unittest.TestCase):
                                 self.assertEqual(mean["numerator"] * len(whole), mean["denominator"] * sum(whole))
                             else:
                                 self.assertIsNone(jobs["mean_job_us"])
+                    self.assertEqual("queue_writer_runtime" in item["writer_files"], runtime and item["side"] == "candidate")
+                    if runtime and item["side"] == "candidate":
+                        files = item["writer_files"]
+                        queues = files["queue_writer_runtime"]
+                        self.assertEqual(queues["after_deadline"] is None, files["p99_overrun"] is None)
+                        for key, no in (("selected", 1024), ("p99", files["p99_writer_page"])):
+                            page = [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"][no - 1]
+                            self.assertEqual(queues[key]["queue_us"], int(page["dispatched_us"]) - int(page["queued_us"]))
+                    self.assertEqual("writer_elapsed_us" in item, runtime)
+                    self.assertEqual("writer_runtime_observations" in item, runtime and item["side"] == "candidate")
+                    if runtime:
+                        self.assertEqual(item["writer_elapsed_us"]["manifest_us"], sum(
+                            int(s["manifest_end_us"]) - int(s["manifest_start_us"]) for s in trial["sweeps"]))
                     if writing_window:
                         activity = item["window_activity"]
                         self.assertEqual(activity["ordinary_turns"], len(trial["idle_windows"]))
@@ -3986,6 +4021,8 @@ class Campaign(unittest.TestCase):
                 reject_copy(lambda t: t.pop(marker, None))
                 if writing_depth:
                     reject_copy(lambda t: t.pop("capture_queue_limit", None))
+                if runtime:
+                    reject_copy(lambda t: t.pop("writer_runtime_profile", None) or False)
                 if writing_window:
                     reject_copy(lambda t: t.pop("idle_window_ms", None))
                 reject_copy(remove_handoffs)

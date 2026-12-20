@@ -1,5 +1,6 @@
 #include "KernelMonitor.h"
 #include "KmonImageTestSupport.h"
+#include "KmonWriterRuntime.h"
 #include "KmonOwnedThreadState.h"
 #include "KmonOwnedDispatch.h"
 #include "ObservationReadRoutingJson.h"
@@ -4037,7 +4038,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool multiple = imageMode == L"pressure-requests-4";
     const bool late = imageMode == L"pressure-short-late";
     const bool shortWindow = imageMode == L"pressure-short-writing-100ms";
-    const bool writing = shortWindow || writingShallow || imageMode == L"pressure-short-writing";
+    const bool runtime = imageMode == L"pressure-short-writing-runtime";
+    const bool writing = runtime || shortWindow || writingShallow || imageMode == L"pressure-short-writing";
     const bool arrival = writing || late || imageMode == L"pressure-short-ready";
     const bool early = sampledEarly || shallow || multiple || arrival || imageMode == L"pressure-early";
     const bool midpoint = imageMode == L"pressure-midpoint";
@@ -4154,6 +4156,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             // disabled, including when a fixture assertion throws.
             KmonOwnedDispatch dispatch(mixed && pressure, states);
             LastRecordDispatch dispatchProbe(dispatch);
+            auto writerTrace = mixed && runtime ? std::make_unique<KmonWriterRuntime>() : nullptr;
             std::optional<ConsumerCycleProbe> cycleProbe;
             if (mixed && cycles) { cycleProbe.emplace().Start(states ? &dispatch : nullptr); }
             if (mixed && pressure)
@@ -4623,7 +4626,17 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 }
                 else
                 {
-                    caller.Measure(L"writer_start", [&] { run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run); });
+                    caller.Measure(L"writer_start", [&]
+                    {
+                        if (writerTrace)
+                        {
+                            run.CaptureWriter = std::thread([&]
+                            {
+                                writerTrace->Run([&] { run.CaptureWriterLoop(); });
+                            });
+                        }
+                        else { run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run); }
+                    });
                     if (rotation) { rotate(); }
                     else
                     {
@@ -4698,6 +4711,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     for (const auto& interval : waits) { append(windows, interval.Json(point(interval.Entry))); }
                     if (early) { studyJson += L",\"diagnostic_fill_depth\":" + number(run.DiagnosticFillDepth); }
                     if (shallow) { studyJson += L",\"capture_queue_limit\":" + number(pageLimit); }
+                    if (writerTrace)
+                    {
+                        require(writerTrace->Complete(), "complete-writer-runtime");
+                        studyJson += L",\"writer_runtime_profile\":" + writerTrace->Json();
+                    }
                     if (shortWindow) { studyJson += L",\"idle_window_ms\":" + number(idleWindowMs); }
                     if (midpoint) { studyJson += L",\"fill_not_before_ms\":\"100\""; }
                     if (held) { studyJson += L",\"diagnostic_not_before_ms\":\"100\""; }

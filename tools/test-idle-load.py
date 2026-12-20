@@ -12,7 +12,8 @@ SCRIPT = Path(__file__).with_name("analyze-analysis-load.py")
 M = runpy.run_path(str(SCRIPT))
 Oracle = M["SCHED"]["Oracle"]
 ARRIVALS = {"pressure-short-ready": 0, "pressure-short-late": 384, "pressure-short-writing": "writing",
-            "pressure-short-writing-192": "writing", "pressure-short-writing-100ms": "writing"}
+            "pressure-short-writing-192": "writing", "pressure-short-writing-100ms": "writing",
+            "pressure-short-writing-runtime": "writing"}
 EARLY_MODES = ("pressure-early", "pressure-early-state", "pressure-held-state", "pressure-pages-192",
                "pressure-requests-4", *ARRIVALS)
 PRESSURE_MODES = ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state", *EARLY_MODES)
@@ -1613,6 +1614,66 @@ def page_depth_controls(oracle):
         oracle.check(costs() == result, "restored wait and release boundaries")
 
 
+def writer_runtime_controls(oracle, data, report):
+    trial = data["runs"][1]
+    runtime = data["mode"] == "pressure-short-writing-runtime"
+    oracle.check(("writer_runtime_observations" in report) == runtime, "writer sampling is opt-in")
+    if not runtime:
+        trial["writer_runtime_profile"] = {}
+        reject(oracle, lambda: M["analyze"](data), "unrequested writer readings")
+        del trial["writer_runtime_profile"]
+        return
+    profile = trial.pop("writer_runtime_profile")
+    reject(oracle, lambda: M["analyze"](data), "missing writer readings")
+    trial["writer_runtime_profile"] = profile
+    data["runs"][0]["writer_runtime_profile"] = profile
+    reject(oracle, lambda: M["analyze"](data), "readings on the pages trial")
+    del data["runs"][0]["writer_runtime_profile"]
+    rows = profile["spans"]
+    verify = lambda: M["analyze"](data)
+    mutations(oracle, verify, [(data, "mode", "pressure-short-writing"), (profile, "schema", "kn.writer_runtime.v2"),
+                               (profile, "spans", rows[1:]), (profile, "spans", [*rows, rows[-1]]),
+                               (rows[0], "phase", "other"), (rows[0], "after", rows[-1]["after"]),
+                               (rows[1], "before", rows[0]["before"]),
+                               (rows[0]["after"], "start_us", "0"), (rows[0]["before"], "end_us", 1),
+                               (rows[0]["before"], "times_win32", str(1 << 32)),
+                               (rows[0]["before"], "cycles", str(1 << 64))])
+    stats = report["writer_runtime_observations"]
+    for phase, count in (("flush", 1024), ("manifest", 4), ("image_reads", 4), ("evidence_bundle", 4)):
+        summary = stats[phase]
+        selected = [r for r in rows if r["phase"] == phase]
+        oracle.check(summary["operations"] == count == len(selected), "one pair per file operation")
+        reads = [r[key] for r in selected for key in ("before", "after")]
+        oracle.check(sum(int(r["end_us"]) - int(r["start_us"]) for r in reads) == summary["reading_us"],
+                     "elapsed time inside the counter reads")
+        for counter, fields, coverage in (("cpu_100ns", ("kernel_100ns", "user_100ns"), "timed_operations"),
+                                          ("cycles", ("cycles",), "cycle_operations")):
+            valid = [r for r in selected if all(r[p][k] is not None for p in ("before", "after") for k in fields)]
+            delta = sum(int(r["after"][k]) - int(r["before"][k]) for r in valid for k in fields)
+            oracle.check(summary[coverage] == len(valid) and summary[counter] == (delta if valid else None),
+                         "counter totals exclude missing endpoints")
+
+    # Even if every real query succeeded, replay partial and total counter loss.
+    def change(phase, before, after):
+        spans = [dict(r, before=dict(r["before"], **before), after=dict(r["after"], **after))
+                 if r["phase"] == phase else r for r in rows]
+        return M["writer_runtime"](oracle, dict(trial, writer_runtime_profile=dict(profile, spans=spans)))[phase]
+
+    no_times = dict(times_win32="5", kernel_100ns=None, user_100ns=None)
+    no_cycles = dict(cycles_win32="5", cycles=None)
+    partial = change("flush", no_times, {})
+    oracle.check(partial["timed_operations"] == partial["timed_elapsed_us"] == 0 and
+                 partial["cpu_100ns"] is None and partial["cycles"] == stats["flush"]["cycles"],
+                 "failed CPU query leaves cycles usable")
+    lost = change("manifest", no_cycles, no_times)
+    oracle.check(lost["cpu_100ns"] is None and lost["cycles"] is None and lost["operations"] == 4,
+                 "independent failures never become zero")
+    for bad in (dict(no_times, user_100ns="0"), dict(no_cycles, cycles="0"), dict(no_times, times_win32="0")):
+        reject(oracle, lambda: change("image_reads", bad, {}), "inconsistent failure payload")
+    reject(oracle, lambda: change("flush", dict(cycles_win32="0", cycles="99"),
+                                  dict(cycles_win32="0", cycles="98")), "decreasing cycle counter")
+
+
 def request_controls(oracle, data, report):
     t = data["runs"][1]
     arrival = data["mode"] in ARRIVALS
@@ -1728,6 +1789,7 @@ def native(oracle, path):
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=M["GAP"]["LOAD"]["unique_object"])
     t = data["runs"][1]
     report = M["analyze"](data)
+    writer_runtime_controls(oracle, data, report)
     request_controls(oracle, data, report)
     events = 2070 if data["mode"] in ARRIVALS else 2072 if data["mode"] == "pressure-requests-4" else 2069
     cli = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--input", str(path)],

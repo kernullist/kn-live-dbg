@@ -238,7 +238,8 @@ class FrozenInputs(unittest.TestCase):
                 self.assertEqual(sum(row["p99_queue_parts_us"].values()), row["p99_phase_us"]["queue"])
                 writing_depth = inputs[0][1]["schema"] == "kn.paired_idle_plan.v14"
                 writing_window = inputs[0][1]["schema"] == "kn.paired_idle_plan.v15"
-                both_writing = writing_depth or writing_window
+                runtime = inputs[0][1]["schema"] == "kn.paired_idle_plan.v16"
+                both_writing = writing_depth or writing_window or runtime
                 depth = writing_depth or inputs[0][1]["schema"] == "kn.paired_idle_plan.v10"
                 writing = both_writing or inputs[0][1]["schema"] == "kn.paired_idle_plan.v13"
                 arrival = writing or inputs[0][1]["schema"] == "kn.paired_idle_plan.v12"
@@ -246,6 +247,14 @@ class FrozenInputs(unittest.TestCase):
                 self.assertEqual("request_fairness" in row, multiple)
                 self.assertEqual("short_after_pages" in s, arrival and not writing)
                 self.assertEqual("short_after_publications" in s, writing)
+                self.assertEqual("writer_runtime_enabled" in s, runtime)
+                self.assertEqual("writer_elapsed_us" in row, runtime)
+                self.assertEqual("writer_runtime_observations" in row, runtime and row["side"] == "candidate")
+                if runtime:
+                    self.assertEqual(s["writer_runtime_enabled"], dict(baseline=False, candidate=True))
+                    pages = [j for j in json.loads(raw)["runs"][1]["jobs"] if j["schema"] == "kn.page_io.v1"]
+                    self.assertEqual(row["writer_elapsed_us"]["flush_us"],
+                                     sum(int(p["flush_end_us"]) - int(p["flush_start_us"]) for p in pages))
                 self.assertEqual("idle_window_ms" in s, writing_window)
                 if writing_window:
                     self.assertEqual(s["idle_window_ms"], dict(baseline=200, candidate=100))

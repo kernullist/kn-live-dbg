@@ -1566,13 +1566,13 @@ class PublicContentTests(unittest.TestCase):
                     "kn.paired_idle_plan.v1", "kn.paired_idle_plan.v2", "kn.paired_idle_plan.v3", "kn.paired_idle_plan.v4", "kn.paired_idle_plan.v5",
                     "kn.paired_idle_plan.v6", "kn.paired_idle_plan.v7", "kn.paired_idle_plan.v8", "kn.paired_idle_plan.v9",
                     "kn.paired_idle_plan.v10", "kn.paired_idle_plan.v11", "kn.paired_idle_plan.v12", "kn.paired_idle_plan.v13",
-                    "kn.paired_idle_plan.v14", "kn.paired_idle_plan.v15",
+                    "kn.paired_idle_plan.v14", "kn.paired_idle_plan.v15", "kn.paired_idle_plan.v16",
                     "kn.consumer_states.v2",
                     "kn.paired_idle_evaluation.v1", "kn.consumer_states.v1",
                     "kn.consumer_dispatch.v1", "kn.page_volume_space.v1", "kn.capture_requests.v1",
                     "kn.capture_requests.v2", "kn.capture_requests.v3",
                     "kn.writer_intervals.v1",
-                    "kn.wait_handoff.v1", "kn.last_record_dispatch.v1", "kn.consumer_cycles.v1", "kn.diagnostic_admissions.v1",
+                    "kn.wait_handoff.v1", "kn.last_record_dispatch.v1", "kn.consumer_cycles.v1", "kn.writer_runtime.v1", "kn.diagnostic_admissions.v1",
                     "kn.idle_load_test.v11", "kn.idle_load_analysis.v11", "kn.idle_load_plan.v8", "kn.idle_load_evaluation.v8",
                     "kn.idle_load_test.v10", "kn.idle_load_analysis.v10", "kn.idle_load_plan.v7", "kn.idle_load_evaluation.v7",
                     "kn.idle_load_plan.v6", "kn.idle_load_evaluation.v6", "kn.analysis_idle.v3", "kn.analysis_idle_test.v3",
@@ -1648,7 +1648,7 @@ class PublicContentTests(unittest.TestCase):
         self.assertEqual(AUDIT.inspect("log.txt", json.dumps({"before_check": 1, "waits": 3}).encode()), [])
 
     def test_paired_idle_plan_fragments(self):
-        for version in (1, 7, 8, 9, 10, 11, 12, 13, 14, 15):
+        for version in (1, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16):
             schema = "kn.paired_idle_plan.v" + str(version)
             row = {"other": 1, "schema": schema}
             for body in (json.dumps({"data": [row]}), json.dumps([row]),
@@ -2836,6 +2836,8 @@ class PublicContentTests(unittest.TestCase):
                     dict(idle_diagnostic_drains=1), dict(admitted_to_last_decision=1),
                     dict(admitted_after_last_pop=1), dict(space_crossings=1), dict(selection_depth=1),
                     dict(last_pop_to_exit_us=1), dict(exit_to_last_decision_us=1),
+                    dict(writer_runtime_profile=1), dict(writer_runtime_observations=1), dict(writer_runtime_enabled=1),
+                    dict(writer_elapsed_us=1), dict(queue_writer_runtime=1),
                     dict(consumer_cycle_profile=1), dict(consumer_cycles=1), dict(consumer_cycle_observations=1),
                     dict(consumer_sampling_ms=1), dict(cycle_increases=1), dict(added_cycles=1), dict(state_copy_to_filter=1),
                     dict(consumer_state_profile=1), dict(state_readings=1), dict(scheduler_state=1),
