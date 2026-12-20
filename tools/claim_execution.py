@@ -26,15 +26,14 @@ PACKAGE_LIMIT = 34 << 20
 
 
 def add_split_options(parser):
-    parser.add_argument("--development-plan", action="append", nargs=2, metavar=("PATH", "SHA256"),
-                        help="v1 development plan and independent digest, repeat for all registered plans")
+    cohort.add_development_options(parser)
     parser.add_argument("--split-sha256", action="append",
                         help="independent digest from evaluate-claim-cohort.py register-split")
 
 
 def read_split(inputs, args):
     check(bool(args.development_plan) == (args.split_sha256 is not None), "incomplete split options")
-    args.development = cohort.development_sources(inputs, args.development_plan) if args.development_plan else None
+    args.development = cohort.development_sources(inputs, args.development_plan, args.split_corpus)
 
 
 def check_split(plan, args):

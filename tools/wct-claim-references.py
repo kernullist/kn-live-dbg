@@ -42,7 +42,7 @@ def arguments():
         if key not in ("action", "capture", "development_plan") and values is not None:
             check(len(values) == 1, "duplicate argument")
             value = values[0]
-            if key != "package":
+            if key.endswith("_sha256") or key == "challenge":
                 digest(value)
             setattr(args, key, value)
     return args

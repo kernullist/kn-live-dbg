@@ -216,11 +216,54 @@ class Recorded(unittest.TestCase):
         self.assertEqual(saved, self.invoke("replay", *self.replay_options(), code=code))
         return saved
 
-    def screen(self):
+    def screen(self, *, grouped=False):
         prior = self.f.development("prior plan", dict(self.f.plan["cases"][0], source_sha256=sha(b"development")))
+        if grouped:
+            corpus = self.f.corpus(json.loads(prior[1].read_bytes()))
+            prior.extend(self.f.corpus_args(corpus))
         split = json.loads(BASE["launch"]([*self.f.register_args(), *prior]))
         self.screening = [*prior, "--split-sha256", split["split_sha256"]]
         return split
+
+    def test_corpus_bound_before_approval(self):
+        self.configure()
+        split = self.screen(grouped=True)
+        self.assertEqual(split["schema"], "kn.claim_cohort_split.v2")
+        original = self.screening
+        path = original[4]
+        raw = path.read_bytes()
+        roster = json.loads(raw)
+        roster["cases"][0]["independence_group"] = roster["cases"][1]["independence_group"]
+        self.screening = [*original[:3], *self.f.corpus_args(roster), *original[-2:]]
+        self.register(code=2)
+        self.assertFalse(self.store.exists())
+        path.write_bytes(raw)
+        self.screening = original
+        self.assertEqual(self.register()["split"], split)
+        signed = json.loads((self.store / "registration.knclaims").read_bytes())
+        self.assertEqual(signed["body"]["split_sha256"], split["split_sha256"])
+        args = self.approval()
+        without_corpus = original[:3] + original[-2:]
+        self.screening = without_corpus
+        self.invoke("preview", *self.target(), code=2)
+        self.invoke("run", *args, code=2)
+        self.invoke("status", *self.folder, code=2)
+        self.assertEqual([p.name for p in self.store.iterdir()], ["registration.knclaims"])
+        self.screening = original
+        self.invoke("run", *args)
+        self.assertEqual(self.invoke("status", *self.folder)["split"], split)
+        path.write_bytes(encoded(dict(json.loads(raw), cohort_id="another")))
+        self.invoke("seal", *self.folder, *self.reg, *self.signing, "--package", self.f.package, code=2)
+        self.assertFalse(self.f.package.exists())
+        path.write_bytes(raw)
+        saved = self.snapshot()
+        self.assertEqual(saved["split"], split)
+        self.assertTrue(saved["execution_authenticated"])
+        self.screening = without_corpus
+        self.invoke("replay", *self.replay_options(), code=2)
+        path.write_bytes(encoded(dict(json.loads(raw), cohort_id="another")))
+        self.screening = [*original[:5], pin(path), *original[-2:]]
+        self.invoke("replay", *self.replay_options(), code=2)
 
     def test_split_binds_approval(self):
         self.configure()

@@ -143,10 +143,65 @@ under the [usual scoring rules](#read-the-denominators). Running both
 commands without split options selects v1, which has no exclusion check
 and cannot read a v2 package.
 
-This check covers byte identity within the supplied plans. It cannot
+With the development plans alone, this check covers byte identity. It cannot
 detect an omitted development plan at first registration, related captures
 with different bytes or tuning on similar workloads. It does not establish
 the registration date or the independence of the labels.
+
+### Exclude related claim sources across partitions
+
+A new capture of a development scenario can have different bytes.
+Before collecting answers, assign the sources to sample families and
+independence groups. Keep variants of one sample in the same family.
+Use one group for related runs even when their tasks or families
+differ. Use stable identifiers with consistent spelling and case.
+
+Prepare a private [benchmark corpus](#imported-input-schemas) in
+`kn.benchmark_corpus.v1` with one case per distinct original in the
+development and evaluation plans combined. Include originals that are
+missing and those whose questions have unknown answers. Repeated
+questions and repeated uses of the same original on one side need
+only one case. The limits are 4,096 cases and 8 MiB for the whole file.
+
+| Case field | Value for this check |
+| --- | --- |
+| `id` | A unique case identifier |
+| `artifact_sha256` | The plan's `source_sha256` |
+| `holes_sha256` | SHA-256 of the two ASCII bytes `[]` without a newline |
+| `partition` | `development` for prior plans or `heldout` for the evaluation plan |
+| `family`, `independence_group` | The sample family and the group of related runs |
+| `task` | The source type in the plan's `family` field, one of `wait`, `io` or `wct` |
+| `layer` | The corpus layer of that source. All heldout originals must share a layer |
+| `unit`, `truth`, `truth_ref_sha256` | `case`, `unknown`, `null`. The roster supplies no answer key |
+
+A sample family, independence group or source digest appearing in
+both partitions stops registration. Cases with the wrong task or
+partition, unlisted sources and extra cases also stop registration.
+The check cannot discover undeclared relationships or omitted plans.
+Group counts describe the supplied roster. They do not establish
+statistical independence.
+
+Use the variables from [development exclusion](#exclude-development-originals-from-claim-evaluation).
+Start with only the development plan arguments in `$prior`. Set
+`$corpus` to the absolute path and `$corpusPin` to its separately
+retained lowercase SHA-256. Run this in place of the original
+registration command.
+
+```powershell
+$prior += @('--split-corpus', $corpus, $corpusPin)
+$registration = python -I -B $evaluate register-split --plan $plan --plan-sha256 $planPin @prior | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or $registration.schema -ne 'kn.claim_cohort_split.v2' -or $registration.claim_corpus_sha256 -cne $corpusPin) { throw 'Check claim source groups' }
+$registration | Format-List claim_evaluation_layer, development_originals, evaluation_originals, development_sample_families, evaluation_sample_families, development_independence_groups, evaluation_independence_groups, split_sha256
+```
+
+Verify the counts and layer before accepting the split digest. Keep
+the corpus and plans outside the records directory and trial store.
+Retain this extended `$prior` when building `$screen` for sealing,
+replay and [signed execution](#bind-a-development-split-to-signed-trials).
+The v2 package and signed registration bind the corpus through the
+split digest. Omitting the corpus or changing its bytes breaks that
+binding. Keep the corpus and all reports private.
+[Validation and limits](VALIDATION.md#claim-corpus-partitions-on-2026-12-21)
 
 ### Retain each decision
 
@@ -294,8 +349,10 @@ development plans and their pins outside the trial store. Include
 failed and unanswered cases when assembling the plans.
 
 Set `$splitPin` from the verifier's record and `$prior` to the same
-development plan arguments used for `register-split`. Build the
-following array once. Pass `@screen` after the action in **every**
+development plan arguments used for `register-split`. Include the
+[corpus path and digest](#exclude-related-claim-sources-across-partitions)
+if you registered related sources. Build the following array once.
+Pass `@screen` after the action in **every**
 `record-claim-cohort.py` command for this study. For example, to
 register the broker with the variables from the preceding example,
 replace its registration command with this one. Use a fresh store.
@@ -332,11 +389,12 @@ two-order snapshot. The checked split is in `execution.split` in each
 reference comparison. Reference preparation and standalone reference
 replay take no split arguments.
 
-A missing development plan, a changed digest or any shared original
-stops the operation. Leave existing reservations in place. Omitting the
-split options selects the original registration formats. Those formats
-cannot replay a screened registration. These checks cover only the
-plans that the reviewer included at initial registration.
+A missing development plan or required corpus, a changed digest or
+any shared original stops the operation. Leave existing reservations
+in place. Omitting the split options selects the original registration
+formats. Those formats cannot replay a screened registration. These
+checks cover only the plans that the reviewer included at initial
+registration.
 
 ### Approve a single registered trial
 

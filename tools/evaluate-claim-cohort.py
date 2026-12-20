@@ -5,8 +5,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import reviewed_claim_model as model
-from claim_cohort import (FAMILY, PACKAGE_LIMIT, PLAN_LIMIT, collect, development_sources, evaluate, read_file,
-                          split_registration, validate_plan)
+from claim_cohort import (FAMILY, PACKAGE_LIMIT, PLAN_LIMIT, add_development_options, collect, development_sources,
+                          evaluate, read_file, split_registration, validate_plan)
 from owned_module_benchmark import check, publish_new, sha
 from saved_etl_comparison import digest, local_path
 
@@ -14,8 +14,7 @@ from saved_etl_comparison import digest, local_path
 def arguments():
     parser = model.Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("action", choices=("register-split", "seal", "replay"))
-    parser.add_argument("--development-plan", action="append", nargs=2, metavar=("PATH", "SHA256"),
-                        help="private v1 development plan and independent digest, repeat for 1-64 plans")
+    add_development_options(parser)
     for option, help_text in (
         ("plan-sha256", "independently retained SHA-256 of the labeled plan"),
         ("plan", "register-split or seal, private kn.claim_cohort_plan.v1 JSON"),
@@ -35,6 +34,8 @@ def arguments():
         required.update(("plan", "records") if args.action == "seal" else ("package_sha256",))
         if args.development_plan:
             required.add("split_sha256")
+    if args.split_corpus is not None:
+        required.add("split_corpus")
     for key, value in vars(args).items():
         if key == "development_plan":
             continue
@@ -54,13 +55,14 @@ def execute(stack):
     inputs = model.Inputs(stack)
     if args.action == "register-split":
         plan = validate_plan(read_file(inputs, local_path(args.plan), PLAN_LIMIT), args.plan_sha256)
-        return split_registration(plan, args.plan_sha256, development_sources(inputs, args.development_plan)), 0
+        development = development_sources(inputs, args.development_plan, args.split_corpus)
+        return split_registration(plan, args.plan_sha256, development), 0
     path = local_path(args.package)
     if args.action == "seal":
         # Windows needs directory write sharing for the final no-replace rename.
         # Pin destination ancestors before opening any plans in that directory.
         inputs.files.parents(stack, path.parent, inputs.held)
-    development = development_sources(inputs, args.development_plan) if args.development_plan else None
+    development = development_sources(inputs, args.development_plan, args.split_corpus)
     if args.action == "replay":
         pin = digest(args.package_sha256)
         data = read_file(inputs, path, PACKAGE_LIMIT)

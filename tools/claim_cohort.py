@@ -4,6 +4,8 @@ from collections import Counter
 import json
 import os
 import re
+import runpy
+from pathlib import Path
 
 import io_claim_review as directory
 import reviewed_claim_model as model
@@ -72,22 +74,71 @@ def validate_plan(raw, pin):
     return plan
 
 
-def development_sources(inputs, paths):
-    """Validate every development plan but retain only pins and distinct source digests."""
-    check(1 <= len(paths) <= 64, "invalid development roster")
-    pins, sources = set(), set()
+def add_development_options(parser):
+    parser.add_argument("--development-plan", action="append", nargs=2, metavar=("PATH", "SHA256"),
+                        help="private v1 development plan and independent digest, repeat for 1-64 plans")
+    parser.add_argument("--split-corpus", action="append", nargs=2, metavar=("PATH", "SHA256"),
+                        help="also exclude shared sample families and independence groups using a pinned v1 corpus")
+
+
+def read_split_corpus(inputs, path, pin):
+    """Use the benchmark reader's partition rules for a roster of whole claim sources."""
+    reader = runpy.run_path(str(Path(__file__).with_name("evaluate-corpus.py")))
+    raw = read_file(inputs, local_path(path), reader["MAX_BYTES"])
+    check(sha(raw) == digest(pin), "wrong split corpus")
+    corpus = reader["decode_document"](raw)
+    rows = reader["validate_corpus"](corpus)
+    check(corpus["schema"] == "kn.benchmark_corpus.v1", "expected v1 split corpus")
+    by_source = {}
+    for row in rows.values():
+        source = row["artifact_sha256"]
+        check(source not in by_source and row["unit"] == "case" and row["holes_sha256"] == sha(b"[]")
+              and row["truth"] == "unknown" and row["truth_ref_sha256"] is None, "invalid claim source case")
+        by_source[source] = row
+    return pin, by_source
+
+
+def development_sources(inputs, paths, corpus=None):
+    """Collect only distinct plan digests, registered source types and optional corpus metadata."""
+    if not paths:
+        check(corpus is None, "split corpus requires development plans")
+        return None
+    check(len(paths) <= 64, "invalid development roster")
+    pins, sources = set(), {}
     for path, pin in paths:
         check(digest(pin) not in pins, "duplicate development plan")
         plan = validate_plan(read_file(inputs, local_path(path), PLAN_LIMIT), pin)
         pins.add(pin)
-        sources.update(case["source_sha256"] for case in plan["cases"])
-    return sorted(pins), sources
+        for case in plan["cases"]:
+            family = sources.setdefault(case["source_sha256"], case["family"])
+            check(corpus is None or family == case["family"], "conflicting development source types")
+    return sorted(pins), sources, read_split_corpus(inputs, *corpus) if corpus else None
+
+
+def corpus_scope(corpus, excluded, originals):
+    pin, rows = corpus
+    check(rows.keys() == excluded.keys() | originals.keys(), "split corpus must cover exactly the registered sources")
+    for partition, sources in (("development", excluded), ("heldout", originals)):
+        for source, task in sources.items():
+            row = rows[source]
+            check(row["partition"] == partition and row["task"] == task, "wrong claim source partition or task")
+    layers = {rows[source]["layer"] for source in originals}
+    check(len(layers) == 1, "cannot pool evaluation layers")
+
+    def distinct(sources, key):
+        return len({rows[source][key] for source in sources})
+
+    return dict(schema=FAMILY + "_split.v2", claim_corpus_sha256=pin, claim_evaluation_layer=layers.pop(),
+                development_sample_families=distinct(excluded, "family"),
+                evaluation_sample_families=distinct(originals, "family"),
+                development_independence_groups=distinct(excluded, "independence_group"),
+                evaluation_independence_groups=distinct(originals, "independence_group"))
 
 
 def split_registration(plan, pin, development, records=None):
-    pins, excluded = development
-    originals = {case["source_sha256"] for case in plan["cases"]}
-    check(originals.isdisjoint(excluded), "development original in evaluation plan")
+    pins, excluded, corpus = development
+    originals = {case["source_sha256"]: case["family"] for case in plan["cases"]}
+    check(originals.keys().isdisjoint(excluded), "development original in evaluation plan")
     if records is not None:
         # An absent original still counts above. A mislabeled file must also
         # pass the exclusion check on its actual bytes before any scoring.
@@ -96,6 +147,8 @@ def split_registration(plan, pin, development, records=None):
                 check(sha(data) not in excluded, "development original in records")
     body = dict(schema=FAMILY + "_split.v1", plan_sha256=pin, development_plans_sha256=pins,
                 development_originals=len(excluded), evaluation_originals=len(originals))
+    if corpus is not None:
+        body.update(corpus_scope(corpus, excluded, originals))
     return dict(body, split_sha256=sha(encoded(body)))
 
 

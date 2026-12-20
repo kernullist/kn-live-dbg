@@ -1488,6 +1488,70 @@ retained hashes. It covers only the disposable objects in that
 operation. It does not attest to the parent or model worker and
 cannot prove a timeout from the absence of a decrement.
 
+## Claim corpus partitions on 2026-12-21
+
+On one Windows x64 host we [registered a corpus](BENCHMARK_CORPUS.md#exclude-related-claim-sources-across-partitions)
+before running two local CPU models. A manual-reset event recording
+served as the development control. We separately captured three
+heldout originals in the `owned_fixture` layer. They covered a wait
+with an automatic-reset event and semaphore, terminal directory I/O
+and two cooperating mutex participants. The roster assigned one
+sample family and independence group to each original. We first
+changed the development family alone and then the group alone to
+match a heldout source. Registration rejected both controls.
+All four source digests were distinct.
+
+### Answers on the three heldout originals
+
+The [two-order run](BENCHMARK_CORPUS.md#compare-two-models-in-both-orders)
+used SmolLM2-Instruct 135M and 360M Q4_K_M on the same worker. Each
+model answered each of six questions twice. The submitted labels
+were unknown. We froze the [separate reference observations](BENCHMARK_CORPUS.md#freeze-references-for-a-mixed-cohort)
+before dispatch. They supported three claims and refuted three.
+
+| Local model | Same choice twice | Correct and verified twice | Sources with every answer verified twice |
+| --- | ---: | ---: | ---: |
+| 135M | 6/6 | 1/6 | 0/3 |
+| 360M | 6/6 | 3/6 | 1/3 |
+
+The first model repeated an abstention. It counts toward agreement.
+Both models repeated incorrect choices as well. We checked 24 signed
+admissions and 24 signed returns, including the digest of each
+approved request. All 24 trials had CPU worker evidence. All six
+questions had matching prompts and measured costs in both orders.
+The registration and snapshot brought the signature count to 50.
+After the temporary controller store was removed, a separate check
+verified all signatures and reproduced the signed report and the
+combined reference comparison byte for byte. Both readers rejected
+the snapshot without its external roster.
+
+These six questions reuse three controlled originals. The declared
+partition and the reference observations support a test of the
+evaluation procedure. They do not establish independent sampling,
+real-world accuracy or a ranking of the models.
+
+### Partition and compatibility checks
+
+- Two development plans with a common source counted it once. The
+  mixed reference test counted three heldout sample families in one
+  declared group. The wait, directory, WCT and combined readers
+  checked the same split on a partial signed snapshot.
+- Swapping the group assignments of two sources kept every count
+  unchanged. Neither the original split digest nor the revised one
+  allowed the edited roster to open the old package. Relocating the
+  unchanged file preserved replay.
+- With 4,032 development originals and 64 heldout originals, the
+  reader counted 1,008 and 16 groups respectively. It accepted
+  4,096 cases and an 8 MiB corpus at the boundaries. A 4,097th case
+  or one excess byte failed the corresponding check.
+- A development file submitted under another name was rejected.
+  An unrelated corrupt file stayed in the report alongside 63
+  missing sources. The two previous 64-question reports, with and
+  without a development split, matched their earlier bytes.
+- Windows PowerShell 5.1 and PowerShell 7.6 ran the registration,
+  seal and replay examples with all 64 answers missing. Both the
+  recorded and signed commands retained the planned totals.
+
 ## Signed claim source exclusion on 2026-12-20
 
 The Windows x64 [signed trial controller](BENCHMARK_CORPUS.md#bind-a-development-split-to-signed-trials)

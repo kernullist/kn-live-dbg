@@ -317,6 +317,89 @@ class ClaimCohort(unittest.TestCase):
                     evaluation_originals=evaluation)
         return dict(body, split_sha256=sha(encoded(body)))
 
+    def corpus(self, *plans):
+        rows = []
+        for role, sources in (("development", plans), ("heldout", (self.plan,))):
+            inputs = {c["source_sha256"]: c["family"] for p in sources for c in p["cases"]}
+            for key, task in inputs.items():
+                rows.append(dict(id=str(len(rows)), partition=role, family=role + "-" + task, task=task,
+                                 independence_group=role + "-capture", layer="owned_fixture", unit="case",
+                                 truth="unknown", truth_ref_sha256=None, artifact_sha256=key, holes_sha256=sha(b"[]")))
+        return dict(schema="kn.benchmark_corpus.v1", corpus_id="local", cohort_id="mixed", cases=rows,
+                    environment=dict(target_id="owned", snapshot_id="run", os_build=None, architecture="amd64",
+                                     hvci=None, vbs=None, verifier=None))
+
+    def corpus_args(self, corpus):
+        path = self.root / "표본 목록.json"
+        path.write_bytes(encoded(corpus))
+        return ["--split-corpus", path, pin(path)]
+
+    def test_corpus_replay(self):
+        self.register(["A"], [1, 5, 4])
+        self.record(1)
+        self.record(2)
+        missing = self.plan["cases"][2]["source_sha256"]
+        (self.records / (missing + ".source")).unlink()
+        case = dict(self.plan["cases"][0], source_sha256=sha(self.raw["port"]))
+        a = self.development("first", case)
+        b = self.development("second", dict(case, reference=U))
+        corpus = self.corpus(*(json.loads(dev[1].read_bytes()) for dev in (a, b)))
+        roster = self.corpus_args(corpus)
+        body = self.expected_split([a[-1], b[-1]], 1, 2)
+        del body["split_sha256"]
+        body.update(schema="kn.claim_cohort_split.v2", claim_corpus_sha256=roster[-1],
+                    claim_evaluation_layer="owned_fixture", development_sample_families=1, evaluation_sample_families=2,
+                    development_independence_groups=1, evaluation_independence_groups=1)
+        expected = dict(body, split_sha256=sha(encoded(body)))
+        for prior in ([*a, *b], [*b, *a]):
+            self.assertEqual(launch([*self.register_args(), *prior, *roster]), encoded(expected))
+        split = ["--split-sha256", expected["split_sha256"]]
+        options = [*a, *b, *roster, *split]
+        for bad in (roster, [*a, *b, *split], [*options, *roster]):
+            self.invalid([*self.seal_args(), *bad])
+            self.assertFalse(self.package.exists())
+        saved = launch([*self.seal_args(), *options], (1,))
+        report = json.loads(saved)
+        self.assertEqual(report["split"], expected)
+        self.assertEqual(report["replay_counts"], dict(complete=2, source_missing=1))
+        self.fraction(report, "original_retention", 1, 2)
+        self.assertEqual(report["scores"][0]["unknown"], 1)
+        for data in (roster[1].read_bytes(), encoded(expected), saved):
+            self.assertTrue(PUBLIC("renamed.txt", data))
+        shutil.rmtree(self.batch)
+        self.assertEqual(launch([*self.replay_args(), *options], (1,)), saved)
+        self.invalid([*self.replay_args(), *a, *b, *split])
+        changed = self.corpus_args(dict(corpus, cohort_id="different"))
+        self.invalid([*self.replay_args(), *options])
+        self.invalid([*self.replay_args(), *a, *b, *changed, *split])
+        self.assertEqual(pin(self.package), report["package_sha256"])
+
+    def test_corpus_partition_rules(self):
+        self.register(["A"], [0, 1])
+        dev = self.development("dev", dict(self.plan["cases"][0], source_sha256=sha(b"earlier wait")))
+        corpus = self.corpus(json.loads(dev[1].read_bytes()))
+        d, a, b = corpus["cases"]
+        roster = self.corpus_args(corpus)
+        command = [*self.register_args(), *dev]
+        launch([*command, *roster])
+        self.invalid([*command, *roster, *roster])
+        self.invalid([*command, *roster[:-1], "f"*64])
+        # Every mutation preserves distinct original bytes. Family and group must each suffice.
+        for change in (dict(family=d["family"]), dict(independence_group=d["independence_group"]),
+                       dict(partition="development", independence_group="unique"), dict(task="wait"),
+                       dict(artifact_sha256=sha(b"other")), dict(layer="synthetic"), dict(unit="claim"),
+                       dict(truth="positive", truth_ref_sha256=sha(b"unrelated")), dict(holes_sha256=sha(b"hole"))):
+            with self.subTest(change=change):
+                bad = dict(corpus, cases=[d, a, dict(b, **change)])
+                self.invalid([*command, *self.corpus_args(bad)])
+        for rows in ([d, a], [a, b], [d, a, b, dict(b, id="extra")],
+                     [d, a, b, dict(b, id="extra", artifact_sha256=sha(b"extra"))]):
+            self.invalid([*command, *self.corpus_args(dict(corpus, cases=rows))])
+        # The same development digest cannot be assigned to two source types in this mode.
+        other = self.development("other", dict(self.plan["cases"][1], source_sha256=d["artifact_sha256"]))
+        launch([*command, *other])
+        self.invalid([*command, *other, *self.corpus_args(corpus)])
+
     def test_split_replay(self):
         self.register(["A", "C"], [1, 5, 4])
         for j in (1, 2):

@@ -148,9 +148,18 @@ class References(unittest.TestCase):
         return result
 
     def test_split_adjudication(self):
+        self.check_split_adjudication(grouped=False)
+
+    def test_corpus_adjudication(self):
+        self.check_split_adjudication(grouped=True)
+
+    def check_split_adjudication(self, *, grouped):
         self.mixed(("A",))
         self.freeze()
-        split = self.s.screen()
+        split = self.s.screen(grouped=grouped)
+        if grouped:
+            self.assertEqual(split["evaluation_independence_groups"], 1)
+            self.assertEqual(split["evaluation_sample_families"], 3)
         joined = self.join(code=1, trials=[(1, 1)])
         execution = joined["execution"]
         self.assertEqual(execution["split"], split)
@@ -167,7 +176,10 @@ class References(unittest.TestCase):
             result, _ = run(tool, "adjudicate", *options, *package, code=1)
             self.assertEqual(result["execution"], execution)
             start = options.index("--development-plan")
-            for invalid in ([], [*self.s.screening[:-1], "0"*64]):
+            rejected = [[], [*self.s.screening[:-1], "0"*64]]
+            if grouped:
+                rejected.append(self.s.screening[:3] + self.s.screening[-2:])
+            for invalid in rejected:
                 changed = options[:start] + invalid + options[start+len(self.s.screening):]
                 failed, _ = run(tool, "adjudicate", *changed, *package, code=2)
                 self.assertEqual(failed["outcome"], "unavailable")

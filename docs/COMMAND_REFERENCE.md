@@ -9385,6 +9385,11 @@ Retain the returned digest separately. Pass the same pairs and
 `--split-sha256` to both `seal` and `replay`. Only this mode accepts
 a v2 package. The ordinary recorded-choice commands use v1.
 
+To [exclude related captures](BENCHMARK_CORPUS.md#exclude-related-claim-sources-across-partitions),
+add `--split-corpus PATH SHA256` to the development plan arguments on
+`register-split`, `seal` and `replay`. Check the reported sample family
+and independence group counts on both sides before accepting the digest.
+
 ### Record a local broker execution
 
 Use [signed broker recording](BENCHMARK_CORPUS.md#record-signed-local-broker-executions)
@@ -9399,7 +9404,8 @@ from the worker and the supplied reference labels.
 To [exclude development originals from signed trials](BENCHMARK_CORPUS.md#bind-a-development-split-to-signed-trials),
 supply `--development-plan PATH SHA256` for each plan and
 `--split-sha256` with the independently retained split digest on all
-six actions. Repeat those options when adjudicating the snapshot
+six actions. Include `--split-corpus PATH SHA256` when the split
+uses a corpus. Repeat those options when adjudicating the snapshot
 against independent references. A changed plan fails before dispatch.
 Existing approvals remain specific to their signed registration.
 

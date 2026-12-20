@@ -2159,7 +2159,26 @@ itself. The fields are `schema` (`kn.claim_cohort_split.v1`),
 The two sets of original digests must be disjoint. The digest binds the
 roles even when changing a question would leave the counts unchanged.
 
-For this mode, `kn.claim_cohort_package.v2` adds `split_sha256` to the
+With a [source corpus](BENCHMARK_CORPUS.md#exclude-related-claim-sources-across-partitions),
+the claim reader reuses the benchmark corpus validator. The validator
+checks the partition of every artifact, sample family and independence
+group before the reader matches the roster to the plans. The union of
+the two sets of original digests must match the corpus exactly. Each
+original has a single whole-file case and one source type. Several
+questions can refer to that case. A shared development source must
+have the same type in every plan. Heldout cases must share a layer.
+
+The grouped split changes the schema to `kn.claim_cohort_split.v2`
+and appends `claim_corpus_sha256`, `claim_evaluation_layer`,
+`development_sample_families`, `evaluation_sample_families`,
+`development_independence_groups` and `evaluation_independence_groups`
+before computing `split_sha256`. The digest binds the original
+corpus bytes, including the assignment of each case. A different
+assignment with the same counts still changes the digest. The corpus
+stays external. No sample labels or groups are sent to a worker.
+The question and source denominators stay unchanged.
+
+For either split, `kn.claim_cohort_package.v2` adds `split_sha256` to the
 envelope. The reader requires the external split pin and reopens all
 supplied development plans under the same input leases as the evaluation
 data. It checks declared digests and hashes all present original files
@@ -2211,9 +2230,10 @@ roster. The development plans stay outside the snapshot. The offer
 still binds the entire signed registration through its digest. No
 development material goes into a prompt.
 
-Each command reopens the pinned development plans and verifies the
-split against the signed evaluation plan. This includes recovery after
-a lost reply and all four readers that check independent references.
+Each command reopens the pinned development plans and any registered
+source corpus. It checks the split against the signed evaluation plan.
+This includes recovery after a lost reply and all four readers that
+check independent references.
 Missing originals participate in exclusion. Every retained original
 must match its declared hash before a trial or score can use it. The
 registration receipt and the top-level execution report carry the

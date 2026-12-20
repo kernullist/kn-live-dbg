@@ -2014,7 +2014,9 @@ Driver Verifier·재부팅·정상/강제 종료·장치 removal 중 kernel reso
 
 P15와 P16을 연결하는 `evaluate-claim-cohort.py`는 Windows 대기 객체, 디렉터리 알림 요청, 대기 체인에서 미리 등록한 질문을 평가한다. 질문마다 원본 해시, 대상, 관측 예산, 정답과 근거를 정하고 같은 질문에 한두 가지 모델 구성을 적용한다. 모델 실행 승인은 질문별로 따로 받는다. 보관본을 재생할 때는 모든 원본과 검토문, 답변 및 판정의 일치 여부를 다시 검사한다. [등록과 재생 절차](BENCHMARK_CORPUS.md#evaluate-recorded-model-choices)
 
-기록된 답변을 평가할 때는 [개발용 계획과 평가용 계획을 사전 등록](BENCHMARK_CORPUS.md#exclude-development-originals-from-claim-evaluation)할 수 있다. 평가 계획 하나와 개발 계획 최대 64개의 해시를 역할별로 고정한다. 질문, 대상, 관측 예산이나 정답이 달라도 두 집합에 같은 원본 해시가 있으면 등록을 거부한다. 정답 미상과 원본 누락도 검사 대상이다. 보관·재생 시에는 남아 있는 원본의 실제 바이트도 대조한다. 처음부터 제출하지 않은 계획이나 내용이 달라진 유사 표본은 이 검사로 식별할 수 없다. 실표본의 독립성은 별도 검증이 필요하다. [검증 결과](VALIDATION.md#claim-source-exclusion-on-2026-12-20)
+기록된 답변을 평가할 때는 [개발용 계획과 평가용 계획을 사전 등록](BENCHMARK_CORPUS.md#exclude-development-originals-from-claim-evaluation)할 수 있다. 평가 계획 하나와 개발 계획 최대 64개의 해시를 역할별로 고정한다. 질문, 대상, 관측 예산이나 정답이 달라도 두 집합에 같은 원본 해시가 있으면 등록을 거부한다. 정답 미상과 원본 누락도 검사 대상이다. 보관·재생 시에는 남아 있는 원본의 실제 바이트도 대조한다. 원본 해시만 비교하면 처음부터 제출하지 않은 계획이나 내용이 달라진 유사 표본을 식별할 수 없다. 실표본의 독립성은 별도 검증이 필요하다. [검증 결과](VALIDATION.md#claim-source-exclusion-on-2026-12-20)
+
+[표본 계열과 독립성 그룹을 등록](BENCHMARK_CORPUS.md#exclude-related-claim-sources-across-partitions)하면 바이트가 다른 재수집본도 같은 계열이나 그룹으로 선언된 경우 개발용과 평가용으로 나눌 수 없다. 원본마다 한 건씩 등록하고 각 계획의 원본 해시·자료 종류·분할을 대조한다. 평가용 표본의 계층이 다르면 한 평가로 합산하지 않는다. 서명된 등록과 판정에서도 같은 목록을 검증한다. 등록 때 누락되거나 다르게 표시된 관계까지 확인할 수는 없다. [검증 결과와 한계](VALIDATION.md#claim-corpus-partitions-on-2026-12-21)
 
 [서명된 실행에 같은 원본 검사를 적용](BENCHMARK_CORPUS.md#bind-a-development-split-to-signed-trials)하면 컨트롤러는 저장소를 만들기 전에 두 집합을 대조한다. 등록 v5에 기존 실행 방식과 사전 등록 해시를 함께 서명한다. 승인·실행, 중단 뒤 상태 조회, 보관·재생, 독립 정답과의 비교에서 개발 계획을 다시 확인한다. 원본 누락이나 응답 중단이 있어도 등록한 질문과 실행 슬롯은 그대로 남긴다. [검증 범위](VALIDATION.md#signed-claim-source-exclusion-on-2026-12-20)
 

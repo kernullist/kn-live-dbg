@@ -115,6 +115,13 @@ registered requests. The other two contributed no measurements.
 Independent investigation labels, other host environments and display
 latency measurements remain open for Gate 4.
 
+For Gate 4, P15 and P16 can [exclude related claim sources](BENCHMARK_CORPUS.md#exclude-related-claim-sources-across-partitions)
+using a registered corpus. A shared sample family or independence
+group blocks a development and heldout split even when the originals
+have different digests. The [Windows checks](VALIDATION.md#claim-corpus-partitions-on-2026-12-21)
+cover declared relationships. Discovering omitted relationships and
+measuring accuracy on independently approved samples remain open.
+
 For Gate 4, P16 can replay a registered Windows event corpus and check every
 allocated event in its EVTX files for overlap between development and heldout
 partitions. The report retains missing selections, conflicting group assignments
