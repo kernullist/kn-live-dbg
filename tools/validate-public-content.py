@@ -1484,6 +1484,9 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.hunt_native_publication.v1", "kn.hunt_observation_checkpoint.v2",
                     "kn.hunt_clr_workload.v1", "kn.hunt_clr_workload_replay.v1",
                     "kn.hunt_clr_workload.v2", "kn.hunt_clr_workload_replay.v2",
+                    "kn.hunt_clr_pairs_plan.v1", "kn.hunt_clr_pairs_arm.v1",
+                    "kn.hunt_clr_pairs.v1", "kn.hunt_clr_pairs_replay.v1",
+                    "kn.hunt_clr_pairs_capture.v1",
                     "kn.hunt_game_plan.v1", "kn.hunt_game_arm.v1", "kn.hunt_game_cost.v1", "kn.hunt_game_cost_replay.v1",
                     "kn.game_frames_plan.v1", "kn.game_frames_arm.v1", "kn.game_frames_study.v1",
                     "kn.game_frames_replay.v1", "kn.game_frames_recovery.v1", "kn.game_frames_capture.v1",
@@ -2127,6 +2130,9 @@ WORKLOAD_COVERAGE_FIELDS = (
     "registered_scans", "recorded_scans", "timed_scans", "scan_window_sum_100ns", "consecutive_scan_gaps",
     "registered_scan_gaps", "timed_scan_gaps", "matched_scan_gaps", "longest_matched_gap",
     "beyond_pause_100ns", "both_targets_matched",
+    "clr_pair_runs", "clr_epoch_qpc", "clr_timed_requests", "missed_clr_slots", "outside_clr_gaps",
+    "clr_observation_complete", "clr_request_deltas", "clr_pair_metrics", "clr_slot_outcome",
+    "registered_clr_comparisons", "matched_clr_comparisons", "dispatch_lag_ns", "declaration_ns",
 )
 RETAINED_MARKERS += tuple(f'"{field}"' for field in WORKLOAD_COVERAGE_FIELDS)
 RETAINED_FIELDS = tuple(frozenset(fields) for fields in (

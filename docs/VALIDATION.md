@@ -2670,6 +2670,48 @@ cmake --build .build/offline-model --target KnOfflineModelProbe
 python -I -B tools/test-offline-inference.py --exe x64/Release/KnLiveDbg.exe --worker .build/offline-model/KnOfflineModel.exe --worker-sha256 $workerSha256 --model $modelPath --probe .build/offline-model/KnOfflineModelProbe.exe
 ```
 
+## Paired CLR requests on 2026-12-21
+
+On current main, we registered [four CLR comparisons](BENCHMARK_CORPUS.md#compare-clr-requests-with-and-without-the-reader)
+on one x64 Windows host. Each run used four rounds, a 4 s pause and
+16 requests per interval. The two runs in a pair shared the worker
+binary and enabled the CLR provider. The baseline started no live reader.
+
+**One of four pairs qualified.** All 400 arithmetic calls had matching
+JIT-start and load events, including 16 outer controls. All 192 middle
+requests on the observed side fell between their assigned scans. Of
+384 middle requests across both arms, 34 missed the end of a 250 ms
+slot. Dispatch targeted the midpoint, leaving 125 ms to finish.
+
+| Pair | First run | Baseline late starts / late responses | Observed late starts / late responses | Compared requests |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Baseline | 1 / 4 | 5 / 3 | 0/48 |
+| 2 | Reader | 0 / 0 | 2 / 3 | 0/48 |
+| 3 | Baseline | 14 / 2 | 0 / 0 | 0/48 |
+| 4 | Reader | 0 / 0 | 0 / 0 | 48/48 |
+
+In pair 4, the median observed-minus-baseline round trip was
+-0.6277 ms and P95 was +1.6759 ms. The corresponding interval between
+the two CLR declarations had a median difference of +0.0002 ms and
+P95 of +0.1000 ms. Each statistic uses the 48 same-serial differences.
+Each of the four readers completed all four scans and recorded zero
+linked image-path investigations. One qualifying pair cannot establish
+a performance benefit or a general estimate of reader overhead.
+
+We decoded all eight retained ETLs separately with Windows `tracerpt`,
+checked the request and declaration clocks and recomputed the pair
+statistics. Two replays agreed byte for byte. We counted
+22 overdue starts and 12 responses crossing their deadline. These
+timestamps cannot establish why dispatch or completion was late.
+
+In a separate test we delayed the first scheduled request by 600 ms.
+Replay identified the late dispatch, excluded that pair and kept the
+other four comparisons. A short live regression run also returned one
+incomplete pair before its diagnostic log included the reason. Its
+cause remains unknown. Three further captures at those settings each
+qualified both pairs. Both batch modes for 13 archived entries
+and two individual CLR v2 reports retained their original bytes.
+
 ## CLR reader accounting on 2026-12-21
 
 On current main, we ran the [private arithmetic workload](BENCHMARK_CORPUS.md#compare-a-private-clr-workload-with-image-path-hunt-rounds)

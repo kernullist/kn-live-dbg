@@ -11227,6 +11227,11 @@ use study v2. The individual replay includes `clr_reader_cost`. The batch
 report counts one reader for the study when `--reader-costs` is set.
 Earlier CLR v1 studies still replay with no terminal counters.
 
+Use `tools/measure-hunt-clr-workload.py capture-pairs` and `replay-pairs`
+to [compare CLR request timing with the reader on and off](BENCHMARK_CORPUS.md#compare-clr-requests-with-and-without-the-reader).
+Both runs keep CLR events enabled. Supply the paired study digest to
+`replay-pairs`. The `--clr` batch option accepts individual studies only.
+
 The Windows game benchmark measures this image-path reader during a fixed
 Freedoom timedemo. It reports paired game costs, the reader's own process
 counters and the time for which it observed the game generation.

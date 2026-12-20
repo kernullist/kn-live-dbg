@@ -128,6 +128,42 @@ def reader_cost(cfg, receipt, points):
     return values
 
 
+def verify_trace(cfg, profile, xml, total, n, losses, expected_boot=None):
+    count, (pid, header), loads, named = recorded_events(xml, cfg)
+    session = header["SessionNameString"]
+    boot = session.split("-")[2] if session.count("-") == 3 else ""
+    expected_name = "KnArithmetic-{}-{}-{}".format(cfg["run"], boot, cfg["created"])
+    check(pid == cfg["pid"] and session == expected_name and re.fullmatch("[0-9a-f]{32}", boot) and
+          (expected_boot is None or boot == expected_boot), "ETL workload generation mismatch")
+    clock, log, clr = profile["clock"], profile["log_header"], profile["clr_source"]
+    check(profile["schema"] == "kn.etl_profile.v8" and profile["source_sha256"] == cfg["etl_sha256"] and
+          int(header["LogFileMode"], 0) == log["log_mode"] == PRIVATE_FILE and
+          int(header["ReservedFlags"], 0) == clock["raw_type"] == 1 and clock["kind"] == "qpc" and
+          int(header["PerfFreq"]) == decimal(clock["header_perf_frequency"]) == n, "private ETL clock or scope conflict")
+    check(decimal(cfg["created"]) <= int(header["StartTime"]) == decimal(log["start_filetime"]) and
+          int(header["EndTime"]) == decimal(log["end_filetime"]) >= int(header["StartTime"]), "ETL lifetime conflict")
+    check(count == profile["records_seen"] and loads == clr["load_events"], "Windows and native event counts differ")
+    coverage = (profile["status"] == "read" and profile["buffer_comparison"] == "matched" and
+                profile["buffers_processed"] > 0 and not any(losses) and not any((log["events_lost"], log["buffers_lost"],
+                profile["loss_marker_records"], clr["unsupported_events"], clr["unknown_pid_events"], clr["clock_reversed"])) and
+                clr["retained_events"] == clr["load_events"] + clr["unload_events"] + clr["rundown_events"])
+    check(type(cfg["requests"]) is list and len(cfg["requests"]) == total and all(1 <= i <= total for i in named),
+          "workload population differs from registration")
+    return coverage, loads, count, named, boot
+
+
+def verified_calls(cfg, named):
+    prev_awake = prev_qpc = 0
+    for i, call in enumerate(cfg["requests"], 1):
+        fields(call, "serial sum begin_100ns end_100ns begin_qpc end_qpc", "arithmetic request")
+        check(uint(call["serial"]) == i and uint(call["sum"]) == 7 * i * (i + 1) // 2 + 9 * i, "arithmetic response mismatch")
+        a, b, qlo, qhi = (decimal(call[k]) for k in ("begin_100ns", "end_100ns", "begin_qpc", "end_qpc"))
+        check(0 < a <= b and prev_awake <= a and 0 < qlo <= qhi and prev_qpc <= qlo, "reversed workload clocks")
+        prev_awake, prev_qpc = b, qhi
+        state, evidence = match(named.get(i, []), qlo, qhi)
+        yield i, a, b, qlo, qhi, state, evidence
+
+
 def adjudicate(cfg, source, receipt, burden, profile, xml):
     version = cfg["schema"]
     check(version in RESULTS, "unknown CLR study")
@@ -164,33 +200,10 @@ def adjudicate(cfg, source, receipt, burden, profile, xml):
     begin, end = decimal(source["begin_100ns"]), decimal(source["end_100ns"])
     check(0 < outer_begin <= begin <= end <= outer_end, "hunt falls outside reader lifetime")
 
-    count, (pid, header), loads, named = recorded_events(xml, cfg)
-    expected_name = "KnArithmetic-{}-{}-{}".format(cfg["run"], source["boot_id"], cfg["created"])
-    check(pid == cfg["pid"] and header["SessionNameString"] == expected_name, "ETL workload generation mismatch")
-    clock, log, clr = profile["clock"], profile["log_header"], profile["clr_source"]
-    check(profile["schema"] == "kn.etl_profile.v8" and profile["source_sha256"] == cfg["etl_sha256"] and
-          int(header["LogFileMode"], 0) == log["log_mode"] == PRIVATE_FILE and
-          int(header["ReservedFlags"], 0) == clock["raw_type"] == 1 and clock["kind"] == "qpc" and
-          int(header["PerfFreq"]) == decimal(clock["header_perf_frequency"]) == n, "private ETL clock or scope conflict")
-    check(decimal(cfg["created"]) <= int(header["StartTime"]) == decimal(log["start_filetime"]) and
-          int(header["EndTime"]) == decimal(log["end_filetime"]) >= int(header["StartTime"]), "ETL lifetime conflict")
-    check(count == profile["records_seen"] and loads == clr["load_events"], "Windows and native event counts differ")
-    coverage = (profile["status"] == "read" and profile["buffer_comparison"] == "matched" and
-                profile["buffers_processed"] > 0 and not any(losses) and not any((log["events_lost"], log["buffers_lost"],
-                profile["loss_marker_records"], clr["unsupported_events"], clr["unknown_pid_events"], clr["clock_reversed"])) and
-                clr["retained_events"] == clr["load_events"] + clr["unload_events"] + clr["rundown_events"])
-    check(type(cfg["requests"]) is list and len(cfg["requests"]) == total and all(1 <= i <= total for i in named),
-          "workload population differs from registration")
+    coverage, loads, count, named, _ = verify_trace(cfg, profile, xml, total, n, losses, source["boot_id"])
     rows, status, locations = [], Counter(), Counter()
-    prev_awake = prev_qpc = 0
-    for i, call in enumerate(cfg["requests"], 1):
-        fields(call, "serial sum begin_100ns end_100ns begin_qpc end_qpc", "arithmetic request")
-        check(uint(call["serial"]) == i and uint(call["sum"]) == 7 * i * (i + 1) // 2 + 9 * i, "arithmetic response mismatch")
-        a, b, qlo, qhi = (decimal(call[k]) for k in ("begin_100ns", "end_100ns", "begin_qpc", "end_qpc"))
-        check(0 < a <= b and prev_awake <= a and 0 < qlo <= qhi and prev_qpc <= qlo, "reversed workload clocks")
-        prev_awake, prev_qpc = b, qhi
+    for i, a, b, qlo, qhi, state, evidence in verified_calls(cfg, named):
         request_position = position(a, b, (begin, begin), (end, end))
-        state, evidence = match(named.get(i, []), qlo, qhi)
         event_position, overlap = None, None
         if evidence and native_clock_available:
             first, last = int(evidence["jit_start_qpc"]), int(evidence["load_qpc"])

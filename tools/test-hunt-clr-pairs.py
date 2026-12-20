@@ -1,0 +1,221 @@
+"""Check CLR scheduling, real baseline and reader processes and post-exit paired replay."""
+import argparse
+from copy import deepcopy
+import json
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = Path(__file__).resolve().parent
+if getattr(sys.flags, "safe_path", sys.flags.isolated):
+    sys.path.insert(0, str(HERE))
+import hunt_clr_pairs as pairs
+
+SINGLE = runpy.run_path(str(HERE / "test-hunt-clr-workload.py"))
+CLI, run, pin, save = (SINGLE[k] for k in ("CLI", "run", "pin", "save"))
+
+
+class ScheduleTests(unittest.TestCase):
+    def test_alternating_and_bounded(self):
+        self.assertEqual(pairs.order(2), [(1, "baseline"), (1, "observe"), (2, "observe"), (2, "baseline")])
+        self.assertEqual(len(pairs.order(8)), 16)
+        for n in (True, 0, 1, 3, 9, 10):
+            with self.assertRaises(ValueError):
+                pairs.order(n)
+
+    def test_rational_deadlines(self):
+        self.assertEqual(pairs.deadlines(3, 1001, 3, 1000),
+                         [(166, 333), (500, 667), (834, 1001), (1167, 1334), (1501, 1668), (1835, 2002)])
+        self.assertEqual(pairs.deadlines(3, 60000, 127, 10_000_000)[-1][1], 1_200_000_000)
+
+    def test_deadline_is_exclusive(self):
+        self.assertEqual(pairs.slot_outcome(14, 19, 20), "completed")
+        self.assertEqual(pairs.slot_outcome(14, 20, 20), "late_response")
+        self.assertEqual(pairs.slot_outcome(20, 21, 20), "late_dispatch")
+
+    def test_native_bracket_skew(self):
+        source = dict(rounds=[dict(qpc_window=dict(end=["9", "10"])), dict(qpc_window=dict(begin=["21", "23"]))])
+        self.assertTrue(pairs.native_gap(source, 1, 12, 19))
+        for gap, lo, hi in ((1, 11, 18), (1, 13, 20), (2, 12, 19)):
+            self.assertFalse(pairs.native_gap(source, gap, lo, hi))
+        source["rounds"][0]["qpc_window"]["end"][1] = "0"
+        self.assertFalse(pairs.native_gap(source, 1, 12, 19))
+
+    def test_same_serial_subtraction_and_missing_pair(self):
+        def arm(i, role, values):
+            return dict(pair=i, arm=role, eligible=True,
+                        clr_timed_requests=[dict.fromkeys(pairs.METRICS, t) | dict(serial=n) for n, t in enumerate(values, 2)])
+        arms = [arm(i, role, [1, 100, 4] if role == "baseline" else [4, 2, 10]) for i, role in pairs.order(2)]
+        args = dict(pairs=2, rounds=2, per_gap=3)
+        data = pairs.summarize(args, arms, "a", "b")
+        self.assertTrue(data["complete"])
+        for pair in data["pairs"]:
+            self.assertEqual([d["request_ns"] for d in pair["clr_request_deltas"]], [3, -98, 6])
+            self.assertEqual(pair["clr_pair_metrics"]["request_ns"]["delta"], dict(p50=3, p95=6, maximum=6))
+        arms[-1]["eligible"] = False
+        partial = pairs.summarize(args, arms, "a", "b")
+        self.assertEqual((partial["matched_clr_comparisons"], partial["registered_clr_comparisons"]), (3, 6))
+        self.assertFalse(partial["complete"])
+        self.assertIsNone(partial["pairs"][1]["clr_request_deltas"])
+        arms[0]["clr_timed_requests"].reverse()
+        with self.assertRaises(ValueError):
+            pairs.summarize(args, arms, "a", "b")
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def interrupted(exe, folder):
+    # Stop the parent during the first baseline. A registered plan alone must never look like a study.
+    handles = runpy.run_path(str(HERE / "test-hunt-observation-recovery.py"))
+    kernel, live = handles["kernel"], handles["TEST"]["live_child_of"]
+    command = [*CLI, "capture-pairs", "--exe", exe, "--directory", folder, "--rounds", "2", "--pause-ms", "30000"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as parent:
+        worker = None
+        try:
+            deadline = time.monotonic() + 25
+            while not worker and time.monotonic() < deadline:
+                worker = live(parent.pid, folder / "KnArithmetic.exe")
+                if not worker:
+                    time.sleep(.02)
+            assert worker and kernel.WaitForSingleObject(worker, 0) == 258
+            assert (folder / "plan.json").exists() and (folder / "01-baseline").is_dir()
+            parent.kill()
+            parent.wait(10)
+            assert kernel.WaitForSingleObject(worker, 5000) == 0
+            assert not (folder / "study.json").exists()
+        finally:
+            if parent.poll() is None:
+                parent.kill()
+            if worker:
+                kernel.CloseHandle(worker)
+
+
+def exercise(exe, root):
+    original, copy = root / "paired lives", root / "replay"
+    args = [*CLI, "capture-pairs", "--exe", exe, "--directory", original, "--rounds", "2",
+            "--per-gap", "4", "--pause-ms", "2200"]
+    run([*args, "--pairs", "3"], 2, "even number")
+    assert not original.exists()
+    result = run([*args, "--pairs", "2"], 0)
+    assert result["schema"] == "kn.hunt_clr_pairs_capture.v1" and result["registered_clr_comparisons"] == 8
+    good = result["study_sha256"]
+    assert good == pin(original / "study.json") and result["registered_requests"] == 24
+    plan = read(original / "plan.json")
+    assert len(set(plan["clr_pair_runs"])) == 4
+    study = read(original / "study.json")
+    assert study["plan_sha256"] == pin(original / "plan.json")
+    rows = []
+    for i, (pair, role) in enumerate(pairs.order(2)):
+        path = original / f"{pair:02}-{role}"
+        assert pin(path / "arm.json") == study["arms"][i]
+        row = read(path / "arm.json")
+        assert row["run"] == plan["clr_pair_runs"][i] and (role, pair) == (row["arm"], row["pair"])
+        for member in ("hunt.json", "receipt.json"):
+            assert (path / member).exists() == (role == "observe")
+        assert ("clr_reader" in row) == (role == "observe")
+        rows.append(row)
+
+    def replay(directory, digest, rc=0, why=None):
+        return run([*CLI, "replay-pairs", "--exe", exe, "--directory", directory, "--sha256", digest], rc, why)
+
+    # Preserve the per-run diagnosis when live timing misses a slot.
+    first_replay = subprocess.run([*CLI, "replay-pairs", "--directory", original, "--exe", exe, "--sha256", good],
+                                  capture_output=True, timeout=55)
+    assert first_replay.returncode in (0, 1) and not first_replay.stderr, first_replay.stderr
+    report = json.loads(first_replay.stdout)
+    diagnostics = [(a["pair"], a["arm"], a["states"], a["missed_clr_slots"], a["outside_clr_gaps"],
+                    [(r["serial"], r["dispatch_lag_ns"], r["request_ns"]) for r in a["clr_timed_requests"]])
+                   for a in report["arms"] if not a["eligible"]]
+    assert first_replay.returncode == 0 and report["complete"] and report["matched_pairs"] == 2, diagnostics
+    assert report["matched_clr_comparisons"] == report["registered_clr_comparisons"] == 8
+    hz = int(plan["qpc_frequency"])
+    for raw, arm in zip(rows, report["arms"]):
+        assert arm["states"] == {"paired": 6} and arm["controls"] == ["paired"] * 2
+        assert arm["eligible"] and ("clr_reader_cost" in arm) == (raw["arm"] == "observe")
+        assert len(arm["clr_timed_requests"]) == 4
+        for i, timing in enumerate(arm["clr_timed_requests"]):
+            call = raw["requests"][i+1]
+            assert timing["serial"] == i + 2 and timing["clr_slot_outcome"] == "completed"
+            assert timing["between_scans"] is (True if raw["arm"] == "observe" else None)
+            lo, hi = int(call["begin_qpc"]), int(call["end_qpc"])
+            target = int(raw["clr_epoch_qpc"]) + ((i*550 + 275) * hz // 1000)
+            assert timing["dispatch_lag_ns"] == (lo - target) * 10**9 // hz
+            assert timing["request_ns"] == (hi - lo) * 10**9 // hz
+            assert 0 < timing["declaration_ns"] <= timing["request_ns"]
+    for i, pair in enumerate(report["pairs"]):
+        base, observed = (report["arms"][j]["clr_timed_requests"] for j in ((0, 1) if not i else (3, 2)))
+        for n, delta in enumerate(pair["clr_request_deltas"]):
+            for k in ("request_ns", "dispatch_lag_ns", "declaration_ns"):
+                assert delta[k] == observed[n][k] - base[n][k]
+
+    shutil.copytree(original, copy)
+    assert replay(copy, good) == report
+    replay(copy, "0"*64, 2, "digest")
+    first = copy / "01-baseline"
+    manifest = copy / "study.json"
+
+    def replace(row):
+        changed = deepcopy(study)
+        changed["arms"][0] = save(first / "arm.json", row)
+        return save(manifest, changed)
+
+    lost = replace(dict(rows[0], stop_loss=[0, 1, 0]))
+    partial = replay(copy, lost, 1)
+    assert not partial["complete"] and partial["matched_pairs"] == 1
+    assert partial["matched_clr_comparisons"] == 4 and partial["registered_clr_comparisons"] == 8
+    assert partial["pairs"][0]["clr_pair_metrics"] is None
+    assert partial["pairs"][1] == report["pairs"][1]
+    assert partial["arms"][0]["states"] == {"trace_coverage_incomplete": 6}
+    moved = deepcopy(rows[0])
+    moved["requests"][1]["end_qpc"] = str(int(moved["clr_epoch_qpc"]) + hz * 550 // 1000)
+    late = replay(copy, replace(moved), 1)
+    assert late["arms"][0]["missed_clr_slots"] == [2] and late["matched_pairs"] == 1
+    assert late["arms"][0]["clr_timed_requests"][0]["clr_slot_outcome"] == "late_response"
+    replay(copy, replace(dict(rows[0], arm="observe")), 2, "pair order")
+    replay(copy, replace(dict(rows[0], clr_reader=None)), 2, "fields")
+    replay(copy, replace(dict(rows[0], clr_epoch_qpc="1")), 2, "controls contradict")
+    replay(copy, replace(dict(rows[0], etl_sha256=rows[1]["etl_sha256"])), 2, "digest")
+    early = deepcopy(rows[0])
+    early["requests"][1]["begin_qpc"] = str(int(early["clr_epoch_qpc"]) + hz * 275 // 1000 - 1)
+    replay(copy, replace(early), 2, "precedes scheduled dispatch")
+    replace(rows[0])
+    reused = deepcopy(rows[2])
+    reused["clr_reader"]["launch"] = rows[1]["clr_reader"]["launch"]
+    reused["clr_reader"]["process"] = rows[1]["clr_reader"]["process"]
+    changed = read(manifest)
+    other = copy / "02-observe" / "arm.json"
+    changed["arms"][2] = save(other, reused)
+    replay(copy, save(manifest, changed), 2, "reused CLR run evidence")
+    shutil.copyfile(original / "02-observe" / "arm.json", other)
+    replacement = replace(rows[0])
+    (first / "hunt.json").write_bytes(b"")
+    replay(copy, replacement, 2, "reader artifact")
+    replay(copy, save(manifest, dict(study, arms=study["arms"][:-1])), 2, "incomplete CLR pair list")
+    for f in ("plan.json", "01-baseline/arm.json", "02-observe/source.etl", "02-observe/receipt.json"):
+        member = original / f
+        before = pin(member)
+        with member.open("ab") as alias:
+            out = subprocess.run([*CLI, "replay-pairs", "--exe", exe, "--directory", original, "--sha256", good],
+                                 stdout=alias, stderr=subprocess.PIPE, timeout=15)
+        assert out.returncode == 2 and not out.stderr and pin(member) == before
+    assert replay(original, good) == report
+    interrupted(exe, root / "killed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--exe", type=Path, required=True)
+    args = parser.parse_args()
+    checks = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(ScheduleTests))
+    if not checks.wasSuccessful():
+        raise SystemExit(1)
+    with tempfile.TemporaryDirectory() as tmp:
+        exercise(args.exe.resolve(), Path(tmp))
+    print("Passed paired CLR capture, replay, loss, timing, collision and interruption controls.")

@@ -6889,6 +6889,60 @@ arithmetic requests. Replay returns 1 and retains the registered denominator.
 A fully matched study returns 0. An invalid input or an acquisition failure
 returns 2. The study directory contains private process, path and address data.
 
+## Compare CLR requests with and without the reader
+
+On x64 Windows, use the same prerequisites as the
+[private CLR study](#compare-a-private-clr-workload-with-image-path-hunt-rounds).
+Both runs in a pair enable the CLR provider and use the same compiled
+arithmetic program in fresh processes. The baseline starts no live
+reader. The observed run starts one reader for that worker. Offline
+replay uses the supplied executable to decode both traces.
+
+```powershell
+$exe = 'x64/Release/KnLiveDbg.exe'
+$dir = Join-Path $env:TEMP ('KnClrPairs-' + [guid]::NewGuid().ToString('N'))
+$ticket = python -I -B tools/measure-hunt-clr-workload.py capture-pairs --directory $dir --exe $exe --pairs 2 --rounds 3 --pause-ms 1500 --per-gap 4 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'CLR pair capture failed' }
+$pin = $ticket.study_sha256
+$report = python -I -B tools/measure-hunt-clr-workload.py replay-pairs --directory $dir --exe $exe --sha256 $pin | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1 -or $report.schema -ne 'kn.hunt_clr_pairs_replay.v1') { throw 'CLR pair replay failed' }
+$report | Select-Object complete, matched_pairs, registered_pairs, matched_clr_comparisons, registered_clr_comparisons
+```
+
+Use a new private directory and keep the ticket separately. The capture
+accepts an even number of pairs from 2 to 8. The baseline runs first in
+odd pairs and second in even pairs. A plan lists all run identifiers
+before launch. Only a finished capture publishes the study digest.
+Retain the plan, worker, source, arm records, ETLs, native reports and
+receipts. An interrupted directory cannot be resumed.
+
+Every run starts and ends with a control request. The other requests
+target the midpoints of equal slots in the registered pauses. Each run
+uses one QPC origin after its initial control, following the first scan
+notice in observed runs. Later deadlines stay fixed. Responses at or
+past the slot end appear in `missed_clr_slots`. The per-request
+`clr_slot_outcome` distinguishes an overdue start (`late_dispatch`)
+from a response that crossed the deadline (`late_response`).
+In observed runs,
+`outside_clr_gaps` lists requests that do not fit strictly between
+the corresponding native scans with a one-tick margin.
+
+A pair contributes deltas only when every request and both traces
+qualify and the observed run has complete hunt evidence. The report
+keeps all registered comparisons and lists the two controls separately.
+Return codes are 0 for complete, 1 for a valid incomplete comparison
+and 2 for invalid input or failed acquisition. A replay error has no
+comparison report.
+
+Each `clr_request_deltas` row subtracts baseline from observed at the
+same request serial. `request_ns` measures the controller round trip,
+including pipe communication. `declaration_ns` spans the JIT-start and
+method-load events. `dispatch_lag_ns` measures how late the controller
+began the request. Each interval is rounded down to whole nanoseconds
+before subtraction. `clr_pair_metrics` reports nearest-rank P50 and P95
+and the maximum for each side and for the signed differences.
+[Recorded limits](VALIDATION.md#paired-clr-requests-on-2026-12-21)
+
 ## Measure image-path hunt cost during a Freedoom timedemo
 
 The Windows x64 benchmark plays the built-in two-player DEMO2 from

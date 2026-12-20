@@ -7057,6 +7057,22 @@ samples. The initial and final arithmetic requests must surround the
 reader on both clocks. A valid exit can supply cost measurements even
 when CLR declaration coverage is incomplete.
 
+[Paired CLR runs](BENCHMARK_CORPUS.md#compare-clr-requests-with-and-without-the-reader)
+use the same compiled worker and private CLR provider in both arms.
+The baseline starts no reader and has no native scan artifacts. Replay
+verifies both traces against their registered session identifiers, boot,
+worker generations, arithmetic responses and QPC frequency. It checks
+the order of the runs on both controller clocks and rejects reused
+generations or evidence. The observed arm also passes the individual
+CLR reader checks.
+
+Each run uses a fixed schedule relative to its own start. The controller
+targets the center of each slot. A late request does not shift subsequent
+deadlines. The observed request must fit between the two neighboring
+scan brackets. Missing or late evidence leaves the entire pair unmatched.
+The report keeps the original request count, control outcomes, per-arm
+measurements and paired differences for the qualified runs.
+
 Each accepted native publication supplies its scan start and the
 timestamp before the closing process check. Subtracting the end
 of one scan from the next start measures the time between two

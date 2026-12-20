@@ -96,6 +96,9 @@ also accounts for terminal counters and the gaps between native scans.
 [CLR v2](VALIDATION.md#clr-reader-accounting-on-2026-12-21) adds reader
 costs to new private arithmetic studies. A disabled CLR provider leaves
 the study incomplete even if the reader counters are available.
+[Paired CLR requests](VALIDATION.md#paired-clr-requests-on-2026-12-21)
+compare controller and declaration intervals with the same CLR provider
+and alternate the order of runs with and without a reader.
 Independent investigation labels, other host environments and display
 latency measurements remain open for Gate 4.
 
