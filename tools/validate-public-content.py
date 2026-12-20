@@ -118,7 +118,7 @@ BENCHMARK_RECORD_SCHEMAS = frozenset(ETL_COMPARISON_SCHEMAS) | frozenset(
 BENCHMARK_RECORD_START = re.compile(
     r'(?m)^[ \t]*\{\s*"schema"\s*:\s*"(?:' +
     "|".join(re.escape(schema) for schema in sorted(BENCHMARK_RECORD_SCHEMAS)) + r')"\s*(?:[,}]|$)')
-PAIRED_IDLE_PLAN_SCHEMAS = tuple(f"kn.paired_idle_plan.v{i}" for i in range(1, 18))
+PAIRED_IDLE_PLAN_SCHEMAS = tuple(f"kn.paired_idle_plan.v{i}" for i in range(1, 19))
 PAIRED_IDLE_PLAN_MEMBER = re.compile(
     r'[{,]\s*("schema")\s*:\s*"(?:' +
     "|".join(map(re.escape, PAIRED_IDLE_PLAN_SCHEMAS)) + r')"\s*(?:[,}]|$)')
@@ -1592,6 +1592,10 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"last_pop_to_exit_us"', '"exit_to_last_decision_us"',
                     '"writer_runtime_profile"', '"writer_runtime_observations"', '"writer_runtime_enabled"',
                     '"worker_delivery_profile"', '"worker_delivery_observations"', '"worker_delivery_enabled"',
+                    '"worker_activity_profile"', '"worker_activity_observations"', '"worker_activity_enabled"',
+                    '"enclosing_delta"', '"inside_delta"', '"outside_pair_us"',
+                    '"between_queries_us"', '"successful_inside"', '"boundary_read_us"',
+                    '"claimed_rounds"', '"observer_read_us"',
                     '"queue_worker_delivery"', '"preparation_queue_us"', '"initial_metadata_queue_us"',
                     '"later_content_queue_us"', '"initial_content_queue_us"', '"later_metadata_queue_us"',
                     '"waiter_mask"', '"last_false_us"', '"release_to_run_us"',
@@ -2129,6 +2133,10 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("last_pop_to_exit_us",), ("exit_to_last_decision_us",),
     ("writer_runtime_profile",), ("writer_runtime_observations",), ("writer_runtime_enabled",),
     ("worker_delivery_profile",), ("worker_delivery_observations",), ("worker_delivery_enabled",),
+    ("worker_activity_profile",), ("worker_activity_observations",), ("worker_activity_enabled",),
+    ("enclosing_delta",), ("inside_delta",), ("outside_pair_us",),
+    ("between_queries_us",), ("successful_inside",), ("boundary_read_us",),
+    ("claimed_rounds",), ("observer_read_us",),
     ("queue_worker_delivery",), ("preparation_queue_us",), ("initial_metadata_queue_us",),
     ("later_content_queue_us",), ("initial_content_queue_us",), ("later_metadata_queue_us",),
     ("waiter_mask",), ("last_false_us",), ("release_to_run_us",),
@@ -2837,7 +2845,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                     "kn.capture_requests.v2", "kn.capture_requests.v3",
                     "kn.writer_intervals.v1",
                     "kn.wait_handoff.v1", "kn.last_record_dispatch.v1", "kn.consumer_cycles.v1", "kn.writer_runtime.v1",
-                    "kn.preparation_worker_delivery.v1", "kn.diagnostic_admissions.v1",
+                    "kn.preparation_worker_delivery.v1", "kn.preparation_worker_activity.v1", "kn.diagnostic_admissions.v1",
                     "kn.idle_load_test.v11", "kn.idle_load_analysis.v11", "kn.idle_load_plan.v8", "kn.idle_load_evaluation.v8",
                     "kn.idle_load_test.v10", "kn.idle_load_analysis.v10", "kn.idle_load_plan.v7", "kn.idle_load_evaluation.v7",
                     "kn.idle_load_plan.v6", "kn.idle_load_evaluation.v6", "kn.analysis_idle.v3", "kn.analysis_idle_test.v3",

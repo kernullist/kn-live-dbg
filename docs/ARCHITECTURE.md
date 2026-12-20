@@ -8587,6 +8587,45 @@ page in each run may need to create a directory. Report it separately
 from the remaining 1,023 even if both take the same time. Retain zero
 durations in both groups.
 
+#### Preparation worker activity during capture
+
+The [worker activity comparison](BENCHMARK_CORPUS.md#compare-preparation-worker-activity)
+uses the same [delivery trace](#preparation-worker-delivery-during-capture)
+in both arms. Only the candidate's mixed trial creates one observer
+for each pool. Each observer borrows the two worker handles. The
+owner stops and joins the observer before joining either worker.
+Completing a profile requires four requests and an empty pool.
+
+At submission the owner reads both workers before notifying one.
+The worker that gets the request closes the interval after returning
+from the wait and reads both handles before selection. These reads
+hold the queue mutex. The observer uses a separate mutex to claim
+the active ticket and takes its readings outside both locks. It can
+sample immediately, then waits 2 ms after each pair while that
+ticket remains active. A new ticket can interrupt the wait. There
+is room for 1,024 rounds per pool. Reaching the cap stops sampling
+and leaves the boundary readings enabled.
+
+Each reading brackets the two calls on the collector clock.
+`GetThreadTimes` supplies kernel and user time in 100 ns units.
+`QueryThreadCycleTime` supplies cycles. Each has its own error
+code. A failed call has null values. Replay checks the number and
+order of rounds, ticket and episode, the two worker positions and
+the order of successful counters on disjoint calls. A round can
+finish after the worker returns, even in a later request.
+
+For each worker, `enclosing_delta` uses the outer readings. It
+can include work before the release timestamp and after return.
+`inside_delta` needs at least two successful calls for that
+metric whose entire readings fit between release and return.
+It uses the last value minus the first. `between_queries_us`
+runs from the end of the first reading to the start of the last.
+The rest of the interval is `outside_pair_us`. These fields
+describe sample spacing. They cannot identify the thread that
+woke, time spent runnable, or time blocked on a lock. A zero
+delta means the counter did not advance between those reads.
+Keep cycles in their original units.
+
 #### Preparation worker delivery during capture
 
 The [worker comparison](BENCHMARK_CORPUS.md#compare-preparation-worker-delivery)
@@ -8770,7 +8809,7 @@ observed means enter comparisons of mean cost.
 
 #### Closing the last page of a request
 
-For each observed long and short range in a v12 to v17 plan, the
+For each observed long and short range in a v12 to v18 plan, the
 [backlog reader](BENCHMARK_CORPUS.md#compare-final-pages-by-request)
 finds the last page in writer order. It checks the submission
 ordinal, capture ID and final byte offset against the verified

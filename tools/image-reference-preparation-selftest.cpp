@@ -173,7 +173,8 @@ int wmain(int argc, wchar_t** argv)
         for (auto kind : {Engine::Kind::Metadata, Engine::Kind::Content})
         {
             Engine engine(kind, [](const auto&, const auto&, auto&, auto&) { return Engine::Outcome::Unavailable; });
-            check(engine.WorkerDeliveryForTest().empty() && engine.EnableWorkerDeliveryForTest() &&
+            check(engine.WorkerDeliveryForTest().empty() && engine.FinishWorkerActivityForTest().empty() &&
+                engine.EnableWorkerDeliveryForTest(true) &&
                 !engine.EnableWorkerDeliveryForTest(), "delivery tracing requires one explicit opt-in");
             struct ReleaseWorkers { ~ReleaseWorkers() { HoldWorkers = false; } } release;
             HoldWorkers = true;
@@ -188,9 +189,15 @@ int wmain(int argc, wchar_t** argv)
             check(consume(1) && !TimedOut, "no registered worker needed for initial predicate");
             for (uint64_t id = 2; id <= 4; ++id)
             {
-                check(engine.WorkerDeliveryForTest().empty(), "reject partial delivery trace");
+                check(engine.WorkerDeliveryForTest().empty() && engine.FinishWorkerActivityForTest().empty(),
+                    "reject partial delivery trace");
                 check(engine.Submit(Work(500, id)).Id == id && consume(id), "two registered workers before submit");
             }
+            const auto activity = engine.FinishWorkerActivityForTest();
+            check(!activity.empty() && mcpjson::ValidateDocument(activity) && activity == engine.FinishWorkerActivityForTest() &&
+                activity.find(L"synthetic") == std::wstring::npos && Text(activity, L"period_ms") == L"2" &&
+                Text(activity, L"capacity") == L"1024" && !Text(activity, L"round_count").empty(),
+                "bounded worker counters and idempotent observer close");
             const auto trace = engine.WorkerDeliveryForTest();
             const auto count = [&](const std::wstring& token)
             {
@@ -202,8 +209,16 @@ int wmain(int argc, wchar_t** argv)
             check(mcpjson::ValidateDocument(trace) && count(L"\"waiter_mask\":\"0\"") == 1 &&
                 count(L"\"last_false_us\":null") == 1 && count(L"\"waiter_mask\":\"3\"") == 3 &&
                 trace.find(L"synthetic") == std::wstring::npos, "bounded delivery distinguishes initial and registered waits");
-            check(engine.Submit(Work(500, 5)).Id == 5 && consume(5) && engine.WorkerDeliveryForTest().empty(),
+            check(engine.Submit(Work(500, 5)).Id == 5 && consume(5) && engine.WorkerDeliveryForTest().empty() &&
+                engine.FinishWorkerActivityForTest().empty(),
                 "fifth admission invalidates fixture instead of truncating");
+            engine.Reset();
+            check(engine.EnableWorkerDeliveryForTest(true) && engine.Submit(Work(502, 1)).Id == 1 && consume(1),
+                "new observer after reset");
+            engine.RequestStop();
+            engine.Join();
+            engine.Join();
+            check(engine.FinishWorkerActivityForTest().empty(), "incomplete run joins observer and both workers");
             engine.Reset();
             engine.Start();
             check(!engine.EnableWorkerDeliveryForTest() && engine.WorkerDeliveryForTest().empty(),

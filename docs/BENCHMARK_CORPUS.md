@@ -1303,8 +1303,8 @@ Only `create` takes `--states`. Select one of `--cycles`, `--states`,
 `--early`, `--sampled-early`, `--hold-early`, `--observer-cost`,
 `--page-depth`, `--capture-requests`, `--short-arrival`, `--during-write`,
 `--during-write-depth`, `--during-write-window`, `--during-write-runtime`,
-`--during-write-notify` and `--midpoint` per comparison. Keep the pinned
-readers with the plan.
+`--during-write-notify`, `--during-write-workers` and `--midpoint` per
+comparison. Keep the pinned readers with the plan.
 
 Both sides wait 5 ms after each observation. Only B adds a state
 query and, on current main, a dispatch counter read. In each observed
@@ -2062,6 +2062,66 @@ past the limit, inspect `page_cost.page_cost_totals`,
 `page_cost` and a build with no observed runs has a null summary.
 See the [interval definitions](ARCHITECTURE.md#file-preparation-and-page-overruns)
 and [paired results](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
+
+### Compare preparation worker activity
+
+On current main, use the [paired procedure](#compare-two-idle-load-builds)
+with one executable and the same six limits. Choose a new private
+directory for each series. The v18 plan keeps the delivery trace
+on in both arms. It pairs `pressure-short-writing-notify` with
+`pressure-short-writing-workers`. Both use the 384-page queue
+and the 200 ms idle window.
+
+```powershell
+$dir = Join-Path $private 'during-write-workers'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --during-write-workers --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+After running, freezing and evaluating, check the verdict, missing
+slots and completed requests. This example shows the first metadata
+request in each observed run. Both arms record delivery. Only the
+candidate samples thread counters.
+
+```powershell
+$report.worker_activity_enabled
+foreach ($run in $report.idle_load_results) {
+    if ($run.outcome -ne 'observed') { continue }
+    $first = $run.worker_delivery_observations.metadata[0]
+    $selected = $peer = $null
+    if ($report.worker_activity_enabled.($run.side)) {
+        $request = $run.worker_activity_observations.metadata.requests[0]
+        $selected = $request.selected.cycles
+        $peer = $request.peer.cycles
+    }
+    [pscustomobject]@{
+        Slot = $run.slot
+        Side = $run.side
+        Registered = $first.registered
+        ToReturnUs = $first.parts_us.release_to_return
+        SelectedSamples = if ($selected) { $selected.successful_inside }
+        SelectedCycles = if ($selected) { $selected.inside_delta }
+        BetweenUs = if ($selected) { $selected.between_queries_us }
+        PeerCycles = if ($peer) { $peer.inside_delta }
+    }
+}
+```
+
+For each pool, match `requests` to the delivery rows by wave.
+`selected` got the request and `peer` is the other worker.
+Inspect `cpu_100ns` and `cycles` separately. Check `failed_reads`,
+`excluded_samples` and the pool's `capacity_reached` before
+using [the deltas](ARCHITECTURE.md#preparation-worker-activity-during-capture).
+An empty inner delta means fewer than two usable samples.
+A zero gap can also occur when the endpoints touch.
+
+Compare queue times, writer waits and page P99 by pair order.
+The [backlog](#explain-a-page-backlog) and [repeat](#replay-repeated-pressure-comparisons)
+readers keep the per-slot observations. See the
+[two measured series](VALIDATION.md#preparation-worker-activity-on-2026-12-20).
+Keep raw readings, plans and reports private.
 
 ### Compare preparation worker delivery
 

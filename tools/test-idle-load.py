@@ -13,7 +13,8 @@ M = runpy.run_path(str(SCRIPT))
 Oracle = M["SCHED"]["Oracle"]
 ARRIVALS = {"pressure-short-ready": 0, "pressure-short-late": 384, "pressure-short-writing": "writing",
             "pressure-short-writing-192": "writing", "pressure-short-writing-100ms": "writing",
-            "pressure-short-writing-runtime": "writing", "pressure-short-writing-notify": "writing"}
+            "pressure-short-writing-runtime": "writing", "pressure-short-writing-notify": "writing",
+               "pressure-short-writing-workers": "writing"}
 EARLY_MODES = ("pressure-early", "pressure-early-state", "pressure-held-state", "pressure-pages-192",
                "pressure-requests-4", *ARRIVALS)
 PRESSURE_MODES = ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state", *EARLY_MODES)
@@ -1614,6 +1615,95 @@ def page_depth_controls(oracle):
         oracle.check(costs() == result, "restored wait and release boundaries")
 
 
+def worker_activity_controls(oracle):
+    # The second query in the first round straddles release. In the
+    # last round both calls straddle or follow return. Keep those samples
+    # outside the inner deltas, including the one at the very end.
+    def reading(t, value):
+        return dict(start_us=str(t), end_us=str(t + 2), kernel_100ns=str(value),
+                    user_100ns="0", cycles=str(value * 3), times_win32="0", cycles_win32="0")
+
+    def pair(t, value):
+        return [reading(t, value), reading(t + 2, 0)]
+
+    rows, windows = [], []
+    for i in range(4):
+        t = 100 * (i + 1)
+        key = dict(ticket=str(i + 1), episode=str(i + 9))
+        rows.append(dict(key, queued_us=str(t), notify_begin_us=str(t + 6), release_us=str(t + 10),
+                         wait_return_us=str(t + 80), picked_us=str(t + 88), worker="0", waiter_mask="3"))
+        windows.append(dict(key, before=pair(t, i * 10), after=pair(t + 82, i * 10 + 9)))
+    rounds = [dict(ticket="1", claimed_us=str(t), workers=pair(t, value))
+              for t, value in [(107, 1), (120, 2), (150, 5), (179, 7)]]
+    pool = dict(start_us="80", end_us="500", capacity="1024", period_ms="2", capacity_reached=False,
+                round_count="4", rounds=rounds, windows=windows)
+    profile = dict(schema="kn.preparation_worker_activity.v1", clock_domain="collector_steady_us",
+                   metadata=pool, content=deepcopy(pool))
+    trial = dict(worker_delivery_profile=dict(metadata=rows, content=rows), worker_activity_profile=profile,
+                 consumer_activities=[dict(task="image", begin_us="50", end_us="200", after_drains="0")],
+                 preparation_waves=[dict(metadata=dict(taken_us="490"), content=dict(taken_us="492"))])
+    read = lambda: M["worker_activity"](oracle, trial)["metadata"]["requests"]
+    first, empty = read()[:2]
+    a, b = first["selected"], first["peer"]
+    oracle.check(a["inside_samples"] == b["inside_samples"] == 2 and
+                 a["excluded_samples"] == b["excluded_samples"] == 2 and
+                 a["cycles"] == dict(enclosing_delta=27, inside_delta=9, successful_inside=2,
+                                     between_queries_us=28, outside_pair_us=42, failed_reads=0) and
+                 a["cpu_100ns"]["inside_delta"] == 3 and b["cycles"]["inside_delta"] == 0 and
+                 empty["peer"]["cycles"]["inside_delta"] is None, "whole calls, measured zero and unsampled wait")
+    bad = rounds[1]["workers"][0]
+    mutations(oracle, read, [(profile, "clock_domain", "ticks"), (pool, "capacity_reached", 0),
+                             (pool, "round_count", "5"), (pool, "period_ms", "0"),
+                             (pool, "windows", windows[1:]), (pool, "rounds", rounds[1:]),
+                             (windows[0], "episode", "0"), (windows[0], "before", pair(99, 0)),
+                             (windows[0], "after", pair(179, 9)), (rounds[1], "ticket", "2"),
+                             (rounds[1], "claimed_us", "0"), (rounds[1], "workers", [bad]),
+                             (bad, "cycles_win32", "5"), (bad, "cycles", "0"), (bad, "kernel_100ns", "12345"),
+                             (bad, "start_us", "0"), (bad, "end_us", str(1 << 64))])
+    bad.update(cycles=None, cycles_win32="5")
+    windows[0]["after"][0].update(kernel_100ns=None, user_100ns=None, times_win32="5")
+    revised = read()[0]["selected"]
+    oracle.check(revised["cycles"]["inside_delta"] is None and revised["cycles"]["enclosing_delta"] == 27 and
+                 revised["cycles"]["failed_reads"] == 1 and revised["cpu_100ns"]["inside_delta"] == 3 and
+                 revised["cpu_100ns"]["enclosing_delta"] is None, "failed inner and outer counters stay independent")
+
+
+def activity_receipt_controls(oracle, data, report):
+    sampled = data["mode"] == "pressure-short-writing-workers"
+    trial = data["runs"][1]
+    key = "worker_activity_profile"
+    oracle.check(("worker_activity_observations" in report) == sampled, "worker counter profile is opt-in")
+    if not sampled:
+        trial[key] = {}
+        reject(oracle, lambda: M["analyze"](data), "unexpected worker counters")
+        del trial[key]
+        return
+    trace = trial.pop(key)
+    reject(oracle, lambda: M["analyze"](data), "missing worker counters")
+    trial[key] = trace
+    data["runs"][0][key] = trace
+    reject(oracle, lambda: M["analyze"](data), "misplaced worker counters")
+    del data["runs"][0][key]
+    read = lambda: M["worker_activity"](oracle, trial)
+    for phase in ("metadata", "content"):
+        pool = trace[phase]
+        edge = pool["windows"][0]["before"][0]
+        mutations(oracle, read, [(pool, "end_us", "0"), (pool, "windows", pool["windows"][1:]),
+                                 (edge, "cycles_win32", str(2**32)), (edge, "start_us", "0")])
+        result = report["worker_activity_observations"][phase]
+        oracle.check(result["rounds"] == len(pool["rounds"]) ==
+                     sum(r["claimed_rounds"] for r in result["requests"]), "every round accounted for")
+        for job, d in zip(result["requests"], trial["worker_delivery_profile"][phase], strict=True):
+            duration = int(d["wait_return_us"]) - int(d["release_us"])
+            oracle.check(job["release_to_return_us"] == duration and job["selected"]["worker"] == int(d["worker"]) and
+                         job["peer"]["worker"] != job["selected"]["worker"], "selected worker and peer")
+            for worker in (job["selected"], job["peer"]):
+                oracle.check(worker["inside_samples"] + worker["excluded_samples"] == job["claimed_rounds"] and
+                             all(worker[k]["outside_pair_us"] + worker[k]["between_queries_us"] == duration
+                                 for k in ("cycles", "cpu_100ns")), "counter coverage")
+    oracle.check(read() == report["worker_activity_observations"], "restoring the receipt restores its counters")
+
+
 def delivery_ties(oracle):
     # Worker 1 is waiting when worker 0 arrives and takes the first request.
     # All later waits see both workers registered. All four durations tie.
@@ -1653,7 +1743,7 @@ def delivery_ties(oracle):
 
 def delivery_controls(oracle, data, report):
     trial = data["runs"][1]
-    sampled = data["mode"] == "pressure-short-writing-notify"
+    sampled = data["mode"] in ("pressure-short-writing-notify", "pressure-short-writing-workers")
     oracle.check(("worker_delivery_observations" in report) == sampled, "delivery sampling is opt-in")
     if not sampled:
         trial["worker_delivery_profile"] = {}
@@ -1878,6 +1968,7 @@ def native(oracle, path):
     t = data["runs"][1]
     report = M["analyze"](data)
     delivery_controls(oracle, data, report)
+    activity_receipt_controls(oracle, data, report)
     writer_runtime_controls(oracle, data, report)
     request_controls(oracle, data, report)
     events = 2070 if data["mode"] in ARRIVALS else 2072 if data["mode"] == "pressure-requests-4" else 2069
@@ -2476,6 +2567,7 @@ def main():
     pressure_controls(oracle)
     page_depth_controls(oracle)
     delivery_ties(oracle)
+    worker_activity_controls(oracle)
     writer_interval_controls(oracle)
     wait_controls(oracle)
     wait_handoff_controls(oracle)

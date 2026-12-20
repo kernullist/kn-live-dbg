@@ -239,7 +239,8 @@ class FrozenInputs(unittest.TestCase):
                 writing_depth = inputs[0][1]["schema"] == "kn.paired_idle_plan.v14"
                 writing_window = inputs[0][1]["schema"] == "kn.paired_idle_plan.v15"
                 runtime = inputs[0][1]["schema"] == "kn.paired_idle_plan.v16"
-                delivery = inputs[0][1]["schema"] == "kn.paired_idle_plan.v17"
+                activity = inputs[0][1]["schema"] == "kn.paired_idle_plan.v18"
+                delivery = activity or inputs[0][1]["schema"] == "kn.paired_idle_plan.v17"
                 both_writing = writing_depth or writing_window or runtime or delivery
                 depth = writing_depth or inputs[0][1]["schema"] == "kn.paired_idle_plan.v10"
                 writing = both_writing or inputs[0][1]["schema"] == "kn.paired_idle_plan.v13"
@@ -250,9 +251,14 @@ class FrozenInputs(unittest.TestCase):
                 self.assertEqual("short_after_publications" in s, writing)
                 self.assertEqual("worker_delivery_enabled" in s, delivery)
                 self.assertEqual("preparation_queue_us" in row, delivery)
-                self.assertEqual("worker_delivery_observations" in row, delivery and row["side"] == "candidate")
+                self.assertEqual("worker_delivery_observations" in row, delivery and (activity or row["side"] == "candidate"))
+                self.assertEqual("worker_activity_observations" in row, activity and row["side"] == "candidate")
                 if delivery:
-                    self.assertEqual(s["worker_delivery_enabled"], dict(baseline=False, candidate=True))
+                    self.assertEqual(s["worker_delivery_enabled"], dict(baseline=activity, candidate=True))
+                self.assertEqual("worker_activity_enabled" in s, activity)
+                if activity:
+                    self.assertEqual(s["worker_activity_enabled"], dict(baseline=False, candidate=True))
+                if delivery:
                     waves = json.loads(raw)["runs"][1]["preparation_waves"]
                     for phase in ("metadata", "content"):
                         costs = [int(w[phase]["started_us"]) - int(w[phase]["queued_us"]) for w in waves]

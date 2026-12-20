@@ -1,5 +1,6 @@
 #include "ImageReferencePreparation.h"
 #include "KmonAnalysisIdle.h"
+#include "KmonWriterRuntime.h"
 #include "ObservationPublicationClock.h"
 #include "KmonFairRing.h"
 #include "KmonCaptureScheduling.h"
@@ -11,6 +12,141 @@
 
 namespace
 {
+    // Owned fixture only. The observer borrows both worker handles until
+    // Close, before either thread is joined. It never takes the queue mutex.
+    class WorkerActivity
+    {
+        static constexpr size_t Capacity = 1024;
+        static constexpr DWORD PeriodMs = 2;
+        using Handles = std::array<HANDLE, 2>;
+        struct Pair
+        {
+            std::array<KmonThreadRuntimeReading, 2> Workers{};
+            void Sample(const Handles& threads) noexcept
+            {
+                for (size_t i = 0; i < Workers.size(); ++i) { Workers[i].Sample(threads[i]); }
+            }
+            std::wstring Json() const { return L"[" + Workers[0].Json() + L"," + Workers[1].Json() + L"]"; }
+        };
+        struct Window
+        {
+            uint64_t Episode = 0;
+            Pair Before, After;
+        };
+        struct Round
+        {
+            uint64_t Ticket = 0, Claimed = 0;
+            Pair Data;
+        };
+        Handles Threads{};
+        std::array<Window, 4> Windows{};
+        std::array<Round, Capacity> Rounds{};
+        size_t Used = 0;
+        std::thread Observer;
+        std::mutex Mutex;
+        std::condition_variable Change;
+        uint64_t Active = 0;
+        bool Done = false, Invalid = false;
+        uint64_t StartUs = 0, EndUs = 0;
+
+        void Observe()
+        {
+            std::unique_lock<std::mutex> lock(Mutex);
+            while (Used < Capacity)
+            {
+                Change.wait(lock, [&] { return Done || Active; });
+                if (Done) { return; }
+                auto& row = Rounds[Used++];
+                row.Ticket = Active;
+                row.Claimed = ObservationPublicationNowUs();
+                lock.unlock();
+                row.Data.Sample(Threads);
+                lock.lock();
+                if (Used < Capacity)
+                {
+                    Change.wait_for(lock, std::chrono::milliseconds(PeriodMs),
+                        [&] { return Done || Active != row.Ticket; });
+                }
+            }
+        }
+
+    public:
+        ~WorkerActivity() { Close(); }
+
+        void Start(const Handles& threads)
+        {
+            Threads = threads;
+            StartUs = ObservationPublicationNowUs();
+            Observer = std::thread(&WorkerActivity::Observe, this);
+        }
+
+        // The pressure fixture has a single outstanding request in each
+        // pool. A second admission cannot replace an active measurement.
+        void Begin(uint64_t ticket, uint64_t episode)
+        {
+            if (ticket < 1 || ticket > Windows.size() || EndUs) { Invalid = true; return; }
+            auto& window = Windows[static_cast<size_t>(ticket - 1)];
+            window.Episode = episode;
+            window.Before.Sample(Threads);
+            {
+                std::lock_guard<std::mutex> lock(Mutex);
+                if (Active) { Invalid = true; return; }
+                Active = ticket;
+            }
+            Change.notify_one();
+        }
+
+        void Returned()
+        {
+            uint64_t ticket;
+            {
+                std::lock_guard<std::mutex> lock(Mutex);
+                ticket = Active;
+                Active = 0;
+            }
+            Change.notify_one();
+            if (!ticket) { Invalid = true; return; }
+            Windows[static_cast<size_t>(ticket - 1)].After.Sample(Threads);
+        }
+
+        void Close()
+        {
+            if (!Observer.joinable()) { return; }
+            {
+                std::lock_guard<std::mutex> lock(Mutex);
+                Done = true;
+            }
+            Change.notify_one();
+            Observer.join();
+            EndUs = ObservationPublicationNowUs();
+        }
+
+        std::wstring Json() const
+        {
+            if (Invalid || !EndUs || Active) { return {}; }
+            const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+            std::wstring windows, rounds;
+            for (size_t i = 0; i < Windows.size(); ++i)
+            {
+                const auto& w = Windows[i];
+                if (!w.Episode || !w.After.Workers.back().End) { return {}; }
+                if (i) { windows += L","; }
+                windows += L"{\"ticket\":" + n(i + 1) + L",\"episode\":" + n(w.Episode) +
+                    L",\"before\":" + w.Before.Json() + L",\"after\":" + w.After.Json() + L"}";
+            }
+            for (size_t i = 0; i < Used; ++i)
+            {
+                const auto& r = Rounds[i];
+                if (i) { rounds += L","; }
+                rounds += L"{\"ticket\":" + n(r.Ticket) + L",\"claimed_us\":" + n(r.Claimed) +
+                    L",\"workers\":" + r.Data.Json() + L"}";
+            }
+            return L"{\"start_us\":" + n(StartUs) + L",\"end_us\":" + n(EndUs) + L",\"capacity\":" + n(Capacity) +
+                L",\"period_ms\":" + n(PeriodMs) + L",\"capacity_reached\":" + (Used == Capacity ? L"true" : L"false") +
+                L",\"round_count\":" + n(Used) + L",\"windows\":[" + windows + L"],\"rounds\":[" + rounds + L"]}";
+        }
+    };
+
     uint64_t RetainedBytes(const ImageReferencePreparation::Prepared& p)
     {
         const auto& r = p.Reference;
@@ -141,6 +277,7 @@ struct ImageReferencePreparation::State
             size_t Mask = 0, Worker = 0;
             Wait Window;
         };
+        std::unique_ptr<WorkerActivity> Activity;
         size_t Registered = 0;
         std::array<Row, 4> Rows{};
         Row* TicketRow(uint64_t id) noexcept
@@ -253,6 +390,11 @@ void ImageReferencePreparation::Start()
         s.Ready.reserve(ResultSlots);
         for (size_t i = 0; i < s.Threads.size(); ++i)
         { s.Threads[i] = std::thread(&ImageReferencePreparation::Run, this, i); }
+        if (s.Trace && s.Trace->Activity)
+        {
+            static_assert(WorkerCount == 2);
+            s.Trace->Activity->Start({s.Threads[0].native_handle(), s.Threads[1].native_handle()});
+        }
         s.Started = true;
     }
     catch (...)
@@ -314,6 +456,7 @@ ImageReferencePreparation::Ticket ImageReferencePreparation::Submit(Request work
     entry->SoleRequest = s.Entries.size() == 1;
     auto* row = s.Trace ? s.Trace->TicketRow(out.Id) : nullptr;
     if (row) { row->Mask = s.Trace->Registered; }
+    if (s.Trace && s.Trace->Activity) { s.Trace->Activity->Begin(out.Id, out.Work.Episode); }
     entry->SignalOnSubmit = s.SignalWork(s.Signals.Submit, false, row);
     // Include the notification call in the time under the queue lock.
     // After unlock the caller can only rely on its local ticket.
@@ -381,6 +524,7 @@ void ImageReferencePreparation::Run(size_t worker)
             }
             if (s.Closing) { return; }
             if (!s.Dispatchable()) { continue; }
+            if (trace && trace->Activity) { trace->Activity->Returned(); }
             const auto picked = ObservationPublicationNowUs();
             std::optional<ObservationIdentity::Key> oldest;
             uint64_t age = UINT64_MAX;
@@ -567,6 +711,10 @@ void ImageReferencePreparation::Join()
 {
     auto& s = *Data;
     std::lock_guard<std::mutex> lifecycle(s.Lifecycle);
+    {
+        std::lock_guard<std::mutex> lock(s.Mutex);
+        if (s.Trace && s.Trace->Activity) { s.Trace->Activity->Close(); }
+    }
     for (auto& thread : s.Threads) { if (thread.joinable()) { thread.join(); } }
 }
 void ImageReferencePreparation::Reset()
@@ -578,13 +726,26 @@ void ImageReferencePreparation::Reset()
     Data = std::move(replacement); // Owner has stopped all producers/readers.
 }
 
-bool ImageReferencePreparation::EnableWorkerDeliveryForTest()
+bool ImageReferencePreparation::EnableWorkerDeliveryForTest(bool activity)
 {
     auto& s = *Data;
     std::lock_guard<std::mutex> lock(s.Mutex);
     if (s.Started || s.Closing || s.Trace) { return false; }
-    s.Trace = std::make_unique<State::WorkerTrace>();
+    auto trace = std::make_unique<State::WorkerTrace>();
+    if (activity) { trace->Activity = std::make_unique<WorkerActivity>(); }
+    s.Trace = std::move(trace);
     return true;
+}
+
+std::wstring ImageReferencePreparation::FinishWorkerActivityForTest()
+{
+    auto& s = *Data;
+    std::lock_guard<std::mutex> lifecycle(s.Lifecycle);
+    std::lock_guard<std::mutex> lock(s.Mutex);
+    if (!s.Trace || !s.Trace->Activity || s.Closing || !s.Entries.empty() || s.NextId != s.Trace->Rows.size())
+    { return {}; }
+    s.Trace->Activity->Close();
+    return s.Trace->Activity->Json();
 }
 
 std::wstring ImageReferencePreparation::WorkerDeliveryForTest() const

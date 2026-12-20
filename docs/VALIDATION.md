@@ -14558,6 +14558,183 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Preparation worker activity on 2026-12-20
+
+**Both workers had enough samples to compare counters in 18 of
+256 requests.** In those 18 requests both workers reported zero
+change in CPU time and cycles between the first and last usable readings.
+The other 238 requests lack an inner delta. All 64 runs completed,
+but both series exceeded the registered limits.
+
+### Workload and counter coverage
+
+We ran [two series of 16 pairs](BENCHMARK_CORPUS.md#compare-preparation-worker-activity)
+on one Windows host using the same x64 Release executable. Both
+arms recorded worker delivery. Only the mixed candidate added
+[thread readings](ARCHITECTURE.md#preparation-worker-activity-during-capture).
+Each series alternated off/on and on/off. Both arms used a 200 ms
+idle window, a queue of 384 pages, a 128-event trigger, a 250 ms
+ordinary analysis budget and at most 25 ms per ordinary diagnostic
+step. At the first ordinary poll to observe at least 128 completed
+pages of the 960-page request, the fixture submitted 64 more pages.
+No driver was loaded.
+
+Independent replay matched 512 deliveries, the hashes of 65,536
+reopened pages and 132,480 diagnostic event removals. Free space
+available to the caller ranged from 705,323,008 to 1,571,536,896
+bytes across 128 readings. Disk space was limited. A separate
+earlier link failed for lack of space. Both series used the
+successful rebuild and kept every slot.
+
+The candidate recorded 1,024 boundary readings and 536 readings
+in 268 observer rounds. Neither API failed and no pool hit the
+cap. Of the observer readings, 300 fit entirely inside a
+release-to-return interval. We excluded 236 from the inner
+comparison. The outer cycle count rose in 321 of 512 worker
+intervals. The outer CPU time rose in one. These outer readings
+also cover work outside the wait.
+
+In the table, Registered counts waits registered at submission.
+Inside counts individual readings and Pairs counts requests with
+two or more usable readings for the indicated worker. The next two
+columns count positive inner deltas. To return and Between are sums
+in ms. Both rows of a request group use the same release-to-return interval.
+Between excludes the first and last calls themselves.
+
+| Request / role | Count | Registered | Inside | Pairs | Cycles up | CPU up | To return | Between |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First metadata / selected | 32 | 0 | 0 | 0 | 0 | 0 | 513.998 | 0.000 |
+| First metadata / peer | 32 | 0 | 0 | 0 | 0 | 0 | 513.998 | 0.000 |
+| Later metadata / selected | 96 | 96 | 32 | 1 | 0 | 0 | 913.284 | 19.879 |
+| Later metadata / peer | 96 | 96 | 32 | 1 | 0 | 0 | 913.284 | 19.878 |
+| First content / selected | 32 | 0 | 0 | 0 | 0 | 0 | 885.334 | 0.000 |
+| First content / peer | 32 | 0 | 0 | 0 | 0 | 0 | 885.334 | 0.000 |
+| Later content / selected | 96 | 96 | 118 | 17 | 0 | 0 | 3,848.998 | 1,872.025 |
+| Later content / peer | 96 | 95 | 118 | 17 | 0 | 0 | 3,848.998 | 1,875.720 |
+
+In series 2, slot 15, the third content request took 755.148 ms
+from the release timestamp to wait return. Each worker had 31
+usable readings. The gaps between the first and last calls were
+731.866 ms for the selected worker and 731.863 ms for its peer.
+The selected worker gained 75,994 cycles between the outer calls.
+The readings cannot place that activity within the wait. In the
+same run the second metadata request took 245.690 ms to return
+and had no inner readings. This comparison cannot recover the
+missing observations for [the earlier 350.970 ms interval](#from-notification-to-worker-start).
+
+### Delivery times with counters enabled and disabled
+
+Queue, To return and To entry are sums in ms. To entry covers
+the portion from the release timestamp until the selected
+worker entered its thread function. It overlaps To return.
+Max to return is the longest single interval in each row.
+
+| Request / counters | Count | Queue | To return | To entry | Max to return |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First metadata / off | 32 | 425.384 | 425.039 | 424.992 | 51.528 |
+| First metadata / on | 32 | 514.758 | 513.998 | 513.954 | 87.395 |
+| Later metadata / off | 96 | 642.511 | 636.444 | 0.000 | 242.295 |
+| Later metadata / on | 96 | 917.799 | 913.284 | 0.000 | 245.690 |
+| First content / off | 32 | 408.274 | 408.004 | 407.959 | 55.694 |
+| First content / on | 32 | 885.985 | 885.334 | 885.284 | 476.088 |
+| Later content / off | 96 | 3,293.734 | 3,290.572 | 0.000 | 646.044 |
+| Later content / on | 96 | 3,856.113 | 3,848.998 | 0.000 | 755.148 |
+
+All 64 initial requests with counters on arrived before either worker had
+registered. Both had registered for 191 later requests. In the
+remaining request only the selected worker had registered.
+The boundary pairs spanned 2.948 ms in total and the observer
+pairs spanned 7.511 ms. These spans exclude observer startup,
+signalling and other scheduling effects.
+
+### Paired results and limits
+
+Each row counts runs out of 16 except the final column, which
+counts pages. The limits were 1,000 ms between polls, 2,000 ms
+from page milestone to image read, 250 ms per writer wait,
+250 ms for the sum of waits per run, 256 removals at shutdown
+and 2,000 ms from page read start to close.
+
+| Series / counters | Any | Poll | Page to read | One wait | Total wait | Shutdown | Page close | Late pages |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 / off | 2 | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
+| 1 / on | 3 | 2 | 2 | 0 | 0 | 0 | 2 | 701 |
+| 2 / off | 3 | 0 | 0 | 0 | 1 | 1 | 2 | 137 |
+| 2 / on | 5 | 1 | 1 | 0 | 1 | 1 | 2 | 467 |
+
+Five runs with counters off and eight with counters on exceeded
+at least one limit. Across the four runs over the cumulative
+writer wait limit, 0.149 ms of 1,398.496 ms of writer waits
+overlapped a release-to-return interval. We merged overlapping
+intervals within each run before intersecting them. The two
+runs over the shutdown limit removed 325 and 368 events at
+shutdown. Neither exceeded the cumulative wait limit.
+
+Lower, tied and higher count the 32 pairs by the direction of
+the change with counters on. The last three columns give median
+differences in ms, on minus off, for all pairs and the 16 pairs
+in each order. Later queues sum three requests per pool. Page
+P99 uses the nearest rank within each run.
+
+| Elapsed time | Lower | Tied | Higher | All | Off first | On first |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Initial metadata | 15 | 0 | 17 | 1.992 | 1.992 | 2.144 |
+| Initial content | 13 | 0 | 19 | 2.309 | 4.093 | 0.575 |
+| Later metadata | 15 | 0 | 17 | 0.065 | 0.074 | -0.298 |
+| Later content | 21 | 0 | 11 | -6.432 | -9.356 | -3.381 |
+| All eight requests | 16 | 0 | 16 | -1.801 | 1.373 | -16.012 |
+| Writer wait | 17 | 4 | 11 | -17.528 | 3.648 | -19.969 |
+| Page P99 | 14 | 0 | 18 | 89.961 | -85.981 | 132.463 |
+
+The median change in page P99 went from −85.981 ms with counters
+off first to +132.463 ms with counters on first. These runs do
+not isolate the cost of sampling from order or host conditions.
+
+### Page delays in the worker comparison
+
+For each of the 32 runs with counters on, we intersected the
+P99 page's queue interval with the period before the first
+writer dispatch. Metadata and Content show the overlap with
+the first two preparation queues. Other covers the remainder.
+Times are sums in ms. The second row clips the same intervals
+at the two-second deadline.
+
+| P99 page queue | Pages | Before dispatch | Metadata | Content | Other |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full | 32 | 3,094.820 | 245.771 | 615.004 | 2,234.045 |
+| After deadline | 4 | 0.000 | 0.000 | 0.000 | 0.000 |
+| Series 1, slot 11, page 711 | 1 | 0.000 | 0.000 | 0.000 | 0.000 |
+
+Fifteen P99 pages overlapped both initial queues. All four late
+P99 pages had zero overlap with the period before first dispatch
+after their deadline. The largest P99 was 16,567.617 ms in
+series 1, slot 11. Page 711 spent 16,566.421 ms in the queue.
+
+The flush of page 347 lasted 14,438.259 ms, all within page
+711's queue interval. The eight worker intervals overlapped that
+queue for 245.854 ms in total. These overlaps can coincide.
+The slowest individual page, 731, took 16,569.572 ms including
+16,568.543 ms in the queue. Its own flush took 0.524 ms.
+
+Six runs accounted for all 1,305 late pages. We merged the
+post-deadline queue intervals within each run so that pages
+waiting together counted once. With counters off, 550.848 ms
+of 632.040 ms overlapped earlier page flushes. With counters on,
+18,932.973 ms of 22,025.253 ms overlapped earlier flushes.
+Series 1, slot 11 alone accounted for 15,405.799 ms of that
+queue time. Its overlap with the flush of page 347 was
+13,275.301 ms. No merged interval overlapped a writer wait
+for the consumer. Flush elapsed time can include descheduling.
+This comparison cannot assign the delays to storage, remaining
+disk space or the observers.
+
+The native harness checked repeated close, stop during a partial
+trace and reset. Replay controls covered boundary crossings,
+independent API failures, missing rounds, swapped arms, incomplete
+pairs in both orders and the previous v17 format. Keep the
+original private receipts with their controller and reader pins.
+These are single-host observations. Gate 4 remains open.
+
 ## Preparation worker delivery on 2026-12-20
 
 **All 64 initial requests arrived before either worker registered

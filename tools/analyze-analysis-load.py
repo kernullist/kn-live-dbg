@@ -173,7 +173,8 @@ PREP = runpy.run_path(str(Path(__file__).with_name("test-image-reference-prepara
 LOAD_MODES = ("blocking", "overlap")
 SHORT_AFTER = {"pressure-short-ready": 0, "pressure-short-late": 384, "pressure-short-writing": "writing",
                "pressure-short-writing-192": "writing", "pressure-short-writing-100ms": "writing",
-               "pressure-short-writing-runtime": "writing", "pressure-short-writing-notify": "writing"}
+               "pressure-short-writing-runtime": "writing", "pressure-short-writing-notify": "writing",
+               "pressure-short-writing-workers": "writing"}
 IDLE_MODES = ("timer", "signal", "handoff", "pressure", "pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state",
               "pressure-early-state", "pressure-held-state", "pressure-pages-192", "pressure-requests-4", *SHORT_AFTER)
 TRACE_KEYS = ("queued_us", "started_us", "finished_us", "ready_us", "taken_us")
@@ -2354,35 +2355,153 @@ def writer_phases(trial):
     return spans
 
 
+RUNTIME_COUNTERS = ("kernel_100ns", "user_100ns", "cycles")
+
+
+def runtime_reading(check, r, previous):
+    check(isinstance(r, dict) and set(r) == {*RUNTIME_COUNTERS, "start_us", "end_us", "times_win32", "cycles_win32"},
+          "unexpected thread reading")
+    start, end = u(r["start_us"]), u(r["end_us"])
+    times, cycles = u(r["times_win32"]), u(r["cycles_win32"])
+    check(start <= end and max(times, cycles) < 1 << 32, "invalid thread reading")
+    values = {}
+    for field in RUNTIME_COUNTERS:
+        failed = cycles if field == "cycles" else times
+        check((r[field] is None) == bool(failed), "thread counter and Win32 status disagree")
+        values[field] = None if failed else u(r[field])
+        if not failed:
+            check(values[field] >= previous.get(field, 0), "thread counter moved backwards")
+            previous[field] = values[field]
+    return start, end, values
+
+
+def activity_counters(check, before, after, readings, release, returned):
+    """Inner deltas require two whole queries of this worker inside the same wait."""
+    inside = [r for r in readings if release <= r[0] and r[1] <= returned]
+
+    def describe(fields):
+        def value(r):
+            return None if r[2][fields[0]] is None else sum(r[2][k] for k in fields)
+
+        start, end = value(before), value(after)
+        outer = None if start is None or end is None else end - start
+        observed = [r for r in inside if value(r) is not None]
+        span, delta = 0, None
+        if len(observed) >= 2:
+            span = observed[-1][0] - observed[0][1]
+            delta = value(observed[-1]) - value(observed[0])
+            check(0 <= span <= returned - release and (outer is None or delta <= outer),
+                  "inner observations exceed the enclosing interval")
+        return dict(enclosing_delta=outer, inside_delta=delta, successful_inside=len(observed),
+                    between_queries_us=span, outside_pair_us=returned - release - span,
+                    failed_reads=sum(value(r) is None for r in (before, *readings, after)))
+
+    return dict(inside_samples=len(inside), excluded_samples=len(readings) - len(inside),
+                cpu_100ns=describe(("kernel_100ns", "user_100ns")), cycles=describe(("cycles",)))
+
+
+def worker_activity(oracle, trial):
+    check = oracle.check
+    profile = trial["worker_activity_profile"]
+    check(isinstance(profile, dict) and set(profile) == {"schema", "clock_domain", "metadata", "content"} and
+          profile["schema"] == "kn.preparation_worker_activity.v1" and profile["clock_domain"] == "collector_steady_us",
+          "unknown worker activity profile")
+    result = {}
+    for phase in ("metadata", "content"):
+        pool = profile[phase]
+        check(isinstance(pool, dict) and set(pool) == {"start_us", "end_us", "capacity", "capacity_reached",
+              "period_ms", "round_count", "windows", "rounds"} and pool["period_ms"] == "2" and pool["capacity"] == "1024",
+              "unexpected worker sampler")
+        windows, rounds = pool["windows"], pool["rounds"]
+        delivery = trial["worker_delivery_profile"][phase]
+        bootstrap = next(a for k, a, _ in stream(trial) if k == "image")
+        start, end = u(pool["start_us"]), u(pool["end_us"])
+        check(isinstance(windows, list) and len(windows) == len(delivery) == 4 and isinstance(rounds, list) and
+              len(rounds) == u(pool["round_count"]) <= 1024 and pool["capacity_reached"] is (len(rounds) == 1024) and
+              bootstrap <= start <= u(delivery[0]["queued_us"]) and end >= u(trial["preparation_waves"][-1][phase]["taken_us"]),
+              "worker sampler population or lifetime")
+
+        # Each lane is sequential. An observer can be descheduled after
+        # claiming a ticket, even until the next ticket has started.
+        def pair(values, previous):
+            check(isinstance(values, list) and len(values) == 2, "two owned worker counters per query")
+            a, b = [runtime_reading(check, r, last) for r, last in zip(values, previous, strict=True)]
+            check(a[1] <= b[0], "worker query order")
+            return a, b
+
+        endpoints = []
+        last_boundary = [{}, {}]
+        for w, row in zip(windows, delivery, strict=True):
+            check(isinstance(w, dict) and set(w) == {"ticket", "episode", "before", "after"} and
+                  all(row[k] == w[k] for k in ("ticket", "episode")), "worker measurement identity")
+            before = pair(w["before"], last_boundary)
+            after = pair(w["after"], last_boundary)
+            check(u(row["queued_us"]) <= before[0][0] and before[1][1] <= u(row["notify_begin_us"]) and
+                  u(row["wait_return_us"]) <= after[0][0] and after[1][1] <= u(row["picked_us"]),
+                  "worker counters must enclose notification through return")
+            endpoints.append((before, after))
+
+        samples = [[] for _ in windows]
+        last_sample, previous, cursor = [{}, {}], 1, start
+        for r in rounds:
+            check(isinstance(r, dict) and set(r) == {"ticket", "claimed_us", "workers"}, "unknown worker round")
+            ticket, claimed = u(r["ticket"]), u(r["claimed_us"])
+            check(previous <= ticket <= 4, "observer ticket moved backwards")
+            before, after = endpoints[ticket - 1]
+            readings = pair(r["workers"], last_sample)
+            check(cursor <= claimed <= readings[0][0] and before[1][1] <= claimed <= after[0][0] and
+                  readings[1][1] <= end, "worker observation outside its claim or lifetime")
+            samples[ticket - 1].append(readings)
+            previous, cursor = ticket, readings[1][1]
+
+        requests = []
+        for i, (row, bounds, group) in enumerate(zip(delivery, endpoints, samples, strict=True)):
+            before, after = bounds
+            release, returned = u(row["release_us"]), u(row["wait_return_us"])
+            workers = []
+            for worker in (0, 1):
+                readings = [s[worker] for s in group]
+                # A claim always follows the opening pair. The last round
+                # can race the closing pair, so order only disjoint calls.
+                for a, b, values in readings:
+                    for field in RUNTIME_COUNTERS:
+                        v = values[field]
+                        if v is None:
+                            continue
+                        left, right = before[worker][2][field], after[worker][2][field]
+                        check((left is None or v >= left) and (b > returned or right is None or v <= right),
+                              "sample violates the enclosing worker counters")
+                        for opening, closing in endpoints:
+                            for x, y, readings_at_edge in (opening[worker], closing[worker]):
+                                edge = readings_at_edge[field]
+                                if edge is not None:
+                                    check((b >= x or v <= edge) and (a <= y or v >= edge),
+                                          "disjoint worker counters moved backwards")
+                stats = activity_counters(check, before[worker], after[worker], readings, release, returned)
+                workers.append(dict(worker=worker, registered=bool(u(row["waiter_mask"]) & (1 << worker)), **stats))
+            selected = u(row["worker"])
+            requests.append(dict(wave=i, release_to_return_us=returned - release, claimed_rounds=len(group),
+                                 boundary_read_us=sum(p[1][1] - p[0][0] for p in bounds),
+                                 selected=workers[selected], peer=workers[1 - selected]))
+        result[phase] = dict(capacity_reached=pool["capacity_reached"], rounds=len(rounds),
+                             observer_read_us=sum(p[1][1] - p[0][0] for group in samples for p in group),
+                             requests=requests)
+    return result
+
+
 def writer_runtime_rows(oracle, trial):
     """Bind each pair of same-thread reads to one operation on the collector clock."""
     check = oracle.check
     profile = trial["writer_runtime_profile"]
     check(set(profile) == {"schema", "spans"} and profile["schema"] == "kn.writer_runtime.v1" and
           isinstance(profile["spans"], list), "invalid writer runtime profile")
-    previous = dict.fromkeys(("kernel_100ns", "user_100ns", "cycles"), 0)
-
-    def endpoint(r):
-        check(set(r) == {*previous, "start_us", "end_us", "times_win32", "cycles_win32"},
-              "unexpected writer reading")
-        start, end = u(r["start_us"]), u(r["end_us"])
-        times, cycles = u(r["times_win32"]), u(r["cycles_win32"])
-        check(start <= end and max(times, cycles) < 1 << 32, "invalid writer reading")
-        values = {}
-        for field, last in previous.items():
-            failed = cycles if field == "cycles" else times
-            check((r[field] is None) == bool(failed), "writer counter and Win32 status disagree")
-            values[field] = None if failed else u(r[field])
-            if not failed:
-                check(values[field] >= last, "writer counter moved backwards")
-                previous[field] = values[field]
-        return start, end, values
+    previous = {}
 
     counts = dict.fromkeys(WRITER_PHASES, 0)
     for row, (start, end, phase) in zip(profile["spans"], writer_phases(trial), strict=True):
         check(set(row) == {"phase", "before", "after"} and row["phase"] == phase, "wrong writer operation")
-        a, b, before = endpoint(row["before"])
-        c, d, after = endpoint(row["after"])
+        a, b, before = runtime_reading(check, row["before"], previous)
+        c, d, after = runtime_reading(check, row["after"], previous)
         check(start <= a <= b <= c <= d <= end, "writer readings outside the recorded operation")
 
         def delta(key):
@@ -2495,7 +2614,8 @@ def analyze(data, *, require_dispatch=False):
     require_dispatch = sampled_early or require_dispatch
     shallow = data["mode"] in ("pressure-pages-192", "pressure-short-writing-192")
     runtime = data["mode"] == "pressure-short-writing-runtime"
-    delivery = data["mode"] == "pressure-short-writing-notify"
+    worker_counters = data["mode"] == "pressure-short-writing-workers"
+    delivery = worker_counters or data["mode"] == "pressure-short-writing-notify"
     short_window = data["mode"] == "pressure-short-writing-100ms"
     page_limit = 192 if shallow else 384
     short_after = SHORT_AFTER.get(data["mode"])
@@ -2546,6 +2666,8 @@ def analyze(data, *, require_dispatch=False):
                          "diagnostic_idle_budget" not in run, "cycle observer requires the steady pressure trial")
         elif "consumer_cycle_profile" in run:
             raise ValueError("cycle readings outside the sampled mixed workload")
+        if ("worker_activity_profile" in run) != (worker_counters and run["name"] == "mixed"):
+            raise ValueError("worker activity required only in the sampled mixed workload")
         if ("worker_delivery_profile" in run) != (delivery and run["name"] == "mixed"):
             raise ValueError("worker delivery required only in the instrumented mixed workload")
         if ("writer_runtime_profile" in run) != (runtime and run["name"] == "mixed"):
@@ -2677,6 +2799,8 @@ def analyze(data, *, require_dispatch=False):
         extra["diagnostic_fill_depth"] = fill_depth(trial)
     if delivery:
         extra["worker_delivery_observations"] = worker_delivery(oracle, trial)
+    if worker_counters:
+        extra["worker_activity_observations"] = worker_activity(oracle, trial)
     if runtime:
         extra["writer_runtime_observations"] = writer_runtime(oracle, trial)
     if short_window:

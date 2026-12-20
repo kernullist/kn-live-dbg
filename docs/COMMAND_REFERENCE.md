@@ -2555,6 +2555,14 @@ To count time behind earlier work once across overlapping overdue
 pages, use [`late_queue`](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages).
 The original `page_cost` breakdown counts that time per affected page.
 
+On current main, `--self-test idle-load pressure-short-writing-workers`
+adds CPU time and cycle readings for both preparation workers in
+each pool to the mixed trial. The [paired comparison](BENCHMARK_CORPUS.md#compare-preparation-worker-activity)
+uses the delivery trace as the baseline. It runs without a driver.
+Keep the output private. A missing delta means the
+[required readings](ARCHITECTURE.md#preparation-worker-activity-during-capture)
+were unavailable.
+
 On current main, `--self-test idle-load pressure-short-writing-notify`
 traces four metadata and four content requests during the owned mixed
 trial. Use [`--during-write-notify`](BENCHMARK_CORPUS.md#compare-preparation-worker-delivery)

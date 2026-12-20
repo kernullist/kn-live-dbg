@@ -3260,7 +3260,8 @@ class Campaign(unittest.TestCase):
             writing_depth = plan["schema"] == "kn.paired_idle_plan.v14"
             writing_window = plan["schema"] == "kn.paired_idle_plan.v15"
             runtime = plan["schema"] == "kn.paired_idle_plan.v16"
-            delivery = plan["schema"] == "kn.paired_idle_plan.v17"
+            activity = plan["schema"] == "kn.paired_idle_plan.v18"
+            delivery = activity or plan["schema"] == "kn.paired_idle_plan.v17"
             both_writing = writing_depth or writing_window or runtime or delivery
             page_depth = writing_depth or plan["schema"] == "kn.paired_idle_plan.v10"
             writing = both_writing or plan["schema"] == "kn.paired_idle_plan.v13"
@@ -3272,7 +3273,10 @@ class Campaign(unittest.TestCase):
             self.assertEqual("short_after_publications" in result, writing)
             self.assertEqual("worker_delivery_enabled" in result, delivery)
             if delivery:
-                self.assertEqual(result["worker_delivery_enabled"], dict(baseline=False, candidate=True))
+                self.assertEqual(result["worker_delivery_enabled"], dict(baseline=activity, candidate=True))
+            self.assertEqual("worker_activity_enabled" in result, activity)
+            if activity:
+                self.assertEqual(result["worker_activity_enabled"], dict(baseline=False, candidate=True))
             self.assertEqual("writer_runtime_enabled" in result, runtime)
             if runtime:
                 self.assertEqual(result["writer_runtime_enabled"], dict(baseline=False, candidate=True))
@@ -3608,7 +3612,14 @@ class Campaign(unittest.TestCase):
                                 self.assertEqual(mean["numerator"] * len(whole), mean["denominator"] * sum(whole))
                             else:
                                 self.assertIsNone(jobs["mean_job_us"])
-                    traced = delivery and item["side"] == "candidate"
+                    traced = delivery and (activity or item["side"] == "candidate")
+                    self.assertEqual("worker_activity_observations" in item, activity and item["side"] == "candidate")
+                    if activity and item["side"] == "candidate":
+                        for phase in ("metadata", "content"):
+                            captured = trial["worker_activity_profile"][phase]
+                            result_phase = item["worker_activity_observations"][phase]
+                            self.assertEqual(result_phase["rounds"], len(captured["rounds"]))
+                            self.assertEqual(result_phase["capacity_reached"], captured["capacity_reached"])
                     self.assertEqual("preparation_queue_us" in item, delivery)
                     self.assertEqual("worker_delivery_observations" in item, traced)
                     self.assertEqual("queue_worker_delivery" in item["writer_files"], traced)
@@ -4068,6 +4079,8 @@ class Campaign(unittest.TestCase):
                 reject_copy(lambda t: t.pop(marker, None))
                 if writing_depth:
                     reject_copy(lambda t: t.pop("capture_queue_limit", None))
+                if activity:
+                    reject_copy(lambda t: t.pop("worker_activity_profile", None) or False)
                 if delivery:
                     reject_copy(lambda t: t.pop("worker_delivery_profile", None) or False)
                 if runtime:
@@ -4145,13 +4158,18 @@ class Campaign(unittest.TestCase):
                     return False
                 winner = record["longest"]
                 winner["ticket"] = str(int(winner["ticket"]) % 4 + 1)
+                with self.assertRaisesRegex(ValueError, "worker ledger does not match"):
+                    M["preparation_stages"](trial)
                 return True
 
             def partial_wait(trial):
                 return trial["status"].pop("capture_backpressure_timeouts", None) is not None
 
             if any(item["image_timing"]["preparation_dispatch"] for item in result["page_backlog_slots"]):
-                reject_copy(wrong_ticket, "worker ledger does not match")
+                # This mutates the first baseline slot. In v18 both arms
+                # validate delivery during paired replay, before backlog
+                # analysis. The invalid slot must stay out of comparisons.
+                reject_copy(wrong_ticket, None if activity else "worker ledger does not match")
             if any(item["capture_timing"]["capture_wait_outcomes"] for item in result["page_backlog_slots"]):
                 # v10 requires both counters in paired replay. Other plans
                 # leave the optional wait counters to the backlog reader.

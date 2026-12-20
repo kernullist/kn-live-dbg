@@ -4039,7 +4039,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool late = imageMode == L"pressure-short-late";
     const bool shortWindow = imageMode == L"pressure-short-writing-100ms";
     const bool runtime = imageMode == L"pressure-short-writing-runtime";
-    const bool workerDelivery = imageMode == L"pressure-short-writing-notify";
+    const bool workers = imageMode == L"pressure-short-writing-workers";
+    const bool workerDelivery = workers || imageMode == L"pressure-short-writing-notify";
     const bool writing = workerDelivery || runtime || shortWindow || writingShallow || imageMode == L"pressure-short-writing";
     const bool arrival = writing || late || imageMode == L"pressure-short-ready";
     const bool early = sampledEarly || shallow || multiple || arrival || imageMode == L"pressure-early";
@@ -4171,8 +4172,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             const bool overlap = idle || (preparation && imageMode == L"overlap");
             if (mixed && workerDelivery)
             {
-                require(run.ImageReferences->EnableWorkerDeliveryForTest() &&
-                    run.ImageContents->EnableWorkerDeliveryForTest(), "enable-worker-delivery");
+                require(run.ImageReferences->EnableWorkerDeliveryForTest(workers) &&
+                    run.ImageContents->EnableWorkerDeliveryForTest(workers), "enable-worker-delivery");
             }
             if (idle && imageMode == L"timer")
             {
@@ -4717,6 +4718,15 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     for (const auto& interval : waits) { append(windows, interval.Json(point(interval.Entry))); }
                     if (early) { studyJson += L",\"diagnostic_fill_depth\":" + number(run.DiagnosticFillDepth); }
                     if (shallow) { studyJson += L",\"capture_queue_limit\":" + number(pageLimit); }
+                    if (workers)
+                    {
+                        const auto metadata = run.ImageReferences->FinishWorkerActivityForTest();
+                        const auto content = run.ImageContents->FinishWorkerActivityForTest();
+                        require(!metadata.empty() && !content.empty(), "complete-worker-activity");
+                        studyJson += L",\"worker_activity_profile\":{\"schema\":\"kn.preparation_worker_activity.v1\","
+                            L"\"clock_domain\":\"collector_steady_us\",\"metadata\":" + metadata +
+                            L",\"content\":" + content + L"}";
+                    }
                     if (workerDelivery)
                     {
                         const auto metadata = run.ImageReferences->WorkerDeliveryForTest();

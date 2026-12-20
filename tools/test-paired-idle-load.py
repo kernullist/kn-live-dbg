@@ -160,14 +160,15 @@ class Campaign(unittest.TestCase):
     def register(self, limits=LIMITS, pairs=2, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
                  observer_timing=False, hold_early=False, observer_cost=False, page_depth=False, capture_requests=False,
                  short_arrival=False, during_write=False, during_write_depth=False, during_write_window=False,
-                 during_write_runtime=False, during_write_notify=False):
+                 during_write_runtime=False, during_write_notify=False, during_write_workers=False):
         variant = (midpoint or cycles or states or early or sampled_early or hold_early or observer_cost or
                    page_depth or capture_requests or short_arrival or during_write or during_write_depth or during_write_window or
-                   during_write_runtime or during_write_notify)
+                   during_write_runtime or during_write_notify or during_write_workers)
         paths = dict.fromkeys(self.paths, self.paths["baseline"]) if variant else self.paths
         self.digest = M["create"](self.root, paths, pairs, limits, midpoint, cycles, states, early, sampled_early,
                                   observer_timing, hold_early, observer_cost, page_depth, capture_requests, short_arrival,
-                                  during_write, during_write_depth, during_write_window, during_write_runtime, during_write_notify)
+                                  during_write, during_write_depth, during_write_window, during_write_runtime,
+                                  during_write_notify, during_write_workers)
         self.plan = M["validate_plan"](C["document"](self.root / C["PLAN"], self.digest))
         self.args = ["--plan-sha256", self.digest]
 
@@ -420,19 +421,24 @@ class Campaign(unittest.TestCase):
     def test_notify_toggles_only_worker_measurement_and_preserves_refusals(self):
         self.check_observer("notify", "worker_delivery", 17)
 
+    def test_workers_toggles_counters_over_the_same_trace(self):
+        self.check_observer("workers", "worker_activity", 18)
+
     def check_observer(self, variant, metric, version):
         enabled = {"during_write_" + variant: True}
-        other = "during_write_notify" if variant == "runtime" else "during_write_runtime"
+        others = ["during_write_" + v for v in ("notify", "runtime", "workers") if v != variant]
         paths = dict.fromkeys(self.paths, self.paths["baseline"])
         with self.assertRaises(ValueError):
             M["create"](self.root, self.paths, 2, LIMITS, **enabled)
-        for flag in (other, "during_write_window", "during_write_depth", "during_write", "short_arrival", "page_depth", "midpoint", "early"):
+        for flag in (*others, "during_write_window", "during_write_depth", "during_write", "short_arrival",
+                     "page_depth", "midpoint", "early"):
             with self.subTest(flag=flag), self.assertRaises(ValueError):
                 M["create"](self.root, paths, 2, LIMITS, **enabled, **{flag: True})
         digest = M["create"](self.root, paths, 2, LIMITS, **enabled)
         plan = C["document"](self.root / C["PLAN"], digest)
         self.assertEqual(plan["schema"], f"kn.paired_idle_plan.v{version}")
-        normal, sampled = "pressure-short-writing", f"pressure-short-writing-{variant}"
+        normal = "pressure-short-writing-notify" if variant == "workers" else "pressure-short-writing"
+        sampled = f"pressure-short-writing-{variant}"
         self.assertEqual(plan["command"], dict(baseline=["--self-test", "idle-load", normal],
                                                candidate=["--self-test", "idle-load", sampled]))
         for side, bad in (("baseline", sampled), ("candidate", normal), ("candidate", "pressure-short-writing-192")):
@@ -446,6 +452,8 @@ class Campaign(unittest.TestCase):
         report = M["evaluate"](self.root, plan, C["read_snapshot"](self.root, plan, digest, snap))
         self.assertEqual(report["verdict"], "inconclusive")
         self.assertEqual(report[metric + "_enabled"], dict(baseline=False, candidate=True))
+        if variant == "workers":
+            self.assertEqual(report["worker_delivery_enabled"], dict(baseline=True, candidate=True))
         self.assertEqual(report["short_after_publications"], dict(baseline=128, candidate=128))
         self.assertNotIn("capture_queue_limit", report)
         self.assertNotIn("idle_window_ms", report)
@@ -462,6 +470,10 @@ class Campaign(unittest.TestCase):
                 C["capture"](None, None, None, writer_runtime=True, **bad)
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 C["capture"](None, None, None, worker_delivery=True, **bad)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                C["capture"](None, None, None, worker_delivery=True, worker_activity=True, **bad)
+        with self.assertRaises(ValueError):
+            C["capture"](None, None, None, short_after="writing", worker_activity=True)
         with self.assertRaises(ValueError):
             C["capture"](None, None, None, short_after="writing", writer_runtime=True, worker_delivery=True)
 
@@ -927,7 +939,8 @@ class Campaign(unittest.TestCase):
         writing_depth = plan["schema"] == "kn.paired_idle_plan.v14"
         writing_window = plan["schema"] == "kn.paired_idle_plan.v15"
         runtime = plan["schema"] == "kn.paired_idle_plan.v16"
-        delivery = plan["schema"] == "kn.paired_idle_plan.v17"
+        activity = plan["schema"] == "kn.paired_idle_plan.v18"
+        delivery = activity or plan["schema"] == "kn.paired_idle_plan.v17"
         both_writing = writing_depth or writing_window or runtime or delivery
         page_depth = writing_depth or plan["schema"] == "kn.paired_idle_plan.v10"
         writing = both_writing or plan["schema"] == "kn.paired_idle_plan.v13"
@@ -941,7 +954,8 @@ class Campaign(unittest.TestCase):
                       observer_cost=cost, page_depth=page_depth and not writing_depth, capture_requests=multiple and not arrival,
                       short_arrival=arrival and not writing, during_write=writing and not both_writing,
                       during_write_depth=writing_depth, during_write_window=writing_window,
-                      during_write_runtime=runtime, during_write_notify=delivery)
+                      during_write_runtime=runtime, during_write_notify=delivery and not activity,
+                      during_write_workers=activity)
         for slot in range(1, count + 1):
             raw = C["read_bytes"](C["raw_path"](source, slot), C["MAX_BYTES"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(), rows[slot - 1]["receipt_sha256"])
@@ -959,7 +973,10 @@ class Campaign(unittest.TestCase):
         self.assertEqual("short_after_publications" in passing, writing)
         self.assertEqual("worker_delivery_enabled" in passing, delivery)
         if delivery:
-            self.assertEqual(passing["worker_delivery_enabled"], dict(baseline=False, candidate=True))
+            self.assertEqual(passing["worker_delivery_enabled"], dict(baseline=activity, candidate=True))
+        self.assertEqual("worker_activity_enabled" in passing, activity)
+        if activity:
+            self.assertEqual(passing["worker_activity_enabled"], dict(baseline=False, candidate=True))
         self.assertEqual("writer_runtime_enabled" in passing, runtime)
         if runtime:
             self.assertEqual(passing["writer_runtime_enabled"], dict(baseline=False, candidate=True))
@@ -1001,10 +1018,21 @@ class Campaign(unittest.TestCase):
         self.assertEqual("consumer_state_sampling_ms" in passing, states or sampled_early or cost)
         for row in passing["idle_load_results"]:
             totals = row["pressure_totals"]
-            self.assertEqual("worker_delivery_observations" in row, delivery and row["side"] == "candidate")
+            traced = delivery and (activity or row["side"] == "candidate")
+            self.assertEqual("worker_delivery_observations" in row, traced)
+            self.assertEqual("worker_activity_observations" in row, activity and row["side"] == "candidate")
+            if activity and row["side"] == "candidate":
+                for phase, profile in row["worker_activity_observations"].items():
+                    times = row["worker_delivery_observations"][phase]
+                    self.assertEqual(profile["rounds"], sum(q["claimed_rounds"] for q in profile["requests"]))
+                    for job, delivery_row in zip(profile["requests"], times, strict=True):
+                        self.assertEqual(job["release_to_return_us"], delivery_row["parts_us"]["release_to_return"])
+                        self.assertEqual(job["selected"]["worker"], delivery_row["worker"])
+                        self.assertEqual(job["selected"]["registered"], delivery_row["registered"])
+                        self.assertEqual(job["peer"]["worker"], 1 - delivery_row["worker"])
             for key in M["WORKER_METRICS"]:
                 self.assertEqual(key in totals, delivery)
-            if delivery and row["side"] == "candidate":
+            if traced:
                 for phase in ("metadata", "content"):
                     samples = row["worker_delivery_observations"][phase]
                     self.assertEqual(len(samples), 4)
