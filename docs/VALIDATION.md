@@ -2670,6 +2670,60 @@ cmake --build .build/offline-model --target KnOfflineModelProbe
 python -I -B tools/test-offline-inference.py --exe x64/Release/KnLiveDbg.exe --worker .build/offline-model/KnOfflineModel.exe --worker-sha256 $workerSha256 --model $modelPath --probe .build/offline-model/KnOfflineModelProbe.exe
 ```
 
+## Paired CLR workload coverage on 2026-12-21
+
+We added [eight paired CLR studies](BENCHMARK_CORPUS.md#recheck-paired-clr-studies-in-a-workload-list)
+to the existing ordered list of 13 private studies on Windows x64.
+Five used the original paired format. Three included worker timestamps.
+Both reports returned exit 1 with the following study counts.
+
+| Workload | Requested | Complete | Incomplete | Unavailable | Missing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Game | 4 | 3 | 1 | 0 | 0 |
+| Individual CLR | 5 | 2 | 1 | 2 | 0 |
+| Paired CLR | 8 | 3 | 5 | 0 | 0 |
+| Defender | 4 | 2 | 1 | 0 | 1 |
+| Total | 21 | 10 | 8 | 2 | 1 |
+
+For the paired CLR entries, the two arms share a schedule but each
+has its own worker. Only the observed arm has a reader. A pair must
+qualify on both sides to contribute differences for its scheduled
+requests.
+
+| Paired studies | Reader runs | Eligible runs | Matched pairs | Compared serials / registered |
+| --- | ---: | ---: | ---: | ---: |
+| Original four pairs | 4 | 2 | 1 | 48 / 192 |
+| Three short studies | 6 | 6 | 6 | 24 / 24 |
+| Delayed start control | 2 | 2 | 1 | 4 / 8 |
+| Four pairs with worker clocks | 4 | 2 | 1 | 48 / 192 |
+| Delayed send and reply control | 2 | 2 | 1 | 4 / 8 |
+| Maximum requests per arm | 2 | 0 | 0 | 0 / 508 |
+| Total | 20 | 14 | 10 | 128 / 932 |
+
+Across the 40 arms, 80 controls and 1,864 scheduled requests accounted
+for 1,944 commands. Of the scheduled requests, 1,742 completed before
+the cutoff, 71 started late and 51 crossed the cutoff awaiting a reply.
+None of the observed requests fell outside the registered gaps between
+scans. The two delay controls and the capacity check serve different
+purposes from the timing studies. These totals describe the test inputs
+and cannot establish a production latency or miss rate.
+
+A separate calculation used the original request and scan clocks,
+terminal process records and individual replays. It reproduced the
+denominators, the 56 recorded scans, 36 gaps, per-reader costs and the
+same-serial summaries. The two cost replays were byte-identical. Both
+reports for the original 13 entries matched the previous versions.
+A three-entry list with one complete study from each family returned
+exit 0. A duplicate observed arm presented as a separate CLR study
+invalidated the whole list.
+
+The first fresh integration test stopped before its batch check.
+Serial 5 in the second baseline started 579.8393 ms after its target,
+outside the 275 ms budget. All six declarations in that arm were paired.
+The same schedule passed on the next run, including the batch checks.
+We retained the failed run's diagnostic. The delay's cause is unknown.
+These fresh tests are separate from the 21 archived studies.
+
 ## CLR worker intervals on 2026-12-21
 
 We ran a new [worker timing study](BENCHMARK_CORPUS.md#measure-clr-worker-intervals)

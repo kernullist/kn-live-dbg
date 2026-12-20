@@ -11230,7 +11230,9 @@ Earlier CLR v1 studies still replay with no terminal counters.
 Use `tools/measure-hunt-clr-workload.py capture-pairs` and `replay-pairs`
 to [compare CLR request timing with the reader on and off](BENCHMARK_CORPUS.md#compare-clr-requests-with-and-without-the-reader).
 Both runs keep CLR events enabled. Supply the paired study digest to
-`replay-pairs`. The `--clr` batch option accepts individual studies only.
+`replay-pairs`. In the workload list use `--clr` for an individual
+study and [`--clr-pairs DIR SHA256 EXE`](BENCHMARK_CORPUS.md#recheck-paired-clr-studies-in-a-workload-list)
+for a paired study. Both accept the original KnLiveDbg executable.
 Add `--dispatch-timing` to `replay-pairs` to [locate wait intervals
 and missed cutoffs](BENCHMARK_CORPUS.md#inspect-overlapping-clr-waits)
 in each run. The option also covers runs excluded from paired deltas.

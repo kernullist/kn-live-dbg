@@ -17,6 +17,8 @@ HERE = Path(__file__).resolve().parent
 if getattr(sys.flags, "safe_path", sys.flags.isolated):
     sys.path.insert(0, str(HERE))
 from etl_reader_process import WindowsFiles, own_reader_lifetime
+import hunt_clr_pairs as clr_pairs
+from hunt_clr_coverage import coverage as clr_pair_coverage
 from hunt_clr_workload import RESULTS as CLR_RESULTS
 import hunt_workload_costs as costs
 from hunt_workload_process import BURDEN, read_original
@@ -31,11 +33,13 @@ READERS = {
     "rotation": ("game-rotation", "kn.game_rotation_replay.v1"),
     "frames": ("game-frames", "kn.game_frames_replay.v1"),
     "clr": ("clr-workload", CLR_RESULTS),
+    "clr-pairs": ("clr-workload", {s.plan: s.replay for s in (clr_pairs.LEGACY, clr_pairs.TIMED)}),
     "defender": ("defender-cost", "kn.defender_scan_replay.v1"),
 }
 FLAGS = {**dict.fromkeys(READERS, ("DIR", "SHA256")), "clr": ("DIR", "SHA256", "EXE")}
+FLAGS["clr-pairs"] = FLAGS["clr"]
 FLAGS["frames"] = FLAGS["rotation-frames"] = ("DIR", "SHA256", "SOURCE_READER", "PRESENTMON")
-FAMILIES = {"game": ("game", "rotation", "frames"), "clr": ("clr",), "defender": ("defender",)}
+FAMILIES = {"game": ("game", "rotation", "frames"), "clr": ("clr", "clr-pairs"), "defender": ("defender",)}
 BAD_INPUT = (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, ArithmeticError,
              RecursionError, ParseError, zipfile.BadZipFile, subprocess.SubprocessError, ImportError)
 equal = BURDEN["equal"]
@@ -58,7 +62,11 @@ def safe_output(argv):
             continue
         directory = str(local_path(value if sep else argv[i + 1]))
         kind = "rotation" if flag == "--rotation-frames" else flag[2:]
-        if not reader(kind)["safe_output"](["--directory", directory]):
+        implicit = ["--directory", directory]
+        if kind in FAMILIES["clr"]:
+            # Also protect nested arm files when a caller uses the wrong CLR option.
+            implicit.append("replay-pairs")
+        if not reader(kind)["safe_output"](implicit):
             return False
     return True
 
@@ -199,6 +207,22 @@ def paired_coverage(kind, plan, data, order):
     return result
 
 
+def paired_clr(plan, data, order):
+    result = clr_pair_coverage(plan, data, order)
+    published, eligible, matched = [], [], []
+    for row in result["clr_run_coverage"]:
+        if row["arm"] == "observe":
+            published.append(row["clr_observation"])
+            if row["eligible"]:
+                eligible.append(row["clr_observation"])
+                if row["pair"] not in result["unmatched_pair_numbers"]:
+                    matched.append(row["clr_observation"])
+    totals = observations(eligible)
+    result.update(published_observation=observations(published), eligible_observation=totals,
+                  matched_clr_observation=observations(matched), investigations_per_eligible_hour=rate(totals))
+    return result
+
+
 def study_inputs(kind, directory, files, manifest, plan, order, data, reader_costs):
     """Collect duplicate checks and, on request, costs from the same pinned inputs as replay."""
     pins, slots, seen = [], [], set()
@@ -212,6 +236,15 @@ def study_inputs(kind, directory, files, manifest, plan, order, data, reader_cos
             path = directory / (f"{pair:02}-{arm[0]}" if kind == "defender" else f"{pair:02}-{arm}")
             with files.hold(path, directory=True):
                 row = BURDEN["decode"](read_original(files, path / "arm.json", 256 << 10, pin))
+                if kind == "clr-pairs":
+                    equal(row["run"], result["run"], "CLR session")
+                    pins.append(digest(row["etl_sha256"]))
+                    if arm == "observe":
+                        pins.append(digest(row["hunt_sha256"]))
+                        if reader_costs:
+                            slot = costs.clr_reader(dict(plan, **row), result, files, path, seen)
+                            slots.append(dict(slot, pair=pair, eligible=result["eligible"]))
+                    continue
                 if reader_costs and arm == "observe":
                     slots.append(costs.observed_reader(kind, plan, row, result, files, path, seen))
             if "hunt.json" in row["logs"]:
@@ -232,15 +265,19 @@ def recheck(kind, pin, folder, programs, files, reader_costs):
         # Invoke the same replay functions as the single-study CLIs, never capture or recover.
         if kind == "clr":
             plan, plan_pin, order = manifest, pin, None
-            args.exe = local_path(programs[0])
-            files.parents(stack, args.exe.parent, held)
-            exe = stack.enter_context(files.hold(args.exe))
-            data, status = api["replay"](args, directory, exe, files, stack)
-            equal(status, int(not data["complete"]), "CLR replay status")
         else:
             plan_pin = digest(manifest["plan_sha256"])
             plan = BURDEN["decode"](read_original(files, directory / "plan.json", 16384, plan_pin))
-            order = api["schedule"](plan)
+            order = clr_pairs.validate_plan(plan) if kind == "clr-pairs" else api["schedule"](plan)
+        if kind in FAMILIES["clr"]:
+            args.exe = local_path(programs[0])
+            files.parents(stack, args.exe.parent, held)
+            exe = stack.enter_context(files.hold(args.exe))
+            args.dispatch_timing = False
+            invoke = api["replay_pairs"] if kind == "clr-pairs" else api["replay"]
+            data, status = invoke(args, directory, exe, files, stack)
+            equal(status, int(not data["complete"]), "CLR replay status")
+        else:
             if kind in ("frames", "rotation"):
                 check(bool(programs) == bool(plan["window_ms"]), "supply graphics readers only for graphics studies")
                 if programs:
@@ -249,17 +286,24 @@ def recheck(kind, pin, folder, programs, files, reader_costs):
             else:
                 data = api["replay"](args, directory, files)
         expected = READERS[kind][1]
-        equal(data["schema"], expected[plan["schema"]] if kind == "clr" else expected, "replay schema")
+        equal(data["schema"], expected[plan["schema"]] if kind in FAMILIES["clr"] else expected, "replay schema")
         equal(data["original_sha256" if kind == "rotation" else "study_sha256"], pin, "study identity")
         check(type(data["complete"]) is bool, "missing replay outcome")
-        coverage = clr_coverage(plan, data) if kind == "clr" else paired_coverage(kind, plan, data, order)
+        if kind == "clr-pairs":
+            equal(data["plan_sha256"], plan_pin, "CLR plan")
+            coverage = paired_clr(plan, data, order)
+        else:
+            coverage = clr_coverage(plan, data) if kind == "clr" else paired_coverage(kind, plan, data, order)
         inputs, measurements = study_inputs(kind, directory, files, manifest, plan, order, data, reader_costs)
-        identities = [plan["run"], plan_pin, *inputs]
+        runs = plan["clr_pair_runs"] if kind == "clr-pairs" else [plan["run"]]
+        identities = [*runs, plan_pin, *inputs]
         settings = {k: plan[k] for k in ("schema", "rounds", "pause_ms", "timeout_ms", "os_build", "per_gap",
                                          "provider_requested", "intervals", "renderer", "window_ms", "start_trigger",
                                          "layout", "source_reader_sha256", "presentmon_sha256") if k in plan}
         if kind == "defender":
             settings["archives_per_scan"] = len(plan["corpus"])
+        if kind == "clr-pairs":
+            settings.update({k: plan[k] for k in ("pairs", "qpc_frequency", "worker_sha256", "workload_source_sha256")})
         detail = dict(workload_plan_sha256=plan_pin, workload_reader_sha256=digest(plan["reader_sha256"]),
                       workload_settings=settings, workload_replay_sha256=sha(encoded(data)), workload_metrics=coverage)
         if reader_costs:
@@ -290,7 +334,10 @@ def evaluate(entries, files, reader_costs=False):
         counts[family] = dict(requested=len(subset), replayed=sum(s in ("complete", "incomplete") for s in subset),
                               complete=subset.count("complete"))
     roster = [[r["workload_kind"], r["study_sha256"]] for r in rows]
-    return dict(schema=costs.SCHEMA if reader_costs else SCHEMA, workload_roster_sha256=sha(encoded(roster)), workload_counts=counts,
+    schema = costs.SCHEMA if reader_costs else SCHEMA
+    if any(kind == "clr-pairs" for kind, _ in roster):
+        schema = "kn.hunt_workload_costs.v2" if reader_costs else "kn.hunt_workload_coverage.v2"
+    return dict(schema=schema, workload_roster_sha256=sha(encoded(roster)), workload_counts=counts,
                 workload_studies=rows, complete=all(0 < v["requested"] == v["complete"] for v in counts.values()))
 
 

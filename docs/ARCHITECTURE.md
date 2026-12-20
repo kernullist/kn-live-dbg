@@ -7033,10 +7033,26 @@ P09 and P16 use the [workload replay command](BENCHMARK_CORPUS.md#recheck-game-c
 to check an ordered list of final study digests. Each workload reader
 reopens the matching registration and its original inputs. The combined
 report binds each accepted row to the plan, registered reader image,
-settings and digest of the freshly encoded replay. For CLR the study
-itself carries the plan. For paired studies the original plan identifies
-the reader that observed the target. Only CLR and graphics replay require
-the operator to supply executable readers again.
+settings and digest of the freshly encoded replay. An individual CLR
+study carries the plan in its manifest. For paired studies the original
+plan identifies the reader that observed the target. Only CLR and
+graphics replay require the operator to supply executable readers again.
+
+[Paired CLR entries](BENCHMARK_CORPUS.md#recheck-paired-clr-studies-in-a-workload-list)
+use the default paired replay and bind its digest to the roster row.
+The reader checks each session against the registered launch order.
+It reconciles control and scheduled request states, deadline misses,
+scan gap exclusions, worker clock coverage and same-serial differences.
+The roster rejects reuse of any session, private trace or native hunt,
+including an observed arm submitted again as an individual CLR study.
+
+Each pair contributes one reader slot. A missed request on the
+baseline excludes the pair from comparisons while preserving the
+eligible reader time on the observed side. The summary reports
+published, eligible and matched process observations separately.
+A failure to verify the original study leaves the roster row without
+measurements. A replayed study with no eligible pair retains the
+registered counts and per-arm outcomes.
 
 The optional [reader cost report](BENCHMARK_CORPUS.md#measure-reader-costs-and-scan-spacing)
 reopens each pinned observed arm. It checks the process generation,
@@ -7044,7 +7060,7 @@ terminal counters and elapsed QPC interval against the individual
 replay where that replay exposes them. Costs belong to the reader
 even when its hunt failed to publish or the comparison lost its
 baseline. The report rejects a reused reader process generation.
-Only the original CLR controller interval is available for CLR v1.
+Individual CLR v1 studies provide only the controller interval.
 
 [CLR v2 capture](BENCHMARK_CORPUS.md#compare-a-private-clr-workload-with-image-path-hunt-rounds)
 uses the same process handle to check the reader image, record the live
@@ -7132,8 +7148,8 @@ observations separately from matched cost pairs. A zero-length or absent
 denominator yields no rate. A rotation without a qualifying scan in every
 map interval can retain a publication and still have no eligible time.
 Submission and display counts use the number of registered pairs or map
-windows. CLR requests have their own clock controls and share one process
-observation.
+windows. CLR requests have their own clock controls. Requests in an
+observed run share one process observation.
 
 The ordered digest covers workload kinds and study hashes. A missing
 slot can be restored with the same identity. Rerunning with fewer slots

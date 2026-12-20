@@ -2132,6 +2132,8 @@ P09·P16의 정상 부하 비교에는 판독기 자체의 CPU·I/O·최대 작�
 
 T30에서 정상 게임·CLR JIT·보안 제품 부하를 다시 평가할 때는 작업 종류와 등록 시점의 시험 해시를 순서대로 지정한다. 판독기는 원본에서 각 시험의 결과를 다시 만들고 같은 실행이나 네이티브 관측을 중복 사용한 목록을 거절한다. 원본을 찾을 수 없는 시험도 분모에 남긴다. 게시된 관측, 구간 조건을 충족한 관측, 비용을 비교할 수 있는 쌍을 구분한다. CLR 요청 수와 프로세스 관측 시간, 보안 제품의 검사 요청 클라이언트 관측 시간을 따로 표시한다. [일괄 재생 방법](BENCHMARK_CORPUS.md#recheck-game-clr-and-defender-studies) · [2026-12-21 재검증](VALIDATION.md#workload-coverage-on-2026-12-21)
 
+[CLR 대조 시험의 일괄 재생](BENCHMARK_CORPUS.md#recheck-paired-clr-studies-in-a-workload-list)은 개별 시험과 같은 판독기로 원본을 다시 검증한다. 쌍마다 판독기 실행은 한 번이다. 기준 실행에서 마감을 넘기면 쌍별 차이는 비워 두되 관측 실행이 충족한 조건과 관측 시간은 보존한다. 요청 건수는 양쪽에서 따로 세고 같은 순번의 비교 건수는 쌍마다 한 번 센다. 개별 시험과 대조 시험 사이에 같은 세션이나 원본이 중복되면 목록 전체를 거부한다. [검산 결과](VALIDATION.md#paired-clr-workload-coverage-on-2026-12-21)는 의도적으로 지연한 시험과 용량 시험을 포함하므로 일반적인 마감 준수율로 사용하지 않는다.
+
 T30의 정상 보안 제품 비교는 Microsoft Defender Antivirus에 같은 CSV 묶음의 사용자 지정 검사를 요청한다. 시작·완료 이벤트의 검사 ID와 대상 폴더를 원본 EVTX에서 확인하고, 그 구간에 검사 요청 클라이언트를 관측한 실행을 기준 실행과 짝짓는다. 서비스 엔진의 CPU·I/O·작업 집합은 Windows 성능 카운터에서, 클라이언트와 관측기의 비용은 각 프로세스에서 측정한다. 관측 시간 초과·서비스 중단·정의 버전 변경·원본 누락은 등록한 분모에 남기고 지표별로 비교할 수 있었던 쌍 수를 표시한다. [측정 방법](BENCHMARK_CORPUS.md#measure-image-path-hunt-cost-during-a-defender-custom-scan) · [검증 결과](VALIDATION.md#paired-microsoft-defender-custom-scans)
 
 각 실행은 자체 생성한 폴더가 Defender 검사 제외 대상인지 기록한다. 제외가 확인되면 완료 이벤트가 있어도 비용 비교와 사건률 계산에서 뺀다. v2 계획은 ZIP과 같은 문서의 개별 CSV 파일을 함께 등록해 두 형태의 원본을 재생할 수 있다.

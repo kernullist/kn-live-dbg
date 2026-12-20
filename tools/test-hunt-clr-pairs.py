@@ -1,6 +1,7 @@
 """Check CLR scheduling, real baseline and reader processes and post-exit paired replay."""
 import argparse
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 import runpy
@@ -69,6 +70,61 @@ class ScheduleTests(unittest.TestCase):
 
 def read(path):
     return json.loads(path.read_bytes())
+
+
+def check_batch(exe, folder, digest, report, *, timed):
+    # A roster with just CLR has no game or Defender study, even for fully matched CLR pairs.
+    entries = ["--clr-pairs", folder, digest, exe]
+    plain = run([*SINGLE["BATCH"], *entries], 1)
+    costs = run([*SINGLE["BATCH"], "--reader-costs", *entries], 1)
+    assert plain["schema"] == "kn.hunt_workload_coverage.v2" and costs["schema"] == "kn.hunt_workload_costs.v2"
+    row, = costs["workload_studies"]
+    counters = row.pop("reader_costs")
+    costs["schema"] = plain["schema"]
+    assert costs == plain
+    assert row["workload_status"] == ("complete" if report["complete"] else "incomplete")
+    metrics = row["workload_metrics"]
+    assert row["workload_replay_sha256"] == hashlib.sha256(
+        (json.dumps(report, separators=(",", ":")) + "\n").encode()).hexdigest()
+    assert metrics["registered_requests"] == sum(a["registered_requests"] for a in report["arms"])
+    assert metrics["clr_control_requests"] == 8
+    assert metrics["scheduled_clr_requests"] == 2 * report["registered_clr_comparisons"]
+    assert metrics["matched_clr_comparisons"] == report["matched_clr_comparisons"]
+    assert (metrics["clr_worker_states"] is not None) == timed
+    assert [p["clr_pair_metrics"] for p in metrics["clr_pair_summaries"]] == [p["clr_pair_metrics"] for p in report["pairs"]]
+    observed = [a for a in report["arms"] if a["arm"] == "observe"]
+    eligible = [a for a in observed if a["eligible"]]
+    assert counters["registered_reader_slots"] == counters["published_reader_slots"] == len(observed) == 2
+    assert counters["eligible_reader_slots"] == len(eligible)
+    assert [s["terminal_counters"] for s in counters["reader_slots"]] == [a["clr_reader_cost"] for a in observed]
+    assert counters["recorded_scans"] == sum(a["image_rounds"] for a in observed)
+    assert metrics["eligible_observation"]["exposure_100ns"] == sum(int(a["observed_process_100ns"]) for a in eligible)
+    assert metrics["matched_clr_observation"]["hunts"] == report["matched_pairs"]
+
+
+def reused_single(exe, folder, digest, single):
+    # An observed arm is also a valid individual study. Count its native hunt and trace only once.
+    single.mkdir()
+    plan = read(folder / "plan.json")
+    observed = folder / "01-observe"
+    arm = read(observed / "arm.json")
+    for name in ("HuntClrWorkload.cs", "KnArithmetic.exe"):
+        shutil.copyfile(folder / name, single / name)
+    for name in ("source.etl", "hunt.json", "receipt.json"):
+        shutil.copyfile(observed / name, single / name)
+    cfg = {k: plan[k] for k in ("rounds", "pause_ms", "per_gap", "qpc_frequency",
+                                "reader_sha256", "worker_sha256", "workload_source_sha256")}
+    cfg.update({k: arm[k] for k in ("run", "pid", "created", "etl_sha256", "hunt_sha256", "receipt_sha256",
+                                    "requests", "reader_bounds", "stop_loss", "clr_reader")})
+    cfg.update(schema="kn.hunt_clr_workload.v2", provider_requested=True)
+    single_pin = save(single / "study.json", cfg)
+    one = ["--clr", single, single_pin, exe]
+    pairs_entry = ["--clr-pairs", folder, digest, exe]
+    batch = SINGLE["BATCH"]
+    good = run([*batch, *one], 1)
+    assert good["workload_studies"][0]["workload_status"] == "complete"
+    run([*batch, *one, *pairs_entry], 2, "Workload coverage failed")
+    run([*batch, "--reader-costs", *pairs_entry, *one], 2, "Workload coverage failed")
 
 
 def interrupted(exe, folder, *, timed=False):
@@ -160,6 +216,7 @@ def exercise(exe, root):
 
     shutil.copytree(original, copy)
     assert replay(copy, good) == report
+    check_batch(exe, copy, good, report, timed=False)
     expanded = replay(copy, good, dispatch=True)
     assert expanded["schema"] == "kn.hunt_clr_dispatch.v1"
     expanded["schema"] = "kn.hunt_clr_pairs_replay.v1"
@@ -188,6 +245,7 @@ def exercise(exe, root):
     assert partial["pairs"][0]["clr_pair_metrics"] is None
     assert partial["pairs"][1] == report["pairs"][1]
     assert partial["arms"][0]["states"] == {"trace_coverage_incomplete": 6}
+    check_batch(exe, copy, lost, partial, timed=False)
     moved = deepcopy(rows[0])
     moved["requests"][1]["end_qpc"] = str(int(moved["clr_epoch_qpc"]) + hz * 550 // 1000)
     moved_pin = replace(moved)
@@ -253,6 +311,8 @@ def exercise_worker(exe, root):
 
     report = replay(directory, ticket["study_sha256"])
     assert report["schema"] == "kn.hunt_clr_pairs_replay.v2" and report["complete"]
+    check_batch(exe, directory, ticket["study_sha256"], report, timed=True)
+    reused_single(exe, directory, ticket["study_sha256"], root / "one observed arm")
     assert report["matched_clr_comparisons"] == report["registered_clr_comparisons"] == 4
     detail = replay(directory, ticket["study_sha256"], dispatch=True)
     assert detail["schema"] == "kn.hunt_clr_dispatch.v2"
@@ -316,7 +376,9 @@ def exercise_worker(exe, root):
     replay(copy, replace(conflict), 2, "outside worker interval", dispatch=True)
     uncertain = deepcopy(original)
     uncertain["clr_worker_clock"]["samples"][-1]["worker_ready_qpc"] = original["requests"][-1]["end_qpc"]
-    partial = replay(copy, replace(uncertain), 1)
+    changed = replace(uncertain)
+    partial = replay(copy, changed, 1)
+    check_batch(exe, copy, changed, partial, timed=True)
     assert partial["arms"][0]["clr_worker_timing"]["samples"][-1]["worker_state"] == "request_boundary"
     assert partial["arms"][0]["states"] == {"paired": 4} and partial["pairs"][0]["clr_pair_metrics"] is None
     assert partial["matched_clr_comparisons"] == 2 and partial["registered_clr_comparisons"] == 4
@@ -341,4 +403,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         exercise(args.exe.resolve(), Path(tmp))
         exercise_worker(args.exe.resolve(), Path(tmp))
-    print("Passed paired CLR capture, replay, loss, timing, worker clocks, collision and interruption controls.")
+    print("Passed paired CLR capture, replay, loss, timing, worker clocks, batch coverage, collision and interruption controls.")

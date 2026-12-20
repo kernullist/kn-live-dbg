@@ -1506,7 +1506,9 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.image_approval_policy.v2", "kn.image_approval_provision.v2", "kn.image_approval_archive_result.v1",
                     "kn.kmon_process_image_context.v1", "kn.kmon_query_input_reads.v1", "kn.timeline_publisher_assessment.v1",
                     "kn.timeline_deployment_assessment.v1", "kn.image_deployment_rule.v1", "kn.timeline_windows_signature.v1")
-RETAINED_SCHEMAS += ("kn.hunt_workload_costs.v1", "kn.hunt_workload_coverage.v1", "kn.page_queue_evidence.v1",
+RETAINED_SCHEMAS += ("kn.hunt_workload_costs.v1", "kn.hunt_workload_coverage.v1",
+                     "kn.hunt_workload_coverage.v2", "kn.hunt_workload_costs.v2",
+                     "kn.page_queue_evidence.v1",
                      "kn.balanced_ceiling_plan.v1", "kn.balanced_ceiling_evaluation.v1",
                      "kn.registered_poll_intervals.v1", "kn.page_ceiling_exclusions.v1", "kn.page_ceiling_guard.v1",
                      "kn.page_ceiling_plan.v1", "kn.page_ceiling_snapshot.v1", "kn.page_ceiling_evaluation.v1")
@@ -2134,6 +2136,9 @@ WORKLOAD_COVERAGE_FIELDS = (
     "registered_scan_gaps", "timed_scan_gaps", "matched_scan_gaps", "longest_matched_gap",
     "beyond_pause_100ns", "both_targets_matched",
     "clr_pair_runs", "clr_epoch_qpc", "clr_timed_requests", "missed_clr_slots", "outside_clr_gaps",
+    "clr_run_coverage", "clr_slot_outcomes", "scheduled_clr_requests", "clr_control_requests",
+    "clr_worker_states", "matched_clr_observation", "clr_pair_summaries",
+    "clr_outside_scan_gaps", "workload_source_sha256",
     "clr_dispatch_timing", "clr_dispatch_waits", "missed_cutoff_positions", "slot_budget_ticks",
     "dispatch_wait_ticks", "prior_at_target", "missed_at_cutoff", "earlier_roundtrips", "declaration_phase",
     "before_prior_response_ticks", "prior_response_gap_ticks", "after_prior_response_ticks",

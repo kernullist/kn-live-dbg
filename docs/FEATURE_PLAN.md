@@ -105,6 +105,9 @@ them. [New clocked pairs](VALIDATION.md#clr-worker-intervals-on-2026-12-21)
 separate the worker interval from the time until the controller
 records the reply. Three missed cutoffs fell after the result was
 ready. Only one pair qualified for measuring reader differences.
+[Paired CLR batch replay](VALIDATION.md#paired-clr-workload-coverage-on-2026-12-21)
+now checks both paired formats alongside individual studies and keeps
+eligible reader time when the corresponding baseline misses a deadline.
 Independent investigation labels, other host environments and display
 latency measurements remain open for Gate 4.
 

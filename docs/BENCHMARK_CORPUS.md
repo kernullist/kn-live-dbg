@@ -6764,7 +6764,7 @@ original frame reader and PresentMon executables. Use the individual
 for checkpoints.
 
 Use `--missing KIND SHA256` to retain an absent slot. The kinds are
-`game`, `rotation`, `frames`, `clr` and `defender`. Both rotation options
+`game`, `rotation`, `frames`, `clr`, `clr-pairs` and `defender`. Both rotation options
 use the same kind. A missing original file yields `unavailable`. Other
 reader failures, including a mismatched pin, yield `rejected`. These
 rows carry no measurements. Use the individual replay command to diagnose
@@ -6776,15 +6776,70 @@ with gaps. Exit 2 indicates an invalid invocation, repeated study digest,
 reuse of a run, plan, native hunt or CLR trace across accepted records,
 or a command failure. Discard any output on exit 2. Use a separate
 destination for stdout and stderr outside the study folders. Keep the
-entire `kn.hunt_workload_coverage.v1` report private. Compare its
+entire report private. Compare its
 `workload_roster_sha256` with the intended list before using
 [per-study measurements](ARCHITECTURE.md#coverage-of-retained-hunt-workloads).
+
+### Recheck paired CLR studies in a workload list
+
+Use `--clr-pairs DIR SHA256 EXE` with a final paired study and its
+original reader. Use `--clr` for an individual CLR capture. Both count
+toward the CLR family. A list containing a paired CLR entry uses
+`kn.hunt_workload_coverage.v2` or, with `--reader-costs`,
+`kn.hunt_workload_costs.v2`. The report version is independent of
+whether the study recorded worker timestamps. Lists without paired CLR
+entries retain the v1 reports.
+
+Set `$python`, `$gameDir`, `$gamePin`, `$defenderDir` and `$defenderPin`
+as in the [general procedure](#recheck-game-clr-and-defender-studies).
+Use `$dir`, `$pin` and `$exe` from the
+[paired capture](#compare-clr-requests-with-and-without-the-reader).
+Keep both the report and its excerpts private.
+
+```powershell
+$studies = @(
+    '--game', $gameDir, $gamePin
+    '--clr-pairs', $dir, $pin, $exe
+    '--defender', $defenderDir, $defenderPin
+)
+$report = & $python -I -B tools/replay-hunt-workloads.py --reader-costs @studies | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0, 1 -or $report.schema -ne 'kn.hunt_workload_costs.v2') { throw 'Batch replay failed' }
+$report.workload_counts.clr | Format-List
+$row = $report.workload_studies[1]
+$row.workload_status
+if ($row.workload_metrics) {
+    $row.workload_metrics | Format-List registered_pairs, matched_pairs, registered_clr_comparisons, matched_clr_comparisons
+    $row.reader_costs | Format-List registered_reader_slots, eligible_reader_slots
+}
+```
+
+Use `--missing clr-pairs SHA256` for a missing paired study with a
+known digest. This preserves its place in the list. A missing entry
+cannot supply a verified number of pairs or requests.
+
+Within a replayed study, `registered_requests` counts every command
+in both arms, including two controls per arm. `scheduled_clr_requests`
+excludes controls. `registered_clr_comparisons` counts each scheduled
+serial once per pair. A missed deadline can exclude an entire pair.
+Check `clr_run_coverage` for control states, slot outcomes and serials
+outside the observed scan gaps. The worker state counts are null for
+pairs captured without worker timing.
+
+Each observed run contributes once to `published_observation`.
+A qualifying run contributes to `eligible_observation` even if its
+baseline failed. `matched_clr_observation` covers runs with a usable
+baseline as well. A missing denominator yields a null rate. For
+per-pair differences check `clr_pair_summaries`. For individual
+requests or the location of a missed cutoff, use
+[`replay-pairs --dispatch-timing`](#inspect-overlapping-clr-waits).
+[Results and exclusions](VALIDATION.md#paired-clr-workload-coverage-on-2026-12-21)
 
 ## Measure reader costs and scan spacing
 
 Use the same `$python`, `$studies` and `$coverage` from the
 [workload replay](#recheck-game-clr-and-defender-studies). Keep the
-`kn.hunt_workload_costs.v1` report and its excerpts private.
+`kn.hunt_workload_costs.v1` and `kn.hunt_workload_costs.v2` reports
+and their excerpts private.
 
 ```powershell
 $costs = & $python -I -B tools/replay-hunt-workloads.py --reader-costs @studies | ConvertFrom-Json

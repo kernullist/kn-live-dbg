@@ -130,6 +130,98 @@ class CoverageTests(unittest.TestCase):
                     evaluate(entries, None)
 
 
+class PairedClrTests(unittest.TestCase):
+    pairs = API["clr_pairs"]
+    summarize = staticmethod(API["paired_clr"])
+
+    def sample(self, *, timed=True, late=False, outside=False, uncertain=False):
+        version = self.pairs.TIMED if timed else self.pairs.LEGACY
+        order = self.pairs.order(2)
+        names = [f"{i:032x}" for i in range(1, 5)]
+        plan = dict(schema=version.plan, pairs=2, rounds=2, per_gap=2, qpc_frequency="100", clr_pair_runs=names)
+        arms = []
+        for i, (pair, role) in enumerate(order):
+            observed = role == "observe"
+            missed = i == 0 and late
+            gap = i == 2 and outside
+            boundary = i == 3 and uncertain
+            metrics = dict.fromkeys(self.pairs.METRICS, 7 if observed else 9)
+            if timed:
+                metrics.update(dict.fromkeys((name + "_ns" for name in self.pairs.WORKER_METRICS), 5 if observed else 4))
+            trials = [dict(serial=s, gap=1, state="paired", between_scans=not (gap and s == 3) if observed else None,
+                           clr_slot_outcome="late_response" if missed and s == 2 else "completed", **metrics) for s in (2, 3)]
+            arm = dict(pair=pair, arm=role, run=names[i], registered_requests=4, controls=["paired"] * 2, states=dict(paired=4),
+                       clr_timed_requests=trials, eligible=not (missed or gap or boundary), missed_clr_slots=[2] if missed else [],
+                       outside_clr_gaps=([3] if gap else []) if observed else None)
+            if timed:
+                samples = [dict(serial=s, worker_state="request_boundary" if boundary and s == 4 else "confirmed")
+                           for s in range(1, 5)]
+                arm["clr_worker_timing"] = dict(qpc_frequency="100", samples=samples)
+            if observed:
+                arm.update(image_rounds=2, observed_process_100ns=str(100 * pair), image_path_investigations=pair,
+                           clr_observation_complete=True)
+            arms.append(arm)
+        return plan, self.pairs.summarize(plan, arms, A, B), order
+
+    def test_counts_baselines_without_multiplying_exposure(self):
+        plan, report, order = self.sample(late=True)
+        result = self.summarize(plan, report, order)
+        self.assertEqual((result["registered_requests"], result["scheduled_clr_requests"], result["clr_control_requests"]),
+                         (16, 8, 8))
+        self.assertEqual(result["request_states"], {"paired": 16})
+        self.assertEqual(result["clr_slot_outcomes"], dict(completed=7, late_response=1))
+        self.assertEqual(result["clr_worker_states"], dict(confirmed=16))
+        self.assertEqual(result["eligible_observation"], dict(hunts=2, rounds=4, investigations=3, exposure_100ns=300))
+        self.assertEqual(result["matched_clr_observation"], dict(hunts=1, rounds=2, investigations=2, exposure_100ns=200))
+        self.assertEqual(result["unmatched_pair_numbers"], [1])
+        self.assertEqual((result["matched_clr_comparisons"], result["registered_clr_comparisons"]), (2, 4))
+        self.assertIsNone(result["clr_pair_summaries"][0]["clr_pair_metrics"])
+        metrics = result["clr_pair_summaries"][1]["clr_pair_metrics"]
+        self.assertEqual(metrics["request_ns"]["delta"]["p50"], -2)
+        self.assertEqual(metrics["to_controller_ns"]["delta"]["maximum"], 1)
+
+    def test_no_match_preserves_observed_arm_and_worker_control_failure(self):
+        none = self.summarize(*self.sample(late=True, outside=True))
+        self.assertEqual(none["matched_pairs"], 0)
+        self.assertIsNone(none["matched_clr_observation"])
+        self.assertEqual(none["clr_outside_scan_gaps"], 1)
+        self.assertEqual(none["published_observation"]["hunts"], 2)
+        self.assertEqual(none["eligible_observation"]["hunts"], 1)
+        uncertain = self.summarize(*self.sample(uncertain=True))
+        self.assertEqual(uncertain["clr_worker_states"], dict(confirmed=15, request_boundary=1))
+        self.assertEqual(uncertain["unmatched_pair_numbers"], [2])
+        earlier = self.summarize(*self.sample(timed=False))
+        self.assertIsNone(earlier["clr_worker_states"])
+        self.assertTrue(all(r["clr_worker_states"] is None for r in earlier["clr_run_coverage"]))
+        self.assertEqual(earlier["matched_clr_comparisons"], 4)
+
+    def test_reject_inconsistent_summary_and_mixed_formats(self):
+        for key, value in (("registered_pairs", 3), ("matched_clr_comparisons", 3),
+                           ("registered_clr_comparisons", 8), ("matched_pairs", 1), ("complete", False)):
+            plan, data, order = self.sample()
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.summarize(plan, dict(data, **{key: value}), order)
+        for field, value in (("eligible", 1), ("run", "wrong"), ("controls", ["paired"]),
+                             ("missed_clr_slots", [2]), ("outside_clr_gaps", [2]),
+                             ("states", dict(paired=3)), ("clr_observation_complete", False)):
+            plan, data, order = self.sample()
+            data["arms"][1][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.summarize(plan, data, order)
+        plan, data, order = self.sample()
+        data["pairs"][1]["clr_request_deltas"][1]["request_ns"] = 2
+        with self.assertRaisesRegex(ValueError, "signed CLR differences"):
+            self.summarize(plan, data, order)
+        plan, data, order = self.sample()
+        del data["arms"][1]["clr_worker_timing"]
+        with self.assertRaisesRegex(ValueError, "mixed CLR"):
+            self.summarize(plan, data, order)
+        plan, data, order = self.sample(late=True)
+        data["pairs"][0]["clr_pair_metrics"] = data["pairs"][1]["clr_pair_metrics"]
+        with self.assertRaisesRegex(ValueError, "unqualified"):
+            self.summarize(plan, data, order)
+
+
 class ReaderCostTests(unittest.TestCase):
     costs = API["costs"]
 
@@ -282,6 +374,39 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(plain["schema"], "kn.hunt_workload_coverage.v1")
         self.assertEqual(plain, dict(costs, schema=plain["schema"]))
         self.assertNotIn("reader_costs", costs["workload_studies"][0])
+
+    def test_paired_clr_registration_and_missing_inputs(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "study.json").write_bytes(b"{}")
+            options = ("--missing", "clr-pairs", A, "--clr-pairs", root / "gone", B, "reader",
+                       "--clr-pairs", root, C, "reader")
+            plain = self.run_cli(*options)
+            costs = self.run_cli("--reader-costs", *options)
+            self.assertEqual(plain["schema"], "kn.hunt_workload_coverage.v2")
+            self.assertEqual(costs["schema"], "kn.hunt_workload_costs.v2")
+            self.assertEqual(plain, dict(costs, schema=plain["schema"]))
+            self.assertEqual(plain["workload_counts"]["clr"], dict(requested=3, replayed=0, complete=0))
+            rows = plain["workload_studies"]
+            self.assertEqual([r["workload_status"] for r in rows], ["missing", "unavailable", "rejected"])
+            self.assertTrue(all(r["workload_kind"] == "clr-pairs" and "workload_metrics" not in r for r in rows))
+            self.run_cli("--missing", "clr", A, "--clr-pairs", root, A, "reader", code=2)
+            self.run_cli("--clr-pairs", root, B, code=2)
+
+    def test_paired_clr_output_collisions_before_parsing(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "08-baseline" / "arm.json"
+            path.parent.mkdir()
+            path.write_bytes(b"original")
+            alias = root / "alias"
+            os.link(path, alias)
+            for sink, args in (("stdout", ["--clr-pairs", root, A, "reader", "--help"]),
+                               ("stderr", ["--clr-pairs=" + tmp]), ("stdout", ["--clr", root, A, "reader", "--help"])):
+                with self.subTest(sink=sink, flag=args[0]), alias.open("ab") as stream:
+                    result = subprocess.run([*CLI, *args], timeout=30, **{sink: stream, "stdin": subprocess.DEVNULL})
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(path.read_bytes(), b"original")
 
     def test_bad_roster(self):
         for args in ([], ["--missing", "game", "F" * 64],
