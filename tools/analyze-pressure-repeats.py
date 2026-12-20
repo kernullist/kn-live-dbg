@@ -39,16 +39,31 @@ def ranked_page(trial, expected):
                 p99_phase_us=dict(zip(PHASES, parts, strict=True)))
 
 
-def read_trial(root, row, receipt, seen, limit):
-    # Reopen only observed slots. The evaluator already validated this exact
-    # digest. Match its canonical identity even if another file changed spacing.
+def register_page_times(trial, known):
+    """Check the mixed run independently of the control run and capture labels."""
+    times = [(int(j["read_start_us"]), int(j["dispatched_us"]), int(j["close_end_us"]))
+             for j in trial["jobs"] if j["schema"] == "kn.page_io.v1"]
+    check(len(times) == 1024, "incomplete page population")
+    key = C["sha"](json.dumps(times, separators=(",", ":")).encode("ascii"))
+    check(key not in known, "mixed page times reused across pressure recordings")
+    known.add(key)
+
+
+def observed_recording(root, row, receipt):
+    # Reopen exactly the bytes accepted by the paired evaluator.
     raw = C["read_bytes"](C["raw_path"](root, row["slot"]), C["MAX_BYTES"])
     check(C["sha"](raw) == receipt, "receipt changed after replay")
-    data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=B["LOAD"]["unique_object"])
+    return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=B["LOAD"]["unique_object"])
+
+
+def read_trial(root, row, receipt, seen, limit, page_times=None):
+    data = observed_recording(root, row, receipt)
     identity = C["recording_identity"](data)
     check(identity not in seen, "recording reused across comparisons")
     seen.add(identity)
     trial = data["runs"][1]
+    if page_times is not None:
+        register_page_times(trial, page_times)
     p99 = row["pressure_totals"]["read_to_close_p99_us"]
     ranked = ranked_page(trial, p99)
     if "capture_queue_limit" in row["pressure_totals"]:
@@ -133,7 +148,7 @@ def summarize(series):
                 intact_blocks=len(blocks), by_pair_order=groups, within_arm_span=spans)
 
 
-def read_series(root, plan, attempts, seen):
+def read_series(root, plan, attempts, seen, page_times=None):
     evaluated = P["evaluate"](root, plan, attempts)
     slots = []
     for row, attempt in zip(evaluated["idle_load_results"], attempts, strict=True):
@@ -147,7 +162,8 @@ def read_series(root, plan, attempts, seen):
                 slot["writer_elapsed_us"] = {k: row["pressure_totals"][k] for k in P["WRITER_METRICS"]}
             if "idle_window_ms" in evaluated:
                 slot["window_activity"] = {k: row["pressure_totals"][k] for k in P["WINDOW_METRICS"]}
-            slot.update(read_trial(root, row, attempt["receipt_sha256"], seen, plan["idle_load_limits"]["read_to_close_us"]))
+            slot.update(read_trial(root, row, attempt["receipt_sha256"], seen,
+                                   plan["idle_load_limits"]["read_to_close_us"], page_times))
             for key in ("page_volume_space", "request_fairness", "writer_runtime_observations",
                         "worker_delivery_observations", "worker_activity_observations"):
                 if key in row:
@@ -184,23 +200,49 @@ def read_series(root, plan, attempts, seen):
     return result
 
 
-def analyze(inputs):
-    check(len(inputs) >= 2, "at least two independently registered series are required")
-    plans, ids, contract = [], set(), None
+def registered(inputs, ids):
     for directory, digest, snapshot in inputs:
         root = Path(directory)
         plan = P["validate_plan"](C["document"](root / C["PLAN"], digest))
         check(plan["campaign_id"] not in ids, "same series supplied twice")
         ids.add(plan["campaign_id"])
-        common = {k: v for k, v in plan.items() if k != "campaign_id"}
-        if contract is None:
-            contract = common
-        check(common == contract, "campaign settings differ")
         attempts = C["read_snapshot"](root, plan, digest, snapshot)
-        plans.append((root, plan, digest, snapshot, attempts))
+        yield root, plan, digest, snapshot, attempts
+
+
+def screen_development(roster, page_times):
+    # A development series has its own settings and never supplies
+    # comparison pairs. Every registered recording must be checkable.
+    root, plan, digest, snapshot, attempts = roster
+    check(all(a is not None for a in attempts), "missing development attempt")
+    rows = P["evaluate"](root, plan, attempts)["idle_load_results"]
+    failures = []
+    count = 0
+    for row, attempt in zip(rows, attempts, strict=True):
+        if attempt["outcome"] != "recorded":
+            failures.append(dict(slot=row["slot"], outcome=attempt["outcome"]))
+            continue
+        check(row["outcome"] == "observed", "unverified development recording")
+        data = observed_recording(root, row, attempt["receipt_sha256"])
+        register_page_times(data["runs"][1], page_times)
+        count += 1
+    check(count, "no development recordings to check")
+    return dict(plan_sha256=digest, snapshot_sha256=snapshot, planned=len(attempts),
+                excluded_recordings=count, unrecorded_attempts=failures)
+
+
+def analyze(inputs, development=()):
+    check(len(inputs) >= 2, "at least two independently registered series are required")
+    ids = set()
+    plans = list(registered(inputs, ids))
+    contract = {k: v for k, v in plans[0][1].items() if k != "campaign_id"}
+    for _, plan, _, _, _ in plans[1:]:
+        check({k: v for k, v in plan.items() if k != "campaign_id"} == contract, "campaign settings differ")
+    page_times = set() if development else None
+    screening = [screen_development(entry, page_times) for entry in registered(development, ids)]
     series, seen = [], set()
     for root, plan, digest, snapshot, attempts in plans:
-        result = read_series(root, plan, attempts, seen)
+        result = read_series(root, plan, attempts, seen, page_times)
         result.update(plan_sha256=digest, snapshot_sha256=snapshot)
         result["repeat_summary"] = summarize([result])
         series.append(result)
@@ -209,20 +251,26 @@ def analyze(inputs):
         "within_limits" if complete else "inconclusive")
     check(C["sha"](HERE.read_bytes()) == READER_PIN and C["sha"](BACKLOG.read_bytes()) == BACKLOG_PIN and
           P["controller"]() == contract["controller"], "reader changed during analysis")
-    return dict(schema="kn.pressure_repeats.v1", reader_sha256=READER_PIN, backlog_reader_sha256=BACKLOG_PIN,
-                pressure_builds=contract["pressure_builds"], command=contract["command"],
-                idle_load_limits=contract["idle_load_limits"], repeat_series=series,
-                repeat_summary=summarize(series), complete=complete, verdict=verdict)
+    report = dict(schema="kn.pressure_repeats.v1", reader_sha256=READER_PIN, backlog_reader_sha256=BACKLOG_PIN,
+                  pressure_builds=contract["pressure_builds"], command=contract["command"],
+                  idle_load_limits=contract["idle_load_limits"], repeat_series=series,
+                  repeat_summary=summarize(series), complete=complete, verdict=verdict)
+    if screening:
+        report["development_screen"] = screening
+    return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--series", action="append", nargs=3, metavar=("DIRECTORY", "PLAN_SHA256", "SNAPSHOT_SHA256"),
                         required=True, help="repeat for each matching frozen comparison")
+    parser.add_argument("--development-series", action="append", nargs=3, default=[],
+                        metavar=("DIRECTORY", "PLAN_SHA256", "SNAPSHOT_SHA256"),
+                        help="check mixed page times against a frozen development comparison, repeat as needed")
     args = parser.parse_args()
     if len(args.series) < 2:
         parser.error("provide at least two --series groups")
-    result = analyze(args.series)
+    result = analyze(args.series, args.development_series)
     print(json.dumps(result, separators=(",", ":"), allow_nan=False))
     return 0 if result["verdict"] == "within_limits" else 2
 

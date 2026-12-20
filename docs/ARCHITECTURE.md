@@ -8468,6 +8468,31 @@ insertion before the consumer's unlock reading and stop at that
 reading. This measures a lower bound on the time after release.
 The original removal time is too early to make that guarantee.
 
+#### Checking for reused pressure recordings
+
+The optional [development check](BENCHMARK_CORPUS.md#exclude-development-recordings)
+opens the supplied development plans and snapshots under the
+same controller as the comparison. Campaign IDs must be distinct
+across both roles. A development plan may have different settings.
+Its limit results do not contribute to the comparison.
+
+The reader replays each development roster. A missing attempt
+leaves the roster unknown. An explicit failure has a known
+outcome and no recording. Each recorded attempt must replay as
+observed and match its receipt again when reopened. Each
+development series must contribute at least one such recording.
+
+For every accepted mixed run the reader takes the read start,
+dispatch and close timestamps of all 1,024 pages in writer order.
+It hashes the ordered integer triples. In this mode a repeated
+sequence anywhere in the supplied recordings stops the comparison.
+Changing the control run, request labels or JSON formatting cannot
+make a copied sequence count again.
+
+This check covers only the supplied series and exact sequences.
+It cannot detect edited times or establish that a workload or
+a machine was kept separate during development.
+
 #### Comparing repeated pressure runs
 
 [Repeated pressure replay](BENCHMARK_CORPUS.md#replay-repeated-pressure-comparisons)

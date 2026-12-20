@@ -14558,6 +14558,39 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Development recording checks on 2026-12-20
+
+**The [repeat reader](BENCHMARK_CORPUS.md#exclude-development-recordings)
+rejected a copied mixed run even after the control run, campaign ID,
+JSON formatting and receipt digest changed.** The paired reader
+accepted the individual recording. The repeated sequence of page
+times exposed its reuse.
+
+We checked all 65,536 published pages in the [same 64 archived
+runs](#preparation-worker-activity-on-2026-12-20) independently.
+All 64 sequences of read start, dispatch and close times were
+distinct. We then used temporary plans to test the reader.
+These exercises provide no new heldout data.
+
+| Check | Observed result |
+| --- | --- |
+| Use slots 1 through 4 of each series for comparison and slots 5 through 8 for development | Eight development recordings were excluded. The comparison retained eight runs, four pairs and two intact blocks. |
+| Apply a zero read-to-close limit only to the development plans | The comparison still passed its own test limits. Only the development summary was added. |
+| Leave one comparison slot missing and force breaches in the remaining slots | The report retained three of four pairs and one intact block. It returned exit 2 with an incomplete comparison and a measured breach. |
+| Change the control run while keeping the copied mixed run | The reader returned exit 1 with no JSON report. |
+
+Other rejection controls covered a missing development attempt,
+a roster with no recordings, malformed data, duplicates, a missing
+file, changed bytes, reused series IDs and incorrect plan or
+snapshot digests. A recorded failure with no data stayed visible
+in the development roster.
+
+Without the option, the eight-run comparison matched the previous
+reader apart from its own digest. The original two series still
+exceeded their registered limits on replay. The permissive limits
+above were confined to test fixtures. We loaded no driver and
+made no new performance measurements.
+
 ## Writer phases during overdue waits on 2026-12-20
 
 **Image reads and manifest work accounted for 1,667.341 ms

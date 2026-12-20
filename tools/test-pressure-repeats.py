@@ -110,6 +110,22 @@ class Components(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "receipt changed"):
                 M["read_trial"](root, dict(slot=1), C["sha"](b"recorded"), set(), 10)
 
+    def test_page_times_ignore_unrelated_control_and_annotations(self):
+        pages = self.pages()
+        trial = dict(jobs=pages)
+        known = set()
+        M["register_page_times"](trial, known)
+        records = [dict(reversed(list(p.items()))) for p in pages]
+        decorated = dict(jobs=[dict(schema="other"), *records], annotation="changed")
+        with self.assertRaisesRegex(ValueError, "page times reused"):
+            M["register_page_times"](decorated, known)
+        changed = [dict(p) for p in pages]
+        changed[-1]["dispatched_us"] = str(int(changed[-1]["dispatched_us"]) + 1)
+        M["register_page_times"](dict(jobs=changed), known)
+        self.assertEqual(len(known), 2)
+        with self.assertRaisesRegex(ValueError, "incomplete page"):
+            M["register_page_times"](dict(jobs=pages[:-1]), known)
+
     def test_queue_must_conserve_the_selected_page_change(self):
         rows = group([6, 6, 5, 9])
         rows[1]["p99_queue_parts_us"]["write"] = 1
@@ -117,10 +133,12 @@ class Components(unittest.TestCase):
             series(rows)
 
 
-def cli(inputs, code):
+def cli(inputs, code, development=()):
     args = [sys.executable, "-I", "-B", str(TOOL)]
     for root, plan, snap in inputs:
         args.extend(["--series", str(root), plan, snap])
+    for root, plan, snap in development:
+        args.extend(["--development-series", str(root), plan, snap])
     call = subprocess.run(args, capture_output=True, timeout=240)
     if call.returncode != code:
         raise AssertionError((call.returncode, code, call.stderr[:250]))
@@ -179,6 +197,56 @@ class FrozenInputs(unittest.TestCase):
         readers = M["analyze"].__globals__
         with patch.dict(readers, BACKLOG_PIN="0" * 64), self.assertRaisesRegex(ValueError, "reader changed"):
             M["analyze"](inputs)
+
+    def test_development_roster_must_be_pinned_and_accounted_for(self):
+        inputs = [self.empty("1"), self.empty("2")]
+        root, pin, snap = self.empty("3")
+        for dev in (inputs[0], (root, "0" * 64, snap), (root, pin, "1" * 64), (root, pin, snap)):
+            with self.subTest(digest=dev[1]), self.assertRaises(ValueError):
+                M["analyze"](inputs, development=[dev])
+        cli(inputs, 1, development=[(root, pin, snap)])
+
+    def test_development_recordings_do_not_enter_the_comparison(self):
+        if SAVED is None:
+            self.skipTest("supply two frozen series for native replay")
+        source, digest, snapshot = SAVED[0]
+        plan = P["validate_plan"](C["document"](Path(source) / C["PLAN"], digest))
+        attempts = C["read_snapshot"](Path(source), plan, digest, snapshot)
+        def one_slot(name, index, *, development=False):
+            # Slots 1 and 4 are both baseline. Use distinct IDs even
+            # when a mixed recording is copied to another directory.
+            root = self.root / name
+            root.mkdir()
+            case = dict(plan, attempts=4, campaign_id=name * 32)
+            if development:
+                case["idle_load_limits"] = dict(self.limits, read_to_close_us=0)
+            pin = C["publish"](root / C["PLAN"], case)
+            raw = C["raw_path"](Path(source), index).read_bytes()
+            self.assertEqual(C["sha"](raw), attempts[index - 1]["receipt_sha256"])
+            if development:
+                raw = b" " + raw
+            C["raw_path"](root, 1).write_bytes(raw)
+            for n in range(1, 5):
+                attempt = dict(schema="kn.idle_load_attempt.v1", slot=n, plan_sha256=pin,
+                               outcome="recorded" if n == 1 else "failed",
+                               receipt_sha256=C["sha"](raw) if n == 1 else None)
+                C["publish"](C["outcome_path"](root, n), attempt)
+            return root, pin, C["snapshot"](root, case, pin)
+
+        dev = one_slot("3", 1, development=True)
+        first = one_slot("1", 4)
+        second = self.empty("2", **{k: v for k, v in plan.items() if k not in ("attempts", "campaign_id")})
+        empty = cli([first, second], 2)
+        self.assertNotIn("development_screen", empty)
+        screened = cli([first, second], 2, [dev])
+        self.assertEqual(screened.pop("development_screen"), [
+            dict(plan_sha256=dev[1], snapshot_sha256=dev[2], planned=4, excluded_recordings=1,
+                 unrecorded_attempts=[dict(slot=i, outcome="failed") for i in (2, 3, 4)])])
+        self.assertEqual(screened, empty)
+        cli([first, one_slot("4", 1)], 1, [dev])
+        cli([first, second], 1, [dev, dev])
+        C["raw_path"](dev[0], 1).write_bytes(b"changed")
+        cli([first, second], 1, [dev])
 
     def test_replay_two_real_blocks(self):
         if SAVED is None:

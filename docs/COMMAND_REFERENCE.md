@@ -2631,6 +2631,12 @@ readers preserve the available readings for each observed run.
 The [two comparisons](VALIDATION.md#page-volume-observations-on-2026-12-20)
 show the conditions at the start and end of each workload.
 
+On current main, `tools/analyze-pressure-repeats.py` accepts
+[development comparisons](BENCHMARK_CORPUS.md#exclude-development-recordings)
+with `--development-series DIRECTORY PLAN_SHA256 SNAPSHOT_SHA256`.
+Use one group per development series in addition to the evaluation
+groups. Reused mixed-run page times stop the comparison.
+
 For two-request plans, the backlog reader on current main reports
 [overdue queue time by request](BENCHMARK_CORPUS.md#separate-overdue-queues-by-request).
 It separates the time each request waited alone from the time

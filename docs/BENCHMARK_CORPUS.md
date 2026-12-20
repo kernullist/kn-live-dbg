@@ -1639,6 +1639,38 @@ earlier pages. That time is already included in the queue component.
 See [how the reader selects pages and blocks](ARCHITECTURE.md#comparing-repeated-pressure-runs)
 and [the two recorded series](VALIDATION.md#repeated-pressure-comparisons-on-2026-12-19).
 
+### Exclude development recordings
+
+On current main, prepare `$runs` with at least two evaluation
+series as [above](#replay-repeated-pressure-comparisons).
+Set `$devDir`, `$devPlan` and `$devSnapshot` to the directory
+and two saved digests of a paired series used in development.
+Repeat the `--development-series` group for every such series.
+
+```powershell
+$checks = @(
+    '--development-series', $devDir, $devPlan, $devSnapshot
+)
+$raw = python -I -B tools/analyze-pressure-repeats.py @runs @checks
+if ($LASTEXITCODE -notin 0, 2 -or !$raw) { throw 'Development screening failed' }
+$comparison = $raw | ConvertFrom-Json
+$comparison.development_screen | Format-List plan_sha256, snapshot_sha256, planned, excluded_recordings, unrecorded_attempts
+$comparison | Format-List complete, verdict
+```
+
+Compare each returned plan and snapshot digest with your
+development inventory. The excluded recording count plus the
+number of explicit failures must equal the planned count for
+that series. The [reader](ARCHITECTURE.md#checking-for-reused-pressure-recordings)
+rejects missing development attempts, unreadable or invalid
+recordings, empty development samples and repeated page timing
+sequences. A rejected input exits 1 without a JSON report.
+
+The verdict, missing slots and pair counts still refer only
+to the evaluation series. Omitting the option preserves the
+original report and performs no development check. Keep the
+report private. See the [replay controls](VALIDATION.md#development-recording-checks-on-2026-12-20).
+
 ## Explain a page backlog
 
 Use [the backlog reader](../tools/analyze-page-backlog.py) with a

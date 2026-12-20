@@ -3009,6 +3009,7 @@ class PublicContentTests(unittest.TestCase):
                     dict(late_wake_queues=1), dict(throttle_from_deadline_us=1), dict(notify_from_deadline_us=1),
                     dict(throttle_timing=1), dict(throttled_writer_us=1), dict(gate_lag_us=1),
                     dict(repeat_series=1), dict(repeat_summary=1), dict(repeat_pairs=1),
+                    dict(development_screen=1), dict(excluded_recordings=1), dict(unrecorded_attempts=1),
                     dict(journal_steps=1), dict(commit_entry_us=1), dict(members_verified_us=1),
                     dict(transaction_check_start_us=1), dict(transaction_check_end_us=1), dict(member_checks=1),
                     dict(check_start_us=1), dict(check_end_us=1), dict(open_start_us=1), dict(open_end_us=1),
