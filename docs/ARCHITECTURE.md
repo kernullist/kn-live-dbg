@@ -8957,6 +8957,43 @@ last initial page, the first manifest and bundle, the next poll
 and short submission. This common origin includes the cost of
 the synchronous calls in either order.
 
+#### Page closure and consumer waits
+
+The optional [page closure comparison](BENCHMARK_CORPUS.md#compare-page-closure-and-consumer-waits)
+uses both the pages-only control and the mixed trial. Each must
+supply 1,024 published reads outside shutdown. The control must
+end before the mixed trial begins. On a list of recordings, the
+next control must start after the previous mixed trial ends.
+The reader checks both sequences of read, dispatch and close
+timestamps for reuse. It still checks the four workload snapshots
+when present. Only the mixed trial determines the six pressure
+outcomes.
+
+The interval for a page starts at `read_start_us` and ends at
+`close_end_us`. The first page in writer order wins a tie for
+the longest interval. The reader clips all page flushes to this
+interval. Earlier flushes can overlap the read before enqueue.
+The existing `earlier_flush_us` in the queue peak only covers
+enqueue to dispatch. The new `earlier_read_flush_us` includes
+that earlier part of the read as well.
+
+Each page taking longer than 2,000,000 µs contributes the interval
+from that deadline to close. `overdue_page_us` is the sum across
+pages. `overdue_wall_us` is the length of their union, and
+`peak_overdue_pages` is the largest number open beyond the limit
+at once. Intervals are half-open. A close and a deadline at the
+same tick do not add simultaneous pages.
+
+The slowest read and the union of overdue intervals each have
+two sets of counters. `during_page_flush` covers any page flush
+call in the trial. `outside_page_flush` covers the remainder.
+Each set divides the observed time into consumer sleep calls,
+wait calls before and after their deadlines, and time outside
+those calls. The control has sleep calls and no deadline waits.
+An already expired request takes no time. A wait can include
+lock acquisition or delayed return. The counters describe
+overlap and cannot establish CPU use or storage latency.
+
 #### Consumer deadlines and admission time
 
 The [owned phase fixture](BENCHMARK_CORPUS.md#check-consumer-deadlines-and-admissions)

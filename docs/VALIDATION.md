@@ -14653,6 +14653,80 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Page closure and consumer waits on 2026-12-20
+
+In the [32 most recent development recordings](#content-worker-expiry-on-2026-12-20),
+at least one page took more than two seconds to close in eight
+pages-only trials and nine mixed trials. Seven recordings had an
+overrun in both trials. In the mixed trials a page was overdue for
+60,404,528 µs in total. Page flush calls overlapped 49,596,013 µs
+of that time. The two trials ran in sequence, so an overrun in both
+does not mean they stalled at the same time.
+
+### What the comparison counted
+
+The [reader](BENCHMARK_CORPUS.md#compare-page-closure-and-consumer-waits)
+replayed those 32 recordings and the [preceding 192](#consumer-deadlines-and-admissions-on-2026-12-20).
+Each trial supplied 1,024 published pages. Each row combines trials
+from its own series. Wall time counts each instant once within a trial
+and sums across trials. The last two columns partition that time.
+The peak is the largest simultaneous count in any one trial.
+
+| Recordings | Trial | Runs over | Pages over | Peak | Overdue wall (µs) | During flush (µs) | Outside flush (µs) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Earlier 192 | Pages only | 15 | 4,779 | 324 | 26,379,472 | 23,625,954 | 2,753,518 |
+| Earlier 192 | Mixed | 4 | 825 | 304 | 4,647,577 | 3,963,587 | 683,990 |
+| First 16 | Pages only | 6 | 3,611 | 348 | 50,996,266 | 47,064,342 | 3,931,924 |
+| First 16 | Mixed | 6 | 3,435 | 355 | 47,697,007 | 40,290,507 | 7,406,500 |
+| Follow-up 16 | Pages only | 2 | 1,180 | 252 | 11,534,792 | 10,619,126 | 915,666 |
+| Follow-up 16 | Mixed | 3 | 1,807 | 337 | 12,707,521 | 9,305,506 | 3,402,015 |
+
+Consider attempt 10 of the first series. In the mixed trial,
+977 pages exceeded the limit and up to 338 were overdue at once.
+Summing the excesses gave 6,125,095,894 µs. The union of the same
+intervals lasted 23,690,270 µs. The slowest read overlapped
+9,905,633 µs of earlier flushes, including 6 µs before enqueue.
+Its own flush took 2,229 µs.
+
+### Consumer activity during overruns
+
+These counters cover the same 32 recent recordings. Each interval
+belongs to one cell. Times are in microseconds.
+
+| Trial | Page flush | Consumer sleep | Wait before deadline | Wait past deadline | Outside these calls |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Pages only | During | 57,528,374 | 0 | 0 | 155,094 |
+| Pages only | Outside | 4,820,142 | 0 | 0 | 27,448 |
+| Mixed | During | 0 | 41,236,081 | 7,773,824 | 586,108 |
+| Mixed | Outside | 0 | 8,783,888 | 1,799,004 | 225,623 |
+
+The control ran without image preparation. It also had long
+overlaps with flush calls. The recordings do not identify the cause
+of the slow flushes or measure how long the consumer was scheduled.
+They cover different development configurations on one host.
+The registered limits and the mixed workload verdicts are unchanged.
+Independent validation after the
+[registered comparison](#registered-pressure-comparison-on-2026-12-20)
+remains open.
+
+### Replay checks
+
+An independent reader reconstructed the original bytes for 458,752
+reopened pages. It merged the overdue intervals, intersected them
+with flushes and consumer calls, and checked every counter across
+448 trials. A separate clock-by-clock check covered 2,500 generated
+cases including clock ties and values near the unsigned limit.
+Removing the new comparison and restoring the v4 schema reproduced
+all 11 previous reports byte for byte across 224 recordings, excluding
+the final line ending.
+
+The new option rejected a reused control, a control taken from
+a later recording, reversed order and a wrong digest on the second
+input. No partial report was emitted. The pipeline delay, page
+pacing and public content suites passed 32, 34 and 151 tests.
+The public content check also rejected the private report under a
+different name and each of its 15 new fields in isolation.
+
 ## Content worker expiry on 2026-12-20
 
 The [content worker](ARCHITECTURE.md#content-worker-expiry-checks)

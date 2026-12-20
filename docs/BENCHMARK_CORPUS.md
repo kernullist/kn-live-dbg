@@ -2217,6 +2217,41 @@ The short interval ends at submission entry. Use
 records. [Report](VALIDATION.md#writer-launch-order-on-2026-12-20)
 both page and evidence timing with the six limits.
 
+### Compare page closure and consumer waits
+
+Use the private file and original digest from the
+[phase recording](#check-consumer-deadlines-and-admissions).
+All inputs accepted by `--phases` can also be checked with
+`--page-closure`. The latter includes the phase report and
+checks the [order of both trials](ARCHITECTURE.md#page-closure-and-consumer-waits).
+Use one host and boot. Keep both the input and the output private.
+
+```powershell
+$raw = python -I -B tools/analyze-pipeline-delays.py --page-closure --input $file $pin
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Page closure replay failed' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.pipeline_delay_report.v5') { throw 'Expected closure report' }
+$pair = $report.delay_recordings[0].page_closure
+foreach ($trial in 'pages', 'mixed') {
+    $trial
+    $pair.$trial.slowest_close | Format-List page_attempt, read_to_close_us, earlier_read_flush_us, own_flush_us
+    $late = $pair.$trial.late_closure
+    $late | Format-List overdue_pages, peak_overdue_pages, overdue_page_us, overdue_wall_us
+    $late.during_page_flush | Format-List
+    $late.outside_page_flush | Format-List
+}
+```
+
+For each trial, compare the peak with the first longest read
+in writer order. Add the four counters inside and the four
+outside page flushes. Their sum must equal `read_to_close_us`
+for the peak and `overdue_wall_us` for the overdue intervals.
+Compare `overdue_page_us` with the sum of positive excesses
+over the limit across all pages. The control is diagnostic.
+Check the mixed limits in `exceeded` even if the control took
+longer. Retain all attempts as in the
+[development replay](VALIDATION.md#page-closure-and-consumer-waits-on-2026-12-20).
+
 ### Check consumer deadlines and admissions
 
 Run `KnLiveDbg.exe --self-test idle-load pressure-short-writing-phases`

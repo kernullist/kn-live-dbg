@@ -23,6 +23,60 @@ def page(queued, dispatched, duration=5, **changes):
     return row
 
 
+class ClosureTests(unittest.TestCase):
+    @staticmethod
+    def trial():
+        jobs = [page(2, 4, 8), page(10, 14, 4, read_start_us="6"), page(10, 19, 3)]
+        calls = [dict(entry_us="9", deadline_us="15", return_us="20"),
+                 dict(entry_us="21", deadline_us="20", return_us="21")]
+        return dict(jobs=[dict(schema="kn.page_io.v1", **p) for p in jobs],
+                    consumer_activities=[dict(task="sleep", begin_us="1", end_us="8"),
+                                         dict(task="writer_join", begin_us="22", end_us="23")],
+                    idle_windows=[dict(wait_requests=calls)])
+
+    def test_first_tie_includes_flush_before_queue(self):
+        report = M["PEAKS"]["page_closure"](self.trial(), 12)
+        top = report["slowest_close"]
+        self.assertEqual((top["page_attempt"], top["tied_pages"], top["read_to_close_us"]), (2, 2, 12))
+        self.assertEqual((top["earlier_read_flush_us"], top["own_flush_us"]), (6, 4))
+        self.assertEqual(report["page_flush_total_us"], 15)
+        self.assertEqual(sum(top["outside_page_flush"].values()), 2)
+        self.assertEqual(report["late_closure"]["overdue_pages"], 0)
+        self.assertEqual(report["late_closure"]["overdue_wall_us"], 0)
+
+    def test_three_overlapping_suffixes(self):
+        # [7,12), [11,18), [15,22). No instant belongs to all three.
+        late = M["PEAKS"]["page_closure"](self.trial(), 5)["late_closure"]
+        self.assertEqual((late["overdue_pages"], late["peak_overdue_pages"]), (3, 2))
+        self.assertEqual((late["overdue_page_us"], late["overdue_wall_us"]), (19, 15))
+        self.assertEqual(late["during_page_flush"], dict(consumer_sleep_us=1, before_wait_deadline_us=4,
+                                                         past_wait_deadline_us=4, outside_consumer_wait_us=3))
+        self.assertEqual(late["outside_page_flush"], dict(consumer_sleep_us=0, before_wait_deadline_us=2,
+                                                          past_wait_deadline_us=1, outside_consumer_wait_us=0))
+
+    def test_coincident_boundaries_and_empty_intervals(self):
+        parts, wall, total, depth = M["PEAKS"]["closure_intervals"](
+            [(1, 4), (4, 4), (4, 6), (7, 10)], [(2, 2), (4, 7)],
+            dict(consumer_sleep_us=[(2, 4)], before_wait_deadline_us=[(4, 6)]))
+        self.assertEqual((wall, total, depth), (8, 8, 1))
+        self.assertEqual(parts["during_page_flush"]["before_wait_deadline_us"], 2)
+        self.assertEqual(parts["outside_page_flush"]["consumer_sleep_us"], 2)
+
+    def test_reject_nonserial_or_ineligible_trials(self):
+        for kind in ("reversed", "overlap", "scope", "sleep", "clock", "shutdown", "unread", "failed"):
+            trial = self.trial()
+            job = trial["jobs"][1]
+            if kind == "sleep":
+                trial["idle_windows"][0]["wait_requests"][0]["entry_us"] = "7"
+            else:
+                job.update(dict(reversed=dict(flush_end_us="13"), overlap=dict(dispatched_us="11"),
+                                scope=dict(read_start_us="0"), clock=dict(queued_us="010"),
+                                shutdown=dict(capture_shutdown=True), unread=dict(read_source=None),
+                                failed=dict(outcome="failed"))[kind])
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                M["PEAKS"]["page_closure"](trial, 5)
+
+
 class PeakTests(unittest.TestCase):
     def test_clip_earlier_attempts_across_shutdown(self):
         rows = [page(1, 10, outcome="failed"), page(2, 20, read_source=None),
@@ -302,6 +356,44 @@ class RecordingTests(unittest.TestCase):
         else:
             self.assertEqual(run.returncode, 0, run.stderr)
             return json.loads(run.stdout)["delay_recordings"][0]
+
+    def test_control_and_mixed_closure(self):
+        args = [sys.executable, "-I", "-B", str(TOOL), "--page-closure", "--input", *INPUT]
+        proc = subprocess.run(args, capture_output=True, timeout=180, check=True)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["schema"], "kn.pipeline_delay_report.v5")
+        row, = report["delay_recordings"]
+        self.assertIn("consumer_phases", row)
+        limit = report["reference_limits"]["read_to_close_us"]
+        for run in json.loads(self.raw)["runs"][:2]:
+            trial = row["page_closure"][run["name"]]
+            pages = [j for j in run["jobs"] if j["schema"] == "kn.page_io.v1"]
+            reads = [(int(p["read_start_us"]), int(p["close_end_us"])) for p in pages]
+            costs = [b - a for a, b in reads]
+            slow = trial["slowest_close"]
+            self.assertEqual(slow["page_attempt"], costs.index(max(costs)) + 1)
+            late = trial["late_closure"]
+            self.assertEqual(late["overdue_page_us"], sum(max(0, cost - limit) for cost in costs))
+            last = wall = 0
+            for a, b in sorted(reads):
+                wall += max(0, b - max(a + limit, last))
+                last = max(last, b)
+            self.assertEqual(late["overdue_wall_us"], wall)
+            for period, elapsed in [(slow, max(costs)), (late, wall)]:
+                self.assertEqual(sum(sum(period[k].values()) for k in
+                                     ("during_page_flush", "outside_page_flush")), elapsed)
+
+    def test_closure_rejects_reused_controls_and_derived_fields(self):
+        run = json.loads(self.raw)["runs"][0]
+        known = set()
+        M["R"]["register_page_times"](run, known)
+        with self.assertRaisesRegex(ValueError, "page times reused"):
+            M["verify"](self.raw, known, page_closure=True)
+        for field in ("page_closure", "overdue_wall_us", "past_wait_deadline_us"):
+            data = json.loads(self.raw)
+            data["runs"][3]["status"][field] = None
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "derived delay fields"):
+                M["verify"](C["encoded"](data), set(), page_closure=True)
 
     def test_native_phase_report_and_legacy_gaps(self):
         if not PHASES or not WORK:

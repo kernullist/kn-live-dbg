@@ -320,6 +320,95 @@ def consumer_phases(trial, polls, recorded, probes, total):
                 writer_slices=writers, phase_totals_us=totals)
 
 
+# The page-only trial records sleep calls, while the mixed trial also
+# records waits with deadlines. Do not infer sleep from a gap in the trace.
+CONSUMER_COSTS = ("consumer_sleep_us", "before_wait_deadline_us", "past_wait_deadline_us")
+CLOSURE_OUTPUT = {"page_closure", "page_flush_total_us", "slowest_close", "earlier_read_flush_us",
+                  "late_closure", "overdue_pages", "peak_overdue_pages", "overdue_page_us",
+                  "overdue_wall_us", "during_page_flush", "outside_page_flush",
+                  "outside_consumer_wait_us", *CONSUMER_COSTS}
+
+
+def closure_intervals(windows, flushes, pauses):
+    """Partition the union of half-open windows by writer and consumer activity."""
+    changes = []
+    for name, spans in (("open", windows), ("flush", flushes), *pauses.items()):
+        for start, stop in spans:
+            check(start <= stop, "reversed closure interval")
+            if start < stop:
+                changes.extend(((start, 1, name), (stop, -1, name)))
+
+    keys = (*CONSUMER_COSTS, "outside_consumer_wait_us")
+    during, outside = dict.fromkeys(keys, 0), dict.fromkeys(keys, 0)
+    active = dict.fromkeys(("open", "flush", *CONSUMER_COSTS), 0)
+    last = depth = elapsed = exposure = 0
+    # At the same tick, expire old ranges before admitting new ones.
+    for tick, change, name in sorted(changes):
+        if active["open"] and tick > last:
+            delta = tick - last
+            elapsed += delta
+            exposure += delta * active["open"]
+            depth = max(depth, active["open"])
+            group = during if active["flush"] else outside
+            consumer = next((k for k in CONSUMER_COSTS if active[k]), "outside_consumer_wait_us")
+            group[consumer] += delta
+        active[name] += change
+        check(active["flush"] <= 1 and sum(active[k] for k in CONSUMER_COSTS) <= 1,
+              "overlapping flushes or consumer waits")
+        last = tick
+    check(exposure == sum(end - begin for begin, end in windows) and
+          elapsed == sum(during.values()) + sum(outside.values()), "inconsistent closure totals")
+    return dict(during_page_flush=during, outside_page_flush=outside), elapsed, exposure, depth
+
+
+def page_closure(run, limit):
+    """Measure the first longest read and all strict overruns on the same clock."""
+    pages = [job for job in run["jobs"] if job["schema"] == "kn.page_io.v1"]
+    actions = run["consumer_activities"]
+    begin, end = u(actions[0]["begin_us"]), u(actions[-1]["end_us"])
+    pauses = {k: [] for k in CONSUMER_COSTS}
+    pauses["consumer_sleep_us"] = [(u(a["begin_us"]), u(a["end_us"])) for a in actions if a["task"] == "sleep"]
+    for window in run.get("idle_windows", []):
+        for call in window["wait_requests"]:
+            entry, due, back = (u(call[k]) for k in ("entry_us", "deadline_us", "return_us"))
+            check(begin <= entry <= back <= end, "consumer wait outside trial")
+            cut = min(back, max(entry, due))
+            pauses["before_wait_deadline_us"].append((entry, cut))
+            pauses["past_wait_deadline_us"].append((cut, back))
+
+    previous = begin
+    reads, flushes, late = [], [], []
+    for p in pages:
+        check(p["read_source"] is not None and p["outcome"] == "published" and
+              not p["capture_shutdown"] and not p["writer_shutdown"], "incomplete live closure trial")
+        read, queue, dispatch, start, stop, close, returned = (u(p[k]) for k in (
+            "read_start_us", "queued_us", "dispatched_us", "flush_start_us", "flush_end_us",
+            "close_end_us", "writer_return_us"))
+        check(begin <= read <= queue <= dispatch <= start <= stop <= close <= returned <= end and
+              previous <= dispatch, "invalid page closure order")
+        previous = returned
+        reads.append((read, close))
+        flushes.append((start, stop))
+        if close - read > limit:
+            late.append((read + limit, close))
+
+    costs = [z - a for a, z in reads]
+    longest = max(costs)
+    i = costs.index(longest)
+    peak, _, _, _ = closure_intervals([reads[i]], flushes, pauses)
+    own = flushes[i][1] - flushes[i][0]
+    # Include overlaps before enqueue. The native queue peak starts later.
+    earlier, = W["B"]["LOAD"]["covered"]([reads[i]], flushes[:i])
+    check(earlier + own == sum(peak["during_page_flush"].values()), "peak flush coverage mismatch")
+    parts, elapsed, exposure, depth = closure_intervals(late, flushes, pauses)
+    return dict(page_flush_total_us=sum(b - a for a, b in flushes),
+                slowest_close=dict(page_attempt=i + 1, tied_pages=costs.count(longest),
+                                   read_to_close_us=longest, earlier_read_flush_us=earlier,
+                                   own_flush_us=own, **peak),
+                late_closure=dict(overdue_pages=len(late), peak_overdue_pages=depth,
+                                  overdue_wall_us=elapsed, overdue_page_us=exposure, **parts))
+
+
 def page_peaks(pages, collection):
     """Use the complete ledger to identify the winning attempt before clipping earlier flushes."""
     peaks = dict(schema="kn.page_delay_peak.v1", clock_domain=DOMAIN, collection_id=collection)

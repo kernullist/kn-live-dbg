@@ -2628,6 +2628,12 @@ and `kn.pipeline_delay_report.v4` report private.
 automatically. Use `--phases` on older work inputs to recover
 the available intervals without inferring missing timestamps.
 
+Use [`--page-closure`](BENCHMARK_CORPUS.md#compare-page-closure-and-consumer-waits)
+with the same inputs to compare overdue intervals in the pages-only
+and mixed trials. This option includes `--phases` and checks the
+chronology of both trials. Keep the `kn.pipeline_delay_report.v5`
+report private. The default report version for each input is unchanged.
+
 On current main, `KnLiveDbg.exe --self-test idle-load pressure-short-writing-work`
 records [work after poll entry](BENCHMARK_CORPUS.md#check-work-after-poll-entry)
 without a driver. Keep the `kn.pipeline_delay_test.v3` recording

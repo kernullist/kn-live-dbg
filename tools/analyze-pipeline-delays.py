@@ -39,15 +39,15 @@ def permit_at_peak(trial, mode, row):
                 ahead_limit=cap, pages_ahead_at_grant=n - closed, first_tighter_update=later)
 
 
-def verify(raw, known, *, progress=False, work=False, phases=False):
+def verify(raw, known, *, progress=False, work=False, phases=False, page_closure=False):
     occurrences = {PAGE: 0, WAIT: 0, RESUME: 0, WORK: 0}
-    derived = {"mixed_work", "work_verified", "poll_work"} | PEAKS["PHASE_OUTPUT"]
+    derived = {"mixed_work", "work_verified", "poll_work"} | PEAKS["PHASE_OUTPUT"] | PEAKS["CLOSURE_OUTPUT"]
     reserved = PEAKS["PHASE_KEYS"] | P["W"]["PROBE_KEYS"]
     probes = {}
 
     def unique(items):
         obj = B["LOAD"]["unique_object"](items)
-        check(not derived.intersection(obj), "derived work fields in a recording")
+        check(not derived.intersection(obj), "derived delay fields in a recording")
         for key in reserved.intersection(obj):
             probes[key] = probes.get(key, 0) + 1
         for key in occurrences.keys() & obj.keys():
@@ -59,7 +59,7 @@ def verify(raw, known, *, progress=False, work=False, phases=False):
     sampled = mode == PHASE_MODE
     recorded = mode == WORK_MODE or sampled
     current = mode == PROGRESS or recorded
-    phases = phases or sampled
+    phases = phases or sampled or page_closure
     work = work or recorded or phases
     progress = progress or work
     windows = mode in P["WINDOWS"]
@@ -120,6 +120,19 @@ def verify(raw, known, *, progress=False, work=False, phases=False):
     if phases:
         row["consumer_phases"] = PEAKS["consumer_phases"](trial, row["poll_work"], sampled, samples,
                                                         maxima["run_wait_us"])
+    if page_closure:
+        control = data["runs"][0]
+        check(control["name"] == "pages" and trial["name"] == "mixed", "wrong page comparison trials")
+        R["register_page_times"](control, known)
+        actions = control["consumer_activities"]
+        check(u(actions[-1]["end_us"]) < span[0], "page control overlaps mixed trial")
+        span = (u(actions[0]["begin_us"]), span[1])
+        limit = P["LIMITS"]["read_to_close_us"]
+        row["page_closure"] = {r["name"]: PEAKS["page_closure"](r, limit) for r in (control, trial)}
+        longest = row["page_closure"]["mixed"]["slowest_close"]
+        check(longest["read_to_close_us"] == maxima["read_to_close_us"] and
+              all(longest[k] == u(peak[k]) for k in ("page_attempt", "own_flush_us", "read_to_close_us")),
+              "closure differs from the mixed peak")
     return row, span
 
 
@@ -148,6 +161,8 @@ def main():
                         help="include progress, work after poll entry and the six pressure limits")
     parser.add_argument("--phases", action="store_true",
                         help="include work and intersect writer waits with consumer waits and admissions")
+    parser.add_argument("--page-closure", action="store_true",
+                        help="include phases and compare page closure and overdue time with the pages-only trial")
     options = parser.parse_args(args)
     inputs = options.input
     check(len(inputs) <= 32, "too many delay recordings")
@@ -155,7 +170,8 @@ def main():
     for path, digest in inputs:
         raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
         check(C["sha"](raw) == C["pin"](digest), "wrong delay digest")
-        row, span = verify(raw, known, progress=options.progress, work=options.work, phases=options.phases)
+        row, span = verify(raw, known, progress=options.progress, work=options.work, phases=options.phases,
+                           page_closure=options.page_closure)
         check(last is None or (last < span[0] and family(rows[0]["mode"]) == family(row["mode"])),
               "out of order or mixed sources")
         rows.append(row)
@@ -166,6 +182,8 @@ def main():
         report.update(schema="kn.pipeline_delay_report.v3", reference_limits=P["LIMITS"])
     if "consumer_phases" in rows[0]:
         report.update(schema="kn.pipeline_delay_report.v4")
+    if options.page_closure:
+        report.update(schema="kn.pipeline_delay_report.v5")
     print(json.dumps(report,
                      separators=(",", ":"), allow_nan=False))
     return 0
