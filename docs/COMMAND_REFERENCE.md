@@ -2555,6 +2555,13 @@ To count time behind earlier work once across overlapping overdue
 pages, use [`late_queue`](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages).
 The original `page_cost` breakdown counts that time per affected page.
 
+On current main, `--self-test idle-load pressure-short-writing-notify`
+traces four metadata and four content requests during the owned mixed
+trial. Use [`--during-write-notify`](BENCHMARK_CORPUS.md#compare-preparation-worker-delivery)
+to compare queue times with `pressure-short-writing` on one executable.
+The [results](VALIDATION.md#preparation-worker-delivery-on-2026-12-20)
+separate worker entry from a return through an existing wait.
+
 On current main, `--self-test idle-load pressure-short-writing-runtime`
 measures thread CPU time and cycles around file operations in the
 owned mixed trial. Use [`--during-write-runtime`](BENCHMARK_CORPUS.md#compare-writer-cpu-time-during-capture)

@@ -8587,6 +8587,46 @@ page in each run may need to create a directory. Report it separately
 from the remaining 1,023 even if both take the same time. Retain zero
 durations in both groups.
 
+#### Preparation worker delivery during capture
+
+The [worker comparison](BENCHMARK_CORPUS.md#compare-preparation-worker-delivery)
+on current main keeps both preparation pools, their result slots,
+the 384-page limit and the 200 ms idle window. The same executable
+runs both arms. The candidate enables tracing only in the mixed
+trial, before the first request starts the workers. Each pool
+reserves four rows. Reset joins the workers and clears the trace.
+The live monitor does not enable it.
+
+Each submission records the registered workers under the queue
+mutex and brackets the call to `notify_one`. Bit zero and bit one
+identify the two workers within that pool. A worker records entry
+to its thread function, entry to the predicate wait, the last
+false check if any, and the return with the mutex held. A content
+timeout with no work starts a fresh wait. Only the invocation
+that picks the ticket contributes a row. The worker copies the
+row at job start, before the owner can take the result.
+
+The [reader](VALIDATION.md#preparation-worker-delivery-on-2026-12-20)
+matches each row to a ticket, episode and transfer on the same
+collector clock. Queue entry, notification start and end, the
+timestamp just before releasing the lock, wait return, the start
+of selection and job start delimit six consecutive intervals.
+Replay checks the native dispatch totals, including the first
+longest request on ties. Missing or inconsistent rows invalidate
+the slot. For each worker, the next wait must start after its
+previous result became ready.
+
+Each pool handles one request at a time in this fixture. The
+selected worker either had a registered wait with a false check
+at submission or entered after the release timestamp and found
+work immediately. Another worker can be registered in that second
+case. The mask cannot tell which worker a notification woke.
+The interval from the release timestamp to return can include
+the rest of the submit critical section, thread startup, scheduling,
+the condition wait, lock acquisition and the predicate. Its
+`release_to_run_us` and `release_to_wait_enter_us` fields are
+overlapping prefixes, each zero when the boundary preceded release.
+
 #### Writer CPU time during capture
 
 The [writer comparison](BENCHMARK_CORPUS.md#compare-writer-cpu-time-during-capture)
@@ -8730,7 +8770,7 @@ observed means enter comparisons of mean cost.
 
 #### Closing the last page of a request
 
-For each observed long and short range in a v12 to v16 plan, the
+For each observed long and short range in a v12 to v17 plan, the
 [backlog reader](BENCHMARK_CORPUS.md#compare-final-pages-by-request)
 finds the last page in writer order. It checks the submission
 ordinal, capture ID and final byte offset against the verified

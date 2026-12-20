@@ -14558,6 +14558,135 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Preparation worker delivery on 2026-12-20
+
+**All 64 initial requests arrived before either worker registered
+a wait in its pool. Both workers were registered for all 192 later
+requests.** The longest queue delay was 351.077 ms on a later
+metadata request. The largest P99 page delay with tracing enabled
+occurred in a different run, after the initial queues had cleared.
+
+### Workload and limits
+
+We ran [two separate series](BENCHMARK_CORPUS.md#compare-preparation-worker-delivery)
+of 16 pairs on one Windows host with the same x64 Release executable.
+Each series alternated off/on and on/off. Only the mixed candidate
+recorded [worker delivery](ARCHITECTURE.md#preparation-worker-delivery-during-capture).
+Both arms used the 200 ms idle window, 384-page threshold,
+128-event service trigger, 250 ms ordinary analysis budget and
+at most 25 ms for the ordinary diagnostic step. Both submitted
+64 more pages at the first ordinary poll to observe at least
+128 completions of the 960-page request. No driver was loaded.
+
+All 64 mixed trials completed both requests. Independent replay
+checked the hashes of 65,536 reopened pages and accounted for
+132,480 event removals. The 128 free-space readings available
+to the caller ranged from 1,651,576,832 to 4,605,952,000 bytes.
+The two series were complete and both exceeded the registered
+limits. This table counts runs out of 16 per row, except for the
+final column which counts individual pages.
+
+| Series / trace | Any | Poll | Page to read | One wait | Total wait | Shutdown | Page close | Late pages |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 / off | 5 | 0 | 0 | 0 | 0 | 5 | 0 | 0 |
+| 1 / on | 5 | 0 | 0 | 0 | 2 | 3 | 0 | 0 |
+| 2 / off | 3 | 0 | 0 | 0 | 0 | 3 | 0 | 0 |
+| 2 / on | 3 | 0 | 0 | 0 | 1 | 2 | 0 | 0 |
+
+The six limits were 1,000 ms between polls, 2,000 ms from the page
+milestone to the next image read, 250 ms per writer wait, 250 ms
+for the sum of those waits in a run, 256 shutdown removals and
+2,000 ms per page from read start to close. Eight runs in each
+arm exceeded at least one limit. Only the instrumented arm exceeded
+the cumulative wait limit, in three runs. No run exceeded both
+the cumulative wait and shutdown limits.
+
+### Cost of recording worker delivery
+
+Each difference is on minus off within one pair. Lower, tied and
+higher count the 32 pairs. The last three columns are median
+differences in ms, overall and by which arm ran first (16 pairs
+each). Later queues sum three requests per phase. Page P99 uses
+the nearest rank within each run.
+
+| Elapsed time | Lower | Tied | Higher | All | Off first | On first |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Initial metadata | 17 | 0 | 15 | -0.039 | -0.060 | 0.032 |
+| Initial content | 12 | 0 | 20 | 1.876 | 0.112 | 3.397 |
+| Later metadata | 16 | 0 | 16 | -0.004 | 0.013 | -0.029 |
+| Later content | 19 | 0 | 13 | -4.934 | -7.229 | -0.066 |
+| All eight requests | 18 | 0 | 14 | -6.947 | -17.948 | 3.897 |
+| Writer wait | 17 | 0 | 15 | -5.066 | -13.685 | 3.640 |
+| Page P99 | 13 | 0 | 19 | 22.465 | -76.724 | 93.805 |
+
+The direction of the median difference changed with order for
+total queue time, cumulative writer wait and page P99. These
+pairs include scheduling and storage variation. They do not
+establish a constant recording cost or a preferred live setting.
+
+### From notification to worker start
+
+All 256 instrumented requests matched their transfer and the
+native dispatch ledger. Registered counts the selected worker.
+Peer only counts an unregistered selection while its peer was
+registered. Times are sums in ms except for the largest individual
+queue delay. Notify brackets the call. To return starts at the
+timestamp immediately before releasing the mutex. To entry is
+the part of that interval before the selected worker entered its
+thread function. It is already included in To return.
+
+| Request | Starts | Registered | Peer only | Queued | Notify | To return | To entry | Max queue |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Initial metadata | 32 | 0 | 0 | 469.760 | 0.008 | 469.481 | 469.452 | 61.550 |
+| Later metadata | 96 | 96 | 0 | 855.221 | 0.099 | 854.468 | 0.000 | 351.077 |
+| Initial content | 32 | 0 | 0 | 469.328 | 0.010 | 468.960 | 468.922 | 46.118 |
+| Later content | 96 | 96 | 0 | 1,166.194 | 0.078 | 1,159.820 | 0.000 | 171.808 |
+
+Of 939.088 ms spent in the two initial queues, 938.374 ms fell
+between the release timestamp and worker entry. The four later
+requests above 100 ms all came from series 2, in slots 6, 10 and
+14. In slot 6 the first scheduled metadata request took 351.077 ms
+to start. Of that, 350.970 ms elapsed from the release timestamp
+to the wait return. Selection began in the same microsecond as
+the return. The next 0.105 ms preceded job start.
+
+In that slot the interval to return overlapped 130.383 ms of
+page 374's queue wait and 9.704 ms of writer waits. These overlaps
+can coincide. Timing a predicate wait cannot distinguish descheduling,
+timeout, a spurious wake or contention for the queue mutex. The
+responsible wake and the reason for the long return remain unknown.
+
+### Initial worker queues on the P99 page
+
+For each instrumented run, we intersected its ranked page's queue
+interval with the time before the first writer dispatch. The
+metadata and content columns then count only the portions that
+intersected the two initial preparation queues. Other covers the
+remainder. Times are sums in ms. No P99 page crossed its deadline,
+so the second row has no contributing pages.
+
+| P99 page queue | Pages | Before dispatch | Metadata | Content | Other |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full | 32 | 1,373.446 | 181.730 | 205.516 | 986.200 |
+| After deadline | 0 | 0.000 | 0.000 | 0.000 | 0.000 |
+| Series 1, slot 7, page 859 | 1 | 0.000 | 0.000 | 0.000 | 0.000 |
+
+Ten of the 32 pages overlapped both initial queues. The highest
+instrumented P99 was 1,714.687 ms in series 1, slot 7. Page 859
+spent 1,712.884 ms in the queue, including 77.531 ms of writer
+waits. Neither initial preparation queue overlapped that page.
+This series cannot supply missing observations for [the earlier
+page 374](#writer-work-while-the-p99-page-was-queued).
+
+The native harness held workers before registration, then observed
+both registrations before subsequent submissions. It checked reset,
+late opt-in, overflow and partial traces. Replay controls exercised
+tied starts, registration of a peer, clipped boundaries, missing
+and inconsistent readings, reversed labels, both pair orders and
+the preceding v16 format. Keep the private recordings with their
+original controller and reader pins. This single-host fixture
+leaves Gate 4 open.
+
 ## Writer CPU time during capture on 2026-12-20
 
 **Paired file time rose in 16 comparisons and fell in 16.**

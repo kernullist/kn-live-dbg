@@ -126,18 +126,45 @@ struct ImageReferencePreparation::State
         uint64_t Submit = 0, Take = 0, Abandon = 0, Cancel = 0, Expire = 0;
     } Signals;
 
+    // Allocated before Start only for the four-ticket pressure fixture.
+    // Mutex protects both the registration mask and the saved ticket rows.
+    struct WorkerTrace
+    {
+        struct Wait
+        {
+            uint64_t RunUs = 0, EnterUs = 0, LastFalseUs = 0, ReturnUs = 0;
+        };
+        struct Row
+        {
+            uint64_t Episode = 0, QueuedUs = 0, NotifyBeginUs = 0, NotifyEndUs = 0;
+            uint64_t ReleaseUs = 0, PickedUs = 0, StartedUs = 0;
+            size_t Mask = 0, Worker = 0;
+            Wait Window;
+        };
+        size_t Registered = 0;
+        std::array<Row, 4> Rows{};
+        Row* TicketRow(uint64_t id) noexcept
+        { return id && id <= Rows.size() ? &Rows[static_cast<size_t>(id - 1)] : nullptr; }
+    };
+    std::unique_ptr<WorkerTrace> Trace;
+
     // Under Mutex. A sleeping worker needs both queued work and a free
     // output slot. The predicate is authoritative even before registration.
     bool Dispatchable() const noexcept
     {
         return !Queues.empty() && Ready.size() + Running < ResultSlots;
     }
-    bool SignalWork(uint64_t& counter, bool multiple = false) noexcept
+    bool SignalWork(uint64_t& counter, bool multiple = false, WorkerTrace::Row* row = nullptr) noexcept
     {
         if (Closing || Running == WorkerCount || !Dispatchable()) { return false; }
         ++counter;
         if (multiple) { Changed.notify_all(); }
-        else { Changed.notify_one(); }
+        else
+        {
+            if (row) { row->NotifyBeginUs = ObservationPublicationNowUs(); }
+            Changed.notify_one();
+            if (row) { row->NotifyEndUs = ObservationPublicationNowUs(); }
+        }
         return true;
     }
 
@@ -224,7 +251,8 @@ void ImageReferencePreparation::Start()
     try
     {
         s.Ready.reserve(ResultSlots);
-        for (auto& thread : s.Threads) { thread = std::thread(&ImageReferencePreparation::Run, this); }
+        for (size_t i = 0; i < s.Threads.size(); ++i)
+        { s.Threads[i] = std::thread(&ImageReferencePreparation::Run, this, i); }
         s.Started = true;
     }
     catch (...)
@@ -284,7 +312,9 @@ ImageReferencePreparation::Ticket ImageReferencePreparation::Submit(Request work
     const Ticket ticket{Admission::Queued, out.Id};
     entry->WaitersAtSubmit = s.Waiting;
     entry->SoleRequest = s.Entries.size() == 1;
-    entry->SignalOnSubmit = s.SignalWork(s.Signals.Submit);
+    auto* row = s.Trace ? s.Trace->TicketRow(out.Id) : nullptr;
+    if (row) { row->Mask = s.Trace->Registered; }
+    entry->SignalOnSubmit = s.SignalWork(s.Signals.Submit, false, row);
     // Include the notification call in the time under the queue lock.
     // After unlock the caller can only rely on its local ticket.
     entry->ReleaseUs = ObservationPublicationNowUs();
@@ -297,9 +327,17 @@ ImageReferencePreparation::Ticket ImageReferencePreparation::Submit(Request work
     return ticket;
 }
 
-void ImageReferencePreparation::Run()
+void ImageReferencePreparation::Run(size_t worker)
 {
     auto& s = *Data;
+    // The owner freezes the trace pointer before launching either thread.
+    auto* trace = s.Trace.get();
+    State::WorkerTrace::Wait window;
+    if (trace) { window.RunUs = ObservationPublicationNowUs(); }
+#if defined(KN_PREPARATION_TEST)
+    extern void PreparationBeforeWaitForTest() noexcept;
+    PreparationBeforeWaitForTest();
+#endif
     try
     {
     for (;;)
@@ -310,7 +348,9 @@ void ImageReferencePreparation::Run()
             const auto available = [&]
             {
                 s.ExpireReady(GetTickCount64());
-                return s.Closing || s.Dispatchable();
+                const bool ready = s.Closing || s.Dispatchable();
+                if (trace && !ready) { window.LastFalseUs = ObservationPublicationNowUs(); }
+                return ready;
             };
             {
                 // A snapshot observing this registration holds Mutex, so
@@ -318,11 +358,26 @@ void ImageReferencePreparation::Run()
                 struct Registration
                 {
                     size_t& Count;
-                    ~Registration() { --Count; }
-                } registered{s.Waiting};
+                    State::WorkerTrace* Trace;
+                    size_t Bit;
+                    ~Registration()
+                    {
+                        if (Trace) { Trace->Registered &= ~Bit; }
+                        --Count;
+                    }
+                } registered{s.Waiting, trace, size_t{1} << worker};
                 ++s.Waiting;
+                if (trace)
+                {
+                    trace->Registered |= registered.Bit;
+                    // A content timeout starts a fresh wait. Save only the
+                    // invocation that returned with work under this lock.
+                    window.LastFalseUs = 0;
+                    window.EnterUs = ObservationPublicationNowUs();
+                }
                 if (s.Mode == Kind::Content) { s.Changed.wait_for(lock, std::chrono::milliseconds(100), available); }
                 else { s.Changed.wait(lock, available); }
+                if (trace) { window.ReturnUs = ObservationPublicationNowUs(); }
             }
             if (s.Closing) { return; }
             if (!s.Dispatchable()) { continue; }
@@ -342,6 +397,17 @@ void ImageReferencePreparation::Run()
             entry->Output->Started = GetTickCount64();
             entry->Output->Transit.StartedUs = ObservationPublicationNowUs();
             s.Dispatch.Add(*entry, picked);
+            if (auto* row = trace ? trace->TicketRow(id) : nullptr)
+            {
+                const auto& t = entry->Output->Transit;
+                row->Episode = t.Episode;
+                row->QueuedUs = t.QueuedUs;
+                row->ReleaseUs = entry->ReleaseUs;
+                row->PickedUs = picked;
+                row->StartedUs = t.StartedUs;
+                row->Worker = worker;
+                row->Window = window;
+            }
         }
         auto& result = *entry->Output;
         try
@@ -510,6 +576,40 @@ void ImageReferencePreparation::Reset()
     replacement->Mode = Data->Mode;
     replacement->Load = Data->Load;
     Data = std::move(replacement); // Owner has stopped all producers/readers.
+}
+
+bool ImageReferencePreparation::EnableWorkerDeliveryForTest()
+{
+    auto& s = *Data;
+    std::lock_guard<std::mutex> lock(s.Mutex);
+    if (s.Started || s.Closing || s.Trace) { return false; }
+    s.Trace = std::make_unique<State::WorkerTrace>();
+    return true;
+}
+
+std::wstring ImageReferencePreparation::WorkerDeliveryForTest() const
+{
+    const auto& s = *Data;
+    std::lock_guard<std::mutex> lock(s.Mutex);
+    if (!s.Trace || s.NextId != s.Trace->Rows.size()) { return {}; }
+    const auto n = [](uint64_t value) { return mcpjson::Quote(std::to_wstring(value)); };
+    std::wstring rows;
+    for (size_t i = 0; i < s.Trace->Rows.size(); ++i)
+    {
+        const auto& r = s.Trace->Rows[i];
+        if (!r.StartedUs || !r.NotifyEndUs) { return {}; }
+        const auto& w = r.Window;
+        if (i) { rows += L","; }
+        rows += L"{\"ticket\":" + n(i + 1) + L",\"episode\":" + n(r.Episode) +
+            L",\"queued_us\":" + n(r.QueuedUs) + L",\"waiter_mask\":" + n(r.Mask) +
+            L",\"notify_begin_us\":" + n(r.NotifyBeginUs) + L",\"notify_end_us\":" + n(r.NotifyEndUs) +
+            L",\"release_us\":" + n(r.ReleaseUs) + L",\"worker\":" + n(r.Worker) +
+            L",\"run_us\":" + n(w.RunUs) + L",\"wait_enter_us\":" + n(w.EnterUs) +
+            L",\"last_false_us\":" + (w.LastFalseUs ? n(w.LastFalseUs) : L"null") +
+            L",\"wait_return_us\":" + n(w.ReturnUs) + L",\"picked_us\":" + n(r.PickedUs) +
+            L",\"started_us\":" + n(r.StartedUs) + L"}";
+    }
+    return L"[" + rows + L"]";
 }
 
 std::wstring ImageReferencePreparation::Json(uint64_t now) const

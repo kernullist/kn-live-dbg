@@ -239,7 +239,8 @@ class FrozenInputs(unittest.TestCase):
                 writing_depth = inputs[0][1]["schema"] == "kn.paired_idle_plan.v14"
                 writing_window = inputs[0][1]["schema"] == "kn.paired_idle_plan.v15"
                 runtime = inputs[0][1]["schema"] == "kn.paired_idle_plan.v16"
-                both_writing = writing_depth or writing_window or runtime
+                delivery = inputs[0][1]["schema"] == "kn.paired_idle_plan.v17"
+                both_writing = writing_depth or writing_window or runtime or delivery
                 depth = writing_depth or inputs[0][1]["schema"] == "kn.paired_idle_plan.v10"
                 writing = both_writing or inputs[0][1]["schema"] == "kn.paired_idle_plan.v13"
                 arrival = writing or inputs[0][1]["schema"] == "kn.paired_idle_plan.v12"
@@ -247,6 +248,16 @@ class FrozenInputs(unittest.TestCase):
                 self.assertEqual("request_fairness" in row, multiple)
                 self.assertEqual("short_after_pages" in s, arrival and not writing)
                 self.assertEqual("short_after_publications" in s, writing)
+                self.assertEqual("worker_delivery_enabled" in s, delivery)
+                self.assertEqual("preparation_queue_us" in row, delivery)
+                self.assertEqual("worker_delivery_observations" in row, delivery and row["side"] == "candidate")
+                if delivery:
+                    self.assertEqual(s["worker_delivery_enabled"], dict(baseline=False, candidate=True))
+                    waves = json.loads(raw)["runs"][1]["preparation_waves"]
+                    for phase in ("metadata", "content"):
+                        costs = [int(w[phase]["started_us"]) - int(w[phase]["queued_us"]) for w in waves]
+                        self.assertEqual(row["preparation_queue_us"][f"initial_{phase}_queue_us"], costs[0])
+                        self.assertEqual(row["preparation_queue_us"][f"later_{phase}_queue_us"], sum(costs[1:]))
                 self.assertEqual("writer_runtime_enabled" in s, runtime)
                 self.assertEqual("writer_elapsed_us" in row, runtime)
                 self.assertEqual("writer_runtime_observations" in row, runtime and row["side"] == "candidate")

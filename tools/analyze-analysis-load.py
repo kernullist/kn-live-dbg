@@ -173,7 +173,7 @@ PREP = runpy.run_path(str(Path(__file__).with_name("test-image-reference-prepara
 LOAD_MODES = ("blocking", "overlap")
 SHORT_AFTER = {"pressure-short-ready": 0, "pressure-short-late": 384, "pressure-short-writing": "writing",
                "pressure-short-writing-192": "writing", "pressure-short-writing-100ms": "writing",
-               "pressure-short-writing-runtime": "writing"}
+               "pressure-short-writing-runtime": "writing", "pressure-short-writing-notify": "writing"}
 IDLE_MODES = ("timer", "signal", "handoff", "pressure", "pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state",
               "pressure-early-state", "pressure-held-state", "pressure-pages-192", "pressure-requests-4", *SHORT_AFTER)
 TRACE_KEYS = ("queued_us", "started_us", "finished_us", "ready_us", "taken_us")
@@ -2416,6 +2416,78 @@ def writer_runtime(oracle, trial):
     return {phase: summarize(rows) for phase, rows in groups.items()}
 
 
+DELIVERY_STAMPS = ("queued_us", "notify_begin_us", "notify_end_us", "release_us", "wait_return_us",
+                   "picked_us", "started_us")
+DELIVERY_PARTS = ("queue_to_notify", "notify", "notify_to_release", "release_to_return",
+                  "return_to_pick", "pick_to_start")
+
+
+def worker_delivery(oracle, trial):
+    """Reconcile the selected worker's predicate wait with each serial submission."""
+    check = oracle.check
+    profile = trial["worker_delivery_profile"]
+    check(isinstance(profile, dict) and set(profile) == {"schema", "clock_domain", "metadata", "content"} and
+          profile["schema"] == "kn.preparation_worker_delivery.v1" and profile["clock_domain"] == "collector_steady_us",
+          "unexpected worker delivery profile")
+    waves = trial["preparation_waves"]
+    bootstrap = next(a for k, a, _ in stream(trial) if k == "image")
+    result = {}
+    for phase in ("metadata", "content"):
+        # These fixture pools are started lazily by their first Submit.
+        earliest = bootstrap if phase == "metadata" else u(waves[0]["metadata"]["taken_us"])
+        rows = profile[phase]
+        pool = trial[phase + "_preparation"]
+        check(isinstance(rows, list) and len(rows) == len(waves) == 4 and pool["workers"] == "2",
+              "four serial submissions to two workers")
+        launches, previous_ready = {}, {}
+        samples, dispatch = [], []
+        for i, (r, wave) in enumerate(zip(rows, waves, strict=True)):
+            item = wave[phase]
+            check(isinstance(r, dict) and set(r) == {*DELIVERY_STAMPS, "ticket", "episode", "worker",
+                  "waiter_mask", "run_us", "wait_enter_us", "last_false_us"} and
+                  all(r[k] == item[k] for k in ("ticket", "episode", "queued_us", "started_us")),
+                  "worker observations belong to this transfer")
+            stamps = [u(r[k]) for k in DELIVERY_STAMPS]
+            queued, _, _, release, returned, picked, started = stamps
+            worker, mask = u(r["worker"]), u(r["waiter_mask"])
+            run, enter = u(r["run_us"]), u(r["wait_enter_us"])
+            check(worker < 2 and mask < 4 and stamps == sorted(stamps) and earliest <= run <= enter <= returned and
+                  run == launches.setdefault(worker, run) and enter >= previous_ready.get(worker, 0),
+                  "ordered delivery on a single worker lifetime")
+            previous_ready[worker] = u(item["ready_us"])
+            # All registrations, predicate checks and queue changes use the same mutex.
+            # A registered waiter might still return via a timeout or a spurious wake.
+            registered = bool(mask & (1 << worker))
+            if registered:
+                check(enter <= u(r["last_false_us"]) <= queued, "registered before notification")
+            else:
+                check(r["last_false_us"] is None and release <= enter, "predicate true at first check")
+            for prior in rows[:i]:
+                present = u(prior["waiter_mask"]) & (1 << worker)
+                check((not present or run <= u(prior["queued_us"])) and
+                      (present or enter >= u(prior["release_us"])), "wait contradicts earlier registrations")
+            parts = dict(zip(DELIVERY_PARTS, (b - a for a, b in zip(stamps, stamps[1:])), strict=True))
+            samples.append(dict(wave=i, worker=worker, registered=registered, waiters=mask.bit_count(),
+                                queue_us=started - queued, parts_us=parts,
+                                release_to_run_us=max(0, run - release),
+                                release_to_wait_enter_us=max(0, enter - release)))
+            dispatch.append(dict(ticket=r["ticket"], episode=r["episode"], waiters=str(mask.bit_count()),
+                                 sole_request=True, signalled=True, queue_to_release_us=str(release - queued),
+                                 release_to_pick_us=str(picked - release), pick_to_start_us=str(started - picked)))
+        # The native ledger retains the first longest row, including ties.
+        longest = dispatch[max(range(4), key=lambda i: samples[i]["queue_us"])]
+        totals = {k: str(sum(u(row[k]) for row in dispatch))
+                  for k in ("queue_to_release_us", "release_to_pick_us", "pick_to_start_us")}
+        expected = dict(schema="kn.preparation_dispatch.v1", clock_domain=profile["clock_domain"],
+                        samples="4", invalid="0", sole_requests="4", signalled="4",
+                        with_waiters=str(sum(bool(r["waiters"]) for r in samples)), longest=longest, **totals)
+        record = pool["worker_dispatch"]
+        check(record == expected and record["longest"]["sole_request"] is True and
+              record["longest"]["signalled"] is True, "worker delivery differs from native dispatch totals")
+        result[phase] = samples
+    return result
+
+
 def analyze(data, *, require_dispatch=False):
     oracle = SCHED["Oracle"]()
     held = data["mode"] == "pressure-held-state"
@@ -2423,6 +2495,7 @@ def analyze(data, *, require_dispatch=False):
     require_dispatch = sampled_early or require_dispatch
     shallow = data["mode"] in ("pressure-pages-192", "pressure-short-writing-192")
     runtime = data["mode"] == "pressure-short-writing-runtime"
+    delivery = data["mode"] == "pressure-short-writing-notify"
     short_window = data["mode"] == "pressure-short-writing-100ms"
     page_limit = 192 if shallow else 384
     short_after = SHORT_AFTER.get(data["mode"])
@@ -2473,6 +2546,8 @@ def analyze(data, *, require_dispatch=False):
                          "diagnostic_idle_budget" not in run, "cycle observer requires the steady pressure trial")
         elif "consumer_cycle_profile" in run:
             raise ValueError("cycle readings outside the sampled mixed workload")
+        if ("worker_delivery_profile" in run) != (delivery and run["name"] == "mixed"):
+            raise ValueError("worker delivery required only in the instrumented mixed workload")
         if ("writer_runtime_profile" in run) != (runtime and run["name"] == "mixed"):
             raise ValueError("writer readings required only in the instrumented mixed workload")
         if short_window and run["name"] == "mixed":
@@ -2600,6 +2675,8 @@ def analyze(data, *, require_dispatch=False):
             oracle, trial, extra["last_record_dispatch"], require_dispatch=require_dispatch)
     if early:
         extra["diagnostic_fill_depth"] = fill_depth(trial)
+    if delivery:
+        extra["worker_delivery_observations"] = worker_delivery(oracle, trial)
     if runtime:
         extra["writer_runtime_observations"] = writer_runtime(oracle, trial)
     if short_window:

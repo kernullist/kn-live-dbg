@@ -13,7 +13,7 @@ M = runpy.run_path(str(SCRIPT))
 Oracle = M["SCHED"]["Oracle"]
 ARRIVALS = {"pressure-short-ready": 0, "pressure-short-late": 384, "pressure-short-writing": "writing",
             "pressure-short-writing-192": "writing", "pressure-short-writing-100ms": "writing",
-            "pressure-short-writing-runtime": "writing"}
+            "pressure-short-writing-runtime": "writing", "pressure-short-writing-notify": "writing"}
 EARLY_MODES = ("pressure-early", "pressure-early-state", "pressure-held-state", "pressure-pages-192",
                "pressure-requests-4", *ARRIVALS)
 PRESSURE_MODES = ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state", *EARLY_MODES)
@@ -1614,6 +1614,94 @@ def page_depth_controls(oracle):
         oracle.check(costs() == result, "restored wait and release boundaries")
 
 
+def delivery_ties(oracle):
+    # Worker 1 is waiting when worker 0 arrives and takes the first request.
+    # All later waits see both workers registered. All four durations tie.
+    trace = dict(schema="kn.preparation_worker_delivery.v1", clock_domain="collector_steady_us")
+    waves = [{} for _ in range(4)]
+    trial = dict(worker_delivery_profile=trace, preparation_waves=waves,
+                 consumer_activities=[dict(task="image", begin_us="10", end_us="98", after_drains="0")])
+    for kind, base in (("metadata", 20), ("content", 60)):
+        trace[kind] = []
+        for i, wave in enumerate(waves):
+            t = base + 100 * i
+            item = dict(ticket=str(i + 1), episode=str(i + 2), queued_us=str(t), started_us=str(t + 10))
+            trace[kind].append(dict(item, worker="0", waiter_mask="3" if i else "2", run_us=str(base + 5),
+                                    wait_enter_us=str(t - 20 if i else t + 6),
+                                    last_false_us=str(t) if i else None, notify_begin_us=str(t),
+                                    notify_end_us=str(t + 2), release_us=str(t + 2), wait_return_us=str(t + 8),
+                                    picked_us=str(t + 8)))
+            wave[kind] = dict(item, ready_us=str(t + 11), taken_us=str(t + 12))
+        longest = dict(ticket="1", episode="2", waiters="1", sole_request=True, signalled=True,
+                       queue_to_release_us="2", release_to_pick_us="6", pick_to_start_us="2")
+        record = dict(schema="kn.preparation_dispatch.v1", clock_domain=trace["clock_domain"],
+                      samples="4", invalid="0", sole_requests="4", signalled="4", with_waiters="4",
+                      queue_to_release_us="8", release_to_pick_us="24", pick_to_start_us="8", longest=longest)
+        trial[kind + "_preparation"] = dict(workers="2", worker_dispatch=record)
+    replay = lambda: M["worker_delivery"](oracle, trial)
+    for rows in replay().values():
+        first = rows[0]
+        oracle.check(not first["registered"] and first["waiters"] == 1 and first["release_to_run_us"] == 3 and
+                     first["release_to_wait_enter_us"] == 4 and first["parts_us"]["release_to_return"] == 6 and
+                     all(r["registered"] and r["release_to_wait_enter_us"] == 0 for r in rows[1:]),
+                     "registration of a peer cannot establish a wait by the selected worker")
+    later = trace["content"][1]
+    mutations(oracle, replay, [(record, "longest", dict(longest, ticket="2", episode="3", waiters="2")),
+                               (later, "run_us", "66"), (later, "wait_enter_us", "70"),
+                               (later, "last_false_us", "161"), (later, "waiter_mask", "2")])
+
+
+def delivery_controls(oracle, data, report):
+    trial = data["runs"][1]
+    sampled = data["mode"] == "pressure-short-writing-notify"
+    oracle.check(("worker_delivery_observations" in report) == sampled, "delivery sampling is opt-in")
+    if not sampled:
+        trial["worker_delivery_profile"] = {}
+        reject(oracle, lambda: M["analyze"](data), "unrequested delivery trace")
+        del trial["worker_delivery_profile"]
+        return
+    profile = trial.pop("worker_delivery_profile")
+    reject(oracle, lambda: M["analyze"](data), "missing delivery trace")
+    trial["worker_delivery_profile"] = profile
+    data["runs"][0]["worker_delivery_profile"] = profile
+    reject(oracle, lambda: M["analyze"](data), "delivery trace on pages trial")
+    del data["runs"][0]["worker_delivery_profile"]
+    mutations(oracle, lambda: M["analyze"](data), [(data, "mode", "pressure-short-writing")])
+    verify = lambda: M["worker_delivery"](oracle, trial)
+    mutations(oracle, verify, [(profile, "schema", "kn.preparation_worker_delivery.v2"),
+                               (profile, "clock_domain", "GetTickCount64_ms")])
+    for phase in ("metadata", "content"):
+        rows = profile[phase]
+        record = trial[phase + "_preparation"]["worker_dispatch"]
+        sample = report["worker_delivery_observations"][phase]
+        for i, (r, cost) in enumerate(zip(rows, sample, strict=True)):
+            wave = trial["preparation_waves"][i][phase]
+            parts = cost["parts_us"]
+            oracle.check(cost["wave"] == i and cost["worker"] == int(r["worker"]) and
+                         cost["registered"] == (r["last_false_us"] is not None) and
+                         cost["waiters"] == bin(int(r["waiter_mask"])).count("1") and
+                         sum(parts.values()) == cost["queue_us"] == int(wave["started_us"]) - int(wave["queued_us"]) and
+                         parts["notify"] == int(r["notify_end_us"]) - int(r["notify_begin_us"]) and
+                         parts["release_to_return"] == int(r["wait_return_us"]) - int(r["release_us"]) and
+                         0 <= cost["release_to_run_us"] <= cost["release_to_wait_enter_us"] <= parts["release_to_return"],
+                         "one partition of the queued interval per transfer")
+            mutations(oracle, verify, [(r, "worker", "2"), (r, "worker", True), (r, "waiter_mask", "4"),
+                                       (r, "waiter_mask", str(int(r["waiter_mask"]) ^ (1 << int(r["worker"])))),
+                                       (r, "ticket", "0"), (r, "episode", rows[(i + 1) % 4]["episode"]),
+                                       (r, "queued_us", "0"), (r, "notify_begin_us", "0"),
+                                       (r, "notify_end_us", str(2**64)), (r, "release_us", "0"),
+                                       (r, "run_us", "1"), (r, "wait_enter_us", "0"),
+                                       (r, "last_false_us", "0"), (r, "wait_return_us", "0"),
+                                       (r, "picked_us", "0"), (r, "started_us", "0")])
+        mutations(oracle, verify, [(profile, phase, rows[:-1]), (profile, phase, rows + rows[:1]),
+                                   (profile, phase, rows[::-1]), (profile, phase, [dict(rows[0], extra="1"), *rows[1:]]),
+                                   (record, "release_to_pick_us", str(int(record["release_to_pick_us"]) + 1)),
+                                   (record, "with_waiters", str(int(record["with_waiters"]) ^ 1)),
+                                   (record["longest"], "sole_request", 1),
+                                   (record["longest"], "ticket", str(1 + int(record["longest"]["ticket"]) % 4))])
+    oracle.check(verify() == report["worker_delivery_observations"], "restored worker trace replays")
+
+
 def writer_runtime_controls(oracle, data, report):
     trial = data["runs"][1]
     runtime = data["mode"] == "pressure-short-writing-runtime"
@@ -1789,6 +1877,7 @@ def native(oracle, path):
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=M["GAP"]["LOAD"]["unique_object"])
     t = data["runs"][1]
     report = M["analyze"](data)
+    delivery_controls(oracle, data, report)
     writer_runtime_controls(oracle, data, report)
     request_controls(oracle, data, report)
     events = 2070 if data["mode"] in ARRIVALS else 2072 if data["mode"] == "pressure-requests-4" else 2069
@@ -2386,6 +2475,7 @@ def main():
     application_controls(oracle)
     pressure_controls(oracle)
     page_depth_controls(oracle)
+    delivery_ties(oracle)
     writer_interval_controls(oracle)
     wait_controls(oracle)
     wait_handoff_controls(oracle)

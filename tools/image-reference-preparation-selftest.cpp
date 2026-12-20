@@ -36,8 +36,14 @@ namespace
 #if defined(KN_PREPARATION_TEST)
 namespace
 {
+    std::atomic<bool> HoldWorkers{false};
     thread_local bool HoldSubmit = false;
     std::atomic<bool> Parked{false}, Proceed{false}, TimedOut{false};
+}
+
+void PreparationBeforeWaitForTest() noexcept
+{
+    if (HoldWorkers && !Wait([] { return !HoldWorkers.load(); })) { TimedOut = true; }
 }
 
 void PreparationSubmitReleasedForTest() noexcept
@@ -163,6 +169,47 @@ int wmain(int argc, wchar_t** argv)
                 observed.Samples[0].Outcome == Wake::Stop && !idle.Read().Turns && idle.Read().Suppressed == 1,
                 "failed-boundary-suppresses-notice-without-suppressing-stop");
         }
+#if defined(KN_PREPARATION_TEST)
+        for (auto kind : {Engine::Kind::Metadata, Engine::Kind::Content})
+        {
+            Engine engine(kind, [](const auto&, const auto&, auto&, auto&) { return Engine::Outcome::Unavailable; });
+            check(engine.WorkerDeliveryForTest().empty() && engine.EnableWorkerDeliveryForTest() &&
+                !engine.EnableWorkerDeliveryForTest(), "delivery tracing requires one explicit opt-in");
+            struct ReleaseWorkers { ~ReleaseWorkers() { HoldWorkers = false; } } release;
+            HoldWorkers = true;
+            const auto first = engine.Submit(Work(500, 1));
+            check(first.Id == 1 && Text(engine.Json(), L"worker_waiters") == L"0", "queued before registration");
+            HoldWorkers = false;
+            const auto consume = [&](uint64_t id)
+            {
+                return Wait([&] { return engine.IsReady(id); }) && engine.Take(id) &&
+                    Wait([&] { return Text(engine.Json(), L"worker_waiters") == L"2"; });
+            };
+            check(consume(1) && !TimedOut, "no registered worker needed for initial predicate");
+            for (uint64_t id = 2; id <= 4; ++id)
+            {
+                check(engine.WorkerDeliveryForTest().empty(), "reject partial delivery trace");
+                check(engine.Submit(Work(500, id)).Id == id && consume(id), "two registered workers before submit");
+            }
+            const auto trace = engine.WorkerDeliveryForTest();
+            const auto count = [&](const std::wstring& token)
+            {
+                size_t hits = 0;
+                for (size_t i = trace.find(token); i != std::wstring::npos; i = trace.find(token, i + token.size()))
+                { ++hits; }
+                return hits;
+            };
+            check(mcpjson::ValidateDocument(trace) && count(L"\"waiter_mask\":\"0\"") == 1 &&
+                count(L"\"last_false_us\":null") == 1 && count(L"\"waiter_mask\":\"3\"") == 3 &&
+                trace.find(L"synthetic") == std::wstring::npos, "bounded delivery distinguishes initial and registered waits");
+            check(engine.Submit(Work(500, 5)).Id == 5 && consume(5) && engine.WorkerDeliveryForTest().empty(),
+                "fifth admission invalidates fixture instead of truncating");
+            engine.Reset();
+            engine.Start();
+            check(!engine.EnableWorkerDeliveryForTest() && engine.WorkerDeliveryForTest().empty(),
+                "reset clears tracing and live workers refuse opt-in");
+        }
+#endif
         {
             std::atomic<unsigned> running{0};
             Engine engine([&](const auto&, const auto& stop, auto&, auto&)

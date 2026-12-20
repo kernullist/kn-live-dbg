@@ -507,6 +507,23 @@ def queue_runtime(spans, window):
     return dict(queue_us=end - start, other_us=outside, phases=result)
 
 
+def startup_delivery(trial, window):
+    """Clip only wave zero's two serial worker queues to the page's pre-dispatch wait."""
+    begin, end = window
+    first = u(trial["jobs"][0]["dispatched_us"])
+    duration = max(0, min(first, end) - begin)
+    result = {}
+    for phase in ("metadata", "content"):
+        row = trial["worker_delivery_profile"][phase][0]
+        stamps = [u(row[key]) for key in ANALYSIS["DELIVERY_STAMPS"]]
+        check(stamps[-1] <= first, "initial preparation must finish before first dispatch")
+        result[phase] = {k: max(0, min(end, b) - max(begin, a))
+                         for k, a, b in zip(ANALYSIS["DELIVERY_PARTS"], stamps[:-1], stamps[1:], strict=True)}
+    other = duration - sum(sum(parts.values()) for parts in result.values())
+    check(other >= 0, "initial queues exceed startup wait")
+    return dict(before_first_dispatch_us=duration, other_us=other, parts_us=result)
+
+
 def writer_files(trial, pages, costs, expected, selected, limit):
     rank = (99 * len(costs) - 1) // 100
     at = sorted(costs, key=lambda r: (r["read_to_close_us"], r["writer_page"]))[rank]
@@ -549,6 +566,19 @@ def writer_files(trial, pages, costs, expected, selected, limit):
     check(measured in (0, len(services)), "partial verification coverage")
     services.sort(key=lambda s: s["segment_sequence"])
     extra = {}
+    if "worker_delivery_profile" in trial:
+        full = startup_delivery(trial, queue)
+        check(full["before_first_dispatch_us"] == at["page_queue_parts_us"]["before_first_dispatch"],
+              "initial queue coverage differs from ranked page")
+        tail = startup_delivery(trial, late) if overrun is not None else None
+        if tail is not None:
+            check(tail["before_first_dispatch_us"] == overrun["waiting_us"]["before_first_dispatch"],
+                  "late queue coverage differs from ranked page")
+        delivery = dict(p99=full, after_deadline=tail)
+        if selected is not None:
+            chosen = pages[selected - 1]
+            delivery["selected"] = startup_delivery(trial, (u(chosen["queued_us"]), u(chosen["dispatched_us"])))
+        extra["queue_worker_delivery"] = delivery
     if "writer_runtime_profile" in trial:
         spans = list(ANALYSIS["writer_runtime_rows"](ANALYSIS["SCHED"]["Oracle"](), trial))
         full = queue_runtime(spans, queue)
@@ -3124,12 +3154,15 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                 continue
             slot = result["slot"]
             item = dict(slot=slot, pair=result["pair"], side=side, outcome=result["outcome"])
-            for key in ("consumer_cycle_observations", "page_volume_space", "request_fairness", "writer_runtime_observations"):
+            for key in ("consumer_cycle_observations", "page_volume_space", "request_fairness",
+                        "writer_runtime_observations", "worker_delivery_observations"):
                 if key in result:
                     item[key] = result[key]
             slots.append(item)
             if result["outcome"] != "observed":
                 continue
+            if "worker_delivery_enabled" in report:
+                item["preparation_queue_us"] = {k: result["pressure_totals"][k] for k in PAIRED["WORKER_METRICS"]}
             if "writer_runtime_enabled" in report:
                 item["writer_elapsed_us"] = {k: result["pressure_totals"][k] for k in PAIRED["WRITER_METRICS"]}
             if "idle_window_ms" in report:
@@ -3298,6 +3331,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
     slots.sort(key=lambda s: s["slot"])
     timing = {key: report[key] for key in ("capture_queue_limit", "capture_request_count", "short_after_pages",
                                            "short_after_publications", "idle_window_ms", "writer_runtime_enabled",
+                                           "worker_delivery_enabled",
                                            "diagnostic_fill_depth",
                                            "fill_not_before_ms", "diagnostic_not_before_ms",
                                           "consumer_sampling_ms", "consumer_state_sampling_ms",

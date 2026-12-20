@@ -626,6 +626,29 @@ class ConsumerDispatch(unittest.TestCase):
 
 
 class WriterFiles(unittest.TestCase):
+    def test_initial_worker_queue_boundaries(self):
+        def row(t):
+            return dict(queued_us=str(t), notify_begin_us=str(t + 1), notify_end_us=str(t + 3),
+                        release_us=str(t + 3), wait_return_us=str(t + 7), picked_us=str(t + 9),
+                        started_us=str(t + 10))
+
+        trial = dict(jobs=[dict(dispatched_us="40")],
+                     worker_delivery_profile=dict(metadata=[row(10)], content=[row(25)]))
+        read = lambda a, b: M["startup_delivery"](trial, (a, b))
+        partial = read(12, 30)
+        self.assertEqual((partial["before_first_dispatch_us"], partial["other_us"]), (18, 5))
+        self.assertEqual(partial["parts_us"]["metadata"], dict(
+            queue_to_notify=0, notify=1, notify_to_release=0, release_to_return=4, return_to_pick=2, pick_to_start=1))
+        self.assertEqual(partial["parts_us"]["content"], dict(
+            queue_to_notify=1, notify=2, notify_to_release=0, release_to_return=2, return_to_pick=0, pick_to_start=0))
+        for a, b, outside in ((20, 25, 5), (30, 30, 0), (35, 50, 5), (40, 50, 0)):
+            result = read(a, b)
+            self.assertEqual(result["other_us"], outside)
+            self.assertEqual(result["before_first_dispatch_us"], outside)
+        trial["jobs"][0]["dispatched_us"] = "34"
+        with self.assertRaises(ValueError):
+            read(0, 40)
+
     def test_runtime_counts_whole_operations_and_keeps_boundary_time_separate(self):
         def flush(a, b, cpu, cycles):
             return a, b, "flush", dict(elapsed_us=b - a, reading_us=1, cpu_100ns=cpu, cycles=cycles)
@@ -3237,7 +3260,8 @@ class Campaign(unittest.TestCase):
             writing_depth = plan["schema"] == "kn.paired_idle_plan.v14"
             writing_window = plan["schema"] == "kn.paired_idle_plan.v15"
             runtime = plan["schema"] == "kn.paired_idle_plan.v16"
-            both_writing = writing_depth or writing_window or runtime
+            delivery = plan["schema"] == "kn.paired_idle_plan.v17"
+            both_writing = writing_depth or writing_window or runtime or delivery
             page_depth = writing_depth or plan["schema"] == "kn.paired_idle_plan.v10"
             writing = both_writing or plan["schema"] == "kn.paired_idle_plan.v13"
             arrival = writing or plan["schema"] == "kn.paired_idle_plan.v12"
@@ -3246,6 +3270,9 @@ class Campaign(unittest.TestCase):
             self.assertEqual("capture_request_count" in result, multiple)
             self.assertEqual("short_after_pages" in result, arrival and not writing)
             self.assertEqual("short_after_publications" in result, writing)
+            self.assertEqual("worker_delivery_enabled" in result, delivery)
+            if delivery:
+                self.assertEqual(result["worker_delivery_enabled"], dict(baseline=False, candidate=True))
             self.assertEqual("writer_runtime_enabled" in result, runtime)
             if runtime:
                 self.assertEqual(result["writer_runtime_enabled"], dict(baseline=False, candidate=True))
@@ -3581,6 +3608,26 @@ class Campaign(unittest.TestCase):
                                 self.assertEqual(mean["numerator"] * len(whole), mean["denominator"] * sum(whole))
                             else:
                                 self.assertIsNone(jobs["mean_job_us"])
+                    traced = delivery and item["side"] == "candidate"
+                    self.assertEqual("preparation_queue_us" in item, delivery)
+                    self.assertEqual("worker_delivery_observations" in item, traced)
+                    self.assertEqual("queue_worker_delivery" in item["writer_files"], traced)
+                    if traced:
+                        files = item["writer_files"]
+                        queues = files["queue_worker_delivery"]
+                        self.assertEqual(queues["after_deadline"] is None, files["p99_overrun"] is None)
+                        first = int(trial["jobs"][0]["dispatched_us"])
+                        for key, no in (("selected", 1024), ("p99", files["p99_writer_page"])):
+                            page = [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"][no - 1]
+                            start = int(page["queued_us"])
+                            parts = queues[key]["parts_us"]
+                            self.assertEqual(queues[key]["before_first_dispatch_us"], max(0, first - start))
+                            self.assertEqual(sum(sum(v.values()) for v in parts.values()) + queues[key]["other_us"],
+                                             max(0, first - start))
+                            for phase in ("metadata", "content"):
+                                wave = trial["preparation_waves"][0][phase]
+                                self.assertEqual(sum(parts[phase].values()),
+                                                 max(0, int(wave["started_us"]) - max(int(wave["queued_us"]), start)))
                     self.assertEqual("queue_writer_runtime" in item["writer_files"], runtime and item["side"] == "candidate")
                     if runtime and item["side"] == "candidate":
                         files = item["writer_files"]
@@ -4021,6 +4068,8 @@ class Campaign(unittest.TestCase):
                 reject_copy(lambda t: t.pop(marker, None))
                 if writing_depth:
                     reject_copy(lambda t: t.pop("capture_queue_limit", None))
+                if delivery:
+                    reject_copy(lambda t: t.pop("worker_delivery_profile", None) or False)
                 if runtime:
                     reject_copy(lambda t: t.pop("writer_runtime_profile", None) or False)
                 if writing_window:

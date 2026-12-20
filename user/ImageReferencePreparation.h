@@ -68,6 +68,8 @@ public:
     std::unique_ptr<Result> Take(uint64_t id = 0);
     // Bounded, single-consumer fixture only. No paths or retained content.
     Delivery LastDeliveryForTest() const;
+    bool EnableWorkerDeliveryForTest();
+    std::wstring WorkerDeliveryForTest() const;
     bool Contains(uint64_t id);
     bool IsReady(uint64_t id);
     bool HasReady();
@@ -86,5 +88,5 @@ private:
     struct State;
     std::unique_ptr<State> Data;
     const std::shared_ptr<KmonAnalysisIdle> Idle;
-    void Run();
+    void Run(size_t worker);
 };

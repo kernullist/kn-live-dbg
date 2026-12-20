@@ -4039,7 +4039,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool late = imageMode == L"pressure-short-late";
     const bool shortWindow = imageMode == L"pressure-short-writing-100ms";
     const bool runtime = imageMode == L"pressure-short-writing-runtime";
-    const bool writing = runtime || shortWindow || writingShallow || imageMode == L"pressure-short-writing";
+    const bool workerDelivery = imageMode == L"pressure-short-writing-notify";
+    const bool writing = workerDelivery || runtime || shortWindow || writingShallow || imageMode == L"pressure-short-writing";
     const bool arrival = writing || late || imageMode == L"pressure-short-ready";
     const bool early = sampledEarly || shallow || multiple || arrival || imageMode == L"pressure-early";
     const bool midpoint = imageMode == L"pressure-midpoint";
@@ -4168,6 +4169,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             }
             if (idle) { run.PageWaitNotices = pressure; run.MetadataProbe.emplace(); }
             const bool overlap = idle || (preparation && imageMode == L"overlap");
+            if (mixed && workerDelivery)
+            {
+                require(run.ImageReferences->EnableWorkerDeliveryForTest() &&
+                    run.ImageContents->EnableWorkerDeliveryForTest(), "enable-worker-delivery");
+            }
             if (idle && imageMode == L"timer")
             {
                 // Disconnect notifications only. Both arms keep both file workers.
@@ -4711,6 +4717,15 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     for (const auto& interval : waits) { append(windows, interval.Json(point(interval.Entry))); }
                     if (early) { studyJson += L",\"diagnostic_fill_depth\":" + number(run.DiagnosticFillDepth); }
                     if (shallow) { studyJson += L",\"capture_queue_limit\":" + number(pageLimit); }
+                    if (workerDelivery)
+                    {
+                        const auto metadata = run.ImageReferences->WorkerDeliveryForTest();
+                        const auto content = run.ImageContents->WorkerDeliveryForTest();
+                        require(!metadata.empty() && !content.empty(), "complete-worker-delivery");
+                        studyJson += L",\"worker_delivery_profile\":{\"schema\":\"kn.preparation_worker_delivery.v1\","
+                            L"\"clock_domain\":\"collector_steady_us\",\"metadata\":" + metadata +
+                            L",\"content\":" + content + L"}";
+                    }
                     if (writerTrace)
                     {
                         require(writerTrace->Complete(), "complete-writer-runtime");

@@ -1302,8 +1302,9 @@ Use `run`, `snapshot` and `evaluate` as before. The v4 plan fixes A to
 Only `create` takes `--states`. Select one of `--cycles`, `--states`,
 `--early`, `--sampled-early`, `--hold-early`, `--observer-cost`,
 `--page-depth`, `--capture-requests`, `--short-arrival`, `--during-write`,
-`--during-write-depth`, `--during-write-window`, `--during-write-runtime`
-and `--midpoint` per comparison. Keep the pinned readers with the plan.
+`--during-write-depth`, `--during-write-window`, `--during-write-runtime`,
+`--during-write-notify` and `--midpoint` per comparison. Keep the pinned
+readers with the plan.
 
 Both sides wait 5 ms after each observation. Only B adds a state
 query and, on current main, a dispatch counter read. In each observed
@@ -2061,6 +2062,70 @@ past the limit, inspect `page_cost.page_cost_totals`,
 `page_cost` and a build with no observed runs has a null summary.
 See the [interval definitions](ARCHITECTURE.md#file-preparation-and-page-overruns)
 and [paired results](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
+
+### Compare preparation worker delivery
+
+Use the [paired procedure](#compare-two-idle-load-builds) on current
+main with a single trusted executable and the same six limits.
+Choose a fresh private directory for each series. The v17 plan
+pairs `pressure-short-writing` with `pressure-short-writing-notify`.
+Both arms submit 64 pages at the first ordinary poll that observes
+at least 128 completed pages of the 960-page request.
+
+```powershell
+$dir = Join-Path $private 'during-write-notify'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --during-write-notify --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+Run, freeze and evaluate each series. Check the verdict, missing
+slots and completed requests before comparing the two arms. The
+initial columns give the queue delay of the first request in each
+pool. The later columns sum the next three requests in each pool.
+The last three columns describe the initial metadata request in
+the candidate. A blank means no observation.
+
+```powershell
+$report.worker_delivery_enabled
+foreach ($run in $report.idle_load_results) {
+    if ($run.outcome -ne 'observed') { continue }
+    $t = $run.pressure_totals
+    $first = $null
+    if ($report.worker_delivery_enabled.($run.side)) {
+        $first = $run.worker_delivery_observations.metadata[0]
+    }
+    [pscustomobject]@{
+        Slot = $run.slot
+        Side = $run.side
+        FirstMetadataUs = $t.initial_metadata_queue_us
+        FirstContentUs = $t.initial_content_queue_us
+        LaterMetadataUs = $t.later_metadata_queue_us
+        LaterContentUs = $t.later_content_queue_us
+        PageP99Us = $t.read_to_close_p99_us
+        Registered = if ($first) { $first.registered }
+        ToRunUs = if ($first) { $first.release_to_run_us }
+        ToReturnUs = if ($first) { $first.parts_us.release_to_return }
+    }
+}
+```
+
+Read [the six intervals](ARCHITECTURE.md#preparation-worker-delivery-during-capture)
+in `parts_us` for each of the four metadata and four content requests.
+Compare the per-pair changes in queue time, writer wait and P99 by
+which arm ran first. The [repeat reader](#replay-repeated-pressure-comparisons)
+preserves per-slot totals and candidate observations.
+
+For the [backlog reader](#explain-a-page-backlog), inspect
+`writer_files.queue_worker_delivery.p99`. It intersects the P99
+page's wait before first dispatch with the two initial queues.
+The remainder appears in `other_us`. Use `--page 384` to get
+`selected` for that page in writer order. The `after_deadline`
+field is null for an on-time P99 page and can show zero overlap
+for a late page. Keep plans, raw readings and reports private.
+The [two series](VALIDATION.md#preparation-worker-delivery-on-2026-12-20)
+give a worked example.
 
 ### Compare writer CPU time during capture
 
