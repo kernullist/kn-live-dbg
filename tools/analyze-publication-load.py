@@ -216,7 +216,7 @@ def check_pages(oracle, run, pages, page_limit=384, requests=1):
         oracle.check(last_queue <= first_dispatch, "retained inputs already queued")
 
 
-def check_artifacts(oracle, run, pages, images, bundles):
+def check_artifacts(oracle, run, pages, images, bundles, *, writer_first=False):
     stopping = run["name"] == "stop_in_page"
     status, sweeps, jobs = run["status"], run["sweeps"], run["jobs"]
     cid = status["collection_timing_json"]["collection_id"]
@@ -254,8 +254,13 @@ def check_artifacts(oracle, run, pages, images, bundles):
                              job["last_read_to_publication_us"] is None, "no new read supplied for retained bundle")
             if not stopping:
                 if i == 0:
-                    oracle.check(unsigned(job["queued_us"]) <= unsigned(jobs[0]["dispatched_us"]),
-                                 "first pair waiting at writer start")
+                    if writer_first:
+                        launch, = [a for a in run["consumer_activities"] if a["task"] == "writer_start"]
+                        oracle.check(unsigned(launch["end_us"]) <= unsigned(job["queued_us"]),
+                                     "first pair follows the writer launch call")
+                    else:
+                        oracle.check(unsigned(job["queued_us"]) <= unsigned(jobs[0]["dispatched_us"]),
+                                     "first pair waiting at writer start")
                 else:
                     oracle.check(unsigned(pages[i * 128 - 1]["writer_return_us"]) <= unsigned(job["queued_us"]),
                                  "new pair follows actual completed pages")
@@ -270,7 +275,10 @@ def check_artifacts(oracle, run, pages, images, bundles):
                      all(row[k] is True for k in ("file_published", "claim_written", "journal_committed",
                                                   "journal_indexed", "timeline_valid")), "manifest trigger and phase")
         other = row["interleaved_family"]
-        if not i:
+        # When the writer launches first, the independent queues can
+        # change before the first sweep. Verify the actual intervening
+        # job below, including its identity, times and manifest barrier.
+        if not i and not writer_first:
             oracle.check(other == (PAGE if stopping else BUNDLE), "first selected independent job")
         missing = {"interleaved_start_us", "interleaved_end_us"} if other is None else set()
         CHECK["decimal_ticks"](oracle, row, CHECK["SWEEP_CLOCKS"], missing)
@@ -294,7 +302,9 @@ def check_artifacts(oracle, run, pages, images, bundles):
     CHECK["sweep_stats"](oracle, status["sweep_publication_json"], sweeps, "shutdown" if stopping else "normal")
 
 
-def analyze(record, *, mixed_page_limit=384, mixed_requests=1):
+def analyze(record, *, mixed_page_limit=384, mixed_requests=1, writer_first=False):
+    if writer_first and (mixed_page_limit not in (16, 128) or mixed_requests != 2):
+        raise ValueError("writer-first order requires the two-request depth comparison")
     oracle = CHECK["Oracle"]()
     if mixed_page_limit not in (16, 128, 192, 384) or (mixed_page_limit in (16, 128) and mixed_requests != 2):
         raise ValueError("unknown page throttle")
@@ -337,7 +347,7 @@ def analyze(record, *, mixed_page_limit=384, mixed_requests=1):
         oracle.check({k: len(v) for k, v in grouped.items()} == counts, f"{name} exact family populations")
         pages, images, bundles = (grouped[k] for k in (PAGE, IMAGE, BUNDLE))
         check_pages(oracle, run, pages, page_limit, requests)
-        check_artifacts(oracle, run, pages, images, bundles)
+        check_artifacts(oracle, run, pages, images, bundles, writer_first=writer_first and name == "mixed")
         metrics = measure(pages, images, bundles, run["sweeps"])
         output.append({"name": name, "counters": counters, "publication_outcome": session["publication_outcome"],
                        "rejected": unsigned(session["rejected"]), "reopened_pages": len(pages),

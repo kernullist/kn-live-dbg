@@ -83,7 +83,7 @@ def consumer(oracle, trial, fixed):
     return calls, spans, metrics
 
 
-def activity_pattern(name, image_mode=None, short_after=None):
+def activity_pattern(name, image_mode=None, short_after=None, *, writer_first=False):
     # Each wait loop observes readiness once after its last sleep or drain.
     held, poll = r"(?:PL)*P", r"(?:P[LD])*P"
     if name in ("draining", "resume_waiting", "stop_waiting"):
@@ -101,7 +101,8 @@ def activity_pattern(name, image_mode=None, short_after=None):
             launch = "RHS" if short_after == 0 else "RS"
             if short_after == "writing":
                 # Only the first ordinary wave admits the short request.
-                return launch + held + r"IBW(?:P(?:[VTD]|IB)*)*PHO(?:[VTD]|IB)*(?:PO?(?:[VTD]|IB)*)*PJKF"
+                first = "WIB" if writer_first else "IBW"
+                return launch + held + first + r"(?:P(?:[VTD]|IB)*)*PHO(?:[VTD]|IB)*(?:PO?(?:[VTD]|IB)*)*PJKF"
             arrival = "H" if short_after == 384 else ""
             return launch + held + arrival + r"IBW(?:PO?(?:[VTD]|IB)*)+PJKF"
         if image_mode in ("rotation", "peers"):
@@ -115,7 +116,7 @@ def activity_pattern(name, image_mode=None, short_after=None):
     raise ValueError("unrecognized workload")
 
 
-def caller(oracle, trial, calls, image_mode=None, short_after=None):
+def caller(oracle, trial, calls, image_mode=None, short_after=None, *, writer_first=False):
     actions = ACTIONS
     if trial["name"] == "mixed" and image_mode in ("notify", "both"):
         actions = dict(ACTIONS, queue_wait="Q")
@@ -146,7 +147,7 @@ def caller(oracle, trial, calls, image_mode=None, short_after=None):
         budget = unsigned(batch["budget_ms"])
         steps.append("F" if batch["final"] else "U" if budget == UNLIMITED else "Z" if not budget else "D")
         last = call["returned"]
-    pattern = activity_pattern(trial["name"], image_mode, short_after)
+    pattern = activity_pattern(trial["name"], image_mode, short_after, writer_first=writer_first)
     oracle.check(index == len(acts) and re.fullmatch(pattern, "".join(steps)),
                  "caller order, release and join barriers, every sleep and drain follows a poll")
     return spans
@@ -268,14 +269,15 @@ def wait_during_classification(oracle, trial, windows, prior):
     return {key: distribution(v) for key, v in columns.items()}
 
 
-def analyze(data, *, image_mode=None, analysis_budgets=None, mixed_page_limit=384, mixed_requests=1, short_after=None):
+def analyze(data, *, image_mode=None, analysis_budgets=None, mixed_page_limit=384, mixed_requests=1,
+            short_after=None, writer_first=False):
     if mixed_page_limit in (16, 128, 192) and mixed_requests == 2 and short_after != "writing":
         raise ValueError("expected short submission during writing at reduced depth")
     if (mixed_requests == 2) != (short_after is not None) or (short_after is not None and
                                                              (short_after not in (0, 384, "writing") or image_mode != "idle")):
         raise ValueError("invalid short request timing")
     result = RECORD["analyze"](data, analysis_budgets=analysis_budgets, mixed_page_limit=mixed_page_limit,
-                               mixed_requests=mixed_requests)
+                               mixed_requests=mixed_requests, writer_first=writer_first)
     oracle = CHECK["Oracle"]()
     fixed = data["schema"] == "kn.record_events_test.v1"
     trials = data["runs" if data["schema"] == "kn.publication_load_test.v1" else "trials"]
@@ -285,7 +287,7 @@ def analyze(data, *, image_mode=None, analysis_budgets=None, mixed_page_limit=38
         report["status_costs"] = {k: distribution(b - a for a, b in spans[k]) for k in POST}
         if fixed:
             continue
-        actions = caller(oracle, trial, calls, image_mode, short_after)
+        actions = caller(oracle, trial, calls, image_mode, short_after, writer_first=writer_first)
         ring_order(oracle, trial)
         pages = trial["io"] if "io" in trial else [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
         delays = bindings(oracle, trial, actions, pages, calls)

@@ -207,11 +207,11 @@ def check_trial(oracle, trial):
             **reporting(oracle, summary, rows, stopping)}
 
 
-def analyze(data, *, mixed_page_limit=384, mixed_requests=1):
+def analyze(data, *, mixed_page_limit=384, mixed_requests=1, writer_first=False):
     oracle = CHECK["Oracle"]()
     if data["schema"] == "kn.publication_load_test.v1":
         LOAD["analyze"](data, mixed_page_limit=mixed_page_limit,
-                        mixed_requests=mixed_requests)
+                        mixed_requests=mixed_requests, writer_first=writer_first)
         trials = []
         for run in data["runs"]:
             rows = [j for j in run["jobs"] if j["schema"] == "kn.page_io.v1"]

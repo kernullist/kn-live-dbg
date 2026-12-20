@@ -2609,6 +2609,16 @@ Both modes use the dual flush limit without a driver. Keep the
 private. Use `tools/analyze-page-pacing.py` to verify a recording
 or compare complete four-run blocks.
 
+
+For the [writer launch comparison](BENCHMARK_CORPUS.md#compare-writer-launch-order)
+on current main, use `KnLiveDbg.exe --self-test idle-load` with
+`pressure-short-writing-image-first-128` and
+`pressure-short-writing-writer-first-128`. Repeat separately with
+`pressure-short-writing-image-first-16` and
+`pressure-short-writing-writer-first-16`. These driver-free modes
+produce private `kn.page_pacing_test.v6` recordings. Replay one
+depth at a time with `tools/analyze-page-pacing.py` and keep the
+`kn.page_pacing.v6` report private.
 On current main, `--self-test idle-load pressure-short-writing-normal`
 and `--self-test idle-load pressure-short-writing-above` vary the
 priority of the owned consumer during the mixed rotation. Each writes

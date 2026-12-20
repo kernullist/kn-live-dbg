@@ -8929,6 +8929,33 @@ cover both startup and later reads. Only this driver-free fixture
 uses these depths. The production capture loop retains its existing
 queue policy.
 
+
+#### Launching the writer before the first image
+
+The [launch order comparison](BENCHMARK_CORPUS.md#compare-writer-launch-order)
+changes one decision in the mixed workload. After the queue fills
+and the producer waits for space, the caller either submits the
+first image and evidence bundle before launching the writer or
+launches the writer and then makes both calls. Both paths enter
+the first rotation poll after all three calls return. The queue
+depth, admission rules and later waves stay fixed within each pair.
+The controls retain their existing order.
+
+A thread launch gives the writer a chance to run. The reader
+measures how much page work actually overlaps the synchronous
+image call. It sums the intersections of page dispatch through
+writer return with that call. The single writer serves one job
+at a time. This gives elapsed time in page service, including
+waits. A close counts only when its timestamp falls strictly
+inside the call. The reader checks the first image against its
+sweep and verifies the actual intervening job, if any, before
+manifest publication.
+
+The [timing comparison](VALIDATION.md#writer-launch-order-on-2026-12-20)
+starts at the final enqueue of the initial fill. It follows the
+last initial page, the first manifest and bundle, the next poll
+and short submission. This common origin includes the cost of
+the synchronous calls in either order.
 #### Consumer priority during the owned rotation
 
 The private `normal` and `above` variants of the short writing

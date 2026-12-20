@@ -1268,7 +1268,7 @@ def check_selection_depth(oracle, ticks, arrived, start, finish):
                  "selection depth conflicts with locked insertion clocks")
 
 
-def replay(oracle, t, mode, ready_ticks=None, idle_mode=None, short_after=None):
+def replay(oracle, t, mode, ready_ticks=None, idle_mode=None, short_after=None, *, writer_first=False):
     turns, batches = t["analysis_turns"], t["drain_batches"]
     pages = [j for j in t["jobs"] if j["schema"] == "kn.page_io.v1"]
     images = [j for j in t["jobs"] if j.get("family") == "image_reads"]
@@ -1298,6 +1298,9 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None, short_after=None):
         index += 1
         return a, b
 
+    if writer_first:
+        take("image")
+        take("bundle")
     offered, resumed, timing = {}, {}, None
     split = idle_mode and "writer_interrupts" in t["idle_report"].get("blocking_waits", {})
     image_due = {u(w["after_turn"]): u(w["start_ms"]) + 50 for w in t["idle_windows"]
@@ -2607,7 +2610,9 @@ def worker_delivery(oracle, trial):
     return result
 
 
-def analyze(data, *, require_dispatch=False, start_fill=None):
+def analyze(data, *, require_dispatch=False, start_fill=None, writer_first=False):
+    if writer_first and start_fill not in (16, 128):
+        raise ValueError("wrong launch workload")
     oracle = SCHED["Oracle"]()
     held = data["mode"] == "pressure-held-state"
     sampled_early = held or data["mode"] == "pressure-early-state"
@@ -2747,7 +2752,8 @@ def analyze(data, *, require_dispatch=False, start_fill=None):
     rotation = "peers" if preparing else mode
     prior = GAP["analyze"](dict(data, schema="kn.publication_load_test.v1", mode=rotation),
                            image_mode="idle" if idle else rotation, analysis_budgets=budgets,
-                           mixed_page_limit=page_limit, mixed_requests=requests, short_after=short_after)
+                           mixed_page_limit=page_limit, mixed_requests=requests, short_after=short_after,
+                           writer_first=writer_first)
     mixed = prior["trials"][1]
     oracle.check(prior["all_receipts_present"] and mixed["name"] == "mixed" and
                  mixed["diagnostic_drops"] == 0 and mixed["events_popped"] == 2068 + requests,
@@ -2785,7 +2791,7 @@ def analyze(data, *, require_dispatch=False, start_fill=None):
         extra.update(record_preparation=detail, wait_during_record=mixed["wait_during_record"])
     if requests > 1:
         extra["request_fairness"] = capture_request_fairness(trial, requests, short_after, page_limit=page_limit)
-    result = replay(oracle, trial, rotation, ready_ticks, mode if idle else None, short_after)
+    result = replay(oracle, trial, rotation, ready_ticks, mode if idle else None, short_after, writer_first=writer_first)
     if "last_record_dispatch" in trial:
         extra["last_record_dispatch"] = last_record_dispatch(oracle, trial)
     if deferred:

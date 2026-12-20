@@ -14653,6 +14653,139 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Writer launch order on 2026-12-20
+
+**Starting the writer first brought the last initial close
+forward in 31 of 32 pairs. The first manifest finished later
+in 22 pairs.** All 64 runs stayed within the six reference
+limits. The short request took longer after admission in 14
+of 16 pairs at 128 slots. At 16 slots the direction split evenly.
+
+One Windows development host ran [16 four-run blocks](BENCHMARK_CORPUS.md#compare-writer-launch-order)
+on one boot using one x64 Release binary without a driver. The
+block depths followed 128, 16, 16, 128 four times. Each block
+ran image first, writer first, writer first, image first.
+All attempts completed. Both orders required a full page queue
+and observed producer backpressure before either action.
+Neither used a priority change. Each depth kept its own 16 pairs.
+
+In the timing tables, the first two values are medians of
+16 runs each. The paired difference is the median of writer
+first minus image first within each pair. Lower, equal and
+higher count pairs. Times are in microseconds. [Fill](ARCHITECTURE.md#launching-the-writer-before-the-first-image)
+is the final enqueue of the initial queue. The last initial
+close refers to page 128 or page 16 respectively. Combined
+producer waits include both queue space and permit waits.
+No writer waits occurred, so the single-wait maximum is undefined.
+
+The request tables measure admission to the last close. The
+bounds allow admission anywhere inside the submission call.
+Faster and slower require the entire difference interval to
+fall below or above zero respectively.
+
+### 128 slots
+
+| Metric | Limit | Image first maximum | Runs over | Writer first maximum | Runs over |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Poll gap (µs) | 1,000,000 | 567,944 | 0 | 611,838 | 0 |
+| Page to image read (µs) | 2,000,000 | 1,646,833 | 0 | 712,325 | 0 |
+| Single writer wait (µs) | 250,000 | n/a | 0 | n/a | 0 |
+| Shutdown pops | 256 | 197 | 0 | 175 | 0 |
+| Total writer wait (µs) | 250,000 | 0 | 0 | 0 | 0 |
+| Page read to close (µs) | 2,000,000 | 1,841,022 | 0 | 924,323 | 0 |
+
+| Metric | Image first | Writer first | Paired difference | Lower | Equal | Higher |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fill to writer launch | 146,727 | 27,942 | −117,304 | 16 | 0 | 0 |
+| First image call | 123,281.5 | 259,652 | 124,138.5 | 1 | 0 | 15 |
+| Page service during image call | 0 | 150,131 | 150,131 | 0 | 0 | 16 |
+| Closes during image call (count) | 0 | 128 | 128 | 0 | 0 | 16 |
+| Fill to last initial close | 479,645.5 | 240,129 | −265,254 | 15 | 0 | 1 |
+| Fill to first rotation poll | 146,785 | 287,557.5 | 138,304 | 1 | 0 | 15 |
+| Fill to first manifest | 350,302.5 | 458,150.5 | 103,237 | 4 | 0 | 12 |
+| Fill to first bundle return | 293,695.5 | 415,073 | 105,851 | 3 | 0 | 13 |
+| Fill to short submission | 609,638.5 | 300,063.5 | −296,744.5 | 15 | 0 | 1 |
+| Pages 32–128, maximum | 479,652.5 | 240,136 | −265,253.5 | 15 | 0 | 1 |
+| Page read to close P99 | 520,919.5 | 351,523 | −172,150 | 12 | 0 | 4 |
+| First read to last close | 2,303,630 | 2,343,754.5 | −145,462 | 11 | 0 | 5 |
+| Combined producer waits | 2,155,683 | 2,220,896.5 | −136,130 | 13 | 0 | 3 |
+
+| Request | Median lower bound (µs) | Median upper bound (µs) | Faster | Includes zero | Slower |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 960 pages | −158,612 | −158,602.5 | 11 | 0 | 5 |
+| 64 pages | 139,073 | 139,090 | 2 | 0 | 14 |
+
+Starting the writer first allowed 111–128 pages to close
+during the synchronous image call. Short submission began
+earlier in 15 pairs. The later completion cost of the short
+request is measured from its own admission. These two intervals
+answer different questions. The maximum delay for pages 129–192
+increased in 14 pairs, with a median paired increase of
+179,788.5 µs.
+
+### 16 slots
+
+| Metric | Limit | Image first maximum | Runs over | Writer first maximum | Runs over |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Poll gap (µs) | 1,000,000 | 593,609 | 0 | 464,926 | 0 |
+| Page to image read (µs) | 2,000,000 | 712,874 | 0 | 603,312 | 0 |
+| Single writer wait (µs) | 250,000 | n/a | 0 | n/a | 0 |
+| Shutdown pops | 256 | 208 | 0 | 167 | 0 |
+| Total writer wait (µs) | 250,000 | 0 | 0 | 0 | 0 |
+| Page read to close (µs) | 2,000,000 | 507,734 | 0 | 395,160 | 0 |
+
+| Metric | Image first | Writer first | Paired difference | Lower | Equal | Higher |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fill to writer launch | 124,178.5 | 25,096.5 | −93,509 | 16 | 0 | 0 |
+| First image call | 92,372 | 161,529.5 | 81,210.5 | 1 | 0 | 15 |
+| Page service during image call | 0 | 71,965 | 71,965 | 0 | 0 | 16 |
+| Closes during image call (count) | 0 | 62.5 | 62.5 | 0 | 0 | 16 |
+| Fill to last initial close | 347,041.5 | 65,482 | −274,614.5 | 16 | 0 | 0 |
+| Fill to first rotation poll | 124,221.5 | 183,136 | 73,659 | 1 | 0 | 15 |
+| Fill to first manifest | 329,435.5 | 342,377 | 39,503 | 6 | 0 | 10 |
+| Fill to first bundle return | 284,454 | 296,860 | 46,083 | 6 | 0 | 10 |
+| Fill to short submission | 780,761.5 | 670,725.5 | −93,779.5 | 12 | 0 | 4 |
+| Pages 32–128, maximum | 45,309 | 168,202.5 | 123,012 | 0 | 0 | 16 |
+| Page read to close P99 | 352,093 | 204,356.5 | −117,138.5 | 16 | 0 | 0 |
+| First read to last close | 2,930,347 | 2,817,657 | −194,124.5 | 10 | 0 | 6 |
+| Combined producer waits | 2,547,869 | 2,547,984.5 | −284,738.5 | 10 | 0 | 6 |
+
+| Request | Median lower bound (µs) | Median upper bound (µs) | Faster | Includes zero | Slower |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 960 pages | −207,669 | −207,655 | 10 | 0 | 6 |
+| 64 pages | −21,856.5 | −21,573.5 | 8 | 0 | 8 |
+
+With 16 slots the writer completed 36–96 closes during the
+image call when it launched first. The producer could replenish
+freed slots up to the [event limit](ARCHITECTURE.md#limiting-the-page-queue-before-the-first-permit)
+while the caller was busy. The maximum delay for pages 32–128
+increased in every pair even though the overall page P99 fell
+in every pair. The first image call itself took longer in 15
+pairs at each depth.
+
+### Evidence and scope
+
+Independent replay checked the reopened bytes of 65,536 pages,
+60,928 read permits, 991 published drain counts and 128 request
+intervals. All 2,070 mixed events per run were accounted for
+after shutdown. Of 1,148 mixed wait returns, 120 led to another
+wait and 1,028 to a poll. The pacing and progress readers agreed
+on the page and wait peaks and the resume counters.
+
+All 64 first images and sweep manifests had journal entries.
+All 64 first evidence bundles were published. A bundle ran
+between the first image and its manifest in 62 runs. In one
+writer-first run at each depth the writer handled a page there
+and completed the manifest before dispatching the bundle.
+Checking the intervening job by its recorded identity and
+timestamps preserved both cases.
+
+The results show a tradeoff between early page completion and
+evidence timing on this development workload. Production
+settings and the [registered comparison](#registered-pressure-comparison-on-2026-12-20)
+remain unchanged. Check when analysis actually begins work
+after poll entry. Keep fresh inputs separate for evaluation.
+
 ## Page queue depths on 2026-12-20
 
 **The 16-slot queue cut the maximum delay for pages 32–128 in

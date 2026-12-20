@@ -4078,8 +4078,13 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!ok) { throw std::runtime_error(stage); } };
     const bool held = imageMode == L"pressure-held-state";
     const bool sampledEarly = held || imageMode == L"pressure-early-state";
-    const bool minimum = imageMode == L"pressure-short-writing-depth-16";
-    const bool compareDepth = minimum || imageMode == L"pressure-short-writing-depth-128";
+    const bool writerFirst = imageMode == L"pressure-short-writing-writer-first-128" ||
+        imageMode == L"pressure-short-writing-writer-first-16";
+    const bool compareLaunch = writerFirst || imageMode == L"pressure-short-writing-image-first-128" ||
+        imageMode == L"pressure-short-writing-image-first-16";
+    const bool minimum = imageMode == L"pressure-short-writing-depth-16" ||
+        imageMode == L"pressure-short-writing-image-first-16" || imageMode == L"pressure-short-writing-writer-first-16";
+    const bool compareDepth = compareLaunch || minimum || imageMode == L"pressure-short-writing-depth-128";
     const bool dual = compareDepth || imageMode == L"pressure-short-writing-window-dual";
     const bool compareWindows = dual || imageMode == L"pressure-short-writing-window-32";
     const bool reduced = compareWindows || imageMode == L"pressure-short-writing-start-128";
@@ -4330,7 +4335,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                             run.ImageReadsQueued.load() == wave + 1, "load-image-admission");
                         return;
                     }
-                    // Both modes use the same synchronous bootstrap before starting the writer.
+                    // The bootstrap stays synchronous on the caller, including when the writer is already running.
                     if (!overlap || !wave)
                     {
                         auto work = KmonImageTestAccess::Find(run, reference.native(), Base, subject);
@@ -4705,7 +4710,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                             run.CapturedPages.Size() == count && run.CapturedPages.Loss() == 1, "full-refuses-one");
                     }
                 }
-                if (images) { publishWave(0); }
+                if (images && !(mixed && writerFirst)) { publishWave(0); }
                 if (stopping)
                 {
                     publishWave(1);
@@ -4745,6 +4750,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         }
                         else { run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run); }
                     });
+                    // Change only the launch order. Dispatch and close times
+                    // establish whether the writer made progress during the scan.
+                    if (mixed && writerFirst) { publishWave(0); }
                     if (mixed && priority)
                     {
                         // The writer is already running. Restore the consumer
@@ -4880,6 +4888,10 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         }
                         studyJson += L",\"page_pacing\":{\"page_lead\":" + number(paced ? pacing->Lead : 0) +
                             L",\"drain_releases\":[" + releases + L"],\"read_permits\":[" + admissions + L"]";
+                        if (compareLaunch)
+                        {
+                            studyJson += L",\"launch_order\":" + mcpjson::Quote(writerFirst ? L"writer_first" : L"image_first");
+                        }
                         if (feedback)
                         {
                             require(!pacing->Invalid && pacing->Files == count, "incomplete-flush-feedback");
@@ -5195,6 +5207,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
         progress ? L"\"schema\":\"kn.pipeline_delay_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
         delays ? L"\"schema\":\"kn.pipeline_delay_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
+        compareLaunch ? L"\"schema\":\"kn.page_pacing_test.v6\",\"mode\":" + mcpjson::Quote(imageMode) :
         compareDepth ? L"\"schema\":\"kn.page_pacing_test.v5\",\"mode\":" + mcpjson::Quote(imageMode) :
         compareWindows ? L"\"schema\":\"kn.page_pacing_test.v4\",\"mode\":" + mcpjson::Quote(imageMode) :
         compareFill ? L"\"schema\":\"kn.page_pacing_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :

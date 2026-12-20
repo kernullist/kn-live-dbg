@@ -2165,6 +2165,57 @@ Use [progress replay](#check-analysis-progress-after-waits) with
 following analysis polls. These recordings include all three
 status snapshots.
 
+
+### Compare writer launch order
+
+Follow the [queue depth procedure](#compare-page-queue-depths)
+for build, host, privacy and retention. Plan one to eight
+four-run blocks per depth in advance. Capture stdout separately
+for each invocation. Record the exit code and lowercase SHA-256
+digest of each file. Retain failures and stop on a failed run.
+
+| Order | Command | File | Digest |
+| ---: | --- | --- | --- |
+| 1 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-image-first-128` | `$image1` | `$pin1` |
+| 2 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-writer-first-128` | `$writer2` | `$pin2` |
+| 3 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-writer-first-128` | `$writer3` | `$pin3` |
+| 4 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-image-first-128` | `$image4` | `$pin4` |
+
+For 16 slots, use `pressure-short-writing-image-first-16` and
+`pressure-short-writing-writer-first-16` in the same order.
+Supply the four corresponding paths and digests for each block.
+
+```powershell
+$raw = python -I -B tools/analyze-page-pacing.py `
+    --input $image1 $pin1 --input $writer2 $pin2 --input $writer3 $pin3 --input $image4 $pin4
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Launch comparison failed' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.page_pacing.v6' -or $report.pacing_pairs.Count -ne 2) {
+    throw 'Expected a four-run launch comparison'
+}
+foreach ($run in $report.pacing_recordings) {
+    $run | Format-List mode, exceeded, pressure_maxima
+    $run.page_pacing | Format-List startup_fill_pages, launch_order, closes_during_image, page_service_during_image_us, fill_to_manifest_us, fill_to_bundle_us, fill_to_short_us
+    $run.mixed_page_peak.normal.slowest_read | Format-List
+    $run.mixed_wait_peak.worst_late_return | Format-List
+    $run.mixed_resume.no_post_at_wake | Format-List
+}
+foreach ($pair in $report.pacing_pairs) {
+    $pair | Format-List image_first_recording, writer_first_recording, pacing_delta, request_close_delta_us
+}
+```
+
+The reader accepts one recording or complete blocks at one
+depth. It pairs runs 1 with 2 and 4 with 3, subtracting image
+first from writer first. Times are in microseconds. The
+[launch intervals](ARCHITECTURE.md#launching-the-writer-before-the-first-image)
+begin at the last initial enqueue. The manifest interval ends
+at manifest completion and the bundle interval at writer return.
+The short interval ends at submission entry. Use
+[progress replay](#check-analysis-progress-after-waits) with
+`--progress` at the same depth to check the permit and wait
+records. [Report](VALIDATION.md#writer-launch-order-on-2026-12-20)
+both page and evidence timing with the six limits.
 ### Compare consumer priority
 
 On current main, choose a fixed number of four-run blocks (one to

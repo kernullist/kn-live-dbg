@@ -12,7 +12,7 @@ import unittest
 TOOL = Path(__file__).resolve().with_name("analyze-page-pacing.py")
 M = runpy.run_path(str(TOOL))
 C = M["C"]
-SAVED = FEEDBACK = START = WINDOW = DEPTH = None
+SAVED = FEEDBACK = START = WINDOW = DEPTH = LAUNCH = None
 
 
 class PacingTests(unittest.TestCase):
@@ -294,6 +294,117 @@ class NativeWindowTests(unittest.TestCase):
             else:
                 trial["recent_excess_at_grant"] = 0
             with self.subTest(case=case), self.assertRaises((ValueError, AssertionError)):
+                M["analyze"](C["encoded"](data), set())
+
+
+class LaunchTests(unittest.TestCase):
+    @staticmethod
+    def setup_trace(writer_first):
+        def act(name, start, end):
+            return dict(task=name, begin_us=str(start), end_us=str(end))
+        def page(queued, start, close, end):
+            return dict(queued_us=str(queued), dispatched_us=str(start), close_end_us=str(close), writer_return_us=str(end))
+        if writer_first:
+            calls = [act("writer_start", 4, 5), act("image", 6, 15), act("bundle", 15, 17)]
+            pages = [page(1, 4, 6, 7), page(2, 8, 11, 12), page(3, 14, 15, 18)]
+        else:
+            calls = [act("image", 4, 15), act("bundle", 15, 17), act("writer_start", 17, 18)]
+            pages = [page(1, 18, 19, 20), page(2, 20, 21, 22), page(3, 22, 23, 24)]
+        trial = dict(consumer_activities=[act("poll", 2, 3), *calls, act("poll", 18, 19)],
+                     capture_request_profile=dict(requests=[{}, dict(begin_us="150")]),
+                     jobs=[dict(family="image_reads", id="2", queued_us="14"),
+                           dict(family="evidence_bundle", queued_us="16", writer_return_us="30")],
+                     sweeps=[dict(trigger_read_set_id="2", manifest_end_us="35")])
+        return trial, pages
+
+    def test_clipped_page_service_and_strict_close_order(self):
+        trial, pages = self.setup_trace(True)
+        result = M["launch_costs"](trial, pages, 3, "writer_first")
+        self.assertEqual(result, dict(launch_order="writer_first", fill_to_writer_us=1, last_fill_to_close_us=12,
+                         first_image_call_us=9, page_service_during_image_us=6, closes_during_image=1,
+                         fill_to_manifest_us=32, fill_to_bundle_us=27, fill_to_short_us=147, fill_to_first_poll_us=15))
+        # Launch order alone cannot prove that the writer ran during the image.
+        _, late = self.setup_trace(False)
+        self.assertEqual(M["launch_costs"](trial, late, 3, "writer_first")["page_service_during_image_us"], 0)
+        old, pages = self.setup_trace(False)
+        self.assertEqual(M["launch_costs"](old, pages, 3, "image_first")["closes_during_image"], 0)
+
+    def test_wrong_sequence_and_reversed_barriers(self):
+        for case in ("mode", "trigger", "poll", "clock", "bundle", "permit"):
+            trial, pages = self.setup_trace(True)
+            if case == "trigger":
+                trial["sweeps"][0]["trigger_read_set_id"] = "3"
+            elif case == "poll":
+                trial["consumer_activities"][0]["task"] = "sleep"
+            elif case == "clock":
+                trial["consumer_activities"][1]["end_us"] = "7"
+            elif case == "bundle":
+                trial["jobs"][1]["queued_us"] = "13"
+            elif case == "permit":
+                pages[-1]["queued_us"] = "4"
+            with self.subTest(case=case), self.assertRaises((AssertionError, ValueError)):
+                M["launch_costs"](trial, pages, 3, "image_first" if case == "mode" else "writer_first")
+
+
+class NativeLaunchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not LAUNCH:
+            raise unittest.SkipTest("supply four --launch recordings at each depth")
+        if len(LAUNCH) != 8:
+            raise ValueError("expected launch blocks at 128 then 16")
+        cls.data = []
+        for path, pin in LAUNCH:
+            raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
+            if C["sha"](raw) != C["pin"](pin):
+                raise ValueError("wrong launch digest")
+            cls.data.append(json.loads(raw.decode("utf-8-sig")))
+
+    def test_launch_order_at_each_depth(self):
+        for i, depth in ((0, 128), (4, 16)):
+            args = [sys.executable, "-I", "-B", str(TOOL)]
+            for item in LAUNCH[i:i + 4]:
+                args.extend(["--input", *item])
+            result = json.loads(subprocess.run(args, capture_output=True, timeout=180, check=True).stdout)
+            self.assertEqual(result["schema"], "kn.page_pacing.v6")
+            rows, pairs = result["pacing_recordings"], result["pacing_pairs"]
+            self.assertEqual([x["image_first_recording"] for x in pairs], [1, 4])
+            self.assertEqual([x["writer_first_recording"] for x in pairs], [2, 3])
+            for j, rec in enumerate(rows):
+                p = rec["page_pacing"]
+                self.assertEqual(p["startup_fill_pages"], depth)
+                self.assertEqual(p["launch_order"], "image_first" if j in (0, 3) else "writer_first")
+                self.assertLessEqual(p["page_service_during_image_us"], p["first_image_call_us"])
+                self.assertEqual(rec["mixed_resume"], self.data[i+j]["runs"][1]["status"]["analysis_resume_json"])
+            for x, y, pair in [(0, 1, pairs[0]), (3, 2, pairs[1])]:
+                for k in M["LAUNCH_FIELDS"]:
+                    self.assertEqual(pair["pacing_delta"][k], rows[y]["page_pacing"][k] - rows[x]["page_pacing"][k])
+
+    def test_reject_undeclared_writer_first_and_missing_evidence(self):
+        for case in ("false_order", "label", "drop", "hidden", "version", "trigger", "bundle", "status", "legacy"):
+            data = deepcopy(self.data[1])
+            t = data["runs"][1]
+            if case == "false_order":
+                data["mode"] = self.data[0]["mode"]
+                t["page_pacing"]["launch_order"] = "image_first"
+            elif case == "label":
+                t["page_pacing"]["launch_order"] = False
+            elif case == "drop":
+                t["page_pacing"].pop("launch_order")
+            elif case == "hidden":
+                data["runs"][0]["status"]["fill_to_writer_us"] = 0
+            elif case == "version":
+                data["schema"] = "kn.page_pacing_test.v5"
+            elif case == "trigger":
+                t["sweeps"][0]["trigger_read_set_id"] = "100000"
+            elif case == "bundle":
+                next(x for x in t["jobs"] if x.get("family") == "evidence_bundle")["file_published"] = False
+            elif case == "status":
+                t["status"]["analysis_resume_json"]["pending_wait_ordinal"] = "3"
+            else:
+                data.update(schema="kn.page_pacing_test.v5", mode=M["DEPTH_128"])
+                t["page_pacing"].pop("launch_order")
+            with self.subTest(case=case), self.assertRaises((AssertionError, ValueError)):
                 M["analyze"](C["encoded"](data), set())
 
 
@@ -615,7 +726,8 @@ if __name__ == "__main__":
     parser.add_argument("--start", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--window", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--depth", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
+    parser.add_argument("--launch", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     options = parser.parse_args()
-    WINDOW, DEPTH = options.window, options.depth
+    WINDOW, DEPTH, LAUNCH = options.window, options.depth, options.launch
     SAVED, FEEDBACK, START = options.input, options.feedback, options.start
     unittest.main(argv=[sys.argv[0]], verbosity=2)

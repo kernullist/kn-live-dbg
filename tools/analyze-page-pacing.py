@@ -24,6 +24,11 @@ WINDOWS = {MEAN32: "mean32", DUAL: "dual"}
 DEPTH_128 = "pressure-short-writing-depth-128"
 DEPTH_16 = "pressure-short-writing-depth-16"
 DEPTHS = {DEPTH_128: 128, DEPTH_16: 16}
+LAUNCH = {f"pressure-short-writing-{first}-first-{size}": (size, first + "_first")
+          for size in (16, 128) for first in ("image", "writer")}
+LAUNCH_FIELDS = ("fill_to_writer_us", "last_fill_to_close_us", "first_image_call_us",
+                 "page_service_during_image_us", "closes_during_image", "fill_to_manifest_us",
+                 "fill_to_bundle_us", "fill_to_short_us", "fill_to_first_poll_us")
 DEPTH_TIMES = ("first_31_max_us", "pages_32_to_128_max_us", "after_128_max_us",
                "writer_start_to_128_us", "page_128_to_submit_us")
 DEPTH_LATE = ("first_31_late", "pages_32_to_128_late", "after_128_late")
@@ -42,6 +47,7 @@ RESERVED |= {*WINDOW_FIELDS, "recent_ahead_limit", "mean32_recording", "dual_rec
              PEAKS["PAGE"], PEAKS["WAIT"], "mixed_page_peak", "mixed_wait_peak"}
 RESERVED |= {*DEPTH_TIMES, *DEPTH_LATE, "depth_128_recording", "depth_16_recording",
              PEAKS["RESUME"], "mixed_resume", "resume_verified"}
+RESERVED |= {*LAUNCH_FIELDS, "launch_order", "writer_first_recording", "image_first_recording"}
 
 
 def releases(trial, records, actions):
@@ -140,6 +146,8 @@ def start_costs(pages, durations, initial):
 
 
 def initial_pages(mode):
+    if mode in LAUNCH:
+        return LAUNCH[mode][0]
     if mode in DEPTHS:
         return DEPTHS[mode]
     if mode in WINDOWS:
@@ -163,6 +171,49 @@ def depth_costs(trial, pages, durations, permits):
     return dict(writer_start_to_128_us=returned - writer, page_128_to_submit_us=submit - returned,
                 **{k: max(g) for k, g in zip(DEPTH_TIMES[:3], groups, strict=True)},
                 **{k: sum(t > limit for t in g) for k, g in zip(DEPTH_LATE, groups, strict=True)})
+
+
+def launch_costs(trial, pages, initial, order):
+    """Measure actual writer activity during the first synchronous image call."""
+    actions = trial["consumer_activities"]
+    writer, = (a for a in actions if a["task"] == "writer_start")
+    scan = next(a for a in actions if a["task"] == "image")
+    submit = next(a for a in actions if a["task"] == "bundle")
+    call = actions.index(writer)
+    writer_first = order == "writer_first"
+    start = call if writer_first else call - 2
+    expected = [writer, scan, submit] if writer_first else [scan, submit, writer]
+    check(order in ("image_first", "writer_first") and start > 0 and actions[start:start + 3] == expected and
+          actions[start - 1]["task"] == actions[start + 3]["task"] == "poll", "wrong launch sequence")
+    barrier = u(actions[start - 1]["end_us"])
+    first_poll = u(actions[start + 3]["begin_us"])
+    last = pages[initial - 1]
+    fill, close = u(last["queued_us"]), u(last["close_end_us"])
+    launch, launched = u(writer["begin_us"]), u(writer["end_us"])
+    a, b = u(scan["begin_us"]), u(scan["end_us"])
+    offered, accepted = u(submit["begin_us"]), u(submit["end_us"])
+    check(fill <= barrier <= min(a, launch) and a <= b <= offered <= accepted and launch <= launched and
+          (launched <= a if writer_first else accepted <= launch) and
+          max(launched, accepted) <= first_poll and launch <= close, "reversed launch boundaries")
+    short = u(trial["capture_request_profile"]["requests"][1]["begin_us"])
+    image = next(j for j in trial["jobs"] if j.get("family") == "image_reads")
+    bundle = next(j for j in trial["jobs"] if j.get("family") == "evidence_bundle")
+    sweep = trial["sweeps"][0]
+    manifest, returned = u(sweep["manifest_end_us"]), u(bundle["writer_return_us"])
+    check(sweep["trigger_read_set_id"] == image["id"] and
+          a <= u(image["queued_us"]) <= b and offered <= u(bundle["queued_us"]) <= accepted and
+          max(launch, u(image["queued_us"])) <= manifest and
+          max(launch, u(bundle["queued_us"])) <= returned and first_poll <= short,
+          "first peer receipts or short submission outside launch")
+    # The writer is serial. Clip each page service interval to the image
+    # call. A close tied with either endpoint has no definite order.
+    overlap = sum(max(0, min(b, u(p["writer_return_us"])) - max(a, u(p["dispatched_us"]))) for p in pages)
+    closed = sum(a < u(p["close_end_us"]) < b for p in pages)
+    check(overlap <= b - a and (writer_first or not (overlap or closed)), "impossible startup overlap")
+    return dict(launch_order=order, fill_to_writer_us=launch - fill, last_fill_to_close_us=close - fill,
+                first_image_call_us=b - a, page_service_during_image_us=overlap, closes_during_image=closed,
+                fill_to_manifest_us=manifest - fill, fill_to_bundle_us=returned - fill,
+                fill_to_short_us=short - fill, fill_to_first_poll_us=first_poll - fill)
 
 
 def permits(pages, records, times, counts, paced, feedback=None, *, initial=INITIAL):
@@ -232,7 +283,8 @@ def analyze(raw, known):
 
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
     mode = data["mode"]
-    depth = mode in DEPTHS
+    launch = mode in LAUNCH
+    depth = mode in DEPTHS or launch
     windows = mode in WINDOWS or depth
     window_mode = DUAL if depth else mode if windows else None
     start = mode in STARTS or windows
@@ -242,7 +294,8 @@ def analyze(raw, known):
           (mode in (FIXED, ADAPTIVE) and data["schema"] == "kn.page_pacing_test.v2") or
           (mode in STARTS and data["schema"] == "kn.page_pacing_test.v3") or
           (mode in WINDOWS and data["schema"] == "kn.page_pacing_test.v4") or
-          (depth and data["schema"] == "kn.page_pacing_test.v5"), "wrong pacing fixture")
+          (mode in DEPTHS and data["schema"] == "kn.page_pacing_test.v5") or
+          (launch and data["schema"] == "kn.page_pacing_test.v6"), "wrong pacing fixture")
     expected = dict.fromkeys(KEYS, 1)
     expected.update(pops_before=PAGES - initial, pops_after=PAGES - initial)
     if sampled:
@@ -253,6 +306,8 @@ def analyze(raw, known):
         expected.update({PEAKS["PAGE"]: 4, PEAKS["WAIT"]: 4, "recent_ahead_limit": PAGES})
     if depth:
         expected[PEAKS["RESUME"]] = 4
+    if launch:
+        expected["launch_order"] = 1
     check(occurrences == expected, "missing or misplaced pacing fields")
     if windows:
         check(len(data["runs"]) == 4, "missing window control")
@@ -262,7 +317,13 @@ def analyze(raw, known):
     trial = data["runs"][1]
     check("page_pacing" in trial and type(trial["page_pacing"]) is dict, "missing mixed pacing")
     profile = trial.pop("page_pacing")
-    C["fields"](profile, PROFILE + (" " + FEEDBACK if sampled else ""), "page pacing")
+    fields = PROFILE + (" " + FEEDBACK if sampled else "")
+    C["fields"](profile, fields + (" launch_order" if launch else ""), "page pacing")
+    writer_first = False
+    if launch:
+        order = LAUNCH[mode][1]
+        check(profile["launch_order"] == order, "wrong launch order")
+        writer_first = order == "writer_first"
     if sampled:
         policy = WINDOWS.get(window_mode, "adaptive" if start or mode == ADAPTIVE else "fixed")
         check(profile["flush_policy"] == policy, "wrong flush policy")
@@ -272,7 +333,7 @@ def analyze(raw, known):
     # The first ordinary wave still requires 128 completed pages.
     workload = f"pressure-short-writing-start-{initial}" if start else "pressure-short-writing-192"
     base = dict(data, schema="kn.idle_load_test.v11", mode=workload)
-    report = A["analyze"](base, start_fill=initial if start else None)
+    report = A["analyze"](base, start_fill=initial if start else None, writer_first=writer_first)
     actions = list(A["stream"](trial))
     pages = [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
     times, counts = releases(trial, profile["drain_releases"], actions)
@@ -287,6 +348,8 @@ def analyze(raw, known):
         pacing.update(start_costs(pages, close, initial))
     if depth:
         pacing.update(depth_costs(trial, pages, close, profile["read_permits"]))
+    if launch:
+        pacing.update(launch_costs(trial, pages, initial, order))
     close.sort()
     values.update(read_to_close_us=close, run_wait_us=[sum(values["writer_wait_us"])])
     maxima = {key: max(items, default=None) for key, items in values.items()}
@@ -316,13 +379,18 @@ def analyze(raw, known):
 def compare(rows, order):
     check(len(rows) == len(order) and 4 <= len(rows) <= 32 and len(rows) % 4 == 0, "incomplete pacing block")
     check(all(a[1] < b[0] for a, b in zip(order, order[1:])), "pacing recordings out of order")
-    depth = rows[0]["mode"] == DEPTH_128
+    first = rows[0]["mode"]
+    launch = first in LAUNCH
+    depth = launch or first == DEPTH_128
     windows = rows[0]["mode"] == MEAN32
     start = depth or windows or rows[0]["mode"] == START_192
     sampled = rows[0]["mode"] == FIXED
     modes = ((DEPTH_128, DEPTH_16) if depth else (MEAN32, DUAL) if windows else
              (START_192, START_128) if start else
              (FIXED, ADAPTIVE) if sampled else (FREE, PACED))
+    if launch:
+        size = initial_pages(first)
+        modes = (f"pressure-short-writing-image-first-{size}", f"pressure-short-writing-writer-first-{size}")
     pairs = []
     for i in range(0, len(rows), 2):
         left, right = (i, i + 1) if i % 4 == 0 else (i + 1, i)
@@ -340,13 +408,18 @@ def compare(rows, order):
         if depth:
             for key in (*DEPTH_TIMES, *DEPTH_LATE):
                 changes[key] = candidate["page_pacing"][key] - baseline["page_pacing"][key]
+        if launch:
+            for key in LAUNCH_FIELDS:
+                changes[key] = candidate["page_pacing"][key] - baseline["page_pacing"][key]
         if sampled or start:
             changes["producer_wait_us"] = changes["capture_backpressure_us"] + changes["paced_wait_us"]
         close = {}
         for name in ("long", "short"):
             a, b = (row["request_close_bounds_us"][name] for row in (baseline, candidate))
             close[name] = dict(lower=b["lower"] - a["upper"], upper=b["upper"] - a["lower"])
-        if depth:
+        if launch:
+            indices = dict(image_first_recording=left + 1, writer_first_recording=right + 1)
+        elif depth:
             indices = dict(depth_128_recording=left + 1, depth_16_recording=right + 1)
         elif windows:
             indices = dict(mean32_recording=left + 1, dual_recording=right + 1)
@@ -367,7 +440,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--input", action="append", required=True, nargs=2, metavar=("RECORDING", "SHA256"),
                         help="one record or ABBA blocks of unpaced/paced, flush-fixed/adaptive, "
-                             "start-192/128, window-32/dual or depth-128/16")
+                             "start-192/128, window-32/dual, depth-128/16 or image-first/writer-first at one depth")
     inputs = parser.parse_args(args).input
     check(len(inputs) == 1 or (len(inputs) <= 32 and len(inputs) % 4 == 0), "expected one record or complete blocks")
     known, rows, order = set(), [], []
@@ -379,7 +452,7 @@ def main():
         order.append(span)
     pairs = compare(rows, order) if len(rows) > 1 else []
     first = rows[0]["mode"]
-    schema = ("kn.page_pacing.v5" if first in DEPTHS else
+    schema = ("kn.page_pacing.v6" if first in LAUNCH else "kn.page_pacing.v5" if first in DEPTHS else
               "kn.page_pacing.v4" if first in WINDOWS else "kn.page_pacing.v3" if first in STARTS else
               "kn.page_pacing.v2" if first in (FIXED, ADAPTIVE) else "kn.page_pacing.v1")
     result = dict(schema=schema, reference_limits=LIMITS, pacing_recordings=rows, pacing_pairs=pairs)

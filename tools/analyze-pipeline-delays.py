@@ -50,12 +50,13 @@ def verify(raw, known, *, progress=False):
     mode = data["mode"]
     current = mode == PROGRESS
     windows = mode in P["WINDOWS"]
-    depth = mode in P["DEPTHS"]
+    depth = mode in P["DEPTHS"] or mode in P["LAUNCH"]
     measured = current or mode == MODE
     check((mode == MODE and data["schema"] == "kn.pipeline_delay_test.v1") or
           (current and data["schema"] == "kn.pipeline_delay_test.v2") or
           (progress and windows and data["schema"] == "kn.page_pacing_test.v4") or
-          (progress and depth and data["schema"] == "kn.page_pacing_test.v5") or
+          (progress and mode in P["DEPTHS"] and data["schema"] == "kn.page_pacing_test.v5") or
+          (progress and mode in P["LAUNCH"] and data["schema"] == "kn.page_pacing_test.v6") or
           (mode in P["STARTS"] and data["schema"] == "kn.page_pacing_test.v3"), "wrong delay workload")
     expected = 4 if measured or windows or depth else 0
     check(len(data["runs"]) == 4 and occurrences == {PAGE: expected, WAIT: expected, RESUME: 4 if current or depth else 0},
@@ -93,6 +94,8 @@ def family(mode):
         return "windows"
     if mode in P["DEPTHS"]:
         return "depth"
+    if mode in P["LAUNCH"]:
+        return "launch", P["initial_pages"](mode)
     return mode
 
 
@@ -104,7 +107,7 @@ def main():
     parser.add_argument("--input", action="append", required=True, nargs=2, metavar=("RECORDING", "SHA256"),
                         help="one to 32 chronological records of the same workload family")
     parser.add_argument("--progress", action="store_true",
-                        help="also reconstruct progress in delay, initial-fill, flush-window or queue-depth recordings")
+                        help="also reconstruct progress in delay, initial-fill, flush-window, queue-depth or launch recordings")
     options = parser.parse_args(args)
     inputs = options.input
     check(len(inputs) <= 32, "too many delay recordings")
