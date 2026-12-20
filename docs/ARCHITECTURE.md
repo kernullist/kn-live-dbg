@@ -8956,6 +8956,45 @@ starts at the final enqueue of the initial fill. It follows the
 last initial page, the first manifest and bundle, the next poll
 and short submission. This common origin includes the cost of
 the synchronous calls in either order.
+
+#### Work after analysis poll entry
+
+On current main, `coverage.pipeline` includes `analysis_work_json`
+(`kn.analysis_work.v1`). It uses the same entry timestamp as
+[analysis progress](#from-a-wait-return-to-the-next-analysis-poll).
+Each ordinary worker poll and each extra poll during an idle window
+gets its own sample. Calls from scanners and explicit shutdown
+drains have no sample. The worker resolves each poll when the
+analysis call returns or throws. A status event generated inside a
+poll covers earlier resolved polls. Session reset clears this history.
+
+The two groups count mutually exclusive outcomes. A thrown call,
+a stop observed on return or a reversed clock contributes only to
+the corresponding counter. For other polls, the following rules
+determine which intervals enter the maxima.
+
+| Outcome | First handler | Diagnostic drain | First event record |
+| --- | --- | --- | --- |
+| No stage ran | — | — | — |
+| Only other stages ran | timed | — | — |
+| Drain without a record | timed | timed | — |
+| At least one event reached the recorder | timed | timed | timed |
+
+Each interval starts at poll entry on the collector steady clock.
+The first handler starts at dispatch into the selected stage.
+A handler may find its input stale or exhaust its budget.
+The drain starts on entry to `DrainPipelineEvents`, before it
+applies preparation results. The record timestamp comes from the
+first call to `RecordEventImpl` for a removed queue item in that
+drain. A periodic status emission alone cannot supply that timestamp.
+Entry to the recorder does not establish persistence or acceptance.
+
+Each maximum retains the first poll attaining it, including a
+measured zero. A missing maximum is null. The ordinal counts all
+resolved polls across both groups. [Replay](BENCHMARK_CORPUS.md#check-work-after-poll-entry)
+matches the recorded dispatch order and the removal ledger even
+when timestamps tie. The [results](VALIDATION.md#work-after-poll-entry-on-2026-12-20)
+keep queue pressure and end-to-end page times visible.
 #### Consumer priority during the owned rotation
 
 The private `normal` and `above` variants of the short writing

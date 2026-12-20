@@ -11,7 +11,7 @@ import unittest
 TOOL = Path(__file__).resolve().with_name("analyze-pipeline-delays.py")
 M = runpy.run_path(str(TOOL))
 C, PAGE, WAIT = (M[k] for k in ("C", "PAGE", "WAIT"))
-INPUT = PRIOR = PROGRESS = WINDOWS = None
+INPUT = PRIOR = PROGRESS = WINDOWS = WORK = None
 
 
 def page(queued, dispatched, duration=5, **changes):
@@ -142,6 +142,73 @@ class ResumeTests(unittest.TestCase):
                 M["resume_summary"]([window], polls)
 
 
+class WorkTests(unittest.TestCase):
+    @staticmethod
+    def trace():
+        def action(task, begin, end, n=0):
+            return dict(task=task, begin_us=str(begin), end_us=str(end), after_drains=str(n))
+
+        def turn(a, b, *decisions):
+            return dict(begin_us=str(a), end_us=str(b),
+                        decisions=[dict(at_us=str(t), selected=name) for t, name in decisions])
+
+        def batch(a, b, record=None):
+            return dict(shutdown=False, drain_tail=dict(consumer_entry_us=str(a),
+                        post_drain_ends_us=dict(drain_accounting=str(b))),
+                        removals=[] if record is None else [dict(record_begin_us=str(record))])
+
+        return dict(consumer_activities=[
+            action("poll", 0, 0), action("writer_start", 1, 2), action("image", 2, 5),
+            action("bundle", 5, 5), action("poll", 5, 5), action("live", 5, 7),
+            action("poll", 11, 11, 1), action("poll", 15, 15, 2), action("poll", 15, 15, 2),
+            action("image", 17, 19, 2), action("bundle", 19, 19, 2), action("poll", 20, 20, 2),
+            action("poll", 26, 27, 3)],
+            analysis_turns=[turn(5, 11, (5, "live_events"), (7, "pipeline_events")),
+                            turn(11, 15, (11, "pipeline_events")), turn(15, 15, (15, None)),
+                            turn(15, 19, (16, "image_sweeps")), turn(20, 26, (20, "pipeline_events"))],
+            idle_windows=[dict(after_turn="1", deadline_ms="9"), dict(after_turn="3", deadline_ms="10"),
+                          dict(after_turn="5", deadline_ms=None)],
+            drain_batches=[batch(7, 11, 10), batch(11, 15), batch(22, 26, 25), dict(shutdown=True, final=True)])
+
+    def test_work_ordinals_ties_and_empty_drains(self):
+        stats, rows = M["PEAKS"]["work_for"](self.trace(), {2: "3", 3: "4", 5: "5"})
+        self.assertEqual(stats["resolved_polls"], "5")
+        self.assertEqual([r["outcome"] for r in rows], ["polls_with_record", "drain_without_record", "no_dispatch",
+                                                       "dispatch_without_drain", "polls_with_record", "completion"])
+        self.assertEqual([r["wait_ordinal"] for r in rows], [None, None, "3", "4", None, "5"])
+        self.assertEqual(stats["ordinary"]["slowest_record"], dict(
+            poll_ordinal="1", poll_entry_us="5", first_stage="live_events", first_dispatch_us="5",
+            first_drain_us="7", first_record_us="10", elapsed_us="5"))
+        self.assertEqual(stats["ordinary"]["slowest_dispatch"]["poll_ordinal"], "5")
+        self.assertEqual(stats["idle"]["slowest_drain"]["elapsed_us"], "0")
+        self.assertIsNone(stats["idle"]["slowest_record"])
+        self.assertEqual(rows[1]["first_stage"], "pipeline_events")
+        self.assertEqual(rows[3]["first_stage"], "image_sweeps")
+
+    def test_work_rejects_unmatched_stages_records_and_terminal_poll(self):
+        for case in ("kind", "early", "late", "moved", "missing", "extra", "after", "shutdown"):
+            data = self.trace()
+            turns = data["analysis_turns"]
+            if case == "kind":
+                turns[0]["decisions"][0]["selected"] = "ti_events"
+            elif case == "early":
+                data["drain_batches"][0]["removals"][0]["record_begin_us"] = "6"
+            elif case == "late":
+                turns[0]["decisions"][0]["at_us"] = "6"
+            elif case == "moved":
+                data["consumer_activities"][6]["after_drains"] = "0"
+            elif case == "missing":
+                data["consumer_activities"].pop()
+            elif case == "extra":
+                turns[0]["decisions"].pop()
+            elif case == "after":
+                data["consumer_activities"].append(dict(task="ti", after_drains="3", begin_us="27", end_us="28"))
+            else:
+                data["drain_batches"][2]["shutdown"] = True
+            with self.subTest(case=case), self.assertRaises((AssertionError, ValueError)):
+                M["PEAKS"]["work_for"](data, {})
+
+
 class RecordingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -158,6 +225,78 @@ class RecordingTests(unittest.TestCase):
         else:
             self.assertEqual(run.returncode, 0, run.stderr)
             return json.loads(run.stdout)["delay_recordings"][0]
+
+    def test_work_snapshot_and_legacy_reconstruction(self):
+        if not WORK or not PROGRESS:
+            self.skipTest("supply --work and --progress")
+        row = self.cli(WORK)
+        source = json.loads(Path(WORK[0]).read_bytes())
+        trial = source["runs"][1]
+        self.assertTrue(row["work_verified"] and row["resume_verified"] and row["status_verified"])
+        self.assertEqual(row["mixed_work"], trial["status"]["analysis_work_json"])
+        self.assertEqual(len(row["poll_work"]), len(trial["analysis_turns"]) + 1)
+        self.assertEqual(row["poll_work"][-1]["outcome"], "completion")
+        self.assertEqual(set(row["pressure_maxima"]), set(M["P"]["LIMITS"]))
+        self.assertNotIn("mixed_work", self.cli(PROGRESS))
+        for pair in (PROGRESS, WORK):
+            args = [sys.executable, "-I", "-B", str(TOOL), "--work", "--input", *pair]
+            report = json.loads(subprocess.run(args, capture_output=True, timeout=180, check=True).stdout)
+            self.assertEqual(report["schema"], "kn.pipeline_delay_report.v3")
+            record, = report["delay_recordings"]
+            if pair == WORK:
+                self.assertEqual(record, row)
+            else:
+                self.assertFalse(record["work_verified"])
+                self.assertTrue(record["resume_verified"])
+                self.assertEqual(record["mixed_work"]["resolved_polls"], str(len(record["poll_work"]) - 1))
+            direct = [int(p["wait_ordinal"]) for p in record["poll_work"] if p["wait_ordinal"] is not None]
+            self.assertEqual(direct, sorted(set(direct)))
+            self.assertEqual(len(direct), sum(int(g["idle_polls"]) + int(g["ordinary_polls"])
+                                             for g in record["mixed_resume"].values() if isinstance(g, dict)))
+        self.cli(PROGRESS, WORK, reject=True)
+
+    def test_work_tampering_and_legacy_boundaries(self):
+        if not WORK or not PROGRESS:
+            self.skipTest("supply --work and --progress")
+        key = "analysis_work_json"
+        for case in ("counter", "cohort", "missing", "phase", "ordinal", "time", "early", "status", "mode",
+                     "stale", "shadow", "field", "hidden", "prior"):
+            data = json.loads(Path(WORK[0]).read_bytes())
+            trial = data["runs"][1]
+            report = trial["status"][key]
+            groups = [report["ordinary"], report["idle"]]
+            peak = next(g["slowest_record"] for g in groups if g["slowest_record"])
+            if case == "counter":
+                report["resolved_polls"] = "0"
+            elif case == "cohort":
+                data["runs"][0]["status"][key]["ordinary"]["work_timing_errors"] = "1"
+            elif case == "missing":
+                data["runs"][2]["status"].pop(key)
+            elif case == "phase":
+                peak["first_stage"] = "unknown"
+            elif case == "ordinal":
+                peak["poll_ordinal"] = "0"
+            elif case == "time":
+                peak["elapsed_us"] = "000"
+            elif case == "early":
+                peak["first_record_us"] = "0"
+            elif case == "status":
+                report["idle"]["no_dispatch"] = False
+            elif case == "mode":
+                data["mode"] = M["PROGRESS"]
+            elif case == "stale":
+                data["schema"] = "kn.pipeline_delay_test.v2"
+            elif case == "shadow":
+                trial["jobs"][0][key] = report
+            elif case == "field":
+                trial["work_verified"] = True
+            elif case == "hidden":
+                data["runs"][3]["status"][key]["slowest_drain"] = {}
+            else:
+                data = json.loads(Path(PROGRESS[0]).read_bytes())
+                data["runs"][1]["status"][key] = report
+            with self.subTest(case=case), self.assertRaises((ValueError, AssertionError, LookupError)):
+                M["verify"](C["encoded"](data), set(), work=True)
 
     def test_native_report(self):
         row = self.cli(INPUT)
@@ -266,7 +405,9 @@ if __name__ == "__main__":
     parser.add_argument("--prior", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--progress", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--windows", nargs=2, metavar=("RECORDING", "SHA256"))
+    parser.add_argument("--work", nargs=2, metavar=("RECORDING", "SHA256"))
     options = parser.parse_args()
+    WORK = options.work
     PROGRESS, WINDOWS = options.progress, options.windows
     INPUT, PRIOR = options.input, options.prior
     unittest.main(argv=[sys.argv[0]], verbosity=2)

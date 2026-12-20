@@ -9628,8 +9628,7 @@ void KernelMonitor::WaitForAnalysis(uint32_t delay, bool healthy)
     {
         return KmonRunWorkerBoundary([&]()
         {
-            AnalysisIdle->ObservePoll(true, ObservationPublicationNowUs());
-            ServicePendingAnalysis(reason, end);
+            ServiceAnalysisPoll(true, reason, end);
         }, KmonWorkerBoundary::Analysis, failure);
     }, nullptr, retry, depth < DiagnosticFillDepth ? std::optional<uint64_t>(pops) : std::nullopt);
 }
@@ -9641,8 +9640,7 @@ void KernelMonitor::WorkerLoop()
         const auto begin = GetTickCount64();
         const bool returned = KmonRunWorkerBoundaries([&]()
         {
-            AnalysisIdle->ObservePoll(false, ObservationPublicationNowUs());
-            ServicePendingAnalysis();
+            ServiceAnalysisPoll(false, L"scanner_boundary");
         }, [&]() { ServiceDiscovery(); },
             [&](KmonWorkerBoundary boundary, const char* message) { WorkerFailure(boundary, message); });
         if (returned)

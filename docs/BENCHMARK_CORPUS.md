@@ -2216,6 +2216,46 @@ The short interval ends at submission entry. Use
 `--progress` at the same depth to check the permit and wait
 records. [Report](VALIDATION.md#writer-launch-order-on-2026-12-20)
 both page and evidence timing with the six limits.
+
+### Check work after poll entry
+
+Run `KnLiveDbg.exe --self-test idle-load pressure-short-writing-work`
+under the [progress workload](#check-analysis-progress-after-waits)
+conditions. Keep the 384-slot queue and leave page pacing disabled.
+Keep each exit code, stderr and private stdout file. Supply the
+successful run's stdout path in `$file` and its lowercase SHA-256
+digest from the run log in `$pin`.
+
+```powershell
+$raw = python -I -B tools/analyze-pipeline-delays.py --input $file $pin
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Work replay failed' }
+$report = $raw | ConvertFrom-Json
+$record = $report.delay_recordings[0]
+if ($report.schema -cne 'kn.pipeline_delay_report.v3' -or !$record.work_verified -or !$record.resume_verified) {
+    throw 'Expected a recorded work snapshot'
+}
+$record | Format-List pressure_maxima, exceeded, work_verified
+$record.mixed_work.ordinary | Format-List
+$record.mixed_work.idle | Format-List
+$record.poll_work | Format-Table poll_ordinal, wait_ordinal, poll_kind, outcome, first_stage, first_record_us
+```
+
+Repeat `--input` for up to 32 ordered, nonoverlapping recordings
+of the same family on the same host and boot. The reader verifies
+the [work counters](ARCHITECTURE.md#work-after-analysis-poll-entry)
+for all four workloads. It reports the mixed workload with the
+six reference limits, the page and wait peaks, and each poll in
+order. A wait ordinal identifies the return directly preceding
+that poll. A null ordinal means that no return led directly to it.
+The final completion check has a poll row and no analysis turn.
+It stays outside the resolved poll count.
+
+For older delay, progress, initial-fill, flush-window, depth or
+launch recordings, add `--work`. Use separate series for the two
+launch depths. This option includes `--progress`. Older recordings
+have `work_verified` set to false because the work counters were
+absent. Compare [the intervals](VALIDATION.md#work-after-poll-entry-on-2026-12-20)
+in microseconds, retaining the missing values and every overrun.
 ### Compare consumer priority
 
 On current main, choose a fixed number of four-run blocks (one to

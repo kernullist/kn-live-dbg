@@ -47,6 +47,7 @@ RESERVED |= {*WINDOW_FIELDS, "recent_ahead_limit", "mean32_recording", "dual_rec
              PEAKS["PAGE"], PEAKS["WAIT"], "mixed_page_peak", "mixed_wait_peak"}
 RESERVED |= {*DEPTH_TIMES, *DEPTH_LATE, "depth_128_recording", "depth_16_recording",
              PEAKS["RESUME"], "mixed_resume", "resume_verified"}
+RESERVED |= {PEAKS["WORK"], "mixed_work", "work_verified", "poll_work"}
 RESERVED |= {*LAUNCH_FIELDS, "launch_order", "writer_first_recording", "image_first_recording"}
 
 

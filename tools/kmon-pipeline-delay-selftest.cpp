@@ -1,6 +1,7 @@
 // Standalone x64 tests of the live peak accumulators. No driver.
 #define NOMINMAX
 #include "../user/KmonAnalysisIdle.h"
+#include "../user/KmonAnalysisWork.h"
 #include "../user/KmonPublicationScheduling.h"
 #include <cstdio>
 #include <thread>
@@ -20,6 +21,54 @@ namespace
         p.WriteOk = p.FlushOk = p.CloseOk = true;
         p.Outcome = KmonPageWriteOutcome::Published;
         return p;
+    }
+
+    bool PollWork()
+    {
+        using Work = KmonAnalysisWork;
+        using Stage = Work::Stage;
+        using Outcome = Work::Outcome;
+        Work stats;
+        const auto before = stats.Json();
+        Work::Poll live(100, false);
+        live.Handler(Stage::Ti, 100);
+        live.Handler(Stage::Events, 104);
+        live.Record = 111;
+        if (stats.Json() != before) { return false; }
+        stats.Finish(live, Outcome::Returned);
+        const auto& g = stats.Ordinary;
+        if (g.Recorded != 1 || g.Dispatch.Ordinal != 1 || g.Dispatch.Delay ||
+            g.Dispatch.Sample.First != Stage::Ti || g.Drain.Delay != 4 || g.Record.Delay != 11) { return false; }
+        Work::Poll tie(200, false);
+        tie.Handler(Stage::Events, 204);
+        tie.Record = 211;
+        stats.Finish(tie, Outcome::Returned);
+        if (g.Dispatch.Ordinal != 2 || g.Dispatch.Delay != 4 || g.Drain.Ordinal != 1 ||
+            g.Record.Ordinal != 1 || !g.Record.Sample.Record || *g.Record.Sample.Record != 111) { return false; }
+        Work::Poll extra(300, true);
+        stats.Finish(extra, Outcome::Returned);
+        extra.Handler(Stage::Live, 305);
+        stats.Finish(extra, Outcome::Returned);
+        extra.Handler(Stage::Events, 320);
+        stats.Finish(extra, Outcome::Returned);
+        if (stats.Idle.NoDispatch != 1 || stats.Idle.NoDrain != 1 || stats.Idle.NoRecord != 1 ||
+            stats.Idle.Record.Ordinal || stats.Idle.Dispatch.Ordinal != 4 || stats.Idle.Drain.Ordinal != 5) { return false; }
+        extra.Record = 319;
+        stats.Finish(extra, Outcome::Returned);
+        extra.Record = 1000;
+        stats.Finish(extra, Outcome::Stopped);
+        stats.Finish(extra, Outcome::Faulted);
+        if (stats.Idle.Invalid != 1 || stats.Idle.Record.Ordinal || stats.Idle.Stopped != 1 ||
+            stats.Idle.Faulted != 1 || stats.Count != 8 || !mcpjson::ValidateDocument(stats.Json())) { return false; }
+        Work::Poll bad(90, false);
+        bad.Handler(Stage::Images, 89);
+        stats.Finish(bad, Outcome::Returned);
+        Work::Poll orphan(90, false);
+        orphan.Record = 91;
+        stats.Finish(orphan, Outcome::Returned);
+        if (g.Invalid != 2 || g.Recorded != 2 || g.Record.Ordinal != 1) { return false; }
+        stats = {};
+        return stats.Json() == before;
     }
 
     bool Overlap()
@@ -255,10 +304,11 @@ int main()
     if (!Snapshot()) { return 3; }
     if (!Waits()) { return 4; }
     if (!Progress()) { return 6; }
+    if (!PollWork()) { return 8; }
     for (int i = 0; i < 32; ++i)
     {
         if (!StopAndReset()) { return 5; }
         if (!StopAfterReturn(true) || !StopAfterReturn(false)) { return 7; }
     }
-    std::puts("flush history, wait partitions, resume attribution, snapshots and 32 rounds of wait, stop before and after poll, and reset passed");
+    std::puts("flush history, wait partitions, resume attribution, poll work, snapshots and 32 rounds of wait, stop before and after poll, and reset passed");
 }

@@ -14653,6 +14653,110 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Work after poll entry on 2026-12-20
+
+**Two of eight runs exceeded the total writer wait limit.**
+In the only single wait over 250,000 µs, 321,444 of 322,825 µs
+elapsed before the analysis poll that freed queue space. A
+different run had the longest interval from poll entry to the
+first diagnostic record.
+
+One Windows development host completed all eight attempts
+with one x64 Release build on one boot. The [work recording](BENCHMARK_CORPUS.md#check-work-after-poll-entry)
+used the 384-slot unpaced workload without a driver. All four
+workload snapshots per attempt matched the original calls and
+removals. The following measurements cover the mixed run.
+
+| Metric | Limit | Maximum | Runs over |
+| --- | ---: | ---: | ---: |
+| Poll gap (µs) | 1,000,000 | 872,788 | 0 |
+| Page to image read (µs) | 2,000,000 | 1,838,069 | 0 |
+| Single writer wait (µs) | 250,000 | 322,825 | 1 |
+| Shutdown pops | 256 | 216 | 0 |
+| Total writer wait (µs) | 250,000 | 364,432 | 2 |
+| Page read to close (µs) | 2,000,000 | 1,303,168 | 0 |
+
+### Work observed in each poll
+
+Of 92 resolved polls, 91 reached a handler, 86 entered a
+diagnostic drain and 78 began recording a removed item. The
+eight final completion checks had no analysis turn and were
+counted separately. The [three intervals](ARCHITECTURE.md#work-after-analysis-poll-entry)
+below start at poll entry. Each cell gives the median and maximum
+in microseconds among polls that reached that point.
+
+| Poll | Resolved | No dispatch | Other stages only | Drain without record | With record | First dispatch | First drain | First record |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 58 | 1 | 2 | 8 | 47 | 252 / 264,779 | 683 / 265,475 | 1,292 / 265,742 |
+| Idle | 34 | 0 | 3 | 0 | 31 | 18.5 / 4,236 | 209 / 36,008 | 458 / 193,593 |
+| All | 92 | 1 | 5 | 8 | 78 | 30 / 264,779 | 567 / 265,475 | 1,024.5 / 265,742 |
+
+In run 7, poll 4, the fixture spent 264,753 µs inside the
+admission call that queues peer events and requests image
+preparation. The first handler started 264,779 µs after poll
+entry. The writer began waiting 238,849 µs after entry and
+waited 27,285 µs. Charging the whole admission interval to
+that writer would overstate the delay.
+
+### Which part of the writer wait overlapped analysis
+
+The recorded relief pop identifies the diagnostic batch and
+its poll. Each column sums only the part of that interval inside
+the writer wait. The first column of durations ends at entry to the poll
+that freed space. The last one starts at the removal
+that freed space. Times are in microseconds.
+
+| Run | Waits | Before poll | Poll to first dispatch | Dispatch to drain | Drain to relief | Relief to return | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 3 | 306,445 | 1,069 | 835 | 230 | 1,097 | 309,676 |
+| 8 | 3 | 340,839 | 19,647 | 2,369 | 417 | 1,160 | 364,432 |
+| All | 21 | 1,034,354 | 60,322 | 17,112 | 81,095 | 9,110 | 1,201,993 |
+
+Run 8's longest wait began while the consumer was waiting
+for the remainder of an idle window. The wait for the window
+ended 579,452 µs after its deadline. Poll 6, an ordinary call, began
+2 µs later. From poll entry, the first handler began at 472 µs,
+the drain at 744 µs and the first record at 1,004 µs. Removal
+1,013 freed space at 1,029 µs. The writer resumed 352 µs later.
+The
+writer began waiting 258,010 µs **after** the window's deadline.
+The wake sample and the return under the state lock had the
+same timestamp. This interval alone cannot establish why the
+consumer observed the timeout so late.
+
+### Earlier recordings
+
+Replay used the same rules for 176 earlier recordings on this
+host. They have no live work counters. The three time columns
+show independent maxima in microseconds from poll entry. The last
+column counts runs exceeding any of the six pressure limits.
+
+| Series | Runs | Resolved polls | With record | First dispatch | First drain | First record | Runs over |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Delay | 8 | 116 | 104 | 1,786 | 63,952 | 126,737 | 2 |
+| Progress | 8 | 138 | 125 | 14,462 | 29,939 | 64,846 | 2 |
+| Initial fill | 32 | 497 | 455 | 46,935 | 98,156 | 98,172 | 2 |
+| Flush windows | 32 | 496 | 459 | 50,080 | 167,788 | 198,265 | 2 |
+| Queue depths | 32 | 498 | 459 | 128,902 | 129,310 | 129,343 | 0 |
+| Launch, 128 slots | 32 | 454 | 429 | 261,521 | 262,191 | 262,228 | 0 |
+| Launch, 16 slots | 32 | 587 | 562 | 182,373 | 182,845 | 182,876 | 0 |
+
+The two [waits over one second late](#analysis-progress-after-waits-on-2026-12-20)
+reached a handler and a record soon after the poll. In initial
+fill run 12, poll 2, the two intervals were 679 and 1,030 µs.
+In flush window run 29, poll 6, they were 149 and 1,943 µs.
+In flush window run 24, the 103,777 µs interval between return
+and poll entry preceded another 9,129 µs before the record.
+
+A separate replay checked all 2,878 resolved polls in the 184
+mixed runs, 188,416 pages and their reopened bytes, 736 image
+and sweep pairs, and 380,880 diagnostic removals including
+shutdown. Of the polls, 2,671 reached the recorder, 152 drained
+without a record, 40 ran other stages only and 15 dispatched
+nothing. The eight new runs and the earlier development runs
+remain outside the [registered comparison](#registered-pressure-comparison-on-2026-12-20).
+The scheduling policy and the six limits are unchanged.
+
 ## Writer launch order on 2026-12-20
 
 **Starting the writer first brought the last initial close

@@ -454,6 +454,7 @@
     <ClInclude Include="KmonOwnedPagePacing.h" />
     <ClInclude Include="KmonWriterRuntime.h" />
     <ClInclude Include="KmonAnalysisScheduling.h" />
+    <ClInclude Include="KmonAnalysisWork.h" />
     <ClInclude Include="KmonDiscoveryScheduling.h" />
     <ClInclude Include="KmonUserInventory.h" />
     <ClInclude Include="KmonUserDeepScheduling.h" />

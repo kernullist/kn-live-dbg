@@ -10,8 +10,9 @@ A, C, R, B = (P[k] for k in ("A", "C", "R", "B"))
 check, u = C["check"], P["u"]
 MODE = "pressure-short-writing-delays"
 PROGRESS = "pressure-short-writing-progress"
+WORK_MODE = "pressure-short-writing-work"
 PEAKS = P["PEAKS"]
-RESUME = PEAKS["RESUME"]
+RESUME, WORK = PEAKS["RESUME"], PEAKS["WORK"]
 resume_summary, progress_for = PEAKS["resume_summary"], PEAKS["progress_for"]
 PAGE, WAIT = PEAKS["PAGE"], PEAKS["WAIT"]
 page_peaks, wait_peak = PEAKS["page_peaks"], PEAKS["wait_peak"]
@@ -37,42 +38,57 @@ def permit_at_peak(trial, mode, row):
                 ahead_limit=cap, pages_ahead_at_grant=n - closed, first_tighter_update=later)
 
 
-def verify(raw, known, *, progress=False):
-    occurrences = {PAGE: 0, WAIT: 0, RESUME: 0}
+def verify(raw, known, *, progress=False, work=False):
+    occurrences = {PAGE: 0, WAIT: 0, RESUME: 0, WORK: 0}
+    derived = {"mixed_work", "work_verified", "poll_work"}
 
     def unique(items):
         obj = B["LOAD"]["unique_object"](items)
+        check(not derived.intersection(obj), "derived work fields in a recording")
         for key in occurrences.keys() & obj.keys():
             occurrences[key] += 1
         return obj
 
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
     mode = data["mode"]
-    current = mode == PROGRESS
+    recorded = mode == WORK_MODE
+    current = mode == PROGRESS or recorded
+    work = work or recorded
+    progress = progress or work
     windows = mode in P["WINDOWS"]
     depth = mode in P["DEPTHS"] or mode in P["LAUNCH"]
     measured = current or mode == MODE
     check((mode == MODE and data["schema"] == "kn.pipeline_delay_test.v1") or
-          (current and data["schema"] == "kn.pipeline_delay_test.v2") or
+          (mode == PROGRESS and data["schema"] == "kn.pipeline_delay_test.v2") or
+          (recorded and data["schema"] == "kn.pipeline_delay_test.v3") or
           (progress and windows and data["schema"] == "kn.page_pacing_test.v4") or
           (progress and mode in P["DEPTHS"] and data["schema"] == "kn.page_pacing_test.v5") or
           (progress and mode in P["LAUNCH"] and data["schema"] == "kn.page_pacing_test.v6") or
           (mode in P["STARTS"] and data["schema"] == "kn.page_pacing_test.v3"), "wrong delay workload")
     expected = 4 if measured or windows or depth else 0
-    check(len(data["runs"]) == 4 and occurrences == {PAGE: expected, WAIT: expected, RESUME: 4 if current or depth else 0},
-          "wrong status population")
+    check(len(data["runs"]) == 4 and occurrences == dict.fromkeys((PAGE, WAIT), expected) |
+          {RESUME: 4 if current or depth else 0, WORK: 4 if recorded else 0}, "wrong status population")
+    if recorded:
+        saved_work = [r["status"].pop(WORK) for r in data["runs"]]
     trial = data["runs"][1]
     if current or depth:
         snapshots = [r["status"].pop(RESUME) for r in data["runs"]]
     if measured:
         # Strip just the additional status fields before ordinary workload checks.
         saved = [(r["status"].pop(PAGE), r["status"].pop(WAIT)) for r in data["runs"]]
-        A["analyze"](dict(data, schema="kn.idle_load_test.v11", mode="pressure-short-writing"))
+        base = A["analyze"](dict(data, schema="kn.idle_load_test.v11", mode="pressure-short-writing"))
+        if work:
+            values, _ = C["measurements"](A, trial, base)
+            values.update(read_to_close_us=[u(j["close_end_us"]) - u(j["read_start_us"]) for j in trial["jobs"]
+                                            if j["schema"] == "kn.page_io.v1"],
+                          run_wait_us=[sum(values["writer_wait_us"])])
+            maxima = {k: max(v, default=None) for k, v in values.items()}
         R["register_page_times"](trial, known)
         activities = list(A["stream"](trial))
         span = (activities[0][1], activities[-1][2])
     else:
-        _, span = P["analyze"](raw, known)
+        paced, span = P["analyze"](raw, known)
+        maxima = paced["pressure_maxima"]
     page, wait = PEAKS["reconcile"](data, saved if measured else None)
     peak = page["normal"]["slowest_read"]
     check(peak is not None, "missing mixed live page")
@@ -80,10 +96,18 @@ def verify(raw, known, *, progress=False):
     row = dict(receipt_sha256=C["sha"](raw), mode=mode, status_verified=measured or windows or depth,
                mixed_page_peak=page, mixed_wait_peak=wait, peak_permit=grant)
     if progress or current:
-        observed = [progress_for(r) for r in data["runs"]]
+        links = [{} for _ in data["runs"]]
+        observed = [progress_for(r, linked=link) for r, link in zip(data["runs"], links, strict=True)]
         if current or depth:
             check(observed == snapshots, "poll status differs from the recorded timeline")
         row.update(mixed_resume=observed[1], resume_verified=current or depth)
+    if work:
+        work_rows = [PEAKS["work_for"](r, link) for r, link in zip(data["runs"], links, strict=True)]
+        if recorded:
+            check([w for w, _ in work_rows] == saved_work, "poll work differs from the recorded timeline")
+        check(maxima.keys() == P["LIMITS"].keys(), "wrong pressure population")
+        row.update(mixed_work=work_rows[1][0], poll_work=work_rows[1][1], work_verified=recorded,
+                   pressure_maxima=maxima, exceeded=[k for k, v in maxima.items() if v is not None and v > P["LIMITS"][k]])
     return row, span
 
 
@@ -108,6 +132,8 @@ def main():
                         help="one to 32 chronological records of the same workload family")
     parser.add_argument("--progress", action="store_true",
                         help="also reconstruct progress in delay, initial-fill, flush-window, queue-depth or launch recordings")
+    parser.add_argument("--work", action="store_true",
+                        help="include progress, work after poll entry and the six pressure limits")
     options = parser.parse_args(args)
     inputs = options.input
     check(len(inputs) <= 32, "too many delay recordings")
@@ -115,13 +141,16 @@ def main():
     for path, digest in inputs:
         raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
         check(C["sha"](raw) == C["pin"](digest), "wrong delay digest")
-        row, span = verify(raw, known, progress=options.progress)
+        row, span = verify(raw, known, progress=options.progress, work=options.work)
         check(last is None or (last < span[0] and family(rows[0]["mode"]) == family(row["mode"])),
               "out of order or mixed sources")
         rows.append(row)
         last = span[1]
     schema = "kn.pipeline_delay_report.v2" if "mixed_resume" in rows[0] else "kn.pipeline_delay_report.v1"
-    print(json.dumps(dict(schema=schema, delay_recordings=rows),
+    report = dict(schema=schema, delay_recordings=rows)
+    if "mixed_work" in rows[0]:
+        report.update(schema="kn.pipeline_delay_report.v3", reference_limits=P["LIMITS"])
+    print(json.dumps(report,
                      separators=(",", ":"), allow_nan=False))
     return 0
 

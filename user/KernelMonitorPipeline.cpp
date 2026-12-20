@@ -166,6 +166,7 @@ void KernelMonitor::RequestPipelineStop()
 void KernelMonitor::ResetPipeline()
 {
     AnalysisScheduling.Reset();
+    *AnalysisWork = {};
     DiscoveryScheduling.Reset();
     ResetUserInventory();
     ResetUserDeep();
@@ -360,16 +361,32 @@ std::array<KmonAnalysisPending, KmonAnalysisStages> KernelMonitor::AnalysisPendi
     return pending;
 }
 
-void KernelMonitor::ServicePendingAnalysis(const wchar_t* before, uint64_t deadline)
+void KernelMonitor::ServiceAnalysisPoll(bool idle, const wchar_t* before, uint64_t deadline)
+{
+    KmonAnalysisWork::Poll poll(ObservationPublicationNowUs(), idle);
+    AnalysisIdle->ObservePoll(idle, poll.Entry);
+    try { ServicePendingAnalysis(before, deadline, &poll); }
+    catch (...)
+    {
+        AnalysisWork->Finish(poll, KmonAnalysisWork::Outcome::Faulted);
+        throw;
+    }
+    AnalysisWork->Finish(poll, StopRequested.load() ? KmonAnalysisWork::Outcome::Stopped :
+        KmonAnalysisWork::Outcome::Returned);
+}
+
+void KernelMonitor::ServicePendingAnalysis(const wchar_t* before, uint64_t deadline, KmonAnalysisWork::Poll* poll)
 {
     ServiceAnalysisBoundary([]() { return GetTickCount64(); },
         [&]() { return AnalysisPending(GetTickCount64()); },
-        [&](KmonAnalysisStage stage, uint64_t allowance) { DispatchAnalysisStage(stage, allowance, before); }, deadline);
+        [&](KmonAnalysisStage stage, uint64_t allowance) { DispatchAnalysisStage(stage, allowance, before, nullptr, poll); }, deadline);
 }
 
 void KernelMonitor::DispatchAnalysisStage(KmonAnalysisStage stage, uint64_t allowance, const wchar_t* before,
-    KmonDiagnosticTrace* trace)
+    KmonDiagnosticTrace* trace, KmonAnalysisWork::Poll* poll)
 {
+    if (poll && stage != KmonAnalysisStage::Events && poll->First == KmonAnalysisStage::None)
+    { poll->Handler(stage, ObservationPublicationNowUs()); }
     switch (stage)
     {
     case KmonAnalysisStage::References: ScanExecutionReferences(128, allowance); break;
@@ -377,7 +394,7 @@ void KernelMonitor::DispatchAnalysisStage(KmonAnalysisStage stage, uint64_t allo
     case KmonAnalysisStage::Live: IngestLiveTimeline(512, allowance); break;
     case KmonAnalysisStage::Ti: IngestThreatIntel(512, allowance); break;
     case KmonAnalysisStage::Iotrace: DrainIotraceEvents(); break;
-    case KmonAnalysisStage::Events: DrainPipelineEvents(false, allowance, false, trace); break;
+    case KmonAnalysisStage::Events: DrainPipelineEvents(false, allowance, false, trace, poll); break;
     case KmonAnalysisStage::Regions: DrainCapturedRegions(512, allowance); break;
     case KmonAnalysisStage::Watched: ServiceWatchedReferences(); break;
     case KmonAnalysisStage::Images: ContinueImageSweeps(allowance); break;
@@ -2412,9 +2429,10 @@ bool KernelMonitor::QueueDiagnostic(KmonEvent&& event, size_t* before)
 }
 
 void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool includeRegions,
-    KmonDiagnosticTrace* trace)
+    KmonDiagnosticTrace* trace, KmonAnalysisWork::Poll* poll)
 {
     const auto entered = ObservationPublicationNowUs();
+    if (poll) { poll->Handler(KmonAnalysisStage::Events, entered); }
     KmonDiagnosticBatch batch;
     batch.Entry = entered;
     if (trace) { batch.Trace.reserve(KmonDiagnosticCapacity); }
@@ -2488,6 +2506,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
             removal.Begin = ObservationPublicationNowUs();
         }
         else { removal.Begin = wake.EntryCheck; }
+        if (poll && !batch.Count) { poll->Record = removal.Begin; }
         auto& event = *pending;
         RecordEventImpl(event, std::move(pending), &removal.Cost);
         removal.End = ObservationPublicationNowUs();
@@ -2543,6 +2562,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         event.Evidence[L"live_analysis_peak"] = std::to_wstring(CollectedLive.Peak());
         event.Evidence[L"analysis_pending"] = std::to_wstring(CollectedTi.Size() + CollectedLive.Size());
         event.Evidence[L"analysis_scheduling_json"] = AnalysisScheduling.Json(now);
+        event.Evidence[L"analysis_work_json"] = AnalysisWork->Json();
         std::wstring waitLag, waitPeak, resume;
         event.Evidence[L"analysis_idle_json"] = AnalysisIdle->Json(&waitLag, &waitPeak, &resume);
         event.Evidence[L"analysis_resume_json"] = std::move(resume);
@@ -3139,7 +3159,7 @@ bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics)
     const auto deadline = GetTickCount64() + 10000;
     do
     {
-        monitor.ServicePendingAnalysis(L"owned_scheduler_boundary");
+        monitor.ServiceAnalysisPoll(false, L"owned_scheduler_boundary");
     } while ((monitor.CollectedLive.Size() || monitor.CollectedTi.Size() || monitor.LayoutCandidates.Size() ||
         monitor.PipelineEvents.Size() || monitor.CapturedRegions.Size()) && GetTickCount64() < deadline);
     const auto normal = monitor.AnalysisScheduling.Json(GetTickCount64());
@@ -3157,17 +3177,24 @@ bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics)
         const auto item = event.Evidence.find(L"analysis_scheduling_json");
         if (event.Kind == L"coverage.pipeline" && item != event.Evidence.end()) { pipeline = item->second; }
     }
-    check(!pipeline.empty() && mcpjson::ValidateDocument(pipeline), "coverage pipeline contains bounded scheduler diagnostics");
+    monitor.ServiceAnalysisPoll(true, L"owned_expired_idle", 0);
+    const auto& work = *monitor.AnalysisWork;
+    check(!pipeline.empty() && mcpjson::ValidateDocument(pipeline) && mcpjson::ValidateDocument(work.Json()) &&
+        work.Ordinary.Recorded && work.Idle.NoDispatch == 1 && !work.Ordinary.Invalid,
+        "coverage pipeline, actual record entry and expired idle turn");
     monitor.StopRequested.store(true);
     monitor.CollectedLive.Push({});
     const auto frozen = monitor.AnalysisScheduling.Json(0);
+    const auto observed = work.Count;
     monitor.ServicePendingAnalysis(L"stopped_control");
-    check(monitor.CollectedLive.Size() == 1 && monitor.AnalysisScheduling.Json(0) == frozen, "stop excludes normal scheduler dispatch");
+    monitor.ServiceAnalysisPoll(false, L"stopped_poll");
+    check(monitor.CollectedLive.Size() == 1 && monitor.AnalysisScheduling.Json(0) == frozen &&
+        work.Count == observed + 1 && work.Ordinary.Stopped == 1, "stop excludes dispatch and scanner calls add no polls");
     monitor.IngestLiveTimeline(); // Existing explicit shutdown drain still works.
     check(monitor.CollectedLive.Size() == 0, "explicit shutdown ingestion remains available");
     monitor.ImageWork.clear(); monitor.Options.WatchPids.clear();
     monitor.ResetPipeline();
-    check(monitor.AnalysisScheduling.Json(0).find(L"\"turns\":\"0\"") != std::wstring::npos, "session reset clears scheduler history");
+    check(work.Count == 0 && monitor.AnalysisScheduling.Json(0).find(L"\"turns\":\"0\"") != std::wstring::npos, "session reset clears scheduler history");
     if (diagnostics)
     {
         *diagnostics = L"{\"schema\":\"kn.analysis_scheduler_test.v1\",\"driver_loaded\":false,\"native_byte_reads\":false,"

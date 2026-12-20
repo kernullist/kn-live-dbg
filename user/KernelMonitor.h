@@ -28,6 +28,7 @@
 #include "KmonPublicationScheduling.h"
 #include "KmonAnalysisIdle.h"
 #include "KmonAnalysisScheduling.h"
+#include "KmonAnalysisWork.h"
 #include "KmonDiscoveryScheduling.h"
 #include "KmonUserDeepScheduling.h"
 #include "KmonLayoutScheduling.h"
@@ -422,7 +423,9 @@ private:
     void DrainLayoutCandidates(bool finalDrain = false, const wchar_t* before = L"layout_drain", uint64_t budgetMs = UINT64_MAX);
     bool QueueLayoutCandidate(ProcessLayoutCandidate candidate);
     bool QueueLayoutNotice(const ProcessLayoutNotice& notice);
-    void ServicePendingAnalysis(const wchar_t* before = L"scanner_boundary", uint64_t deadline = UINT64_MAX);
+    void ServiceAnalysisPoll(bool idle, const wchar_t* before, uint64_t deadline = UINT64_MAX);
+    void ServicePendingAnalysis(const wchar_t* before = L"scanner_boundary", uint64_t deadline = UINT64_MAX,
+        KmonAnalysisWork::Poll* poll = nullptr);
     struct IdleReadiness
     {
         uint64_t CheckedUs = 0, Depth = 0, Pops = 0, Crossings = 0;
@@ -474,7 +477,7 @@ private:
     void WorkerFailure(KmonWorkerBoundary boundary, const char* message);
     std::array<KmonAnalysisPending, KmonAnalysisStages> AnalysisPending(uint64_t now) const;
     void DispatchAnalysisStage(KmonAnalysisStage stage, uint64_t allowance, const wchar_t* before,
-        KmonDiagnosticTrace* trace = nullptr);
+        KmonDiagnosticTrace* trace = nullptr, KmonAnalysisWork::Poll* poll = nullptr);
     template<class Clock, class Pending, class Dispatch>
     void ServiceAnalysisBoundary(Clock clock, Pending pending, Dispatch dispatch, uint64_t deadline = UINT64_MAX)
     {
@@ -492,6 +495,7 @@ private:
         DiagnosticRetryArmed = deadline == UINT64_MAX && !StopRequested.load() && !WriterStopping.load();
     }
     KmonAnalysisScheduling AnalysisScheduling;
+    const std::unique_ptr<KmonAnalysisWork> AnalysisWork = std::make_unique<KmonAnalysisWork>();
     const std::shared_ptr<KmonAnalysisIdle> AnalysisIdle = std::make_shared<KmonAnalysisIdle>();
     void ServiceWatchedReferences();
     bool IsCurrentReferenceWatch(HANDLE process, const ObservationIdentity& identity) const;
@@ -501,7 +505,7 @@ private:
     void CaptureWriterLoop();
     void RunCaptureWriter(bool interleave);
     void DrainPipelineEvents(bool finalDrain = false, uint64_t budgetMs = UINT64_MAX, bool includeRegions = true,
-        KmonDiagnosticTrace* trace = nullptr);
+        KmonDiagnosticTrace* trace = nullptr, KmonAnalysisWork::Poll* poll = nullptr);
     void DrainCapturedRegions(size_t maxCount, uint64_t budgetMs);
     void RequestPipelineStop();
     void ResetPipeline();

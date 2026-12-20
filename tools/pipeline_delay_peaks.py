@@ -8,10 +8,11 @@ check, u = W["check"], W["u"]
 PAGE = "page_delay_peak_json"
 WAIT = "analysis_wait_peak_json"
 RESUME = "analysis_resume_json"
+WORK = "analysis_work_json"
 DOMAIN = "collector_steady_us"
 
 
-def resume_summary(windows, polls):
+def resume_summary(windows, polls, *, linked=None):
     """Resolve one subsequent poll per return using turn order, including clock ties."""
     names = ("posted_at_wake", "no_post_at_wake", "expired_at_entry")
     groups = {name: dict(wait_returns=0, wait_again=0, stopped_before_poll=0, poll_timing_errors=0,
@@ -38,7 +39,11 @@ def resume_summary(windows, polls):
                 group["wait_again"] += 1
                 continue
             idle = extra and not end
-            poll = polls[first + int(extra and end)]
+            index = first + int(extra and end)
+            poll = polls[index]
+            if linked is not None:
+                check(index not in linked, "more than one direct return for a poll")
+                linked[index] = str(count)
             back, due = u(call["return_us"]), u(call["deadline_us"])
             check(back <= poll and (not end or extra), "invalid wait to poll order")
             group["idle_polls" if idle else "ordinary_polls"] += 1
@@ -59,14 +64,91 @@ def resume_summary(windows, polls):
                 requests=str(count), pending_wait_ordinal=None, **groups)
 
 
-def progress_for(run):
+def progress_for(run, *, linked=None):
     if not run.get("idle_windows"):
         return resume_summary([], [])
     calls = list(W["A"]["stream"](run))
     first = next(i for i, call in enumerate(calls) if call[0] == "writer_start")
     polls = [begin for kind, begin, _ in calls[first:] if kind == "poll"]
     check(len(polls) == len(run["analysis_turns"]) + 1, "missing final completion poll")
-    return resume_summary(run["idle_windows"], polls)
+    return resume_summary(run["idle_windows"], polls, linked=linked)
+
+
+def work_for(run, linked):
+    """Replay the first handler and first diagnostic record in each resolved poll."""
+    def counters():
+        return dict(no_dispatch=0, dispatch_without_drain=0, drain_without_record=0, polls_with_record=0,
+                    stopped_polls=0, faulted_polls=0, work_timing_errors=0,
+                    slowest_dispatch=None, slowest_drain=None, slowest_record=None)
+
+    turns = run.get("analysis_turns", [])
+    groups = dict(ordinary=counters(), idle=counters())
+    rows = []
+    if turns:
+        ops = iter(W["A"]["stream"](run))
+        next(op for op in ops if op[0] == "writer_start")
+        calls = list(ops)
+        polls = [i for i, op in enumerate(calls) if op[0] == "poll"]
+        check(len(polls) == len(turns) + 1, "wrong work population")
+        extra = {u(w["after_turn"]) for w in run["idle_windows"] if w["deadline_ms"] is not None}
+        batches = iter(run["drain_batches"])
+        stages = {"live": "live_events", "ti": "ti_events", "image": "image_sweeps", "events": "pipeline_events"}
+        for i, begin in enumerate(polls):
+            _, entry, end = calls[begin]
+            kind = "idle" if i in extra else "ordinary"
+            check(entry <= end, "poll clock reversal")
+            row = dict(poll_ordinal=str(i + 1), poll_kind=kind, wait_ordinal=linked.get(i),
+                       poll_entry_us=str(entry), poll_exit_us=str(end), turn_entry_us=None, first_decision_us=None,
+                       first_stage=None, first_dispatch_us=None, first_drain_us=None, first_record_us=None)
+            rows.append(row)
+            if i == len(turns):
+                check(kind == "ordinary" and not any(t in stages for t, _, _ in calls[begin + 1:]),
+                      "work after completion")
+                row["outcome"] = "completion"
+                break
+            turn = turns[i]
+            start, finish = u(turn["begin_us"]), u(turn["end_us"])
+            check(end <= start <= finish <= calls[polls[i + 1]][1], "poll outside its turn")
+            row["turn_entry_us"] = str(start)
+            decisions = [d for d in turn["decisions"] if d["selected"] is not None]
+            actions = [op for op in calls[begin + 1:polls[i + 1]] if op[0] in stages]
+            for d, (task, at, done) in zip(decisions, actions, strict=True):
+                check(d["selected"] == stages[task] and start <= u(d["at_us"]) <= at <= done <= finish,
+                      "unmatched stage entry")
+                if row["first_stage"] is None:
+                    row.update(first_stage=d["selected"], first_decision_us=d["at_us"], first_dispatch_us=str(at))
+                if task == "events":
+                    batch = next(batches)
+                    check(row["first_drain_us"] is None and not batch["shutdown"] and
+                          at == u(batch["drain_tail"]["consumer_entry_us"]), "misplaced event drain")
+                    row["first_drain_us"] = str(at)
+                    if batch["removals"]:
+                        tick = batch["removals"][0]["record_begin_us"]
+                        check(at <= u(tick) <= done, "record outside event drain")
+                        row["first_record_us"] = tick
+            group = groups[kind]
+            outcome = "polls_with_record"
+            for field, absent in (("dispatch", "no_dispatch"), ("drain", "dispatch_without_drain"),
+                                  ("record", "drain_without_record")):
+                tick = row["first_" + field + "_us"]
+                if tick is None:
+                    outcome = absent
+                    break
+                elapsed = u(tick) - entry
+                prior = group["slowest_" + field]
+                if prior is None or elapsed > u(prior["elapsed_us"]):
+                    peak = {k: row[k] for k in ("poll_ordinal", "poll_entry_us", "first_stage", "first_dispatch_us",
+                                                "first_drain_us", "first_record_us")}
+                    group["slowest_" + field] = dict(peak, elapsed_us=str(elapsed))
+            row["outcome"] = outcome
+            group[outcome] += 1
+        final, = batches
+        check(final["shutdown"] and final["final"], "missing shutdown drain")
+    for group in groups.values():
+        for key, value in group.items():
+            if type(value) is int:
+                group[key] = str(value)
+    return dict(schema="kn.analysis_work.v1", clock_domain=DOMAIN, resolved_polls=str(len(turns)), **groups), rows
 
 
 def page_peaks(pages, collection):
