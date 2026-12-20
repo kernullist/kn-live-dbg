@@ -3,6 +3,7 @@
 #include "KmonWriterRuntime.h"
 #include "KmonOwnedThreadState.h"
 #include "KmonOwnedDispatch.h"
+#include "KmonOwnedPriority.h"
 #include "ObservationReadRoutingJson.h"
 #include "ContentHash.h"
 #include "ImageSliceRecipe.h"
@@ -4084,7 +4085,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool workers = imageMode == L"pressure-short-writing-workers";
     const bool resume = imageMode == L"pressure-short-writing-resume";
     const bool counters = imageMode == L"pressure-short-writing-counters";
-    const bool unlock = counters || resume || imageMode == L"pressure-short-writing-unlock";
+    const bool above = imageMode == L"pressure-short-writing-above";
+    const bool priority = above || imageMode == L"pressure-short-writing-normal";
+    const bool unlock = priority || counters || resume || imageMode == L"pressure-short-writing-unlock";
     const bool wakes = unlock || imageMode == L"pressure-short-writing-wakes";
     const bool workerDelivery = workers || wakes || imageMode == L"pressure-short-writing-notify";
     const bool writing = workerDelivery || runtime || shortWindow || writingShallow || imageMode == L"pressure-short-writing";
@@ -4206,6 +4209,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             KmonOwnedDispatch dispatch(mixed && pressure, sampleDispatch);
             LastRecordDispatch dispatchProbe(dispatch);
             auto writerTrace = mixed && runtime ? std::make_unique<KmonWriterRuntime>() : nullptr;
+            std::optional<KmonOwnedPriority<>> priorityLevel;
             std::optional<ConsumerCycleProbe> cycleProbe;
             if (mixed && cycles) { cycleProbe.emplace().Start(sampleDispatch ? &dispatch : nullptr, states); }
             if (mixed && pressure)
@@ -4694,7 +4698,15 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         }
                         else { run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run); }
                     });
-                    if (rotation) { rotate(); }
+                    if (mixed && priority)
+                    {
+                        // The writer is already running. Restore the consumer
+                        // before stopping either worker or draining the tail.
+                        require(priorityLevel.emplace().Start(above), "consumer-priority-apply");
+                        rotate();
+                        require(priorityLevel->Finish(), "consumer-priority-restore");
+                    }
+                    else if (rotation) { rotate(); }
                     else
                     {
                         for (size_t wave = 1; wave < images; ++wave)
@@ -4725,6 +4737,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             }
             catch (...)
             {
+                priorityLevel.reset();
                 // Release pressure on both bounded queues even if the
                 // writer never started. Stop producers before closing it.
                 run.RequestPipelineStop();
@@ -4770,6 +4783,18 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 {
                     std::wstring windows;
                     for (const auto& interval : waits) { append(windows, interval.Json(point(interval.Entry))); }
+                    if (priority)
+                    {
+                        const auto& level = priorityLevel.value();
+                        studyJson += L",\"consumer_priority\":{\"process_class\":\"normal\",\"level_before\":" +
+                            number(level.Before) + L",\"level_applied\":" + number(level.Applied) +
+                            L",\"level_at_return\":" + number(level.AtReturn) +
+                            L",\"level_restored\":" + number(level.Restored) +
+                            L",\"priority_apply_begin_us\":" + number(level.ApplyBegin) +
+                            L",\"priority_apply_end_us\":" + number(level.ApplyEnd) +
+                            L",\"priority_restore_begin_us\":" + number(level.RestoreBegin) +
+                            L",\"priority_restore_end_us\":" + number(level.RestoreEnd) + L"}";
+                    }
                     if (wakes)
                     {
                         require(completionPoll.Tick <= captureStopBegin && captureStopBegin <= captureStopEnd &&
@@ -5068,6 +5093,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
+        priority ? L"\"schema\":\"kn.pressure_wakes_test.v4\",\"mode\":" + mcpjson::Quote(imageMode) :
         counters ? L"\"schema\":\"kn.pressure_wakes_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :
         unlock ? L"\"schema\":\"kn.pressure_wakes_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
         wakes ? L"\"schema\":\"kn.pressure_wakes_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :

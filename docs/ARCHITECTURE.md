@@ -8670,6 +8670,36 @@ successful readings wholly inside that same interval. Neither a
 missing pair nor an unchanged pair establishes the first dispatch
 time. A ready snapshot cannot establish continuous readiness.
 
+#### Consumer priority during the owned rotation
+
+The private `normal` and `above` variants of the short writing
+fixture reuse the unlock clocks without starting a sampler.
+After creating the writer, the mixed run calls `SetThreadPriority`
+on the calling consumer thread in both variants. It requests
+the normal level (0) or one step above normal (1). Capture and
+writer threads keep their existing settings.
+
+The guard requires a normal process class and an initial level of
+zero. It reads the target back before the first rotation poll and
+again after the completion poll. It restores and checks zero before
+requesting capture stop and checks the process class again. A failed
+check rejects the run. After a successful set, the guard attempts
+restoration on unwind and retries a failed explicit restoration
+during cleanup. The fixture never changes the process class.
+
+The reader checks both brackets against the writer start, rotation
+polls and capture stop. Elapsed times include any descheduling inside
+those brackets. The readbacks establish the requested setting at the
+sampled points. They cannot establish when the consumer ran.
+
+For each request, subtract the end and the start of submission
+from its last page close to bound elapsed time since admission.
+Clamp the lower bound at zero. For a pair, subtract opposite ends
+of the two intervals to bound the difference. For the FIFO suffix
+removed at shutdown, count insertions strictly before the last
+turn ended and again including ties. Entries with the same clock
+reading cannot be ordered more precisely by these timestamps.
+
 #### Counter coverage during a late wake
 
 The [counter comparison](BENCHMARK_CORPUS.md#compare-consumer-counter-coverage)

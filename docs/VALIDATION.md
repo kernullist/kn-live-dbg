@@ -14653,6 +14653,67 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Consumer priority on 2026-12-20
+
+**Raising the consumer one step left four of 16 runs over at least
+one limit.** Six of 16 exceeded a limit at normal priority. The
+raised runs spent less total time waiting for the consumer in ten
+pairs but left more work at shutdown in nine. Keep the current
+production setting.
+
+One Windows host ran a single x64 Release executable without a
+driver. The [comparison](BENCHMARK_CORPUS.md#compare-consumer-priority)
+used eight fixed blocks of four runs, each in normal, above,
+above, normal order. All 32 attempts passed the fixture checks
+and were retained. Both variants used the same unsampled unlock
+instrumentation. The six development limits stayed fixed.
+
+| Metric | Limit | Normal maximum | Raised maximum | Normal only | Raised only | Both | Neither |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Poll gap (µs) | 1,000,000 | 664,470 | 400,270 | 0 | 0 | 0 | 16 |
+| Page to image read (µs) | 2,000,000 | 1,629,306 | 1,737,504 | 0 | 0 | 0 | 16 |
+| Single writer wait (µs) | 250,000 | 190,900 | 108,791 | 0 | 0 | 0 | 16 |
+| Shutdown pops | 256 | 208 | 284 | 0 | 1 | 0 | 15 |
+| Total writer wait (µs) | 250,000 | 410,493 | 132,634 | 2 | 0 | 0 | 14 |
+| Page read to close (µs) | 2,000,000 | 7,248,990 | 4,240,202 | 2 | 1 | 2 | 11 |
+
+The last four columns count pairs over the limit in the indicated
+arms. Only 13 normal and eight raised runs had a writer wait.
+Counting zero total wait for all other runs, the paired median
+change was −37,366 µs. Total wait increased in three pairs and
+tied in three. Shutdown pops fell in five, rose in nine and tied
+in two. The paired median change was five more pops.
+
+For each request size, the admission-to-last-close interval was
+strictly shorter with raised priority in ten pairs and longer
+in six. Each order contributed five shorter and three longer
+observations for each size. The table bounds the median of
+paired differences (raised minus normal) by taking the median
+of the lower endpoints and of the upper endpoints separately.
+
+| Request | Median lower bound (µs) | Median upper bound (µs) |
+| --- | ---: | ---: |
+| 960 pages | −208,135 | −208,124.5 |
+| 64 pages | −122,035.5 | −122,024 |
+
+Run 23 ended with a stop-only wait after the extra turn. All
+284 retained entries arrived after that turn. Entry 257 arrived
+114,169 µs after the turn and 38,832 µs before the deadline.
+The completion poll had already seen all 284 entries before
+priority restoration. The longest restoration bracket lasted
+227,289 µs in run 22. Its completion poll and writer join both
+showed 70 entries. These elapsed times can include scheduling
+delays. The two priority readbacks cannot identify a dispatch time.
+
+An independent calculation from the raw records checked 32,768
+pages, 64 requests, 412 idle windows, 58 writer waits, 1,661
+retained entries and all 16 pairs. Replaying the 112 earlier
+development recordings with their original options reproduced
+the previous reports byte for byte. This single-host comparison
+cannot isolate the effect of priority or qualify a new policy.
+The [registered result](#registered-pressure-comparison-on-2026-12-20)
+remains 23 of 64 runs over at least one limit.
+
 ## Consumer counter coverage on 2026-12-20
 
 **Without the state query, the observer obtained usable counter

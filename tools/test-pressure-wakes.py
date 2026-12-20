@@ -13,7 +13,7 @@ import unittest
 TOOL = Path(__file__).resolve().with_name("analyze-pressure-wakes.py")
 M = runpy.run_path(str(TOOL))
 C = M["C"]
-SAVED = UNLOCK = RESUME = COUNTERS = None
+SAVED = UNLOCK = RESUME = COUNTERS = PRIORITY = None
 
 
 def call(seen=True, notified=15, wake=20):
@@ -530,13 +530,115 @@ class NativeCounterChecks(unittest.TestCase):
                 M["analyze"](C["encoded"](data), set())
 
 
+class PriorityChecks(unittest.TestCase):
+    def setUp(self):
+        def row(mode, value):
+            limits = M["LIMITS"]
+            maxima = {k: v + value for k, v in limits.items()}
+            maxima["writer_wait_us"] = None
+            times = dict(long=dict(lower=16 + value, upper=20 + value), short=dict(lower=9, upper=12))
+            return dict(mode=mode, pressure_maxima=maxima, consumer_priority=dict(request_close_bounds_us=times),
+                        exceeded=[k for k, v in maxima.items() if v and v > limits[k]])
+
+        self.rows = [row(M["NORMAL"], 2), row(M["ABOVE"], 0), row(M["ABOVE"], 8), row(M["NORMAL"], 0)]
+        self.order = [(1, 2), (3, 4), (5, 6), (7, 8)]
+
+    def test_priority_pair_bounds_and_limits(self):
+        report = M["priority_comparison"](self.rows, self.order)
+        a, b = report["priority_pairs"]
+        self.assertEqual([(x["above_recording"], x["normal_recording"]) for x in (a, b)], [(2, 1), (3, 4)])
+        self.assertIsNone(b["priority_delta"]["writer_wait_us"])
+        self.assertEqual(a["priority_delta"]["poll_gap_us"], -2)
+        self.assertEqual(a["request_close_delta_us"]["long"], dict(lower=-6, upper=2))
+        self.assertEqual(b["request_close_delta_us"]["long"], dict(lower=4, upper=12))
+        self.assertEqual(b["request_close_delta_us"]["short"], dict(lower=-3, upper=3))
+        self.assertEqual(report["priority_limits"]["writer_wait_us"]["neither"], 2)
+        self.assertEqual(report["priority_limits"]["run_wait_us"], dict(normal_only=1, above_only=1, both=0, neither=0))
+        self.rows[1] = self.rows[2]
+        self.assertEqual(M["priority_comparison"](self.rows, self.order)["priority_limits"]["run_wait_us"]["both"], 1)
+
+    def test_require_complete_ordered_priority_blocks(self):
+        rows, order = self.rows, self.order
+        for batch, spans in (([], []), (rows[:2], order[:2]), (rows, []), (rows[1:] + rows[:1], order),
+                             (rows, order[::-1]), (rows, [(1, 3)] + order[1:]),
+                             (rows * 9, [(i, i) for i in range(36)])):
+            with self.assertRaises((ValueError, AssertionError)):
+                M["priority_comparison"](batch, spans)
+
+    def test_priority_clock_bounds_and_ties(self):
+        trial = dict(consumer_activities=[
+            dict(task=name, begin_us=str(i), end_us=str(i + 1), after_drains="0")
+            for i, name in enumerate(["poll", "writer_start", "poll", "poll", "worker_join", "writer_join"])],
+            analysis_turns=[dict(end_us="3")])
+        stores = dict(capture_stop_begin_us="4")
+        stamp = dict(process_class="normal", level_before="0", level_applied="1", level_at_return="1", level_restored="0",
+                     priority_apply_begin_us="2", priority_apply_end_us="2",
+                     priority_restore_begin_us="4", priority_restore_end_us="4")
+        report = dict(request_fairness=dict(requests=[dict(from_admission_us=dict(last_close={}))] * 2))
+        profile = M["priority_profile"](trial, M["ABOVE"], stores, stamp, report, [2, 3, 3, 4], None)
+        self.assertEqual((profile["retained_before_turn_end"], profile["retained_through_turn_end"]), (1, 3))
+        self.assertEqual(profile["first_to_last_poll_us"], 2)
+        for field, bad in (("priority_apply_begin_us", "1"), ("priority_apply_end_us", "3"),
+                           ("priority_restore_begin_us", "3"), ("priority_restore_end_us", "5"),
+                           ("level_before", 0), ("level_restored", "1"), ("level_applied", "01"),
+                           ("level_at_return", "0"), ("process_class", "high"), ("unexpected", "0")):
+            with self.subTest(field=field), self.assertRaises((ValueError, AssertionError)):
+                M["priority_profile"](trial, M["ABOVE"], stores, dict(stamp, **{field: bad}), report, [], None)
+
+
+class NativePriorityChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if PRIORITY is None:
+            raise unittest.SkipTest("supply four --priority recordings in ABBA order")
+        if len(PRIORITY) != 4:
+            raise ValueError("expected one priority block")
+        raw = C["read_bytes"](Path(PRIORITY[0][0]), C["MAX_BYTES"])
+        if C["sha"](raw) != C["pin"](PRIORITY[0][1]):
+            raise ValueError("wrong priority digest")
+        cls.data = json.loads(raw.decode("utf-8-sig"))
+
+    def test_native_priority_comparison(self):
+        args = [sys.executable, "-I", "-B", str(TOOL), "--compare-priority"]
+        for item in PRIORITY:
+            args.extend(["--input", *item])
+        result = json.loads(subprocess.run(args, capture_output=True, timeout=180, check=True).stdout)
+        self.assertEqual(result["schema"], "kn.pressure_wakes.v4")
+        self.assertEqual(len(result["priority_comparison"]["priority_pairs"]), 2)
+        for row, target in zip(result["wake_recordings"], (0, 1, 1, 0)):
+            self.assertEqual(row["consumer_priority"]["level_applied"], target)
+            self.assertNotIn("consumer_probe", row)
+            self.assertNotIn("counter_coverage", row)
+
+    def test_reject_unverified_or_misplaced_priority(self):
+        for bad in ("missing", "misplaced", "nested", "relabel", "downgrade", "counters", "coverage"):
+            data = deepcopy(self.data)
+            trial = data["runs"][1]
+            if bad == "missing":
+                del trial["consumer_priority"]
+            elif bad == "misplaced":
+                data["runs"][0]["consumer_priority"] = trial.pop("consumer_priority")
+            elif bad == "nested":
+                data["runs"][0]["extra"] = dict(level_before="0")
+            elif bad == "relabel":
+                data["mode"] = M["ABOVE"]
+            elif bad == "downgrade":
+                data.update(mode=M["UNLOCK"], schema="kn.pressure_wakes_test.v2")
+            elif bad == "counters":
+                trial["consumer_counter_waits"] = []
+            with self.subTest(bad=bad), self.assertRaises((ValueError, AssertionError)):
+                M["analyze"](C["encoded"](data), set(), coverage=bad == "coverage")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--input", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--unlock", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--resume", nargs=2, metavar=("RECORDING", "SHA256"))
     parser.add_argument("--counters", nargs=2, metavar=("RECORDING", "SHA256"))
+    parser.add_argument("--priority", action="append", nargs=2, metavar=("RECORDING", "SHA256"))
     args = parser.parse_args()
+    PRIORITY = args.priority
     COUNTERS = args.counters
     SAVED, UNLOCK, RESUME = args.input, args.unlock, args.resume
     unittest.main(argv=[sys.argv[0]], verbosity=2)

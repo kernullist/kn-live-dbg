@@ -2555,13 +2555,23 @@ To count time behind earlier work once across overlapping overdue
 pages, use [`late_queue`](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages).
 The original `page_cost` breakdown counts that time per affected page.
 
+On current main, `--self-test idle-load pressure-short-writing-normal`
+and `--self-test idle-load pressure-short-writing-above` vary the
+priority of the owned consumer during the mixed rotation. Each writes
+`kn.pressure_wakes_test.v4` to stdout. Any such input selects
+`kn.pressure_wakes.v4` in `tools/analyze-pressure-wakes.py`.
+Use [`--compare-priority`](BENCHMARK_CORPUS.md#compare-consumer-priority)
+for complete groups of four in normal, above, above, normal order.
+Omit it to inspect individual recordings. Both modes are private
+development fixtures and reject incompatible starting priorities.
+
 On current main, `--self-test idle-load pressure-short-writing-counters`
 writes `kn.pressure_wakes_test.v3` with cycle and context switch
 readings for the owned consumer. It omits thread state queries.
 Use [the counter comparison](BENCHMARK_CORPUS.md#compare-consumer-counter-coverage)
 to measure coverage. `tools/analyze-pressure-wakes.py` emits
-`kn.pressure_wakes.v3` when any input uses this mode or when
-`--counter-coverage` is present. The flag accepts only counters
+`kn.pressure_wakes.v3` when there is no v4 input and either a counters
+recording or `--counter-coverage` is present. The flag accepts only counters
 and resume recordings. Without it, only counters recordings receive
 the additional coverage fields.
 
@@ -2571,7 +2581,7 @@ adds a post-unlock clock to the wake fixture.
 the owned consumer. Both write `kn.pressure_wakes_test.v2` to stdout.
 The [wake reader](BENCHMARK_CORPUS.md#compare-wakeups-with-consumer-samples)
 returns `kn.pressure_wakes.v2` when a v2 recording is included
-without a v3 input or the coverage flag. It retains input order and
+without a v3 or v4 input or the coverage flag. It retains input order and
 reports sampler observations only on the sampled recordings.
 Use these modes only for private development.
 

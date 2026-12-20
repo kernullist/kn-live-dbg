@@ -16,6 +16,10 @@ PROFILE = "pressure-short-writing-wakes"
 UNLOCK = "pressure-short-writing-unlock"
 RESUME = "pressure-short-writing-resume"
 COUNTERS = "pressure-short-writing-counters"
+NORMAL = "pressure-short-writing-normal"
+ABOVE = "pressure-short-writing-above"
+PRIORITY_FIELDS = ("process_class level_before level_applied level_at_return level_restored "
+                   "priority_apply_begin_us priority_apply_end_us priority_restore_begin_us priority_restore_end_us")
 PROFILES = ("consumer_cycle_profile", "consumer_state_profile", "consumer_dispatch_profile")
 COUNTER_PROFILES = ("consumer_cycle_profile", "consumer_counter_waits", "consumer_dispatch_profile")
 BASE = "pressure-short-writing-notify"
@@ -23,7 +27,7 @@ LEGACY = (BASE, "pressure-short-writing-workers")
 GATE_FIELDS = "gate_request_us gate_acquired_us posted_at_entry notify_return_us"
 STOP_FIELDS = "capture_stop_begin_us capture_stop_end_us writer_stop_begin_us writer_stop_end_us"
 PROBE_KEYS = frozenset(["wait_gate", "stop_stores", "gate_released_us", *PROFILES, *COUNTER_PROFILES,
-                        *GATE_FIELDS.split(), *STOP_FIELDS.split()])
+                        *GATE_FIELDS.split(), *STOP_FIELDS.split(), "consumer_priority", *PRIORITY_FIELDS.split()])
 # Fixed development references. These reports do not register or score an evaluation.
 LIMITS = dict(poll_gap_us=1_000_000, page_to_read_us=2_000_000, writer_wait_us=250_000,
               shutdown_pops=256, run_wait_us=250_000, read_to_close_us=2_000_000)
@@ -365,7 +369,59 @@ def extract(data, profiled, release):
     return trial, stores, samples
 
 
-def analyze(raw, known, coverage=False):
+def priority_profile(trial, mode, stores, stamp, report, ticks, order):
+    check(type(stamp) is dict, "missing consumer priority")
+    C["fields"](stamp, PRIORITY_FIELDS, "consumer priority")
+    target = "1" if mode == ABOVE else "0"
+    check(stamp["process_class"] == "normal" and stamp["level_before"] == stamp["level_restored"] == "0"
+          and stamp["level_applied"] == stamp["level_at_return"] == target, "incorrect consumer priority")
+    a, b, c, d = (u(stamp[f"priority_{op}_{edge}_us"]) for op in ("apply", "restore") for edge in ("begin", "end"))
+    actions = list(A["stream"](trial))
+    # Earlier polls belong to setup. The rotation starts after writer creation.
+    writer = next(i for i, action in enumerate(actions) if action[0] == "writer_start")
+    first, last = actions[writer + 1], actions[-3]
+    check(first[0] == last[0] == "poll" and
+          actions[writer][2] <= a <= b <= first[1] <= last[2] <= c <= d <= u(stores["capture_stop_begin_us"]),
+          "consumer priority does not bracket the rotation")
+    end = u(trial["analysis_turns"][-1]["end_us"])
+    requests = report["request_fairness"]["requests"]
+    check(len(requests) == 2, "wrong priority request count")
+    if order is not None:
+        order.append((actions[0][1], actions[-1][2]))
+    return dict(level_applied=int(target), priority_apply_us=b - a, priority_restore_us=d - c,
+                first_to_last_poll_us=last[2] - first[1], retained_before_turn_end=bisect_left(ticks, end),
+                retained_through_turn_end=bisect_right(ticks, end),
+                request_close_bounds_us={key: req["from_admission_us"]["last_close"]
+                                         for key, req in zip(("long", "short"), requests)})
+
+
+def priority_comparison(rows, order):
+    """Compare adjacent runs in supplied chronological ABBA blocks. No campaign decision."""
+    check(len(rows) == len(order) and 4 <= len(rows) <= 32 and len(rows) % 4 == 0,
+          "supply one to eight complete priority blocks")
+    check(all(a[1] < b[0] for a, b in zip(order, order[1:])), "priority recordings not in order")
+    pairs = []
+    counts = {k: dict(normal_only=0, above_only=0, both=0, neither=0) for k in LIMITS}
+    for i in range(0, len(rows), 2):
+        n, h = (i, i + 1) if i % 4 == 0 else (i + 1, i)
+        normal, above = rows[n], rows[h]
+        check((normal["mode"], above["mode"]) == (NORMAL, ABOVE), "expected normal, above, above, normal")
+        deltas = {}
+        for key in LIMITS:
+            left, right = normal["pressure_maxima"][key], above["pressure_maxima"][key]
+            deltas[key] = None if left is None or right is None else right - left
+            over = (key in normal["exceeded"], key in above["exceeded"])
+            counts[key][("neither", "above_only", "normal_only", "both")[2 * over[0] + over[1]]] += 1
+        close = {}
+        for key in ("long", "short"):
+            left, right = (r["consumer_priority"]["request_close_bounds_us"][key] for r in (normal, above))
+            close[key] = dict(lower=right["lower"] - left["upper"], upper=right["upper"] - left["lower"])
+        pairs.append(dict(normal_recording=n + 1, above_recording=h + 1, priority_delta=deltas,
+                          request_close_delta_us=close))
+    return dict(priority_order="ABBA", priority_pairs=pairs, priority_limits=counts)
+
+
+def analyze(raw, known, coverage=False, priority_order=None):
     # The shared reader tolerates some additional trial annotations.
     # Account for every reserved key, even on controls or nested objects.
     counts = {}
@@ -382,9 +438,11 @@ def analyze(raw, known, coverage=False):
     coverage = coverage or counters
     required = COUNTER_PROFILES if counters else PROFILES if mode == RESUME else ()
     check(not coverage or required, "counter coverage requires resume or counters")
-    release = counters or mode in (UNLOCK, RESUME)
+    priority = mode in (NORMAL, ABOVE)
+    release = priority or counters or mode in (UNLOCK, RESUME)
     profiled = release or mode == PROFILE
-    check((counters and data["schema"] == "kn.pressure_wakes_test.v3") or
+    check((priority and data["schema"] == "kn.pressure_wakes_test.v4") or
+          (counters and data["schema"] == "kn.pressure_wakes_test.v3") or
           (mode in (UNLOCK, RESUME) and data["schema"] == "kn.pressure_wakes_test.v2") or
           (mode == PROFILE and data["schema"] == "kn.pressure_wakes_test.v1") or
           (mode in LEGACY and data["schema"] == "kn.idle_load_test.v11"), "wrong pressure fixture")
@@ -395,6 +453,10 @@ def analyze(raw, known, coverage=False):
         expected.update(dict.fromkeys(["wait_gate", *GATE_FIELDS.split()], len(samples)))
     if release:
         expected["gate_released_us"] = len(samples)
+    if priority:
+        expected.update(dict.fromkeys(["consumer_priority", *PRIORITY_FIELDS.split()], 1))
+        check("consumer_priority" in trial, "missing consumer priority")
+        stamp = trial.pop("consumer_priority")
     expected.update(dict.fromkeys(required, 1))
     check(all(key in trial for key in required), "missing consumer profiles")
     check(counts == expected, "misplaced or missing wake probe fields")
@@ -417,6 +479,8 @@ def analyze(raw, known, coverage=False):
     removed = u(trial["shutdown_queue"]["writer_joined"]["pops"])
     ticks = list(map(u, trial["diagnostic_admissions"]["inserted_us"][removed:]))
     check(len(ticks) == maxima["shutdown_pops"], "wrong shutdown population")
+    if priority:
+        extra["consumer_priority"] = priority_profile(trial, mode, stores, stamp, report, ticks, priority_order)
     return dict(receipt_sha256=C["sha"](raw), mode=mode, pressure_maxima=maxima, exceeded=exceeded,
                 expired_requests=sum(r["wake"] == "expired" for w in trial["idle_windows"] for r in w["wait_requests"]),
                 gate_observations=gates(trial, samples, projection, indexed, schedule),
@@ -434,19 +498,25 @@ def main():
                         help="repeat for each private development recording")
     parser.add_argument("--counter-coverage", action="store_true",
                         help="compare counter sampling gaps on resume and counters recordings only")
+    parser.add_argument("--compare-priority", action="store_true",
+                        help="pair chronological normal, above, above, normal blocks on one development host")
     options = parser.parse_args(args)
     inputs = options.input
     check(len(inputs) <= C["MAX_ATTEMPTS"], "too many recordings")
-    known, results = set(), []
+    known, results, order = set(), [], []
     for path, digest in inputs:
         raw = C["read_bytes"](Path(path), C["MAX_BYTES"])
         check(C["sha"](raw) == C["pin"](digest), "wrong recording digest")
-        results.append(analyze(raw, known, options.counter_coverage))
+        results.append(analyze(raw, known, options.counter_coverage, order))
     v2 = any(row["mode"] in (UNLOCK, RESUME) for row in results)
     schema = "kn.pressure_wakes.v2" if v2 else "kn.pressure_wakes.v1"
     if any(row.get("counter_coverage") for row in results):
         schema = "kn.pressure_wakes.v3"
+    if order:
+        schema = "kn.pressure_wakes.v4"
     result = dict(schema=schema, reference_limits=LIMITS, wake_recordings=results)
+    if options.compare_priority:
+        result["priority_comparison"] = priority_comparison(results, order)
     print(json.dumps(result, separators=(",", ":"), allow_nan=False))
     return 0
 

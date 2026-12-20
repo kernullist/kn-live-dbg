@@ -1805,6 +1805,56 @@ and role changes with exit 1 and no report. Without `--roster-sha256`
 the reader checks the supplied inputs alone. It cannot tell if an
 entire series is absent. See [the registered comparison](VALIDATION.md#registered-pressure-comparison-on-2026-12-20).
 
+### Compare consumer priority
+
+On current main, choose a fixed number of four-run blocks (one to
+eight) before testing. Use one x64 Release build, a single boot and
+a normal-priority process. Run one instance at a time. Keep stdout
+private and record each file's SHA-256 in lowercase. Retain failed
+attempts and stop the comparison if a run fails. This example
+uses the four saved paths and their independently recorded digests.
+
+| Order | Command | File | SHA-256 |
+| --- | --- | --- | --- |
+| 1 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-normal` | `$normal1` | `$pin1` |
+| 2 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-above` | `$above2` | `$pin2` |
+| 3 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-above` | `$above3` | `$pin3` |
+| 4 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-normal` | `$normal4` | `$pin4` |
+
+```powershell
+$raw = python -I -B tools/analyze-pressure-wakes.py --compare-priority `
+    --input $normal1 $pin1 --input $above2 $pin2 --input $above3 $pin3 --input $normal4 $pin4
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Priority replay failed' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.pressure_wakes.v4' -or $report.priority_comparison.priority_pairs.Count -ne 2) {
+    throw 'Expected one four-run comparison'
+}
+$report.priority_comparison.priority_limits | Format-List
+foreach ($pair in $report.priority_comparison.priority_pairs) {
+    $pair | Format-List normal_recording, above_recording, priority_delta
+    $pair.request_close_delta_us | Format-List long, short
+}
+```
+
+Append each additional block as four more `--input` arguments.
+The reader requires the two adjacent pairs in opposite orders
+(ABBA), nonoverlapping mixed runs and the [priority checks](ARCHITECTURE.md#consumer-priority-during-the-owned-rotation).
+It cannot prove that the files came from one build, host or boot,
+or that all attempts were supplied. Retain the run log separately.
+
+`normal_recording` and `above_recording` count from one. The
+deltas subtract the normal result from the raised result. An
+individual maximum wait is null when no wait occurred. Its delta
+is then null as well. Total wait is zero for that run. The four
+counts for each limit show which arm exceeded it in each pair.
+An absent wait contributes no overrun.
+
+For each request, a negative upper bound on the difference means
+the raised run finished sooner after admission. A positive lower
+bound means it took longer. If the interval includes zero, the
+ordering is unresolved. Keep these [private development results](VALIDATION.md#consumer-priority-on-2026-12-20)
+out of the registered comparison.
+
 ### Compare consumer counter coverage
 
 On current main, use one x64 Release executable on an owned host.
