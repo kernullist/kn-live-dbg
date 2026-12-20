@@ -2202,6 +2202,25 @@ signed envelope covers its schema name, a zero byte and the compact
 ASCII JSON body with a final LF. The admission binds the registration,
 one-based case and arm, reviewed proposal and outer approval digest.
 
+With a [registered development split](BENCHMARK_CORPUS.md#bind-a-development-split-to-signed-trials),
+the controller checks source exclusion before creating the store. It
+signs `kn.claim_execution_registration.v5` with two additional fields.
+`trial_schema` selects the exact v1–v4 registration fields and rules.
+`split_sha256` binds the evaluation plan and the verifier's development
+roster. The development plans stay outside the snapshot. The offer
+still binds the entire signed registration through its digest. No
+development material goes into a prompt.
+
+Each command reopens the pinned development plans and verifies the
+split against the signed evaluation plan. This includes recovery after
+a lost reply and all four readers that check independent references.
+Missing originals participate in exclusion. Every retained original
+must match its declared hash before a trial or score can use it. The
+registration receipt and the top-level execution report carry the
+recomputed `split` record, once for both rounds of a repeated study.
+Legacy registrations require the original arguments without split
+options.
+
 A temporary exclusive file serializes the store. The controller
 publishes each private record by flushing and checking the bytes
 through an exclusive handle and renaming without replacement. It
@@ -2230,7 +2249,8 @@ cannot prove its own continuity against rollback by its owner.
 ### Within-question model comparisons
 
 The [repeat option](BENCHMARK_CORPUS.md#compare-two-models-in-both-orders)
-uses registration and offer v4. It fixes two different model digests,
+uses v4 trial rules and offers. The enclosing registration is v4
+or v5 with a split. It fixes two different model digests,
 the same broker and worker digests, matching worker roles and a
 two-round order. Each question has four separate admissions, with one
 approval per invocation. The signed order contains the round and a

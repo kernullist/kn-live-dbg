@@ -118,7 +118,7 @@ class Recorded(unittest.TestCase):
 
     def common(self):
         return ["--plan-sha256", self.f.plan_pin, "--controller-sha256", sha(self.public),
-                "--challenge", self.challenge]
+                "--challenge", self.challenge, *getattr(self, "screening", ())]
 
     def command(self, action, *options):
         return [*PY, CLI, action, *self.common(), *options]
@@ -137,9 +137,9 @@ class Recorded(unittest.TestCase):
         self.assertEqual(bytes.fromhex(envelope["public_key"]), self.public)
         Ed25519PublicKey.from_public_bytes(self.public).verify(bytes.fromhex(envelope["signature"]), signature_input(envelope))
 
-    def register(self, code=0):
+    def register(self, code=0, extra=()):
         reply = self.invoke("register", *self.folder, *self.signing, "--plan", self.f.path,
-                            "--sources", self.f.records, code=code)
+                            "--sources", self.f.records, *extra, code=code)
         if code == 2:
             return
         registration = self.store / "registration.knclaims"
@@ -147,6 +147,7 @@ class Recorded(unittest.TestCase):
         self.assertEqual(reply["registration_sha256"], self.reg[1])
         self.verify(json.loads(registration.read_bytes()))
         self.assertFalse((self.store / "active.knclaims").exists())
+        return reply
 
     def target(self, i=1, j=1):
         label = self.f.labels[j-1]
@@ -172,7 +173,7 @@ class Recorded(unittest.TestCase):
     def replay_options(self):
         return [*self.reg, "--package", self.f.package, "--package-sha256", pin(self.f.package)]
 
-    def snapshot(self, code=0):
+    def snapshot(self, code=0, *, keep_inputs=False):
         status = self.invoke("status", *self.folder, code=code)
         args = [*self.folder, *self.reg, *self.signing, "--package", self.f.package]
         saved = self.invoke("seal", *args, code=code)
@@ -192,7 +193,10 @@ class Recorded(unittest.TestCase):
                 self.assertEqual(sha(original), digest)
                 self.assertIn(original, self.raw.values())
         count = len(self.f.plan["cases"]) * len(self.f.labels)
-        repeats = body["registration"]["schema"] == "kn.claim_execution_registration.v4"
+        schema = body["registration"]["schema"]
+        if schema == "kn.claim_execution_registration.v5":
+            schema = registration["trial_schema"]
+        repeats = schema == "kn.claim_execution_registration.v4"
         self.assertEqual(len(body["trials"]), count * (2 if repeats else 1))
         for index, row in enumerate(body["trials"]):
             r, slot = divmod(index, count)
@@ -207,9 +211,123 @@ class Recorded(unittest.TestCase):
                     self.assertEqual(entry["body"]["admission_sha256"], sha(encoded(row["admission"])))
         self.invoke("seal", *args, code=2)
         self.assertEqual(self.f.package.read_bytes(), data)
-        shutil.rmtree(self.f.batch)
+        if not keep_inputs:
+            shutil.rmtree(self.f.batch)
         self.assertEqual(saved, self.invoke("replay", *self.replay_options(), code=code))
         return saved
+
+    def screen(self):
+        prior = self.f.development("prior plan", dict(self.f.plan["cases"][0], source_sha256=sha(b"development")))
+        split = json.loads(BASE["launch"]([*self.f.register_args(), *prior]))
+        self.screening = [*prior, "--split-sha256", split["split_sha256"]]
+        return split
+
+    def test_split_binds_approval(self):
+        self.configure()
+        split = self.screen()
+        result = self.register()
+        self.assertEqual(result["split"], split)
+        envelope = json.loads((self.store / "registration.knclaims").read_bytes())
+        self.assertEqual(envelope["schema"], "kn.claim_execution_registration.v5")
+        self.assertEqual(envelope["body"]["trial_schema"], "kn.claim_execution_registration.v1")
+        self.assertEqual(envelope["body"]["split_sha256"], split["split_sha256"])
+        args = self.approval()
+        original = self.screening
+        for invalid in ([], original[:3], original[3:], [*original, *original[3:]],
+                        [*original[:-1], "f"*64]):
+            self.screening = invalid
+            self.invoke("preview", *self.target(), code=2)
+            self.invoke("run", *args, code=2)
+            self.assertEqual([p.name for p in self.store.iterdir()], ["registration.knclaims"])
+        self.screening = original
+        self.invoke("run", *args)
+        self.invoke("run", *args, code=2)
+        self.screening = []
+        self.invoke("status", *self.folder, code=2)
+        self.invoke("seal", *self.folder, *self.reg, *self.signing, "--package", self.f.package, code=2)
+        self.assertFalse(self.f.package.exists())
+        self.screening = original
+        saved = self.snapshot()
+        self.assertEqual(saved["split"], split)
+        self.assertEqual(saved["confirmed_brokers"]["numerator"], 1)
+        self.assertTrue(saved["execution_authenticated"])
+        self.screening = []
+        self.invoke("replay", *self.replay_options(), code=2)
+        self.screening = original
+        original[1].write_bytes(b"changed")
+        self.invoke("replay", *self.replay_options(), code=2)
+
+    def test_split_missing_source(self):
+        self.configure()
+        case, = self.f.plan["cases"]
+        case["reference"] = "unknown"
+        self.f.freeze()
+        (self.f.records / (case["source_sha256"] + ".source")).unlink()
+        # Supply the expected digest ourselves so this reaches registration
+        # even though register-split would refuse the overlapping plans.
+        prior = self.f.development("prior", dict(case, slot=1, max_lines=0))
+        shared = self.f.expected_split([prior[-1]], 1, 1)
+        self.screening = [*prior, "--split-sha256", shared["split_sha256"]]
+        self.register(code=2)
+        self.assertFalse(self.store.exists())
+        split = self.screen()
+        self.assertEqual(self.register(code=1)["missing_originals"], 1)
+        saved = self.snapshot(1)
+        self.assertEqual(saved["split"], split)
+        self.assertEqual(saved["scores"][0]["unknown"], 1)
+        self.assertEqual(saved["scores"][0]["statuses"], dict(source_missing=1))
+        original = self.f.package.read_bytes()
+        for fault in ("overlap", "different_split", "different_mode", "legacy"):
+            package = json.loads(original)
+            reg = package["body"]["registration"]
+            body = reg["body"]
+            options = self.screening
+            if fault == "overlap":
+                body["split_sha256"] = shared["split_sha256"]
+                self.screening = [*prior, "--split-sha256", shared["split_sha256"]]
+            elif fault == "different_split":
+                body["split_sha256"] = "f"*64
+            elif fault == "different_mode":
+                body["trial_schema"] = "kn.claim_execution_registration.v2"
+            else:
+                reg["schema"] = body.pop("trial_schema")
+                del body["split_sha256"]
+            sign(self.key, reg)
+            sign(self.key, package)
+            self.f.package.write_bytes(encoded(package))
+            self.reg[1] = sha(encoded(reg))
+            self.invoke("replay", *self.replay_options(), code=2)
+            self.screening = options
+
+    def test_split_measurement_modes(self):
+        self.configure(("A", "B"))
+        split = self.screen()
+        flags = ["--worker-receipt", "probe"] * 2
+        for version in (2, 3, 4):
+            if version == 3:
+                flags.extend(("--cost-first-arm", "1"))
+            if version == 4:
+                flags.append("--reverse-repeat")
+            self.store = self.f.batch / f"store-{version}"
+            self.folder = ["--store", self.store]
+            result = self.register(extra=flags)
+            self.assertEqual(result["split"], split)
+            envelope = json.loads((self.store / "registration.knclaims").read_bytes())
+            self.assertEqual(envelope["body"]["trial_schema"], f"kn.claim_execution_registration.v{version}")
+            options = self.target()
+            if version == 4:
+                options += ["--round", "1"]
+            review = self.invoke("preview", *options)
+            self.assertEqual(review["offer"]["schema"], f"kn.claim_execution_offer.v{version}")
+            self.assertNotIn("split_sha256", encoded(review).decode())
+            self.invoke("run", *options, *self.signing, "--approve", review["approval_sha256"])
+            self.f.package = self.f.root / f"snapshot-{version}.knclaims"
+            saved = self.snapshot(1, keep_inputs=version < 4)
+            self.assertEqual(saved["split"], split)
+            self.assertEqual(saved["confirmed_workers"]["numerator"], 1)
+            self.assertEqual(saved["confirmed_workers"]["denominator"], 4 if version == 4 else 2)
+            self.assertEqual("rounds" in saved, version == 4)
+            self.assertEqual("costs" in saved.get("rounds", [saved])[0], version >= 3)
 
     def test_paired(self):
         self.configure(("A", "B"), (0, 1, 2, 3, 4))

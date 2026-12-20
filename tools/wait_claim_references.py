@@ -226,7 +226,8 @@ def evaluate(raw, manifest_pin, args=None, snapshot=None):
         # against this exact plan. Missing sources remain in the denominator.
         check(sha(snapshot) == args.package_sha256, "different signed snapshot")
         trusted = SimpleNamespace(plan_sha256=plan_pin, controller_sha256=args.controller_sha256,
-                                  challenge=args.challenge, registration_sha256=args.registration_sha256)
+                                  challenge=args.challenge, registration_sha256=args.registration_sha256,
+                                  split_sha256=args.split_sha256, development=args.development)
         execution, _ = proof.replay_package(snapshot, trusted)
         adjudicate(report, execution)
     return report, journals

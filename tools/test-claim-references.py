@@ -147,6 +147,31 @@ class References(unittest.TestCase):
         self.assertEqual(result, self.call(*self.check, code=code))
         return result
 
+    def test_split_adjudication(self):
+        self.mixed(("A",))
+        self.freeze()
+        split = self.s.screen()
+        joined = self.join(code=1, trials=[(1, 1)])
+        execution = joined["execution"]
+        self.assertEqual(execution["split"], split)
+        self.assertEqual(execution["confirmed_brokers"]["denominator"], 6)
+        capture = self.root / "retained-wct.json"
+        capture.write_bytes(self.capture)
+        common, package = self.s.common(), self.s.replay_options()
+        for tool, options in (
+            (CLI, [*common, *self.flags]),
+            (IO["CLI"], common),
+            (WAIT["CLI"], [*self.owner.check, *common[2:]]),
+            (WCT["CLI"], [*common, "--capture", capture, pin(capture), "--collector-sha256", self.collector]),
+        ):
+            result, _ = run(tool, "adjudicate", *options, *package, code=1)
+            self.assertEqual(result["execution"], execution)
+            start = options.index("--development-plan")
+            for invalid in ([], [*self.s.screening[:-1], "0"*64]):
+                changed = options[:start] + invalid + options[start+len(self.s.screening):]
+                failed, _ = run(tool, "adjudicate", *changed, *package, code=2)
+                self.assertEqual(failed["outcome"], "unavailable")
+
     def test_paired(self):
         self.mixed(("A", "B"))
         frozen = self.freeze()

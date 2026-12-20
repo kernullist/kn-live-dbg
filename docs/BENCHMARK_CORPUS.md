@@ -90,8 +90,8 @@ Use this option on the recorded-choice path when you have development
 plans. Before any evaluation attempts, gather the exact private v1 plans
 used for development and their independently retained hashes. Include
 plans with missing or failed attempts. Keep the development plans outside
-the records directory. The [signed broker path](#record-signed-local-broker-executions)
-uses its own registration and does not enforce this split.
+the records directory. For signed execution, [bind this split to the
+controller registration](#bind-a-development-split-to-signed-trials).
 
 Set `$developmentPlan` to an absolute path and `$developmentPin` to its
 lowercase SHA-256. Repeat the entire `--development-plan PATH SHA256`
@@ -285,6 +285,59 @@ registration reply was lost, `status` can recover the digest under the
 same plan, public key, user and challenge. The status report includes every
 registered question, including those with no recorded answer.
 
+### Bind a development split to signed trials
+
+When development plans exist, [register the split](#exclude-development-originals-from-claim-evaluation)
+before recording any trials. Use the same evaluation plan for both
+registrations. Have the verifier retain the split digest, exact
+development plans and their pins outside the trial store. Include
+failed and unanswered cases when assembling the plans.
+
+Set `$splitPin` from the verifier's record and `$prior` to the same
+development plan arguments used for `register-split`. Build the
+following array once. Pass `@screen` after the action in **every**
+`record-claim-cohort.py` command for this study. For example, to
+register the broker with the variables from the preceding example,
+replace its registration command with this one. Use a fresh store.
+
+```powershell
+$screen = $prior + @('--split-sha256', $splitPin)
+$registration = & $python -I -B $tool register @screen @trust @local @sign --plan $plan --sources $records | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1 -or $registration.split.split_sha256 -cne $splitPin) { throw 'Check signed registration' }
+$registration.registration_sha256
+$registration.split
+```
+
+The same options work with worker receipts, cost accounting and two
+orders. Keep the usual role and order arguments on `register`. Check the
+returned counts and pins before approving any question. Use the signed
+registration digest for trial approvals. The split digest cannot serve
+as approval.
+
+Use `@screen` on `preview`, `run`, `status`, `seal` and `replay`. Restore
+the development files on the verifying system if needed. Paths may
+change. With both snapshot pins, a reviewer can run the following
+command without the controller store or signing key.
+
+```powershell
+$replay = & $python -I -B $tool replay @screen @trust @registered --package $snapshot --package-sha256 $snapshotPin | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1 -or $replay.split.split_sha256 -cne $splitPin) { throw 'Check signed replay' }
+$replay.split
+$replay.confirmed_brokers
+```
+
+Also pass `@screen` to the `adjudicate` action of the wait, I/O, WCT
+and mixed reference tools. Only mixed adjudication accepts the
+two-order snapshot. The checked split is in `execution.split` in each
+reference comparison. Reference preparation and standalone reference
+replay take no split arguments.
+
+A missing development plan, a changed digest or any shared original
+stops the operation. Leave existing reservations in place. Omitting the
+split options selects the original registration formats. Those formats
+cannot replay a screened registration. These checks cover only the
+plans that the reviewer included at initial registration.
+
 ### Approve a single registered trial
 
 Set `$registrationPin` to the digest accepted by the verifier. Supply
@@ -345,6 +398,8 @@ $sealed.confirmed_brokers
 
 Use the independently retained `$snapshotPin`, `$registrationPin` and
 `$trust` values for replay. It needs the snapshot and matching tools.
+For a screened registration, also supply the development plans and
+split pin [as above](#bind-a-development-split-to-signed-trials).
 The signing key, source directory, live targets, store and broker are
 all unnecessary on the verifier.
 

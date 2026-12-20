@@ -14,6 +14,8 @@ REGISTRATION = FAMILY + "_registration.v1"
 WORKER_REGISTRATION = FAMILY + "_registration.v2"
 COST_REGISTRATION = FAMILY + "_registration.v3"
 REPEAT_REGISTRATION = FAMILY + "_registration.v4"
+SPLIT_REGISTRATION = FAMILY + "_registration.v5"
+TRIAL_SCHEMAS = (REGISTRATION, WORKER_REGISTRATION, COST_REGISTRATION, REPEAT_REGISTRATION)
 ADMISSION = FAMILY + "_admission.v1"
 RETURN = FAMILY + "_return.v1"
 COST_RETURN = FAMILY + "_return.v2"
@@ -21,6 +23,26 @@ PACKAGE = FAMILY + "_package.v1"
 REGISTER_LIMIT = 17 << 20
 SLOT_LIMIT = 64 << 10
 PACKAGE_LIMIT = 34 << 20
+
+
+def add_split_options(parser):
+    parser.add_argument("--development-plan", action="append", nargs=2, metavar=("PATH", "SHA256"),
+                        help="v1 development plan and independent digest, repeat for all registered plans")
+    parser.add_argument("--split-sha256", action="append",
+                        help="independent digest from evaluate-claim-cohort.py register-split")
+
+
+def read_split(inputs, args):
+    check(bool(args.development_plan) == (args.split_sha256 is not None), "incomplete split options")
+    args.development = cohort.development_sources(inputs, args.development_plan) if args.development_plan else None
+
+
+def check_split(plan, args):
+    if args.split_sha256 is None:
+        return None
+    split = cohort.split_registration(plan, args.plan_sha256, args.development)
+    check(split["split_sha256"] == args.split_sha256, "different development split")
+    return split
 
 
 def decode(raw, limit):
@@ -69,16 +91,22 @@ class Registration:
         self.envelope = envelope
         self.controller = args.controller_sha256
         schema = envelope["schema"]
-        check(schema in (REGISTRATION, WORKER_REGISTRATION, COST_REGISTRATION, REPEAT_REGISTRATION),
-              "unexpected registration")
+        screened = schema == SPLIT_REGISTRATION
+        check(screened == (args.split_sha256 is not None), "wrong registration mode")
+        check(screened or schema in TRIAL_SCHEMAS, "unexpected registration")
+        body = verify(envelope, schema, self.controller)
+        if screened:
+            check(body["split_sha256"] == args.split_sha256 and body["trial_schema"] in TRIAL_SCHEMAS,
+                  "wrong split or trial schema")
+            schema = body["trial_schema"]
         witnessed = schema != REGISTRATION
         measured = schema in (COST_REGISTRATION, REPEAT_REGISTRATION)
         self.repeated = schema == REPEAT_REGISTRATION
         self.rounds = (1, 2) if self.repeated else (1,)
         # Reserve space for every slot in the existing bounded package.
         self.slot_limit = SLOT_LIMIT // len(self.rounds)
-        body = verify(envelope, schema, self.controller)
-        fields(body, "scope challenge plan_base64 originals" + (" worker_receipts" if witnessed else "") +
+        fields(body, "scope challenge plan_base64 originals" + (" trial_schema split_sha256" if screened else "") +
+               (" worker_receipts" if witnessed else "") +
                (" cost_plan" if measured else "") + (" repeat_order" if self.repeated else ""), "registration")
         scope = body["scope"]
         fields(scope, "store_sha256 principal_sha256 encrypted", "store")
@@ -88,6 +116,9 @@ class Registration:
         check(body["challenge"] == args.challenge, "wrong challenge")
         self.plan_pin = args.plan_sha256
         self.plan = cohort.validate_plan(unbase(body["plan_base64"], cohort.PLAN_LIMIT), self.plan_pin)
+        # Recheck every declared digest, including missing originals. Present
+        # originals must also match these exact digests below.
+        self.split = check_split(self.plan, args)
         self.cases, self.arms = self.plan["cases"], self.plan["arms"]
         self.workers = body.get("worker_receipts")
         if witnessed:
@@ -202,6 +233,12 @@ class Registration:
         return proof, assessment
 
     def replay(self, slots, package_pin=None):
+        report, status = self._replay(slots, package_pin)
+        if self.split is not None:
+            report["split"] = self.split
+        return report, status
+
+    def _replay(self, slots, package_pin):
         count = len(self.cases) * len(self.arms)
         check(type(slots) is list and len(slots) == count * len(self.rounds), "missing trial slots")
         steps = costs.schedule(self, slots)[0] if self.cost_plan else {1: {}}

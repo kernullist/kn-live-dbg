@@ -52,6 +52,7 @@ def arguments():
     actions = parser.add_subparsers(dest="action", required=True)
     for name, options in ACTIONS.items():
         sub = actions.add_parser(name, allow_abbrev=False)
+        proof.add_split_options(sub)
         for key in ("plan_sha256", "controller_sha256", "challenge", *options.split()):
             flag = key.replace("_", "-")
             sub.add_argument("--" + flag, action="append", required=True, help=OPTIONS[flag])
@@ -68,7 +69,7 @@ def arguments():
     args = parser.parse_args()
     check(getattr(args, "reverse_repeat", 0) <= 1, "duplicate repeat option")
     for key, values in vars(args).items():
-        if key in ("action", "worker_receipt", "reverse_repeat") or values is None:
+        if key in ("action", "worker_receipt", "reverse_repeat", "development_plan") or values is None:
             continue
         check(len(values) == 1, "duplicate argument")
         value = values[0]
@@ -132,6 +133,7 @@ class Store:
 def register(inputs, args, key, key_file):
     plan_raw = cohort.read_file(inputs, local_path(args.plan), cohort.PLAN_LIMIT)
     plan = cohort.validate_plan(plan_raw, args.plan_sha256)
+    split = proof.check_split(plan, args)
     folder = local_path(args.sources)
     inputs.files.parents(inputs.stack, folder, inputs.held, share_directory_writes=False)
     originals = {}
@@ -174,6 +176,9 @@ def register(inputs, args, key, key_file):
     if args.reverse_repeat:
         body.update(repeat_order=repeat.ORDER)
         schema = proof.REPEAT_REGISTRATION
+    if split is not None:
+        body.update(trial_schema=schema, split_sha256=split["split_sha256"])
+        schema = proof.SPLIT_REGISTRATION
     envelope = proof.signed(key, schema, body)
     registration = proof.Registration(envelope, args, store.scope)
     store.publish(store.path("registration"), envelope, proof.REGISTER_LIMIT)
@@ -186,6 +191,8 @@ def register(inputs, args, key, key_file):
         result.update(cost_plan=cost_plan)
     if args.reverse_repeat:
         result.update(repeat_order=repeat.ORDER, slots=4*len(plan["cases"]))
+    if split is not None:
+        result["split"] = split
     return result, int(bool(missing))
 
 
@@ -261,13 +268,14 @@ def execute(stack):
         raise ValueError("controller signature support unavailable") from None
 
     inputs = model.Inputs(stack)
+    if args.action == "seal":
+        path = local_path(args.package)
+        inputs.files.parents(stack, path.parent, inputs.held)
+    proof.read_split(inputs, args)
     if args.action == "replay":
         raw = cohort.read_file(inputs, local_path(args.package), proof.PACKAGE_LIMIT)
         check(sha(raw) == args.package_sha256, "package digest mismatch")
         return proof.replay_package(raw, args, allow_repeat=True)
-    if args.action == "seal":
-        path = local_path(args.package)
-        inputs.files.parents(stack, path.parent, inputs.held)
     key = None
     if hasattr(args, "signing_key"):
         stream, _ = inputs.open(local_path(args.signing_key), 8192)

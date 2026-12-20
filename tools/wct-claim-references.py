@@ -31,6 +31,7 @@ def arguments():
                          help="measure-mutex-waits.py capture file and approved digest, repeat for up to 64 files")
         sub.add_argument("--collector-sha256", required=True, action="append", help="approved WCT collector digest")
         if name == "adjudicate":
+            proof.add_split_options(sub)
             for flag, help_text in SIGNED.items():
                 sub.add_argument("--" + flag, required=True, action="append", help=help_text)
     args = parser.parse_args()
@@ -38,7 +39,7 @@ def arguments():
     for _, pin in args.capture:
         digest(pin)
     for key, values in vars(args).items():
-        if key not in ("action", "capture"):
+        if key not in ("action", "capture", "development_plan") and values is not None:
             check(len(values) == 1, "duplicate argument")
             value = values[0]
             if key != "package":
@@ -60,6 +61,7 @@ def execute(stack):
     inputs = model.Inputs(stack)
     registration = execution = None
     if args.action == "adjudicate":
+        proof.read_split(inputs, args)
         raw = cohort.read_file(inputs, local_path(args.package), proof.PACKAGE_LIMIT)
         check(sha(raw) == args.package_sha256, "different signed snapshot")
         try:

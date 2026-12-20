@@ -9159,6 +9159,13 @@ an interrupted request and [verify the snapshot](BENCHMARK_CORPUS.md#verify-a-si
 on the reviewing system. The report identifies the broker separately
 from the worker and the supplied reference labels.
 
+To [exclude development originals from signed trials](BENCHMARK_CORPUS.md#bind-a-development-split-to-signed-trials),
+supply `--development-plan PATH SHA256` for each plan and
+`--split-sha256` with the independently retained split digest on all
+six actions. Repeat those options when adjudicating the snapshot
+against independent references. A changed plan fails before dispatch.
+Existing approvals remain specific to their signed registration.
+
 For [two orders per question](BENCHMARK_CORPUS.md#compare-two-models-in-both-orders),
 add `--reverse-repeat` to the cost registration with two arms sharing
 the same broker, worker and role. The models must differ. Specify

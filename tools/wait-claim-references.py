@@ -38,11 +38,13 @@ def arguments():
         ("adjudicate", "archive archive-sha256 package package-sha256 registration-sha256 controller-sha256 challenge"),
     ):
         sub = commands.add_parser(action, allow_abbrev=False)
+        if action == "adjudicate":
+            proof.add_split_options(sub)
         for name in ["manifest-sha256", *flags.split()]:
             sub.add_argument("--" + name, action="append", required=True, help=OPTIONS[name])
     args = parser.parse_args()
     for key, values in vars(args).items():
-        if key != "action":
+        if key not in ("action", "development_plan") and values is not None:
             check(len(values) == 1, "duplicate option")
             value = values[0]
             if key.endswith("_sha256") or key == "challenge":
@@ -99,6 +101,7 @@ def execute(stack):
         check(sha(raw) == args.archive_sha256, "wrong archive")
         snapshot = None
         if args.action == "adjudicate":
+            proof.read_split(inputs, args)
             snapshot = cohort.read_file(inputs, local_path(args.package), proof.PACKAGE_LIMIT)
         try:
             report, _ = references.evaluate(raw, args.manifest_sha256, args, snapshot)

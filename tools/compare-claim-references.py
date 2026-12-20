@@ -40,6 +40,8 @@ def arguments():
         sub = actions.add_parser(action, allow_abbrev=False)
         for key in ("plan-sha256", "controller-sha256", *flags.split()):
             sub.add_argument("--" + key, action="append", required=True, help=OPTIONS[key])
+        if action == "adjudicate":
+            proof.add_split_options(sub)
         if action == "prepare":
             sub.add_argument("--source", nargs=2, metavar=("FILE", "SHA256"), action="append", default=[],
                              help="directory journal or other additional registered original, repeatable")
@@ -50,7 +52,7 @@ def arguments():
             sub.add_argument("--collector-sha256", action="append", help="approved collector digest for WCT captures")
     args = parser.parse_args()
     for key, values in vars(args).items():
-        if key in ("action", "source", "wct_capture") or values is None:
+        if key in ("action", "source", "wct_capture", "development_plan") or values is None:
             continue
         check(len(values) == 1, "duplicate argument")
         value = values[0]
@@ -118,6 +120,7 @@ def execute(stack):
     else:
         check(report["challenge"] == args.challenge, "different frozen references")
     if args.action == "adjudicate":
+        proof.read_split(inputs, args)
         package = cohort.read_file(inputs, local_path(args.package), proof.PACKAGE_LIMIT)
         check(sha(package) == args.package_sha256, "different snapshot")
         try:

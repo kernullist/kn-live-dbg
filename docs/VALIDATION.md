@@ -1488,6 +1488,66 @@ retained hashes. It covers only the disposable objects in that
 operation. It does not attest to the parent or model worker and
 cannot prove a timeout from the absence of a decrement.
 
+## Signed claim source exclusion on 2026-12-20
+
+The Windows x64 [signed trial controller](BENCHMARK_CORPUS.md#bind-a-development-split-to-signed-trials)
+ran with Python 3.12.10, cryptography 50.0.2 and the local
+[probe worker](#recorded-worker-decisions). The controller used the
+same registered source check for broker-only trials, worker receipts,
+cost accounting and both execution orders.
+
+### Mixed trial results
+
+Two sets of owned wait, directory and WCT observations supplied three
+distinct originals each. Each plan had six questions. We checked the
+original bytes, the absence of shared digests and the independently
+computed split digest before signing. The evaluation started with
+24 empty slots. The two probes always answered A and B respectively.
+Neither performed model inference.
+
+The controller recorded 24 distinct approvals, 24 admissions and 24
+returns. Each signature and each link back to the original registration
+matched. All 24 broker and worker records were confirmed and none counted
+as replayed CPU inference. Reopening the snapshot reproduced the report.
+
+| Probe | Correct and verified in both orders | Originals with every question verified and correct in both orders |
+| --- | --- | --- |
+| Always A | 3/6 | 1/3 |
+| Always B | 3/6 | 0/3 |
+
+The independent fixture references supported three claims and refuted
+three. Scoring whole originals required agreement on every question
+about each source. A third development plan shared no originals with
+the evaluation and had a valid new split digest. Both signed replay
+and mixed adjudication refused this substitution.
+
+### Failure and recovery checks
+
+An overlapping source missing from the records directory blocked
+registration before the trial store was created. A nonoverlapping gap
+with an unknown label remained in the snapshot. After preview, omitting
+part or all of the split options or giving a stale digest left the slot
+unreserved. The original approved request could still run once. The
+reader rejected a newly signed overlap, a changed trial mode and a
+legacy registration presented as screened. The wait, directory, WCT
+and mixed adjudicators each required the same split. The snapshot test
+reader also counted all four slots for one question under a v5
+registration with v4 trial rules.
+
+The preceding controller produced fresh registrations and empty trial
+snapshots for v1 through v4. The new reader matched its status and
+replay outputs byte for byte. Neither version accepted the other
+registration mode under the wrong options. A writer holding the
+development plan open blocked dispatch before reservation. Pausing
+after admission confirmed that the plan could no longer be opened
+for writing and the same slot could not run twice. The file became
+writable again after the command exited.
+
+These results cover owned fixtures and controlled replies on one host.
+They do not measure accuracy on independent field samples, establish
+when the plans were chosen or rule out related observations whose
+bytes differ.
+
 ## Signed local broker executions
 
 Testing of the development

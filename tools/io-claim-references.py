@@ -29,11 +29,13 @@ def arguments():
     for name, flags in (("journal", "journal journal-sha256"),
                         ("adjudicate", "package package-sha256 plan-sha256 registration-sha256 controller-sha256 challenge")):
         sub = actions.add_parser(name, allow_abbrev=False)
+        if name == "adjudicate":
+            proof.add_split_options(sub)
         for flag in flags.split():
             sub.add_argument("--" + flag, action="append", required=True, help=OPTIONS[flag])
     args = parser.parse_args()
     for key, values in vars(args).items():
-        if key != "action":
+        if key not in ("action", "development_plan") and values is not None:
             check(len(values) == 1, "duplicate argument")
             value = values[0]
             if key.endswith("_sha256") or key == "challenge":
@@ -49,6 +51,7 @@ def execute(stack):
         raw = cohort.read_file(inputs, local_path(args.journal), cohort.LIMITS["io"])
         _, report = references.source(raw, args.journal_sha256)
     else:
+        proof.read_split(inputs, args)
         raw = cohort.read_file(inputs, local_path(args.package), proof.PACKAGE_LIMIT)
         check(sha(raw) == args.package_sha256, "different signed snapshot")
         try:
