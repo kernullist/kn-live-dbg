@@ -1642,13 +1642,18 @@ class PublicContentTests(unittest.TestCase):
             "registered_scan_gaps", "timed_scan_gaps", "matched_scan_gaps", "longest_matched_gap",
             "beyond_pause_100ns", "both_targets_matched",
             "clr_pair_runs", "clr_epoch_qpc", "clr_timed_requests", "missed_clr_slots", "outside_clr_gaps",
+            "clr_dispatch_timing", "clr_dispatch_waits", "missed_cutoff_positions", "slot_budget_ticks",
+            "dispatch_wait_ticks", "prior_at_target", "missed_at_cutoff", "earlier_roundtrips", "declaration_phase",
+            "before_prior_response_ticks", "prior_response_gap_ticks", "after_prior_response_ticks",
+            "dispatch_wait_sum_ticks", "dispatch_wait_union_ticks", "pending_inside_request_ticks",
+            "pending_outside_request_ticks", "peak_pending_dispatches", "longest_pending_span",
             "clr_observation_complete", "clr_request_deltas", "clr_pair_metrics", "clr_slot_outcome",
             "registered_clr_comparisons", "matched_clr_comparisons", "dispatch_lag_ns", "declaration_ns",
         )
         schemas = ("kn.hunt_workload_coverage.v1", "kn.hunt_workload_costs.v1",
                    "kn.hunt_clr_pairs_plan.v1", "kn.hunt_clr_pairs_arm.v1",
                    "kn.hunt_clr_pairs.v1", "kn.hunt_clr_pairs_replay.v1",
-                   "kn.hunt_clr_pairs_capture.v1")
+                   "kn.hunt_clr_pairs_capture.v1", "kn.hunt_clr_dispatch.v1")
         for obj in [*(dict(schema=k) for k in schemas), *({field: 1} for field in fields)]:
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
                 for sample in (json.dumps([dict(detail=obj)]), "log " + json.dumps(obj)[:-1]):

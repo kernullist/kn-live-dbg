@@ -2670,6 +2670,45 @@ cmake --build .build/offline-model --target KnOfflineModelProbe
 python -I -B tools/test-offline-inference.py --exe x64/Release/KnLiveDbg.exe --worker .build/offline-model/KnOfflineModel.exe --worker-sha256 $workerSha256 --model $modelPath --probe .build/offline-model/KnOfflineModelProbe.exe
 ```
 
+## Overlapping CLR waits on 2026-12-21
+
+We used the [dispatch timing option](BENCHMARK_CORPUS.md#inspect-overlapping-clr-waits)
+on the [four registered pairs](#paired-clr-requests-on-2026-12-21).
+All 384 middle requests are included, even when the corresponding
+pair could not supply a cost comparison. One of four pairs still
+qualified.
+
+| Missed cutoff | Before JIT start | Between declarations | After method load | Outside a request |
+| --- | ---: | ---: | ---: | ---: |
+| Waiting to start the scheduled request | 0 | 0 | 15 | 7 |
+| Waiting for the current reply | 2 | 0 | 10 | 0 |
+
+For the 15 late starts that overlapped an earlier request at the
+cutoff, the earlier method load had already been recorded. In the
+observed run of pair 1, request 18 was still open at the scheduled
+starts of requests 19 through 22. By the cutoff for request 22,
+request 19 was open. The remaining seven late starts had no open
+request at their cutoff. A phase describes event order only.
+These observations do not isolate worker execution, pipe transport,
+thread scheduling or reader overhead.
+
+Across the eight runs, the sum of individual dispatch waits was
+11.5310276 s. Merging overlapping waits within each run reduced this
+to 8.0244194 s. Of that time, 3.4791522 s fell within earlier controller
+requests and 4.5452672 s fell outside them. The longest continuous
+wait lasted 1.181054 s in the third baseline, covering serials 16 to
+20. At most four scheduled requests were waiting simultaneously.
+
+We decoded all 24 private ETLs across five studies separately with
+Windows `tracerpt` and checked 448 scheduled requests against the
+raw response and declaration clocks. An independent calculation
+partitioned the clock at every request and schedule boundary. It
+reproduced the waits, peaks and cutoff positions. Both replays of
+each study agreed byte for byte. Each default replay matched its
+earlier report. The 600 ms delay control had one late dispatch with
+no earlier request active at its cutoff. The three shorter studies
+had no missed cutoffs.
+
 ## Paired CLR requests on 2026-12-21
 
 On current main, we registered [four CLR comparisons](BENCHMARK_CORPUS.md#compare-clr-requests-with-and-without-the-reader)

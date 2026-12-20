@@ -122,8 +122,9 @@ def exercise(exe, root):
         assert ("clr_reader" in row) == (role == "observe")
         rows.append(row)
 
-    def replay(directory, digest, rc=0, why=None):
-        return run([*CLI, "replay-pairs", "--exe", exe, "--directory", directory, "--sha256", digest], rc, why)
+    def replay(directory, digest, rc=0, why=None, *, dispatch=False):
+        mode = ["--dispatch-timing"] if dispatch else []
+        return run([*CLI, "replay-pairs", "--exe", exe, "--directory", directory, "--sha256", digest, *mode], rc, why)
 
     # Preserve the per-run diagnosis when live timing misses a slot.
     first_replay = subprocess.run([*CLI, "replay-pairs", "--directory", original, "--exe", exe, "--sha256", good],
@@ -157,7 +158,19 @@ def exercise(exe, root):
 
     shutil.copytree(original, copy)
     assert replay(copy, good) == report
+    expanded = replay(copy, good, dispatch=True)
+    assert expanded["schema"] == "kn.hunt_clr_dispatch.v1"
+    expanded["schema"] = pairs.REPORT
+    for arm in expanded["arms"]:
+        summary = arm.pop("clr_dispatch_timing")
+        assert summary["qpc_frequency"] == str(hz) and not summary["missed_cutoff_positions"]
+        assert summary["peak_pending_dispatches"] <= 1
+        assert summary["dispatch_wait_union_ticks"] == summary["dispatch_wait_sum_ticks"]
+        assert summary["pending_inside_request_ticks"] == 0
+        assert [row["serial"] for row in summary["clr_dispatch_waits"]] == [2, 3, 4, 5]
+    assert expanded == report
     replay(copy, "0"*64, 2, "digest")
+    replay(copy, "0"*64, 2, "digest", dispatch=True)
     first = copy / "01-baseline"
     manifest = copy / "study.json"
 
@@ -175,9 +188,20 @@ def exercise(exe, root):
     assert partial["arms"][0]["states"] == {"trace_coverage_incomplete": 6}
     moved = deepcopy(rows[0])
     moved["requests"][1]["end_qpc"] = str(int(moved["clr_epoch_qpc"]) + hz * 550 // 1000)
-    late = replay(copy, replace(moved), 1)
+    moved_pin = replace(moved)
+    late = replay(copy, moved_pin, 1)
     assert late["arms"][0]["missed_clr_slots"] == [2] and late["matched_pairs"] == 1
     assert late["arms"][0]["clr_timed_requests"][0]["clr_slot_outcome"] == "late_response"
+    tied = replay(copy, moved_pin, 1, dispatch=True)
+    first_wait = tied["arms"][0]["clr_dispatch_timing"]["clr_dispatch_waits"][0]
+    assert first_wait["missed_at_cutoff"] == dict(position="request_boundary", serials=[2], declaration_phase=None)
+    # The caller can still see a controller overlap when loss invalidates the declaration pair.
+    moved["requests"][1]["end_qpc"] = str(int(moved["requests"][1]["end_qpc"]) + 30)
+    moved["stop_loss"][0] = 1
+    lost = replay(copy, replace(moved), 1, dispatch=True)
+    first_wait = lost["arms"][0]["clr_dispatch_timing"]["clr_dispatch_waits"][0]
+    assert first_wait["missed_at_cutoff"] == dict(position="within_request", serials=[2], declaration_phase="unconfirmed")
+    assert not lost["complete"] and lost["pairs"][0]["clr_request_deltas"] is None
     replay(copy, replace(dict(rows[0], arm="observe")), 2, "pair order")
     replay(copy, replace(dict(rows[0], clr_reader=None)), 2, "fields")
     replay(copy, replace(dict(rows[0], clr_epoch_qpc="1")), 2, "controls contradict")

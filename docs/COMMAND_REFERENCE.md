@@ -11231,6 +11231,9 @@ Use `tools/measure-hunt-clr-workload.py capture-pairs` and `replay-pairs`
 to [compare CLR request timing with the reader on and off](BENCHMARK_CORPUS.md#compare-clr-requests-with-and-without-the-reader).
 Both runs keep CLR events enabled. Supply the paired study digest to
 `replay-pairs`. The `--clr` batch option accepts individual studies only.
+Add `--dispatch-timing` to `replay-pairs` to [locate wait intervals
+and missed cutoffs](BENCHMARK_CORPUS.md#inspect-overlapping-clr-waits)
+in each run. The option also covers runs excluded from paired deltas.
 
 The Windows game benchmark measures this image-path reader during a fixed
 Freedoom timedemo. It reports paired game costs, the reader's own process

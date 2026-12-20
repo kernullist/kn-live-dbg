@@ -99,6 +99,9 @@ the study incomplete even if the reader counters are available.
 [Paired CLR requests](VALIDATION.md#paired-clr-requests-on-2026-12-21)
 compare controller and declaration intervals with the same CLR provider
 and alternate the order of runs with and without a reader.
+[Dispatch timing](VALIDATION.md#overlapping-clr-waits-on-2026-12-21)
+distinguishes time spent waiting on earlier requests from gaps between
+them. The current evidence does not separate worker and transport time.
 Independent investigation labels, other host environments and display
 latency measurements remain open for Gate 4.
 

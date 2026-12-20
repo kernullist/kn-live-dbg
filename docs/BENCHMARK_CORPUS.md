@@ -6943,6 +6943,52 @@ before subtraction. `clr_pair_metrics` reports nearest-rank P50 and P95
 and the maximum for each side and for the signed differences.
 [Recorded limits](VALIDATION.md#paired-clr-requests-on-2026-12-21)
 
+### Inspect overlapping CLR waits
+
+Use the same `$exe`, `$dir` and `$pin` as in the paired replay above.
+The option only replays existing measurements. It preserves all pair
+decisions and the exit status, including incomplete comparisons.
+
+```powershell
+$details = python -I -B tools/measure-hunt-clr-workload.py replay-pairs --dispatch-timing --directory $dir --exe $exe --sha256 $pin | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0, 1 -or $details.schema -ne 'kn.hunt_clr_dispatch.v1') { throw 'CLR timing replay failed' }
+$details.arms | ForEach-Object {
+    $d = $_.clr_dispatch_timing
+    [pscustomobject]@{
+        Pair = $_.pair
+        Arm = $_.arm
+        Missed = $_.missed_clr_slots.Count
+        PeakPending = $d.peak_pending_dispatches
+        PendingSeconds = $d.dispatch_wait_union_ticks / [double]$d.qpc_frequency
+    }
+}
+```
+
+Each row in `clr_dispatch_waits` measures the interval from the
+scheduled midpoint to the controller's request start. Divide ticks
+by the arm's QPC frequency to obtain seconds. The two controls are
+excluded. In a wait that starts before the preceding reply, the
+`earlier_roundtrips` list identifies every overlapping request and its
+duration inside the wait. The remaining ticks before that reply appear
+in `prior_response_gap_ticks`. The rest of the wait appears in
+`after_prior_response_ticks`. The first scheduled request has no
+predecessor in this analysis.
+
+Check `prior_at_target` for earlier activity at the scheduled start.
+`missed_at_cutoff` is null for an on-time reply. For a miss it locates
+the cutoff in a controller request, at a boundary or outside all
+requests. `declaration_phase` is available inside a request. A recorded
+load can precede a cutoff without establishing when the worker finished
+the calculation or when the caller read the result.
+
+`dispatch_wait_sum_ticks` counts each waiting request separately.
+`dispatch_wait_union_ticks` counts elapsed time once while at least one
+request awaits dispatch. `pending_inside_request_ticks` and
+`pending_outside_request_ticks` partition that elapsed time. The
+longest continuous wait lists its first and last serials. The peak
+counts simultaneous scheduled requests still awaiting dispatch.
+[Replayed comparisons](VALIDATION.md#overlapping-clr-waits-on-2026-12-21)
+
 ## Measure image-path hunt cost during a Freedoom timedemo
 
 The Windows x64 benchmark plays the built-in two-player DEMO2 from

@@ -2,6 +2,7 @@
 from collections import Counter
 import re
 
+import hunt_clr_dispatch as dispatch_clock
 from hunt_clr_workload import STUDY, adjudicate, settings, verified_calls, verify_trace
 from hunt_workload_process import BURDEN
 from owned_module_benchmark import check, decimal, fields, uint
@@ -90,7 +91,7 @@ def slot_outcome(lo, hi, deadline):
     return "late_response" if hi >= deadline else "completed"
 
 
-def evaluate_arm(cfg, registration, profile, xml, source=None, receipt=None):
+def evaluate_arm(cfg, registration, profile, xml, source=None, receipt=None, *, dispatch=False):
     observed = registration["arm"] == "observe"
     check(observed == (source is not None) == (receipt is not None), "unexpected CLR reader inputs")
     if observed:
@@ -133,6 +134,8 @@ def evaluate_arm(cfg, registration, profile, xml, source=None, receipt=None):
         result.update(clr_reader_cost=report["clr_reader_cost"], image_rounds=report["image_rounds"],
                       image_path_investigations=report["image_path_investigations"],
                       observed_process_100ns=report["observed_process_100ns"], clr_observation_complete=report["complete"])
+    if dispatch:
+        result["clr_dispatch_timing"] = dispatch_clock.dispatch_timing(calls, rows, slots, epoch, hz)
     return boot, result
 
 
@@ -141,7 +144,8 @@ def percentile(values, p):
     return sorted(values)[(len(values) * p + 99) // 100 - 1]
 
 
-def summarize(plan, arms, study_pin, plan_pin):
+def summarize(plan, arms, study_pin, plan_pin, *, dispatch=False):
+    check(all(("clr_dispatch_timing" in a) == dispatch for a in arms), "mixed CLR timing reports")
     equal([[a["pair"], a["arm"]] for a in arms], [list(x) for x in order(plan["pairs"])], "CLR report order")
     pairs = []
     count = (plan["rounds"] - 1) * plan["per_gap"]
@@ -162,6 +166,7 @@ def summarize(plan, arms, study_pin, plan_pin):
                   for name, samples in (("baseline", left), ("observe", right), ("delta", deltas))}
             for key in METRICS}
     matched = sum(p["clr_pair_metrics"] is not None for p in pairs)
-    return dict(schema=REPORT, study_sha256=study_pin, plan_sha256=plan_pin, complete=matched == plan["pairs"],
+    schema = dispatch_clock.SCHEMA if dispatch else REPORT
+    return dict(schema=schema, study_sha256=study_pin, plan_sha256=plan_pin, complete=matched == plan["pairs"],
                 registered_pairs=plan["pairs"], matched_pairs=matched, registered_clr_comparisons=count * len(pairs),
                 matched_clr_comparisons=count * matched, arms=arms, pairs=pairs)

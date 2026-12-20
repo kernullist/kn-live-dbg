@@ -289,7 +289,8 @@ def replay_pairs(args, directory, exe, files, stack):
                         continue
                     raise ValueError("reader artifact in CLR baseline")
             with trace_inputs(args, files, held, path, cfg) as (profile, xml):
-                this_boot, result = pairs.evaluate_arm(cfg, row, profile, xml, source, receipt)
+                this_boot, result = pairs.evaluate_arm(cfg, row, profile, xml, source, receipt,
+                                                        dispatch=args.dispatch_timing)
             if role == "observe":
                 distinct(tuple(cfg["clr_reader"]["launch"]))
             calls = cfg["requests"]
@@ -297,7 +298,7 @@ def replay_pairs(args, directory, exe, files, stack):
                   prior_awake < decimal(calls[0]["begin_100ns"]), "inconsistent CLR boot or execution order")
             boot, prior, prior_awake = this_boot, decimal(calls[-1]["end_qpc"]), decimal(calls[-1]["end_100ns"])
             arms.append(result)
-    report = pairs.summarize(plan, arms, args.sha256, pin)
+    report = pairs.summarize(plan, arms, args.sha256, pin, dispatch=args.dispatch_timing)
     return report, int(not report["complete"])
 
 
@@ -321,6 +322,9 @@ def main():
                 p.add_argument("--no-clr-events", action="store_true", help="negative control with the CLR provider left disabled")
         else:
             p.add_argument("--sha256", required=True, help="separately retained study digest")
+            if name == "replay-pairs":
+                p.add_argument("--dispatch-timing", action="store_true",
+                               help="include overlapping request waits and activity at missed cutoffs")
     args = parser.parse_args()
     try:
         check(os.name == "nt", "Windows is required to read this private ETL")

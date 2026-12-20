@@ -7073,6 +7073,22 @@ scan brackets. Missing or late evidence leaves the entire pair unmatched.
 The report keeps the original request count, control outcomes, per-arm
 measurements and paired differences for the qualified runs.
 
+The [dispatch timing replay](BENCHMARK_CORPUS.md#inspect-overlapping-clr-waits)
+uses the verified QPC values before converting any duration to
+nanoseconds. Each arm has its own timeline. For each scheduled start,
+the controller can still be waiting on a request several serials
+earlier. The report intersects the wait with all earlier round trips.
+Time after the last preceding response remains separate. The elapsed
+total merges touching and overlapping half-open waits. A dispatch at
+the next target ends its own wait before the next one starts.
+
+A cutoff strictly inside a request can be compared with a verified
+JIT-start and method-load pair. A difference of one tick or less from
+either event leaves the phase uncertain. Without a verified pair the
+phase is unconfirmed. Equality with a controller start or response
+retains all tied serials and leaves the phase empty. These checks do
+not change which runs qualify for latency comparisons.
+
 Each accepted native publication supplies its scan start and the
 timestamp before the closing process check. Subtracting the end
 of one scan from the next start measures the time between two
