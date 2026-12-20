@@ -88,6 +88,12 @@ Gate 3 adds P11/P12 only where actual execution evidence is needed. Gate 4
 combines P09/P15/P16 with operational transport, retention and measured workloads.
 Every meaningful step is reviewed, corrected, validated and committed separately.
 
+On current main, P09 and P16 can [replay retained game, CLR and Defender studies](BENCHMARK_CORPUS.md#recheck-game-clr-and-defender-studies).
+The [December 21 check](VALIDATION.md#workload-coverage-on-2026-12-21)
+reopened seven of eleven studies. Five met all registered conditions.
+Independent investigation labels, other host environments and display
+latency measurements remain open for Gate 4.
+
 For Gate 4, P16 can replay a registered Windows event corpus and check every
 allocated event in its EVTX files for overlap between development and heldout
 partitions. The report retains missing selections, conflicting group assignments

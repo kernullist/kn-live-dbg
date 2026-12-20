@@ -6732,6 +6732,54 @@ The package holds up to eight attempts, with up to 8 MiB of original
 report bytes per attempt. A truncated report withholds its finding times.
 [Windows timing and timeout verification](VALIDATION.md#first-hunt-finding-and-capture-latency)
 
+## Recheck game, CLR and Defender studies
+
+On Windows, use the Python environment from the
+[Defender procedure](#measure-image-path-hunt-cost-during-a-defender-custom-scan)
+as `$python`. Set the three directory variables below to private, final
+studies. For each pin use the lowercase SHA-256 of `study.json` saved at
+capture. Set `$clrExe` to the trusted original KnLiveDbg executable for
+the CLR trace. The command runs the offline readers. It starts no game,
+managed workload or scan.
+
+```powershell
+$studies = @(
+    '--game', $gameDir, $gamePin
+    '--clr', $clrDir, $clrPin, $clrExe
+    '--defender', $defenderDir, $defenderPin
+)
+$coverage = & $python -I -B tools/replay-hunt-workloads.py @studies | ConvertFrom-Json
+$code = $LASTEXITCODE
+if ($code -notin 0, 1 -or $null -eq $coverage) { throw 'Workload replay failed' }
+$coverage.workload_counts
+```
+
+Repeat options in the intended order, up to 32 studies. Use
+`--rotation DIR SHA256` for a software map rotation without graphics.
+For a paced demo or a rotation with graphics, use
+`--frames DIR SHA256 SOURCE_READER PRESENTMON` or
+`--rotation-frames DIR SHA256 SOURCE_READER PRESENTMON`. Supply the trusted
+original frame reader and PresentMon executables. Use the individual
+[rotation command](#compare-an-image-path-hunt-across-successive-freedoom-maps)
+for checkpoints.
+
+Use `--missing KIND SHA256` to retain an absent slot. The kinds are
+`game`, `rotation`, `frames`, `clr` and `defender`. Both rotation options
+use the same kind. A missing original file yields `unavailable`. Other
+reader failures, including a mismatched pin, yield `rejected`. These
+rows carry no measurements. Use the individual replay command to diagnose
+the failure. A valid but `incomplete` study retains its measurements.
+
+Exit 0 requires at least one game study, one CLR study and one Defender
+study, with all requested studies complete. Exit 1 returns the report
+with gaps. Exit 2 indicates an invalid invocation, repeated study digest,
+reuse of a run, plan, native hunt or CLR trace across accepted records,
+or a command failure. Discard any output on exit 2. Use a separate
+destination for stdout and stderr outside the study folders. Keep the
+entire `kn.hunt_workload_coverage.v1` report private. Compare its
+`workload_roster_sha256` with the intended list before using
+[per-study measurements](ARCHITECTURE.md#coverage-of-retained-hunt-workloads).
+
 ## Compare a private CLR workload with image-path hunt rounds
 
 On x64 Windows with the .NET Framework compiler installed, the workload

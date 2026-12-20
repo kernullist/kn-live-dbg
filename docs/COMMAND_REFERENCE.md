@@ -11213,6 +11213,11 @@ available findings and time. For repeated checks of the built-in image-path
 rules, run `KnLiveDbg.exe --hunt-process-burden`.
 [Arguments, exit codes and replay](BENCHMARK_CORPUS.md#measure-hunt-investigations-per-observed-process-hour)
 
+Use `tools/replay-hunt-workloads.py` to replay a list of final game,
+CLR and Defender studies. It retains incomplete and missing studies in
+the requested order and reports eligible time separately for each target.
+[Arguments, study pins and exit codes](BENCHMARK_CORPUS.md#recheck-game-clr-and-defender-studies)
+
 The Windows game benchmark measures this image-path reader during a fixed
 Freedoom timedemo. It reports paired game costs, the reader's own process
 counters and the time for which it observed the game generation.

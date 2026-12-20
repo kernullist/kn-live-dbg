@@ -1620,6 +1620,23 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-evidence-bundle",
                               {f["rule"] for f in AUDIT.inspect("renamed.json", data.encode(encoding))})
 
+    def test_private_workload_coverage(self):
+        fields = (
+            "workload_roster_sha256", "workload_counts", "workload_studies", "workload_kind", "workload_status",
+            "workload_plan_sha256", "workload_reader_sha256", "workload_settings", "workload_replay_sha256",
+            "workload_metrics", "clr_observation", "paired_positions", "controls_bracket_hunt",
+            "eligible_observation", "published_observation", "investigations_per_eligible_hour",
+            "unmatched_pair_numbers", "paired_cost_changes", "rotation_observations", "mapped_intervals",
+            "intervals_with_scan", "no_scan_ordinals", "compared_submission", "compared_display_sync",
+        )
+        schema = "kn.hunt_workload_coverage.v1"
+        for obj in [dict(schema=schema), *({field: 1} for field in fields)]:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                for sample in (json.dumps([dict(detail=obj)]), "log " + json.dumps(obj)[:-1]):
+                    flags = AUDIT.inspect("renamed.txt", sample.encode(encoding))
+                    self.assertIn("private-evidence-bundle", {f["rule"] for f in flags}, obj)
+        self.assertFalse(AUDIT.inspect("help.md", ("Keep " + schema + " private.").encode()))
+
     def test_registered_poll_schema_in_log(self):
         for schema in ("kn.page_queue_evidence.v1",
                        "kn.balanced_ceiling_plan.v1", "kn.balanced_ceiling_evaluation.v1",

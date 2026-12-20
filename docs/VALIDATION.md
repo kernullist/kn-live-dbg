@@ -2670,6 +2670,62 @@ cmake --build .build/offline-model --target KnOfflineModelProbe
 python -I -B tools/test-offline-inference.py --exe x64/Release/KnLiveDbg.exe --worker .build/offline-model/KnOfflineModel.exe --worker-sha256 $workerSha256 --model $modelPath --probe .build/offline-model/KnOfflineModelProbe.exe
 ```
 
+## Workload coverage on 2026-12-21
+
+On current main we [replayed an ordered list](BENCHMARK_CORPUS.md#recheck-game-clr-and-defender-studies)
+of eleven saved study identities from the timedemo, CLR, custom scan
+and two one-hour rotation archives. We used the study digests from
+retained reports to locate the originals. These were retrospective
+checks of local records. They give no independent proof of capture
+provenance or sample representativeness.
+
+| Workload | Listed | Replayed | Complete | Incomplete | No measurements |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Game | 4 | 3 | 2 | 1 | 1 |
+| CLR | 3 | 1 | 1 | 0 | 2 |
+| Defender | 4 | 3 | 2 | 1 | 1 |
+| Total | 11 | 7 | 5 | 2 | 4 |
+
+The current timedemo reader rejected one earlier log naming scheme.
+We located the registered reader for two older CLR studies, but both
+directories lacked the registered C# source. We could not locate one
+Defender registration. No previous measurements filled those four rows.
+
+The seven replay digests matched the individual commands byte for byte.
+In the table, time is the verified minimum for each observed game
+process or scan **client**. Eligibility applies to the observed arm.
+The pair count also requires a comparable baseline.
+
+| Study | Comparable pairs | Published time (s) | Eligible time (s) | Eligible rounds |
+| --- | ---: | ---: | ---: | ---: |
+| Timedemo | 8/8 | 6.6923015 | 6.6923015 | 48 |
+| Rotation, 57 s pause | 0/1 | 3,594.7669934 | — | — |
+| Rotation, 59 s pause | 1/1 | 3,721.1180117 | 3,721.1180117 | 64 |
+| Defender, 32 archives | 2/2 | 0.2927124 | 0.2927124 | 6 |
+| Defender, service read trigger | 2/4 | 1.0091192 | 0.3189190 | 6 |
+| Defender, 48 archives | 6/6 | 5.3958339 | 5.3958339 | 30 |
+
+The [first long rotation](#one-hour-software-rendered-rotation-on-windows-11)
+had 64 published rounds but no scan inside interval 30. The
+[confirmation](#one-hour-confirmation-with-59-second-sampling)
+covered all 30 intervals. On the service read trial the observations
+in pairs 2 and 4 failed the provider-window check. All eight scans
+completed. Client time excludes the Defender engine.
+
+The CLR reader matched all 194 arithmetic requests. It placed 192
+declarations inside the observation and one on each side. Four image
+rounds covered 90.0343009 process seconds. Each replayed study recorded
+zero linked investigations in its published evidence. These observations
+do not establish a false positive rate or detection quality.
+
+Two full replays yielded identical bytes and exit 1. Selecting only
+the five complete studies yielded exit 0 with a different roster digest.
+A separate graphics control retained one comparable game pair but
+zero of two submission windows and zero of two display windows. We also
+checked a refused frame session, mismatched decoders, changed inputs,
+copied plans, reused native publications and output aliases. No new
+workloads ran. Gate 4 remains open.
+
 ## Paired Microsoft Defender custom scans
 
 On 2026-12-07 KST, Microsoft Defender Antivirus on Windows 11 build

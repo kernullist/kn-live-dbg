@@ -1498,7 +1498,7 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.image_approval_policy.v2", "kn.image_approval_provision.v2", "kn.image_approval_archive_result.v1",
                     "kn.kmon_process_image_context.v1", "kn.kmon_query_input_reads.v1", "kn.timeline_publisher_assessment.v1",
                     "kn.timeline_deployment_assessment.v1", "kn.image_deployment_rule.v1", "kn.timeline_windows_signature.v1")
-RETAINED_SCHEMAS += ("kn.page_queue_evidence.v1",
+RETAINED_SCHEMAS += ("kn.hunt_workload_coverage.v1", "kn.page_queue_evidence.v1",
                      "kn.balanced_ceiling_plan.v1", "kn.balanced_ceiling_evaluation.v1",
                      "kn.registered_poll_intervals.v1", "kn.page_ceiling_exclusions.v1", "kn.page_ceiling_guard.v1",
                      "kn.page_ceiling_plan.v1", "kn.page_ceiling_snapshot.v1", "kn.page_ceiling_evaluation.v1")
@@ -2112,9 +2112,19 @@ WRITER_QUEUE_FIELDS = (
     "sample_from_wait_us", "start_from_wait_us", "raised_from_wait_us", "checked_from_wait_us",
 )
 RETAINED_MARKERS += tuple(f'"{field}"' for field in WRITER_QUEUE_FIELDS)
+WORKLOAD_COVERAGE_FIELDS = (
+    "workload_roster_sha256", "workload_counts", "workload_studies", "workload_kind", "workload_status",
+    "workload_plan_sha256", "workload_reader_sha256", "workload_settings", "workload_replay_sha256",
+    "workload_metrics", "clr_observation", "paired_positions", "controls_bracket_hunt",
+    "eligible_observation", "published_observation", "investigations_per_eligible_hour",
+    "unmatched_pair_numbers", "paired_cost_changes", "rotation_observations", "mapped_intervals",
+    "intervals_with_scan", "no_scan_ordinals", "compared_submission", "compared_display_sync",
+)
+RETAINED_MARKERS += tuple(f'"{field}"' for field in WORKLOAD_COVERAGE_FIELDS)
 RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     *((name,) for name in EVENT_PARTITION_FIELDS),
     *((name,) for name in IMAGE_STREAM_FIELDS),
+    *((name,) for name in WORKLOAD_COVERAGE_FIELDS),
     ("reference_sha256", "read_begin_utc", "read_end_utc"), ("supplied_sha256", "supplied_bytes"), ("policy_sha256", "verified_utc"),
     ("image_file_query",), ("image_file_id_128",), ("image_file_volume_serial",), ("file_id_query",),
     ("image_file_begin_utc",), ("image_file_end_utc",), ("image_file_ntstatus",), ("image_file_returned_bytes",),

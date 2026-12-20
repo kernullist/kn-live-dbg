@@ -7027,6 +7027,32 @@ adapters, per-CPU loss watermarks, source restart correspondence and complete
 temporal coverage remain separate requirements. No receipt or bundle format,
 driver ABI, execution claim or cross-collector join authority changes here.
 
+### Coverage of retained hunt workloads
+
+P09 and P16 use the [workload replay command](BENCHMARK_CORPUS.md#recheck-game-clr-and-defender-studies)
+to check an ordered list of final study digests. Each workload reader
+reopens the matching registration and its original inputs. The combined
+report binds each accepted row to the plan, registered reader image,
+settings and digest of the freshly encoded replay. For CLR the study
+itself carries the plan. For paired studies the original plan identifies
+the reader that observed the target. Only CLR and graphics replay require
+the operator to supply executable readers again.
+
+A study can retain a native publication even when its observation falls
+outside the registered window. An eligible observation can also have an
+unusable baseline. The report therefore counts published and eligible
+observations separately from matched cost pairs. A zero-length or absent
+denominator yields no rate. A rotation without a qualifying scan in every
+map interval can retain a publication and still have no eligible time.
+Submission and display counts use the number of registered pairs or map
+windows. CLR requests have their own clock controls and share one process
+observation.
+
+The ordered digest covers workload kinds and study hashes. A missing
+slot can be restored with the same identity. Rerunning with fewer slots
+changes that digest. Anyone comparing two reports must check this identity
+against the intended list. [Workload replay checks](VALIDATION.md#workload-coverage-on-2026-12-21)
+
 ### Durable hunt evidence
 
 `EvidenceBundle` provides the durable boundary:
