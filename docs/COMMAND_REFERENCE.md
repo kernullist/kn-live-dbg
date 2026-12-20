@@ -2555,6 +2555,15 @@ To count time behind earlier work once across overlapping overdue
 pages, use [`late_queue`](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages).
 The original `page_cost` breakdown counts that time per affected page.
 
+On current main, `--self-test idle-load pressure-short-writing-unpaced`
+and `--self-test idle-load pressure-short-writing-paced` compare
+two 192-page queues on an owned fixture without a driver. The
+second mode limits new reads using completed diagnostic drains.
+Both write private `kn.page_pacing_test.v1` recordings to stdout.
+[Replay one recording or compare blocks of four](BENCHMARK_CORPUS.md#compare-page-pacing)
+with `tools/analyze-page-pacing.py`. The report uses `kn.page_pacing.v1`.
+The production collector keeps its current queue and wait policy.
+
 On current main, `--self-test idle-load pressure-short-writing-normal`
 and `--self-test idle-load pressure-short-writing-above` vary the
 priority of the owned consumer during the mixed rotation. Each writes

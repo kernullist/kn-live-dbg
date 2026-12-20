@@ -1,6 +1,7 @@
 #include "KernelMonitor.h"
 #include "KmonImageTestSupport.h"
 #include "KmonWriterRuntime.h"
+#include "KmonOwnedPagePacing.h"
 #include "ImageSliceRecipe.h"
 #include "ContentHash.h"
 #include "McpJson.h"
@@ -599,7 +600,7 @@ void KernelMonitor::CaptureLoop()
     CaptureLoopWithThrottle(CaptureThrottle::Normal);
 }
 
-void KernelMonitor::CaptureLoopWithThrottle(CaptureThrottle throttle)
+void KernelMonitor::CaptureLoopWithThrottle(CaptureThrottle throttle, KmonOwnedPagePacing* pacing)
 {
     const size_t pageLimit = static_cast<size_t>(throttle);
     CaptureWorkerDone.store(false);
@@ -739,6 +740,13 @@ void KernelMonitor::CaptureLoopWithThrottle(CaptureThrottle throttle)
             if (!byteBudget || shutdownExpired)
             {
                 finished(work, byteBudget ? L"shutdown_capture_budget" : L"session_capture_byte_budget");
+                continue;
+            }
+            // Only the owned comparison supplies this gate. No capture,
+            // queue or state lock may be held while waiting for the consumer.
+            if (pacing && !pacing->Admit(CaptureReadBytes.load() / 4096))
+            {
+                finished(work, L"owned_pacing_cancelled");
                 continue;
             }
             CapturedPage page;

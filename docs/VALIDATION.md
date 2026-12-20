@@ -14653,6 +14653,103 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Page pacing on 2026-12-20
+
+**Pacing reduced the number of runs over a limit from six of 16
+to two of 16 in this comparison.** The short request finished
+sooner after admission in 15 pairs. Combined producer waits rose
+in nine. Both remaining overruns involved the time from a page
+read to its file close. Keep the production settings unchanged.
+
+One Windows host ran [eight fixed blocks](BENCHMARK_CORPUS.md#compare-page-pacing)
+of four owned, driver-free trials with a single x64 Release build.
+Each block ran unpaced, paced, paced, unpaced. All 32 attempts
+passed the fixture checks and were retained. Both mixed workloads
+used the 192-page queue, normal priority, a 200 ms idle window and
+one possible extra turn. Both recorded the same permit fields.
+
+| Metric | Limit | Unpaced maximum | Runs over | Paced maximum | Runs over |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Poll gap (µs) | 1,000,000 | 972,523 | 0 | 634,447 | 0 |
+| Page to image read (µs) | 2,000,000 | 1,928,529 | 0 | 1,516,516 | 0 |
+| Single writer wait (µs) | 250,000 | 600,492 | 1 | 33,589 | 0 |
+| Shutdown pops | 256 | 164 | 0 | 183 | 0 |
+| Total writer wait (µs) | 250,000 | 894,116 | 4 | 33,589 | 0 |
+| Page read to close (µs) | 2,000,000 | 3,996,531 | 2 | 2,885,694 | 2 |
+
+The last column in each arm counts runs, so a single run can
+contribute to several rows. The single-wait maxima cover 13
+unpaced runs and two paced runs that had a writer wait. For
+total wait, runs without waits count as zero.
+
+### Cost of limiting reads
+
+Each change below is the median of 16 paired differences, paced
+minus unpaced. The two arm medians use separate orderings.
+For instance, the median change in shutdown pops was −4 even
+though the median of the paced runs was higher.
+
+| Metric | Unpaced median | Paced median | Median change | Lower | Tied | Higher |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Page read to close P99 (µs) | 931,528.5 | 620,020.5 | −172,928.5 | 11 | 0 | 5 |
+| First read to last close (µs) | 2,743,010 | 2,627,706.5 | −139,970.5 | 9 | 0 | 7 |
+| Page queue waits (µs) | 2,300,741.5 | 441,847.5 | −1,931,939.5 | 16 | 0 | 0 |
+| Pacing waits (µs) | 0 | 2,105,138 | 2,105,138 | 0 | 0 | 16 |
+| Combined producer waits (µs) | 2,300,741.5 | 2,565,974 | 305,641.5 | 7 | 0 | 9 |
+| Total writer wait (µs) | 104,994 | 0 | −91,966 | 13 | 2 | 1 |
+| Shutdown pops | 8 | 55.5 | −4 | 9 | 0 | 7 |
+
+All 16 paced runs waited for permission at least once, for 244
+waits in total. The combined producer measure adds those intervals
+to physical page queue waits. Pacing moved time out of the page
+queue. The longest first-read-to-last-close interval reached
+14,150,708 µs with pacing and 8,410,257 µs without it.
+
+The next table uses the last close within each request. For each
+pair, subtract the opposite bounds of the estimated elapsed times
+since admission. A difference spanning zero leaves the order open.
+
+| Request | Median lower bound (µs) | Median upper bound (µs) | Shorter | Unresolved | Longer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 960 pages | −126,212 | −126,149.5 | 9 | 0 | 7 |
+| 64 pages | −413,430.5 | −413,110 | 15 | 0 | 1 |
+
+### Pages over the close limit
+
+No page in the initial fill exceeded two seconds. After that
+fill, 351 unpaced and 149 paced pages exceeded the limit.
+The paced cases all belonged to the 960-page request. In each
+affected run the table identifies the slowest page by its
+one-based position in the writer's page sequence.
+
+| Run | Mode | Pages over | Slowest page | Read to close (µs) | Enqueue to dispatch (µs) |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 2 | Paced | 117 | 668 | 2,885,694 | 2,884,485 |
+| 4 | Unpaced | 244 | 422 | 3,996,531 | 3,995,533 |
+| 5 | Unpaced | 107 | 477 | 2,473,371 | 2,472,287 |
+| 10 | Paced | 32 | 998 | 2,365,980 | 2,364,944 |
+
+For each of the two paced maxima, 105 earlier page calls overlapped
+the enqueue-to-dispatch interval. Intersecting their flush start
+and end times with that interval gives 2,727,610 µs in run 2 and
+2,255,561 µs in run 10. The longest individual overlaps lasted
+143,284 µs and 208,274 µs respectively. These elapsed times can
+include descheduling. They do not establish device service time.
+
+An independent calculation checked 32,768 pages, 64 requests,
+444 idle windows, 43 writer waits, 556 release points and 26,624
+permits against the raw records. It reconciled all 1,715 entries
+left for shutdown. The lowest removal count at the last permit
+in a paced run was 1,863, above the required 1,856. Neither arm
+exceeded the shutdown limit in this sample. Only the paced arm
+has the [214-entry bound](ARCHITECTURE.md#pacing-reads-after-a-diagnostic-drain)
+for this fixed workload.
+
+The comparison covers one development host. The operating policy
+and [registered result](#registered-pressure-comparison-on-2026-12-20)
+remain unchanged, with 23 of 64 registered runs over at least one
+limit. A policy decision still requires independent evaluation.
+
 ## Consumer priority on 2026-12-20
 
 **Raising the consumer one step left four of 16 runs over at least

@@ -451,6 +451,7 @@
     <ClInclude Include="KmonOwnedThreadState.h" />
     <ClInclude Include="KmonOwnedDispatch.h" />
     <ClInclude Include="KmonOwnedPriority.h" />
+    <ClInclude Include="KmonOwnedPagePacing.h" />
     <ClInclude Include="KmonWriterRuntime.h" />
     <ClInclude Include="KmonAnalysisScheduling.h" />
     <ClInclude Include="KmonDiscoveryScheduling.h" />

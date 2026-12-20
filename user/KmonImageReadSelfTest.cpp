@@ -4,6 +4,7 @@
 #include "KmonOwnedThreadState.h"
 #include "KmonOwnedDispatch.h"
 #include "KmonOwnedPriority.h"
+#include "KmonOwnedPagePacing.h"
 #include "ObservationReadRoutingJson.h"
 #include "ContentHash.h"
 #include "ImageSliceRecipe.h"
@@ -4076,7 +4077,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!ok) { throw std::runtime_error(stage); } };
     const bool held = imageMode == L"pressure-held-state";
     const bool sampledEarly = held || imageMode == L"pressure-early-state";
-    const bool writingShallow = imageMode == L"pressure-short-writing-192";
+    const bool paced = imageMode == L"pressure-short-writing-paced";
+    const bool measurePacing = paced || imageMode == L"pressure-short-writing-unpaced";
+    const bool writingShallow = measurePacing || imageMode == L"pressure-short-writing-192";
     const bool shallow = writingShallow || imageMode == L"pressure-pages-192";
     const bool multiple = imageMode == L"pressure-requests-4";
     const bool late = imageMode == L"pressure-short-late";
@@ -4209,6 +4212,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             KmonOwnedDispatch dispatch(mixed && pressure, sampleDispatch);
             LastRecordDispatch dispatchProbe(dispatch);
             auto writerTrace = mixed && runtime ? std::make_unique<KmonWriterRuntime>() : nullptr;
+            auto pacing = mixed && measurePacing ? std::make_unique<KmonOwnedPagePacing>(paced) : nullptr;
             std::optional<KmonOwnedPriority<>> priorityLevel;
             std::optional<ConsumerCycleProbe> cycleProbe;
             if (mixed && cycles) { cycleProbe.emplace().Start(sampleDispatch ? &dispatch : nullptr, states); }
@@ -4553,6 +4557,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                                 run.DispatchAnalysisStage(stage, allowance, L"owned_rotation", &drainTrace);
                             });
                             if (idle) { lastEventReturn = snapshot(); }
+                            if (pacing) { require(pacing->Publish(lastEventReturn.Pops), "publish-page-allowance"); }
                             if (run.ContentHandoff.NoBudget != before)
                             {
                                 require(handoff && admitted && wave < images && !timings.at(wave).HandoffNoBudget &&
@@ -4642,7 +4647,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     if (unequal && !late && !writing) { submitShort(); }
                     caller.Measure(L"worker_start", [&]
                     {
-                        run.CaptureWorker = std::thread(&KernelMonitor::CaptureLoopWithThrottle, &run, throttle);
+                        run.CaptureWorker = std::thread(&KernelMonitor::CaptureLoopWithThrottle, &run, throttle, pacing.get());
                     });
                     waitFor([&] { return run.CapturedPages.Size() == pageLimit && run.CaptureBackpressureWaits.load() != 0; },
                         "observe-throttled-producer");
@@ -4723,6 +4728,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         }
                         waitFor(publicationFinished, "observed-publication-finish");
                     }
+                    if (pacing) { pacing->Close(); }
                     if (wakes && idle) { captureStopBegin = ObservationPublicationNowUs(); }
                     run.CaptureStopping.store(true);
                     if (wakes && idle) { captureStopEnd = ObservationPublicationNowUs(); }
@@ -4737,6 +4743,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             }
             catch (...)
             {
+                if (pacing) { pacing->Close(); }
                 priorityLevel.reset();
                 // Release pressure on both bounded queues even if the
                 // writer never started. Stop producers before closing it.
@@ -4807,6 +4814,24 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     }
                     if (early) { studyJson += L",\"diagnostic_fill_depth\":" + number(run.DiagnosticFillDepth); }
                     if (shallow) { studyJson += L",\"capture_queue_limit\":" + number(pageLimit); }
+                    if (pacing)
+                    {
+                        require(pacing->Admitted == count && pageLimit == pacing->Initial &&
+                            afterDrain.Pops == pacing->Events, "complete-page-pacing");
+                        std::wstring releases, admissions;
+                        for (size_t i = 0; i < pacing->ReleaseCount; ++i)
+                        {
+                            const auto& grant = pacing->Releases[i];
+                            append(releases, L"{\"pops\":" + number(grant.Pops) + L",\"at_us\":" + number(grant.At) + L"}");
+                        }
+                        for (const auto& item : pacing->Admissions)
+                        {
+                            append(admissions, L"{\"start_us\":" + number(item.Start) + L",\"pops_before\":" + number(item.Before) +
+                                L",\"finish_us\":" + number(item.Finish) + L",\"pops_after\":" + number(item.After) + L"}");
+                        }
+                        studyJson += L",\"page_pacing\":{\"page_lead\":" + number(paced ? pacing->Lead : 0) +
+                            L",\"drain_releases\":[" + releases + L"],\"read_permits\":[" + admissions + L"]}";
+                    }
                     if (workers)
                     {
                         const auto metadata = run.ImageReferences->FinishWorkerActivityForTest();
@@ -5093,6 +5118,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
+        measurePacing ? L"\"schema\":\"kn.page_pacing_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         priority ? L"\"schema\":\"kn.pressure_wakes_test.v4\",\"mode\":" + mcpjson::Quote(imageMode) :
         counters ? L"\"schema\":\"kn.pressure_wakes_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :
         unlock ? L"\"schema\":\"kn.pressure_wakes_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :

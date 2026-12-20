@@ -1805,6 +1805,65 @@ and role changes with exit 1 and no report. Without `--roster-sha256`
 the reader checks the supplied inputs alone. It cannot tell if an
 entire series is absent. See [the registered comparison](VALIDATION.md#registered-pressure-comparison-on-2026-12-20).
 
+### Compare page pacing
+
+Use one current-main x64 Release build on an owned host during one
+boot. Run a fixed number of four-run blocks (one to eight) with one
+process at a time. The [pacing rule](ARCHITECTURE.md#pacing-reads-after-a-diagnostic-drain)
+changes when the capture thread may start reading the next page.
+It leaves the initial fill and short request trigger unchanged.
+
+Save stdout to a private file per run. Record each lowercase SHA-256
+separately. Retain failed attempts and stop the comparison on failure.
+
+| Order | Command | File | SHA-256 |
+| --- | --- | --- | --- |
+| 1 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-unpaced` | `$unpaced1` | `$pin1` |
+| 2 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-paced` | `$paced2` | `$pin2` |
+| 3 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-paced` | `$paced3` | `$pin3` |
+| 4 | `KnLiveDbg.exe --self-test idle-load pressure-short-writing-unpaced` | `$unpaced4` | `$pin4` |
+
+```powershell
+$raw = python -I -B tools/analyze-page-pacing.py `
+    --input $unpaced1 $pin1 --input $paced2 $pin2 --input $paced3 $pin3 --input $unpaced4 $pin4
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Pacing replay failed' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.page_pacing.v1' -or $report.pacing_pairs.Count -ne 2) {
+    throw 'Expected one four-run comparison'
+}
+foreach ($run in $report.pacing_recordings) {
+    $run | Format-List mode, exceeded, pressure_maxima
+    $run.page_pacing | Format-List paced_waits, paced_wait_us, capture_backpressure_us, page_close_p99_us
+}
+foreach ($pair in $report.pacing_pairs) {
+    $pair | Format-List unpaced_recording, paced_recording, pacing_delta
+    $pair.request_close_delta_us | Format-List long, short
+}
+```
+
+Use a single `--input` to inspect one run without pairing.
+For a comparison, repeat the four arguments in chronological order
+for every block. The reader checks digests, order, nonoverlap, page
+timestamps and both workload variants. Keep the run log to establish
+the host, build, boot and complete attempt list independently.
+
+Each pair gives one-based input positions and paced minus unpaced
+differences. A missing maximum writer wait produces a null delta.
+Total writer wait includes zero-wait runs. Request differences use
+opposite ends of the admission-to-last-close bounds. A negative upper
+bound means a shorter elapsed time with pacing. A positive lower bound
+means a longer one. An interval containing zero leaves the order open.
+
+`paced_wait_us` sums permit intervals that entered the condition
+wait, including time until the thread returned. `permit_elapsed_us`
+includes those intervals and checks without a wait. Neither includes
+the time spent acquiring the pacing mutex. Inspect the separate
+`capture_backpressure_us` for waits on the physical page queue.
+Compare these costs with the elapsed time from first read to last
+close and the per-run nearest-rank page P99. Keep the raw records
+and report private. This [development comparison](VALIDATION.md#page-pacing-on-2026-12-20)
+does not replace a registered evaluation.
+
 ### Compare consumer priority
 
 On current main, choose a fixed number of four-run blocks (one to

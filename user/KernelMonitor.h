@@ -281,6 +281,7 @@ enum class KmonModuleDiffKind
 };
 
 class KmonUserModuleDebt;
+class KmonOwnedPagePacing;
 
 class KernelMonitor
 {
@@ -496,7 +497,7 @@ private:
     bool IsCurrentReferenceWatch(HANDLE process, const ObservationIdentity& identity) const;
     enum class CaptureThrottle : size_t { Normal = 384, HalfForLoadTest = 192 };
     void CaptureLoop();
-    void CaptureLoopWithThrottle(CaptureThrottle throttle);
+    void CaptureLoopWithThrottle(CaptureThrottle throttle, KmonOwnedPagePacing* pacing = nullptr);
     void CaptureWriterLoop();
     void RunCaptureWriter(bool interleave);
     void DrainPipelineEvents(bool finalDrain = false, uint64_t budgetMs = UINT64_MAX, bool includeRegions = true,

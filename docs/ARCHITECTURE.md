@@ -8670,6 +8670,54 @@ successful readings wholly inside that same interval. Neither a
 missing pair nor an unchanged pair establishes the first dispatch
 time. A ready snapshot cannot establish continuous readiness.
 
+#### Pacing reads after a diagnostic drain
+
+The [owned comparison](BENCHMARK_CORPUS.md#compare-page-pacing)
+keeps a 192-page queue in both mixed runs. It varies whether the
+reader can start another page before the consumer has processed
+enough events. The production capture loop passes no pacing object.
+Both comparison modes keep normal thread priority, a 200 ms idle
+window, one possible extra turn, the 128-event fill trigger and
+the existing 384-event writer threshold.
+
+For the 1,024 successful page reads in this fixture, each page
+produces two diagnostic events. Two request results, four image
+jobs, four bundles and four manifests add another 22. The consumer
+publishes its cumulative removal count after each nonempty event
+stage returns, excluding the final drain. All removals count,
+including those for other jobs.
+
+| Before reading page N, numbered from one | Paced reader |
+| --- | --- |
+| 1 through 192 | Fill the queue under the usual space check |
+| 193 | Require at least 194 removals |
+| 194 through 1,024 | Require at least `2 × (N − 96)` removals |
+
+In particular the last read requires 1,856 removals. At most
+`2,070 − 1,856 = 214` events can remain for shutdown, including
+events still to arrive. This bound depends on the fixed population.
+It does not bound peak depth during initial fill, guarantee a
+deadline or apply to an arbitrary collection.
+
+Both arms record the two removal counts and clock readings around
+each permit after the initial fill. Only the paced arm waits.
+The capture thread holds no queue or capture lock during this
+check. A condition variable releases the pacing mutex during
+the wait and rechecks the required count or closure on wake.
+The fixture closes the gate before joining the worker on both
+normal and exceptional paths. Shutdown cannot grant a missing
+permit. Existing queue space checks and writer notices stay active.
+
+The [reader](../tools/analyze-page-pacing.py) verifies the private
+recording against the existing mixed 192-page workload. It
+reconstructs every release from a completed nonempty batch,
+checks the release time against its stage and containing turn,
+and bounds each permit between the previous enqueue and next read.
+Counts must correspond to published releases. Tied clock readings
+admit either order, subject to monotonic counts and the shared
+mutex. A permit that never waited must show the same count at
+both readings.
+
 #### Consumer priority during the owned rotation
 
 The private `normal` and `above` variants of the short writing
