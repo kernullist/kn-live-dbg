@@ -1944,6 +1944,9 @@ RETAINED_MARKERS += tuple(f'"{field}"' for field in EVENT_PARTITION_FIELDS) + ("
 HUNT_JOURNAL_NOTICE = re.compile(r"\b(?:hunt-journal [0-9]{1,2} (?:registered|admitted|started|completed) [0-8]|hunt-native-publication [0-9a-f]{64}) [0-9a-f]{64}\b")
 WRITER_QUEUE_FIELDS = (
     "overdue_requests", "overdue_request_totals", "overdue_flushes", "overdue_request_comparison",
+    *(f"{group}_{phase}_us" for group in ("long_only", "short_only", "both")
+      for phase in ("prepare", "write", "to_flush", "flush", "close", "report", "pressure",
+                    "image_reads", "evidence_bundle", "manifest", "before_first_dispatch", "between_jobs")),
     "overdue_request_pairs", "overdue_request_deltas", "long_late_pages", "long_waiting_pages",
     "long_page_wait_us", "short_late_pages", "short_waiting_pages", "short_page_wait_us", "long_only_us",
     "short_only_us", "both_us", "long_flush_long_only_us", "long_flush_short_only_us", "long_flush_both_us",

@@ -311,6 +311,10 @@ class FrozenInputs(unittest.TestCase):
                     self.assertEqual(row["request_fairness"]["page_order"], order)
                     if arrival:
                         limit = inputs[0][1]["idle_load_limits"]["read_to_close_us"]
+                        waits = row["overdue_request_totals"]
+                        for group in ("both", "long_only", "short_only"):
+                            self.assertEqual(waits[group + "_us"],
+                                             sum(waits[f"{group}_{key}_us"] for key in M["B"]["QUEUE"]))
                         for key, role in enumerate(("long", "short"), 1):
                             late = sum(o == key and int(p["close_end_us"]) - int(p["read_start_us"]) > limit
                                        for p, o in zip(pages, order, strict=True))

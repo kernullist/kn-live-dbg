@@ -2635,7 +2635,9 @@ For two-request plans, the backlog reader on current main reports
 [overdue queue time by request](BENCHMARK_CORPUS.md#separate-overdue-queues-by-request).
 It separates the time each request waited alone from the time
 both waited, and identifies which request owned each overlapping
-flush. The registered limits and verdict stay unchanged.
+flush. Both the backlog and repeat readers also report
+[writer phases during each wait](BENCHMARK_CORPUS.md#identify-work-during-an-overdue-wait).
+The registered limits and verdict stay unchanged.
 
 On current main, [`late_page_work`](BENCHMARK_CORPUS.md#trace-earlier-flushes)
 counts distinct late pages by phase and lists earlier flushes in

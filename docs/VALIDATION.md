@@ -14558,6 +14558,58 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Writer phases during overdue waits on 2026-12-20
+
+**Image reads and manifest work accounted for 1,667.341 ms
+of the 2,163.422 ms outside page flushes while both requests
+waited past their deadlines.** This was 77.1% of the non-flush
+time. Page flushes themselves occupied 13,546.577 ms of the
+15,709.999 ms shared wait.
+
+The [two frozen series](#overdue-queues-by-request-on-2026-12-20)
+had six runs with late pages. Only series 1 slot 11 and series 2
+slot 26 had both requests waiting past their deadlines. The first
+two time columns cover all 64 runs. The next two show the joint
+wait in each of those two runs. All times are in ms.
+
+| Writer phase | Long only | Short only | Both 1 / 11 | Both 2 / 26 | Both total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `prepare` | 280.092 | 0.000 | 145.040 | 49.272 | 194.312 |
+| `write` | 71.607 | 0.000 | 38.686 | 11.202 | 49.888 |
+| `to_flush` | 0.029 | 0.000 | 0.019 | 0.009 | 0.028 |
+| `flush` | 5,937.244 | 0.000 | 13,050.256 | 496.321 | 13,546.577 |
+| `close` | 146.760 | 0.000 | 161.779 | 8.264 | 170.043 |
+| `report` | 40.962 | 0.000 | 11.060 | 3.623 | 14.683 |
+| `pressure` | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 |
+| `image_reads` | 197.952 | 0.000 | 438.178 | 409.522 | 847.700 |
+| `evidence_bundle` | 26.579 | 0.000 | 33.387 | 10.161 | 43.548 |
+| `manifest` | 190.314 | 0.000 | 747.296 | 72.345 | 819.641 |
+| `before_first_dispatch` | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 |
+| `between_jobs` | 55.755 | 0.000 | 17.729 | 5.850 | 23.579 |
+| Total | 6,947.294 | 0.000 | 14,643.430 | 1,066.569 | 15,709.999 |
+
+The split differed between runs. In series 1 slot 11, manifest
+work overlapped 747.296 ms of the joint wait. In series 2 slot 26,
+the largest overlap outside page flushes was 409.522 ms of image
+reads. The [writer timeline](ARCHITECTURE.md#writer-phases-during-an-overdue-wait)
+records elapsed intervals. The time between jobs does not tell
+us why the next job had yet to start. These figures do not
+estimate the benefit of reordering work.
+
+We checked the [backlog and repeat readers](BENCHMARK_CORPUS.md#identify-work-during-an-overdue-wait)
+against a separate calculation from the original job and manifest
+timestamps. It formed explicit gaps between successive intervals,
+then intersected each phase with the long, short and combined
+waits. Subtracting those intersections reproduced the three
+groups in every run. The four arm totals and all 32 signed pair
+differences matched. A control moved one microsecond from
+reporting into consumer wait without changing the union. The
+reader rejected the mismatch.
+
+Both series still exceeded the registered limits. We took no
+new recordings and loaded no driver. These single-host results
+leave Gate 4 open.
+
 ## Overdue queues by request on 2026-12-20
 
 **All 100 late pages from the short request waited past their

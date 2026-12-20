@@ -8772,6 +8772,23 @@ can delay a read before that page's two-second clock starts.
 Compare both intervals before drawing a conclusion about a
 smaller queue.
 
+#### Writer phases during an overdue wait
+
+The reader builds one writer timeline for a trial and uses it
+for both page waits and [request waits](#overdue-queue-time-by-request).
+Each interval with overdue pages waiting intersects that timeline
+once. A blocked report is split at the first consumer wait and
+at resumption. Only the intervening time counts as pressure.
+A gap between jobs has no recorded work and cannot establish
+whether the thread was idle.
+
+For each group of waiting requests the phase times must add up
+to the group's elapsed time. Flush time must also equal the
+sum for the two flush owners. Across groups the time in each
+phase must match that phase in the original overdue queue union.
+This last check catches a transfer between phases even if the
+overall time stays the same.
+
 #### Overdue queue time by request
 
 The [two-request comparison](BENCHMARK_CORPUS.md#separate-overdue-queues-by-request)

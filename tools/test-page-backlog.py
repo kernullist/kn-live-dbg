@@ -139,7 +139,33 @@ class OverdueRequests(unittest.TestCase):
         requests = [dict(id="8", pages="2"), dict(id="31", pages="1")]
         for i, (page, owner) in enumerate(zip(pages, order, strict=True)):
             page["id"] = requests[owner - 1]["id"] + ":" + str(order[:i].count(owner) * 4096)
-        return pages, rows, requests, list(order), late
+        return pages, rows, requests, list(order), late, M["writer_intervals"](trial)[-1]
+
+    def test_work_in_each_overdue_interval(self):
+        totals = M["overdue_requests"](*self.inputs(5))["overdue_request_totals"]
+        # [9,10) and [16,50) have both requests waiting. Only the
+        # short request waits during the first tick of page 1's flush.
+        expected = {
+            "long_only": dict(before_first_dispatch=3, prepare=2, write=2, to_flush=1,
+                              flush=3, close=1, report=11, between_jobs=2),
+            "short_only": dict(prepare=2, write=2, to_flush=1, flush=1),
+            "both": dict(before_first_dispatch=1, flush=2, close=1, report=6, pressure=5,
+                         image_reads=3, evidence_bundle=3, manifest=6, between_jobs=8),
+        }
+        for group, parts in expected.items():
+            actual = {k: totals[f"{group}_{k}_us"] for k in M["QUEUE"]}
+            self.assertEqual(actual, dict(dict.fromkeys(M["QUEUE"], 0), **parts))
+            self.assertEqual(sum(actual.values()), totals[group + "_us"])
+
+    def test_work_must_match_original_phase_totals(self):
+        args = self.inputs(5)
+        reference = args[4]["late_queue_totals"]
+        # Preserve both the union and the flush ledger while shifting
+        # one tick from reporting into a consumer wait.
+        reference["pressure_us"] += 1
+        reference["report_us"] -= 1
+        with self.assertRaisesRegex(ValueError, "overdue work"):
+            M["overdue_requests"](*args)
 
     def test_two_waiters_one_flush_and_one_owner_change(self):
         result = M["overdue_requests"](*self.inputs(5))
@@ -174,7 +200,7 @@ class OverdueRequests(unittest.TestCase):
 
     def test_wrong_capture_offset_or_population(self):
         for change in ("owner", "offset", "count", "union_us", "flush_us", "page_wait_us"):
-            pages, rows, requests, order, late = self.inputs(5)
+            pages, rows, requests, order, late, service = self.inputs(5)
             if change == "owner":
                 order[0] = 2
             elif change == "offset":
@@ -184,7 +210,7 @@ class OverdueRequests(unittest.TestCase):
             else:
                 late["late_queue_totals"][change] += 1
             with self.subTest(change=change), self.assertRaises(ValueError):
-                M["overdue_requests"](pages, rows, requests, order, late)
+                M["overdue_requests"](pages, rows, requests, order, late, service)
 
 
 class LatePageWork(unittest.TestCase):
@@ -3994,6 +4020,14 @@ class Campaign(unittest.TestCase):
                         self.assertEqual(t["long_late_pages"] + t["short_late_pages"], s["late_pages"]["pages"])
                         self.assertEqual(t["long_only_us"] + t["short_only_us"] + t["both_us"],
                                          s["late_queue"]["late_queue_totals"]["union_us"])
+                        groups = ("long_only", "short_only", "both")
+                        for name in groups:
+                            self.assertEqual(sum(t[f"{name}_{key}_us"] for key in M["QUEUE"]), t[name + "_us"])
+                            self.assertEqual(t[f"{name}_flush_us"],
+                                             t[f"short_flush_{name}_us"] + t[f"long_flush_{name}_us"])
+                        for key in M["QUEUE"]:
+                            self.assertEqual(sum(t[f"{name}_{key}_us"] for name in groups),
+                                             s["late_queue"]["late_queue_totals"][key + "_us"])
                         for f, r in zip(actual, prior, strict=True):
                             self.assertEqual(f["writer_page"], r["writer_page"])
                             self.assertEqual(f["request"], ("long", "short")[order[f["writer_page"] - 1] - 1])

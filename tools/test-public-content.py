@@ -1599,6 +1599,18 @@ class PublicContentTests(unittest.TestCase):
     def test_writer_queue_arrival_fragments(self):
         fields = (
             "overdue_requests", "overdue_request_totals", "overdue_flushes", "overdue_request_comparison",
+            "long_only_prepare_us", "long_only_write_us", "long_only_to_flush_us",
+            "long_only_flush_us", "long_only_close_us", "long_only_report_us",
+            "long_only_pressure_us", "long_only_image_reads_us", "long_only_evidence_bundle_us",
+            "long_only_manifest_us", "long_only_before_first_dispatch_us", "long_only_between_jobs_us",
+            "short_only_prepare_us", "short_only_write_us", "short_only_to_flush_us",
+            "short_only_flush_us", "short_only_close_us", "short_only_report_us",
+            "short_only_pressure_us", "short_only_image_reads_us", "short_only_evidence_bundle_us",
+            "short_only_manifest_us", "short_only_before_first_dispatch_us", "short_only_between_jobs_us",
+            "both_prepare_us", "both_write_us", "both_to_flush_us",
+            "both_flush_us", "both_close_us", "both_report_us",
+            "both_pressure_us", "both_image_reads_us", "both_evidence_bundle_us",
+            "both_manifest_us", "both_before_first_dispatch_us", "both_between_jobs_us",
             "overdue_request_pairs", "overdue_request_deltas", "long_late_pages", "long_waiting_pages",
             "long_page_wait_us", "short_late_pages", "short_waiting_pages", "short_page_wait_us",
             "long_only_us", "short_only_us", "both_us", "long_flush_long_only_us",

@@ -2358,6 +2358,42 @@ Inspect [work during that wait](#compare-work-ahead-of-a-final-page)
 for the same pairs. The [recorded comparison](VALIDATION.md#capture-depth-during-writing-on-2026-12-20)
 keeps each arm's observed sample counts and both run orders.
 
+### Identify work during an overdue wait
+
+Use the same two-request `$backlog` as in
+[the request comparison](#separate-overdue-queues-by-request).
+This example shows the intervals when both requests had overdue
+pages in the queue. The values are in microseconds. The example
+includes observed runs with zero overlap.
+
+```powershell
+foreach ($run in $backlog.page_backlog_slots) {
+    if ($run.outcome -ne 'observed') { continue }
+    $t = $run.overdue_requests.overdue_request_totals
+    [pscustomobject]@{
+        Slot = $run.slot
+        Side = $run.side
+        BothUs = $t.both_us
+        FlushUs = $t.both_flush_us
+        OutsideFlushUs = $t.both_us - $t.both_flush_us
+        ImageUs = $t.both_image_reads_us
+        ManifestUs = $t.both_manifest_us
+        GapUs = $t.both_between_jobs_us
+    }
+}
+```
+
+The prefix `both_`, `long_only_` or `short_only_` identifies
+the waiting requests. The suffix identifies the writer phase.
+For example, `both_flush_us` equals `long_flush_both_us` plus
+`short_flush_both_us`. Adding the owner times to the phase
+time would count every flush twice.
+
+Image and manifest times are parts of OutsideFlushUs. For
+all twelve parts see [the measured breakdown](VALIDATION.md#writer-phases-during-overdue-waits-on-2026-12-20).
+The [same checks](ARCHITECTURE.md#writer-phases-during-an-overdue-wait)
+apply in both readers. Keep the detailed output private.
+
 ### Separate overdue queues by request
 
 On current main, open a [two-request comparison](#compare-final-pages-by-request)

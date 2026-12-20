@@ -153,7 +153,7 @@ def late_queue_summary(runs):
                 peak_waiting_pages=max(r["peak_waiting_pages"] for r in runs))
 
 
-def account(trial, limit):
+def writer_intervals(trial):
     pages, images, bundles = [], [], []
     service = {k: [] for k in QUEUE}
     for job in trial["jobs"]:
@@ -169,12 +169,17 @@ def account(trial, limit):
     check(pages, "missing pages")
     sweeps = trial["sweeps"]
     service["manifest"] = LOAD["intervals"](sweeps, "manifest_start_us", "manifest_end_us")
-    # Use the source reader's independent whole-job overlap calculation
-    # to check both serial execution and the sum of the split phases.
-    whole = LOAD["measure"](pages, images, bundles, sweeps)
-    waits = LOAD["intervals"](pages, "queued_us", "dispatched_us")
     first = u(trial["jobs"][0]["dispatched_us"])
     service["before_first_dispatch"] = [(0, first)]
+    return pages, images, bundles, service
+
+
+def account(trial, limit, *, timeline=None):
+    pages, images, bundles, service = writer_intervals(trial) if timeline is None else timeline
+    # Use the source reader's independent whole-job overlap calculation
+    # to check both serial execution and the sum of the split phases.
+    whole = LOAD["measure"](pages, images, bundles, trial["sweeps"])
+    waits = LOAD["intervals"](pages, "queued_us", "dispatched_us")
     # Only a strict overrun counts. Do not confuse the registered clock
     # (read start) with the per-file receipt's read end.
     deadlines = [u(job["read_start_us"]) + limit for job in pages]
@@ -2952,8 +2957,8 @@ def job_changes(changes):
     return dict(**counts(changes), longer_job_overlap=counts([r for r in changes if r["job_overlap_us"] > 0]))
 
 
-def overdue_requests(pages, rows, requests, order, late):
-    """Partition past-deadline queue time by waiting requests and the writer's flush owner."""
+def overdue_requests(pages, rows, requests, order, late, service):
+    """Partition past-deadline queue time by waiting requests, writer phase and flush owner."""
     labels = ("long", "short")
     groups = ("long_only", "short_only", "both")
     check(len(requests) == 2 and requests[0]["id"] != requests[1]["id"] and
@@ -3004,7 +3009,19 @@ def overdue_requests(pages, rows, requests, order, late):
         for k, role in enumerate(labels, 1):
             totals[f"{role}_flush_{name}_us"] = sum(value for value, owner in zip(shares[name], order, strict=True)
                                                    if owner == k)
-        check(sum(shares[name]) <= totals[name + "_us"], "flush exceeds overdue interval")
+        # Classify each elapsed interval once, regardless of queue depth.
+        # Flush ownership supplies a separate check on the phase accounting.
+        work = dict.fromkeys(QUEUE, 0)
+        if spans:
+            for part in queue_intervals(spans, service):
+                for k, elapsed in part.items():
+                    work[k] += elapsed
+        check(sum(work.values()) == totals[name + "_us"] and work["flush"] == sum(shares[name]),
+              "overdue work differs from request or flush intervals")
+        totals.update({f"{name}_{k}_us": value for k, value in work.items()})
+    for k in QUEUE:
+        check(sum(totals[f"{name}_{k}_us"] for name in groups) == source[k + "_us"],
+              "overdue work differs from backlog phase totals")
     records = []
     for n, ((a, b), owner) in enumerate(zip(flushes, order, strict=True), 1):
         parts = {k + "_us": shares[k][n - 1] for k in groups}
@@ -3246,7 +3263,9 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                        (data["mode"] in ("pressure-state", "pressure-early-state", "pressure-held-state") and
                         "diagnostic_admissions" in trial)),
                   "dispatch sampling outside the owned state trial")
-            rows, work, pressure, late = account(trial, limit)
+            timeline = writer_intervals(trial)
+            pages, _, _, service_by_phase = timeline
+            rows, work, pressure, late = account(trial, limit, timeline=timeline)
             reports = (j["reporting"] for j in trial["jobs"] if j.get("family", PAGE) == PAGE)
             waits = [(i, u(r["first_wait_us"]), r["consumer_wait"]) for i, r in enumerate(reports, 1)
                      if r["consumer_wait"] is not None]
@@ -3284,12 +3303,12 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                       "registered shutdown verdict differs from surviving admissions")
             item["post_turn"] = post_turn(trial, waits, shutdown["refill_timing"],
                                           result["pressure_totals"], shutdown_limit)
-            pages = [j for j in trial["jobs"] if j.get("family", PAGE) == PAGE]
             if plan["schema"] in PAIRED["SHORT_PLANS"]:
                 item["request_close"] = request_close(trial, rows, trial["capture_request_profile"]["requests"],
                                                       result["request_fairness"], waits)
                 item["overdue_requests"] = overdue_requests(
-                    pages, rows, trial["capture_request_profile"]["requests"], result["request_fairness"]["page_order"], late)
+                    pages, rows, trial["capture_request_profile"]["requests"],
+                    result["request_fairness"]["page_order"], late, service_by_phase)
             item.update(ANALYSIS["DRAIN"]["pop_handoffs"](ANALYSIS["SCHED"]["Oracle"](), trial, pages))
             measure = interval_progress(trial, waits, origin) if "diagnostic_admissions" in trial else None
             item["writer_first_pop"] = first_pop_limits(trial, waits, progress, plan["idle_load_limits"], measure)
