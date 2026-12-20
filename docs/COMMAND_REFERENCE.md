@@ -2610,6 +2610,14 @@ private. Use `tools/analyze-page-pacing.py` to verify a recording
 or compare complete four-run blocks.
 
 
+On current main, `python -I -B tools/analyze-registered-polls.py`
+takes the same directory, plan digest, snapshot digest and development
+index pairs as the fixed-ceiling `evaluate` action below. It
+[replays the original poll intervals](BENCHMARK_CORPUS.md#replay-registered-poll-intervals)
+without starting the executable or loading a driver. Keep the
+`kn.registered_poll_intervals.v1` report private. Exit codes and
+the six-limit verdict follow the registered evaluation.
+
 On current main, `python -I -B tools/page_pacing_exclusions.py`
 replays one to 36 private development originals supplied through
 repeated `--input RECORDING SHA256` options and creates a new

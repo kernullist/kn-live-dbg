@@ -8930,6 +8930,39 @@ uses these depths. The production capture loop retains its existing
 queue policy.
 
 
+#### Replaying registered poll intervals
+
+The [interval reader](BENCHMARK_CORPUS.md#replay-registered-poll-intervals)
+calls the fixed-ceiling evaluator with its original plan, snapshot
+and development indexes. The diagnostic runs after registration.
+It reports its own reader hash separately. It retains the recorded
+slot order, coverage and verdict, checks each original against the
+evaluator's receipt, and rechecks the roster and exclusion indexes
+under the campaign lock before returning.
+
+An interval starts at an ordinary poll and ends at the next ordinary
+poll. The last interval ends at the poll that discovers completion.
+An idle poll and its turn belong to the same interval. Drain ordinals
+place event batches among the other consumer calls, including calls
+with equal timestamps. The reader charges each turn to its recorded
+calls and leaves the rest unassigned. The time between turns and
+waits remains separate.
+
+Two deadlines matter. The wait deadline divides time from entry to
+observed wake and time from wake to state lock reacquisition. A
+request already expired at entry has no wake sample. The next step
+after a return can be another wait decision, the idle poll or the
+next ordinary poll. These durations describe transitions within
+the same interval. Adding them again would double-count time.
+
+The registered poll limit applies from the ordinary start. Only
+the part of each phase past that limit contributes to the excess.
+The per-task totals inside either turn must agree with that turn's
+full and excess durations. The maximum interval and its limit
+decision must agree with the original evaluation for each recording.
+These elapsed times cannot establish CPU residency or a scheduling
+cause.
+
 #### Registering fixed read ceilings
 
 The [registered comparison](BENCHMARK_CORPUS.md#register-two-fixed-read-ceilings)

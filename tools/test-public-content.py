@@ -1600,7 +1600,7 @@ class PublicContentTests(unittest.TestCase):
                     "kn.page_pacing_test.v9", "kn.page_pacing.v10",
                     "kn.page_ceiling_exclusions.v1", "kn.page_ceiling_guard.v1",
                     "kn.page_ceiling_plan.v1", "kn.page_ceiling_snapshot.v1",
-                    "kn.page_ceiling_evaluation.v1",
+                    "kn.page_ceiling_evaluation.v1", "kn.registered_poll_intervals.v1",
                     "kn.page_delay_peak.v1", "kn.analysis_wait_peak.v1", "kn.pipeline_delay_test.v1", "kn.pipeline_delay_report.v1",
                     "kn.analysis_resume.v1", "kn.pipeline_delay_test.v2", "kn.pipeline_delay_report.v2",
                     "kn.analysis_work.v1", "kn.pipeline_delay_test.v3", "kn.pipeline_delay_report.v3",
@@ -1619,6 +1619,16 @@ class PublicContentTests(unittest.TestCase):
             for encoding in ("utf-8", "utf-16"):
                 self.assertIn("private-evidence-bundle",
                               {f["rule"] for f in AUDIT.inspect("renamed.json", data.encode(encoding))})
+
+    def test_registered_poll_schema_in_log(self):
+        for schema in ("kn.registered_poll_intervals.v1", "kn.page_ceiling_exclusions.v1", "kn.page_ceiling_guard.v1",
+                       "kn.page_ceiling_plan.v1", "kn.page_ceiling_snapshot.v1", "kn.page_ceiling_evaluation.v1"):
+            data = json.dumps(dict(schema=schema))
+            for text in ("log " + data, "log " + data[:-1], json.dumps([dict(details=json.loads(data))])):
+                for encoding in ("utf-8", "utf-16le", "utf-16be"):
+                    flags = AUDIT.inspect("renamed.txt", text.encode(encoding))
+                    self.assertIn("private-evidence-bundle", {f["rule"] for f in flags}, schema)
+        self.assertFalse(AUDIT.inspect("help.md", b"Keep kn.registered_poll_intervals.v1 private."))
 
     def test_writer_queue_arrival_fragments(self):
         fields = (
@@ -1746,6 +1756,11 @@ class PublicContentTests(unittest.TestCase):
             "mixed_timeline_sha256", "exclusion_indexes", "excluded_runs", "exclusion_sha256",
             "registration_sha256", "series_ids", "blocks_per_series", "acquisition_started",
             "sealed_by_recorder", "control_late_closure",
+            "consumer_task_us", "late_consumer_task_us", "decision_from_poll_us",
+            "decision_to_entry_us", "deadline_from_poll_us", "observed_wake_from_poll_us",
+            "return_from_poll_us", "before_wake_deadline_us", "past_wake_deadline_us",
+            "early_relock_us", "late_relock_us", "return_to_step_us", "poll_wait_details",
+            "wake_lateness_us", "poll_limit_exceeded", "registered_poll_runs", "poll_reader_sha256",
             "read_pages", "queued_pages", "completed_pages", "short_request",
             "short_after_publications", "progress_before", "progress_after", "long_reads_in_call", "short_reads_in_call",
             "short_submission", "short_after_pages", "short_arrival", "short_first_page", "long_next_page",

@@ -2166,6 +2166,54 @@ following analysis polls. These recordings include all three
 status snapshots.
 
 
+### Replay registered poll intervals
+
+After [registering and recording both ceilings](#register-two-fixed-read-ceilings),
+reuse the original `$dir`, `$planPin`, `$snapshotPin` and `$checks`.
+Keep the raw receipts, report, terminal output and any extracts
+private. This reader reopens the originals in the sealed directory.
+
+```powershell
+$raw = python -I -B tools/analyze-registered-polls.py --directory $dir --plan-sha256 $planPin --snapshot-sha256 $snapshotPin @checks
+$rc = $LASTEXITCODE
+if ($rc -notin 0, 2 -or !$raw) { throw 'No interval report' }
+$polls = $raw | ConvertFrom-Json
+if ($polls.schema -cne 'kn.registered_poll_intervals.v1' -or
+    $polls.plan_sha256 -cne $planPin -or $polls.snapshot_sha256 -cne $snapshotPin -or
+    $polls.verdict -cnotin 'within_limits', 'exceeded', 'inconclusive' -or
+    (($rc -eq 0) -ne ($polls.verdict -ceq 'within_limits'))) {
+    throw 'Unexpected interval report'
+}
+$polls | Format-List verdict, complete, sealed_by_recorder
+$polls.poll_gap_summary | Format-List
+foreach ($series in $polls.repeat_series) {
+    foreach ($run in $series.registered_poll_runs) {
+        if ($run.outcome -cne 'recorded') {
+            $run | Format-List slot, ceiling, outcome
+            continue
+        }
+        foreach ($gap in $run.poll_gaps) {
+            if ($gap.poll_excess_us -gt 0) {
+                $run | Format-List slot, ceiling
+                $gap | Format-List window, gap_us, poll_excess_us
+                $gap.past_poll_limit | Format-Table phase, request, reason, duration_us
+                $gap.poll_wait_details | Format-Table wait_ordinal, reason, wake, past_wake_deadline_us, following_step
+            }
+        }
+    }
+}
+```
+
+The [accounting rules](ARCHITECTURE.md#replaying-registered-poll-intervals)
+keep missing attempts in place. An unrecorded slot has null intervals
+and a null poll decision. Read `pressure_arms` for missing measurements
+across all six limits. A slot can meet the poll limit and exceed
+another limit. `wake_lateness_us` counts observed wakes, including
+zero lateness when the gate was observed on time or early.
+`past_poll_limit` contains only segments beyond the poll limit.
+`request` indexes a wait within the window, starting at one.
+`wait_ordinal` counts all requests in that recording's mixed run.
+
 ### Register two fixed read ceilings
 
 Choose a trusted local x64 Release executable and a private working

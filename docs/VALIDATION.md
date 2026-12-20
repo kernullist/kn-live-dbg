@@ -14653,6 +14653,93 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Registered poll intervals on 2026-12-21
+
+**Two ordinary poll intervals exceeded one second.** They ran
+230,574 microseconds over the limit in total. The last timeout
+accounted for 230,566 of those microseconds between the threshold
+and the first observed wake. The other eight elapsed between the
+wake and the next poll. These timestamps cannot explain why the
+wake was observed late.
+
+The [interval reader](BENCHMARK_CORPUS.md#replay-registered-poll-intervals)
+reopened the [64 registered recordings](#registered-fixed-read-ceilings-on-2026-12-21)
+on the same Windows host. It preserved both series, 340 development
+exclusions and the original `exceeded` verdict. This was an offline
+analysis of existing mixed runs. It added no trials, loaded no
+driver and changed no operating setting.
+
+### Where did the two excess intervals fall?
+
+All times are in microseconds. The excess starts one second after
+the ordinary poll begins. Both intervals included an idle poll
+and a final wait for the remainder of the window. The two rows
+below split only the time beyond the registered limit.
+
+| Slot | Window | Full interval | Before observed wake | Reacquiring lock | Other window time | Window exit to poll | Total excess |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 | 7 | 1,213,336 | 213,331 | 2 | 2 | 1 | 213,336 |
+| 35 | 4 | 1,017,238 | 17,235 | 0 | 3 | 0 | 17,238 |
+
+The complete population had 507 intervals with a median of
+256,056 microseconds, P95 of 473,310 and P99 of 647,682. Each
+block position represents 16 runs. Counts differ because each
+run continues until its completion poll.
+
+| Position | Ceiling | Intervals | Median | P95 | Maximum | Over limit | Idle turns | Wait requests |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 112 | 127 | 258,086 | 431,657 | 647,682 | 0 | 73 | 217 |
+| 2 | 32 | 142 | 230,110 | 444,413 | 821,091 | 0 | 81 | 257 |
+| 3 | 32 | 120 | 256,563 | 510,711 | 1,213,336 | 2 | 83 | 217 |
+| 4 | 112 | 118 | 282,723 | 473,279 | 731,030 | 0 | 86 | 207 |
+
+The third position always used 32. The observations cannot separate
+position from the ceiling. A new independent comparison needs both
+ceilings in each position.
+
+### How much time elapsed after individual wait deadlines?
+
+Each request has its own deadline. We measured lateness from that
+deadline to the observed wake, assigning zero to early or on-time
+wakes. None of the 898 requests had already expired at entry.
+The percentiles use nearest ranks over all requests in the row.
+
+| Reason | Requests | Late wakes | Median | P95 | P99 | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Notice | 275 | 86 | 0 | 109,857 | 207,506 | 510,590 |
+| Due time | 309 | 309 | 94,031 | 289,735 | 374,084 | 768,058 |
+| Window end | 314 | 314 | 55,213 | 270,942 | 427,822 | 1,017,163 |
+
+Of the 898 returns, 82 led to another wait decision, 320 to an
+idle poll and 496 to an ordinary poll. The [phase totals](ARCHITECTURE.md#replaying-registered-poll-intervals)
+below cover 146,074,384 microseconds across all intervals. Each
+turn includes its poll, consumer calls, event drains and time
+between calls. The 815 event drains are already inside the turn
+totals.
+
+| Phase | Total microseconds |
+| --- | ---: |
+| Ordinary turns | 5,599,824 |
+| Ordinary turn exit to window entry | 151,712 |
+| Remaining window control | 26,425 |
+| Idle turns | 2,398,720 |
+| Wait entry to wake through the deadline | 71,935,649 |
+| Wait deadline to late wake | 65,959,726 |
+| Wake to state lock reacquisition | 2,083 |
+| Window exit to next ordinary poll | 245 |
+
+A separate calculation from the original timestamps checked
+every wait, task, drain, interval and excess segment. All 13
+interval tests and 14 registration tests ran with a pinned
+four-recording block. They covered expired entry, tied timestamps,
+repeated waits, a deadline during lock reacquisition, interrupted
+capture, refusals and changed evidence between reads. A changed
+development index now prevents publication. The public content
+suite passed 153 tests, including detached and truncated log
+fragments. The single writer wait maximum remains unmeasured in
+both arms. This replay cannot establish independent performance
+or real investigation quality.
+
 ## Registered fixed read ceilings on 2026-12-21
 
 **Both series exceeded the poll limit.** The 32-page ceiling
