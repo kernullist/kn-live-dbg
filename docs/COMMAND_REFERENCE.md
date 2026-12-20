@@ -2610,6 +2610,27 @@ private. Use `tools/analyze-page-pacing.py` to verify a recording
 or compare complete four-run blocks.
 
 
+On current main, `python -I -B tools/balanced_page_pacing.py`
+[alternates the two block orders](BENCHMARK_CORPUS.md#balance-both-read-ceilings-across-positions)
+without a driver. All four actions require `--directory DIR`.
+Keep the private `kn.balanced_ceiling_plan.v1` and
+`kn.balanced_ceiling_evaluation.v1` files with their original
+reader versions. The earlier single-order plans use the original
+registered reader.
+
+| Action | Additional options |
+| --- | --- |
+| `register` | `--exe FILE --blocks-per-series B --expected-development-runs N` and each `--development INDEX SHA256` |
+| `run` | `--exe FILE --plan-sha256 HASH` and the same development pairs |
+| `snapshot` | `--plan-sha256 HASH` for recovery after interruption only |
+| `evaluate` | `--plan-sha256 HASH --snapshot-sha256 HASH` and the same development pairs |
+
+Two series are fixed. B is 2, 4, 6 or 8. N counts development
+originals across all indexes. Require the JSON result as well
+as the exit code. A partial acquisition or a nonpassing evaluation
+returns 2 with JSON. Invalid arguments can return 2 without a
+report. An integrity failure returns 1.
+
 On current main, `python -I -B tools/analyze-registered-polls.py`
 takes the same directory, plan digest, snapshot digest and development
 index pairs as the fixed-ceiling `evaluate` action below. It

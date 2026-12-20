@@ -8930,6 +8930,54 @@ uses these depths. The production capture loop retains its existing
 queue policy.
 
 
+#### Balancing both ceilings across block positions
+
+The [counterbalanced comparison](BENCHMARK_CORPUS.md#balance-both-read-ceilings-across-positions)
+assigns A to 112 pages and B to 32. The first series alternates
+ABBA and BAAB. The second starts with BAAB and alternates the
+other way. Each series contains two, four, six or eight blocks,
+so both ceilings occupy each position equally often within each
+series. The schedule is deterministic. An alternating schedule
+can still align with time trends or carryover between runs.
+
+A separate plan format binds both order lists, the position
+pairing rule, build, original evaluator, poll reader, balanced
+controller, development indexes and six mixed limits. Registration
+requires an explicit count of excluded originals. The controller
+rechecks the indexes before claiming the plan, before sealing
+and during evaluation. The earlier fixed-order reader and its
+pinned sources stay available for their original plans.
+
+Each complete set of eight slots supports two views.
+
+- Adjacent pairs compare slots 1 and 2, 3 and 4, 5 and 6,
+  and 7 and 8.
+- Position pairs compare slots 1 and 5, 2 and 6, 3 and 7,
+  and 4 and 8. A pair never crosses a series or eight-slot
+  boundary.
+
+Both views subtract 112 from 32 and use opposite endpoints for
+request bounds. They reuse the same observations. A missing slot
+breaks its own pair in each view. Later slots keep their assigned
+positions. Per-position summaries retain the unobserved slots,
+request coverage, unmeasured metrics and [ordinary poll intervals](#replaying-registered-poll-intervals).
+The [registered verdict rules](#registering-fixed-read-ceilings)
+apply to both arms of each series. A position summary alone
+cannot qualify an experiment.
+
+In these driver-free runs the first 128 pages can start before
+the first permit. Each page contributes two diagnostic events
+and the other jobs contribute 22 in total. For the first `p`
+pages the queue can therefore contain at most `2p + 22` events.
+For `p > 128`, starting page `p` requires at least `2(p - 96)`
+removals. The upper bound is 278 events through startup and 214
+after the first grant. Both are below the writer threshold of
+384. Neither fixed ceiling can supply a blocked-writer sample in
+this workload. Keep that metric unmeasured and exercise the
+writer separately in a workload that can reach the threshold.
+The bound depends on the initial fill, removal rule and event
+counts. It does not apply to live traffic or other workloads.
+
 #### Replaying registered poll intervals
 
 The [interval reader](BENCHMARK_CORPUS.md#replay-registered-poll-intervals)

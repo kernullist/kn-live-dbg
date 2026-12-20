@@ -1498,7 +1498,8 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.image_approval_policy.v2", "kn.image_approval_provision.v2", "kn.image_approval_archive_result.v1",
                     "kn.kmon_process_image_context.v1", "kn.kmon_query_input_reads.v1", "kn.timeline_publisher_assessment.v1",
                     "kn.timeline_deployment_assessment.v1", "kn.image_deployment_rule.v1", "kn.timeline_windows_signature.v1")
-RETAINED_SCHEMAS += ("kn.registered_poll_intervals.v1", "kn.page_ceiling_exclusions.v1", "kn.page_ceiling_guard.v1",
+RETAINED_SCHEMAS += ("kn.balanced_ceiling_plan.v1", "kn.balanced_ceiling_evaluation.v1",
+                     "kn.registered_poll_intervals.v1", "kn.page_ceiling_exclusions.v1", "kn.page_ceiling_guard.v1",
                      "kn.page_ceiling_plan.v1", "kn.page_ceiling_snapshot.v1", "kn.page_ceiling_evaluation.v1")
 RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-creation-image:", '"primary_image_file"', '"compare_creation_image"', '"process_creation_image"', "volume-file:", '"original_event_sha256"', '"file_object"', "image-mapping", "file-object-at-load", '"tiSessionLoss"', '"ti_session_loss_json"', '"ti_session_loss_sampled"', '"lastRequestFiletime"', '"kernelRingLoss"', '"kernel_ring_loss_status"', '"tiRecentRing"', '"missingSequences"', '"ti_ring_missing_sequences"', '"ti_generation_changes"', '"snapshotBootSource"', '"comparedEvents"', '"acquisition"', '"local_boot_receipt"', '"baseline_boot_source"', '"current_boot_source"', '"delegated_roles"', '"delegated_role_checks"', '"delegation_search"', '"role_check_indices"', '"delegated_role"', '"snapshot_link"',
                     '"kmon_process_context"', '"bundle_boot_pointer"', '"creation_filetime"', "allocation-query:",
@@ -2080,6 +2081,9 @@ WRITER_QUEUE_FIELDS = (
     "return_from_poll_us", "before_wake_deadline_us", "past_wake_deadline_us",
     "early_relock_us", "late_relock_us", "return_to_step_us", "poll_wait_details",
     "wake_lateness_us", "poll_limit_exceeded", "registered_poll_runs", "poll_reader_sha256",
+    "balance_reader_sha256", "position_pairing", "balance_block",
+    "block_position", "block_orders", "position_pairs",
+    "position_cells", "planned_position_pairs", "pair_order",
     "capture_queue_limit", "page_depth_costs", "first_read_to_last_read_us", "first_read_to_last_close_us",
     "capture_queue_p99_us", "capture_queue_sum_us", "writer_to_last_read_us",
     "page_volume_space", "page_volume_ranges", "caller_available_bytes", "volume_free_bytes",

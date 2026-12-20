@@ -14653,6 +14653,114 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Balanced read ceilings on 2026-12-21
+
+**One of 64 runs exceeded the one-second polling limit.** The
+first series was `inconclusive` and the second was `exceeded`.
+The overall result was `exceeded`. The smaller ceiling shortened
+the slowest page in 24 of 32 same-position pairs but lengthened
+the full read-to-close span in 23.
+
+The [counterbalanced comparison](BENCHMARK_CORPUS.md#balance-both-read-ceilings-across-positions)
+ran on one Windows host and boot with a single x64 Release
+binary from current main. We registered both series, 23 reader
+and controller sources, the executable, Python and the six
+mixed-workload limits before starting. Thirteen indexes excluded
+404 prior originals and their 808 page timelines. The recorder
+sealed all 64 new attempts with no replacements. Each series
+contained eight blocks. Each ceiling occupied each position
+four times per series and eight times overall.
+
+An independent check matched 65,536 mixed page digests and the
+timing records for 65,536 page-only controls. It reconstructed
+57,344 read permits, 128 mixed requests, 256 image reads, 256
+sweeps and 256 evidence bundles. Both [pairing rules](ARCHITECTURE.md#balancing-both-ceilings-across-block-positions)
+used the same 64 runs.
+
+### Ordinary polling by block position
+
+The table counts individual intervals across the eight runs in
+each cell. Times are in microseconds. Each run ends on its own
+completion poll, so interval counts vary. The median across 700
+intervals was 237,621, P95 was 484,214 and P99 was 659,006.
+We reconstructed 329 extra turns and 1,177 wait requests.
+
+| Position | Ceiling | Intervals | Median | P95 | Maximum | Over one second |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 112 | 77 | 296,570 | 512,767 | 838,304 | 0 |
+| 1 | 32 | 95 | 221,344 | 447,575 | 506,496 | 0 |
+| 2 | 112 | 83 | 232,929 | 441,977 | 491,582 | 0 |
+| 2 | 32 | 111 | 217,542 | 510,511 | 808,381 | 0 |
+| 3 | 112 | 88 | 221,117 | 477,031 | 824,511 | 0 |
+| 3 | 32 | 88 | 223,967 | 496,685 | 962,327 | 0 |
+| 4 | 112 | 76 | 277,981 | 529,220 | 1,001,527 | 1 |
+| 4 | 32 | 82 | 264,292 | 465,821 | 646,210 | 0 |
+
+Slot 64 used 112 pages in position four. In its fifth interval,
+1,522 of the 1,527 excess microseconds elapsed before the last
+observed wake. Reacquiring the lock took one microsecond and
+other work in the idle window took four. The [earlier two
+overruns](#registered-poll-intervals-on-2026-12-21) both used 32
+pages in position three. The observations establish neither a
+cause for late wakes nor a reliable advantage for either setting.
+
+### How did the two ceilings compare?
+
+Each difference subtracts the 112-page value from the 32-page
+value in microseconds. Each view has 32 pairs, with 16 in each
+order. A negative value favors the smaller ceiling for that
+duration. No paired durations in the table were equal.
+
+| Measure | Adjacent pairs lower at 32 | Median difference | Same-position pairs lower at 32 | Median difference |
+| --- | ---: | ---: | ---: | ---: |
+| Longest ordinary poll interval | 15 | +16,695 | 19 | −18,458 |
+| Longest page trigger to image read | 16 | +1,240 | 17 | −35,432 |
+| Slowest page from read to close | 21 | −100,805.5 | 24 | −94,959.5 |
+| P99 page time from read to close | 21 | −108,734.5 | 24 | −94,172.5 |
+| First read to last close | 12 | +372,260.5 | 9 | +247,750.5 |
+| Time after the short request closed | 8 | +211,658.5 | 12 | +128,127.5 |
+
+For the slowest page, the smaller ceiling was faster in 13
+same-position pairs in the first series and 11 in the second.
+It took longer from first read to last close in 13 and 10 pairs
+respectively. For the short request alone, the entire interval
+of possible differences fell below zero in 12 adjacent pairs and
+14 same-position pairs. For the long request the counts were 12
+and 10. All remaining request intervals were above zero.
+
+The maximum delay from page trigger to image read was 1,359,443
+microseconds. The slowest mixed page closed in 1,578,155
+microseconds. Shutdown removed at most 193 events per run.
+No mixed page or page-only control exceeded two seconds.
+
+### Why was the single writer wait unmeasured?
+
+Merging queue operations by their recorded depths reconciled
+132,480 admissions and the same number of removals, using
+depth to order any operations that share a clock tick. At 112 pages the peak depth
+ranged from 213 to 256. At 32 pages it ranged from 202 to 260.
+The [workload bound](ARCHITECTURE.md#balancing-both-ceilings-across-block-positions)
+is 278 events during the initial fill and 214 once further reads
+require permits. The writer waits at 384. The total blocked time
+was zero, but neither series could measure an individual wait.
+Repetition under the same constraints cannot close that gap.
+
+### Recovery and scope
+
+Replaying a private interrupted copy with seven recordings and
+a gap in slot 2 retained three adjacent and three same-position
+pairs. All other planned slots remained in the denominators.
+The recovered copy could not pass. An unstarted plan also
+returned `inconclusive`. The tests exercised competing claims,
+a changed exclusion index, mismatched readers, edited receipts,
+refusals and both starting orders. The replay test now derives
+its expected outcome from each input set. The original assertion
+assumed that slot 3 of every valid input exceeded the limit.
+
+The schedule balances position but can still coincide with time
+trends. This driver-free comparison did not change the operating
+settings, qualify Gate 4 or update the released baseline.
+
 ## Registered poll intervals on 2026-12-21
 
 **Two ordinary poll intervals exceeded one second.** They ran

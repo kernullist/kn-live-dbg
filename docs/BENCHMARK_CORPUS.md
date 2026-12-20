@@ -2166,6 +2166,86 @@ following analysis polls. These recordings include all three
 status snapshots.
 
 
+### Balance both read ceilings across positions
+
+Use the [original host and development index procedure](#register-two-fixed-read-ceilings).
+Choose one trusted x64 Release executable in `$exe` on one host
+and boot, without a driver. Build `$checks` from all earlier
+development and evaluation recordings now used for design.
+For a prior registered series, verify the saved plan and snapshot
+first. Use the original raw files and their independently retained
+receipt digests. Split groups at 36 originals or fewer.
+
+Set `$dir` to a fresh path in a private directory and `$expected`
+to the number of distinct prior originals. The
+[December 21 comparison](VALIDATION.md#balanced-read-ceilings-on-2026-12-21)
+used 404 originals across 13 indexes. Choose `$blocks` from 2, 4,
+6 or 8 before registration. Eight gives 64 runs in total.
+Keep the entire acquisition, indexes, digests and reports private.
+
+```powershell
+$tool = 'tools/balanced_page_pacing.py'
+$raw = python -I -B $tool register --directory $dir --exe $exe --blocks-per-series $blocks --expected-development-runs $expected @checks
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Registration failed' }
+$plan = $raw | ConvertFrom-Json
+if ($plan.attempts -ne 8 * $blocks -or $plan.development.excluded_runs -ne $expected) {
+    throw 'Check registration counts'
+}
+$planPin = $plan.plan_sha256
+$planPin
+$plan.pair_order | ForEach-Object { $_ -join ' ' }
+```
+
+Check the plan digest, executable, controllers, limits, development
+set and both orders before starting. Save the plan and its digest
+independently. A means 112 pages and B means 32. The series start
+with opposite orders and switch after every four attempts.
+
+```powershell
+$raw = python -I -B $tool run --directory $dir --plan-sha256 $planPin --exe $exe @checks
+$rc = $LASTEXITCODE
+if ($rc -notin 0, 2 -or !$raw) { throw 'No acquisition report' }
+$capture = $raw | ConvertFrom-Json
+if ($capture.planned -ne $plan.attempts -or !$capture.snapshot_sha256) {
+    throw 'Unexpected snapshot'
+}
+$snapshotPin = $capture.snapshot_sha256
+$capture
+```
+
+Save the returned snapshot digest separately. Never fill a gap or
+repeat an attempt. After an interruption without a snapshot, wait
+for the recorder and its child to exit. Only then run
+`python -I -B $tool snapshot --directory $dir --plan-sha256 $planPin`
+and keep the returned `snapshot_sha256` as `$snapshotPin`. Recovery
+cannot pass. Replay with the original pins and index pairs.
+
+```powershell
+$raw = python -I -B $tool evaluate --directory $dir --plan-sha256 $planPin --snapshot-sha256 $snapshotPin @checks
+$rc = $LASTEXITCODE
+if ($rc -notin 0, 2 -or !$raw) { throw 'No balanced evaluation' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.balanced_ceiling_evaluation.v1' -or
+    $report.plan_sha256 -cne $planPin -or $report.snapshot_sha256 -cne $snapshotPin -or
+    $report.verdict -cnotin 'within_limits', 'exceeded', 'inconclusive' -or
+    (($rc -eq 0) -ne ($report.verdict -ceq 'within_limits'))) {
+    throw 'Unexpected balanced evaluation'
+}
+$report | Format-List complete, verdict, sealed_by_recorder
+$report.position_cells | Format-Table block_position, ceiling, observed, unobserved_slots, exceeded_slots, unmeasured_metrics
+foreach ($series in $report.repeat_series) {
+    $series | Format-List block_orders, verdict, intact_blocks
+    $series.position_pairs | Format-Table block_position, limit_112_recording, limit_32_recording
+}
+```
+
+Use the [two pairing rules](ARCHITECTURE.md#balancing-both-ceilings-across-block-positions).
+Report intact adjacent pairs and intact same-position pairs separately.
+`position_cells` covers all eight position and ceiling combinations,
+both in each series and in the pooled result. Its `exceeded_slots`
+counts runs over any limit. Each `poll_gap_summary` counts individual
+ordinary intervals. Page-only controls remain separate.
+
 ### Replay registered poll intervals
 
 After [registering and recording both ceilings](#register-two-fixed-read-ceilings),

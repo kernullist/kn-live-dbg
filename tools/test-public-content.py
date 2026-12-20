@@ -1621,7 +1621,8 @@ class PublicContentTests(unittest.TestCase):
                               {f["rule"] for f in AUDIT.inspect("renamed.json", data.encode(encoding))})
 
     def test_registered_poll_schema_in_log(self):
-        for schema in ("kn.registered_poll_intervals.v1", "kn.page_ceiling_exclusions.v1", "kn.page_ceiling_guard.v1",
+        for schema in ("kn.balanced_ceiling_plan.v1", "kn.balanced_ceiling_evaluation.v1",
+                       "kn.registered_poll_intervals.v1", "kn.page_ceiling_exclusions.v1", "kn.page_ceiling_guard.v1",
                        "kn.page_ceiling_plan.v1", "kn.page_ceiling_snapshot.v1", "kn.page_ceiling_evaluation.v1"):
             data = json.dumps(dict(schema=schema))
             for text in ("log " + data, "log " + data[:-1], json.dumps([dict(details=json.loads(data))])):
@@ -1761,6 +1762,9 @@ class PublicContentTests(unittest.TestCase):
             "return_from_poll_us", "before_wake_deadline_us", "past_wake_deadline_us",
             "early_relock_us", "late_relock_us", "return_to_step_us", "poll_wait_details",
             "wake_lateness_us", "poll_limit_exceeded", "registered_poll_runs", "poll_reader_sha256",
+            "balance_reader_sha256", "position_pairing", "balance_block",
+            "block_position", "block_orders", "position_pairs",
+            "position_cells", "planned_position_pairs", "pair_order",
             "read_pages", "queued_pages", "completed_pages", "short_request",
             "short_after_publications", "progress_before", "progress_after", "long_reads_in_call", "short_reads_in_call",
             "short_submission", "short_after_pages", "short_arrival", "short_first_page", "long_next_page",
