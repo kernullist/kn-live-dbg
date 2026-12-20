@@ -172,7 +172,7 @@ def stream(trial):
 PREP = runpy.run_path(str(Path(__file__).with_name("test-image-reference-preparation.py")))
 LOAD_MODES = ("blocking", "overlap")
 SHORT_AFTER = {"pressure-short-ready": 0, "pressure-short-late": 384, "pressure-short-writing": "writing",
-               "pressure-short-writing-192": "writing"}
+               "pressure-short-writing-192": "writing", "pressure-short-writing-100ms": "writing"}
 IDLE_MODES = ("timer", "signal", "handoff", "pressure", "pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state",
               "pressure-early-state", "pressure-held-state", "pressure-pages-192", "pressure-requests-4", *SHORT_AFTER)
 TRACE_KEYS = ("queued_us", "started_us", "finished_us", "ready_us", "taken_us")
@@ -839,6 +839,7 @@ def notice_handoffs(oracle, trial, mode):
 def wait_breakdown(oracle, trial, mode, polls):
     """Rebuild the steady deadlines and separate blocking from the rest of a poll gap."""
     check = oracle.check
+    window_ms = u(trial.get("idle_window_ms", "200"))
     ledger = trial["idle_report"]["blocking_waits"]
     signals = 0 if mode == "timer" else 8
     writers = u(trial["idle_report"]["page_pressure"]["signals"]) if mode == "pressure" else 0
@@ -855,7 +856,7 @@ def wait_breakdown(oracle, trial, mode, polls):
     for w in trial["idle_windows"]:
         index = u(w["after_turn"])
         start = u(w["window_tick_ms"])
-        end, due = start + 200, u(w["start_ms"]) + 50
+        end, due = start + window_ms, u(w["start_ms"]) + 50
         begin_us, end_us = u(w["start_us"]), u(w["return_us"])
         finish = u(w["return_ms"])
         checks = [u(c["checked_ms"]) for c in w["checks"]]
@@ -977,6 +978,7 @@ def wait_breakdown(oracle, trial, mode, polls):
 
 def idle_plan(oracle, trial, mode, polls):
     """Map a real wait to its ordinary turn, optional extra turn and next poll."""
+    window_ms = u(trial.get("idle_window_ms", "200"))
     turns, waits = trial["analysis_turns"], trial["idle_windows"]
     deferred = "handoff_no_budget" in trial["preparation_waves"][0]
     ledger = trial["idle_report"]
@@ -1017,7 +1019,7 @@ def idle_plan(oracle, trial, mode, polls):
         extra = deadline is not None
         next_poll = after + extra
         check(next_poll <= len(turns) and u(ordinary["selection_ms"][-1]) <= start and
-              start + 200 <= finish and (next_poll == len(turns) or finish <= u(turns[next_poll]["selection_ms"][0])),
+              start + window_ms <= finish and (next_poll == len(turns) or finish <= u(turns[next_poll]["selection_ms"][0])),
               "whole scheduler interval before next ordinary turn")
         previous = u(ordinary["end_us"])
         resume = polls[next_poll][0]
@@ -1039,7 +1041,7 @@ def idle_plan(oracle, trial, mode, polls):
             if split:
                 claim_fields.update(("claimed_ms", "held_file_hints"))
                 claimed, held = u(claim["claimed_ms"]), u(claim["held_file_hints"])
-                check(last <= claimed <= tick and claimed < u(wait["window_tick_ms"]) + 200 and
+                check(last <= claimed <= tick and claimed < u(wait["window_tick_ms"]) + window_ms and
                       (mask == 4 and held <= 3 if claimed < start + 50 else held == 0),
                       "only the writer can be claimed early and only file hints can remain")
             if deferred:
@@ -1070,7 +1072,7 @@ def idle_plan(oracle, trial, mode, polls):
         if local:
             tick = u(wait["backlog_turn_ms"])
             check(mode == "pressure" and extra and not current and
-                  max(last, u(wait["window_tick_ms"])) <= tick < u(wait["window_tick_ms"]) + 200,
+                  max(last, u(wait["window_tick_ms"])) <= tick < u(wait["window_tick_ms"]) + window_ms,
                   "backlog uses one available turn after any stale checks")
             last = tick
         if extra:
@@ -1078,7 +1080,7 @@ def idle_plan(oracle, trial, mode, polls):
             turn = turns[after]
             first_ms, last_ms = (u(turn["selection_ms"][i]) for i in (0, -1))
             first_check = u(checks[0]["checked_ms"]) if checks else last
-            check((current or local) and start + 200 <= deadline <= min(finish, first_check + 200) and
+            check((current or local) and start + window_ms <= deadline <= min(finish, first_check + window_ms) and
                   last <= first_ms <= last_ms <= finish and
                   begin <= limit <= u(turn["begin_us"]) <= u(turn["end_us"]) <= end,
                   "extra poll and one shortened turn enclosed by this wait")
@@ -1106,7 +1108,7 @@ def idle_plan(oracle, trial, mode, polls):
     # Without a claim or local turn the whole interval is spent waiting.
     # Service spans enclose the inner scheduler timestamps, with room for
     # caller-side polling on either side. These are lower bounds only.
-    for key, minimum in (("wait", [200] * uninterrupted + [0] * (len(waits) - uninterrupted)),
+    for key, minimum in (("wait", [window_ms] * uninterrupted + [0] * (len(waits) - uninterrupted)),
                          ("service", minimum_service)):
         observed = ledger[key]
         lower = sorted(minimum)[(len(minimum) * 95 - 1) // 100] if minimum else 0
@@ -2332,6 +2334,7 @@ def analyze(data, *, require_dispatch=False):
     sampled_early = held or data["mode"] == "pressure-early-state"
     require_dispatch = sampled_early or require_dispatch
     shallow = data["mode"] in ("pressure-pages-192", "pressure-short-writing-192")
+    short_window = data["mode"] == "pressure-short-writing-100ms"
     page_limit = 192 if shallow else 384
     short_after = SHORT_AFTER.get(data["mode"])
     requests = 2 if short_after is not None else 4 if data["mode"] == "pressure-requests-4" else 1
@@ -2381,6 +2384,10 @@ def analyze(data, *, require_dispatch=False):
                          "diagnostic_idle_budget" not in run, "cycle observer requires the steady pressure trial")
         elif "consumer_cycle_profile" in run:
             raise ValueError("cycle readings outside the sampled mixed workload")
+        if short_window and run["name"] == "mixed":
+            oracle.check(run.get("idle_window_ms") == "100", "short window requires its fixed 100 ms marker")
+        elif "idle_window_ms" in run:
+            raise ValueError("idle window marker outside the shorter mixed trial")
         if early and run["name"] == "mixed":
             oracle.check(application and run.get("diagnostic_fill_depth") == "128" and
                          run["idle_report"]["schema"] == "kn.analysis_idle.v4" and
@@ -2502,6 +2509,8 @@ def analyze(data, *, require_dispatch=False):
             oracle, trial, extra["last_record_dispatch"], require_dispatch=require_dispatch)
     if early:
         extra["diagnostic_fill_depth"] = fill_depth(trial)
+    if short_window:
+        extra["idle_window_ms"] = u(trial["idle_window_ms"])
     if shallow:
         pages = [j for j in trial["jobs"] if j["schema"] == "kn.page_io.v1"]
         extra.update(page_depth_costs(trial, pages, 192))

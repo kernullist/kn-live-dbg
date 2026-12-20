@@ -1302,8 +1302,8 @@ Use `run`, `snapshot` and `evaluate` as before. The v4 plan fixes A to
 Only `create` takes `--states`. Select one of `--cycles`, `--states`,
 `--early`, `--sampled-early`, `--hold-early`, `--observer-cost`,
 `--page-depth`, `--capture-requests`, `--short-arrival`, `--during-write`,
-`--during-write-depth` and `--midpoint` per comparison. Keep the pinned
-readers with the plan.
+`--during-write-depth`, `--during-write-window` and `--midpoint` per
+comparison. Keep the pinned readers with the plan.
 
 Both sides wait 5 ms after each observation. Only B adds a state
 query and, on current main, a dispatch counter read. In each observed
@@ -2061,6 +2061,62 @@ past the limit, inspect `page_cost.page_cost_totals`,
 `page_cost` and a build with no observed runs has a null summary.
 See the [interval definitions](ARCHITECTURE.md#file-preparation-and-page-overruns)
 and [paired results](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
+
+### Compare idle windows during writing
+
+Follow the [paired procedure](#compare-two-idle-load-builds) on
+current main with its six limits. Use the same trusted executable
+for both arms. Select only `--during-write-window` and create a
+fresh private directory for each registration.
+
+```powershell
+$dir = Join-Path $private 'during-write-window'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --during-write-window --pairs 16 @limits
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$plan = ($registration | ConvertFrom-Json).plan_sha256
+```
+
+Run, freeze and evaluate each series separately. The v15 plan
+uses a 200 ms idle window in the baseline and 100 ms in the
+candidate. Both use a 384-page queue and submit the short
+request [while the writer is active](ARCHITECTURE.md#idle-window-length-during-writing).
+Check the verdict, missing slots and request coverage in each arm
+before comparing observed results.
+
+```powershell
+$report.idle_window_ms
+foreach ($run in $report.idle_load_results) {
+    if ($run.outcome -ne 'observed') { continue }
+    $t = $run.pressure_totals
+    $requests = $run.request_fairness.requests
+    [pscustomobject]@{
+        Slot = $run.slot
+        WindowMs = $report.idle_window_ms.($run.side)
+        Ordinary = $t.ordinary_turns
+        Extra = $t.extra_turns
+        Turns = $t.analysis_turns
+        TurnUs = $t.analysis_turn_us
+        Overruns = $t.turn_overruns
+        BeforeShutdown = $t.pre_shutdown_removals
+        Shutdown = $t.shutdown_pops
+        WriterWaitUs = $t.run_wait_us
+        ProducerWaitUs = $t.producer_wait_us
+        PageP99Us = $t.read_to_close_p99_us
+        ShortCloseUs = $requests[1].from_admission_us.last_close
+        LongCloseUs = $requests[0].from_admission_us.last_close
+    }
+}
+```
+
+Use `pressure_pairs` for changes in turn counts, elapsed time
+and waits. Compare both request intervals with the
+[request close report](#compare-final-pages-by-request). The
+backlog and repeat reports also carry `window_activity` for
+each observed slot. Keep the two submission clocks separate.
+A smaller page P99 can coincide with a later read start.
+The [measured series](VALIDATION.md#idle-windows-during-writing-on-2026-12-20)
+include both execution orders.
 
 ### Compare capture depth during writing
 

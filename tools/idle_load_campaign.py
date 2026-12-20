@@ -29,7 +29,8 @@ OUTCOMES = ("recorded", "binary_mismatch", "unavailable", "timed_out", "failed",
 ARRIVAL_PLAN = "kn.paired_idle_plan.v12"
 WRITING_PLAN = "kn.paired_idle_plan.v13"
 WRITING_DEPTH_PLAN = "kn.paired_idle_plan.v14"
-SHORT_PLANS = (ARRIVAL_PLAN, WRITING_PLAN, WRITING_DEPTH_PLAN)
+WRITING_WINDOW_PLAN = "kn.paired_idle_plan.v15"
+SHORT_PLANS = (ARRIVAL_PLAN, WRITING_PLAN, WRITING_DEPTH_PLAN, WRITING_WINDOW_PLAN)
 REFUSALS = {"long_request_refused", "short_request_refused"}
 
 
@@ -110,10 +111,11 @@ def outcome_path(directory, slot):
 
 
 def capture(path, exe, expected, *, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
-            hold_early=False, shallow=False, multiple=False, short_after=None):
+            hold_early=False, shallow=False, multiple=False, short_after=None, short_window=False):
     check(short_after is None or short_after == "writing" or (type(short_after) is int and short_after in (0, 384)),
           "unknown arrival boundary")
-    # The depth comparison changes only the throttle on the active writer path.
+    check(not short_window or (short_after == "writing" and not shallow),
+          "a shorter window requires submission during writing at normal depth")
     check(sum((midpoint, cycles, states, early, sampled_early, hold_early, shallow and short_after != "writing", multiple,
                short_after is not None)) <= 1,
           "select one pressure variant")
@@ -124,7 +126,8 @@ def capture(path, exe, expected, *, midpoint=False, cycles=False, states=False, 
         if binary(exe) != expected:
             return "binary_mismatch", None
         with path.open("xb") as target:
-            mode = ("pressure-short-writing-192" if shallow and short_after == "writing" else
+            mode = ("pressure-short-writing-100ms" if short_window else
+                    "pressure-short-writing-192" if shallow and short_after == "writing" else
                     "pressure-short-writing" if short_after == "writing" else
                     "pressure-short-ready" if short_after == 0 else "pressure-short-late" if short_after == 384 else
                     "pressure-requests-4" if multiple else "pressure-pages-192" if shallow else

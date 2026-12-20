@@ -12,7 +12,7 @@ SCRIPT = Path(__file__).with_name("analyze-analysis-load.py")
 M = runpy.run_path(str(SCRIPT))
 Oracle = M["SCHED"]["Oracle"]
 ARRIVALS = {"pressure-short-ready": 0, "pressure-short-late": 384, "pressure-short-writing": "writing",
-            "pressure-short-writing-192": "writing"}
+            "pressure-short-writing-192": "writing", "pressure-short-writing-100ms": "writing"}
 EARLY_MODES = ("pressure-early", "pressure-early-state", "pressure-held-state", "pressure-pages-192",
                "pressure-requests-4", *ARRIVALS)
 PRESSURE_MODES = ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state", *EARLY_MODES)
@@ -1757,6 +1757,28 @@ def native(oracle, path):
     held = data["mode"] == "pressure-held-state"
     early = data["mode"] in EARLY_MODES
     shallow = data["mode"] in ("pressure-pages-192", "pressure-short-writing-192")
+    short_window = data["mode"] == "pressure-short-writing-100ms"
+    oracle.check(("idle_window_ms" in report) == short_window, "only the 100 ms trial needs a marker")
+    if short_window:
+        oracle.check(report["idle_window_ms"] == 100, "shorter ordinary window")
+        mutations(oracle, lambda: M["analyze"](data), [
+            (t, "idle_window_ms", "200"), (t, "idle_window_ms", 100),
+            (t, "idle_window_ms", "0100"), (data, "mode", "pressure-short-writing")])
+        marker = t.pop("idle_window_ms")
+        reject(oracle, lambda: M["analyze"](data), "missing window marker")
+        t["idle_window_ms"] = marker
+        for w in waits:
+            end = int(w["window_tick_ms"]) + 100
+            oracle.check(int(w["return_ms"]) >= end and
+                         (w["deadline_ms"] is None or int(w["deadline_ms"]) == end) and
+                         all(int(call["until_ms"]) <= end for call in w["wait_requests"]),
+                         "every wait and extra turn uses the registered end")
+        mutations(oracle, lambda: M["analyze"](data), [
+            (waits[0], "return_ms", str(int(waits[0]["window_tick_ms"]) + 99))])
+    wrong = data["runs"][0] if short_window else t
+    wrong["idle_window_ms"] = "100"
+    reject(oracle, lambda: M["analyze"](data), "window marker in another trial")
+    del wrong["idle_window_ms"]
     oracle.check(("capture_queue_limit" in report) == shallow, "only the shallow capture trial carries a limit")
     if shallow:
         oracle.check(report["capture_queue_limit"] == 192 and

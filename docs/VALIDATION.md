@@ -14558,6 +14558,162 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Idle windows during writing on 2026-12-20
+
+**A 100 ms window reduced both cumulative writer wait and
+shutdown removals in only 5 of 32 pairs.** The shorter window
+left more events for shutdown in 19 pairs. At least one limit
+was exceeded in 13 of 32 runs at 100 ms and 8 of 32 at 200 ms.
+We kept the live settings unchanged.
+
+We ran [two registered ABBA series](BENCHMARK_CORPUS.md#compare-idle-windows-during-writing)
+on one shared Windows host. Each series used the same x64 Release
+executable in both arms. The mixed trial submitted 960 pages and
+added 64 pages at the first ordinary poll that observed at least
+128 completed pages. The producer threshold stayed at 384 pages.
+We changed only the idle window in the test. Both arms kept a
+50 ms image eligibility offset, a 250 ms ordinary analysis budget,
+a diagnostic event slice of up to 25 ms, immediate diagnostic
+service at 128 events and at most one extra turn per window.
+
+All 64 mixed trials were observed. We checked 128 completed
+requests, 65,536 page files against their recorded hashes after
+reopen, and 132,480 diagnostic removals. No request was refused
+or unobserved. The driver stayed unloaded.
+
+### How much work each window allowed
+
+These are totals across 16 runs per row. Every ordinary turn has
+one window. An extra turn must use that same window. Elapsed time
+in turns includes any time off CPU during analysis and excludes
+waiting between turns. The removal columns split the same 2,070
+diagnostic events per run at final cleanup.
+
+| Series | Window (ms) | Ordinary turns | Extra turns | All turns | Overruns | Time in turns (ms) | Before shutdown | At shutdown |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 200 | 176 | 97 | 273 | 4 | 3,936.944 | 31,650 | 1,470 |
+| First | 100 | 268 | 81 | 349 | 8 | 3,502.344 | 31,026 | 2,094 |
+| Repeat | 200 | 202 | 94 | 296 | 3 | 3,393.338 | 32,217 | 903 |
+| Repeat | 100 | 277 | 57 | 334 | 13 | 3,985.878 | 31,146 | 1,974 |
+
+Across both series the 100 ms arm used 683 turns and spent
+7,488.222 ms in them. The 200 ms arm used 569 turns and spent
+7,330.282 ms. Extra turns that finished after the window
+deadline rose from 7 to 21. The number of events removed in
+final cleanup rose from 2,373 to 4,068.
+
+Cumulative writer wait fell from 3,362.642 to 2,553.477 ms
+across the two series. It fell in 10 pairs in the first series
+and 4 in the repeat. Producer wait increased in 20 pairs.
+
+### Delays with two window lengths
+
+Each value is rank 8 of 16 runs. Times are in ms. The gap and
+image columns use the maximum within each run, writer and
+producer waits are cumulative and page P99 is rank 1,014 of
+1,024 read-to-close delays. Each request runs from its own
+submission to its final file close. We ranked the lower and
+upper bounds separately.
+
+| Series | Window (ms) | Time in turns | Poll gap | Image delay | Producer wait | Writer wait | Shutdown events | Page P99 | Short close | Long close |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 200 | 204.318 | 526.458 | 870.428 | 2,020.640 | 96.222 | 62 | 1,448.180 | 1,605.678–1,605.708 | 3,240.838–3,240.846 |
+| First | 100 | 163.498 | 396.732 | 415.230 | 2,134.799 | 40.243 | 84 | 1,494.497 | 1,584.187–1,584.194 | 3,133.388–3,133.394 |
+| Repeat | 200 | 162.987 | 449.133 | 796.820 | 1,884.321 | 26.020 | 22 | 1,454.640 | 1,399.582–1,399.588 | 2,857.721–2,857.725 |
+| Repeat | 100 | 190.014 | 414.391 | 677.291 | 2,010.468 | 49.486 | 80 | 1,372.548 | 1,447.155–1,447.170 | 3,016.703–3,016.707 |
+
+### Changes within each pair
+
+Each change uses 100 ms minus 200 ms. The two order columns
+count lower values according to which window ran first.
+Higher and unresolved counts cover all 32 pairs. The last two
+columns give rank 8 of 16 signed changes per series. For close
+times we subtract opposite bounds.
+
+| Measure | Lower with 200 first | Lower with 100 first | Higher | Tied or uncertain | First change | Repeat change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary turns | 1/16 | 2/16 | 28 | 1 | 6 | 4 |
+| Extra turns | 10/16 | 11/16 | 7 | 4 | −2 | −2 |
+| All turns | 2/16 | 5/16 | 22 | 3 | 4 | 2 |
+| Overruns | 0/16 | 1/16 | 13 | 18 | 0 | 0 |
+| Time in turns (ms) | 9/16 | 8/16 | 15 | 0 | −44.266 | 48.118 |
+| Longest poll gap (ms) | 11/16 | 8/16 | 13 | 0 | −201.082 | −62.740 |
+| Longest image delay (ms) | 13/16 | 10/16 | 9 | 0 | −602.367 | −287.178 |
+| Producer wait (ms) | 5/16 | 7/16 | 20 | 0 | 94.719 | 35.711 |
+| Writer wait (ms) | 7/16 | 7/16 | 14 | 4 | −43.906 | 3.509 |
+| Shutdown removals | 5/16 | 8/16 | 19 | 0 | 12 | 40 |
+| Page P99 (ms) | 8/16 | 7/16 | 17 | 0 | 72.032 | −124.902 |
+| Short close (ms) | 6/16 | 5/16 | 21 | 0 | 105.717–105.751 | 328.169–328.207 |
+| Long close (ms) | 9/16 | 10/16 | 13 | 0 | −216.436–−216.421 | −199.860–−199.850 |
+
+At 100 ms the longest gap between ordinary polls fell in
+19 pairs and the longest delay to the next scheduled image
+read fell in 23. The short request closed sooner in 11 pairs
+and later in 21. The long request closed sooner in 19. Both
+requests closed sooner in 10 pairs and later in 12.
+
+The shorter window lowered page P99 in 7 pairs in the first
+series and 8 in the repeat. A whole request can exceed two
+seconds even if no individual page takes that long. The
+registered page clock starts at read start.
+
+### Registered limits for idle windows
+
+Each limit column counts observations above that limit. The
+last column counts distinct runs. A single run may contribute
+to more than one column.
+
+| Series | Window (ms) | Poll gap >1 s | Image delay >2 s | Writer wait >250 ms | Cumulative wait >250 ms | Shutdown >256 events | Page delay >2 s | Runs over any limit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 200 | 0 | 0 | 1 | 3 | 1 | 0 | 4/16 |
+| First | 100 | 0 | 0 | 0 | 1 | 3 | 369 | 5/16 |
+| Repeat | 200 | 0 | 0 | 1 | 1 | 1 | 1,102 | 4/16 |
+| Repeat | 100 | 0 | 0 | 0 | 2 | 4 | 65 | 8/16 |
+
+The denominators below count observed gaps, scheduled image
+delays, individual writer waits, runs and pages. Each arm has
+16 cumulative waits and 16 shutdown totals even when a run
+has no individual writer wait.
+
+| Series | Window (ms) | Poll gaps | Image delays | Writer waits | Cumulative waits | Shutdown totals | Page delays |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 200 | 176 | 48 | 31 | 16 | 16 | 16,384 |
+| First | 100 | 268 | 48 | 21 | 16 | 16 | 16,384 |
+| Repeat | 200 | 202 | 48 | 24 | 16 | 16 | 16,384 |
+| Repeat | 100 | 277 | 48 | 30 | 16 | 16 | 16,384 |
+
+### Where late pages waited
+
+The direction reversed between series. At 200 ms we saw zero
+pages over two seconds in the first series and 1,102 in the
+repeat. At 100 ms we saw 369 and 65. Of 1,536 late pages, 160
+belonged to the short request. At the two-second mark 1,527
+were still in the queue. Across all late pages there was no
+overlap between their queue waits and time the writer spent
+waiting for space in the diagnostic queue.
+
+Repeat slot 9 at 200 ms accounted for 695 late pages. Of those,
+694 were still queued after their deadlines. Adding those
+overdue waits per page gives 1,140,465.913 ms because many
+pages waited together. Merging overlapping intervals gives
+5,973.935 ms. During that time the writer spent 2,649.361 ms
+in page flush intervals, 1,124.027 ms on image jobs and
+986.824 ms on manifests.
+
+In that run page 384 of the writer sequence took 5,378.563 ms
+from read start to file close. Of that, 0.008 ms preceded queue
+entry, 5,316.586 ms elapsed in the queue and 61.969 ms elapsed
+from dispatch to file close. The writer recorded no wait for
+diagnostic space in that run.
+
+These measurements include scheduling delays. A flush interval
+can include time off CPU. We cannot attribute all of it to
+storage or infer a sustained latency guarantee. The page
+volume reported 372,932,608 to 885,182,464 bytes available to
+the caller across the before and after samples. Private
+recordings used NTFS compression. We compressed older build
+objects between series to recover space.
+
 ## Capture depth during writing on 2026-12-20
 
 **At 192 pages, the page read-to-close P99 fell in 30 of 32

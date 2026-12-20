@@ -8256,7 +8256,9 @@ The [idle-load self-test](COMMAND_REFERENCE.md#compare-notifications-under-load)
 uses the production wait and analysis rotation with two file queues,
 two ingestion queues, diagnostic events and a concurrent writer.
 Each ordinary turn polls for a new batch and may admit one. Even an
-empty turn then enters a 200 ms window. The fixture sets the image
+empty turn then enters a 200 ms window by default. The
+[shorter window trial](#idle-window-length-during-writing) uses
+100 ms for its candidate. The fixture sets the image
 sweep tick to 50 ms after the start of that window. In the pressure
 condition the worker can wake earlier for a waiting writer. It can
 observe file readiness during the extra poll. Image selection still
@@ -8585,6 +8587,38 @@ page in each run may need to create a directory. Report it separately
 from the remaining 1,023 even if both take the same time. Retain zero
 durations in both groups.
 
+#### Idle window length during writing
+
+The [window comparison](BENCHMARK_CORPUS.md#compare-idle-windows-during-writing)
+uses one executable on current main. In the mixed trial, the
+ordinary analysis turn enters the production wait loop with a
+200 ms interval in the baseline and 100 ms in the candidate.
+Both keep the image eligibility offset at 50 ms, a 250 ms
+ordinary analysis budget and a diagnostic event slice of up
+to 25 ms. Both use immediate diagnostic service at 128 events
+and give stop requests priority. At most one extra turn can
+run per window. Its budget is capped by the time left in the
+window. It cannot admit a new batch.
+
+Both arms start a 960-page request and submit another 64 pages
+at the first ordinary poll that sees at least 128 completed
+pages. Both keep the 384-page producer threshold. The test
+leaves the live scheduler and the persistence path unchanged.
+
+Only the shorter mixed trial carries the `idle_window_ms`
+marker. Replay checks its exact value against the selected
+mode. It rebuilds each deadline from the internal window tick,
+checks the 50 ms preparation wake separately and reconciles the
+ordinary and extra turns with the scheduler ledger.
+
+For each observed slot, `analysis_turn_us` sums elapsed time
+inside analysis turns, including time the thread was off CPU.
+It excludes waits between turns. `pre_shutdown_removals`
+counts diagnostic removals before final cleanup. The remaining
+removals still count against the shutdown limit. Writer wait
+measures diagnostic queue pressure. Producer wait measures
+page queue pressure.
+
 #### Capture queue depth during writing
 
 The [two-range depth trial](BENCHMARK_CORPUS.md#compare-capture-depth-during-writing)
@@ -8654,7 +8688,7 @@ observed means enter comparisons of mean cost.
 
 #### Closing the last page of a request
 
-For each observed long and short range in a v12 to v14 plan, the
+For each observed long and short range in a v12 to v15 plan, the
 [backlog reader](BENCHMARK_CORPUS.md#compare-final-pages-by-request)
 finds the last page in writer order. It checks the submission
 ordinal, capture ID and final byte offset against the verified

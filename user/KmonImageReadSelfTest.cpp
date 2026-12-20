@@ -4036,7 +4036,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool shallow = writingShallow || imageMode == L"pressure-pages-192";
     const bool multiple = imageMode == L"pressure-requests-4";
     const bool late = imageMode == L"pressure-short-late";
-    const bool writing = writingShallow || imageMode == L"pressure-short-writing";
+    const bool shortWindow = imageMode == L"pressure-short-writing-100ms";
+    const bool writing = shortWindow || writingShallow || imageMode == L"pressure-short-writing";
     const bool arrival = writing || late || imageMode == L"pressure-short-ready";
     const bool early = sampledEarly || shallow || multiple || arrival || imageMode == L"pressure-early";
     const bool midpoint = imageMode == L"pressure-midpoint";
@@ -4060,6 +4061,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             using Throttle = KernelMonitor::CaptureThrottle;
             const auto throttle = mixed && shallow ? Throttle::HalfForLoadTest : Throttle::Normal;
             const size_t pageLimit = static_cast<size_t>(throttle);
+            const uint32_t idleWindowMs = mixed && shortWindow ? 100u : 200u;
             const size_t count = live ? 1024 : full ? 512 : 1;
             struct Request
             {
@@ -4520,9 +4522,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     interval.AfterTurn = turns.size();
                     interval.StartUs = ObservationPublicationNowUs();
                     interval.StartMs = GetTickCount64();
-                    // Hold the next eligibility time fixed in both arms.
+                    // Keep the 50 ms eligibility offset even in a shorter window.
                     // Never admit a new wave from a preparation wakeup.
-                    run.AnalysisIdle->Window(200, interval.StartMs + 50, true, [&](const KmonAnalysisIdle::Notice& hint)
+                    run.AnalysisIdle->Window(idleWindowMs, interval.StartMs + 50, true, [&](const KmonAnalysisIdle::Notice& hint)
                     {
                         const auto tick = GetTickCount64();
                         const auto check = run.CheckAnalysisIdle(hint);
@@ -4696,6 +4698,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     for (const auto& interval : waits) { append(windows, interval.Json(point(interval.Entry))); }
                     if (early) { studyJson += L",\"diagnostic_fill_depth\":" + number(run.DiagnosticFillDepth); }
                     if (shallow) { studyJson += L",\"capture_queue_limit\":" + number(pageLimit); }
+                    if (shortWindow) { studyJson += L",\"idle_window_ms\":" + number(idleWindowMs); }
                     if (midpoint) { studyJson += L",\"fill_not_before_ms\":\"100\""; }
                     if (held) { studyJson += L",\"diagnostic_not_before_ms\":\"100\""; }
                     if (pressure)

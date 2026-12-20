@@ -3069,7 +3069,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
     report = PAIRED["evaluate"](root, plan, roster)
     # Keep both arms comparable, even if no wait overlaps submission.
     consumer_stages = PREVIOUS_WORK
-    if plan["schema"] in (PAIRED["WRITING_PLAN"], PAIRED["WRITING_DEPTH_PLAN"]):
+    if plan["schema"] in (PAIRED["WRITING_PLAN"], *PAIRED["BOTH_DURING_WRITE"]):
         consumer_stages += ("short_request",)
     limit = plan["idle_load_limits"]["read_to_close_us"]
     slots, arms = [], {}
@@ -3090,6 +3090,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             slots.append(item)
             if result["outcome"] != "observed":
                 continue
+            if "idle_window_ms" in report:
+                item["window_activity"] = {k: result["pressure_totals"][k] for k in PAIRED["WINDOW_METRICS"]}
             raw = C["read_bytes"](C["raw_path"](root, slot), C["MAX_BYTES"])
             check(C["sha"](raw) == roster[slot - 1]["receipt_sha256"], "recording changed during replay")
             data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=LOAD["unique_object"])
@@ -3253,7 +3255,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         arms[side] = summary
     slots.sort(key=lambda s: s["slot"])
     timing = {key: report[key] for key in ("capture_queue_limit", "capture_request_count", "short_after_pages",
-                                           "short_after_publications", "diagnostic_fill_depth",
+                                           "short_after_publications", "idle_window_ms", "diagnostic_fill_depth",
                                            "fill_not_before_ms", "diagnostic_not_before_ms",
                                           "consumer_sampling_ms", "consumer_state_sampling_ms",
                                           "observer_timing_required", "observer_timing_required_by_side")

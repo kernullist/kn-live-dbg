@@ -3217,14 +3217,19 @@ class Campaign(unittest.TestCase):
             held = plan["schema"] == "kn.paired_idle_plan.v8"
             observer_cost = plan["schema"] == "kn.paired_idle_plan.v9"
             writing_depth = plan["schema"] == "kn.paired_idle_plan.v14"
+            writing_window = plan["schema"] == "kn.paired_idle_plan.v15"
+            both_writing = writing_depth or writing_window
             page_depth = writing_depth or plan["schema"] == "kn.paired_idle_plan.v10"
-            writing = writing_depth or plan["schema"] == "kn.paired_idle_plan.v13"
+            writing = both_writing or plan["schema"] == "kn.paired_idle_plan.v13"
             arrival = writing or plan["schema"] == "kn.paired_idle_plan.v12"
             multiple = arrival or plan["schema"] == "kn.paired_idle_plan.v11"
             fixed_early = held or observer_cost or page_depth or multiple
             self.assertEqual("capture_request_count" in result, multiple)
             self.assertEqual("short_after_pages" in result, arrival and not writing)
             self.assertEqual("short_after_publications" in result, writing)
+            self.assertEqual("idle_window_ms" in result, writing_window)
+            if writing_window:
+                self.assertEqual(result["idle_window_ms"], dict(baseline=200, candidate=100))
             self.assertEqual("request_close_comparison" in result, arrival)
             if arrival:
                 comparison = result["request_close_comparison"]
@@ -3237,7 +3242,7 @@ class Campaign(unittest.TestCase):
                         self.assertEqual(set(work), {"pages", "flush", "image_reads", "evidence_bundle", "manifest"})
                         self.assertTrue(all(stat["pairs"] == group["pairs"] for stat in work.values()))
             if writing:
-                self.assertEqual(result["short_after_publications"], dict(baseline=128 if writing_depth else 0, candidate=128))
+                self.assertEqual(result["short_after_publications"], dict(baseline=128 if both_writing else 0, candidate=128))
             elif arrival:
                 self.assertEqual(result["short_after_pages"], dict(baseline=0, candidate=384))
             if multiple:
@@ -3554,7 +3559,17 @@ class Campaign(unittest.TestCase):
                                 self.assertEqual(mean["numerator"] * len(whole), mean["denominator"] * sum(whole))
                             else:
                                 self.assertIsNone(jobs["mean_job_us"])
-                    if writing_depth or (writing and item["side"] == "candidate"):
+                    if writing_window:
+                        activity = item["window_activity"]
+                        self.assertEqual(activity["ordinary_turns"], len(trial["idle_windows"]))
+                        self.assertEqual(activity["analysis_turns"], len(trial["analysis_turns"]))
+                        self.assertEqual(activity["turn_overruns"], int(trial["idle_report"]["overruns"]))
+                        self.assertEqual(activity["analysis_turn_us"], sum(
+                            int(t["end_us"]) - int(t["begin_us"]) for t in trial["analysis_turns"]))
+                        self.assertEqual(activity["pre_shutdown_removals"], sum(
+                            len(batch["removals"]) for batch in trial["drain_batches"] if not batch["shutdown"]))
+                        self.assertEqual(activity["producer_wait_us"], int(trial["status"]["capture_backpressure_us"]))
+                    if both_writing or (writing and item["side"] == "candidate"):
                         for key in ("progress_before", "progress_after"):
                             self.assertGreaterEqual(gate[key]["completed_pages"], 128)
                             limit = 192 if writing_depth and item["side"] == "candidate" else 384
@@ -3565,7 +3580,7 @@ class Campaign(unittest.TestCase):
                 if multiple:
                     pages = [p for p in trial["jobs"] if p["schema"] == "kn.page_io.v1"]
                     order = [int(p["id"].split(":")[0]) for p in pages]
-                    if writing_depth or (writing and item["side"] == "candidate"):
+                    if both_writing or (writing and item["side"] == "candidate"):
                         keys = [int(r["id"]) for r in trial["capture_request_profile"]["requests"]]
                         order = [keys.index(k) + 1 for k in order]
                     self.assertEqual(item["request_fairness"]["page_order"], order)
@@ -3971,6 +3986,8 @@ class Campaign(unittest.TestCase):
                 reject_copy(lambda t: t.pop(marker, None))
                 if writing_depth:
                     reject_copy(lambda t: t.pop("capture_queue_limit", None))
+                if writing_window:
+                    reject_copy(lambda t: t.pop("idle_window_ms", None))
                 reject_copy(remove_handoffs)
                 reject_copy(lambda t: t.pop("diagnostic_admissions", None))
             elif observer_cost:
