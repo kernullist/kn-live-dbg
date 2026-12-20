@@ -1598,6 +1598,9 @@ class PublicContentTests(unittest.TestCase):
                     "kn.page_pacing_test.v7", "kn.page_pacing.v7", "kn.page_pacing.v8",
                     "kn.page_pacing_test.v8", "kn.page_pacing.v9",
                     "kn.page_pacing_test.v9", "kn.page_pacing.v10",
+                    "kn.page_ceiling_exclusions.v1", "kn.page_ceiling_guard.v1",
+                    "kn.page_ceiling_plan.v1", "kn.page_ceiling_snapshot.v1",
+                    "kn.page_ceiling_evaluation.v1",
                     "kn.page_delay_peak.v1", "kn.analysis_wait_peak.v1", "kn.pipeline_delay_test.v1", "kn.pipeline_delay_report.v1",
                     "kn.analysis_resume.v1", "kn.pipeline_delay_test.v2", "kn.pipeline_delay_report.v2",
                     "kn.analysis_work.v1", "kn.pipeline_delay_test.v3", "kn.pipeline_delay_report.v3",
@@ -1739,6 +1742,10 @@ class PublicContentTests(unittest.TestCase):
             "after_short_permit_us", "after_short_flush_us",
             "restore_after_close", "restored_read_ceiling", "granted_ceiling", "restored_permits",
             "restored_over_32", "restore_crossings", "restore_block", "fixed_recording_index", "restored_recording",
+            "pacing_readers", "excluded_page_recordings", "control_timeline_sha256",
+            "mixed_timeline_sha256", "exclusion_indexes", "excluded_runs", "exclusion_sha256",
+            "registration_sha256", "series_ids", "blocks_per_series", "acquisition_started",
+            "sealed_by_recorder", "control_late_closure",
             "read_pages", "queued_pages", "completed_pages", "short_request",
             "short_after_publications", "progress_before", "progress_after", "long_reads_in_call", "short_reads_in_call",
             "short_submission", "short_after_pages", "short_arrival", "short_first_page", "long_next_page",
@@ -1776,6 +1783,20 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {f["rule"] for f in flags})
         self.assertEqual(AUDIT.inspect("usage.md", " ".join(fields).encode()), [])
         self.assertEqual(AUDIT.inspect("log.txt", json.dumps({"before_check": 1, "waits": 3}).encode()), [])
+
+    def test_fixed_ceiling_stdout_stays_private(self):
+        digest = "a" * 64
+        for row in (dict(planned=64, recorded=64, snapshot_sha256=digest),
+                    dict(snapshot_sha256=digest)):
+            for encoding in ("utf-8", "utf-16", "utf-16le", "utf-16be"):
+                with self.subTest(encoding=encoding, keys=list(row)):
+                    for body in (json.dumps(row, separators=(",", ":")), "record " + json.dumps(row, indent=2)[:-2]):
+                        flags = AUDIT.inspect("renamed.txt", body.encode(encoding))
+                        self.assertIn("private-evidence-bundle", {f["rule"] for f in flags})
+        source = b'result = {"snapshot_sha256": freeze(directory, plan, out)}'
+        self.assertFalse(AUDIT.inspect("controller.py", source))
+        self.assertFalse(AUDIT.inspect("guide.md", b"Save the snapshot_sha256 after recovery."))
+        self.assertFalse(AUDIT.inspect("counts.json", b'{"planned":64,"recorded":64}'))
 
     def test_paired_idle_plan_fragments(self):
         for version in (1, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16):

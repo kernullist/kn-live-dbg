@@ -14653,6 +14653,113 @@ without clearing the first reader's ownership. Seven idle modes
 passed 56,372 controls and 1,480,912 replay checks. The paired,
 repetition and public content suites passed 11, 12 and 149 tests.
 
+## Registered fixed read ceilings on 2026-12-21
+
+**Both series exceeded the poll limit.** The 32-page ceiling
+reduced the longest mixed page delay in 27 of 32 pairs. It took
+longer to close all pages in 19 pairs. Neither ceiling met all
+the evidence requirements.
+
+We [registered the two ceilings](BENCHMARK_CORPUS.md#register-two-fixed-read-ceilings)
+on one Windows host and boot. All 64 attempts used the same
+x64 Release executable without a driver or injected writer waits.
+Each series had eight blocks of 112, 32, 32, 112 pages. The first
+128 pages, writer launch, removal rule and both flush windows
+stayed fixed. The registration bound the build, Python executable,
+21 source files, series order, six limits and 11 development indexes.
+
+We replayed 340 earlier originals from ten development groups
+before capture. A separate calculation reproduced their 340
+file hashes and 680 ordered page timelines. No new file, mixed
+timeline or control timeline matched another one in this set or
+in the new series. The recorder sealed all 64 positions. Both
+series retained 16 intact pairs, 32 long and 32 short requests
+and all eight blocks.
+
+### Mixed limits and page-only controls
+
+Each series had one interval over one second. Both occurred at
+the third position in the first block, with the ceiling at 32.
+The limit applies to the whole poll interval, including a possible
+intermediate poll. All times below are in microseconds.
+
+| Series | Slot | Poll interval | Requested final wait | Deadline to observed wake | Wake to next poll |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 3 | 1,213,336 | 106,000 | 1,017,163 | 5 |
+| 2 | 35 | 1,017,238 | 75,000 | 813,851 | 3 |
+
+Both final waits returned by timeout. These clocks locate the delay.
+They cannot establish what kept the thread from observing the timeout
+earlier, or separate the effect of block position from the ceiling.
+
+| Mixed measurement | Limit | Observations | Maximum | Over limit |
+| --- | ---: | ---: | ---: | ---: |
+| Poll interval | 1,000,000 | 507 | 1,213,336 | 2 |
+| Page to image read | 2,000,000 | 192 | 1,403,601 | 0 |
+| Single writer wait | 250,000 | 0 | Unmeasured | Unmeasured |
+| Total writer wait | 250,000 | 64 | 0 | 0 |
+| Shutdown removals | 256 | 64 | 207 | 0 |
+| Read start to close | 2,000,000 | 65,536 | 1,264,769 | 0 |
+
+No mixed writer blocked. The single-wait maximum was missing in
+both arms of both series, so coverage was incomplete even at 112.
+A measured excess takes precedence. Both series and the combined
+evaluation returned `exceeded`. Separately, the page-only control
+in slot 1 had 177 pages over two seconds, with a maximum of 2,971,824
+microseconds and 1,230,043 microseconds of wall time with at least
+one overdue page.
+
+### What changed within a pair?
+
+Times are in microseconds. Each median is over 32 runs with the
+indicated ceiling. The final column counts pairs in which the value
+at 32 was lower, tied or higher than at 112.
+
+| Measurement | 112 | 32 | Lower / tied / higher at 32 |
+| --- | ---: | ---: | ---: |
+| Longest read to close | 408,992 | 279,240.5 | 27 / 0 / 5 |
+| P99 read to close | 384,278.5 | 266,576.5 | 26 / 0 / 6 |
+| Queue time on slowest page | 407,993.5 | 278,279.5 | 27 / 0 / 5 |
+| Longest poll interval | 420,581 | 416,088.5 | 15 / 0 / 17 |
+| First read to last close | 2,432,402.5 | 2,473,990 | 13 / 0 / 19 |
+| Remaining time after the short close | 1,553,206 | 1,629,524.5 | 13 / 0 / 19 |
+
+The short request finished earlier at 32 in nine of 16 pairs
+in series 1 and five of 16 in series 2. The long request finished
+earlier at 32 in five and eight pairs respectively. All paired
+intervals excluded zero. We computed the lower and upper bounds
+of each difference before taking the two medians.
+
+| Request | Median bounds at 112 | Median bounds at 32 | Median paired bounds for 32 minus 112 |
+| --- | ---: | ---: | ---: |
+| Short | 463,152.5 to 463,155.5 | 501,141 to 501,145 | 47,714 to 47,721.5 |
+| Long | 2,473,854 to 2,473,861 | 2,514,365 to 2,514,371.5 | 107,339 to 107,348.5 |
+
+### Replay and limits of this comparison
+
+Independent calculations checked 65,536 mixed pages and their
+reopened contents, 65,536 page-only timings, 57,344 read permits,
+132,480 removals, 128 request intervals and 256 image sets, sweeps
+and evidence bundles each. All six limit decisions and the 32
+paired differences matched. The existing pacing reader reproduced
+both series, including the bounds for both requests.
+
+All 14 registration and replay tests ran with the four original
+inputs. Controls covered concurrent claims, interrupted capture,
+replacement before sealing, modified receipts, missing or duplicate
+development groups and output collisions. A renamed acquisition
+summary and a recovery digest initially escaped the public content
+check. After the fix the check rejected both, including UTF-16
+examples. The public content suite passed 152 tests. The unchanged
+executable passed 3,111 command and 30 scheduling checks.
+
+The [earlier worker comparison](#registered-pressure-comparison-on-2026-12-20)
+still has 23 runs over a limit. This comparison uses a different
+workload. The registration checks consistency with the supplied
+development set. It cannot establish independent collection, coverage
+on other machines or accuracy on real investigations. We kept the
+operating settings unchanged.
+
 ## Restoring the read ceiling on 2026-12-21
 
 **Restoring 112 after the short request did not consistently

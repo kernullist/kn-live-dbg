@@ -2166,6 +2166,98 @@ following analysis polls. These recordings include all three
 status snapshots.
 
 
+### Register two fixed read ceilings
+
+Choose a trusted local x64 Release executable and a private working
+directory on one host and boot. Keep the driver unloaded. Use the
+[ordinary writer settings](#compare-read-ceilings-without-added-waits).
+Each block runs the two fixed ceilings in the order 112, 32, 32, 112.
+Choose two to 16 series with one to eight blocks each and at most 64
+runs in total. Each attempt has a 300-second timeout. Keep everything
+from these commands private, including paths, stdout, stderr, plans,
+indexes, digests, snapshots and raw files.
+
+For each group of one to 36 development originals, supply `$paths`,
+their previously saved lowercase SHA-256 values in `$pins` and a
+fresh private index path in `$index`. Initialize `$checks` to an
+empty array **once** before the first group. Append each index and
+its printed digest and retain them outside the acquisition directory.
+
+```powershell
+if ($paths.Count -lt 1 -or $paths.Count -gt 36 -or $paths.Count -ne $pins.Count) {
+    throw 'Expected one to 36 originals with their digests'
+}
+$inputs = for ($i = 0; $i -lt $paths.Count; $i++) {
+    '--input'
+    $paths[$i]
+    $pins[$i]
+}
+$raw = python -I -B tools/page_pacing_exclusions.py --output $index @inputs
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Development index failed' }
+$group = $raw | ConvertFrom-Json
+if ($group.excluded_runs -ne $paths.Count) { throw 'Unexpected development count' }
+$checks += @('--development', $index, $group.exclusion_sha256)
+```
+
+Set `$exe` to the executable path and `$dir` to a new directory
+name under an existing private parent. This example registers two
+series of eight blocks each. Save the printed plan digest independently
+**before** capture. Check the commands, build, counts, indexes and
+limits against your intended comparison.
+
+```powershell
+$tool = 'tools/registered_page_pacing.py'
+$raw = python -I -B $tool register --directory $dir --exe $exe --series-count 2 --blocks-per-series 8 @checks
+if ($LASTEXITCODE -ne 0 -or !$raw) { throw 'Registration failed' }
+$plan = $raw | ConvertFrom-Json
+if ($plan.attempts -ne 64) { throw 'Unexpected attempt count' }
+$planPin = $plan.plan_sha256
+$planPin
+```
+
+Run once and save the returned snapshot digest independently. Keep
+the original directory intact. A refusal, timeout or gap remains in
+its assigned position. Never retry or fill a missing position.
+
+```powershell
+$raw = python -I -B $tool run --directory $dir --plan-sha256 $planPin --exe $exe
+$rc = $LASTEXITCODE
+if ($rc -notin 0, 2 -or !$raw) { throw 'No acquisition report' }
+$run = $raw | ConvertFrom-Json
+if ($run.planned -ne 64 -or !$run.snapshot_sha256) { throw 'Unexpected snapshot' }
+$snapshotPin = $run.snapshot_sha256
+$run
+```
+
+Only after an interruption with no published snapshot, stop the
+recorder and wait for its child to exit. Use `python -I -B $tool snapshot --directory $dir --plan-sha256 $planPin`
+and retain the returned `snapshot_sha256` as `$snapshotPin`. A
+recovered acquisition cannot pass. For either snapshot, supply the
+original plan and snapshot digests and all registered index pairs.
+
+```powershell
+$raw = python -I -B $tool evaluate --directory $dir --plan-sha256 $planPin --snapshot-sha256 $snapshotPin @checks
+$rc = $LASTEXITCODE
+if ($rc -notin 0, 2 -or !$raw) { throw 'No evaluation' }
+$report = $raw | ConvertFrom-Json
+if ($report.schema -cne 'kn.page_ceiling_evaluation.v1' -or
+    $report.plan_sha256 -cne $planPin -or $report.snapshot_sha256 -cne $snapshotPin -or
+    $report.verdict -cnotin 'within_limits', 'exceeded', 'inconclusive' -or
+    (($rc -eq 0) -ne ($report.verdict -ceq 'within_limits'))) {
+    throw 'Unexpected evaluation'
+}
+$report | Format-List complete, verdict, planned_pairs, sealed_by_recorder
+foreach ($series in $report.repeat_series) {
+    $series.pressure_arms | Format-List
+    $series.pacing_pairs | Format-List limit_112_recording, limit_32_recording, request_close_delta_us
+}
+```
+
+Apply the [coverage and pairing rules](ARCHITECTURE.md#registering-fixed-read-ceilings).
+Check page-only overruns separately in each recording's
+`control_late_closure`. Report both request bounds and the number of
+intact pairs in each series, including any adverse results.
+
 ### Compare restoration after the short request
 
 Follow the [host and recording procedure](#compare-writer-launch-order)

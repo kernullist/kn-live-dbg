@@ -2610,6 +2610,26 @@ private. Use `tools/analyze-page-pacing.py` to verify a recording
 or compare complete four-run blocks.
 
 
+On current main, `python -I -B tools/page_pacing_exclusions.py`
+replays one to 36 private development originals supplied through
+repeated `--input RECORDING SHA256` options and creates a new
+`--output INDEX`. Use `python -I -B tools/registered_page_pacing.py`
+to [register and run the two fixed ceilings](BENCHMARK_CORPUS.md#register-two-fixed-read-ceilings)
+on a single host without a driver. Every action takes `--directory DIR`.
+
+| Action | Other required options | Result |
+| --- | --- | --- |
+| `register` | `--exe FILE --series-count N --blocks-per-series B` and repeatable `--development INDEX SHA256` | New directory and plan digest |
+| `run` | `--exe FILE --plan-sha256 HASH` | One acquisition and a sealed snapshot digest |
+| `snapshot` | `--plan-sha256 HASH` | Recovery only, seals the remaining gaps after interruption |
+| `evaluate` | `--plan-sha256 HASH --snapshot-sha256 HASH` and the same development indexes with their digests | Private series, coverage, pairs and verdict |
+
+`run` returns 2 with a snapshot if any position went unrecorded.
+`evaluate` returns 0 for `within_limits` and 2 with a valid report
+for `exceeded` or `inconclusive`. Require the expected JSON as well
+as the exit code. An invalid command line can also return 2.
+An integrity failure returns 1 without a report.
+
 On current main, `KnLiveDbg.exe --self-test idle-load pressure-short-writing-restore-112`
 runs the [short request restoration test](BENCHMARK_CORPUS.md#compare-restoration-after-the-short-request)
 without a driver. Keep the `kn.page_pacing_test.v9` recording private.

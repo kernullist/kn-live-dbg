@@ -2069,6 +2069,10 @@ WRITER_QUEUE_FIELDS = (
     "after_short_permit_us", "after_short_flush_us",
     "restore_after_close", "restored_read_ceiling", "granted_ceiling", "restored_permits",
     "restored_over_32", "restore_crossings", "restore_block", "fixed_recording_index", "restored_recording",
+    "pacing_readers", "excluded_page_recordings", "control_timeline_sha256",
+    "mixed_timeline_sha256", "exclusion_indexes", "excluded_runs", "exclusion_sha256",
+    "registration_sha256", "series_ids", "blocks_per_series", "acquisition_started",
+    "sealed_by_recorder", "control_late_closure",
     "capture_queue_limit", "page_depth_costs", "first_read_to_last_read_us", "first_read_to_last_close_us",
     "capture_queue_p99_us", "capture_queue_sum_us", "writer_to_last_read_us",
     "page_volume_space", "page_volume_ranges", "caller_available_bytes", "volume_free_bytes",
@@ -2801,12 +2805,18 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
             if (len(prefix) >= 8 and prefix.count(0) * 4 >= len(prefix) * 3 and
                     any(tag.encode(encoding) in data for tag in (*CLR_WINDOW_TAGS, "kn.etl_clr_windows.v", "kn.paired_idle_plan.",
                                                                   EVENT_XML_NAMESPACE, *CRASH_SCHEMAS, *PENDING_TRACE_MARKERS, "kn.etl_profile.v", "kn.etl_switches.v",
-                                                                  "kn.wait_", "ey", "ew", "Files Processed:", *IO_TIMING_MARKERS, *STORE_REPORT_MARKERS, *STORE_RETENTION_MARKERS, *DISCLOSURE_MARKERS, *ETL_COMPARISON_MARKERS, *ETL_ROW_MARKERS, *DUMP_EVIDENCE_MARKERS, *WAIT_PLAN_MARKERS, *RETAINED_MARKERS, '"target_created"', '"begin_qpc"',
+                                                                  "kn.wait_", "ey", "ew", "Files Processed:", *IO_TIMING_MARKERS, *STORE_REPORT_MARKERS, *STORE_RETENTION_MARKERS, *DISCLOSURE_MARKERS, *ETL_COMPARISON_MARKERS, *ETL_ROW_MARKERS, *DUMP_EVIDENCE_MARKERS, *WAIT_PLAN_MARKERS, *RETAINED_MARKERS, '"snapshot_sha256"', '"target_created"', '"begin_qpc"',
                                                                  "KNDBG_GAME_MANIFEST", "game_reported_registry_slot_v1", "v8-version,", "code-creation,", "tick,0x", "code-move,", "code-delete,", "code-source-info,", "code-disassemble,", "Provider", "Data", "ReportId", "AttachedFiles", "StorePath", "param1", "param2", "param3", '"system_time_utc"', '"requested_record_id"', '"virtual"', '"captured_sha256"', '"type_guid"',
                                                                   '"notify_type"', '"matches_stop_status"', '"physical_address_mask"'))):
                 view = bom + data
                 break
     for text in text_views(view):
+        # Snapshot and recovery summaries can consist only of a digest.
+        # A source expression that computes the value contains the same key.
+        if (not binary or view is not data) and '"snapshot_sha256"' in text:
+            match = re.search(r'"snapshot_sha256"\s*:\s*"', text)
+            if match:
+                add("private-evidence-bundle", text.count("\n", 0, match.start()) + 1)
         if "hunt-journal " in text or "hunt-native-publication " in text:
             notice = HUNT_JOURNAL_NOTICE.search(text)
             if notice:
@@ -2972,6 +2982,9 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                     "kn.page_pacing_test.v7", "kn.page_pacing.v7", "kn.page_pacing.v8",
                     "kn.page_pacing_test.v8", "kn.page_pacing.v9",
                     "kn.page_pacing_test.v9", "kn.page_pacing.v10",
+                    "kn.page_ceiling_exclusions.v1", "kn.page_ceiling_guard.v1",
+                    "kn.page_ceiling_plan.v1", "kn.page_ceiling_snapshot.v1",
+                    "kn.page_ceiling_evaluation.v1",
                     "kn.page_delay_peak.v1", "kn.analysis_wait_peak.v1", "kn.pipeline_delay_test.v1", "kn.pipeline_delay_report.v1",
                     "kn.analysis_resume.v1", "kn.pipeline_delay_test.v2", "kn.pipeline_delay_report.v2",
                     "kn.analysis_work.v1", "kn.pipeline_delay_test.v3", "kn.pipeline_delay_report.v3",

@@ -8930,6 +8930,44 @@ uses these depths. The production capture loop retains its existing
 queue policy.
 
 
+#### Registering fixed read ceilings
+
+The [registered comparison](BENCHMARK_CORPUS.md#register-two-fixed-read-ceilings)
+repeats the ordinary writer-first test without added waits. Each
+series consists of equal numbers of four-run blocks. The order
+is **112, 32, 32, 112** in every block. The plan fixes the two
+commands, executable digest, Python executable and reader sources,
+series identifiers, block count, per-attempt timeout, receipt version,
+six limits and the complete list of development index digests.
+
+The indexer replays each supplied original. It reserves the original
+digest and two separate digests of 1,024 ordered triples of page read,
+dispatch and close times. Controls and mixed runs share the same set
+across indexes and new series, so changing a label or swapping roles
+cannot hide an unchanged timeline. The caller retains the original
+pins independently. This checks reuse against the supplied set. The
+index cannot establish that the set covers every earlier experiment
+or that a host, clock or recorder was trustworthy.
+
+An OS file lock serializes capture, recovery and replay. A persistent
+start marker prevents retries. Capture writes each outcome to its
+planned position, checks the saved roster against its in-memory
+results and seals it before returning. A changed binary stops the
+series. A recovery snapshot keeps all gaps and cannot qualify even
+if all outcomes are present. Replay checks both digests, the complete
+roster, receipt bytes, arm and chronology across series boundaries.
+
+Each intact adjacent pair reports 32 minus 112, regardless of launch
+order. The lower difference in request completion uses the upper
+bound at 112 and the lower bound at 32. The upper difference uses
+the opposite endpoints. Gaps never shift the pairs. A refusal counts
+once, leaving the other request unobserved. Page-only delays stay
+separate from the six mixed limits. A measured excess takes precedence
+over missing evidence. Passing requires a recorder seal, all attempts
+and at least one observation of every metric in each arm of every
+series. A run with no writer wait contributes zero total wait and
+leaves the single-wait maximum unmeasured.
+
 #### Restoring the ceiling at short request completion
 
 The [three-way comparison](BENCHMARK_CORPUS.md#compare-restoration-after-the-short-request)
