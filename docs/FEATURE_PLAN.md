@@ -88,6 +88,11 @@ Gate 3 adds P11/P12 only where actual execution evidence is needed. Gate 4
 combines P09/P15/P16 with operational transport, retention and measured workloads.
 Every meaningful step is reviewed, corrected, validated and committed separately.
 
+P14 and P16 [test controller replacement](BUILD_AND_RELEASE.md#rehearse-an-mcp-package-upgrade)
+with the journal outside the installation. [Two development builds](VALIDATION.md#mcp-package-replacement-on-2026-12-21)
+preserved receipt ownership across a failed directory switch, an upgrade
+and a return to the old reader. A full pair of release packages remains open.
+
 P14 [checks session protocol negotiation](MCP_SERVER_DESIGN.md#session-protocol-negotiation)
 on the listener and scoped HTTPS bridge. [Loopback checks](VALIDATION.md#mcp-session-negotiation-on-2026-12-21)
 cover incompatible versions and preservation of live target and reservation

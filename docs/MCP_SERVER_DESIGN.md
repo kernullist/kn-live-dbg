@@ -781,6 +781,23 @@ publisher. It holds the old writer open, interrupts it after a persistence
 barrier and blocks replacement on the first new admission. A later process
 must still be able to open the original image and admit a new operation.
 
+### Replace the controller directory
+
+Keep the private journal in its original location outside the installation.
+Record outstanding operation IDs, stop the listener and close the controller.
+Check the incoming package in a separate directory. When replacing the
+directory, retain the old binaries until you have checked the new reader.
+If promotion fails, restore the previous directory before restarting.
+Two renames leave a gap. An unexpected shutdown may require manual recovery.
+
+Open the same journal with the original account, unlock password, transport
+and principal policy. Initialize fresh sessions and target handles. Unused
+reservations expire with the old listener. Read receipts by their original IDs.
+Keep an unknown outcome unresolved and never automatically reissue the request.
+Before reverting binaries after writes, [test both readers](BUILD_AND_RELEASE.md#rehearse-an-mcp-package-upgrade)
+with the specific builds. Restoring a stale journal copy could hide new receipts.
+[Replacement checks](VALIDATION.md#mcp-package-replacement-on-2026-12-21)
+
 ### Recover after an interrupted journal write
 
 Use the journal in its original private directory. Reopen it with the

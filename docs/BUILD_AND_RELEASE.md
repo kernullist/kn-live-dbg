@@ -139,6 +139,45 @@ error. Use `-KeepFixtures` to retain the synthetic ZIP, inspection report and
 test inputs for diagnosis. The command prints the retained directory. A forced
 process exit can leave partial fixtures. [Fixture cleanup checks](VALIDATION.md#release-privacy-fixture-cleanup-on-2026-11-24)
 
+### Rehearse an MCP package upgrade
+
+Use the [Windows rehearsal](../tools/test-mcp-package-upgrade.py) from a trusted
+checkout with Python 3.11 or later and a local NTFS temporary directory. It
+executes each controller's loopback journal fixture and the packaged OAuth
+client's help command. Use only approved inputs with SHA-256 digests obtained
+independently. A self-reported manifest cannot establish trust in an executable.
+
+For two compatible x64 Release ZIPs set `$oldZip`, `$newZip` and their trusted
+digests `$oldHash` and `$newHash`. Both need the journal fixture, query
+reservation protocol and four MCP scripts. The published 0.0.36 archive
+predates this layout. A successful run requires different controller bytes.
+
+```powershell
+python -I -B tools/test-mcp-package-inputs.py
+python -I -B tools/test-mcp-package-upgrade.py --previous $oldZip --previous-sha256 $oldHash --candidate $newZip --candidate-sha256 $newHash
+```
+
+The reader checks member names, sizes and SHA-256 against the manifest.
+It accepts up to 4096 files, a 256 MiB archive, 512 MiB expanded, 128 MiB per
+file and a 1 MiB manifest. It stages both directories before starting the
+first controller. The journal stays outside both directories.
+
+To exercise the MCP components before a release, supply trusted Release
+controllers and their executable digests instead. Set `$oldRoot` and
+`$newRoot` to their corresponding source trees. This mode also needs PowerShell 7
+on PATH and the Python dependencies of the public-content check.
+
+```powershell
+python -I -B tools/test-mcp-package-upgrade.py --previous $oldExe --previous-sha256 $oldExeHash --candidate $newExe --candidate-sha256 $newExeHash --fixture-sources $oldRoot $newRoot
+```
+
+The [fixture builder](../tools/new-mcp-upgrade-fixture.ps1) uses the release
+copy and ZIP functions and checks the staged files. It marks the manifest
+`KnLiveDbg-MCP-TEST-ONLY`, which the release input path rejects. This exercise
+leaves the release directory and version state alone. Release checks, including
+the research ledger review and PE version checks, remain mandatory for publication.
+See the [results and limits](VALIDATION.md#mcp-package-replacement-on-2026-12-21).
+
 ## Public-content check
 
 Before staging or packaging source changes, run the offline check with Python

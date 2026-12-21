@@ -15118,6 +15118,63 @@ ledger transitions and real journal storage. It opens no listener and
 does not test the index, power failure, package replacement or
 cross-host HTTPS recovery.
 
+## MCP package replacement on 2026-12-21
+
+The [rehearsal](BUILD_AND_RELEASE.md#rehearse-an-mcp-package-upgrade) ran on
+one Windows host with two x64 Release development controllers. Both report
+version `0.0.0`. The test used the executable digests to distinguish them.
+For each build the recorded 551 source inputs matched its Git snapshot
+after line ending checks. Each component ZIP contained the corresponding
+controller, four MCP scripts and a test-only manifest. The files passed
+the package content check. The controller used its real loopback HTTP
+listener and private journal with synthetic principals and timeline data.
+
+| Build | Controller SHA-256 |
+| --- | --- |
+| `fea1be0` | `b4a61623baf3614828a81a65b93ff9926d6f4bb76740bf8003a5c6bb97cb4853` |
+| `5caac72` | `8b431397f96014e3616deeeade90bbc18198080eac7c3652d5dd0ceb53b6244b` |
+
+The client saved a reserved ID and disconnected without reading the reply.
+The test stopped the controller after each observed checkpoint. It decoded
+the disposable journal independently and compared the request authentication
+code, access, recorded phase and charge to the submitted request.
+
+| Last persisted checkpoint | Receipt after replacement | Events examined |
+| --- | --- | --- |
+| Admission only | `cancelled_before_execution` | 0 |
+| Dispatch authorized for a specific process lifetime | `unknown_outcome` | Unknown |
+| Engine returned | `succeeded` | 2 |
+
+Holding the incoming directory open forced Windows sharing violation 32
+on the second rename. The restored controller read all three original
+images without changing their bytes. After the next switch, the new
+controller rejected the wrong password. A different principal, changed
+source or reused PID with a different creation time could not read the
+receipt. Expired handles, unused reservations and duplicate submissions
+could not trigger new work.
+
+With journal replacement blocked, admission failed and the original image
+survived. The next process appended one operation to each journal.
+Operations-only access recovered both receipts and evidence-only access
+could read neither. Restoring the older controller and then returning to
+the newer one preserved all six records without changing the images.
+A second run exchanged the starting and incoming builds and reproduced
+these results. Both input digests stayed unchanged. Each run removed the stores
+and both extracted directories.
+
+The [archive controls](../tools/test-mcp-package-inputs.py) used inert files.
+They rejected an incorrect outer digest, an unexpected package type, an
+altered installed file and 18 invalid member or manifest cases. The local
+`0.0.36` archive matched its checksum but contained only `mcp-bridge.ps1`
+of the four required MCP scripts. The reader refused it before extraction.
+
+**Scope.** The full release workflow stopped at the research ledger check.
+The last review was 2026-09-20, 92 days before this run against a 45-day
+limit. No review date or release policy changed. The component run used
+the production copy and ZIP functions in isolation. It does not establish
+compatibility between two published releases, power-loss recovery between
+renames, cross-host HTTPS operation or driver replacement.
+
 ## Private MCP journal upgrades on 2026-12-21
 
 The Windows x64 Release test used the user project from three commits. A
