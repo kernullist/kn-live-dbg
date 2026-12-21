@@ -326,7 +326,7 @@ def recheck(kind, pin, folder, programs, files, reader_costs):
             settings["archives_per_scan"] = len(plan["corpus"])
         if kind in PAIRED_CLR:
             settings.update({k: plan[k] for k in ("pairs", "qpc_frequency", "worker_sha256", "workload_source_sha256")})
-            if plan["schema"] == clr_pairs.PROGRESS_PLAN:
+            if "clr_progress_recording" in plan:
                 equal(data["clr_progress_recording"], plan["clr_progress_recording"], "CLR progress registration")
                 settings["clr_progress_recording"] = plan["clr_progress_recording"]
         detail = dict(workload_plan_sha256=plan_pin, workload_reader_sha256=digest(plan["reader_sha256"]),

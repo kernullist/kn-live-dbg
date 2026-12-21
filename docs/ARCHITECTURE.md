@@ -7197,6 +7197,25 @@ Costs in this view are separate from the sealed study. Durable
 writes can perturb pacing, so the capture ticket, checkpoint, final
 report and batch settings identify instrumented runs.
 
+The [progress recording comparison](BENCHMARK_CORPUS.md#measure-clr-progress-recording-costs)
+pins the assignment in a separate plan. Each four-pair block assigns
+progress to the middle two pairs. Reader order still alternates.
+The controller brackets the same branches in every arm and waits
+for the reader before draining stdout in both settings. A control
+therefore includes the cost of the clock readings and branch.
+Only enabled runs write progress files.
+
+Replay reconstructs each enabled ledger from the worker-ready
+checkpoint, replies and terminal record. It checks the exact original
+bytes and digest. Each recording bracket must fit between the
+corresponding response or reader exit observation and the next
+controller action. The worker close bounds the last control and
+precedes the next run. Matched summaries compare like roles and
+request serials across the two settings, retaining misses and
+separating eligible samples. Reader costs use the number of matched
+runs with each counter available. A checkpoint cannot add an
+unsealed measurement to these series.
+
 The optional [reader cost report](BENCHMARK_CORPUS.md#measure-reader-costs-and-scan-spacing)
 reopens each pinned observed arm. It checks the process generation,
 terminal counters and elapsed QPC interval against the individual

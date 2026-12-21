@@ -119,6 +119,11 @@ published an independent notice.
 can independently recover acknowledged replies and the cost of a reader
 whose exit the controller observed. Requests beyond the last durable
 receipt, trace coverage and eligibility remain unknown for an open arm.
+[Recording cost comparisons](VALIDATION.md#clr-progress-recording-costs-on-2026-12-21)
+now separate controller write intervals from request latency and
+reader costs. On one host, all scheduled requests met a 400 ms slot
+budget. At 5 ms spacing there were two missed cutoffs without
+recording and nine with recording, out of 128 requests per setting.
 Independent investigation labels, other host environments and display
 latency measurements remain open for Gate 4.
 

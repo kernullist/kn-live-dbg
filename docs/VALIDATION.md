@@ -2873,6 +2873,52 @@ cmake --build .build/offline-model --target KnOfflineModelProbe
 python -I -B tools/test-offline-inference.py --exe x64/Release/KnLiveDbg.exe --worker .build/offline-model/KnOfflineModel.exe --worker-sha256 $workerSha256 --model $modelPath --probe .build/offline-model/KnOfflineModelProbe.exe
 ```
 
+## CLR progress recording costs on 2026-12-21
+
+We ran two [within-study comparisons](BENCHMARK_CORPUS.md#measure-clr-progress-recording-costs)
+with worker timestamps on one Windows x64 host. Each study used four
+pairs with progress off, on, on, off. Each row below compares the same
+role and schedule position in both conditions. Each condition has the
+number of scheduled requests in the second column. The timing columns
+show the controller interval immediately after a scheduled reply.
+All values in those columns are milliseconds. Differences are signed
+and calculated before taking percentiles.
+
+| Slot spacing and arm | Requests per setting | Missed off / on | Eligible matches | Off p50 | On p50 | Difference p50 | Difference p95 | Maximum difference |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 400 ms baseline | 16 | 0 / 0 | 16 | 0.0011 | 1.7229 | 1.7219 | 6.8683 | 6.8683 |
+| 400 ms with reader | 16 | 0 / 0 | 16 | 0.0011 | 1.3442 | 1.3432 | 2.8801 | 2.8801 |
+| 5 ms baseline | 64 | 1 / 5 | 0 | 0.0009 | 0.8531 | 0.8515 | 1.3507 | 9.5341 |
+| 5 ms with reader | 64 | 1 / 4 | 0 | 0.0009 | 0.7900 | 0.7880 | 1.3613 | 6.3257 |
+
+The first study used three rounds with four scheduled requests per
+1,600 ms gap. All four pairs qualified. In the second, two rounds
+enclosed 32 scheduled requests in 160 ms. The replay retained all
+128 matched positions and returned 1. Two of 128 scheduled requests
+missed a cutoff with logging disabled and nine of 128 with logging
+enabled. No matched arms qualified for the restricted timing series.
+A write follows the measured response and can overlap the time
+budget for a later request. These measurements cannot attribute a
+particular miss to logging.
+
+Each study had only two matched reader runs per setting. The
+nearest-rank median difference in reader CPU time was −31.25 ms in
+both studies. The controller interval from reader launch to wait
+completion changed by +26.306 ms and −7.438 ms respectively. These
+small samples include scheduling variation. They cannot establish
+a CPU saving or a latency guarantee. The controller wrote the
+progress files. Those writes are outside the reader's I/O counters.
+
+A separate eight-pair control used controller timing and native
+witnesses. It produced 33 checkpoints and 44 progress records. We
+recomputed the matched durations, counters, nearest ranks and cutoff
+counts from original files. Earlier checkpoint and batch views kept
+unsealed comparisons in the denominators. The tests rejected changed
+schedules, inconsistent journal entries, unexpected files in plain
+runs and timestamps beyond their enclosing intervals. We also replayed
+31 earlier reports byte for byte and compared ten progress commands
+against the previous revision, including their exit codes.
+
 ## CLR replies and reader exits on 2026-12-21
 
 On one Windows x64 host, `tools/test-hunt-clr-progress.py` interrupted

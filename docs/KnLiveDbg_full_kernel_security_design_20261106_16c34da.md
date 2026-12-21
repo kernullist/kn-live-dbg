@@ -2148,6 +2148,8 @@ T30의 [CLR 관측 복구](BENCHMARK_CORPUS.md#recover-a-native-clr-publication)
 
 [CLR 요청별 진행 기록](BENCHMARK_CORPUS.md#recover-clr-replies-and-reader-exit-costs)을 계획에 등록하면 수집기는 각 응답의 누적 합과 요청 시각을 검증한 뒤 해당 실행에 누적한 기록의 줄 수와 해시를 외부 로그에 남긴다. 관측 실행에서는 판독기 종료를 확인한 핸들로 CPU·입출력·최대 작업 집합을 읽고, 표준 출력을 처리하기 전에 종료 기록을 남긴다. 재생 시 응답과 종료 기록을 구분해 계산한다. 판독기가 게시한 관측도 함께 지정하면 첫 검사와 요청 순서, 프로세스 세대, 종료 상태와 시각의 일치 여부를 확인한다. 기록을 저장하는 시간도 부하에 영향을 줄 수 있으므로 측정 조건을 구분한다. 진행 기록만으로 JIT 이벤트나 대조 쌍의 적격성을 확정할 수 없다. [응답과 종료 시점별 검증](VALIDATION.md#clr-replies-and-reader-exits-on-2026-12-21)
 
+[진행 기록 비용 비교](BENCHMARK_CORPUS.md#measure-clr-progress-recording-costs)는 네 쌍마다 두 번째와 세 번째 쌍에만 기록을 배정한다. 같은 산술 실행 파일과 판독기 실행 순서를 유지한 채 같은 순번의 요청을 대조한다. 양쪽 모두 판독기 종료를 기다린 다음 표준 출력을 읽는다. 수집기가 응답 및 종료 기록을 처리한 시간, 예정 시각부터 요청을 보내기까지의 지연, 요청부터 응답까지의 시간과 판독기 비용을 따로 집계한다. 양쪽 원본이 확인된 위치와 양쪽 모두 적격인 위치를 구분해 마감 초과가 통계에서 빠지지 않도록 한다. [한 호스트에서 두 요청 간격을 비교한 결과](VALIDATION.md#clr-progress-recording-costs-on-2026-12-21)
+
 T30의 정상 보안 제품 비교는 Microsoft Defender Antivirus에 같은 CSV 묶음의 사용자 지정 검사를 요청한다. 시작·완료 이벤트의 검사 ID와 대상 폴더를 원본 EVTX에서 확인하고, 그 구간에 검사 요청 클라이언트를 관측한 실행을 기준 실행과 짝짓는다. 서비스 엔진의 CPU·I/O·작업 집합은 Windows 성능 카운터에서, 클라이언트와 관측기의 비용은 각 프로세스에서 측정한다. 관측 시간 초과·서비스 중단·정의 버전 변경·원본 누락은 등록한 분모에 남기고 지표별로 비교할 수 있었던 쌍 수를 표시한다. [측정 방법](BENCHMARK_CORPUS.md#measure-image-path-hunt-cost-during-a-defender-custom-scan) · [검증 결과](VALIDATION.md#paired-microsoft-defender-custom-scans)
 
 각 실행은 자체 생성한 폴더가 Defender 검사 제외 대상인지 기록한다. 제외가 확인되면 완료 이벤트가 있어도 비용 비교와 사건률 계산에서 뺀다. v2 계획은 ZIP과 같은 문서의 개별 CSV 파일을 함께 등록해 두 형태의 원본을 재생할 수 있다.

@@ -20,6 +20,7 @@ from etl_reader_process import WindowsFiles, check_running_image, clock_reader, 
 from hunt_clr_dispatch import worker_bounds
 import hunt_clr_checkpoints as checkpoints
 import hunt_clr_pairs as pairs
+import hunt_clr_overhead as overhead
 import hunt_clr_publication as publication
 import hunt_clr_progress as progress
 from hunt_clr_workload import adjudicate, reader_cost, settings, PRIVATE_FILE, RESULTS, STUDY
@@ -95,13 +96,15 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role,
     qpc, frequency = samples.qpc, samples.hz
     requests, stamps = [], []
     timed = paired and args.worker_timing
+    compare = paired and args.compare_progress
+    spans = []
     mode = "no-provider" if not paired and args.no_clr_events else "jit"
     if timed:
         mode = "jit-clock"
     with ThreadPoolExecutor(1) as io, child([worker, directory / TRACE, session, mode]) as work:
         def line(pipe, timeout=15):
             raw = io.submit(pipe.readline, 256).result(timeout)
-            if (timed or writer is not None) and pipe is work.stdout:
+            if (timed or compare or writer is not None) and pipe is work.stdout:
                 check(raw.endswith(b"\r\n"), "truncated CLR worker line")
                 return raw[:-2]
             return raw.strip()
@@ -123,10 +126,15 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role,
             else:
                 serial, total = map(int, response.split())
                 check((serial, total) == (i, expected), "unexpected arithmetic result")
+            if compare:
+                started = qpc()
             if writer is not None:
                 event = dict(clr_call=call, clr_worker_reply=response.decode("ascii"))
                 progress.verify_reply(event, timed)
                 writer.record(admission, **event)
+            if compare:
+                ended = qpc()
+                spans.append([str(started), str(ended)])
             requests.append(call)
 
         hello = line(work.stdout)
@@ -186,7 +194,7 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role,
                             if delay > 0:
                                 time.sleep(delay)
                             calculate()
-                if writer is None:
+                if writer is None and not compare:
                     result, errors = reader.communicate(timeout=20)
                 else:
                     # After all notices the pinned producer emits only a fixed-size receipt on stdout.
@@ -194,8 +202,14 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role,
                 waited, after = qpc(), awake()
                 terminal = dict(launch=[live["pid"], live["process_created"]], process=samples.terminal(files, reader),
                                 qpc=[str(launched), str(waited)], exit_code=reader.returncode)
+                if compare:
+                    started = qpc()
                 if writer is not None:
                     writer.record(admission, clr_reader=terminal, reader_bounds=[str(before), str(after)])
+                if compare:
+                    ended = qpc()
+                    spans.append([str(started), str(ended)])
+                if compare or writer is not None:
                     result, errors = reader.communicate(timeout=20)
                 check(reader.returncode in (0, 1) and result and not errors, "native hunt failed")
         calculate()
@@ -204,11 +218,16 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role,
         tail, errors = work.communicate(timeout=15)
         check(work.returncode == 0 and stopped[:1] == [b"stopped"] and len(stopped) == 4 and not tail and not errors,
               "private worker did not close its trace")
+        if compare:
+            closed = qpc()
     with files.hold(directory / TRACE) as trace:
         row = dict(run=session, pid=identity["pid"], created=identity["process_created"], etl_sha256=file_hash(trace),
                    requests=requests, stop_loss=list(map(int, stopped[1:])))
     if paired:
         row["clr_epoch_qpc"] = epoch_qpc
+        if compare:
+            pin = writer.prefix.hexdigest() if writer is not None else None
+            row["clr_recording_windows"] = dict(clr_progress_sha256=pin, spans=spans, closed_qpc=str(closed))
         if timed:
             row["clr_worker_clock"] = dict(qpc_frequency=str(frequency), samples=stamps)
     if observe:
@@ -228,6 +247,9 @@ def capture(args, directory, exe, files, stack):
     total = settings(args.rounds, args.pause_ms, args.per_gap)
     schedule = pairs.order(args.pairs) if args.command == "capture-pairs" else None
     journal = external = receipts = None
+    if schedule is not None and args.compare_progress:
+        check(args.progress_log is not None, "--compare-progress requires --progress-log")
+        overhead.logged_pairs(args.pairs)
     if schedule is not None and args.native_witness_dir is not None:
         external = publication.prepare(args.native_witness_dir, args.checkpoint_log, directory, files, stack)
     if schedule is not None and args.progress_log is not None:
@@ -251,8 +273,10 @@ def capture(args, directory, exe, files, stack):
         version = pairs.TIMED if args.worker_timing else pairs.LEGACY
         plan = dict(common, schema=version.plan, pairs=args.pairs, clr_pair_runs=[uuid.uuid4().hex for _ in schedule])
         if receipts is not None:
-            plan.update(schema=pairs.PROGRESS_PLAN, clr_progress_recording=dict(worker_timing=args.worker_timing,
-                                                                               native_witness=external is not None))
+            profile = dict(worker_timing=args.worker_timing, native_witness=external is not None)
+            if args.compare_progress:
+                profile["logged_pairs"] = overhead.logged_pairs(args.pairs)
+            plan.update(schema=overhead.PLAN if args.compare_progress else pairs.PROGRESS_PLAN, clr_progress_recording=profile)
         pairs.validate_plan(plan)
         pin = publish_new(directory / PLAN, lambda f: f.write(encoded(plan)))
         pins = []
@@ -268,7 +292,7 @@ def capture(args, directory, exe, files, stack):
             with files.hold(folder, directory=True):
                 with ExitStack() as streams:
                     writer = None
-                    if receipts is not None:
+                    if pairs.records_progress(plan, pair):
                         writer = progress.Writer(streams.enter_context((folder / progress.FILE).open("xb")), receipts)
                     row = run_arm(args, folder, exe, files, worker, binary, samples, session, role,
                                   on_ready=record if journal is not None else None, external=external, writer=writer)
@@ -350,9 +374,7 @@ def replay_pairs(args, directory, exe, files, stack):
     pin = digest(study["plan_sha256"])
     plan = read_json(files, stack, directory, PLAN, pin, 16384)
     schedule = pairs.validate_plan(plan)
-    if args.progress is not None:
-        check(plan["schema"] == pairs.PROGRESS_PLAN, "CLR progress was not registered")
-    if native is not None and plan["schema"] == pairs.PROGRESS_PLAN:
+    if native is not None and "clr_progress_recording" in plan:
         check(plan["clr_progress_recording"]["native_witness"], "native CLR witness was not registered")
     if index is None:
         fields(study, "schema plan_sha256 arms", "CLR pair study")
@@ -361,6 +383,8 @@ def replay_pairs(args, directory, exe, files, stack):
         check(type(study["arms"]) is list and len(study["arms"]) == sealed, "incomplete CLR pair list")
     else:
         sealed = checkpoints.validate(study, index, plan)
+        if args.progress is not None:
+            check(pairs.records_progress(plan, schedule[sealed][0]), "CLR progress was not registered for this pair")
         if native is not None:
             check(schedule[sealed][1] == "observe", "native CLR publication requires an open observation")
     verify_images(plan, directory, exe, files)
@@ -402,6 +426,9 @@ def replay_pairs(args, directory, exe, files, stack):
             check((boot is None or this_boot == boot) and prior < decimal(calls[0]["begin_qpc"]) and
                   prior_awake < decimal(calls[0]["begin_100ns"]), "inconsistent CLR boot or execution order")
             boot, prior, prior_awake = this_boot, decimal(calls[-1]["end_qpc"]), decimal(calls[-1]["end_100ns"])
+            if plan["schema"] == overhead.PLAN:
+                result["clr_recording_cost"] = overhead.verify_arm(files, path, plan, row, study["arms"][:i])
+                prior = decimal(row["clr_recording_windows"]["closed_qpc"])
             arms.append(result)
     report = pairs.summarize(plan, arms, args.sha256, pin, dispatch=args.dispatch_timing, checkpoint=index)
     if args.progress is not None or native is not None:
@@ -446,6 +473,8 @@ def main():
             p.add_argument("--per-gap", type=int, default=4, help="arithmetic requests per interval between hunt rounds")
             if name == "capture-pairs":
                 p.add_argument("--pairs", type=int, default=2, help="even number of baseline and reader pairs (2 to 8)")
+                p.add_argument("--compare-progress", action="store_true",
+                               help="compare recording off/on/on/off over 4 or 8 pairs with both external logs")
                 p.add_argument("--progress-log", action=Once,
                                help="new external digest log for replies and reader exits, requires --checkpoint-log")
                 p.add_argument("--native-witness-dir", action=Once,

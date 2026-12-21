@@ -24,6 +24,10 @@ def append(stream, row):
     return data
 
 
+def entry(admission, count, **event):
+    return dict(schema=EVENT, clr_checkpoint_sha256=admission, clr_progress_count=count, **event)
+
+
 class Writer:
     def __init__(self, stream, log):
         self.stream, self.log = stream, log
@@ -33,7 +37,7 @@ class Writer:
     def record(self, admission, **event):
         self.count += 1
         key = dict(clr_checkpoint_sha256=admission, clr_progress_count=self.count)
-        self.prefix.update(append(self.stream, dict(schema=EVENT, **key, **event)))
+        self.prefix.update(append(self.stream, entry(admission, self.count, **event)))
         append(self.log, dict(schema=RECEIPT, **key, clr_progress_sha256=self.prefix.hexdigest()))
 
     def verify(self, files, folder):

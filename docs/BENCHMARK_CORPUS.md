@@ -7632,6 +7632,68 @@ comparison or costs for the sealed batch totals. Keep the progress
 files and reports private.
 [Interruption results](VALIDATION.md#clr-replies-and-reader-exits-on-2026-12-21)
 
+### Measure CLR progress recording costs
+
+Use `capture-pairs --compare-progress` on current `main` with 4 or 8
+pairs and new, separate checkpoint and progress logs. The study uses
+one compiled worker, one pinned reader, one schedule and one boot.
+In each block of four pairs, progress recording is off, on, on, off.
+The reader runs in the second arm of odd pairs and the first arm of
+even pairs. Checkpointing remains on throughout the study.
+
+Set `$exe` to the trusted local x64 reader. Retain the ticket and both
+logs independently. Keep every original study file private.
+
+```powershell
+$dir = Join-Path $env:TEMP ('KnClrCompare-' + [guid]::NewGuid().ToString('N'))
+$checks = "$dir.checkpoints.jsonl"
+$receipts = "$dir.progress.jsonl"
+$ticket = python -I -B tools/measure-hunt-clr-workload.py capture-pairs --exe $exe --directory $dir --pairs 4 --rounds 3 --pause-ms 1600 --per-gap 4 --worker-timing --checkpoint-log $checks --progress-log $receipts --compare-progress | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'No final ticket. Preserve the study and both logs.' }
+$view = python -I -B tools/measure-hunt-clr-workload.py replay-pairs --exe $exe --directory $dir --sha256 $ticket.study_sha256 | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or !$view.clr_progress_comparison) { throw 'Comparison replay failed' }
+$view | Format-List complete, matched_pairs, registered_pairs
+$group = $view.clr_progress_comparison.observe
+$group | Format-List registered_serials, sealed_serials, eligible_serials, plain, logged
+$group.clr_recording_metrics.scheduled_branch_ns | Format-List samples, plain, logged, delta
+$group.clr_recording_metrics.cpu_100ns | Format-List samples, plain, logged, delta
+```
+
+For each role, pair 3 is compared with pair 1, then pair 2 with
+pair 4. A second block repeats the order with four added to each
+number. Each comparison uses the same request serial and the same
+position relative to the reader. Every `delta` is logged minus plain.
+The tool subtracts before calculating nearest-rank percentiles.
+
+- `registered_serials` counts planned comparisons per role.
+  `sealed_serials` requires both arms. `eligible_serials` also
+  requires both arms to qualify under the paired study rules.
+  Missed slots and requests outside their intended scan gap remain
+  visible even when their counterpart has yet to seal.
+- `scheduled_branch_ns` covers the controller's work immediately
+  after validating a scheduled reply. Logging includes preparing the
+  event and flushing its local record and external receipt. The same
+  QPC readings bracket the disabled branch. The initial and final
+  controls use `control_branch_ns`. `exit_branch_ns` covers recording
+  the reader exit. File setup and the later integrity check are outside
+  these intervals.
+- `request_ns` ends at the reply. `dispatch_lag_ns` starts at the
+  scheduled dispatch time. Both retain matched sealed observations
+  even after a missed deadline. Metrics beginning with `eligible_`
+  use only qualifying comparisons. A missing series has no samples.
+- Reader CPU, elapsed time, I/O and peak working set use one sample
+  per matched pair of reader runs with both values available.
+  The progress files are written by the controller. Its I/O is outside
+  the reader counters. The wait ends before reading stdout in both
+  settings.
+
+The comparison is also available in the batch row's `workload_metrics`.
+For [checkpoint replay](#replay-a-clr-checkpoint-after-interruption),
+only sealed arms enter comparison statistics. Open-arm `--progress`
+requires a pair assigned to logging. An incomplete final study
+returns 1 with its measurements retained. Invalid evidence returns 2
+on direct replay. [Windows observations and limits](VALIDATION.md#clr-progress-recording-costs-on-2026-12-21)
+
 ## Measure image-path hunt cost during a Freedoom timedemo
 
 The Windows x64 benchmark plays the built-in two-player DEMO2 from

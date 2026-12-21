@@ -23,11 +23,14 @@ def open_log(path, directory, files, stack):
     return stack.enter_context(log.open("xb"))
 
 
+def snapshot(pin, arms, worker):
+    return encoded(dict(schema=MANIFEST, plan_sha256=pin, arms=arms, clr_ready_worker=worker))
+
+
 def save(log, directory, pin, arms, worker=None):
     """An even index seals an arm boundary. The following odd index records a verified worker launch."""
     index = 2 * len(arms) + int(worker is not None)
-    snapshot = dict(schema=MANIFEST, plan_sha256=pin, arms=arms, clr_ready_worker=worker)
-    head = publish_new(directory / filename(index), lambda f: f.write(encoded(snapshot)))
+    head = publish_new(directory / filename(index), lambda f: f.write(snapshot(pin, arms, worker)))
     receipt = encoded(dict(schema=RECEIPT, clr_checkpoint_index=index, plan_sha256=pin, clr_checkpoint_sha256=head))
     check(log.write(receipt) == len(receipt), "short CLR checkpoint receipt")
     log.flush()

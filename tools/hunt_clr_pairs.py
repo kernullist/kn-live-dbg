@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 import hunt_clr_checkpoints as checkpoints
 import hunt_clr_dispatch as dispatch_clock
+import hunt_clr_overhead as overhead
 from hunt_clr_workload import STUDY, adjudicate, settings, verified_calls, verify_trace
 from hunt_workload_process import BURDEN
 from owned_module_benchmark import check, decimal, fields, uint
@@ -31,11 +32,20 @@ WORKER_METRICS = ("to_worker", "worker_interval", "to_controller", "receive_to_j
 equal = BURDEN["equal"]
 
 
+def records_progress(plan, pair):
+    if plan["schema"] == overhead.PLAN:
+        return pair in plan["clr_progress_recording"]["logged_pairs"]
+    return plan["schema"] == PROGRESS_PLAN
+
+
 def schemas(plan):
-    if plan["schema"] == PROGRESS_PLAN:
+    if plan["schema"] in (PROGRESS_PLAN, overhead.PLAN):
         profile = plan["clr_progress_recording"]
-        fields(profile, "worker_timing native_witness", "CLR progress recording")
-        check(all(type(value) is bool for value in profile.values()), "invalid CLR progress recording")
+        compare = plan["schema"] == overhead.PLAN
+        fields(profile, "worker_timing native_witness" + (" logged_pairs" if compare else ""), "CLR progress recording")
+        check(type(profile["worker_timing"]) is bool and type(profile["native_witness"]) is bool, "invalid CLR progress recording")
+        if compare:
+            equal(profile["logged_pairs"], overhead.logged_pairs(uint(plan["pairs"])), "CLR recording schedule")
         return TIMED if profile["worker_timing"] else LEGACY
     check(plan["schema"] in (LEGACY.plan, TIMED.plan), "unknown CLR pair plan")
     return TIMED if plan["schema"] == TIMED.plan else LEGACY
@@ -48,7 +58,7 @@ def order(pairs):
 
 
 def validate_plan(plan):
-    extra = " clr_progress_recording" if plan["schema"] == PROGRESS_PLAN else ""
+    extra = " clr_progress_recording" if plan["schema"] in (PROGRESS_PLAN, overhead.PLAN) else ""
     fields(plan, "schema pairs rounds pause_ms per_gap qpc_frequency worker_sha256 reader_sha256 "
            "workload_source_sha256 clr_pair_runs" + extra, "CLR pair plan")
     schemas(plan)
@@ -75,7 +85,10 @@ def bind(plan, plan_pin, ordinal, row, pair, role):
     common = "schema plan_sha256 pair arm run pid created etl_sha256 stop_loss requests clr_epoch_qpc"
     extra = " hunt_sha256 receipt_sha256 reader_bounds clr_reader" if role == "observe" else ""
     version = schemas(plan)
-    fields(row, common + extra + (" clr_worker_clock" if version == TIMED else ""), "CLR paired run")
+    clocks = " clr_worker_clock" if version == TIMED else ""
+    if plan["schema"] == overhead.PLAN:
+        clocks += " clr_recording_windows"
+    fields(row, common + extra + clocks, "CLR paired run")
     equal([row["schema"], row["plan_sha256"], row["pair"], row["arm"], row["run"]],
           [version.arm, plan_pin, pair, role, plan["clr_pair_runs"][ordinal]], "CLR pair order")
     check(uint(row["pid"], 0xffffffff) > 4 and decimal(row["created"]) > 0, "invalid arithmetic generation")
@@ -217,7 +230,9 @@ def summarize(plan, arms, study_pin, plan_pin, *, dispatch=False, checkpoint=Non
         result = dict(schema=checkpoints.DISPATCH if dispatch else checkpoints.REPORT,
                       clr_checkpoint_sha256=study_pin, plan_sha256=plan_pin, complete=False,
                       **checkpoints.counts(plan, checkpoint))
-    if plan["schema"] == PROGRESS_PLAN:
+    if plan["schema"] in (PROGRESS_PLAN, overhead.PLAN):
         result["clr_progress_recording"] = plan["clr_progress_recording"]
+    if plan["schema"] == overhead.PLAN:
+        result["clr_progress_comparison"] = overhead.compare(plan, arms, percentile)
     return dict(result, registered_pairs=plan["pairs"], matched_pairs=matched,
                 registered_clr_comparisons=count * len(pairs), matched_clr_comparisons=count * matched, arms=arms, pairs=pairs)

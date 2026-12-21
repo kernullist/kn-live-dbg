@@ -2,6 +2,7 @@
 from collections import Counter
 
 import hunt_clr_checkpoints as checkpoints
+import hunt_clr_overhead as overhead
 import hunt_clr_pairs as pairs
 from hunt_workload_process import BURDEN
 from owned_module_benchmark import check, decimal, uint
@@ -111,6 +112,11 @@ def coverage(plan, data, order, *, checkpoint=None):
     equal(data["matched_pairs"], matched, "matched CLR pairs")
     equal(data["matched_clr_comparisons"], matched * count, "matched CLR comparisons")
     equal(data["complete"], checkpoint is None and matched == number, "CLR pair completion")
+
+    if plan["schema"] == overhead.PLAN:
+        for run in runs:
+            run["clr_progress_enabled"] = pairs.records_progress(plan, run["pair"])
+        counts["clr_progress_comparison"] = data["clr_progress_comparison"]
 
     def totals(key):
         counts = Counter()
