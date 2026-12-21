@@ -88,6 +88,10 @@ Gate 3 adds P11/P12 only where actual execution evidence is needed. Gate 4
 combines P09/P15/P16 with operational transport, retention and measured workloads.
 Every meaningful step is reviewed, corrected, validated and committed separately.
 
+P14 and P16 cover [progress and cancellation in observe sessions](MCP_SERVER_DESIGN.md#session-scan-progress).
+The [session checks](VALIDATION.md#mcp-session-scans-on-2026-12-22) distinguish a
+lost connection from a cancellation request for retained timeline and graph reads.
+
 P14 and P16 [test controller replacement](BUILD_AND_RELEASE.md#rehearse-an-mcp-package-upgrade)
 with the journal outside the installation. [Two development builds](VALIDATION.md#mcp-package-replacement-on-2026-12-21)
 preserved receipt ownership across a failed directory switch, an upgrade

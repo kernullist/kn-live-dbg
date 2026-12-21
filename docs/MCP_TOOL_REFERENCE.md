@@ -148,8 +148,11 @@ ranges are rejected. [Setup](MCP_SETUP.md) / [한국어](MCP_SETUP.ko.md).
 `callbacks.set` and `minifilter.set_irp` support only the cooperative fixture's
 CREATE bodies; they do not replace external registrations. `process.set_protection`
 accepts an explicit PID and is not restricted to the controller process.
-Some tools return structured JSON and others text. Uniform pagination, per-tool
-output schemas, SSE progress and per-write elicitation are not implemented.
+Some tools return structured JSON and others text. On current main,
+[observe session scans](MCP_SERVER_DESIGN.md#session-scan-progress) and
+[per-request timeline queries](MCP_SERVER_DESIGN.md#query-progress) can
+report progress over SSE. Uniform pagination, per-tool output schemas and
+per-write elicitation remain open.
 
 ## Resources
 

@@ -15118,6 +15118,54 @@ ledger transitions and real journal storage. It opens no listener and
 does not test the index, power failure, package replacement or
 cross-host HTTPS recovery.
 
+## MCP session scans on 2026-12-22
+
+The [session scan test](../tools/test-mcp-session-scans.py) ran against
+current main on one Windows host. It used the x64 Release controller, a real
+loopback HTTP.sys listener and a private synthetic timeline. The comparison
+controller was built from `5caac72`. Its native inputs were unchanged in
+`a9280bc`. The earlier controller returned JSON for requests carrying the
+version, both media types and a progress token. The new listener kept the
+same structured results for clients omitting one of those options.
+
+For each of the following direct `2025-06-18` calls, the test waited for
+admission before permitting dispatch. It read both SSE stages and matched
+the final session receipt to `operations.get`. The two cancellation runs
+held the queue or stopped the engine at the first observed visit.
+
+| Tool | Visits on success | Visits when cancelled in queue | Visits when stopped in scan |
+| --- | ---: | ---: | ---: |
+| `timeline.status` | 5 | 0 | 1 |
+| `graph.query` with limit 2 | 3 including lookahead | 0 | 1 |
+| `timeline.query` with limit 2 | 2 | 0 | 1 |
+
+The listener charged exactly nine admissions. Both kinds of cancellation
+retained the admission charges and published zero payload bytes. The
+independent journal reader and both controller builds agreed on all nine
+receipts after restart. The audit identified each tool without exposing
+the credentials, session, progress tokens, cancellation reason or raw rows.
+
+- Repeated session headers were rejected. Missing and stale sessions, another
+  principal, malformed notifications and a progress token used as a request
+  ID failed to cancel the active job. String and integer IDs stayed distinct.
+  Duplicate keys and a third concurrent stream failed before charging.
+- Session renewal withheld the earlier result. The same ID and progress token
+  on a `2026-07-28` call remained independent. Evidence-only output omitted
+  the receipt. Renewing a target handle also withheld a completed payload.
+- A disconnected graph call reached the 30-second response deadline during
+  a controlled scan pause. Its receipt first showed `unknown_outcome` and
+  later `succeeded`. An explicit stop after disconnect interrupted a separate
+  scan. A stop after the last engine check preserved the completed graph.
+- Blocking journal replacement during cancellation preserved the original
+  bytes. Recovery saw `cancelled_before_execution` from admission alone and
+  `unknown_outcome` from dispatch alone. Without a journal, a stop before
+  the first graph visit or after lookahead left no receipt after restart.
+
+This run covered direct observe requests on loopback. It did not exercise
+a remote HTTP.sys binding, an external identity provider, a kernel driver or
+control of debugger commands. The [per-request disconnect checks](#mcp-query-interruption-on-2026-12-21)
+have different cancellation semantics.
+
 ## MCP package replacement on 2026-12-21
 
 The [rehearsal](BUILD_AND_RELEASE.md#rehearse-an-mcp-package-upgrade) ran on

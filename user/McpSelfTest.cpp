@@ -996,13 +996,13 @@ struct TimelineScanBudgetTestAccess
         if (!std::getline(std::wcin, resume) || resume != L"resume") { throw std::runtime_error("fixture interrupted"); }
     }
 
-    static void HoldAfterFirstVisit(TimelineScanBudget& budget)
+    static void HoldAfterVisits(TimelineScanBudget& budget, uint32_t visits)
     {
         auto original = std::move(budget.Cancellation);
         if (!original) { throw std::runtime_error("no cancellable scan"); }
-        budget.Cancellation = [&budget, check = std::move(original), paused = false]() mutable
+        budget.Cancellation = [&budget, visits, check = std::move(original), paused = false]() mutable
         {
-            if (!paused && budget.ExaminedCount() == 1)
+            if (!paused && budget.ExaminedCount() == visits)
             {
                 paused = true;
                 Pause(L"examined", budget);
@@ -1039,7 +1039,7 @@ int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vec
     if (!grants.empty() && (server.TokenSource() != (oauth.Enabled() ? L"oauth" : L"principal") || !server.Password().empty() || !server.Token().empty())) { return 2; }
     std::wcout << L"ready" << std::endl;
     TimelineStore timeline(1);
-    if (!grants.empty())
+    auto seedTimeline = [&]()
     {
         // Interleave exact, case-variant and prefix labels and carry a raw field
         // on every row. The wire oracle exercises the normal retained store.
@@ -1056,7 +1056,8 @@ int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vec
             row.Summary = L"fixture-private-summary";
             timeline.IngestEvents({row});
         }
-    }
+    };
+    if (!grants.empty()) { seedTimeline(); }
     std::shared_ptr<McpJob> job;
     const bool targetFixture = std::any_of(grants.begin(), grants.end(), [](const auto& grant) { return grant.Target.has_value(); });
     std::shared_ptr<McpJob> observedRequest;
@@ -1112,7 +1113,12 @@ int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vec
     };
     while (std::getline(std::wcin, line) && line != L"stop")
     {
-        if (!grants.empty() && line == L"evict")
+        if (grants.empty() && line == L"seed-shared")
+        {
+            seedTimeline();
+            std::wcout << L"seeded " << timeline.GetStats().Stored << std::endl;
+        }
+        else if (!grants.empty() && line == L"evict")
         {
             timeline.SetCapacity(2048);
             TimelineEvent row;
@@ -1190,13 +1196,14 @@ int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vec
             job.reset();
             std::wcout << (running && restarted && claimed ? L"restarted" : L"refused") << std::endl;
         }
-        else if ((line == L"hold-scan" || line == L"hold-result") && job && !grants.empty())
+        else if ((line == L"hold-scan" || line == L"hold-graph" || line == L"hold-result") && job)
         {
             bool interrupted = false;
             uint32_t examined = 0;
             const bool claimed = server.DispatchJob(job, [&](const McpEngineRequest& request, TimelineScanBudget* scan)
             {
-                if (line == L"hold-scan") { TimelineScanBudgetTestAccess::HoldAfterFirstVisit(*scan); }
+                if (line == L"hold-scan") { TimelineScanBudgetTestAccess::HoldAfterVisits(*scan, 1); }
+                if (line == L"hold-graph") { TimelineScanBudgetTestAccess::HoldAfterVisits(*scan, 3); }
                 auto result = ReadMcpObservedTimeline(request, timeline, *scan);
                 examined = scan->ExaminedCount();
                 interrupted = scan->WasInterrupted();

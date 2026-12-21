@@ -328,6 +328,28 @@ Python으로 직접 실행할 때는 `--stdio-protocol 2026-07-28`을 추가한�
 재시작한 뒤에는 저장한 ID로 `operations.get`을 호출한다.
 [작업 수명과 복구](MCP_SERVER_DESIGN.ko.md#타임라인-조회-작업)
 
+### 세션 조회 진행 확인하기
+
+공유 비밀번호를 사용하는 루프백 관찰 리스너에서 `2025-06-18` 세션을 초기화한다.
+직접 HTTP로 요청할 때 인증 정보와 `Mcp-Session-Id`, `MCP-Protocol-Version: 2025-06-18`,
+`Content-Type: application/json`, `Accept: application/json, text/event-stream`을 보낸다.
+
+```json
+{"jsonrpc":"2.0","id":"scan-1","method":"tools/call","params":{"name":"graph.query","arguments":{"limit":"2"},"_meta":{"progressToken":"graph-1"}}}
+```
+
+JSON 응답을 읽거나 SSE에서 진행 알림을 확인한다. 1은 접수, 2는 실행 승인이다.
+진행 중인 조회를 중단하려면 같은 헤더를 사용해 별도 POST에 **요청 ID**를 보낸다.
+
+```json
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"scan-1"}}
+```
+
+이 세션에서는 연결을 닫아도 작업이 계속된다. 알림에 대한 HTTP 202로는 중단 결과를 확인할 수 없다.
+작업 ID와 권한이 있다면 `operations.get`으로 결과를 확인한다. 요청 ID만으로 영수증을 복구할 수 없다.
+소스·대상별 권한을 사용하는 경우에는 허용된 필터와 핸들로 `timeline.query`를 호출한다.
+[적용 범위](MCP_SERVER_DESIGN.ko.md#세션-조회-진행-알림)
+
 ### 동기 조회 진행 확인하기
 
 `2026-07-28` 요청에 고유한 `progressToken`을 넣고 Tasks 선언은 생략한다.

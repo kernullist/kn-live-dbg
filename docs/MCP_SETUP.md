@@ -415,6 +415,31 @@ has no result body. For `completed`, inspect `result.result.isError`
 and the nested receipt. After expiry or restart use `operations.get` with
 the saved ID. [Task lifetime and recovery](MCP_SERVER_DESIGN.md#timeline-query-tasks)
 
+### Follow a session scan
+
+Use direct HTTP on an initialized `2025-06-18` observe session. With the
+shared-password loopback listener, send this POST body using the current
+authorization and `Mcp-Session-Id`, `MCP-Protocol-Version: 2025-06-18`,
+`Content-Type: application/json` and `Accept: application/json, text/event-stream`.
+
+```json
+{"jsonrpc":"2.0","id":"scan-1","method":"tools/call","params":{"name":"graph.query","arguments":{"limit":"2"},"_meta":{"progressToken":"graph-1"}}}
+```
+
+Read the JSON reply or follow the SSE response. Stage 1 means admitted and
+2 means dispatch authorized. To stop an active stream, send a second POST
+using the same headers and the **request ID**.
+
+```json
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"scan-1"}}
+```
+
+Closing this response alone does not request cancellation. A 202 for the
+notification does not confirm the outcome. Check `operations.get` if you
+have the operation ID and permission. The request ID cannot recover a lost
+receipt. For scoped sources or targets, use `timeline.query` with the
+approved filters and handle. [Supported scans](MCP_SERVER_DESIGN.md#session-scan-progress)
+
 ### Follow a synchronous query
 
 To follow a single `2026-07-28` request, give it a unique `progressToken` and

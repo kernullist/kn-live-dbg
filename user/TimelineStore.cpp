@@ -3779,15 +3779,18 @@ TimelineGraphResult TimelineStore::BuildGraph(const TimelineGraphQueryOptions& o
     if (budget && budget->IsIncomplete()) { return result; }
     for (const TimelineEvent& event : events)
     {
+        if (budget && budget->CheckCancellation()) { return {}; }
         AddTimelineGraphEvent(event, &nodes, &edges);
     }
 
     for (const auto& item : nodes)
     {
+        if (budget && budget->CheckCancellation()) { return {}; }
         result.Nodes.push_back(item.second);
     }
     for (const auto& item : edges)
     {
+        if (budget && budget->CheckCancellation()) { return {}; }
         result.Edges.push_back(item.second);
     }
 

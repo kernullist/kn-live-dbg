@@ -163,12 +163,8 @@ namespace mcprequest
 
     // Re-encode strings so different JSON escapes cannot alias an active
     // token. Preserve integer precision and keep "0" distinct from 0.
-    inline bool ProgressToken(const std::wstring& params, std::wstring& token)
+    inline bool CorrelationKey(const std::wstring& raw, std::wstring& token)
     {
-        std::wstring meta, raw;
-        token.clear();
-        if (!mcpjson::FindRawValue(params, L"_meta", &meta) ||
-            !mcpjson::FindRawValue(meta, L"progressToken", &raw)) { return true; }
         if (raw.empty()) { return false; }
         if (raw.front() == L'"')
         {
@@ -182,6 +178,24 @@ namespace mcprequest
             raw.find_first_not_of(L"0123456789", start) != std::wstring::npos) { return false; }
         token = raw == L"-0" ? L"0" : raw;
         return true;
+    }
+
+    inline bool ProgressToken(const std::wstring& params, std::wstring& token)
+    {
+        std::wstring meta, raw;
+        token.clear();
+        if (!mcpjson::FindRawValue(params, L"_meta", &meta) ||
+            !mcpjson::FindRawValue(meta, L"progressToken", &raw)) { return true; }
+        return CorrelationKey(raw, token);
+    }
+
+    inline bool CancellationKey(const std::wstring& params, std::wstring& key)
+    {
+        std::wstring raw;
+        return OnlyKeys(params, {L"requestId", L"reason", L"_meta"}) &&
+            (!mcpjson::FindRawValue(params, L"reason", &raw) || (!raw.empty() && raw.front() == L'"')) &&
+            (!mcpjson::FindRawValue(params, L"_meta", &raw) || mcpjson::IsObject(raw)) &&
+            mcpjson::FindRawValue(params, L"requestId", &raw) && CorrelationKey(raw, key);
     }
 
     // The document parser has already rejected malformed JSON and duplicate

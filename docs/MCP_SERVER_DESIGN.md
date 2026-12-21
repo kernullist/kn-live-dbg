@@ -23,8 +23,8 @@ is no shared priority EngineQueue.
 The queue admits at most eight pending jobs. A 30-second response wait can end
 before execution, removing the queued job, or after dispatch, reporting unknown
 outcome. Running calls are not rolled back. Stop cancels queued work and joins
-the listener through the control/engine lifecycle. Cancellation notifications
-do not implement general operation cancellation.
+the listener through the control/engine lifecycle. Only an active
+[session scan](#session-scan-progress) accepts an HTTP cancellation notification.
 
 Each admitted engine job receives a random 128-bit `operation_id`, independent
 of the JSON-RPC request ID. The private `kn.mcp_operation.v1` metadata travels
@@ -162,7 +162,8 @@ initialization returns a session header. Follow the
 
 The listener reserves the `io.modelcontextprotocol/` keys `protocolVersion`,
 `clientInfo` and `clientCapabilities` inside `params._meta` for per-request
-calls. Session requests may carry a progress token but produce no progress events.
+calls. Repeated session headers are rejected, including a combined list.
+For retained reads a session can [request progress](#session-scan-progress).
 
 By default the HTTPS stdio bridge supplies the supported offer for an empty handshake.
 It forwards an explicit valid offer, then requires the supported revision
@@ -308,6 +309,46 @@ The private journal retains the receipt without the evidence body. An
 [Client examples](MCP_SETUP.md#poll-a-timeline-query) ·
 [Validation](VALIDATION.md#mcp-timeline-tasks-on-2026-12-21)
 
+### Session scan progress
+
+On current main, a direct `2025-06-18` observe POST can request
+[progress](https://modelcontextprotocol.io/specification/2025-06-18/basic/utilities/progress).
+Send the negotiated version and session ID, accept both JSON and SSE, and
+include `params._meta.progressToken`. Without this combination the session
+keeps its single JSON reply. The existing catalog still controls access.
+
+| Observe session | Eligible tools |
+| --- | --- |
+| Shared password | `timeline.status`, `timeline.query`, `graph.query` |
+| Source or target with evidence access | `timeline.query` only, with the usual target handle when required |
+
+The original POST can carry stages 1 and 2 [as below](#query-progress), then
+the session result with its original ID. Fast reads may skip notifications.
+The final result retains the session envelope and any authorized receipt.
+Session and per-request calls share the two streams per principal and eight
+per listener. Use distinct request IDs and progress tokens. Each accepts a
+string up to 256 UTF-16 code units or an integer up to 256 digits. The
+listener compares decoded strings and keeps numbers distinct from strings.
+An active duplicate within the same session returns `-32602` before admission.
+
+For [cancellation](https://modelcontextprotocol.io/specification/2025-06-18/basic/utilities/cancellation)
+send `notifications/cancelled` on another POST with the original session,
+effective grant and request ID. A 202 acknowledges the notification. It
+reveals nothing about a matching operation. A queued job leaves the queue.
+A dispatched job can stop at a scan checkpoint, including during graph
+construction. The listener suppresses the cancelled reply. A late stop can
+still leave a successful receipt. A failed journal write leaves the last
+published phase authoritative.
+
+Following the [session transport rules][mcp-wire], losing the SSE connection
+alone leaves the job pending. The client can still request cancellation
+before the 30-second wait ends. Reinitializing a session withholds further
+frames for the previous session. The new session cannot cancel the old RPC.
+Ordinary timeouts and target expiry still apply. Only `timeline.query` can
+use a reserved operation ID for recovery after a lost first reply.
+[Client example](MCP_SETUP.md#follow-a-session-scan) ·
+[Checks](VALIDATION.md#mcp-session-scans-on-2026-12-22)
+
 ### Query progress
 
 For a synchronous `timeline.query`, put a [progress token](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress)
@@ -343,7 +384,7 @@ with `operations.get` when authorized.
 
 ### Stopping a dispatched query
 
-On current main, `tasks/cancel` from the owner or a detected disconnect on a
+For `2026-07-28`, `tasks/cancel` from the owner or a detected disconnect on a
 synchronous progress stream signals only that retained `timeline.query`.
 The engine checks before opening the scan, before charging each visit and
 while building the result. A task stays `working` until the engine returns
@@ -925,6 +966,10 @@ Uniform pagination and output schemas, progress for other operations and per-wri
 remain open. See [FEATURE_PLAN.md](FEATURE_PLAN.md).
 
 ## Validation
+
+Run the [session scan test](../tools/test-mcp-session-scans.py) with `--exe`
+pointing to the current controller. Add `--previous-exe` with the preceding
+session build to compare plain responses and reopen the new receipts.
 
 Run the [per-request HTTP test](../tools/test-mcp-request-http.py) with
 `--exe` pointing to the controller. It starts a private loopback fixture

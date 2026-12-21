@@ -30,6 +30,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -595,7 +596,17 @@ namespace
             if (named("mcp-protocol-version")) { value = &headers.Version; }
             else if (named("mcp-method")) { value = &headers.Method; }
             else if (named("mcp-name")) { value = &headers.Name; }
-            else if (named("mcp-session-id")) { headers.Session = true; }
+            else if (named("mcp-session-id"))
+            {
+                // HTTP.sys can combine repeated fields. Our session IDs are
+                // hexadecimal, so neither representation can contain a list.
+                if (headers.Session || (field.pRawValue &&
+                    std::string_view(field.pRawValue, field.RawValueLength).find(',') != std::string_view::npos))
+                {
+                    headers.Invalid = true;
+                }
+                headers.Session = true;
+            }
             else if (field.NameLength >= 10 && EqualsAsciiNoCase(field.pName, 10, "mcp-param-"))
             {
                 // No retained schema advertises a routing parameter.
@@ -2009,11 +2020,11 @@ static McpEngineResult McpTargetSessionDenied(bool perRequest = false)
     return result;
 }
 
-static McpEngineResult InterruptedTimelineQuery()
+static McpEngineResult InterruptedRetainedScan()
 {
     McpEngineResult result;
     result.IsError = true;
-    result.Text = L"retained timeline query cancelled after dispatch";
+    result.Text = L"retained scan cancelled after dispatch";
     result.StructuredJson = LR"({"status":"cancelled_after_dispatch","automatic_retry":false})";
     return result;
 }
@@ -2035,6 +2046,7 @@ McpEngineResult ReadMcpObservedTimeline(const McpEngineRequest& request, const T
         return McpAuthorityError(scope, true);
     }
     McpEngineResult result;
+    if (scan.CheckCancellation()) { return InterruptedRetainedScan(); }
     if (!request.Grant.Fingerprint.empty() || !request.Grant.Source.empty() || request.Grant.Target)
     {
         const auto* target = request.Grant.Target ? &*request.Grant.Target : nullptr;
@@ -2046,18 +2058,17 @@ McpEngineResult ReadMcpObservedTimeline(const McpEngineRequest& request, const T
         }
         const TimelineQueryOptions query{options.Source, options.Domain, options.HasProcessId, options.ProcessId, options.Limit, options.NewestFirst};
         uint64_t stored = 0;
-        if (scan.CheckCancellation()) { return InterruptedTimelineQuery(); }
         const auto rows = timeline.QuerySource(request.Grant.Source, query, stored, scan, target);
         if (!scan.IsIncomplete())
         {
-            if (scan.CheckCancellation()) { return InterruptedTimelineQuery(); }
+            if (scan.CheckCancellation()) { return InterruptedRetainedScan(); }
             const auto labelJson = [](const std::optional<std::wstring>& label) { return label ? mcpjson::Quote(*label) : L"null"; };
             std::wstring body = target ? L"{\"schema\":\"kn.mcp_target_timeline.v1\",\"subject\":\"event_header_process\"" : L"{\"schema\":\"kn.mcp_source_timeline.v1\"";
             body += L",\"source\":" + mcpjson::Quote(request.Grant.Source) +
                 L",\"total_stored\":" + std::to_wstring(stored) + L",\"returned\":" + std::to_wstring(rows.size()) + L",\"events\":[";
             for (const auto& row : rows)
             {
-                if (scan.CheckCancellation()) { return InterruptedTimelineQuery(); }
+                if (scan.CheckCancellation()) { return InterruptedRetainedScan(); }
                 if (body.back() != L'[') { body += L","; }
                 body += L"{\"timestamp_filetime\":" + mcpjson::Quote(std::to_wstring(row.TimestampFileTime)) +
                     L",\"domain\":" + labelJson(row.Domain) + L",\"action\":" + labelJson(row.Action) +
@@ -2072,12 +2083,12 @@ McpEngineResult ReadMcpObservedTimeline(const McpEngineRequest& request, const T
     else if (request.Name == L"graph.query")
     {
         const auto graph = timeline.BuildGraph(options, &scan);
-        if (!scan.IsIncomplete()) { result.StructuredJson = BuildTimelineGraphJson(graph); }
+        if (!scan.IsIncomplete() && !scan.CheckCancellation()) { result.StructuredJson = BuildTimelineGraphJson(graph); }
     }
     else if (request.Name == L"timeline.status")
     {
         const auto stats = timeline.GetStats(&scan);
-        if (!scan.IsIncomplete()) { result.StructuredJson = BuildTimelineStatusJson(stats); }
+        if (!scan.IsIncomplete() && !scan.CheckCancellation()) { result.StructuredJson = BuildTimelineStatusJson(stats); }
     }
     else
     {
@@ -2085,13 +2096,14 @@ McpEngineResult ReadMcpObservedTimeline(const McpEngineRequest& request, const T
             options.Limit, options.NewestFirst };
         uint64_t totalStored = 0;
         const auto events = timeline.Query(query, &totalStored, &scan);
-        if (!scan.IsIncomplete()) { result.StructuredJson = BuildTimelineEventsJson(events, query, totalStored); }
+        if (!scan.IsIncomplete() && !scan.CheckCancellation()) { result.StructuredJson = BuildTimelineEventsJson(events, query, totalStored); }
     }
     if (scan.IsIncomplete())
     {
         return ObserveBudgetError(scan.ReachedLocalLimit() ? McpBudgetLimit::QueryExaminedEvents :
             McpBudgetLimit::ExaminedEvents, L"dispatch");
     }
+    if (scan.CheckCancellation()) { return InterruptedRetainedScan(); }
     return result;
 }
 
@@ -2411,7 +2423,7 @@ void McpServer::CompleteJob(const std::shared_ptr<McpJob>& job, McpEngineResult 
             // Preserve actual visit charges but never retain or charge for a
             // partial response. The task is settled only after Complete saves it.
             cost.CancelledAfterDispatch = true;
-            result = InterruptedTimelineQuery();
+            result = InterruptedRetainedScan();
         }
         else if (result.BudgetLimit != McpBudgetLimit::None)
         {
@@ -3354,6 +3366,11 @@ struct McpServer::ResponseStream
     std::vector<std::shared_ptr<McpQueryTask>> Watched;
     PendingReply Pending;
     std::wstring ProgressToken;
+    // Session calls can receive an explicit cancellation on a second POST.
+    // The per-request protocol has no session and uses the response lifetime.
+    std::wstring SessionId;
+    std::wstring RequestKey;
+    bool SessionEnded = false; // guarded by queueMutex_
     std::function<void(const McpEngineResult&, bool)> Audit;
     std::atomic<bool> Done{ false };
     std::atomic<bool> Closing{ false };
@@ -3371,7 +3388,7 @@ struct McpServer::ResponseStream
 
     bool AllowedLocked() const
     {
-        if (Closing.load() || Server.stopRequested_.load() ||
+        if (Closing.load() || SessionEnded || Server.stopRequested_.load() ||
             (Server.journal_ && !Server.journal_->Healthy())) { return false; }
         if (Server.config_.OAuth.Enabled() && !Access.Current()) { return false; }
         if (Pending.Job)
@@ -3499,10 +3516,17 @@ struct McpServer::ResponseStream
             }
             return true;
         };
-        const auto result = Server.AwaitReply(Pending, poll);
+        const bool perRequest = SessionId.empty();
+        const auto result = Server.AwaitReply(Pending, [&]()
+        {
+            if (poll()) { return true; }
+            // A 2025 session can still send notifications/cancelled after
+            // losing the response. Keep its waiter until completion or timeout.
+            return !perRequest && !Closing.load();
+        });
         // A fast request may complete before the first notification. In that
         // case the single response is both the first and last SSE frame.
-        const auto reply = RpcResult(RpcId, BuildToolResult(result, Pending.Job->Request.Grant.ReadsOperations(), true));
+        const auto reply = RpcResult(RpcId, BuildToolResult(result, Pending.Job->Request.Grant.ReadsOperations(), perRequest));
         const bool sent = connected && Send(event, Frame(reply), announced == 0, true);
         Audit(result, sent);
         return sent;
@@ -3588,7 +3612,8 @@ struct McpServer::HttpIo
 
     // Only the listener claims slots. Check before changing a reservation,
     // admission budget or journal, independently of long-lived subscriptions.
-    Slot* QuerySlot(const McpObserveGrant& grant, const std::wstring& token, bool& duplicate)
+    Slot* QuerySlot(const McpObserveGrant& grant, const std::wstring& token,
+        const std::wstring& session, const std::wstring& key, bool& duplicate)
     {
         size_t owned = 0;
         Slot* free = nullptr;
@@ -3597,10 +3622,66 @@ struct McpServer::HttpIo
             if (slot && slot->Done.load()) { slot.reset(); }
             if (!slot) { free = &slot; continue; }
             if (slot->Pending.Job->Request.Grant.Fingerprint != grant.Fingerprint) { continue; }
-            if (slot->ProgressToken == token) { duplicate = true; return nullptr; }
+            if (slot->SessionId == session &&
+                (slot->ProgressToken == token || (!session.empty() && slot->RequestKey == key)))
+            {
+                duplicate = true;
+                return nullptr;
+            }
             ++owned;
         }
         return owned >= 2 ? nullptr : free;
+    }
+
+    void RetireSession(McpServer& server, const std::wstring& session)
+    {
+        if (session.empty()) { return; }
+        std::lock_guard<std::mutex> lock(server.queueMutex_);
+        for (auto& slot : Queries)
+        {
+            if (slot && slot->SessionId == session) { slot->SessionEnded = true; }
+        }
+    }
+
+    void CancelSessionQuery(McpServer& server, const McpObserveGrant& grant,
+        const std::wstring& session, const std::wstring& key)
+    {
+        if (session.empty() || key.empty()) { return; }
+        std::lock_guard<std::mutex> lock(server.queueMutex_);
+        for (auto& slot : Queries)
+        {
+            if (!slot || slot->SessionId != session || slot->RequestKey != key ||
+                slot->Done.load() || slot->Closing.load() || !slot->AllowedLocked()) { continue; }
+            const auto& job = slot->Pending.Job;
+            if (!(job->Request.Grant == grant)) { continue; }
+            // A timed-out waiter can still be writing the terminal frame.
+            // Its ID no longer identifies a cancellable RPC.
+            if (std::chrono::steady_clock::now() >= slot->Pending.Deadline) { return; }
+            McpOperationSnapshot snapshot;
+            if (!server.operations_.Get(job->OperationId, &snapshot) || snapshot.Finished) { return; }
+            // TryPopJob and CompleteJob take the same lock. Only the worker
+            // touches the future. Never publish a cancellation for a running
+            // scan until the engine has actually observed the signal.
+            slot->Closing.store(true);
+            if (snapshot.Dispatched)
+            {
+                job->Cancellation->store(true);
+                return;
+            }
+            const auto at = std::find(server.queue_.begin(), server.queue_.end(), job);
+            if (at == server.queue_.end()) { return; }
+            server.queue_.erase(at);
+            McpEngineResult result;
+            result.IsError = true;
+            if (server.operations_.CancelQueued(job->OperationId, GetTickCount64()) &&
+                server.operations_.Get(job->OperationId, &snapshot))
+            {
+                result.OperationJson = McpOperationJson(snapshot);
+            }
+            else { result = McpJournalUnavailable(job->OperationId); }
+            job->ResultPromise.set_value(std::move(result));
+            return;
+        }
     }
 
     int Subscribe(McpServer& server, const std::wstring& rpcId, const std::vector<std::wstring>& ids,
@@ -4265,6 +4346,19 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
         // Notifications carry no id and expect no JSON-RPC response.
         if (method.rfind(L"notifications/", 0) == 0)
         {
+            // Do not disclose whether a request exists. Only an authenticated
+            // session with the original grant may affect its own active scan.
+            std::string clientSession;
+            std::wstring key;
+            if (method == L"notifications/cancelled" && idRaw.empty() && !perRequest &&
+                config_.ObserveOnly && grant.ReadsEvidence() && !session.empty() &&
+                UnknownHeader(request, "mcp-session-id", &clientSession) &&
+                clientSession == mcpjson::WideToUtf8(session) &&
+                mcprequest::OnlyKeys(body, {L"jsonrpc", L"method", L"params"}) &&
+                mcprequest::CancellationKey(params, key))
+            {
+                io.CancelSessionQuery(*this, grant, session, key);
+            }
             sendResponse(requestId, 202, "Accepted", L"");
             return;
         }
@@ -4290,6 +4384,7 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                 sendResponse(requestId, 400, "Bad Request", RpcError(idRaw, -32602, L"conflicting MCP versions"));
                 return;
             }
+            io.RetireSession(*this, session);
             session = RandomHex(16);
             if (CanReserveQuery(config_, grant))
             {
@@ -4347,25 +4442,23 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
             if (access.Error != mcpoauth::Denial::None) { denyOAuth(); return; }
         }
 
-        const auto acceptsEvents = [&]()
+        const auto accepts = [&](const char* mediaType)
         {
             const auto accept = KnownHeader(request, HttpHeaderAccept);
-            bool events = false;
             for (size_t pos = 0; pos < accept.size();)
             {
                 const auto end = accept.find(',', pos);
                 const auto item = accept.substr(pos, end - pos);
                 const auto first = item.find_first_not_of(" \t");
                 if (first != std::string::npos &&
-                    EqualsAsciiNoCase(item.data() + first, item.find_last_not_of(" \t") + 1 - first, "text/event-stream"))
+                    EqualsAsciiNoCase(item.data() + first, item.find_last_not_of(" \t") + 1 - first, mediaType))
                 {
-                    events = true;
-                    break;
+                    return true;
                 }
                 if (end == std::string::npos) { break; }
                 pos = end + 1;
             }
-            return events;
+            return false;
         };
 
         if (perRequest && method == mcprequest::Listen)
@@ -4376,7 +4469,7 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                 invalid(-32602, L"expected one to eight distinct task IDs");
                 return;
             }
-            if (!acceptsEvents())
+            if (!accepts("text/event-stream"))
             {
                 sendResponse(requestId, 406, "Not Acceptable", RpcError(idRaw, -32602, L"expected text/event-stream"));
                 return;
@@ -4512,27 +4605,45 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                 }
                 std::shared_ptr<McpQueryTask> created;
                 const bool asyncQuery = tasks && name == L"timeline.query" && CanReserveQuery(config_, grant);
-                // A Tasks handle completes this RPC immediately. Only the
-                // synchronous query can report progress on its own POST.
+                // Only retained reads may opt into progress. Keep existing
+                // session callers on JSON unless they explicitly negotiate
+                // the session revision, both reply types and a token.
                 HttpIo::Slot* slot = nullptr;
                 HttpIo::Slot progress;
-                if (!tasks && name == L"timeline.query" && !progressToken.empty() && acceptsEvents())
+                std::wstring progressSession, requestKey;
+                if (!perRequest && config_.ObserveOnly && headers.Version &&
+                    (name == L"timeline.query" || name == L"graph.query" || name == L"timeline.status") &&
+                    accepts("text/event-stream") && accepts("application/json"))
+                {
+                    if (!mcprequest::ProgressToken(params, progressToken) ||
+                        (!progressToken.empty() && !mcprequest::CorrelationKey(idRaw, requestKey)))
+                    {
+                        invalid(-32602, L"progressToken and request id require bounded strings or integers");
+                        return;
+                    }
+                    progressSession = session;
+                }
+                if (!tasks && !progressToken.empty() &&
+                    (!progressSession.empty() || (perRequest && name == L"timeline.query" && accepts("text/event-stream"))))
                 {
                     bool duplicate = false;
-                    slot = io.QuerySlot(grant, progressToken, duplicate);
+                    slot = io.QuerySlot(grant, progressToken, progressSession, requestKey, duplicate);
                     if (!slot)
                     {
                         sendResponse(requestId, duplicate ? 400 : 429, duplicate ? "Bad Request" : "Too Many Requests",
                             RpcError(idRaw, duplicate ? -32602 : -32000,
-                                duplicate ? L"progress token in use" : L"progress stream limit reached"));
+                                duplicate ? (perRequest ? L"progress token in use" : L"progress token or request id in use") :
+                                L"progress stream limit reached"));
                         writeAudit(grant, method, name, L"", L"progress_denied", true, 0);
                         return;
                     }
                     progress = std::make_unique<ResponseStream>(*this, *request, idRaw, access.Access);
                     progress->ProgressToken = std::move(progressToken);
-                    progress->Audit = [writeAudit, grant](const McpEngineResult& value, bool sent)
+                    progress->SessionId = std::move(progressSession);
+                    progress->RequestKey = std::move(requestKey);
+                    progress->Audit = [writeAudit, grant, name](const McpEngineResult& value, bool sent)
                     {
-                        writeAudit(grant, L"tools/call", L"timeline.query", L"",
+                        writeAudit(grant, L"tools/call", name, L"",
                             !sent ? L"progress_interrupted" : value.BudgetLimit != McpBudgetLimit::None ?
                             L"budget_exhausted" : value.IsError ? L"tool-error" : L"ok",
                             !sent || value.IsError, sent ? value.Text.size() + value.StructuredJson.size() : 0,
