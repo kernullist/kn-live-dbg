@@ -150,13 +150,22 @@ namespace commandinput
             }
             else if (!remote && (arg == L"--oauth" || arg == L"--oauth-jwks"))
             {
-                ok = !parsed.OAuth.Enabled() && index + 2 < args.size();
+                ok = parsed.OAuth.Issuer.empty() && index + 2 < args.size();
                 if (ok)
                 {
                     parsed.OAuth.Issuer = args[++index];
                     auto& source = arg == L"--oauth" ? parsed.OAuth.Modulus : parsed.OAuth.JwksUrl;
                     source = args[++index];
                     ok = !parsed.OAuth.Issuer.empty() && !source.empty();
+                }
+            }
+            else if (!remote && arg == L"--oauth-introspect")
+            {
+                ok = parsed.OAuth.IntrospectionUrl.empty() && index + 1 < args.size();
+                if (ok)
+                {
+                    parsed.OAuth.IntrospectionUrl = args[++index];
+                    ok = !parsed.OAuth.IntrospectionUrl.empty();
                 }
             }
             else if (!remote && (arg == L"--principal" || arg == L"--principal-target"))
@@ -257,7 +266,7 @@ namespace commandinput
             at->Access = access;
         }
         if (!parsed.OperationJournalDirectory.empty() && !parsed.ObserveOnly) { ok = false; }
-        if (parsed.OAuth.Enabled() && !parsed.Tls) { ok = false; }
+        if (parsed.OAuth.Enabled() && (!parsed.Tls || parsed.OAuth.Issuer.empty())) { ok = false; }
         if (parsed.Tls && (!parsed.ObserveOnly || parsed.Principals.empty())) { ok = false; }
         if (!parsed.Principals.empty() && (!parsed.ObserveOnly || !ValidMcpObserveGrants(parsed.Principals))) { ok = false; }
         if (haveTargetTtl && std::none_of(parsed.Principals.begin(), parsed.Principals.end(),

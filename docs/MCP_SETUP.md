@@ -35,7 +35,7 @@ For a separate lab client, `mcp on` binds all adapters; select a reachable targe
 IP from the startup output. The grammar is:
 
 ```text
-mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n> | --oauth-jwks <issuer> <url>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]
+mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n> | --oauth-jwks <issuer> <url>] [--oauth-introspect <url>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]
 mcp status
 mcp off
 ```
@@ -196,6 +196,30 @@ mcp on 51766 --observe --tls --bind 192.0.2.10 --oauth https://issuer.example/re
    remain for static bearers. Keep private keys and access tokens out of
    commands and endpoint files.
 
+#### Check token status with the issuer
+
+On current main, add `--oauth-introspect` to either OAuth listener mode
+when you need to detect revocation before JWT expiry. Each locally authorized
+request sends the access token to the configured issuer. Confirm the exact
+HTTPS status URL, Windows certificate trust and [required response fields](MCP_SERVER_DESIGN.md#oauth-token-introspection)
+with the issuer first. A status service that returns only `active` cannot
+authorize this profile.
+
+```text
+mcp on 51766 --observe --tls --bind 192.0.2.10 --oauth https://issuer.example/retained <rsa-n> --oauth-introspect https://issuer.example/retained/status --principal <fingerprint> ti --principal-access <fingerprint> evidence
+```
+
+At the hidden console prompt, enter a dedicated issuer credential for
+introspection without the `Bearer ` prefix. Use a different secret for the
+journal. Keep both out of command arguments, environment files and client
+settings. Restart the listener to replace the credential.
+
+An inactive or mismatched token yields HTTP 401. For HTTP 503, check the
+issuer endpoint, trust and listener credential. A stream can also close
+without a final frame. Recover the original operation by ID before considering
+another query. A positive check can last up to five seconds within the same
+request or stream, plus any delay before the issuer reports a change.
+
 #### Enable automatic signing key rotation
 
 On current main, an issuer that publishes a dedicated set of public RSA
@@ -263,7 +287,8 @@ python -I -B tools/mcp-oauth-client.py --endpoint https://192.0.2.10:51766/mcp/ 
 
 An otherwise normal exit with code 3 means revocation is unconfirmed. Check
 the grant with the issuer. Do the same after a forced stop. Even a successful
-response can leave a signed token usable at the listener until expiry.
+response can leave a signed token usable until expiry if the listener
+does not [check status with the issuer](#check-token-status-with-the-issuer).
 Check whether the issuer also withdraws other access under the same grant
 before enabling this option.
 

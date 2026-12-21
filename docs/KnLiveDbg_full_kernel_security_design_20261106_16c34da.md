@@ -1883,6 +1883,8 @@ raw `!kmon iotrace`는 publication-before-entry와 unload 안전 계약이 해�
 
 [종료 시 OAuth 토큰 폐기](MCP_SERVER_DESIGN.ko.md#종료-시-oauth-토큰-폐기)는 두 stdio 버전에서 `--revoke-on-exit`으로 선택한다. 도구는 종료 시 로컬 접근을 차단하고 마지막으로 받은 갱신 토큰과 접근 토큰의 폐기를 발급자에게 각각 요청한다. 응답이 불확실하면 호출자에게 알린다. [T28 폐기 시험](VALIDATION.md#mcp-oauth-revocation-on-2026-12-21)은 임시 발급자의 토큰 기록과 제품의 로컬 서명 검증 결과를 별도로 확인한다. 외부 발급자와 제품 리스너 사이의 실제 접근 철회 시점은 미검증이다.
 
+[OAuth 토큰 상태 조회](MCP_SERVER_DESIGN.ko.md#oauth-토큰-상태-조회)는 고정 키와 자동 교체 방식 모두에서 `--oauth-introspect`로 선택한다. HTTPS 리스너는 서명과 로컬 권한을 확인한 뒤 요청마다 지정한 발급자에게 현재 상태를 묻는다. 응답은 서명된 주체, 대상, 클라이언트, 토큰 ID, 만료와 권한 범위에 묶인다. 같은 요청과 스트림에서만 조회 시작 후 5초 미만까지 성공 결과를 사용한다. [T28 상태 조회 시험](VALIDATION.md#mcp-oauth-introspection-on-2026-12-21)에서 발급자가 폐기한 JWT의 거부와 상태 확인 실패 시 전송 중단을 확인했다. 이미 접수한 작업은 원래 ID로 확인한다.
+
 프로토콜의 stateless화는 **디버깅 target이나 exclusive controller 상태의 제거를 뜻하지 않는다.** 명시적인 opaque target-session handle을 tool argument로 사용하고 principal·target generation·만료에 묶는다. Tasks와 operation 조회는 같은 ID로 연결하되, 프로토콜 task 완료와 실제 target 효과 검증은 다른 상태다.
 
 <a id="s20"></a>

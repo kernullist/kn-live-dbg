@@ -1026,7 +1026,12 @@ int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vec
     if (std::wstring(directory) != L"-") { config.OperationJournalDirectory = directory; }
     config.AuditPath = config.OperationJournalDirectory.empty() ? L"fixture-audit.jsonl" : config.OperationJournalDirectory + L"\\fixture-audit.jsonl";
     std::wstring error, line;
-    if (!std::getline(std::wcin, config.Password) || !server.Start(config, &error))
+    std::wstring statusCredential;
+    const bool listenerStarted = std::getline(std::wcin, config.Password) &&
+        (oauth.IntrospectionUrl.empty() || std::getline(std::wcin, statusCredential)) &&
+        server.Start(config, &error, statusCredential);
+    if (!statusCredential.empty()) { SecureZeroMemory(statusCredential.data(), statusCredential.size() * sizeof(wchar_t)); }
+    if (!listenerStarted)
     {
         std::wcout << (tls ? L"unavailable: " + error : L"unavailable") << std::endl;
         return 1;

@@ -193,7 +193,7 @@ public:
     // Starts the http.sys listener. Default bind is all interfaces
     // (http://+:<port>/mcp/). Plaintext observe requires loopback. Invalid
     // credentials, policy or transport initialization fail startup.
-    bool Start(const McpServerConfig& config, std::wstring* error);
+    bool Start(const McpServerConfig& config, std::wstring* error, std::wstring_view statusCredential = {});
 
     // Stops the listener, cancels queued jobs, and joins the listener thread.
     void Stop();
@@ -263,6 +263,7 @@ private:
 
     McpServerConfig config_;
     mcpoauth::KeySet issuerKeys_;
+    mcpoauth::Lookup issuerLookup_;
     std::thread keyWorker_;
     std::wstring token_;
     std::wstring tokenSource_;

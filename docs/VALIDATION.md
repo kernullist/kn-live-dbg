@@ -14535,6 +14535,40 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP OAuth introspection on 2026-12-21
+
+The [status test](../tools/test-mcp-oauth-introspection.py) uses temporary
+RSA keys and the x64 Release controller on current main. Set `$exe` to the
+controller and `$openssl` to OpenSSL.
+
+```powershell
+python -I -B tools/test-mcp-oauth-introspection.py --exe $exe --openssl $openssl
+```
+
+| Check | Observed result |
+| --- | --- |
+| Configuration | The listener rejected 23 invalid configurations and six missing, shared or malformed credentials. |
+| Local authorization | Of 46 fixed-key decisions, seven failed locally and 39 asked for issuer status. Consecutive requests with one token used independent answers. The handler enforced the signed identity, audience, token ID, expiry and complete scope set. |
+| Response | Inactive and inconsistent grants returned 401. Missing, late, malformed and oversized responses returned 503 without a challenge or payload. An exact 16 KiB response succeeded. |
+| In-flight delivery | The test waited for a body read or a successful stream check before crossing the five-second deadline. Key removal or an inactive reply blocked both progress and terminal send decisions. |
+| Sign-out | The Windows stdio launcher used separate loopback HTTPS origins and a browser substitute. The test passed the issuer's live state over a private pipe to the product HTTP fixture. The same signed JWT passed before sign-out and failed afterwards. Local signature checks alone still allowed it. |
+
+The English and Korean setup examples passed the listener option parser.
+Without the new flag, fixed-key and rotating-key controls produced identical
+responses on the previous and updated controllers. An unbound HTTPS listener
+failed before contacting the issuer or creating a journal. In a separate
+Windows console the same input function accepted 2048 characters, drained
+longer lines without echo, restored the console mode and left input untouched
+when the prompt could not be displayed.
+
+Separate local WinHTTP checks observed rejection of an untrusted TLS peer,
+a five-second stalled handshake and cancellation after the handshake began.
+An isolated API test checked the POST form and headers and simulated success,
+redirects, framing errors and size limits. It did not change Windows trust.
+The private fixture supplies status directly. A successful POST to a trusted
+issuer, a provisioned HTTP.sys stream and external revocation timing remain
+untested. See the [listener contract](MCP_SERVER_DESIGN.md#oauth-token-introspection).
+
 ## MCP OAuth revocation on 2026-12-21
 
 The [sign-out test](../tools/test-mcp-oauth-revocation.py) exercises the

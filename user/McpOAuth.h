@@ -2,6 +2,7 @@
 
 #include "McpObserveGrant.h"
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -16,7 +17,8 @@ struct McpOAuthConfig
     std::wstring Issuer;
     std::wstring Modulus; // JWK n, with e = AQAB
     std::wstring JwksUrl;
-    bool Enabled() const { return !Issuer.empty() || !Modulus.empty() || !JwksUrl.empty(); }
+    std::wstring IntrospectionUrl;
+    bool Enabled() const { return !Issuer.empty() || !Modulus.empty() || !JwksUrl.empty() || !IntrospectionUrl.empty(); }
 };
 
 namespace mcpoauth
@@ -25,9 +27,12 @@ namespace mcpoauth
     inline constexpr wchar_t Evidence[] = L"mcp:evidence";
     inline constexpr wchar_t Operations[] = L"mcp:operations";
 
-    enum class Denial { None, Missing, Invalid, Forbidden, InsufficientScope };
+    enum class Denial { None, Missing, Invalid, Forbidden, InsufficientScope, Unavailable };
 
     struct SigningKey;
+    struct TokenStatus;
+    using Lookup = std::function<bool(std::string_view, std::string&)>;
+    Lookup IssuerLookup(const std::wstring& url, std::wstring_view credential, void* stopEvent);
 
     // A reader retains only the public key it actually verified. Removing
     // a key permanently invalidates that instance, even if its kid returns.
@@ -35,7 +40,11 @@ namespace mcpoauth
     {
         uint64_t ExpiresUtc = 0;
         std::shared_ptr<const SigningKey> Key;
+        std::shared_ptr<TokenStatus> Status;
         bool Current() const;
+        // Check may contact the issuer. Fresh never waits for the network.
+        Denial Check(const Lookup& lookup) const noexcept;
+        bool Fresh() const;
     };
 
     class KeySet

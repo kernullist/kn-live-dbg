@@ -52699,7 +52699,7 @@ static bool McpReadConsoleLine(std::wstring* line)
 static void SecureClearWString(std::wstring* value);
 static void StopMcpServer();
 
-static bool ReadHiddenConsoleLine(const wchar_t* prompt, std::wstring* line)
+static bool ReadHiddenConsoleLine(const wchar_t* prompt, std::wstring* line, bool issuerCredential = false)
 {
     bool ok = false;
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
@@ -52722,9 +52722,6 @@ static bool ReadHiddenConsoleLine(const wchar_t* prompt, std::wstring* line)
             break;
         }
 
-        DWORD written = 0;
-        WriteConsoleW(output, prompt, static_cast<DWORD>(wcslen(prompt)), &written, nullptr);
-
         const DWORD hiddenMode =
             (originalMode | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT) &
             ~ENABLE_ECHO_INPUT;
@@ -52733,6 +52730,44 @@ static bool ReadHiddenConsoleLine(const wchar_t* prompt, std::wstring* line)
             break;
         }
         restored = false;
+
+        // Do not invite entry of a secret until echo is disabled. If the
+        // issuer prompt cannot be displayed, leave console input untouched.
+        DWORD written = 0;
+        const auto length = static_cast<DWORD>(wcslen(prompt));
+        if ((!WriteConsoleW(output, prompt, length, &written, nullptr) || written != length) && issuerCredential)
+        {
+            break;
+        }
+
+        if (issuerCredential)
+        {
+            // Drain an overlong line while echo is disabled so its tail cannot
+            // become a debugger command. Accept no prefix or trimmed token.
+            wchar_t inputLine[2052]{};
+            DWORD count = 0;
+            bool overflow = false;
+            while (ReadConsoleW(input, inputLine, 2051, &count, nullptr) && count)
+            {
+                if (inputLine[count - 1] == L'\n')
+                {
+                    --count;
+                    if (count && inputLine[count - 1] == L'\r') { --count; }
+                    if (!overflow && count && count <= 2048)
+                    {
+                        line->assign(inputLine, count);
+                        ok = true;
+                    }
+                    break;
+                }
+                overflow = true;
+            }
+            SecureZeroMemory(inputLine, sizeof(inputLine));
+            restored = SetConsoleMode(input, originalMode) != FALSE;
+            WriteConsoleW(output, L"\n", 1, &written, nullptr);
+            ok = ok && restored;
+            break;
+        }
 
         wchar_t buffer[256] = {};
         DWORD read = 0;
@@ -53669,7 +53704,7 @@ static void HandleMcpCommand(const std::vector<std::wstring>& args)
     if (sub == L"help" || sub == L"?")
     {
         std::wcout << L"mcp commands:\n";
-        std::wcout << L"  mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n> | --oauth-jwks <issuer> <url>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]\n";
+        std::wcout << L"  mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n> | --oauth-jwks <issuer> <url>] [--oauth-introspect <url>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]\n";
         std::wcout << L"  mcp off | mcp status\n";
         std::wcout << L"  mcp client-setup [claude|claude-code|claude-desktop|cursor|codex|grok|legacy|all]\n";
         std::wcout << L"                     native HTTP setup; Desktop/legacy use the stdio bridge\n";
@@ -53680,6 +53715,7 @@ static void HandleMcpCommand(const std::vector<std::wstring>& args)
         std::wcout << L"--loopback keeps 127.0.0.1 only. --bind <ipv4> pins one address (avoid on multi-NIC).\n";
         std::wcout << L"--oauth pins an HTTPS issuer and the base64url RSA JWK n (e=AQAB). Use an OAuth identity fingerprint for each grant.\n";
         std::wcout << L"--oauth-jwks uses an explicit HTTPS JWKS URL on the issuer origin. Tokens require a matching kid.\n";
+        std::wcout << L"--oauth-introspect adds an issuer HTTPS status check. Enter its separate bearer only at the hidden prompt.\n";
         std::wcout << L"--observe uses loopback by default. Add --tls and a principal grant for retained reads on one HTTPS address.\n";
         return;
     }
@@ -53810,7 +53846,18 @@ static void HandleMcpCommand(const std::vector<std::wstring>& args)
         }
 
         std::wstring startError;
-        if (!g_McpServer.Start(config, &startError))
+        std::wstring statusCredential;
+        if (!config.OAuth.IntrospectionUrl.empty() &&
+            !ReadHiddenConsoleLine(L"Issuer introspection bearer (without prefix): ", &statusCredential, true))
+        {
+            SecureClearWString(&statusCredential);
+            SecureClearWString(&config.Password);
+            std::wcerr << L"mcp start failed: OAuth introspection needs a private console input\n";
+            return;
+        }
+        const bool started = g_McpServer.Start(config, &startError, statusCredential);
+        SecureClearWString(&statusCredential);
+        if (!started)
         {
             ClearMcpEndpointSecrets();
             SecureClearWString(&config.Password);
@@ -54030,7 +54077,7 @@ static void HandleMcpCommand(const std::vector<std::wstring>& args)
     else
     {
         std::wcout << L"MCP server: stopped.\n";
-        std::wcout << L"  usage: mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n> | --oauth-jwks <issuer> <url>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]\n";
+        std::wcout << L"  usage: mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n> | --oauth-jwks <issuer> <url>] [--oauth-introspect <url>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]\n";
         std::wcout << L"         mcp off | mcp status | mcp client-setup | mcp endpoint | mcp help\n";
         std::wcout << L"  tip  : mcp on prompts for a session password and listens on 0.0.0.0\n";
     }

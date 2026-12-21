@@ -31,7 +31,7 @@ mcp on --loopback
 출력된 주소 중 클라이언트가 접근할 수 있는 IP를 선택한다.
 
 ```text
-mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n> | --oauth-jwks <issuer> <url>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]
+mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n> | --oauth-jwks <issuer> <url>] [--oauth-introspect <url>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]
 mcp status
 mcp off
 ```
@@ -135,6 +135,27 @@ mcp on 51766 --observe --tls --bind 192.0.2.10 --oauth https://issuer.example/re
    패키지 브리지와 `KNLIVEDBG_TOKEN`은 고정 bearer용이다. 개인키와 토큰은 명령줄이나
    접속 정보 파일에 넣지 않는다.
 
+#### 발급자에게 토큰 상태 확인하기
+
+현재 `main`에서 JWT 만료 전에 권한 철회를 확인하려면 두 OAuth 리스너 방식 중 하나에
+`--oauth-introspect`를 추가한다. 로컬 검사를 통과한 요청마다 발급자에게 접근 토큰을
+전송한다. 먼저 발급자의 HTTPS 상태 조회 주소와 Windows 인증서 신뢰 설정,
+[필수 응답 필드](MCP_SERVER_DESIGN.ko.md#oauth-토큰-상태-조회)를 확인한다.
+발급자가 `active`만 반환하면 접근을 허용할 수 없다.
+
+```text
+mcp on 51766 --observe --tls --bind 192.0.2.10 --oauth https://issuer.example/retained <rsa-n> --oauth-introspect https://issuer.example/retained/status --principal <fingerprint> ti --principal-access <fingerprint> evidence
+```
+
+콘솔에 숨김 입력 안내가 나오면 발급자가 상태 조회용으로 발급한 전용 자격 증명을
+`Bearer ` 접두어 없이 입력한다. 저널 암호는 별도로 정한다. 두 값 모두 명령 인수,
+환경 설정 파일과 클라이언트 설정에 넣지 않는다. 자격 증명을 바꿀 때는 리스너를 다시 시작한다.
+
+이미 폐기됐거나 응답 정보가 다른 토큰에는 HTTP 401을 반환한다. HTTP 503이면 발급자 주소,
+인증서 신뢰와 리스너의 조회 자격을 확인한다. 스트림은 마지막 프레임 없이 끝날 수도 있다.
+재실행을 결정하기 전에 원래 작업 ID로 처리 상태를 확인한다. 발급자가 변경을 반영하기까지
+걸리는 시간 외에 같은 요청이나 스트림에서 최대 5초 동안 이전 확인 결과를 사용할 수 있다.
+
 #### 서명 검증용 공개키 자동 교체 설정하기
 
 현재 `main`에서는 발급자가 RSA 서명용 공개키 목록을 따로 제공하면 리스너를 재시작하지
@@ -191,8 +212,9 @@ python -I -B tools/mcp-oauth-client.py --endpoint https://192.0.2.10:51766/mcp/ 
    종료될 때까지 기다린다.
 
 종료 코드 3은 폐기 여부를 확인할 수 없다는 뜻이다. 이때나 프로세스를 강제로 종료한 경우에는
-발급자에게 권한 상태를 확인한다. 폐기 요청이 성공해도 서명된 토큰은 기한까지 리스너에서
-유효할 수 있다. 옵션을 켜기 전에 발급자가 같은 권한으로 발급한 다른 토큰도 함께 폐기하는지 확인한다.
+발급자에게 권한 상태를 확인한다. 폐기 요청이 성공해도 [상태 조회](#발급자에게-토큰-상태-확인하기)를
+사용하지 않는 리스너에서는 기한까지 서명된 토큰이 유효할 수 있다. 이 옵션을 켜기 전에
+발급자가 같은 권한으로 발급한 다른 토큰도 함께 폐기하는지 확인한다.
 
 [요청 중 OAuth 만료](MCP_SERVER_DESIGN.ko.md#요청-중-oauth-만료)에서 요청 종류별 알림과 오류를 확인한다.
 

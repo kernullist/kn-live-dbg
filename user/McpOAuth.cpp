@@ -7,8 +7,10 @@
 #include "McpServer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <ctime>
+#include <set>
 #include <vector>
 
 namespace mcpoauth
@@ -18,6 +20,19 @@ namespace mcpoauth
         explicit SigningKey(std::wstring modulus) : Modulus(std::move(modulus)) {}
         const std::wstring Modulus;
         std::atomic<uint64_t> ValidUntil{0};
+    };
+
+    // One HTTP request, then at most one stream worker. Never share the
+    // issuer's positive answer across requests, sessions or operations.
+    struct TokenStatus
+    {
+        std::string Token;
+        std::wstring Issuer, Resource, Subject, Client, Id;
+        std::set<std::wstring> Scopes;
+        uint64_t Issued = 0;
+        uint64_t Until = 0;
+        Denial Failure = Denial::None;
+        ~TokenStatus() { if (!Token.empty()) { SecureZeroMemory(Token.data(), Token.size()); } }
     };
 }
 
@@ -63,9 +78,8 @@ namespace
             (path + L"/").find(L"/./") == std::wstring::npos;
     }
 
-    bool ValidKeyUrl(const McpOAuthConfig& oauth)
+    bool IssuerEndpoint(const McpOAuthConfig& oauth, const std::wstring& url)
     {
-        const auto& url = oauth.JwksUrl;
         const auto slash = url.find(L'/', 8);
         if (!ValidIssuer(url) || slash == std::wstring::npos || slash + 1 == url.size() ||
             url.substr(0, slash) != oauth.Issuer.substr(0, oauth.Issuer.find(L'/', 8))) { return false; }
@@ -229,6 +243,53 @@ namespace
         bool ReadsOperations = false;
     };
 
+    bool ScopeSet(const std::wstring& scopes, std::set<std::wstring>& values)
+    {
+        if (scopes.empty() || scopes.back() == L' ') { return false; }
+        for (size_t start = 0; start < scopes.size();)
+        {
+            const auto separator = scopes.find(L' ', start);
+            const auto scope = scopes.substr(start, separator - start);
+            if (scope.empty() || !std::all_of(scope.begin(), scope.end(),
+                [](wchar_t c) { return c >= 0x21 && c <= 0x7e && c != L'"' && c != L'\\'; })) { return false; }
+            values.insert(scope);
+            if (separator == std::wstring::npos) { break; }
+            start = separator + 1;
+        }
+        return true;
+    }
+
+    Denial CheckReply(const TokenStatus& expected, uint64_t expires, const std::string& bytes)
+    {
+        if (bytes.empty() || bytes.size() > 16384) { return Denial::Unavailable; }
+        const auto reply = mcpjson::Utf8ToWide(bytes);
+        std::wstring raw, value;
+        if (!mcpjson::IsObject(reply) || !mcpjson::FindRawValue(reply, L"active", &raw)) { return Denial::Unavailable; }
+        if (raw == L"false") { return Denial::Invalid; }
+        if (raw != L"true") { return Denial::Unavailable; }
+        // Require a response for this exact signed grant. An active bit alone
+        // cannot establish the binding or authorize a different scope set.
+        uint64_t date = 0;
+        std::set<std::wstring> scopes;
+        if (!mcpjson::GetString(reply, L"iss", &value) || value != expected.Issuer ||
+            !Audience(reply, expected.Resource) ||
+            !Identity(reply, L"sub", value) || value != expected.Subject ||
+            !Identity(reply, L"client_id", value) || value != expected.Client ||
+            !Identity(reply, L"jti", value) || value != expected.Id ||
+            !NumericDate(reply, L"exp", date) || date != expires ||
+            (mcpjson::FindRawValue(reply, L"iat", &raw) && (!NumericDate(reply, L"iat", date) || date != expected.Issued)) ||
+            (mcpjson::FindRawValue(reply, L"nbf", &raw) &&
+                (!NumericDate(reply, L"nbf", date) || date > static_cast<uint64_t>(std::time(nullptr)))) ||
+            (mcpjson::FindRawValue(reply, L"token_type", &raw) &&
+                (!Identity(reply, L"token_type", value) || _wcsicmp(value.c_str(), L"Bearer") != 0)) ||
+            mcpjson::FindRawValue(reply, L"cnf", &raw) ||
+            !mcpjson::GetString(reply, L"scope", &value) || !ScopeSet(value, scopes) || scopes != expected.Scopes)
+        {
+            return Denial::Invalid;
+        }
+        return Denial::None;
+    }
+
     bool Verify(const McpServerConfig& config, std::string_view token, const KeySet& keys, Verified& verified)
     {
         const auto first = token.find('.');
@@ -267,24 +328,29 @@ namespace
             issued > static_cast<uint64_t>(now) || notBefore > static_cast<uint64_t>(now) ||
             exp <= static_cast<uint64_t>(now)) { return false; }
 
+        std::set<std::wstring> scopeSet;
         if (mcpjson::FindRawValue(claims, L"scope", &raw))
         {
-            if (!mcpjson::GetString(claims, L"scope", &scopes) || scopes.empty() || scopes.back() == L' ') { return false; }
-            for (size_t start = 0; start < scopes.size();)
-            {
-                const auto separator = scopes.find(L' ', start);
-                const auto scope = scopes.substr(start, separator - start);
-                if (scope.empty() || !std::all_of(scope.begin(), scope.end(),
-                    [](wchar_t c) { return c >= 0x21 && c <= 0x7e && c != L'"' && c != L'\\'; })) { return false; }
-                if (scope == Evidence) { verified.ReadsEvidence = true; }
-                if (scope == Operations) { verified.ReadsOperations = true; }
-                if (separator == std::wstring::npos) { break; }
-                start = separator + 1;
-            }
+            if (!mcpjson::GetString(claims, L"scope", &scopes) || !ScopeSet(scopes, scopeSet)) { return false; }
+            verified.ReadsEvidence = scopeSet.count(Evidence) != 0;
+            verified.ReadsOperations = scopeSet.count(Operations) != 0;
         }
         const auto identity = mcpjson::WideToUtf8(L"kn.mcp_oauth.v1\n" + issuer + L"\n" + resource +
             L"\n" + client + L"\n" + subject);
         verified.Access.ExpiresUtc = exp;
+        if (!config.OAuth.IntrospectionUrl.empty())
+        {
+            auto status = std::make_shared<TokenStatus>();
+            status->Token.assign(token);
+            status->Issuer = issuer;
+            status->Resource = resource;
+            status->Subject = subject;
+            status->Client = client;
+            status->Id = jwtId;
+            status->Issued = issued;
+            status->Scopes = std::move(scopeSet);
+            verified.Access.Status = std::move(status);
+        }
         verified.Principal = ContentHash::Bytes(std::vector<uint8_t>(identity.begin(), identity.end()));
         return !verified.Principal.empty() && verified.Access.Current();
     }
@@ -297,6 +363,39 @@ namespace mcpoauth
         const auto now = std::time(nullptr);
         return now > 0 && static_cast<uint64_t>(now) < ExpiresUtc &&
             (!Key || GetTickCount64() < Key->ValidUntil.load());
+    }
+
+    bool Lifetime::Fresh() const
+    {
+        return Current() && (!Status || (Status->Failure == Denial::None && GetTickCount64() < Status->Until));
+    }
+
+    Denial Lifetime::Check(const Lookup& lookup) const noexcept
+    {
+        if (!Current()) { return Denial::Invalid; }
+        if (!Status) { return Denial::None; }
+        auto& status = *Status;
+        if (status.Failure != Denial::None) { return status.Failure; }
+        const auto started = GetTickCount64();
+        if (started < status.Until) { return Denial::None; }
+        status.Failure = Denial::Unavailable;
+        try
+        {
+            std::string reply;
+            if (lookup && lookup(status.Token, reply))
+            {
+                const auto result = CheckReply(status, ExpiresUtc, reply);
+                if (!Current()) { return status.Failure = Denial::Invalid; }
+                // Include the entire exchange in the freshness window.
+                if (GetTickCount64() - started < 5000)
+                {
+                    status.Until = started + 5000;
+                    status.Failure = result;
+                }
+            }
+        }
+        catch (...) {}
+        return status.Failure;
     }
 
     void KeySet::Clear()
@@ -337,10 +436,25 @@ namespace mcpoauth
 
     bool ValidConfiguration(const McpServerConfig& config)
     {
-        return !config.OAuth.Enabled() || (config.Tls && config.ObserveOnly && !config.AllowWrite &&
-            config.Port && !config.Principals.empty() && ValidIssuer(config.OAuth.Issuer) &&
-            (config.OAuth.JwksUrl.empty() ? IssuerKey().Import(config.OAuth.Modulus) :
-                config.OAuth.Modulus.empty() && ValidKeyUrl(config.OAuth)));
+        const auto& oauth = config.OAuth;
+        if (!oauth.Enabled()) { return true; }
+        if (!config.Tls || !config.ObserveOnly || config.AllowWrite || !config.Port ||
+            config.Principals.empty() || !ValidIssuer(oauth.Issuer)) { return false; }
+        if (!oauth.IntrospectionUrl.empty())
+        {
+            const auto& url = oauth.IntrospectionUrl;
+            if (!IssuerEndpoint(oauth, url)) { return false; }
+            const auto path = url.substr(url.find(L'/', 8));
+            const auto normalized = [](const std::wstring& endpoint)
+            {
+                return !endpoint.empty() && endpoint.back() == L'/' ? endpoint.substr(0, endpoint.size() - 1) : endpoint;
+            };
+            if (_wcsicmp(path.c_str(), L"/.well-known") == 0 || _wcsnicmp(path.c_str(), L"/.well-known/", 13) == 0 ||
+                _wcsicmp(path.c_str(), L"/mcp") == 0 || _wcsnicmp(path.c_str(), L"/mcp/", 5) == 0 ||
+                _wcsicmp(normalized(url).c_str(), normalized(oauth.JwksUrl).c_str()) == 0) { return false; }
+        }
+        return oauth.JwksUrl.empty() ? IssuerKey().Import(oauth.Modulus) :
+            oauth.Modulus.empty() && IssuerEndpoint(oauth, oauth.JwksUrl);
     }
 
     std::wstring Metadata(const McpServerConfig& config)

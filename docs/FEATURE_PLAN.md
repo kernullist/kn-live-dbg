@@ -116,6 +116,10 @@ successive exchanges, session continuity and refusal to reuse tokens.
 With `--revoke-on-exit` the launcher [requests revocation](MCP_SERVER_DESIGN.md#oauth-revocation-on-exit)
 for the latest tokens when stdio ends. [Revocation tests](VALIDATION.md#mcp-oauth-revocation-on-2026-12-21)
 distinguish the issuer's recorded state from local JWT acceptance.
+An OAuth listener with `--oauth-introspect` [checks the issuer's status](MCP_SERVER_DESIGN.md#oauth-token-introspection)
+for each eligible request. [Introspection tests](VALIDATION.md#mcp-oauth-introspection-on-2026-12-21)
+cover a revoked JWT, unavailable status and the last stream frame. Live
+revocation timing on a provisioned HTTP.sys listener remains unmeasured.
 The [MRTR form](MCP_SERVER_DESIGN.md#choosing-a-timeline-limit)
 lets users choose a timeline limit before admission on both 2026 transports.
 [Loopback tests](VALIDATION.md#mcp-timeline-forms-on-2026-12-21) check the reservation

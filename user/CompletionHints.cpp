@@ -78,7 +78,7 @@ namespace
 
     const CompletionHint kMcpRootTokens[] =
     {
-        { L"on", L"mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n> | --oauth-jwks <issuer> <url>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]", L"start an authenticated MCP listener" },
+        { L"on", L"mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n> | --oauth-jwks <issuer> <url>] [--oauth-introspect <url>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]", L"start an authenticated MCP listener" },
         { L"off", L"mcp off", L"stop the MCP server" },
         { L"status", L"mcp status", L"show listen address, password mode, and write-allow state" },
         { L"client-setup", L"mcp client-setup [all|claude|claude-code|claude-desktop|cursor|codex|grok|legacy]", L"print client config snippets" },
@@ -115,6 +115,7 @@ namespace
         { L"--observe", nullptr, L"read retained observations; defaults to loopback" },
         { L"--oauth", L"--oauth <issuer> <rsa-n>", L"verify scoped OAuth access tokens with an HTTPS issuer and pinned RSA JWK modulus" },
         { L"--oauth-jwks", L"--oauth-jwks <issuer> <url>", L"refresh public RSA signing keys from a same-origin HTTPS JWKS URL" },
+        { L"--oauth-introspect", L"--oauth-introspect <url>", L"check signed tokens at the issuer's HTTPS introspection endpoint" },
         { L"--tls", nullptr, L"use a provisioned HTTPS address for scoped retained reads" },
         { L"--journal", L"--journal <directory>", L"recover private observe operation receipts" },
         { L"--principal", L"--principal <fingerprint> <source>", L"restrict one client to one exact retained source" },
@@ -1313,7 +1314,7 @@ namespace
     const CompletionScopeTable kMcpScopes[] =
     {
         SCOPE(L"", L"mcp on|off|status|client-setup|endpoint", L"native HTTP MCP server", kMcpRootTokens),
-        SCOPE(L"on", L"mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n> | --oauth-jwks <issuer> <url>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <ipv4>]", L"start the MCP server", kMcpOnTokens),
+        SCOPE(L"on", L"mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n> | --oauth-jwks <issuer> <url>] [--oauth-introspect <url>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <ipv4>]", L"start the MCP server", kMcpOnTokens),
         SCOPE(L"client-setup", L"mcp client-setup [all|claude|claude-code|claude-desktop|cursor|codex|grok|legacy]", L"client config snippets", kMcpClientTokens),
     };
 

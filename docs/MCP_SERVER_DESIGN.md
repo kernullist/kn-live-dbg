@@ -480,8 +480,46 @@ needed for the requested operation. A local policy denial gives no
 scope upgrade hint. OAuth responses use `Cache-Control: no-store`.
 
 [Validation](VALIDATION.md#mcp-oauth-resource-on-2026-12-21) covers this
-resource profile. The server leaves token issuance, refresh, introspection,
-registration, revocation and key management to the operator and issuer.
+resource profile. The operator and issuer manage registration, token issuance,
+renewal, revocation and signing keys.
+
+#### OAuth token introspection
+
+The listener can [check access tokens with the issuer](MCP_SETUP.md#check-token-status-with-the-issuer)
+using `--oauth-introspect <url>` with either key mode. This opt-in
+[RFC 7662](https://www.rfc-editor.org/rfc/rfc7662.html) profile keeps all
+local JWT checks. Only a token with a valid signature, a registered identity
+and at least one permitted scope reaches the issuer. An active response can
+never expand the local grant. The client option `--revoke-on-exit` is independent.
+
+Configure an HTTPS path with exactly the issuer's host and port spelling.
+The listener rejects query strings, fragments, user information, encoded
+paths, the JWKS endpoint, `/mcp` and `/.well-known` routes. The issuer
+credential must contain at least 16 ASCII letters, digits or characters from
+`-._~+/`, with optional trailing `=` padding and at most 2048 characters in
+total. The listener reads it from the hidden console prompt, keeps it apart
+from the journal password and releases it after the workers stop.
+
+WinHTTP checks Windows trust, disables redirects, cookies, proxies and
+automatic authentication, and sends the dedicated credential as a Bearer
+header. A form POST carries `token` and `token_type_hint=access_token`.
+Only HTTP 200 with uncompressed `application/json` up to 16 KiB qualifies.
+
+| Issuer result | Listener decision |
+| --- | --- |
+| `active: true` | Require the signed `iss`, sole `aud`, `sub`, `client_id`, `jti`, `exp` and complete `scope` set. If supplied, `iat` must match, `nbf` must have passed and `token_type` must be Bearer. Reject `cnf`. |
+| Inactive or inconsistent grant | HTTP 401 with `invalid_token`. |
+| Transport failure, timeout, invalid JSON, missing or nonboolean `active` | Empty HTTP 503 without a challenge or session ID. |
+
+Each new eligible POST starts its own lookup. A positive answer lasts less
+than five seconds from the start of that lookup, including network time.
+The handler checks again after reading the request and before sending a
+response. Stream workers check before each send, including heartbeats and
+the last frame. Network waits occur outside the queue lock. Expiry and key
+retirement still apply at submission. Failure ends the current delivery.
+It cannot retract data already sent or undo an admitted operation. Issuer
+propagation time also affects when revocation takes effect.
+[Status checks](VALIDATION.md#mcp-oauth-introspection-on-2026-12-21)
 
 #### Automatic signing key rotation
 
@@ -641,7 +679,8 @@ An unconfirmed request or lost renewal response gives exit code 3 on an
 otherwise successful run. An existing failure keeps its exit status.
 Forced termination can skip sign-out. The issuer controls grant-wide effects.
 Local signature verification can still accept an unexpired JWT after the
-issuer has removed it. [Revocation tests](VALIDATION.md#mcp-oauth-revocation-on-2026-12-21)
+issuer has removed it. [Token introspection](#oauth-token-introspection)
+lets the listener check issuer state. [Revocation tests](VALIDATION.md#mcp-oauth-revocation-on-2026-12-21)
 
 ### HTTPS for scoped observation
 

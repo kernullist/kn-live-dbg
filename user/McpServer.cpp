@@ -2926,7 +2926,7 @@ McpEngineResult McpServer::AbandonReply(PendingReply& pending, bool cancelScan)
     return result;
 }
 
-bool McpServer::Start(const McpServerConfig& config, std::wstring* error)
+bool McpServer::Start(const McpServerConfig& config, std::wstring* error, std::wstring_view statusCredential)
 {
     std::lock_guard<std::mutex> lifecycle(lifecycleMutex_);
     bool ok = false;
@@ -3003,6 +3003,18 @@ bool McpServer::Start(const McpServerConfig& config, std::wstring* error)
             break;
         }
 
+        if (!config_.OAuth.IntrospectionUrl.empty())
+        {
+            if (statusCredential != config_.Password)
+            {
+                issuerLookup_ = mcpoauth::IssuerLookup(config_.OAuth.IntrospectionUrl, statusCredential, stopEvent_);
+            }
+            if (!issuerLookup_)
+            {
+                if (error) { *error = L"OAuth introspection requires a separate issuer credential"; }
+                break;
+            }
+        }
         const ULONG initFlags = HTTP_INITIALIZE_SERVER | (config_.Tls ? HTTP_INITIALIZE_CONFIG : 0);
         ULONG status = HttpInitialize(version, initFlags, nullptr);
         if (status != NO_ERROR)
@@ -3229,6 +3241,7 @@ void McpServer::StopLocked()
         listener_.join();
     }
     if (keyWorker_.joinable()) { keyWorker_.join(); }
+    issuerLookup_ = {};
     issuerKeys_.Clear();
 
     // Fail any jobs still queued so transport waiters unblock.
@@ -3377,10 +3390,16 @@ struct McpServer::ResponseStream
 
     bool CanSendLocked(bool last) const
     {
+        if (Server.config_.OAuth.Enabled() && !Access.Fresh()) { return false; }
         // The terminal subscription frame has no task data and can outlive
         // the last task, but must not outlive its authorization.
-        if (last && !Pending.Job) { return !Server.config_.OAuth.Enabled() || Access.Current(); }
+        if (last && !Pending.Job) { return true; }
         return AllowedLocked();
+    }
+
+    bool CheckIssuer() const
+    {
+        return !Server.config_.OAuth.Enabled() || Access.Check(Server.issuerLookup_) == mcpoauth::Denial::None;
     }
 
     // The send is submitted under the lease lock. Never hold that lock
@@ -3412,6 +3431,9 @@ struct McpServer::ResponseStream
         ResetEvent(event);
         ULONG status;
         const auto queue = Server.requestQueue_;
+        // Introspection can block. Recheck all local leases under the lock
+        // after it returns, including for heartbeats and terminal frames.
+        if (!CheckIssuer()) { return false; }
         {
             std::lock_guard<std::mutex> lock(Server.queueMutex_);
             if (!CanSendLocked(last)) { return false; }
@@ -3620,6 +3642,7 @@ struct McpServer::HttpIo
     std::vector<std::wstring> PrincipalSessions;
     std::function<ULONG(HTTP_REQUEST_ID, std::string*)> Read;
     std::function<void(HTTP_REQUEST_ID, HTTP_RESPONSE&)> Send;
+    mcpoauth::Lifetime* CaptureAccess = nullptr; // local authorization fixture only
 };
 
 // Run synthetic HTTP requests through the product handler. Only the queue
@@ -3649,8 +3672,29 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
     known(HttpHeaderHost, authority);
     std::string body;
     bool retireOnRead = false;
-    io.Read = [&](HTTP_REQUEST_ID, std::string* bytes)
+    bool pauseOnRead = false;
+    const bool inspect = !config.OAuth.IntrospectionUrl.empty();
+    if (inspect)
     {
+        // Only the local fixture supplies issuer replies over stdin. Do not
+        // echo the token or contact the configured endpoint in this fixture.
+        server.issuerLookup_ = [](std::string_view, std::string& reply)
+        {
+            std::wcout << LR"({"introspect":true})" << std::endl;
+            std::wstring document;
+            if (!std::getline(std::wcin, document) || document.empty() || document.size() > 32768) { return false; }
+            reply = mcpjson::WideToUtf8(document);
+            return true;
+        };
+    }
+    io.Read = [&](HTTP_REQUEST_ID, std::string* bytes) -> ULONG
+    {
+        if (pauseOnRead)
+        {
+            std::wcout << LR"({"reading":true})" << std::endl;
+            std::wstring resume;
+            if (!std::getline(std::wcin, resume) || resume != L"continue") { return static_cast<ULONG>(ERROR_CANCELLED); }
+        }
         if (retireOnRead) { server.issuerKeys_.Clear(); }
         *bytes = body;
         return NO_ERROR;
@@ -3665,6 +3709,12 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
         };
         if (header(HttpHeaderCacheControl) != "no-store") { valid = false; return; }
         const auto challenge = header(HttpHeaderWwwAuthenticate);
+        if (inspect && response.StatusCode == 503)
+        {
+            if (!challenge.empty() || response.EntityChunkCount || response.Headers.UnknownHeaderCount) { valid = false; return; }
+            std::wcout << LR"({"status":503})" << std::endl;
+            return;
+        }
         if (response.StatusCode != 200)
         {
             if (challenge.empty() || response.EntityChunkCount) { valid = false; return; }
@@ -3694,6 +3744,15 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
     while (valid && std::getline(std::wcin, line))
     {
         std::wstring header, method, params;
+        if (inspect && line == L"{\"recheck\":true}")
+        {
+            if (!watched || !terminal) { return 2; }
+            const bool active = watched->CheckIssuer() && watched->CanSendLocked(false);
+            const bool final = terminal->CheckIssuer() && terminal->CanSendLocked(true);
+            std::wcout << L"{\"active\":" << (active ? L"true" : L"false") <<
+                L",\"final\":" << (final ? L"true" : L"false") << L"}" << std::endl;
+            continue;
+        }
         // Local self-test controls only. The HTTP handler cannot install
         // keys, choose an endpoint or request a refresh.
         if (!config.OAuth.JwksUrl.empty())
@@ -3729,6 +3788,10 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
             !mcpjson::IsObject(params)) { return 2; }
         const auto auth = mcpjson::WideToUtf8(header);
         if (auth.size() > 32768) { return 2; }
+        std::wstring option;
+        pauseOnRead = inspect && mcpjson::FindRawValue(line, L"pauseOnRead", &option) && option == L"true";
+        mcpoauth::Lifetime captured;
+        io.CaptureAccess = nullptr;
         known(HttpHeaderAuthorization, auth);
         auto access = mcpoauth::Authenticate(config, auth, server.issuerKeys_);
         CheckOAuthScope(access, method, params);
@@ -3742,14 +3805,10 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
             const auto bucket = server.UsageForGrantLocked(grant);
             if (bucket != server.UsageForGrantLocked(*access.Principal) || (grant.ReadsEvidence() && !bucket)) { return 2; }
             std::wstring retain;
-            if (!config.OAuth.JwksUrl.empty() && mcpjson::FindRawValue(line, L"retain", &retain) && retain == L"true")
+            if ((inspect || !config.OAuth.JwksUrl.empty()) &&
+                mcpjson::FindRawValue(line, L"retain", &retain) && retain == L"true")
             {
-                watched = std::make_unique<McpServer::ResponseStream>(server, request, L"1", access.Access);
-                terminal = std::make_unique<McpServer::ResponseStream>(server, request, L"2", access.Access);
-                McpEngineRequest pending{};
-                pending.Grant = grant;
-                watched->Pending.Job = std::make_shared<McpJob>(pending, L"");
-                if (!watched->CanSendLocked(false) || !terminal->CanSendLocked(true)) { return 2; }
+                io.CaptureAccess = &captured;
             }
             // Authorized controls read their actual projected catalog. All
             // denied calls retain the original requested operation and scope.
@@ -3783,6 +3842,16 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
             (mcprequest::TaskMethod(method) || method == mcprequest::Listen ?
                 LR"({"extensions":{"io.modelcontextprotocol/tasks":{}}})" : L"{}") + L"}}}");
         server.ProcessHttpRequest(io);
+        io.CaptureAccess = nullptr;
+        if (captured.ExpiresUtc)
+        {
+            watched = std::make_unique<McpServer::ResponseStream>(server, request, L"1", captured);
+            terminal = std::make_unique<McpServer::ResponseStream>(server, request, L"2", captured);
+            McpEngineRequest pending{};
+            pending.Grant = access.Effective;
+            watched->Pending.Job = std::make_shared<McpJob>(pending, L"");
+            if (!watched->CanSendLocked(false) || !terminal->CanSendLocked(true)) { return 2; }
+        }
     }
     return valid && std::wcin.eof() ? 0 : 2;
 }
@@ -3841,6 +3910,7 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
             response.Headers.UnknownHeaderCount = 1;
         }
 
+        const auto credential = access.Access.ExpiresUtc ? access.Access.Check(issuerLookup_) : mcpoauth::Denial::None;
         bool allowed = true;
         if (target)
         {
@@ -3865,17 +3935,23 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
         // Body reads and query execution can outlast the token or the
         // signing key. Do not release a completed result or a session ID.
         std::string expired;
-        if (access.Access.ExpiresUtc && !access.Access.Current())
+        if (access.Access.ExpiresUtc && (credential != mcpoauth::Denial::None || !access.Access.Fresh()))
         {
-            expired = mcpoauth::Challenge(config_, mcpoauth::Decision{});
+            const bool unavailable = credential == mcpoauth::Denial::Unavailable ||
+                (credential == mcpoauth::Denial::None && access.Access.Current());
             auto& authenticate = response.Headers.KnownHeaders[HttpHeaderWwwAuthenticate];
-            authenticate.pRawValue = expired.c_str();
-            authenticate.RawValueLength = static_cast<USHORT>(expired.size());
+            authenticate = {};
+            if (!unavailable)
+            {
+                expired = mcpoauth::Challenge(config_, mcpoauth::Decision{});
+                authenticate.pRawValue = expired.c_str();
+                authenticate.RawValueLength = static_cast<USHORT>(expired.size());
+            }
             response.Headers.UnknownHeaderCount = 0;
             response.Headers.pUnknownHeaders = nullptr;
-            response.StatusCode = 401;
-            response.pReason = "Unauthorized";
-            response.ReasonLength = 12;
+            response.StatusCode = unavailable ? 503 : 401;
+            response.pReason = unavailable ? "Service Unavailable" : "Unauthorized";
+            response.ReasonLength = static_cast<USHORT>(strlen(response.pReason));
             body.clear();
             allowed = false;
         }
@@ -4022,6 +4098,11 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
             else { sendResponse(requestId, 401, "Unauthorized", L""); }
             return;
         }
+        if (access.Access.ExpiresUtc && access.Access.Check(issuerLookup_) != mcpoauth::Denial::None)
+        {
+            denyOAuth();
+            return;
+        }
         const McpObserveGrant grant = oauth ? access.Effective : principal ? *principal : McpObserveGrant{};
         auto& session = principal ? principalSessions[principal - config_.Principals.data()] : sessionId_;
 
@@ -4046,12 +4127,13 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                 RpcError(L"", -32700, tooLarge ? L"request body exceeds 1 MiB" : L"request body could not be read"));
             return;
         }
-        if (access.Access.ExpiresUtc && !access.Access.Current())
+        if (access.Access.ExpiresUtc && access.Access.Check(issuerLookup_) != mcpoauth::Denial::None)
         {
             access.Error = mcpoauth::Denial::Invalid;
             denyOAuth();
             return;
         }
+        if (io.CaptureAccess) { *io.CaptureAccess = access.Access; }
         std::wstring body = mcpjson::Utf8ToWide(bodyUtf8);
         if (!mcpjson::IsObject(body))
         {
