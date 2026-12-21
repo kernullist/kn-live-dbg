@@ -91,7 +91,10 @@ Every meaningful step is reviewed, corrected, validated and committed separately
 P14 [checks session protocol negotiation](MCP_SERVER_DESIGN.md#session-protocol-negotiation)
 on the listener and scoped HTTPS bridge. [Loopback checks](VALIDATION.md#mcp-session-negotiation-on-2026-12-21)
 cover incompatible versions and preservation of live target and reservation
-state. The 2026-07-28 stateless protocol and Tasks remain open.
+state. Current main also supports an opt-in [2026-07-28 stdio adapter](MCP_SERVER_DESIGN.md#per-request-stdio-adapter)
+over the scoped HTTPS session. A [two-principal test](VALIDATION.md#mcp-stdio-adapter-on-2026-12-21)
+checked the timeout receipt, late return and evidence-only results.
+Native per-request HTTP, MRTR and Tasks remain open.
 
 P14 and P16 cover [interrupted journal replacement](VALIDATION.md#mcp-journal-publication-on-2026-12-21)
 in three local storage modes. The Windows test checks the previous receipt

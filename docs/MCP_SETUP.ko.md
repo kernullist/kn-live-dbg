@@ -12,9 +12,10 @@ MCP 프로토콜 **2025-06-18**, 서버 버전 **0.1.0**은 프로그램 릴리�
 현재 `main`에서 직접 연결할 때는 `initialize`의 `params.protocolVersion`에
 `2025-06-18`을 넣고 응답의 버전을 확인한다. 이 응답의 `Mcp-Session-Id`를
 보관한 뒤 후속 요청마다 세션 ID와 `MCP-Protocol-Version: 2025-06-18`을
-함께 보낸다. HTTPS 브리지는 이 절차를 자동으로 처리한다. 응답 버전을
+함께 보낸다. 기본 HTTPS 브리지는 클라이언트의 초기화 요청을 전달하고 이후 헤더를 관리한다. 응답 버전을
 지원하지 않는 클라이언트는 도구를 호출하기 전에 연결을 종료한다.
 [버전 협상과 호환 범위](MCP_SERVER_DESIGN.ko.md#세션-프로토콜-협상)
+요청마다 버전을 보내는 클라이언트는 [2026 stdio 설정](#2026-stdio-어댑터-사용하기)을 참고한다.
 
 ## 시작과 종료
 
@@ -102,6 +103,29 @@ mcp on 51766 --observe --tls --bind 127.0.0.1 --principal <지문> ti --principa
 권한을 `operations`로 지정할 수 있다. 같은 출처를 배정받은 다른 주체는 자신의 영수증만
 조회할 수 있다. [클라이언트별 권한](MCP_SERVER_DESIGN.ko.md#증거와-작업-기록의-조회-권한)
 
+### 2026 stdio 어댑터 사용하기
+
+현재 `main`에서 요청별 메타데이터를 사용하는 클라이언트는 위의 bearer와 CA 설정을
+유지하고 브리지를 시작할 때 버전을 지정한다. 주소는 권한별 HTTPS 리스너에 맞춘다.
+
+```powershell
+& .\tools\mcp-bridge.ps1 -StdioProtocol 2026-07-28 -TlsEndpoint 'https://192.0.2.10:51766/mcp'
+```
+
+Python으로 직접 실행할 때는 `--stdio-protocol 2026-07-28`을 추가한다. stdio 쪽에서는
+`initialize`를 생략한다. 아래 두 메타데이터 필드는 **매 요청**에 넣는다. 다음 검색
+요청은 선택 사항이며 한 줄로 보낸다.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+```
+
+`tools/list`와 `resources/list`로 현재 권한을 확인한다. 대상이 지정됐다면
+`kn://capabilities`에서 `target_session`을 읽어 도구 인자로 전달한다. 브리지
+프로세스 하나가 서버 세션 하나를 관리한다. 같은 bearer로 다른 세션을 열면 대상
+핸들과 미사용 예약이 무효가 될 수 있다. RPC가 `complete`를 반환해도 `isError`와
+작업 영수증을 확인한다. [세션과 재시도 처리](MCP_SERVER_DESIGN.ko.md#요청별-stdio-어댑터)
+
 ## 쓰기 권한
 
 현재 `main`에서 보관 중인 타임라인과 상태만 로컬 클라이언트에 제공하려면
@@ -167,7 +191,7 @@ mcp on --observe --journal "case operations" --principal <reader-fingerprint> ti
 mcp on --observe --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime> --target-ttl 300
 ```
 
-인증된 클라이언트는 `initialize` 후 `kn://capabilities`에서 `target_session`을 읽는다.
+직접 HTTP로 연결한 클라이언트는 `initialize` 후 `kn://capabilities`에서 `target_session`을 읽는다.
 `timeline.query`와 `operations.get`을 호출할 때마다 이 값을 문자열 인자로 전달하고
 HTTP 헤더에는 `Mcp-Session-Id`를 보낸다. 유효 기간은 기본 300초로,
 `--target-ttl`에서 1~3600초를 지정할 수 있다. 만료되면 리소스에 표시되는 값이

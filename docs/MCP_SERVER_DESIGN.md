@@ -156,11 +156,11 @@ initialization returns a session header. Follow the
 [initialization exchange][mcp-handshake] and [HTTP version rules][mcp-wire].
 
 The listener reserves the `io.modelcontextprotocol/` keys `protocolVersion`,
-`clientInfo` and `clientCapabilities` inside `params._meta` for a future
-adapter. It accepts other metadata such as a progress token. The
-[2026-07-28 binding][mcp-modern] and Tasks remain unsupported.
+`clientInfo` and `clientCapabilities` inside `params._meta` for the stdio
+adapter. It accepts other metadata such as a progress token. Native
+[2026-07-28 HTTP][mcp-modern] and Tasks remain unsupported.
 
-The HTTPS stdio bridge supplies the supported offer for an empty handshake.
+By default the HTTPS stdio bridge supplies the supported offer for an empty handshake.
 It forwards an explicit valid offer, then requires the supported revision
 and a valid session ID from the endpoint. A failed exchange leaves no
 usable session in the bridge. It rejects duplicate JSON keys and sends the
@@ -169,6 +169,38 @@ negotiated version and session together on each subsequent POST.
 [mcp-handshake]: https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle
 [mcp-wire]: https://modelcontextprotocol.io/specification/2025-06-18/basic/transports
 [mcp-modern]: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http
+
+### Per-request stdio adapter
+
+On current main, select [2026-07-28 stdio][mcp-stdio] explicitly for one
+scoped HTTPS endpoint. The bridge processes one request at a time.
+Every request supplies the revision and a client capabilities object in
+[`params._meta`][mcp-meta]. Invalid metadata returns `-32602`. For a
+different revision, `-32022` lists the supported and requested versions.
+[`server/discover`][mcp-discover], `ping` and the empty template list run
+locally. Discovery is optional and describes the adapter. Read `tools/list`
+and `resources/list` to see what the authenticated principal can use.
+
+The first valid upstream call starts a **2025-06-18** session. The bridge
+checks the negotiated revision, the session ID and the HTTP 202 response
+to `notifications/initialized`. It uses its own upstream IDs and drops
+caller metadata. Restarting this bridge or initializing another client
+with the same bearer can replace the target handle and any unused reservation.
+Pass the current `target_session` and any reserved `operation_id` explicitly
+in tool arguments. The listener enforces grants and budgets.
+
+The bridge checks the returned catalog, resource or tool envelope before
+adding `resultType: "complete"` and server identity. A completed RPC can
+still contain `isError: true` and an `unknown_outcome` receipt. Check the
+saved ID with `operations.get` when authorized. The bridge never retries
+the query. It forwards no client notifications, including cancellation.
+MRTR, subscriptions and Tasks are unavailable.
+[Setup](MCP_SETUP.md#use-the-2026-stdio-adapter) and
+[loopback tests](VALIDATION.md#mcp-stdio-adapter-on-2026-12-21)
+
+[mcp-stdio]: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio
+[mcp-meta]: https://modelcontextprotocol.io/specification/2026-07-28/basic
+[mcp-discover]: https://modelcontextprotocol.io/specification/2026-07-28/server/discover
 
 ### Observe sessions on current main
 

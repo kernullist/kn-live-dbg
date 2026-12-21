@@ -14,6 +14,10 @@ import sys
 
 LIMIT = 1024 * 1024
 PROTOCOL = "2025-06-18"
+STDIO_PROTOCOL = "2026-07-28"
+BRIDGE_INFO = {"name": "knlivedbg-observe-stdio", "version": "1.0"}
+TOOLS = ("timeline.query", "operations.get")
+RESOURCES = ("kn://capabilities", "kn://operations/next")
 PER_REQUEST = ("io.modelcontextprotocol/protocolVersion", "io.modelcontextprotocol/clientCapabilities",
                "io.modelcontextprotocol/clientInfo")
 
@@ -31,9 +35,9 @@ def endpoint(value):
 
 def permitted(method, params):
     if method == "tools/call":
-        return params.get("name") in ("timeline.query", "operations.get")
+        return params.get("name") in TOOLS
     if method == "resources/read":
-        return params.get("uri") in ("kn://capabilities", "kn://operations/next")
+        return params.get("uri") in RESOURCES
     return method in ("initialize", "notifications/initialized", "ping", "tools/list", "resources/list",
                       "resources/templates/list", "prompts/list")
 
@@ -113,6 +117,12 @@ class ObserveClient:
                 or (method != "initialize" and "protocolVersion" in params)):
             return None if notification else rpc_error(identity, -32602, "expected session-based MCP parameters")
 
+        response = self._post(message)
+        return None if notification else response
+
+    def _post(self, message):
+        method, identity = message["method"], message.get("id")
+        notification = "id" not in message
         headers = {"Authorization": self.authorization, "Content-Type": "application/json", "Accept": "application/json"}
         if self.session:
             headers["Mcp-Session-Id"] = self.session
@@ -127,8 +137,8 @@ class ObserveClient:
             response = conn.getresponse()
             if notification and response.status == 202:
                 return None
-            if response.status != 200:
-                return None if notification else rpc_error(identity, -32000, f"HTTPS endpoint returned HTTP {response.status}")
+            if notification or response.status != 200:
+                return rpc_error(identity, -32000, f"HTTPS endpoint returned HTTP {response.status}")
             payload = response.read(LIMIT + 1)
             if len(payload) > LIMIT:
                 raise ValueError("response exceeds limit")
@@ -144,22 +154,196 @@ class ObserveClient:
                 if not re.fullmatch(r"[0-9a-f]{32}", session):
                     raise ValueError("invalid session header")
                 self.session = session
-            return None if notification else reply
+            return reply
         except (ValueError, OSError, http.client.HTTPException, RecursionError):
-            return None if notification else rpc_error(identity, -32000, "HTTPS request failed; check trust, endpoint and session")
+            return rpc_error(identity, -32000, "HTTPS request failed; check trust, endpoint and session")
         finally:
             conn.close()
+
+    def open_for_bridge(self):
+        """Establish only the upstream session. Never replay a data request."""
+        if self.session:
+            return True
+        reply = self.request({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": BRIDGE_INFO}})
+        if "result" not in reply or not self.session:
+            return False
+        if self._post({"jsonrpc": "2.0", "method": "notifications/initialized"}) is not None:
+            self.session = None
+            return False
+        return True
+
+
+def completed(identity, result):
+    # Completion describes this RPC. Preserve the controller's own outcome,
+    # including an unknown outcome after a dispatch timeout.
+    meta = dict(result.get("_meta", {}))
+    meta["io.modelcontextprotocol/serverInfo"] = BRIDGE_INFO
+    return {"jsonrpc": "2.0", "id": identity, "result": dict(result, resultType="complete", _meta=meta)}
+
+
+def valid_catalog(entries, key, allowed):
+    if not isinstance(entries, list):
+        return False
+    seen = set()
+    for item in entries:
+        if not isinstance(item, dict) or item.get(key) not in allowed or item[key] in seen:
+            return False
+        seen.add(item[key])
+        if not isinstance(item.get("name"), str) or not item["name"]:
+            return False
+        if key == "name":
+            schema = item.get("inputSchema")
+            if not isinstance(schema, dict) or schema.get("type") != "object":
+                return False
+    return True
+
+
+def valid_operation_id(record):
+    value = record.get("operation_id")
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
+
+
+def retained_resource(uri, items):
+    if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
+        return False
+    item = items[0]
+    if (item.get("uri") != uri or item.get("mimeType") != "application/json"
+            or "blob" in item or not isinstance(item.get("text"), str)):
+        return False
+    try:
+        value = decode_json(item["text"].encode("utf-8"))
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(value, dict):
+        return False
+    if uri == "kn://operations/next":
+        return (value.get("schema") == "kn.mcp_query_reservation.v1" and value.get("tool") == "timeline.query"
+                and valid_operation_id(value) and value.get("admitted") is False and value.get("automatic_retry") is False)
+    catalog = value.get("tools")
+    return (value.get("server") == "knlivedbg" and value.get("scope") in ("observe_target", "observe_source")
+            and value.get("writeEnabled") is False and isinstance(catalog, dict)
+            and valid_catalog(catalog.get("tools"), "name", TOOLS))
+
+
+def valid_receipt(value, arguments):
+    return (isinstance(value, dict) and value.get("schema") == "kn.mcp_operation.v1"
+            and valid_operation_id(value) and isinstance(value.get("state"), str) and bool(value["state"])
+            and value.get("automatic_retry") is False
+            and ("operation_id" not in arguments or value["operation_id"] == arguments["operation_id"]))
+
+
+def retained_result(method, params, result):
+    """Only translate complete responses from the retained observation surface."""
+    if not isinstance(result, dict) or result.get("resultType", "complete") != "complete":
+        return False
+    fields = result.keys() - {"resultType"}
+    if method == "tools/list":
+        return fields == {"tools"} and valid_catalog(result["tools"], "name", TOOLS)
+    if method == "resources/list":
+        return fields == {"resources"} and valid_catalog(result["resources"], "uri", RESOURCES)
+    if method == "resources/read":
+        return fields == {"contents"} and retained_resource(params["uri"], result["contents"])
+    if method != "tools/call" or fields - {"content", "structuredContent", "isError", "_meta"}:
+        return False
+    arguments = params.get("arguments", {})
+    if params.get("name") == "operations.get" and result.get("isError") is False:
+        if "operation_id" not in arguments or not valid_receipt(result.get("structuredContent"), arguments):
+            return False
+    if "_meta" in result:
+        meta = result["_meta"]
+        if not isinstance(meta, dict) or meta.keys() != {"knlivedbg/operation"}:
+            return False
+        if not valid_receipt(meta["knlivedbg/operation"], arguments):
+            return False
+    content = result.get("content")
+    return (isinstance(content, list) and bool(content) and type(result.get("isError")) is bool
+            and isinstance(result.get("structuredContent", {}), dict)
+            and all(isinstance(item, dict) and item.get("type") == "text"
+                    and isinstance(item.get("text"), str) for item in content))
+
+
+class StdioAdapter:
+    """2026 stdio on one side, an authenticated 2025 observe client on the other."""
+
+    def __init__(self, upstream):
+        self.upstream = upstream
+        self.sequence = 0
+
+    def request(self, message):
+        if not isinstance(message, dict):
+            return rpc_error(None, -32600, "expected one JSON-RPC request")
+        identity, method = message.get("id"), message.get("method")
+        if (message.get("jsonrpc") != "2.0" or not isinstance(method, str) or not method
+                or ("id" in message and type(identity) not in (int, str))
+                or set(message) - {"jsonrpc", "method", "params", "id"}):
+            return rpc_error(None, -32600, "invalid JSON-RPC request")
+        if "id" not in message:
+            # No subscriptions or client notifications are forwarded.
+            return None
+        params = message.get("params")
+        meta = params.get("_meta") if isinstance(params, dict) else None
+        version_key, capabilities_key, info_key = PER_REQUEST
+        if (not isinstance(meta, dict) or not isinstance(meta.get(version_key), str)
+                or not isinstance(meta.get(capabilities_key), dict)):
+            return rpc_error(identity, -32602, "every request requires a protocol version and client capabilities")
+        version = meta[version_key]
+        if version != STDIO_PROTOCOL:
+            reply = rpc_error(identity, -32022, "unsupported protocol version")
+            reply["error"]["data"] = {"supported": [STDIO_PROTOCOL], "requested": version}
+            return reply
+        info = meta.get(info_key)
+        if info_key in meta and (not isinstance(info, dict) or not isinstance(info.get("name"), str)
+                                 or not isinstance(info.get("version"), str)):
+            return rpc_error(identity, -32602, "invalid clientInfo")
+        # Nothing in a client's metadata selects a bearer, target or backend
+        # protocol. Drop it before crossing the local stdio boundary.
+        args = {key: value for key, value in params.items() if key != "_meta"}
+        if method in ("server/discover", "ping", "resources/templates/list", "tools/list", "resources/list"):
+            if args:
+                return rpc_error(identity, -32602, "unexpected parameters")
+            if method == "server/discover":
+                return completed(identity, {"supportedVersions": [STDIO_PROTOCOL],
+                                            "capabilities": {"tools": {}, "resources": {}}})
+            if method == "ping":
+                return completed(identity, {})
+            if method == "resources/templates/list":
+                return completed(identity, {"resourceTemplates": []})
+        elif method == "tools/call":
+            if (not permitted(method, args) or set(args) - {"name", "arguments"}
+                    or not isinstance(args.get("arguments", {}), dict)):
+                return rpc_error(identity, -32602, "invalid retained tool call")
+        elif method == "resources/read":
+            if set(args) != {"uri"} or not permitted(method, args):
+                return rpc_error(identity, -32602, "unknown retained resource")
+        else:
+            return rpc_error(identity, -32601, "method outside retained-evidence access")
+
+        if not self.upstream.open_for_bridge():
+            return rpc_error(identity, -32603, "could not initialize the HTTPS observation session")
+        self.sequence += 1
+        reply = self.upstream.request({"jsonrpc": "2.0", "id": self.sequence, "method": method, "params": args})
+        error = reply.get("error")
+        if isinstance(error, dict) and error.get("code") in (-32602, -32002):
+            return rpc_error(identity, -32602, "observation endpoint rejected the parameters")
+        if not retained_result(method, args, reply.get("result")):
+            return rpc_error(identity, -32603, "observation reply unavailable. Check any saved operation ID before retrying.")
+        return completed(identity, reply["result"])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", required=True)
+    parser.add_argument("--stdio-protocol", choices=(PROTOCOL, STDIO_PROTOCOL), default=PROTOCOL,
+                        help="local stdio revision. The scoped HTTPS endpoint uses " + PROTOCOL)
     parser.add_argument("--ca-file", default=os.environ.get("KNLIVEDBG_TLS_CA"))
     args = parser.parse_args()
     try:
         client = ObserveClient(args.endpoint, os.environ.get("KNLIVEDBG_TOKEN", ""), args.ca_file)
     except (ValueError, OSError):
         parser.exit(2, "Invalid scoped HTTPS endpoint, bearer or CA configuration.\n")
+    if args.stdio_protocol == STDIO_PROTOCOL:
+        client = StdioAdapter(client)
     while line := sys.stdin.buffer.readline(LIMIT + 1):
         if len(line) > LIMIT:
             parser.exit(2, "MCP stdio frame exceeds 1 MiB.\n")

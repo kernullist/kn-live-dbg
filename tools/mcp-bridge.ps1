@@ -16,7 +16,9 @@ param(
     [string]$EndpointPath = "",
     [string]$TlsEndpoint,
     [switch]$PreferRemote,
-    [switch]$PrintEndpoint
+    [switch]$PrintEndpoint,
+    [ValidateSet("2025-06-18", "2026-07-28")]
+    [string]$StdioProtocol = "2025-06-18"
 )
 
 $ErrorActionPreference = "Stop"
@@ -103,7 +105,7 @@ function Start-ObserveTlsBridge([string]$Url)
     if ($PrintEndpoint) { Write-Output ("url={0}" -f $Url); return }
     $client = Join-Path $PSScriptRoot 'mcp-observe-tls.py'
     $python = Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
-    & $python.Source -I -B $client --endpoint $Url
+    & $python.Source -I -B $client --endpoint $Url --stdio-protocol $StdioProtocol
     exit $LASTEXITCODE
 }
 
@@ -157,6 +159,7 @@ if ($transport -ceq 'https')
     Start-ObserveTlsBridge $loopUrl
     exit 0
 }
+if ($StdioProtocol -ceq '2026-07-28') { throw 'The 2026 stdio adapter requires a scoped HTTPS endpoint.' }
 if ($transport -and $transport -cne 'http') { throw 'Unknown endpoint transport.' }
 if ($loopUrl -imatch '^https:' -or $remoteUrl -imatch '^https:' -or $clientUrl -imatch '^https:')
 {

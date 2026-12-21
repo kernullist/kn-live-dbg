@@ -14535,6 +14535,31 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP stdio adapter on 2026-12-21
+
+On Windows build 28000, the [stdio test](../tools/test-mcp-stdio-adapter.py)
+used the x64 Release controller from `d8e0d19` and the current Python and
+PowerShell scripts. Run with assertions enabled and pass the controller
+as `--exe` and OpenSSL as `--openssl`. Run network tests sequentially.
+The [adapter](MCP_SERVER_DESIGN.md#per-request-stdio-adapter) sent its
+own 2025-06-18 handshake and queries through a temporary loopback TLS
+server to the product's HTTP.sys test listener. Both grants used synthetic data.
+
+| Observation | Result |
+| --- | --- |
+| Local discovery and invalid requests | No HTTPS POST for discovery, missing metadata, unsupported versions or out-of-scope methods. The default mode still rejected discovery. |
+| Target grant with both read permissions | A reserved query timed out 30 seconds after dispatch. Stdio reported a completed RPC with a tool error and `unknown_outcome`. After the engine returned, the same ID showed `succeeded`, one examined event and no verified effects. |
+| Evidence only | The query returned evidence without a receipt or operation ID. An attempted receipt lookup returned `blocked_by_policy`. Each principal used one admission. An independent journal read found exactly the two expected IDs. |
+| Subprocess replay | The Python entry point, PowerShell URL and PowerShell descriptor each replayed the six target and three evidence-only responses over local TLS. Removing the two adapter fields recovered each original result. Client metadata stayed local. |
+| 19 simulated failures | Incompatible handshakes stopped before data access. Malformed catalogs, reservations, mismatched receipt IDs and failed requests produced errors with no automatic retry. |
+
+The existing TLS and bridge tests passed. The controller self-tests passed
+154 MCP tool, 71 timeline, 3,111 command, 37 HTTP and 106 observe checks.
+The command suite emitted its usual invalid instruction count diagnostic.
+The TLS test used temporary certificates without changing system trust.
+This run did not exercise a certificate bound to the product, another host,
+native 2026 HTTP, MRTR, Tasks or a release package.
+
 ## MCP session negotiation on 2026-12-21
 
 The [HTTP.sys test](../tools/test-mcp-session-version.py) ran on Windows

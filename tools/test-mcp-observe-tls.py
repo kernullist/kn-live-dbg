@@ -49,7 +49,7 @@ def certificates(directory, openssl):
 
 
 @contextmanager
-def endpoint_fixture(directory, token, cert=None):
+def endpoint_fixture(directory, token, cert=None, responder=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -57,17 +57,22 @@ def endpoint_fixture(directory, token, cert=None):
         def do_POST(self):
             message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             method = message["method"]
-            self.server.seen.append((self.path, method, self.headers.get("Authorization") == "Bearer " + token,
-                                     self.headers.get("Mcp-Session-Id"), self.headers.get_all("MCP-Protocol-Version", []),
-                                     message.get("params", {})))
-            self.send_response(self.server.code if self.server.code != 200 else (202 if "id" not in message else 200))
+            observed = (self.path, method, self.headers.get("Authorization") == "Bearer " + token,
+                        self.headers.get("Mcp-Session-Id"), self.headers.get_all("MCP-Protocol-Version", []),
+                        message.get("params", {}))
+            self.server.seen.append(observed)
+            if responder:
+                status, reply = responder(message, observed) if observed[2] else (403, None)
+            else:
+                status = self.server.code if self.server.code != 200 else (202 if "id" not in message else 200)
+                result = self.server.handshake if method == "initialize" else {"method": method}
+                reply = {"id": message["id"], "jsonrpc": "2.0", "result": result} if "id" in message else None
+            self.send_response(status)
             if self.server.location:
                 self.send_header("Location", self.server.location)
             if method == "initialize":
                 self.send_header("Mcp-Session-Id", self.server.session)
-            result = self.server.handshake if method == "initialize" else {"method": method}
-            payload = (json.dumps({"id": message["id"], "jsonrpc": "2.0", "result": result}).encode()
-                       if "id" in message else b"")
+            payload = json.dumps(reply).encode() if reply is not None else b""
             if method == "initialize" and self.server.duplicate:
                 payload = payload.replace(b'"protocolVersion":', br'"protocol\u0056ersion":"2026-07-28","protocolVersion":')
             self.send_header("Content-Length", str(len(payload)))

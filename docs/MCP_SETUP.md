@@ -10,13 +10,15 @@ clients that read retained evidence can use HTTPS and individual bearers.
 The server advertises protocol **2025-06-18** and server version **0.1.0**.
 These are independent of the application release version.
 
-On current main, send `initialize` with `params.protocolVersion` set to
+For a direct connection on current main, send `initialize` with `params.protocolVersion` set to
 `2025-06-18`. Check the returned version and keep the `Mcp-Session-Id`
 from that response. Send both the session ID and
-`MCP-Protocol-Version: 2025-06-18` on subsequent requests. The HTTPS
-bridge does this for you. If the client cannot use the returned version,
+`MCP-Protocol-Version: 2025-06-18` on subsequent requests. In its default mode,
+the HTTPS bridge forwards the client's handshake and manages the headers.
+If the client cannot use the returned version,
 stop before calling any tools.
 [Negotiation and compatibility](MCP_SERVER_DESIGN.md#session-protocol-negotiation)
+For per-request metadata, see [2026 stdio](#use-the-2026-stdio-adapter).
 
 ## Start and stop
 
@@ -158,6 +160,31 @@ operator can assign `operations` to that same principal. A second principal
 granted the same source can read only its own receipts.
 [Permission details](MCP_SERVER_DESIGN.md#evidence-and-operation-permissions)
 
+### Use the 2026 stdio adapter
+
+For clients using per-request metadata, keep the bearer and CA settings
+above. On current main, select the revision when starting the bridge.
+Supply the address from your scoped HTTPS listener.
+
+```powershell
+& .\tools\mcp-bridge.ps1 -StdioProtocol 2026-07-28 -TlsEndpoint 'https://192.0.2.10:51766/mcp'
+```
+
+The Python entry point accepts `--stdio-protocol 2026-07-28`. Skip
+`initialize` on stdio. Include both metadata fields below on **every**
+request. This optional discovery request fits on one line.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+```
+
+Call `tools/list` and `resources/list` for the current grant. If scoped to a
+target, read `kn://capabilities` and pass `target_session` as a tool argument.
+One bridge process owns one upstream session. Starting another with the
+same bearer can invalidate the handle and an unused reservation. Check
+`isError` and the operation receipt even when the RPC returns `complete`.
+[Session and retry behavior](MCP_SERVER_DESIGN.md#per-request-stdio-adapter)
+
 ### Choose evidence or operation access
 
 Configure each client's fingerprint with `--principal` or `--principal-target`.
@@ -187,7 +214,7 @@ read the next page. Use an entry's `boot_id`,
 mcp on --observe --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime> --target-ttl 300
 ```
 
-The authenticated client calls `initialize` and reads `target_session` from
+The direct HTTP client calls `initialize` and reads `target_session` from
 `kn://capabilities`. Send the value as a string argument to each
 `timeline.query` and `operations.get` call, together with the usual
 `Mcp-Session-Id` HTTP header. The handle expires after 300 seconds by default.
