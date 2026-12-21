@@ -234,7 +234,8 @@ private:
     friend int RunMcpOAuthFixture(const McpServerConfig&);
     // Listener-side (transport) helpers.
     struct HttpIo;
-    struct TaskStream;
+    struct PendingReply;
+    struct ResponseStream;
     void ProcessHttpRequest(HttpIo& io, bool oversized = false);
     void ListenerThreadMain();
     void StopLocked();
@@ -245,7 +246,9 @@ private:
     std::wstring ReserveQueryId(const McpObserveGrant& grant);
     bool TargetSessionAllowedLocked(const McpObserveGrant& grant, const std::wstring& handle, uint64_t* expires = nullptr) const;
     bool EnqueueAndWait(const McpEngineRequest& request, uint32_t timeoutMs, McpEngineResult* result,
-        std::shared_ptr<McpQueryTask>* task = nullptr);
+        std::shared_ptr<McpQueryTask>* task = nullptr, PendingReply* pending = nullptr);
+    McpEngineResult AwaitReply(PendingReply& pending, const std::function<bool()>& poll = {});
+    McpEngineResult AbandonReply(PendingReply& pending);
     int ReadOrCancelTask(const McpObserveGrant& grant, const std::wstring& method, const std::wstring& id,
         std::wstring& result, std::wstring& target, uint64_t& expires);
     void ExpireTasksLocked(uint64_t now);

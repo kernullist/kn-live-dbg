@@ -204,8 +204,9 @@ Python으로 직접 실행할 때는 `--stdio-protocol 2026-07-28`을 추가한�
 ```
 
 `tools/list`와 `resources/list`로 현재 권한을 확인한다. 대상이 지정됐다면
-`kn://capabilities`에서 `target_session`을 읽어 도구 인자로 전달한다. Tasks를 선언하지 않으면
-브리지가 세션을 연다. 같은 bearer로 다른 세션을 열면 대상
+`kn://capabilities`에서 `target_session`을 읽어 도구 인자로 전달한다. 브리지는 Tasks를 선언한 요청과
+진행 토큰을 넣은 타임라인 조회를 요청별 HTTPS로 전달한다. 나머지 서버 요청에는 세션을 연다.
+같은 bearer로 다른 세션을 열면 대상
 핸들과 미사용 예약이 무효가 될 수 있다. RPC가 `complete`를 반환해도 `isError`와
 작업 영수증을 확인한다. [세션과 재시도 처리](MCP_SERVER_DESIGN.ko.md#요청별-stdio-어댑터)
 
@@ -265,6 +266,32 @@ Python으로 직접 실행할 때는 `--stdio-protocol 2026-07-28`을 추가한�
 `completed`이면 `result.result.isError`와 내부 영수증을 확인한다. 만료되거나
 재시작한 뒤에는 저장한 ID로 `operations.get`을 호출한다.
 [작업 수명과 복구](MCP_SERVER_DESIGN.ko.md#타임라인-조회-작업)
+
+### 동기 조회 진행 확인하기
+
+`2026-07-28` 요청에 고유한 `progressToken`을 넣고 Tasks 선언은 생략한다.
+직접 HTTP로 연결하면 인증한 POST에 `Mcp-Method: tools/call`, `Mcp-Name: timeline.query`,
+`Accept: application/json, text/event-stream`을 넣는다. stdio에서 취소 알림을 보내려면
+표준 입력을 열어 둔다.
+
+```json
+{"jsonrpc":"2.0","id":"query-1","method":"tools/call","params":{"name":"timeline.query","arguments":{"limit":"1"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"progressToken":"timeline-1"}}}
+```
+
+`notifications/progress` 중 `params.progressToken`이 `timeline-1`인 알림을 찾는다.
+`params.progress`가 1이면 접수, 2이면 실행 승인을 뜻한다. 빠른 조회는 중간 단계를
+건너뛸 수 있다. 알림이 없어도 ID가 `query-1`인 응답을 읽고 `isError`와 영수증에서
+엔진이 실제로 끝났는지 확인한다.
+
+취소하려면 HTTP 응답을 닫는다. stdio에서는 **요청 ID**를 보낸다.
+
+```json
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"query-1"}}
+```
+
+연결 종료가 감지되기 전에 실행이 승인될 수 있다. 복구가 필요하면 호출 전에 작업 ID를 예약해
+`arguments.operation_id`에 넣는다. 응답이 끊기면 `operations.get`으로 확인한다.
+[진행 알림과 취소](MCP_SERVER_DESIGN.ko.md#조회-진행-알림)
 
 ### 작업 상태 알림 받기
 

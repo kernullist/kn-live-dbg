@@ -112,7 +112,10 @@ connect per-request polling and queued cancellation to the original operation ID
 cancellation and dispatch. [Task subscriptions](MCP_SERVER_DESIGN.md#task-status-subscriptions)
 deliver state changes over SSE and stdio. [Stream tests](VALIDATION.md#mcp-task-subscriptions-on-2026-12-21)
 cover independent subscriptions, disconnection and authorization changes.
-Request-scoped progress, interruption during execution, external
+[Synchronous query progress](MCP_SERVER_DESIGN.md#query-progress)
+reports admission and dispatch on the initiating request.
+[Loopback tests](VALIDATION.md#mcp-query-progress-on-2026-12-21) cover disconnection
+before and after dispatch. Interruption during execution, external
 sign-in, automatic key rotation and cross-host verification remain open.
 
 P14 and P16 cover [interrupted journal replacement](VALIDATION.md#mcp-journal-publication-on-2026-12-21)

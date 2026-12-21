@@ -14535,6 +14535,44 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP query progress on 2026-12-21
+
+The [progress test](../tools/test-mcp-progress.py) exercised the x64 Release
+controller built on `776f19b` with the query progress change. The parent returned
+a single JSON result for token zero. The test uses synthetic retained events,
+loopback listeners and temporary credentials. Set `$exe` and `$openssl`
+to local executables.
+
+```powershell
+python -I -B tools/test-mcp-progress.py --exe $exe --openssl $openssl
+python -I -B tools/test-mcp-streams.py --exe $exe --openssl $openssl
+python -I -B tools/test-mcp-tasks.py --exe $exe --openssl $openssl
+```
+
+| Boundary | Observed result |
+| --- | --- |
+| HTTP.sys | Progress matched the queued and running states read through `operations.get`. Integer zero and string zero stayed distinct. A duplicate token and an excess stream left the reservation and journal intact. A Tasks request still returned a handle. |
+| Recovery | Closing the response before dispatch cancelled queued work. Closing it after dispatch or waiting through a real timeout left an uncertain outcome until the engine returned. Four receipts survived restart without another dispatch. |
+| Target access | Replacing a target handle after dispatch and observing lease expiry before dispatch both stopped delivery. The queued operation could no longer start. |
+| Stdio | Python and both PowerShell entry points each issued two simultaneous queries through a temporary TLS relay. Cancelling one left the other running. Six receipts matched the original operation IDs. |
+| Translation | JSON and SSE controls preserved the uncertain outcome. Eighteen invalid or interrupted cases covered token and response mismatches, non-increasing stages, unexpected content, redirects and a credential echo. The OAuth client used a local issuer and a browser substitute. It sent no further protected request after a 401. |
+
+Additional checks with and without a journal verified that evidence-only access
+hid receipts and operations-only access could not run a query. The audit
+contained neither the test token nor evidence content. When the dispatch
+record could not be saved, the stream closed and the reopened journal showed
+cancellation before execution.
+
+Separate local checks filled eight progress streams across four principals.
+The ninth was refused until a slot became free. Two task subscriptions and
+two progress requests coexisted on one grant. The [English](MCP_SETUP.md#follow-a-synchronous-query)
+and [Korean](MCP_SETUP.ko.md#동기-조회-진행-확인하기) examples ran on HTTP.sys
+and the staged stdio client, including cancellation and a closed input pipe.
+
+These checks exclude a provisioned cross-host HTTPS listener, live JWT expiry
+at that listener, HTTP/2, sustained backpressure and interruption of an engine
+call already authorized for dispatch.
+
 ## MCP task subscriptions on 2026-12-21
 
 The [subscription test](../tools/test-mcp-streams.py) used the x64 Release

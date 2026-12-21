@@ -90,6 +90,7 @@ def endpoint_fixture(directory, token, cert=None, responder=None):
             payload = json.dumps(reply).encode() if reply is not None else b""
             if method == "initialize" and self.server.duplicate:
                 payload = payload.replace(b'"protocolVersion":', br'"protocol\u0056ersion":"2026-07-28","protocolVersion":')
+            self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)

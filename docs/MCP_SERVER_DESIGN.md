@@ -161,7 +161,7 @@ initialization returns a session header. Follow the
 
 The listener reserves the `io.modelcontextprotocol/` keys `protocolVersion`,
 `clientInfo` and `clientCapabilities` inside `params._meta` for per-request
-calls. A session request may carry other metadata such as a progress token.
+calls. Session requests may carry a progress token but produce no progress events.
 
 By default the HTTPS stdio bridge supplies the supported offer for an empty handshake.
 It forwards an explicit valid offer, then requires the supported revision
@@ -180,8 +180,8 @@ existing scoped observation listener. It authenticates the bearer on each
 call. Access stays limited to the principal's retained timeline, receipts
 and discovery resources. The shared-password listener still requires the
 session protocol. The direct client skips `initialize` and sends no
-`Mcp-Session-Id`. The server sends no session header. Task subscriptions use SSE.
-Other calls return one JSON reply.
+`Mcp-Session-Id`. The server sends no session header. Task subscriptions and
+[query progress](#query-progress) use SSE. Other calls return one JSON reply.
 Use [these client headers](MCP_SETUP.md#direct-per-request-http).
 
 | Authenticated request | Result |
@@ -224,7 +224,8 @@ The bridge sends only its own client info, the revision and the Tasks declaratio
 It checks response types, task IDs and nested receipts. It never falls back to
 a session after an unsuccessful POST. Keep the declaration on related calls.
 
-Without that declaration the first upstream call starts a **2025-06-18** session. The bridge
+A synchronous timeline query with a progress token also uses per-request HTTPS.
+For other calls without Tasks the bridge opens a **2025-06-18** session. It
 checks the negotiated revision, the session ID and the HTTP 202 response
 to `notifications/initialized`. It uses its own upstream IDs and drops
 caller metadata. Restarting this bridge or initializing another client
@@ -305,6 +306,38 @@ The private journal retains the receipt without the evidence body. An
 `unknown_outcome` is not permission to retry.
 [Client examples](MCP_SETUP.md#poll-a-timeline-query) ·
 [Validation](VALIDATION.md#mcp-timeline-tasks-on-2026-12-21)
+
+### Query progress
+
+For a synchronous `timeline.query`, put a [progress token](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress)
+in `params._meta.progressToken` and accept SSE. The scoped `2026-07-28` listener
+reports progress on the original POST. A Tasks declaration takes precedence.
+Tasks and status subscriptions never carry these notifications. A form prompt
+or a denial before admission still returns one JSON response.
+
+Use a distinct string of up to 256 UTF-16 code units or an integer of up to
+256 digits per active query. Each principal can run two progress streams
+within a listener limit of eight, separately from subscriptions. A duplicate
+token returns `-32602`. A full set returns HTTP 429. Neither spends a reservation.
+The stdio bridge uses a fresh upstream token and restores the caller's token
+only for matching, strictly increasing stages.
+
+| `params.progress` | What the server observed |
+| --- | --- |
+| 1 | Admission and the associated budget charge |
+| 2 | Dispatch authorized in the operation ledger |
+
+These values describe stages. Neither proves that the engine returned. A fast
+call can skip a stage or send only the final response. The bridge verifies the
+response ID and any nested receipt. It never retries a broken stream.
+The server checks the target lease, credential deadline and journal health
+before submitting each frame. Closing the HTTP response or cancelling the
+request by ID over stdio ends the wait once the server observes disconnection.
+Detection can lag behind dispatch. A queued query is cancelled. After dispatch,
+the outcome can remain unknown until the engine returns. Check the saved ID
+with `operations.get` when authorized.
+[Example](MCP_SETUP.md#follow-a-synchronous-query) ·
+[Validation](VALIDATION.md#mcp-query-progress-on-2026-12-21)
 
 ### Task status subscriptions
 
@@ -689,7 +722,7 @@ Transport errors and tool-result errors are distinct. Some tools return
 structured content, others text. In legacy sessions eight resources and seven prompts supplement
 the tool catalog. The automatic request audit is separate from write auditing.
 
-Uniform pagination and output schemas, request-scoped progress and per-write elicitation
+Uniform pagination and output schemas, progress for other operations and per-write elicitation
 remain open. See [FEATURE_PLAN.md](FEATURE_PLAN.md).
 
 ## Validation

@@ -88,6 +88,8 @@ supports interactive sign-in. With the 2026 protocol, an
 the timeline event count before the query is admitted. With both read permissions
 and a private journal, clients can [poll or cancel a query](docs/MCP_SETUP.md#poll-a-timeline-query)
 and [watch its status](docs/MCP_SETUP.md#watch-task-status).
+For a synchronous call, [follow query progress](docs/MCP_SETUP.md#follow-a-synchronous-query)
+on the same response.
 The human remote session follows the local write policy. AI provider configuration
 is independent of these permissions.
 [MCP session scopes](docs/MCP_SERVER_DESIGN.md#observe-sessions-on-current-main)

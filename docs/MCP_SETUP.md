@@ -277,7 +277,8 @@ request. This optional discovery request fits on one line.
 
 Call `tools/list` and `resources/list` for the current grant. If scoped to a
 target, read `kn://capabilities` and pass `target_session` as a tool argument.
-Without Tasks, the bridge opens an upstream session. Starting another with the
+The bridge uses per-request HTTPS for Tasks and for a query with a progress
+token. Otherwise it opens a session for upstream calls. Starting another with the
 same bearer can invalidate the handle and an unused reservation. Check
 `isError` and the operation receipt even when the RPC returns `complete`.
 [Session and retry behavior](MCP_SERVER_DESIGN.md#per-request-stdio-adapter)
@@ -342,6 +343,33 @@ Read the status again with a new RPC ID. Acknowledgment alone does not
 guarantee cancellation. For `completed`, inspect `result.result.isError`
 and the nested receipt. After expiry or restart use `operations.get` with
 the saved ID. [Task lifetime and recovery](MCP_SERVER_DESIGN.md#timeline-query-tasks)
+
+### Follow a synchronous query
+
+To follow a single `2026-07-28` request, give it a unique `progressToken` and
+omit Tasks. For direct HTTP use `Mcp-Method: tools/call`, `Mcp-Name: timeline.query`
+and `Accept: application/json, text/event-stream` with the usual authenticated POST.
+For stdio keep the input pipe open to send a cancellation.
+
+```json
+{"jsonrpc":"2.0","id":"query-1","method":"tools/call","params":{"name":"timeline.query","arguments":{"limit":"1"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"progressToken":"timeline-1"}}}
+```
+
+Watch for `notifications/progress` with `params.progressToken` equal to
+`timeline-1`. A value of 1 means admitted and 2 means dispatch authorized.
+A fast query may skip either step. Read the reply with ID `query-1` even if
+there were no notifications. Check `isError` and the receipt before deciding
+whether the engine finished.
+
+Close the HTTP response to cancel. On stdio send the **request ID**.
+
+```json
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"query-1"}}
+```
+
+Cancellation can race with dispatch. For recovery, reserve an operation ID
+before the call and include it in `arguments.operation_id`. Use `operations.get`
+if the stream breaks. [Progress and cancellation](MCP_SERVER_DESIGN.md#query-progress)
 
 ### Watch task status
 

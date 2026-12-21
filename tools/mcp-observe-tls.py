@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import secrets
 import socket
 import ssl
 import sys
@@ -29,6 +30,8 @@ LISTEN = "subscriptions/listen"
 SUBSCRIPTION = "io.modelcontextprotocol/subscriptionId"
 ACKNOWLEDGED = "notifications/subscriptions/acknowledged"
 ACCEPT = "application/json, text/event-stream"
+PROGRESS = "notifications/progress"
+STAGES = {1: "Query admitted", 2: "Dispatch authorized"}
 
 
 def endpoint(value):
@@ -462,13 +465,13 @@ def task_declaration():
     return {PER_REQUEST[0]: STDIO_PROTOCOL, PER_REQUEST[1]: {"extensions": {TASKS: {}}}, PER_REQUEST[2]: BRIDGE_INFO}
 
 
-def task_events(response):
+def stream_events(response):
     """Read the listener's one-JSON-line SSE frames. Never accept an unfinished event."""
     data = None
     while True:
         line = response.readline(LIMIT + 1)
         if not line or len(line) > LIMIT or not line.endswith(b"\n"):
-            raise ValueError("subscription interrupted")
+            raise ValueError("event stream interrupted")
         line = line[:-1].removesuffix(b"\r")
         if not line:
             if data is not None:
@@ -482,15 +485,14 @@ def task_events(response):
             raise ValueError("unexpected event format")
 
 
-class TaskSubscription(threading.Thread):
+class ResponseStream(threading.Thread):
     """One upstream POST and one stdio request ID. No automatic reconnect."""
 
-    def __init__(self, adapter, identity, sequence, tasks):
+    def __init__(self, adapter, identity, sequence):
         super().__init__()
         self.adapter, self.identity, self.sequence = adapter, identity, sequence
-        self.upstream, self.tasks = adapter.upstream, tasks
-        self.acknowledged = False
-        self.observed = {}
+        self.upstream = adapter.upstream
+        self.finished = False
         self.stopped = False
         self.socket = None
 
@@ -509,7 +511,102 @@ class TaskSubscription(threading.Thread):
     def emit(self, message):
         with self.adapter.output_lock:
             if not self.stopped:
+                self.finished = "id" in message or message.get("method") == "notifications/cancelled"
                 self.adapter.output(message)
+
+    def listen(self, connection):
+        params = self.params()
+        message = {"jsonrpc": "2.0", "id": self.sequence, "method": self.method, "params": params}
+        body = json.dumps(message, separators=(",", ":"), allow_nan=False).encode()
+        if len(body) > LIMIT:
+            raise ValueError
+        connection.connect()
+        with self.adapter.output_lock:
+            if self.stopped:
+                return
+            self.socket = connection.sock
+        headers = {"Authorization": self.upstream.authorization, "Accept": ACCEPT, "Content-Type": "application/json",
+                   "MCP-Protocol-Version": STDIO_PROTOCOL, "Mcp-Method": self.method}
+        if self.method == "tools/call":
+            headers["Mcp-Name"] = params["name"]
+        connection.request("POST", "/mcp/", body, headers)
+        with connection.getresponse() as response:
+            self.upstream.check_status(response.status)
+            if response.getheader("Mcp-Session-Id") is not None:
+                raise ValueError
+            if len(response.headers.get_all("Content-Type", [])) != 1:
+                raise ValueError
+            media = response.headers.get_content_type()
+            if media == "application/json":
+                data = response.read(LIMIT + 1)
+                if len(data) > LIMIT:
+                    raise ValueError
+                reply = decode_json(data)
+                self.check(reply)
+                if (not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0"
+                        or type(reply.get("id")) is not int or reply["id"] != self.sequence):
+                    raise ValueError
+                if response.status == 200 and self.method == "tools/call" and "result" in reply:
+                    self.emit(self.translate(reply))
+                    return
+                if (response.status not in (400, 406, 429, 500) or "result" in reply
+                        or not isinstance(reply.get("error"), dict)):
+                    raise ValueError
+                code = reply["error"].get("code")
+                if type(code) is not int or code not in (-32602, -32000, -32603, -32021):
+                    raise ValueError
+                self.emit(missing_tasks(self.identity) if code == -32021 and self.method == LISTEN else
+                          rpc_error(self.identity, code, "observation stream unavailable"))
+                return
+            if response.status != 200 or media != "text/event-stream":
+                raise ValueError
+            for event in stream_events(response):
+                if self.stopped:
+                    return
+                self.check(event)
+                local = self.translate(event)
+                self.emit(local)
+                if "result" in local:
+                    return
+
+    def check(self, event):
+        # Recheck expiry and credential revocation for each delivered frame.
+        if not self.upstream.authorization:
+            raise ValueError
+        self.upstream.check_reply(event)
+
+    def run(self):
+        connection = http.client.HTTPSConnection(self.upstream.host, self.upstream.port,
+                                                 context=self.upstream.context, timeout=self.timeout)
+        try:
+            self.listen(connection)
+        except (ValueError, OSError, http.client.HTTPException, RecursionError, AccessFailure):
+            self.failure()
+        finally:
+            connection.close()
+            with self.adapter.output_lock:
+                self.socket = None
+
+
+class TaskSubscription(ResponseStream):
+    method = LISTEN
+    timeout = 8
+
+    def __init__(self, adapter, identity, sequence, tasks):
+        super().__init__(adapter, identity, sequence)
+        self.tasks = tasks
+        self.acknowledged = False
+        self.observed = {}
+
+    def params(self):
+        return {"_meta": task_declaration(), "notifications": {"taskIds": self.tasks}}
+
+    def failure(self):
+        if self.acknowledged:
+            self.emit({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                       "params": {"requestId": self.identity, "_meta": {SUBSCRIPTION: self.identity}}})
+        else:
+            self.emit(rpc_error(self.identity, -32603, "task stream unavailable"))
 
     def translate(self, event):
         if not isinstance(event, dict) or event.get("jsonrpc") != "2.0":
@@ -546,67 +643,55 @@ class TaskSubscription(threading.Thread):
             self.observed[task] = state
         return dict(event, params=dict(params, _meta=local_meta))
 
-    def listen(self, connection):
-        params = {"_meta": task_declaration(), "notifications": {"taskIds": self.tasks}}
-        message = {"jsonrpc": "2.0", "id": self.sequence, "method": LISTEN, "params": params}
-        connection.connect()
-        with self.adapter.output_lock:
-            if self.stopped:
-                return
-            self.socket = connection.sock
-        headers = {"Authorization": self.upstream.authorization, "Accept": ACCEPT, "Content-Type": "application/json",
-                   "MCP-Protocol-Version": STDIO_PROTOCOL, "Mcp-Method": LISTEN}
-        connection.request("POST", "/mcp/", json.dumps(message).encode(), headers)
-        with connection.getresponse() as response:
-            self.upstream.check_status(response.status)
-            if response.getheader("Mcp-Session-Id") is not None:
-                raise ValueError
-            if response.status in (400, 406, 429, 500) and response.headers.get_content_type() == "application/json":
-                body = response.read(LIMIT + 1)
-                if len(body) > LIMIT:
-                    raise ValueError
-                reply = decode_json(body)
-                self.upstream.check_reply(reply)
-                if (not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0" or "result" in reply
-                        or type(reply.get("id")) is not int or reply["id"] != self.sequence
-                        or not isinstance(reply.get("error"), dict)):
-                    raise ValueError
-                code = reply["error"].get("code")
-                if type(code) is not int or code not in (-32602, -32000, -32603, -32021):
-                    raise ValueError
-                self.emit(missing_tasks(self.identity) if code == -32021 else
-                          rpc_error(self.identity, code, "task subscription unavailable"))
-                return
-            if (response.status != 200 or len(response.headers.get_all("Content-Type", [])) != 1
-                    or response.headers.get_content_type() != "text/event-stream"):
-                raise ValueError
-            for event in task_events(response):
-                # Recheck expiry and revocation even on an already open stream.
-                if self.stopped:
-                    return
-                if not self.upstream.authorization:
-                    raise ValueError
-                self.upstream.check_reply(event)
-                local = self.translate(event)
-                self.emit(local)
-                if "result" in local:
-                    return
+class ProgressQuery(ResponseStream):
+    method = "tools/call"
+    timeout = 45
 
-    def run(self):
-        connection = http.client.HTTPSConnection(self.upstream.host, self.upstream.port,
-                                                 context=self.upstream.context, timeout=8)
-        try:
-            self.listen(connection)
-        except (ValueError, OSError, http.client.HTTPException, RecursionError, AccessFailure):
-            if self.acknowledged:
-                self.emit({"jsonrpc": "2.0", "method": "notifications/cancelled",
-                           "params": {"requestId": self.identity, "_meta": {SUBSCRIPTION: self.identity}}})
-            else:
-                self.emit(rpc_error(self.identity, -32603, "task stream unavailable"))
-        finally:
-            connection.close()
-            with self.adapter.output_lock:
-                self.socket = None
+    def __init__(self, adapter, identity, sequence, token, args):
+        super().__init__(adapter, identity, sequence)
+        self.token, self.args = token, args
+        # Never send the caller's token or other arbitrary metadata upstream.
+        self.remote_token = secrets.token_hex(16)
+        self.stage = 0
+
+    def params(self):
+        meta = {PER_REQUEST[0]: STDIO_PROTOCOL, PER_REQUEST[1]: {}, PER_REQUEST[2]: BRIDGE_INFO,
+                "progressToken": self.remote_token}
+        return dict(self.args, _meta=meta)
+
+    def failure(self):
+        self.emit(rpc_error(self.identity, -32603, "query response unavailable. Check any saved operation ID before retrying."))
+
+    def translate(self, event):
+        if not isinstance(event, dict) or event.get("jsonrpc") != "2.0":
+            raise ValueError
+        if "result" in event:
+            if (set(event) != {"jsonrpc", "id", "result"} or type(event["id"]) is not int
+                    or event["id"] != self.sequence):
+                raise ValueError
+            raw = event["result"]
+            body = native_result(self.method, self.args, raw)
+            if (body is None or raw["resultType"] != "complete" or
+                    ("operation_id" in self.args.get("arguments", {}) and not body["isError"] and "_meta" not in body)):
+                raise ValueError
+            return completed(self.identity, body)
+        params = event.get("params")
+        if (set(event) != {"jsonrpc", "method", "params"} or event["method"] != PROGRESS
+                or not isinstance(params, dict) or set(params) != {"progressToken", "progress", "message"}
+                or params["progressToken"] != self.remote_token):
+            raise ValueError
+        value = params["progress"]
+        if (type(value) is not int or value <= self.stage or value not in STAGES
+                or params["message"] != STAGES[value]):
+            raise ValueError
+        self.stage = value
+        return dict(event, params=dict(params, progressToken=self.token))
+
+
+def valid_progress_token(token):
+    if type(token) is int:
+        return len(str(abs(token))) <= 256
+    return isinstance(token, str) and len(token.encode("utf-16-le")) <= 512
 
 
 class StdioAdapter:
@@ -621,8 +706,23 @@ class StdioAdapter:
 
     def close(self):
         for stream in self.streams.values():
+            if isinstance(stream, ProgressQuery):
+                # A one-shot caller can close stdin immediately after its POST.
+                stream.join(timeout=45)
             stream.cancel()
         self.streams.clear()
+
+    def launch(self, identity, kind, *arguments):
+        running = [stream for stream in self.streams.values() if isinstance(stream, kind)]
+        if kind is ProgressQuery and any(stream.token == arguments[0] for stream in running):
+            return rpc_error(identity, -32602, "progress token in use")
+        if self.output is None or len(running) >= 2:
+            return rpc_error(identity, -32000, "stream unavailable")
+        self.sequence += 1
+        stream = kind(self, identity, self.sequence, *arguments)
+        stream.start()
+        self.streams[identity] = stream
+        return None
 
     def request(self, message):
         if not isinstance(message, dict):
@@ -632,7 +732,9 @@ class StdioAdapter:
                 or ("id" in message and type(identity) not in (int, str))
                 or set(message) - {"jsonrpc", "method", "params", "id"}):
             return rpc_error(None, -32600, "invalid JSON-RPC request")
-        self.streams = {key: stream for key, stream in self.streams.items() if stream.is_alive()}
+        with self.output_lock:
+            self.streams = {key: stream for key, stream in self.streams.items()
+                            if not stream.finished and stream.is_alive()}
         params = message.get("params")
         if "id" not in message:
             if method == "notifications/cancelled" and isinstance(params, dict):
@@ -652,6 +754,8 @@ class StdioAdapter:
             reply = rpc_error(identity, -32022, "unsupported protocol version")
             reply["error"]["data"] = {"supported": [STDIO_PROTOCOL], "requested": version}
             return reply
+        if "progressToken" in meta and not valid_progress_token(meta["progressToken"]):
+            return rpc_error(identity, -32602, "progressToken requires a bounded string or integer")
         info = meta.get(info_key)
         if info_key in meta and (not isinstance(info, dict) or not isinstance(info.get("name"), str)
                                  or not isinstance(info.get("version"), str)):
@@ -680,6 +784,8 @@ class StdioAdapter:
             local = resolve_limit(identity, args, form)
             if local is not None:
                 return local
+            if not tasks and args["name"] == "timeline.query" and "progressToken" in meta:
+                return self.launch(identity, ProgressQuery, meta["progressToken"], args)
         elif method == "resources/read":
             if set(args) != {"uri"} or not permitted(method, args):
                 return rpc_error(identity, -32602, "unknown retained resource")
@@ -694,13 +800,7 @@ class StdioAdapter:
                 return rpc_error(identity, -32602, "expected one to eight distinct task IDs")
             if len(json.dumps(identity)) > 256:
                 return rpc_error(None, -32600, "subscription ID too long")
-            if self.output is None or len(self.streams) >= 2:
-                return rpc_error(identity, -32000, "subscription unavailable")
-            self.sequence += 1
-            stream = TaskSubscription(self, identity, self.sequence, ids)
-            stream.start()
-            self.streams[identity] = stream
-            return None
+            return self.launch(identity, TaskSubscription, ids)
         elif method in TASK_METHODS:
             if not tasks:
                 return missing_tasks(identity)

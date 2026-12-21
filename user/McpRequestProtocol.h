@@ -161,6 +161,29 @@ namespace mcprequest
         std::wstring Data{};
     };
 
+    // Re-encode strings so different JSON escapes cannot alias an active
+    // token. Preserve integer precision and keep "0" distinct from 0.
+    inline bool ProgressToken(const std::wstring& params, std::wstring& token)
+    {
+        std::wstring meta, raw;
+        token.clear();
+        if (!mcpjson::FindRawValue(params, L"_meta", &meta) ||
+            !mcpjson::FindRawValue(meta, L"progressToken", &raw)) { return true; }
+        if (raw.empty()) { return false; }
+        if (raw.front() == L'"')
+        {
+            const auto value = mcpjson::Unescape(raw);
+            if (value.size() > 256) { return false; }
+            token = mcpjson::Quote(value);
+            return true;
+        }
+        const size_t start = raw.front() == L'-' ? 1 : 0;
+        if (raw.size() <= start || raw.size() - start > 256 ||
+            raw.find_first_not_of(L"0123456789", start) != std::wstring::npos) { return false; }
+        token = raw == L"-0" ? L"0" : raw;
+        return true;
+    }
+
     // The document parser has already rejected malformed JSON and duplicate
     // fields. Support a bounded set of distinct task IDs per stream.
     inline bool TaskFilter(const std::wstring& params, std::vector<std::wstring>& ids)
