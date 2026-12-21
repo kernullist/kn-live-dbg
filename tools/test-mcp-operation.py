@@ -21,7 +21,7 @@ def main():
         (3, "failed", True, True, "50", "51", "60"),
         (4, "unknown_outcome", True, True, "70", "71", "80"),
     ]
-    assert len(rows) == len(expected) + 5
+    assert len(rows) == len(expected) + 7
     for row, (identity, state, dispatched, finished, queued, started, ended) in zip(rows, expected):
         assert row["schema"] == "kn.mcp_operation.v1"
         assert "observe_charge" not in row
@@ -40,6 +40,8 @@ def main():
         (1002, "unknown_outcome", 1, None, None, None),
         (1002, "failed", 1, 42, 0, {"dimension": "payload_utf8_bytes", "stage": "publication"}),
         (1003, "succeeded", 0, 0, 17, None),
+        (1004, "cancelled_after_dispatch", 2, 1, 0, None),
+        (1005, "unknown_outcome", 2, 1, 0, None),
     ]
     for row, (identity, state, requested, examined, payload, denial) in zip(rows[len(expected):], observed):
         assert row["operation_id"] == f"{identity:032x}" and row["state"] == state
@@ -47,6 +49,9 @@ def main():
         if denial:
             charge["budget_denial"] = denial
         assert row["observe_charge"] == charge
+        if identity in (1004, 1005):
+            assert row["engine_dispatched"] and row["engine_finished"] and row["operation_finished"]
+            assert not row["automatic_retry"] and not row["result_payload_retained"]
     print(f"mcp operation JSON oracle: {len(rows)} state records passed")
 
 

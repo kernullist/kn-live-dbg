@@ -985,6 +985,33 @@ int RunMcpJournalTransportFixture(const std::wstring& directory)
     return 0;
 }
 
+// Pause only the fixture's engine thread. HTTP still goes through the real
+// listener and the original per-job cancellation predicate remains decisive.
+struct TimelineScanBudgetTestAccess
+{
+    static void Pause(const wchar_t* label, const TimelineScanBudget& budget)
+    {
+        std::wcout << label << L" " << budget.ExaminedCount() << std::endl;
+        std::wstring resume;
+        if (!std::getline(std::wcin, resume) || resume != L"resume") { throw std::runtime_error("fixture interrupted"); }
+    }
+
+    static void HoldAfterFirstVisit(TimelineScanBudget& budget)
+    {
+        auto original = std::move(budget.Cancellation);
+        if (!original) { throw std::runtime_error("no cancellable scan"); }
+        budget.Cancellation = [&budget, check = std::move(original), paused = false]() mutable
+        {
+            if (!paused && budget.ExaminedCount() == 1)
+            {
+                paused = true;
+                Pause(L"examined", budget);
+            }
+            return check();
+        };
+    }
+};
+
 int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vector<McpObserveGrant>& grants, uint32_t targetSessionSeconds, bool tls, const McpOAuthConfig& oauth)
 {
     McpServer server;
@@ -1157,6 +1184,23 @@ int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vec
             const bool claimed = old.get();
             job.reset();
             std::wcout << (running && restarted && claimed ? L"restarted" : L"refused") << std::endl;
+        }
+        else if ((line == L"hold-scan" || line == L"hold-result") && job && !grants.empty())
+        {
+            bool interrupted = false;
+            uint32_t examined = 0;
+            const bool claimed = server.DispatchJob(job, [&](const McpEngineRequest& request, TimelineScanBudget* scan)
+            {
+                if (line == L"hold-scan") { TimelineScanBudgetTestAccess::HoldAfterFirstVisit(*scan); }
+                auto result = ReadMcpObservedTimeline(request, timeline, *scan);
+                examined = scan->ExaminedCount();
+                interrupted = scan->WasInterrupted();
+                if (line == L"hold-result") { TimelineScanBudgetTestAccess::Pause(L"finished", *scan); }
+                return result;
+            });
+            if (!claimed) { return 2; }
+            job.reset();
+            std::wcout << (interrupted ? L"interrupted " : L"returned ") << examined << std::endl;
         }
         else if (line == L"return" && job)
         {

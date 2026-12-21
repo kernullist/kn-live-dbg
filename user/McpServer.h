@@ -95,6 +95,8 @@ private:
     uint64_t Generation = 0;
     std::shared_ptr<McpObserveUsage> Observe;
     std::shared_ptr<McpQueryTask> Task;
+    // Shared only by this admitted task or request and its engine invocation.
+    std::shared_ptr<std::atomic<bool>> Cancellation;
     bool ReadyToDispatch = false;
     std::promise<McpEngineResult> ResultPromise;
 };
@@ -239,7 +241,8 @@ private:
     void ProcessHttpRequest(HttpIo& io, bool oversized = false);
     void ListenerThreadMain();
     void StopLocked();
-    void CompleteJob(const std::shared_ptr<McpJob>& job, McpEngineResult result, uint32_t examinedEvents = 0);
+    void CompleteJob(const std::shared_ptr<McpJob>& job, McpEngineResult result, uint32_t examinedEvents = 0,
+        bool interrupted = false);
     bool AuthorizeEngineRequest(const McpEngineRequest& request, McpEngineResult* result, uint32_t* requestedEvents = nullptr) const;
     void ResetObserveUsageLocked();
     std::shared_ptr<McpObserveUsage> UsageForGrantLocked(const McpObserveGrant& grant) const;
@@ -248,7 +251,7 @@ private:
     bool EnqueueAndWait(const McpEngineRequest& request, uint32_t timeoutMs, McpEngineResult* result,
         std::shared_ptr<McpQueryTask>* task = nullptr, PendingReply* pending = nullptr);
     McpEngineResult AwaitReply(PendingReply& pending, const std::function<bool()>& poll = {});
-    McpEngineResult AbandonReply(PendingReply& pending);
+    McpEngineResult AbandonReply(PendingReply& pending, bool cancelScan = false);
     int ReadOrCancelTask(const McpObserveGrant& grant, const std::wstring& method, const std::wstring& id,
         std::wstring& result, std::wstring& target, uint64_t& expires);
     void ExpireTasksLocked(uint64_t now);

@@ -339,8 +339,10 @@ cancellation, send the following instead of the next poll.
 {"jsonrpc":"2.0","id":3,"method":"tasks/cancel","params":{"taskId":"TASK_ID","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}}}
 ```
 
-Read the status again with a new RPC ID. Acknowledgment alone does not
-guarantee cancellation. For `completed`, inspect `result.result.isError`
+Read the status again with a new RPC ID. While the task is `working`, the
+engine can still finish. For `cancelled`, use `operations.get` to distinguish
+`cancelled_before_execution` from `cancelled_after_dispatch`. A stopped scan
+has no result body. For `completed`, inspect `result.result.isError`
 and the nested receipt. After expiry or restart use `operations.get` with
 the saved ID. [Task lifetime and recovery](MCP_SERVER_DESIGN.md#timeline-query-tasks)
 
@@ -369,7 +371,8 @@ Close the HTTP response to cancel. On stdio send the **request ID**.
 
 Cancellation can race with dispatch. For recovery, reserve an operation ID
 before the call and include it in `arguments.operation_id`. Use `operations.get`
-if the stream breaks. [Progress and cancellation](MCP_SERVER_DESIGN.md#query-progress)
+if the stream breaks. A dispatched query can stop at the next check or finish
+before the server detects the disconnect. [How to read the receipt](MCP_SERVER_DESIGN.md#stopping-a-dispatched-query)
 
 ### Watch task status
 
@@ -474,9 +477,9 @@ text. Inspect error and coverage fields before interpreting an empty result.
 
 The engine admits at most eight pending jobs and waits up to 30 seconds for a
 response. A queued timeout can cancel before execution. A timeout after dispatch
-means the operation may continue and its outcome is unknown to the client;
-inspect state before retrying a mutation. MCP cancellation notifications do not
-cancel already dispatched work.
+means the operation may continue and its outcome is unknown to the client.
+Inspect state before retrying a mutation. Cooperative interruption is limited
+to retained timeline tasks and synchronous queries with a progress stream.
 
 To recover a missing first reply on current main, check `kn://capabilities`
 for `timeline_query_reservation`. If present, read `kn://operations/next` once.

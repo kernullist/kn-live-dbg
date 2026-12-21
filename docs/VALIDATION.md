@@ -14535,6 +14535,41 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP query interruption on 2026-12-21
+
+The x64 Release controller on `b7d24c6` acknowledged a cancellation after
+dispatch and returned one event. The candidate added a stop signal for each
+retained timeline task and synchronous progress request. The
+[interruption test](../tools/test-mcp-interruption.py) paused the fixture's
+engine thread while the product listener continued serving requests.
+Set `$exe` to the candidate and `$previous` to the task-aware parent.
+
+```powershell
+python -I -B tools/test-mcp-interruption.py --exe $exe --previous-exe $previous
+```
+
+| Controlled order | Observed result |
+| --- | --- |
+| Cancel after dispatch, before the first visit | The task stayed `working` until the engine returned. The final receipt read `cancelled_after_dispatch` with zero visits. |
+| Cancel twice after the first of two visits | The journal stayed unchanged until return. Polling and a subscription reported `cancelled` without a result. The receipt charged one visit and zero payload bytes. A sibling query completed. A second principal could not cancel it. |
+| Disconnect during a scan | The pending receipt showed `unknown_outcome` before the engine resumed. The saved outcome confirmed one visit and a cooperative stop. |
+| Cancel after the result was built | The original result survived. A late progress disconnect preserved both visits and the payload charge. A response timeout alone allowed a late success. |
+| Exit before return or block the final journal replacement | Only `dispatch_authorized` survived. The failed write ended the subscription without a terminal result. The reopened listener reported `unknown_outcome` with no final counts or replay. |
+
+The independent [ledger check](../tools/test-mcp-operation.py) passed 45
+controls and 14 JSON records in MSVC Release and Clang 23.1.7 AddressSanitizer
+builds. The MSVC 14.44 sanitizer stopped during interceptor startup, including
+in a program containing no project code. The Clang run used the unmodified
+runtime settings. Sanitizer coverage here is limited to the ledger test.
+
+The parent and candidate both read the new receipt. A separate check appended
+a stopped scan to two parent records, tested both readers on a truncated copy
+and reopened the intact history. The [task test](../tools/test-mcp-tasks.py)
+also exercised the Python and PowerShell entry points through a temporary
+HTTPS relay. These checks used synthetic events and local credentials. They
+do not measure cross-host latency, verify a power loss or exercise cancellation
+of debugger commands. See [how to interpret a stop](MCP_SERVER_DESIGN.md#stopping-a-dispatched-query).
+
 ## MCP query progress on 2026-12-21
 
 The [progress test](../tools/test-mcp-progress.py) exercised the x64 Release

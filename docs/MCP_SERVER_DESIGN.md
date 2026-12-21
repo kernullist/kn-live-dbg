@@ -35,8 +35,8 @@ in `error.data`. The request audit also records the response-time snapshot.
 `operations.get {"operation_id":"<returned ID>"}` reads the ledger on the
 listener, without waiting for the engine or submitting another job.
 
-States are `queued`, `running`, `cancelled_before_execution`, `succeeded`,
-`failed` and `unknown_outcome`. Timeout after dispatch keeps the record active
+States are `queued`, `running`, `cancelled_before_execution`, `cancelled_after_dispatch`,
+`succeeded`, `failed` and `unknown_outcome`. Timeout after dispatch keeps the record active
 until the engine returns. An unhandled engine exception ends the operation
 with `unknown_outcome`. `operation_finished` includes pre-dispatch cancellation;
 `engine_finished` requires an actual dispatch. `succeeded`/`failed` describe
@@ -50,8 +50,9 @@ on the running server preserves it. Shared-password listeners share receipt acce
 Source-scoped listeners check receipt ownership. `not_retained` establishes no outcome.
 The JSON-RPC request ID cannot recover a lost operation ID. A journaled
 timeline reader can [reserve one before sending](#reserve-an-operation-id-before-querying).
-There is no automatic retry, idempotent resubmission,
-rollback or running-job interruption. [Timeline tasks](#timeline-query-tasks) support queued cancellation.
+There is no automatic retry, idempotent resubmission or rollback.
+[Timeline tasks](#timeline-query-tasks) support queued cancellation and
+[cooperative stops during a scan](#stopping-a-dispatched-query).
 The separate remote protocol has no operation lookup adapter yet.
 
 ### Private operation recovery
@@ -292,7 +293,7 @@ admission can still be a synchronous result.
    `isError` and its operation receipt. Inspect both before drawing a conclusion.
 3. `tasks/cancel` acknowledges the request. If the job is still queued, the
    controller records `cancelled_before_execution` and removes the job. After
-   dispatch authorization, the engine can finish normally. Poll for the outcome.
+   dispatch authorization, the controller signals this query. Poll for the outcome.
    `tasks/update` acknowledges an input map but has no outstanding form to
    change. Neither request starts another query.
 
@@ -334,10 +335,29 @@ The server checks the target lease, credential deadline and journal health
 before submitting each frame. Closing the HTTP response or cancelling the
 request by ID over stdio ends the wait once the server observes disconnection.
 Detection can lag behind dispatch. A queued query is cancelled. After dispatch,
-the outcome can remain unknown until the engine returns. Check the saved ID
+the controller asks the engine to stop. The outcome can remain unknown until
+the engine returns. Check the saved ID
 with `operations.get` when authorized.
 [Example](MCP_SETUP.md#follow-a-synchronous-query) ·
 [Validation](VALIDATION.md#mcp-query-progress-on-2026-12-21)
+
+### Stopping a dispatched query
+
+On current main, `tasks/cancel` from the owner or a detected disconnect on a
+synchronous progress stream signals only that retained `timeline.query`.
+The engine checks before opening the scan, before charging each visit and
+while building the result. A task stays `working` until the engine returns
+and the journal accepts the outcome. Polling and subscriptions then agree.
+
+| What happened | What the client can verify |
+| --- | --- |
+| The engine observed the signal | A `cancelled` task has no result. The receipt says `cancelled_after_dispatch` with `engine_finished` true and phase `engine_returned`. Admission and actual visits remain charged. The payload charge is zero. |
+| The signal arrived after the last check | The original engine outcome stands. A completed task still carries the tool result. |
+| Only dispatch was saved before exit or a failed final write | Recovery reports `unknown_outcome`. Final visit and payload counts remain unknown. |
+
+The response deadline alone allows a late return. Closing a subscription
+only stops its notifications. No path here interrupts a debugger command.
+[Local checks](VALIDATION.md#mcp-query-interruption-on-2026-12-21)
 
 ### Task status subscriptions
 
@@ -667,7 +687,8 @@ journal supplies historical operation receipts.
 | `payload_utf8_bytes` | 1 MiB | The UTF-8 sizes of the engine's text and structured JSON, each counted once when a result passes publication. One result can contain up to 64 KiB. |
 
 Policy denials, busy queues and ledger admission failures spend no allowance.
-A cancelled queued request keeps its admission charges. A dispatched request
+A cancelled queued request keeps its admission charges. A stopped scan also
+keeps the charges for events already examined. A dispatched request
 can finish after its waiter times out. Its accepted result is charged once,
 including when the waiter has already left. Jobs carry their listener generation.
 A late completion from a retired listener cannot debit the new one.

@@ -262,7 +262,9 @@ Python으로 직접 실행할 때는 `--stdio-protocol 2026-07-28`을 추가한�
 {"jsonrpc":"2.0","id":3,"method":"tasks/cancel","params":{"taskId":"TASK_ID","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}}}
 ```
 
-취소 요청을 접수해도 작업이 끝날 수 있으므로 새 RPC ID로 상태를 다시 조회한다.
+새 RPC ID로 상태를 다시 조회한다. `working`이면 조회가 끝날 수 있다. `cancelled`이면
+`operations.get`에서 `cancelled_before_execution`과 `cancelled_after_dispatch`를
+구분한다. 중단한 조회에는 결과 본문이 없다.
 `completed`이면 `result.result.isError`와 내부 영수증을 확인한다. 만료되거나
 재시작한 뒤에는 저장한 ID로 `operations.get`을 호출한다.
 [작업 수명과 복구](MCP_SERVER_DESIGN.ko.md#타임라인-조회-작업)
@@ -291,7 +293,8 @@ Python으로 직접 실행할 때는 `--stdio-protocol 2026-07-28`을 추가한�
 
 연결 종료가 감지되기 전에 실행이 승인될 수 있다. 복구가 필요하면 호출 전에 작업 ID를 예약해
 `arguments.operation_id`에 넣는다. 응답이 끊기면 `operations.get`으로 확인한다.
-[진행 알림과 취소](MCP_SERVER_DESIGN.ko.md#조회-진행-알림)
+승인된 조회는 다음 확인 지점에서 멈추거나 연결 종료를 감지하기 전에 완료될 수 있다.
+[영수증 확인 방법](MCP_SERVER_DESIGN.ko.md#실행-승인-후-조회-중단)
 
 ### 작업 상태 알림 받기
 
@@ -401,7 +404,7 @@ HTTP 헤더에는 `Mcp-Session-Id`를 보낸다. 유효 기간은 기본 300초�
 엔진은 최대 8개의 대기 작업과 30초 응답 대기를 사용한다. 실행 전 큐에서 취소된
 작업은 뒤늦게 실행되지 않는다. 이미 dispatch된 작업의 시간 초과는 실행 중단이나
 rollback이 아니다. 결과가 불명확한 쓰기를 다시 보내기 전에 현재 상태를 확인한다.
-MCP 취소 알림은 이미 실행 중인 작업을 취소하지 않는다.
+실행 중단은 보관된 타임라인을 읽는 Tasks 작업과 진행 알림이 있는 동기 조회에서 지원한다.
 
 현재 `main`에서 첫 응답이 유실될 경우에 대비하려면 `kn://capabilities`에
 `timeline_query_reservation`이 있는지 확인한다. 있으면 `kn://operations/next`를 한 번 읽고

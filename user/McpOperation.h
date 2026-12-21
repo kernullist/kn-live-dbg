@@ -28,6 +28,7 @@ struct McpObserveSettlement
     uint32_t PayloadBytes = 0;
     McpBudgetLimit DeniedBy = McpBudgetLimit::None;
     bool AtPublication = false;
+    bool CancelledAfterDispatch = false;
 };
 
 struct McpJournalIdentity
@@ -172,7 +173,8 @@ public:
             return false;
         }
         auto next = at->second;
-        next.State = unknown ? L"unknown_outcome" : failed ? L"failed" : L"succeeded";
+        next.State = unknown ? L"unknown_outcome" :
+            settlement.CancelledAfterDispatch ? L"cancelled_after_dispatch" : failed ? L"failed" : L"succeeded";
         next.Settlement = settlement;
         next.Finished = true;
         next.FinishedMs = now;

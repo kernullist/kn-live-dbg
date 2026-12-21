@@ -77,6 +77,16 @@ int main()
     Check(observed.Begin(Id(1003), L"fixture.status", 7, 0) && observed.Start(Id(1003), 8) &&
         observed.Complete(Id(1003), false, false, 9, { 0, 17 }), "observe-zero-requested-with-payload");
     Emit(observed, 1003);
+    const McpObserveSettlement interrupted{ 1, 0, McpBudgetLimit::None, false, true };
+    Check(observed.Begin(Id(1004), L"fixture.stop", 10, 2) && observed.Start(Id(1004), 11),
+        "observe-dispatched-stop");
+    observed.WaitEnded(Id(1004));
+    Check(observed.Complete(Id(1004), true, false, 12, interrupted) &&
+        !observed.Complete(Id(1004), false, false, 13, { 2, 42 }), "observe-stop-wins-once");
+    Emit(observed, 1004);
+    Check(observed.Begin(Id(1005), L"fixture.unknown", 14, 2) && observed.Start(Id(1005), 15) &&
+        observed.Complete(Id(1005), true, true, 16, interrupted), "uncertain-return-wins-over-stop");
+    Emit(observed, 1005);
 
     // Keep an old running job while recycling every finished record. A
     // timeout must not make the old job eligible for eviction.

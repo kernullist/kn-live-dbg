@@ -2009,6 +2009,15 @@ static McpEngineResult McpTargetSessionDenied(bool perRequest = false)
     return result;
 }
 
+static McpEngineResult InterruptedTimelineQuery()
+{
+    McpEngineResult result;
+    result.IsError = true;
+    result.Text = L"retained timeline query cancelled after dispatch";
+    result.StructuredJson = LR"({"status":"cancelled_after_dispatch","automatic_retry":false})";
+    return result;
+}
+
 McpEngineResult ReadMcpObservedTimeline(const McpEngineRequest& request, const TimelineStore& timeline, TimelineScanBudget& scan)
 {
     const wchar_t* scope = request.Grant.Target ? L"observe_target" : request.Grant.Source.empty() ? L"observe" : L"observe_source";
@@ -2037,15 +2046,18 @@ McpEngineResult ReadMcpObservedTimeline(const McpEngineRequest& request, const T
         }
         const TimelineQueryOptions query{options.Source, options.Domain, options.HasProcessId, options.ProcessId, options.Limit, options.NewestFirst};
         uint64_t stored = 0;
+        if (scan.CheckCancellation()) { return InterruptedTimelineQuery(); }
         const auto rows = timeline.QuerySource(request.Grant.Source, query, stored, scan, target);
         if (!scan.IsIncomplete())
         {
+            if (scan.CheckCancellation()) { return InterruptedTimelineQuery(); }
             const auto labelJson = [](const std::optional<std::wstring>& label) { return label ? mcpjson::Quote(*label) : L"null"; };
             std::wstring body = target ? L"{\"schema\":\"kn.mcp_target_timeline.v1\",\"subject\":\"event_header_process\"" : L"{\"schema\":\"kn.mcp_source_timeline.v1\"";
             body += L",\"source\":" + mcpjson::Quote(request.Grant.Source) +
                 L",\"total_stored\":" + std::to_wstring(stored) + L",\"returned\":" + std::to_wstring(rows.size()) + L",\"events\":[";
             for (const auto& row : rows)
             {
+                if (scan.CheckCancellation()) { return InterruptedTimelineQuery(); }
                 if (body.back() != L'[') { body += L","; }
                 body += L"{\"timestamp_filetime\":" + mcpjson::Quote(std::to_wstring(row.TimestampFileTime)) +
                     L",\"domain\":" + labelJson(row.Domain) + L",\"action\":" + labelJson(row.Action) +
@@ -2261,6 +2273,7 @@ static bool GrantAllowed(const McpServerConfig& config, const McpObserveGrant& g
 struct McpQueryTask
 {
     std::wstring Id;
+    std::shared_ptr<std::atomic<bool>> Cancellation;
     McpObserveGrant Grant;
     std::wstring Target;
     uint64_t Expires = 0;
@@ -2322,8 +2335,8 @@ int McpServer::ReadOrCancelTask(const McpObserveGrant& grant, const std::wstring
     if (method == L"tasks/cancel" && !task.Cancelled && !task.Result)
     {
         const auto pending = std::find_if(queue_.begin(), queue_.end(), [&](const auto& job) { return job->Task == *at; });
-        // TryPopJob claims dispatch under this lock. Once claimed, acknowledge
-        // the intent without claiming to have interrupted the engine.
+        // TryPopJob claims dispatch under this lock. Once claimed, only an
+        // engine checkpoint followed by a saved receipt can confirm a stop.
         if (pending != queue_.end())
         {
             if (!operations_.CancelQueued(id, GetTickCount64())) { return -32603; }
@@ -2331,6 +2344,7 @@ int McpServer::ReadOrCancelTask(const McpObserveGrant& grant, const std::wstring
             task.Cancelled = true;
             task.Updated = AuditTimestamp();
         }
+        else { task.Cancellation->store(true); }
     }
     // All forms are resolved before admission. No update key is outstanding.
     result = method == L"tasks/get" ? task.Describe(false) : L"{}";
@@ -2380,7 +2394,8 @@ static uint32_t ObservePayloadCost(const McpEngineResult& result)
     return bytes;
 }
 
-void McpServer::CompleteJob(const std::shared_ptr<McpJob>& job, McpEngineResult result, uint32_t examinedEvents)
+void McpServer::CompleteJob(const std::shared_ptr<McpJob>& job, McpEngineResult result, uint32_t examinedEvents,
+    bool interrupted)
 {
     // Serialize publication with queue removal and admission/eviction. The
     // first engine completion wins, including after the waiter has timed out.
@@ -2391,7 +2406,14 @@ void McpServer::CompleteJob(const std::shared_ptr<McpJob>& job, McpEngineResult 
     if (job->Observe)
     {
         cost.ExaminedEvents = examinedEvents;
-        if (result.BudgetLimit != McpBudgetLimit::None)
+        if (interrupted)
+        {
+            // Preserve actual visit charges but never retain or charge for a
+            // partial response. The task is settled only after Complete saves it.
+            cost.CancelledAfterDispatch = true;
+            result = InterruptedTimelineQuery();
+        }
+        else if (result.BudgetLimit != McpBudgetLimit::None)
         {
             result = ObserveBudgetError(result.BudgetLimit, L"dispatch");
         }
@@ -2429,7 +2451,8 @@ void McpServer::CompleteJob(const std::shared_ptr<McpJob>& job, McpEngineResult 
     {
         if (GetTickCount64() < job->Task->Expires)
         {
-            job->Task->Result = std::move(result);
+            if (interrupted) { job->Task->Cancelled = true; }
+            else { job->Task->Result = std::move(result); }
             job->Task->Updated = AuditTimestamp();
         }
     }
@@ -2659,6 +2682,7 @@ bool McpServer::DispatchJob(const std::shared_ptr<McpJob>& job, const McpEngineD
     McpEngineResult result;
     McpServerConfig scope;
     std::optional<TimelineScanBudget> scan;
+    bool interrupted = false;
     try
     {
         {
@@ -2688,9 +2712,15 @@ bool McpServer::DispatchJob(const std::shared_ptr<McpJob>& job, const McpEngineD
         {
             if (job->Observe)
             {
-                scan.emplace(McpObserveUsage::MaxQueryExaminedEvents, job->Observe->RemainingScan);
+                std::function<bool()> cancellation;
+                if (job->Cancellation)
+                {
+                    cancellation = [signal = job->Cancellation]() { return signal->load(); };
+                }
+                scan.emplace(McpObserveUsage::MaxQueryExaminedEvents, job->Observe->RemainingScan, std::move(cancellation));
                 result = dispatch(job->Request, &*scan);
-                if (scan->IsIncomplete())
+                interrupted = scan->WasInterrupted() && !result.OutcomeUnknown;
+                if (!interrupted && scan->IsIncomplete())
                 {
                     result = ObserveBudgetError(scan->ReachedLocalLimit() ? McpBudgetLimit::QueryExaminedEvents :
                         McpBudgetLimit::ExaminedEvents, L"dispatch");
@@ -2716,7 +2746,7 @@ bool McpServer::DispatchJob(const std::shared_ptr<McpJob>& job, const McpEngineD
         result.IsError = result.OutcomeUnknown = true;
         result.Text = L"tool raised an unhandled exception (unknown type)";
     }
-    CompleteJob(job, std::move(result), scan ? scan->ExaminedCount() : 0);
+    CompleteJob(job, std::move(result), scan ? scan->ExaminedCount() : 0, interrupted);
     return true;
 }
 
@@ -2788,10 +2818,12 @@ bool McpServer::EnqueueAndWait(const McpEngineRequest& request, uint32_t timeout
         job->Owner = this;
         job->Generation = listenerGeneration_;
         job->Observe = bucket;
+        if (task || pending) { job->Cancellation = std::make_shared<std::atomic<bool>>(false); }
         if (task)
         {
             auto& createdTask = job->Task;
             createdTask = std::make_shared<McpQueryTask>();
+            createdTask->Cancellation = job->Cancellation;
             createdTask->Id = job->OperationId;
             createdTask->Grant = request.Grant;
             createdTask->Target = request.TargetSession;
@@ -2848,16 +2880,19 @@ McpEngineResult McpServer::AwaitReply(PendingReply& pending, const std::function
     while (future.wait_for(milliseconds(0)) != std::future_status::ready)
     {
         if (stopRequested_.load() || steady_clock::now() >= pending.Deadline ||
-            (pending.TargetExpires && GetTickCount64() >= pending.TargetExpires) || (poll && !poll()))
+            (pending.TargetExpires && GetTickCount64() >= pending.TargetExpires))
         {
             return AbandonReply(pending);
         }
+        // A transport disconnect requests cancellation. Merely exhausting
+        // the response deadline still permits the original engine return.
+        if (poll && !poll()) { return AbandonReply(pending, true); }
         future.wait_until((std::min)(pending.Deadline, steady_clock::now() + milliseconds(50)));
     }
     return future.get();
 }
 
-McpEngineResult McpServer::AbandonReply(PendingReply& pending)
+McpEngineResult McpServer::AbandonReply(PendingReply& pending, bool cancelScan)
 {
     std::lock_guard<std::mutex> lock(queueMutex_);
     if (pending.Future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
@@ -2873,7 +2908,11 @@ McpEngineResult McpServer::AbandonReply(PendingReply& pending)
         queue_.erase(at);
         operations_.CancelQueued(job->OperationId, GetTickCount64());
     }
-    else { operations_.WaitEnded(job->OperationId); }
+    else
+    {
+        if (cancelScan && job->Cancellation) { job->Cancellation->store(true); }
+        operations_.WaitEnded(job->OperationId);
+    }
     if (!TargetSessionAllowedLocked(job->Request.Grant, job->Request.TargetSession)) { return McpTargetSessionDenied(); }
     if (journal_ && !journal_->Healthy()) { return McpJournalUnavailable(job->OperationId); }
     McpEngineResult result;

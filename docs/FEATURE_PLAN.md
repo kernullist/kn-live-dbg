@@ -107,7 +107,7 @@ uses a temporary issuer and browser substitute. The [MRTR form](MCP_SERVER_DESIG
 lets users choose a timeline limit before admission on both 2026 transports.
 [Loopback tests](VALIDATION.md#mcp-timeline-forms-on-2026-12-21) check the reservation
 and budget across both rounds. [Timeline tasks](MCP_SERVER_DESIGN.md#timeline-query-tasks)
-connect per-request polling and queued cancellation to the original operation ID.
+connect per-request polling and cancellation to the original operation ID.
 [Task checks](VALIDATION.md#mcp-timeline-tasks-on-2026-12-21) cover both orders of
 cancellation and dispatch. [Task subscriptions](MCP_SERVER_DESIGN.md#task-status-subscriptions)
 deliver state changes over SSE and stdio. [Stream tests](VALIDATION.md#mcp-task-subscriptions-on-2026-12-21)
@@ -115,8 +115,12 @@ cover independent subscriptions, disconnection and authorization changes.
 [Synchronous query progress](MCP_SERVER_DESIGN.md#query-progress)
 reports admission and dispatch on the initiating request.
 [Loopback tests](VALIDATION.md#mcp-query-progress-on-2026-12-21) cover disconnection
-before and after dispatch. Interruption during execution, external
-sign-in, automatic key rotation and cross-host verification remain open.
+before and after dispatch. [Cooperative cancellation](MCP_SERVER_DESIGN.md#stopping-a-dispatched-query)
+can stop a retained timeline scan before its next event or while building a reply.
+[Interruption checks](VALIDATION.md#mcp-query-interruption-on-2026-12-21)
+compare the final receipt with observed work and reopen the journal after
+publication failures. Other tools, external sign-in, automatic key rotation
+and cross-host verification remain open.
 
 P14 and P16 cover [interrupted journal replacement](VALIDATION.md#mcp-journal-publication-on-2026-12-21)
 in three local storage modes. The Windows test checks the previous receipt

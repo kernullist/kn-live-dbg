@@ -23,7 +23,7 @@ CALL, PROGRESS = "tools/call", "notifications/progress"
 
 
 def query(identity, token, operation=None, *, meta=META, **options):
-    args = dict(limit="1", **options)
+    args = {"limit": "1", **options}
     if operation:
         args["operation_id"] = operation
     return S["request"](CALL, dict(name=QUERY, arguments=args), identity, dict(meta, progressToken=token))
@@ -151,7 +151,10 @@ def interrupted(exe, root):
             assert event(current) == progress(-71, 2)
         wait_state(client, running, "unknown_outcome")
         assert server.cmd("return") == "returned"
-        wait_state(client, running, "succeeded")
+        wait_state(client, running, "cancelled_after_dispatch")
+        stopped = lookup(client, running)
+        assert stopped["engine_dispatched"] and stopped["engine_finished"] and stopped["operation_finished"]
+        assert stopped["observe_charge"]["examined_events"] == stopped["observe_charge"]["payload_utf8_bytes"] == 0
         timed = client.reserve()
         with wire(client, query(2, 3, timed)) as current:
             assert event(current) == progress(3, 1) and server.cmd("dispatch") == "dispatched " + timed
@@ -167,7 +170,7 @@ def interrupted(exe, root):
             assert event(current) == progress(0, 1)
             server.send("stop")
             assert server.proc.wait(timeout=10) == 0
-    states = ["cancelled_before_execution", "succeeded", "succeeded", "cancelled_before_execution"]
+    states = ["cancelled_before_execution", "cancelled_after_dispatch", "succeeded", "cancelled_before_execution"]
     assert [(r["operation_id"], r["state"]) for r in rows(root, unlock)] == list(zip([queued, running, timed, final], states))
     with T["listener"](exe, root, unlock, grants=grants) as server:
         client = Client(server, key)

@@ -102,8 +102,9 @@ def lifecycle(exe, root):
 
         second = start(client)["taskId"]
         assert server.cmd("queued") == "queued " + second and server.cmd("dispatch") == "dispatched " + second
+        assert server.cmd("hold-result") == "finished 1"
         assert control(client, CANCEL, second) == {} and control(client, GET, second)["status"] == "working"
-        assert server.cmd("return") == "returned"
+        assert server.cmd("resume") == "returned 1"
         complete = control(client, GET, second)
         assert complete["status"] == "completed" and "pollIntervalMs" not in complete
         result, receipt = complete["result"], lookup(client, second)
@@ -304,8 +305,9 @@ def stdio(exe, directory):
         assert dict(working, _meta=BRIDGE, resultType="task") == created
         assert S["complete"](call(0, UPDATE, dict(params, inputResponses={})), "local") == {}
         assert product.cmd("dispatch") == "dispatched " + operation
+        assert product.cmd("hold-result") == "finished 1"
         assert S["complete"](call(0, CANCEL, params), "local") == {}
-        assert product.cmd("return") == "returned"
+        assert product.cmd("resume") == "returned 1"
         complete = S["complete"](call(0, GET, params), "local")
         assert complete["status"] == "completed" and complete["result"] == received[-1]["result"]["result"]
         receipt = complete["result"]["_meta"][RECEIPT]
@@ -317,8 +319,19 @@ def stdio(exe, directory):
         assert S["complete"](call(2, CANCEL, dict(taskId=second)), "local") == {}
         assert S["complete"](call(1, GET, dict(taskId=second)), "local")["status"] == "cancelled"
         assert product.cmd("dispatch") == "refused"
-    assert [r["operation_id"] for r in T["read_journal"](root, unlock, scoped=True)[2]] == [operation, second]
-    print("Real HTTPS relay, matching routes and receipts across stdio launches, two admissions", flush=True)
+        third = call(0, "tools/call", dict(name=QUERY, arguments=dict(limit="2")))["result"]["taskId"]
+        assert product.cmd("dispatch") == "dispatched " + third
+        assert product.cmd("hold-scan") == "examined 1"
+        assert S["complete"](call(1, CANCEL, dict(taskId=third)), "local") == {}
+        assert S["complete"](call(0, GET, dict(taskId=third)), "local")["status"] == "working"
+        assert product.cmd("resume") == "interrupted 1"
+        cancelled = S["complete"](call(2, GET, dict(taskId=third)), "local")
+        assert cancelled["status"] == "cancelled" and "result" not in cancelled
+        stopped = S["complete"](call(0, "tools/call", dict(name=LOOKUP, arguments=dict(operation_id=third))),
+                                "local")["structuredContent"]
+        assert stopped["state"] == "cancelled_after_dispatch" and stopped["observe_charge"]["examined_events"] == 1
+    assert [r["operation_id"] for r in T["read_journal"](root, unlock, scoped=True)[2]] == [operation, second, third]
+    print("Real HTTPS relay, matching routes and receipts across stdio launches, three admissions including a stopped scan", flush=True)
 
     nested = complete["result"]
     wrong = dict(nested, _meta={**NATIVE, RECEIPT: dict(receipt, operation_id=identity)})

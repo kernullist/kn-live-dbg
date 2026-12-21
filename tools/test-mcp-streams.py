@@ -148,12 +148,13 @@ def exercise(exe, root):
             with subscribe(peer, [foreign], 0) as separate:
                 assert snapshot(separate, 0, peer, foreign)["status"] == "working"
                 assert server.cmd("dispatch") == "dispatched " + a
+                assert server.cmd("hold-result") == "finished 1"
                 assert control(client, CANCEL, a) == {} and control(client, CANCEL, b) == {}
                 assert snapshot(both, identity, client, b)["status"] == "cancelled"
                 assert control(peer, CANCEL, foreign) == {}
                 assert snapshot(separate, 0, peer, foreign)["status"] == "cancelled"
                 finish(separate, 0)
-            assert server.cmd("return") == "returned"
+            assert server.cmd("resume") == "returned 1"
             done = snapshot(both, identity, client, a)
             assert done["status"] == "completed" and snapshot(single, 0, client, a) == done
             assert done["result"]["_meta"][N["RECEIPT"]] == N["lookup"](client, a)

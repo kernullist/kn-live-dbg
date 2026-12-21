@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <list>
 #include <map>
 #include <mutex>
@@ -17,6 +18,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 struct SnapshotDiffResult;
@@ -38,13 +40,24 @@ struct TimelineSourceRow
 class TimelineScanBudget
 {
 public:
-    TimelineScanBudget(uint32_t maximum, std::atomic<uint32_t>& remaining)
-        : Maximum(maximum), Remaining(remaining) {}
+    TimelineScanBudget(uint32_t maximum, std::atomic<uint32_t>& remaining,
+        std::function<bool()> cancellation = {})
+        : Maximum(maximum), Remaining(remaining), Cancellation(std::move(cancellation)) {}
     TimelineScanBudget(const TimelineScanBudget&) = delete;
     TimelineScanBudget& operator=(const TimelineScanBudget&) = delete;
 
+    // Only the scanning thread records an observed interruption. A request
+    // arriving after its last checkpoint cannot rewrite a completed result.
+    bool CheckCancellation()
+    {
+        if (!Interrupted && Cancellation && Cancellation()) { Interrupted = true; }
+        return Interrupted;
+    }
+    bool WasInterrupted() const { return Interrupted; }
+
     bool Visit()
     {
+        if (CheckCancellation()) { return false; }
         if (Examined < Maximum)
         {
             uint32_t available = Remaining.load(std::memory_order_relaxed);
@@ -65,10 +78,13 @@ public:
     bool ReachedLocalLimit() const { return Examined == Maximum; }
 
 private:
+    friend struct TimelineScanBudgetTestAccess;
     const uint32_t Maximum;
     std::atomic<uint32_t>& Remaining;
+    std::function<bool()> Cancellation;
     uint32_t Examined = 0;
     bool Incomplete = false;
+    bool Interrupted = false;
 };
 
 class TimelineStore
