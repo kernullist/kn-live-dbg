@@ -34,9 +34,9 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, timeout=90)
 
 
-def build(msbuild, folder, revision):
-    # Use a private export of the product project. Only the test entry point
-    # and its adapter for the old bool Open argument differ from the product.
+def build(msbuild, folder, revision, *, prepare_publication_test=None):
+    # Use a private export. The ordinary upgrade test changes only the entry
+    # point and the adapter for the historical bool Open argument.
     folder.mkdir()
     raw = git("archive", "--format=zip", revision, "--", *SOURCES)
     with zipfile.ZipFile(io.BytesIO(raw)) as files:
@@ -47,6 +47,10 @@ def build(msbuild, folder, revision):
     main = b'<ClCompile Include="main.cpp">'
     check(original.count(main) == 1, "unknown project entry point")
     legacy = "KN_PRIOR_ACCESS;" if revision == BEFORE_ACCESS else ""
+    if prepare_publication_test is not None:
+        check(not legacy, "publication test requires the current journal API")
+        prepare_publication_test(project.parent)
+        legacy = "KN_MCP_PUBLICATION_TEST;"
     entry = (f'<ClCompile Include="{FIXTURE.name}">'
              f'<PreprocessorDefinitions>{legacy}%(PreprocessorDefinitions)</PreprocessorDefinitions>'
              '</ClCompile>\n    <ClCompile Include="main.cpp">'

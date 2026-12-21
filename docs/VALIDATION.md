@@ -14535,6 +14535,71 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP journal publication on 2026-12-21
+
+The [Windows test](../tools/test-mcp-journal-publication.py) interrupted
+54 writes to a private MCP journal. In all cases a new process read the
+last installed file. In particular, a complete temporary file could
+record an engine return while the installed file still showed an
+unfinished dispatch. The reader kept the outcome and final cost unknown.
+
+We tested three storage modes on one Windows x64 host, build 28000.
+Each had six transitions at three interruption points. The shared
+loopback, source-scoped loopback and process-scoped HTTPS modes each
+gave the same counts. The table counts the seventh operation in each
+store, excluding the six earlier operations and the later test write.
+
+| Last phase recovered | Per mode | Total | Recovery of the interrupted write |
+| --- | ---: | ---: | --- |
+| No admission | 2 | 6 | ID absent |
+| Admitted | 5 | 15 | Cancelled before execution, no finish tick |
+| Dispatch authorized | 7 | 21 | Outcome, finish time and final charges unknown |
+| Cancelled | 1 | 3 | Original cancellation tick, zero examination and payload cost |
+| Engine returned | 3 | 9 | Success, failure or returned unknown, with finish tick and settled charges |
+
+The [test fixture](../tools/mcp-journal-publication.inl) used the user
+project at `1b40417` with the [upgrade test entry point](../tools/mcp-journal-upgrade.cpp).
+Only the temporary export included the publication barriers. The first
+barrier limited one write to 64 bytes and stopped with the handle open.
+The second followed a complete write, flush and close. The third followed
+successful replacement, before the publisher returned. The controller
+waited for the exact barrier and checked that a second opener failed.
+It compared the installed file before and after termination and checked
+the length and SHA-256 of the written bytes. Separate controls resumed
+the writer at each barrier. All nine recorded successful returns.
+
+A distinct operation then committed and a new process checked the
+retained rows again. Neither recovery nor that write promoted or
+changed an orphan. With the installed file removed from each disposable
+store containing an orphan, opening the store failed. The test also
+checked incompatible storage modes, scoped access and all receipt fields.
+No recovered operation reported an automatic retry.
+
+In a separate pass, an independent reader using Windows data protection
+on the test account checked all 63 installed images. The six original
+rows in each image remained byte-identical. All 18 flushed temporary
+files contained the proposed transition. The other 18 orphan files
+held only the first 64 bytes. Controls with an incorrect file digest,
+process ID, stop point or receipt fields failed the comparison.
+
+Use a VS 2022 Developer PowerShell with MSBuild on PATH, the user
+project SDKs and a local NTFS temporary directory. The test exports
+the committed product sources from Git, builds one Release x64 fixture
+and removes the temporary stores and build when it finishes.
+
+```powershell
+python -I -B tools/test-mcp-journal-publication.py
+```
+
+The ordinary upgrade adapter produced the same preprocessed code as
+before on `eda1d46`, `43b5f39` and `1b40417`. We checked compilation
+of that adapter separately. The [earlier cross-version run](#private-mcp-journal-upgrades-on-2026-12-21)
+covers the full upgrade matrix. The Release link again reported C4744
+for `KmonHuntIndex::NextQueryEpoch`. This fixture exercises synthetic
+ledger transitions and real journal storage. It opens no listener and
+does not test the index, power failure, package replacement or
+cross-host HTTPS recovery.
+
 ## Private MCP journal upgrades on 2026-12-21
 
 The Windows x64 Release test used the user project from three commits. A

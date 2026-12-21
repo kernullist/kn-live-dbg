@@ -88,6 +88,12 @@ Gate 3 adds P11/P12 only where actual execution evidence is needed. Gate 4
 combines P09/P15/P16 with operational transport, retention and measured workloads.
 Every meaningful step is reviewed, corrected, validated and committed separately.
 
+P14 and P16 cover [interrupted journal replacement](VALIDATION.md#mcp-journal-publication-on-2026-12-21)
+in three local storage modes. The Windows test checks the previous receipt
+before replacement and the newly installed receipt before the writer returns.
+See [recovery steps](MCP_SERVER_DESIGN.md#recover-after-an-interrupted-journal-write).
+Power loss, installed package changes and cross-host HTTPS recovery remain open.
+
 On current main, P09 and P16 can [replay retained game, CLR and Defender studies](BENCHMARK_CORPUS.md#recheck-game-clr-and-defender-studies).
 The [December 21 recheck](VALIDATION.md#timedemo-log-compatibility-on-2026-12-21)
 reopened eight of eleven studies. Six met all registered conditions.

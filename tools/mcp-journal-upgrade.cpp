@@ -106,6 +106,10 @@ namespace
     }
 }
 
+#ifdef KN_MCP_PUBLICATION_TEST
+#include "mcp-journal-publication.inl"
+#endif
+
 int wmain(int argc, wchar_t** argv)
 {
     try
@@ -138,6 +142,27 @@ int wmain(int argc, wchar_t** argv)
         Require(opened && journal.Healthy());
         McpOperationLedger ledger;
         ledger.Reset([&](const auto& row) { return journal.Persist(row); });
+#ifdef KN_MCP_PUBLICATION_TEST
+        if (action == L"publish") { return PublishOperation(journal, ledger, grant); }
+        if (action == L"extend")
+        {
+            Record(journal, ledger, grant, 8, false);
+            return 0;
+        }
+        if (action == L"absent" || action == L"extended" || action == L"extended-gap")
+        {
+            for (unsigned n = 1; n <= 6; ++n) { Read(journal, grant, n); }
+            if (action == L"extended") { Read(journal, grant, 7); }
+            else
+            {
+                std::wstring value;
+                Require(!journal.Lookup(Id(7), grant, &value) && value.empty());
+            }
+            if (action != L"absent") { Read(journal, grant, 8); }
+            Require(journal.Healthy());
+            return 0;
+        }
+#endif
         if (action == L"seed")
         {
             for (unsigned n = 1; n <= 6; ++n) { Record(journal, ledger, grant, n, false); }

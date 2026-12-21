@@ -230,6 +230,24 @@ publisher. It holds the old writer open, interrupts it after a persistence
 barrier and blocks replacement on the first new admission. A later process
 must still be able to open the original image and admit a new operation.
 
+### Recover after an interrupted journal write
+
+Use the journal in its original private directory. Reopen it with the
+same account, credential and storage mode, then look up the known
+operation ID with the applicable grant. Keep any leftover temporary
+file private. A complete temporary file can contain a later phase than
+the one the publisher installed. Recovery reads only the installed file
+and refuses an existing store that has lost it.
+
+The [interruption test](VALIDATION.md#mcp-journal-publication-on-2026-12-21)
+stops a writer on either side of replacement. For example, an engine
+return saved only in the temporary file leaves dispatch as the last
+known phase. Once the replacement succeeds, the stored return and its
+charges survive process termination, even before the ledger acknowledges
+the write. Use `journal.last_recorded_phase` and `engine_finished` to
+distinguish an unfinished dispatch from a returned `unknown_outcome`.
+Never retry on the basis of either result alone.
+
 ### Process-lifetime observation
 
 A local operator can bind a client to retained TI records from one process
