@@ -593,6 +593,13 @@ catalog from an older release. Argument names/types and required fields are in
 the [tool reference](MCP_TOOL_REFERENCE.md). Some tools return JSON and others
 text. Inspect error and coverage fields before interpreting an empty result.
 
+On current main, read the [observe output schema](MCP_SERVER_DESIGN.md#observe-tool-output-schemas)
+for your grant and validate `structuredContent`. Check `isError` separately.
+If the original response contained only an error message, it stays in
+`content[0].text` and the structured status follows in a second text block.
+`result_unavailable` means no result was delivered. `unknown_outcome`
+means the final outcome is uncertain. Neither authorizes an automatic retry.
+
 The engine admits at most eight pending jobs and waits up to 30 seconds for a
 response. A queued timeout can cancel before execution. A timeout after dispatch
 means the operation may continue and its outcome is unknown to the client.

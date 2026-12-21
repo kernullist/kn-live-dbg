@@ -266,12 +266,20 @@ def faults(directory):
         other = dict(schema="kn.mcp_operation.v1", operation_id=secrets.token_hex(16),
                      state="succeeded", automatic_retry=False)
         item = dict(uri=NEXT, text="{}", mimeType="application/json")
+        entry = dict(name="timeline.query", inputSchema={"type": "object"})
+        manifest = "kn://capabilities"
+        bad_catalog = {"tools": [dict(entry, outputSchema={"type": "array"})]}
+        bad_manifest = dict(server="knlivedbg", scope="observe_source", writeEnabled=False, tools=bad_catalog)
         cases = [(kind, tools, valid) for kind in ("version", "ack", "http", "rpc", "id")]
         cases += [
             ("task", tools, dict(valid, resultType="task")), ("page", tools, dict(valid, nextCursor="next")),
             ("state", tools, dict(valid, requestState="test")), ("catalog", tools, {"tools": [{"name": "other"}]}),
             ("missing", tools, {"tools": [{"name": "timeline.query"}]}),
             ("schema", tools, {"tools": [dict(name="timeline.query", inputSchema={"type": "array"})]}),
+            ("output type", tools, bad_catalog),
+            ("output null", tools, {"tools": [dict(entry, outputSchema=None)]}),
+            ("manifest output", request("resources/read", {"uri": manifest}, "local"),
+             {"contents": [dict(item, uri=manifest, text=json.dumps(bad_manifest))]}),
             ("name", request("resources/list", identity="local"), {"resources": [{"uri": NEXT}]}),
             ("resource", read, {"contents": [dict(item, uri="kn://capabilities", text=token)]}),
             ("syntax", read, {"contents": [dict(item, text="bad")]}),
@@ -284,7 +292,8 @@ def faults(directory):
         for fault, message, result in cases:
             server.seen.clear()
             reply, = run(cmd, encode([message]), directory, token)
-            assert reply["id"] == "local" and reply["error"]["code"] == (-32602 if fault == "rpc" else -32603)
+            assert reply["id"] == "local" and "result" not in reply, fault
+            assert reply["error"]["code"] == (-32602 if fault == "rpc" else -32603)
             assert len(server.seen) == {"version": 1, "ack": 2}.get(fault, 3), fault
     print(f"Rejected {len(cases)} incompatible handshakes or bad replies without forwarding errors or retrying", flush=True)
 

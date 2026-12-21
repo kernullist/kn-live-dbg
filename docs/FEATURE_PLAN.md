@@ -88,6 +88,12 @@ Gate 3 adds P11/P12 only where actual execution evidence is needed. Gate 4
 combines P09/P15/P16 with operational transport, retention and measured workloads.
 Every meaningful step is reviewed, corrected, validated and committed separately.
 
+P14 and P16 publish [observe tool output schemas](MCP_SERVER_DESIGN.md#observe-tool-output-schemas)
+for the current grant. [Contract tests](VALIDATION.md#mcp-observe-output-schemas-on-2026-12-22)
+cover the five shared tools, narrower grants, both protocol revisions,
+timeout responses and recovered receipts. Legacy debugger schemas and
+pagination remain open.
+
 P14 and P16 cover [progress and cancellation in observe sessions](MCP_SERVER_DESIGN.md#session-scan-progress).
 The [session checks](VALIDATION.md#mcp-session-scans-on-2026-12-22) distinguish a
 lost connection from a cancellation request for retained timeline and graph reads.

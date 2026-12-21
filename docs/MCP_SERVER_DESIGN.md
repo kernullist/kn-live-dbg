@@ -984,10 +984,47 @@ Transport errors and tool-result errors are distinct. Some tools return
 structured content, others text. In legacy sessions eight resources and seven prompts supplement
 the tool catalog. The automatic request audit is separate from write auditing.
 
-Uniform pagination and output schemas, progress for other operations and per-write elicitation
-remain open. See [FEATURE_PLAN.md](FEATURE_PLAN.md).
+### Observe tool output schemas
+
+On current main, `tools/list` and the tool catalog in `kn://capabilities`
+publish the same `outputSchema` for each visible observe tool. Read the
+catalog under the grant that will make the call. The shared loopback
+catalog has five tools. A source or target grant can expose `timeline.query`,
+`operations.get` or both. The legacy debugger catalog is unchanged.
+
+| Tool | Structured result on success |
+| --- | --- |
+| `timeline.query` | The shared timeline, a source projection or a process-lifetime projection |
+| `timeline.status` | Stored, dropped and per-source counts with recent TI ring coverage |
+| `graph.query` | Match counts, truncation, nodes and edges |
+| `ti.subscribe` | TI status and loss counters. Only the status action is available |
+| `operations.get` | Operation state, timing, retention and any recorded charges or journal metadata |
+
+The [session](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)
+and [per-request](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
+catalogs describe `structuredContent`. Each schema is a self-contained
+object schema. Validate that field on a complete tool result, including
+the result inside a completed task. A progress notification, form prompt,
+JSON-RPC error or receipt in `_meta` has a separate format.
+
+Check `isError` even when the body validates. A denial or `not_retained`
+can match the schema. A target row omits `target_pid` and the result names
+`event_header_process` as its subject. Both scoped projections can use
+`null` for an unavailable action or domain. They exclude the shared event's
+summary and evidence map.
+
+The bridge keeps older catalogs without output schemas usable. When
+translating a retained catalog to `2026-07-28` stdio it checks the object
+type of each supplied schema. The full schema check runs in the
+[validation suite](VALIDATION.md#mcp-observe-output-schemas-on-2026-12-22).
+Uniform pagination, schemas for legacy tools, progress for other operations
+and per-write elicitation remain open. See [FEATURE_PLAN.md](FEATURE_PLAN.md).
 
 ## Validation
+
+Run the [output schema test](../tools/test-mcp-output-schema.py) with
+`--exe` and `--openssl` in a Python environment with `jsonschema` installed.
+Use `--previous-exe` with the preceding controller to compare catalog fields.
 
 Run the [session bridge test](../tools/test-mcp-session-bridge.py) with
 `--exe` and `--openssl` to check the HTTPS and OAuth launchers, cancellation

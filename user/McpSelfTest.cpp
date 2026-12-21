@@ -4,6 +4,7 @@
 #include "McpServer.h"
 #include "McpOperationJournal.h"
 #include "McpJson.h"
+#include "McpTiStats.h"
 #include "TimelineStore.h"
 
 #include <Aclapi.h>
@@ -1214,10 +1215,18 @@ int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vec
             job.reset();
             std::wcout << (interrupted ? L"interrupted " : L"returned ") << examined << std::endl;
         }
-        else if (line == L"return" && job)
+        else if (job && (line == L"return" || (line == L"return-ti-status" && job->Request.Name == L"ti.subscribe")))
         {
             const bool claimed = server.DispatchJob(job, [&](const McpEngineRequest& request, TimelineScanBudget* scan)
             {
+                // The ordinary timeline-only return also exercises recovery
+                // of failed TI operations. Opt in to the status serializer.
+                if (line == L"return-ti-status")
+                {
+                    McpEngineResult result;
+                    result.StructuredJson = BuildMcpTiStatsJson(TiSubscriberStats{});
+                    return result;
+                }
                 return ReadMcpObservedTimeline(request, timeline, *scan);
             });
             job.reset();

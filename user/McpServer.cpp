@@ -14,6 +14,7 @@
 #include "McpServer.h"
 #include "McpJson.h"
 #include "McpRequestProtocol.h"
+#include "McpObserveOutput.h"
 #include "CommandInput.h"
 #include "TimelineStore.h"
 #include "EvidencePrivacy.h"
@@ -830,6 +831,11 @@ namespace
             out += L",\"inputSchema\":";
             out += BuildToolSchema(ScopedTool(tool, grant.Target.has_value(), CanReserveQuery(config, grant)),
                 config.ObserveOnly, offerForm);
+            if (config.ObserveOnly)
+            {
+                const auto schema = mcpoutput::Schema(tool.Name, grant);
+                if (!schema.empty()) { out += L",\"outputSchema\":" + schema; }
+            }
             out += L",\"annotations\":{\"readOnlyHint\":";
             out += tool.ReadOnly ? L"true" : L"false";
             out += L",\"openWorldHint\":false";
@@ -1019,12 +1025,20 @@ namespace
         return object;
     }
 
-    std::wstring BuildToolResult(const McpEngineResult& result, bool includeOperation, bool perRequest = false)
+    std::wstring BuildToolResult(const McpEngineResult& result, bool includeOperation,
+        bool perRequest = false, bool observe = false)
     {
         // content[0].text MUST carry the exact data (serialized JSON when
         // structured, otherwise the captured text) so non-structured clients
         // are not lossy.
         std::wstring primaryText = result.StructuredJson.empty() ? result.Text : result.StructuredJson;
+        // Preserve the original first text block for old timeout readers. The
+        // structured fallback describes delivery only. The receipt still owns
+        // the operation state, which can change after a response deadline.
+        const bool unavailable = observe && result.StructuredJson.empty();
+        const auto fallback = result.OutcomeUnknown
+            ? LR"({"status":"unknown_outcome","automatic_retry":false})"
+            : LR"({"status":"result_unavailable","automatic_retry":false})";
         std::wstring out = L"{\"content\":[{\"type\":\"text\",\"text\":";
         out += mcpjson::Quote(primaryText);
         out += L"}";
@@ -1033,6 +1047,10 @@ namespace
             out += L",{\"type\":\"text\",\"text\":";
             out += mcpjson::Quote(result.Text);
             out += L"}";
+        }
+        if (unavailable)
+        {
+            out += L",{\"type\":\"text\",\"text\":" + mcpjson::Quote(fallback) + L"}";
         }
         if (includeOperation && !result.OperationJson.empty())
         {
@@ -1043,13 +1061,13 @@ namespace
         {
             out += L",\"_meta\":{\"knlivedbg/operation\":" + result.OperationJson + L"}";
         }
-        if (!result.StructuredJson.empty())
+        if (!result.StructuredJson.empty() || unavailable)
         {
             out += L",\"structuredContent\":";
-            out += result.StructuredJson;
+            out += unavailable ? fallback : result.StructuredJson;
         }
         out += L",\"isError\":";
-        out += result.IsError ? L"true" : L"false";
+        out += result.IsError || unavailable ? L"true" : L"false";
         out += L"}";
         if (perRequest) { return ProtocolResult(std::move(out), L"complete", includeOperation ? result.OperationJson : L""); }
         return out;
@@ -2304,7 +2322,7 @@ struct McpQueryTask
         else if (!initial && Result)
         {
             // A tool-level error still completes the protocol request.
-            out += L",\"status\":\"completed\",\"result\":" + BuildToolResult(*Result, true, true);
+            out += L",\"status\":\"completed\",\"result\":" + BuildToolResult(*Result, true, true, true);
         }
         else { out += L",\"status\":\"working\",\"pollIntervalMs\":1000"; }
         return out + L"}";
@@ -3526,7 +3544,7 @@ struct McpServer::ResponseStream
         });
         // A fast request may complete before the first notification. In that
         // case the single response is both the first and last SSE frame.
-        const auto reply = RpcResult(RpcId, BuildToolResult(result, Pending.Job->Request.Grant.ReadsOperations(), perRequest));
+        const auto reply = RpcResult(RpcId, BuildToolResult(result, Pending.Job->Request.Grant.ReadsOperations(), perRequest, true));
         const bool sent = connected && Send(event, Frame(reply), announced == 0, true);
         Audit(result, sent);
         return sent;
@@ -4700,7 +4718,7 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                 LR"({"inputRequests":{"window":{"method":"elicitation/create","params":{"mode":"form",)"
                 LR"("message":"How many timeline events should this query request?",)"
                 LR"("requestedSchema":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":64}},"required":["limit"]}}}}})",
-                L"input_required") : BuildToolResult(result, grant.ReadsOperations(), perRequest));
+                L"input_required") : BuildToolResult(result, grant.ReadsOperations(), perRequest, config_.ObserveOnly));
             if (grant.Target)
             {
                 const TargetReply target{grant, targetSession, idRaw, perRequest};

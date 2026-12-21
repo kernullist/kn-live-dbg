@@ -1853,6 +1853,8 @@ raw `!kmon iotrace`는 publication-before-entry와 unload 안전 계약이 해�
 
 ### 19.7. MCP 프로토콜 업데이트
 
+[관찰 도구의 출력 스키마](MCP_SERVER_DESIGN.ko.md#관찰-도구의-출력-스키마)는 공유 세션에서 도구 5개에 적용한다. 소스·대상별 세션에서는 권한이 있는 도구의 반환 필드만 명시한다. 호출자는 `structuredContent`의 형식과 `isError`를 따로 확인한다. [T28 스키마 시험](VALIDATION.md#mcp-observe-output-schemas-on-2026-12-22)에서 권한별 응답과 거부, 시간 초과, 복구 영수증을 검증했다. 기존 디버거 모드와 페이지 처리는 후속 작업이다.
+
 [HTTPS stdio 세션 조회](MCP_SERVER_DESIGN.ko.md#https-stdio-세션-조회)는 `2025-06-18`의 `timeline.query` 진행 알림과 취소를 지원한다. 브리지는 로컬 요청 ID와 진행 토큰을 서버용 값으로 바꾸고 취소할 때 원래 세션과 인증 정보를 사용한다. [T28 브리지 시험](VALIDATION.md#mcp-session-bridge-on-2026-12-22)에서 취소 순서와 인증 만료, 원장 재개방을 확인했다. 호스트 간 복구는 별도 검증이 필요하다.
 
 기본 프로토콜은 `2025-06-18`이다. 공식 `2026-07-28` 사양은 stateless core, MRTR, header routing, authorization 변경과 Tasks extension을 제시한다. 버전별 호환 adapter와 엄격한 negotiation을 설계하고, 오래된 클라이언트를 조용히 다른 의미로 처리하지 않는다. [R19] [E06]

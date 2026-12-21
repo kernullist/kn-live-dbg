@@ -15118,6 +15118,47 @@ ledger transitions and real journal storage. It opens no listener and
 does not test the index, power failure, package replacement or
 cross-host HTTPS recovery.
 
+## MCP observe output schemas on 2026-12-22
+
+The [contract test](../tools/test-mcp-output-schema.py) ran on Windows with
+the x64 Release controller, Python 3.12 and `jsonschema` 4.25.1 in a private
+test environment. Only the test needs this Python package. The comparison
+used the executable built for `a0ea541`. Its native inputs still matched
+`63f6d6e`.
+
+```powershell
+python -I -B tools/test-mcp-output-schema.py --exe $exe --openssl $openssl --previous-exe $previous
+```
+
+The test read the schemas from the running HTTP.sys listener. A separate
+Draft 2020-12 validator checked the schemas and actual responses.
+
+| Case | Observed result |
+| --- | --- |
+| Shared observe session | Removing `outputSchema` reproduced the previous five catalog entries. The tool list matched the capabilities resource. |
+| Retained reads and TI status | The timeline-only fixture rejected a TI status call. An explicit `return-ti-status` used the production serializer with inactive counters. The test reopened all five receipts after restart. The four successful operations and the failure still matched the advertised receipt schema. |
+| Both HTTP revisions | Source, target, evidence-only and operations-only grants saw their own catalogs. A source projection failed the target schema and the reverse also failed. Completed Tasks validated inside the result envelope. |
+| Invalid responses | Extra fields, a negative count, a missing edge endpoint, a boolean event ID, false success on a missing record and permission to retry failed validation. |
+| Delivery failures | Two simultaneous requests reached the actual 30-second deadline. The first text block stayed intact. The queued request was cancelled and the running request later succeeded under the same ID. |
+| Denials | Budget exhaustion, an unavailable reservation, form cancellation or refusal and a blocked journal replacement produced structured errors. The memory-only receipt omitted the journal. |
+| HTTPS stdio | Both revisions carried the tool and capability lists and the `not_retained` result through a private loopback TLS relay. |
+
+The [adapter checks](../tools/test-mcp-stdio-adapter.py) also rejected a
+non-object or null output schema during translation, including a conflicting
+catalog inside the capability resource. The adapter checks the root type.
+It does not run the full validator at runtime.
+
+The first session bridge run timed out waiting for initialization. A separate
+signed-token expiry run timed out waiting for the first subscription. The
+full checks passed on rerun with the original limits. A comparison with
+the previous controller also observed all three initialization routes and
+native acceptance followed by a 401 after token expiry on both builds.
+The cause of the two timeouts remains unknown.
+
+These tests used synthetic records on one host. They did not enable the
+TI provider, load a driver, check remote HTTPS provisioning or cover schema
+generation for the legacy debugger catalog.
+
 ## MCP session bridge on 2026-12-22
 
 On one Windows host, the [session bridge test](../tools/test-mcp-session-bridge.py)

@@ -153,8 +153,10 @@ Some tools return structured JSON and others text. On current main,
 [per-request timeline queries](MCP_SERVER_DESIGN.md#query-progress) can
 report progress over SSE. The [HTTPS stdio bridge](MCP_SETUP.md#follow-a-session-query-over-stdio)
 also forwards session progress and cancellation for scoped `timeline.query`.
-Uniform pagination, per-tool output schemas and
-per-write elicitation remain open.
+Each visible observe tool has an [output schema](MCP_SERVER_DESIGN.md#observe-tool-output-schemas)
+for its `structuredContent`, including tool errors. Always check `isError`.
+Uniform pagination, schemas for the legacy debugger tools and per-write
+elicitation remain open.
 
 ## Resources
 

@@ -766,10 +766,42 @@ envelope와 도구 인자를 dispatch 전에 검사하며, schema가 string으�
 일부는 텍스트를 반환한다. 기존 모드는 리소스 8개와 프롬프트 7개를 제공한다.
 자동 요청 감사와 쓰기 감사는 별개다.
 
-통일된 페이지 처리와 출력 스키마, 다른 작업의 진행 알림과 개별 쓰기 승인 요청은 남아 있다.
-남은 작업은 [FEATURE_PLAN.md](FEATURE_PLAN.md)에 정리한다.
+### 관찰 도구의 출력 스키마
+
+현재 `main`에서 `tools/list`와 `kn://capabilities`의 도구 목록은 같은 `outputSchema`를
+제공한다. 실제로 호출할 권한으로 목록을 읽는다. 루프백 공유 세션은 도구 5개를 제공한다.
+소스·대상별 권한으로는 `timeline.query`와 `operations.get` 중 허용된 도구만 보인다.
+기존 디버거 모드의 목록은 그대로다.
+
+| 도구 | 성공 시 구조화된 결과 |
+| --- | --- |
+| `timeline.query` | 공유 타임라인, 소스별 기록 또는 특정 프로세스 수명의 기록 |
+| `timeline.status` | 저장·유실 건수, 소스별 집계와 최근 TI 링 관측 범위 |
+| `graph.query` | 일치 건수, 잘림 여부, 노드와 간선 |
+| `ti.subscribe` | TI 상태와 유실 건수. 상태 조회만 허용한다 |
+| `operations.get` | 작업 상태, 시각, 보관 방식과 기록된 비용·원장 정보 |
+
+[세션 방식](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)과
+[요청별 방식](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)에서
+스키마의 적용 대상은 완료된 도구 결과의 `structuredContent`다. 외부 참조가 없는 객체 형식이다.
+Tasks에서는 완료된 작업 내부의 도구 결과에 적용한다. 진행 알림, 입력 폼, JSON-RPC 오류,
+`_meta`의 영수증은 별도 형식이다.
+
+거부 응답과 `not_retained`도 스키마에 맞을 수 있으므로 `isError`를 확인한다.
+특정 프로세스 수명으로 한정한 조회는 `subject`가 `event_header_process`이고 각 행에서
+`target_pid`를 제외한다. 소스·대상별 조회 모두 동작이나 영역을 표시할 수 없으면
+`null`을 반환한다. 공유 이벤트의 요약과 증거 맵은 제공하지 않는다.
+
+브리지는 출력 스키마가 없는 구버전 목록도 처리한다. `2026-07-28` stdio로 변환할 때는
+제공된 각 스키마가 객체 형식인지 확인한다. 전체 스키마 검증은
+[검증 시험](VALIDATION.md#mcp-observe-output-schemas-on-2026-12-22)에서 수행한다.
+통일된 페이지 처리, 기존 디버거 도구의 스키마, 다른 작업의 진행 알림과 개별 쓰기 승인은
+[남은 작업](FEATURE_PLAN.md)이다.
 
 ## 검증
+
+`jsonschema`를 설치한 Python 환경에서 [출력 스키마 시험](../tools/test-mcp-output-schema.py)에
+`--exe`와 `--openssl`을 지정한다. `--previous-exe`에 직전 컨트롤러를 지정하면 기존 목록 필드도 대조한다.
 
 [세션 브리지 시험](../tools/test-mcp-session-bridge.py)에 `--exe`와 `--openssl`을
 지정하면 루프백에서 HTTPS와 OAuth 실행 경로, 취소 처리와 저장된 영수증을 확인한다.

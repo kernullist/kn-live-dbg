@@ -481,6 +481,8 @@
     <ClInclude Include="McpRequestProtocol.h" />
     <ClInclude Include="McpServer.h" />
     <ClInclude Include="McpObserveGrant.h" />
+    <ClInclude Include="McpObserveOutput.h" />
+    <ClInclude Include="McpTiStats.h" />
     <ClInclude Include="McpOperation.h" />
     <ClInclude Include="McpSelfTest.h" />
     <ClInclude Include="McpOAuth.h" />

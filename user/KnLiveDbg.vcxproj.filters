@@ -528,6 +528,12 @@
     <ClInclude Include="McpObserveGrant.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="McpObserveOutput.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="McpTiStats.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="McpOperation.h">
       <Filter>Header Files</Filter>
     </ClInclude>

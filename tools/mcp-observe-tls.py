@@ -366,9 +366,14 @@ def valid_catalog(entries, key, allowed):
         if not isinstance(item.get("name"), str) or not item["name"]:
             return False
         if key == "name":
-            schema = item.get("inputSchema")
-            if not isinstance(schema, dict) or schema.get("type") != "object":
-                return False
+            # Older listeners omit outputSchema. Both retained tools return
+            # objects, including their structured denial and recovery results.
+            for field in ("inputSchema", "outputSchema"):
+                if field == "outputSchema" and field not in item:
+                    continue
+                schema = item.get(field)
+                if not isinstance(schema, dict) or schema.get("type") != "object":
+                    return False
     return True
 
 
