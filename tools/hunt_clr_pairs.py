@@ -24,6 +24,7 @@ LEGACY = Schemas("kn.hunt_clr_pairs_plan.v1", "kn.hunt_clr_pairs_arm.v1", "kn.hu
                  "kn.hunt_clr_pairs_capture.v1", "kn.hunt_clr_pairs_replay.v1", "kn.hunt_clr_dispatch.v1")
 TIMED = Schemas("kn.hunt_clr_pairs_plan.v2", "kn.hunt_clr_pairs_arm.v2", "kn.hunt_clr_pairs.v2",
                 "kn.hunt_clr_pairs_capture.v2", "kn.hunt_clr_pairs_replay.v2", "kn.hunt_clr_dispatch.v2")
+PROGRESS_PLAN = "kn.hunt_clr_progress_plan.v1"
 MAX_PAIRS = 8
 METRICS = ("request_ns", "declaration_ns", "dispatch_lag_ns")
 WORKER_METRICS = ("to_worker", "worker_interval", "to_controller", "receive_to_jit", "load_to_ready")
@@ -31,6 +32,11 @@ equal = BURDEN["equal"]
 
 
 def schemas(plan):
+    if plan["schema"] == PROGRESS_PLAN:
+        profile = plan["clr_progress_recording"]
+        fields(profile, "worker_timing native_witness", "CLR progress recording")
+        check(all(type(value) is bool for value in profile.values()), "invalid CLR progress recording")
+        return TIMED if profile["worker_timing"] else LEGACY
     check(plan["schema"] in (LEGACY.plan, TIMED.plan), "unknown CLR pair plan")
     return TIMED if plan["schema"] == TIMED.plan else LEGACY
 
@@ -42,8 +48,9 @@ def order(pairs):
 
 
 def validate_plan(plan):
+    extra = " clr_progress_recording" if plan["schema"] == PROGRESS_PLAN else ""
     fields(plan, "schema pairs rounds pause_ms per_gap qpc_frequency worker_sha256 reader_sha256 "
-           "workload_source_sha256 clr_pair_runs", "CLR pair plan")
+           "workload_source_sha256 clr_pair_runs" + extra, "CLR pair plan")
     schemas(plan)
     settings(plan["rounds"], plan["pause_ms"], plan["per_gap"])
     schedule = order(plan["pairs"])
@@ -210,5 +217,7 @@ def summarize(plan, arms, study_pin, plan_pin, *, dispatch=False, checkpoint=Non
         result = dict(schema=checkpoints.DISPATCH if dispatch else checkpoints.REPORT,
                       clr_checkpoint_sha256=study_pin, plan_sha256=plan_pin, complete=False,
                       **checkpoints.counts(plan, checkpoint))
+    if plan["schema"] == PROGRESS_PLAN:
+        result["clr_progress_recording"] = plan["clr_progress_recording"]
     return dict(result, registered_pairs=plan["pairs"], matched_pairs=matched,
                 registered_clr_comparisons=count * len(pairs), matched_clr_comparisons=count * matched, arms=arms, pairs=pairs)

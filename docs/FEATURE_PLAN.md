@@ -114,8 +114,11 @@ stopped capture two of four runs had sealed, covering six of twelve
 registered requests. The other two contributed no measurements.
 [Native publication recovery](VALIDATION.md#native-clr-publication-recovery-on-2026-12-21)
 can now recover scans from an open CLR observation when the reader
-published an independent notice. Requests after the checkpoint and
-the reader's terminal costs still require separate evidence.
+published an independent notice.
+[Per-arm CLR progress](VALIDATION.md#clr-replies-and-reader-exits-on-2026-12-21)
+can independently recover acknowledged replies and the cost of a reader
+whose exit the controller observed. Requests beyond the last durable
+receipt, trace coverage and eligibility remain unknown for an open arm.
 Independent investigation labels, other host environments and display
 latency measurements remain open for Gate 4.
 

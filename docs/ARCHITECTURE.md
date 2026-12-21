@@ -7172,6 +7172,31 @@ and comparisons. These files rely on independent retention. The notice
 and checkpoint log provide no guarantee of authenticity or survival
 after power loss.
 
+[Per-arm progress](BENCHMARK_CORPUS.md#recover-clr-replies-and-reader-exit-costs)
+uses a separate plan schema. Before launching a worker, the controller
+binds the presence of progress logging, worker timestamps and native
+witnesses to the plan digest. The plan selects the existing timed or
+untimed arm format. Earlier plans cannot accept progress evidence.
+
+The controller appends a verified arithmetic reply and its request
+interval to a private file. After the last scan notice and paced
+requests, it waits for the reader, samples the original handle and
+records the exit before reading the bounded receipt from stdout.
+Each append is flushed before an external receipt commits to the
+line count and cumulative digest for this worker-ready checkpoint.
+A baseline permits up to 256 replies. An observation adds one exit
+record between the scheduled requests and the final control.
+
+Replay reads exactly the selected prefix, with a limit of 2,048
+bytes per line. It checks request order, arithmetic, worker clock
+bounds when available, reader identity and timing against the sealed
+prefix. A combined replay checks the first scan before scheduled
+work, matching publisher and exit status, and the sampling and
+publication clocks against the recorded lifetime when available.
+Costs in this view are separate from the sealed study. Durable
+writes can perturb pacing, so the capture ticket, checkpoint, final
+report and batch settings identify instrumented runs.
+
 The optional [reader cost report](BENCHMARK_CORPUS.md#measure-reader-costs-and-scan-spacing)
 reopens each pinned observed arm. It checks the process generation,
 terminal counters and elapsed QPC interval against the individual

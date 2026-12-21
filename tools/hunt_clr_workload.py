@@ -98,8 +98,8 @@ def position(lo, hi, first, last, skew=0):
     return "boundary_uncertain"
 
 
-def reader_cost(cfg, receipt, points):
-    """Validate the process witnessed at launch and again after the receipt was drained."""
+def terminal_cost(cfg, points=()):
+    """Bind the handle sampled after process exit to the launch, independently of stdout."""
     reader = cfg["clr_reader"]
     fields(reader, "launch process qpc exit_code", "CLR reader")
     pid, created = identity(reader["launch"])
@@ -107,13 +107,22 @@ def reader_cost(cfg, receipt, points):
     values = process_cost(proc, set())
     check(pid != cfg["pid"] and (pid, created) == (proc["pid"], proc["created_100ns"]),
           "CLR reader generation mismatch")
-    check(receipt["schema"] == "kn.hunt_process_burden_capture.v1" and
-          uint(reader["exit_code"], 1) == int(not receipt["complete"]), "CLR reader exit mismatch")
     bounds = reader["qpc"]
     check(type(bounds) is list and len(bounds) == 2, "invalid CLR reader QPC bounds")
     begin, end = map(decimal, bounds)
     check(0 < begin < end < (1 << 63) and all(begin <= tick <= end for _, low, high in points for tick in (low, high) if tick),
           "native scan outside CLR reader QPC bounds")
+    values["cpu_100ns"] = values["user_100ns"] + values["kernel_100ns"]
+    values["reader_elapsed_ns"] = (end - begin) * 1_000_000_000 // decimal(cfg["qpc_frequency"])
+    return values
+
+
+def reader_cost(cfg, receipt, points):
+    values = terminal_cost(cfg, points)
+    reader = cfg["clr_reader"]
+    check(receipt["schema"] == "kn.hunt_process_burden_capture.v1" and
+          uint(reader["exit_code"], 1) == int(not receipt["complete"]), "CLR reader exit mismatch")
+    begin, end = map(decimal, reader["qpc"])
     awake_begin, awake_end = map(decimal, cfg["reader_bounds"])
     published = decimal(receipt["publication"]["end_100ns"])
     check(not published or published <= awake_end, "publication outside CLR reader lifetime")
@@ -123,8 +132,6 @@ def reader_cost(cfg, receipt, points):
         check(decimal(calls[0]["end_" + clock]) <= lo <= decimal(calls[1]["begin_" + clock]) and
               decimal(calls[-2]["end_" + clock]) <= hi <= decimal(calls[-1]["begin_" + clock]),
               "arithmetic requests contradict CLR reader bounds")
-    values["cpu_100ns"] = values["user_100ns"] + values["kernel_100ns"]
-    values["reader_elapsed_ns"] = (end - begin) * 1_000_000_000 // decimal(cfg["qpc_frequency"])
     return values
 
 

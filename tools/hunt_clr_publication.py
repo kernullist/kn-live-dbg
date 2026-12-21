@@ -1,6 +1,7 @@
 """Bind a native publication to one open observation in a private paired CLR study."""
 from contextlib import ExitStack
 
+from hunt_clr_progress import correlate
 from hunt_observation_journal import native_record
 from hunt_observation_latency import observations
 from hunt_workload_process import BURDEN, read_original, store
@@ -67,7 +68,7 @@ def check_clocks(source, publication, native, plan, qpc, awake):
         check(known == sorted(known), "reversed CLR publication clock")
 
 
-def recover(files, folder, plan, ready, admission, pin, start, boot, prior, prior_awake, distinct):
+def recover(files, folder, plan, ready, admission, pin, start, boot, prior, prior_awake, distinct, progress=None):
     """Reopen only pinned evidence for the active arm. No terminal samples or closed ETL are implied."""
     with ExitStack() as held:
         held.enter_context(files.hold(folder, directory=True))
@@ -100,6 +101,8 @@ def recover(files, folder, plan, ready, admission, pin, start, boot, prior, prio
           "native CLR source differs from registered observation")
     timing = observations(source, BURDEN["replay"](source), source_pin, ack)
     check_clocks(source, ack["publication"], timing["qpc_clock"], plan, qpc, awake)
+    if progress is not None:
+        correlate(progress, (pid, created), ack, source, launch if start is not None else None)
     return dict(clr_checkpoint_sha256=admission, native_publication_sha256=pin, clr_reader_start_sha256=start_pin,
                 reader_pid=pid, reader_creation_filetime=created, publisher_generation_confirmed=start is not None,
                 receipt_sha256=sha(receipt), publication=ack["publication"], clr_native_observation=timing)

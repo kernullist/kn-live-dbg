@@ -2873,6 +2873,47 @@ cmake --build .build/offline-model --target KnOfflineModelProbe
 python -I -B tools/test-offline-inference.py --exe x64/Release/KnLiveDbg.exe --worker .build/offline-model/KnOfflineModel.exe --worker-sha256 $workerSha256 --model $modelPath --probe .build/offline-model/KnOfflineModelProbe.exe
 ```
 
+## CLR replies and reader exits on 2026-12-21
+
+On one Windows x64 host, `tools/test-hunt-clr-progress.py` interrupted
+two [paired CLR captures](BENCHMARK_CORPUS.md#recover-clr-replies-and-reader-exit-costs)
+at the first observation. Both had a sealed baseline and worker-ready
+checkpoint 3. Each planned three requests per arm and twelve overall.
+We removed any open trace before replay. The table covers the open arm.
+
+| Controller stopped | Confirmed replies | Unconfirmed requests | Reader exit | Terminal cost |
+| --- | ---: | ---: | --- | --- |
+| After the second reply, controller timing | 2 | 1 | Unobserved | Unknown |
+| After reader exit, before reading stdout, worker timing | 2 | 1 | Observed | Verified |
+
+At the first stop the worker and reader handles were both live. Both
+signaled after controller termination. At the second stop the reader
+had exited. We compared PID, creation and exit times, user and kernel
+time, six I/O counters and peak working set against separate Windows
+queries on its handle. Two published scans agreed with the recorded
+generation and timing. The ordinary checkpoint still covered only
+three sealed requests. Batch replay counted no terminal readers for
+that checkpoint. Neither interruption produced a final ticket.
+
+A separate fault interrupted the second receipt write. The first
+baseline reply remained readable and the arm never sealed. Replay
+rejected a mismatched process, exit, timing, sum or ordinal even with
+a new digest. Two controls moved a response before the first scan with
+and without an exit sample. Both initially passed. Replay now checks
+the controller's wait for that scan and rejects both inputs.
+
+The completed control had 14 records including twelve replies and
+two exits. Each matched the corresponding sealed arm. Its CLR batch
+row was complete. The overall roster remained incomplete because
+the other workload families were absent. Without native witnesses,
+all 14 prefixes of a second control replayed independently. Synthetic
+baseline inputs exercised the 256-reply limit. A 257th line or a line
+longer than 2,048 bytes was rejected. Windows PowerShell 5.1 and
+PowerShell 7.6 ran the documented commands. These exercises establish
+recovery at observed process boundaries on this host. They do not
+measure recording overhead or establish storage durability after
+power loss.
+
 ## Native CLR publication recovery on 2026-12-21
 
 On one Windows x64 host, `tools/test-hunt-clr-publication.py` ran the

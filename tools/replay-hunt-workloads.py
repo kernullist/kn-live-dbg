@@ -291,7 +291,7 @@ def recheck(kind, pin, folder, programs, files, reader_costs):
             exe = stack.enter_context(files.hold(args.exe))
             args.dispatch_timing = False
             # The workload roster counts sealed arms only. A separate native notice never closes an arm.
-            args.native_publication = args.reader_start = None
+            args.native_publication = args.reader_start = args.progress = None
             invoke = api["replay_pairs"] if kind in PAIRED_CLR else api["replay"]
             data, status = invoke(args, directory, exe, files, stack)
             equal(status, int(not data["complete"]), "CLR replay status")
@@ -304,7 +304,10 @@ def recheck(kind, pin, folder, programs, files, reader_costs):
             else:
                 data = api["replay"](args, directory, files)
         expected = READERS[kind][1]
-        equal(data["schema"], expected[plan["schema"]] if isinstance(expected, dict) else expected, "replay schema")
+        if isinstance(expected, dict):
+            key = clr_pairs.schemas(plan).plan if kind == "clr-pairs" else plan["schema"]
+            expected = expected[key]
+        equal(data["schema"], expected, "replay schema")
         identity = {"rotation": "original_sha256", "clr-checkpoint": "clr_checkpoint_sha256"}.get(kind, "study_sha256")
         equal(data[identity], pin, "study identity")
         check(type(data["complete"]) is bool, "missing replay outcome")
@@ -323,6 +326,9 @@ def recheck(kind, pin, folder, programs, files, reader_costs):
             settings["archives_per_scan"] = len(plan["corpus"])
         if kind in PAIRED_CLR:
             settings.update({k: plan[k] for k in ("pairs", "qpc_frequency", "worker_sha256", "workload_source_sha256")})
+            if plan["schema"] == clr_pairs.PROGRESS_PLAN:
+                equal(data["clr_progress_recording"], plan["clr_progress_recording"], "CLR progress registration")
+                settings["clr_progress_recording"] = plan["clr_progress_recording"]
         detail = dict(workload_plan_sha256=plan_pin, workload_reader_sha256=digest(plan["reader_sha256"]),
                       workload_settings=settings, workload_replay_sha256=sha(encoded(data)), workload_metrics=coverage)
         if reader_costs:

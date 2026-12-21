@@ -7549,6 +7549,89 @@ observation. Its requests, terminal counters and comparisons stay
 outside the sealed totals, including in batch replay.
 [Windows interruption exercise](VALIDATION.md#native-clr-publication-recovery-on-2026-12-21)
 
+### Recover CLR replies and reader exit costs
+
+On current `main`, add `--progress-log` to paired checkpoint capture
+to retain verified arithmetic replies and observed reader exits. Use
+a new path outside the study, separate from the checkpoint log and
+the optional native witness directory. Keep both logs under independent
+custody. The extra writes and waits can change scheduling. Group these
+runs by `clr_progress_recording` in the plan, replay or batch settings
+when comparing timings. Ordinary paired runs keep their earlier formats.
+
+Use a trusted x64 reader in `$exe`. This example also requests
+[the native publication](#recover-a-native-clr-publication).
+Omit the witness directory and its option for progress alone.
+
+```powershell
+$dir = Join-Path $env:TEMP ('KnClrProgress-' + [guid]::NewGuid().ToString('N'))
+$log = "$dir.jsonl"
+$progressLog = "$dir.progress.jsonl"
+$witness = (New-Item -ItemType Directory -Path "$dir-witness").FullName
+$ticket = python -I -B tools/measure-hunt-clr-workload.py capture-pairs --directory $dir --exe $exe --checkpoint-log $log --progress-log $progressLog --native-witness-dir $witness --worker-timing --pairs 2 --rounds 2 --pause-ms 2500 --per-gap 1 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'No final ticket. Preserve the log and external records.' }
+```
+
+To inspect the first observation with or without a final ticket,
+retain the original study and logs. Select the last complete progress
+receipt for checkpoint 3 in this plan. Use a different worker-ready
+index to inspect another arm. A torn final line has no authority to
+extend the selected prefix. With no complete progress receipt, use
+[checkpoint replay](#replay-a-clr-checkpoint-after-interruption).
+
+```powershell
+$lines = [IO.File]::ReadAllText($log) -split "`n"
+if ($lines.Count -lt 5) { throw 'Missing receipt 3' }
+$receipt = $lines[3] | ConvertFrom-Json
+$pin = $receipt.clr_checkpoint_sha256
+if ($receipt.schema -ne 'kn.hunt_clr_checkpoint_receipt.v1' -or $receipt.clr_checkpoint_index -ne 3 -or $pin -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Invalid receipt 3' }
+$lines = [IO.File]::ReadAllText($progressLog) -split "`n"
+$note = $null
+for ($i = 0; $i -lt $lines.Count - 1; ++$i) {
+    $entry = $lines[$i] | ConvertFrom-Json
+    if ($entry.schema -ne 'kn.hunt_clr_progress_receipt.v1') { throw 'Invalid progress receipt' }
+    if ($entry.clr_checkpoint_sha256 -ceq $pin) { $note = $entry }
+}
+if (!$note) { throw 'No confirmed progress for checkpoint 3' }
+$view = python -I -B tools/measure-hunt-clr-workload.py replay-pairs --directory $dir --exe $exe --checkpoint 3 --sha256 $pin --progress $note.clr_progress_count $note.clr_progress_sha256 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 1 -or $view.schema -ne 'kn.hunt_clr_progress_replay.v1' -or $view.complete -ne $false) { throw 'Progress replay failed' }
+$view.clr_arm_progress | Format-List clr_acknowledged_requests, clr_unconfirmed_requests
+$view.clr_arm_progress.clr_reader_exit.clr_reader_cost
+```
+
+The progress count is a line count within one arm. For this observation
+the first two lines record the initial control and scheduled reply.
+Line 3 records the reader exit before the controller reads stdout.
+Line 4 records the final control. Baselines have only replies. The two
+request counts describe the open arm alone. Unconfirmed requests may
+have run without a durable reply. A missing exit leaves costs unknown.
+
+Use the following additional check when you also have the independently
+retained notice and start described above.
+
+```powershell
+$notice = [IO.File]::ReadAllText((Join-Path $witness "$pin.hunt-witness"))
+if ($notice -cnotmatch "\Ahunt-native-publication $pin ([0-9a-f]{64})\n\z") { throw 'Missing or conflicting notice' }
+$nativePin = $Matches[1]
+$start = Join-Path $witness "$pin.clr-start.json"
+$startPin = (Get-FileHash -LiteralPath $start -Algorithm SHA256).Hash.ToLowerInvariant()
+$result = python -I -B tools/measure-hunt-clr-workload.py replay-pairs --directory $dir --exe $exe --checkpoint 3 --sha256 $pin --progress $note.clr_progress_count $note.clr_progress_sha256 --native-publication $nativePin --reader-start $start $startPin | ConvertFrom-Json
+if ($LASTEXITCODE -ne 1 -or $result.schema -ne 'kn.hunt_clr_progress_replay.v1' -or $result.complete -ne $false) { throw 'Combined recovery failed' }
+$result.clr_native_publication.clr_native_observation | Format-List recorded_rounds, report_publication_witnessed
+$result.clr_checkpoint_replay | Format-List sealed_clr_arms, sealed_clr_requests, unsealed_clr_requests
+```
+
+Only a worker-ready checkpoint from a registered progress plan accepts
+`--progress COUNT SHA256`. Both forms return 1 on a verified partial
+result and 2 on error. The selected prefix in `progress.jsonl` is
+sufficient for the open arm. A combined check also requires the
+native originals. The controller's observed interval ends at the
+post-wait clock reading. CPU and I/O counters come from the process
+handle. The open arm cannot supply a verified JIT event, an eligible
+comparison or costs for the sealed batch totals. Keep the progress
+files and reports private.
+[Interruption results](VALIDATION.md#clr-replies-and-reader-exits-on-2026-12-21)
+
 ## Measure image-path hunt cost during a Freedoom timedemo
 
 The Windows x64 benchmark plays the built-in two-player DEMO2 from

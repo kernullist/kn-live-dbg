@@ -21,6 +21,7 @@ from hunt_clr_dispatch import worker_bounds
 import hunt_clr_checkpoints as checkpoints
 import hunt_clr_pairs as pairs
 import hunt_clr_publication as publication
+import hunt_clr_progress as progress
 from hunt_clr_workload import adjudicate, reader_cost, settings, PRIVATE_FILE, RESULTS, STUDY
 from hunt_workload_process import BURDEN, ProcessSamples
 from owned_module_benchmark import check, decimal, encoded, fields, publish_new, sha, uint
@@ -50,7 +51,7 @@ def safe_output(arguments):
         paths.extend(str(Path(directory) / checkpoints.filename(n)) for n in range(4 * pairs.MAX_PAIRS + 1))
         for pair, role in pairs.order(pairs.MAX_PAIRS):
             paths.extend(str(Path(directory) / f"{pair:02}-{role}" / name)
-                         for name in (ARM, TRACE, HUNT, RECEIPT, publication.DESCRIPTOR))
+                         for name in (ARM, TRACE, HUNT, RECEIPT, publication.DESCRIPTOR, progress.FILE))
     return outputs_safe(paths)
 
 
@@ -87,7 +88,7 @@ def prepare(directory, files, stack):
     return worker, binary, source_pin
 
 
-def run_arm(args, directory, exe, files, worker, binary, samples, session, role, *, on_ready=None, external=None):
+def run_arm(args, directory, exe, files, worker, binary, samples, session, role, *, on_ready=None, external=None, writer=None):
     paired = role is not None
     observe = role != "baseline"
     awake = clock_reader(ctypes.WinDLL("api-ms-win-core-realtime-l1-1-1"), "QueryUnbiasedInterruptTimePrecise", False)
@@ -100,7 +101,7 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role,
     with ThreadPoolExecutor(1) as io, child([worker, directory / TRACE, session, mode]) as work:
         def line(pipe, timeout=15):
             raw = io.submit(pipe.readline, 256).result(timeout)
-            if timed and pipe is work.stdout:
+            if (timed or writer is not None) and pipe is work.stdout:
                 check(raw.endswith(b"\r\n"), "truncated CLR worker line")
                 return raw[:-2]
             return raw.strip()
@@ -122,6 +123,10 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role,
             else:
                 serial, total = map(int, response.split())
                 check((serial, total) == (i, expected), "unexpected arithmetic result")
+            if writer is not None:
+                event = dict(clr_call=call, clr_worker_reply=response.decode("ascii"))
+                progress.verify_reply(event, timed)
+                writer.record(admission, **event)
             requests.append(call)
 
         hello = line(work.stdout)
@@ -181,11 +186,18 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role,
                             if delay > 0:
                                 time.sleep(delay)
                             calculate()
-                result, errors = reader.communicate(timeout=20)
+                if writer is None:
+                    result, errors = reader.communicate(timeout=20)
+                else:
+                    # After all notices the pinned producer emits only a fixed-size receipt on stdout.
+                    reader.wait(timeout=20)
                 waited, after = qpc(), awake()
-                check(reader.returncode in (0, 1) and result and not errors, "native hunt failed")
                 terminal = dict(launch=[live["pid"], live["process_created"]], process=samples.terminal(files, reader),
                                 qpc=[str(launched), str(waited)], exit_code=reader.returncode)
+                if writer is not None:
+                    writer.record(admission, clr_reader=terminal, reader_bounds=[str(before), str(after)])
+                    result, errors = reader.communicate(timeout=20)
+                check(reader.returncode in (0, 1) and result and not errors, "native hunt failed")
         calculate()
         work.stdin.write(b"stop\n")
         stopped = line(work.stdout).split()
@@ -215,11 +227,19 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role,
 def capture(args, directory, exe, files, stack):
     total = settings(args.rounds, args.pause_ms, args.per_gap)
     schedule = pairs.order(args.pairs) if args.command == "capture-pairs" else None
-    journal = external = None
+    journal = external = receipts = None
     if schedule is not None and args.native_witness_dir is not None:
         external = publication.prepare(args.native_witness_dir, args.checkpoint_log, directory, files, stack)
+    if schedule is not None and args.progress_log is not None:
+        check(args.checkpoint_log is not None, "--progress-log requires --checkpoint-log")
+        path = local_path(args.progress_log)
+        check(path != local_path(args.checkpoint_log) and not os.path.lexists(path) and not path.is_relative_to(directory)
+              and (external is None or not path.is_relative_to(external)), "choose a separate new external CLR progress log")
+        files.parents(stack, path.parent, set())
     if schedule is not None and args.checkpoint_log is not None:
         journal = checkpoints.open_log(args.checkpoint_log, directory, files, stack)
+        if args.progress_log is not None:
+            receipts = checkpoints.open_log(args.progress_log, directory, files, stack)
     worker, binary, source_pin = prepare(directory, files, stack)
     samples = ProcessSamples()
     common = dict(qpc_frequency=str(samples.hz), reader_sha256=file_hash(exe), worker_sha256=file_hash(binary),
@@ -230,6 +250,9 @@ def capture(args, directory, exe, files, stack):
     else:
         version = pairs.TIMED if args.worker_timing else pairs.LEGACY
         plan = dict(common, schema=version.plan, pairs=args.pairs, clr_pair_runs=[uuid.uuid4().hex for _ in schedule])
+        if receipts is not None:
+            plan.update(schema=pairs.PROGRESS_PLAN, clr_progress_recording=dict(worker_timing=args.worker_timing,
+                                                                               native_witness=external is not None))
         pairs.validate_plan(plan)
         pin = publish_new(directory / PLAN, lambda f: f.write(encoded(plan)))
         pins = []
@@ -243,8 +266,14 @@ def capture(args, directory, exe, files, stack):
             folder = directory / f"{pair:02}-{role}"
             folder.mkdir()
             with files.hold(folder, directory=True):
-                row = run_arm(args, folder, exe, files, worker, binary, samples, session, role,
-                              on_ready=record if journal is not None else None, external=external)
+                with ExitStack() as streams:
+                    writer = None
+                    if receipts is not None:
+                        writer = progress.Writer(streams.enter_context((folder / progress.FILE).open("xb")), receipts)
+                    row = run_arm(args, folder, exe, files, worker, binary, samples, session, role,
+                                  on_ready=record if journal is not None else None, external=external, writer=writer)
+                if writer is not None:
+                    writer.verify(files, folder)
                 row.update(schema=version.arm, plan_sha256=pin, pair=pair, arm=role)
                 pins.append(publish_new(folder / ARM, lambda f: f.write(encoded(row))))
                 record()
@@ -253,6 +282,8 @@ def capture(args, directory, exe, files, stack):
     pin = publish_new(directory / MANIFEST, lambda f: f.write(encoded(cfg)))
     ticket = dict(study_sha256=pin, registered_requests=total)
     if schedule is not None:
+        if receipts is not None:
+            ticket["clr_progress_recording"] = plan["clr_progress_recording"]
         ticket.update(schema=version.capture, registered_pairs=args.pairs,
                       registered_clr_comparisons=args.pairs * (args.rounds - 1) * args.per_gap)
     return ticket, 0
@@ -308,6 +339,8 @@ def replay(args, directory, exe, files, stack):
 def replay_pairs(args, directory, exe, files, stack):
     index = args.checkpoint
     native = args.native_publication
+    if args.progress is not None:
+        check(index is not None and index % 2, "CLR progress requires a worker-ready checkpoint")
     check(args.reader_start is None or native is not None, "--reader-start requires --native-publication")
     if native is not None:
         digest(native)
@@ -317,6 +350,10 @@ def replay_pairs(args, directory, exe, files, stack):
     pin = digest(study["plan_sha256"])
     plan = read_json(files, stack, directory, PLAN, pin, 16384)
     schedule = pairs.validate_plan(plan)
+    if args.progress is not None:
+        check(plan["schema"] == pairs.PROGRESS_PLAN, "CLR progress was not registered")
+    if native is not None and plan["schema"] == pairs.PROGRESS_PLAN:
+        check(plan["clr_progress_recording"]["native_witness"], "native CLR witness was not registered")
     if index is None:
         fields(study, "schema plan_sha256 arms", "CLR pair study")
         check(study["schema"] == pairs.schemas(plan).study, "unknown or mixed paired study")
@@ -367,10 +404,21 @@ def replay_pairs(args, directory, exe, files, stack):
             boot, prior, prior_awake = this_boot, decimal(calls[-1]["end_qpc"]), decimal(calls[-1]["end_100ns"])
             arms.append(result)
     report = pairs.summarize(plan, arms, args.sha256, pin, dispatch=args.dispatch_timing, checkpoint=index)
-    if native is not None:
+    if args.progress is not None or native is not None:
         pair, role = schedule[sealed]
-        evidence = publication.recover(files, directory / f"{pair:02}-{role}", plan, ready, args.sha256, native,
-                                       args.reader_start, boot, prior, prior_awake, distinct)
+        folder = directory / f"{pair:02}-{role}"
+        active = evidence = None
+        if args.progress is not None:
+            active = progress.recover(files, folder, plan, ready, args.sha256, args.progress, role == "observe",
+                                      pairs.schemas(plan) == pairs.TIMED, prior, prior_awake)
+            if native is None and active["clr_reader_exit"] is not None:
+                distinct(tuple(active["clr_reader_exit"]["launch"]))
+        if native is not None:
+            evidence = publication.recover(files, folder, plan, ready, args.sha256, native, args.reader_start,
+                                           boot, prior, prior_awake, distinct, active)
+        if active is not None:
+            return dict(schema=progress.REPORT, complete=False, clr_checkpoint_replay=report,
+                        clr_arm_progress=active, clr_native_publication=evidence), 1
         return dict(schema=publication.REPORT, complete=False, clr_checkpoint_replay=report, clr_native_publication=evidence), 1
     return report, int(not report["complete"])
 
@@ -398,6 +446,8 @@ def main():
             p.add_argument("--per-gap", type=int, default=4, help="arithmetic requests per interval between hunt rounds")
             if name == "capture-pairs":
                 p.add_argument("--pairs", type=int, default=2, help="even number of baseline and reader pairs (2 to 8)")
+                p.add_argument("--progress-log", action=Once,
+                               help="new external digest log for replies and reader exits, requires --checkpoint-log")
                 p.add_argument("--native-witness-dir", action=Once,
                                help="separate empty local directory for CLR reader starts and native publication notices")
                 p.add_argument("--checkpoint-log", action=Once, help="new external JSONL log for durable paired checkpoint digests")
@@ -408,6 +458,8 @@ def main():
         else:
             p.add_argument("--sha256", action=Once, required=True, help="separately retained study or selected checkpoint digest")
             if name == "replay-pairs":
+                p.add_argument("--progress", nargs=2, action=Once, metavar=("COUNT", "SHA256"),
+                               help="recover the selected response and exit prefix for a worker-ready checkpoint")
                 p.add_argument("--native-publication", action=Once, metavar="SHA256",
                                help="independent native notice digest for the open observation")
                 p.add_argument("--reader-start", nargs=2, action=Once, metavar=("FILE", "SHA256"),
