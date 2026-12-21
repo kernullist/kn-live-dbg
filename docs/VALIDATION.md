@@ -15118,6 +15118,25 @@ ledger transitions and real journal storage. It opens no listener and
 does not test the index, power failure, package replacement or
 cross-host HTTPS recovery.
 
+## MCP debugger output schemas on 2026-12-22
+
+The [debugger contract test](../tools/test-mcp-debug-output.py) ran against
+the x64 Release controller with `--exe` and Python `jsonschema` 4.25.1.
+It reads the samples from `--self-test mcp-http --output-samples`.
+Run the loopback suites one at a time on port 51768.
+
+| Check | Observed result |
+| --- | --- |
+| Discovery | The 68 tools listed with writes locked had self-contained object schemas. The full catalog matched `kn://capabilities`. Each schema rejected a denial for the wrong scope, a text pointer to block one and an automatic retry. |
+| Reports | The Draft 2020-12 validator accepted 59 synthetic JSON reports from 58 tool paths, including both TI query forms. Invalid versions and incomplete objects failed. The timeline sample held 65 events. Both debugger query schemas accepted 5,000 and rejected 5,001. |
+| Delivery | The 14 HTTP responses covered discovery, protocol and argument errors, escaped text, empty JSONL, successful and failed structured replies, and operation lookup. Text stayed in block zero. The receipt matched the last block and `_meta`. |
+| Timeout | The blocked engine returned after the timeout. The same ID first reported `unknown_outcome` and later `succeeded`. A missing ID reported `not_retained` with an unknown outcome. |
+
+The test used native serializers with inert input and simulated engine
+returns over HTTP.sys. It did not load a driver or execute debugger writes.
+The extensible report schemas check versions and selected fields. They
+do not establish scanner coverage or validate every nested evidence field.
+
 ## MCP catalog pagination on 2026-12-22
 
 The [pagination test](../tools/test-mcp-catalog-pages.py) ran with the x64

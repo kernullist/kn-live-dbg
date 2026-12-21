@@ -766,12 +766,35 @@ envelope와 도구 인자를 dispatch 전에 검사하며, schema가 string으�
 일부는 텍스트를 반환한다. 기존 모드는 리소스 8개와 프롬프트 7개를 제공한다.
 자동 요청 감사와 쓰기 감사는 별개다.
 
+### 디버거 도구의 출력 스키마
+
+현재 `main`의 쓰기 잠금 목록에 있는 도구 68개는 `tools/list`와
+`kn://capabilities`에서 같은 `outputSchema`를 제공한다. 권한 오류에는 해당
+리스너의 범위가 들어가므로 현재 목록을 사용한다. `structuredContent`가
+스키마에 맞더라도 `isError`를 따로 확인한다.
+
+* JSON 보고서는 첫 번째 텍스트에도 같은 내용을 담는다. 대부분의 검사 도구는
+  보고서 버전과 주요 필드의 형식을 명시하고 추가 증거를 허용한다. 스키마만으로
+  조사 범위를 판단할 수 없다. `vad.list`와 `threads.list`는 `processes`의 각
+  항목에 버전을 표시한다. `ti.query`는 이벤트 또는 구독 통계를 반환한다.
+* 디버거의 `timeline.query`와 `graph.query`는 1~5,000건을 지정할 수 있다.
+  관찰 세션의 상한은 64건이다.
+* 빈 JSONL을 포함한 텍스트 결과는 `kn.mcp_text.v1`의 `content_index: 0`이
+  `content[0].text`를 가리킨다. 두 번째 텍스트는 이 설명을 JSON으로 담는다.
+  `status`는 `text`, `error`, `unknown_outcome` 중 하나이며 보고서를 만들기 전에
+  실패한 경우도 포함한다. `automatic_retry`는 항상 거짓이다.
+* 영수증이 있으면 마지막 텍스트와 `_meta["knlivedbg/operation"]`에 남는다.
+  늦게 끝난 작업은 `operations.get`으로 확인한다. JSON-RPC 오류에는
+  검증할 도구 결과가 없다.
+
+[시험](VALIDATION.md#mcp-debugger-output-schemas-on-2026-12-22)에는 합성 자료를
+사용했다. 쓰기를 허용할 때 추가되는 도구의 출력 스키마는 후속 작업이다.
+
 ### 관찰 도구의 출력 스키마
 
 현재 `main`에서 `tools/list`와 `kn://capabilities`의 도구 목록은 같은 `outputSchema`를
 제공한다. 실제로 호출할 권한으로 목록을 읽는다. 루프백 공유 세션은 도구 5개를 제공한다.
 소스·대상별 권한으로는 `timeline.query`와 `operations.get` 중 허용된 도구만 보인다.
-기존 디버거 모드의 목록은 그대로다.
 
 | 도구 | 성공 시 구조화된 결과 |
 | --- | --- |
@@ -795,7 +818,7 @@ Tasks에서는 완료된 작업 내부의 도구 결과에 적용한다. 진행 
 브리지는 출력 스키마가 없는 구버전 목록도 처리한다. `2026-07-28` stdio로 변환할 때는
 제공된 각 스키마가 객체 형식인지 확인한다. 전체 스키마 검증은
 [검증 시험](VALIDATION.md#mcp-observe-output-schemas-on-2026-12-22)에서 수행한다.
-기존 디버거 도구의 스키마, 다른 작업의 진행 알림과 개별 쓰기 승인은
+쓰기 도구 12개의 스키마, 다른 작업의 진행 알림과 개별 쓰기 승인은
 [남은 작업](FEATURE_PLAN.md)이다.
 
 ### 목록 페이지 처리
@@ -831,7 +854,10 @@ Tasks에서는 완료된 작업 내부의 도구 결과에 적용한다. 진행 
 [목록 페이지 시험](../tools/test-mcp-catalog-pages.py)에 `--exe`와 `--openssl`을 지정한다.
 `--previous-exe`에 `9f4bda0`의 컨트롤러를 지정하면 기존 전체 목록과도 대조한다.
 
-`jsonschema`를 설치한 Python 환경에서 [출력 스키마 시험](../tools/test-mcp-output-schema.py)에
+`jsonschema`를 설치한 Python 환경에서 [디버거 스키마 시험](../tools/test-mcp-debug-output.py)에
+`--exe`를 지정한다. 루프백 포트 51768에서 `--self-test mcp-http --output-samples`를 실행한다.
+
+같은 환경에서 [관찰 도구의 출력 스키마 시험](../tools/test-mcp-output-schema.py)에
 `--exe`와 `--openssl`을 지정한다. `--previous-exe`에 출력 스키마를 추가하기 전 컨트롤러
 (예를 들어 `a0ea541`)를 지정하면 기존 목록 필드도 대조한다.
 

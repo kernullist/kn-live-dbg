@@ -1238,7 +1238,7 @@ int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vec
     return 0;
 }
 
-int RunMcpTransportSelfTest(bool observe)
+int RunMcpTransportSelfTest(bool observe, bool emitSamples)
 {
     SelfTestContext context;
     McpServer server;
@@ -1271,8 +1271,11 @@ int RunMcpTransportSelfTest(bool observe)
     std::wstring sessionId;
     std::wstring lastResponse;
     bool receivedSession = false;
+    // Only a full debugger tool list and its escaped copy in capabilities
+    // exceed the ordinary fixture limit. Keep paged reads at the old bound.
+    constexpr size_t debuggerCatalogBytes = 128 * 1024;
     auto post = [&](const std::string& body, DWORD expectedStatus, const wchar_t* expectedText, const wchar_t* name,
-                    const wchar_t* protocol = nullptr, bool endConnection = false)
+                    const wchar_t* protocol = nullptr, bool endConnection = false, size_t responseLimit = 65536)
     {
         lastResponse.clear();
         receivedSession = false;
@@ -1322,11 +1325,11 @@ int RunMcpTransportSelfTest(bool observe)
                     complete = true;
                     break;
                 }
-                response.append(chunk, received);
-                if (response.size() > 65536)
+                if (received > responseLimit - response.size())
                 {
                     break;
                 }
+                response.append(chunk, received);
             }
             lastResponse = mcpjson::Utf8ToWide(response);
             ok = complete && mcpjson::ValidateDocument(lastResponse) && lastResponse.find(expectedText) != std::wstring::npos;
@@ -1347,6 +1350,10 @@ int RunMcpTransportSelfTest(bool observe)
             WinHttpCloseHandle(request);
         }
         Check(&context, ok, name);
+    };
+    const auto sample = [&](const wchar_t* name)
+    {
+        if (emitSamples) { std::wcout << L"mcp-wire " << name << L" " << lastResponse << L"\n"; }
     };
     const std::string ping = R"({"jsonrpc":"2.0","id":1,"method":"ping"})";
     post(ping, 200, L"\"result\":{}", L"http-complete-body");
@@ -1440,9 +1447,50 @@ int RunMcpTransportSelfTest(bool observe)
         {
             if (tool.ReadOnly) { expected.insert(tool.Name); }
         }
-        post(R"({"jsonrpc":"2.0","id":22,"method":"tools/list"})", 200, L"snapshot.capture", L"http-legacy-tools-list");
+        post(R"({"jsonrpc":"2.0","id":22,"method":"tools/list"})", 200, L"snapshot.capture", L"http-legacy-tools-list",
+            nullptr, false, debuggerCatalogBytes);
         Check(&context, expected.size() == 68 && McpManifestMatches(lastResponse, L"tools", L"name", expected),
             L"http-legacy-complete-write-locked-catalog");
+        sample(L"catalog");
+        post(R"({"jsonrpc":"2.0","id":24,"method":"resources/read","params":{"uri":"kn://capabilities"}})",
+            200, L"outputSchema", L"http-debugger-capabilities", nullptr, false, debuggerCatalogBytes);
+        sample(L"capabilities");
+        post(R"({"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"byovd.status","arguments":{"unexpected":true}}})",
+            200, L"kn.mcp_authority.v1", L"http-debugger-invalid-argument");
+        sample(L"invalid");
+        post(R"({"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"fixture.missing"}})",
+            200, L"-32601", L"http-debugger-unknown-tool");
+        sample(L"unknown");
+        Check(&context, !server.TryPopJob(), L"http-debugger-invalid-never-dispatched");
+        // Exercise the real listener and operation ledger with inert engine
+        // responses. No debugger command is executed by this fixture.
+        const auto serve = [&](const char* tool, const wchar_t* name, const wchar_t* text, bool failed, bool report)
+        {
+            auto engine = std::async(std::launch::async, [&]()
+            {
+                if (WaitForSingleObject(server.JobReadyEvent(), 5000) != WAIT_OBJECT_0) { return false; }
+                auto job = server.TryPopJob();
+                if (!job || job->Request.Name != mcpjson::Utf8ToWide(tool)) { return false; }
+                return server.DispatchJob(job, [&](const McpEngineRequest&, TimelineScanBudget*)
+                {
+                    McpEngineResult result;
+                    result.IsError = failed;
+                    result.Text = text;
+                    if (report) { result.StructuredJson = BuildMcpTiStatsJson(TiSubscriberStats{}); }
+                    return result;
+                });
+            });
+            post(std::string(R"({"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":")") + tool +
+                R"(","arguments":{}}})", 200, L"structuredContent", name);
+            sample(name);
+            Check(&context, engine.get() && lastResponse.find(failed ? L"\"isError\":true" : L"\"isError\":false") != std::wstring::npos,
+                L"http-debugger-preserves-error");
+        };
+        serve("byovd.status", L"captured", L"line \"one\"\r\nline two\\end\n", false, false);
+        serve("timeline.export", L"empty", L"", false, false);
+        serve("byovd.status", L"failed", L"unavailable\n", true, false);
+        serve("ti.subscribe", L"report", L"", false, true);
+        serve("ti.subscribe", L"partial", L"fixture warning", true, true);
         post(R"({"jsonrpc":"2.0","id":23,"method":"resources/list"})", 200, L"kn://snapshot/current", L"http-legacy-resources-list");
         Check(&context, McpManifestMatches(lastResponse, L"resources", L"uri", { L"kn://capabilities", L"kn://session/info",
             L"kn://drivers/status", L"kn://ti/stats", L"kn://modules/kernel", L"kn://session/symbols", L"kn://snapshot/current",
@@ -1453,7 +1501,8 @@ int RunMcpTransportSelfTest(bool observe)
     const auto catalogPages = [&](const std::string& method, const wchar_t* field, bool expectMore)
     {
         const auto prefix = std::string(R"({"jsonrpc":"2.0","id":88,"method":")") + method + R"(","params":)";
-        post(prefix + "{}}", 200, field, L"http-catalog-whole");
+        post(prefix + "{}}", 200, field, L"http-catalog-whole", nullptr, false,
+            !observe && method == "tools/list" ? debuggerCatalogBytes : 65536);
         std::wstring full, reference, cursor;
         if (!mcpjson::FindRawValue(lastResponse, L"result", &full) ||
             !mcpjson::FindRawValue(full, field, &reference) ||
@@ -1532,6 +1581,7 @@ int RunMcpTransportSelfTest(bool observe)
     post(observe ? R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"timeline.status","arguments":{}}})" :
         R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"process.find","arguments":{}}})",
         200, L"unknown_outcome", L"http-dispatched-operation-times-out");
+    sample(L"timeout");
     std::wstring rpcResult;
     std::wstring meta;
     std::wstring operation;
@@ -1551,6 +1601,7 @@ int RunMcpTransportSelfTest(bool observe)
     const std::string query = mcpjson::WideToUtf8(L"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"operations.get\",\"arguments\":{\"operation_id\":" +
         mcpjson::Quote(operationId) + L"}}}");
     post(query, 200, L"\"state\":\"unknown_outcome\"", L"http-status-bypasses-blocked-engine");
+    sample(L"pending");
     Check(&context, !server.TryPopJob(), L"http-status-does-not-enqueue-another-operation");
     std::wstring waitingBudget;
     if (observe) { waitingBudget = readWireBudget(); }
@@ -1563,6 +1614,7 @@ int RunMcpTransportSelfTest(bool observe)
         finalQuery.replace(requestId, 6, "\"id\":5");
     }
     post(finalQuery, 200, L"\"state\":\"succeeded\"", L"http-late-completion-status");
+    sample(L"completed");
     if (observe)
     {
         Check(&context, lastResponse.find(L"\"payload_utf8_bytes\":16") != std::wstring::npos &&
@@ -1576,8 +1628,10 @@ int RunMcpTransportSelfTest(bool observe)
     }
     post(R"({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"operations.get","arguments":{"operation_id":1}}})",
         200, L"\"isError\":true", L"http-operation-invalid-arguments");
+    sample(L"lookup-invalid");
     post(R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"operations.get","arguments":{"operation_id":"00000000000000000000000000000000"}}})",
         200, L"not_retained", L"http-operation-unknown-id");
+    sample(L"missing");
     for (unsigned variant = 0; variant < 2; ++variant)
     {
         auto resourceEngine = std::async(std::launch::async, [&]()

@@ -88,6 +88,11 @@ Gate 3 adds P11/P12 only where actual execution evidence is needed. Gate 4
 combines P09/P15/P16 with operational transport, retention and measured workloads.
 Every meaningful step is reviewed, corrected, validated and committed separately.
 
+P14 and P16 publish [debugger output schemas](MCP_SERVER_DESIGN.md#debugger-output-schemas)
+for the 68 tools listed with writes locked. The [contract tests](VALIDATION.md#mcp-debugger-output-schemas-on-2026-12-22)
+cover native report formats, captured text, errors and operation receipts.
+Schemas for the additional write tools remain open.
+
 P14 and P16 support [catalog pagination](MCP_SERVER_DESIGN.md#catalog-pagination).
 The [pagination tests](VALIDATION.md#mcp-catalog-pagination-on-2026-12-22)
 compare page order with the full list and check permissions, cursor lifetime,
@@ -96,7 +101,7 @@ the two stdio protocols and reservation accounting.
 P14 and P16 publish [observe tool output schemas](MCP_SERVER_DESIGN.md#observe-tool-output-schemas)
 for the current grant. [Contract tests](VALIDATION.md#mcp-observe-output-schemas-on-2026-12-22)
 cover the five shared tools, narrower grants, both protocol revisions,
-timeout responses and recovered receipts. Legacy debugger schemas remain open.
+timeout responses and recovered receipts.
 
 P14 and P16 cover [progress and cancellation in observe sessions](MCP_SERVER_DESIGN.md#session-scan-progress).
 The [session checks](VALIDATION.md#mcp-session-scans-on-2026-12-22) distinguish a

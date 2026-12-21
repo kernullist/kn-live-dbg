@@ -611,7 +611,12 @@ catalog from an older release. Argument names/types and required fields are in
 the [tool reference](MCP_TOOL_REFERENCE.md). Some tools return JSON and others
 text. Inspect error and coverage fields before interpreting an empty result.
 
-On current main, read the [observe output schema](MCP_SERVER_DESIGN.md#observe-tool-output-schemas)
+On current main, use the [debugger output schema](MCP_SERVER_DESIGN.md#debugger-output-schemas)
+for the tools in the write-locked catalog. If `structuredContent.schema`
+is `kn.mcp_text.v1`, read `content[0].text` even when it is empty.
+Check `isError`. An `unknown_outcome` calls for a receipt lookup before retrying.
+
+In an observe session, read the [observe output schema](MCP_SERVER_DESIGN.md#observe-tool-output-schemas)
 for your grant and validate `structuredContent`. Check `isError` separately.
 If the original response contained only an error message, it stays in
 `content[0].text` and the structured status follows in a second text block.

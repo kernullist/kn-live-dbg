@@ -14,7 +14,7 @@
 #include "McpServer.h"
 #include "McpJson.h"
 #include "McpRequestProtocol.h"
-#include "McpObserveOutput.h"
+#include "McpDebuggerOutput.h"
 #include "CommandInput.h"
 #include "TimelineStore.h"
 #include "EvidencePrivacy.h"
@@ -853,6 +853,10 @@ namespace
                 const auto schema = mcpoutput::Schema(tool.Name, grant);
                 if (!schema.empty()) { out += L",\"outputSchema\":" + schema; }
             }
+            else if (tool.ReadOnly)
+            {
+                out += L",\"outputSchema\":" + mcpoutput::DebuggerSchema(tool.Name, ScopeNameFor(config));
+            }
             out += L",\"annotations\":{\"readOnlyHint\":";
             out += tool.ReadOnly ? L"true" : L"false";
             out += L",\"openWorldHint\":false";
@@ -1116,20 +1120,32 @@ namespace
         return object;
     }
 
+    enum class ToolOutput { Unspecified, Observe, DebuggerRead };
+
     std::wstring BuildToolResult(const McpEngineResult& result, bool includeOperation,
-        bool perRequest = false, bool observe = false)
+        bool perRequest = false, ToolOutput output = ToolOutput::Unspecified)
     {
         // content[0].text MUST carry the exact data (serialized JSON when
         // structured, otherwise the captured text) so non-structured clients
         // are not lossy.
-        std::wstring primaryText = result.StructuredJson.empty() ? result.Text : result.StructuredJson;
+        const auto& primaryText = result.StructuredJson.empty() ? result.Text : result.StructuredJson;
         // Preserve the original first text block for old timeout readers. The
         // structured fallback describes delivery only. The receipt still owns
         // the operation state, which can change after a response deadline.
-        const bool unavailable = observe && result.StructuredJson.empty();
-        const auto fallback = result.OutcomeUnknown
-            ? LR"({"status":"unknown_outcome","automatic_retry":false})"
-            : LR"({"status":"result_unavailable","automatic_retry":false})";
+        const bool unavailable = output == ToolOutput::Observe && result.StructuredJson.empty();
+        std::wstring fallback;
+        if (unavailable)
+        {
+            fallback = result.OutcomeUnknown
+                ? LR"({"status":"unknown_outcome","automatic_retry":false})"
+                : LR"({"status":"result_unavailable","automatic_retry":false})";
+        }
+        else if (output == ToolOutput::DebuggerRead && result.StructuredJson.empty())
+        {
+            // Point at the original text. Duplicating large JSONL here would
+            // inflate both the structured body and its serialized text block.
+            fallback = mcpoutput::DebuggerText(result.IsError, result.OutcomeUnknown);
+        }
         std::wstring out = L"{\"content\":[{\"type\":\"text\",\"text\":";
         out += mcpjson::Quote(primaryText);
         out += L"}";
@@ -1139,7 +1155,7 @@ namespace
             out += mcpjson::Quote(result.Text);
             out += L"}";
         }
-        if (unavailable)
+        if (!fallback.empty())
         {
             out += L",{\"type\":\"text\",\"text\":" + mcpjson::Quote(fallback) + L"}";
         }
@@ -1152,10 +1168,10 @@ namespace
         {
             out += L",\"_meta\":{\"knlivedbg/operation\":" + result.OperationJson + L"}";
         }
-        if (!result.StructuredJson.empty() || unavailable)
+        if (!result.StructuredJson.empty() || !fallback.empty())
         {
             out += L",\"structuredContent\":";
-            out += unavailable ? fallback : result.StructuredJson;
+            out += fallback.empty() ? result.StructuredJson : fallback;
         }
         out += L",\"isError\":";
         out += result.IsError || unavailable ? L"true" : L"false";
@@ -2413,7 +2429,7 @@ struct McpQueryTask
         else if (!initial && Result)
         {
             // A tool-level error still completes the protocol request.
-            out += L",\"status\":\"completed\",\"result\":" + BuildToolResult(*Result, true, true, true);
+            out += L",\"status\":\"completed\",\"result\":" + BuildToolResult(*Result, true, true, ToolOutput::Observe);
         }
         else { out += L",\"status\":\"working\",\"pollIntervalMs\":1000"; }
         return out + L"}";
@@ -3635,7 +3651,7 @@ struct McpServer::ResponseStream
         });
         // A fast request may complete before the first notification. In that
         // case the single response is both the first and last SSE frame.
-        const auto reply = RpcResult(RpcId, BuildToolResult(result, Pending.Job->Request.Grant.ReadsOperations(), perRequest, true));
+        const auto reply = RpcResult(RpcId, BuildToolResult(result, Pending.Job->Request.Grant.ReadsOperations(), perRequest, ToolOutput::Observe));
         const bool sent = connected && Send(event, Frame(reply), announced == 0, true);
         Audit(result, sent);
         return sent;
@@ -4828,11 +4844,13 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                     result.Text.size() + result.StructuredJson.size(), result.OperationJson,
                     result.BudgetLimit != McpBudgetLimit::None ? result.StructuredJson : L"");
             };
+            const auto output = config_.ObserveOnly ? ToolOutput::Observe :
+                tool && tool->ReadOnly ? ToolOutput::DebuggerRead : ToolOutput::Unspecified;
             const auto reply = RpcResult(idRaw, prompt ? ProtocolResult(
                 LR"({"inputRequests":{"window":{"method":"elicitation/create","params":{"mode":"form",)"
                 LR"("message":"How many timeline events should this query request?",)"
                 LR"("requestedSchema":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":64}},"required":["limit"]}}}}})",
-                L"input_required") : BuildToolResult(result, grant.ReadsOperations(), perRequest, config_.ObserveOnly));
+                L"input_required") : BuildToolResult(result, grant.ReadsOperations(), perRequest, output));
             if (grant.Target)
             {
                 const TargetReply target{grant, targetSession, idRaw, perRequest};

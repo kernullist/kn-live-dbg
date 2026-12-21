@@ -482,6 +482,7 @@
     <ClInclude Include="McpServer.h" />
     <ClInclude Include="McpObserveGrant.h" />
     <ClInclude Include="McpObserveOutput.h" />
+    <ClInclude Include="McpDebuggerOutput.h" />
     <ClInclude Include="McpTiStats.h" />
     <ClInclude Include="McpOperation.h" />
     <ClInclude Include="McpSelfTest.h" />

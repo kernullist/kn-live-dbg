@@ -984,13 +984,41 @@ Transport errors and tool-result errors are distinct. Some tools return
 structured content, others text. In legacy sessions eight resources and seven prompts supplement
 the tool catalog. The automatic request audit is separate from write auditing.
 
+### Debugger output schemas
+
+On current main, the 68 tools in the write-locked catalog publish an
+`outputSchema` in both `tools/list` and `kn://capabilities`. Use the
+schema from the current listener. Its authority errors identify the
+listener's scope. Always check `isError` as well as `structuredContent`.
+
+* For native reports, the first text block still contains the serialized
+  object. Most scanner schemas require the report version and a typed
+  field and allow more evidence. A match alone says nothing about how
+  much of the target was examined. `vad.list` and `threads.list` carry
+  the version inside each item of `processes`. `ti.query` can return
+  either events or subscription statistics.
+* The debugger's `timeline.query` and `graph.query` accept limits from
+  1 through 5,000. Observe sessions keep their 64-event ceiling.
+* For captured text, including empty JSONL, `kn.mcp_text.v1` points to
+  `content[0].text` with `content_index: 0`. The second text block holds
+  that descriptor as JSON. Its `status` is `text`, `error` or
+  `unknown_outcome`. A failure before a report was built can also
+  return this descriptor. `automatic_retry` is always false.
+* A receipt, when present, remains the last text block and is also in
+  `_meta["knlivedbg/operation"]`. Use `operations.get` to check for late
+  completion. A JSON-RPC error has no tool result to validate.
+
+The [contract tests](VALIDATION.md#mcp-debugger-output-schemas-on-2026-12-22)
+use synthetic data. The 12 additional write tools have no output
+schemas in this step.
+
 ### Observe tool output schemas
 
 On current main, `tools/list` and the tool catalog in `kn://capabilities`
 publish the same `outputSchema` for each visible observe tool. Read the
 catalog under the grant that will make the call. The shared loopback
 catalog has five tools. A source or target grant can expose `timeline.query`,
-`operations.get` or both. The legacy debugger catalog is unchanged.
+`operations.get` or both.
 
 | Tool | Structured result on success |
 | --- | --- |
@@ -1017,7 +1045,7 @@ The bridge keeps older catalogs without output schemas usable. When
 translating a retained catalog to `2026-07-28` stdio it checks the object
 type of each supplied schema. The full schema check runs in the
 [validation suite](VALIDATION.md#mcp-observe-output-schemas-on-2026-12-22).
-Schemas for legacy tools, progress for other operations
+Schemas for write tools, progress for other operations
 and per-write elicitation remain open. See [FEATURE_PLAN.md](FEATURE_PLAN.md).
 
 ### Catalog pagination
@@ -1054,6 +1082,10 @@ pages that exceed the two-tool or two-resource scope. See the
 [request example](MCP_SETUP.md#read-a-catalog-in-pages).
 
 ## Validation
+
+Run the [debugger schema test](../tools/test-mcp-debug-output.py) with
+`--exe` and a Python environment with `jsonschema` installed. It uses
+`--self-test mcp-http --output-samples` on loopback port 51768.
 
 Run the [pagination test](../tools/test-mcp-catalog-pages.py) with `--exe`
 and `--openssl`. Add `--previous-exe` with the controller from `9f4bda0` to

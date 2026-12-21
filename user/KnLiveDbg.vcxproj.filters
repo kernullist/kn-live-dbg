@@ -531,6 +531,9 @@
     <ClInclude Include="McpObserveOutput.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="McpDebuggerOutput.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="McpTiStats.h">
       <Filter>Header Files</Filter>
     </ClInclude>

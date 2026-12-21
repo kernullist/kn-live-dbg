@@ -5,6 +5,6 @@
 
 int RunMcpOAuthFixture(const McpServerConfig& config);
 int RunMcpToolCatalogSelfTest();
-int RunMcpTransportSelfTest(bool observe = false);
+int RunMcpTransportSelfTest(bool observe = false, bool emitSamples = false);
 int RunMcpJournalTransportFixture(const std::wstring& directory);
 int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vector<McpObserveGrant>& grants, uint32_t targetSessionSeconds, bool tls, const McpOAuthConfig& oauth);

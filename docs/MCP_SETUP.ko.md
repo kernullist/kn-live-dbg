@@ -521,7 +521,12 @@ HTTP 헤더에는 `Mcp-Session-Id`를 보낸다. 유효 기간은 기본 300초�
 인자 이름·형식·필수 값은 [도구 목록](MCP_TOOL_REFERENCE.md)을 참고한다.
 일부 결과는 JSON, 일부는 텍스트다. 빈 결과를 해석하기 전에 오류와 coverage를 확인한다.
 
-현재 `main`에서는 내 권한에 해당하는 [관찰 도구의 출력 스키마](MCP_SERVER_DESIGN.ko.md#관찰-도구의-출력-스키마)로
+현재 `main`의 쓰기 잠금 목록에서는 [디버거 도구의 출력 스키마](MCP_SERVER_DESIGN.ko.md#디버거-도구의-출력-스키마)를
+사용한다. `structuredContent.schema`가 `kn.mcp_text.v1`이면 빈 문자열도
+`content[0].text`에서 읽는다. `isError`를 확인하고 `unknown_outcome`이면
+재시도에 앞서 영수증을 조회한다.
+
+관찰 세션에서는 내 권한에 해당하는 [관찰 도구의 출력 스키마](MCP_SERVER_DESIGN.ko.md#관찰-도구의-출력-스키마)로
 `structuredContent`를 검증하고 `isError`를 별도로 확인한다. 이전에 오류 메시지만 제공하던
 응답은 `content[0].text`에 기존 문구를 유지하고 두 번째 텍스트에 구조화된 상태를 담는다.
 `result_unavailable`은 결과를 전달할 수 없다는 뜻이고 `unknown_outcome`은 최종 결과가

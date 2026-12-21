@@ -52620,7 +52620,7 @@ static McpEngineResult DispatchMcpRequest(
     }
     else
     {
-        // No structuredContent. Two kinds of tool land here: Tier-B tools that
+        // No native JSON report. Two kinds of tool land here: Tier-B tools that
         // failed before building their JSON, and Tier-A tools (memory.search/
         // translate/probe/compare/read_pointers, snapshot.diff, code.disasm) that
         // intentionally have no JSON builder and return captured text. The Tier-A
@@ -54558,6 +54558,79 @@ static std::optional<int> RunRestrictedLaunch(int argc, wchar_t** argv)
     return reject(mode, L"operation_outside_mode", ERROR_ACCESS_DENIED);
 }
 
+// Feed the independent schema test the same serializers used by the debugger.
+// These default inputs neither query the host nor require a live device.
+static void EmitMcpDebuggerSamples()
+{
+    const auto emit = [](const wchar_t* name, const std::wstring& json)
+    {
+        std::wcout << L"mcp-report " << name << L" " << mcpjson::Quote(json) << L"\n";
+    };
+    emit(L"process.find", BuildMcpProcessListJson({}, false));
+    emit(L"process.describe", BuildMcpProcessListJson({}, true));
+    emit(L"type.describe", L"{\"schema\":\"kn-live-dbg.type.v1\",\"dumps\":[" + BuildMcpTypeDumpJson(L"T", L"0", L"") + L"]}");
+    emit(L"callbacks.list", BuildCallbacksJson({}));
+    emit(L"wfp.list", BuildWfpJson({}));
+    emit(L"wfp.kernel_callouts", BuildWfpKernelCalloutsJson({}));
+    emit(L"alpc.list", BuildAlpcJson({}));
+    emit(L"vad.list", L"{\"processes\":[" + BuildProcessVadJson({}) + L"," + BuildProcessMappedPeJson({}) + L"]}");
+    emit(L"threads.list", L"{\"processes\":[" + BuildProcessThreadsJson({}) + L"]}");
+    emit(L"etw.integrity", BuildEtwIntegrityJson({}));
+    emit(L"etw.providers", BuildEtwProvidersJson({}));
+    emit(L"etw.ti_cross", BuildEtwTiCrossJson({}));
+    emit(L"nmi.list", BuildNmiJson({}));
+    emit(L"minifilter.list", BuildMinifilterIrpJson({}));
+    emit(L"payload.inspect", BuildPayloadTraceJson({}));
+    emit(L"payload.scan", BuildPayloadTraceJson({}));
+    emit(L"mapper.list", BuildMapperJson({}));
+    emit(L"kpage.list", BuildOrphanKernelPageJson({}));
+    emit(L"hal.scan", BuildHalDispatchJson({}));
+    emit(L"hive.list", BuildHiveJson({}));
+    emit(L"token.inspect", BuildTokenPrivilegeJson({}));
+    emit(L"dpc.list", BuildDpcJson({}));
+    emit(L"timer.list", BuildTimerJson({}));
+    emit(L"fwtable.list", BuildFirmwareTableJson({}));
+    emit(L"pool.find", BuildPoolJson({}));
+    emit(L"address.inspect", BuildAddressInspectJson({}));
+    emit(L"wnf.decode", BuildMcpWnfDecodedJson({}));
+    emit(L"wnf.list", BuildWnfInstancesJson({}));
+    emit(L"ti.query", BuildMcpTiEventsJson({}, L"recent", false));
+    emit(L"ti.query", BuildMcpTiStatsJson({}));
+    emit(L"module.integrity", BuildModuleIntegrityJson({}));
+    emit(L"driver.integrity", BuildDriverIntegrityJson({}));
+    emit(L"driver.object", BuildDriverObjectJson({}));
+    emit(L"device.stack", BuildDeviceStackJson({}));
+    emit(L"handles.list", BuildHandleTableJson({}));
+    emit(L"hiddenproc.list", BuildHiddenProcessJson({}));
+    emit(L"wdfilter.list", BuildWdFilterRuntimeJson({}));
+    emit(L"inputstack.list", BuildInputStackJson({}));
+    emit(L"dma.posture", BuildDmaPostureJson({}));
+    emit(L"hv.posture", BuildHvPostureJson({}));
+    emit(L"dump.analyze", BuildDumpAnalyzeJson({}));
+    emit(L"ssdt.scan", BuildSsdtJson({}));
+    emit(L"idt.scan", BuildIdtJson({}));
+    emit(L"cr.scan", BuildCrJson({}));
+    emit(L"msr.check", BuildMsrJson({}));
+    emit(L"vbs.scan", BuildVbsJson({}));
+    emit(L"byovd.scan", BuildByovdScanJson({}));
+    emit(L"pool.scan_pe", BuildPoolPeJson({}));
+    HuntResult hunt;
+    hunt.Schema = L"kn-live-dbg.hunt.v1";
+    emit(L"hunt.run", BuildHuntJson(hunt));
+    emit(L"snapshot.capture", BuildSnapshotJson({}));
+    emit(L"snapshot.show", BuildSnapshotJson({}));
+    emit(L"timeline.status", BuildTimelineStatusJson({}));
+    TimelineQueryOptions query;
+    query.Limit = 65;
+    emit(L"timeline.query", BuildTimelineEventsJson(std::vector<TimelineEvent>(65), query, 65));
+    emit(L"graph.query", BuildTimelineGraphJson({}));
+    emit(L"timeline.reconcile", BuildTimelineReconcileJson({}));
+    emit(L"memory.read_virtual", BuildMcpMemoryReadJson(L"virtual", 0, 1, {}));
+    emit(L"memory.read_physical", BuildMcpMemoryReadJson(L"physical", 0, 1, {}));
+    emit(L"symbol.search", BuildMcpSymbolListJson({}, false, L""));
+    emit(L"ti.subscribe", BuildMcpTiStatsJson({}));
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     // Last-resort crash diagnostics for faults that escape every guard
@@ -55150,7 +55223,9 @@ int wmain(int argc, wchar_t** argv)
         }
         if (argc >= 3 && ToLower(argv[2]) == L"mcp-http")
         {
-            return RunMcpTransportSelfTest();
+            const bool samples = argc == 4 && std::wstring_view(argv[3]) == L"--output-samples";
+            if (samples) { EmitMcpDebuggerSamples(); }
+            return RunMcpTransportSelfTest(false, samples);
         }
         if (argc >= 3 && ToLower(argv[2]) == L"mcp-observe")
         {

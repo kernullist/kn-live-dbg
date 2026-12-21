@@ -28,7 +28,7 @@ namespace mcpoutput
         bool Optional = false;
     };
 
-    inline std::wstring Object(std::initializer_list<Field> fields)
+    inline std::wstring Object(std::initializer_list<Field> fields, bool allowExtra = false)
     {
         std::wstring out = LR"({"type":"object","properties":{)";
         std::wstring required;
@@ -44,7 +44,7 @@ namespace mcpoutput
                 required += name;
             }
         }
-        return out + LR"(},"additionalProperties":false,"required":[)" + required + L"]}";
+        return out + (allowExtra ? LR"(},"required":[)" : LR"(},"additionalProperties":false,"required":[)") + required + L"]}";
     }
 
     inline std::wstring Constant(const wchar_t* value)
@@ -75,7 +75,9 @@ namespace mcpoutput
         });
     }
 
-    inline std::wstring Timeline()
+    inline constexpr wchar_t DebuggerLimit[] = LR"({"type":"integer","minimum":1,"maximum":5000})";
+
+    inline std::wstring Timeline(bool observe = true)
     {
         const auto event = Object({
             {L"eventId", Count}, {L"timestampFileTime", Count, true}, {L"timestampUtc", Text, true},
@@ -87,12 +89,12 @@ namespace mcpoutput
         });
         return Object({
             {L"schema", Constant(L"kn-live-dbg.timeline.v1")}, {L"count", Count}, {L"totalStored", Count},
-            {L"limit", Limit}, {L"source", Text, true}, {L"domain", Text, true}, {L"pid", Dword, true},
-            {L"newestFirst", Flag}, {L"events", Array(event, true)}
+            {L"limit", observe ? Limit : DebuggerLimit}, {L"source", Text, true}, {L"domain", Text, true}, {L"pid", Dword, true},
+            {L"newestFirst", Flag}, {L"events", Array(event, observe)}
         });
     }
 
-    inline std::wstring Graph()
+    inline std::wstring Graph(bool observe = true)
     {
         const auto node = Object({{L"id", Text}, {L"kind", Text}, {L"label", Text}, {L"eventCount", Count}});
         const auto edge = Object({
@@ -101,7 +103,7 @@ namespace mcpoutput
         });
         return Object({
             {L"schema", Constant(L"kn-live-dbg.timeline-graph.v1")}, {L"totalEvents", Count},
-            {L"matchedEvents", Count}, {L"truncated", Flag}, {L"limit", Limit}, {L"source", Text, true},
+            {L"matchedEvents", Count}, {L"truncated", Flag}, {L"limit", observe ? Limit : DebuggerLimit}, {L"source", Text, true},
             {L"domain", Text, true}, {L"image", Text, true}, {L"pid", Dword, true}, {L"newestFirst", Flag},
             {L"nodes", Array(node)}, {L"edges", Array(edge)}
         });
@@ -185,6 +187,14 @@ namespace mcpoutput
         });
     }
 
+    inline std::wstring OperationAlternatives()
+    {
+        return Operation() + L"," + Object({
+            {L"schema", Constant(L"kn.mcp_operation.v1")}, {L"operation_id", Id}, {L"state", Constant(L"not_retained")},
+            {L"outcome_known", Never}, {L"automatic_retry", Never}
+        });
+    }
+
     inline std::wstring Schema(const std::wstring& tool, const McpObserveGrant& grant)
     {
         std::wstring body;
@@ -195,13 +205,7 @@ namespace mcpoutput
         else if (tool == L"timeline.status") { body = Status(); }
         else if (tool == L"graph.query") { body = Graph(); }
         else if (tool == L"ti.subscribe") { body = TiStats(); }
-        else if (tool == L"operations.get")
-        {
-            body = Operation() + L"," + Object({
-                {L"schema", Constant(L"kn.mcp_operation.v1")}, {L"operation_id", Id}, {L"state", Constant(L"not_retained")},
-                {L"outcome_known", Never}, {L"automatic_retry", Never}
-            });
-        }
+        else if (tool == L"operations.get") { body = OperationAlternatives(); }
         else { return {}; }
 
         const auto scope = grant.Target ? L"observe_target" : grant.Source.empty() ? L"observe" : L"observe_source";

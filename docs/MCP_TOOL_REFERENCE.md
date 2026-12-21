@@ -158,7 +158,13 @@ for its `structuredContent`, including tool errors. Always check `isError`.
 To [page through a catalog](MCP_SETUP.md#read-a-catalog-in-pages), set
 `params._meta["knlivedbg/paginate"]` to `true` on the first list request.
 Use `nextCursor` unchanged as `params.cursor` until the field is absent.
-Schemas for the legacy debugger tools and per-write elicitation remain open.
+
+The 68 tools listed with writes locked publish [debugger output schemas](MCP_SERVER_DESIGN.md#debugger-output-schemas).
+The nine text tools are `byovd.status`, `code.disasm`, `memory.compare`,
+`memory.probe`, `memory.read_pointers`, `memory.search`, `memory.translate`,
+`snapshot.diff` and `timeline.export`. Their `kn.mcp_text.v1` descriptor
+points to the original `content[0].text`. Check `isError` on every call.
+Write-tool schemas and per-write elicitation remain open.
 
 ## Resources
 
