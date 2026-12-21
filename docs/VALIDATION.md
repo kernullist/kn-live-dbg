@@ -14535,6 +14535,48 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP query reservations on 2026-12-21
+
+The [reservation test](../tools/test-mcp-query-reservation.py) recovered
+three timeline queries without reading the first HTTP reply. The client
+saved the ID from `kn://operations/next`, sent the query and closed its
+socket once the listener reported the same ID in its queue. We terminated
+the controller at the indicated phase and opened the same private journal
+in a new process. An independent reader checked the saved phase, owner,
+request fingerprint and charges against the receipts from `operations.get`.
+
+| Phase at exit | Owner lookup after restart | Events examined |
+| --- | --- | ---: |
+| Admission only | `cancelled_before_execution` | 0 |
+| Dispatch authorized | `unknown_outcome` | Unknown |
+| Engine returned | `succeeded` | 2 |
+
+A second principal with the same source saw `not_retained` in all three
+cases. A reservation alone changed neither the journal bytes nor the
+budget. We sent a duplicate over a second connection before releasing
+the first query. Only the first was admitted. In a separate run the
+30-second wait expired after dispatch. A lookup with the same ID later
+showed success, one admission and one event examined. The test also
+covered disabled discovery, replaced IDs, reinitialization, target expiry
+and a failed journal write.
+
+We built the x64 Release controller from `589a0dc` with the two MCP
+source changes on Windows build 28000. Run the reservation test and
+[recovery test](../tools/test-mcp-operation-recovery.py) sequentially,
+each with `--exe` pointing to that build. The recovery test retained
+256 of 257 admissions. In a separate compatibility check we opened a
+store from the previous development build, added an ordinary and a
+reserved query, then read all three receipts with the previous binary.
+Reading left the journal bytes unchanged.
+
+The `mcp-tools`, `mcp-http`, `mcp-observe`, `timeline` and `commands`
+self-tests passed 154, 29, 98, 71 and 3,111 checks respectively. The
+publication suite passed 156 tests. It detected direct and embedded
+reservation replies and query requests with escaped argument keys.
+These results describe current main on one host with synthetic loopback
+traffic. They do not establish behavior in a published release, across a
+package replacement, over cross-host HTTPS or after power loss.
+
 ## MCP journal publication on 2026-12-21
 
 The [Windows test](../tools/test-mcp-journal-publication.py) interrupted

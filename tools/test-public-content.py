@@ -1120,6 +1120,27 @@ class PublicContentTests(unittest.TestCase):
             self.assertIn("private-operation-journal", {r["rule"] for r in AUDIT.inspect(path, b"KNMCPJ1\0ciphertext")})
         self.assertEqual(AUDIT.inspect("journal.cpp", b'const char* prefix = "KNMCPJ1";'), [])
 
+    def test_private_query_reservation(self):
+        uri = "kn://operations/next"
+        record = dict(schema="kn.mcp_query_reservation.v1", tool="timeline.query",
+                      operation_id="8" * 32, admitted=False, automatic_retry=False)
+        body = json.dumps(record, separators=(",", ":"))
+        resource = dict(uri=uri, mimeType="application/json", text=body)
+        wire = json.dumps(dict(jsonrpc="2.0", result=dict(contents=[resource]), id=12))
+        call = json.dumps(dict(name="timeline.query", arguments=dict(limit="1", operation_id=record["operation_id"])))
+        reordered = json.dumps(dict(arguments=dict(operation_id=record["operation_id"]), name="timeline.query"))
+        escaped = call.replace("operation_id", r"operation_\u0069d")
+        for value in (body, "partial " + body[:-10], wire, "reply " + wire[:-22], call, reordered, escaped):
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(size=len(value), encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {
+                        r["rule"] for r in AUDIT.inspect("renamed.dat", value.encode(encoding))})
+        ordinary = json.dumps(dict(name="timeline.query", arguments=dict(limit="1")))
+        separate = json.dumps(dict(name="operations.get", arguments=dict(operation_id=record["operation_id"])))
+        for safe in (uri, record["schema"], json.dumps({"timeline_query_reservation": uri}),
+                     ordinary, ordinary + "\n" + separate, separate + "\n" + ordinary):
+            self.assertEqual(AUDIT.inspect("usage.md", safe.encode()), [])
+
     def test_pending_io_trace_pages_and_assessment(self):
         for name in ("report.KNIOTRACE", "report.kniotrace.pending-1"):
             self.assertEqual(AUDIT.path_rule(name), "private-container-or-capture")

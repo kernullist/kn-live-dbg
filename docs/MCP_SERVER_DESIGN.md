@@ -48,8 +48,9 @@ record first, and rejects admission if every slot is active. It does not retain
 result payloads. By default, restart clears the ledger. Reinitializing a client
 on the running server preserves it. Shared-password listeners share receipt access.
 Source-scoped listeners check receipt ownership. `not_retained` establishes no outcome.
-If the client disconnects before receiving an ID, this interface cannot recover
-that job by request ID. There is no automatic retry, idempotent resubmission,
+The JSON-RPC request ID cannot recover a lost operation ID. A journaled
+timeline reader can [reserve one before sending](#reserve-an-operation-id-before-querying).
+There is no automatic retry, idempotent resubmission,
 rollback, running-job cancellation or standard MCP Tasks API.
 The separate remote protocol has no operation lookup adapter yet.
 
@@ -63,7 +64,7 @@ with the same Windows account and MCP password. A busy, missing, damaged
 or inaccessible journal in an existing root prevents listener startup.
 The option applies only to observe mode.
 
-Save the operation ID returned by the original call. After a fresh
+Keep the reserved ID or the ID returned by the original call. After a fresh
 `initialize`, `operations.get` returns the last recorded state with
 `journal.recovered=true`. It spends no engine allowance. The journal
 retains the latest 256 admissions in admission order across listener and
@@ -94,11 +95,40 @@ the MCP password and the private directory identity. [Windows Data Protection AP
 
 All clients using the shared observe password share its journal principal.
 Keep the Windows account, private directory and password available for
-recovery. An operation ID lost before the caller receives it cannot be
-looked up by its JSON-RPC request ID. An operator who controls the store can
+recovery. Without a reservation, losing the first reply can leave the caller
+without a lookup ID. An operator who controls the store can
 remove it or restore an older valid copy. An interrupted file write can leave
 an encrypted temporary file, which recovery ignores. Journal writes run
 synchronously, so disk latency can delay dispatch and response publication.
+
+### Reserve an operation ID before querying
+
+On current main, a client that needs to recover from a lost first reply can
+use this sequence when `kn://capabilities` advertises `timeline_query_reservation`.
+It requires an observe journal and access to both evidence and operations.
+
+1. Read `kn://operations/next` once with `resources/read`. Decode the JSON
+   in `contents[0].text` and keep its `operation_id` private. The server
+   supplies 32 lowercase hexadecimal digits. The reply says `admitted=false`.
+   Reserving an ID creates no receipt, journal entry or evidence charge.
+2. Pass it as the optional string `operation_id` in the next `timeline.query`
+   arguments. Include the current `target_session` for a process grant.
+   Omitting the ID requests a separate operation with a server-assigned ID.
+3. If the reply is lost, use `operations.get` with the saved ID and the same
+   authority. Reinitialize after restart and refresh any target handle.
+   A lookup can wait behind the original request. A miss (`not_retained`)
+   cannot tell you whether the query ran. Never replay it automatically.
+
+Each principal has one unused ID. Another read replaces it. Initializing
+that principal or restarting the listener discards its unused ID. Clients
+sharing a password share this slot and should coordinate reads. An expired
+target session cannot reserve or admit a query. The server consumes the
+ID at the start of admission, including when journaling then fails.
+An invalid argument fails validation. A well-formed ID that is no longer
+available to the caller returns `reservation_unavailable` with
+`automatic_retry=false` when the other admission checks allow the call.
+Neither error starts a replacement query. An admitted operation follows the
+ordinary receipt ownership, retention and charge rules above.
 
 ## Transport and permissions
 
@@ -115,7 +145,7 @@ report the listener scope. `kn://capabilities` reports the caller's scope, inclu
 | Shared observe interface | Accepted requests |
 | --- | --- |
 | Tools | `operations.get`, `timeline.status`, `timeline.query`, `graph.query` and `ti.subscribe` with no action or the exact string `status` |
-| Resources | `kn://capabilities`, `kn://session/info`, `kn://drivers/status` and `kn://ti/stats` |
+| Resources | `kn://capabilities`, `kn://session/info`, `kn://drivers/status`, `kn://ti/stats` and, with a journal, `kn://operations/next` |
 | Prompts | Empty list |
 
 The listener rejects out-of-scope requests before allocating an operation ID
@@ -170,7 +200,8 @@ listener allowance equally among clients authorized to read evidence, rounding
 down. Reinitialization preserves the balance shown in `kn://capabilities`.
 
 By default the catalog contains `timeline.query`, `operations.get` and the
-capabilities resource. Admission and dispatch check the grant attached by the transport.
+capabilities resource. A journal adds `kn://operations/next` for clients with
+both permissions. Admission and dispatch check the grant attached by the transport.
 The store indexes events by case-sensitive source. Traversal, `total_stored`
 and scan charges use the selected index, including after eviction or clear.
 `kn.mcp_source_timeline.v1` returns timestamp in FILETIME units, domain,
@@ -303,7 +334,7 @@ including when the waiter has already left. Jobs carry their listener generation
 A late completion from a retired listener cannot debit the new one.
 
 Budget denials report `budget_exhausted`, `dimension` and `stage`. Admission
-denials have no operation ID. If a scan reaches its limit before coverage is
+denials return no receipt and do not claim a reserved ID. If a scan reaches its limit before coverage is
 known, the engine withholds the partial page or histogram. An oversized result
 is also withheld. An admitted read carries an operation receipt when the
 client has operation access. A resource error
@@ -357,6 +388,11 @@ strict protocol-version header validation are not implemented. Do not advertise
 those as current guarantees. The outstanding work is in [FEATURE_PLAN.md](FEATURE_PLAN.md).
 
 ## Validation
+
+The [reservation test](../tools/test-mcp-query-reservation.py) closes the
+client connection before reading a reply, interrupts the controller and
+checks the saved ID against both the reopened journal and the listener.
+Run it with `--exe` pointing to the current product executable.
 
 `--self-test mcp-tools` checks catalog/validation/dispatch contracts without
 loading a driver. `tools/validate-mcp-operation.ps1 -Sanitize` checks ledger

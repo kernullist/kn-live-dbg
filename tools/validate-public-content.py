@@ -2740,6 +2740,31 @@ DETACHED_SCHEMAS = (*RETAINED_SCHEMAS, *WAIT_PLAN_SCHEMAS, *DUMP_EVIDENCE_SCHEMA
                     "kn.etl_profile.v4", "kn.etl_profile.v5", "kn.etl_profile.v6", "kn.etl_profile.v7", "kn.etl_profile.v8", "kn.etl_profile.v9", "kn.etl_profile.v10", "kn.etl_profile.v11", "kn.etl_profile.v12")
 
 
+def reserved_query_line(text):
+    if "kn.mcp_query_reservation.v1" in text and "operation_id" in text:
+        # The resource is a flat object, sometimes quoted inside an MCP
+        # content item. A partial log may end before the object's closing brace.
+        plain = text.replace(r'\"', '"')
+        for obj in re.finditer(r'\{[^{}]*', plain):
+            if (re.search(r'"schema"\s*:\s*"kn\.mcp_query_reservation\.v1"', obj[0]) and
+                    re.search(r'"operation_id"\s*:\s*"[0-9a-f]', obj[0])):
+                return plain.count("\n", 0, obj.start()) + 1
+    if '"timeline.query"' in text:
+        # Decode escaped argument keys as the listener does. The ID must
+        # belong to this call, not to a separate operations.get.
+        decoder = json.JSONDecoder()
+        for start in re.finditer(r'\{\s*"(?:name|arguments|_meta)"\s*:', text):
+            try:
+                params, _ = decoder.raw_decode(text, start.start())
+            except (ValueError, RecursionError):
+                continue
+            args = params.get("arguments")
+            if (params.get("name") == "timeline.query" and isinstance(args, dict) and
+                    isinstance(args.get("operation_id"), str) and re.fullmatch("[0-9a-f]{32}", args["operation_id"])):
+                return text.count("\n", 0, start.start()) + 1
+    return None
+
+
 def detached_evidence_object(text, offset, decoder, field_sets, schemas) -> bool:
     # Count keys in one object. Exporters may reorder them or stop during its final value.
     keys = set()
@@ -2911,6 +2936,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
             prefix = data[lane:128:2]
             if (len(prefix) >= 8 and prefix.count(0) * 4 >= len(prefix) * 3 and
                     any(tag.encode(encoding) in data for tag in (*CLR_WINDOW_TAGS, "kn.etl_clr_windows.v", "kn.paired_idle_plan.",
+                                                                  "kn.mcp_query_reservation.v1", '"timeline.query"',
                                                                   EVENT_XML_NAMESPACE, *CRASH_SCHEMAS, *PENDING_TRACE_MARKERS, "kn.etl_profile.v", "kn.etl_switches.v",
                                                                   "kn.wait_", "ey", "ew", "Files Processed:", *IO_TIMING_MARKERS, *STORE_REPORT_MARKERS, *STORE_RETENTION_MARKERS, *DISCLOSURE_MARKERS, *ETL_COMPARISON_MARKERS, *ETL_ROW_MARKERS, *DUMP_EVIDENCE_MARKERS, *WAIT_PLAN_MARKERS, *RETAINED_MARKERS, '"snapshot_sha256"', '"target_created"', '"begin_qpc"',
                                                                  "KNDBG_GAME_MANIFEST", "game_reported_registry_slot_v1", "v8-version,", "code-creation,", "tick,0x", "code-move,", "code-delete,", "code-source-info,", "code-disassemble,", "Provider", "Data", "ReportId", "AttachedFiles", "StorePath", "param1", "param2", "param3", '"system_time_utc"', '"requested_record_id"', '"virtual"', '"captured_sha256"', '"type_guid"',
@@ -2918,6 +2944,12 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                 view = bom + data
                 break
     for text in text_views(view):
+        # The resource carries JSON inside a JSON string. A captured query can
+        # also contain the ID before the first response has arrived.
+        if not binary or view is not data:
+            line = reserved_query_line(text)
+            if line:
+                add("private-evidence-bundle", line)
         # Snapshot and recovery summaries can consist only of a digest.
         # A source expression that computes the value contains the same key.
         if (not binary or view is not data) and '"snapshot_sha256"' in text:

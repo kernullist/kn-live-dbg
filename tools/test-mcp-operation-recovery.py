@@ -428,7 +428,8 @@ def source_principals(exe, folder, pool, durable):
         assert "error" in wire(active.port, "Bearer " + a, bob.session, "tools/list")[2]
         assert alice.call("tools/list")["result"] == alice.caps()["tools"]
         assert {t["name"] for t in alice.caps()["tools"]["tools"]} == {"timeline.query", "operations.get"}
-        assert [r["uri"] for r in alice.call("resources/list")["result"]["resources"]] == ["kn://capabilities"]
+        resources = ["kn://capabilities", "kn://operations/next"] if durable else ["kn://capabilities"]
+        assert [r["uri"] for r in alice.call("resources/list")["result"]["resources"]] == resources
         assert alice.call("prompts/list")["result"] == {"prompts": []}
         assert alice.caps()["scope"] == "observe_source" and alice.caps()["evidence_source"] == "alpha"
         baseline = bob.caps()["observe_budget"]

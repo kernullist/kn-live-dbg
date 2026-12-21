@@ -230,7 +230,16 @@ means the operation may continue and its outcome is unknown to the client;
 inspect state before retrying a mutation. MCP cancellation notifications do not
 cancel already dispatched work.
 
-Retain the returned `_meta["knlivedbg/operation"].operation_id` (also supplied
+To recover a missing first reply on current main, check `kn://capabilities`
+for `timeline_query_reservation`. If present, read `kn://operations/next` once.
+Save the `operation_id` from the JSON in `contents[0].text` privately before
+sending it as an argument to `timeline.query`. Keep any required target
+handle. On disconnect or `reservation_unavailable`, look up that ID with
+`operations.get` and avoid sending the query again.
+[Reservation lifetime and permissions](MCP_SERVER_DESIGN.md#reserve-an-operation-id-before-querying)
+
+For calls that return an operation receipt, retain
+`_meta["knlivedbg/operation"].operation_id` (also supplied
 as an additional tool text item). Call `operations.get` with that string to
 query the engine's eventual state without repeating the original request.
 Lookup works while the engine is busy, subject to the serial listener finishing

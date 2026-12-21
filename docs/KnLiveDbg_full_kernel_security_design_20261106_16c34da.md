@@ -1845,6 +1845,8 @@ raw `!kmon iotrace`는 publication-before-entry와 unload 안전 계약이 해�
 
 영속 operation journal에는 요청 hash, principal, target generation, 승인 범위, admitted/dispatched/engine-returned/effect-verified 시각을 남긴다. 재연결 시 같은 operation의 상태를 조회할 수 있어야 한다. `unknown_outcome`은 자동 재실행의 근거가 아니다. 안전한 재시도는 명령별 idempotency contract가 있을 때만 허용하고, kernel mutation에 대한 보편적인 exactly-once 또는 rollback을 약속하지 않는다.
 
+첫 응답 유실에 대비해 저널을 쓰는 MCP 조회 세션에서는 증거와 작업 기록 권한이 모두 있을 때만 `timeline.query`의 작업 ID를 미리 발급한다. 같은 주체의 미사용 ID 하나만 유지하고 접수를 시작하면 폐기한다. 예약 자체는 영속 기록과 조회 비용을 만들지 않는다. [예약과 조회 절차](MCP_SERVER_DESIGN.ko.md#조회-전에-작업-id-예약하기)
+
 2026-12-12(KST) 현재 개발판에서 [로컬 lab 대기](COMMAND_REFERENCE.md#recover-a-local-lab-wait-operation)는 부모가 새로 만든 이름 없는 이벤트와 세마포어에 한해 이 절차를 구현했다. 준비 단계에서 Windows 사용자와 저장소, 실행 파일, 객체별 초기 상태, 대기 조건과 사후 확인 범위를 요청 해시에 묶는다. 별도 승인을 받은 프로세스 하나만 같은 작업 ID를 선점한다. 부모와 자식의 PID·생성 시각, 승인 전 제안 원문, 실행 결과 원문과 부모의 독립 확인 결과를 순서대로 보존한다. 사후 확인 과정에서 남은 신호나 허가 수를 소모할 수 있다.
 
 같은 사용자로 다시 접속해 작업 ID를 조회하면 마지막으로 확인된 단계를 복구한다. 승인 전달 전의 `dispatched`만 남았다면 `unknown_outcome`으로 두고 자동 재실행하지 않는다. 대기 반환이 기록돼도 부모의 확인이 빠졌다면 `effect_unverified`로 남는다. 이 검증은 원격 사용자 간 격리, 커널 변경 작업이나 저장소 롤백까지 보장하지 않는다. [복구 시험과 한계](VALIDATION.md#local-lab-wait-recovery)
@@ -2232,6 +2234,8 @@ P09·P15·P16을 통합해 정상 게임·JIT·보안 제품 부하와 heldout �
 2026-12-21 KST 기준 P14·P16의 [MCP 비공개 작업 기록 업그레이드 시험](VALIDATION.md#private-mcp-journal-upgrades-on-2026-12-21)은 같은 호스트에서 두 이전 버전이 저장한 기록을 현행 원장과 저장소로 검증한다. 실행 승인 전 중단과 승인 이후 반환 미확인을 구분하고, 기록의 소유 범위·승인 권한·비용을 비교한다. 새 기록 저장이 실패한 뒤에도 이전 기록을 다시 열 수 있어야 한다. 배포 패키지 교체, 저장 중 전원 차단과 호스트 간 HTTPS 복구는 별도 검증 대상으로 남는다.
 
 T28의 [저장 중단 시험](VALIDATION.md#mcp-journal-publication-on-2026-12-21)은 접수, 실행 승인, 취소, 세 종류의 엔진 반환을 저장할 때 프로세스를 종료한다. 임시 파일을 일부만 쓴 시점과 전체를 플러시한 시점에는 기존 파일이 기준이다. 교체에 성공한 뒤에는 원장에 성공을 알리기 전이라도 새 파일의 내용을 복구한다. [복구 절차](MCP_SERVER_DESIGN.ko.md#저장-도중-프로세스가-종료된-경우)에서는 실행 승인만 남은 작업과 엔진이 결과 미확정을 반환한 작업을 구분한다. 이 시험은 Windows 한 호스트에서 프로세스가 종료된 경우만 다룬다.
+
+T28의 [첫 응답 유실 시험](VALIDATION.md#mcp-query-reservations-on-2026-12-21)은 현재 `main`의 저널 기반 조회를 다룬다. 증거와 작업 기록을 모두 읽을 수 있는 주체는 [작업 ID를 미리 예약](MCP_SERVER_DESIGN.ko.md#조회-전에-작업-id-예약하기)하고 `timeline.query`에 한 번 사용할 수 있다. 접수 뒤 연결이 끊기면 저장한 ID로 `operations.get`을 호출한다. 실행 승인만 남은 경우 결과를 미확정으로 유지한다. 동일 ID의 중복 요청은 재실행하지 않으며, 조회 기록이 없다는 사실로 미실행을 단정하지 않는다.
 
 **종료 조건:** 기능 데모가 아니라 원본 artifact·binary/config hash·오류/비관측·알림 부담·독립 truth를 가진 평가 자료가 존재한다. 사용자에게는 해당 범위의 강점과 미지원 영역을 함께 공개한다.
 

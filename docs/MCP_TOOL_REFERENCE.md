@@ -48,6 +48,13 @@ When `kn://capabilities` reports `operation_journal=bounded_private_journal`,
 `journal.recovered` and `journal.last_recorded_phase`. A dispatch without a
 recorded return has an unknown outcome. [Private operation recovery](MCP_SERVER_DESIGN.md#private-operation-recovery)
 
+If capabilities include `timeline_query_reservation`, `timeline.query` also
+accepts an optional `operation_id`. Read `kn://operations/next` to obtain
+the caller's single-use string of 32 lowercase hexadecimal digits. Keep it
+private for `operations.get` if the first reply is lost. Another read
+replaces an unused ID. A stale ID can return `reservation_unavailable`.
+[Reservation rules](MCP_SERVER_DESIGN.md#reserve-an-operation-id-before-querying)
+
 Use `tools/list` on the running server for the active schema. `*` marks required
 arguments; arrays contain strings. Numeric values are strings where the schema
 says `string`. Unknown keys, wrong types, missing required values, and invalid
@@ -150,6 +157,7 @@ output schemas, SSE progress and per-write elicitation are not implemented.
 | --- | --- |
 | `kn://session/info` | Driver ABI, ownership and write state |
 | `kn://capabilities` | Enabled tools and schemas |
+| `kn://operations/next` | Reserve a timeline query ID with an observe journal and both evidence and operation access. |
 | `kn://modules/kernel` | Loaded kernel module identity and ranges |
 | `kn://drivers/status` | Service and controller status |
 | `kn://session/symbols` | Symbol path and engine state |

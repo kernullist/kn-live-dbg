@@ -92,6 +92,11 @@ P14 and P16 cover [interrupted journal replacement](VALIDATION.md#mcp-journal-pu
 in three local storage modes. The Windows test checks the previous receipt
 before replacement and the newly installed receipt before the writer returns.
 See [recovery steps](MCP_SERVER_DESIGN.md#recover-after-an-interrupted-journal-write).
+With a journal and both read permissions, clients on current main can
+[reserve a timeline query ID](MCP_SERVER_DESIGN.md#reserve-an-operation-id-before-querying)
+to look up an operation after losing the first reply. The
+[loopback test](VALIDATION.md#mcp-query-reservations-on-2026-12-21)
+checks owner isolation, duplicate submissions and late completion.
 Power loss, installed package changes and cross-host HTTPS recovery remain open.
 
 On current main, P09 and P16 can [replay retained game, CLR and Defender studies](BENCHMARK_CORPUS.md#recheck-game-clr-and-defender-studies).

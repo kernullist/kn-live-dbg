@@ -178,7 +178,14 @@ HTTP 헤더에는 `Mcp-Session-Id`를 보낸다. 유효 기간은 기본 300초�
 rollback이 아니다. 결과가 불명확한 쓰기를 다시 보내기 전에 현재 상태를 확인한다.
 MCP 취소 알림은 이미 실행 중인 작업을 취소하지 않는다.
 
-응답의 `_meta["knlivedbg/operation"].operation_id`를 보관하고 그 문자열로
+현재 `main`에서 첫 응답이 유실될 경우에 대비하려면 `kn://capabilities`에
+`timeline_query_reservation`이 있는지 확인한다. 있으면 `kn://operations/next`를 한 번 읽고
+`contents[0].text`의 JSON에서 `operation_id`를 꺼내 비공개로 보관한다.
+`timeline.query` 인자에 이 ID와 필요한 대상 핸들을 함께 넣는다.
+연결이 끊기거나 `reservation_unavailable`이 반환되면 재전송을 피하고
+`operations.get`으로 해당 ID를 조회한다. [예약의 유효 범위](MCP_SERVER_DESIGN.ko.md#조회-전에-작업-id-예약하기)
+
+영수증이 포함된 응답에서는 `_meta["knlivedbg/operation"].operation_id`를 보관하고 그 문자열로
 `operations.get`을 호출하면 원래 요청을 반복하지 않고 엔진의 후속 상태를 조회한다.
 도구 응답은 같은 메타데이터를 추가 텍스트로도 제공한다. 엔진이 실행 중이어도
 조회할 수 있지만 직렬 리스너의 현재 응답 대기가 먼저 끝나야 한다.

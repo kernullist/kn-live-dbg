@@ -44,6 +44,7 @@ struct McpEngineRequest
     std::wstring ArgumentsJson;
     McpObserveGrant Grant{};
     std::wstring TargetSession{};
+    std::wstring ReservedOperationId{}; // Optional timeline.query argument, checked against the caller's slot.
 };
 
 struct McpObserveUsage
@@ -63,6 +64,7 @@ struct McpObserveUsage
     uint32_t RequestedEvents = 0;
     uint32_t PayloadBytes = 0;
     std::atomic<uint32_t> RemainingScan;
+    std::wstring NextQueryId; // One unused ID per authenticated reader, guarded by queueMutex_.
 };
 
 // Result produced by the engine-thread dispatch. Text is the primary human/
@@ -230,6 +232,7 @@ private:
     void CompleteJob(const std::shared_ptr<McpJob>& job, McpEngineResult result, uint32_t examinedEvents = 0);
     bool AuthorizeEngineRequest(const McpEngineRequest& request, McpEngineResult* result, uint32_t* requestedEvents = nullptr) const;
     std::shared_ptr<McpObserveUsage> UsageForGrantLocked(const McpObserveGrant& grant) const;
+    std::wstring ReserveQueryId(const McpObserveGrant& grant);
     bool TargetSessionAllowedLocked(const McpObserveGrant& grant, const std::wstring& handle, uint64_t* expires = nullptr) const;
     bool EnqueueAndWait(const McpEngineRequest& request, uint32_t timeoutMs, McpEngineResult* result);
     void AppendAuditLine(const std::wstring& line);

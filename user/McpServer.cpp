@@ -649,9 +649,31 @@ namespace
         return result;
     }
 
-    McpToolDef ScopedTool(McpToolDef tool, bool targetBound)
+    constexpr wchar_t NextQueryUri[] = L"kn://operations/next";
+
+    bool CanReserveQuery(const McpServerConfig& config, const McpObserveGrant& grant)
     {
-        if (targetBound && wcscmp(tool.Name, L"timeline.query") == 0)
+        return config.ObserveOnly && !config.OperationJournalDirectory.empty() &&
+            grant.ReadsEvidence() && grant.ReadsOperations();
+    }
+
+    McpToolDef ScopedTool(McpToolDef tool, bool targetBound, bool allowReservation)
+    {
+        if (allowReservation && wcscmp(tool.Name, L"timeline.query") == 0)
+        {
+            static const auto args = []
+            {
+                constexpr size_t count = std::size(kArgsTimelineQuery);
+                std::array<McpToolArg, count + 2> fields{};
+                std::copy_n(kArgsTimelineQuery, count, fields.begin());
+                fields[count] = {L"operation_id", L"string", false};
+                fields[count + 1] = {L"target_session", L"string", true};
+                return fields;
+            }();
+            tool.Args = args.data();
+            tool.ArgCount = targetBound ? args.size() : args.size() - 1;
+        }
+        else if (targetBound && wcscmp(tool.Name, L"timeline.query") == 0)
         {
             static const auto args = WithTargetSession(kArgsTimelineQuery);
             tool.Args = args.data();
@@ -743,7 +765,7 @@ namespace
             out += mcpjson::Quote(config.ObserveOnly && wcscmp(tool.Name, L"ti.subscribe") == 0
                 ? L"Read Threat-Intelligence subscription status and counters." : tool.Description);
             out += L",\"inputSchema\":";
-            out += BuildToolSchema(ScopedTool(tool, grant.Target.has_value()), config.ObserveOnly);
+            out += BuildToolSchema(ScopedTool(tool, grant.Target.has_value(), CanReserveQuery(config, grant)), config.ObserveOnly);
             out += L",\"annotations\":{\"readOnlyHint\":";
             out += tool.ReadOnly ? L"true" : L"false";
             out += L",\"openWorldHint\":false";
@@ -780,6 +802,7 @@ namespace
     const McpResourceDef kResources[] = {
         { L"kn://session/info", L"session-info", L"Driver session, ABI, ownership, write-arm state.", true },
         { L"kn://capabilities", L"capabilities", L"Enabled MCP tools and their argument schemas.", true },
+        { NextQueryUri, L"next-query-id", L"Reserve a single-use timeline.query operation ID. Replaces this session's unused ID.", true },
         { L"kn://modules/kernel", L"kernel-modules", L"Loaded kernel module list (name/base/size) -- the name->address map.", false },
         { L"kn://drivers/status", L"drivers-status", L"Driver service state plus single-controller session ownership.", true },
         { L"kn://session/symbols", L"symbols", L"Symbol search path, loaded module count, and engine ready state.", false },
@@ -788,8 +811,9 @@ namespace
         { L"kn://audit/tail", L"audit-tail", L"Last 50 write-audit JSONL entries (when audit is enabled).", false }
     };
 
-    bool ResourceVisible(const std::wstring& uri, const McpServerConfig& config)
+    bool ResourceVisible(const std::wstring& uri, const McpServerConfig& config, const McpObserveGrant& grant)
     {
+        if (uri == NextQueryUri) { return CanReserveQuery(config, grant); }
         if (!config.Principals.empty()) { return uri == L"kn://capabilities"; }
         for (const auto& resource : kResources)
         {
@@ -798,13 +822,13 @@ namespace
         return false;
     }
 
-    std::wstring BuildResourcesList(const McpServerConfig& config)
+    std::wstring BuildResourcesList(const McpServerConfig& config, const McpObserveGrant& grant)
     {
         std::wstring out = L"{\"resources\":[";
         bool first = true;
         for (const auto& resource : kResources)
         {
-            if (!ResourceVisible(resource.Uri, config)) { continue; }
+            if (!ResourceVisible(resource.Uri, config, grant)) { continue; }
             if (!first) { out += L","; }
             first = false;
             out += L"{\"uri\":" + mcpjson::Quote(resource.Uri) + L",\"name\":" + mcpjson::Quote(resource.Name) +
@@ -835,6 +859,7 @@ namespace
             out += L",\"target_session_ttl_seconds\":" + std::to_wstring(config.TargetSessionSeconds);
         }
         if (grant.ReadsOperations() && !config.OperationJournalDirectory.empty()) { out += L",\"operation_journal\":\"bounded_private_journal\""; }
+        if (CanReserveQuery(config, grant)) { out += L",\"timeline_query_reservation\":" + mcpjson::Quote(NextQueryUri); }
         out += L",\"tools\":";
         out += BuildToolsList(config, grant);
         out += L"}";
@@ -1713,7 +1738,8 @@ bool FindMcpToolCatalogEntry(const std::wstring& name, McpToolCatalogEntry* entr
     return found;
 }
 
-bool ValidateMcpToolArguments(const std::wstring& name, const std::wstring& json, std::wstring* error, bool targetBound)
+static bool ValidateToolArguments(const std::wstring& name, const std::wstring& json, std::wstring* error, bool targetBound,
+    const std::wstring& reservedId)
 {
     auto reject = [&](const std::wstring& reason)
     {
@@ -1730,7 +1756,16 @@ bool ValidateMcpToolArguments(const std::wstring& name, const std::wstring& json
     {
         return reject(L"tool arguments must be a complete JSON object with unique keys");
     }
-    const McpToolDef tool = ScopedTool(*catalog, targetBound);
+    const McpToolDef tool = ScopedTool(*catalog, targetBound, !reservedId.empty());
+    if (!reservedId.empty())
+    {
+        std::wstring supplied;
+        if (name != L"timeline.query" || !IsMcpOperationId(reservedId) ||
+            !mcpjson::GetString(json, L"operation_id", &supplied) || supplied != reservedId)
+        {
+            return reject(L"invalid reserved operation ID");
+        }
+    }
     ++pos;
     mcpjson::SkipWhitespace(json, &pos);
     while (pos < json.size() && json[pos] != L'}')
@@ -1809,6 +1844,11 @@ bool ValidateMcpToolArguments(const std::wstring& name, const std::wstring& json
         if (!mcpjson::GetString(json, L"target_session", &handle) || !IsMcpOperationId(handle)) { return reject(L"invalid target session"); }
     }
     return true;
+}
+
+bool ValidateMcpToolArguments(const std::wstring& name, const std::wstring& json, std::wstring* error, bool targetBound)
+{
+    return ValidateToolArguments(name, json, error, targetBound, {});
 }
 
 // The observe path consumes typed filters directly in the retained store.
@@ -1894,7 +1934,8 @@ McpEngineResult ReadMcpObservedTimeline(const McpEngineRequest& request, const T
     }
     TimelineGraphQueryOptions options;
     if (request.ArgumentsJson.size() > 4096 ||
-        !ValidateMcpToolArguments(request.Name, request.ArgumentsJson, nullptr, request.Grant.Target.has_value()) ||
+        (!request.ReservedOperationId.empty() && !request.Grant.ReadsOperations()) ||
+        !ValidateToolArguments(request.Name, request.ArgumentsJson, nullptr, request.Grant.Target.has_value(), request.ReservedOperationId) ||
         !ParseObservedTimelineOptions(request.ArgumentsJson, &options))
     {
         return McpAuthorityError(scope, true);
@@ -2287,8 +2328,8 @@ static bool ValidateEngineRequestForScope(const McpServerConfig& scope, const Mc
     if (!GrantAllowed(scope, request.Grant)) { *result = McpAuthorityError(scopeName); return false; }
     if (request.Kind == McpRequestKind::ResourceRead)
     {
-        if (ResourceVisible(request.Name, scope) && request.Name != L"kn://capabilities" &&
-            request.ArgumentsJson.empty()) { return true; }
+        if (ResourceVisible(request.Name, scope, request.Grant) && request.Name != L"kn://capabilities" &&
+            request.Name != NextQueryUri && request.ReservedOperationId.empty() && request.ArgumentsJson.empty()) { return true; }
     }
     else if (request.Kind == McpRequestKind::ToolCall)
     {
@@ -2297,7 +2338,9 @@ static bool ValidateEngineRequestForScope(const McpServerConfig& scope, const Mc
         {
             const auto& args = request.ArgumentsJson;
             std::wstring error;
-            if ((scope.ObserveOnly && args.size() > 4096) || !ValidateMcpToolArguments(request.Name, args, &error, request.Grant.Target.has_value()))
+            if ((scope.ObserveOnly && args.size() > 4096) ||
+                (!request.ReservedOperationId.empty() && !CanReserveQuery(scope, request.Grant)) ||
+                !ValidateToolArguments(request.Name, args, &error, request.Grant.Target.has_value(), request.ReservedOperationId))
             {
                 *result = McpAuthorityError(scopeName, true);
                 if (!scope.ObserveOnly) { result->Text = error; }
@@ -2380,6 +2423,23 @@ std::shared_ptr<McpObserveUsage> McpServer::UsageForGrantLocked(const McpObserve
     return at == config_.Principals.end() ? nullptr : principalUsage_[at - config_.Principals.begin()];
 }
 
+std::wstring McpServer::ReserveQueryId(const McpObserveGrant& grant)
+{
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    if (stopRequested_.load() || !CanReserveQuery(config_, grant) || !GrantAllowed(config_, grant) ||
+        !journal_ || !journal_->Healthy()) { return {}; }
+    const auto bucket = UsageForGrantLocked(grant);
+    if (!bucket) { return {}; }
+    if (grant.Target)
+    {
+        const auto at = std::find(config_.Principals.begin(), config_.Principals.end(), grant);
+        const auto& lease = targetLeases_[at - config_.Principals.begin()];
+        if (!TargetSessionAllowedLocked(grant, lease.Handle)) { return {}; }
+    }
+    bucket->NextQueryId = RandomHex(16);
+    return bucket->NextQueryId;
+}
+
 std::wstring McpServer::ObserveBudgetJson(const McpObserveGrant& grant) const
 {
     std::lock_guard<std::mutex> lock(queueMutex_);
@@ -2413,9 +2473,15 @@ bool McpServer::DispatchJob(const std::shared_ptr<McpJob>& job, const McpEngineD
             scope.ObserveOnly = config_.ObserveOnly;
             scope.AllowWrite = config_.AllowWrite;
             scope.Principals = config_.Principals;
+            scope.OperationJournalDirectory = config_.OperationJournalDirectory;
             if (stopRequested_.load()) { result = McpAuthorityError(ScopeNameFor(scope, job->Request.Grant)); }
             else if (!TargetSessionAllowedLocked(job->Request.Grant, job->Request.TargetSession)) { result = McpTargetSessionDenied(); }
             else if (journal_ && !journal_->Healthy()) { result = McpJournalUnavailable(job->OperationId); }
+            else if (!job->Request.ReservedOperationId.empty() &&
+                (!journal_ || job->Request.ReservedOperationId != job->OperationId))
+            {
+                result = McpAuthorityError(ScopeNameFor(scope, job->Request.Grant), true);
+            }
             else if (job->Observe)
             {
                 const auto limit = AvailableObserveWork(*job->Observe, job->Request);
@@ -2478,6 +2544,14 @@ bool McpServer::EnqueueAndWait(const McpEngineRequest& request, uint32_t timeout
         }
         if (!TargetSessionAllowedLocked(request.Grant, request.TargetSession, &targetExpires)) { *result = McpTargetSessionDenied(); return true; }
         const auto bucket = UsageForGrantLocked(request.Grant);
+        const auto& reserved = request.ReservedOperationId;
+        if (!reserved.empty() && (!journal_ || !bucket || reserved != bucket->NextQueryId))
+        {
+            result->IsError = true;
+            result->Text = L"Reservation unavailable. Check the original operation ID before taking further action.";
+            result->StructuredJson = LR"({"status":"reservation_unavailable","automatic_retry":false})";
+            return true;
+        }
         if (config_.ObserveOnly)
         {
             if (!bucket) { *result = McpAuthorityError(ScopeNameFor(config_, request.Grant)); return true; }
@@ -2493,7 +2567,10 @@ bool McpServer::EnqueueAndWait(const McpEngineRequest& request, uint32_t timeout
             identity = journal_->Identify(request);
             if (!identity) { *result = McpJournalUnavailable(); return true; }
         }
-        job = std::make_shared<McpJob>(request, RandomHex(16));
+        // Once admission begins, the same ID cannot authorize another attempt,
+        // including when the journal cannot acknowledge the first write.
+        if (!reserved.empty()) { bucket->NextQueryId.clear(); }
+        job = std::make_shared<McpJob>(request, reserved.empty() ? RandomHex(16) : reserved);
         job->Owner = this;
         job->Generation = listenerGeneration_;
         job->Observe = bucket;
@@ -3028,7 +3105,7 @@ void McpServer::ListenerThreadMain()
         const auto* tool = FindTool(name);
         if (!name.empty() && (!config_.ObserveOnly ||
             (method == L"tools/call" && tool != nullptr && ToolVisible(*tool, config_, grant)) ||
-            (method == L"resources/read" && ResourceVisible(name, config_))))
+            (method == L"resources/read" && ResourceVisible(name, config_, grant))))
         {
             record += L",\"tool\":" + mcpjson::Quote(name);
         }
@@ -3182,6 +3259,11 @@ void McpServer::ListenerThreadMain()
         if (method == L"initialize")
         {
             session = RandomHex(16);
+            if (CanReserveQuery(config_, grant))
+            {
+                std::lock_guard<std::mutex> lock(queueMutex_);
+                if (const auto bucket = UsageForGrantLocked(grant)) { bucket->NextQueryId.clear(); }
+            }
             if (grant.Target)
             {
                 std::lock_guard<std::mutex> lock(queueMutex_);
@@ -3295,6 +3377,10 @@ void McpServer::ListenerThreadMain()
                 engineRequest.TargetSession = targetSession;
                 engineRequest.Name = name;
                 engineRequest.ArgumentsJson = argsRaw;
+                if (name == L"timeline.query" && CanReserveQuery(config_, grant) && argsRaw.size() <= 4096)
+                {
+                    mcpjson::GetString(argsRaw, L"operation_id", &engineRequest.ReservedOperationId);
+                }
                 if (!EnqueueAndWait(engineRequest, 30000, &result))
                 {
                     result.IsError = true;
@@ -3336,7 +3422,7 @@ void McpServer::ListenerThreadMain()
 
         if (method == L"resources/list")
         {
-            sendResponse(requestId, 200, "OK", RpcResult(idRaw, BuildResourcesList(config_)));
+            sendResponse(requestId, 200, "OK", RpcResult(idRaw, BuildResourcesList(config_, grant)));
             return;
         }
 
@@ -3359,7 +3445,19 @@ void McpServer::ListenerThreadMain()
                 }
                 contentsText = BuildCapabilitiesResource(config_, ObserveBudgetJson(grant), grant, handle);
             }
-            else if (ResourceVisible(uri, config_))
+            else if (uri == NextQueryUri && CanReserveQuery(config_, grant))
+            {
+                const auto next = ReserveQueryId(grant);
+                if (next.empty())
+                {
+                    writeAudit(grant, request, L"resources/read", uri, L"", L"reservation_unavailable", true, 0);
+                    sendResponse(requestId, 200, "OK", RpcError(idRaw, -32602, L"query reservation unavailable"));
+                    return;
+                }
+                contentsText = L"{\"schema\":\"kn.mcp_query_reservation.v1\",\"tool\":\"timeline.query\",\"operation_id\":" +
+                    mcpjson::Quote(next) + L",\"admitted\":false,\"automatic_retry\":false}";
+            }
+            else if (ResourceVisible(uri, config_, grant))
             {
                 McpEngineRequest engineRequest;
                 engineRequest.Kind = McpRequestKind::ResourceRead;
