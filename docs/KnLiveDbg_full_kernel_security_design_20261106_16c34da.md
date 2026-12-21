@@ -1881,6 +1881,8 @@ raw `!kmon iotrace`는 publication-before-entry와 unload 안전 계약이 해�
 
 [OAuth 토큰 갱신](MCP_SERVER_DESIGN.ko.md#oauth-토큰-갱신)은 Windows stdio 클라이언트에서 `--refresh`를 선택할 때만 허용한다. 로컬 만료 후 다음 보호 요청이 들어오면 같은 발급자와 클라이언트, 리소스, 권한 범위로 새 접근 토큰과 갱신 토큰을 받는다. 이전 스트림과 조회는 재개하지 않는다. HTTP 401이나 갱신 실패 후에는 재로그인이 필요하다. [T28 갱신 시험](VALIDATION.md#mcp-oauth-rotation-on-2026-12-21)은 연속 갱신과 세션 유지, 교체한 토큰의 재사용과 출력 차단을 다룬다.
 
+[종료 시 OAuth 토큰 폐기](MCP_SERVER_DESIGN.ko.md#종료-시-oauth-토큰-폐기)는 두 stdio 버전에서 `--revoke-on-exit`으로 선택한다. 도구는 종료 시 로컬 접근을 차단하고 마지막으로 받은 갱신 토큰과 접근 토큰의 폐기를 발급자에게 각각 요청한다. 응답이 불확실하면 호출자에게 알린다. [T28 폐기 시험](VALIDATION.md#mcp-oauth-revocation-on-2026-12-21)은 임시 발급자의 토큰 기록과 제품의 로컬 서명 검증 결과를 별도로 확인한다. 외부 발급자와 제품 리스너 사이의 실제 접근 철회 시점은 미검증이다.
+
 프로토콜의 stateless화는 **디버깅 target이나 exclusive controller 상태의 제거를 뜻하지 않는다.** 명시적인 opaque target-session handle을 tool argument로 사용하고 principal·target generation·만료에 묶는다. Tasks와 operation 조회는 같은 ID로 연결하되, 프로토콜 task 완료와 실제 target 효과 검증은 다른 상태다.
 
 <a id="s20"></a>

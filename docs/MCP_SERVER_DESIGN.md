@@ -612,6 +612,37 @@ HTTP 401, a reflected credential or a failed exchange ends access. A
 redirect, incomplete response or repeated token gets no retry. Restart the
 launcher to sign in again. [Rotation checks](VALIDATION.md#mcp-oauth-rotation-on-2026-12-21)
 
+#### OAuth revocation on exit
+
+On current main both stdio revisions support `--revoke-on-exit` after sign-in.
+It is off by default. The launcher checks the issuer metadata before opening
+the browser. The HTTPS `revocation_endpoint` must have the same authority
+as the issuer and a separate path from authorization, token exchange and
+discovery. On a shared origin it must also stay outside `/mcp/`. The issuer
+must explicitly advertise `none` in `revocation_endpoint_auth_methods_supported`
+for this public client (RFC 8414 section 2).
+
+The launcher retains the latest accepted access token and any refresh token
+in memory for sign-out, even after local expiry or HTTP 401. The same refresh
+token format limits apply with renewal disabled. Only `--refresh` permits
+renewal. If an earlier request receives HTTP 401 during renewal, a valid
+replacement pair is kept for sign-out and cannot authorize new requests.
+
+When stdio processing ends, the launcher closes local access before sending
+one form POST per token, refresh first, then access. Each form includes
+`token`, `token_type_hint` and `client_id`. Both requests use issuer TLS
+trust. Each has a five-second deadline. OS name resolution or connection
+setup may take longer. There are no redirects or retries. Failure of one
+request still allows the other.
+
+Only HTTP 200 counts as acknowledgement. RFC 7009 section 2.2 permits this
+response for an invalid token too. The client ignores the response body.
+An unconfirmed request or lost renewal response gives exit code 3 on an
+otherwise successful run. An existing failure keeps its exit status.
+Forced termination can skip sign-out. The issuer controls grant-wide effects.
+Local signature verification can still accept an unexpired JWT after the
+issuer has removed it. [Revocation tests](VALIDATION.md#mcp-oauth-revocation-on-2026-12-21)
+
 ### HTTPS for scoped observation
 
 `--observe --tls` requires at least one source or process-target grant. HTTP.sys

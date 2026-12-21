@@ -255,6 +255,17 @@ python -I -B tools/mcp-oauth-client.py --endpoint https://192.0.2.10:51766/mcp/ 
    access is available. If the task has expired or a query response is missing, use
    `operations.get` with the saved ID. A cancelled subscription alone says
    nothing about whether a query finished.
+7. To [request token revocation on exit](MCP_SERVER_DESIGN.md#oauth-revocation-on-exit),
+   add `--revoke-on-exit`. Use full option names. This works with or without
+   `--refresh`. The issuer must advertise a separate HTTPS `revocation_endpoint`
+   with `none` in `revocation_endpoint_auth_methods_supported`. It uses the
+   issuer CA. Close stdin and allow the launcher to exit.
+
+An otherwise normal exit with code 3 means revocation is unconfirmed. Check
+the grant with the issuer. Do the same after a forced stop. Even a successful
+response can leave a signed token usable at the listener until expiry.
+Check whether the issuer also withdraws other access under the same grant
+before enabling this option.
 
 See [expiry during a request](MCP_SERVER_DESIGN.md#oauth-expiry-during-a-request)
 for the notification or error to expect on each type of request.

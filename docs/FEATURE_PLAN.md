@@ -113,6 +113,9 @@ and after expiry. With `--refresh`, a new protected request after local
 expiry can [renew the grant](MCP_SERVER_DESIGN.md#oauth-token-rotation).
 [Rotation tests](VALIDATION.md#mcp-oauth-rotation-on-2026-12-21) cover
 successive exchanges, session continuity and refusal to reuse tokens.
+With `--revoke-on-exit` the launcher [requests revocation](MCP_SERVER_DESIGN.md#oauth-revocation-on-exit)
+for the latest tokens when stdio ends. [Revocation tests](VALIDATION.md#mcp-oauth-revocation-on-2026-12-21)
+distinguish the issuer's recorded state from local JWT acceptance.
 The [MRTR form](MCP_SERVER_DESIGN.md#choosing-a-timeline-limit)
 lets users choose a timeline limit before admission on both 2026 transports.
 [Loopback tests](VALIDATION.md#mcp-timeline-forms-on-2026-12-21) check the reservation

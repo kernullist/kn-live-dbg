@@ -184,6 +184,15 @@ python -I -B tools/mcp-oauth-client.py --endpoint https://192.0.2.10:51766/mcp/ 
 6. 구독이 끝났다면 접근이 가능해진 뒤 저장한 작업 ID로 `tasks/get`을 호출한다.
    작업 기한이 지났거나 조회 응답을 받지 못했다면 같은 ID로 `operations.get`을 호출한다.
    구독 취소 알림만으로는 조회가 끝났는지 알 수 없다.
+7. [종료 시 토큰 폐기](MCP_SERVER_DESIGN.ko.md#종료-시-oauth-토큰-폐기)를 요청하려면
+   `--revoke-on-exit`을 추가한다. 옵션 이름은 줄이지 않는다. `--refresh`와 별도로 선택할 수 있다.
+   발급자가 별도 HTTPS `revocation_endpoint`와 `revocation_endpoint_auth_methods_supported`의
+   `none`을 명시해야 한다. 폐기 요청은 발급자용 CA를 사용한다. 표준 입력을 닫고 도구가
+   종료될 때까지 기다린다.
+
+종료 코드 3은 폐기 여부를 확인할 수 없다는 뜻이다. 이때나 프로세스를 강제로 종료한 경우에는
+발급자에게 권한 상태를 확인한다. 폐기 요청이 성공해도 서명된 토큰은 기한까지 리스너에서
+유효할 수 있다. 옵션을 켜기 전에 발급자가 같은 권한으로 발급한 다른 토큰도 함께 폐기하는지 확인한다.
 
 [요청 중 OAuth 만료](MCP_SERVER_DESIGN.ko.md#요청-중-oauth-만료)에서 요청 종류별 알림과 오류를 확인한다.
 

@@ -14,6 +14,7 @@ import re
 import runpy
 import secrets
 import socket
+import sys
 import threading
 import time
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -26,6 +27,7 @@ CALLBACK = "/oauth/callback"
 MAX_DOCUMENT = 65536
 MAX_HEADERS = 16384
 AUTH_TIMEOUT = 180
+REVOCATION_TIMEOUT = 5
 PARAMETER = re.compile(r'([A-Za-z][A-Za-z0-9_-]*)=(?:"([ !#-\[\]-~]*)"|([A-Za-z0-9._~-]+))')
 
 
@@ -80,10 +82,41 @@ def metadata_url(challenge, requested):
     return fields.get("resource_metadata")
 
 
-def exchange(url, context, *, probe=False, form=None):
+def post_revocation(conn, path, body, headers):
+    # An inactivity timeout alone allows a peer to drip headers forever.
+    # Include connection setup in the deadline and interrupt the established
+    # socket. Name resolution itself is subject to the OS resolver timeout.
+    deadline = time.monotonic() + REVOCATION_TIMEOUT
+    conn.connect()
+    sock = conn.sock
+
+    def interrupt():
+        try:
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return False
+    timer = threading.Timer(left, interrupt)
+    timer.start()
+    try:
+        conn.request("POST", path, body, headers)
+        with conn.getresponse() as response:
+            # RFC 7009 section 2.2. Invalid tokens can also receive 200.
+            # Never decode, forward or log the revocation response body.
+            return response.status == 200 and time.monotonic() < deadline
+    finally:
+        timer.cancel()
+        timer.join()
+
+
+def exchange(url, context, *, probe=False, form=None, revocation=False):
     """One bounded HTTPS exchange. No proxy, redirects, cookies or ambient credentials."""
     target = https_url(url)
-    conn = http.client.HTTPSConnection(target.hostname, target.port or 443, context=context, timeout=15)
+    conn = http.client.HTTPSConnection(target.hostname, target.port or 443, context=context,
+                                       timeout=REVOCATION_TIMEOUT if revocation else 15)
     try:
         headers = {"Accept": "application/json"}
         body = None
@@ -94,6 +127,8 @@ def exchange(url, context, *, probe=False, form=None):
         elif form is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
             body = urlencode(form).encode("ascii")
+            if revocation:
+                return post_revocation(conn, target.path, body, headers)
         conn.request("GET" if body is None else "POST", target.path, body, headers)
         response = conn.getresponse()
         if probe:
@@ -143,7 +178,7 @@ def discover_resource(resource, issuer, requested, context):
         raise ValueError
 
 
-def discover_issuer(issuer, context, resource):
+def discover_issuer(issuer, context, resource, *, revoke_on_exit=False):
     url = https_url(issuer)
     origin, suffix = "https://" + url.netloc, url.path.rstrip("/")
     locations = [origin + "/.well-known/" + name + suffix for name in ("oauth-authorization-server", "openid-configuration")]
@@ -156,12 +191,23 @@ def discover_issuer(issuer, context, resource):
             or "S256" not in tokens(meta.get("code_challenge_methods_supported"))
             or type(meta.get("authorization_response_iss_parameter_supported", False)) is not bool):
         raise ValueError
-    for key in ("authorization_endpoint", "token_endpoint"):
+    keys = ["authorization_endpoint", "token_endpoint"]
+    if revoke_on_exit:
+        # Without an explicit method, RFC 8414 defaults to client_secret_basic.
+        if "none" not in tokens(meta.get("revocation_endpoint_auth_methods_supported")):
+            raise ValueError
+        keys.append("revocation_endpoint")
+    paths = {urlsplit(location).path.lower() for location in locations}
+    for key in keys:
         endpoint = https_url(meta.get(key))
         if endpoint.netloc != url.netloc or not endpoint.path:
             raise ValueError
+        path = endpoint.path.lower().rstrip("/")
+        if key == "revocation_endpoint" and (not path or path in paths or path.startswith("/.well-known/")):
+            raise ValueError
+        paths.add(path)
         # An issuer sharing this origin must use a separate path. Never
-        # submit a code or refresh grant to the protected listener.
+        # submit an issuer form to the protected listener.
         if ((endpoint.hostname, endpoint.port or 443) == (resource.hostname, resource.port)
                 and (endpoint.path.lower() + "/").startswith("/mcp/")):
             raise ValueError
@@ -274,6 +320,36 @@ def access_grant(result, scope, start):
     return token, expires
 
 
+def refresh_grant(result, token):
+    value = result.get("refresh_token")
+    if (not isinstance(value, str) or value == token or len(value) > 8192
+            or not re.fullmatch(r"[A-Za-z0-9._~+/-]{16,}=*", value)):
+        raise ValueError
+    return value
+
+
+class ExitRevocation:
+    """Keep the latest accepted pair solely for a single sign-out by the stdio reader."""
+
+    def __init__(self, endpoint, context, client_id, access, refresh):
+        self.endpoint, self.context, self.client_id = endpoint, context, client_id
+        self.access, self.refresh = access, refresh
+        self.uncertain = False
+
+    def submit(self):
+        accepted = not self.uncertain
+        for hint, value in (("refresh_token", self.refresh), ("access_token", self.access)):
+            if value is None:
+                continue
+            form = dict(client_id=self.client_id, token_type_hint=hint, token=value)
+            try:
+                if not exchange(self.endpoint, self.context, form=form, revocation=True):
+                    accepted = False
+            except (ValueError, OSError, http.client.HTTPException, RuntimeError):
+                accepted = False
+        return accepted
+
+
 class Rotation:
     """A public client's single-use refresh grant, confined to this process."""
 
@@ -285,9 +361,8 @@ class Rotation:
         self.secret = None
 
     def accept(self, result, token, expires):
-        replacement = result.get("refresh_token")
-        if (expires is None or expires <= time.monotonic() or not isinstance(replacement, str)
-                or len(replacement) > 8192 or not re.fullmatch(r"[A-Za-z0-9._~+/-]{16,}=*", replacement)):
+        replacement = refresh_grant(result, token)
+        if expires is None or expires <= time.monotonic():
             raise ValueError
         # Reject reuse, including a previous refresh token offered as a bearer.
         pair = {hashlib.sha256(value.encode("ascii")).digest() for value in (token, replacement)}
@@ -321,7 +396,8 @@ class Rotation:
 
 
 class OAuthClient(wire["ObserveSession"]):
-    def __init__(self, resource, ca_file, issuer, issuer_ca_file, client_id, access, *, refresh=False):
+    def __init__(self, resource, ca_file, issuer, issuer_ca_file, client_id, access, *,
+                 refresh=False, revoke_on_exit=False):
         super().__init__(resource, ca_file)
         if (resource != f"https://{self.host}:{self.port}/mcp/" or not re.fullmatch(r"[!-~]{1,512}", client_id)
                 or len(issuer) > 512 or not hasattr(os, "startfile")):
@@ -330,7 +406,7 @@ class OAuthClient(wire["ObserveSession"]):
         self.scope = SCOPES[access]
         identity_context = wire["tls_context"](issuer_ca_file)
         discover_resource(resource, issuer, set(self.scope.split()), self.context)
-        metadata = discover_issuer(issuer, identity_context, urlsplit(resource))
+        metadata = discover_issuer(issuer, identity_context, urlsplit(resource), revoke_on_exit=revoke_on_exit)
         form = authorize(metadata, client_id, resource, self.scope)
         start = time.monotonic()
         result = exchange(metadata["token_endpoint"], identity_context, form=form)
@@ -340,12 +416,16 @@ class OAuthClient(wire["ObserveSession"]):
                 and "refresh_token" in result and expires is not None):
             self._rotation = Rotation(metadata["token_endpoint"], identity_context, client_id, resource, self.scope)
             self._rotation.accept(result, token, expires)
+        if revoke_on_exit:
+            grant = refresh_grant(result, token) if "refresh_token" in result else None
+            self._exit = ExitRevocation(metadata["revocation_endpoint"], identity_context, client_id, token, grant)
 
     def _install_access(self, token, expires):
         self.token, self.expires = token, expires
         self._lock = threading.Condition()
         self._sockets = set()
         self._rotation = None
+        self._exit = None
         self._generation = object()
         self._worker = threading.local()
         self._renewing = False
@@ -365,12 +445,20 @@ class OAuthClient(wire["ObserveSession"]):
                 raise wire["AccessFailure"]("OAuth renewal in progress.")
             self._renewing = True
             rotation = self._rotation
+            if self._exit:
+                # Losing a token response can leave an unknown grant at the issuer.
+                self._exit.uncertain = True
         try:
             token, expires = rotation.renew()
         except (ValueError, OSError, http.client.HTTPException, RecursionError):
             self.revoke()
             raise wire["AccessFailure"]("OAuth renewal failed. Restart this client to sign in again.") from None
         with self._lock:
+            if self._exit:
+                # Even if an earlier request was denied during the exchange,
+                # sign out the new pair without restoring local access.
+                self._exit.access, self._exit.refresh = token, rotation.secret
+                self._exit.uncertain = False
             # A concurrent 401 must win even if the issuer accepted the form.
             if self._rotation is not rotation or time.monotonic() >= expires:
                 self.check_status(401)
@@ -403,6 +491,8 @@ class OAuthClient(wire["ObserveSession"]):
     def reflected(self, frame, token):
         with self._lock:
             self.current_token()
+            if self._exit and self._exit.refresh and self._exit.refresh in frame:
+                return True
             return self._rotation.reflected(frame) if self._rotation else super().reflected(frame, token)
 
     @contextmanager
@@ -449,15 +539,23 @@ class OAuthClient(wire["ObserveSession"]):
 
     def serve(self, protocol, parser):
         watcher = None
-        if self.expires is not None:
-            watcher = threading.Thread(target=self._watch_expiry)
-            watcher.start()
+        finished = False
         try:
+            if self.expires is not None:
+                watcher = threading.Thread(target=self._watch_expiry)
+                watcher.start()
             wire["serve_stdio"](self, protocol, parser)
+            finished = True
         finally:
             self.revoke()
-            if watcher:
+            if watcher and watcher.ident is not None:
                 watcher.join()
+            pending, self._exit = self._exit, None
+            if pending and not pending.submit():
+                notice = "OAuth revocation unconfirmed. Check grants at the issuer.\n"
+                if finished:
+                    parser.exit(3, notice)
+                sys.stderr.write(notice)
 
     def _post(self, message, per_request=False):
         try:
@@ -480,20 +578,22 @@ class OAuthClient(wire["ObserveSession"]):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--endpoint", required=True, help="exact https://IPv4:port/mcp/ resource")
     parser.add_argument("--issuer", required=True, help="registered HTTPS issuer")
     parser.add_argument("--client-id", required=True, help="pre-registered public native client ID")
     parser.add_argument("--access", choices=tuple(SCOPES), default="evidence")
     parser.add_argument("--refresh", action="store_true",
                         help="allow in-memory token rotation on the next protected request after local expiry")
+    parser.add_argument("--revoke-on-exit", action="store_true",
+                        help="request issuer revocation of the latest refresh and access tokens on shutdown")
     parser.add_argument("--ca-file", default=os.environ.get("KNLIVEDBG_TLS_CA"), help="optional resource CA file")
     parser.add_argument("--issuer-ca-file", help="optional separate CA file for issuer discovery and token exchange")
     parser.add_argument("--stdio-protocol", choices=(wire["PROTOCOL"], wire["STDIO_PROTOCOL"]), default=wire["PROTOCOL"])
     args = parser.parse_args()
     try:
         client = OAuthClient(args.endpoint, args.ca_file, args.issuer, args.issuer_ca_file, args.client_id,
-                             args.access, refresh=args.refresh)
+                             args.access, refresh=args.refresh, revoke_on_exit=args.revoke_on_exit)
     except (ValueError, OSError, http.client.HTTPException, RecursionError):
         parser.exit(2, "OAuth sign-in failed. Check HTTPS trust, registration, consent and requested scopes.\n")
     client.serve(args.stdio_protocol, parser)

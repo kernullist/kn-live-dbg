@@ -14535,6 +14535,32 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP OAuth revocation on 2026-12-21
+
+The [sign-out test](../tools/test-mcp-oauth-revocation.py) exercises the
+Windows stdio launcher with two loopback HTTPS origins, temporary signing
+keys and a real callback. It replaces the browser launch. Set `$exe` to
+the x64 Release controller and `$openssl` to OpenSSL. Use `--tools` with the
+staged tools directory to check the packaged scripts.
+
+```powershell
+python -I -B tools/test-mcp-oauth-revocation.py --exe $exe --openssl $openssl
+```
+
+| Check | Observed result |
+| --- | --- |
+| Issuer selection | Twelve invalid paths or authentication methods failed local checks. Four bad discovery responses stopped before browser launch. An abbreviated flag failed before discovery. Resource trust alone could not authorize a POST to the issuer. |
+| Issuer state | The test checked each form against the active tokens, counted requests and inspected the tokens remaining after exit. With revocation off both tokens remained. The opt-in flow handled missing refresh tokens, omitted lifetimes, HTTP 401 and a reflected refresh token. |
+| Renewal | Both stdio versions kept one session and submitted only the replacement pair after EOF. A controlled 401 during renewal ended access but allowed sign-out of the new pair. A lost renewal response remained unconfirmed even after the last known pair received HTTP 200. |
+| Failure | A redirect, HTTP 503, an unsupported token type, a lost response and incomplete headers produced exit code 3. A failed first POST did not suppress the second. A prior stdio size error retained exit code 2. No revocation request was retried. |
+| Deadline | A peer sending partial headers every second kept the initial implementation waiting for over seven seconds despite a five-second socket timeout. After the fix the peer observed a disconnect while sending headers every quarter second. |
+
+The temporary issuer removed both credentials. The controller's local
+verifier still accepted the same unexpired JWT with its original public
+key. This test distinguishes [issuer revocation](MCP_SERVER_DESIGN.md#oauth-revocation-on-exit)
+from denial by the resource. It did not use an external tenant, interactive
+browser consent or a provisioned product HTTPS listener.
+
 ## MCP signing key rotation on 2026-12-21
 
 The [JWKS test](../tools/test-mcp-oauth-jwks.py) exercises the x64 Release
