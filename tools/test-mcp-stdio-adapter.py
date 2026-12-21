@@ -84,7 +84,7 @@ def local(directory):
                    request("tools/call", {"name": "timeline.query", "requestState": "unexpected"}),
                    request("resources/read", {"uri": NEXT + "/other"}),
                    request("resources/list", {"cursor": "unexpected"}), request("tools/call", {"name": "unlisted"})]
-        unknown = [request("tasks/get"), request("initialize"), request("prompts/get")]
+        unknown = [request("tasks/list"), request("initialize"), request("prompts/get")]
         silent = [dict(jsonrpc="2.0", method=m, params={}) for m in ("notifications/initialized", "tools/call")]
         batch = [request("server/discover"), request("resources/templates/list"), expired, *invalid, *unknown,
                  *silent, request("ping", identity=0), request("ping", identity=None)]

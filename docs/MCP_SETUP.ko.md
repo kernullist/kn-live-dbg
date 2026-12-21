@@ -180,8 +180,8 @@ Mcp-Name: kn://capabilities
 {"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"kn://capabilities","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
 ```
 
-`Mcp-Method`는 메서드와 일치시킨다. `resources/read`와 `tools/call`에만 `Mcp-Name`을
-추가하고 URI 또는 도구 이름을 그대로 넣는다. 매 요청에 버전과 클라이언트 기능을 보낸다.
+`Mcp-Method`는 메서드와 일치시킨다. `Mcp-Name`은 리소스 읽기에는 URI, 도구 호출에는
+이름, 작업 제어에는 작업 ID를 넣는다. 매 요청에 버전과 클라이언트 기능을 보낸다.
 대상 권한이면 두 도구에 `target_session`을 전달하고 만료 시 위 리소스를 다시 읽는다.
 응답을 받지 못하면 재조회에 앞서 예약한 작업 ID로 처리 상태를 확인한다.
 [HTTP 오류와 공유 상태](MCP_SERVER_DESIGN.ko.md#요청별-http)
@@ -204,8 +204,8 @@ Python으로 직접 실행할 때는 `--stdio-protocol 2026-07-28`을 추가한�
 ```
 
 `tools/list`와 `resources/list`로 현재 권한을 확인한다. 대상이 지정됐다면
-`kn://capabilities`에서 `target_session`을 읽어 도구 인자로 전달한다. 브리지
-프로세스 하나가 서버 세션 하나를 관리한다. 같은 bearer로 다른 세션을 열면 대상
+`kn://capabilities`에서 `target_session`을 읽어 도구 인자로 전달한다. Tasks를 선언하지 않으면
+브리지가 세션을 연다. 같은 bearer로 다른 세션을 열면 대상
 핸들과 미사용 예약이 무효가 될 수 있다. RPC가 `complete`를 반환해도 `isError`와
 작업 영수증을 확인한다. [세션과 재시도 처리](MCP_SERVER_DESIGN.ko.md#요청별-stdio-어댑터)
 
@@ -232,6 +232,39 @@ Python으로 직접 실행할 때는 `--stdio-protocol 2026-07-28`을 추가한�
 보낸다. 제출 후 응답을 받지 못하면 사용한 ID로 `operations.get`을 조회한다. 예약하지 않았다면
 중복 실행 위험이 있으므로 같은 답을 자동으로 다시 보내지 않는다.
 [폼과 접수 처리](MCP_SERVER_DESIGN.ko.md#타임라인-조회-건수-선택)
+
+### 타임라인 조회 상태 확인하기
+
+현재 `main`에서 비공개 작업 원장과 두 읽기 권한이 있는 `2026-07-28` 권한별
+리스너에 연결한다. OAuth 클라이언트는 `--access both`를 쓴다. 검색과 ID 예약을
+포함한 각 요청에 Tasks를 선언한다. 이 경우 stdio 브리지는 서버 세션을 열지 않고
+요청별 HTTPS를 사용한다. 다음 예제는 출처별 권한으로 한 건을 조회한다.
+대상별 권한이면 `arguments`에 `target_session`을 추가한다. 최초 응답 유실에
+대비하려면 예약해 둔 `operation_id`도 같은 위치에 넣는다.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"timeline.query","arguments":{"limit":"1"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}}}
+```
+
+`resultType`이 `complete`이면 도구 응답을 바로 확인한다. `task`이면 반환된 `taskId`를
+저장한 뒤 아래 `TASK_ID`에 대입한다. HTTP로 직접 보낼 때 `Mcp-Method`는 각 메서드와
+일치시킨다. `Mcp-Name`에는 생성 시 `timeline.query`를, 제어 시 실제 작업 ID를 넣는다.
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tasks/get","params":{"taskId":"TASK_ID","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}}}
+```
+
+`working`이면 `pollIntervalMs`만큼 기다린 뒤 다시 조회한다. 취소하려면 다음 조회 대신
+아래 요청을 보낸다.
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"tasks/cancel","params":{"taskId":"TASK_ID","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}}}
+```
+
+취소 요청을 접수해도 작업이 끝날 수 있으므로 새 RPC ID로 상태를 다시 조회한다.
+`completed`이면 `result.result.isError`와 내부 영수증을 확인한다. 만료되거나
+재시작한 뒤에는 저장한 ID로 `operations.get`을 호출한다.
+[작업 수명과 복구](MCP_SERVER_DESIGN.ko.md#타임라인-조회-작업)
 
 ## 쓰기 권한
 

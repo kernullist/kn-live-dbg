@@ -250,8 +250,8 @@ Mcp-Name: kn://capabilities
 {"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"kn://capabilities","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
 ```
 
-Set `Mcp-Method` to the exact method. Include `Mcp-Name` for `resources/read`
-and `tools/call` only, matching the URI or tool name. Keep the revision and
+Set `Mcp-Method` to the exact method. Use `Mcp-Name` for resource reads
+(URI), tool calls (name) and task controls (task ID). Keep the revision and
 client capabilities in every request. For a target grant, pass the returned
 `target_session` to both tools. Read the manifest again after expiry.
 For a lost response, look up the reserved operation ID before considering
@@ -277,7 +277,7 @@ request. This optional discovery request fits on one line.
 
 Call `tools/list` and `resources/list` for the current grant. If scoped to a
 target, read `kn://capabilities` and pass `target_session` as a tool argument.
-One bridge process owns one upstream session. Starting another with the
+Without Tasks, the bridge opens an upstream session. Starting another with the
 same bearer can invalidate the handle and an unused reservation. Check
 `isError` and the operation receipt even when the RPC returns `complete`.
 [Session and retry behavior](MCP_SERVER_DESIGN.md#per-request-stdio-adapter)
@@ -307,6 +307,41 @@ To decline or dismiss the form, send only `{"action":"decline"}` or
 lost, check a saved operation ID with `operations.get`. Never automatically
 resubmit an unreserved query. It could run twice.
 [Form and admission behavior](MCP_SERVER_DESIGN.md#choosing-a-timeline-limit)
+
+### Poll a timeline query
+
+On current main, use the scoped `2026-07-28` endpoint with a private
+operation journal and both read permissions (OAuth client `--access both`).
+Declare Tasks on each request, including discovery and any reservation.
+The stdio bridge then uses per-request HTTPS without opening a session.
+This example requests one event from a source grant. For a target grant,
+add `target_session` to `arguments`. Add a reserved `operation_id` there
+to support recovery if the first reply is lost.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"timeline.query","arguments":{"limit":"1"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}}}
+```
+
+For `resultType: "complete"`, inspect the tool result directly. For
+`"task"`, save the returned `taskId`. Substitute it for `TASK_ID` below.
+On direct HTTP use `Mcp-Method` matching each method and set `Mcp-Name`
+to `timeline.query` for creation and to the actual ID for task controls.
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tasks/get","params":{"taskId":"TASK_ID","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}}}
+```
+
+While `working`, wait `pollIntervalMs` before polling again. To request
+cancellation, send the following instead of the next poll.
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"tasks/cancel","params":{"taskId":"TASK_ID","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}}}
+```
+
+Read the status again with a new RPC ID. Acknowledgment alone does not
+guarantee cancellation. For `completed`, inspect `result.result.isError`
+and the nested receipt. After expiry or restart use `operations.get` with
+the saved ID. [Task lifetime and recovery](MCP_SERVER_DESIGN.md#timeline-query-tasks)
 
 ### Choose evidence or operation access
 

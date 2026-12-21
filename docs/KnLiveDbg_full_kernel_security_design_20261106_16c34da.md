@@ -1857,17 +1857,19 @@ raw `!kmon iotrace`는 publication-before-entry와 unload 안전 계약이 해�
 
 현재 `main`의 [세션 프로토콜 협상](MCP_SERVER_DESIGN.ko.md#세션-프로토콜-협상)은 `2025-06-18`로 한정한다. 유효한 날짜를 제안하면 서버가 지원하는 버전을 응답한다. 기존 빈 초기화 호출도 이 응답을 받는다. 지원하지 않는 버전 헤더, 중복 헤더, 요청별 버전·클라이언트 정보와 라우팅 헤더는 세션이나 작업 상태를 변경하기 전에 거부한다. HTTPS 브리지는 응답 버전과 세션 ID를 확인한 뒤 후속 요청에 두 헤더를 보낸다. [시험 범위](VALIDATION.md#mcp-session-negotiation-on-2026-12-21)는 요청별 프로토콜과 Tasks의 구현을 포함하지 않는다.
 
-현재 `main`의 [요청별 stdio 어댑터](MCP_SERVER_DESIGN.ko.md#요청별-stdio-어댑터)는 권한별 HTTPS 조회에 한해 클라이언트가 `2026-07-28`을 명시적으로 선택할 수 있다. 매 요청의 버전과 기능을 확인하고 서버에는 `2025-06-18` 세션으로 연결한다. 클라이언트 메타데이터로 권한이나 대상을 지정할 수 없다. [T28 시험](VALIDATION.md#mcp-stdio-adapter-on-2026-12-21)에서 RPC 완료 후에도 결과 미확정 영수증을 보존하고, 뒤늦은 엔진 반환을 같은 ID로 조회했다.
+현재 `main`의 [요청별 stdio 어댑터](MCP_SERVER_DESIGN.ko.md#요청별-stdio-어댑터)는 권한별 HTTPS 조회에 한해 클라이언트가 `2026-07-28`을 명시적으로 선택할 수 있다. 매 요청의 버전과 기능을 확인하고 Tasks 선언이 있는 요청은 요청별 HTTPS로, 나머지 서버 요청은 `2025-06-18` 세션으로 전달한다. 클라이언트 메타데이터로 권한이나 대상을 지정할 수 없다. [T28 시험](VALIDATION.md#mcp-stdio-adapter-on-2026-12-21)에서 RPC 완료 후에도 결과 미확정 영수증을 보존하고, 뒤늦은 엔진 반환을 같은 ID로 조회했다.
 
-권한별 리스너의 [요청별 HTTP 처리](MCP_SERVER_DESIGN.ko.md#요청별-http)는 브리지 없이 `2026-07-28`을 지원한다. POST마다 인증하고 버전·메서드·도구 이름 또는 리소스 URI를 본문과 대조한다. 두 방식은 주체별 대상 핸들, 예산, 예약 한 건과 작업 원장을 공유한다. [T28 루프백 시험](VALIDATION.md#mcp-per-request-http-on-2026-12-21)은 잘못된 헤더를 거부한 뒤 기존 ID의 접수, 대상 만료, 동일 작업의 재시작 후 복구를 확인한다.
+권한별 리스너의 [요청별 HTTP 처리](MCP_SERVER_DESIGN.ko.md#요청별-http)는 브리지 없이 `2026-07-28`을 지원한다. POST마다 인증하고 버전·메서드·도구 이름·리소스 URI·작업 ID를 본문과 대조한다. 두 방식은 주체별 대상 핸들, 예산, 예약 한 건과 작업 원장을 공유한다. [T28 루프백 시험](VALIDATION.md#mcp-per-request-http-on-2026-12-21)은 잘못된 헤더를 거부한 뒤 기존 ID의 접수, 대상 만료, 동일 작업의 재시작 후 복구를 확인한다.
 
-[MRTR 건수 입력 폼](MCP_SERVER_DESIGN.ko.md#타임라인-조회-건수-선택)은 두 `2026-07-28` 방식에서 `timeline.query` 접수 전에 사용자가 1~64건을 선택할 수 있게 한다. 질문과 거절·취소는 예약과 예산을 소모하지 않는다. 입력 결과는 권한을 부여하지 않으며 매번 기존 접수 검사를 거친다. [T28 입력 시험](VALIDATION.md#mcp-timeline-forms-on-2026-12-21)은 같은 예약 ID의 중복 접수 거부와 재시작 후 영수증 복구를 포함한다. Tasks, SSE 진행·취소와 호스트 간 검증은 남아 있다.
+[MRTR 건수 입력 폼](MCP_SERVER_DESIGN.ko.md#타임라인-조회-건수-선택)은 두 `2026-07-28` 방식에서 `timeline.query` 접수 전에 사용자가 1~64건을 선택할 수 있게 한다. 질문과 거절·취소는 예약과 예산을 소모하지 않는다. 입력 결과는 권한을 부여하지 않으며 매번 기존 접수 검사를 거친다. [T28 입력 시험](VALIDATION.md#mcp-timeline-forms-on-2026-12-21)은 같은 예약 ID의 중복 접수 거부와 재시작 후 영수증 복구를 포함한다.
+
+[타임라인 조회 작업](MCP_SERVER_DESIGN.ko.md#타임라인-조회-작업)은 두 읽기 권한과 비공개 원장이 있을 때 Tasks를 선언한 요청에 한해 지원한다. 폼 입력과 원장 접수가 끝나면 같은 ID로 작업을 조회할 수 있다. 실행 승인 전 취소는 원장에 기록하고, 승인 뒤에는 엔진 결과를 기다린다. [T28 작업 시험](VALIDATION.md#mcp-timeline-tasks-on-2026-12-21)에서 재시작 뒤 영수증만 복구되는지 확인한다. SSE 진행 알림, 실행 중단과 호스트 간 검증은 남아 있다.
 
 권한별 HTTPS 조회에서 [OAuth 보호 리소스](MCP_SERVER_DESIGN.ko.md#oauth-보호-리소스)를 선택할 수 있다. 리스너가 발급자와 검증용 공개키를 고정하고 요청마다 서명, 대상 주소, 유효 시간과 등록된 주체를 확인한다. 토큰을 갱신해도 같은 주체의 예산과 영수증 소유권이 이어진다. [T28 로컬 시험](VALIDATION.md#mcp-oauth-resource-on-2026-12-21)은 합성 토큰과 제품의 요청 처리기를 사용했다. 자동 키 교체 검증은 남아 있다.
 
 [대화형 OAuth 클라이언트](MCP_SERVER_DESIGN.ko.md#대화형-oauth-클라이언트)는 사전 등록한 공개 클라이언트 ID로 발급자를 확인하고 브라우저를 통해 로그인한다. 명시적으로 선택한 리소스 주소를 인가 요청과 토큰 교환에 모두 사용한다. 인증이 끝난 뒤에만 두 버전의 stdio 요청을 처리한다. [T28 클라이언트 시험](VALIDATION.md#mcp-oauth-client-on-2026-12-21)에서는 임시 HTTPS 발급자와 실제 루프백 콜백을 사용했다. 외부 발급자의 동의 화면, 제품 인증서와 호스트 간 복구는 남아 있다.
 
-프로토콜의 stateless화는 **디버깅 target이나 exclusive controller 상태의 제거를 뜻하지 않는다.** 명시적인 opaque target-session handle을 tool argument로 사용하고 principal·target generation·만료에 묶는다. Tasks/operation 조회는 연결할 수 있지만, 프로토콜 task 완료와 실제 target 효과 검증은 다른 상태다.
+프로토콜의 stateless화는 **디버깅 target이나 exclusive controller 상태의 제거를 뜻하지 않는다.** 명시적인 opaque target-session handle을 tool argument로 사용하고 principal·target generation·만료에 묶는다. Tasks와 operation 조회는 같은 ID로 연결하되, 프로토콜 task 완료와 실제 target 효과 검증은 다른 상태다.
 
 <a id="s20"></a>
 ## 20. 최신 기술 동향과 채택 판단

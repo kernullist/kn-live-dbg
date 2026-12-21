@@ -52,6 +52,8 @@ class Client:
             headers = [HEADER, ("Mcp-Method", method)]
             if method in ("tools/call", "resources/read", "prompts/get"):
                 headers.append(("Mcp-Name", args.get("uri", args.get("name"))))
+            elif method in ("tasks/get", "tasks/update", "tasks/cancel") and "taskId" in args:
+                headers.append(("Mcp-Name", args["taskId"]))
         body = raw if raw is not None else json.dumps(request, separators=(",", ":")).encode()
         conn = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=50)
         try:
@@ -153,7 +155,8 @@ def routing(client, handle, operation):
     client.post("resources/read", params, raw=b'{"jsonrpc":"2.0","method":"resources/read","id":null}', status=400, error=-32600)
     client.post("resources/read", params, raw=br'{"method":"ping","m\u0065thod":"resources/read"}', status=400, error=-32700)
     client.post("notifications/cancelled", identity=None, status=404)
-    for method in ("tasks/get", "initialize", "prompts/list"):
+    client.post("tasks/get", status=400, error=-32021)
+    for method in ("tasks/list", "initialize", "prompts/list"):
         client.post(method, status=404, error=-32601)
     client.call("unlisted", {}, status=400, error=-32602)
     client.post("resources/read", {"uri": "kn://private"}, status=400, error=-32602)
@@ -176,7 +179,8 @@ def exercise(exe, root):
         first = caps["target_session"]
         assert first and caps["tools"] == client.post("tools/list", identity=0)
         assert client.post("server/discover", identity="검색") == {
-            "supportedVersions": [REVISION, SESSION], "capabilities": {"tools": {}, "resources": {}}}
+            "supportedVersions": [REVISION, SESSION], "capabilities": {
+                "tools": {}, "resources": {}, "extensions": {"io.modelcontextprotocol/tasks": {}}}}
         assert client.post("ping", identity=-2, meta={VERSION: REVISION, CAPS: {}}) == {}
         assert client.post("resources/templates/list") == {"resourceTemplates": []}
         assert {r["uri"] for r in client.post("resources/list")["resources"]} == {NEXT, MANIFEST}

@@ -14535,6 +14535,33 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP timeline tasks on 2026-12-21
+
+The [task test](../tools/test-mcp-tasks.py) used the x64 Release controller
+built on `5060cb4` with this change, synthetic timeline records and disposable
+credentials. The parent returned a synchronous result and rejected a routed
+`tasks/get`. Set `$exe` and `$openssl` to local executable paths.
+
+```powershell
+python -I -B tools/test-mcp-tasks.py --exe $exe --openssl $openssl
+python -I -B tools/test-mcp-request-http.py --exe $exe
+python -I -B tools/test-mcp-oauth.py --exe $exe --openssl $openssl
+python -I -B tools/test-mcp-oauth-client.py --exe $exe --openssl $openssl
+```
+
+| Boundary | Observed behavior |
+| --- | --- |
+| Creation and ownership | The HTTP.sys listener rejected missing declarations, bad routes and another principal's ID. The initial form consumed no reservation. An admitted task was immediately readable. A listener without a journal answered synchronously. |
+| Queue and cancellation | The fixture reported queue membership and dispatch authorization. Cancellation before authorization prevented execution. Later cancellation left the query working until the engine returned. Repeated requests preserved the receipt and budget. A full queue refused the next call without spending its reservation. Removing an interior job preserved dispatch order. |
+| Failure and shutdown | Blocking journal replacement prevented publication of a new task and acknowledgment of a cancellation. Normal shutdown settled a queued task. After forced controller exit, the independent journal reader found a pre-dispatch cancellation, a completed query and an unresolved dispatch. On restart only the receipts were recoverable. |
+| Target isolation | Replacing the target handle hid a completed task body. The fixture observed the original lease expire with another task queued. A new handle retrieved its cancellation receipt. |
+| Clients | Python and both PowerShell entry points used a temporary TLS relay to the native listener. Requests carried the method and task ID without a session header. Malformed and mismatched results and redirects led to no replay. Both [English](MCP_SETUP.md#poll-a-timeline-query) and [Korean](MCP_SETUP.ko.md#타임라인-조회-상태-확인하기) examples ran through direct HTTP and staged stdio with the returned ID. |
+| OAuth | The native verifier checked 76 synthetic cases including control requests with narrower scopes. Its authorized probes read the projected catalog. The client test alternated session reads with a sessionless task poll and preserved a simulated tool error and `unknown_outcome` inside a completed task. |
+
+These tests cover local retained observations. The TLS relay and synthetic
+issuer do not exercise cross-host recovery, a provisioned production endpoint,
+SSE subscriptions, interruption of a running engine or an installed release.
+
 ## MCP timeline forms on 2026-12-21
 
 The [MRTR test](../tools/test-mcp-mrtr.py) used the Windows x64 Release

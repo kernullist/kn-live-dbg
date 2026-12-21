@@ -85,7 +85,8 @@ Scoped HTTPS clients can use [OAuth access tokens](docs/MCP_SETUP.md#set-up-an-o
 from a configured issuer. A [Windows stdio client](docs/MCP_SETUP.md#sign-in-from-a-windows-stdio-client)
 supports interactive sign-in. With the 2026 protocol, an
 [optional form](docs/MCP_SETUP.md#choose-the-event-limit-in-a-form) lets users select
-the timeline event count before the query is admitted.
+the timeline event count before the query is admitted. With both read permissions
+and a private journal, clients can [poll a query or request cancellation](docs/MCP_SETUP.md#poll-a-timeline-query).
 The human remote session follows the local write policy. AI provider configuration
 is independent of these permissions.
 [MCP session scopes](docs/MCP_SERVER_DESIGN.md#observe-sessions-on-current-main)

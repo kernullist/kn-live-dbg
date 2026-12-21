@@ -208,7 +208,24 @@ class Fixture:
         message = json.loads(data)
         method = message["method"]
         self.calls.append(method)
-        if method == "initialize":
+        if method == "tasks/get":
+            assert self.case == "task" and self.access == "both"
+            assert request.headers.get_all("Mcp-Session-Id") is None
+            assert request.headers.get_all("MCP-Protocol-Version") == [MODERN]
+            assert request.headers.get_all("Mcp-Method") == [method]
+            identity = message["params"]["taskId"]
+            assert request.headers.get_all("Mcp-Name") == [identity]
+            caps = message["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"]
+            assert caps == {"extensions": {"io.modelcontextprotocol/tasks": {}}}
+            meta = {"io.modelcontextprotocol/serverInfo": {"name": "knlivedbg", "version": "0.1.0"}}
+            receipt = dict(schema="kn.mcp_operation.v1", operation_id=identity,
+                           state="unknown_outcome", automatic_retry=False)
+            original = dict(content=[dict(type="text", text="Check operation ID")], isError=True,
+                            resultType="complete", _meta={**meta, "knlivedbg/operation": receipt})
+            result = dict(taskId=identity, status="completed", ttlMs=300000, result=original,
+                          createdAt="2026-01-01T00:00:00.123Z", lastUpdatedAt="2026-01-01T00:00:00.456Z",
+                          resultType="complete", _meta=meta)
+        elif method == "initialize":
             assert request.headers.get("Mcp-Session-Id") is None
             result = dict(protocolVersion=LEGACY, capabilities={})
         else:
@@ -354,6 +371,12 @@ class Fixture:
             messages.append(request(1, "tools/call", revision, name="timeline.query",
                                     arguments={"operation_id": "1" * 32, "limit": "1"}))
         messages.extend([request(2, "tools/list", revision), request(3, "resources/read", revision, uri="kn://capabilities")])
+        if case == "task":
+            # Alternate session, per-request and session calls on one authenticated adapter.
+            poll = request(4, "tasks/get", revision, taskId="1" * 32)
+            poll["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] = {
+                "extensions": {"io.modelcontextprotocol/tasks": {}}}
+            messages.insert(-1, poll)
         if case == "form-echo":
             messages[-1]["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] = {"elicitation": {}}
         env = dict(os.environ, SSLKEYLOGFILE=str(self.root / "keylog"), KNLIVEDBG_TOKEN=self.static)
@@ -379,6 +402,13 @@ class Fixture:
         posted = ["initialize", "notifications/initialized"] + (["tools/call"] if query else [])
         if case != "unauthorized":
             posted.extend(("tools/list", "resources/read"))
+        if case == "task":
+            posted.insert(-1, "tasks/get")
+            task = replies.pop(-2)["result"]
+            assert task["status"] == "completed" and task["result"]["isError"] is True
+            receipt = task["result"]["_meta"]["knlivedbg/operation"]
+            assert receipt["operation_id"] == task["taskId"] == "1" * 32
+            assert receipt["state"] == "unknown_outcome" and receipt["automatic_retry"] is False
         assert self.calls == posted, (case, self.calls)
         if case == "form":
             assert replies[0]["result"]["resultType"] == "input_required"
@@ -475,6 +505,8 @@ def main():
             f.run("form", access="both", query=True)
             f.run("form-echo")
             print("Form submitted once with the numeric limit, nested bearer echo withheld", flush=True)
+            f.run("task", access="both")
+            print("OAuth task poll kept the session separate and preserved the nested uncertain outcome", flush=True)
             before_sign_in = ("http", "slash", "resource-ca", "issuer-ca", "probe-redirect", "foreign-challenge",
                               "duplicate-challenge", "resource-redirect", "wrong-resource", "wrong-issuer", "no-scope",
                               "issuer-substitution", "missing-pkce", "implicit-basic", "foreign-token", "foreign-browser",

@@ -81,6 +81,8 @@ struct McpEngineResult
     McpBudgetLimit BudgetLimit = McpBudgetLimit::None;
 };
 
+struct McpQueryTask;
+
 struct McpJob
 {
     McpJob(const McpEngineRequest& request, std::wstring id) : Request(request), OperationId(std::move(id)) {}
@@ -92,6 +94,7 @@ private:
     const class McpServer* Owner = nullptr;
     uint64_t Generation = 0;
     std::shared_ptr<McpObserveUsage> Observe;
+    std::shared_ptr<McpQueryTask> Task;
     bool ReadyToDispatch = false;
     std::promise<McpEngineResult> ResultPromise;
 };
@@ -240,7 +243,11 @@ private:
     std::shared_ptr<McpObserveUsage> UsageForGrantLocked(const McpObserveGrant& grant) const;
     std::wstring ReserveQueryId(const McpObserveGrant& grant);
     bool TargetSessionAllowedLocked(const McpObserveGrant& grant, const std::wstring& handle, uint64_t* expires = nullptr) const;
-    bool EnqueueAndWait(const McpEngineRequest& request, uint32_t timeoutMs, McpEngineResult* result);
+    bool EnqueueAndWait(const McpEngineRequest& request, uint32_t timeoutMs, McpEngineResult* result,
+        std::shared_ptr<McpQueryTask>* task = nullptr);
+    int ReadOrCancelTask(const McpObserveGrant& grant, const std::wstring& method, const std::wstring& id,
+        std::wstring& result, std::wstring& target, uint64_t& expires);
+    void ExpireTasksLocked(uint64_t now);
     void AppendAuditLine(const std::wstring& line);
     bool AddUrlPrefix(void* urlGroup, const std::wstring& host, std::wstring* error);
 
@@ -273,6 +280,8 @@ private:
     struct TargetLease { std::wstring Handle; uint64_t ExpiresTick = 0; };
     std::vector<TargetLease> targetLeases_; // indexed by authenticated grant, protected by queueMutex_
     std::deque<std::shared_ptr<McpJob>> queue_;
+    // Same lock and listener lifetime as the queue. Only admitted reads get a slot.
+    std::vector<std::shared_ptr<McpQueryTask>> tasks_;
     HANDLE jobReadyEvent_ = nullptr;
     size_t maxPending_ = 8;
     McpOperationLedger operations_;

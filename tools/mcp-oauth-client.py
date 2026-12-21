@@ -286,8 +286,8 @@ class OAuthClient(wire["ObserveSession"]):
             self.check_status(401)
         return "Bearer " + self.token
 
-    def _post(self, message):
-        reply = super()._post(message)
+    def _post(self, message, per_request=False):
+        reply = super()._post(message, per_request)
         # End OAuth access even for an echoed bearer in a rejected upstream error.
         self.check_reply(reply)
         return reply

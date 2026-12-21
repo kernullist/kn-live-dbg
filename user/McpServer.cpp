@@ -2252,6 +2252,89 @@ static McpEngineResult McpJournalUnavailable(const std::wstring& admittedId = {}
     return result;
 }
 
+static bool GrantAllowed(const McpServerConfig& config, const McpObserveGrant& grant);
+
+// Protocol results are kept only by this listener. The durable ledger holds
+// the receipt under the same ID, never the arguments or the evidence body.
+struct McpQueryTask
+{
+    std::wstring Id;
+    McpObserveGrant Grant;
+    std::wstring Target;
+    uint64_t Expires = 0;
+    uint64_t Ttl = 0;
+    std::wstring Created;
+    std::wstring Updated;
+    bool Cancelled = false;
+    std::optional<McpEngineResult> Result;
+
+    std::wstring Describe(bool initial) const
+    {
+        std::wstring out = L"{\"taskId\":" + mcpjson::Quote(Id) + L",\"createdAt\":" + mcpjson::Quote(Created) +
+            L",\"lastUpdatedAt\":" + mcpjson::Quote(initial ? Created : Updated) +
+            L",\"ttlMs\":" + std::to_wstring(Ttl);
+        if (!initial && Cancelled) { out += L",\"status\":\"cancelled\""; }
+        else if (!initial && Result)
+        {
+            // A tool-level error still completes the protocol request.
+            out += L",\"status\":\"completed\",\"result\":" + BuildToolResult(*Result, true, true);
+        }
+        else { out += L",\"status\":\"working\",\"pollIntervalMs\":1000"; }
+        return out + L"}";
+    }
+};
+
+void McpServer::ExpireTasksLocked(uint64_t now)
+{
+    const auto expired = [&](const auto& task)
+    {
+        return now >= task->Expires || !TargetSessionAllowedLocked(task->Grant, task->Target);
+    };
+    for (auto it = queue_.begin(); it != queue_.end();)
+    {
+        if ((*it)->Task && expired((*it)->Task))
+        {
+            operations_.CancelQueued((*it)->OperationId, now);
+            it = queue_.erase(it);
+        }
+        else { ++it; }
+    }
+    tasks_.erase(std::remove_if(tasks_.begin(), tasks_.end(), expired), tasks_.end());
+}
+
+int McpServer::ReadOrCancelTask(const McpObserveGrant& grant, const std::wstring& method, const std::wstring& id,
+    std::wstring& result, std::wstring& target, uint64_t& expires)
+{
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    if (!CanReserveQuery(config_, grant) || !GrantAllowed(config_, grant) || stopRequested_.load()) { return -32602; }
+    ExpireTasksLocked(GetTickCount64());
+    const auto at = std::find_if(tasks_.begin(), tasks_.end(), [&](const auto& task)
+    {
+        return task->Id == id && task->Grant == grant;
+    });
+    if (at == tasks_.end()) { return -32602; }
+    if (!journal_ || !journal_->Healthy()) { return -32603; }
+    auto& task = **at;
+    target = task.Target;
+    expires = task.Expires;
+    if (method == L"tasks/cancel" && !task.Cancelled && !task.Result)
+    {
+        const auto pending = std::find_if(queue_.begin(), queue_.end(), [&](const auto& job) { return job->Task == *at; });
+        // TryPopJob claims dispatch under this lock. Once claimed, acknowledge
+        // the intent without claiming to have interrupted the engine.
+        if (pending != queue_.end())
+        {
+            if (!operations_.CancelQueued(id, GetTickCount64())) { return -32603; }
+            queue_.erase(pending);
+            task.Cancelled = true;
+            task.Updated = AuditTimestamp();
+        }
+    }
+    // All forms are resolved before admission. No update key is outstanding.
+    result = method == L"tasks/get" ? task.Describe(false) : L"{}";
+    return 0;
+}
+
 std::shared_ptr<McpJob> McpServer::TryPopJob()
 {
     std::shared_ptr<McpJob> job;
@@ -2261,7 +2344,8 @@ std::shared_ptr<McpJob> McpServer::TryPopJob()
         {
             job = queue_.front();
             queue_.pop_front();
-            if (!TargetSessionAllowedLocked(job->Request.Grant, job->Request.TargetSession))
+            if ((job->Task && GetTickCount64() >= job->Task->Expires) ||
+                !TargetSessionAllowedLocked(job->Request.Grant, job->Request.TargetSession))
             {
                 operations_.CancelQueued(job->OperationId, GetTickCount64());
                 job->ResultPromise.set_value(McpTargetSessionDenied());
@@ -2339,7 +2423,15 @@ void McpServer::CompleteJob(const std::shared_ptr<McpJob>& job, McpEngineResult 
     {
         result.OperationJson = McpOperationJson(snapshot);
     }
-    job->ResultPromise.set_value(std::move(result));
+    if (job->Task)
+    {
+        if (GetTickCount64() < job->Task->Expires)
+        {
+            job->Task->Result = std::move(result);
+            job->Task->Updated = AuditTimestamp();
+        }
+    }
+    else { job->ResultPromise.set_value(std::move(result)); }
 }
 
 // An OAuth access token can narrow an existing grant. Leases and usage
@@ -2503,6 +2595,8 @@ static McpBudgetLimit AvailableObserveWork(const McpObserveUsage& usage, const M
 
 void McpServer::ResetObserveUsageLocked()
 {
+    tasks_.clear();
+    tasks_.reserve(McpObserveUsage::MaxCalls);
     observeUsage_ = config_.ObserveOnly && config_.Principals.empty() ? std::make_shared<McpObserveUsage>() : nullptr;
     principalUsage_.clear();
     targetLeases_.assign(config_.Principals.size(), TargetLease{});
@@ -2624,13 +2718,15 @@ bool McpServer::DispatchJob(const std::shared_ptr<McpJob>& job, const McpEngineD
     return true;
 }
 
-bool McpServer::EnqueueAndWait(const McpEngineRequest& request, uint32_t timeoutMs, McpEngineResult* result)
+bool McpServer::EnqueueAndWait(const McpEngineRequest& request, uint32_t timeoutMs, McpEngineResult* result,
+    std::shared_ptr<McpQueryTask>* task)
 {
     if (result == nullptr)
     {
         return false;
     }
     *result = McpEngineResult{};
+    if (task) { task->reset(); }
     uint32_t requestedEvents = 0;
     if (!AuthorizeEngineRequest(request, result, &requestedEvents)) { return true; }
     std::shared_ptr<McpJob> job;
@@ -2638,12 +2734,17 @@ bool McpServer::EnqueueAndWait(const McpEngineRequest& request, uint32_t timeout
     uint64_t targetExpires = 0;
     {
         std::lock_guard<std::mutex> lock(queueMutex_);
+        if (!tasks_.empty()) { ExpireTasksLocked(GetTickCount64()); }
         if (stopRequested_.load() || queue_.size() >= maxPending_)
         {
             return false;
         }
         if (!TargetSessionAllowedLocked(request.Grant, request.TargetSession, &targetExpires)) { *result = McpTargetSessionDenied(); return true; }
         const auto bucket = UsageForGrantLocked(request.Grant);
+        if (task && (!journal_ || request.Name != L"timeline.query" || !CanReserveQuery(config_, request.Grant)))
+        {
+            return false;
+        }
         const auto& reserved = request.ReservedOperationId;
         if (!reserved.empty() && (!journal_ || !bucket || reserved != bucket->NextQueryId))
         {
@@ -2661,6 +2762,7 @@ bool McpServer::EnqueueAndWait(const McpEngineRequest& request, uint32_t timeout
             else if (requestedEvents > usage.RequestLimit - usage.RequestedEvents) { limit = McpBudgetLimit::RequestedEvents; }
             if (limit != McpBudgetLimit::None) { *result = ObserveBudgetError(limit, L"admission"); return true; }
         }
+        if (task && tasks_.size() >= McpObserveUsage::MaxCalls) { return false; }
         std::optional<McpJournalIdentity> identity;
         if (journal_)
         {
@@ -2674,7 +2776,20 @@ bool McpServer::EnqueueAndWait(const McpEngineRequest& request, uint32_t timeout
         job->Owner = this;
         job->Generation = listenerGeneration_;
         job->Observe = bucket;
-        future = job->ResultPromise.get_future();
+        if (task)
+        {
+            auto& pending = job->Task;
+            pending = std::make_shared<McpQueryTask>();
+            pending->Id = job->OperationId;
+            pending->Grant = request.Grant;
+            pending->Target = request.TargetSession;
+            pending->Created = pending->Updated = AuditTimestamp();
+            const auto now = GetTickCount64();
+            pending->Expires = (std::min)(now + 300000ULL, targetExpires ? targetExpires : UINT64_MAX);
+            if (now >= pending->Expires) { *result = McpTargetSessionDenied(); return true; }
+            pending->Ttl = pending->Expires - now;
+        }
+        else { future = job->ResultPromise.get_future(); }
         queue_.push_back(job);
         try
         {
@@ -2696,8 +2811,16 @@ bool McpServer::EnqueueAndWait(const McpEngineRequest& request, uint32_t timeout
             ++job->Observe->AdmittedCalls;
             job->Observe->RequestedEvents += requestedEvents;
         }
+        if (task)
+        {
+            // The bounded vector has reserved one slot per possible admission.
+            // The journal write and the task are visible before HTTP can reply.
+            tasks_.push_back(job->Task);
+            *task = job->Task;
+        }
     }
     SetEvent(jobReadyEvent_);
+    if (task) { return true; }
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     while (future.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
@@ -3054,6 +3177,7 @@ void McpServer::StopLocked()
             {
             }
         }
+        tasks_.clear();
         if (journal_)
         {
             operations_.Reset();
@@ -3115,7 +3239,7 @@ static USHORT OAuthFailureStatus(const mcpoauth::Decision& access)
 
 static void CheckOAuthScope(mcpoauth::Decision& access, const std::wstring& method, const std::wstring& params)
 {
-    if (method != L"tools/call" && method != L"resources/read") { return; }
+    if (method != L"tools/call" && method != L"resources/read" && !mcprequest::TaskMethod(method)) { return; }
     std::wstring name, args, raw;
     mcpjson::GetString(params, method == L"tools/call" ? L"name" : L"uri", &name);
     const bool reserved = name == L"timeline.query" && mcpjson::FindRawValue(params, L"arguments", &args) &&
@@ -3219,7 +3343,8 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
             params = LR"({"uri":"kn://capabilities"})";
         }
         std::wstring name;
-        mcpjson::GetString(params, method == L"resources/read" ? L"uri" : L"name", &name);
+        mcpjson::GetString(params, mcprequest::TaskMethod(method) ? L"taskId" :
+            method == L"resources/read" ? L"uri" : L"name", &name);
         const auto verb = mcpjson::WideToUtf8(method);
         const auto item = mcpjson::WideToUtf8(name);
         if (verb.size() > 128 || item.size() > 512) { return 2; }
@@ -3240,7 +3365,8 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
         const auto members = params.substr(1, params.size() - 2);
         body = mcpjson::WideToUtf8(LR"({"jsonrpc":"2.0","id":1,"method":)" + mcpjson::Quote(method) +
             L",\"params\":{" + members + (members.empty() ? L"" : L",") +
-            LR"("_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}})");
+            LR"("_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":)" +
+            (mcprequest::TaskMethod(method) ? LR"({"extensions":{"io.modelcontextprotocol/tasks":{}}})" : L"{}") + L"}}}");
         server.ProcessHttpRequest(io);
     }
     return valid && std::wcin.eof() ? 0 : 2;
@@ -3258,6 +3384,7 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
         const std::wstring& Handle;
         const std::wstring& Id;
         bool PerRequest;
+        uint64_t TaskExpires = 0;
     };
     auto sendResponse = [&](HTTP_REQUEST_ID requestId, USHORT statusCode, const char* reason, const std::wstring& bodyWide,
                             const std::wstring* initializedSession = nullptr, const TargetReply* target = nullptr,
@@ -3305,7 +3432,15 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
             // before handing them to HTTP.sys, outside any audit or disk path.
             std::lock_guard<std::mutex> lock(queueMutex_);
             allowed = TargetSessionAllowedLocked(target->Grant, target->Handle);
-            if (!allowed)
+            if (target->TaskExpires && (!allowed || stopRequested_.load() || GetTickCount64() >= target->TaskExpires))
+            {
+                allowed = false;
+                response.StatusCode = 400;
+                response.pReason = "Bad Request";
+                response.ReasonLength = 11;
+                body = mcpjson::WideToUtf8(RpcError(target->Id, -32602, L"task unavailable"));
+            }
+            else if (!allowed)
             {
                 body = mcpjson::WideToUtf8(RpcResult(target->Id,
                     BuildToolResult(McpTargetSessionDenied(target->PerRequest), false, target->PerRequest)));
@@ -3510,6 +3645,7 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
 
         const bool modernBody = mcprequest::HasMetadata(params) || method == L"server/discover";
         const bool perRequest = eligible && (routed || modernBody);
+        bool tasks = false;
         const auto invalid = [&](int code, const wchar_t* reason, bool validId = true)
         {
             sendResponse(requestId, perRequest ? 400 : 200, perRequest ? "Bad Request" : "OK",
@@ -3559,7 +3695,7 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                 sendResponse(requestId, 415, "Unsupported Media Type", L"");
                 return;
             }
-            if (const auto failure = mcprequest::Validate(headers, body, idRaw, method, params))
+            if (const auto failure = mcprequest::Validate(headers, body, idRaw, method, params, tasks))
             {
                 const bool unknown = failure->Code == -32601;
                 sendResponse(requestId, unknown ? 404 : 400, unknown ? "Not Found" : "Bad Request",
@@ -3570,7 +3706,8 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
             if (method == L"server/discover")
             {
                 sendResult(L"{\"supportedVersions\":" + mcprequest::SupportedVersions() +
-                    L",\"capabilities\":{\"tools\":{},\"resources\":{}}}");
+                    L",\"capabilities\":{\"tools\":{},\"resources\":{}" +
+                    (CanReserveQuery(config_, grant) ? LR"(,"extensions":{"io.modelcontextprotocol/tasks":{}})" : L"") + L"}}");
                 return;
             }
             if (method == L"resources/templates/list")
@@ -3683,6 +3820,27 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
             if (access.Error != mcpoauth::Denial::None) { denyOAuth(); return; }
         }
 
+        if (perRequest && mcprequest::TaskMethod(method))
+        {
+            std::wstring id, object, handle;
+            uint64_t expires = 0;
+            mcpjson::GetString(params, L"taskId", &id);
+            const auto code = ReadOrCancelTask(grant, method, id, object, handle, expires);
+            if (code)
+            {
+                const bool internal = code == -32603;
+                sendResponse(requestId, internal ? 500 : 400, internal ? "Internal Server Error" : "Bad Request",
+                    RpcError(idRaw, code, internal ? L"task journal unavailable" : L"task unavailable"));
+                writeAudit(grant, request, method, L"", L"", L"task_unavailable", true, 0);
+                return;
+            }
+            const TargetReply target{grant, handle, idRaw, true, expires};
+            const auto reply = RpcResult(idRaw, ProtocolResult(std::move(object), L"complete"));
+            const bool sent = sendResponse(requestId, 200, "OK", reply, nullptr, &target);
+            writeAudit(grant, request, method, L"", L"", sent ? L"ok" : L"task_unavailable", !sent, sent ? reply.size() : 0);
+            return;
+        }
+
         if (method == L"tools/list")
         {
             sendResult(BuildToolsList(config_, grant, perRequest && mcprequest::SupportsForm(params)));
@@ -3778,11 +3936,22 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                 {
                     mcpjson::GetString(argsRaw, L"operation_id", &engineRequest.ReservedOperationId);
                 }
-                if (!EnqueueAndWait(engineRequest, 30000, &result))
+                std::shared_ptr<McpQueryTask> created;
+                const bool asyncQuery = tasks && name == L"timeline.query" && CanReserveQuery(config_, grant);
+                if (!EnqueueAndWait(engineRequest, 30000, &result, asyncQuery ? &created : nullptr))
                 {
                     result.IsError = true;
                     result.Text = L"engine busy; retry shortly";
                     decision = L"engine-busy";
+                }
+                else if (created)
+                {
+                    const TargetReply target{grant, targetSession, idRaw, true, created->Expires};
+                    const auto reply = RpcResult(idRaw, ProtocolResult(created->Describe(true), L"task"));
+                    const bool sent = sendResponse(requestId, 200, "OK", reply, nullptr, &target);
+                    writeAudit(grant, request, method, name, L"", sent ? L"task_created" : L"task_unavailable", !sent,
+                        sent ? reply.size() : 0, L"{\"operation_id\":" + mcpjson::Quote(created->Id) + L",\"state\":\"queued\"}");
+                    return;
                 }
                 else if (result.IsError)
                 {
@@ -4024,7 +4193,21 @@ void McpServer::ListenerThreadMain()
         if (status == ERROR_IO_PENDING)
         {
             HANDLE handles[2] = { overlapped.hEvent, stopEvent_ };
-            DWORD waitResult = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+            DWORD waitResult;
+            do
+            {
+                DWORD timeout = INFINITE;
+                {
+                    std::lock_guard<std::mutex> lock(queueMutex_);
+                    const auto now = GetTickCount64();
+                    if (!tasks_.empty()) { ExpireTasksLocked(now); }
+                    for (const auto& task : tasks_)
+                    {
+                        timeout = (std::min)(timeout, static_cast<DWORD>(task->Expires - now));
+                    }
+                }
+                waitResult = WaitForMultipleObjects(2, handles, FALSE, timeout);
+            } while (waitResult == WAIT_TIMEOUT);
             if (waitResult != WAIT_OBJECT_0)
             {
                 // Stop requested while a receive is pending. Cancel it and wait

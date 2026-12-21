@@ -61,6 +61,7 @@ def endpoint_fixture(directory, token, cert=None, responder=None):
                         self.headers.get("Mcp-Session-Id"), self.headers.get_all("MCP-Protocol-Version", []),
                         message.get("params", {}))
             self.server.seen.append(observed)
+            self.server.routes.append((self.headers.get_all("Mcp-Method", []), self.headers.get_all("Mcp-Name", [])))
             if responder:
                 status, reply = responder(message, observed) if observed[2] else (403, None)
             else:
@@ -80,7 +81,7 @@ def endpoint_fixture(directory, token, cert=None, responder=None):
             self.wfile.write(payload)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        server.seen, server.code, server.location, server.session = [], 200, "", secrets.token_hex(16)
+        server.seen, server.routes, server.code, server.location, server.session = [], [], 200, "", secrets.token_hex(16)
         server.handshake, server.duplicate = {"protocolVersion": VERSION}, False
         server.url = f"{'https' if cert else 'http'}://127.0.0.1:{server.server_port}/mcp"
         if cert:

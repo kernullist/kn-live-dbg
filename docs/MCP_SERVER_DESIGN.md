@@ -51,7 +51,7 @@ Source-scoped listeners check receipt ownership. `not_retained` establishes no o
 The JSON-RPC request ID cannot recover a lost operation ID. A journaled
 timeline reader can [reserve one before sending](#reserve-an-operation-id-before-querying).
 There is no automatic retry, idempotent resubmission,
-rollback, running-job cancellation or standard MCP Tasks API.
+rollback or running-job interruption. [Timeline tasks](#timeline-query-tasks) support queued cancellation.
 The separate remote protocol has no operation lookup adapter yet.
 
 ### Private operation recovery
@@ -185,7 +185,7 @@ Use [these client headers](MCP_SETUP.md#direct-per-request-http).
 
 | Authenticated request | Result |
 | --- | --- |
-| `server/discover` | Lists both revisions and the tool and resource capabilities. Optional before other calls. |
+| `server/discover` | Lists both revisions, tools, resources and eligible extensions. Optional before other calls. |
 | Missing, repeated or mismatched routing headers | HTTP 400 with `-32020`. Field names are case insensitive. Method and name values are case sensitive. Encoded names must match the UTF-8 body value after Base64 decoding. |
 | Missing or malformed required metadata | HTTP 400 with `-32602`. Client identity and capabilities confer no authority. |
 | Matching offer of an unknown revision | HTTP 400 with `-32022`, the requested revision and both supported versions. |
@@ -204,7 +204,7 @@ shared credential across clients.
 The final tool reply preserves `isError` and any permitted operation metadata alongside
 `resultType: "complete"`. An `unknown_outcome` can still settle later.
 An [event limit form](#choosing-a-timeline-limit) may precede admission.
-The listener does not offer SSE, subscriptions or Tasks.
+The listener supports [timeline tasks](#timeline-query-tasks). SSE and subscriptions remain unavailable.
 [Native loopback verification](VALIDATION.md#mcp-per-request-http-on-2026-12-21)
 
 ### Per-request stdio adapter
@@ -214,11 +214,16 @@ scoped HTTPS endpoint. The bridge processes one request at a time.
 Every request supplies the revision and a client capabilities object in
 [`params._meta`][mcp-meta]. Invalid metadata returns `-32602`. For a
 different revision, `-32022` lists the supported and requested versions.
-[`server/discover`][mcp-discover], `ping` and the empty template list run
-locally. Discovery is optional and describes the adapter. Read `tools/list`
-and `resources/list` to see what the authenticated principal can use.
+The adapter handles `ping` and the empty template list locally.
+Optional [discovery][mcp-discover] describes the adapter locally unless the
+request declares Tasks. Use `tools/list` and `resources/list` for the current grant.
 
-The first valid upstream call starts a **2025-06-18** session. The bridge
+A request declaring Tasks uses per-request HTTPS, including for discovery.
+The bridge sends only its own client info, the revision and the Tasks declaration.
+It checks response types, task IDs and nested receipts. It never falls back to
+a session after an unsuccessful POST. Keep the declaration on related calls.
+
+Without that declaration the first upstream call starts a **2025-06-18** session. The bridge
 checks the negotiated revision, the session ID and the HTTP 202 response
 to `notifications/initialized`. It uses its own upstream IDs and drops
 caller metadata. Restarting this bridge or initializing another client
@@ -231,7 +236,7 @@ adding `resultType: "complete"` and server identity. A completed RPC can
 still contain `isError: true` and an `unknown_outcome` receipt. Check the
 saved ID with `operations.get` when authorized. The bridge never retries
 the query. It forwards no client notifications, including cancellation.
-It handles the event limit form locally. Subscriptions and Tasks remain unavailable.
+It handles the event limit form locally. Subscriptions remain unavailable.
 [Setup](MCP_SETUP.md#use-the-2026-stdio-adapter) and
 [loopback tests](VALIDATION.md#mcp-stdio-adapter-on-2026-12-21)
 
@@ -259,12 +264,46 @@ through `"64"` retain their meaning.
 Each submission stands alone. The server issues no `requestState` and retains
 no pending form. An answer alone cannot grant access. The stdio adapter can
 ask locally before the first HTTPS POST. It sends only the resolved arguments
-to the session and checks the rewritten manifest for an echoed bearer token.
+to the listener and checks the rewritten manifest for an echoed bearer token.
 The prompt and stop actions leave the reservation, budget and journal intact.
 For protection against duplicate submissions, reserve an ID before asking and
 keep it across both requests. An unreserved submission can run as a new query
 each time. [Wire example](MCP_SETUP.md#choose-the-event-limit-in-a-form)
 and [loopback checks](VALIDATION.md#mcp-timeline-forms-on-2026-12-21)
+
+### Timeline query tasks
+
+The [Tasks extension](https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks)
+lets an authorized reader collect a retained `timeline.query` later. The scoped
+listener advertises it through `server/discover` when the private journal is
+enabled and the caller can read both evidence and operations. For OAuth the
+registered grant and the current token must allow both. Only requests declaring
+`io.modelcontextprotocol/tasks` in `clientCapabilities.extensions` can create or
+control tasks. The server chooses the response type. A tool error before
+admission can still be a synchronous result.
+
+1. Resolve any limit form first. After recording admission and charging the
+   query once, the listener publishes a `working` task. Its `taskId` is the
+   operation ID. Reserve the ID before the call if a lost reply must be recoverable.
+2. Use `tasks/get` with that ID. Wait at least the suggested 1,000 ms between
+   polls. A `completed` task contains the original tool result, including
+   `isError` and its operation receipt. Inspect both before drawing a conclusion.
+3. `tasks/cancel` acknowledges the request. If the job is still queued, the
+   controller records `cancelled_before_execution` and removes the job. After
+   dispatch authorization, the engine can finish normally. Poll for the outcome.
+   `tasks/update` acknowledges an input map but has no outstanding form to
+   change. Neither request starts another query.
+
+Task bodies are readable only on this listener for up to five minutes from creation,
+bounded by the original target lease. The admission and result size limits
+also bound retained work. Another principal, a rotated target handle, expiry
+or a new listener makes the ID unavailable to task controls (`-32602`).
+Missing Tasks capability returns `-32021`. After a disconnect or restart, use
+`operations.get` with the saved ID and a current handle where required.
+The private journal retains the receipt without the evidence body. An
+`unknown_outcome` is not permission to retry.
+[Client examples](MCP_SETUP.md#poll-a-timeline-query) ·
+[Validation](VALIDATION.md#mcp-timeline-tasks-on-2026-12-21)
 
 ### Observe sessions on current main
 

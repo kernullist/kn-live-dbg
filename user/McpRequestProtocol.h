@@ -19,6 +19,12 @@ namespace mcprequest
     inline constexpr wchar_t VersionKey[] = L"io.modelcontextprotocol/protocolVersion";
     inline constexpr wchar_t CapabilitiesKey[] = L"io.modelcontextprotocol/clientCapabilities";
     inline constexpr wchar_t InfoKey[] = L"io.modelcontextprotocol/clientInfo";
+    inline constexpr wchar_t TasksKey[] = L"io.modelcontextprotocol/tasks";
+
+    inline bool TaskMethod(const std::wstring& method)
+    {
+        return method == L"tasks/get" || method == L"tasks/update" || method == L"tasks/cancel";
+    }
 
     inline std::wstring SupportedVersions()
     {
@@ -149,8 +155,9 @@ namespace mcprequest
     };
 
     inline std::optional<Failure> Validate(const Headers& headers, const std::wstring& body,
-        const std::wstring& id, const std::wstring& method, const std::wstring& params)
+        const std::wstring& id, const std::wstring& method, const std::wstring& params, bool& tasks)
     {
+        tasks = false;
         if (id == L"null" || (!id.empty() && id.front() != L'"' && id.find_first_of(L".eE") != std::wstring::npos) ||
             !OnlyKeys(body, {L"jsonrpc", L"id", L"method", L"params"}))
         {
@@ -187,20 +194,57 @@ namespace mcprequest
 
         const bool tool = method == L"tools/call";
         const bool read = method == L"resources/read";
-        if (tool || read || method == L"prompts/get")
+        const bool task = TaskMethod(method);
+        std::wstring extensions, declaration;
+        if (mcpjson::FindRawValue(capabilities, L"extensions", &extensions))
+        {
+            if (!mcpjson::IsObject(extensions)) { return Failure{-32602, L"invalid extensions"}; }
+            if (mcpjson::FindRawValue(extensions, TasksKey, &declaration))
+            {
+                if (!mcpjson::IsObject(declaration)) { return Failure{-32602, L"invalid tasks capability"}; }
+                tasks = true;
+            }
+        }
+        if (task && !tasks)
+        {
+            return Failure{-32021, L"missing tasks capability",
+                LR"({"requiredCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}})"};
+        }
+        if (task)
+        {
+            if (!mcpjson::GetString(params, L"taskId", &value) || value.size() != 32 ||
+                value.find_first_not_of(L"0123456789abcdef") != std::wstring::npos)
+            {
+                return Failure{-32602, L"invalid task ID"};
+            }
+            if (!headers.Name || !MatchesName(*headers.Name, value)) { return mismatch; }
+        }
+        else if (tool || read || method == L"prompts/get")
         {
             if (!headers.Name || !mcpjson::GetString(params, read ? L"uri" : L"name", &value) ||
                 !MatchesName(*headers.Name, value)) { return mismatch; }
         }
         else if (headers.Name) { return mismatch; }
 
-        if (!tool && !read && method != L"server/discover" && method != L"ping" &&
+        if (!task && !tool && !read && method != L"server/discover" && method != L"ping" &&
             method != L"tools/list" && method != L"resources/list" && method != L"resources/templates/list")
         {
             return Failure{-32601, L"method not found"};
         }
         if (id.empty()) { return Failure{-32600, L"request ID required"}; }
-        if (tool)
+        if (task)
+        {
+            if (method == L"tasks/update")
+            {
+                if (!OnlyKeys(params, {L"_meta", L"taskId", L"inputResponses"}) ||
+                    !mcpjson::FindRawValue(params, L"inputResponses", &value) || !mcpjson::IsObject(value))
+                {
+                    return Failure{-32602, L"invalid task update"};
+                }
+            }
+            else if (!OnlyKeys(params, {L"_meta", L"taskId"})) { return Failure{-32602, L"invalid task parameters"}; }
+        }
+        else if (tool)
         {
             if (value != L"timeline.query" && value != L"operations.get") { return Failure{-32602, L"unknown tool"}; }
             const bool allowed = value == L"timeline.query"

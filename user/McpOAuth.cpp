@@ -283,7 +283,8 @@ namespace mcpoauth
     {
         if (!decision.Principal || (decision.Error != Denial::None && decision.Error != Denial::InsufficientScope)) { return; }
         const bool query = method == L"tools/call" && name == L"timeline.query";
-        const bool ticket = method == L"resources/read" && name == L"kn://operations/next";
+        const bool ticket = (method == L"resources/read" && name == L"kn://operations/next") ||
+            mcprequest::TaskMethod(method);
         const bool evidence = query || ticket;
         const bool operations = ticket || (query && reserved) || (method == L"tools/call" && name == L"operations.get");
         if (!operations && !evidence) { return; }

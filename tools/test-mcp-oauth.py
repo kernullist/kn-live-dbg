@@ -168,6 +168,15 @@ def offline(exe, issuer):
     check(issuer.issue(sub="synthetic-reader"), 403, issuer.challenge, "tools/call", {"name": LOOKUP})
     check(issuer.issue(sub="synthetic-auditor"), 403, issuer.challenge, "tools/call", {"name": QUERY})
     check(issuer.issue(sub="synthetic-auditor", scope="mcp:evidence"), 403, issuer.scope_error("mcp:operations"))
+    for method in ("tasks/get", "tasks/update", "tasks/cancel"):
+        params = {"taskId": "1" * 32}
+        if method == "tasks/update":
+            params["inputResponses"] = {}
+        check(both, 200, "both", method, params)
+        for token in (audit, read, empty):
+            check(token, 403, issuer.scope_error(SCOPE), method, params)
+        for subject in ("synthetic-reader", "synthetic-auditor"):
+            check(issuer.issue(sub=subject), 403, issuer.challenge, method, params)
     check(issuer.issue(), 200, "both")
 
     result = subprocess.run([*base, "--tls", *flags, *grants, *access], input=b"\n".join(requests) + b"\n",

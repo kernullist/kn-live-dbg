@@ -1,7 +1,7 @@
 """MCP stdio client for a single HTTPS retained-evidence listener."""
 
 import argparse
-from datetime import date
+from datetime import date, datetime
 import http.client
 import ipaddress
 import json
@@ -20,6 +20,9 @@ TOOLS = ("timeline.query", "operations.get")
 RESOURCES = ("kn://capabilities", "kn://operations/next")
 PER_REQUEST = ("io.modelcontextprotocol/protocolVersion", "io.modelcontextprotocol/clientCapabilities",
                "io.modelcontextprotocol/clientInfo")
+TASKS = "io.modelcontextprotocol/tasks"
+TASK_METHODS = ("tasks/get", "tasks/update", "tasks/cancel")
+SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 
 
 def endpoint(value):
@@ -138,11 +141,17 @@ class ObserveSession:
         response = self._post(message)
         return None if notification else response
 
-    def _post(self, message):
+    def _post(self, message, per_request=False):
         method, identity = message["method"], message.get("id")
         notification = "id" not in message
         headers = {"Authorization": self.authorization, "Content-Type": "application/json", "Accept": "application/json"}
-        if self.session:
+        if per_request:
+            headers["MCP-Protocol-Version"] = STDIO_PROTOCOL
+            headers["Mcp-Method"] = method
+            key = "taskId" if method in TASK_METHODS else {"tools/call": "name", "resources/read": "uri"}.get(method)
+            if key:
+                headers["Mcp-Name"] = message["params"][key]
+        elif self.session:
             headers["Mcp-Session-Id"] = self.session
             headers["MCP-Protocol-Version"] = PROTOCOL
         conn = http.client.HTTPSConnection(self.host, self.port, context=self.context, timeout=45)
@@ -156,14 +165,17 @@ class ObserveSession:
             self.check_status(response.status)
             if notification and response.status == 202:
                 return None
-            if notification or response.status != 200:
+            if per_request and response.getheader("Mcp-Session-Id") is not None:
+                raise ValueError("unexpected session")
+            if notification or (response.status != 200 and not (per_request and response.status in (400, 404, 500))):
                 return rpc_error(identity, -32000, f"HTTPS endpoint returned HTTP {response.status}")
             payload = response.read(LIMIT + 1)
             if len(payload) > LIMIT:
                 raise ValueError("response exceeds limit")
             reply = decode_json(payload)
             if (not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0" or type(reply.get("id")) is not type(identity)
-                    or reply["id"] != identity or (("result" in reply) == ("error" in reply))):
+                    or reply["id"] != identity or (("result" in reply) == ("error" in reply))
+                    or (response.status != 200 and "result" in reply)):
                 raise ValueError("invalid JSON-RPC response")
             if method == "initialize" and "result" in reply:
                 result = reply["result"]
@@ -207,12 +219,12 @@ class ObserveClient(ObserveSession):
         return "Bearer " + self.token
 
 
-def completed(identity, result):
+def completed(identity, result, kind="complete"):
     # Completion describes this RPC. Preserve the controller's own outcome,
     # including an unknown outcome after a dispatch timeout.
     meta = dict(result.get("_meta", {}))
-    meta["io.modelcontextprotocol/serverInfo"] = BRIDGE_INFO
-    return {"jsonrpc": "2.0", "id": identity, "result": dict(result, resultType="complete", _meta=meta)}
+    meta[SERVER_INFO] = BRIDGE_INFO
+    return {"jsonrpc": "2.0", "id": identity, "result": dict(result, resultType=kind, _meta=meta)}
 
 
 def supports_form(capabilities):
@@ -359,8 +371,81 @@ def retained_result(method, params, result):
                     and isinstance(item.get("text"), str) for item in content))
 
 
+def native_body(result):
+    """Remove only the native envelope. Keep any operation receipt for validation."""
+    if not isinstance(result, dict) or not isinstance(result.get("_meta"), dict):
+        return None
+    meta = dict(result["_meta"])
+    if meta.pop(SERVER_INFO, None) != {"name": "knlivedbg", "version": "0.1.0"}:
+        return None
+    body = {k: v for k, v in result.items() if k not in ("_meta", "resultType")}
+    if meta:
+        body["_meta"] = meta
+    return body
+
+
+def valid_task(body, expected_id, initial):
+    identity = body.get("taskId")
+    if (not isinstance(identity, str) or not re.fullmatch("[0-9a-f]{32}", identity)
+            or expected_id is not None and expected_id != identity
+            or type(body.get("ttlMs")) is not int or not 0 < body["ttlMs"] <= 300000):
+        return False
+    for key in ("createdAt", "lastUpdatedAt"):
+        stamp = body.get(key)
+        if not isinstance(stamp, str) or not re.fullmatch(r"[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}\.[0-9]{3}Z", stamp):
+            return False
+        try:
+            datetime.fromisoformat(stamp[:-1])
+        except ValueError:
+            return False
+    extra = body.keys() - {"taskId", "createdAt", "lastUpdatedAt", "ttlMs", "status"}
+    if body.get("status") == "working":
+        return extra == {"pollIntervalMs"} and type(body["pollIntervalMs"]) is int and body["pollIntervalMs"] == 1000
+    if initial:
+        return False
+    if body.get("status") == "cancelled":
+        return not extra
+    if body.get("status") != "completed" or extra != {"result"}:
+        return False
+    nested = native_body(body["result"])
+    query = {"name": "timeline.query", "arguments": {"operation_id": identity}}
+    return (nested is not None and body["result"].get("resultType") == "complete" and "_meta" in nested
+            and retained_result("tools/call", query, nested))
+
+
+def native_result(method, args, result):
+    body = native_body(result)
+    if body is None:
+        return None
+    if result.get("resultType") == "task":
+        if (method == "tools/call" and args["name"] == "timeline.query"
+                and valid_task(body, args.get("arguments", {}).get("operation_id"), True)):
+            return body
+        return None
+    if result.get("resultType") != "complete":
+        return None
+    if method == "server/discover":
+        basic = {"tools": {}, "resources": {}}
+        if (body.keys() != {"supportedVersions", "capabilities"}
+                or body["supportedVersions"] != [STDIO_PROTOCOL, PROTOCOL]
+                or body["capabilities"] not in (basic, dict(basic, extensions={TASKS: {}}))):
+            return None
+        return dict(body, supportedVersions=[STDIO_PROTOCOL])
+    if method == "tasks/get":
+        return body if valid_task(body, args["taskId"], False) else None
+    if method in ("tasks/update", "tasks/cancel"):
+        return body if not body else None
+    return body if retained_result(method, args, body) else None
+
+
+def missing_tasks(identity):
+    reply = rpc_error(identity, -32021, "missing tasks capability")
+    reply["error"]["data"] = {"requiredCapabilities": {"extensions": {TASKS: {}}}}
+    return reply
+
+
 class StdioAdapter:
-    """2026 stdio on one side, an authenticated 2025 observe client on the other."""
+    """Translate stdio calls to the authenticated retained observation listener."""
 
     def __init__(self, upstream):
         self.upstream = upstream
@@ -392,14 +477,17 @@ class StdioAdapter:
         if info_key in meta and (not isinstance(info, dict) or not isinstance(info.get("name"), str)
                                  or not isinstance(info.get("version"), str)):
             return rpc_error(identity, -32602, "invalid clientInfo")
-        # Nothing in a client's metadata selects a bearer, target or backend
-        # protocol. Drop it before crossing the local stdio boundary.
+        # Never pass through client metadata, including extension options.
         args = {key: value for key, value in params.items() if key != "_meta"}
         form = supports_form(meta[capabilities_key])
+        extensions = meta[capabilities_key].get("extensions", {})
+        if not isinstance(extensions, dict) or not isinstance(extensions.get(TASKS, {}), dict):
+            return rpc_error(identity, -32602, "invalid extensions")
+        tasks = TASKS in extensions
         if method in ("server/discover", "ping", "resources/templates/list", "tools/list", "resources/list"):
             if args:
                 return rpc_error(identity, -32602, "unexpected parameters")
-            if method == "server/discover":
+            if method == "server/discover" and not tasks:
                 return completed(identity, {"supportedVersions": [STDIO_PROTOCOL],
                                             "capabilities": {"tools": {}, "resources": {}}})
             if method == "ping":
@@ -416,31 +504,49 @@ class StdioAdapter:
         elif method == "resources/read":
             if set(args) != {"uri"} or not permitted(method, args):
                 return rpc_error(identity, -32602, "unknown retained resource")
+        elif method in TASK_METHODS:
+            if not tasks:
+                return missing_tasks(identity)
+            keys = {"taskId", "inputResponses"} if method == "tasks/update" else {"taskId"}
+            if (set(args) != keys or not isinstance(args["taskId"], str)
+                    or not re.fullmatch("[0-9a-f]{32}", args["taskId"])
+                    or not isinstance(args.get("inputResponses", {}), dict)):
+                return rpc_error(identity, -32602, "invalid task parameters")
         else:
             return rpc_error(identity, -32601, "method outside retained-evidence access")
 
-        if not self.upstream.open_for_bridge():
+        if not tasks and not self.upstream.open_for_bridge():
             return rpc_error(identity, -32603, "could not initialize the HTTPS observation session")
         self.sequence += 1
-        reply = self.upstream.request({"jsonrpc": "2.0", "id": self.sequence, "method": method, "params": args})
+        message = {"jsonrpc": "2.0", "id": self.sequence, "method": method, "params": args}
+        if tasks:
+            message["params"] = dict(args, _meta={version_key: STDIO_PROTOCOL, info_key: BRIDGE_INFO,
+                                                   capabilities_key: {"extensions": {TASKS: {}}}})
+            reply = self.upstream._post(message, per_request=True)
+        else:
+            reply = self.upstream.request(message)
         error = reply.get("error")
         if isinstance(error, dict) and error.get("code") in (-32602, -32002):
             return rpc_error(identity, -32602, "observation endpoint rejected the parameters")
-        if not retained_result(method, args, reply.get("result")):
+        if tasks and isinstance(error, dict) and error.get("code") == -32021:
+            return missing_tasks(identity)
+        raw = reply.get("result")
+        body = native_result(method, args, raw) if tasks else raw if retained_result(method, args, raw) else None
+        if body is None:
             return rpc_error(identity, -32603, "observation reply unavailable. Check any saved operation ID before retrying.")
         if form:
-            offer_limit_form(method, args, reply["result"])
+            offer_limit_form(method, args, body)
         # Check what can actually be forwarded. Re-encoding embedded JSON can
         # turn escapes into literal credentials. Rejected upstream errors stay local.
         self.upstream.check_reply(reply)
-        return completed(identity, reply["result"])
+        return completed(identity, body, raw["resultType"] if tasks else "complete")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", required=True)
     parser.add_argument("--stdio-protocol", choices=(PROTOCOL, STDIO_PROTOCOL), default=PROTOCOL,
-                        help="local stdio revision. The scoped HTTPS endpoint uses " + PROTOCOL)
+                        help="local stdio revision. Tasks use per-request HTTPS. Other calls use " + PROTOCOL)
     parser.add_argument("--ca-file", default=os.environ.get("KNLIVEDBG_TLS_CA"))
     args = parser.parse_args()
     try:
