@@ -516,10 +516,33 @@ The two HTTPS connections use separate trust settings. The operator
 supplies canonical URLs with no query, user information or fragment.
 The HTTP client follows no redirects. The browser handles user consent
 and returns to the loopback address. The callback window is 180 seconds.
-The stdio adapter uses the existing HTTPS session transport for both
-local revisions. A 401 or local expiration ends access. A 403 leaves the
-current permissions in place. Neither condition retries a pending query
-or requests broader access. See [client validation](VALIDATION.md#mcp-oauth-client-on-2026-12-21).
+Both local revisions use the same credential. See [client validation](VALIDATION.md#mcp-oauth-client-on-2026-12-21).
+
+#### OAuth expiry during a request
+
+On current main the launcher measures `expires_in` with a monotonic clock
+starting just before the token exchange. It accepts an integer from 1 through
+2,147,483,647 seconds. If the field is absent, the resource enforces the
+token lifetime. The client never infers a deadline from unverified claims.
+
+Expiry or HTTP 401 ends access across this launcher. The client clears its
+credential and session, wakes blocked reads on established HTTPS connections
+and refuses further protected requests. It checks access after encoding each
+protected stdio response, immediately before starting the write. Bytes already
+handed to the output pipe can still reach the caller. HTTP 403 denies one
+request and leaves other authorized streams open.
+
+| State when access ends | Local response |
+| --- | --- |
+| Subscription acknowledged on stdio | `notifications/cancelled` for that subscription ID |
+| No acknowledgement yet, or a query with progress | JSON-RPC error `-32603` for the request |
+| Pending poll or regular HTTPS call | JSON-RPC error `-32000` without the protected body |
+
+Closing a subscription leaves the task running. A disconnected progress
+request can [stop its own scan](#stopping-a-dispatched-query). The launcher
+never retries the query or asks for broader access.
+[Recovery steps](MCP_SETUP.md#sign-in-from-a-windows-stdio-client) ·
+[Expiry checks](VALIDATION.md#mcp-oauth-expiry-on-2026-12-21)
 
 ### HTTPS for scoped observation
 

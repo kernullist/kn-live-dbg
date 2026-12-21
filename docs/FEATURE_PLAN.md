@@ -103,7 +103,10 @@ For scoped HTTPS observation, operators can enable the
 signed synthetic tokens, discovery and authorization responses.
 The [interactive Windows client](MCP_SETUP.md#sign-in-from-a-windows-stdio-client)
 supports both stdio revisions after browser consent. [Client validation](VALIDATION.md#mcp-oauth-client-on-2026-12-21)
-uses a temporary issuer and browser substitute. The [MRTR form](MCP_SERVER_DESIGN.md#choosing-a-timeline-limit)
+uses a temporary issuer and browser substitute. The client [ends pending reads](MCP_SERVER_DESIGN.md#oauth-expiry-during-a-request)
+on expiry or HTTP 401. [Expiry tests](VALIDATION.md#mcp-oauth-expiry-on-2026-12-21)
+check both stdio revisions, concurrent requests and a signed token before
+and after expiry. The [MRTR form](MCP_SERVER_DESIGN.md#choosing-a-timeline-limit)
 lets users choose a timeline limit before admission on both 2026 transports.
 [Loopback tests](VALIDATION.md#mcp-timeline-forms-on-2026-12-21) check the reservation
 and budget across both rounds. [Timeline tasks](MCP_SERVER_DESIGN.md#timeline-query-tasks)

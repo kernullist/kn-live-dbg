@@ -97,6 +97,11 @@ def serve(root, role, fixture):
                 data = self.rfile.read(size)
                 method = fixture.resource_request if role == "resource" else fixture.issuer_request
                 status, fields, obj = method(self, data)
+                if callable(obj):
+                    # A streaming fixture controls the headers and the exact
+                    # point at which a read can advance.
+                    obj(self, status, fields)
+                    return
                 body = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
                 self.send_response(status)
                 if not any(name.lower() == "content-type" for name, _ in fields):
@@ -472,7 +477,7 @@ def local_checks(tools):
         else:
             raise AssertionError("callback timeout did not terminate")
     obj = api["OAuthClient"].__new__(api["OAuthClient"])
-    obj.expires, obj.token = 0, "unused"
+    obj._install_access("unused", 0)
     try:
         _ = obj.authorization
     except api["wire"]["AccessFailure"]:

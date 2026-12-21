@@ -223,9 +223,15 @@ python -I -B tools/mcp-oauth-client.py --endpoint https://192.0.2.10:51766/mcp/ 
 3. The default stdio protocol is `2025-06-18`. Choose `evidence` (default),
    `operations` or `both` for `--access`. To reserve a query ID, request
    `both` and have the operator enable a journal and both permissions.
-4. On expiry, restart the launcher to sign in again. On denial, check
-   the requested scopes and local grant. If a query reply is missing,
-   check the saved ID with `operations.get` before deciding what to do next.
+4. On expiry or HTTP 401, restart the launcher and sign in again. HTTP 403
+   calls for checking the requested scopes and the operator's grant.
+5. If a subscription ends, check `tasks/get` with the saved task ID after
+   signing in. If the task has expired or a query response is missing, use
+   `operations.get` with the saved ID. A cancelled subscription alone says
+   nothing about whether a query finished.
+
+See [expiry during a request](MCP_SERVER_DESIGN.md#oauth-expiry-during-a-request)
+for the notification or error to expect on each type of request.
 
 The launcher retains only the access token in memory. It never obtains a
 token from `KNLIVEDBG_TOKEN` or an endpoint descriptor. The

@@ -1875,6 +1875,8 @@ raw `!kmon iotrace`는 publication-before-entry와 unload 안전 계약이 해�
 
 [대화형 OAuth 클라이언트](MCP_SERVER_DESIGN.ko.md#대화형-oauth-클라이언트)는 사전 등록한 공개 클라이언트 ID로 발급자를 확인하고 브라우저를 통해 로그인한다. 명시적으로 선택한 리소스 주소를 인가 요청과 토큰 교환에 모두 사용한다. 인증이 끝난 뒤에만 두 버전의 stdio 요청을 처리한다. [T28 클라이언트 시험](VALIDATION.md#mcp-oauth-client-on-2026-12-21)에서는 임시 HTTPS 발급자와 실제 루프백 콜백을 사용했다. 외부 발급자의 동의 화면, 제품 인증서와 호스트 간 복구는 남아 있다.
 
+[요청 중 OAuth 만료](MCP_SERVER_DESIGN.ko.md#요청-중-oauth-만료)는 두 stdio 버전에 적용한다. 클라이언트는 발급자가 제시한 기한이 지나거나 HTTP 401을 받으면 해당 자격의 읽기 대기를 끝내고 응답을 쓰기 직전에 접근 권한을 다시 확인한다. HTTP 403은 해당 요청만 거부한다. [T28 만료 시험](VALIDATION.md#mcp-oauth-expiry-on-2026-12-21)은 구독과 동기 조회, 작업 상태 확인이 겹칠 때의 처리와 만료 후 재전송 차단을 다룬다. 제품 HTTPS 리스너가 열린 스트림에서 JWT 만료를 직접 감지하는 시험은 남았다.
+
 프로토콜의 stateless화는 **디버깅 target이나 exclusive controller 상태의 제거를 뜻하지 않는다.** 명시적인 opaque target-session handle을 tool argument로 사용하고 principal·target generation·만료에 묶는다. Tasks와 operation 조회는 같은 ID로 연결하되, 프로토콜 task 완료와 실제 target 효과 검증은 다른 상태다.
 
 <a id="s20"></a>

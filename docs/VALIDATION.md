@@ -14535,6 +14535,37 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP OAuth expiry on 2026-12-21
+
+On `1b13282`, a valid `tasks/get` request could return its completed task
+after the local token deadline. The following poll was refused. Holding the
+same response until expiry with the updated launcher withheld the task body.
+In each run the HTTPS resource received one protected POST.
+
+The [expiry test](../tools/test-mcp-oauth-expiry.py) runs the Windows OAuth
+client against temporary HTTPS origins. It substitutes the browser launch,
+performs a loopback callback and exchanges the authorization code with PKCE.
+Set `$exe` to the x64 Release controller and `$openssl` to the local OpenSSL
+executable. Use `--tools` to select a staged copy of the client.
+
+```powershell
+python -I -B tools/test-mcp-oauth-expiry.py --exe $exe --openssl $openssl
+```
+
+| Boundary | Observed result |
+| --- | --- |
+| Five simultaneous requests | A poll succeeded before the five-second lifetime elapsed. The resource then observed closure of two subscriptions, two progress requests and a poll waiting on a partial JSON body. The client withheld all unfinished bodies and refused another protected POST. |
+| Subscription acknowledgement | The acknowledged subscription received a cancellation notice. A partial acknowledgement led to an error. A separate check expired access between translation and publication and observed zero acknowledgement bytes. |
+| HTTP 401 | With no `expires_in`, an authorization failure released the same set of pending reads. In a separate run the native product handler accepted a signed token for a subscription, then rejected it on a later poll after its JWT deadline. The relay returned that challenge and the client closed the subscription. |
+| HTTP 403 | A denied poll left a live subscription able to deliver a task update and a final response. The launcher accepted the maximum configured lifetime and shut down on input closure. |
+| Session transport | The `2025-06-18` client established its session before expiry and withheld a partial catalog at expiry. |
+
+The signed token check used the controller's in-process HTTP fixture for
+authorization and a temporary TLS server for streaming. This leaves native
+HTTP.sys enforcement on an already open HTTPS stream, external sign-in and
+cross-host delivery unverified. The checks cover the start of stdio writes.
+Data already written can remain buffered. See [client behavior](MCP_SERVER_DESIGN.md#oauth-expiry-during-a-request).
+
 ## MCP query interruption on 2026-12-21
 
 The x64 Release controller on `b7d24c6` acknowledged a cancellation after

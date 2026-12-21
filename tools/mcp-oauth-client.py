@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+from contextlib import contextmanager
 import hashlib
 import hmac
 import http.client
@@ -13,6 +14,7 @@ import re
 import runpy
 import secrets
 import socket
+import threading
 import time
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
@@ -270,22 +272,72 @@ class OAuthClient(wire["ObserveSession"]):
                 or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token)
                 or not isinstance(granted, str) or set(granted.split(" ")) != set(self.scope.split())):
             raise ValueError
-        self.expires = None
+        expires = None
         if "expires_in" in result:
             seconds = result["expires_in"]
             if type(seconds) is not int or not 0 < seconds <= 2147483647:
                 raise ValueError
-            self.expires = start + seconds
+            expires = start + seconds
         # Only the configured resource verifies JWT signatures and assigns
         # grants. Do not decode claims, store refresh tokens or retry calls.
-        self.token = token
+        self._install_access(token, expires)
 
-    @property
-    def authorization(self):
-        token = self.token
-        if not token or self.expires is not None and time.monotonic() >= self.expires:
-            self.check_status(401)
-        return "Bearer " + token
+    def _install_access(self, token, expires):
+        self.token, self.expires = token, expires
+        self._lock = threading.RLock()
+        self._sockets = set()
+        self._ended = threading.Event()
+
+    def current_token(self):
+        with self._lock:
+            if not self.token or self.expires is not None and time.monotonic() >= self.expires:
+                self.check_status(401)
+            return self.token
+
+    @contextmanager
+    def track_socket(self, sock):
+        with self._lock:
+            self.current_token()
+            self._sockets.add(sock)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._sockets.discard(sock)
+
+    def revoke(self):
+        with self._lock:
+            super().revoke()
+            self._ended.set()
+            # Wake readers blocked on headers, a partial body or SSE heartbeats.
+            # Only the connection owner closes the TLS object.
+            for sock in self._sockets:
+                try:
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    def _watch_expiry(self):
+        while True:
+            left = self.expires - time.monotonic()
+            if left <= 0:
+                self.revoke()
+                return
+            # A valid expires_in can exceed the Windows wait range.
+            if self._ended.wait(min(left, threading.TIMEOUT_MAX / 2)):
+                return
+
+    def serve(self, protocol, parser):
+        watcher = None
+        if self.expires is not None:
+            watcher = threading.Thread(target=self._watch_expiry)
+            watcher.start()
+        try:
+            wire["serve_stdio"](self, protocol, parser)
+        finally:
+            self.revoke()
+            if watcher:
+                watcher.join()
 
     def _post(self, message, per_request=False):
         reply = super()._post(message, per_request)
@@ -295,7 +347,7 @@ class OAuthClient(wire["ObserveSession"]):
 
     def check_status(self, status):
         if status == 401:
-            self.token = None
+            self.revoke()
             raise wire["AccessFailure"]("OAuth access ended. Restart this client to sign in again.")
         if status == 403:
             raise wire["AccessFailure"]("OAuth access denied. Check the selected scopes and operator grant.")
@@ -315,7 +367,7 @@ def main():
         client = OAuthClient(args.endpoint, args.ca_file, args.issuer, args.issuer_ca_file, args.client_id, args.access)
     except (ValueError, OSError, http.client.HTTPException, RecursionError):
         parser.exit(2, "OAuth sign-in failed. Check HTTPS trust, registration, consent and requested scopes.\n")
-    wire["serve_stdio"](client, args.stdio_protocol, parser)
+    client.serve(args.stdio_protocol, parser)
 
 
 if __name__ == "__main__":

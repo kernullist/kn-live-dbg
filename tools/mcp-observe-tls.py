@@ -1,7 +1,9 @@
 """MCP stdio client for a single HTTPS retained-evidence listener."""
 
 import argparse
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime
+from functools import partial
 import http.client
 import ipaddress
 import json
@@ -111,20 +113,46 @@ class ObserveSession:
         self.token = None
         self.context = tls_context(ca_file)
 
+    def current_token(self):
+        token = self.token
+        if not token:
+            raise AccessFailure("Access ended. Restart the observation client.")
+        return token
+
+    @property
+    def authorization(self):
+        return "Bearer " + self.current_token()
+
+    def revoke(self):
+        self.session = self.token = None
+
+    def track_socket(self, sock):
+        return nullcontext()
+
+    @contextmanager
+    def connection(self, timeout):
+        # Check before connecting and again when constructing the POST headers.
+        self.current_token()
+        conn = http.client.HTTPSConnection(self.host, self.port, context=self.context, timeout=timeout)
+        try:
+            conn.connect()
+            # Keep the original socket even if HTTPResponse takes ownership.
+            with self.track_socket(conn.sock):
+                yield conn
+        finally:
+            conn.close()
+
     def check_status(self, status):
         pass
 
     def check_reply(self, reply):
         # Another in-flight response can revoke this credential. Never skip
         # screening a late response just because the token has been cleared.
-        token = self.token
-        if not token:
-            raise AccessFailure("Access ended. Restart the observation client.")
+        token = self.current_token()
         if token in json.dumps(reply, separators=(",", ":")):
-            self.session = None
-            self.token = None
+            self.revoke()
             raise AccessFailure("Sensitive response withheld. Restart this client to sign in again.")
-        if self.token != token:
+        if self.current_token() != token:
             raise AccessFailure("Access ended. Restart the observation client.")
 
     def request(self, message):
@@ -159,7 +187,7 @@ class ObserveSession:
     def _post(self, message, per_request=False):
         method, identity = message["method"], message.get("id")
         notification = "id" not in message
-        headers = {"Authorization": self.authorization, "Content-Type": "application/json", "Accept": "application/json"}
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if per_request:
             headers["Accept"] = ACCEPT
             headers["MCP-Protocol-Version"] = STDIO_PROTOCOL
@@ -170,42 +198,44 @@ class ObserveSession:
         elif self.session:
             headers["Mcp-Session-Id"] = self.session
             headers["MCP-Protocol-Version"] = PROTOCOL
-        conn = http.client.HTTPSConnection(self.host, self.port, context=self.context, timeout=45)
         try:
             # One POST to the selected authority. Never follow a Location or replay a failed request.
             body = json.dumps(message, separators=(",", ":"), allow_nan=False).encode("utf-8")
             if len(body) > LIMIT:
                 raise ValueError("request exceeds limit")
-            conn.request("POST", "/mcp/", body, headers)
-            response = conn.getresponse()
-            self.check_status(response.status)
-            if notification and response.status == 202:
-                return None
-            if per_request and response.getheader("Mcp-Session-Id") is not None:
-                raise ValueError("unexpected session")
-            if notification or (response.status != 200 and not (per_request and response.status in (400, 404, 500))):
-                return rpc_error(identity, -32000, f"HTTPS endpoint returned HTTP {response.status}")
-            payload = response.read(LIMIT + 1)
-            if len(payload) > LIMIT:
-                raise ValueError("response exceeds limit")
-            reply = decode_json(payload)
-            if (not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0" or type(reply.get("id")) is not type(identity)
-                    or reply["id"] != identity or (("result" in reply) == ("error" in reply))
-                    or (response.status != 200 and "result" in reply)):
-                raise ValueError("invalid JSON-RPC response")
-            if method == "initialize" and "result" in reply:
-                result = reply["result"]
-                if not isinstance(result, dict) or result.get("protocolVersion") != PROTOCOL:
-                    return rpc_error(identity, -32000, f"expected MCP protocol {PROTOCOL} from the HTTPS endpoint")
-                session = response.getheader("Mcp-Session-Id", "")
-                if not re.fullmatch(r"[0-9a-f]{32}", session):
-                    raise ValueError("invalid session header")
-                self.session = session
-            return reply
+            with self.connection(45) as conn:
+                headers["Authorization"] = self.authorization
+                conn.request("POST", "/mcp/", body, headers)
+                with conn.getresponse() as response:
+                    return self.read_response(response, method, identity, notification, per_request)
         except (ValueError, OSError, http.client.HTTPException, RecursionError):
             return rpc_error(identity, -32000, "HTTPS request failed; check trust, endpoint and session")
-        finally:
-            conn.close()
+
+    def read_response(self, response, method, identity, notification, per_request):
+        self.check_status(response.status)
+        if notification and response.status == 202:
+            return None
+        if per_request and response.getheader("Mcp-Session-Id") is not None:
+            raise ValueError("unexpected session")
+        if notification or (response.status != 200 and not (per_request and response.status in (400, 404, 500))):
+            return rpc_error(identity, -32000, f"HTTPS endpoint returned HTTP {response.status}")
+        payload = response.read(LIMIT + 1)
+        if len(payload) > LIMIT:
+            raise ValueError("response exceeds limit")
+        reply = decode_json(payload)
+        if (not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0" or type(reply.get("id")) is not type(identity)
+                or reply["id"] != identity or (("result" in reply) == ("error" in reply))
+                or (response.status != 200 and "result" in reply)):
+            raise ValueError("invalid JSON-RPC response")
+        if method == "initialize" and "result" in reply:
+            result = reply["result"]
+            if not isinstance(result, dict) or result.get("protocolVersion") != PROTOCOL:
+                return rpc_error(identity, -32000, f"expected MCP protocol {PROTOCOL} from the HTTPS endpoint")
+            session = response.getheader("Mcp-Session-Id", "")
+            if not re.fullmatch(r"[0-9a-f]{32}", session):
+                raise ValueError("invalid session header")
+            self.session = session
+        return reply
 
     def open_for_bridge(self):
         """Establish only the upstream session. Never replay a data request."""
@@ -227,13 +257,6 @@ class ObserveClient(ObserveSession):
             raise ValueError("set KNLIVEDBG_TOKEN to the assigned client bearer")
         super().__init__(url, ca_file)
         self.token = token
-
-    @property
-    def authorization(self):
-        token = self.token
-        if not token:
-            raise AccessFailure("Access ended. Restart the observation client.")
-        return "Bearer " + token
 
 
 def completed(identity, result, kind="complete"):
@@ -508,19 +531,18 @@ class ResponseStream(threading.Thread):
                     pass
         self.join()
 
-    def emit(self, message):
+    def emit(self, message, *, local=False):
         with self.adapter.output_lock:
             if not self.stopped:
+                if local:
+                    self.adapter.output(message)
+                else:
+                    self.adapter.forward(message)
                 self.finished = "id" in message or message.get("method") == "notifications/cancelled"
-                self.adapter.output(message)
+                if message.get("method") == ACKNOWLEDGED:
+                    self.acknowledged = True
 
-    def listen(self, connection):
-        params = self.params()
-        message = {"jsonrpc": "2.0", "id": self.sequence, "method": self.method, "params": params}
-        body = json.dumps(message, separators=(",", ":"), allow_nan=False).encode()
-        if len(body) > LIMIT:
-            raise ValueError
-        connection.connect()
+    def listen(self, connection, params, body):
         with self.adapter.output_lock:
             if self.stopped:
                 return
@@ -570,20 +592,22 @@ class ResponseStream(threading.Thread):
                     return
 
     def check(self, event):
-        # Recheck expiry and credential revocation for each delivered frame.
-        if not self.upstream.authorization:
-            raise ValueError
         self.upstream.check_reply(event)
 
     def run(self):
-        connection = http.client.HTTPSConnection(self.upstream.host, self.upstream.port,
-                                                 context=self.upstream.context, timeout=self.timeout)
         try:
-            self.listen(connection)
+            params = self.params()
+            message = {"jsonrpc": "2.0", "id": self.sequence, "method": self.method, "params": params}
+            body = json.dumps(message, separators=(",", ":"), allow_nan=False).encode()
+            if len(body) > LIMIT:
+                raise ValueError
+            if self.stopped:
+                return
+            with self.upstream.connection(self.timeout) as connection:
+                self.listen(connection, params, body)
         except (ValueError, OSError, http.client.HTTPException, RecursionError, AccessFailure):
             self.failure()
         finally:
-            connection.close()
             with self.adapter.output_lock:
                 self.socket = None
 
@@ -604,9 +628,9 @@ class TaskSubscription(ResponseStream):
     def failure(self):
         if self.acknowledged:
             self.emit({"jsonrpc": "2.0", "method": "notifications/cancelled",
-                       "params": {"requestId": self.identity, "_meta": {SUBSCRIPTION: self.identity}}})
+                       "params": {"requestId": self.identity, "_meta": {SUBSCRIPTION: self.identity}}}, local=True)
         else:
-            self.emit(rpc_error(self.identity, -32603, "task stream unavailable"))
+            self.emit(rpc_error(self.identity, -32603, "task stream unavailable"), local=True)
 
     def translate(self, event):
         if not isinstance(event, dict) or event.get("jsonrpc") != "2.0":
@@ -629,7 +653,6 @@ class TaskSubscription(ResponseStream):
             if (event["method"] != ACKNOWLEDGED
                     or params != {"_meta": upstream_meta, "notifications": {"taskIds": self.tasks}}):
                 raise ValueError
-            self.acknowledged = True
         else:
             task = params.get("taskId")
             state = {k: v for k, v in params.items() if k != "_meta"}
@@ -660,7 +683,8 @@ class ProgressQuery(ResponseStream):
         return dict(self.args, _meta=meta)
 
     def failure(self):
-        self.emit(rpc_error(self.identity, -32603, "query response unavailable. Check any saved operation ID before retrying."))
+        self.emit(rpc_error(self.identity, -32603,
+                            "query response unavailable. Check any saved operation ID before retrying."), local=True)
 
     def translate(self, event):
         if not isinstance(event, dict) or event.get("jsonrpc") != "2.0":
@@ -697,12 +721,22 @@ def valid_progress_token(token):
 class StdioAdapter:
     """Translate stdio calls to the authenticated retained observation listener."""
 
-    def __init__(self, upstream, output=None):
+    def __init__(self, upstream, output=None, *, protected_output=None):
         self.upstream = upstream
         self.sequence = 0
         self.streams = {}
         self.output = output
+        self.protected_output = protected_output
         self.output_lock = threading.Lock()
+
+    def forward(self, reply):
+        # The stdio writer checks after encoding. Preserve the one-argument
+        # event callback and synchronous returns for embedded clients.
+        if self.protected_output is not None:
+            self.protected_output(reply)
+        else:
+            self.upstream.current_token()
+            self.output(reply)
 
     def close(self):
         for stream in self.streams.values():
@@ -835,7 +869,11 @@ class StdioAdapter:
         # Check what can actually be forwarded. Re-encoding embedded JSON can
         # turn escapes into literal credentials. Rejected upstream errors stay local.
         self.upstream.check_reply(reply)
-        return completed(identity, body, raw["resultType"] if tasks else "complete")
+        response = completed(identity, body, raw["resultType"] if tasks else "complete")
+        if self.protected_output is None:
+            return response
+        with self.output_lock:
+            self.forward(response)
 
 
 def main():
@@ -852,14 +890,18 @@ def main():
     serve_stdio(client, args.stdio_protocol, parser)
 
 
-def write_stdio(reply):
-    sys.stdout.buffer.write(json.dumps(reply, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n")
+def write_stdio(reply, upstream=None):
+    frame = json.dumps(reply, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
+    if upstream is not None:
+        # Recheck after translation, waiting for the output lock and encoding.
+        upstream.current_token()
+    sys.stdout.buffer.write(frame)
     sys.stdout.buffer.flush()
 
 
 def serve_stdio(client, protocol, parser):
     if protocol == STDIO_PROTOCOL:
-        client = StdioAdapter(client, write_stdio)
+        client = StdioAdapter(client, write_stdio, protected_output=partial(write_stdio, upstream=client))
         try:
             read_stdio(client, protocol, parser, client.output_lock)
         finally:
@@ -877,6 +919,8 @@ def read_stdio(client, protocol, parser, output_lock):
             reply = client.request(message)
             if protocol == PROTOCOL and reply is not None:
                 client.check_reply(reply)
+                write_stdio(reply, client)
+                continue
         except AccessFailure as exc:
             reply = rpc_error(message["id"], -32000, str(exc)) if "id" in message else None
         except (ValueError, RecursionError):
