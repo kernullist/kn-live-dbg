@@ -77,20 +77,29 @@ def valid_offer(value):
         return False
 
 
-class ObserveClient:
-    def __init__(self, url, token, ca_file=None):
+def tls_context(ca_file):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    if ca_file:
+        context.load_verify_locations(cafile=ca_file)
+    else:
+        context.load_default_certs(ssl.Purpose.SERVER_AUTH)
+    context.set_alpn_protocols(["http/1.1"])
+    return context
+
+
+class AccessFailure(Exception):
+    """A local authorization decision that must survive stdio translation."""
+
+
+class ObserveSession:
+    def __init__(self, url, ca_file):
         self.host, self.port = endpoint(url)
-        if not re.fullmatch(r"[0-9a-f]{64}", token):
-            raise ValueError("set KNLIVEDBG_TOKEN to the assigned client bearer")
-        self.authorization = "Bearer " + token
         self.session = None
-        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        self.context.minimum_version = ssl.TLSVersion.TLSv1_2
-        if ca_file:
-            self.context.load_verify_locations(cafile=ca_file)
-        else:
-            self.context.load_default_certs(ssl.Purpose.SERVER_AUTH)
-        self.context.set_alpn_protocols(["http/1.1"])
+        self.context = tls_context(ca_file)
+
+    def check_status(self, status):
+        pass
 
     def request(self, message):
         if not isinstance(message, dict):
@@ -135,6 +144,7 @@ class ObserveClient:
                 raise ValueError("request exceeds limit")
             conn.request("POST", "/mcp/", body, headers)
             response = conn.getresponse()
+            self.check_status(response.status)
             if notification and response.status == 202:
                 return None
             if notification or response.status != 200:
@@ -172,6 +182,14 @@ class ObserveClient:
             self.session = None
             return False
         return True
+
+
+class ObserveClient(ObserveSession):
+    def __init__(self, url, token, ca_file=None):
+        if not re.fullmatch(r"[0-9a-f]{64}", token):
+            raise ValueError("set KNLIVEDBG_TOKEN to the assigned client bearer")
+        super().__init__(url, ca_file)
+        self.authorization = "Bearer " + token
 
 
 def completed(identity, result):
@@ -342,13 +360,20 @@ def main():
         client = ObserveClient(args.endpoint, os.environ.get("KNLIVEDBG_TOKEN", ""), args.ca_file)
     except (ValueError, OSError):
         parser.exit(2, "Invalid scoped HTTPS endpoint, bearer or CA configuration.\n")
-    if args.stdio_protocol == STDIO_PROTOCOL:
+    serve_stdio(client, args.stdio_protocol, parser)
+
+
+def serve_stdio(client, protocol, parser):
+    if protocol == STDIO_PROTOCOL:
         client = StdioAdapter(client)
     while line := sys.stdin.buffer.readline(LIMIT + 1):
         if len(line) > LIMIT:
             parser.exit(2, "MCP stdio frame exceeds 1 MiB.\n")
         try:
-            reply = client.request(decode_json(line))
+            message = decode_json(line)
+            reply = client.request(message)
+        except AccessFailure as exc:
+            reply = rpc_error(message["id"], -32000, str(exc)) if "id" in message else None
         except (ValueError, RecursionError):
             reply = rpc_error(None, -32700, "invalid JSON")
         if reply is not None:

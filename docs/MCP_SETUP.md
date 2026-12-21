@@ -196,6 +196,42 @@ mcp on 51766 --observe --tls --bind 192.0.2.10 --oauth https://issuer.example/re
    remain for static bearers. Keep private keys and access tokens out of
    commands and endpoint files.
 
+### Sign in from a Windows stdio client
+
+On current main, use the [OAuth launcher](../tools/mcp-oauth-client.py)
+on the machine running the MCP client. Python 3.8+ with SSL support,
+a desktop browser and a pre-registered public native client are required.
+Register `http://127.0.0.1:<port>/oauth/callback` with support for a
+variable loopback port. The issuer must advertise authorization code,
+S256 PKCE and the token endpoint authentication method `none`. Its browser
+and token endpoints must use the same HTTPS origin as the issuer.
+
+Configure your MCP host to run the following command from the directory
+containing `tools`. Replace the example address, issuer and client ID with
+the values used for the grant above. Keep the port and final slash.
+
+```powershell
+python -I -B tools/mcp-oauth-client.py --endpoint https://192.0.2.10:51766/mcp/ --issuer https://issuer.example/retained --client-id retained-client --access evidence --stdio-protocol 2026-07-28
+```
+
+1. Allow time for sign-in before the first stdio reply. Complete consent
+   in the default browser within three minutes. The pin and CA settings
+   belong to the operator. An MCP request cannot select a different issuer.
+2. For private CAs use `--ca-file` for the resource and `--issuer-ca-file`
+   for discovery and token exchange. The browser uses its own trust settings.
+   `KNLIVEDBG_TLS_CA` applies only to the resource.
+3. The default stdio protocol is `2025-06-18`. Choose `evidence` (default),
+   `operations` or `both` for `--access`. To reserve a query ID, request
+   `both` and have the operator enable a journal and both permissions.
+4. On expiry, restart the launcher to sign in again. On denial, check
+   the requested scopes and local grant. If a query reply is missing,
+   check the saved ID with `operations.get` before deciding what to do next.
+
+The launcher retains only the access token in memory. It never obtains a
+token from `KNLIVEDBG_TOKEN` or an endpoint descriptor. The
+[authorization flow](MCP_SERVER_DESIGN.md#interactive-oauth-client)
+describes discovery and the limits of the local tests.
+
 ### Direct per-request HTTP
 
 On current main a scoped client can send a single JSON request per POST

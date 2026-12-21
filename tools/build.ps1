@@ -613,7 +613,10 @@ function Copy-McpBridgeScript
     $toolsDir = Join-Path $DestinationDir "tools"
     New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
     Copy-Item -LiteralPath $source -Destination (Join-Path $toolsDir "mcp-bridge.ps1") -Force
-    Copy-Item -LiteralPath (Join-Path $repo "tools\mcp-observe-tls.py") -Destination $toolsDir -Force
+    foreach ($name in "mcp-observe-tls.py", "mcp-oauth-client.py", "mcp-oauth-principal.py")
+    {
+        Copy-Item -LiteralPath (Join-Path $repo "tools\$name") -Destination $toolsDir -Force -ErrorAction Stop
+    }
     Write-Host "MCP: copied stdio bridge and scoped HTTPS client"
 }
 

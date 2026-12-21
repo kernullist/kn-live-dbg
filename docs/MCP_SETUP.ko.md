@@ -135,6 +135,34 @@ mcp on 51766 --observe --tls --bind 192.0.2.10 --oauth https://issuer.example/re
    패키지 브리지와 `KNLIVEDBG_TOKEN`은 고정 bearer용이다. 개인키와 토큰은 명령줄이나
    접속 정보 파일에 넣지 않는다.
 
+### Windows stdio 클라이언트에서 로그인하기
+
+현재 `main`의 [OAuth 실행 도구](../tools/mcp-oauth-client.py)를 MCP 클라이언트가 실행되는 PC에서 사용한다.
+SSL을 지원하는 Python 3.8 이상, 데스크톱 브라우저와 사전 등록한 공개 네이티브 클라이언트가 필요하다.
+발급자에 `http://127.0.0.1:<포트>/oauth/callback`을 등록하고 임시 포트를 허용한다.
+발급자 메타데이터에는 인가 코드, S256 PKCE와 토큰 엔드포인트 인증 방식 `none`이 있어야 한다.
+로그인과 토큰 교환 주소는 발급자와 HTTPS 호스트 및 포트가 같아야 한다.
+
+MCP 호스트가 `tools` 디렉터리의 상위 폴더에서 다음 명령을 실행하도록 설정한다.
+문서용 주소와 발급자, 클라이언트 ID를 위에서 권한을 등록할 때 사용한 값으로 바꾼다.
+리소스 주소의 포트와 마지막 슬래시를 유지한다.
+
+```powershell
+python -I -B tools/mcp-oauth-client.py --endpoint https://192.0.2.10:51766/mcp/ --issuer https://issuer.example/retained --client-id retained-client --access evidence --stdio-protocol 2026-07-28
+```
+
+1. 첫 stdio 응답을 기다릴 때 로그인 시간을 고려한다. 기본 브라우저에서 3분 안에 동의를 마친다.
+   발급자와 신뢰 설정은 운영자가 지정한다. MCP 요청으로 발급자를 바꿀 수 없다.
+2. 사설 CA는 리소스에 `--ca-file`, 발급자 검색과 토큰 교환에 `--issuer-ca-file`로 각각 지정한다.
+   브라우저는 자체 신뢰 설정을 사용한다. `KNLIVEDBG_TLS_CA`는 리소스 연결에만 적용한다.
+3. stdio 기본 버전은 `2025-06-18`이다. `--access`는 `evidence`가 기본이며 `operations`나
+   `both`를 선택할 수 있다. 작업 ID를 예약하려면 `both`를 요청하고 운영자가 두 권한과 저널을 활성화해야 한다.
+4. 만료되면 도구를 다시 실행해 로그인한다. 거부되면 요청 권한과 운영자가 부여한 범위를 확인한다.
+   조회 응답을 받지 못했다면 저장한 ID로 `operations.get`을 먼저 호출한다.
+
+도구는 액세스 토큰만 메모리에 유지한다. `KNLIVEDBG_TOKEN`과 접속 정보 파일은 읽지 않는다.
+[로그인 흐름](MCP_SERVER_DESIGN.ko.md#대화형-oauth-클라이언트)에서 발급자 검색 순서와 시험 범위를 확인할 수 있다.
+
 ### 요청별 HTTP로 직접 연결하기
 
 현재 `main`에서 개별 권한을 받은 클라이언트는 설정한 `/mcp/`에 POST마다 JSON 요청

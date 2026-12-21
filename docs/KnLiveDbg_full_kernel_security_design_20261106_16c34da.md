@@ -1861,7 +1861,9 @@ raw `!kmon iotrace`는 publication-before-entry와 unload 안전 계약이 해�
 
 권한별 리스너의 [요청별 HTTP 처리](MCP_SERVER_DESIGN.ko.md#요청별-http)는 브리지 없이 `2026-07-28`을 지원한다. POST마다 인증하고 버전·메서드·도구 이름 또는 리소스 URI를 본문과 대조한다. 두 방식은 주체별 대상 핸들, 예산, 예약 한 건과 작업 원장을 공유한다. [T28 루프백 시험](VALIDATION.md#mcp-per-request-http-on-2026-12-21)은 잘못된 헤더를 거부한 뒤 기존 ID의 접수, 대상 만료, 동일 작업의 재시작 후 복구를 확인한다. MRTR, Tasks와 호스트 간 검증은 남아 있다.
 
-권한별 HTTPS 조회에서 [OAuth 보호 리소스](MCP_SERVER_DESIGN.ko.md#oauth-보호-리소스)를 선택할 수 있다. 리스너가 발급자와 검증용 공개키를 고정하고 요청마다 서명, 대상 주소, 유효 시간과 등록된 주체를 확인한다. 토큰을 갱신해도 같은 주체의 예산과 영수증 소유권이 이어진다. [T28 로컬 시험](VALIDATION.md#mcp-oauth-resource-on-2026-12-21)은 합성 토큰과 제품의 요청 처리기를 사용했다. 외부 발급자 연동, 대화형 클라이언트와 자동 키 교체 검증은 남아 있다.
+권한별 HTTPS 조회에서 [OAuth 보호 리소스](MCP_SERVER_DESIGN.ko.md#oauth-보호-리소스)를 선택할 수 있다. 리스너가 발급자와 검증용 공개키를 고정하고 요청마다 서명, 대상 주소, 유효 시간과 등록된 주체를 확인한다. 토큰을 갱신해도 같은 주체의 예산과 영수증 소유권이 이어진다. [T28 로컬 시험](VALIDATION.md#mcp-oauth-resource-on-2026-12-21)은 합성 토큰과 제품의 요청 처리기를 사용했다. 자동 키 교체 검증은 남아 있다.
+
+[대화형 OAuth 클라이언트](MCP_SERVER_DESIGN.ko.md#대화형-oauth-클라이언트)는 사전 등록한 공개 클라이언트 ID로 발급자를 확인하고 브라우저를 통해 로그인한다. 명시적으로 선택한 리소스 주소를 인가 요청과 토큰 교환에 모두 사용한다. 인증이 끝난 뒤에만 두 버전의 stdio 요청을 처리한다. [T28 클라이언트 시험](VALIDATION.md#mcp-oauth-client-on-2026-12-21)에서는 임시 HTTPS 발급자와 실제 루프백 콜백을 사용했다. 외부 발급자의 동의 화면, 제품 인증서와 호스트 간 복구는 남아 있다.
 
 프로토콜의 stateless화는 **디버깅 target이나 exclusive controller 상태의 제거를 뜻하지 않는다.** 명시적인 opaque target-session handle을 tool argument로 사용하고 principal·target generation·만료에 묶는다. Tasks/operation 조회는 연결할 수 있지만, 프로토콜 task 완료와 실제 target 효과 검증은 다른 상태다.
 

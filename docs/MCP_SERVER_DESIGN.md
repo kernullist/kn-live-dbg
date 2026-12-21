@@ -323,9 +323,48 @@ needed for the requested operation. A local policy denial gives no
 scope upgrade hint. OAuth responses use `Cache-Control: no-store`.
 
 [Validation](VALIDATION.md#mcp-oauth-resource-on-2026-12-21) covers this
-resource profile. The application does not issue, refresh or introspect
-tokens. Client registration, interactive sign-in, revocation and automatic
-key discovery remain external.
+resource profile. The server leaves token issuance, refresh, introspection,
+registration, revocation and key management to the operator and issuer.
+
+### Interactive OAuth client
+
+On current main, the [Windows launcher](MCP_SETUP.md#sign-in-from-a-windows-stdio-client)
+authenticates the HTTPS connection before it starts processing stdio.
+The operator supplies the resource, issuer and pre-registered public client
+ID. The controller's endpoint descriptor cannot launch sign-in. The
+static bridge continues to reject OAuth descriptors.
+
+1. Send an empty unauthenticated POST to the resource to obtain a 401
+   challenge. Follow the advertised metadata URL only at the selected
+   resource's well-known path or its origin's well-known root. If the
+   challenge omits the URL, try these two paths in order.
+2. Verify the exact resource and issuer, header method and requested
+   scopes. Follow the [MCP discovery order](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/authorization-server-discovery)
+   for authorization server metadata and OpenID configuration. Only a
+   missing document (404) advances to the next path. The issuer must match
+   exactly. This client requires explicit public-client support. When
+   authentication methods are omitted, [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414.html)
+   specifies a secret-based default.
+3. Start an exclusive IPv4 loopback listener and open the default browser.
+   Send the exact resource, requested scopes, a fresh state value and an
+   S256 [PKCE](https://www.rfc-editor.org/rfc/rfc7636.html) challenge.
+   The [native client callback](https://www.rfc-editor.org/rfc/rfc8252.html)
+   must match the host, port, path and state. Compare a returned `iss`
+   with the recorded issuer even when unadvertised. Require it if advertised.
+4. Close the callback listener before exchanging the code. Include the
+   same client ID, redirect URI, resource and the original verifier. Require
+   a Bearer response and reject any explicit change to the requested scope
+   set. The server verifies the signed token and assigns the effective grant.
+   The launcher keeps no refresh token or credential file.
+
+The two HTTPS connections use separate trust settings. The operator
+supplies canonical URLs with no query, user information or fragment.
+The HTTP client follows no redirects. The browser handles user consent
+and returns to the loopback address. The callback window is 180 seconds.
+The stdio adapter uses the existing HTTPS session transport for both
+local revisions. A 401 or local expiration ends access. A 403 leaves the
+current permissions in place. Neither condition retries a pending query
+or requests broader access. See [client validation](VALIDATION.md#mcp-oauth-client-on-2026-12-21).
 
 ### HTTPS for scoped observation
 

@@ -101,8 +101,10 @@ For scoped HTTPS observation, operators can enable the
 [OAuth protected resource](MCP_SERVER_DESIGN.md#oauth-protected-resource).
 [Local validation](VALIDATION.md#mcp-oauth-resource-on-2026-12-21) covers
 signed synthetic tokens, discovery and authorization responses.
-Interactive OAuth clients, automatic key rotation, MRTR, Tasks and cross-host
-verification remain open.
+The [interactive Windows client](MCP_SETUP.md#sign-in-from-a-windows-stdio-client)
+supports both stdio revisions after browser consent. [Client validation](VALIDATION.md#mcp-oauth-client-on-2026-12-21)
+uses a temporary issuer and browser substitute. External sign-in, automatic
+key rotation, MRTR, Tasks and cross-host verification remain open.
 
 P14 and P16 cover [interrupted journal replacement](VALIDATION.md#mcp-journal-publication-on-2026-12-21)
 in three local storage modes. The Windows test checks the previous receipt

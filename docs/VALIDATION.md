@@ -14535,6 +14535,37 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP OAuth client on 2026-12-21
+
+The [client test](../tools/test-mcp-oauth-client.py) ran on Windows build
+28000 with Python 3.12, OpenSSL and the x64 Release controller from
+`1134a16`. The controller validated temporary signed tokens and produced
+the authorization challenge, metadata and three permission-specific
+catalogs. A loopback HTTPS resource served these fixtures. A separate
+HTTPS origin acted as the issuer. Each used its own temporary CA.
+The child process substituted a test navigation for Windows browser
+launch, followed the issuer's response and sent the callback over TCP.
+
+To repeat the checks, set `$exe` and `$openssl` to local executable paths.
+Run the listener suites sequentially. To check a packaged launcher, add
+`--tools` with the path of its tools directory.
+
+```powershell
+python -I -B tools/test-mcp-oauth-client.py --exe $exe --openssl $openssl
+```
+
+| Check | Observed result |
+| --- | --- |
+| Discovery and consent | Both local revisions returned the native catalogs. The client followed a 401 challenge, fell back to the well-known paths and used all three issuer discovery routes. The test issuer independently reconstructed each S256 challenge and checked the same client, redirect and resource in both requests. |
+| Before sign-in | Eighteen configuration, trust and discovery cases stopped before browser launch. The first client accepted omitted token endpoint authentication methods. The corrected client requires explicit public-client support. |
+| Callback and exchange | Six callback failures caused no token request. Seven token failures caused no protected call. The callback listener was closed before code exchange. The test waited for an explicit connection refusal after a two-second probe proved too short on Windows. |
+| Credentials and retries | The first session client relayed a synthetic token reflected by a test resource. Both corrected stdio paths suppressed it. A 401, 403, redirect or unknown outcome after a query caused no replay. No static bearer fallback, TLS key log or temporary key remained. |
+| Size and packaging | A declared 65,537-byte document was rejected before any read. A separate test streamed a valid JSON document of that size without a length header and observed rejection. A 65,536-byte control passed. All four MCP tools matched across the build copy, release staging and manifest. |
+
+These checks used local fixtures. The native HTTP.sys certificate binding,
+the system browser, an external issuer's consent screen, cross-host
+recovery and a signed release installation remain unverified.
+
 ## MCP OAuth resource on 2026-12-21
 
 The [OAuth test](../tools/test-mcp-oauth.py) used an x64 Release
