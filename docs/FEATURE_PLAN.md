@@ -88,6 +88,11 @@ Gate 3 adds P11/P12 only where actual execution evidence is needed. Gate 4
 combines P09/P15/P16 with operational transport, retention and measured workloads.
 Every meaningful step is reviewed, corrected, validated and committed separately.
 
+P14 [checks session protocol negotiation](MCP_SERVER_DESIGN.md#session-protocol-negotiation)
+on the listener and scoped HTTPS bridge. [Loopback checks](VALIDATION.md#mcp-session-negotiation-on-2026-12-21)
+cover incompatible versions and preservation of live target and reservation
+state. The 2026-07-28 stateless protocol and Tasks remain open.
+
 P14 and P16 cover [interrupted journal replacement](VALIDATION.md#mcp-journal-publication-on-2026-12-21)
 in three local storage modes. The Windows test checks the previous receipt
 before replacement and the newly installed receipt before the writer returns.

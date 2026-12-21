@@ -1855,6 +1855,8 @@ raw `!kmon iotrace`는 publication-before-entry와 unload 안전 계약이 해�
 
 현재 repository는 protocol `2025-06-18`을 명시한다. 공식 `2026-07-28` 사양은 stateless core, MRTR, header routing, authorization 변경과 Tasks extension을 제시한다. 버전별 호환 adapter와 엄격한 negotiation을 설계하고, 오래된 클라이언트를 조용히 다른 의미로 처리하지 않는다. [R19] [E06]
 
+현재 `main`의 [세션 프로토콜 협상](MCP_SERVER_DESIGN.ko.md#세션-프로토콜-협상)은 `2025-06-18`로 한정한다. 유효한 날짜를 제안하면 서버가 지원하는 버전을 응답한다. 기존 빈 초기화 호출도 이 응답을 받는다. 지원하지 않는 버전 헤더, 중복 헤더, 요청별 버전·클라이언트 정보와 라우팅 헤더는 세션이나 작업 상태를 변경하기 전에 거부한다. HTTPS 브리지는 응답 버전과 세션 ID를 확인한 뒤 후속 요청에 두 헤더를 보낸다. [시험 범위](VALIDATION.md#mcp-session-negotiation-on-2026-12-21)는 요청별 프로토콜과 Tasks의 구현을 포함하지 않는다.
+
 프로토콜의 stateless화는 **디버깅 target이나 exclusive controller 상태의 제거를 뜻하지 않는다.** 명시적인 opaque target-session handle을 tool argument로 사용하고 principal·target generation·만료에 묶는다. Tasks/operation 조회는 연결할 수 있지만, 프로토콜 task 완료와 실제 target 효과 검증은 다른 상태다.
 
 <a id="s20"></a>

@@ -579,6 +579,64 @@ namespace
         return false;
     }
 
+    // This listener implements the session-based protocol. Do not interpret
+    // per-message routing headers or a second version as a legacy envelope.
+    enum class ProtocolHeader { Absent, Supported, Invalid };
+
+    ProtocolHeader ReadProtocolHeader(const HTTP_REQUEST& request)
+    {
+        static const std::string supported = mcpjson::WideToUtf8(kProtocolVersion);
+        auto version = ProtocolHeader::Absent;
+        for (USHORT i = 0; i < request.Headers.UnknownHeaderCount; ++i)
+        {
+            const auto& header = request.Headers.pUnknownHeaders[i];
+            if (!header.pName) { continue; }
+            if (EqualsAsciiNoCase(header.pName, header.NameLength, "mcp-method") ||
+                EqualsAsciiNoCase(header.pName, header.NameLength, "mcp-name"))
+            {
+                return ProtocolHeader::Invalid;
+            }
+            if (!EqualsAsciiNoCase(header.pName, header.NameLength, "mcp-protocol-version")) { continue; }
+            if (version != ProtocolHeader::Absent || !header.pRawValue ||
+                header.RawValueLength != supported.size() ||
+                std::memcmp(header.pRawValue, supported.data(), supported.size()) != 0)
+            {
+                return ProtocolHeader::Invalid;
+            }
+            version = ProtocolHeader::Supported;
+        }
+        return version;
+    }
+
+    bool HasPerRequestProtocol(const std::wstring& params)
+    {
+        std::wstring meta, raw;
+        if (!mcpjson::FindRawValue(params, L"_meta", &meta)) { return false; }
+        return !mcpjson::IsObject(meta) ||
+            mcpjson::FindRawValue(meta, L"io.modelcontextprotocol/protocolVersion", &raw) ||
+            mcpjson::FindRawValue(meta, L"io.modelcontextprotocol/clientCapabilities", &raw) ||
+            mcpjson::FindRawValue(meta, L"io.modelcontextprotocol/clientInfo", &raw);
+    }
+
+    bool IsProtocolDate(const std::wstring& text)
+    {
+        if (text.size() != 10) { return false; }
+        for (size_t i = 0; i < text.size(); ++i)
+        {
+            if (i == 4 || i == 7)
+            {
+                if (text[i] != L'-') { return false; }
+            }
+            else if (text[i] < L'0' || text[i] > L'9') { return false; }
+        }
+        SYSTEMTIME date{};
+        date.wYear = static_cast<WORD>(std::stoi(text.substr(0, 4)));
+        date.wMonth = static_cast<WORD>(std::stoi(text.substr(5, 2)));
+        date.wDay = static_cast<WORD>(std::stoi(text.substr(8, 2)));
+        FILETIME time{};
+        return SystemTimeToFileTime(&date, &time) != FALSE;
+    }
+
     // Strips a trailing :port from a host/authority token for comparison.
     std::string HostNameOnly(const std::string& host)
     {
@@ -3035,7 +3093,7 @@ void McpServer::ListenerThreadMain()
                             const std::wstring* initializedSession = nullptr, const TargetReply* target = nullptr)
     {
         std::string body = mcpjson::WideToUtf8(bodyWide);
-        std::string sessionAnsi = mcpjson::WideToUtf8(initializedSession ? *initializedSession : sessionId_);
+        std::string sessionAnsi = initializedSession ? mcpjson::WideToUtf8(*initializedSession) : std::string();
 
         HTTP_RESPONSE response = {};
         response.StatusCode = statusCode;
@@ -3047,7 +3105,7 @@ void McpServer::ListenerThreadMain()
         response.Headers.KnownHeaders[HttpHeaderContentType].RawValueLength = static_cast<USHORT>(strlen(contentType));
 
         HTTP_UNKNOWN_HEADER unknownHeaders[1] = {};
-        if (!sessionAnsi.empty() && (!config_.ObserveOnly || initializedSession))
+        if (!sessionAnsi.empty())
         {
             unknownHeaders[0].pName = "Mcp-Session-Id";
             unknownHeaders[0].NameLength = static_cast<USHORT>(strlen("Mcp-Session-Id"));
@@ -3202,6 +3260,13 @@ void McpServer::ListenerThreadMain()
         const McpObserveGrant grant = principal ? *principal : McpObserveGrant{};
         auto& session = principal ? principalSessions[principal - config_.Principals.data()] : sessionId_;
 
+        const auto protocol = ReadProtocolHeader(*request);
+        if (protocol == ProtocolHeader::Invalid)
+        {
+            sendResponse(requestId, 400, "Bad Request", RpcError(L"", -32600, L"unsupported MCP protocol headers"));
+            return;
+        }
+
         std::string bodyUtf8;
         const ULONG bodyStatus = readBody(requestId, &bodyUtf8);
         if (bodyStatus != NO_ERROR)
@@ -3249,6 +3314,19 @@ void McpServer::ListenerThreadMain()
             return;
         }
 
+        if (HasPerRequestProtocol(params) || method == L"server/discover")
+        {
+            sendResponse(requestId, 400, "Bad Request", RpcError(idRaw, -32600, L"per-request MCP negotiation is unavailable"));
+            return;
+        }
+        std::wstring offered;
+        const bool hasOffer = mcpjson::FindRawValue(params, L"protocolVersion", &offered);
+        if (method != L"initialize" && hasOffer)
+        {
+            sendResponse(requestId, 400, "Bad Request", RpcError(idRaw, -32602, L"protocolVersion requires initialize"));
+            return;
+        }
+
         // Notifications carry no id and expect no JSON-RPC response.
         if (method.rfind(L"notifications/", 0) == 0)
         {
@@ -3258,6 +3336,25 @@ void McpServer::ListenerThreadMain()
 
         if (method == L"initialize")
         {
+            // A valid offer can name a different revision. Reply with our
+            // supported version and let the client decide whether to proceed.
+            // Keep the original empty-params handshake for existing clients.
+            if (idRaw.empty() || idRaw == L"null")
+            {
+                sendResponse(requestId, 400, "Bad Request", RpcError(L"", -32600, L"initialize requires a request id"));
+                return;
+            }
+            if ((!hasOffer && params.find_first_not_of(L"{} \r\n\t") != std::wstring::npos) ||
+                (hasOffer && (!mcpjson::GetString(params, L"protocolVersion", &offered) || !IsProtocolDate(offered))))
+            {
+                sendResponse(requestId, 200, "OK", RpcError(idRaw, -32602, L"invalid MCP protocolVersion"));
+                return;
+            }
+            if (hasOffer && protocol == ProtocolHeader::Supported && offered != kProtocolVersion)
+            {
+                sendResponse(requestId, 400, "Bad Request", RpcError(idRaw, -32602, L"conflicting MCP versions"));
+                return;
+            }
             session = RandomHex(16);
             if (CanReserveQuery(config_, grant))
             {

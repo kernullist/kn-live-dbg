@@ -132,6 +132,44 @@ ordinary receipt ownership, retention and charge rules above.
 
 ## Transport and permissions
 
+### Session protocol negotiation
+
+Current main supports **2025-06-18** on the shared and scoped listeners.
+The MCP revision is independent of the executable version. The listener
+checks framing after authentication and before it opens a session,
+replaces a reservation, reads a receipt or admits an engine job.
+
+| Client input | Listener behavior |
+| --- | --- |
+| `initialize` with a request ID and a valid `params.protocolVersion` date | Replies with the supported revision and a fresh `Mcp-Session-Id`. If the proposed revision differs, the client must decide whether to continue with the returned version. |
+| Empty or omitted initialization parameters | Keeps the earlier short handshake and returns the same explicit revision. |
+| Missing version in nonempty parameters, malformed date or non-string offer | Returns JSON-RPC `-32602` without replacing the session. |
+| Missing or null initialization ID, conflicting header and offer, unsupported or repeated version header | Returns HTTP 400 without a session header. |
+| `server/discover`, `Mcp-Method`, `Mcp-Name` or per-request protocol metadata | Returns HTTP 400 before applying session-based semantics. |
+
+Use a calendar date from 1601 through 9999 in `YYYY-MM-DD` format.
+Send exactly one
+`MCP-Protocol-Version: 2025-06-18` header on subsequent requests, including
+notifications. The listener can identify its single negotiated version
+from the session if a legacy client omits the header. Only successful
+initialization returns a session header. Follow the
+[initialization exchange][mcp-handshake] and [HTTP version rules][mcp-wire].
+
+The listener reserves the `io.modelcontextprotocol/` keys `protocolVersion`,
+`clientInfo` and `clientCapabilities` inside `params._meta` for a future
+adapter. It accepts other metadata such as a progress token. The
+[2026-07-28 binding][mcp-modern] and Tasks remain unsupported.
+
+The HTTPS stdio bridge supplies the supported offer for an empty handshake.
+It forwards an explicit valid offer, then requires the supported revision
+and a valid session ID from the endpoint. A failed exchange leaves no
+usable session in the bridge. It rejects duplicate JSON keys and sends the
+negotiated version and session together on each subsequent POST.
+
+[mcp-handshake]: https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle
+[mcp-wire]: https://modelcontextprotocol.io/specification/2025-06-18/basic/transports
+[mcp-modern]: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http
+
 ### Observe sessions on current main
 
 An operator can enter `mcp on --observe` in a running controller. The default
@@ -174,8 +212,9 @@ the Host authority and the MCP path before bearer authentication. A browser
 Origin header is rejected. A TLS startup or handshake failure has no HTTP retry.
 
 The client bridge uses a fixed `/mcp/` POST over TLS 1.2 or later, with certificate
-and IP verification. It sends only MCP discovery, initialization, ping, the
-capabilities resource and the two retained-read tools. It ignores proxy settings
+and IP verification. It sends only MCP discovery, initialization, ping,
+`kn://capabilities`, `kn://operations/next` and the two retained-read tools.
+The listener enforces the caller's grants. The bridge ignores proxy settings
 and refuses redirects. Generated stdio registrations store the selected HTTPS URL.
 HTTPS journals use a distinct DPAPI entropy domain and record `https_observe_source`
 or `https_observe_target` at admission. A loopback journal requires its original
@@ -388,6 +427,10 @@ strict protocol-version header validation are not implemented. Do not advertise
 those as current guarantees. The outstanding work is in [FEATURE_PLAN.md](FEATURE_PLAN.md).
 
 ## Validation
+
+Run the [session version test](../tools/test-mcp-session-version.py) with
+`--exe` pointing to the current controller. It checks rejected requests
+against two existing reservations, a target handle and the on-disk journal.
 
 The [reservation test](../tools/test-mcp-query-reservation.py) closes the
 client connection before reading a reply, interrupts the controller and

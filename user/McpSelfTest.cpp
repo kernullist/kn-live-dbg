@@ -1204,9 +1204,12 @@ int RunMcpTransportSelfTest(bool observe)
     }
     std::wstring sessionId;
     std::wstring lastResponse;
-    auto post = [&](const std::string& body, DWORD expectedStatus, const wchar_t* expectedText, const wchar_t* name)
+    bool receivedSession = false;
+    auto post = [&](const std::string& body, DWORD expectedStatus, const wchar_t* expectedText, const wchar_t* name,
+                    const wchar_t* protocol = nullptr)
     {
         lastResponse.clear();
+        receivedSession = false;
         HINTERNET request = connection != nullptr ? WinHttpOpenRequest(connection, L"POST", L"/mcp/", nullptr,
             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0) : nullptr;
         bool ok = false;
@@ -1217,6 +1220,7 @@ int RunMcpTransportSelfTest(bool observe)
                 break;
             }
             std::wstring headers = L"Authorization: Bearer " + config.Password + L"\r\nContent-Type: application/json\r\n";
+            if (protocol) { headers += std::wstring(L"MCP-Protocol-Version: ") + protocol + L"\r\n"; }
             if (!sessionId.empty())
             {
                 headers += L"Mcp-Session-Id: " + sessionId + L"\r\n";
@@ -1257,6 +1261,7 @@ int RunMcpTransportSelfTest(bool observe)
             DWORD headerBytes = sizeof(header);
             if (WinHttpQueryHeaders(request, WINHTTP_QUERY_CUSTOM, L"Mcp-Session-Id", header, &headerBytes, WINHTTP_NO_HEADER_INDEX))
             {
+                receivedSession = true;
                 sessionId.assign(header, headerBytes / sizeof(wchar_t));
                 while (!sessionId.empty() && sessionId.back() == L'\0')
                 {
@@ -1287,6 +1292,17 @@ int RunMcpTransportSelfTest(bool observe)
     post(R"({"jsonrpc":"2.0","id":2,"method":"initialize","params":{}})", 200,
         L"protocolVersion", L"http-operation-initialize");
     Check(&context, !sessionId.empty(), L"http-session-header-retained");
+    post(R"({"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-03-26"}})", 200,
+        LR"("protocolVersion":"2025-06-18")", L"http-offers-supported-revision");
+    Check(&context, receivedSession, L"http-negotiated-session-issued");
+    post(R"({"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":false}})", 200,
+        L"-32602", L"http-invalid-protocol-offer");
+    Check(&context, !receivedSession, L"http-invalid-offer-no-session");
+    post(ping, 400, L"-32600", L"http-unsupported-version-header", L"2026-07-28");
+    Check(&context, !receivedSession, L"http-unsupported-version-no-session");
+    post(R"({"jsonrpc":"2.0","id":3,"method":"resources/list"})", 200,
+        L"kn://capabilities", L"http-negotiated-header-preserves-session", L"2025-06-18");
+    Check(&context, !receivedSession, L"http-session-only-on-initialize");
     if (observe)
     {
         const auto originalSession = sessionId;

@@ -7,8 +7,16 @@ The shared-password listener uses HTTP `/mcp` and defaults to all interfaces on
 port **51766**. Use `--loopback` for a local connection. On current main,
 clients that read retained evidence can use HTTPS and individual bearers.
 [Scoped HTTPS setup](#connect-a-retained-evidence-client-over-https)
-The server advertises protocol **2025-06-18** and server version **0.1.0**;
-these are independent of the application release version.
+The server advertises protocol **2025-06-18** and server version **0.1.0**.
+These are independent of the application release version.
+
+On current main, send `initialize` with `params.protocolVersion` set to
+`2025-06-18`. Check the returned version and keep the `Mcp-Session-Id`
+from that response. Send both the session ID and
+`MCP-Protocol-Version: 2025-06-18` on subsequent requests. The HTTPS
+bridge does this for you. If the client cannot use the returned version,
+stop before calling any tools.
+[Negotiation and compatibility](MCP_SERVER_DESIGN.md#session-protocol-negotiation)
 
 ## Start and stop
 

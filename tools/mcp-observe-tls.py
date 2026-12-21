@@ -1,6 +1,7 @@
 """MCP stdio client for a single HTTPS retained-evidence listener."""
 
 import argparse
+from datetime import date
 import http.client
 import ipaddress
 import json
@@ -12,6 +13,9 @@ import sys
 
 
 LIMIT = 1024 * 1024
+PROTOCOL = "2025-06-18"
+PER_REQUEST = ("io.modelcontextprotocol/protocolVersion", "io.modelcontextprotocol/clientCapabilities",
+               "io.modelcontextprotocol/clientInfo")
 
 
 def endpoint(value):
@@ -29,7 +33,7 @@ def permitted(method, params):
     if method == "tools/call":
         return params.get("name") in ("timeline.query", "operations.get")
     if method == "resources/read":
-        return params.get("uri") == "kn://capabilities"
+        return params.get("uri") in ("kn://capabilities", "kn://operations/next")
     return method in ("initialize", "notifications/initialized", "ping", "tools/list", "resources/list",
                       "resources/templates/list", "prompts/list")
 
@@ -39,6 +43,14 @@ def rpc_error(identity, code, message):
 
 
 def decode_json(data):
+    def unique_fields(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+
     def finite_number(raw):
         value = float(raw)
         if not math.isfinite(value):
@@ -48,7 +60,17 @@ def decode_json(data):
     def invalid_constant(_):
         raise ValueError("invalid JSON number")
 
-    return json.loads(data.decode("utf-8"), parse_constant=invalid_constant, parse_float=finite_number)
+    return json.loads(data.decode("utf-8"), parse_constant=invalid_constant, parse_float=finite_number,
+                      object_pairs_hook=unique_fields)
+
+
+def valid_offer(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        return False
+    try:
+        return date.fromisoformat(value).year >= 1601
+    except ValueError:
+        return False
 
 
 class ObserveClient:
@@ -78,12 +100,23 @@ class ObserveClient:
             return None if notification else rpc_error(identity, -32601, "method outside retained-evidence access")
         if method == "initialize":
             self.session = None
+            if not params:
+                # Preserve the local empty handshake but make an explicit HTTPS offer.
+                params = {"protocolVersion": PROTOCOL}
+                message = dict(message, params=params)
+            if not valid_offer(params.get("protocolVersion")):
+                return rpc_error(identity, -32602, "invalid MCP protocolVersion")
         elif not self.session:
             return None if notification else rpc_error(identity, -32000, "initialize the HTTPS session first")
+        meta = params.get("_meta", {})
+        if (not isinstance(meta, dict) or any(k in meta for k in PER_REQUEST)
+                or (method != "initialize" and "protocolVersion" in params)):
+            return None if notification else rpc_error(identity, -32602, "expected session-based MCP parameters")
 
         headers = {"Authorization": self.authorization, "Content-Type": "application/json", "Accept": "application/json"}
         if self.session:
             headers["Mcp-Session-Id"] = self.session
+            headers["MCP-Protocol-Version"] = PROTOCOL
         conn = http.client.HTTPSConnection(self.host, self.port, context=self.context, timeout=45)
         try:
             # One POST to the selected authority. Never follow a Location or replay a failed request.
@@ -104,6 +137,9 @@ class ObserveClient:
                     or reply["id"] != identity or (("result" in reply) == ("error" in reply))):
                 raise ValueError("invalid JSON-RPC response")
             if method == "initialize" and "result" in reply:
+                result = reply["result"]
+                if not isinstance(result, dict) or result.get("protocolVersion") != PROTOCOL:
+                    return rpc_error(identity, -32000, f"expected MCP protocol {PROTOCOL} from the HTTPS endpoint")
                 session = response.getheader("Mcp-Session-Id", "")
                 if not re.fullmatch(r"[0-9a-f]{32}", session):
                     raise ValueError("invalid session header")

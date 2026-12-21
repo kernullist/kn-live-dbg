@@ -14535,6 +14535,37 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP session negotiation on 2026-12-21
+
+The [HTTP.sys test](../tools/test-mcp-session-version.py) ran on Windows
+build 28000 with an x64 Release controller built from `2df8f74` and the
+listener and self-test changes. It exercises the
+[2025-06-18 session contract](MCP_SERVER_DESIGN.md#session-protocol-negotiation).
+Pass the path to the controller as `--exe`. Run the network tests sequentially.
+
+| Check | Observed result |
+| --- | --- |
+| Previous development binary | A foreign version header returned the tool list. A request carrying per-request version metadata issued an ID. A boolean offer replaced the active session. |
+| Same requests after the change | The first two returned HTTP 400. The invalid offer returned JSON-RPC `-32602` and the original session remained usable. |
+| Two principals with reservations | Refused requests preserved the target handle, available budget and original journal bytes. The two accepted queries kept their original IDs. An independent reader found exactly two successful receipts. |
+| Legacy compatibility | Empty initialization and an offer of `2025-03-26` returned `2025-06-18`. A client that supplied the negotiated header and one that omitted it could both list tools. |
+
+The [HTTPS bridge test](../tools/test-mcp-observe-tls.py) used a temporary
+CA and a local TLS endpoint. The Python entry point and two PowerShell
+launch paths each sent one initialization followed by five requests, each
+carrying exactly one negotiated version header. The permitted resources
+included `kn://operations/next`. Missing, malformed, duplicate or incompatible
+versions in the reply left the client without a session. A separate stdio
+run with an incompatible response sent only the first of eight inputs.
+
+The product refused an unprovisioned HTTPS port before creating a journal.
+Native HTTP and observe self-tests passed 37 and 106 checks, including
+eight version and session checks in each mode. The catalog, timeline and
+command suites passed 154, 71 and 3,111 checks respectively.
+This run covered one host with synthetic events. It did not exercise
+a certificate-bound product HTTPS connection, cross-host recovery, the
+2026-07-28 protocol or a published release.
+
 ## MCP query reservations on 2026-12-21
 
 The [reservation test](../tools/test-mcp-query-reservation.py) recovered

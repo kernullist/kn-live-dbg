@@ -24,6 +24,8 @@ CLIENT = TOOLS / "mcp-observe-tls.py"
 client_module = runpy.run_path(str(CLIENT))
 fixture = runpy.run_path(str(TOOLS / "test-mcp-operation-recovery.py"))
 ObserveClient = client_module["ObserveClient"]
+VERSION = "2025-06-18"
+NEXT = "kn://operations/next"
 
 
 def rpc(method, params=None):
@@ -56,20 +58,25 @@ def endpoint_fixture(directory, token, cert=None):
             message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             method = message["method"]
             self.server.seen.append((self.path, method, self.headers.get("Authorization") == "Bearer " + token,
-                                     self.headers.get("Mcp-Session-Id")))
+                                     self.headers.get("Mcp-Session-Id"), self.headers.get_all("MCP-Protocol-Version", []),
+                                     message.get("params", {})))
             self.send_response(self.server.code if self.server.code != 200 else (202 if "id" not in message else 200))
             if self.server.location:
                 self.send_header("Location", self.server.location)
             if method == "initialize":
                 self.send_header("Mcp-Session-Id", self.server.session)
-            payload = (json.dumps({"id": message["id"], "jsonrpc": "2.0", "result": {"method": method}}).encode()
+            result = self.server.handshake if method == "initialize" else {"method": method}
+            payload = (json.dumps({"id": message["id"], "jsonrpc": "2.0", "result": result}).encode()
                        if "id" in message else b"")
+            if method == "initialize" and self.server.duplicate:
+                payload = payload.replace(b'"protocolVersion":', br'"protocol\u0056ersion":"2026-07-28","protocolVersion":')
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.seen, server.code, server.location, server.session = [], 200, "", secrets.token_hex(16)
+        server.handshake, server.duplicate = {"protocolVersion": VERSION}, False
         server.url = f"{'https' if cert else 'http'}://127.0.0.1:{server.server_port}/mcp"
         if cert:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -83,6 +90,38 @@ def endpoint_fixture(directory, token, cert=None):
         finally:
             server.shutdown()
             thread.join()
+
+
+def negotiation(trusted, client):
+    original = trusted.handshake
+    for result in ({}, None, [], {"protocolVersion": False}, {"protocolVersion": "2026-07-28"}, original):
+        trusted.handshake, trusted.duplicate = original, False
+        assert "result" in client.request(rpc("initialize", {"protocolVersion": "2025-03-26"}))
+        assert trusted.seen[-1][3:5] == (None, []) and trusted.seen[-1][5]["protocolVersion"] == "2025-03-26"
+        assert client.session == trusted.session
+        trusted.handshake, trusted.duplicate = result, result is original
+        before = len(trusted.seen)
+        failure = client.request(rpc("initialize"))
+        assert "error" in failure and client.session is None, "unnegotiated session accepted"
+        assert "error" in client.request(rpc("resources/read", {"uri": NEXT}))
+        assert len(trusted.seen) == before + 1 and trusted.seen[-1][3:5] == (None, [])
+    trusted.handshake, trusted.duplicate = original, False
+    before = len(trusted.seen)
+    for params in ({"clientInfo": {}}, {"protocolVersion": None}, {"protocolVersion": 1},
+                   {"protocolVersion": "2025-02-29"}, {"protocolVersion": "2025-6-8"},
+                   {"protocolVersion": VERSION, "_meta": {"io.modelcontextprotocol/clientCapabilities": {}}}):
+        assert "error" in client.request(rpc("initialize", params)) and client.session is None
+    assert len(trusted.seen) == before
+    assert "result" in client.request(rpc("initialize"))
+    assert trusted.seen[-1][5]["protocolVersion"] == VERSION
+    for params in ({"protocolVersion": VERSION}, {"_meta": 1},
+                   {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}},
+                   {"_meta": {"io.modelcontextprotocol/clientInfo": {}}}):
+        assert "error" in client.request(rpc("ping", params))
+    assert len(trusted.seen) == before + 1
+    assert "result" in client.request(rpc("ping", {"_meta": {"progressToken": 1}}))
+    assert trusted.seen[-1][3:5] == (trusted.session, [VERSION])
+    print("HTTPS version negotiation, failed reinitialization and incompatible framing checked", flush=True)
 
 
 def exercise_client(directory, openssl):
@@ -108,11 +147,15 @@ def exercise_client(directory, openssl):
                 assert "error" in client.request(rpc("initialize")) and client.session is None
         assert len(trusted.seen) == 10 and not plaintext.seen and not other_trusted.seen
         trusted.code, trusted.location = 200, ""
+        negotiation(trusted, client)
         notification = {"jsonrpc": "2.0", "method": "notifications/initialized"}
         messages = [rpc("initialize"), notification, rpc("resources/read", {"uri": "kn://capabilities"}),
+                    rpc("resources/read", {"uri": NEXT}),
                     rpc("tools/call", {"name": "timeline.query"}), rpc("tools/call", {"name": "operations.get"}),
-                    rpc("tools/call", {"name": "fixture.unlisted"}), rpc("resources/read", {"uri": "kn://private"})]
+                    rpc("tools/call", {"name": "fixture.unlisted"}), rpc("resources/read", {"uri": "kn://private"}),
+                    rpc("resources/read", {"uri": NEXT + "/extra"})]
         data = "".join(json.dumps(m) + "\n" for m in messages).encode()
+        data += br'{"jsonrpc":"2.0","id":8,"method":"ping","method":"initialize"}' + b"\n"
         env = dict(os.environ, KNLIVEDBG_TOKEN=token, KNLIVEDBG_TLS_CA=str(ca), HTTPS_PROXY=plaintext.url, NO_PROXY="",
                    PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"], SSLKEYLOGFILE=str(directory / "keylog"))
         bridge = TOOLS / "mcp-bridge.ps1"
@@ -128,9 +171,13 @@ def exercise_client(directory, openssl):
             run = subprocess.run(command, input=data, capture_output=True, env=env, timeout=30)
             assert run.returncode == 0, "stdio bridge failed to start"
             replies = [json.loads(line) for line in run.stdout.splitlines()]
-            assert ["error" in reply for reply in replies] == [False] * 4 + [True, True]
-            assert len(trusted.seen) == 5 and all(s[0] == "/mcp/" and s[2] for s in trusted.seen)
-            assert [s[3] for s in trusted.seen] == [None] + [trusted.session] * 4
+            assert ["error" in reply for reply in replies] == [False] * 5 + [True] * 4
+            assert replies[-1]["error"]["code"] == -32700
+            assert len(trusted.seen) == 6 and all(s[0] == "/mcp/" and s[2] for s in trusted.seen)
+            assert [s[3] for s in trusted.seen] == [None] + [trusted.session] * 5
+            assert [s[4] for s in trusted.seen] == [[]] + [[VERSION]] * 5
+            assert trusted.seen[0][5]["protocolVersion"] == VERSION
+            assert trusted.seen[3][5] == {"uri": NEXT}
             assert token.encode() not in run.stdout + run.stderr
         for changed in ({"transport": "http"}, {"transport": ""}, {"url": plaintext.url}, {"client_url": plaintext.url},
                         {"remote_url": plaintext.url}, {"token_source": "password"}, {"write": True}):
@@ -248,6 +295,8 @@ def main():
     parser.add_argument("--native-port", type=int, help="pre-provisioned loopback HTTP.sys HTTPS port")
     parser.add_argument("--ca-file", help="CA for the pre-provisioned native listener")
     args = parser.parse_args()
+    if not __debug__:
+        parser.error("assertions must be enabled")
     if not args.openssl:
         parser.error("supply --openssl to generate the temporary fixture certificates")
     with tempfile.TemporaryDirectory(prefix="kn-observe-tls-") as tmp:
