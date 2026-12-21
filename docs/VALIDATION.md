@@ -14535,6 +14535,34 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP per-request HTTP on 2026-12-21
+
+The [direct HTTP test](../tools/test-mcp-request-http.py) used the
+product's own HTTP.sys listener on Windows build 28000. We built the
+x64 Release controller from `2470320` and the per-request protocol changes.
+Run the script with assertions enabled and pass the executable with
+`--exe`. Run network tests sequentially. The loopback listener used a
+private journal, temporary bearers and synthetic retained events.
+
+| Check | Observed result |
+| --- | --- |
+| Protocol selection | The previous controller refused modern discovery and tool listing. The new scoped listener accepted calls without initialization or a session ID. Discovery and the unsupported-version error listed both supported versions. A shared-password listener refused per-request routing. |
+| Header checks | Missing, repeated or mismatched routing fields, including encoded names, failed before admission. The target handle, counters and journal bytes stayed unchanged. The original reservation still worked. |
+| Target expiry | A three-second lease expired after dispatch. The client received a denial without the operation ID. Reading the manifest issued a fresh handle, invalidated the unused reservation and let the owner read the completed operation. |
+| Late engine return | The 30-second wait ended with `unknown_outcome` in a completed RPC. The same ID later returned `succeeded`, one examined event and no verified effects. Reusing the ID failed. |
+| Mixed clients | The session client reserved an ID, the per-request client submitted it and the session client read the receipt. Both clients saw two admissions for the same target grant. A second principal could read evidence without a receipt. An operations-only principal could neither query events nor see another owner's record. |
+| Restart | An independent reader found exactly three successful admissions. The owner recovered the two target receipts with a new handle without initializing a session. Lookups left the file byte-for-byte unchanged. |
+
+The [English](MCP_SETUP.md#direct-per-request-http) and
+[Korean](MCP_SETUP.ko.md#요청별-http로-직접-연결하기) request examples returned
+the same authenticated manifest. Controller checks passed for MCP tools
+(154), timeline (71), commands (3,111), HTTP (37) and observe (106).
+The session, reservation, stdio and HTTPS regressions also passed.
+Build warnings matched existing diagnostics. This run did not exercise
+a provisioned HTTPS binding or another host. It covers the
+[scoped JSON response path](MCP_SERVER_DESIGN.md#per-request-http) on
+current main. SSE, MRTR, Tasks and published releases are outside this run.
+
 ## MCP stdio adapter on 2026-12-21
 
 On Windows build 28000, the [stdio test](../tools/test-mcp-stdio-adapter.py)

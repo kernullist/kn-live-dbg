@@ -13,6 +13,7 @@
 
 #include "McpServer.h"
 #include "McpJson.h"
+#include "McpRequestProtocol.h"
 #include "CommandInput.h"
 #include "TimelineStore.h"
 #include "EvidencePrivacy.h"
@@ -154,7 +155,7 @@ static std::wstring FormatHttpSysHost(const std::wstring& host)
 
 namespace
 {
-    const wchar_t* const kProtocolVersion = L"2025-06-18";
+    const wchar_t* const kProtocolVersion = mcprequest::SessionRevision;
     const wchar_t* const kServerName = L"knlivedbg";
     const wchar_t* const kServerVersion = L"0.1.0";
 
@@ -579,43 +580,29 @@ namespace
         return false;
     }
 
-    // This listener implements the session-based protocol. Do not interpret
-    // per-message routing headers or a second version as a legacy envelope.
-    enum class ProtocolHeader { Absent, Supported, Invalid };
-
-    ProtocolHeader ReadProtocolHeader(const HTTP_REQUEST& request)
+    mcprequest::Headers ReadProtocolHeaders(const HTTP_REQUEST& request)
     {
-        static const std::string supported = mcpjson::WideToUtf8(kProtocolVersion);
-        auto version = ProtocolHeader::Absent;
+        mcprequest::Headers headers;
         for (USHORT i = 0; i < request.Headers.UnknownHeaderCount; ++i)
         {
-            const auto& header = request.Headers.pUnknownHeaders[i];
-            if (!header.pName) { continue; }
-            if (EqualsAsciiNoCase(header.pName, header.NameLength, "mcp-method") ||
-                EqualsAsciiNoCase(header.pName, header.NameLength, "mcp-name"))
+            const auto& field = request.Headers.pUnknownHeaders[i];
+            if (!field.pName) { continue; }
+            const auto named = [&](const char* key) { return EqualsAsciiNoCase(field.pName, field.NameLength, key); };
+            std::optional<std::string>* value = nullptr;
+            if (named("mcp-protocol-version")) { value = &headers.Version; }
+            else if (named("mcp-method")) { value = &headers.Method; }
+            else if (named("mcp-name")) { value = &headers.Name; }
+            else if (named("mcp-session-id")) { headers.Session = true; }
+            else if (field.NameLength >= 10 && EqualsAsciiNoCase(field.pName, 10, "mcp-param-"))
             {
-                return ProtocolHeader::Invalid;
+                // No retained schema advertises a routing parameter.
+                headers.Invalid = true;
             }
-            if (!EqualsAsciiNoCase(header.pName, header.NameLength, "mcp-protocol-version")) { continue; }
-            if (version != ProtocolHeader::Absent || !header.pRawValue ||
-                header.RawValueLength != supported.size() ||
-                std::memcmp(header.pRawValue, supported.data(), supported.size()) != 0)
-            {
-                return ProtocolHeader::Invalid;
-            }
-            version = ProtocolHeader::Supported;
+            if (!value) { continue; }
+            if (*value || !field.pRawValue || !field.RawValueLength) { headers.Invalid = true; }
+            else { value->emplace(field.pRawValue, field.RawValueLength); }
         }
-        return version;
-    }
-
-    bool HasPerRequestProtocol(const std::wstring& params)
-    {
-        std::wstring meta, raw;
-        if (!mcpjson::FindRawValue(params, L"_meta", &meta)) { return false; }
-        return !mcpjson::IsObject(meta) ||
-            mcpjson::FindRawValue(meta, L"io.modelcontextprotocol/protocolVersion", &raw) ||
-            mcpjson::FindRawValue(meta, L"io.modelcontextprotocol/clientCapabilities", &raw) ||
-            mcpjson::FindRawValue(meta, L"io.modelcontextprotocol/clientInfo", &raw);
+        return headers;
     }
 
     bool IsProtocolDate(const std::wstring& text)
@@ -1000,7 +987,20 @@ namespace
                (data.empty() ? L"" : L",\"data\":" + data) + L"}}";
     }
 
-    std::wstring BuildToolResult(const McpEngineResult& result, bool includeOperation)
+    std::wstring CompleteResult(std::wstring object, const std::wstring& operation = {})
+    {
+        // Build a single metadata object. Completing the RPC says nothing
+        // about the outcome of an admitted operation.
+        object.pop_back();
+        if (object.size() > 1) { object += L","; }
+        object += LR"("resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":)";
+        object += mcpjson::Quote(kServerName) + L",\"version\":" + mcpjson::Quote(kServerVersion) + L"}";
+        if (!operation.empty()) { object += L",\"knlivedbg/operation\":" + operation; }
+        object += L"}}";
+        return object;
+    }
+
+    std::wstring BuildToolResult(const McpEngineResult& result, bool includeOperation, bool perRequest = false)
     {
         // content[0].text MUST carry the exact data (serialized JSON when
         // structured, otherwise the captured text) so non-structured clients
@@ -1020,7 +1020,7 @@ namespace
             out += L",{\"type\":\"text\",\"text\":" + mcpjson::Quote(result.OperationJson) + L"}";
         }
         out += L"]";
-        if (includeOperation && !result.OperationJson.empty())
+        if (!perRequest && includeOperation && !result.OperationJson.empty())
         {
             out += L",\"_meta\":{\"knlivedbg/operation\":" + result.OperationJson + L"}";
         }
@@ -1032,6 +1032,7 @@ namespace
         out += L",\"isError\":";
         out += result.IsError ? L"true" : L"false";
         out += L"}";
+        if (perRequest) { return CompleteResult(std::move(out), includeOperation ? result.OperationJson : L""); }
         return out;
     }
 }
@@ -1973,11 +1974,12 @@ static McpEngineResult ObserveBudgetError(McpBudgetLimit limit, const wchar_t* s
     return result;
 }
 
-static McpEngineResult McpTargetSessionDenied()
+static McpEngineResult McpTargetSessionDenied(bool perRequest = false)
 {
     McpEngineResult result;
     result.IsError = true;
-    result.Text = L"Target session unavailable. Initialize and use the handle from kn://capabilities.";
+    result.Text = perRequest ? L"Target session unavailable. Read the current handle from kn://capabilities." :
+        L"Target session unavailable. Initialize and use the handle from kn://capabilities.";
     result.StructuredJson = LR"({"schema":"kn.mcp_authority.v1","scope":"observe_target","status":"target_session_unavailable"})";
     return result;
 }
@@ -3088,7 +3090,13 @@ void McpServer::ListenerThreadMain()
 
     // Sends an HTTP response with a JSON (or empty) body. ANSI strings are kept
     // local so they outlive the synchronous HttpSendHttpResponse call.
-    struct TargetReply { const McpObserveGrant& Grant; const std::wstring& Handle; const std::wstring& Id; };
+    struct TargetReply
+    {
+        const McpObserveGrant& Grant;
+        const std::wstring& Handle;
+        const std::wstring& Id;
+        bool PerRequest;
+    };
     auto sendResponse = [&](HTTP_REQUEST_ID requestId, USHORT statusCode, const char* reason, const std::wstring& bodyWide,
                             const std::wstring* initializedSession = nullptr, const TargetReply* target = nullptr)
     {
@@ -3122,7 +3130,11 @@ void McpServer::ListenerThreadMain()
             // before handing them to HTTP.sys, outside any audit or disk path.
             std::lock_guard<std::mutex> lock(queueMutex_);
             allowed = TargetSessionAllowedLocked(target->Grant, target->Handle);
-            if (!allowed) { body = mcpjson::WideToUtf8(RpcResult(target->Id, BuildToolResult(McpTargetSessionDenied(), false))); }
+            if (!allowed)
+            {
+                body = mcpjson::WideToUtf8(RpcResult(target->Id,
+                    BuildToolResult(McpTargetSessionDenied(target->PerRequest), false, target->PerRequest)));
+            }
         }
         HTTP_DATA_CHUNK chunk = {};
         if (!body.empty())
@@ -3260,8 +3272,13 @@ void McpServer::ListenerThreadMain()
         const McpObserveGrant grant = principal ? *principal : McpObserveGrant{};
         auto& session = principal ? principalSessions[principal - config_.Principals.data()] : sessionId_;
 
-        const auto protocol = ReadProtocolHeader(*request);
-        if (protocol == ProtocolHeader::Invalid)
+        const auto headers = ReadProtocolHeaders(*request);
+        const bool routed = headers.Invalid || headers.Method || headers.Name ||
+            (headers.Version && *headers.Version != mcpjson::WideToUtf8(kProtocolVersion));
+        // Shared-password and session-bearing requests keep the session
+        // contract. Never reinterpret a mixed request as a fresh principal.
+        const bool eligible = principal && config_.ObserveOnly && !headers.Session;
+        if (routed && !eligible)
         {
             sendResponse(requestId, 400, "Bad Request", RpcError(L"", -32600, L"unsupported MCP protocol headers"));
             return;
@@ -3279,7 +3296,8 @@ void McpServer::ListenerThreadMain()
         std::wstring body = mcpjson::Utf8ToWide(bodyUtf8);
         if (!mcpjson::IsObject(body))
         {
-            sendResponse(requestId, 200, "OK", RpcError(L"", -32700, L"invalid JSON object"));
+            sendResponse(requestId, routed ? 400 : 200, routed ? "Bad Request" : "OK",
+                RpcError(L"", -32700, L"invalid JSON object"));
             return;
         }
 
@@ -3295,26 +3313,78 @@ void McpServer::ListenerThreadMain()
             params = L"{}";
         }
 
+        const bool modernBody = mcprequest::HasMetadata(params) || method == L"server/discover";
+        const bool perRequest = eligible && (routed || modernBody);
+        const auto invalid = [&](int code, const wchar_t* reason, bool validId = true)
+        {
+            sendResponse(requestId, perRequest ? 400 : 200, perRequest ? "Bad Request" : "OK",
+                RpcError(validId ? idRaw : L"", code, reason));
+        };
         if (version != L"2.0" ||
             (!idRaw.empty() && idRaw != L"null" && idRaw.front() != L'\"' &&
                 idRaw.front() != L'-' && (idRaw.front() < L'0' || idRaw.front() > L'9')))
         {
-            sendResponse(requestId, 200, "OK", RpcError(L"", -32600, L"invalid JSON-RPC version or id"));
+            invalid(-32600, L"invalid JSON-RPC version or id", false);
             return;
         }
         if (!mcpjson::IsObject(params))
         {
-            sendResponse(requestId, 200, "OK", RpcError(idRaw, -32602, L"params must be an object"));
+            invalid(-32602, L"params must be an object");
             return;
         }
 
         if (method.empty())
         {
-            sendResponse(requestId, 200, "OK", RpcError(idRaw, -32600, L"invalid request: requires method and jsonrpc 2.0"));
+            invalid(-32600, L"invalid request: requires method and jsonrpc 2.0");
             return;
         }
 
-        if (HasPerRequestProtocol(params) || method == L"server/discover")
+        const auto sendResult = [&](std::wstring object)
+        {
+            if (perRequest) { object = CompleteResult(std::move(object)); }
+            sendResponse(requestId, 200, "OK", RpcResult(idRaw, object));
+        };
+        if (perRequest)
+        {
+            if (UnknownHeader(request, "origin", &origin))
+            {
+                sendResponse(requestId, 403, "Forbidden", L"");
+                return;
+            }
+            if ((path != L"/mcp" && path != L"/mcp/") || request->CookedUrl.QueryStringLength)
+            {
+                sendResponse(requestId, 404, "Not Found", L"");
+                return;
+            }
+            const auto mediaType = KnownHeader(request, HttpHeaderContentType);
+            const auto type = mediaType.substr(0, mediaType.find(';'));
+            const auto length = type.find_last_not_of(" \t") + 1;
+            if (!EqualsAsciiNoCase(type.data(), length, "application/json") || mediaType.find(',') != std::string::npos)
+            {
+                sendResponse(requestId, 415, "Unsupported Media Type", L"");
+                return;
+            }
+            if (const auto failure = mcprequest::Validate(headers, body, idRaw, method, params))
+            {
+                const bool unknown = failure->Code == -32601;
+                sendResponse(requestId, unknown ? 404 : 400, unknown ? "Not Found" : "Bad Request",
+                    idRaw.empty() ? L"" : RpcError(failure->Code == -32600 ? L"" : idRaw,
+                        failure->Code, failure->Message, failure->Data));
+                return;
+            }
+            if (method == L"server/discover")
+            {
+                sendResult(L"{\"supportedVersions\":" + mcprequest::SupportedVersions() +
+                    L",\"capabilities\":{\"tools\":{},\"resources\":{}}}");
+                return;
+            }
+            if (method == L"resources/templates/list")
+            {
+                sendResult(L"{\"resourceTemplates\":[]}");
+                return;
+            }
+        }
+        else if (modernBody)
         {
             sendResponse(requestId, 400, "Bad Request", RpcError(idRaw, -32600, L"per-request MCP negotiation is unavailable"));
             return;
@@ -3350,7 +3420,7 @@ void McpServer::ListenerThreadMain()
                 sendResponse(requestId, 200, "OK", RpcError(idRaw, -32602, L"invalid MCP protocolVersion"));
                 return;
             }
-            if (hasOffer && protocol == ProtocolHeader::Supported && offered != kProtocolVersion)
+            if (hasOffer && headers.Version && offered != kProtocolVersion)
             {
                 sendResponse(requestId, 400, "Bad Request", RpcError(idRaw, -32602, L"conflicting MCP versions"));
                 return;
@@ -3386,27 +3456,29 @@ void McpServer::ListenerThreadMain()
 
         if (method == L"ping")
         {
-            sendResponse(requestId, 200, "OK", RpcResult(idRaw, L"{}"));
+            sendResult(L"{}");
             return;
         }
 
-        // Every data-bearing method requires this authenticated principal's session.
-        if (session.empty())
+        if (!perRequest)
         {
-            sendResponse(requestId, 200, "OK", RpcError(idRaw, -32600, L"initialize required before this request"));
-            return;
-        }
-        std::string clientSession;
-        UnknownHeader(request, "mcp-session-id", &clientSession);
-        if (mcpjson::Utf8ToWide(clientSession) != session)
-        {
-            sendResponse(requestId, 200, "OK", RpcError(idRaw, -32600, L"invalid or missing Mcp-Session-Id"));
-            return;
+            if (session.empty())
+            {
+                sendResponse(requestId, 200, "OK", RpcError(idRaw, -32600, L"initialize required before this request"));
+                return;
+            }
+            std::string clientSession;
+            UnknownHeader(request, "mcp-session-id", &clientSession);
+            if (mcpjson::Utf8ToWide(clientSession) != session)
+            {
+                sendResponse(requestId, 200, "OK", RpcError(idRaw, -32600, L"invalid or missing Mcp-Session-Id"));
+                return;
+            }
         }
 
         if (method == L"tools/list")
         {
-            sendResponse(requestId, 200, "OK", RpcResult(idRaw, BuildToolsList(config_, grant)));
+            sendResult(BuildToolsList(config_, grant));
             return;
         }
 
@@ -3498,10 +3570,10 @@ void McpServer::ListenerThreadMain()
                     result.Text.size() + result.StructuredJson.size(), result.OperationJson,
                     result.BudgetLimit != McpBudgetLimit::None ? result.StructuredJson : L"");
             };
-            const auto reply = RpcResult(idRaw, BuildToolResult(result, grant.ReadsOperations()));
+            const auto reply = RpcResult(idRaw, BuildToolResult(result, grant.ReadsOperations(), perRequest));
             if (grant.Target)
             {
-                const TargetReply target{grant, targetSession, idRaw};
+                const TargetReply target{grant, targetSession, idRaw, perRequest};
                 if (!sendResponse(requestId, 200, "OK", reply, nullptr, &target))
                 {
                     result = McpTargetSessionDenied();
@@ -3519,7 +3591,7 @@ void McpServer::ListenerThreadMain()
 
         if (method == L"resources/list")
         {
-            sendResponse(requestId, 200, "OK", RpcResult(idRaw, BuildResourcesList(config_, grant)));
+            sendResult(BuildResourcesList(config_, grant));
             return;
         }
 
@@ -3537,8 +3609,20 @@ void McpServer::ListenerThreadMain()
                 if (grant.Target)
                 {
                     std::lock_guard<std::mutex> lock(queueMutex_);
-                    const auto& lease = targetLeases_[principal - config_.Principals.data()];
-                    if (GetTickCount64() < lease.ExpiresTick) { handle = lease.Handle; }
+                    auto& lease = targetLeases_[principal - config_.Principals.data()];
+                    const auto now = GetTickCount64();
+                    if (perRequest && now >= lease.ExpiresTick && !stopRequested_.load())
+                    {
+                        // One application lease per grant. Discovery never
+                        // rotates a live handle or extends its lifetime.
+                        const auto fresh = RandomHex(16);
+                        if (!fresh.empty())
+                        {
+                            lease = {fresh, now + uint64_t(config_.TargetSessionSeconds) * 1000};
+                            if (const auto bucket = UsageForGrantLocked(grant)) { bucket->NextQueryId.clear(); }
+                        }
+                    }
+                    if (now < lease.ExpiresTick) { handle = lease.Handle; }
                 }
                 contentsText = BuildCapabilitiesResource(config_, ObserveBudgetJson(grant), grant, handle);
             }
@@ -3548,7 +3632,7 @@ void McpServer::ListenerThreadMain()
                 if (next.empty())
                 {
                     writeAudit(grant, request, L"resources/read", uri, L"", L"reservation_unavailable", true, 0);
-                    sendResponse(requestId, 200, "OK", RpcError(idRaw, -32602, L"query reservation unavailable"));
+                    invalid(-32602, L"query reservation unavailable");
                     return;
                 }
                 contentsText = L"{\"schema\":\"kn.mcp_query_reservation.v1\",\"tool\":\"timeline.query\",\"operation_id\":" +
@@ -3588,8 +3672,12 @@ void McpServer::ListenerThreadMain()
             else
             {
                 writeAudit(grant, request, L"resources/read", uri, L"", config_.ObserveOnly ? L"blocked_by_policy" : L"unknown-resource", true, 0);
-                sendResponse(requestId, 200, "OK", RpcError(idRaw, -32602,
-                    config_.ObserveOnly ? L"request blocked by MCP session policy" : L"unknown resource: " + uri));
+                if (perRequest) { invalid(-32602, L"resource unavailable"); }
+                else
+                {
+                    sendResponse(requestId, 200, "OK", RpcError(idRaw, -32602,
+                        config_.ObserveOnly ? L"request blocked by MCP session policy" : L"unknown resource: " + uri));
+                }
                 return;
             }
 
@@ -3601,7 +3689,7 @@ void McpServer::ListenerThreadMain()
                 result += L",\"_meta\":{\"knlivedbg/operation\":" + operationJson + L"}";
             }
             result += L"}";
-            sendResponse(requestId, 200, "OK", RpcResult(idRaw, result));
+            sendResult(std::move(result));
             return;
         }
 

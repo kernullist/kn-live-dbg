@@ -1,0 +1,173 @@
+#pragma once
+
+#include "McpJson.h"
+#include <wincrypt.h>
+
+#include <algorithm>
+#include <initializer_list>
+#include <optional>
+#include <string>
+
+#pragma comment(lib, "crypt32.lib")
+
+// The retained HTTP binding carries a complete protocol offer on each POST.
+// Authentication, target authority and accounting stay with McpServer.
+namespace mcprequest
+{
+    inline constexpr wchar_t SessionRevision[] = L"2025-06-18";
+    inline constexpr wchar_t Revision[] = L"2026-07-28";
+    inline constexpr wchar_t VersionKey[] = L"io.modelcontextprotocol/protocolVersion";
+    inline constexpr wchar_t CapabilitiesKey[] = L"io.modelcontextprotocol/clientCapabilities";
+    inline constexpr wchar_t InfoKey[] = L"io.modelcontextprotocol/clientInfo";
+
+    inline std::wstring SupportedVersions()
+    {
+        return L"[" + mcpjson::Quote(Revision) + L"," + mcpjson::Quote(SessionRevision) + L"]";
+    }
+
+    struct Headers
+    {
+        std::optional<std::string> Version;
+        std::optional<std::string> Method;
+        std::optional<std::string> Name;
+        bool Session = false;
+        bool Invalid = false;
+    };
+
+    inline bool HasMetadata(const std::wstring& params)
+    {
+        std::wstring meta, raw;
+        if (!mcpjson::FindRawValue(params, L"_meta", &meta)) { return false; }
+        return !mcpjson::IsObject(meta) || mcpjson::FindRawValue(meta, VersionKey, &raw) ||
+            mcpjson::FindRawValue(meta, CapabilitiesKey, &raw) || mcpjson::FindRawValue(meta, InfoKey, &raw);
+    }
+
+    // Scan only the keys of an already validated JSON object. Nested fields
+    // (including tool arguments) belong to their own schema.
+    inline bool OnlyKeys(const std::wstring& object, std::initializer_list<const wchar_t*> allowed)
+    {
+        size_t pos = 0;
+        mcpjson::SkipWhitespace(object, &pos);
+        if (pos == object.size() || object[pos++] != L'{') { return false; }
+        mcpjson::SkipWhitespace(object, &pos);
+        while (pos < object.size() && object[pos] != L'}')
+        {
+            const size_t start = pos;
+            if (!mcpjson::ScanString(object, &pos)) { return false; }
+            const auto key = mcpjson::Unescape(object.substr(start, pos - start));
+            if (std::find(allowed.begin(), allowed.end(), key) == allowed.end()) { return false; }
+            mcpjson::SkipWhitespace(object, &pos);
+            if (pos == object.size() || object[pos++] != L':') { return false; }
+            mcpjson::SkipWhitespace(object, &pos);
+            if (!mcpjson::ScanValue(object, pos, &pos)) { return false; }
+            mcpjson::SkipWhitespace(object, &pos);
+            if (pos < object.size() && object[pos] == L',')
+            {
+                ++pos;
+                mcpjson::SkipWhitespace(object, &pos);
+            }
+        }
+        return pos < object.size() && object[pos] == L'}';
+    }
+
+    inline bool MatchesName(const std::string& header, const std::wstring& name)
+    {
+        if (header.empty() || name.empty()) { return false; }
+        const auto bytes = mcpjson::WideToUtf8(name);
+        if (header.compare(0, 9, "=?base64?") != 0 || header.compare(header.size() - 2, 2, "?=") != 0)
+        {
+            return header == bytes && std::all_of(header.begin(), header.end(),
+                [](unsigned char c) { return c >= 0x20 && c <= 0x7e; });
+        }
+        if (header.size() <= 11) { return false; }
+        const auto encoded = header.substr(9, header.size() - 11);
+        // WinCrypt accepts whitespace in Base64. Require a canonical encoding
+        // so every routing layer compares the same UTF-8 bytes.
+        DWORD length = static_cast<DWORD>(encoded.size());
+        std::string decoded(length, '\0');
+        if (!CryptStringToBinaryA(encoded.data(), length, CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT,
+                reinterpret_cast<BYTE*>(decoded.data()), &length, nullptr, nullptr)) { return false; }
+        decoded.resize(length);
+        if (decoded != bytes) { return false; }
+        std::string canonical(encoded.size() + 1, '\0');
+        DWORD capacity = static_cast<DWORD>(canonical.size());
+        return CryptBinaryToStringA(reinterpret_cast<const BYTE*>(decoded.data()), length,
+            CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, canonical.data(), &capacity) &&
+            capacity == encoded.size() && canonical.compare(0, capacity, encoded) == 0;
+    }
+
+    struct Failure
+    {
+        int Code;
+        const wchar_t* Message;
+        std::wstring Data{};
+    };
+
+    inline std::optional<Failure> Validate(const Headers& headers, const std::wstring& body,
+        const std::wstring& id, const std::wstring& method, const std::wstring& params)
+    {
+        if (id == L"null" || (!id.empty() && id.front() != L'"' && id.find_first_of(L".eE") != std::wstring::npos) ||
+            !OnlyKeys(body, {L"jsonrpc", L"id", L"method", L"params"}))
+        {
+            return Failure{-32600, L"invalid MCP request"};
+        }
+        const Failure mismatch{-32020, L"MCP routing headers missing or inconsistent"};
+        if (headers.Invalid || !headers.Version || !headers.Method || *headers.Method != mcpjson::WideToUtf8(method) ||
+            !std::all_of(headers.Method->begin(), headers.Method->end(), [](unsigned char c) { return c >= 0x21 && c <= 0x7e; }))
+        {
+            return mismatch;
+        }
+        std::wstring meta, requested, capabilities, info, value;
+        if (!mcpjson::FindRawValue(params, L"_meta", &meta) || !mcpjson::IsObject(meta) ||
+            !mcpjson::GetString(meta, VersionKey, &requested) ||
+            !mcpjson::FindRawValue(meta, CapabilitiesKey, &capabilities) || !mcpjson::IsObject(capabilities))
+        {
+            return Failure{-32602, L"protocolVersion and clientCapabilities are required"};
+        }
+        if (mcpjson::FindRawValue(meta, InfoKey, &info) && (!mcpjson::IsObject(info) ||
+            !mcpjson::GetString(info, L"name", &value) || !mcpjson::GetString(info, L"version", &value)))
+        {
+            return Failure{-32602, L"invalid clientInfo"};
+        }
+        if (*headers.Version != mcpjson::WideToUtf8(requested)) { return mismatch; }
+        if (requested == SessionRevision)
+        {
+            return Failure{-32600, L"session protocol requires initialize without per-request metadata"};
+        }
+        if (requested != Revision)
+        {
+            return Failure{-32022, L"unsupported MCP revision",
+                L"{\"supported\":" + SupportedVersions() + L",\"requested\":" + mcpjson::Quote(requested) + L"}"};
+        }
+
+        const bool tool = method == L"tools/call";
+        const bool read = method == L"resources/read";
+        if (tool || read || method == L"prompts/get")
+        {
+            if (!headers.Name || !mcpjson::GetString(params, read ? L"uri" : L"name", &value) ||
+                !MatchesName(*headers.Name, value)) { return mismatch; }
+        }
+        else if (headers.Name) { return mismatch; }
+
+        if (!tool && !read && method != L"server/discover" && method != L"ping" &&
+            method != L"tools/list" && method != L"resources/list" && method != L"resources/templates/list")
+        {
+            return Failure{-32601, L"method not found"};
+        }
+        if (id.empty()) { return Failure{-32600, L"request ID required"}; }
+        if (tool)
+        {
+            if (value != L"timeline.query" && value != L"operations.get") { return Failure{-32602, L"unknown tool"}; }
+            if (!OnlyKeys(params, {L"_meta", L"name", L"arguments"}) ||
+                (mcpjson::FindRawValue(params, L"arguments", &value) && !mcpjson::IsObject(value)))
+            {
+                return Failure{-32602, L"invalid tool parameters"};
+            }
+        }
+        else if (!(read ? OnlyKeys(params, {L"_meta", L"uri"}) : OnlyKeys(params, {L"_meta"})))
+        {
+            return Failure{-32602, L"unexpected parameters"};
+        }
+        return std::nullopt;
+    }
+}

@@ -64,8 +64,9 @@ with the same Windows account and MCP password. A busy, missing, damaged
 or inaccessible journal in an existing root prevents listener startup.
 The option applies only to observe mode.
 
-Keep the reserved ID or the ID returned by the original call. After a fresh
-`initialize`, `operations.get` returns the last recorded state with
+Keep the reserved ID or the ID returned by the original call. After restart,
+use a fresh session or a new authenticated per-request call. For a target
+grant, obtain a new handle first. `operations.get` returns the last recorded state with
 `journal.recovered=true`. It spends no engine allowance. The journal
 retains the latest 256 admissions in admission order across listener and
 controller restarts. A new listener starts with its full query budget.
@@ -115,7 +116,8 @@ It requires an observe journal and access to both evidence and operations.
    arguments. Include the current `target_session` for a process grant.
    Omitting the ID requests a separate operation with a server-assigned ID.
 3. If the reply is lost, use `operations.get` with the saved ID and the same
-   authority. Reinitialize after restart and refresh any target handle.
+   authority. After restart refresh any target handle and initialize only
+   if using the session protocol.
    A lookup can wait behind the original request. A miss (`not_retained`)
    cannot tell you whether the query ran. Never replay it automatically.
 
@@ -135,6 +137,8 @@ ordinary receipt ownership, retention and charge rules above.
 ### Session protocol negotiation
 
 Current main supports **2025-06-18** on the shared and scoped listeners.
+This section covers the session protocol. Scoped principals can also use
+[per-request HTTP](#per-request-http) directly.
 The MCP revision is independent of the executable version. The listener
 checks framing after authentication and before it opens a session,
 replaces a reservation, reads a receipt or admits an engine job.
@@ -145,7 +149,7 @@ replaces a reservation, reads a receipt or admits an engine job.
 | Empty or omitted initialization parameters | Keeps the earlier short handshake and returns the same explicit revision. |
 | Missing version in nonempty parameters, malformed date or non-string offer | Returns JSON-RPC `-32602` without replacing the session. |
 | Missing or null initialization ID, conflicting header and offer, unsupported or repeated version header | Returns HTTP 400 without a session header. |
-| `server/discover`, `Mcp-Method`, `Mcp-Name` or per-request protocol metadata | Returns HTTP 400 before applying session-based semantics. |
+| `server/discover`, `Mcp-Method`, `Mcp-Name` or per-request metadata on a shared-password listener or with a session ID | Returns HTTP 400 before applying session-based semantics. |
 
 Use a calendar date from 1601 through 9999 in `YYYY-MM-DD` format.
 Send exactly one
@@ -156,9 +160,8 @@ initialization returns a session header. Follow the
 [initialization exchange][mcp-handshake] and [HTTP version rules][mcp-wire].
 
 The listener reserves the `io.modelcontextprotocol/` keys `protocolVersion`,
-`clientInfo` and `clientCapabilities` inside `params._meta` for the stdio
-adapter. It accepts other metadata such as a progress token. Native
-[2026-07-28 HTTP][mcp-modern] and Tasks remain unsupported.
+`clientInfo` and `clientCapabilities` inside `params._meta` for per-request
+calls. A session request may carry other metadata such as a progress token.
 
 By default the HTTPS stdio bridge supplies the supported offer for an empty handshake.
 It forwards an explicit valid offer, then requires the supported revision
@@ -169,6 +172,39 @@ negotiated version and session together on each subsequent POST.
 [mcp-handshake]: https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle
 [mcp-wire]: https://modelcontextprotocol.io/specification/2025-06-18/basic/transports
 [mcp-modern]: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http
+
+### Per-request HTTP
+
+Current main accepts [2026-07-28 HTTP][mcp-modern] POST requests on the
+existing scoped observation listener. It authenticates the bearer on each
+call. Access stays limited to the principal's retained timeline, receipts
+and discovery resources. The shared-password listener still requires the
+session protocol. The direct client skips `initialize` and sends no
+`Mcp-Session-Id`. The server returns one JSON reply and no session header.
+Use [these client headers](MCP_SETUP.md#direct-per-request-http).
+
+| Authenticated request | Result |
+| --- | --- |
+| `server/discover` | Lists both revisions and the tool and resource capabilities. Optional before other calls. |
+| Missing, repeated or mismatched routing headers | HTTP 400 with `-32020`. Field names are case insensitive. Method and name values are case sensitive. Encoded names must match the UTF-8 body value after Base64 decoding. |
+| Missing or malformed required metadata | HTTP 400 with `-32602`. Client identity and capabilities confer no authority. |
+| Matching offer of an unknown revision | HTTP 400 with `-32022`, the requested revision and both supported versions. |
+| Unsupported RPC method | HTTP 404 with `-32601`. An unsupported notification has no JSON reply. |
+| Session ID mixed with per-request routing | HTTP 400. The server leaves any existing session in place. |
+
+The server validates routing before reading a receipt, granting a handle,
+reserving an ID or admitting work. The two protocols share the principal's
+budget, target handle, single reservation and operation ledger. A direct
+read of `kn://capabilities` creates a handle for a target grant if missing
+or expired. Repeated reads keep the original deadline. Replacing an expired
+handle discards its unused reservation. A session `initialize` still rotates
+the handle and clears the principal's reservation. Coordinate use of a
+shared credential across clients.
+
+The reply preserves `isError` and any permitted operation metadata alongside
+`resultType: "complete"`. An `unknown_outcome` can still settle later.
+The listener does not offer SSE, subscriptions, MRTR or Tasks.
+[Native loopback verification](VALIDATION.md#mcp-per-request-http-on-2026-12-21)
 
 ### Per-request stdio adapter
 
@@ -362,7 +398,7 @@ fall outside the grant. An imported row and a verified row with identical
 displayed fields occupy separate deduplication entries. A source-wide reader
 can see both. Evicting the final verified row removes the corresponding lifetime index.
 
-The client initializes its protocol session and reads an opaque
+The client initializes a session when required and reads an opaque
 `target_session` from `kn://capabilities`. Both `timeline.query` and
 `operations.get` require that additional argument. Reinitializing rotates
 both handles for this client and preserves its allowance. The listener checks
@@ -454,11 +490,14 @@ Transport errors and tool-result errors are distinct. Some tools return
 structured content, others text. In legacy sessions eight resources and seven prompts supplement
 the tool catalog. The automatic request audit is separate from write auditing.
 
-Uniform pagination/output schemas, SSE progress, per-write elicitation, and
-strict protocol-version header validation are not implemented. Do not advertise
-those as current guarantees. The outstanding work is in [FEATURE_PLAN.md](FEATURE_PLAN.md).
+Uniform pagination and output schemas, SSE progress and per-write elicitation
+remain open. See [FEATURE_PLAN.md](FEATURE_PLAN.md).
 
 ## Validation
+
+Run the [per-request HTTP test](../tools/test-mcp-request-http.py) with
+`--exe` pointing to the controller. It starts a private loopback fixture
+and exercises both request formats against the same principal.
 
 Run the [session version test](../tools/test-mcp-session-version.py) with
 `--exe` pointing to the current controller. It checks rejected requests

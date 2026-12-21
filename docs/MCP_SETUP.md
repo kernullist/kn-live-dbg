@@ -7,10 +7,10 @@ The shared-password listener uses HTTP `/mcp` and defaults to all interfaces on
 port **51766**. Use `--loopback` for a local connection. On current main,
 clients that read retained evidence can use HTTPS and individual bearers.
 [Scoped HTTPS setup](#connect-a-retained-evidence-client-over-https)
-The server advertises protocol **2025-06-18** and server version **0.1.0**.
+The session protocol is **2025-06-18** and the server version is **0.1.0**.
 These are independent of the application release version.
 
-For a direct connection on current main, send `initialize` with `params.protocolVersion` set to
+For a session on current main, send `initialize` with `params.protocolVersion` set to
 `2025-06-18`. Check the returned version and keep the `Mcp-Session-Id`
 from that response. Send both the session ID and
 `MCP-Protocol-Version: 2025-06-18` on subsequent requests. In its default mode,
@@ -18,7 +18,8 @@ the HTTPS bridge forwards the client's handshake and manages the headers.
 If the client cannot use the returned version,
 stop before calling any tools.
 [Negotiation and compatibility](MCP_SERVER_DESIGN.md#session-protocol-negotiation)
-For per-request metadata, see [2026 stdio](#use-the-2026-stdio-adapter).
+For per-request metadata use [direct HTTP](#direct-per-request-http) or
+[2026 stdio](#use-the-2026-stdio-adapter).
 
 ## Start and stop
 
@@ -160,6 +161,31 @@ operator can assign `operations` to that same principal. A second principal
 granted the same source can read only its own receipts.
 [Permission details](MCP_SERVER_DESIGN.md#evidence-and-operation-permissions)
 
+### Direct per-request HTTP
+
+On current main a scoped client can send a single JSON request per POST
+to the configured `/mcp/` endpoint. Use HTTPS for remote clients. Send the
+assigned bearer in the Authorization header on each POST. The example
+omits that secret. Use a non-browser client without an Origin header.
+Skip `initialize` and omit `Mcp-Session-Id`.
+
+```http
+Content-Type: application/json
+Accept: application/json, text/event-stream
+MCP-Protocol-Version: 2026-07-28
+Mcp-Method: resources/read
+Mcp-Name: kn://capabilities
+
+{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"kn://capabilities","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+```
+
+Set `Mcp-Method` to the exact method. Include `Mcp-Name` for `resources/read`
+and `tools/call` only, matching the URI or tool name. Keep the revision and
+client capabilities in every request. For a target grant, pass the returned
+`target_session` to both tools. Read the manifest again after expiry.
+For a lost response, look up the reserved operation ID before considering
+another query. [HTTP errors and shared state](MCP_SERVER_DESIGN.md#per-request-http)
+
 ### Use the 2026 stdio adapter
 
 For clients using per-request metadata, keep the bearer and CA settings
@@ -214,7 +240,7 @@ read the next page. Use an entry's `boot_id`,
 mcp on --observe --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime> --target-ttl 300
 ```
 
-The direct HTTP client calls `initialize` and reads `target_session` from
+The session client calls `initialize` and reads `target_session` from
 `kn://capabilities`. Send the value as a string argument to each
 `timeline.query` and `operations.get` call, together with the usual
 `Mcp-Session-Id` HTTP header. The handle expires after 300 seconds by default.

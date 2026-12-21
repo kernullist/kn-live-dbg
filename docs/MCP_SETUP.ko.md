@@ -7,15 +7,16 @@ MCP 서버는 분석 대상 PC의 관리자 KnLiveDbg 프로세스 안에서 동
 **51766** 포트다. 같은 PC에서만 접속하려면 `--loopback`을 사용한다.
 현재 `main`에서는 보관 증거를 조회하는 클라이언트마다 별도의 bearer를 배정하고
 HTTPS로 연결할 수 있다. [보관 증거를 HTTPS로 조회하기](#보관-증거를-https로-조회하기)
-MCP 프로토콜 **2025-06-18**, 서버 버전 **0.1.0**은 프로그램 릴리즈 버전과 별개다.
+MCP 세션 프로토콜 **2025-06-18**, 서버 버전 **0.1.0**은 프로그램 릴리즈 버전과 별개다.
 
-현재 `main`에서 직접 연결할 때는 `initialize`의 `params.protocolVersion`에
+현재 `main`에서 세션 방식으로 연결할 때는 `initialize`의 `params.protocolVersion`에
 `2025-06-18`을 넣고 응답의 버전을 확인한다. 이 응답의 `Mcp-Session-Id`를
 보관한 뒤 후속 요청마다 세션 ID와 `MCP-Protocol-Version: 2025-06-18`을
 함께 보낸다. 기본 HTTPS 브리지는 클라이언트의 초기화 요청을 전달하고 이후 헤더를 관리한다. 응답 버전을
 지원하지 않는 클라이언트는 도구를 호출하기 전에 연결을 종료한다.
 [버전 협상과 호환 범위](MCP_SERVER_DESIGN.ko.md#세션-프로토콜-협상)
-요청마다 버전을 보내는 클라이언트는 [2026 stdio 설정](#2026-stdio-어댑터-사용하기)을 참고한다.
+요청마다 버전을 보낼 때는 [HTTP 직접 연결](#요청별-http로-직접-연결하기) 또는
+[2026 stdio 설정](#2026-stdio-어댑터-사용하기)을 참고한다.
 
 ## 시작과 종료
 
@@ -102,6 +103,29 @@ mcp on 51766 --observe --tls --bind 127.0.0.1 --principal <지문> ti --principa
 `operations.get`에 보관한 ID를 전달한다. 영수증만 조회할 때는 운영자가 해당 주체의
 권한을 `operations`로 지정할 수 있다. 같은 출처를 배정받은 다른 주체는 자신의 영수증만
 조회할 수 있다. [클라이언트별 권한](MCP_SERVER_DESIGN.ko.md#증거와-작업-기록의-조회-권한)
+
+### 요청별 HTTP로 직접 연결하기
+
+현재 `main`에서 개별 권한을 받은 클라이언트는 설정한 `/mcp/`에 POST마다 JSON 요청
+한 건을 보낼 수 있다. 원격에서는 HTTPS를 사용한다. 매번 Authorization 헤더에
+배정된 bearer를 넣는다. 아래 예제에는 비밀값을 생략했다. Origin을 보내지 않는
+비브라우저 클라이언트를 사용하고 `initialize`와 `Mcp-Session-Id`를 생략한다.
+
+```http
+Content-Type: application/json
+Accept: application/json, text/event-stream
+MCP-Protocol-Version: 2026-07-28
+Mcp-Method: resources/read
+Mcp-Name: kn://capabilities
+
+{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"kn://capabilities","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+```
+
+`Mcp-Method`는 메서드와 일치시킨다. `resources/read`와 `tools/call`에만 `Mcp-Name`을
+추가하고 URI 또는 도구 이름을 그대로 넣는다. 매 요청에 버전과 클라이언트 기능을 보낸다.
+대상 권한이면 두 도구에 `target_session`을 전달하고 만료 시 위 리소스를 다시 읽는다.
+응답을 받지 못하면 재조회에 앞서 예약한 작업 ID로 처리 상태를 확인한다.
+[HTTP 오류와 공유 상태](MCP_SERVER_DESIGN.ko.md#요청별-http)
 
 ### 2026 stdio 어댑터 사용하기
 
@@ -191,7 +215,7 @@ mcp on --observe --journal "case operations" --principal <reader-fingerprint> ti
 mcp on --observe --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime> --target-ttl 300
 ```
 
-직접 HTTP로 연결한 클라이언트는 `initialize` 후 `kn://capabilities`에서 `target_session`을 읽는다.
+세션 방식으로 연결한 클라이언트는 `initialize` 후 `kn://capabilities`에서 `target_session`을 읽는다.
 `timeline.query`와 `operations.get`을 호출할 때마다 이 값을 문자열 인자로 전달하고
 HTTP 헤더에는 `Mcp-Session-Id`를 보낸다. 유효 기간은 기본 300초로,
 `--target-ttl`에서 1~3600초를 지정할 수 있다. 만료되면 리소스에 표시되는 값이

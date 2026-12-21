@@ -94,7 +94,10 @@ cover incompatible versions and preservation of live target and reservation
 state. Current main also supports an opt-in [2026-07-28 stdio adapter](MCP_SERVER_DESIGN.md#per-request-stdio-adapter)
 over the scoped HTTPS session. A [two-principal test](VALIDATION.md#mcp-stdio-adapter-on-2026-12-21)
 checked the timeout receipt, late return and evidence-only results.
-Native per-request HTTP, MRTR and Tasks remain open.
+The scoped listener also accepts [per-request HTTP](MCP_SERVER_DESIGN.md#per-request-http)
+directly. [Native checks](VALIDATION.md#mcp-per-request-http-on-2026-12-21)
+cover routing, mixed clients, lease expiry and receipt recovery.
+Authorization updates, MRTR, Tasks and cross-host verification remain open.
 
 P14 and P16 cover [interrupted journal replacement](VALIDATION.md#mcp-journal-publication-on-2026-12-21)
 in three local storage modes. The Windows test checks the previous receipt

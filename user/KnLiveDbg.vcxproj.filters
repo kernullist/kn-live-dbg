@@ -543,6 +543,9 @@
     <ClInclude Include="McpJson.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="McpRequestProtocol.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="CommandInput.h">
       <Filter>Header Files</Filter>
     </ClInclude>
