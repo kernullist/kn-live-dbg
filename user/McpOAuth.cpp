@@ -1,0 +1,306 @@
+#include "McpOAuth.h"
+
+#include "ContentHash.h"
+#include "McpRequestProtocol.h"
+#include "McpServer.h"
+
+#include <algorithm>
+#include <cstring>
+#include <ctime>
+#include <vector>
+
+namespace
+{
+    using namespace mcpoauth;
+
+    std::wstring Origin(const McpServerConfig& config)
+    {
+        return L"https://" + config.BindAddress + L":" + std::to_wstring(config.Port);
+    }
+
+    // The issuer is selected locally. Never parse a URL from a token or
+    // perform a discovery request while handling a bearer.
+    bool ValidIssuer(const std::wstring& uri)
+    {
+        if (uri.size() > 512 || uri.rfind(L"https://", 0) != 0) { return false; }
+        const auto end = uri.find(L'/', 8);
+        auto host = uri.substr(8, end - 8);
+        const auto colon = host.find(L':');
+        if (colon != std::wstring::npos)
+        {
+            const auto port = host.substr(colon + 1);
+            if (port.empty() || port.size() > 5 || port.front() == L'0' ||
+                port.find_first_not_of(L"0123456789") != std::wstring::npos || std::stoul(port) > 65535) { return false; }
+            host.resize(colon);
+        }
+        constexpr wchar_t chars[] = L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-";
+        if (host.empty() || host.size() > 253 || host.back() == L'.') { return false; }
+        for (size_t first = 0; first < host.size();)
+        {
+            const auto dot = host.find(L'.', first);
+            const auto label = host.substr(first, dot - first);
+            if (label.empty() || label.size() > 63 || label.front() == L'-' || label.back() == L'-' ||
+                label.find_first_not_of(chars) != std::wstring::npos) { return false; }
+            if (dot == std::wstring::npos) { break; }
+            first = dot + 1;
+        }
+        if (end == std::wstring::npos) { return true; }
+        const auto path = uri.substr(end);
+        return path.find_first_not_of(std::wstring(chars) + L"/._~") == std::wstring::npos &&
+            path.find(L"//") == std::wstring::npos && (path + L"/").find(L"/../") == std::wstring::npos &&
+            (path + L"/").find(L"/./") == std::wstring::npos;
+    }
+
+    bool Decode(std::string_view segment, std::string& output)
+    {
+        if (segment.empty() || segment.size() > 8192 || segment.size() % 4 == 1 ||
+            segment.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") !=
+                std::string_view::npos) { return false; }
+        std::string text(segment);
+        std::replace(text.begin(), text.end(), '-', '+');
+        std::replace(text.begin(), text.end(), '_', '/');
+        while (text.size() % 4) { text.push_back('='); }
+        DWORD size = static_cast<DWORD>(text.size());
+        output.resize(size);
+        if (!CryptStringToBinaryA(text.data(), size, CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT,
+            reinterpret_cast<BYTE*>(output.data()), &size, nullptr, nullptr)) { return false; }
+        output.resize(size);
+        std::string canonical(text.size() + 1, '\0');
+        DWORD capacity = static_cast<DWORD>(canonical.size());
+        return CryptBinaryToStringA(reinterpret_cast<const BYTE*>(output.data()), size,
+            CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, canonical.data(), &capacity) &&
+            capacity == text.size() && canonical.compare(0, capacity, text) == 0;
+    }
+
+    class IssuerKey
+    {
+    public:
+        IssuerKey() = default;
+        IssuerKey(const IssuerKey&) = delete;
+        IssuerKey& operator=(const IssuerKey&) = delete;
+        ~IssuerKey()
+        {
+            if (key_) { BCryptDestroyKey(key_); }
+            if (algorithm_) { BCryptCloseAlgorithmProvider(algorithm_, 0); }
+        }
+
+        bool Import(const std::wstring& parameter)
+        {
+            std::string modulus;
+            if (parameter.size() > 683 || !Decode(mcpjson::WideToUtf8(parameter), modulus) ||
+                (modulus.size() != 256 && modulus.size() != 384 && modulus.size() != 512) ||
+                !(static_cast<unsigned char>(modulus.front()) & 0x80) || !(modulus.back() & 1)) { return false; }
+            bytes_ = static_cast<ULONG>(modulus.size());
+            const BYTE exponent[] = {1, 0, 1};
+            const BCRYPT_RSAKEY_BLOB header{BCRYPT_RSAPUBLIC_MAGIC, bytes_ * 8, sizeof(exponent), bytes_, 0, 0};
+            std::vector<BYTE> blob(sizeof(header) + sizeof(exponent) + bytes_);
+            std::memcpy(blob.data(), &header, sizeof(header));
+            std::memcpy(blob.data() + sizeof(header), exponent, sizeof(exponent));
+            std::memcpy(blob.data() + sizeof(header) + sizeof(exponent), modulus.data(), bytes_);
+            return BCryptOpenAlgorithmProvider(&algorithm_, BCRYPT_RSA_ALGORITHM, nullptr, 0) >= 0 &&
+                BCryptImportKeyPair(algorithm_, nullptr, BCRYPT_RSAPUBLIC_BLOB, &key_,
+                    blob.data(), static_cast<ULONG>(blob.size()), 0) >= 0;
+        }
+
+        bool Verify(std::string_view signedBytes, std::string& signature) const
+        {
+            if (!key_ || signature.size() != bytes_) { return false; }
+            BYTE digest[32]{};
+            BCRYPT_PKCS1_PADDING_INFO padding{BCRYPT_SHA256_ALGORITHM};
+            return BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
+                reinterpret_cast<PUCHAR>(const_cast<char*>(signedBytes.data())), static_cast<ULONG>(signedBytes.size()),
+                digest, sizeof(digest)) >= 0 &&
+                BCryptVerifySignature(key_, &padding, digest, sizeof(digest),
+                    reinterpret_cast<PUCHAR>(signature.data()), bytes_, BCRYPT_PAD_PKCS1) == 0;
+        }
+
+    private:
+        BCRYPT_ALG_HANDLE algorithm_{};
+        BCRYPT_KEY_HANDLE key_{};
+        ULONG bytes_ = 0;
+    };
+
+    bool Identity(const std::wstring& claims, const wchar_t* name, std::wstring& value)
+    {
+        return mcpjson::GetString(claims, name, &value) && !value.empty() && value.size() <= 512 &&
+            std::all_of(value.begin(), value.end(), [](wchar_t ch) { return ch >= 0x21 && ch <= 0x7e; });
+    }
+
+    bool NumericDate(const std::wstring& claims, const wchar_t* name, uint64_t& seconds)
+    {
+        std::wstring value;
+        if (!mcpjson::FindRawValue(claims, name, &value) || value.empty() || value.size() > 12 ||
+            value.find_first_not_of(L"0123456789") != std::wstring::npos) { return false; }
+        seconds = std::stoull(value);
+        return true;
+    }
+
+    bool Audience(const std::wstring& claims, const std::wstring& resource)
+    {
+        std::wstring value;
+        if (mcpjson::GetString(claims, L"aud", &value)) { return value == resource; }
+        if (!mcpjson::FindRawValue(claims, L"aud", &value) || value.empty() || value.front() != L'[') { return false; }
+        // This profile accepts one resource, including the one-item array form.
+        size_t pos = 1;
+        mcpjson::SkipWhitespace(value, &pos);
+        const size_t first = pos;
+        if (!mcpjson::ScanString(value, &pos) || mcpjson::Unescape(value.substr(first, pos - first)) != resource) { return false; }
+        mcpjson::SkipWhitespace(value, &pos);
+        return pos + 1 == value.size() && value[pos] == L']';
+    }
+
+    struct Verified
+    {
+        std::wstring Principal;
+        bool ReadsEvidence = false;
+        bool ReadsOperations = false;
+    };
+
+    bool Verify(const McpServerConfig& config, std::string_view token, Verified& verified)
+    {
+        const auto first = token.find('.');
+        if (first == std::string_view::npos) { return false; }
+        const auto last = token.find('.', first + 1);
+        if (last == std::string_view::npos) { return false; }
+        std::string bytes, signature;
+        if (!Decode(token.substr(0, first), bytes) || !Decode(token.substr(last + 1), signature)) { return false; }
+        const auto header = mcpjson::Utf8ToWide(bytes);
+        std::wstring alg, type, raw;
+        if (!mcpjson::IsObject(header) || !mcprequest::OnlyKeys(header, {L"alg", L"typ", L"kid"}) ||
+            !mcpjson::GetString(header, L"alg", &alg) || alg != L"RS256" ||
+            !mcpjson::GetString(header, L"typ", &type) || (type != L"at+jwt" && type != L"application/at+jwt") ||
+            (mcpjson::FindRawValue(header, L"kid", &raw) && !Identity(header, L"kid", raw))) { return false; }
+
+        IssuerKey key;
+        if (!key.Import(config.OAuth.Modulus) || !key.Verify(token.substr(0, last), signature) ||
+            !Decode(token.substr(first + 1, last - first - 1), bytes)) { return false; }
+        const auto claims = mcpjson::Utf8ToWide(bytes);
+        const auto resource = Origin(config) + L"/mcp/";
+        std::wstring issuer, subject, client, jwtId, scopes;
+        uint64_t exp = 0, issued = 0, notBefore = 0;
+        const auto now = std::time(nullptr);
+        if (now <= 0 || !mcpjson::IsObject(claims) || !mcpjson::GetString(claims, L"iss", &issuer) ||
+            issuer != config.OAuth.Issuer || !Audience(claims, resource) ||
+            !Identity(claims, L"client_id", client) || !Identity(claims, L"sub", subject) ||
+            !Identity(claims, L"jti", jwtId) || mcpjson::FindRawValue(claims, L"cnf", &raw) ||
+            !NumericDate(claims, L"exp", exp) || !NumericDate(claims, L"iat", issued) ||
+            (mcpjson::FindRawValue(claims, L"nbf", &raw) && !NumericDate(claims, L"nbf", notBefore)) ||
+            issued > static_cast<uint64_t>(now) || notBefore > static_cast<uint64_t>(now) ||
+            exp <= static_cast<uint64_t>(now)) { return false; }
+
+        if (mcpjson::FindRawValue(claims, L"scope", &raw))
+        {
+            if (!mcpjson::GetString(claims, L"scope", &scopes) || scopes.empty() || scopes.back() == L' ') { return false; }
+            for (size_t start = 0; start < scopes.size();)
+            {
+                const auto separator = scopes.find(L' ', start);
+                const auto scope = scopes.substr(start, separator - start);
+                if (scope.empty() || !std::all_of(scope.begin(), scope.end(),
+                    [](wchar_t c) { return c >= 0x21 && c <= 0x7e && c != L'"' && c != L'\\'; })) { return false; }
+                if (scope == Evidence) { verified.ReadsEvidence = true; }
+                if (scope == Operations) { verified.ReadsOperations = true; }
+                if (separator == std::wstring::npos) { break; }
+                start = separator + 1;
+            }
+        }
+        const auto identity = mcpjson::WideToUtf8(L"kn.mcp_oauth.v1\n" + issuer + L"\n" + resource +
+            L"\n" + client + L"\n" + subject);
+        verified.Principal = ContentHash::Bytes(std::vector<uint8_t>(identity.begin(), identity.end()));
+        return !verified.Principal.empty();
+    }
+}
+
+namespace mcpoauth
+{
+    bool ValidConfiguration(const McpServerConfig& config)
+    {
+        return !config.OAuth.Enabled() || (config.Tls && config.ObserveOnly && !config.AllowWrite &&
+            config.Port && !config.Principals.empty() && ValidIssuer(config.OAuth.Issuer) &&
+            IssuerKey().Import(config.OAuth.Modulus));
+    }
+
+    std::wstring Metadata(const McpServerConfig& config)
+    {
+        return L"{\"resource\":" + mcpjson::Quote(Origin(config) + L"/mcp/") +
+            L",\"authorization_servers\":[" + mcpjson::Quote(config.OAuth.Issuer) +
+            L"],\"bearer_methods_supported\":[\"header\"],\"scopes_supported\":[" +
+            mcpjson::Quote(Evidence) + L"," + mcpjson::Quote(Operations) + L"]}";
+    }
+
+    std::string Challenge(const McpServerConfig& config, const Decision& decision)
+    {
+        auto challenge = "Bearer resource_metadata=\"" + mcpjson::WideToUtf8(Origin(config) + MetadataPath) + "\"";
+        if (decision.Error == Denial::Invalid) { challenge += ", error=\"invalid_token\""; }
+        if (decision.Error == Denial::InsufficientScope)
+        {
+            challenge += ", error=\"insufficient_scope\", scope=\"" + mcpjson::WideToUtf8(decision.RequiredScope) + "\"";
+        }
+        return challenge;
+    }
+
+    bool AllowsGrant(const McpObserveGrant& registered, const McpObserveGrant& presented)
+    {
+        if ((!presented.ReadsEvidence() && !presented.ReadsOperations()) ||
+            (presented.ReadsEvidence() && !registered.ReadsEvidence()) ||
+            (presented.ReadsOperations() && !registered.ReadsOperations())) { return false; }
+        auto expected = registered;
+        expected.Access = presented.Access;
+        return expected == presented;
+    }
+
+    Decision Authenticate(const McpServerConfig& config, std::string_view authorization)
+    {
+        Decision result;
+        if (authorization.empty()) { result.Error = Denial::Missing; return result; }
+        if (!config.OAuth.Enabled() || !config.Tls || !config.ObserveOnly || config.AllowWrite ||
+            authorization.size() <= 7 || authorization.size() > 8192 + 7 ||
+            _strnicmp(authorization.data(), "Bearer ", 7) != 0) { return result; }
+        Verified verified;
+        if (!Verify(config, authorization.substr(7), verified)) { return result; }
+        for (const auto& registered : config.Principals)
+        {
+            if (registered.Fingerprint != verified.Principal) { continue; }
+            const bool evidence = registered.ReadsEvidence() && verified.ReadsEvidence;
+            const bool operations = registered.ReadsOperations() && verified.ReadsOperations;
+            result.Principal = &registered;
+            if (!evidence && !operations)
+            {
+                result.Error = Denial::InsufficientScope;
+                result.RequiredScope = registered.ReadsEvidence() ? Evidence : Operations;
+                return result;
+            }
+            result.Effective = registered;
+            result.Effective.Access = evidence && operations ? McpObserveAccess::Both :
+                evidence ? McpObserveAccess::Evidence : McpObserveAccess::Operations;
+            result.Error = Denial::None;
+            return result;
+        }
+        result.Error = Denial::Forbidden;
+        return result;
+    }
+
+    void RequireScope(Decision& decision, const std::wstring& method, const std::wstring& name, bool reserved)
+    {
+        if (!decision.Principal || (decision.Error != Denial::None && decision.Error != Denial::InsufficientScope)) { return; }
+        const bool query = method == L"tools/call" && name == L"timeline.query";
+        const bool ticket = method == L"resources/read" && name == L"kn://operations/next";
+        const bool evidence = query || ticket;
+        const bool operations = ticket || (query && reserved) || (method == L"tools/call" && name == L"operations.get");
+        if (!operations && !evidence) { return; }
+        if (decision.Error == Denial::None && (!evidence || decision.Effective.ReadsEvidence()) &&
+            (!operations || decision.Effective.ReadsOperations())) { return; }
+        decision.RequiredScope.clear();
+        if ((evidence && !decision.Principal->ReadsEvidence()) || (operations && !decision.Principal->ReadsOperations()))
+        {
+            decision.Error = Denial::Forbidden;
+            return;
+        }
+        decision.Error = Denial::InsufficientScope;
+        if (evidence) { decision.RequiredScope = Evidence; }
+        if (operations)
+        {
+            if (evidence) { decision.RequiredScope += L" "; }
+            decision.RequiredScope += Operations;
+        }
+    }
+}

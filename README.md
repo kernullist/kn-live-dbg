@@ -80,8 +80,9 @@ Both transports use cleartext HTTP or TCP. MCP starts with writes locked.
 On current `main`, `mcp on --observe` limits a local client to status and
 retained timeline queries. The operator can restrict a client to one retained
 source or to the TI event headers from one process lifetime. Each client can
-receive evidence access, access to its own operation receipts, or both. The
-human remote session follows the local write policy. AI provider configuration
+receive evidence access, access to its own operation receipts, or both.
+Scoped HTTPS clients can use [OAuth access tokens](docs/MCP_SETUP.md#set-up-an-oauth-client-for-retained-reads)
+from a configured issuer. The human remote session follows the local write policy. AI provider configuration
 is independent of these permissions.
 [MCP session scopes](docs/MCP_SERVER_DESIGN.md#observe-sessions-on-current-main)
 

@@ -199,6 +199,7 @@
     <ClCompile Include="TokenPrivilegeScanner.cpp" />
     <ClCompile Include="McpServer.cpp" />
     <ClCompile Include="McpSelfTest.cpp" />
+    <ClCompile Include="McpOAuth.cpp" />
     <ClCompile Include="McpOperationJournal.cpp" />
     <ClCompile Include="RemoteFirewall.cpp" />
     <ClCompile Include="RemoteServer.cpp" />
@@ -481,6 +482,7 @@
     <ClInclude Include="McpObserveGrant.h" />
     <ClInclude Include="McpOperation.h" />
     <ClInclude Include="McpSelfTest.h" />
+    <ClInclude Include="McpOAuth.h" />
     <ClInclude Include="McpOperationJournal.h" />
     <ClInclude Include="RemoteFirewall.h" />
     <ClInclude Include="RemoteProtocol.h" />

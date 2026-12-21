@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "McpObserveGrant.h"
+#include "McpOAuth.h"
 
 namespace commandinput
 {
@@ -107,6 +108,7 @@ namespace commandinput
         bool AllowWrite = false;
         bool ObserveOnly = false;
         bool Tls = false;
+        McpOAuthConfig OAuth;
         std::wstring OperationJournalDirectory;
         std::vector<McpObserveGrant> Principals;
         uint32_t TargetSessionSeconds = 300;
@@ -145,6 +147,16 @@ namespace commandinput
             {
                 ok = !parsed.Tls;
                 parsed.Tls = true;
+            }
+            else if (!remote && arg == L"--oauth")
+            {
+                ok = !parsed.OAuth.Enabled() && index + 2 < args.size();
+                if (ok)
+                {
+                    parsed.OAuth.Issuer = args[++index];
+                    parsed.OAuth.Modulus = args[++index];
+                    ok = !parsed.OAuth.Issuer.empty() && !parsed.OAuth.Modulus.empty();
+                }
             }
             else if (!remote && (arg == L"--principal" || arg == L"--principal-target"))
             {
@@ -244,6 +256,7 @@ namespace commandinput
             at->Access = access;
         }
         if (!parsed.OperationJournalDirectory.empty() && !parsed.ObserveOnly) { ok = false; }
+        if (parsed.OAuth.Enabled() && !parsed.Tls) { ok = false; }
         if (parsed.Tls && (!parsed.ObserveOnly || parsed.Principals.empty())) { ok = false; }
         if (!parsed.Principals.empty() && (!parsed.ObserveOnly || !ValidMcpObserveGrants(parsed.Principals))) { ok = false; }
         if (haveTargetTtl && std::none_of(parsed.Principals.begin(), parsed.Principals.end(),

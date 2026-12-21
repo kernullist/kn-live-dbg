@@ -12012,7 +12012,7 @@ It is not covered by the fixture's cooperative lifetime guarantee. Read the
 | DbgEng | `backend`, `kdinit /local`, `kdinit /remote`, `kd`; stop-state commands require a suitable backend/target |
 | AI | [Provider and guarded-plan guide](AI_ASSISTED_WORKFLOWS.md); remote model availability is external state |
 | Human remote console | [Remote setup](REMOTE_SETUP.md); commands execute on the analysis host |
-| MCP | `mcp on --observe` serves retained timeline queries and status over loopback. `--principal <fingerprint> <source>` restricts row and receipt access by source. Use `--principal-access <fingerprint> <access>` to choose what a client may read. To grant one TI process lifetime, run `!timeline targets ti <pid>` and use its boot ID, PID and creation FILETIME with `--principal-target`. Add `--tls --bind <ipv4>` for scoped HTTPS. [MCP setup](MCP_SETUP.md#connect-a-retained-evidence-client-over-https) |
+| MCP | `mcp on --observe` serves retained timeline queries and status over loopback. `--principal <fingerprint> <source>` restricts row and receipt access by source. Use `--principal-access <fingerprint> <access>` to choose what a client may read. To grant one TI process lifetime, run `!timeline targets ti <pid>` and use its boot ID, PID and creation FILETIME with `--principal-target`. Add `--tls --bind <ipv4>` for scoped HTTPS. Add [`--oauth <issuer> <rsa-n>`](MCP_SETUP.md#set-up-an-oauth-client-for-retained-reads) to use a pinned issuer and OAuth identity fingerprints. [MCP setup](MCP_SETUP.md#connect-a-retained-evidence-client-over-https) |
 
 Use `q` for orderly controller exit. Run fixture and collector lifecycle tests
 from the [manual checklist](MANUAL_TEST_CHECKLIST.md), with failed cleanup kept

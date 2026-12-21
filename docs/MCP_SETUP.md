@@ -35,7 +35,7 @@ For a separate lab client, `mcp on` binds all adapters; select a reachable targe
 IP from the startup output. The grammar is:
 
 ```text
-mcp on [port] [--observe [--tls] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]
+mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]
 mcp status
 mcp off
 ```
@@ -160,6 +160,41 @@ and calls `operations.get` with the saved ID. For receipt lookup alone the
 operator can assign `operations` to that same principal. A second principal
 granted the same source can read only its own receipts.
 [Permission details](MCP_SERVER_DESIGN.md#evidence-and-operation-permissions)
+
+### Set up an OAuth client for retained reads
+
+On current main, an operator can select OAuth on the [scoped HTTPS listener](#connect-a-retained-evidence-client-over-https).
+Use a direct HTTP client and an external issuer that supports the
+[access token profile](MCP_SERVER_DESIGN.md#oauth-protected-resource).
+Provision both `/mcp/` and `/.well-known/oauth-protected-resource/mcp/`
+on the same HTTP.sys address and port. Use the exact resource URL with
+its port and trailing slash when requesting a token.
+
+1. Obtain the HTTPS issuer, the public RSA signing key and the approved
+   `client_id` and `sub` from trusted issuer records. Check that the JWK
+   exponent is `AQAB`. The listener needs only the public modulus `n`.
+2. Calculate the grant fingerprint with the [helper](../tools/mcp-oauth-principal.py).
+   Pass the approved identifiers on stdin. These examples use synthetic
+   values and a documentation address. Use your actual configuration for both commands.
+
+```powershell
+'{"client_id":"retained-client","sub":"reviewer"}' | python -I -B tools/mcp-oauth-principal.py https://issuer.example/retained https://192.0.2.10:51766/mcp/
+```
+
+3. Start the listener with the returned fingerprint and the unpadded
+   base64url public modulus. This example permits only TI evidence.
+
+```text
+mcp on 51766 --observe --tls --bind 192.0.2.10 --oauth https://issuer.example/retained <rsa-n> --principal <fingerprint> ti --principal-access <fingerprint> evidence
+```
+
+4. Have the client request `mcp:evidence` and send the access token in
+   the Authorization header using the Bearer scheme on each POST.
+   The 401 challenge points to the public discovery document. The
+   [per-request protocol](#direct-per-request-http) and the session protocol
+   both authenticate every request. The packaged bridge and `KNLIVEDBG_TOKEN`
+   remain for static bearers. Keep private keys and access tokens out of
+   commands and endpoint files.
 
 ### Direct per-request HTTP
 

@@ -8,7 +8,7 @@
 
 enum class McpObserveAccess { Both, Evidence, Operations };
 
-// The local operator supplies the SHA-256 fingerprint of the client's bearer.
+// The operator registers a SHA-256 fingerprint of a static bearer or OAuth identity.
 // Only the transport attaches a grant to an engine request.
 struct McpObserveGrant
 {

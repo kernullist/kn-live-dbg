@@ -308,11 +308,58 @@ ID를 만들고 클라이언트의 요청 메타데이터를 제거한다. 같�
 [연결 절차](MCP_SETUP.ko.md#2026-stdio-어댑터-사용하기)와
 [루프백 시험](VALIDATION.md#mcp-stdio-adapter-on-2026-12-21)을 참고한다.
 
+### OAuth 보호 리소스
+
+현재 `main`에서는 권한별 HTTPS 조회에 `--oauth <issuer> <rsa-n>`을 추가해
+[MCP 인가](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)를 선택한다.
+운영자는 외부 HTTPS 발급자 하나와 RSA 공개키 하나를 지정한다. 세션 초기화 후에도
+매 POST에서 액세스 토큰을 확인한다. 이 모드에서는 고정 bearer와 비밀번호 인증이
+비활성화된다. 저널은 별도 로컬 암호로 연다. 접속 정보 파일의 `token_source`는
+`oauth`이고 자격 증명 필드는 비어 있다.
+
+`/.well-known/oauth-protected-resource/mcp/`에 GET을 보내면 토큰 없이도
+[리소스 메타데이터](https://www.rfc-editor.org/rfc/rfc9728.html)를 읽을 수 있다.
+응답에는 `https://<IPv4>:<포트>/mcp/` 주소, 발급자, 헤더 전달 방식과 지원 권한이 있다.
+두 경로가 모두 등록돼야 저널을 연다. 메타데이터 요청에도 TLS, 실제 로컬 주소,
+Host, 경로, 쿼리 및 Origin 검사를 적용한다. 응답 URL은 서버 설정으로 결정한다.
+
+[JWT 액세스 토큰](https://www.rfc-editor.org/rfc/rfc9068.html)은 RS256으로 서명한
+compact 형식이며 `typ`은 `at+jwt` 또는 `application/at+jwt`다. 선택 헤더는
+`kid`만 허용한다. Windows CNG로 원래 서명 입력을 검증하며 운영자가 지정한
+2048·3072·4096비트 모듈러스와 지수 65537을 사용한다. 키 교체 시 새 공개키로 재시작한다.
+
+- `iss`가 등록값과 일치해야 한다. `aud`는 리소스 주소 문자열 또는 그 주소 하나만
+  있는 배열이다. 포트와 마지막 슬래시까지 HTTP.sys에 등록한 주소와 일치해야 한다.
+- `client_id`, `sub`, `jti`는 공백을 제외한 출력 가능 ASCII 1~512자다.
+  `iat`, `exp`와 선택 항목인 `nbf`는 정수 Unix 초 단위로 요청 인증 시점에 확인한다.
+  시계 오차를 허용하지 않는다. `cnf`, 중복 키, 잘못된 UTF-8과 8192바이트 초과 토큰은 거부한다.
+- `kn.mcp_oauth.v1`, 발급자 주소, 리소스 주소, 클라이언트 ID, 주체 ID를 순서대로
+  ASCII로 쓰고 항목 사이에만 LF를 넣는다. SHA-256 결과를 소문자 16진수로
+  [등록한다](MCP_SETUP.ko.md#oauth로-보관-증거-조회하기). 같은 주체가 새 토큰을 받아도 출처,
+  대상 핸들, 사용량과 영수증 소유권이 이어진다. 다른 주체는 같은 권한으로도 이 기록을 이어받지 못한다.
+
+| 요청 | 운영자에게 허용받은 범위 안에서 필요한 토큰 권한 |
+| --- | --- |
+| 예약 없는 `timeline.query` | `mcp:evidence` |
+| `operations.get` | `mcp:operations` |
+| `kn://operations/next` 또는 예약 ID를 사용한 조회 | 두 권한과 열린 저널 |
+
+운영자 권한과 토큰 권한이 하나 이상 겹쳐야 하며, 겹치는 권한만 목록에 표시한다.
+증거 전용 응답에는 영수증이 없고 작업 전용 응답에는 출처와 사용량이 없다.
+토큰이 없거나 유효하지 않으면 HTTP 401과 `resource_metadata`를 담은 Bearer 헤더를 반환한다.
+현재 토큰에 권한이 부족하면 HTTP 403과 `insufficient_scope`로 필요한 권한을 안내한다.
+운영자가 허용하지 않은 접근에는 권한 추가를 안내하지 않는다. OAuth 응답에는
+`Cache-Control: no-store`를 적용한다.
+
+[검증 범위](VALIDATION.md#mcp-oauth-resource-on-2026-12-21)는 보호 리소스에 한정한다.
+토큰 발급·갱신·상태 조회, 클라이언트 등록, 대화형 로그인, 권한 취소와 자동 키 검색은
+외부에서 처리한다.
+
 ### HTTPS 조회
 
 `--observe --tls`는 출처 또는 프로세스 대상 권한이 하나 이상 있어야 시작된다.
 HTTP.sys에서 지정한 IPv4 주소와 포트의 인증서 및 구형 TLS 비활성화 설정을 확인한 뒤
-HTTPS 주소 하나를 등록한다. 인증 전 각 요청의 TLS 정보, 실제 로컬 주소와 포트,
+같은 HTTPS 주소에 MCP 경로와 선택한 메타데이터 경로를 등록한다. 인증 전 각 요청의 TLS 정보, 실제 로컬 주소와 포트,
 Host 및 MCP 경로를 확인하며 Origin 헤더가 있는 요청은 거절한다. 브리지는 TLS 1.2 이상에서
 인증서와 IP를 검증하고, 리디렉션과 평문 재시도를 거절한다. HTTPS 영수증은 전용 DPAPI
 도메인에 저장하며 승인 범위는 `https_observe_source` 또는 `https_observe_target`이다.

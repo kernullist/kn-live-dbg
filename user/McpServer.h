@@ -27,6 +27,7 @@
 #include <vector>
 #include "McpOperation.h"
 #include "McpObserveGrant.h"
+#include "McpOAuth.h"
 
 enum class McpRequestKind
 {
@@ -129,6 +130,7 @@ struct McpServerConfig
     std::wstring OperationJournalDirectory;
     std::vector<McpObserveGrant> Principals;
     uint32_t TargetSessionSeconds = 300;
+    McpOAuthConfig OAuth;
 };
 
 class TimelineStore;
@@ -225,12 +227,16 @@ public:
 
 private:
     friend int RunMcpToolCatalogSelfTest();
-    friend int RunMcpJournalFixture(const wchar_t*, uint16_t, const std::vector<McpObserveGrant>&, uint32_t, bool);
+    friend int RunMcpJournalFixture(const wchar_t*, uint16_t, const std::vector<McpObserveGrant>&, uint32_t, bool, const McpOAuthConfig&);
+    friend int RunMcpOAuthFixture(const McpServerConfig&);
     // Listener-side (transport) helpers.
+    struct HttpIo;
+    void ProcessHttpRequest(HttpIo& io, bool oversized = false);
     void ListenerThreadMain();
     void StopLocked();
     void CompleteJob(const std::shared_ptr<McpJob>& job, McpEngineResult result, uint32_t examinedEvents = 0);
     bool AuthorizeEngineRequest(const McpEngineRequest& request, McpEngineResult* result, uint32_t* requestedEvents = nullptr) const;
+    void ResetObserveUsageLocked();
     std::shared_ptr<McpObserveUsage> UsageForGrantLocked(const McpObserveGrant& grant) const;
     std::wstring ReserveQueryId(const McpObserveGrant& grant);
     bool TargetSessionAllowedLocked(const McpObserveGrant& grant, const std::wstring& handle, uint64_t* expires = nullptr) const;

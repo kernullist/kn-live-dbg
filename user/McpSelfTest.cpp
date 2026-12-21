@@ -985,13 +985,14 @@ int RunMcpJournalTransportFixture(const std::wstring& directory)
     return 0;
 }
 
-int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vector<McpObserveGrant>& grants, uint32_t targetSessionSeconds, bool tls)
+int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vector<McpObserveGrant>& grants, uint32_t targetSessionSeconds, bool tls, const McpOAuthConfig& oauth)
 {
     McpServer server;
     McpServerConfig config;
     config.Port = port;
     config.ObserveOnly = true;
     config.Tls = tls;
+    config.OAuth = oauth;
     config.BindAddress = L"127.0.0.1";
     config.Principals = grants;
     config.TargetSessionSeconds = targetSessionSeconds;
@@ -1003,7 +1004,7 @@ int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vec
         std::wcout << (tls ? L"unavailable: " + error : L"unavailable") << std::endl;
         return 1;
     }
-    if (!grants.empty() && (server.TokenSource() != L"principal" || !server.Password().empty() || !server.Token().empty())) { return 2; }
+    if (!grants.empty() && (server.TokenSource() != (oauth.Enabled() ? L"oauth" : L"principal") || !server.Password().empty() || !server.Token().empty())) { return 2; }
     std::wcout << L"ready" << std::endl;
     TimelineStore timeline(1);
     if (!grants.empty())

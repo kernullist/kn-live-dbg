@@ -97,7 +97,12 @@ checked the timeout receipt, late return and evidence-only results.
 The scoped listener also accepts [per-request HTTP](MCP_SERVER_DESIGN.md#per-request-http)
 directly. [Native checks](VALIDATION.md#mcp-per-request-http-on-2026-12-21)
 cover routing, mixed clients, lease expiry and receipt recovery.
-Authorization updates, MRTR, Tasks and cross-host verification remain open.
+For scoped HTTPS observation, operators can enable the
+[OAuth protected resource](MCP_SERVER_DESIGN.md#oauth-protected-resource).
+[Local validation](VALIDATION.md#mcp-oauth-resource-on-2026-12-21) covers
+signed synthetic tokens, discovery and authorization responses.
+Interactive OAuth clients, automatic key rotation, MRTR, Tasks and cross-host
+verification remain open.
 
 P14 and P16 cover [interrupted journal replacement](VALIDATION.md#mcp-journal-publication-on-2026-12-21)
 in three local storage modes. The Windows test checks the previous receipt

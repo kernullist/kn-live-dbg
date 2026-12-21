@@ -14535,6 +14535,40 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP OAuth resource on 2026-12-21
+
+The [OAuth test](../tools/test-mcp-oauth.py) used an x64 Release
+controller built from `cfeaad6` and the protected resource changes on
+Windows build 28000. It generated temporary issuer keys with OpenSSL.
+To repeat the local checks, use Python 3.10+ with assertions enabled. Set `$exe` and `$openssl`
+to the local controller and OpenSSL paths.
+
+```powershell
+python -I -B tools/test-mcp-oauth.py --exe $exe --openssl $openssl
+```
+
+| Check | Observed result |
+| --- | --- |
+| Discovery and authorization | A synthetic HTTP.sys request exercised the same handler used by the listener. The metadata matched the configured issuer, resource, scopes and header method. All 58 cases passed. Denials included the expected 401 or 403 challenge, with no body. Successful controls read their projected capabilities. |
+| Signature and claims | Windows CNG accepted tokens signed by the temporary issuer and refused a second signing key. Mismatched issuer, audience, time bounds, type, duplicate claims and invalid UTF-8 failed. The verifier rejected a static bearer. |
+| Permission changes | The first build suggested evidence access for an operations lookup when the token had no usable scope. The corrected response requested `mcp:operations`. A reservation required both scopes. A local restriction gave no scope upgrade hint. New tokens mapped to the registered usage bucket. Operations-only views omitted budget and source. |
+| Operator setup | Both language examples produced the same fingerprint. An access token for the example endpoint failed at another port. Three addresses that the helper previously accepted now fail in the helper and the listener. A real startup attempt without a certificate binding failed before journal creation. |
+
+A separate C++ harness compiled the descriptor writer and setup URL reader
+from these sources with an isolated file sink and simulated listener state.
+The reader reopened the OAuth descriptor, accepted the older static HTTPS
+form and refused six inconsistent variants. The packaged static bridge
+refused the OAuth descriptor. This check did not exercise file permissions.
+
+The offline requests used synthetic SSL metadata, in-memory body reads
+and a response capture. No certificate or HTTP.sys configuration changed.
+The default run covers no successful native TLS handshake, external issuer
+or cross-host exchange. To test the live loopback path, provision the
+[HTTPS binding and both URL prefixes](MCP_SETUP.md#set-up-an-oauth-client-for-retained-reads)
+and add `--native-port <port> --ca-file <ca.pem>`. That path also checks
+session and per-request clients, reservation use, receipt ownership and
+one shared charge across tokens. Run listener suites sequentially.
+
 ## MCP per-request HTTP on 2026-12-21
 
 The [direct HTTP test](../tools/test-mcp-request-http.py) used the

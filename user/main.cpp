@@ -52816,7 +52816,7 @@ static bool PromptMcpSessionPassword(std::wstring* password, std::wstring* error
 static void PrintMcpObserveBudget()
 {
     if (!g_McpServer.ObserveOnly()) { return; }
-    if (g_McpServer.TokenSource() == L"principal")
+    if (g_McpServer.TokenSource() == L"principal" || g_McpServer.TokenSource() == L"oauth")
     {
         std::wcout << L"Each client can read its own budget at kn://capabilities.\n";
     }
@@ -53356,8 +53356,9 @@ static bool WriteMcpLoadEnvScript(
     return WriteUtf8TextFile(path, BuildMcpLoadEnvPowerShell(endpointPath, clientUrl));
 }
 
-static std::wstring ResolveMcpClientSetupUrl()
+static std::wstring ResolveMcpClientSetupUrl(bool& oauth)
 {
+    oauth = g_McpServer.IsRunning() && g_McpServer.TokenSource() == L"oauth";
     if (g_McpServer.IsRunning() && g_McpServer.UsesTls())
     {
         return L"https://" + g_McpServer.BindAddress() + L":" + std::to_wstring(g_McpServer.Port()) + L"/mcp/";
@@ -53400,8 +53401,12 @@ static std::wstring ResolveMcpClientSetupUrl()
         std::wstring clientUrl, source, write;
         if (transport == L"https" && ExtractJsonStringValue(json, L"url", &url) && IsMcpTlsClientUrl(url) &&
             ExtractJsonStringValue(json, L"client_url", &clientUrl) && url == clientUrl &&
-            ExtractJsonStringValue(json, L"token_source", &source) && source == L"principal" &&
-            ExtractJsonScalarValue(json, L"write", &write) && write == L"false") { return url; }
+            ExtractJsonStringValue(json, L"token_source", &source) && (source == L"principal" || source == L"oauth") &&
+            ExtractJsonScalarValue(json, L"write", &write) && write == L"false")
+        {
+            oauth = source == L"oauth";
+            return url;
+        }
         return {};
     }
     if (ExtractJsonStringValue(json, L"client_url", &url) && !url.empty())
@@ -53516,8 +53521,15 @@ static void PrintMcpClientSetupHelp(const std::wstring& filter)
     const std::wstring stateDir = GetKnLiveDbgUserStateDirectory();
     const std::wstring clientsDir = stateDir + L"\\clients";
     const std::wstring loadEnvPath = stateDir + L"\\mcp-load-env.ps1";
-    const std::wstring clientUrl = ResolveMcpClientSetupUrl();
+    bool oauth = false;
+    const std::wstring clientUrl = ResolveMcpClientSetupUrl(oauth);
     if (clientUrl.empty()) { std::wcerr << L"Invalid scoped HTTPS endpoint descriptor.\n"; return; }
+    if (oauth)
+    {
+        std::wcout << L"Use an OAuth-capable HTTP client with resource " << clientUrl
+                   << L"\nThe static bearer snippets and bridge do not obtain access tokens.\n";
+        return;
+    }
     const std::wstring f = ToLower(filter);
     const bool showAll = f.empty() || f == L"all" || f == L"help";
     const bool showClaudeCode = showAll || f == L"claude" || f == L"claude-code";
@@ -53657,7 +53669,7 @@ static void HandleMcpCommand(const std::vector<std::wstring>& args)
     if (sub == L"help" || sub == L"?")
     {
         std::wcout << L"mcp commands:\n";
-        std::wcout << L"  mcp on [port] [--observe [--tls] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]\n";
+        std::wcout << L"  mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]\n";
         std::wcout << L"  mcp off | mcp status\n";
         std::wcout << L"  mcp client-setup [claude|claude-code|claude-desktop|cursor|codex|grok|legacy|all]\n";
         std::wcout << L"                     native HTTP setup; Desktop/legacy use the stdio bridge\n";
@@ -53666,6 +53678,7 @@ static void HandleMcpCommand(const std::vector<std::wstring>& args)
         std::wcout << L"mcp on prompts for a session password (type it twice) and listens on 0.0.0.0.\n";
         std::wcout << L"Clients need IP + port + that password (Authorization: Bearer <password>).\n";
         std::wcout << L"--loopback keeps 127.0.0.1 only. --bind <ipv4> pins one address (avoid on multi-NIC).\n";
+        std::wcout << L"--oauth pins an HTTPS issuer and the base64url RSA JWK n (e=AQAB). Use an OAuth identity fingerprint for each grant.\n";
         std::wcout << L"--observe uses loopback by default. Add --tls and a principal grant for retained reads on one HTTPS address.\n";
         return;
     }
@@ -53729,7 +53742,7 @@ static void HandleMcpCommand(const std::vector<std::wstring>& args)
                     std::wcout << L"  remote_url  : " << remoteUrl << L"\n";
                 }
                 std::wcout << L"  client_url  : " << clientUrl << L"\n";
-                if (tokenSource != L"principal") { std::wcout << L"  password    : <redacted, session-only>\n"; }
+                if (tokenSource != L"principal" && tokenSource != L"oauth") { std::wcout << L"  password    : <redacted, session-only>\n"; }
                 std::wcout << L"  auth        : " << tokenSource << L"\n";
                 std::wcout << L"  port        : " << port << L"\n";
                 std::wcout << L"  write       : " << write << L"\n";
@@ -53766,6 +53779,7 @@ static void HandleMcpCommand(const std::vector<std::wstring>& args)
         config.AllowWrite = options.AllowWrite;
         config.ObserveOnly = options.ObserveOnly;
         config.Tls = options.Tls;
+        config.OAuth = std::move(options.OAuth);
         config.OperationJournalDirectory = options.OperationJournalDirectory;
         config.Principals = std::move(options.Principals);
         config.TargetSessionSeconds = options.TargetSessionSeconds;
@@ -53858,7 +53872,7 @@ static void HandleMcpCommand(const std::vector<std::wstring>& args)
         const std::wstring clientsDir = clientStateDir + L"\\clients";
         const std::wstring loadEnvPath = clientStateDir + L"\\mcp-load-env.ps1";
         std::wstring snippetError;
-        const bool snippetsWritten = WriteMcpClientSnippetFiles(
+        const bool snippetsWritten = config.OAuth.Enabled() || WriteMcpClientSnippetFiles(
             ResolveMcpBridgeScriptPath(),
             clientUrl,
             &snippetError);
@@ -53882,7 +53896,11 @@ static void HandleMcpCommand(const std::vector<std::wstring>& args)
                    << L"\n";
         std::wcout << L"  audit    : " << g_McpServer.AuditPath() << L"\n";
         std::wcout << L"\n";
-        if (scoped)
+        if (config.OAuth.Enabled())
+        {
+            std::wcout << L"  Use an OAuth-capable HTTP client with resource " << clientUrl << L"\n";
+        }
+        else if (scoped)
         {
             std::wcout << L"  Clients use their own KNLIVEDBG_TOKEN with " << clientUrl << L"\n";
         }
@@ -53957,10 +53975,13 @@ static void HandleMcpCommand(const std::vector<std::wstring>& args)
             std::wcerr << L"  WARNING: client setup files are incomplete: "
                        << snippetError << L"\n";
         }
-        std::wcout << L"  Local same-box snippets: " << clientsDir << L"\n";
-        std::wcout << L"  Desktop/legacy bridge : " << endpointPath << L"\n";
-        std::wcout << L"  load env (same box)   : . "
-                   << PowerShellSingleQuoted(loadEnvPath) << L"\n";
+        if (!config.OAuth.Enabled())
+        {
+            std::wcout << L"  Local same-box snippets: " << clientsDir << L"\n";
+            std::wcout << L"  Desktop/legacy bridge : " << endpointPath << L"\n";
+            std::wcout << L"  load env (same box)   : . "
+                       << PowerShellSingleQuoted(loadEnvPath) << L"\n";
+        }
         if (networkExposed)
         {
             std::wcout << L"  WARNING: this elevated kernel endpoint is reachable on the bound addresses.\n";
@@ -54001,13 +54022,14 @@ static void HandleMcpCommand(const std::vector<std::wstring>& args)
         PrintMcpObserveBudget();
         std::wcout << L"  endpoint: " << GetMcpEndpointPath() << L"\n";
         std::wcout << L"  bridge  : " << ResolveMcpBridgeScriptPath() << L"\n";
-        if (g_McpServer.UsesTls()) { std::wcout << L"  clients : HTTPS + assigned bearer\n"; }
+        if (g_McpServer.TokenSource() == L"oauth") { std::wcout << L"  clients : HTTPS + OAuth access token\n"; }
+        else if (g_McpServer.UsesTls()) { std::wcout << L"  clients : HTTPS + assigned bearer\n"; }
         else { std::wcout << (g_McpServer.TokenSource() == L"principal" ? L"  clients : loopback + assigned bearer\n" : L"  clients : IP + port + session password\n"); }
     }
     else
     {
         std::wcout << L"MCP server: stopped.\n";
-        std::wcout << L"  usage: mcp on [port] [--observe [--tls] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]\n";
+        std::wcout << L"  usage: mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]\n";
         std::wcout << L"         mcp off | mcp status | mcp client-setup | mcp endpoint | mcp help\n";
         std::wcout << L"  tip  : mcp on prompts for a session password and listens on 0.0.0.0\n";
     }
@@ -55073,6 +55095,23 @@ int wmain(int argc, wchar_t** argv)
         {
             return RunMcpJournalTransportFixture(argv[3]);
         }
+        if (argc >= 3 && ToLower(argv[2]) == L"mcp-oauth-fixture")
+        {
+            std::vector<std::wstring> options{L"--observe"};
+            options.insert(options.end(), argv + 3, argv + argc);
+            commandinput::ListenerOptions parsed;
+            if (!commandinput::ParseListenerOptions(options, 0, false, 0, &parsed, nullptr) ||
+                !parsed.OAuth.Enabled() || !parsed.OperationJournalDirectory.empty()) { return 2; }
+            McpServerConfig config;
+            config.Port = parsed.Port;
+            config.BindAddress = parsed.BindAddress;
+            config.Tls = parsed.Tls;
+            config.ObserveOnly = true;
+            config.OAuth = parsed.OAuth;
+            config.Principals = parsed.Principals;
+            config.TargetSessionSeconds = parsed.TargetSessionSeconds;
+            return RunMcpOAuthFixture(config);
+        }
         if (argc >= 3 && ToLower(argv[2]) == L"mcp-journal-fixture")
         {
             if (argc < 5) { return 2; }
@@ -55081,7 +55120,7 @@ int wmain(int argc, wchar_t** argv)
             commandinput::ListenerOptions parsed;
             if (!commandinput::ParseListenerOptions(options, 0, false, 0, &parsed, nullptr) || !parsed.Port ||
                 !parsed.OperationJournalDirectory.empty()) { return 2; }
-            return RunMcpJournalFixture(argv[3], parsed.Port, parsed.Principals, parsed.TargetSessionSeconds, parsed.Tls);
+            return RunMcpJournalFixture(argv[3], parsed.Port, parsed.Principals, parsed.TargetSessionSeconds, parsed.Tls, parsed.OAuth);
         }
         if (argc >= 3 && ToLower(argv[2]) == L"mcp-http")
         {

@@ -31,7 +31,7 @@ mcp on --loopback
 출력된 주소 중 클라이언트가 접근할 수 있는 IP를 선택한다.
 
 ```text
-mcp on [port] [--observe [--tls] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]
+mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]
 mcp status
 mcp off
 ```
@@ -103,6 +103,37 @@ mcp on 51766 --observe --tls --bind 127.0.0.1 --principal <지문> ti --principa
 `operations.get`에 보관한 ID를 전달한다. 영수증만 조회할 때는 운영자가 해당 주체의
 권한을 `operations`로 지정할 수 있다. 같은 출처를 배정받은 다른 주체는 자신의 영수증만
 조회할 수 있다. [클라이언트별 권한](MCP_SERVER_DESIGN.ko.md#증거와-작업-기록의-조회-권한)
+
+### OAuth로 보관 증거 조회하기
+
+현재 `main`에서는 [권한별 HTTPS 리스너](#보관-증거를-https로-조회하기)에 OAuth를 적용할 수 있다.
+[토큰 형식](MCP_SERVER_DESIGN.ko.md#oauth-보호-리소스)에 맞는 외부 발급자와 직접 연결하는 HTTP
+클라이언트를 사용한다. 같은 HTTP.sys 주소와 포트에 `/mcp/`와
+`/.well-known/oauth-protected-resource/mcp/` 두 경로의 등록 권한이 필요하다.
+클라이언트가 토큰을 요청할 때 리소스 URL의 포트와 마지막 슬래시를 그대로 사용한다.
+
+1. 신뢰하는 발급자의 등록 기록에서 발급자 HTTPS 주소, 서명 검증용 RSA 공개키,
+   승인된 `client_id`와 `sub`를 확인한다. JWK의 지수는 `AQAB`여야 한다.
+   리스너에 전달하는 키 정보는 공개 모듈러스 `n`뿐이다.
+2. [지문 계산 도구](../tools/mcp-oauth-principal.py)의 표준 입력으로 승인된 식별자를 전달한다.
+   예제는 합성 식별자와 문서용 주소를 쓴다. 두 명령 모두 실제 등록값으로 바꾼다.
+
+```powershell
+'{"client_id":"retained-client","sub":"reviewer"}' | python -I -B tools/mcp-oauth-principal.py https://issuer.example/retained https://192.0.2.10:51766/mcp/
+```
+
+3. 출력된 지문과 패딩 없는 base64url 형식의 공개 모듈러스를 지정한다.
+   다음 예제에서는 TI 증거만 읽을 수 있다.
+
+```text
+mcp on 51766 --observe --tls --bind 192.0.2.10 --oauth https://issuer.example/retained <rsa-n> --principal <fingerprint> ti --principal-access <fingerprint> evidence
+```
+
+4. 클라이언트는 `mcp:evidence` 권한을 요청하고 매 POST의 Authorization 헤더에
+   Bearer 방식으로 액세스 토큰을 전달한다. 401 응답 헤더가 공개 메타데이터 주소를
+   안내한다. [요청별 방식](#요청별-http로-직접-연결하기)과 세션 방식 모두 요청마다 인증한다.
+   패키지 브리지와 `KNLIVEDBG_TOKEN`은 고정 bearer용이다. 개인키와 토큰은 명령줄이나
+   접속 정보 파일에 넣지 않는다.
 
 ### 요청별 HTTP로 직접 연결하기
 

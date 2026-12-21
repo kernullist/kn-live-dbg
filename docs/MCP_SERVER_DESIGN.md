@@ -269,10 +269,68 @@ original event fields. All clients with the session credential share access to
 those fields. An operator can restrict clients to a source projection as described below. The separate
 one-shot CLI uses its own entry point and policy.
 
+### OAuth protected resource
+
+On current main, `--oauth <issuer> <rsa-n>` selects an optional
+[MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
+profile for scoped HTTPS observation. The operator pins one external HTTPS
+issuer and one RSA public key. Every POST requires an access token,
+including requests on an initialized session. This mode disables static
+bearer and password authentication. A journal still uses a separate
+local unlock password. The endpoint descriptor records `token_source`
+as `oauth` and leaves its credentials empty.
+
+A public GET on `/.well-known/oauth-protected-resource/mcp/` returns
+[resource metadata](https://www.rfc-editor.org/rfc/rfc9728.html) with
+the exact `https://<IPv4>:<port>/mcp/` resource, issuer, header transport
+and supported scopes. Both URL registrations must succeed before opening
+a journal. The listener checks TLS, local address, Host, path, query and
+Origin on the metadata route too. It derives neither URL from request headers.
+
+The [JWT access token](https://www.rfc-editor.org/rfc/rfc9068.html)
+profile accepts a compact RS256 signature with `typ` of `at+jwt` or
+`application/at+jwt`. The only optional protected header is `kid`. Key
+selection is local. Windows CNG verifies the original signing input
+using the pinned 2048, 3072 or 4096 bit modulus and exponent 65537.
+Rotate the key by restarting with the replacement public modulus.
+
+- Match `iss` exactly. The only audience must equal the resource, either as a
+  string or a one-element array. The port and trailing slash identify the
+  registered HTTP.sys endpoint.
+- Require `client_id`, `sub` and `jti` of 1–512 visible ASCII characters.
+  Require integer Unix seconds for `iat`, `exp` and optional `nbf`. Check
+  time at request authentication with no clock allowance. Reject `cnf`,
+  duplicate keys, invalid UTF-8 and tokens longer than 8192 bytes.
+- Hash the ASCII lines `kn.mcp_oauth.v1`, issuer, resource, client ID and
+  subject with SHA-256. Use one LF between lines and no final LF. Register
+  the lowercase hex digest using the [setup procedure](MCP_SETUP.md#set-up-an-oauth-client-for-retained-reads).
+  A new token for this identity shares the same source, target lease,
+  usage counters and receipt ownership. Another identity cannot inherit
+  those records by requesting the same scopes.
+
+| Request | Required token scopes within the operator grant |
+| --- | --- |
+| `timeline.query` without a reservation | `mcp:evidence` |
+| `operations.get` | `mcp:operations` |
+| `kn://operations/next` or a reserved query | Both scopes and an open journal |
+
+The visible catalog follows the intersection of the grant and token scopes.
+At least one permission must remain. An evidence-only response omits
+receipts. An operations-only response omits source and usage details.
+Missing or invalid tokens receive HTTP 401 and a Bearer challenge with
+`resource_metadata`. HTTP 403 with `insufficient_scope` lists the scopes
+needed for the requested operation. A local policy denial gives no
+scope upgrade hint. OAuth responses use `Cache-Control: no-store`.
+
+[Validation](VALIDATION.md#mcp-oauth-resource-on-2026-12-21) covers this
+resource profile. The application does not issue, refresh or introspect
+tokens. Client registration, interactive sign-in, revocation and automatic
+key discovery remain external.
+
 ### HTTPS for scoped observation
 
 `--observe --tls` requires at least one source or process-target grant. HTTP.sys
-registers one HTTPS prefix for the selected canonical unicast IPv4 address. The
+registers the MCP path and any OAuth metadata path on one canonical unicast IPv4 address. The
 default is `127.0.0.1`. Startup checks the exact certificate binding and its
 legacy TLS disable flag before opening a journal or accepting application requests.
 The request handler checks HTTP.sys TLS metadata, the local address and port,

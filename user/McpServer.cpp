@@ -27,6 +27,7 @@
 #include <cstring>
 #include <cwctype>
 #include <fstream>
+#include <iostream>
 #include <string>
 #include <vector>
 
@@ -1236,7 +1237,7 @@ bool ValidateMcpObservationConfig(const McpServerConfig& config, std::wstring* e
     }
     if (!config.Principals.empty() && (!config.ObserveOnly || !ValidMcpObserveGrants(config.Principals)))
     {
-        if (error) { *error = L"--principal requires --observe, a unique SHA-256 bearer fingerprint and an exact source label"; }
+        if (error) { *error = L"--principal requires --observe, a unique SHA-256 principal fingerprint and an exact source label"; }
         return false;
     }
     if (!config.OperationJournalDirectory.empty() && !config.ObserveOnly)
@@ -1245,6 +1246,11 @@ bool ValidateMcpObservationConfig(const McpServerConfig& config, std::wstring* e
         return false;
     }
     SOCKADDR_IN address{};
+    if (!mcpoauth::ValidConfiguration(config))
+    {
+        if (error) { *error = L"--oauth requires scoped --tls observation, an HTTPS issuer and a base64url RSA JWK modulus"; }
+        return false;
+    }
     if (config.Tls && (!config.ObserveOnly || config.AllowWrite || config.Principals.empty() || !McpTlsAddress(config, &address)))
     {
         if (error) { *error = L"--tls requires --observe, an assigned principal and one canonical unicast IPv4 bind"; }
@@ -1316,7 +1322,7 @@ static bool McpTlsRequestAllowed(const McpServerConfig& config, const HTTP_REQUE
     std::string origin;
     if (UnknownHeader(&request, "origin", &origin) || !request.CookedUrl.pAbsPath || request.CookedUrl.QueryStringLength) { return false; }
     const std::wstring path(request.CookedUrl.pAbsPath, request.CookedUrl.AbsPathLength / sizeof(wchar_t));
-    return path == L"/mcp/" || path == L"/mcp";
+    return path == L"/mcp/" || (config.OAuth.Enabled() ? path == mcpoauth::MetadataPath : path == L"/mcp");
 }
 
 bool McpObserveAddressSelfTest()
@@ -1373,6 +1379,18 @@ bool McpObserveTlsSelfTest()
     if (McpTlsRequestAllowed(config, request)) { return false; }
     request.pSslInfo = &tls;
     if (!McpTlsRequestAllowed(config, request)) { return false; }
+    request.CookedUrl.pAbsPath = mcpoauth::MetadataPath;
+    request.CookedUrl.AbsPathLength = sizeof(mcpoauth::MetadataPath) - sizeof(wchar_t);
+    if (McpTlsRequestAllowed(config, request)) { return false; }
+    config.OAuth.Issuer = L"https://issuer.example";
+    if (!McpTlsRequestAllowed(config, request) || ValidateMcpObservationConfig(config, nullptr)) { return false; }
+    request.CookedUrl.QueryStringLength = sizeof(wchar_t);
+    if (McpTlsRequestAllowed(config, request)) { return false; }
+    request.CookedUrl.QueryStringLength = 0;
+    request.CookedUrl.pAbsPath = L"/mcp/";
+    request.CookedUrl.AbsPathLength = 5 * sizeof(wchar_t);
+    if (!McpTlsRequestAllowed(config, request)) { return false; }
+    config.OAuth = {};
     HTTP_UNKNOWN_HEADER origin{};
     origin.pName = "Origin";
     origin.NameLength = 6;
@@ -2167,23 +2185,15 @@ bool McpServer::AddUrlPrefix(void* urlGroup, const std::wstring& host, std::wstr
         }
 
         const std::wstring formattedHost = FormatHttpSysHost(host);
-        const std::wstring url =
-            (config_.Tls ? L"https://" : L"http://") + formattedHost + L":" +
-            std::to_wstring(config_.Port) + L"/mcp/";
-        const ULONG status = HttpAddUrlToUrlGroup(
-            reinterpret_cast<HTTP_URL_GROUP_ID>(urlGroup),
-            url.c_str(),
-            0,
-            0);
-        if (status != NO_ERROR)
+        const auto origin = (config_.Tls ? L"https://" : L"http://") + formattedHost + L":" + std::to_wstring(config_.Port);
+        const auto add = [&](const std::wstring& url)
         {
-            if (error != nullptr)
-            {
-                *error = L"HttpAddUrlToUrlGroup(" + url + L") failed: " +
-                    std::to_wstring(status);
-            }
-            break;
-        }
+            const ULONG status = HttpAddUrlToUrlGroup(reinterpret_cast<HTTP_URL_GROUP_ID>(urlGroup), url.c_str(), 0, 0);
+            if (status == NO_ERROR) { return true; }
+            if (error) { *error = L"HttpAddUrlToUrlGroup(" + url + L") failed: " + std::to_wstring(status); }
+            return false;
+        };
+        if (!add(origin + L"/mcp/") || (config_.OAuth.Enabled() && !add(origin + mcpoauth::MetadataPath))) { break; }
         if (host == L"+" || host == L"*")
         {
             wildcardBound_ = true;
@@ -2327,17 +2337,27 @@ void McpServer::CompleteJob(const std::shared_ptr<McpJob>& job, McpEngineResult 
     job->ResultPromise.set_value(std::move(result));
 }
 
+// An OAuth access token can narrow an existing grant. Leases and usage
+// counters still belong to the registered identity across token renewals.
+static auto RegisteredGrant(const McpServerConfig& config, const McpObserveGrant& grant)
+{
+    return std::find_if(config.Principals.begin(), config.Principals.end(), [&](const auto& known)
+    {
+        return config.OAuth.Enabled() ? mcpoauth::AllowsGrant(known, grant) : known == grant;
+    });
+}
+
 static bool GrantAllowed(const McpServerConfig& config, const McpObserveGrant& grant)
 {
     if (config.Principals.empty()) { return grant.Fingerprint.empty() && grant.Source.empty() && !grant.Target && grant.Access == McpObserveAccess::Both; }
-    return std::find(config.Principals.begin(), config.Principals.end(), grant) != config.Principals.end();
+    return RegisteredGrant(config, grant) != config.Principals.end();
 }
 
 bool McpServer::TargetSessionAllowedLocked(const McpObserveGrant& grant, const std::wstring& handle, uint64_t* expires) const
 {
     if (expires) { *expires = 0; }
     if (!grant.Target) { return handle.empty(); }
-    const auto at = std::find(config_.Principals.begin(), config_.Principals.end(), grant);
+    const auto at = RegisteredGrant(config_, grant);
     if (at == config_.Principals.end() || handle.empty() || stopRequested_.load()) { return false; }
     const auto& lease = targetLeases_[at - config_.Principals.begin()];
     if (lease.Handle != handle || GetTickCount64() >= lease.ExpiresTick) { return false; }
@@ -2476,10 +2496,23 @@ static McpBudgetLimit AvailableObserveWork(const McpObserveUsage& usage, const M
     return McpBudgetLimit::None;
 }
 
+void McpServer::ResetObserveUsageLocked()
+{
+    observeUsage_ = config_.ObserveOnly && config_.Principals.empty() ? std::make_shared<McpObserveUsage>() : nullptr;
+    principalUsage_.clear();
+    targetLeases_.assign(config_.Principals.size(), TargetLease{});
+    const auto readers = static_cast<uint32_t>(std::count_if(config_.Principals.begin(), config_.Principals.end(),
+        [](const auto& grant) { return grant.ReadsEvidence(); }));
+    for (const auto& grant : config_.Principals)
+    {
+        principalUsage_.push_back(grant.ReadsEvidence() ? std::make_shared<McpObserveUsage>(readers) : nullptr);
+    }
+}
+
 std::shared_ptr<McpObserveUsage> McpServer::UsageForGrantLocked(const McpObserveGrant& grant) const
 {
     if (config_.Principals.empty()) { return observeUsage_; }
-    const auto at = std::find(config_.Principals.begin(), config_.Principals.end(), grant);
+    const auto at = RegisteredGrant(config_, grant);
     return at == config_.Principals.end() ? nullptr : principalUsage_[at - config_.Principals.begin()];
 }
 
@@ -2492,7 +2525,7 @@ std::wstring McpServer::ReserveQueryId(const McpObserveGrant& grant)
     if (!bucket) { return {}; }
     if (grant.Target)
     {
-        const auto at = std::find(config_.Principals.begin(), config_.Principals.end(), grant);
+        const auto at = RegisteredGrant(config_, grant);
         const auto& lease = targetLeases_[at - config_.Principals.begin()];
         if (!TargetSessionAllowedLocked(grant, lease.Handle)) { return {}; }
     }
@@ -2503,6 +2536,7 @@ std::wstring McpServer::ReserveQueryId(const McpObserveGrant& grant)
 std::wstring McpServer::ObserveBudgetJson(const McpObserveGrant& grant) const
 {
     std::lock_guard<std::mutex> lock(queueMutex_);
+    if (!grant.ReadsEvidence()) { return {}; }
     const auto bucket = UsageForGrantLocked(grant);
     if (!bucket) { return {}; }
     const auto& usage = *bucket;
@@ -2533,6 +2567,7 @@ bool McpServer::DispatchJob(const std::shared_ptr<McpJob>& job, const McpEngineD
             scope.ObserveOnly = config_.ObserveOnly;
             scope.AllowWrite = config_.AllowWrite;
             scope.Principals = config_.Principals;
+            scope.OAuth = config_.OAuth;
             scope.OperationJournalDirectory = config_.OperationJournalDirectory;
             if (stopRequested_.load()) { result = McpAuthorityError(ScopeNameFor(scope, job->Request.Grant)); }
             else if (!TargetSessionAllowedLocked(job->Request.Grant, job->Request.TargetSession)) { result = McpTargetSessionDenied(); }
@@ -2732,15 +2767,7 @@ bool McpServer::Start(const McpServerConfig& config, std::wstring* error)
             }
             ++listenerGeneration_;
             config_ = config;
-            observeUsage_ = config.ObserveOnly && config.Principals.empty() ? std::make_shared<McpObserveUsage>() : nullptr;
-            principalUsage_.clear();
-            targetLeases_.assign(config.Principals.size(), TargetLease{});
-            const auto readers = static_cast<uint32_t>(std::count_if(config.Principals.begin(), config.Principals.end(),
-                [](const auto& grant) { return grant.ReadsEvidence(); }));
-            for (const auto& grant : config.Principals)
-            {
-                principalUsage_.push_back(grant.ReadsEvidence() ? std::make_shared<McpObserveUsage>(readers) : nullptr);
-            }
+            ResetObserveUsageLocked();
             operations_.Reset();
         }
         if (!config_.Tls) { config_.BindAddress = NormalizeMcpBindAddress(config_.BindAddress); }
@@ -2763,7 +2790,7 @@ bool McpServer::Start(const McpServerConfig& config, std::wstring* error)
             }
             break;
         }
-        tokenSource_ = scoped ? L"principal" : L"password";
+        tokenSource_ = config_.OAuth.Enabled() ? L"oauth" : scoped ? L"principal" : L"password";
         if (!scoped) { token_ = config_.Password; }
         else if (!config_.Password.empty())
         {
@@ -3076,18 +3103,148 @@ void McpServer::StopLocked()
     wildcardBound_ = false;
 }
 
-void McpServer::ListenerThreadMain()
+static USHORT OAuthFailureStatus(const mcpoauth::Decision& access)
 {
-    std::vector<char> buffer(65536);
-    std::vector<std::wstring> principalSessions(config_.Principals.size());
+    return access.Error == mcpoauth::Denial::Invalid || access.Error == mcpoauth::Denial::Missing ? 401 : 403;
+}
 
-    OVERLAPPED overlapped = {};
-    overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (overlapped.hEvent == nullptr)
+static void CheckOAuthScope(mcpoauth::Decision& access, const std::wstring& method, const std::wstring& params)
+{
+    if (method != L"tools/call" && method != L"resources/read") { return; }
+    std::wstring name, args, raw;
+    mcpjson::GetString(params, method == L"tools/call" ? L"name" : L"uri", &name);
+    const bool reserved = name == L"timeline.query" && mcpjson::FindRawValue(params, L"arguments", &args) &&
+        mcpjson::FindRawValue(args, L"operation_id", &raw);
+    mcpoauth::RequireScope(access, method, name, reserved);
+}
+
+struct McpServer::HttpIo
+{
+    const HTTP_REQUEST* Request = nullptr;
+    std::vector<std::wstring> PrincipalSessions;
+    std::function<ULONG(HTTP_REQUEST_ID, std::string*)> Read;
+    std::function<void(HTTP_REQUEST_ID, HTTP_RESPONSE&)> Send;
+};
+
+// Run synthetic HTTP requests through the product handler. Only the queue
+// I/O is substituted. The fixture never opens a socket, journal or engine.
+int RunMcpOAuthFixture(const McpServerConfig& config)
+{
+    if (!config.OAuth.Enabled() || !ValidateMcpObservationConfig(config, nullptr)) { return 2; }
+    McpServer server;
+    server.config_ = config;
+    server.ResetObserveUsageLocked();
+    McpServer::HttpIo io;
+    io.PrincipalSessions.resize(config.Principals.size());
+    HTTP_REQUEST request{};
+    io.Request = &request;
+    HTTP_SSL_INFO tls{};
+    request.pSslInfo = &tls;
+    SOCKADDR_IN local{};
+    if (!McpTlsAddress(config, &local)) { return 2; }
+    request.Address.pLocalAddress = reinterpret_cast<SOCKADDR*>(&local);
+    const auto authority = mcpjson::WideToUtf8(config.BindAddress) + ":" + std::to_string(config.Port);
+    const auto known = [&](HTTP_HEADER_ID id, const std::string& value)
     {
-        return;
+        auto& field = request.Headers.KnownHeaders[id];
+        field.pRawValue = value.data();
+        field.RawValueLength = static_cast<USHORT>(value.size());
+    };
+    known(HttpHeaderHost, authority);
+    std::string body;
+    io.Read = [&](HTTP_REQUEST_ID, std::string* bytes) { *bytes = body; return NO_ERROR; };
+    bool valid = true;
+    io.Send = [&](HTTP_REQUEST_ID, HTTP_RESPONSE& response)
+    {
+        const auto header = [&](HTTP_HEADER_ID id)
+        {
+            const auto& value = response.Headers.KnownHeaders[id];
+            return value.pRawValue ? std::string(value.pRawValue, value.RawValueLength) : std::string();
+        };
+        if (header(HttpHeaderCacheControl) != "no-store") { valid = false; return; }
+        const auto challenge = header(HttpHeaderWwwAuthenticate);
+        if (response.StatusCode != 200)
+        {
+            if (challenge.empty() || response.EntityChunkCount) { valid = false; return; }
+            std::wcout << L"{\"status\":" << response.StatusCode << L",\"challenge\":"
+                       << mcpjson::Quote(mcpjson::Utf8ToWide(challenge)) << L"}" << std::endl;
+            return;
+        }
+        if (!challenge.empty() || response.EntityChunkCount != 1 || header(HttpHeaderContentType) != "application/json")
+        {
+            valid = false;
+            return;
+        }
+        const auto& chunk = response.pEntityChunks[0].FromMemory;
+        std::wcout << mcpjson::Utf8ToWide(std::string(static_cast<const char*>(chunk.pBuffer), chunk.BufferLength)) << std::endl;
+    };
+    request.Verb = HttpVerbGET;
+    request.CookedUrl.pAbsPath = mcpoauth::MetadataPath;
+    request.CookedUrl.AbsPathLength = sizeof(mcpoauth::MetadataPath) - sizeof(wchar_t);
+    server.ProcessHttpRequest(io);
+    request.Verb = HttpVerbPOST;
+    request.CookedUrl.pAbsPath = L"/mcp/";
+    request.CookedUrl.AbsPathLength = 5 * sizeof(wchar_t);
+    const std::string contentType = "application/json";
+    known(HttpHeaderContentType, contentType);
+    std::wstring line;
+    while (valid && std::getline(std::wcin, line))
+    {
+        std::wstring header, method, params;
+        if (line.size() > 32768 || !mcpjson::GetString(line, L"authorization", &header) ||
+            !mcpjson::GetString(line, L"method", &method) || !mcpjson::FindRawValue(line, L"params", &params) ||
+            !mcpjson::IsObject(params)) { return 2; }
+        const auto auth = mcpjson::WideToUtf8(header);
+        if (auth.size() > 32768) { return 2; }
+        known(HttpHeaderAuthorization, auth);
+        auto access = mcpoauth::Authenticate(config, auth);
+        CheckOAuthScope(access, method, params);
+        if (access.Error == mcpoauth::Denial::None)
+        {
+            const auto& grant = access.Effective;
+            if (!access.Principal || !GrantAllowed(config, grant)) { return 2; }
+            auto changed = grant;
+            changed.Source += L"-other";
+            if (GrantAllowed(config, changed)) { return 2; }
+            const auto bucket = server.UsageForGrantLocked(grant);
+            if (bucket != server.UsageForGrantLocked(*access.Principal) || (grant.ReadsEvidence() && !bucket)) { return 2; }
+            // Authorized controls read their actual projected catalog. All
+            // denied calls retain the original requested operation and scope.
+            method = L"resources/read";
+            params = LR"({"uri":"kn://capabilities"})";
+        }
+        std::wstring name;
+        mcpjson::GetString(params, method == L"resources/read" ? L"uri" : L"name", &name);
+        const auto verb = mcpjson::WideToUtf8(method);
+        const auto item = mcpjson::WideToUtf8(name);
+        if (verb.size() > 128 || item.size() > 512) { return 2; }
+        HTTP_UNKNOWN_HEADER fields[3]{};
+        request.Headers.pUnknownHeaders = fields;
+        request.Headers.UnknownHeaderCount = 0;
+        auto field = [&](const char* key, const char* value)
+        {
+            auto& h = fields[request.Headers.UnknownHeaderCount++];
+            h.pName = key;
+            h.NameLength = static_cast<USHORT>(strlen(key));
+            h.pRawValue = value;
+            h.RawValueLength = static_cast<USHORT>(strlen(value));
+        };
+        field("Mcp-Method", verb.c_str());
+        field("MCP-Protocol-Version", "2026-07-28");
+        if (!item.empty()) { field("Mcp-Name", item.c_str()); }
+        const auto members = params.substr(1, params.size() - 2);
+        body = mcpjson::WideToUtf8(LR"({"jsonrpc":"2.0","id":1,"method":)" + mcpjson::Quote(method) +
+            L",\"params\":{" + members + (members.empty() ? L"" : L",") +
+            LR"("_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}})");
+        server.ProcessHttpRequest(io);
     }
+    return valid && std::wcin.eof() ? 0 : 2;
+}
 
+void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
+{
+    auto& principalSessions = io.PrincipalSessions;
+    auto& readBody = io.Read;
     // Sends an HTTP response with a JSON (or empty) body. ANSI strings are kept
     // local so they outlive the synchronous HttpSendHttpResponse call.
     struct TargetReply
@@ -3098,7 +3255,8 @@ void McpServer::ListenerThreadMain()
         bool PerRequest;
     };
     auto sendResponse = [&](HTTP_REQUEST_ID requestId, USHORT statusCode, const char* reason, const std::wstring& bodyWide,
-                            const std::wstring* initializedSession = nullptr, const TargetReply* target = nullptr)
+                            const std::wstring* initializedSession = nullptr, const TargetReply* target = nullptr,
+                            const std::string& challenge = {})
     {
         std::string body = mcpjson::WideToUtf8(bodyWide);
         std::string sessionAnsi = initializedSession ? mcpjson::WideToUtf8(*initializedSession) : std::string();
@@ -3112,6 +3270,18 @@ void McpServer::ListenerThreadMain()
         response.Headers.KnownHeaders[HttpHeaderContentType].pRawValue = contentType;
         response.Headers.KnownHeaders[HttpHeaderContentType].RawValueLength = static_cast<USHORT>(strlen(contentType));
 
+        if (config_.OAuth.Enabled())
+        {
+            auto& cache = response.Headers.KnownHeaders[HttpHeaderCacheControl];
+            cache.pRawValue = "no-store";
+            cache.RawValueLength = 8;
+            if (!challenge.empty())
+            {
+                auto& authenticate = response.Headers.KnownHeaders[HttpHeaderWwwAuthenticate];
+                authenticate.pRawValue = challenge.c_str();
+                authenticate.RawValueLength = static_cast<USHORT>(challenge.size());
+            }
+        }
         HTTP_UNKNOWN_HEADER unknownHeaders[1] = {};
         if (!sessionAnsi.empty())
         {
@@ -3146,17 +3316,8 @@ void McpServer::ListenerThreadMain()
             response.pEntityChunks = &chunk;
         }
 
-        ULONG bytesSent = 0;
-        HttpSendHttpResponse(requestQueue_, requestId, 0, &response, nullptr, &bytesSent, nullptr, 0, nullptr, nullptr);
+        io.Send(requestId, response);
         return allowed;
-    };
-
-    auto readBody = [&](HTTP_REQUEST_ID requestId, std::string* body) -> ULONG
-    {
-        return ReadMcpRequestBody([&](char* chunk, ULONG capacity, ULONG* got)
-        {
-            return HttpReceiveRequestEntityBody(requestQueue_, requestId, 0, chunk, capacity, got, nullptr);
-        }, body);
     };
 
     // Append one forensic JSONL record per data-bearing MCP request. Always on
@@ -3224,16 +3385,22 @@ void McpServer::ListenerThreadMain()
             sendResponse(requestId, 403, "Forbidden", L"");
             return;
         }
-        if (request->Verb != HttpVerbPOST)
-        {
-            sendResponse(requestId, 405, "Method Not Allowed", L"");
-            return;
-        }
-
         std::wstring path;
         if (request->CookedUrl.pAbsPath != nullptr && request->CookedUrl.AbsPathLength > 0)
         {
             path.assign(request->CookedUrl.pAbsPath, request->CookedUrl.AbsPathLength / sizeof(wchar_t));
+        }
+        const bool oauth = config_.OAuth.Enabled();
+        if (oauth && path == mcpoauth::MetadataPath)
+        {
+            if (request->Verb == HttpVerbGET) { sendResponse(requestId, 200, "OK", mcpoauth::Metadata(config_)); }
+            else { sendResponse(requestId, 405, "Method Not Allowed", L""); }
+            return;
+        }
+        if (request->Verb != HttpVerbPOST)
+        {
+            sendResponse(requestId, 405, "Method Not Allowed", L"");
+            return;
         }
         if (path.rfind(L"/mcp", 0) != 0)
         {
@@ -3261,15 +3428,28 @@ void McpServer::ListenerThreadMain()
 
         std::string authorization = KnownHeader(request, HttpHeaderAuthorization);
         const McpObserveGrant* principal = nullptr;
-        if (!config_.Principals.empty()) { principal = AuthenticateObserveGrant(authorization, config_.Principals); }
-        const bool authorized = principal || (config_.Principals.empty() && McpAuthorizationMatchesPassword(authorization, token_));
-        if (!authorization.empty()) { SecureZeroMemory(authorization.data(), authorization.size()); }
-        if (!authorized)
+        mcpoauth::Decision access;
+        auto denyOAuth = [&]()
         {
-            sendResponse(requestId, 401, "Unauthorized", L"");
+            const auto status = OAuthFailureStatus(access);
+            sendResponse(requestId, status, status == 401 ? "Unauthorized" : "Forbidden", L"",
+                nullptr, nullptr, mcpoauth::Challenge(config_, access));
+        };
+        if (oauth)
+        {
+            access = mcpoauth::Authenticate(config_, authorization);
+            principal = access.Principal;
+        }
+        else if (!config_.Principals.empty()) { principal = AuthenticateObserveGrant(authorization, config_.Principals); }
+        const bool authenticated = principal || (!oauth && config_.Principals.empty() && McpAuthorizationMatchesPassword(authorization, token_));
+        if (!authorization.empty()) { SecureZeroMemory(authorization.data(), authorization.size()); }
+        if (!authenticated)
+        {
+            if (oauth) { denyOAuth(); }
+            else { sendResponse(requestId, 401, "Unauthorized", L""); }
             return;
         }
-        const McpObserveGrant grant = principal ? *principal : McpObserveGrant{};
+        const McpObserveGrant grant = oauth ? access.Effective : principal ? *principal : McpObserveGrant{};
         auto& session = principal ? principalSessions[principal - config_.Principals.data()] : sessionId_;
 
         const auto headers = ReadProtocolHeaders(*request);
@@ -3311,6 +3491,16 @@ void McpServer::ListenerThreadMain()
         if (!mcpjson::FindRawValue(body, L"params", &params))
         {
             params = L"{}";
+        }
+
+        // With a valid identity but no overlapping permission, use the
+        // requested operation only to construct a complete scope challenge.
+        // Do not initialize a session, reserve an ID or issue a target handle.
+        if (oauth && access.Error != mcpoauth::Denial::None)
+        {
+            CheckOAuthScope(access, method, params);
+            denyOAuth();
+            return;
         }
 
         const bool modernBody = mcprequest::HasMetadata(params) || method == L"server/discover";
@@ -3474,6 +3664,12 @@ void McpServer::ListenerThreadMain()
                 sendResponse(requestId, 200, "OK", RpcError(idRaw, -32600, L"invalid or missing Mcp-Session-Id"));
                 return;
             }
+        }
+
+        if (oauth)
+        {
+            CheckOAuthScope(access, method, params);
+            if (access.Error != mcpoauth::Denial::None) { denyOAuth(); return; }
         }
 
         if (method == L"tools/list")
@@ -3742,6 +3938,37 @@ void McpServer::ListenerThreadMain()
         sendResponse(requestId, 200, "OK", RpcError(idRaw, -32601, L"method not found: " + method));
     };
 
+    if (oversized) { sendResponse(io.Request->RequestId, 431, "Request Header Fields Too Large", L""); }
+    else { processRequest(io.Request); }
+}
+
+void McpServer::ListenerThreadMain()
+{
+    std::vector<char> buffer(65536);
+    HttpIo io;
+    io.PrincipalSessions.resize(config_.Principals.size());
+
+    OVERLAPPED overlapped = {};
+    overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (overlapped.hEvent == nullptr)
+    {
+        return;
+    }
+
+    io.Read = [&](HTTP_REQUEST_ID requestId, std::string* body) -> ULONG
+    {
+        return ReadMcpRequestBody([&](char* chunk, ULONG capacity, ULONG* got)
+        {
+            return HttpReceiveRequestEntityBody(requestQueue_, requestId, 0, chunk, capacity, got, nullptr);
+        }, body);
+    };
+
+    io.Send = [&](HTTP_REQUEST_ID requestId, HTTP_RESPONSE& response)
+    {
+        ULONG bytesSent = 0;
+        HttpSendHttpResponse(requestQueue_, requestId, 0, &response, nullptr, &bytesSent, nullptr, 0, nullptr, nullptr);
+    };
+
     while (!stopRequested_.load())
     {
         ResetEvent(overlapped.hEvent);
@@ -3793,16 +4020,10 @@ void McpServer::ListenerThreadMain()
             }
         }
 
-        if (status == NO_ERROR)
+        if (status == NO_ERROR || status == ERROR_MORE_DATA)
         {
-            processRequest(request);
-            continue;
-        }
-
-        if (status == ERROR_MORE_DATA)
-        {
-            // Oversized headers for our fixed buffer; reject and move on.
-            sendResponse(request->RequestId, 431, "Request Header Fields Too Large", L"");
+            io.Request = request;
+            ProcessHttpRequest(io, status == ERROR_MORE_DATA);
             continue;
         }
 
