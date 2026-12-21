@@ -106,7 +106,11 @@ supports both stdio revisions after browser consent. [Client validation](VALIDAT
 uses a temporary issuer and browser substitute. The client [ends pending reads](MCP_SERVER_DESIGN.md#oauth-expiry-during-a-request)
 on expiry or HTTP 401. [Expiry tests](VALIDATION.md#mcp-oauth-expiry-on-2026-12-21)
 check both stdio revisions, concurrent requests and a signed token before
-and after expiry. The [MRTR form](MCP_SERVER_DESIGN.md#choosing-a-timeline-limit)
+and after expiry. With `--refresh`, a new protected request after local
+expiry can [renew the grant](MCP_SERVER_DESIGN.md#oauth-token-rotation).
+[Rotation tests](VALIDATION.md#mcp-oauth-rotation-on-2026-12-21) cover
+successive exchanges, session continuity and refusal to reuse tokens.
+The [MRTR form](MCP_SERVER_DESIGN.md#choosing-a-timeline-limit)
 lets users choose a timeline limit before admission on both 2026 transports.
 [Loopback tests](VALIDATION.md#mcp-timeline-forms-on-2026-12-21) check the reservation
 and budget across both rounds. [Timeline tasks](MCP_SERVER_DESIGN.md#timeline-query-tasks)

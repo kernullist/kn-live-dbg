@@ -510,7 +510,7 @@ static bridge continues to reject OAuth descriptors.
    same client ID, redirect URI, resource and the original verifier. Require
    a Bearer response and reject any explicit change to the requested scope
    set. The server verifies the signed token and assigns the effective grant.
-   The launcher keeps no refresh token or credential file.
+   By default the launcher discards any refresh token. It writes no credential file.
 
 The two HTTPS connections use separate trust settings. The operator
 supplies canonical URLs with no query, user information or fragment.
@@ -525,9 +525,10 @@ starting just before the token exchange. It accepts an integer from 1 through
 2,147,483,647 seconds. If the field is absent, the resource enforces the
 token lifetime. The client never infers a deadline from unverified claims.
 
-Expiry or HTTP 401 ends access across this launcher. The client clears its
-credential and session, wakes blocked reads on established HTTPS connections
-and refuses further protected requests. It checks access after encoding each
+Expiry or HTTP 401 invalidates the current access token and wakes blocked
+reads on established HTTPS connections. HTTP 401 always ends the session.
+On local expiry only an [eligible grant](#oauth-token-rotation) can keep the
+session for a new request. The client checks access after encoding each
 protected stdio response, immediately before starting the write. Bytes already
 handed to the output pipe can still reach the caller. HTTP 403 denies one
 request and leaves other authorized streams open.
@@ -543,6 +544,37 @@ request can [stop its own scan](#stopping-a-dispatched-query). The launcher
 never retries the query or asks for broader access.
 [Recovery steps](MCP_SETUP.md#sign-in-from-a-windows-stdio-client) ·
 [Expiry checks](VALIDATION.md#mcp-oauth-expiry-on-2026-12-21)
+
+#### OAuth token rotation
+
+On current main the Windows launcher accepts `--refresh` on either stdio
+revision. The issuer must advertise `refresh_token` in `grant_types_supported`
+and return both a refresh token and `expires_in` at sign-in. If any is
+absent, the client uses the original access token until access ends.
+The launcher never requests `offline_access`. It supports issuers that
+invalidate each spent refresh token and bind its replacement to the same
+client, resource and scopes (RFC 9700 section 4.14).
+
+Only the stdio reader can start an exchange, when a new protected request
+arrives after local expiry. It uses the original issuer's HTTPS token URL
+and trust settings. An issuer sharing the resource origin must keep both
+endpoints outside `/mcp/`. The form carries `grant_type=refresh_token`,
+the refresh token, client ID, exact resource URL and original scope set.
+Each response must supply a fresh Bearer access token, a positive lifetime
+and a replacement refresh token. This client accepts 16 or more letters,
+digits or `._~+/-` with optional trailing `=` padding, up to 8,192 ASCII
+characters in total for the refresh token. Any explicit scope must match.
+
+The client keeps an established session ID across renewal to preserve the
+target handle and unused reservations. Each stream stays bound to the token
+under which it started. Renewal cannot restart it or release a late reply.
+The launcher checks replies for current and retired credentials. It keeps
+only four leading characters, a length and a digest for each retired value
+in memory. It withholds replies that exceed the comparison budget.
+
+HTTP 401, a reflected credential or a failed exchange ends access. A
+redirect, incomplete response or repeated token gets no retry. Restart the
+launcher to sign in again. [Rotation checks](VALIDATION.md#mcp-oauth-rotation-on-2026-12-21)
 
 ### HTTPS for scoped observation
 

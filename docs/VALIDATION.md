@@ -14535,6 +14535,40 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP OAuth rotation on 2026-12-21
+
+The [rotation test](../tools/test-mcp-oauth-refresh.py) uses the Windows
+stdio launcher, separate HTTPS origins with disposable keys and a loopback
+callback. It replaces the browser launch. Set `$exe` to the x64 Release
+controller and `$openssl` to OpenSSL. Use `--tools` to select the packaged
+launcher and transport.
+
+```powershell
+python -I -B tools/test-mcp-oauth-refresh.py --exe $exe --openssl $openssl
+```
+
+The initial test used a two-second lifetime. The fixture checks for an
+explicit refusal on the closed callback port during the exchange, which can
+take longer on Windows. The session check failed at sign-in. With a
+six-second lifetime both protocols retained one initialized HTTPS session
+across renewal. The fixture still required the callback port to refuse
+connections.
+
+| Case | Observed result |
+| --- | --- |
+| Two rotations | Three distinct signed tokens passed the native authorization handler. The temporary resource received four polls and two subscriptions. Each renewal used the last refresh token exactly once. Neither idle expiry nor local calls caused an exchange. |
+| Old work | The acknowledged subscription received a cancellation notice. An incomplete acknowledgement produced an error. A controlled delayed worker could neither start under the replacement token nor deliver an earlier acknowledgement. |
+| Optional grant | With the option off, no advertised grant or no refresh token, the client made no exchange after expiry. With no advertised lifetime, a resource 401 ended access. |
+| Exchange failure | Denial, redirect, truncation, a missing or repeated refresh token and changed scopes stopped access. Two successive polls caused just one exchange and zero protected POSTs in each case. |
+| Revocation | A 401 during an exchange prevented the new grant from taking effect. After renewal a resource 401 stopped the next call. A 403 allowed the next poll. |
+| Reflected credentials | During review, a retired bearer embedded in a task result reached stdio. Repeating that case after repair withheld the result and prevented a second POST. The same checks covered a reflected current refresh token. |
+
+The temporary server checked the form and the controller's in-process
+handler verified signed access tokens. These checks leave external issuer
+revocation, a real browser, automatic key rotation and cross-host delivery
+through a provisioned HTTP.sys listener open. See
+[the client contract](MCP_SERVER_DESIGN.md#oauth-token-rotation).
+
 ## MCP OAuth expiry on 2026-12-21
 
 On `1b13282`, a valid `tasks/get` request could return its completed task

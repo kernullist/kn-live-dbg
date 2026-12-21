@@ -1877,6 +1877,8 @@ raw `!kmon iotrace`는 publication-before-entry와 unload 안전 계약이 해�
 
 [요청 중 OAuth 만료](MCP_SERVER_DESIGN.ko.md#요청-중-oauth-만료)는 두 stdio 버전에 적용한다. 클라이언트는 발급자가 제시한 기한이 지나거나 HTTP 401을 받으면 해당 자격의 읽기 대기를 끝내고 응답을 쓰기 직전에 접근 권한을 다시 확인한다. HTTP 403은 해당 요청만 거부한다. [T28 만료 시험](VALIDATION.md#mcp-oauth-expiry-on-2026-12-21)은 구독과 동기 조회, 작업 상태 확인이 겹칠 때의 처리와 만료 후 재전송 차단을 다룬다. 제품 HTTPS 리스너가 열린 스트림에서 JWT 만료를 직접 감지하는 시험은 남았다.
 
+[OAuth 토큰 갱신](MCP_SERVER_DESIGN.ko.md#oauth-토큰-갱신)은 Windows stdio 클라이언트에서 `--refresh`를 선택할 때만 허용한다. 로컬 만료 후 다음 보호 요청이 들어오면 같은 발급자와 클라이언트, 리소스, 권한 범위로 새 접근 토큰과 갱신 토큰을 받는다. 이전 스트림과 조회는 재개하지 않는다. HTTP 401이나 갱신 실패 후에는 재로그인이 필요하다. [T28 갱신 시험](VALIDATION.md#mcp-oauth-rotation-on-2026-12-21)은 연속 갱신과 세션 유지, 교체한 토큰의 재사용과 출력 차단을 다룬다.
+
 프로토콜의 stateless화는 **디버깅 target이나 exclusive controller 상태의 제거를 뜻하지 않는다.** 명시적인 opaque target-session handle을 tool argument로 사용하고 principal·target generation·만료에 묶는다. Tasks와 operation 조회는 같은 ID로 연결하되, 프로토콜 task 완료와 실제 target 효과 검증은 다른 상태다.
 
 <a id="s20"></a>

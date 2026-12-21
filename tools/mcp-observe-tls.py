@@ -126,6 +126,12 @@ class ObserveSession:
     def revoke(self):
         self.session = self.token = None
 
+    def prepare_access(self):
+        """Called only by the stdio reader, before a new protected request."""
+
+    def stream_guard(self):
+        return nullcontext()
+
     def track_socket(self, sock):
         return nullcontext()
 
@@ -145,15 +151,21 @@ class ObserveSession:
     def check_status(self, status):
         pass
 
-    def check_reply(self, reply):
+    def reflected(self, frame, token):
+        return token in frame
+
+    def check_frame(self, frame):
         # Another in-flight response can revoke this credential. Never skip
         # screening a late response just because the token has been cleared.
         token = self.current_token()
-        if token in json.dumps(reply, separators=(",", ":")):
+        if self.reflected(frame, token):
             self.revoke()
             raise AccessFailure("Sensitive response withheld. Restart this client to sign in again.")
         if self.current_token() != token:
             raise AccessFailure("Access ended. Restart the observation client.")
+
+    def check_reply(self, reply):
+        self.check_frame(json.dumps(reply, separators=(",", ":")))
 
     def request(self, message):
         if not isinstance(message, dict):
@@ -181,6 +193,7 @@ class ObserveSession:
                 or (method != "initialize" and "protocolVersion" in params)):
             return None if notification else rpc_error(identity, -32602, "expected session-based MCP parameters")
 
+        self.prepare_access()
         response = self._post(message)
         return None if notification else response
 
@@ -515,6 +528,7 @@ class ResponseStream(threading.Thread):
         super().__init__()
         self.adapter, self.identity, self.sequence = adapter, identity, sequence
         self.upstream = adapter.upstream
+        self.guard = self.upstream.stream_guard()
         self.finished = False
         self.stopped = False
         self.socket = None
@@ -603,7 +617,7 @@ class ResponseStream(threading.Thread):
                 raise ValueError
             if self.stopped:
                 return
-            with self.upstream.connection(self.timeout) as connection:
+            with self.guard, self.upstream.connection(self.timeout) as connection:
                 self.listen(connection, params, body)
         except (ValueError, OSError, http.client.HTTPException, RecursionError, AccessFailure):
             self.failure()
@@ -752,6 +766,7 @@ class StdioAdapter:
             return rpc_error(identity, -32602, "progress token in use")
         if self.output is None or len(running) >= 2:
             return rpc_error(identity, -32000, "stream unavailable")
+        self.upstream.prepare_access()
         self.sequence += 1
         stream = kind(self, identity, self.sequence, *arguments)
         stream.start()
@@ -852,6 +867,7 @@ class StdioAdapter:
         message = {"jsonrpc": "2.0", "id": self.sequence, "method": method, "params": args}
         if tasks:
             message["params"] = dict(args, _meta=task_declaration())
+            self.upstream.prepare_access()
             reply = self.upstream._post(message, per_request=True)
         else:
             reply = self.upstream.request(message)
@@ -891,10 +907,11 @@ def main():
 
 
 def write_stdio(reply, upstream=None):
-    frame = json.dumps(reply, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
+    text = json.dumps(reply, separators=(",", ":"), allow_nan=False)
+    frame = text.encode("utf-8") + b"\n"
     if upstream is not None:
         # Recheck after translation, waiting for the output lock and encoding.
-        upstream.current_token()
+        upstream.check_frame(text)
     sys.stdout.buffer.write(frame)
     sys.stdout.buffer.flush()
 

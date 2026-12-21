@@ -143,7 +143,7 @@ def discover_resource(resource, issuer, requested, context):
         raise ValueError
 
 
-def discover_issuer(issuer, context):
+def discover_issuer(issuer, context, resource):
     url = https_url(issuer)
     origin, suffix = "https://" + url.netloc, url.path.rstrip("/")
     locations = [origin + "/.well-known/" + name + suffix for name in ("oauth-authorization-server", "openid-configuration")]
@@ -159,6 +159,11 @@ def discover_issuer(issuer, context):
     for key in ("authorization_endpoint", "token_endpoint"):
         endpoint = https_url(meta.get(key))
         if endpoint.netloc != url.netloc or not endpoint.path:
+            raise ValueError
+        # An issuer sharing this origin must use a separate path. Never
+        # submit a code or refresh grant to the protected listener.
+        if ((endpoint.hostname, endpoint.port or 443) == (resource.hostname, resource.port)
+                and (endpoint.path.lower() + "/").startswith("/mcp/")):
             raise ValueError
     if meta["authorization_endpoint"] == meta["token_endpoint"]:
         raise ValueError
@@ -250,8 +255,73 @@ def authorize(meta, client_id, resource, scope):
     return dict(public, grant_type="authorization_code", code=code, code_verifier=verifier)
 
 
+def access_grant(result, scope, start):
+    # Only the configured resource verifies JWT signatures and assigns grants.
+    kind = result.get("token_type")
+    token = result.get("access_token")
+    granted = result.get("scope", scope)
+    if ("error" in result or not isinstance(kind, str) or kind.lower() != "bearer"
+            or not isinstance(token, str) or len(token) > 8192
+            or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token)
+            or not isinstance(granted, str) or set(granted.split(" ")) != set(scope.split())):
+        raise ValueError
+    expires = None
+    if "expires_in" in result:
+        seconds = result["expires_in"]
+        if type(seconds) is not int or not 0 < seconds <= 2147483647:
+            raise ValueError
+        expires = start + seconds
+    return token, expires
+
+
+class Rotation:
+    """A public client's single-use refresh grant, confined to this process."""
+
+    def __init__(self, endpoint, context, client_id, resource, scope):
+        self.endpoint, self.context = endpoint, context
+        self.client_id, self.resource, self.scope = client_id, resource, scope
+        self.seen = set()
+        self.markers = set()
+        self.secret = None
+
+    def accept(self, result, token, expires):
+        replacement = result.get("refresh_token")
+        if (expires is None or expires <= time.monotonic() or not isinstance(replacement, str)
+                or len(replacement) > 8192 or not re.fullmatch(r"[A-Za-z0-9._~+/-]{16,}=*", replacement)):
+            raise ValueError
+        # Reject reuse, including a previous refresh token offered as a bearer.
+        pair = {hashlib.sha256(value.encode("ascii")).digest() for value in (token, replacement)}
+        if len(pair) != 2 or self.seen.intersection(pair):
+            raise ValueError
+        self.seen.update(pair)
+        self.markers.update((value[:4], len(value)) for value in (token, replacement))
+        self.secret = replacement
+
+    def reflected(self, frame):
+        # Look for embedded values even after rotation. Keep only a short
+        # search prefix, length and fingerprint for each retired credential.
+        budget = 8 * wire["LIMIT"]
+        for prefix, size in self.markers:
+            pos = frame.find(prefix)
+            while 0 <= pos <= len(frame) - size:
+                budget -= size
+                if budget < 0 or hashlib.sha256(frame[pos:pos+size].encode("ascii")).digest() in self.seen:
+                    return True
+                pos = frame.find(prefix, pos + 1)
+        return False
+
+    def renew(self):
+        form = dict(grant_type="refresh_token", refresh_token=self.secret, client_id=self.client_id,
+                    resource=self.resource, scope=self.scope)
+        start = time.monotonic()
+        result = exchange(self.endpoint, self.context, form=form)
+        token, expires = access_grant(result, self.scope, start)
+        self.accept(result, token, expires)
+        return token, expires
+
+
 class OAuthClient(wire["ObserveSession"]):
-    def __init__(self, resource, ca_file, issuer, issuer_ca_file, client_id, access):
+    def __init__(self, resource, ca_file, issuer, issuer_ca_file, client_id, access, *, refresh=False):
         super().__init__(resource, ca_file)
         if (resource != f"https://{self.host}:{self.port}/mcp/" or not re.fullmatch(r"[!-~]{1,512}", client_id)
                 or len(issuer) > 512 or not hasattr(os, "startfile")):
@@ -260,39 +330,80 @@ class OAuthClient(wire["ObserveSession"]):
         self.scope = SCOPES[access]
         identity_context = wire["tls_context"](issuer_ca_file)
         discover_resource(resource, issuer, set(self.scope.split()), self.context)
-        metadata = discover_issuer(issuer, identity_context)
+        metadata = discover_issuer(issuer, identity_context, urlsplit(resource))
         form = authorize(metadata, client_id, resource, self.scope)
         start = time.monotonic()
         result = exchange(metadata["token_endpoint"], identity_context, form=form)
-        kind = result.get("token_type")
-        token = result.get("access_token")
-        granted = result.get("scope", self.scope)
-        if ("error" in result or not isinstance(kind, str) or kind.lower() != "bearer"
-                or not isinstance(token, str) or len(token) > 8192
-                or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token)
-                or not isinstance(granted, str) or set(granted.split(" ")) != set(self.scope.split())):
-            raise ValueError
-        expires = None
-        if "expires_in" in result:
-            seconds = result["expires_in"]
-            if type(seconds) is not int or not 0 < seconds <= 2147483647:
-                raise ValueError
-            expires = start + seconds
-        # Only the configured resource verifies JWT signatures and assigns
-        # grants. Do not decode claims, store refresh tokens or retry calls.
+        token, expires = access_grant(result, self.scope, start)
         self._install_access(token, expires)
+        if (refresh and "refresh_token" in metadata.get("grant_types_supported", [])
+                and "refresh_token" in result and expires is not None):
+            self._rotation = Rotation(metadata["token_endpoint"], identity_context, client_id, resource, self.scope)
+            self._rotation.accept(result, token, expires)
 
     def _install_access(self, token, expires):
         self.token, self.expires = token, expires
-        self._lock = threading.RLock()
+        self._lock = threading.Condition()
         self._sockets = set()
-        self._ended = threading.Event()
+        self._rotation = None
+        self._generation = object()
+        self._worker = threading.local()
+        self._renewing = False
+
+    def _expire_locked(self):
+        if self.token and self.expires is not None and time.monotonic() >= self.expires:
+            self._end_access_locked()
+
+    def prepare_access(self):
+        # Only a fresh, validated request can consume a grant. No renewal from
+        # a timer, a reply, a failed POST or a background stream.
+        with self._lock:
+            self._expire_locked()
+            if self.token or self._rotation is None:
+                return
+            if self._renewing:
+                raise wire["AccessFailure"]("OAuth renewal in progress.")
+            self._renewing = True
+            rotation = self._rotation
+        try:
+            token, expires = rotation.renew()
+        except (ValueError, OSError, http.client.HTTPException, RecursionError):
+            self.revoke()
+            raise wire["AccessFailure"]("OAuth renewal failed. Restart this client to sign in again.") from None
+        with self._lock:
+            # A concurrent 401 must win even if the issuer accepted the form.
+            if self._rotation is not rotation or time.monotonic() >= expires:
+                self.check_status(401)
+            self.token, self.expires = token, expires
+            self._generation = object()
+            self._renewing = False
+            self._lock.notify_all()
+
+    def stream_guard(self):
+        # Capture on the reader thread, before the worker can be scheduled.
+        return self._bind(self._generation)
+
+    @contextmanager
+    def _bind(self, generation):
+        self._worker.generation = generation
+        try:
+            yield
+        finally:
+            del self._worker.generation
 
     def current_token(self):
         with self._lock:
-            if not self.token or self.expires is not None and time.monotonic() >= self.expires:
-                self.check_status(401)
+            self._expire_locked()
+            if not self.token or getattr(self._worker, "generation", self._generation) is not self._generation:
+                if self._rotation is not None:
+                    raise wire["AccessFailure"]("OAuth access expired during this request.")
+                raise wire["AccessFailure"]("OAuth access ended. Restart this client to sign in again.")
             return self.token
+
+    def reflected(self, frame, token):
+        with self._lock:
+            self.current_token()
+            return self._rotation.reflected(frame) if self._rotation else super().reflected(frame, token)
 
     @contextmanager
     def track_socket(self, sock):
@@ -307,25 +418,34 @@ class OAuthClient(wire["ObserveSession"]):
 
     def revoke(self):
         with self._lock:
+            self._rotation = None
+            self._end_access_locked()
+
+    def _end_access_locked(self):
+        if self._rotation is None:
             super().revoke()
-            self._ended.set()
-            # Wake readers blocked on headers, a partial body or SSE heartbeats.
-            # Only the connection owner closes the TLS object.
-            for sock in self._sockets:
-                try:
-                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
-                except OSError:
-                    pass
+        else:
+            # Preserve the session ID for the same grant. Re-initialization
+            # would replace a target handle and discard unused reservations.
+            self.token = None
+        self._lock.notify_all()
+        # Wake readers blocked on headers, a partial body or SSE heartbeats.
+        # Only the connection owner closes the TLS object.
+        for sock in self._sockets:
+            try:
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def _watch_expiry(self):
-        while True:
-            left = self.expires - time.monotonic()
-            if left <= 0:
-                self.revoke()
-                return
-            # A valid expires_in can exceed the Windows wait range.
-            if self._ended.wait(min(left, threading.TIMEOUT_MAX / 2)):
-                return
+        with self._lock:
+            while self.token or self._rotation:
+                if not self.token:
+                    self._lock.wait()
+                else:
+                    # A valid expires_in can exceed the Windows wait range.
+                    self._lock.wait(min(self.expires - time.monotonic(), threading.TIMEOUT_MAX / 2))
+                    self._expire_locked()
 
     def serve(self, protocol, parser):
         watcher = None
@@ -340,10 +460,16 @@ class OAuthClient(wire["ObserveSession"]):
                 watcher.join()
 
     def _post(self, message, per_request=False):
-        reply = super()._post(message, per_request)
-        # End OAuth access even for an echoed bearer in a rejected upstream error.
-        self.check_reply(reply)
-        return reply
+        try:
+            reply = super()._post(message, per_request)
+            # End OAuth access even for an echoed bearer in a rejected upstream error.
+            self.check_reply(reply)
+            return reply
+        except wire["AccessFailure"]:
+            if message["method"] in ("initialize", "notifications/initialized"):
+                # A failed handshake must not become reusable after renewal.
+                self.session = None
+            raise
 
     def check_status(self, status):
         if status == 401:
@@ -359,12 +485,15 @@ def main():
     parser.add_argument("--issuer", required=True, help="registered HTTPS issuer")
     parser.add_argument("--client-id", required=True, help="pre-registered public native client ID")
     parser.add_argument("--access", choices=tuple(SCOPES), default="evidence")
+    parser.add_argument("--refresh", action="store_true",
+                        help="allow in-memory token rotation on the next protected request after local expiry")
     parser.add_argument("--ca-file", default=os.environ.get("KNLIVEDBG_TLS_CA"), help="optional resource CA file")
     parser.add_argument("--issuer-ca-file", help="optional separate CA file for issuer discovery and token exchange")
     parser.add_argument("--stdio-protocol", choices=(wire["PROTOCOL"], wire["STDIO_PROTOCOL"]), default=wire["PROTOCOL"])
     args = parser.parse_args()
     try:
-        client = OAuthClient(args.endpoint, args.ca_file, args.issuer, args.issuer_ca_file, args.client_id, args.access)
+        client = OAuthClient(args.endpoint, args.ca_file, args.issuer, args.issuer_ca_file, args.client_id,
+                             args.access, refresh=args.refresh)
     except (ValueError, OSError, http.client.HTTPException, RecursionError):
         parser.exit(2, "OAuth sign-in failed. Check HTTPS trust, registration, consent and requested scopes.\n")
     client.serve(args.stdio_protocol, parser)

@@ -223,18 +223,25 @@ python -I -B tools/mcp-oauth-client.py --endpoint https://192.0.2.10:51766/mcp/ 
 3. The default stdio protocol is `2025-06-18`. Choose `evidence` (default),
    `operations` or `both` for `--access`. To reserve a query ID, request
    `both` and have the operator enable a journal and both permissions.
-4. On expiry or HTTP 401, restart the launcher and sign in again. HTTP 403
-   calls for checking the requested scopes and the operator's grant.
-5. If a subscription ends, check `tasks/get` with the saved task ID after
-   signing in. If the task has expired or a query response is missing, use
+4. By default, restart the launcher and sign in again on expiry. For
+   [on-demand renewal](MCP_SERVER_DESIGN.md#oauth-token-rotation), add `--refresh`
+   to the command above. Register the public client for `refresh_token` grants
+   with an issuer that rotates them on every exchange. The issuer must
+   advertise this grant and supply a refresh token and `expires_in`.
+   Otherwise sign in again when access ends.
+5. On HTTP 401 or failed renewal, restart and sign in again. For HTTP 403,
+   check the requested scopes and the operator's grant.
+6. If a subscription ends, check `tasks/get` with the saved task ID once
+   access is available. If the task has expired or a query response is missing, use
    `operations.get` with the saved ID. A cancelled subscription alone says
    nothing about whether a query finished.
 
 See [expiry during a request](MCP_SERVER_DESIGN.md#oauth-expiry-during-a-request)
 for the notification or error to expect on each type of request.
 
-The launcher retains only the access token in memory. It never obtains a
-token from `KNLIVEDBG_TOKEN` or an endpoint descriptor. The
+The launcher keeps tokens in memory only. It renews on the next protected
+request after local expiry and never replays a query or resumes a subscription.
+It never obtains a token from `KNLIVEDBG_TOKEN` or an endpoint descriptor. The
 [authorization flow](MCP_SERVER_DESIGN.md#interactive-oauth-client)
 describes discovery and the limits of the local tests.
 
