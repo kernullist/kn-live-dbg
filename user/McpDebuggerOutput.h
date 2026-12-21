@@ -107,13 +107,18 @@ namespace mcpoutput
         return {};
     }
 
-    inline std::wstring DebuggerSchema(const std::wstring& tool, const wchar_t* scope)
+    inline std::wstring DebuggerAuthority(const wchar_t* scope)
     {
-        const auto report = DebuggerReport(tool);
-        const auto authority = Object({
+        return Object({
             {L"schema", Constant(L"kn.mcp_authority.v1")}, {L"scope", Constant(scope)},
             {L"status", LR"({"enum":["invalid_arguments","blocked_by_policy"]})"}
         });
+    }
+
+    inline std::wstring DebuggerSchema(const std::wstring& tool, const wchar_t* scope)
+    {
+        const auto report = DebuggerReport(tool);
+        const auto authority = DebuggerAuthority(scope);
         const auto text = Object({
             {L"schema", Constant(L"kn.mcp_text.v1")}, {L"content_index", LR"({"const":0})"},
             {L"status", LR"({"enum":["text","error","unknown_outcome"]})"}, {L"automatic_retry", Never}
@@ -126,5 +131,24 @@ namespace mcpoutput
         const auto status = unknown ? L"unknown_outcome" : failed ? L"error" : L"text";
         return LR"({"schema":"kn.mcp_text.v1","content_index":0,"status":)" +
             mcpjson::Quote(status) + LR"(,"automatic_retry":false})";
+    }
+
+    // A successful engine return cannot prove an external effect. Report the
+    // same limits as the receipt, including when no receipt was issued.
+    inline std::wstring WriteResultSchema(const wchar_t* scope)
+    {
+        const auto result = Object({
+            {L"schema", Constant(L"kn.mcp_write_result.v1")}, {L"content_index", LR"({"const":0})"},
+            {L"status", LR"({"enum":["effect_unverified","error","unknown_outcome"]})"},
+            {L"effects_verified", Never}, {L"rollback_performed", Never}, {L"automatic_retry", Never}
+        });
+        return LR"({"type":"object","oneOf":[)" + DebuggerAuthority(scope) + L"," + result + L"]}";
+    }
+
+    inline std::wstring WriteResult(bool failed, bool unknown)
+    {
+        const auto status = unknown ? L"unknown_outcome" : failed ? L"error" : L"effect_unverified";
+        return LR"({"schema":"kn.mcp_write_result.v1","content_index":0,"status":)" + mcpjson::Quote(status) +
+            LR"(,"effects_verified":false,"rollback_performed":false,"automatic_retry":false})";
     }
 }

@@ -91,7 +91,10 @@ Every meaningful step is reviewed, corrected, validated and committed separately
 P14 and P16 publish [debugger output schemas](MCP_SERVER_DESIGN.md#debugger-output-schemas)
 for the 68 tools listed with writes locked. The [contract tests](VALIDATION.md#mcp-debugger-output-schemas-on-2026-12-22)
 cover native report formats, captured text, errors and operation receipts.
-Schemas for the additional write tools remain open.
+The [shared write result schema](MCP_SERVER_DESIGN.md#write-result-schemas)
+marks effects as unverified and rules out automatic retries for 12 additional tools.
+[Offline checks](VALIDATION.md#mcp-write-result-schemas-on-2026-12-22)
+cover refusal, failure and a late engine return. Per-write approval remains open.
 
 P14 and P16 support [catalog pagination](MCP_SERVER_DESIGN.md#catalog-pagination).
 The [pagination tests](VALIDATION.md#mcp-catalog-pagination-on-2026-12-22)

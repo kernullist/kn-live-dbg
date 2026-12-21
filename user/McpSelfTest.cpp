@@ -680,6 +680,7 @@ int RunMcpToolCatalogSelfTest()
         Check(&context, !catalog.empty(), L"catalog-not-empty");
         Check(&context, McpRequestBodySelfTest(), L"http-body-bounds-eof-and-read-failure");
         Check(&context, McpOperationWireSelfTest(), L"operation-wire-preserves-payload-and-exposes-metadata");
+        Check(&context, McpWriteResultSelfTest(false), L"write-results-never-verify-effects-or-retry");
         CheckReadOnlyTool(&context, L"operations.get", {L"operation_id"});
         std::wstring operationArgumentError;
         Check(&context, ValidateMcpToolArguments(L"operations.get", L"{\"operation_id\":\"00000000000000000000000000000001\"}", &operationArgumentError) &&
@@ -1452,6 +1453,10 @@ int RunMcpTransportSelfTest(bool observe, bool emitSamples)
         Check(&context, expected.size() == 68 && McpManifestMatches(lastResponse, L"tools", L"name", expected),
             L"http-legacy-complete-write-locked-catalog");
         sample(L"catalog");
+        if (emitSamples)
+        {
+            Check(&context, McpWriteResultSelfTest(true), L"offline-write-result-samples");
+        }
         post(R"({"jsonrpc":"2.0","id":24,"method":"resources/read","params":{"uri":"kn://capabilities"}})",
             200, L"outputSchema", L"http-debugger-capabilities", nullptr, false, debuggerCatalogBytes);
         sample(L"capabilities");

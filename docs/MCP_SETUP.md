@@ -616,6 +616,10 @@ for the tools in the write-locked catalog. If `structuredContent.schema`
 is `kn.mcp_text.v1`, read `content[0].text` even when it is empty.
 Check `isError`. An `unknown_outcome` calls for a receipt lookup before retrying.
 
+For [write results](MCP_SERVER_DESIGN.md#write-result-schemas), treat
+`effect_unverified` as an engine return without proof of the change.
+Even a failed call may have had a partial effect. Do not retry automatically.
+
 In an observe session, read the [observe output schema](MCP_SERVER_DESIGN.md#observe-tool-output-schemas)
 for your grant and validate `structuredContent`. Check `isError` separately.
 If the original response contained only an error message, it stays in

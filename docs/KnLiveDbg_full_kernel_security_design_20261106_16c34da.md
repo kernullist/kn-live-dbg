@@ -1853,7 +1853,9 @@ raw `!kmon iotrace`는 publication-before-entry와 unload 안전 계약이 해�
 
 ### 19.7. MCP 프로토콜 업데이트
 
-현재 `main`의 [디버거 출력 스키마](MCP_SERVER_DESIGN.ko.md#디버거-도구의-출력-스키마)는 쓰기 잠금 목록의 도구 68개를 설명한다. 검사 보고서에는 버전과 주요 필드 형식을 명시한다. 텍스트와 JSONL은 원문 위치와 상태를 제공한다. [T28 디버거 시험](VALIDATION.md#mcp-debugger-output-schemas-on-2026-12-22)에서 합성 보고서와 루프백 응답을 검증했다. 쓰기 도구 12개는 후속 작업이다.
+현재 `main`의 [쓰기 결과 스키마](MCP_SERVER_DESIGN.ko.md#쓰기-결과의-출력-스키마)는 추가 권한이 있는 세션의 도구 12개에 적용한다. 엔진이 정상 반환해도 실제 변경은 `effect_unverified`로 남긴다. `error`와 `unknown_outcome`을 구분하고 자동 재시도를 허용하지 않는다. 롤백 여부도 거짓으로 표시한다. [T28 합성 결과 시험](VALIDATION.md#mcp-write-result-schemas-on-2026-12-22)은 메모리에서만 쓰기 결과를 직렬화했다. 쓰기별 승인과 사후 확인은 별도 과제다.
+
+현재 `main`의 [디버거 출력 스키마](MCP_SERVER_DESIGN.ko.md#디버거-도구의-출력-스키마)는 쓰기 잠금 목록의 도구 68개를 설명한다. 검사 보고서에는 버전과 주요 필드 형식을 명시한다. 텍스트와 JSONL은 원문 위치와 상태를 제공한다. [T28 디버거 시험](VALIDATION.md#mcp-debugger-output-schemas-on-2026-12-22)에서 합성 보고서와 루프백 응답을 검증했다.
 
 [목록 페이지 처리](MCP_SERVER_DESIGN.ko.md#목록-페이지-처리)는 현재 `main`에서 요청할 때만 적용한다. 권한별로 목록을 먼저 걸러 내고 같은 세션과 메서드, 유효 권한, 도구 폼 설정이 유지되는지 확인한다. 요청별 방식은 세션 커서를 받지 않는다. [T28 페이지 시험](VALIDATION.md#mcp-catalog-pagination-on-2026-12-22)에서 기존 전체 목록과 페이지를 합친 결과를 대조하고 권한 축소, 재시작, 조회 예약 유지를 검증했다.
 

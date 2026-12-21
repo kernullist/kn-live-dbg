@@ -164,7 +164,9 @@ The nine text tools are `byovd.status`, `code.disasm`, `memory.compare`,
 `memory.probe`, `memory.read_pointers`, `memory.search`, `memory.translate`,
 `snapshot.diff` and `timeline.export`. Their `kn.mcp_text.v1` descriptor
 points to the original `content[0].text`. Check `isError` on every call.
-Write-tool schemas and per-write elicitation remain open.
+The [write result schema](MCP_SERVER_DESIGN.md#write-result-schemas) for the 12 additional tools
+distinguishes `effect_unverified`, `error` and `unknown_outcome`. Even a
+`succeeded` receipt leaves the effect unverified. Per-write elicitation remains open.
 
 ## Resources
 

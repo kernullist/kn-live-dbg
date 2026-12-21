@@ -179,6 +179,7 @@ bool McpRequestBodySelfTest();
 bool McpObserveAddressSelfTest();
 bool McpObserveTlsSelfTest();
 bool McpOperationWireSelfTest();
+bool McpWriteResultSelfTest(bool emitSamples);
 bool ValidateMcpToolArguments(const std::wstring& name, const std::wstring& json, std::wstring* error, bool targetBound = false);
 
 class McpServer

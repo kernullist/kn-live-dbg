@@ -33,7 +33,7 @@ def samples(exe):
         run = subprocess.run([exe.resolve(strict=True), "--self-test", "mcp-http", "--output-samples"],
                              cwd=work, capture_output=True, timeout=180, check=True)
     assert not run.stderr and b"failed=0" in run.stdout
-    wire, reports = {}, []
+    wire, reports, offline = {}, [], {}
     for line in run.stdout.splitlines():
         if line.startswith(b"mcp-wire "):
             _, label, raw = line.split(b" ", 2)
@@ -42,11 +42,15 @@ def samples(exe):
         elif line.startswith(b"mcp-report "):
             _, name, raw = line.split(b" ", 2)
             reports.append((name.decode(), decode(decode(raw))))
+        elif line.startswith(b"mcp-safety "):
+            _, label, raw = line.split(b" ", 2)
+            assert label.decode() not in offline
+            offline[label.decode()] = decode(raw)
     assert set(wire) == {
         "catalog", "capabilities", "invalid", "unknown", "captured", "empty", "failed",
         "report", "partial", "timeout", "pending", "completed", "lookup-invalid", "missing",
     }, "incomplete HTTP fixture"
-    return wire, reports
+    return wire, reports, offline
 
 
 def contracts(wire, reports):
@@ -153,16 +157,98 @@ def validate_wire(wire, validators):
     print("14 HTTP samples, escaped and empty text, typed errors, timeout and late receipt")
 
 
+def validate_write_results(wire, offline, validators):
+    # The on-wire listener always has writes locked. The extended catalog
+    # and fictitious operation outcomes come from in-memory serializers.
+    cases = {
+        "busy": ("error", None),
+        "cancelled": ("error", "cancelled_before_execution"),
+        "failed": ("error", "failed"),
+        "timeout": ("unknown_outcome", "unknown_outcome"),
+        "unknown": ("unknown_outcome", "unknown_outcome"),
+        "unknown-without-flag": ("unknown_outcome", "unknown_outcome"),
+        "returned": ("effect_unverified", "succeeded"),
+    }
+    assert set(offline) == {*cases, "catalog", "capabilities", "locked", "invalid", "denied"}
+    locked = wire["catalog"]["result"]["tools"]
+    caps = offline["capabilities"]
+    assert caps["scope"] == "legacy_write_enabled" and caps["tools"] == offline["catalog"]
+    assert "kn.mcp_write_result.v1" not in json.dumps(locked)
+    assert offline["locked"] == {"content": [{"type": "text", "text": "refused"}], "isError": True}
+    tools = caps["tools"]["tools"]
+    writes = [t for t in tools if t["annotations"]["readOnlyHint"] is False]
+    assert len(tools) == len({t["name"] for t in tools}) == 80 and len(writes) == 12
+    assert all(t["name"] not in validators and t["annotations"]["destructiveHint"] is True for t in writes)
+    reads = [t for t in tools if t["annotations"]["readOnlyHint"] is True]
+    assert reads == decode(json.dumps(locked).replace('"legacy_write_locked"', '"legacy_write_enabled"'))
+
+    for tool in writes:
+        schema = tool["outputSchema"]
+        assert schema["type"] == "object" and "$ref" not in json.dumps(schema)
+        Draft202012Validator.check_schema(schema)
+        check = Draft202012Validator(schema)
+        for label, expected in (("invalid", "invalid_arguments"), ("denied", "blocked_by_policy")):
+            result = offline[label]
+            body = result["structuredContent"]
+            assert result["isError"] is True and "_meta" not in result
+            assert decode(result["content"][0]["text"]) == body and check.is_valid(body)
+            assert body == {"schema": "kn.mcp_authority.v1", "scope": caps["scope"], "status": expected}
+            assert not check.is_valid(dict(body, scope="legacy_write_locked"))
+            assert not check.is_valid(dict(body, automatic_retry=True))
+        for label, (status, state) in cases.items():
+            result = offline[label]
+            body = result["structuredContent"]
+            assert result["isError"] is (label != "returned")
+            assert check.is_valid(body) and body == {
+                "schema": "kn.mcp_write_result.v1", "status": status, "content_index": 0,
+                "effects_verified": False, "rollback_performed": False, "automatic_retry": False,
+            }
+            blocks = result["content"]
+            assert all(b["type"] == "text" for b in blocks) and decode(blocks[1]["text"]) == body
+            if state:
+                receipt = result["_meta"][RECEIPT]
+                assert len(blocks) == 3 and blocks[0]["text"] == 'fixture "text"\n'
+                assert decode(blocks[-1]["text"]) == receipt and validators[LOOKUP].is_valid(receipt)
+                assert receipt["state"] == state and receipt["name"] == "fixture.effect"
+                for key in ("effects_verified", "rollback_performed", "automatic_retry"):
+                    assert receipt[key] is body[key] is False
+            else:
+                assert len(blocks) == 2 and blocks[0]["text"] == "refused" and "_meta" not in result
+            for key in body:
+                assert not check.is_valid({k: v for k, v in body.items() if k != key})
+            for key in ("effects_verified", "rollback_performed", "automatic_retry"):
+                assert not check.is_valid(dict(body, **{key: True}))
+            for bad in (dict(body, status="succeeded"), dict(body, status="effect_verified"),
+                        dict(body, content_index=1), dict(body, operation_id="extra")):
+                assert not check.is_valid(bad)
+    pending = offline["timeout"]["_meta"][RECEIPT]
+    finished = offline["returned"]["_meta"][RECEIPT]
+    assert pending["operation_id"] == finished["operation_id"]
+    assert pending["operation_finished"] is False and finished["operation_finished"] is True
+    assert offline["unknown"]["_meta"][RECEIPT]["operation_finished"] is True
+    assert offline["unknown-without-flag"] == offline["unknown"]
+    print("12 offline write schemas, nine outcomes, locked refusal, timeout and late return without verification")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
+    parser.add_argument("--previous-exe", type=Path, help="controller with only read-only debugger schemas")
     args = parser.parse_args()
     if not __debug__:
         parser.error("enable assertions")
-    wire, reports = samples(args.exe)
+    wire, reports, offline = samples(args.exe)
     validators = contracts(wire, reports)
     validate_reports(validators, reports)
     validate_wire(wire, validators)
+    validate_write_results(wire, offline, validators)
+    if args.previous_exe:
+        old, _, old_offline = samples(args.previous_exe)
+        assert not old_offline
+        for label in ("catalog", "capabilities", "unknown", "invalid", "lookup-invalid", "missing"):
+            assert old[label] == wire[label], label
+        validate_wire(old, validators)
+        print("Previous locked catalog, capabilities and errors unchanged, prior receipts still valid")
     print("PASS")
 
 

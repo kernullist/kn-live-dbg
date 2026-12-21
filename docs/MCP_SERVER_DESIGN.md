@@ -1009,8 +1009,28 @@ listener's scope. Always check `isError` as well as `structuredContent`.
   completion. A JSON-RPC error has no tool result to validate.
 
 The [contract tests](VALIDATION.md#mcp-debugger-output-schemas-on-2026-12-22)
-use synthetic data. The 12 additional write tools have no output
-schemas in this step.
+use synthetic data.
+
+### Write result schemas
+
+On current main, the 12 additional tools visible to an authorized write
+session share an output schema. The normal `kn.mcp_write_result.v1`
+descriptor points to the original `content[0].text`. Its JSON copy
+follows in the next text block. A receipt, when present, stays last
+and also appears in `_meta["knlivedbg/operation"]`.
+
+| `status` | Interpretation |
+| --- | --- |
+| `effect_unverified` | The engine returned without reporting an error. A `succeeded` receipt still leaves the effect unverified. |
+| `error` | The call failed or could not start. Check the receipt for dispatch and completion. An error alone cannot rule out a partial effect. |
+| `unknown_outcome` | The caller cannot establish the outcome. A deadline can expire before the engine returns. Query the operation ID if available. |
+
+`effects_verified`, `rollback_performed` and `automatic_retry` are always
+false in this descriptor. Check `isError` separately. Policy and argument
+refusals can return `kn.mcp_authority.v1` with the session scope instead.
+The locked catalog omits these 12 entries. A direct refusal in that mode
+retains its original text. No permission or approval follows from a
+schema or a receipt. See the [offline validation](VALIDATION.md#mcp-write-result-schemas-on-2026-12-22).
 
 ### Observe tool output schemas
 
@@ -1045,7 +1065,7 @@ The bridge keeps older catalogs without output schemas usable. When
 translating a retained catalog to `2026-07-28` stdio it checks the object
 type of each supplied schema. The full schema check runs in the
 [validation suite](VALIDATION.md#mcp-observe-output-schemas-on-2026-12-22).
-Schemas for write tools, progress for other operations
+Progress for other operations
 and per-write elicitation remain open. See [FEATURE_PLAN.md](FEATURE_PLAN.md).
 
 ### Catalog pagination
@@ -1086,6 +1106,9 @@ pages that exceed the two-tool or two-resource scope. See the
 Run the [debugger schema test](../tools/test-mcp-debug-output.py) with
 `--exe` and a Python environment with `jsonschema` installed. It uses
 `--self-test mcp-http --output-samples` on loopback port 51768.
+The listener keeps writes locked. The write result examples use
+in-memory serialization only. Pass `--previous-exe` with the controller
+from `a97aa4e` to compare the locked responses.
 
 Run the [pagination test](../tools/test-mcp-catalog-pages.py) with `--exe`
 and `--openssl`. Add `--previous-exe` with the controller from `9f4bda0` to

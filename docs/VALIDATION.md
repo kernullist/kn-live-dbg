@@ -15118,6 +15118,32 @@ ledger transitions and real journal storage. It opens no listener and
 does not test the index, power failure, package replacement or
 cross-host HTTPS recovery.
 
+## MCP write result schemas on 2026-12-22
+
+The [debugger contract test](../tools/test-mcp-debug-output.py) ran on
+Windows against the x64 Release controller with `--exe` and the `a97aa4e`
+controller as `--previous-exe`. Python `jsonschema` 4.25.1 checked each
+output schema using Draft 2020-12.
+
+* The locked HTTP catalog, capabilities and four error replies matched
+  the previous controller. Its 14 HTTP samples also passed the current
+  read-only checks.
+* The in-memory catalog and capabilities contained the same 80 entries.
+  Each of the 12 additional schemas accepted nine synthetic outcomes.
+  Missing fields, false claims of verification or rollback, permission
+  to retry automatically and denials from the wrong scope failed validation.
+* A synthetic operation timed out and then returned on the same ID. The
+  receipt moved from `unknown_outcome` to `succeeded`. The returned
+  descriptor reported `effect_unverified`. An uncertain outcome kept
+  `isError` true even when the synthetic producer omitted the error flag.
+* Queued cancellation, engine failure and a refusal without a receipt
+  preserved the original first text. Policy and argument errors kept
+  their authority objects.
+
+The test used the catalog and result serializers with a private in-memory
+ledger. Only the locked listener served debugger requests over HTTP.
+No write handler ran. No driver, target effects or rollback were tested.
+
 ## MCP debugger output schemas on 2026-12-22
 
 The [debugger contract test](../tools/test-mcp-debug-output.py) ran against

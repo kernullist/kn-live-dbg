@@ -788,7 +788,26 @@ envelope와 도구 인자를 dispatch 전에 검사하며, schema가 string으�
   검증할 도구 결과가 없다.
 
 [시험](VALIDATION.md#mcp-debugger-output-schemas-on-2026-12-22)에는 합성 자료를
-사용했다. 쓰기를 허용할 때 추가되는 도구의 출력 스키마는 후속 작업이다.
+사용했다.
+
+### 쓰기 결과의 출력 스키마
+
+현재 `main`에서 쓰기 권한이 있을 때 추가되는 도구 12개는 출력 스키마를 공유한다.
+`kn.mcp_write_result.v1`은 원문이 있는 `content[0].text`를 가리킨다. 두 번째
+텍스트에는 이 설명의 JSON 사본이 들어간다. 영수증이 있으면 마지막 텍스트와
+`_meta["knlivedbg/operation"]`에 남는다.
+
+| `status` | 해석 |
+| --- | --- |
+| `effect_unverified` | 엔진이 오류를 보고하지 않고 반환했다. 영수증이 `succeeded`여도 실제 변경 여부는 미확정이다. |
+| `error` | 요청이 실패했거나 실행되지 못했다. 영수증에서 실행과 완료 여부를 확인한다. 일부 변경이 이미 일어났을 수 있다. |
+| `unknown_outcome` | 결과를 확정할 수 없다. 응답 기한 뒤에 엔진이 반환할 수 있으므로 작업 ID가 있으면 상태를 조회한다. |
+
+이 설명의 `effects_verified`, `rollback_performed`, `automatic_retry`는 항상 거짓이다.
+`isError`를 별도로 확인한다. 권한이나 인자에 따른 거부는 세션 범위가 있는
+`kn.mcp_authority.v1`을 반환할 수 있다. 잠금 상태의 목록에는 이 도구들이 없고
+직접 요청을 거부할 때도 기존 텍스트를 유지한다. 스키마나 영수증으로 실행 권한이나
+승인이 생기지 않는다. [오프라인 검증](VALIDATION.md#mcp-write-result-schemas-on-2026-12-22)
 
 ### 관찰 도구의 출력 스키마
 
@@ -818,7 +837,7 @@ Tasks에서는 완료된 작업 내부의 도구 결과에 적용한다. 진행 
 브리지는 출력 스키마가 없는 구버전 목록도 처리한다. `2026-07-28` stdio로 변환할 때는
 제공된 각 스키마가 객체 형식인지 확인한다. 전체 스키마 검증은
 [검증 시험](VALIDATION.md#mcp-observe-output-schemas-on-2026-12-22)에서 수행한다.
-쓰기 도구 12개의 스키마, 다른 작업의 진행 알림과 개별 쓰기 승인은
+다른 작업의 진행 알림과 개별 쓰기 승인은
 [남은 작업](FEATURE_PLAN.md)이다.
 
 ### 목록 페이지 처리
@@ -856,6 +875,8 @@ Tasks에서는 완료된 작업 내부의 도구 결과에 적용한다. 진행 
 
 `jsonschema`를 설치한 Python 환경에서 [디버거 스키마 시험](../tools/test-mcp-debug-output.py)에
 `--exe`를 지정한다. 루프백 포트 51768에서 `--self-test mcp-http --output-samples`를 실행한다.
+리스너의 쓰기는 잠긴 상태로 유지하고 쓰기 결과는 메모리에서만 직렬화한다.
+`--previous-exe`에 `a97aa4e`의 컨트롤러를 지정하면 잠금 상태의 응답을 대조한다.
 
 같은 환경에서 [관찰 도구의 출력 스키마 시험](../tools/test-mcp-output-schema.py)에
 `--exe`와 `--openssl`을 지정한다. `--previous-exe`에 출력 스키마를 추가하기 전 컨트롤러

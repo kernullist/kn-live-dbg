@@ -822,6 +822,17 @@ namespace
         }
     };
 
+    enum class ToolOutput { Unspecified, Observe, DebuggerRead, DebuggerWrite };
+
+    ToolOutput OutputFor(const McpServerConfig& config, const McpToolDef* tool)
+    {
+        if (config.ObserveOnly) { return ToolOutput::Observe; }
+        if (!tool) { return ToolOutput::Unspecified; }
+        if (tool->ReadOnly) { return ToolOutput::DebuggerRead; }
+        // A locked listener still returns its original refusal for hidden tools.
+        return config.AllowWrite ? ToolOutput::DebuggerWrite : ToolOutput::Unspecified;
+    }
+
     std::wstring BuildToolsList(const McpServerConfig& config, const McpObserveGrant& grant, bool offerForm,
         CatalogPage* page = nullptr)
     {
@@ -848,14 +859,19 @@ namespace
             out += L",\"inputSchema\":";
             out += BuildToolSchema(ScopedTool(tool, grant.Target.has_value(), CanReserveQuery(config, grant)),
                 config.ObserveOnly, offerForm);
-            if (config.ObserveOnly)
+            const auto output = OutputFor(config, &tool);
+            if (output == ToolOutput::Observe)
             {
                 const auto schema = mcpoutput::Schema(tool.Name, grant);
                 if (!schema.empty()) { out += L",\"outputSchema\":" + schema; }
             }
-            else if (tool.ReadOnly)
+            else if (output == ToolOutput::DebuggerRead)
             {
                 out += L",\"outputSchema\":" + mcpoutput::DebuggerSchema(tool.Name, ScopeNameFor(config));
+            }
+            else if (output == ToolOutput::DebuggerWrite)
+            {
+                out += L",\"outputSchema\":" + mcpoutput::WriteResultSchema(ScopeNameFor(config));
             }
             out += L",\"annotations\":{\"readOnlyHint\":";
             out += tool.ReadOnly ? L"true" : L"false";
@@ -1120,8 +1136,6 @@ namespace
         return object;
     }
 
-    enum class ToolOutput { Unspecified, Observe, DebuggerRead };
-
     std::wstring BuildToolResult(const McpEngineResult& result, bool includeOperation,
         bool perRequest = false, ToolOutput output = ToolOutput::Unspecified)
     {
@@ -1145,6 +1159,10 @@ namespace
             // Point at the original text. Duplicating large JSONL here would
             // inflate both the structured body and its serialized text block.
             fallback = mcpoutput::DebuggerText(result.IsError, result.OutcomeUnknown);
+        }
+        else if (output == ToolOutput::DebuggerWrite && result.StructuredJson.empty())
+        {
+            fallback = mcpoutput::WriteResult(result.IsError, result.OutcomeUnknown);
         }
         std::wstring out = L"{\"content\":[{\"type\":\"text\",\"text\":";
         out += mcpjson::Quote(primaryText);
@@ -1174,7 +1192,8 @@ namespace
             out += fallback.empty() ? result.StructuredJson : fallback;
         }
         out += L",\"isError\":";
-        out += result.IsError || unavailable ? L"true" : L"false";
+        const bool uncertainWrite = output == ToolOutput::DebuggerWrite && result.OutcomeUnknown;
+        out += result.IsError || unavailable || uncertainWrite ? L"true" : L"false";
         out += L"}";
         if (perRequest) { return ProtocolResult(std::move(out), L"complete", includeOperation ? result.OperationJson : L""); }
         return out;
@@ -2121,6 +2140,84 @@ static McpEngineResult McpAuthorityError(const wchar_t* scope, bool invalid = fa
     result.StructuredJson = L"{\"schema\":\"kn.mcp_authority.v1\",\"scope\":" + mcpjson::Quote(scope) +
         L",\"status\":" + mcpjson::Quote(invalid ? L"invalid_arguments" : L"blocked_by_policy") + L"}";
     return result;
+}
+
+bool McpWriteResultSelfTest(bool emitSamples)
+{
+    // Render only. This configuration is never passed to a listener or an
+    // engine. The ledger contains a synthetic name absent from the catalog.
+    McpServerConfig catalog;
+    catalog.AllowWrite = true;
+    const McpServerConfig locked;
+    const auto sample = [&](const wchar_t* label, const std::wstring& json)
+    {
+        if (emitSamples) { std::wcout << L"mcp-safety " << label << L" " << json << L"\n"; }
+    };
+    size_t count = 0;
+    for (const auto& tool : kTools)
+    {
+        if (tool.ReadOnly) { continue; }
+        if (ToolVisible(tool, locked, {}) || !ToolVisible(tool, catalog, {}) ||
+            OutputFor(locked, &tool) != ToolOutput::Unspecified ||
+            OutputFor(catalog, &tool) != ToolOutput::DebuggerWrite) { return false; }
+        ++count;
+    }
+    if (count != 12) { return false; }
+    if (emitSamples)
+    {
+        sample(L"catalog", BuildToolsList(catalog, {}, false));
+        sample(L"capabilities", BuildCapabilitiesResource(catalog, {}, {}, {}, false));
+    }
+
+    const McpToolDef fixture{L"fixture.effect", L"", false, nullptr, 0};
+    const auto output = OutputFor(catalog, &fixture);
+    McpEngineResult refused;
+    refused.IsError = true;
+    refused.Text = L"refused";
+    const auto hidden = BuildToolResult(refused, true, false, OutputFor(locked, &fixture));
+    if (hidden.find(L"structuredContent") != std::wstring::npos) { return false; }
+    sample(L"locked", hidden);
+    sample(L"busy", BuildToolResult(refused, true, false, output));
+    sample(L"invalid", BuildToolResult(McpAuthorityError(ScopeNameFor(catalog), true), true, false, output));
+    sample(L"denied", BuildToolResult(McpAuthorityError(ScopeNameFor(catalog)), true, false, output));
+
+    McpOperationLedger ledger;
+    const auto render = [&](const wchar_t* label, const std::wstring& id, bool failed, bool unknown, const wchar_t* expected)
+    {
+        McpOperationSnapshot snapshot;
+        if (!ledger.Get(id, &snapshot)) { return false; }
+        McpEngineResult result;
+        result.Text = L"fixture \"text\"\n";
+        result.IsError = failed;
+        result.OutcomeUnknown = unknown;
+        result.OperationJson = McpOperationJson(snapshot);
+        const auto wire = BuildToolResult(result, true, false, output);
+        sample(label, wire);
+        std::wstring body, status, error, flag;
+        if (!mcpjson::FindRawValue(wire, L"structuredContent", &body) ||
+            !mcpjson::GetString(body, L"status", &status) || status != expected ||
+            !mcpjson::FindRawValue(wire, L"isError", &error) || error != (failed || unknown ? L"true" : L"false"))
+        {
+            return false;
+        }
+        for (const auto* key : { L"effects_verified", L"rollback_performed", L"automatic_retry" })
+        {
+            if (!mcpjson::FindRawValue(body, key, &flag) || flag != L"false") { return false; }
+        }
+        return true;
+    };
+    const std::wstring late(32, L'1'), cancelled(32, L'2'), failed(32, L'3'), uncertain(32, L'4');
+    if (!ledger.Begin(late, fixture.Name, 1) || !ledger.Start(late, 2)) { return false; }
+    ledger.WaitEnded(late);
+    return render(L"timeout", late, true, true, L"unknown_outcome") &&
+        ledger.Complete(late, false, false, 3) && render(L"returned", late, false, false, L"effect_unverified") &&
+        ledger.Begin(cancelled, fixture.Name, 4) && ledger.CancelQueued(cancelled, 5) &&
+        render(L"cancelled", cancelled, true, false, L"error") &&
+        ledger.Begin(failed, fixture.Name, 6) && ledger.Start(failed, 7) && ledger.Complete(failed, true, false, 8) &&
+        render(L"failed", failed, true, false, L"error") &&
+        ledger.Begin(uncertain, fixture.Name, 9) && ledger.Start(uncertain, 10) && ledger.Complete(uncertain, true, true, 11) &&
+        render(L"unknown", uncertain, true, true, L"unknown_outcome") &&
+        render(L"unknown-without-flag", uncertain, false, true, L"unknown_outcome");
 }
 
 static McpEngineResult ObserveBudgetError(McpBudgetLimit limit, const wchar_t* stage)
@@ -4844,8 +4941,7 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                     result.Text.size() + result.StructuredJson.size(), result.OperationJson,
                     result.BudgetLimit != McpBudgetLimit::None ? result.StructuredJson : L"");
             };
-            const auto output = config_.ObserveOnly ? ToolOutput::Observe :
-                tool && tool->ReadOnly ? ToolOutput::DebuggerRead : ToolOutput::Unspecified;
+            const auto output = OutputFor(config_, tool);
             const auto reply = RpcResult(idRaw, prompt ? ProtocolResult(
                 LR"({"inputRequests":{"window":{"method":"elicitation/create","params":{"mode":"form",)"
                 LR"("message":"How many timeline events should this query request?",)"
