@@ -586,6 +586,24 @@ audit; this is not a transaction or universal rollback guarantee. After `off`,
 current main requests **write-off** before returning to the REPL. A failed
 transition is reported as unconfirmed. Use `write on` explicitly for lab changes.
 
+## Read a catalog in pages
+
+After initializing a `2025-06-18` session, send this request to a current
+main listener with the same session ID and authentication headers.
+
+```json
+{"jsonrpc":"2.0","id":84,"method":"tools/list","params":{"_meta":{"knlivedbg/paginate":true}}}
+```
+
+If `result.nextCursor` is present, use a new request ID and copy that
+string into `params.cursor` for the same method. Keep following cursors
+until the field is absent. For `2026-07-28`, include the required version
+and capability metadata on every request and keep the same form and Tasks
+settings. On `-32602` for an invalid cursor, discard the partial catalog
+and start a fresh list. The option applies to
+[catalogs](MCP_SERVER_DESIGN.md#catalog-pagination). It does not advance
+`timeline.query` or reserve a new operation ID.
+
 ## Results, timeout and audit
 
 Fetch `tools/list`, `resources/list` and `prompts/list` rather than assuming a

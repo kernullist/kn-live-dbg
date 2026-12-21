@@ -807,7 +807,23 @@ namespace
         return schema;
     }
 
-    std::wstring BuildToolsList(const McpServerConfig& config, const McpObserveGrant& grant, bool offerForm)
+    // Count only entries visible to this caller. The unpaged capability
+    // resource uses the very same serializer without a window.
+    struct CatalogPage
+    {
+        size_t Offset = 0;
+        size_t Limit = 0;
+        size_t Seen = 0;
+
+        bool Include()
+        {
+            const auto index = Seen++;
+            return index >= Offset && index - Offset < Limit;
+        }
+    };
+
+    std::wstring BuildToolsList(const McpServerConfig& config, const McpObserveGrant& grant, bool offerForm,
+        CatalogPage* page = nullptr)
     {
         std::wstring out = L"{\"tools\":[";
         bool first = true;
@@ -818,6 +834,7 @@ namespace
             {
                 continue;
             }
+            if (page && !page->Include()) { continue; }
             if (!first)
             {
                 out += L",";
@@ -892,13 +909,14 @@ namespace
         return false;
     }
 
-    std::wstring BuildResourcesList(const McpServerConfig& config, const McpObserveGrant& grant)
+    std::wstring BuildResourcesList(const McpServerConfig& config, const McpObserveGrant& grant, CatalogPage* page)
     {
         std::wstring out = L"{\"resources\":[";
         bool first = true;
         for (const auto& resource : kResources)
         {
             if (!ResourceVisible(resource.Uri, config, grant)) { continue; }
+            if (page && !page->Include()) { continue; }
             if (!first) { out += L","; }
             first = false;
             out += L"{\"uri\":" + mcpjson::Quote(resource.Uri) + L",\"name\":" + mcpjson::Quote(resource.Name) +
@@ -936,16 +954,16 @@ namespace
         return out;
     }
 
-    std::wstring BuildPromptsList()
+    std::wstring BuildPromptsList(CatalogPage* page)
     {
         std::wstring out = L"{\"prompts\":[";
+        bool first = true;
         for (size_t i = 0; i < kPromptCount; ++i)
         {
+            if (page && !page->Include()) { continue; }
             const McpPromptDef& prompt = kPrompts[i];
-            if (i > 0)
-            {
-                out += L",";
-            }
+            if (!first) { out += L","; }
+            first = false;
             out += L"{\"name\":";
             out += mcpjson::Quote(prompt.Name);
             out += L",\"description\":";
@@ -961,6 +979,79 @@ namespace
         out += L"]}";
         return out;
     }
+
+    // Owned by the serial HTTP listener. There is at most one random token
+    // per visible page boundary, grant, method and negotiated catalog shape.
+    // No client-provided offset or result payload is ever retained.
+    class CatalogCursors
+    {
+        struct Entry
+        {
+            McpObserveGrant Grant;
+            std::wstring Session, Method, Token;
+            bool Form;
+            size_t Offset;
+        };
+        std::vector<Entry> entries_;
+
+    public:
+        void Retire(const std::wstring& session)
+        {
+            entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
+                [&](const Entry& e) { return e.Session == session; }), entries_.end());
+        }
+
+        int List(const McpServerConfig& config, const McpObserveGrant& grant, const std::wstring& session,
+            const std::wstring& method, const std::wstring& params, std::wstring& result)
+        {
+            std::wstring meta, opt, token;
+            const bool flag = mcpjson::FindRawValue(params, L"_meta", &meta) &&
+                mcpjson::FindRawValue(meta, L"knlivedbg/paginate", &opt);
+            const bool continuation = mcpjson::FindRawValue(params, L"cursor", &token);
+            if ((flag && opt != L"true" && opt != L"false") || (continuation && opt == L"false") ||
+                ((flag || continuation) && !mcprequest::OnlyKeys(params, {L"_meta", L"cursor"})))
+            {
+                return -32602;
+            }
+            const bool tools = method == L"tools/list";
+            const bool form = tools && session.empty() && mcprequest::SupportsForm(params);
+            const auto matches = [&](const Entry& e)
+            {
+                return e.Session == session && e.Method == method && e.Form == form && e.Grant == grant;
+            };
+            CatalogPage window;
+            window.Limit = config.ObserveOnly ? (grant.Source.empty() ? 2 : 1) : (tools ? 16 : 4);
+            if (continuation)
+            {
+                if (!mcpjson::GetString(params, L"cursor", &token) || token.size() != 32) { return -32602; }
+                const auto found = std::find_if(entries_.begin(), entries_.end(),
+                    [&](const Entry& e) { return matches(e) && e.Token == token; });
+                if (found == entries_.end()) { return -32602; }
+                window.Offset = found->Offset;
+            }
+            CatalogPage* page = continuation || opt == L"true" ? &window : nullptr;
+            if (tools) { result = BuildToolsList(config, grant, form, page); }
+            else if (method == L"resources/list") { result = BuildResourcesList(config, grant, page); }
+            else if (method == L"resources/templates/list") { result = L"{\"resourceTemplates\":[]}"; }
+            else { result = config.ObserveOnly ? L"{\"prompts\":[]}" : BuildPromptsList(page); }
+
+            const auto next = window.Offset + window.Limit;
+            if (window.Seen <= next) { return 0; }
+            auto found = std::find_if(entries_.begin(), entries_.end(),
+                [&](const Entry& e) { return matches(e) && e.Offset == next; });
+            if (found == entries_.end())
+            {
+                token = RandomHex(16);
+                if (token.empty() || std::any_of(entries_.begin(), entries_.end(),
+                    [&](const Entry& e) { return e.Token == token; })) { return -32603; }
+                entries_.push_back({grant, session, method, token, form, next});
+            }
+            else { token = found->Token; }
+            result.pop_back();
+            result += L",\"nextCursor\":" + mcpjson::Quote(token) + L"}";
+            return 0;
+        }
+    };
 
     const McpPromptDef* FindPrompt(const std::wstring& name)
     {
@@ -3654,6 +3745,7 @@ struct McpServer::HttpIo
     void RetireSession(McpServer& server, const std::wstring& session)
     {
         if (session.empty()) { return; }
+        Catalogs.Retire(session);
         std::lock_guard<std::mutex> lock(server.queueMutex_);
         for (auto& slot : Queries)
         {
@@ -3739,6 +3831,7 @@ struct McpServer::HttpIo
 
     const HTTP_REQUEST* Request = nullptr;
     std::vector<std::wstring> PrincipalSessions;
+    CatalogCursors Catalogs;
     std::function<ULONG(HTTP_REQUEST_ID, std::string*)> Read;
     std::function<void(HTTP_REQUEST_ID, HTTP_RESPONSE&)> Send;
     mcpoauth::Lifetime* CaptureAccess = nullptr; // local authorization fixture only
@@ -3772,6 +3865,7 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
     std::string body;
     bool retireOnRead = false;
     bool pauseOnRead = false;
+    bool catalogPage = false;
     const bool inspect = !config.OAuth.IntrospectionUrl.empty();
     if (inspect)
     {
@@ -3814,7 +3908,8 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
             std::wcout << LR"({"status":503})" << std::endl;
             return;
         }
-        if (response.StatusCode != 200)
+        const bool invalidPage = catalogPage && response.StatusCode == 400;
+        if (response.StatusCode != 200 && !invalidPage)
         {
             if (challenge.empty() || response.EntityChunkCount) { valid = false; return; }
             std::wcout << L"{\"status\":" << response.StatusCode << L",\"challenge\":"
@@ -3827,7 +3922,14 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
             return;
         }
         const auto& chunk = response.pEntityChunks[0].FromMemory;
-        std::wcout << mcpjson::Utf8ToWide(std::string(static_cast<const char*>(chunk.pBuffer), chunk.BufferLength)) << std::endl;
+        const auto reply = mcpjson::Utf8ToWide(std::string(static_cast<const char*>(chunk.pBuffer), chunk.BufferLength));
+        if (invalidPage)
+        {
+            std::wstring error, code;
+            if (!mcpjson::FindRawValue(reply, L"error", &error) || !mcpjson::FindRawValue(error, L"code", &code) ||
+                code != L"-32602") { valid = false; return; }
+        }
+        std::wcout << reply << std::endl;
     };
     request.Verb = HttpVerbGET;
     request.CookedUrl.pAbsPath = mcpoauth::MetadataPath;
@@ -3888,6 +3990,10 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
         const auto auth = mcpjson::WideToUtf8(header);
         if (auth.size() > 32768) { return 2; }
         std::wstring option;
+        // A local fixture control to exercise continuation across signed
+        // credentials of the same principal with different effective scopes.
+        catalogPage = method == L"tools/list" &&
+            mcpjson::FindRawValue(line, L"catalogPage", &option) && option == L"true";
         pauseOnRead = inspect && mcpjson::FindRawValue(line, L"pauseOnRead", &option) && option == L"true";
         mcpoauth::Lifetime captured;
         io.CaptureAccess = nullptr;
@@ -3911,8 +4017,11 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
             }
             // Authorized controls read their actual projected catalog. All
             // denied calls retain the original requested operation and scope.
-            method = L"resources/read";
-            params = LR"({"uri":"kn://capabilities"})";
+            if (!catalogPage)
+            {
+                method = L"resources/read";
+                params = LR"({"uri":"kn://capabilities"})";
+            }
         }
         std::wstring name;
         mcpjson::GetString(params, mcprequest::TaskMethod(method) ? L"taskId" :
@@ -3939,7 +4048,8 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
             L",\"params\":{" + members + (members.empty() ? L"" : L",") +
             LR"("_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":)" +
             (mcprequest::TaskMethod(method) || method == mcprequest::Listen ?
-                LR"({"extensions":{"io.modelcontextprotocol/tasks":{}}})" : L"{}") + L"}}}");
+                LR"({"extensions":{"io.modelcontextprotocol/tasks":{}}})" : L"{}") +
+            (catalogPage ? LR"(,"knlivedbg/paginate":true)" : L"") + L"}}}");
         server.ProcessHttpRequest(io);
         io.CaptureAccess = nullptr;
         if (captured.ExpiresUtc)
@@ -4336,11 +4446,6 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                     (CanReserveQuery(config_, grant) ? LR"(,"extensions":{"io.modelcontextprotocol/tasks":{}})" : L"") + L"}}");
                 return;
             }
-            if (method == L"resources/templates/list")
-            {
-                sendResult(L"{\"resourceTemplates\":[]}");
-                return;
-            }
         }
         else if (modernBody)
         {
@@ -4526,9 +4631,18 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
             return;
         }
 
-        if (method == L"tools/list")
+        if (method == L"tools/list" || method == L"resources/list" ||
+            method == L"resources/templates/list" || method == L"prompts/list")
         {
-            sendResult(BuildToolsList(config_, grant, perRequest && mcprequest::SupportsForm(params)));
+            std::wstring object;
+            const int code = io.Catalogs.List(config_, grant, perRequest ? L"" : session, method, params, object);
+            if (code == -32602) { invalid(code, L"invalid catalog cursor or pagination parameters"); }
+            else if (code)
+            {
+                sendResponse(requestId, perRequest ? 500 : 200, perRequest ? "Internal Server Error" : "OK",
+                    RpcError(idRaw, code, L"catalog unavailable"));
+            }
+            else { sendResult(std::move(object)); }
             return;
         }
 
@@ -4737,12 +4851,6 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
             return;
         }
 
-        if (method == L"resources/list")
-        {
-            sendResult(BuildResourcesList(config_, grant));
-            return;
-        }
-
         if (method == L"resources/read")
         {
             std::wstring uri;
@@ -4839,12 +4947,6 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
             }
             result += L"}";
             sendResult(std::move(result));
-            return;
-        }
-
-        if (method == L"prompts/list")
-        {
-            sendResponse(requestId, 200, "OK", RpcResult(idRaw, config_.ObserveOnly ? L"{\"prompts\":[]}" : BuildPromptsList()));
             return;
         }
 

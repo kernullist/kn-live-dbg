@@ -23,6 +23,8 @@ STDIO_PROTOCOL = "2026-07-28"
 BRIDGE_INFO = {"name": "knlivedbg-observe-stdio", "version": "1.0"}
 TOOLS = ("timeline.query", "operations.get")
 RESOURCES = ("kn://capabilities", "kn://operations/next")
+PAGINATE = "knlivedbg/paginate"
+CATALOGS = {"tools/list": ("tools", "name"), "resources/list": ("resources", "uri")}
 PER_REQUEST = ("io.modelcontextprotocol/protocolVersion", "io.modelcontextprotocol/clientCapabilities",
                "io.modelcontextprotocol/clientInfo")
 TASKS = "io.modelcontextprotocol/tasks"
@@ -827,6 +829,9 @@ class StdioAdapter:
         self.upstream = upstream
         self.sequence = 0
         self.streams = {}
+        # Only the two retained tools and two resource URIs can be forwarded.
+        # Remember one boundary per route and catalog shape, never the body.
+        self.cursors = {}
         self.output = output
         self.protected_output = protected_output
         self.output_lock = threading.Lock()
@@ -904,14 +909,23 @@ class StdioAdapter:
         if info_key in meta and (not isinstance(info, dict) or not isinstance(info.get("name"), str)
                                  or not isinstance(info.get("version"), str)):
             return rpc_error(identity, -32602, "invalid clientInfo")
-        # Never pass through client metadata, including extension options.
+        # Build the selected upstream metadata afresh below.
         args = {key: value for key, value in params.items() if key != "_meta"}
         form = supports_form(meta[capabilities_key])
         extensions = meta[capabilities_key].get("extensions", {})
         if not isinstance(extensions, dict) or not isinstance(extensions.get(TASKS, {}), dict):
             return rpc_error(identity, -32602, "invalid extensions")
         tasks = TASKS in extensions
-        if method in ("server/discover", "ping", "resources/templates/list", "tools/list", "resources/list"):
+        paging = False
+        if method in CATALOGS:
+            flag = meta.get(PAGINATE, False)
+            route = method, tasks, form if method == "tools/list" else False
+            previous = self.cursors.get(route)
+            if (type(flag) is not bool or set(args) - {"cursor"} or
+                    ("cursor" in args and (meta.get(PAGINATE) is False or not previous or args["cursor"] != previous[0]))):
+                return rpc_error(identity, -32602, "invalid catalog cursor or pagination parameters")
+            paging = flag or "cursor" in args
+        elif method in ("server/discover", "ping", "resources/templates/list"):
             if args:
                 return rpc_error(identity, -32602, "unexpected parameters")
             if method == "server/discover" and not tasks:
@@ -920,6 +934,8 @@ class StdioAdapter:
             if method == "ping":
                 return completed(identity, {})
             if method == "resources/templates/list":
+                if type(meta.get(PAGINATE, False)) is not bool:
+                    return rpc_error(identity, -32602, "invalid pagination option")
                 return completed(identity, {"resourceTemplates": []})
         elif method == "tools/call":
             if (not permitted(method, args) or set(args) - {"name", "arguments", "inputResponses"}
@@ -960,8 +976,14 @@ class StdioAdapter:
             return rpc_error(identity, -32603, "could not initialize the HTTPS observation session")
         self.sequence += 1
         message = {"jsonrpc": "2.0", "id": self.sequence, "method": method, "params": args}
+        # Rebuild the metadata from the selected route. Only forward the
+        # recognized boolean on the initial page, never arbitrary client keys.
+        if tasks or (paging and "cursor" not in args):
+            upstream_meta = task_declaration() if tasks else {}
+            if paging and "cursor" not in args:
+                upstream_meta[PAGINATE] = True
+            message["params"] = dict(args, _meta=upstream_meta)
         if tasks:
-            message["params"] = dict(args, _meta=task_declaration())
             self.upstream.prepare_access()
             reply = self.upstream._post(message, per_request=True)
         else:
@@ -972,6 +994,14 @@ class StdioAdapter:
         if tasks and isinstance(error, dict) and error.get("code") == -32021:
             return missing_tasks(identity)
         raw = reply.get("result")
+        if paging and isinstance(raw, dict) and "nextCursor" in raw:
+            cursor = raw["nextCursor"]
+            # Cursors are opaque. Even an empty string identifies another page.
+            if "cursor" in args or not isinstance(cursor, str):
+                return rpc_error(identity, -32603, "invalid catalog continuation")
+            raw = {key: value for key, value in raw.items() if key != "nextCursor"}
+        else:
+            cursor = None
         body = native_result(method, args, raw) if tasks else raw if retained_result(method, args, raw) else None
         if body is None:
             return rpc_error(identity, -32603, "observation reply unavailable. Check any saved operation ID before retrying.")
@@ -980,6 +1010,19 @@ class StdioAdapter:
         # Check what can actually be forwarded. Re-encoding embedded JSON can
         # turn escapes into literal credentials. Rejected upstream errors stay local.
         self.upstream.check_reply(reply)
+        if paging:
+            field, key = CATALOGS[method]
+            entries = body[field]
+            if cursor is not None:
+                if len(entries) != 1:
+                    return rpc_error(identity, -32603, "invalid catalog boundary")
+                self.cursors[route] = cursor, entries[0][key]
+                body["nextCursor"] = cursor
+            elif "cursor" in args:
+                if len(entries) != 1 or entries[0][key] == previous[1]:
+                    return rpc_error(identity, -32603, "invalid catalog continuation")
+            else:
+                self.cursors.pop(route, None)
         response = completed(identity, body, raw["resultType"] if tasks else "complete")
         if self.protected_output is None:
             return response

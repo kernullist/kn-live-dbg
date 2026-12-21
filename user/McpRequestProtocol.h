@@ -328,6 +328,10 @@ namespace mcprequest
                 return Failure{-32602, L"invalid tool parameters"};
             }
         }
+        else if (method == L"tools/list" || method == L"resources/list")
+        {
+            if (!OnlyKeys(params, {L"_meta", L"cursor"})) { return Failure{-32602, L"unexpected list parameters"}; }
+        }
         else if (!(read ? OnlyKeys(params, {L"_meta", L"uri"}) : OnlyKeys(params, {L"_meta"})))
         {
             return Failure{-32602, L"unexpected parameters"};

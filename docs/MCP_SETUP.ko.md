@@ -499,6 +499,22 @@ HTTP 헤더에는 `Mcp-Session-Id`를 보낸다. 유효 기간은 기본 300초�
 `null`로 바뀐다. 다시 초기화해도 남은 예산은 유지된다. 조회 결과가 비어 있으면
 현재 저장된 행 중 일치하는 행이 없다는 뜻이다. [대상별 권한](MCP_SERVER_DESIGN.ko.md#프로세스-수명별-조회-권한)
 
+## 목록을 페이지별로 읽기
+
+현재 `main`의 리스너에서 `2025-06-18` 세션을 초기화한 뒤 같은 세션 ID와
+인증 헤더로 다음 요청을 보낸다.
+
+```json
+{"jsonrpc":"2.0","id":84,"method":"tools/list","params":{"_meta":{"knlivedbg/paginate":true}}}
+```
+
+`result.nextCursor`가 있으면 새 요청 ID를 사용하고 같은 메서드의 `params.cursor`에
+그 문자열을 그대로 넣는다. `nextCursor` 필드가 사라질 때까지 반복한다.
+`2026-07-28`에서는 매 요청에 필수 버전과 기능 정보를 넣고 폼과 Tasks 설정을 유지한다.
+커서 오류 `-32602`를 받으면 모아 둔 페이지를 버리고 목록을 처음부터 다시 읽는다.
+이 옵션은 [목록 조회](MCP_SERVER_DESIGN.ko.md#목록-페이지-처리)에 적용한다.
+`timeline.query`의 다음 행을 읽거나 새 작업 ID를 예약하지 않는다.
+
 ## 결과·시간 초과·감사
 
 `tools/list`, `resources/list`, `prompts/list`로 활성 목록을 확인한다.

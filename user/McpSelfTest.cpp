@@ -1448,6 +1448,42 @@ int RunMcpTransportSelfTest(bool observe)
             L"kn://drivers/status", L"kn://ti/stats", L"kn://modules/kernel", L"kn://session/symbols", L"kn://snapshot/current",
             L"kn://audit/tail" }), L"http-legacy-complete-resource-catalog");
     }
+    // Compare the complete ordered wire array, including every nested schema,
+    // with the concatenated pages. No engine thread services these requests.
+    const auto catalogPages = [&](const std::string& method, const wchar_t* field, bool expectMore)
+    {
+        const auto prefix = std::string(R"({"jsonrpc":"2.0","id":88,"method":")") + method + R"(","params":)";
+        post(prefix + "{}}", 200, field, L"http-catalog-whole");
+        std::wstring full, reference, cursor;
+        if (!mcpjson::FindRawValue(lastResponse, L"result", &full) ||
+            !mcpjson::FindRawValue(full, field, &reference) ||
+            mcpjson::FindRawValue(full, L"nextCursor", &cursor)) { return false; }
+        std::set<std::wstring> seen;
+        std::wstring combined = L"[";
+        for (unsigned int page = 0; page != 80; ++page)
+        {
+            const auto params = page == 0 ? std::string(R"({"_meta":{"knlivedbg/paginate":true}})") :
+                "{\"cursor\":" + mcpjson::WideToUtf8(mcpjson::Quote(cursor)) + "}";
+            post(prefix + params + "}", 200, field, L"http-catalog-page");
+            std::wstring result, items, raw;
+            if (!mcpjson::FindRawValue(lastResponse, L"result", &result) ||
+                !mcpjson::FindRawValue(result, field, &items) || items.size() < 2 ||
+                items.front() != L'[' || items.back() != L']' || (expectMore && items.size() == 2)) { return false; }
+            if (page) { combined += L','; }
+            combined.append(items, 1, items.size() - 2);
+            if (!mcpjson::FindRawValue(result, L"nextCursor", &raw))
+            {
+                return (page != 0) == expectMore && combined + L"]" == reference;
+            }
+            if (!mcpjson::GetString(result, L"nextCursor", &cursor) || cursor.empty() ||
+                !seen.insert(cursor).second) { return false; }
+        }
+        return false;
+    };
+    Check(&context, catalogPages("tools/list", L"tools", true), L"http-catalog-tool-pages-exact");
+    Check(&context, catalogPages("resources/list", L"resources", true), L"http-catalog-resource-pages-exact");
+    Check(&context, catalogPages("prompts/list", L"prompts", !observe), L"http-catalog-prompt-pages-exact");
+    Check(&context, catalogPages("resources/templates/list", L"resourceTemplates", false), L"http-catalog-no-templates");
     const auto readWireBudget = [&]()
     {
         post(R"({"jsonrpc":"2.0","id":24,"method":"resources/read","params":{"uri":"kn://capabilities"}})",

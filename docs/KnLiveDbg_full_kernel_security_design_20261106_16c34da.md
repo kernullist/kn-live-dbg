@@ -1853,7 +1853,9 @@ raw `!kmon iotrace`는 publication-before-entry와 unload 안전 계약이 해�
 
 ### 19.7. MCP 프로토콜 업데이트
 
-[관찰 도구의 출력 스키마](MCP_SERVER_DESIGN.ko.md#관찰-도구의-출력-스키마)는 공유 세션에서 도구 5개에 적용한다. 소스·대상별 세션에서는 권한이 있는 도구의 반환 필드만 명시한다. 호출자는 `structuredContent`의 형식과 `isError`를 따로 확인한다. [T28 스키마 시험](VALIDATION.md#mcp-observe-output-schemas-on-2026-12-22)에서 권한별 응답과 거부, 시간 초과, 복구 영수증을 검증했다. 기존 디버거 모드와 페이지 처리는 후속 작업이다.
+[목록 페이지 처리](MCP_SERVER_DESIGN.ko.md#목록-페이지-처리)는 현재 `main`에서 요청할 때만 적용한다. 권한별로 목록을 먼저 걸러 내고 같은 세션과 메서드, 유효 권한, 도구 폼 설정이 유지되는지 확인한다. 요청별 방식은 세션 커서를 받지 않는다. [T28 페이지 시험](VALIDATION.md#mcp-catalog-pagination-on-2026-12-22)에서 기존 전체 목록과 페이지를 합친 결과를 대조하고 권한 축소, 재시작, 조회 예약 유지를 검증했다.
+
+[관찰 도구의 출력 스키마](MCP_SERVER_DESIGN.ko.md#관찰-도구의-출력-스키마)는 공유 세션에서 도구 5개에 적용한다. 소스·대상별 세션에서는 권한이 있는 도구의 반환 필드만 명시한다. 호출자는 `structuredContent`의 형식과 `isError`를 따로 확인한다. [T28 스키마 시험](VALIDATION.md#mcp-observe-output-schemas-on-2026-12-22)에서 권한별 응답과 거부, 시간 초과, 복구 영수증을 검증했다. 기존 디버거 도구의 출력 스키마는 후속 작업이다.
 
 [HTTPS stdio 세션 조회](MCP_SERVER_DESIGN.ko.md#https-stdio-세션-조회)는 `2025-06-18`의 `timeline.query` 진행 알림과 취소를 지원한다. 브리지는 로컬 요청 ID와 진행 토큰을 서버용 값으로 바꾸고 취소할 때 원래 세션과 인증 정보를 사용한다. [T28 브리지 시험](VALIDATION.md#mcp-session-bridge-on-2026-12-22)에서 취소 순서와 인증 만료, 원장 재개방을 확인했다. 호스트 간 복구는 별도 검증이 필요하다.
 

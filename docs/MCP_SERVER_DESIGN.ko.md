@@ -795,13 +795,45 @@ Tasks에서는 완료된 작업 내부의 도구 결과에 적용한다. 진행 
 브리지는 출력 스키마가 없는 구버전 목록도 처리한다. `2026-07-28` stdio로 변환할 때는
 제공된 각 스키마가 객체 형식인지 확인한다. 전체 스키마 검증은
 [검증 시험](VALIDATION.md#mcp-observe-output-schemas-on-2026-12-22)에서 수행한다.
-통일된 페이지 처리, 기존 디버거 도구의 스키마, 다른 작업의 진행 알림과 개별 쓰기 승인은
+기존 디버거 도구의 스키마, 다른 작업의 진행 알림과 개별 쓰기 승인은
 [남은 작업](FEATURE_PLAN.md)이다.
+
+### 목록 페이지 처리
+
+현재 `main`에서는 기본적으로 전체 목록을 한 번에 반환한다. 첫 페이지를 받으려면
+`params._meta["knlivedbg/paginate"]`를 `true`로 지정한다. 이 옵션은 KnLiveDbg에서
+추가했다. 다음 페이지부터는 [세션 방식](https://modelcontextprotocol.io/specification/2025-06-18/server/utilities/pagination)과
+[요청별 방식](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/pagination)의
+표준 필드를 사용한다. 같은 메서드와 인증 정보로 `nextCursor` 값을 변경 없이
+`params.cursor`에 넣는다. 빈 문자열도 유효할 수 있으므로 필드가 없을 때까지 읽는다.
+페이지 크기는 서버가 정한다.
+
+| 목록 | 세션 방식 | 요청별 방식 |
+| --- | --- | --- |
+| `tools/list`, `resources/list` | 디버거와 관찰 모드 | 소스·대상별 관찰 모드 |
+| `prompts/list` | 디버거 프롬프트 목록. 관찰 모드에서는 빈 목록 | 지원하지 않음 |
+| `resources/templates/list` | 빈 목록 | 빈 목록 |
+
+리스너는 요청마다 권한을 확인한 뒤 허용된 항목만 세어 페이지를 나눈다. 각 경계에
+임의의 커서를 하나씩 발급하고 같은 조건으로 요청하면 같은 페이지를 반환한다.
+커서는 유효 권한, 메서드, 세션 또는 요청별 방식, 도구의 폼 지원 여부에 따라 구분한다.
+세션을 교체하면 이전 세션의 커서가 사라지고 리스너를 재시작하면 모든 커서가 사라진다.
+`kn://capabilities`에는 항상 허용된 도구 전체가 들어 있다. 목록을 읽는 동안에는
+조회 한도를 쓰거나 작업 ID 예약을 교체하지 않는다.
+
+`2026-07-28` stdio 어댑터는 같은 전송 경로와 폼 설정에서 직접 받은 커서만 사용한다.
+페이지 요청에서는 표준 프로토콜 정보 외에 인식한 옵션과 커서만 전달한다.
+요청하지 않은 커서, 중복 항목, 도구 2개나 리소스 2개의 허용 범위를 넘는 응답은 거부한다.
+[요청 예시](MCP_SETUP.ko.md#목록을-페이지별로-읽기)를 참고한다.
 
 ## 검증
 
+[목록 페이지 시험](../tools/test-mcp-catalog-pages.py)에 `--exe`와 `--openssl`을 지정한다.
+`--previous-exe`에 `9f4bda0`의 컨트롤러를 지정하면 기존 전체 목록과도 대조한다.
+
 `jsonschema`를 설치한 Python 환경에서 [출력 스키마 시험](../tools/test-mcp-output-schema.py)에
-`--exe`와 `--openssl`을 지정한다. `--previous-exe`에 직전 컨트롤러를 지정하면 기존 목록 필드도 대조한다.
+`--exe`와 `--openssl`을 지정한다. `--previous-exe`에 출력 스키마를 추가하기 전 컨트롤러
+(예를 들어 `a0ea541`)를 지정하면 기존 목록 필드도 대조한다.
 
 [세션 브리지 시험](../tools/test-mcp-session-bridge.py)에 `--exe`와 `--openssl`을
 지정하면 루프백에서 HTTPS와 OAuth 실행 경로, 취소 처리와 저장된 영수증을 확인한다.

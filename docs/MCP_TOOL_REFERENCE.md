@@ -155,8 +155,10 @@ report progress over SSE. The [HTTPS stdio bridge](MCP_SETUP.md#follow-a-session
 also forwards session progress and cancellation for scoped `timeline.query`.
 Each visible observe tool has an [output schema](MCP_SERVER_DESIGN.md#observe-tool-output-schemas)
 for its `structuredContent`, including tool errors. Always check `isError`.
-Uniform pagination, schemas for the legacy debugger tools and per-write
-elicitation remain open.
+To [page through a catalog](MCP_SETUP.md#read-a-catalog-in-pages), set
+`params._meta["knlivedbg/paginate"]` to `true` on the first list request.
+Use `nextCursor` unchanged as `params.cursor` until the field is absent.
+Schemas for the legacy debugger tools and per-write elicitation remain open.
 
 ## Resources
 

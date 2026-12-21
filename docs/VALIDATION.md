@@ -15118,6 +15118,30 @@ ledger transitions and real journal storage. It opens no listener and
 does not test the index, power failure, package replacement or
 cross-host HTTPS recovery.
 
+## MCP catalog pagination on 2026-12-22
+
+The [pagination test](../tools/test-mcp-catalog-pages.py) ran with the x64
+Release controller, Python 3.12 and OpenSSL on Windows. The comparison used
+the controller from `9f4bda0`. That controller ignored an unknown cursor
+on a session list and returned the full list again.
+
+```powershell
+python -I -B tools/test-mcp-catalog-pages.py --exe $exe --openssl $openssl --previous-exe $previous
+```
+
+| Check | Result |
+| --- | --- |
+| `--self-test mcp-http` and `--self-test mcp-observe` | Passed 55 and 121 checks respectively. The concatenated tool, resource and prompt arrays matched the original wire order and fields. The write-locked debugger list contained 68 tools. Resource templates were empty. |
+| Real loopback HTTP.sys | The shared catalog matched the previous build without pagination. Both revisions rejected invalid cursors. Continuations failed after session replacement or listener restart, across methods and principals, and when the form declaration changed. |
+| Scoped reads | Evidence-only and operations-only users saw their respective single tools. Listing pages and rejecting bad cursors left the target session, budget and journal intact. The original reservation admitted exactly one query. |
+| Signed tokens | The native OAuth handler accepted a continuation under the original grant. Separate evidence and operations tokens for the same subject could only read their own catalogs. |
+| HTTPS stdio | Both revisions ran through Python and two PowerShell launchers over a private TLS relay. The request adapter checked the session and Tasks routes separately. Twelve malformed or unsolicited pages failed. Empty, long and non-ASCII cursor strings reached the peer unchanged. |
+
+The tests used disposable records and local keys. The signed-token check
+substituted HTTP input and output at the handler. The TLS relay connected to
+a loopback HTTP listener. These checks do not cover another host, a live
+identity provider, a loaded driver or paging through timeline events.
+
 ## MCP observe output schemas on 2026-12-22
 
 The [contract test](../tools/test-mcp-output-schema.py) ran on Windows with

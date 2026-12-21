@@ -1017,14 +1017,52 @@ The bridge keeps older catalogs without output schemas usable. When
 translating a retained catalog to `2026-07-28` stdio it checks the object
 type of each supplied schema. The full schema check runs in the
 [validation suite](VALIDATION.md#mcp-observe-output-schemas-on-2026-12-22).
-Uniform pagination, schemas for legacy tools, progress for other operations
+Schemas for legacy tools, progress for other operations
 and per-write elicitation remain open. See [FEATURE_PLAN.md](FEATURE_PLAN.md).
+
+### Catalog pagination
+
+On current main, list requests still return the complete catalog by default.
+Set `params._meta["knlivedbg/paginate"]` to `true` to request the first
+page. This is a KnLiveDbg option. The continuation uses the standard
+[session](https://modelcontextprotocol.io/specification/2025-06-18/server/utilities/pagination)
+or [per-request](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/pagination)
+fields. Pass `nextCursor` unchanged as `params.cursor` with the same method
+and credentials. Stop when `nextCursor` is absent. An empty string is still
+a cursor. The server chooses the page size.
+
+| Catalog | Session | Per-request |
+| --- | --- | --- |
+| `tools/list` and `resources/list` | Debugger and observe | Scoped observe |
+| `prompts/list` | Debugger prompts or an empty observe list | Unsupported |
+| `resources/templates/list` | Empty list | Empty list |
+
+The listener filters by the caller's current permissions before counting
+entries. It remembers one random cursor per boundary and catalog view.
+The view includes the effective grant, method, session or per-request
+protocol and the form capability for tool schemas. A new session retires
+its predecessor's cursors. A listener restart retires all cursors.
+Repeating a page request in the same view returns the same page.
+`kn://capabilities` always embeds the complete authorized tool list.
+Listing pages neither admits a query nor spends or replaces a reservation.
+
+The `2026-07-28` stdio adapter checks that a continuation came from its
+own upstream route and matches the form setting. It forwards only the
+recognized paging flag and the opaque cursor in addition to normal
+protocol fields. It rejects unsolicited cursors, repeated entries and
+pages that exceed the two-tool or two-resource scope. See the
+[request example](MCP_SETUP.md#read-a-catalog-in-pages).
 
 ## Validation
 
+Run the [pagination test](../tools/test-mcp-catalog-pages.py) with `--exe`
+and `--openssl`. Add `--previous-exe` with the controller from `9f4bda0` to
+compare the original unpaged listings.
+
 Run the [output schema test](../tools/test-mcp-output-schema.py) with
 `--exe` and `--openssl` in a Python environment with `jsonschema` installed.
-Use `--previous-exe` with the preceding controller to compare catalog fields.
+Use `--previous-exe` with a controller predating the output schemas, such
+as `a0ea541`, to compare the original catalog fields.
 
 Run the [session bridge test](../tools/test-mcp-session-bridge.py) with
 `--exe` and `--openssl` to check the HTTPS and OAuth launchers, cancellation
