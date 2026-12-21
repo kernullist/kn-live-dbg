@@ -180,7 +180,8 @@ existing scoped observation listener. It authenticates the bearer on each
 call. Access stays limited to the principal's retained timeline, receipts
 and discovery resources. The shared-password listener still requires the
 session protocol. The direct client skips `initialize` and sends no
-`Mcp-Session-Id`. The server returns one JSON reply and no session header.
+`Mcp-Session-Id`. The server sends no session header. Task subscriptions use SSE.
+Other calls return one JSON reply.
 Use [these client headers](MCP_SETUP.md#direct-per-request-http).
 
 | Authenticated request | Result |
@@ -204,13 +205,13 @@ shared credential across clients.
 The final tool reply preserves `isError` and any permitted operation metadata alongside
 `resultType: "complete"`. An `unknown_outcome` can still settle later.
 An [event limit form](#choosing-a-timeline-limit) may precede admission.
-The listener supports [timeline tasks](#timeline-query-tasks). SSE and subscriptions remain unavailable.
+The listener supports [timeline tasks](#timeline-query-tasks) and [status subscriptions](#task-status-subscriptions).
 [Native loopback verification](VALIDATION.md#mcp-per-request-http-on-2026-12-21)
 
 ### Per-request stdio adapter
 
 On current main, select [2026-07-28 stdio][mcp-stdio] explicitly for one
-scoped HTTPS endpoint. The bridge processes one request at a time.
+scoped HTTPS endpoint. The bridge can keep two subscriptions open while serving other calls.
 Every request supplies the revision and a client capabilities object in
 [`params._meta`][mcp-meta]. Invalid metadata returns `-32602`. For a
 different revision, `-32022` lists the supported and requested versions.
@@ -235,8 +236,8 @@ The bridge checks the returned catalog, resource or tool envelope before
 adding `resultType: "complete"` and server identity. A completed RPC can
 still contain `isError: true` and an `unknown_outcome` receipt. Check the
 saved ID with `operations.get` when authorized. The bridge never retries
-the query. It forwards no client notifications, including cancellation.
-It handles the event limit form locally. Subscriptions remain unavailable.
+the query. It handles the event limit form locally. A cancellation notification
+for an active subscription closes only its upstream stream.
 [Setup](MCP_SETUP.md#use-the-2026-stdio-adapter) and
 [loopback tests](VALIDATION.md#mcp-stdio-adapter-on-2026-12-21)
 
@@ -304,6 +305,40 @@ The private journal retains the receipt without the evidence body. An
 `unknown_outcome` is not permission to retry.
 [Client examples](MCP_SETUP.md#poll-a-timeline-query) ·
 [Validation](VALIDATION.md#mcp-timeline-tasks-on-2026-12-21)
+
+### Task status subscriptions
+
+[Subscriptions](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/subscriptions)
+let clients watch one to eight distinct timeline tasks on the scoped
+`2026-07-28` listener. The client declares Tasks, supplies both read permissions
+and sends a single `subscriptions/listen` request. The request ID identifies
+the stream. The task IDs identify the work. A filter containing any unknown,
+expired or inaccessible task is rejected as a whole with `-32602`. The server
+ignores other notification categories and acknowledges only `taskIds`.
+
+The HTTP response uses `text/event-stream` and `Cache-Control: no-store`.
+The first event acknowledges the filter. Each task then has a current snapshot
+and, if still working, a terminal update. A `notifications/tasks` message
+contains the same task state and nested result as polling. Each message carries
+the original subscription ID in its metadata. Idle comment lines have no
+application meaning. After the last terminal update the listener sends a
+correlated completion response and ends the stream.
+
+The listener allows eight streams, at most two per principal. A full set
+returns HTTP 429. Each stream owns one worker and at most one pending write.
+A three-second write timeout cancels and drains the pending I/O. The listener
+joins the workers before releasing the request queue. Each data submission
+checks the original target lease, task lifetime, journal health and, for OAuth,
+the authorization expiry. If access lapses, the stream can end abruptly.
+
+[Cancel the subscription](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation)
+by closing its HTTP response or referencing its request ID on stdio.
+This leaves the task running. Use `tasks/cancel` separately to request
+cancellation of the work. Neither polling nor subscribing charges another
+query. The bridge never reconnects or replays the query. If a stream drops,
+check `tasks/get` or recover the operation receipt with the saved task ID.
+[Wire example](MCP_SETUP.md#watch-task-status) ·
+[Local verification](VALIDATION.md#mcp-task-subscriptions-on-2026-12-21)
 
 ### Observe sessions on current main
 
@@ -654,7 +689,7 @@ Transport errors and tool-result errors are distinct. Some tools return
 structured content, others text. In legacy sessions eight resources and seven prompts supplement
 the tool catalog. The automatic request audit is separate from write auditing.
 
-Uniform pagination and output schemas, SSE progress and per-write elicitation
+Uniform pagination and output schemas, request-scoped progress and per-write elicitation
 remain open. See [FEATURE_PLAN.md](FEATURE_PLAN.md).
 
 ## Validation

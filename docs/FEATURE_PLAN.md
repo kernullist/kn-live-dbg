@@ -109,7 +109,10 @@ lets users choose a timeline limit before admission on both 2026 transports.
 and budget across both rounds. [Timeline tasks](MCP_SERVER_DESIGN.md#timeline-query-tasks)
 connect per-request polling and queued cancellation to the original operation ID.
 [Task checks](VALIDATION.md#mcp-timeline-tasks-on-2026-12-21) cover both orders of
-cancellation and dispatch. SSE progress, interruption during execution, external
+cancellation and dispatch. [Task subscriptions](MCP_SERVER_DESIGN.md#task-status-subscriptions)
+deliver state changes over SSE and stdio. [Stream tests](VALIDATION.md#mcp-task-subscriptions-on-2026-12-21)
+cover independent subscriptions, disconnection and authorization changes.
+Request-scoped progress, interruption during execution, external
 sign-in, automatic key rotation and cross-host verification remain open.
 
 P14 and P16 cover [interrupted journal replacement](VALIDATION.md#mcp-journal-publication-on-2026-12-21)

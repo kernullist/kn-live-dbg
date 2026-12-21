@@ -25,6 +25,7 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <cwctype>
 #include <fstream>
 #include <iostream>
@@ -3239,7 +3240,8 @@ static USHORT OAuthFailureStatus(const mcpoauth::Decision& access)
 
 static void CheckOAuthScope(mcpoauth::Decision& access, const std::wstring& method, const std::wstring& params)
 {
-    if (method != L"tools/call" && method != L"resources/read" && !mcprequest::TaskMethod(method)) { return; }
+    if (method != L"tools/call" && method != L"resources/read" &&
+        method != mcprequest::Listen && !mcprequest::TaskMethod(method)) { return; }
     std::wstring name, args, raw;
     mcpjson::GetString(params, method == L"tools/call" ? L"name" : L"uri", &name);
     const bool reserved = name == L"timeline.query" && mcpjson::FindRawValue(params, L"arguments", &args) &&
@@ -3247,8 +3249,196 @@ static void CheckOAuthScope(mcpoauth::Decision& access, const std::wstring& meth
     mcpoauth::RequireScope(access, method, name, reserved);
 }
 
+// One worker owns each SSE response. The listener alone owns and reaps
+// these slots and joins all of them before closing the HTTP request queue.
+// A worker never retains the listener's HTTP_REQUEST buffer or a bearer.
+struct McpServer::TaskStream
+{
+    McpServer& Server;
+    const HTTP_REQUEST_ID RequestId;
+    const bool Http1;
+    const std::wstring RpcId;
+    const uint64_t TokenExpiry;
+    std::vector<std::shared_ptr<McpQueryTask>> Watched;
+    std::atomic<bool> Done{ false };
+    std::atomic<bool> Closing{ false };
+    std::thread Worker;
+
+    TaskStream(McpServer& server, const HTTP_REQUEST& request, const std::wstring& id, uint64_t expiry)
+        : Server(server), RequestId(request.RequestId), Http1(request.Version.MajorVersion == 1),
+          RpcId(id), TokenExpiry(expiry) {}
+
+    ~TaskStream()
+    {
+        Closing.store(true);
+        if (Worker.joinable()) { Worker.join(); }
+    }
+
+    bool AllowedLocked() const
+    {
+        if (Closing.load() || Server.stopRequested_.load() || !Server.journal_ || !Server.journal_->Healthy()) { return false; }
+        if (Server.config_.OAuth.Enabled())
+        {
+            const auto now = std::time(nullptr);
+            if (now <= 0 || static_cast<uint64_t>(now) >= TokenExpiry) { return false; }
+        }
+        const auto tick = GetTickCount64();
+        for (const auto& task : Watched)
+        {
+            if (tick >= task->Expires || !Server.TargetSessionAllowedLocked(task->Grant, task->Target)) { return false; }
+        }
+        return true;
+    }
+
+    // The send is submitted under the lease lock. Never hold that lock
+    // while waiting for a slow peer. All I/O storage outlives completion.
+    bool Send(HANDLE event, const std::string& bytes, bool first = false, bool last = false)
+    {
+        HTTP_DATA_CHUNK chunk{};
+        chunk.DataChunkType = HttpDataChunkFromMemory;
+        chunk.FromMemory.pBuffer = const_cast<char*>(bytes.data());
+        chunk.FromMemory.BufferLength = static_cast<ULONG>(bytes.size());
+        HTTP_RESPONSE response{};
+        response.StatusCode = 200;
+        response.pReason = "OK";
+        response.ReasonLength = 2;
+        const auto header = [&](HTTP_HEADER_ID key, const char* value)
+        {
+            auto& h = response.Headers.KnownHeaders[key];
+            h.pRawValue = value;
+            h.RawValueLength = static_cast<USHORT>(strlen(value));
+        };
+        header(HttpHeaderContentType, "text/event-stream");
+        header(HttpHeaderCacheControl, "no-store");
+        if (Http1) { header(HttpHeaderConnection, "close"); }
+        response.pEntityChunks = &chunk;
+        response.EntityChunkCount = 1;
+        OVERLAPPED op{};
+        op.hEvent = event;
+        ResetEvent(event);
+        ULONG status;
+        const auto queue = Server.requestQueue_;
+        {
+            std::lock_guard<std::mutex> lock(Server.queueMutex_);
+            if (!last && !AllowedLocked()) { return false; }
+            const ULONG flags = last ? (Http1 ? HTTP_SEND_RESPONSE_FLAG_DISCONNECT : 0) : HTTP_SEND_RESPONSE_FLAG_MORE_DATA;
+            status = first ?
+                HttpSendHttpResponse(queue, RequestId, flags, &response, nullptr, nullptr, nullptr, 0, &op, nullptr) :
+                HttpSendResponseEntityBody(queue, RequestId, flags, 1, &chunk, nullptr, nullptr, 0, &op, nullptr);
+        }
+        if (status != ERROR_IO_PENDING) { return status == NO_ERROR; }
+        HANDLE signals[] = {event, Server.stopEvent_};
+        const bool finished = WaitForMultipleObjects(2, signals, FALSE, 3000) == WAIT_OBJECT_0;
+        if (!finished) { CancelIoEx(queue, &op); }
+        DWORD sent = 0;
+        return GetOverlappedResult(queue, &op, &sent, TRUE) && finished;
+    }
+
+    bool Deliver(HANDLE event)
+    {
+        const auto meta = LR"("_meta":{"io.modelcontextprotocol/subscriptionId":)" + RpcId + L"}";
+        const auto frame = [&](const std::wstring& json)
+        {
+            return "data: " + mcpjson::WideToUtf8(json) + "\n\n";
+        };
+        std::wstring ids;
+        for (const auto& task : Watched)
+        {
+            if (!ids.empty()) { ids += L","; }
+            ids += mcpjson::Quote(task->Id);
+        }
+        const auto ack = LR"({"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{)" +
+            meta + LR"(,"notifications":{"taskIds":[)" + ids + L"]}}}";
+        if (!Send(event, frame(ack), true)) { return false; }
+
+        // Each task has one initial snapshot and at most one transition
+        // (working to completed/cancelled). No unbounded notification queue.
+        std::vector<bool> settled(Watched.size());
+        bool initial = true;
+        while (!Closing.load() && !Server.stopRequested_.load())
+        {
+            bool working = false;
+            for (size_t i = 0; i < Watched.size(); ++i)
+            {
+                if (settled[i]) { continue; }
+                std::wstring state;
+                {
+                    std::lock_guard<std::mutex> lock(Server.queueMutex_);
+                    if (!AllowedLocked()) { return false; }
+                    const auto& task = Watched[i];
+                    settled[i] = task->Cancelled || task->Result.has_value();
+                    if (!settled[i]) { working = true; }
+                    if (initial || settled[i]) { state = task->Describe(false); }
+                }
+                if (state.empty()) { continue; }
+                state.pop_back();
+                const auto message = LR"({"jsonrpc":"2.0","method":"notifications/tasks","params":)" +
+                    state + L"," + meta + L"}}";
+                if (!Send(event, frame(message))) { return false; }
+            }
+            if (!working) { break; }
+            initial = false;
+            // Heartbeats detect a disconnected peer even if the engine is idle.
+            if (WaitForSingleObject(Server.stopEvent_, 1000) != WAIT_TIMEOUT) { break; }
+            if (!Send(event, ":\n\n")) { return false; }
+        }
+        const auto end = RpcResult(RpcId, LR"({"resultType":"complete",)" + meta + L"}");
+        return Send(event, frame(end), false, true);
+    }
+
+    void Run() noexcept
+    {
+        HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        bool sent = false;
+        if (event)
+        {
+            try { sent = Deliver(event); } catch (...) {}
+            CloseHandle(event);
+        }
+        if (!sent) { HttpCancelHttpRequest(Server.requestQueue_, RequestId, nullptr); }
+        Done.store(true);
+    }
+};
+
 struct McpServer::HttpIo
 {
+    std::array<std::unique_ptr<TaskStream>, 8> Streams;
+
+    int Subscribe(McpServer& server, const std::wstring& rpcId, const std::vector<std::wstring>& ids,
+        const McpObserveGrant& grant, uint64_t expiry)
+    {
+        if (!CanReserveQuery(server.config_, grant) || !GrantAllowed(server.config_, grant)) { return -32602; }
+        auto stream = std::make_unique<TaskStream>(server, *Request, rpcId, expiry);
+        {
+            std::lock_guard<std::mutex> lock(server.queueMutex_);
+            server.ExpireTasksLocked(GetTickCount64());
+            // Reject a mixed filter as a unit. Never disclose other owners' IDs.
+            for (const auto& id : ids)
+            {
+                const auto it = std::find_if(server.tasks_.begin(), server.tasks_.end(), [&](const auto& task)
+                {
+                    return task->Id == id && task->Grant == grant;
+                });
+                if (it == server.tasks_.end()) { return -32602; }
+                stream->Watched.push_back(*it);
+            }
+            if (!server.journal_ || !server.journal_->Healthy()) { return -32603; }
+            if (!stream->AllowedLocked()) { return -32602; }
+        }
+        size_t owned = 0;
+        for (auto& slot : Streams)
+        {
+            if (slot && slot->Done.load()) { slot.reset(); }
+            if (slot && slot->Watched.front()->Grant.Fingerprint == grant.Fingerprint) { ++owned; }
+        }
+        const auto freeSlot = std::find(Streams.begin(), Streams.end(), nullptr);
+        if (owned >= 2 || freeSlot == Streams.end()) { return -32000; }
+        try { stream->Worker = std::thread(&TaskStream::Run, stream.get()); }
+        catch (...) { return -32603; }
+        *freeSlot = std::move(stream);
+        return 0;
+    }
+
     const HTTP_REQUEST* Request = nullptr;
     std::vector<std::wstring> PrincipalSessions;
     std::function<ULONG(HTTP_REQUEST_ID, std::string*)> Read;
@@ -3366,7 +3556,8 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
         body = mcpjson::WideToUtf8(LR"({"jsonrpc":"2.0","id":1,"method":)" + mcpjson::Quote(method) +
             L",\"params\":{" + members + (members.empty() ? L"" : L",") +
             LR"("_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":)" +
-            (mcprequest::TaskMethod(method) ? LR"({"extensions":{"io.modelcontextprotocol/tasks":{}}})" : L"{}") + L"}}}");
+            (mcprequest::TaskMethod(method) || method == mcprequest::Listen ?
+                LR"({"extensions":{"io.modelcontextprotocol/tasks":{}}})" : L"{}") + L"}}}");
         server.ProcessHttpRequest(io);
     }
     return valid && std::wcin.eof() ? 0 : 2;
@@ -3818,6 +4009,48 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
         {
             CheckOAuthScope(access, method, params);
             if (access.Error != mcpoauth::Denial::None) { denyOAuth(); return; }
+        }
+
+        if (perRequest && method == mcprequest::Listen)
+        {
+            std::vector<std::wstring> ids;
+            if (!mcprequest::TaskFilter(params, ids))
+            {
+                invalid(-32602, L"expected one to eight distinct task IDs");
+                return;
+            }
+            const auto accept = KnownHeader(request, HttpHeaderAccept);
+            bool events = false;
+            for (size_t pos = 0; pos < accept.size();)
+            {
+                const auto end = accept.find(',', pos);
+                const auto item = accept.substr(pos, end - pos);
+                const auto first = item.find_first_not_of(" \t");
+                if (first != std::string::npos &&
+                    EqualsAsciiNoCase(item.data() + first, item.find_last_not_of(" \t") + 1 - first, "text/event-stream"))
+                {
+                    events = true;
+                    break;
+                }
+                if (end == std::string::npos) { break; }
+                pos = end + 1;
+            }
+            if (!events)
+            {
+                sendResponse(requestId, 406, "Not Acceptable", RpcError(idRaw, -32602, L"expected text/event-stream"));
+                return;
+            }
+            const auto code = io.Subscribe(*this, idRaw, ids, grant, access.ExpiresUtc);
+            if (code != 0)
+            {
+                const bool busy = code == -32000;
+                const bool internal = code == -32603;
+                sendResponse(requestId, busy ? 429 : internal ? 500 : 400,
+                    busy ? "Too Many Requests" : internal ? "Internal Server Error" : "Bad Request",
+                    RpcError(idRaw, code, busy ? L"subscription limit reached" : L"task subscription unavailable"));
+            }
+            writeAudit(grant, request, method, L"", L"", code ? L"subscription_denied" : L"subscription_open", code != 0, 0);
+            return;
         }
 
         if (perRequest && mcprequest::TaskMethod(method))

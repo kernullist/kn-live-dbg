@@ -99,7 +99,8 @@ def serve(root, role, fixture):
                 status, fields, obj = method(self, data)
                 body = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
                 self.send_response(status)
-                self.send_header("Content-Type", "application/json")
+                if not any(name.lower() == "content-type" for name, _ in fields):
+                    self.send_header("Content-Type", "application/json")
                 incomplete = fixture.case == "short-token" and self.path == "/tenant/token"
                 # Stream the oversized document to exercise the read limit.
                 # A declared oversize allows the client to close before a write.

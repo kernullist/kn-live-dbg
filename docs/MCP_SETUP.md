@@ -343,6 +343,33 @@ guarantee cancellation. For `completed`, inspect `result.result.isError`
 and the nested receipt. After expiry or restart use `operations.get` with
 the saved ID. [Task lifetime and recovery](MCP_SERVER_DESIGN.md#timeline-query-tasks)
 
+### Watch task status
+
+Use the same `2026-07-28` client and credentials that created the task.
+Replace `TASK_ID` with its returned ID. For direct HTTP, POST with
+`Mcp-Method: subscriptions/listen` and `Accept: application/json, text/event-stream`.
+Omit `Mcp-Name` and the session header. On stdio, keep stdin open.
+
+```json
+{"jsonrpc":"2.0","id":"watch-1","method":"subscriptions/listen","params":{"notifications":{"taskIds":["TASK_ID"]},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}}}
+```
+
+Check `notifications/subscriptions/acknowledged` for the agreed IDs before
+handling `notifications/tasks`. Match `params._meta["io.modelcontextprotocol/subscriptionId"]`
+to `watch-1`. Several subscriptions can report the same task. On completion,
+inspect `params.result.isError` and the enclosed receipt. A final response
+with `id: "watch-1"` closes the subscription.
+
+To stop listening earlier, close the HTTP response or send this **stdio only**
+notification. The request ID here identifies the subscription.
+
+```json
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"watch-1"}}
+```
+
+The original task can still finish. Use `tasks/get` to check it.
+[Limits and recovery](MCP_SERVER_DESIGN.md#task-status-subscriptions)
+
 ### Choose evidence or operation access
 
 Configure each client's fingerprint with `--principal` or `--principal-target`.

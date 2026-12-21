@@ -234,6 +234,7 @@ private:
     friend int RunMcpOAuthFixture(const McpServerConfig&);
     // Listener-side (transport) helpers.
     struct HttpIo;
+    struct TaskStream;
     void ProcessHttpRequest(HttpIo& io, bool oversized = false);
     void ListenerThreadMain();
     void StopLocked();

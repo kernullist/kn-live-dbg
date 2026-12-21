@@ -152,6 +152,7 @@ namespace
     struct Verified
     {
         std::wstring Principal;
+        uint64_t ExpiresUtc = 0;
         bool ReadsEvidence = false;
         bool ReadsOperations = false;
     };
@@ -205,6 +206,7 @@ namespace
         }
         const auto identity = mcpjson::WideToUtf8(L"kn.mcp_oauth.v1\n" + issuer + L"\n" + resource +
             L"\n" + client + L"\n" + subject);
+        verified.ExpiresUtc = exp;
         verified.Principal = ContentHash::Bytes(std::vector<uint8_t>(identity.begin(), identity.end()));
         return !verified.Principal.empty();
     }
@@ -270,6 +272,7 @@ namespace mcpoauth
                 return result;
             }
             result.Effective = registered;
+            result.ExpiresUtc = verified.ExpiresUtc;
             result.Effective.Access = evidence && operations ? McpObserveAccess::Both :
                 evidence ? McpObserveAccess::Evidence : McpObserveAccess::Operations;
             result.Error = Denial::None;
@@ -284,7 +287,7 @@ namespace mcpoauth
         if (!decision.Principal || (decision.Error != Denial::None && decision.Error != Denial::InsufficientScope)) { return; }
         const bool query = method == L"tools/call" && name == L"timeline.query";
         const bool ticket = (method == L"resources/read" && name == L"kn://operations/next") ||
-            mcprequest::TaskMethod(method);
+            mcprequest::TaskMethod(method) || method == mcprequest::Listen;
         const bool evidence = query || ticket;
         const bool operations = ticket || (query && reserved) || (method == L"tools/call" && name == L"operations.get");
         if (!operations && !evidence) { return; }

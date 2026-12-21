@@ -1,6 +1,7 @@
 #pragma once
 
 #include "McpObserveGrant.h"
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -30,6 +31,7 @@ namespace mcpoauth
         // means Effective is an authorized grant.
         const McpObserveGrant* Principal = nullptr;
         McpObserveGrant Effective{};
+        uint64_t ExpiresUtc = 0; // JWT NumericDate for long-lived response streams.
         std::wstring RequiredScope;
     };
 

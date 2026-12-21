@@ -14535,6 +14535,35 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP task subscriptions on 2026-12-21
+
+The [subscription test](../tools/test-mcp-streams.py) used the x64 Release
+controller built on `b659f5c` with the streaming change. The parent rejected
+`subscriptions/listen` with `-32601` and served the original task by polling.
+The tests used local synthetic evidence and disposable credentials. Set
+`$exe` and `$openssl` to the local executable paths.
+
+```powershell
+python -I -B tools/test-mcp-streams.py --exe $exe --openssl $openssl
+python -I -B tools/test-mcp-tasks.py --exe $exe --openssl $openssl
+python -I -B tools/test-mcp-oauth.py --exe $exe --openssl $openssl
+```
+
+| Boundary | Result |
+| --- | --- |
+| Native HTTP.sys | Three streams across two principals used independent request IDs. The first event acknowledged the filter. Current and terminal snapshots matched `tasks/get`, including the nested receipt. A late subscriber received both settled tasks. Restart removed the subscriptions and kept the receipts. |
+| Isolation | A mixed-owner filter, missing capability, duplicate ID, session header and incorrect route were rejected before streaming. Replacing or expiring a target lease or failing a journal update ended the open response without a later evidence frame. |
+| Lifetime | A third subscription for one principal returned 429. Closing a relay can precede the server observing disconnection. The same-listener test waited for readmission of both subscriptions after disconnect. The queued task remained intact until shutdown, which drained both workers and recorded a pre-execution cancellation. |
+| Stdio and TLS | Python and both PowerShell entry points used separate listener lifetimes. In each case cancelling one of two subscriptions left the other able to receive the final result. Twelve malformed or interrupted stream cases produced no replay. The [English](MCP_SETUP.md#watch-task-status) and [Korean](MCP_SETUP.ko.md#작업-상태-알림-받기) examples ran on HTTP.sys and staged stdio against one task. |
+| Overlapping responses | A controlled HTTPS fixture held an authorized catalog until a separate stream triggered credential revocation. The earlier bridge exposed the disposable token in the late response. Both the corrected source and staged bridge withheld it. |
+| OAuth | The signed-token fixture exercised insufficient scopes and registered grants on the native request handler. An isolated browser substitute and temporary issuer exercised PKCE. The client correlated a synthetic stream and sent no further protected request after a 401. |
+
+The relay used temporary TLS certificates in front of a loopback listener.
+These checks exclude external issuers, expiry of a live JWT on a provisioned
+product stream, HTTP/2 multiplexing, sustained network backpressure, cross-host
+recovery and an installed release. Closing a subscription leaves the underlying
+task alone.
+
 ## MCP timeline tasks on 2026-12-21
 
 The [task test](../tools/test-mcp-tasks.py) used the x64 Release controller

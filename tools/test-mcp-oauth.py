@@ -168,10 +168,12 @@ def offline(exe, issuer):
     check(issuer.issue(sub="synthetic-reader"), 403, issuer.challenge, "tools/call", {"name": LOOKUP})
     check(issuer.issue(sub="synthetic-auditor"), 403, issuer.challenge, "tools/call", {"name": QUERY})
     check(issuer.issue(sub="synthetic-auditor", scope="mcp:evidence"), 403, issuer.scope_error("mcp:operations"))
-    for method in ("tasks/get", "tasks/update", "tasks/cancel"):
+    for method in ("tasks/get", "tasks/update", "tasks/cancel", "subscriptions/listen"):
         params = {"taskId": "1" * 32}
         if method == "tasks/update":
             params["inputResponses"] = {}
+        elif method == "subscriptions/listen":
+            params = {"notifications": {"taskIds": ["1" * 32]}}
         check(both, 200, "both", method, params)
         for token in (audit, read, empty):
             check(token, 403, issuer.scope_error(SCOPE), method, params)

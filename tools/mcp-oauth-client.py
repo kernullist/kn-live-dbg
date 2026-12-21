@@ -282,9 +282,10 @@ class OAuthClient(wire["ObserveSession"]):
 
     @property
     def authorization(self):
-        if not self.token or self.expires is not None and time.monotonic() >= self.expires:
+        token = self.token
+        if not token or self.expires is not None and time.monotonic() >= self.expires:
             self.check_status(401)
-        return "Bearer " + self.token
+        return "Bearer " + token
 
     def _post(self, message, per_request=False):
         reply = super()._post(message, per_request)

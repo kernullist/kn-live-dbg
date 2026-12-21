@@ -266,6 +266,33 @@ Python으로 직접 실행할 때는 `--stdio-protocol 2026-07-28`을 추가한�
 재시작한 뒤에는 저장한 ID로 `operations.get`을 호출한다.
 [작업 수명과 복구](MCP_SERVER_DESIGN.ko.md#타임라인-조회-작업)
 
+### 작업 상태 알림 받기
+
+작업을 만든 `2026-07-28` 클라이언트와 같은 자격을 쓴다. 아래 `TASK_ID`를 실제 작업 ID로
+바꾼다. HTTP POST에서는 `Mcp-Method: subscriptions/listen`과
+`Accept: application/json, text/event-stream`을 보내고 `Mcp-Name`과 세션 헤더는 생략한다.
+stdio에서는 표준 입력을 열어 둔다.
+
+```json
+{"jsonrpc":"2.0","id":"watch-1","method":"subscriptions/listen","params":{"notifications":{"taskIds":["TASK_ID"]},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}}}
+```
+
+`notifications/subscriptions/acknowledged`에서 승인된 작업 목록을 먼저 확인한다.
+`notifications/tasks`의 `params._meta["io.modelcontextprotocol/subscriptionId"]`가
+`watch-1`인 알림을 찾는다. 같은 작업을 여러 번 구독할 수 있다. 작업이 끝나면
+`params.result.isError`와 내부 영수증을 확인한다. 구독이 정상 종료되면
+`id`가 `watch-1`인 최종 응답이 온다.
+
+먼저 알림 수신을 끝내려면 HTTP 응답을 닫거나 **stdio에서만** 아래 알림을 보낸다.
+여기에는 구독 요청 ID를 넣는다.
+
+```json
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"watch-1"}}
+```
+
+원래 조회는 계속 실행될 수 있다. `tasks/get`으로 상태를 확인한다.
+[구독 한도와 복구](MCP_SERVER_DESIGN.ko.md#작업-상태-구독)
+
 ## 쓰기 권한
 
 현재 `main`에서 보관 중인 타임라인과 상태만 로컬 클라이언트에 제공하려면

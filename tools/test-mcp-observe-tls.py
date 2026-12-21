@@ -62,6 +62,7 @@ def endpoint_fixture(directory, token, cert=None, responder=None):
                         message.get("params", {}))
             self.server.seen.append(observed)
             self.server.routes.append((self.headers.get_all("Mcp-Method", []), self.headers.get_all("Mcp-Name", [])))
+            self.server.accepts.append(self.headers.get_all("Accept", []))
             if responder:
                 status, reply = responder(message, observed) if observed[2] else (403, None)
             else:
@@ -69,6 +70,19 @@ def endpoint_fixture(directory, token, cert=None, responder=None):
                 result = self.server.handshake if method == "initialize" else {"method": method}
                 reply = {"id": message["id"], "jsonrpc": "2.0", "result": result} if "id" in message else None
             self.send_response(status)
+            if hasattr(reply, "__next__"):
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                try:
+                    for frame in reply:
+                        self.wfile.write(frame)
+                        self.wfile.flush()
+                except (OSError, ssl.SSLError):
+                    pass
+                finally:
+                    reply.close()
+                return
             if self.server.location:
                 self.send_header("Location", self.server.location)
             if method == "initialize":
@@ -82,6 +96,7 @@ def endpoint_fixture(directory, token, cert=None, responder=None):
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.seen, server.routes, server.code, server.location, server.session = [], [], 200, "", secrets.token_hex(16)
+        server.accepts = []
         server.handshake, server.duplicate = {"protocolVersion": VERSION}, False
         server.url = f"{'https' if cert else 'http'}://127.0.0.1:{server.server_port}/mcp"
         if cert:

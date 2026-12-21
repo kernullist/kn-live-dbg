@@ -86,7 +86,8 @@ from a configured issuer. A [Windows stdio client](docs/MCP_SETUP.md#sign-in-fro
 supports interactive sign-in. With the 2026 protocol, an
 [optional form](docs/MCP_SETUP.md#choose-the-event-limit-in-a-form) lets users select
 the timeline event count before the query is admitted. With both read permissions
-and a private journal, clients can [poll a query or request cancellation](docs/MCP_SETUP.md#poll-a-timeline-query).
+and a private journal, clients can [poll or cancel a query](docs/MCP_SETUP.md#poll-a-timeline-query)
+and [watch its status](docs/MCP_SETUP.md#watch-task-status).
 The human remote session follows the local write policy. AI provider configuration
 is independent of these permissions.
 [MCP session scopes](docs/MCP_SERVER_DESIGN.md#observe-sessions-on-current-main)
