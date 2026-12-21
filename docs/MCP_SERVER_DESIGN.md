@@ -349,6 +349,27 @@ use a reserved operation ID for recovery after a lost first reply.
 [Client example](MCP_SETUP.md#follow-a-session-scan) ·
 [Checks](VALIDATION.md#mcp-session-scans-on-2026-12-22)
 
+#### Session queries over HTTPS stdio
+
+On current main the default stdio bridge and OAuth launcher use the
+negotiated `2025-06-18` session for `timeline.query`. A `progressToken`
+opts into a stream. The bridge accepts up to two outstanding streams,
+assigns a fresh upstream ID and token to each, and restores their local
+values on stdout. It forwards the tool name and arguments. Other client
+metadata stays local. A repeated active ID returns `-32600` with a null ID,
+a repeated progress token returns `-32602` and a third stream or an attempt
+to reinitialize during a stream returns `-32000`.
+
+An explicit stop suppresses further output for the local ID. If the POST
+has started, the bridge waits for SSE headers before sending cancellation
+so the second connection cannot overtake the first. It uses the original
+session and access token without forwarding the reason or renewing access.
+Cancellation is best effort. After a terminal reply or stream failure, the
+bridge ignores further stops for that request. A missing or invalid reply
+returns `-32603`. Use a saved operation ID to check the outcome.
+[Example](MCP_SETUP.md#follow-a-session-query-over-stdio) ·
+[Checks](VALIDATION.md#mcp-session-bridge-on-2026-12-22)
+
 ### Query progress
 
 For a synchronous `timeline.query`, put a [progress token](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress)
@@ -654,8 +675,9 @@ request and leaves other authorized streams open.
 | No acknowledgement yet, or a query with progress | JSON-RPC error `-32603` for the request |
 | Pending poll or regular HTTPS call | JSON-RPC error `-32000` without the protected body |
 
-Closing a subscription leaves the task running. A disconnected progress
-request can [stop its own scan](#stopping-a-dispatched-query). The launcher
+Closing a subscription leaves the task running. A disconnected `2026-07-28`
+progress request can [stop its own scan](#stopping-a-dispatched-query).
+A `2025-06-18` session requires explicit cancellation. The launcher
 never retries the query or asks for broader access.
 [Recovery steps](MCP_SETUP.md#sign-in-from-a-windows-stdio-client) ·
 [Expiry checks](VALIDATION.md#mcp-oauth-expiry-on-2026-12-21)
@@ -966,6 +988,10 @@ Uniform pagination and output schemas, progress for other operations and per-wri
 remain open. See [FEATURE_PLAN.md](FEATURE_PLAN.md).
 
 ## Validation
+
+Run the [session bridge test](../tools/test-mcp-session-bridge.py) with
+`--exe` and `--openssl` to check the HTTPS and OAuth launchers, cancellation
+and the saved receipts on loopback.
 
 Run the [session scan test](../tools/test-mcp-session-scans.py) with `--exe`
 pointing to the current controller. Add `--previous-exe` with the preceding

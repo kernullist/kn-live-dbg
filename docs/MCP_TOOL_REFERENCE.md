@@ -151,7 +151,9 @@ accepts an explicit PID and is not restricted to the controller process.
 Some tools return structured JSON and others text. On current main,
 [observe session scans](MCP_SERVER_DESIGN.md#session-scan-progress) and
 [per-request timeline queries](MCP_SERVER_DESIGN.md#query-progress) can
-report progress over SSE. Uniform pagination, per-tool output schemas and
+report progress over SSE. The [HTTPS stdio bridge](MCP_SETUP.md#follow-a-session-query-over-stdio)
+also forwards session progress and cancellation for scoped `timeline.query`.
+Uniform pagination, per-tool output schemas and
 per-write elicitation remain open.
 
 ## Resources

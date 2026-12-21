@@ -15118,6 +15118,47 @@ ledger transitions and real journal storage. It opens no listener and
 does not test the index, power failure, package replacement or
 cross-host HTTPS recovery.
 
+## MCP session bridge on 2026-12-22
+
+On one Windows host, the [session bridge test](../tools/test-mcp-session-bridge.py)
+used the x64 Release controller from `a0ea541`. The bridge changed in
+Python. The 551 native build inputs still matched that controller.
+
+```powershell
+python -I -B tools/test-mcp-session-bridge.py --exe $exe --openssl $openssl
+```
+
+A private TLS relay forwarded the session headers, bearer and request body
+to the loopback HTTP.sys observation fixture. The earlier Python bridge
+offered only JSON for the same query. The new bridge offered JSON and SSE.
+The Python launcher and both PowerShell routes used the default `2025-06-18`
+session. Each reserved three IDs and checked `operations.get`. Reopening
+the private journals after shutdown reproduced all nine receipts.
+
+| Session timeline query | Receipts | Events examined per request |
+| --- | ---: | ---: |
+| Explicit stop before dispatch | 3 | 0 |
+| Completed with a limit of two | 3 | 2 |
+| Explicit stop after the first visit | 3 | 1 |
+
+The relay observed separate upstream IDs and tokens for local `0` and `"0"`.
+Only the intended stops arrived, without the local reason. A separate TLS
+fixture withheld headers until a ping confirmed the reader had processed
+an early stop. It observed one cancellation after releasing the headers.
+Closing stdin after a one-shot query still delivered its final reply.
+Wrong IDs, repeated stages, partial events and a reflected credential
+produced local errors. An HTTP 200 parameter error retained `-32602` and
+withheld the remote diagnostic.
+
+A local OAuth issuer and simulated browser drove the launcher. Token expiry
+and HTTP 401 on the cancellation POST each ended the stream and prevented
+another protected POST. A forced credential change also checked that an old
+query could not borrow a renewed token for cancellation.
+
+This evidence covers loopback TLS and a local HTTP listener. Cross-host
+reservation and recovery, native HTTPS bindings, browser consent with an
+external issuer and kernel activity were outside this run.
+
 ## MCP session scans on 2026-12-22
 
 The [session scan test](../tools/test-mcp-session-scans.py) ran against

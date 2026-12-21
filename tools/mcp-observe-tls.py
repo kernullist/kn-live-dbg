@@ -33,6 +33,7 @@ SUBSCRIPTION = "io.modelcontextprotocol/subscriptionId"
 ACKNOWLEDGED = "notifications/subscriptions/acknowledged"
 ACCEPT = "application/json, text/event-stream"
 PROGRESS = "notifications/progress"
+CANCEL = "notifications/cancelled"
 STAGES = {1: "Query admitted", 2: "Dispatch authorized"}
 
 
@@ -167,7 +168,7 @@ class ObserveSession:
     def check_reply(self, reply):
         self.check_frame(json.dumps(reply, separators=(",", ":")))
 
-    def request(self, message):
+    def request(self, message, *, progress=None):
         if not isinstance(message, dict):
             return rpc_error(None, -32600, "expected a JSON-RPC request")
         method, params, identity = message.get("method"), message.get("params", {}), message.get("id")
@@ -192,6 +193,17 @@ class ObserveSession:
                 or "inputResponses" in params or "requestState" in params
                 or (method != "initialize" and "protocolVersion" in params)):
             return None if notification else rpc_error(identity, -32602, "expected session-based MCP parameters")
+
+        if (progress is not None and method == "tools/call" and params["name"] == "timeline.query"
+                and "progressToken" in meta):
+            token = meta["progressToken"]
+            if (set(message) - {"jsonrpc", "id", "method", "params"}
+                    or set(params) - {"name", "arguments", "_meta"}
+                    or not isinstance(params.get("arguments", {}), dict)
+                    or not valid_progress_token(identity) or not valid_progress_token(token)):
+                return rpc_error(identity, -32602, "expected a bounded session query ID, progress token and arguments")
+            args = {key: value for key, value in params.items() if key != "_meta"}
+            return progress(identity, token, args)
 
         self.prepare_access()
         response = self._post(message)
@@ -524,6 +536,8 @@ def stream_events(response):
 class ResponseStream(threading.Thread):
     """One upstream POST and one stdio request ID. No automatic reconnect."""
 
+    error_statuses = (400, 406, 429, 500)
+
     def __init__(self, adapter, identity, sequence):
         super().__init__()
         self.adapter, self.identity, self.sequence = adapter, identity, sequence
@@ -556,16 +570,22 @@ class ResponseStream(threading.Thread):
                 if message.get("method") == ACKNOWLEDGED:
                     self.acknowledged = True
 
+    def headers(self, params):
+        headers = {"Authorization": self.upstream.authorization, "Accept": ACCEPT, "Content-Type": "application/json",
+                   "MCP-Protocol-Version": STDIO_PROTOCOL, "Mcp-Method": self.method}
+        if self.method == "tools/call":
+            headers["Mcp-Name"] = params["name"]
+        return headers
+
+    def begin_events(self):
+        return True
+
     def listen(self, connection, params, body):
         with self.adapter.output_lock:
             if self.stopped:
                 return
             self.socket = connection.sock
-        headers = {"Authorization": self.upstream.authorization, "Accept": ACCEPT, "Content-Type": "application/json",
-                   "MCP-Protocol-Version": STDIO_PROTOCOL, "Mcp-Method": self.method}
-        if self.method == "tools/call":
-            headers["Mcp-Name"] = params["name"]
-        connection.request("POST", "/mcp/", body, headers)
+        connection.request("POST", "/mcp/", body, self.headers(params))
         with connection.getresponse() as response:
             self.upstream.check_status(response.status)
             if response.getheader("Mcp-Session-Id") is not None:
@@ -580,12 +600,12 @@ class ResponseStream(threading.Thread):
                 reply = decode_json(data)
                 self.check(reply)
                 if (not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0"
-                        or type(reply.get("id")) is not int or reply["id"] != self.sequence):
+                        or type(reply.get("id")) is not type(self.sequence) or reply["id"] != self.sequence):
                     raise ValueError
                 if response.status == 200 and self.method == "tools/call" and "result" in reply:
                     self.emit(self.translate(reply))
                     return
-                if (response.status not in (400, 406, 429, 500) or "result" in reply
+                if (response.status not in self.error_statuses or "result" in reply
                         or not isinstance(reply.get("error"), dict)):
                     raise ValueError
                 code = reply["error"].get("code")
@@ -596,6 +616,8 @@ class ResponseStream(threading.Thread):
                 return
             if response.status != 200 or media != "text/event-stream":
                 raise ValueError
+            if not self.begin_events():
+                return
             for event in stream_events(response):
                 if self.stopped:
                     return
@@ -700,19 +722,21 @@ class ProgressQuery(ResponseStream):
         self.emit(rpc_error(self.identity, -32603,
                             "query response unavailable. Check any saved operation ID before retrying."), local=True)
 
+    def result(self, raw):
+        body = native_result(self.method, self.args, raw)
+        if (body is None or raw["resultType"] != "complete" or
+                ("operation_id" in self.args.get("arguments", {}) and not body["isError"] and "_meta" not in body)):
+            raise ValueError
+        return completed(self.identity, body)
+
     def translate(self, event):
         if not isinstance(event, dict) or event.get("jsonrpc") != "2.0":
             raise ValueError
         if "result" in event:
-            if (set(event) != {"jsonrpc", "id", "result"} or type(event["id"]) is not int
+            if (set(event) != {"jsonrpc", "id", "result"} or type(event["id"]) is not type(self.sequence)
                     or event["id"] != self.sequence):
                 raise ValueError
-            raw = event["result"]
-            body = native_result(self.method, self.args, raw)
-            if (body is None or raw["resultType"] != "complete" or
-                    ("operation_id" in self.args.get("arguments", {}) and not body["isError"] and "_meta" not in body)):
-                raise ValueError
-            return completed(self.identity, body)
+            return self.result(event["result"])
         params = event.get("params")
         if (set(event) != {"jsonrpc", "method", "params"} or event["method"] != PROGRESS
                 or not isinstance(params, dict) or set(params) != {"progressToken", "progress", "message"}
@@ -724,6 +748,65 @@ class ProgressQuery(ResponseStream):
             raise ValueError
         self.stage = value
         return dict(event, params=dict(params, progressToken=self.token))
+
+
+class SessionProgress(ProgressQuery):
+    """Keep the session and OAuth generation that admitted this query."""
+
+    # Session parameter errors can also arrive in a successful HTTP response.
+    error_statuses = (200, *ResponseStream.error_statuses)
+
+    def __init__(self, adapter, identity, sequence, token, args):
+        super().__init__(adapter, identity, sequence, token, args)
+        self.session = self.upstream.session
+        self.cancel_guard = self.upstream.stream_guard()
+        self.streaming = self.cancel_requested = False
+
+    def params(self):
+        return dict(self.args, _meta={"progressToken": self.remote_token})
+
+    def headers(self, params=None):
+        return {"Authorization": self.upstream.authorization, "Accept": ACCEPT, "Content-Type": "application/json",
+                "MCP-Protocol-Version": PROTOCOL, "Mcp-Session-Id": self.session}
+
+    def result(self, raw):
+        if (not retained_result(self.method, self.args, raw) or "resultType" in raw or
+                ("operation_id" in self.args.get("arguments", {}) and not raw["isError"] and "_meta" not in raw)):
+            raise ValueError
+        return {"jsonrpc": "2.0", "id": self.identity, "result": raw}
+
+    def post_cancel(self):
+        # Best effort. An empty 202 says nothing about the operation's outcome.
+        # Never renew, retry, or send a caller's reason on this path.
+        message = {"jsonrpc": "2.0", "method": CANCEL, "params": {"requestId": self.sequence}}
+        try:
+            with self.upstream.connection(5) as connection:
+                connection.request("POST", "/mcp/", json.dumps(message).encode(), self.headers())
+                with connection.getresponse() as response:
+                    self.upstream.check_status(response.status)
+        except (OSError, ValueError, http.client.HTTPException, AccessFailure):
+            pass
+
+    def begin_events(self):
+        # A second connection could overtake the query. Its SSE headers are
+        # evidence that the listener has installed the cancellable request.
+        with self.adapter.output_lock:
+            if not self.cancel_requested:
+                self.streaming = True
+                return True
+        self.post_cancel()
+        return False
+
+    def stop_scan(self):
+        with self.adapter.output_lock:
+            if self.finished or self.stopped:
+                return
+            self.stopped = self.cancel_requested = True
+            if not self.streaming:
+                return
+        with self.cancel_guard:
+            self.post_cancel()
+        self.cancel()
 
 
 def valid_progress_token(token):
@@ -762,16 +845,25 @@ class StdioAdapter:
 
     def launch(self, identity, kind, *arguments):
         running = [stream for stream in self.streams.values() if isinstance(stream, kind)]
-        if kind is ProgressQuery and any(stream.token == arguments[0] for stream in running):
+        if issubclass(kind, ProgressQuery) and any(stream.token == arguments[0] for stream in running):
             return rpc_error(identity, -32602, "progress token in use")
         if self.output is None or len(running) >= 2:
             return rpc_error(identity, -32000, "stream unavailable")
         self.upstream.prepare_access()
         self.sequence += 1
-        stream = kind(self, identity, self.sequence, *arguments)
-        stream.start()
+        sequence = secrets.token_hex(16) if kind is SessionProgress else self.sequence
+        stream = kind(self, identity, sequence, *arguments)
+        try:
+            stream.start()
+        except RuntimeError:
+            return rpc_error(identity, -32000, "stream unavailable")
         self.streams[identity] = stream
         return None
+
+    def reap(self):
+        with self.output_lock:
+            self.streams = {key: stream for key, stream in self.streams.items()
+                            if not stream.finished and stream.is_alive()}
 
     def request(self, message):
         if not isinstance(message, dict):
@@ -781,12 +873,10 @@ class StdioAdapter:
                 or ("id" in message and type(identity) not in (int, str))
                 or set(message) - {"jsonrpc", "method", "params", "id"}):
             return rpc_error(None, -32600, "invalid JSON-RPC request")
-        with self.output_lock:
-            self.streams = {key: stream for key, stream in self.streams.items()
-                            if not stream.finished and stream.is_alive()}
+        self.reap()
         params = message.get("params")
         if "id" not in message:
-            if method == "notifications/cancelled" and isinstance(params, dict):
+            if method == CANCEL and isinstance(params, dict):
                 key = params.get("requestId")
                 if type(key) in (int, str) and key in self.streams and isinstance(params.get("reason", ""), str):
                     self.streams.pop(key).cancel()
@@ -892,6 +982,35 @@ class StdioAdapter:
             self.forward(response)
 
 
+class SessionAdapter(StdioAdapter):
+    """Multiplex only explicitly requested progress on the 2025 stdio session."""
+
+    def progress(self, identity, token, args):
+        return self.launch(identity, SessionProgress, token, args)
+
+    def request(self, message):
+        self.reap()
+        if isinstance(message, dict):
+            method, identity = message.get("method"), message.get("id")
+            if method == CANCEL and "id" not in message:
+                params = message.get("params")
+                if (message.get("jsonrpc") == "2.0" and set(message) == {"jsonrpc", "method", "params"}
+                        and isinstance(params, dict) and not set(params) - {"requestId", "reason", "_meta"}
+                        and isinstance(params.get("reason", ""), str) and isinstance(params.get("_meta", {}), dict)
+                        and not any(k in params.get("_meta", {}) for k in PER_REQUEST)
+                        and type(params.get("requestId")) in (int, str)):
+                    stream = self.streams.get(params["requestId"])
+                    if stream is not None:
+                        stream.stop_scan()
+                return None
+            if type(identity) in (int, str):
+                if identity in self.streams:
+                    return rpc_error(None, -32600, "request ID in use")
+                if method == "initialize" and self.streams:
+                    return rpc_error(identity, -32000, "finish active queries before initializing a new session")
+        return self.upstream.request(message, progress=self.progress)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", required=True)
@@ -917,14 +1036,12 @@ def write_stdio(reply, upstream=None):
 
 
 def serve_stdio(client, protocol, parser):
-    if protocol == STDIO_PROTOCOL:
-        client = StdioAdapter(client, write_stdio, protected_output=partial(write_stdio, upstream=client))
-        try:
-            read_stdio(client, protocol, parser, client.output_lock)
-        finally:
-            client.close()
-    else:
-        read_stdio(client, protocol, parser, threading.Lock())
+    adapter = StdioAdapter if protocol == STDIO_PROTOCOL else SessionAdapter
+    client = adapter(client, write_stdio, protected_output=partial(write_stdio, upstream=client))
+    try:
+        read_stdio(client, protocol, parser, client.output_lock)
+    finally:
+        client.close()
 
 
 def read_stdio(client, protocol, parser, output_lock):
@@ -935,8 +1052,8 @@ def read_stdio(client, protocol, parser, output_lock):
             message = decode_json(line)
             reply = client.request(message)
             if protocol == PROTOCOL and reply is not None:
-                client.check_reply(reply)
-                write_stdio(reply, client)
+                with output_lock:
+                    client.forward(reply)
                 continue
         except AccessFailure as exc:
             reply = rpc_error(message["id"], -32000, str(exc)) if "id" in message else None

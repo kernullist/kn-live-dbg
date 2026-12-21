@@ -1853,6 +1853,8 @@ raw `!kmon iotrace`는 publication-before-entry와 unload 안전 계약이 해�
 
 ### 19.7. MCP 프로토콜 업데이트
 
+[HTTPS stdio 세션 조회](MCP_SERVER_DESIGN.ko.md#https-stdio-세션-조회)는 `2025-06-18`의 `timeline.query` 진행 알림과 취소를 지원한다. 브리지는 로컬 요청 ID와 진행 토큰을 서버용 값으로 바꾸고 취소할 때 원래 세션과 인증 정보를 사용한다. [T28 브리지 시험](VALIDATION.md#mcp-session-bridge-on-2026-12-22)에서 취소 순서와 인증 만료, 원장 재개방을 확인했다. 호스트 간 복구는 별도 검증이 필요하다.
+
 기본 프로토콜은 `2025-06-18`이다. 공식 `2026-07-28` 사양은 stateless core, MRTR, header routing, authorization 변경과 Tasks extension을 제시한다. 버전별 호환 adapter와 엄격한 negotiation을 설계하고, 오래된 클라이언트를 조용히 다른 의미로 처리하지 않는다. [R19] [E06]
 
 현재 `main`의 [세션 프로토콜 협상](MCP_SERVER_DESIGN.ko.md#세션-프로토콜-협상)은 `2025-06-18`로 한정한다. 유효한 날짜를 제안하면 서버가 지원하는 버전을 응답한다. 기존 빈 초기화 호출도 이 응답을 받는다. 지원하지 않는 버전 헤더, 중복 헤더, 요청별 버전·클라이언트 정보와 라우팅 헤더는 세션이나 작업 상태를 변경하기 전에 거부한다. HTTPS 브리지는 응답 버전과 세션 ID를 확인한 뒤 후속 요청에 두 헤더를 보낸다. [시험 범위](VALIDATION.md#mcp-session-negotiation-on-2026-12-21)는 요청별 프로토콜과 Tasks의 구현을 포함하지 않는다.

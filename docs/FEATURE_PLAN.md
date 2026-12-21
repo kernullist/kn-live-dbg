@@ -91,6 +91,10 @@ Every meaningful step is reviewed, corrected, validated and committed separately
 P14 and P16 cover [progress and cancellation in observe sessions](MCP_SERVER_DESIGN.md#session-scan-progress).
 The [session checks](VALIDATION.md#mcp-session-scans-on-2026-12-22) distinguish a
 lost connection from a cancellation request for retained timeline and graph reads.
+The [HTTPS stdio bridge](MCP_SERVER_DESIGN.md#session-queries-over-https-stdio)
+forwards scoped session query progress and explicit stops.
+[Loopback checks](VALIDATION.md#mcp-session-bridge-on-2026-12-22) cover both
+static and OAuth access. Cross-host recovery still needs a provisioned listener.
 
 P14 and P16 [test controller replacement](BUILD_AND_RELEASE.md#rehearse-an-mcp-package-upgrade)
 with the journal outside the installation. [Two development builds](VALIDATION.md#mcp-package-replacement-on-2026-12-21)

@@ -350,6 +350,29 @@ JSON 응답을 읽거나 SSE에서 진행 알림을 확인한다. 1은 접수, 2
 소스·대상별 권한을 사용하는 경우에는 허용된 필터와 핸들로 `timeline.query`를 호출한다.
 [적용 범위](MCP_SERVER_DESIGN.ko.md#세션-조회-진행-알림)
 
+#### stdio로 세션 조회 진행 확인하기
+
+현재 `main`에서 소스·대상별 HTTPS 브리지나 OAuth 실행 도구를 기본 `2025-06-18`
+방식으로 초기화한다. 소스의 증거 읽기 권한이 있으면 표준 입력에 다음 한 줄을 보낸다.
+특정 대상을 조회할 때는 `arguments`에 유효한 `target_session` 핸들을 추가한다.
+
+```json
+{"jsonrpc":"2.0","id":"scan-2","method":"tools/call","params":{"name":"timeline.query","arguments":{"limit":"2"},"_meta":{"progressToken":"timeline-2"}}}
+```
+
+표준 출력에서 `timeline-2`가 담긴 `notifications/progress`를 확인한다.
+빠른 조회는 `scan-2`에 대한 결과만 올 수 있다. 조회가 끝나기 전에 중단하려면
+같은 표준 입력에 다음 한 줄을 보낸다.
+
+```json
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"scan-2"}}
+```
+
+브리지는 해당 요청의 응답 전송을 멈춘다. 취소 알림에 대한 응답은 없다.
+표준 입력을 닫으면 남은 조회의 응답을 기다린다. 취소하거나 응답을 잃은 뒤에
+결과를 확인하려면 조회 전에 [작업 ID를 예약](#결과시간-초과감사)하고 저장해 두었다가 `operations.get`으로
+확인한다. 예약과 확인에는 작업 기록 읽기 권한이 필요하다. 조회는 자동 재전송하지 않는다.
+
 ### 동기 조회 진행 확인하기
 
 `2026-07-28` 요청에 고유한 `progressToken`을 넣고 Tasks 선언은 생략한다.

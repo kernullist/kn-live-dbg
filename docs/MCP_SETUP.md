@@ -440,6 +440,30 @@ have the operation ID and permission. The request ID cannot recover a lost
 receipt. For scoped sources or targets, use `timeline.query` with the
 approved filters and handle. [Supported scans](MCP_SERVER_DESIGN.md#session-scan-progress)
 
+#### Follow a session query over stdio
+
+On current main, initialize the scoped HTTPS bridge or OAuth launcher in
+its default `2025-06-18` mode. With evidence access to a source, send this
+line on stdin. For a target, include its current `target_session` handle.
+
+```json
+{"jsonrpc":"2.0","id":"scan-2","method":"tools/call","params":{"name":"timeline.query","arguments":{"limit":"2"},"_meta":{"progressToken":"timeline-2"}}}
+```
+
+Read stdout for `notifications/progress` carrying `timeline-2`. A fast
+query may return only the result for `scan-2`. To stop a pending query,
+send this line on the same pipe while the request is active.
+
+```json
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"scan-2"}}
+```
+
+The bridge stops forwarding the reply. It sends no cancellation result.
+Closing stdin lets pending replies drain. To check the outcome after a
+stop or lost reply, [reserve an operation ID](#results-timeout-and-audit) before
+the query and keep it for `operations.get`. Both steps require access to
+operation records. The bridge never replays the query.
+
 ### Follow a synchronous query
 
 To follow a single `2026-07-28` request, give it a unique `progressToken` and
