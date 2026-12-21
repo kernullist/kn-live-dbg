@@ -86,8 +86,16 @@ class Study:
                             package_sha256=execution["package_sha256"], archive_sha256=report["archive_sha256"],
                             claim_report_sha256=sha(encoded(report)), review_displays_sha256=sha(encoded(self.tasks)))
 
+    receipt_schema = RECEIPT
+    report_schema = FAMILY + "_report.v1"
+
+    def bind_assignment(self, pin):
+        self.binding["review_assignment_sha256"] = pin
+        self.receipt_schema = FAMILY + "_receipt.v2"
+        self.report_schema = FAMILY + "_report.v2"
+
     def replay(self, raw):
-        body = proof.verify(proof.decode(raw, LIMIT), RECEIPT, self.binding["reviewer_sha256"])
+        body = proof.verify(proof.decode(raw, LIMIT), self.receipt_schema, self.binding["reviewer_sha256"])
         fields(body, "binding events", "review")
         check(encoded(body["binding"]) == encoded(self.binding), "different review")
         events = body["events"]
@@ -133,7 +141,7 @@ class Study:
         n = len(rows)
         reviewed = states["reviewed"]
         complete = self.adjudicated and reviewed == n
-        return dict(schema=FAMILY + "_report.v1", **self.binding, review_receipt_sha256=sha(raw),
+        return dict(schema=self.report_schema, **self.binding, review_receipt_sha256=sha(raw),
                     adjudication_complete=self.adjudicated, review_complete=reviewed == n, complete=complete,
                     registered=n, eligible=len(self.displays), timed=len(events), review_elapsed_ns=str(total),
                     states=dict(states), next_steps=dict(actions), answered=answered, abstained=reviewed-answered,

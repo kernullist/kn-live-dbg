@@ -2616,6 +2616,28 @@ prove whether more decisions arrived later. The signer and measurement
 host remain trusted for elapsed time. Console access alone cannot
 establish reviewer identity, expertise or attention.
 
+### Binding two review sessions
+
+A [paired review](BENCHMARK_CORPUS.md#compare-two-assigned-claim-reviews)
+uses a private `kn.claim_review_assignment.v1` file. The two entries bind
+the same signed execution and frozen independent references to distinct
+reviewer keys and session IDs. One reviewer sees the evidence alone. The
+other sees the same questions with one arm's recorded choices. Both use
+the same input channel. The evaluator retains the digest before capture.
+
+Each `kn.claim_review_receipt.v2` signature covers the digest of the
+entire assignment, including the other participant's role. Capture and
+replay reconstruct both sets of displays. Comparison repeats that check
+and validates each supplied checkpoint using the key assigned to its
+role. Replacing a partner invalidates the original pairing. A declared
+missing checkpoint leaves every registered question in the report and
+contributes no paired times. An invalid checkpoint fails verification.
+
+The evaluator must establish when the assignment was frozen, who held
+each key and whether the participants had seen the answers. The paired
+time difference is descriptive. It cannot separate the effect of the
+recorded choices from differences between reviewers.
+
 ### Choosing an observation for an inconclusive claim
 
 The optional `plan` member of the v1 investigation report uses

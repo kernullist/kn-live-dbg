@@ -1488,6 +1488,60 @@ retained hashes. It covers only the disposable objects in that
 operation. It does not attest to the parent or model worker and
 cannot prove a timeout from the absence of a decrement.
 
+## Assigned claim review comparisons on 2026-12-21
+
+The [paired review workflow](BENCHMARK_CORPUS.md#compare-two-assigned-claim-reviews)
+ran on Windows x64 using the signed [two-order study](#whole-claim-groups-on-2026-12-21).
+We checked all 24 original worker replies, then used four new review keys
+in two assignments. The evidence came from three owned originals. Both
+reviewers in each comparison received the same six questions. All reviewer
+responses were scripted.
+
+| Assigned advice | Unaided timed prompts | Assisted timed prompts | Both gave verdicts | Both correct |
+| --- | ---: | ---: | ---: | ---: |
+| First arm | 6 | 5 | 3/6 | 0 |
+| Second arm | 6 | 6 | 6/6 | 1 |
+
+The first assisted session skipped one prompt, recorded a stop on another
+and left the last pending. We checked 23 presentations and 27 cumulative
+signatures, including the four initial checkpoints, against independent
+decoding of the signed decisions. The first comparison had no elapsed time
+for jointly correct answers. Each final checkpoint reproduced its report
+byte for byte.
+
+A separate controlled clock produced six paired verdicts, five pairs of
+answers and one pair of correct answers. The matched totals were 2,100 ns
+unaided and 1,050 ns assisted. The difference on the single jointly correct
+question was −250 ns. The reader preserved a measured zero and the largest
+unsigned 64-bit interval, and rejected a larger signed record. A study
+with no known answers retained three questions, one pair of answers and
+no available advice. Declaring both checkpoints missing preserved the
+registered denominator, retained the original adjudication status and
+left paired times null. The per-reviewer summaries omit the full report
+schema and questions.
+
+[Eight tests](../tools/test-claim-review-pair.py) covered assignment,
+capture, replay and comparison. A process terminated at the second prompt
+left one matched verdict. The reader rejected a changed partner, a
+standalone v1 checkpoint, reversed roles, a different input mode, a
+placeholder reviewer digest, and overlapping times signed by the correct
+reviewer. Two processes targeting one new assignment directory produced
+one successful publication. A stop before publication left no assignment.
+Seven input or checkpoint files denied writers during the first display
+and permitted writes after the session closed.
+
+With the same key, inputs and clock, the standalone capture and replay
+commands at `dbdbdea` and the current implementation produced identical
+outputs, checkpoint bytes and statuses for all three views and 21
+checkpoints. Windows PowerShell 5.1 and PowerShell 7.6 each ran the
+documented assignment, scope and comparison examples with automated
+responses. Each also reported a declared missing checkpoint.
+
+This validates accounting on saved observations. It does not identify
+the participant, establish when a verifier accepted the assignment,
+exclude earlier exposure or measure expert speed, model benefit or
+the value of proposed follow-ups.
+
 ## Timed claim reviews on 2026-12-21
 
 We exercised [private review capture and replay](BENCHMARK_CORPUS.md#time-a-private-claim-review)

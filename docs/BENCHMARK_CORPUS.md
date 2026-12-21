@@ -1316,6 +1316,93 @@ Exit 2 indicates unavailable or invalid inputs. Direct file redirects
 of stdout or stderr return 3. Keep displays, receipts and reports
 private. [Windows controls and limitations](VALIDATION.md#timed-claim-reviews-on-2026-12-21)
 
+## Compare two assigned claim reviews
+
+Use this workflow to compare two reviewers on exactly the same questions.
+One sees only the evidence. The other also sees the recorded choices of
+one arm. The evaluator chooses the assignments before either session and
+retains the assignment digest separately. Do not select partners after
+seeing the answers.
+
+### Freeze the two roles
+
+Start with the [review inputs](#capture-decisions) and the independently
+accepted public key digests `$unaidedPin` and `$assistedPin`. Each reviewer
+needs a different key, separate from the execution controller. Choose
+`$reviewMode` as `console` for both participants or `scripted` for automated
+controls. Use `arm-1` or, when registered, `arm-2`.
+
+```powershell
+$tool = 'tools/review-claim-evidence.py'
+$directory = Join-Path $work 'assignment'
+$roles = @('--unaided-reviewer-sha256', $unaidedPin, '--assisted-reviewer-sha256', $assistedPin)
+$issued = & $python -I -B $tool assign @trust @evidence @signed @screen @roles --review-mode $reviewMode --view arm-1 --out $directory | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or !$issued.review_assignment_sha256) { throw 'No assignment' }
+$issued.review_assignment_sha256
+```
+
+The command writes `assignment.knclaims` once in a new private directory.
+It records fresh session IDs, the reviewers, the mode, the chosen view,
+the adjudication digest and the digest of each ordered set of questions
+and displays. Retain the approved assignment file and digest. The digest
+alone cannot establish when the evaluator made this choice.
+
+### Use the assignment during capture and replay
+
+Set `$assignmentFile` to the private file and `$assignmentPin` to its
+separately approved lowercase digest. On each review host set `$role`
+to `unaided` or `assisted`. Use a separate signing key and fresh output
+directory for each participant. Construct the scope for that reviewer.
+
+```powershell
+if ((Get-FileHash -LiteralPath $assignmentFile).Hash.ToLowerInvariant() -cne $assignmentPin) { throw 'Different assignment' }
+$bound = @('--assignment', $assignmentFile, $assignmentPin)
+$slot = (Get-Content -LiteralPath $assignmentFile -Raw | ConvertFrom-Json).$role
+$reviewScope = $bound + @('--reviewer-sha256', $slot.reviewer_sha256, '--review-session', $slot.review_session, '--view', $slot.view, '--review-mode', $slot.review_mode)
+```
+
+Use this `$reviewScope` in place of the standalone scope for both
+[capture](#capture-decisions) and [replay](#replay-a-review-checkpoint).
+The signer commits to both assignments in each v2 checkpoint. A standalone
+v1 checkpoint still replays individually. It cannot join a pair.
+
+### Compare the retained checkpoints
+
+For each role supply one independently retained checkpoint path and
+digest, or explicitly declare that the checkpoint is missing. Keep the
+original `$bound` arguments. Comparison requires no private keys.
+
+```powershell
+$left = @('--unaided-receipt', $unaidedFile, $unaidedDigest)
+$right = @('--assisted-receipt', $assistedFile, $assistedDigest)
+$paired = & $python -I -B $tool compare @trust @evidence @signed @screen @bound @left @right | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $paired.review_assignment_sha256 -cne $assignmentPin) { throw 'Review comparison unavailable' }
+$paired | Format-List registered, eligible, known, paired_reviews, paired_answers, paired_known_answers, paired_review_times
+```
+
+Replace an absent side with `$left = @('--missing-unaided')` or
+`$right = @('--missing-assisted')`. A missing side leaves the full
+denominator intact. The field `adjudication_complete` still reports the
+status of the original comparison. A supplied file that fails verification
+stops the comparison. Exit 1 retains incomplete results, including a declared absence.
+Exit 0 means both sessions and adjudication are complete. The same
+[output and failure rules](#replay-a-review-checkpoint) apply.
+
+| Result | Interpretation |
+| --- | --- |
+| `paired_reviews` | Both signed a verdict and next step, including abstentions, over all registered questions. |
+| `paired_answers` | Both chose A or B, over all registered questions. |
+| `paired_known_answers` | Counts where both answered and the independent reference is known. Only these rows can credit one reviewer alone. |
+| `paired_followup_changes` | Different next steps over all pairs with two verdicts. Usefulness requires a separate assessment. |
+| `paired_review_times` | Sums on matched questions and the assisted total minus the unaided total in decimal nanoseconds. An empty subset has null times. |
+
+Time subsets include all paired verdicts, those with at least one available
+recorded choice, those where both were correct and the intersection of the
+last two. Individual totals in `reviews` still include timed skips and stops.
+The comparison describes these two sessions. Reviewer differences, previous
+exposure, missing checkpoints and input overhead can all affect the results.
+[Windows controls and limitations](VALIDATION.md#assigned-claim-review-comparisons-on-2026-12-21)
+
 ## Replay an owned Windows acquisition
 
 Use Python 3.11 or later on Windows to collect the two workloads. Build the

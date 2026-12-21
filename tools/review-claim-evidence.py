@@ -1,4 +1,4 @@
-"""Time a private evidence review or replay a signed review checkpoint on Windows."""
+"""Capture, replay or compare private timed evidence reviews on Windows."""
 import os
 from pathlib import Path
 import stat
@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claim_cohort as cohort
 import claim_execution as proof
 import claim_references as references
+import claim_review_pair as pair
 import claim_review_work as work
 import reviewed_claim_model as model
 from owned_module_benchmark import check, encoded, sha
@@ -27,9 +28,11 @@ OPTIONS = {
     "archive": "references.knclaims from compare-claim-references.py prepare",
     "archive-sha256": "approved reference archive digest",
     "reviewer-sha256": "independent digest of the reviewer's raw Ed25519 public key",
+    "unaided-reviewer-sha256": "accepted public key digest for evidence alone",
+    "assisted-reviewer-sha256": "accepted public key digest for evidence with recorded advice",
     "review-session": "fresh verifier nonce, 32 random bytes in lowercase hexadecimal",
     "signing-key": "private Ed25519 review key in PEM format",
-    "out": "new directory for private cumulative checkpoints",
+    "out": "new private directory for an assignment or cumulative checkpoints",
     "receipt": "one cumulative checkpoint file from capture",
     "receipt-sha256": "independently retained digest of that checkpoint",
 }
@@ -39,16 +42,34 @@ def arguments():
     parser = model.Parser(description=__doc__, allow_abbrev=False)
     actions = parser.add_subparsers(dest="action", required=True)
     common = ("controller-sha256", "plan-sha256", "challenge", "registration-sha256", "package",
-              "package-sha256", "archive", "archive-sha256", "reviewer-sha256", "review-session")
-    for action, flags in (("capture", ("signing-key", "out")), ("replay", ("receipt", "receipt-sha256"))):
+              "package-sha256", "archive", "archive-sha256")
+    reviewer = ("reviewer-sha256", "review-session")
+    for action, flags in (
+        ("capture", (*reviewer, "signing-key", "out")),
+        ("replay", (*reviewer, "receipt", "receipt-sha256")),
+        ("assign", ("unaided-reviewer-sha256", "assisted-reviewer-sha256", "out")),
+        ("compare", ()),
+    ):
         sub = actions.add_parser(action, allow_abbrev=False)
         proof.add_split_options(sub)
         for flag in (*common, *flags):
             sub.add_argument("--" + flag, required=True, action="append", help=OPTIONS[flag])
-        sub.add_argument("--view", choices=("unaided", "arm-1", "arm-2"), required=True, action="append",
-                         help="show evidence alone or include the specified arm's recorded choices")
-        sub.add_argument("--review-mode", choices=("console", "scripted"), required=True, action="append",
-                         help="declare the original input channel, scripted is for piped test inputs")
+        if action != "assign":
+            sub.add_argument("--assignment", nargs=2, action="append", required=action == "compare",
+                             metavar=("PATH", "SHA256"), help="private assignment and independently retained digest")
+        if action == "compare":
+            for role in pair.ROLES:
+                group = sub.add_mutually_exclusive_group(required=True)
+                group.add_argument("--" + role + "-receipt", nargs=2, action="append", metavar=("PATH", "SHA256"),
+                                   help="signed checkpoint and independently retained digest")
+                group.add_argument("--missing-" + role, action="append_const", const=True,
+                                   help="explicitly declare no checkpoint for this assigned reviewer")
+        else:
+            views = ("arm-1", "arm-2") if action == "assign" else ("unaided", "arm-1", "arm-2")
+            sub.add_argument("--view", choices=views, required=True, action="append",
+                             help="show evidence alone or include the specified arm's recorded choices")
+            sub.add_argument("--review-mode", choices=("console", "scripted"), required=True, action="append",
+                             help="declare the original input channel, scripted is for piped test inputs")
     args = parser.parse_args()
     for name, values in vars(args).items():
         if name in ("action", "development_plan") or values is None:
@@ -57,9 +78,12 @@ def arguments():
         value = values[0]
         if name.endswith("_sha256") or name in ("challenge", "review_session"):
             digest(value)
+        if name in ("assignment", "unaided_receipt", "assisted_receipt"):
+            digest(value[1])
         setattr(args, name, value)
-    check(args.controller_sha256 != args.reviewer_sha256, "review requires a separate key")
-    check(args.review_session != "0"*64, "missing review nonce")
+    if args.action in ("capture", "replay"):
+        check(args.controller_sha256 != args.reviewer_sha256, "review requires a separate key")
+        check(args.review_session != "0"*64, "missing review nonce")
     return args
 
 
@@ -77,6 +101,13 @@ def show(data):
     sys.stderr.buffer.flush()
 
 
+def destination(inputs, out):
+    root = local_path(out)
+    policy, _ = open_store(inputs.files, inputs.stack, root, True, share_directory_writes=True)
+    inputs.held.add(root)
+    return root, policy
+
+
 def capture(inputs, study, args):
     from file_read_scope import signing_key
 
@@ -88,13 +119,11 @@ def capture(inputs, study, args):
     stream, _ = inputs.open(local_path(args.signing_key), 8192)
     key = signing_key(stream)
     check(sha(key.public_key().public_bytes_raw()) == args.reviewer_sha256, "wrong reviewer")
-    root = local_path(args.out)
-    policy, _ = open_store(inputs.files, inputs.stack, root, True, share_directory_writes=True)
-    inputs.held.add(root)
+    root, policy = destination(inputs, args.out)
     events = []
 
     def publish():
-        data = encoded(proof.signed(key, work.RECEIPT, dict(binding=study.binding, events=events)))
+        data = encoded(proof.signed(key, study.receipt_schema, dict(binding=study.binding, events=events)))
         report = study.replay(data)
         name = f"review-{len(events):02d}.knclaims"
         cohort.publish_file(inputs, root / name, policy, data)
@@ -142,11 +171,29 @@ def execute(stack):
     try:
         registration, execution, _ = proof.replay_with_originals(package, args, allow_repeat=True)
         references.adjudicate(report, originals, registration, execution)
-        study = work.Study(report, registration, args)
-        if args.action == "capture":
-            result = capture(inputs, study, args)
+        if args.action == "assign":
+            raw = pair.create(report, registration, args)
+            root, policy = destination(inputs, args.out)
+            cohort.publish_file(inputs, root / "assignment.knclaims", policy, raw)
+            result = dict(schema=work.FAMILY + "_assigned.v1", complete=report["complete"],
+                          review_assignment_sha256=sha(raw), assignment=proof.decode(raw, pair.LIMIT))
+        elif args.action == "compare":
+            studies = pair.load(read(*args.assignment, pair.LIMIT), report, registration)
+            receipts = {}
+            for role in pair.ROLES:
+                source = getattr(args, role + "_receipt")
+                receipts[role] = read(*source, work.LIMIT) if source else None
+            result = pair.compare(studies, receipts)
         else:
-            result = study.replay(read(args.receipt, args.receipt_sha256, work.LIMIT))
+            if args.assignment:
+                studies = pair.load(read(*args.assignment, pair.LIMIT), report, registration)
+                study = pair.select(studies, args)
+            else:
+                study = work.Study(report, registration, args)
+            if args.action == "capture":
+                result = capture(inputs, study, args)
+            else:
+                result = study.replay(read(args.receipt, args.receipt_sha256, work.LIMIT))
     except ImportError:
         raise ValueError("signature support unavailable") from None
     return result, int(not result["complete"])
