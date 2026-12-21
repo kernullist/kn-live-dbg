@@ -5,6 +5,7 @@ from contextlib import ExitStack, contextmanager
 import ctypes
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ from etl_reader_process import WindowsFiles, check_running_image, clock_reader, 
 from hunt_clr_dispatch import worker_bounds
 import hunt_clr_checkpoints as checkpoints
 import hunt_clr_pairs as pairs
+import hunt_clr_publication as publication
 from hunt_clr_workload import adjudicate, reader_cost, settings, PRIVATE_FILE, RESULTS, STUDY
 from hunt_workload_process import BURDEN, ProcessSamples
 from owned_module_benchmark import check, decimal, encoded, fields, publish_new, sha, uint
@@ -31,6 +33,10 @@ MEMBERS = (WORKER, SOURCE.name, TRACE, HUNT, RECEIPT, MANIFEST)
 
 
 def safe_output(arguments):
+    # External notice filenames depend on a freshly published checkpoint, even on malformed invocations.
+    if any(arg.partition("=")[0] in ("--native-witness-dir", "--native-publication", "--reader-start") for arg in arguments):
+        if any(stat.S_ISREG(os.fstat(s.fileno()).st_mode) for s in (sys.stdout, sys.stderr) if s is not None):
+            return False
     paths = [*arguments, str(SOURCE)]
     for i, arg in enumerate(arguments):
         if arg == "--directory" and i + 1 < len(arguments):
@@ -40,11 +46,11 @@ def safe_output(arguments):
         else:
             continue
         paths.extend(str(Path(directory) / name) for name in MEMBERS)
-        if "capture-pairs" in arguments or "replay-pairs" in arguments:
-            paths.append(str(Path(directory) / PLAN))
-            paths.extend(str(Path(directory) / checkpoints.filename(n)) for n in range(4 * pairs.MAX_PAIRS + 1))
-            for pair, role in pairs.order(pairs.MAX_PAIRS):
-                paths.extend(str(Path(directory) / f"{pair:02}-{role}" / name) for name in (ARM, TRACE, HUNT, RECEIPT))
+        paths.append(str(Path(directory) / PLAN))
+        paths.extend(str(Path(directory) / checkpoints.filename(n)) for n in range(4 * pairs.MAX_PAIRS + 1))
+        for pair, role in pairs.order(pairs.MAX_PAIRS):
+            paths.extend(str(Path(directory) / f"{pair:02}-{role}" / name)
+                         for name in (ARM, TRACE, HUNT, RECEIPT, publication.DESCRIPTOR))
     return outputs_safe(paths)
 
 
@@ -81,7 +87,7 @@ def prepare(directory, files, stack):
     return worker, binary, source_pin
 
 
-def run_arm(args, directory, exe, files, worker, binary, samples, session, role, *, on_ready=None):
+def run_arm(args, directory, exe, files, worker, binary, samples, session, role, *, on_ready=None, external=None):
     paired = role is not None
     observe = role != "baseline"
     awake = clock_reader(ctypes.WinDLL("api-ms-win-core-realtime-l1-1-1"), "QueryUnbiasedInterruptTimePrecise", False)
@@ -129,7 +135,7 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role,
         check(identity and identity["process_created"] != "0", "cannot read workload process creation time")
         check_running_image(files, work, binary)
         if on_ready is not None:
-            on_ready(dict(run=session, pid=identity["pid"], created=identity["process_created"]))
+            admission = on_ready(dict(run=session, pid=identity["pid"], created=identity["process_created"]))
         calculate()
 
         def pace():
@@ -154,11 +160,15 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role,
         else:
             command = [args.exe, "--hunt-process-burden", str(args.rounds), str(args.pause_ms), str(work.pid),
                        identity["process_created"], "--latency", "--qpc-windows", "--notify-round", "--output", directory / HUNT]
+            if external is not None:
+                command.extend(["--witness-publication", admission, external])
             before, launched = awake(), qpc()
             with child(command) as reader:
                 check_running_image(files, reader, exe)
                 live = files.process_identity(reader.pid, process_handle=int(reader._handle))
                 check(live and live["process_created"] != "0", "cannot read CLR reader creation time")
+                if external is not None:
+                    start = publication.record_start(external, admission, live, before, launched)
                 for n in range(1, args.rounds + 1):
                     check(line(reader.stderr, 20 + args.pause_ms/1000) == f"hunt-burden-round {n}".encode(), "missing native round notice")
                     if paired:
@@ -190,6 +200,8 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role,
         if timed:
             row["clr_worker_clock"] = dict(qpc_frequency=str(frequency), samples=stamps)
     if observe:
+        if external is not None:
+            publication.confirm(files, directory, external, admission, start, live, result)
         receipt_pin = publish_new(directory / RECEIPT, lambda f: f.write(result))
         receipt = BURDEN["decode"](result)
         with files.hold(directory / HUNT) as hunt:
@@ -203,7 +215,9 @@ def run_arm(args, directory, exe, files, worker, binary, samples, session, role,
 def capture(args, directory, exe, files, stack):
     total = settings(args.rounds, args.pause_ms, args.per_gap)
     schedule = pairs.order(args.pairs) if args.command == "capture-pairs" else None
-    journal = None
+    journal = external = None
+    if schedule is not None and args.native_witness_dir is not None:
+        external = publication.prepare(args.native_witness_dir, args.checkpoint_log, directory, files, stack)
     if schedule is not None and args.checkpoint_log is not None:
         journal = checkpoints.open_log(args.checkpoint_log, directory, files, stack)
     worker, binary, source_pin = prepare(directory, files, stack)
@@ -222,7 +236,7 @@ def capture(args, directory, exe, files, stack):
 
         def record(worker=None):
             if journal is not None:
-                checkpoints.save(journal, directory, pin, pins, worker)
+                return checkpoints.save(journal, directory, pin, pins, worker)
 
         record()
         for (pair, role), session in zip(schedule, plan["clr_pair_runs"]):
@@ -230,7 +244,7 @@ def capture(args, directory, exe, files, stack):
             folder.mkdir()
             with files.hold(folder, directory=True):
                 row = run_arm(args, folder, exe, files, worker, binary, samples, session, role,
-                              on_ready=record if journal is not None else None)
+                              on_ready=record if journal is not None else None, external=external)
                 row.update(schema=version.arm, plan_sha256=pin, pair=pair, arm=role)
                 pins.append(publish_new(folder / ARM, lambda f: f.write(encoded(row))))
                 record()
@@ -293,6 +307,11 @@ def replay(args, directory, exe, files, stack):
 
 def replay_pairs(args, directory, exe, files, stack):
     index = args.checkpoint
+    native = args.native_publication
+    check(args.reader_start is None or native is not None, "--reader-start requires --native-publication")
+    if native is not None:
+        digest(native)
+        check(index is not None and index % 2, "native CLR publication requires an open observation")
     name = MANIFEST if index is None else checkpoints.filename(uint(index, 4 * pairs.MAX_PAIRS))
     study = read_json(files, stack, directory, name, args.sha256, 16384)
     pin = digest(study["plan_sha256"])
@@ -305,6 +324,8 @@ def replay_pairs(args, directory, exe, files, stack):
         check(type(study["arms"]) is list and len(study["arms"]) == sealed, "incomplete CLR pair list")
     else:
         sealed = checkpoints.validate(study, index, plan)
+        if native is not None:
+            check(schedule[sealed][1] == "observe", "native CLR publication requires an open observation")
     verify_images(plan, directory, exe, files)
     arms, seen, prior, prior_awake, boot = [], set(), 0, 0, None
 
@@ -329,7 +350,7 @@ def replay_pairs(args, directory, exe, files, stack):
                 receipt = read_json(files, held, path, RECEIPT, cfg["receipt_sha256"], 16384)
                 distinct(cfg["hunt_sha256"])
             else:
-                for name in (HUNT, RECEIPT):
+                for name in (HUNT, RECEIPT, publication.DESCRIPTOR):
                     try:
                         os.lstat(path / name)
                     except FileNotFoundError:
@@ -346,7 +367,19 @@ def replay_pairs(args, directory, exe, files, stack):
             boot, prior, prior_awake = this_boot, decimal(calls[-1]["end_qpc"]), decimal(calls[-1]["end_100ns"])
             arms.append(result)
     report = pairs.summarize(plan, arms, args.sha256, pin, dispatch=args.dispatch_timing, checkpoint=index)
+    if native is not None:
+        pair, role = schedule[sealed]
+        evidence = publication.recover(files, directory / f"{pair:02}-{role}", plan, ready, args.sha256, native,
+                                       args.reader_start, boot, prior, prior_awake, distinct)
+        return dict(schema=publication.REPORT, complete=False, clr_checkpoint_replay=report, clr_native_publication=evidence), 1
     return report, int(not report["complete"])
+
+
+class Once(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error("repeated " + option_string)
+        setattr(namespace, self.dest, values)
 
 
 def main():
@@ -365,15 +398,21 @@ def main():
             p.add_argument("--per-gap", type=int, default=4, help="arithmetic requests per interval between hunt rounds")
             if name == "capture-pairs":
                 p.add_argument("--pairs", type=int, default=2, help="even number of baseline and reader pairs (2 to 8)")
-                p.add_argument("--checkpoint-log", help="new external JSONL log for durable paired checkpoint digests")
+                p.add_argument("--native-witness-dir", action=Once,
+                               help="separate empty local directory for CLR reader starts and native publication notices")
+                p.add_argument("--checkpoint-log", action=Once, help="new external JSONL log for durable paired checkpoint digests")
                 p.add_argument("--worker-timing", action="store_true",
                                help="record worker receipt and result-ready QPC ticks for every request in both arms")
             else:
                 p.add_argument("--no-clr-events", action="store_true", help="negative control with the CLR provider left disabled")
         else:
-            p.add_argument("--sha256", required=True, help="separately retained study or selected checkpoint digest")
+            p.add_argument("--sha256", action=Once, required=True, help="separately retained study or selected checkpoint digest")
             if name == "replay-pairs":
-                p.add_argument("--checkpoint", type=decimal, help="replay only the numbered checkpoint using its receipt digest")
+                p.add_argument("--native-publication", action=Once, metavar="SHA256",
+                               help="independent native notice digest for the open observation")
+                p.add_argument("--reader-start", nargs=2, action=Once, metavar=("FILE", "SHA256"),
+                               help="also verify the externally retained CLR reader start and launch clocks")
+                p.add_argument("--checkpoint", action=Once, type=decimal, help="replay only the numbered checkpoint using its receipt digest")
                 p.add_argument("--dispatch-timing", action="store_true",
                                help="include overlapping request waits and activity at missed cutoffs")
     args = parser.parse_args()

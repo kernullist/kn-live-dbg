@@ -32,6 +32,7 @@ def save(log, directory, pin, arms, worker=None):
     check(log.write(receipt) == len(receipt), "short CLR checkpoint receipt")
     log.flush()
     os.fsync(log.fileno())
+    return head
 
 
 def validate(snapshot, index, plan):

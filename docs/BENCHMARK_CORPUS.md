@@ -7487,6 +7487,68 @@ return 2. No replay resumes a worker or publishes a final study.
 Keep all receipts, snapshots and reports private.
 [Interruption and replay checks](VALIDATION.md#clr-checkpoint-replay-on-2026-12-21)
 
+### Recover a native CLR publication
+
+For paired CLR capture on current `main`, add `--native-witness-dir`
+when a controller interruption could lose the reader's receipt. The
+directory must be empty, on a fixed local volume and separate from the
+study and checkpoint log. Use private storage. Keep standard output
+and error on pipes or the console for these options. The extra writes
+can affect scheduling and reader costs. Separate these runs from
+ordinary timing comparisons.
+
+```powershell
+$dir = Join-Path $env:TEMP ('KnClr-' + [guid]::NewGuid().ToString('N'))
+$log = "$dir.jsonl"
+$witness = (New-Item -ItemType Directory -Path "$dir-witness").FullName
+$ticket = python -I -B tools/measure-hunt-clr-workload.py capture-pairs --directory $dir --exe $exe --checkpoint-log $log --native-witness-dir $witness --worker-timing --pairs 2 --rounds 2 --pause-ms 2500 --per-gap 1 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'No final ticket. Preserve the log and external records.' }
+```
+
+Keep the checkpoint log, external notices and reader starts under
+independent custody. Keep the study originals, including `hunt.json`
+and `hunt.json.publication.json` for the open observation. A native
+notice commits to the latter file. Hash the start record on receipt
+from trusted storage. These digests cannot authenticate a writer or
+protect a replaced set of originals and receipts.
+
+The first observation has worker-ready index 3 in this plan. To
+inspect its publication after capture or interruption, read the
+fourth complete log line and the matching external records. Use the
+original paths, even when the controller produced no final ticket.
+
+```powershell
+$lines = [IO.File]::ReadAllText($log) -split "`n"
+if ($lines.Count -lt 5) { throw 'Missing receipt 3' }
+$receipt = $lines[3] | ConvertFrom-Json
+$pin = $receipt.clr_checkpoint_sha256
+if ($receipt.schema -ne 'kn.hunt_clr_checkpoint_receipt.v1' -or $receipt.clr_checkpoint_index -ne 3 -or $pin -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Invalid receipt 3' }
+$notice = [IO.File]::ReadAllText((Join-Path $witness "$pin.hunt-witness"))
+if ($notice -cnotmatch "\Ahunt-native-publication $pin ([0-9a-f]{64})\n\z") { throw 'Missing or conflicting notice' }
+$nativePin = $Matches[1]
+$start = Join-Path $witness "$pin.clr-start.json"
+$startPin = (Get-FileHash -LiteralPath $start -Algorithm SHA256).Hash.ToLowerInvariant()
+$result = python -I -B tools/measure-hunt-clr-workload.py replay-pairs --directory $dir --exe $exe --checkpoint 3 --sha256 $pin --native-publication $nativePin --reader-start $start $startPin | ConvertFrom-Json
+if ($LASTEXITCODE -ne 1 -or $result.schema -ne 'kn.hunt_clr_publication_replay.v1' -or $result.complete -ne $false) { throw 'Native recovery failed' }
+$result.clr_native_publication.clr_native_observation | Format-List recorded_rounds, report_publication_witnessed
+$result.clr_checkpoint_replay | Format-List sealed_clr_arms, sealed_clr_requests, unsealed_clr_requests
+```
+
+A missing start record leaves the publisher generation unconfirmed.
+In that case omit the two start assignments and `--reader-start` with
+both arguments. A conflicting start is a failed check. Without an
+independent notice, use plain checkpoint replay. A missing notice
+cannot establish whether publication occurred.
+
+Only an open observation accepts a native digest. Success returns 1
+because the paired study is incomplete at this checkpoint. Exit 2
+rejects invalid evidence. Check `publisher_generation_confirmed` and
+the inner observation's own timing coverage separately. Neither a
+closed worker trace nor an exit sample is required for the open
+observation. Its requests, terminal counters and comparisons stay
+outside the sealed totals, including in batch replay.
+[Windows interruption exercise](VALIDATION.md#native-clr-publication-recovery-on-2026-12-21)
+
 ## Measure image-path hunt cost during a Freedoom timedemo
 
 The Windows x64 benchmark plays the built-in two-player DEMO2 from

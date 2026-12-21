@@ -290,6 +290,8 @@ def recheck(kind, pin, folder, programs, files, reader_costs):
             files.parents(stack, args.exe.parent, held)
             exe = stack.enter_context(files.hold(args.exe))
             args.dispatch_timing = False
+            # The workload roster counts sealed arms only. A separate native notice never closes an arm.
+            args.native_publication = args.reader_start = None
             invoke = api["replay_pairs"] if kind in PAIRED_CLR else api["replay"]
             data, status = invoke(args, directory, exe, files, stack)
             equal(status, int(not data["complete"]), "CLR replay status")

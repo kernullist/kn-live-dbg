@@ -2144,6 +2144,8 @@ T30에서 정상 게임·CLR JIT·보안 제품 부하를 다시 평가할 때�
 
 [CLR 대조 시험의 체크포인트](BENCHMARK_CORPUS.md#replay-a-clr-checkpoint-after-interruption)는 첫 작업자를 시작하기 전에 계획을 고정한다. 이후 작업자의 준비 응답과 실행 파일·프로세스 세대를 확인한 시점, 각 실행 결과를 저장한 시점마다 새 파일을 게시해 순번과 해시를 별도 로그에 기록한다. 재생 시 선택한 순번까지 저장이 끝난 실행만 원본과 대조한다. 준비 확인과 미시작은 해당 시점의 상태이며, 그 이후 중단되기까지의 동작은 추정하지 않는다. 마지막 체크포인트까지 남아 있어도 최종 게시 여부는 별도로 검증한다. [중단 대조 결과](VALIDATION.md#clr-checkpoint-replay-on-2026-12-21)
 
+T30의 [CLR 관측 복구](BENCHMARK_CORPUS.md#recover-a-native-clr-publication)는 관측 실행의 작업자 준비 체크포인트 해시를 판독기에 전달한다. 판독기는 원본과 영수증을 저장하고 별도 위치에 해시를 남긴 뒤 수집기에 응답한다. 수집기가 그 사이 종료되면 해당 해시로 게시된 관측을 검증할 수 있다. 수집기가 따로 보관한 시작 기록을 대조한 경우에만 판독기 프로세스 세대를 확인한 것으로 표시한다. 실행 종료와 요청별 결과는 여전히 미확정이며, 해당 관측은 일괄 재생 비용과 대조 쌍 수에 포함하지 않는다. [게시 후 중단 검증](VALIDATION.md#native-clr-publication-recovery-on-2026-12-21)
+
 T30의 정상 보안 제품 비교는 Microsoft Defender Antivirus에 같은 CSV 묶음의 사용자 지정 검사를 요청한다. 시작·완료 이벤트의 검사 ID와 대상 폴더를 원본 EVTX에서 확인하고, 그 구간에 검사 요청 클라이언트를 관측한 실행을 기준 실행과 짝짓는다. 서비스 엔진의 CPU·I/O·작업 집합은 Windows 성능 카운터에서, 클라이언트와 관측기의 비용은 각 프로세스에서 측정한다. 관측 시간 초과·서비스 중단·정의 버전 변경·원본 누락은 등록한 분모에 남기고 지표별로 비교할 수 있었던 쌍 수를 표시한다. [측정 방법](BENCHMARK_CORPUS.md#measure-image-path-hunt-cost-during-a-defender-custom-scan) · [검증 결과](VALIDATION.md#paired-microsoft-defender-custom-scans)
 
 각 실행은 자체 생성한 폴더가 Defender 검사 제외 대상인지 기록한다. 제외가 확인되면 완료 이벤트가 있어도 비용 비교와 사건률 계산에서 뺀다. v2 계획은 ZIP과 같은 문서의 개별 CSV 파일을 함께 등록해 두 형태의 원본을 재생할 수 있다.

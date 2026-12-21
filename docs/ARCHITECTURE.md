@@ -7152,6 +7152,26 @@ values. Even the last checkpoint lacks final publication status.
 A batch rejects a checkpoint and a second accepted entry for the same
 plan. Earlier paired captures remain readable through their final ticket.
 
+With [native publication recovery](BENCHMARK_CORPUS.md#recover-a-native-clr-publication),
+the controller passes the worker-ready checkpoint digest to the
+reader of that observation. Once it verifies the live reader image,
+the controller records the PID, creation time and prelaunch clocks
+outside the study. The native reader publishes its source, a descriptor
+binding the checkpoint and receipt to its process generation, then
+an external notice with the descriptor digest before sending stdout.
+The controller checks both external records, the descriptor and the
+exact receipt bytes before sealing an observed arm.
+
+After interruption the independent digest selects just that publication.
+Replay checks the native source against the ready worker, plan, boot
+and clocks of the sealed prefix. A separately pinned reader start can
+also confirm the publisher generation and bound the start of sampling.
+The report keeps the open observation separate from the checkpoint.
+Final-study and batch readers still require sealed evidence for costs
+and comparisons. These files rely on independent retention. The notice
+and checkpoint log provide no guarantee of authenticity or survival
+after power loss.
+
 The optional [reader cost report](BENCHMARK_CORPUS.md#measure-reader-costs-and-scan-spacing)
 reopens each pinned observed arm. It checks the process generation,
 terminal counters and elapsed QPC interval against the individual

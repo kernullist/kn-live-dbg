@@ -2873,6 +2873,40 @@ cmake --build .build/offline-model --target KnOfflineModelProbe
 python -I -B tools/test-offline-inference.py --exe x64/Release/KnLiveDbg.exe --worker .build/offline-model/KnOfflineModel.exe --worker-sha256 $workerSha256 --model $modelPath --probe .build/offline-model/KnOfflineModelProbe.exe
 ```
 
+## Native CLR publication recovery on 2026-12-21
+
+On one Windows x64 host, `tools/test-hunt-clr-publication.py` ran the
+[private CLR study](BENCHMARK_CORPUS.md#recover-a-native-clr-publication)
+with two pairs, two rounds and one arithmetic request per gap. In the
+first observation the test held the controller before it read stdout.
+It waited for the native process to exit and matched its handle's PID
+and creation time to both records. After the external notice appeared
+we terminated the controller. The worker handle signaled and the study
+had no `checkpoint-004.json`, observation arm receipt or final ticket.
+
+At checkpoint 3 the pinned source recovered two rounds without the open
+arm's ETL. Only the first baseline had sealed, covering one of four
+arms and three of twelve registered requests. Nine requests remained
+unsealed. There were no matched comparisons. Batch replay counted
+zero of two terminal readers. Replay with the notice alone left the publisher
+generation unconfirmed. The separately pinned start confirmed it.
+Both variants returned 1. The ordinary checkpoint view was unchanged.
+
+A separate capture refused to seal after a changed notice. Replay
+rejected mismatched publisher and worker generations, stale digests,
+a different boot, frequency and pause, and a surviving publication
+timestamp earlier than acquisition when its other boundary was zero.
+A pair of zeros left timing incomplete. Redirecting help or errors
+to evidence through hard links preserved the original files.
+
+The timed control produced nine receipts, two reader starts and two
+notices. The final ticket replayed with exit 0. We also reproduced the
+bytes of 15 earlier checkpoint views, their 15 cost reports and a final
+study report. The documented commands ran on Windows PowerShell 5.1
+and PowerShell 7.6. The interruption exercise covers the controller process
+on this host. It gives no upper bound on work after the last checkpoint
+or guarantee of persistence through power loss.
+
 ## CLR checkpoint replay on 2026-12-21
 
 On one Windows x64 host we captured two pairs with worker timing and
