@@ -97,6 +97,9 @@
     <ClCompile Include="McpOAuth.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="McpOAuthKeys.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="McpOperationJournal.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

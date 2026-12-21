@@ -1251,7 +1251,7 @@ int RunMcpTransportSelfTest(bool observe)
     std::wstring lastResponse;
     bool receivedSession = false;
     auto post = [&](const std::string& body, DWORD expectedStatus, const wchar_t* expectedText, const wchar_t* name,
-                    const wchar_t* protocol = nullptr)
+                    const wchar_t* protocol = nullptr, bool endConnection = false)
     {
         lastResponse.clear();
         receivedSession = false;
@@ -1263,6 +1263,13 @@ int RunMcpTransportSelfTest(bool observe)
             if (request == nullptr)
             {
                 break;
+            }
+            if (endConnection)
+            {
+                // The next POST targets a new HTTP.sys listener. Keep the MCP
+                // session ID for that check, but retire this TCP connection.
+                DWORD flags = WINHTTP_DISABLE_KEEP_ALIVE;
+                if (!WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &flags, sizeof(flags))) { break; }
             }
             std::wstring headers = L"Authorization: Bearer " + config.Password + L"\r\nContent-Type: application/json\r\n";
             if (protocol) { headers += std::wstring(L"MCP-Protocol-Version: ") + protocol + L"\r\n"; }
@@ -1632,7 +1639,7 @@ int RunMcpTransportSelfTest(bool observe)
             });
         });
         post(R"({"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"ti.subscribe","arguments":{}}})",
-            200, L"unknown_outcome", L"http-observe-stop-after-dispatch-retains-unknown-outcome");
+            200, L"unknown_outcome", L"http-observe-stop-after-dispatch-retains-unknown-outcome", nullptr, true);
         server.Stop();
         const bool restarted = server.Start(config, &error);
         finishOldJob.set_value();

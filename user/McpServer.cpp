@@ -1255,7 +1255,7 @@ bool ValidateMcpObservationConfig(const McpServerConfig& config, std::wstring* e
     SOCKADDR_IN address{};
     if (!mcpoauth::ValidConfiguration(config))
     {
-        if (error) { *error = L"--oauth requires scoped --tls observation, an HTTPS issuer and a base64url RSA JWK modulus"; }
+        if (error) { *error = L"OAuth requires scoped --tls observation, an HTTPS issuer and a public RSA modulus or same-origin HTTPS JWKS URL"; }
         return false;
     }
     if (config.Tls && (!config.ObserveOnly || config.AllowWrite || config.Principals.empty() || !McpTlsAddress(config, &address)))
@@ -3133,6 +3133,11 @@ bool McpServer::Start(const McpServerConfig& config, std::wstring* error)
             break;
         }
 
+        if (!config_.OAuth.JwksUrl.empty() && !issuerKeys_.Refresh(config_.OAuth.JwksUrl, stopEvent_))
+        {
+            if (error) { *error = L"Could not load the OAuth signing keys. Check HTTPS trust and the public JWKS."; }
+            break;
+        }
         if (!config_.OperationJournalDirectory.empty())
         {
             auto journal = std::make_unique<McpOperationJournal>();
@@ -3153,6 +3158,10 @@ bool McpServer::Start(const McpServerConfig& config, std::wstring* error)
         if (slash != std::wstring::npos) { CreateDirectoryW(config_.AuditPath.substr(0, slash).c_str(), nullptr); }
         try
         {
+            if (!config_.OAuth.JwksUrl.empty())
+            {
+                keyWorker_ = std::thread(&McpServer::RefreshIssuerKeys, this);
+            }
             listener_ = std::thread(&McpServer::ListenerThreadMain, this);
             running_.store(true);
             ok = true;
@@ -3172,6 +3181,14 @@ bool McpServer::Start(const McpServerConfig& config, std::wstring* error)
     }
 
     return ok;
+}
+
+void McpServer::RefreshIssuerKeys()
+{
+    while (WaitForSingleObject(stopEvent_, mcpoauth::KeySet::RefreshMs) == WAIT_TIMEOUT)
+    {
+        issuerKeys_.Refresh(config_.OAuth.JwksUrl, stopEvent_);
+    }
 }
 
 void McpServer::RequestStop()
@@ -3211,6 +3228,8 @@ void McpServer::StopLocked()
     {
         listener_.join();
     }
+    if (keyWorker_.joinable()) { keyWorker_.join(); }
+    issuerKeys_.Clear();
 
     // Fail any jobs still queued so transport waiters unblock.
     {
@@ -3317,7 +3336,7 @@ struct McpServer::ResponseStream
     const HTTP_REQUEST_ID RequestId;
     const bool Http1;
     const std::wstring RpcId;
-    const uint64_t TokenExpiry;
+    const mcpoauth::Lifetime Access;
     // A subscription watches tasks. A query owns a single response waiter.
     std::vector<std::shared_ptr<McpQueryTask>> Watched;
     PendingReply Pending;
@@ -3327,9 +3346,9 @@ struct McpServer::ResponseStream
     std::atomic<bool> Closing{ false };
     std::thread Worker;
 
-    ResponseStream(McpServer& server, const HTTP_REQUEST& request, const std::wstring& id, uint64_t expiry)
+    ResponseStream(McpServer& server, const HTTP_REQUEST& request, const std::wstring& id, const mcpoauth::Lifetime& access)
         : Server(server), RequestId(request.RequestId), Http1(request.Version.MajorVersion == 1),
-          RpcId(id), TokenExpiry(expiry) {}
+          RpcId(id), Access(access) {}
 
     ~ResponseStream()
     {
@@ -3341,11 +3360,7 @@ struct McpServer::ResponseStream
     {
         if (Closing.load() || Server.stopRequested_.load() ||
             (Server.journal_ && !Server.journal_->Healthy())) { return false; }
-        if (Server.config_.OAuth.Enabled())
-        {
-            const auto now = std::time(nullptr);
-            if (now <= 0 || static_cast<uint64_t>(now) >= TokenExpiry) { return false; }
-        }
+        if (Server.config_.OAuth.Enabled() && !Access.Current()) { return false; }
         if (Pending.Job)
         {
             const auto& request = Pending.Job->Request;
@@ -3358,6 +3373,14 @@ struct McpServer::ResponseStream
             if (tick >= task->Expires || !Server.TargetSessionAllowedLocked(task->Grant, task->Target)) { return false; }
         }
         return true;
+    }
+
+    bool CanSendLocked(bool last) const
+    {
+        // The terminal subscription frame has no task data and can outlive
+        // the last task, but must not outlive its authorization.
+        if (last && !Pending.Job) { return !Server.config_.OAuth.Enabled() || Access.Current(); }
+        return AllowedLocked();
     }
 
     // The send is submitted under the lease lock. Never hold that lock
@@ -3391,7 +3414,7 @@ struct McpServer::ResponseStream
         const auto queue = Server.requestQueue_;
         {
             std::lock_guard<std::mutex> lock(Server.queueMutex_);
-            if ((!last || Pending.Job) && !AllowedLocked()) { return false; }
+            if (!CanSendLocked(last)) { return false; }
             if (expectedStage)
             {
                 // A quick return can win the race with serialization. Never
@@ -3559,10 +3582,10 @@ struct McpServer::HttpIo
     }
 
     int Subscribe(McpServer& server, const std::wstring& rpcId, const std::vector<std::wstring>& ids,
-        const McpObserveGrant& grant, uint64_t expiry)
+        const McpObserveGrant& grant, const mcpoauth::Lifetime& access)
     {
         if (!CanReserveQuery(server.config_, grant) || !GrantAllowed(server.config_, grant)) { return -32602; }
-        auto stream = std::make_unique<ResponseStream>(server, *Request, rpcId, expiry);
+        auto stream = std::make_unique<ResponseStream>(server, *Request, rpcId, access);
         {
             std::lock_guard<std::mutex> lock(server.queueMutex_);
             server.ExpireTasksLocked(GetTickCount64());
@@ -3625,7 +3648,13 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
     };
     known(HttpHeaderHost, authority);
     std::string body;
-    io.Read = [&](HTTP_REQUEST_ID, std::string* bytes) { *bytes = body; return NO_ERROR; };
+    bool retireOnRead = false;
+    io.Read = [&](HTTP_REQUEST_ID, std::string* bytes)
+    {
+        if (retireOnRead) { server.issuerKeys_.Clear(); }
+        *bytes = body;
+        return NO_ERROR;
+    };
     bool valid = true;
     io.Send = [&](HTTP_REQUEST_ID, HTTP_RESPONSE& response)
     {
@@ -3661,16 +3690,47 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
     const std::string contentType = "application/json";
     known(HttpHeaderContentType, contentType);
     std::wstring line;
+    std::unique_ptr<McpServer::ResponseStream> watched, terminal;
     while (valid && std::getline(std::wcin, line))
     {
         std::wstring header, method, params;
+        // Local self-test controls only. The HTTP handler cannot install
+        // keys, choose an endpoint or request a refresh.
+        if (!config.OAuth.JwksUrl.empty())
+        {
+            std::wstring document;
+            if (line.size() > 2 * mcpoauth::KeySet::MaxBytes) { return 2; }
+            if (line == L"{\"watch\":true}")
+            {
+                if (server.keyWorker_.joinable()) { return 2; }
+                if (!server.stopEvent_) { server.stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr); }
+                if (!server.stopEvent_) { return 2; }
+                server.keyWorker_ = std::thread(&McpServer::RefreshIssuerKeys, &server);
+                std::wcout << L"{\"watching\":true}" << std::endl;
+                continue;
+            }
+            if (line == L"{\"reload\":true}" || mcpjson::GetString(line, L"jwks", &document))
+            {
+                if (server.keyWorker_.joinable()) { return 2; }
+                if (!server.stopEvent_) { server.stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr); }
+                if (!server.stopEvent_) { return 2; }
+                const bool installed = line == L"{\"reload\":true}" ?
+                    server.issuerKeys_.Refresh(config.OAuth.JwksUrl, server.stopEvent_) :
+                    server.issuerKeys_.Install(mcpjson::WideToUtf8(document));
+                std::wcout << L"{\"installed\":" << (installed ? L"true" : L"false") <<
+                    L",\"active\":" << (watched && watched->CanSendLocked(false) ? L"true" : L"false") <<
+                    L",\"final\":" << (terminal && terminal->CanSendLocked(true) ? L"true" : L"false") << L"}" << std::endl;
+                continue;
+            }
+            retireOnRead = mcpjson::FindRawValue(line, L"retireOnRead", &document) && document == L"true";
+        }
         if (line.size() > 32768 || !mcpjson::GetString(line, L"authorization", &header) ||
             !mcpjson::GetString(line, L"method", &method) || !mcpjson::FindRawValue(line, L"params", &params) ||
             !mcpjson::IsObject(params)) { return 2; }
         const auto auth = mcpjson::WideToUtf8(header);
         if (auth.size() > 32768) { return 2; }
         known(HttpHeaderAuthorization, auth);
-        auto access = mcpoauth::Authenticate(config, auth);
+        auto access = mcpoauth::Authenticate(config, auth, server.issuerKeys_);
         CheckOAuthScope(access, method, params);
         if (access.Error == mcpoauth::Denial::None)
         {
@@ -3681,6 +3741,16 @@ int RunMcpOAuthFixture(const McpServerConfig& config)
             if (GrantAllowed(config, changed)) { return 2; }
             const auto bucket = server.UsageForGrantLocked(grant);
             if (bucket != server.UsageForGrantLocked(*access.Principal) || (grant.ReadsEvidence() && !bucket)) { return 2; }
+            std::wstring retain;
+            if (!config.OAuth.JwksUrl.empty() && mcpjson::FindRawValue(line, L"retain", &retain) && retain == L"true")
+            {
+                watched = std::make_unique<McpServer::ResponseStream>(server, request, L"1", access.Access);
+                terminal = std::make_unique<McpServer::ResponseStream>(server, request, L"2", access.Access);
+                McpEngineRequest pending{};
+                pending.Grant = grant;
+                watched->Pending.Job = std::make_shared<McpJob>(pending, L"");
+                if (!watched->CanSendLocked(false) || !terminal->CanSendLocked(true)) { return 2; }
+            }
             // Authorized controls read their actual projected catalog. All
             // denied calls retain the original requested operation and scope.
             method = L"resources/read";
@@ -3721,6 +3791,7 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
 {
     auto& principalSessions = io.PrincipalSessions;
     auto& readBody = io.Read;
+    mcpoauth::Decision access;
     // Sends an HTTP response with a JSON (or empty) body. ANSI strings are kept
     // local so they outlive the synchronous HttpSendHttpResponse call.
     struct TargetReply
@@ -3790,6 +3861,23 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                 body = mcpjson::WideToUtf8(RpcResult(target->Id,
                     BuildToolResult(McpTargetSessionDenied(target->PerRequest), false, target->PerRequest)));
             }
+        }
+        // Body reads and query execution can outlast the token or the
+        // signing key. Do not release a completed result or a session ID.
+        std::string expired;
+        if (access.Access.ExpiresUtc && !access.Access.Current())
+        {
+            expired = mcpoauth::Challenge(config_, mcpoauth::Decision{});
+            auto& authenticate = response.Headers.KnownHeaders[HttpHeaderWwwAuthenticate];
+            authenticate.pRawValue = expired.c_str();
+            authenticate.RawValueLength = static_cast<USHORT>(expired.size());
+            response.Headers.UnknownHeaderCount = 0;
+            response.Headers.pUnknownHeaders = nullptr;
+            response.StatusCode = 401;
+            response.pReason = "Unauthorized";
+            response.ReasonLength = 12;
+            body.clear();
+            allowed = false;
         }
         HTTP_DATA_CHUNK chunk = {};
         if (!body.empty())
@@ -3914,7 +4002,6 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
 
         std::string authorization = KnownHeader(request, HttpHeaderAuthorization);
         const McpObserveGrant* principal = nullptr;
-        mcpoauth::Decision access;
         auto denyOAuth = [&]()
         {
             const auto status = OAuthFailureStatus(access);
@@ -3923,7 +4010,7 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
         };
         if (oauth)
         {
-            access = mcpoauth::Authenticate(config_, authorization);
+            access = mcpoauth::Authenticate(config_, authorization, issuerKeys_);
             principal = access.Principal;
         }
         else if (!config_.Principals.empty()) { principal = AuthenticateObserveGrant(authorization, config_.Principals); }
@@ -3957,6 +4044,12 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
             const bool tooLarge = bodyStatus == ERROR_FILE_TOO_LARGE;
             sendResponse(requestId, tooLarge ? 413 : 400, tooLarge ? "Content Too Large" : "Bad Request",
                 RpcError(L"", -32700, tooLarge ? L"request body exceeds 1 MiB" : L"request body could not be read"));
+            return;
+        }
+        if (access.Access.ExpiresUtc && !access.Access.Current())
+        {
+            access.Error = mcpoauth::Denial::Invalid;
+            denyOAuth();
             return;
         }
         std::wstring body = mcpjson::Utf8ToWide(bodyUtf8);
@@ -4206,7 +4299,7 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                 sendResponse(requestId, 406, "Not Acceptable", RpcError(idRaw, -32602, L"expected text/event-stream"));
                 return;
             }
-            const auto code = io.Subscribe(*this, idRaw, ids, grant, access.ExpiresUtc);
+            const auto code = io.Subscribe(*this, idRaw, ids, grant, access.Access);
             if (code != 0)
             {
                 const bool busy = code == -32000;
@@ -4353,7 +4446,7 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                         writeAudit(grant, method, name, L"", L"progress_denied", true, 0);
                         return;
                     }
-                    progress = std::make_unique<ResponseStream>(*this, *request, idRaw, access.ExpiresUtc);
+                    progress = std::make_unique<ResponseStream>(*this, *request, idRaw, access.Access);
                     progress->ProgressToken = std::move(progressToken);
                     progress->Audit = [writeAudit, grant](const McpEngineResult& value, bool sent)
                     {

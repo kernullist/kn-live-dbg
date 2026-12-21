@@ -31,7 +31,7 @@ mcp on --loopback
 출력된 주소 중 클라이언트가 접근할 수 있는 IP를 선택한다.
 
 ```text
-mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]
+mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n> | --oauth-jwks <issuer> <url>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]
 mcp status
 mcp off
 ```
@@ -134,6 +134,23 @@ mcp on 51766 --observe --tls --bind 192.0.2.10 --oauth https://issuer.example/re
    안내한다. [요청별 방식](#요청별-http로-직접-연결하기)과 세션 방식 모두 요청마다 인증한다.
    패키지 브리지와 `KNLIVEDBG_TOKEN`은 고정 bearer용이다. 개인키와 토큰은 명령줄이나
    접속 정보 파일에 넣지 않는다.
+
+#### 서명 검증용 공개키 자동 교체 설정하기
+
+현재 `main`에서는 발급자가 RSA 서명용 공개키 목록을 따로 제공하면 리스너를 재시작하지
+않고 키를 교체할 수 있다. 신뢰하는 발급자 메타데이터에서 HTTPS `jwks_uri`를 확인한다.
+[키 형식과 제한](MCP_SERVER_DESIGN.ko.md#서명-검증용-공개키-자동-교체)을 확인하고
+접근 토큰에 해당 키의 `kid`가 있는지 점검한다. 고정 키와 같은 지문과 권한을 사용한다.
+
+```text
+mcp on 51766 --observe --tls --bind 192.0.2.10 --oauth-jwks https://issuer.example/retained https://issuer.example/retained/keys --principal <fingerprint> ti --principal-access <fingerprint> evidence
+```
+
+두 키를 함께 게시하고 리스너가 새 키로 서명한 시험 토큰을 허용하는지 확인한 뒤
+발급 키를 전환한다. 긴급 폐기가 필요하지 않다면 이전 토큰의 기한이 끝날 때까지
+기존 키를 유지한다. 리스너가 목록을 가져오면 변경 사항이 적용된다. 갱신에 실패하면
+유효한 목록을 받을 때까지 요청을 거부한다. 모든 클라이언트가 HTTP 401을 받으면
+발급자 연결과 Windows 인증서 신뢰 설정, 공개키 목록을 확인한다.
 
 ### Windows stdio 클라이언트에서 로그인하기
 

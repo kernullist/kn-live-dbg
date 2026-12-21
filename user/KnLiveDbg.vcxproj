@@ -200,6 +200,7 @@
     <ClCompile Include="McpServer.cpp" />
     <ClCompile Include="McpSelfTest.cpp" />
     <ClCompile Include="McpOAuth.cpp" />
+    <ClCompile Include="McpOAuthKeys.cpp" />
     <ClCompile Include="McpOperationJournal.cpp" />
     <ClCompile Include="RemoteFirewall.cpp" />
     <ClCompile Include="RemoteServer.cpp" />

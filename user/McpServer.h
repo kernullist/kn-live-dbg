@@ -240,6 +240,7 @@ private:
     struct ResponseStream;
     void ProcessHttpRequest(HttpIo& io, bool oversized = false);
     void ListenerThreadMain();
+    void RefreshIssuerKeys();
     void StopLocked();
     void CompleteJob(const std::shared_ptr<McpJob>& job, McpEngineResult result, uint32_t examinedEvents = 0,
         bool interrupted = false);
@@ -261,6 +262,8 @@ private:
     std::mutex auditMutex_;
 
     McpServerConfig config_;
+    mcpoauth::KeySet issuerKeys_;
+    std::thread keyWorker_;
     std::wstring token_;
     std::wstring tokenSource_;
     std::wstring sessionId_;

@@ -426,10 +426,12 @@ one-shot CLI uses its own entry point and policy.
 
 ### OAuth protected resource
 
-On current main, `--oauth <issuer> <rsa-n>` selects an optional
+On current main, `--oauth <issuer> <rsa-n>` and `--oauth-jwks <issuer> <url>`
+are mutually exclusive ways to select the
 [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
 profile for scoped HTTPS observation. The operator pins one external HTTPS
-issuer and one RSA public key. Every POST requires an access token,
+issuer and either a public key or a [key set URL](#automatic-signing-key-rotation).
+Every POST requires an access token,
 including requests on an initialized session. This mode disables static
 bearer and password authentication. A journal still uses a separate
 local unlock password. The endpoint descriptor records `token_source`
@@ -444,10 +446,10 @@ Origin on the metadata route too. It derives neither URL from request headers.
 
 The [JWT access token](https://www.rfc-editor.org/rfc/rfc9068.html)
 profile accepts a compact RS256 signature with `typ` of `at+jwt` or
-`application/at+jwt`. The only optional protected header is `kid`. Key
-selection is local. Windows CNG verifies the original signing input
-using the pinned 2048, 3072 or 4096 bit modulus and exponent 65537.
-Rotate the key by restarting with the replacement public modulus.
+`application/at+jwt`. The only other allowed protected header is `kid`.
+Windows CNG verifies the original signing input using a 2048, 3072 or
+4096 bit RSA modulus and exponent 65537. With `--oauth` the `kid` is
+optional and switching keys requires a restart with the new public modulus.
 
 - Match `iss` exactly. The only audience must equal the resource, either as a
   string or a one-element array. The port and trailing slash identify the
@@ -480,6 +482,40 @@ scope upgrade hint. OAuth responses use `Cache-Control: no-store`.
 [Validation](VALIDATION.md#mcp-oauth-resource-on-2026-12-21) covers this
 resource profile. The server leaves token issuance, refresh, introspection,
 registration, revocation and key management to the operator and issuer.
+
+#### Automatic signing key rotation
+
+With `--oauth-jwks`, the operator supplies the issuer's HTTPS `jwks_uri`
+(RFC 8414). The authority must match the issuer exactly. The listener
+never selects a URL from a JWT. It fetches the public set before opening
+the journal and repeats the GET 60 seconds after each attempt. A separate
+worker uses direct WinHTTP with Windows certificate validation, no
+redirects, cookies or automatic authentication and a ten-second deadline.
+Stopping the listener interrupts the worker's wait.
+
+The endpoint must return HTTP 200 and `application/jwk-set+json` or
+`application/json` without content encoding. The UTF-8 response can contain
+up to 65,536 bytes. Its sole field `keys` holds 1 to 16 RSA verification
+keys. Each requires a unique case-sensitive `kid` of 1 to 512 visible
+ASCII characters, `kty=RSA`, `e=AQAB` and a supported `n`. If present,
+`alg` must be `RS256`, `use` must be `sig` and `key_ops` must be
+`["verify"]`. Certificate hints `x5c`, `x5t` and `x5t#S256` do not select
+keys. The parser rejects any other field, including private key parameters.
+
+All keys must pass validation before publication. An unknown or absent
+JWT `kid` produces HTTP 401 without causing a fetch. An overlapping set
+keeps an existing stream authorized only while its original key ID and
+modulus remain present and its token is valid. Removing a key or changing
+its modulus ends that authorization permanently. Reintroducing a key can
+authorize new requests. Each request still maps to the same issuer,
+resource, client and subject for permissions and accounting.
+
+Initial fetch failure prevents startup. A later failed refresh clears all
+keys until a successful fetch. Each set also expires after 120 seconds
+without renewal. The listener checks authorization again after reading the
+request body, before handing an ordinary response to HTTP.sys and before
+each stream send, including the terminal frame. Bytes already submitted
+can still arrive. [Rotation checks](VALIDATION.md#mcp-signing-key-rotation-on-2026-12-21)
 
 ### Interactive OAuth client
 

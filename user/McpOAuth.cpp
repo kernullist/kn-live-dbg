@@ -1,3 +1,5 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include "McpOAuth.h"
 
 #include "ContentHash.h"
@@ -8,6 +10,16 @@
 #include <cstring>
 #include <ctime>
 #include <vector>
+
+namespace mcpoauth
+{
+    struct SigningKey
+    {
+        explicit SigningKey(std::wstring modulus) : Modulus(std::move(modulus)) {}
+        const std::wstring Modulus;
+        std::atomic<uint64_t> ValidUntil{0};
+    };
+}
 
 namespace
 {
@@ -49,6 +61,27 @@ namespace
         return path.find_first_not_of(std::wstring(chars) + L"/._~") == std::wstring::npos &&
             path.find(L"//") == std::wstring::npos && (path + L"/").find(L"/../") == std::wstring::npos &&
             (path + L"/").find(L"/./") == std::wstring::npos;
+    }
+
+    bool ValidKeyUrl(const McpOAuthConfig& oauth)
+    {
+        const auto& url = oauth.JwksUrl;
+        const auto slash = url.find(L'/', 8);
+        if (!ValidIssuer(url) || slash == std::wstring::npos || slash + 1 == url.size() ||
+            url.substr(0, slash) != oauth.Issuer.substr(0, oauth.Issuer.find(L'/', 8))) { return false; }
+        // WinHTTP can interpret abbreviated numeric hosts differently from
+        // strict URL parsers. Require the canonical dotted form for IPv4.
+        const auto host = url.substr(8, url.find_first_of(L":/", 8) - 8);
+        const auto last = host.substr(host.rfind(L'.') + 1);
+        if (last.find_first_not_of(L"0123456789") == std::wstring::npos ||
+            _wcsnicmp(last.c_str(), L"0x", 2) == 0)
+        {
+            IN_ADDR address{};
+            wchar_t text[INET_ADDRSTRLEN]{};
+            return InetPtonW(AF_INET, host.c_str(), &address) == 1 &&
+                InetNtopW(AF_INET, &address, text, INET_ADDRSTRLEN) && host == text;
+        }
+        return true;
     }
 
     bool Decode(std::string_view segment, std::string& output)
@@ -135,29 +168,68 @@ namespace
         return true;
     }
 
+    bool SingleString(const std::wstring& value, const std::wstring& expected)
+    {
+        if (value.empty() || value.front() != L'[') { return false; }
+        size_t pos = 1;
+        mcpjson::SkipWhitespace(value, &pos);
+        const size_t first = pos;
+        if (!mcpjson::ScanString(value, &pos) || mcpjson::Unescape(value.substr(first, pos - first)) != expected) { return false; }
+        mcpjson::SkipWhitespace(value, &pos);
+        return pos + 1 == value.size() && value[pos] == L']';
+    }
+
     bool Audience(const std::wstring& claims, const std::wstring& resource)
     {
         std::wstring value;
         if (mcpjson::GetString(claims, L"aud", &value)) { return value == resource; }
-        if (!mcpjson::FindRawValue(claims, L"aud", &value) || value.empty() || value.front() != L'[') { return false; }
-        // This profile accepts one resource, including the one-item array form.
+        return mcpjson::FindRawValue(claims, L"aud", &value) && SingleString(value, resource);
+    }
+
+    bool ReadSet(std::string_view document, std::map<std::wstring, std::shared_ptr<SigningKey>>& keys)
+    {
+        if (document.empty() || document.size() > KeySet::MaxBytes) { return false; }
+        const auto set = mcpjson::Utf8ToWide(std::string(document));
+        std::wstring list;
+        if (!mcpjson::IsObject(set) || !mcprequest::OnlyKeys(set, {L"keys"}) ||
+            !mcpjson::FindRawValue(set, L"keys", &list) || list.empty() || list.front() != L'[') { return false; }
         size_t pos = 1;
-        mcpjson::SkipWhitespace(value, &pos);
-        const size_t first = pos;
-        if (!mcpjson::ScanString(value, &pos) || mcpjson::Unescape(value.substr(first, pos - first)) != resource) { return false; }
-        mcpjson::SkipWhitespace(value, &pos);
-        return pos + 1 == value.size() && value[pos] == L']';
+        mcpjson::SkipWhitespace(list, &pos);
+        while (pos < list.size() && list[pos] != L']')
+        {
+            size_t end = pos;
+            if (keys.size() >= 16 || list[pos] != L'{' || !mcpjson::ScanValue(list, pos, &end)) { return false; }
+            const auto key = list.substr(pos, end - pos);
+            std::wstring id, modulus, raw, value;
+            // Certificate hints never supply a key or a network location.
+            if (!mcprequest::OnlyKeys(key, {L"kty", L"kid", L"alg", L"use", L"key_ops", L"e", L"n",
+                                          L"x5c", L"x5t", L"x5t#S256"}) ||
+                !Identity(key, L"kid", id) || keys.count(id) ||
+                !mcpjson::GetString(key, L"kty", &value) || value != L"RSA" ||
+                !mcpjson::GetString(key, L"e", &value) || value != L"AQAB" ||
+                !mcpjson::GetString(key, L"n", &modulus) || !IssuerKey().Import(modulus) ||
+                (mcpjson::FindRawValue(key, L"alg", &raw) &&
+                    (!mcpjson::GetString(key, L"alg", &value) || value != L"RS256")) ||
+                (mcpjson::FindRawValue(key, L"use", &raw) &&
+                    (!mcpjson::GetString(key, L"use", &value) || value != L"sig")) ||
+                (mcpjson::FindRawValue(key, L"key_ops", &raw) && !SingleString(raw, L"verify"))) { return false; }
+            keys.emplace(id, std::make_shared<SigningKey>(std::move(modulus)));
+            pos = end;
+            mcpjson::SkipWhitespace(list, &pos);
+            if (pos < list.size() && list[pos] == L',') { ++pos; mcpjson::SkipWhitespace(list, &pos); }
+        }
+        return !keys.empty() && pos + 1 == list.size() && list[pos] == L']';
     }
 
     struct Verified
     {
         std::wstring Principal;
-        uint64_t ExpiresUtc = 0;
+        Lifetime Access;
         bool ReadsEvidence = false;
         bool ReadsOperations = false;
     };
 
-    bool Verify(const McpServerConfig& config, std::string_view token, Verified& verified)
+    bool Verify(const McpServerConfig& config, std::string_view token, const KeySet& keys, Verified& verified)
     {
         const auto first = token.find('.');
         if (first == std::string_view::npos) { return false; }
@@ -166,14 +238,20 @@ namespace
         std::string bytes, signature;
         if (!Decode(token.substr(0, first), bytes) || !Decode(token.substr(last + 1), signature)) { return false; }
         const auto header = mcpjson::Utf8ToWide(bytes);
-        std::wstring alg, type, raw;
+        std::wstring alg, type, raw, kid;
         if (!mcpjson::IsObject(header) || !mcprequest::OnlyKeys(header, {L"alg", L"typ", L"kid"}) ||
             !mcpjson::GetString(header, L"alg", &alg) || alg != L"RS256" ||
             !mcpjson::GetString(header, L"typ", &type) || (type != L"at+jwt" && type != L"application/at+jwt") ||
-            (mcpjson::FindRawValue(header, L"kid", &raw) && !Identity(header, L"kid", raw))) { return false; }
+            (mcpjson::FindRawValue(header, L"kid", &raw) && !Identity(header, L"kid", kid))) { return false; }
 
+        if (!config.OAuth.JwksUrl.empty())
+        {
+            verified.Access.Key = keys.Find(kid);
+            if (!verified.Access.Key) { return false; }
+        }
+        const auto& modulus = verified.Access.Key ? verified.Access.Key->Modulus : config.OAuth.Modulus;
         IssuerKey key;
-        if (!key.Import(config.OAuth.Modulus) || !key.Verify(token.substr(0, last), signature) ||
+        if (!key.Import(modulus) || !key.Verify(token.substr(0, last), signature) ||
             !Decode(token.substr(first + 1, last - first - 1), bytes)) { return false; }
         const auto claims = mcpjson::Utf8ToWide(bytes);
         const auto resource = Origin(config) + L"/mcp/";
@@ -206,19 +284,63 @@ namespace
         }
         const auto identity = mcpjson::WideToUtf8(L"kn.mcp_oauth.v1\n" + issuer + L"\n" + resource +
             L"\n" + client + L"\n" + subject);
-        verified.ExpiresUtc = exp;
+        verified.Access.ExpiresUtc = exp;
         verified.Principal = ContentHash::Bytes(std::vector<uint8_t>(identity.begin(), identity.end()));
-        return !verified.Principal.empty();
+        return !verified.Principal.empty() && verified.Access.Current();
     }
 }
 
 namespace mcpoauth
 {
+    bool Lifetime::Current() const
+    {
+        const auto now = std::time(nullptr);
+        return now > 0 && static_cast<uint64_t>(now) < ExpiresUtc &&
+            (!Key || GetTickCount64() < Key->ValidUntil.load());
+    }
+
+    void KeySet::Clear()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& item : keys_) { item.second->ValidUntil.store(0); }
+        keys_.clear();
+    }
+
+    bool KeySet::Install(std::string_view document)
+    {
+        std::map<std::wstring, std::shared_ptr<SigningKey>> next;
+        if (!ReadSet(document, next)) { Clear(); return false; }
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto now = GetTickCount64();
+        for (const auto& [id, previous] : keys_)
+        {
+            const auto entry = next.find(id);
+            if (entry != next.end() && entry->second->Modulus == previous->Modulus &&
+                now < previous->ValidUntil.load())
+            {
+                entry->second = previous;
+            }
+            else { previous->ValidUntil.store(0); }
+        }
+        for (const auto& item : next) { item.second->ValidUntil.store(now + 2ULL * RefreshMs); }
+        keys_.swap(next);
+        return true;
+    }
+
+    std::shared_ptr<const SigningKey> KeySet::Find(const std::wstring& id) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto entry = keys_.find(id);
+        if (entry == keys_.end() || GetTickCount64() >= entry->second->ValidUntil.load()) { return {}; }
+        return entry->second;
+    }
+
     bool ValidConfiguration(const McpServerConfig& config)
     {
         return !config.OAuth.Enabled() || (config.Tls && config.ObserveOnly && !config.AllowWrite &&
             config.Port && !config.Principals.empty() && ValidIssuer(config.OAuth.Issuer) &&
-            IssuerKey().Import(config.OAuth.Modulus));
+            (config.OAuth.JwksUrl.empty() ? IssuerKey().Import(config.OAuth.Modulus) :
+                config.OAuth.Modulus.empty() && ValidKeyUrl(config.OAuth)));
     }
 
     std::wstring Metadata(const McpServerConfig& config)
@@ -250,7 +372,7 @@ namespace mcpoauth
         return expected == presented;
     }
 
-    Decision Authenticate(const McpServerConfig& config, std::string_view authorization)
+    Decision Authenticate(const McpServerConfig& config, std::string_view authorization, const KeySet& keys)
     {
         Decision result;
         if (authorization.empty()) { result.Error = Denial::Missing; return result; }
@@ -258,7 +380,7 @@ namespace mcpoauth
             authorization.size() <= 7 || authorization.size() > 8192 + 7 ||
             _strnicmp(authorization.data(), "Bearer ", 7) != 0) { return result; }
         Verified verified;
-        if (!Verify(config, authorization.substr(7), verified)) { return result; }
+        if (!Verify(config, authorization.substr(7), keys, verified)) { return result; }
         for (const auto& registered : config.Principals)
         {
             if (registered.Fingerprint != verified.Principal) { continue; }
@@ -272,7 +394,7 @@ namespace mcpoauth
                 return result;
             }
             result.Effective = registered;
-            result.ExpiresUtc = verified.ExpiresUtc;
+            result.Access = verified.Access;
             result.Effective.Access = evidence && operations ? McpObserveAccess::Both :
                 evidence ? McpObserveAccess::Evidence : McpObserveAccess::Operations;
             result.Error = Denial::None;

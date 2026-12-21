@@ -100,7 +100,10 @@ cover routing, mixed clients, lease expiry and receipt recovery.
 For scoped HTTPS observation, operators can enable the
 [OAuth protected resource](MCP_SERVER_DESIGN.md#oauth-protected-resource).
 [Local validation](VALIDATION.md#mcp-oauth-resource-on-2026-12-21) covers
-signed synthetic tokens, discovery and authorization responses.
+signed synthetic tokens, discovery and authorization responses. Operators
+can select [automatic signing key rotation](MCP_SERVER_DESIGN.md#automatic-signing-key-rotation)
+with a fixed HTTPS URL for public keys. [Key set checks](VALIDATION.md#mcp-signing-key-rotation-on-2026-12-21)
+cover overlapping keys, removal and replacement under an existing key ID.
 The [interactive Windows client](MCP_SETUP.md#sign-in-from-a-windows-stdio-client)
 supports both stdio revisions after browser consent. [Client validation](VALIDATION.md#mcp-oauth-client-on-2026-12-21)
 uses a temporary issuer and browser substitute. The client [ends pending reads](MCP_SERVER_DESIGN.md#oauth-expiry-during-a-request)
@@ -126,8 +129,8 @@ before and after dispatch. [Cooperative cancellation](MCP_SERVER_DESIGN.md#stopp
 can stop a retained timeline scan before its next event or while building a reply.
 [Interruption checks](VALIDATION.md#mcp-query-interruption-on-2026-12-21)
 compare the final receipt with observed work and reopen the journal after
-publication failures. Other tools, external sign-in, automatic key rotation
-and cross-host verification remain open.
+publication failures. Other tools, external sign-in and cross-host
+verification during issuer key changes remain open.
 
 P14 and P16 cover [interrupted journal replacement](VALIDATION.md#mcp-journal-publication-on-2026-12-21)
 in three local storage modes. The Windows test checks the previous receipt

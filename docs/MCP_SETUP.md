@@ -35,7 +35,7 @@ For a separate lab client, `mcp on` binds all adapters; select a reachable targe
 IP from the startup output. The grammar is:
 
 ```text
-mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]
+mcp on [port] [--observe [--tls [--oauth <issuer> <rsa-n> | --oauth-jwks <issuer> <url>]] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]
 mcp status
 mcp off
 ```
@@ -195,6 +195,26 @@ mcp on 51766 --observe --tls --bind 192.0.2.10 --oauth https://issuer.example/re
    both authenticate every request. The packaged bridge and `KNLIVEDBG_TOKEN`
    remain for static bearers. Keep private keys and access tokens out of
    commands and endpoint files.
+
+#### Enable automatic signing key rotation
+
+On current main, an issuer that publishes a dedicated set of public RSA
+signing keys can rotate them without restarting the listener. Confirm the
+issuer's HTTPS `jwks_uri` using its trusted metadata. Check the
+[key format and limits](MCP_SERVER_DESIGN.md#automatic-signing-key-rotation)
+and confirm that issued access tokens include the matching `kid`.
+Use the same fingerprint and permissions as for a fixed key.
+
+```text
+mcp on 51766 --observe --tls --bind 192.0.2.10 --oauth-jwks https://issuer.example/retained https://issuer.example/retained/keys --principal <fingerprint> ti --principal-access <fingerprint> evidence
+```
+
+Publish both keys and verify that the listener accepts a token with the new
+key before switching issuance. Keep the old key available until outstanding
+tokens expire unless it needs immediate removal. Changes take effect when
+the listener fetches the set. A failed refresh denies requests until a valid
+set arrives. Check issuer availability, Windows certificate trust and the
+published set if all clients receive HTTP 401.
 
 ### Sign in from a Windows stdio client
 

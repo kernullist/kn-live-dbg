@@ -14535,6 +14535,51 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP signing key rotation on 2026-12-21
+
+The [JWKS test](../tools/test-mcp-oauth-jwks.py) exercises the x64 Release
+controller with two temporary RSA keys and a local TLS endpoint. Set `$exe`
+to the controller and `$openssl` to OpenSSL. The final case waits for the
+production refresh interval.
+
+```powershell
+python -I -B tools/test-mcp-oauth-jwks.py --exe $exe --openssl $openssl
+```
+
+| Case | Observed result |
+| --- | --- |
+| Listener settings | The parser and configuration checks rejected 19 invalid combinations. A separate run with no HTTP.sys certificate binding stopped before contacting the issuer or creating the journal. |
+| Key changes | The in-process HTTP fixture checked 28 decisions. Both signatures worked during overlap. Removing a key or changing its modulus under the same ID denied the old bearer. Restoring a key allowed a new request and left the old stream closed. |
+| Response lifetime | The test held the original authorization across updates and checked the send decisions for query data and the terminal subscription frame. Removing all keys while reading a request caused HTTP 401 without a result body. |
+| Invalid sets | Each of 27 malformed or unsupported sets invalidated existing access and denied the next request. A valid response of 65,536 bytes passed. |
+| Transport and shutdown | An untrusted TLS endpoint received no HTTP request. A loopback peer observed the scheduled TLS handshake after one minute. The controller exited within four seconds when input closed during that handshake. |
+
+Separate controls compared the fixed-key option with `c1963a0`. Metadata,
+catalogs with and without `kid` and the wrong-audience challenge were
+identical. Four concurrent readers exercised 121 key set publications and
+80 invalidations in an isolated build of the key manager. With refresh
+disabled in the fixture, the same 600-second signed token worked after
+110 seconds and received HTTP 401 after 121 seconds. Reinstalling the set
+allowed a new request and left both earlier stream checks denied.
+
+The Release controller fetched the public GitHub Actions issuer's JWKS via WinHTTP.
+That GET exercised HTTPS retrieval only. The signed tests supplied their
+own public sets directly to the controller's parser.
+
+The first `mcp-observe` run failed four checks after an HTTP.sys listener
+restart. In an isolated build that repeated the stop and restart sequence,
+WinHTTP reported send error 12030 on 12 of 49 initializations when the
+client reused connections. Disabling keep-alive on the last POST to the
+old listener gave 128 successful restarts out of 128. The self-test now
+closes that connection and still presents the previous MCP session ID to
+the new listener. It never retries a request. The first run did not record
+the transport error code, so its exact cause remains unconfirmed.
+
+The host had no HTTP.sys certificate binding. Verification of
+[automatic key rotation](MCP_SERVER_DESIGN.md#automatic-signing-key-rotation)
+on a live product HTTPS connection, actual delivery of stream termination
+and cross-host issuer integration remain open.
+
 ## MCP OAuth rotation on 2026-12-21
 
 The [rotation test](../tools/test-mcp-oauth-refresh.py) uses the Windows
