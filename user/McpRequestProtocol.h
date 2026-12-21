@@ -70,6 +70,51 @@ namespace mcprequest
         return pos < object.size() && object[pos] == L'}';
     }
 
+    // An empty elicitation declaration is the compatibility spelling for form.
+    inline bool SupportsForm(const std::wstring& params)
+    {
+        std::wstring meta, capabilities, elicitation, form;
+        return mcpjson::FindRawValue(params, L"_meta", &meta) &&
+            mcpjson::FindRawValue(meta, CapabilitiesKey, &capabilities) &&
+            mcpjson::FindRawValue(capabilities, L"elicitation", &elicitation) && mcpjson::IsObject(elicitation) &&
+            (OnlyKeys(elicitation, {}) ||
+                (mcpjson::FindRawValue(elicitation, L"form", &form) && mcpjson::IsObject(form)));
+    }
+
+    enum class LimitAction { Execute, Prompt, Decline, Cancel, Invalid };
+
+    // This form needs no requestState. An accepted value has exactly the
+    // authority of an ordinary explicit limit, subject to the same admission.
+    inline LimitAction ResolveTimelineLimit(const std::wstring& params, std::wstring& arguments)
+    {
+        std::wstring responses, limit;
+        const bool supplied = mcpjson::FindRawValue(params, L"inputResponses", &responses);
+        size_t offset = 0;
+        if (!mcpjson::FindRawValue(arguments, L"limit", &limit, &offset) ||
+            limit.front() != L'"' || mcpjson::Unescape(limit) != L"ask")
+        {
+            return supplied ? LimitAction::Invalid : LimitAction::Execute;
+        }
+        if (arguments.size() > 4096 || !SupportsForm(params)) { return LimitAction::Invalid; }
+        if (!supplied) { return LimitAction::Prompt; }
+        if (!mcpjson::IsObject(responses)) { return LimitAction::Invalid; }
+        std::wstring answer, action, content, raw;
+        if (!mcpjson::FindRawValue(responses, L"window", &answer)) { return LimitAction::Prompt; }
+        if (!mcpjson::GetString(answer, L"action", &action)) { return LimitAction::Invalid; }
+        const bool hasContent = mcpjson::FindRawValue(answer, L"content", &content);
+        if (!hasContent && action == L"decline") { return LimitAction::Decline; }
+        if (!hasContent && action == L"cancel") { return LimitAction::Cancel; }
+        if (action != L"accept" || !hasContent || !mcpjson::FindRawValue(content, L"limit", &raw) ||
+            !OnlyKeys(content, {L"limit"}) || raw.empty() || raw.size() > 2 || raw.front() == L'0' ||
+            raw.find_first_not_of(L"0123456789") != std::wstring::npos || (raw.size() == 2 && raw > L"64"))
+        {
+            return LimitAction::Invalid;
+        }
+        // Use the parsed member span, even for escaped keys or identical filter strings.
+        arguments.replace(offset, limit.size(), mcpjson::Quote(raw));
+        return LimitAction::Execute;
+    }
+
     inline bool MatchesName(const std::string& header, const std::wstring& name)
     {
         if (header.empty() || name.empty()) { return false; }
@@ -158,7 +203,10 @@ namespace mcprequest
         if (tool)
         {
             if (value != L"timeline.query" && value != L"operations.get") { return Failure{-32602, L"unknown tool"}; }
-            if (!OnlyKeys(params, {L"_meta", L"name", L"arguments"}) ||
+            const bool allowed = value == L"timeline.query"
+                ? OnlyKeys(params, {L"_meta", L"name", L"arguments", L"inputResponses"})
+                : OnlyKeys(params, {L"_meta", L"name", L"arguments"});
+            if (!allowed ||
                 (mcpjson::FindRawValue(params, L"arguments", &value) && !mcpjson::IsObject(value)))
             {
                 return Failure{-32602, L"invalid tool parameters"};

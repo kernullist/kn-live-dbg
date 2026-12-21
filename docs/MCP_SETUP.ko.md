@@ -209,6 +209,30 @@ Python으로 직접 실행할 때는 `--stdio-protocol 2026-07-28`을 추가한�
 핸들과 미사용 예약이 무효가 될 수 있다. RPC가 `complete`를 반환해도 `isError`와
 작업 영수증을 확인한다. [세션과 재시도 처리](MCP_SERVER_DESIGN.ko.md#요청별-stdio-어댑터)
 
+### 폼에서 조회 건수 고르기
+
+현재 `main`의 `2026-07-28` stdio나 요청별 HTTP에서 사용할 수 있다. 아래 예제는 출처별
+증거 읽기 권한으로 예약 없이 한 번 조회한다. HTTP는 두 요청에 모두 인증과 버전 헤더,
+`Mcp-Method: tools/call`, `Mcp-Name: timeline.query`를 보낸다. 대상별 권한이면
+두 요청의 `arguments`에 현재 `target_session`을 추가한다. 작업 ID를 예약했다면
+두 요청에 같은 `operation_id`를 넣는다.
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"timeline.query","arguments":{"limit":"ask"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}
+```
+
+`resultType`이 `input_required`이면 클라이언트가 `inputRequests.window`의 폼을 표시한다.
+사용자가 7건을 선택했다면 새 RPC ID로 다음 요청을 보낸다.
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"timeline.query","arguments":{"limit":"ask"},"inputResponses":{"window":{"action":"accept","content":{"limit":7}}},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}
+```
+
+거절하거나 닫을 때는 `window`에 각각 `{"action":"decline"}` 또는 `{"action":"cancel"}`만
+보낸다. 제출 후 응답을 받지 못하면 사용한 ID로 `operations.get`을 조회한다. 예약하지 않았다면
+중복 실행 위험이 있으므로 같은 답을 자동으로 다시 보내지 않는다.
+[폼과 접수 처리](MCP_SERVER_DESIGN.ko.md#타임라인-조회-건수-선택)
+
 ## 쓰기 권한
 
 현재 `main`에서 보관 중인 타임라인과 상태만 로컬 클라이언트에 제공하려면

@@ -281,8 +281,9 @@ HTTP 전송부도 직렬화 후 다시 확인하므로 정산한 결과라도 �
 세션 방식의 `initialize`는 기존대로 대상 핸들을 교체하고 미사용 예약을 폐기한다.
 같은 자격을 쓰는 클라이언트는 초기화와 예약 순서를 조율해야 한다.
 
-응답에는 `resultType: "complete"`와 함께 `isError`와 권한에 따른 작업 정보가 남는다.
-`unknown_outcome`인 작업은 나중에 결과가 확정될 수 있다. SSE, 구독, MRTR와 Tasks는
+최종 도구 응답에는 `resultType: "complete"`와 함께 `isError`와 권한에 따른 작업 정보가 남는다.
+`unknown_outcome`인 작업은 나중에 결과가 확정될 수 있다. 접수 전에
+[건수 입력 폼](#타임라인-조회-건수-선택)을 요청할 수 있다. SSE, 구독과 Tasks는
 제공하지 않는다. [루프백 시험 범위](VALIDATION.md#mcp-per-request-http-on-2026-12-21)
 
 ### 요청별 stdio 어댑터
@@ -304,9 +305,34 @@ ID를 만들고 클라이언트의 요청 메타데이터를 제거한다. 같�
 목록, 리소스 또는 도구 응답의 형식을 검사한 뒤 `resultType: "complete"`와 서버 정보를
 추가한다. RPC가 끝나도 `isError: true`와 `unknown_outcome` 영수증을 받을 수 있다.
 작업 조회 권한이 있다면 보관한 ID로 `operations.get`을 호출한다. 자동 재실행은 없다.
-취소를 비롯한 클라이언트 알림은 전달하지 않는다. MRTR, 구독과 Tasks는 미지원이다.
+취소를 비롯한 클라이언트 알림은 전달하지 않는다. 건수 입력 폼은 로컬에서 처리한다.
+구독과 Tasks는 미지원이다.
 [연결 절차](MCP_SETUP.ko.md#2026-stdio-어댑터-사용하기)와
 [루프백 시험](VALIDATION.md#mcp-stdio-adapter-on-2026-12-21)을 참고한다.
+
+### 타임라인 조회 건수 선택
+
+`2026-07-28` HTTP와 stdio는 `timeline.query`에서
+[다중 왕복 요청](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)을 지원한다.
+요청마다 [폼 지원](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation)을
+`elicitation.form: {}` 또는 호환 표기인 `elicitation: {}`로 선언한다. 이때 `tools/list`와
+`kn://capabilities`의 도구 목록은 `limit`에 `ask`를 허용한다. 건수 생략 시 50건을 조회하고
+기존처럼 `"1"`부터 `"64"`까지 십진 문자열을 직접 지정할 수 있다.
+
+| 입력 | 처리 결과 |
+| --- | --- |
+| `limit: "ask"`를 선택하고 `window`에 답하지 않음 | `input_required`와 폼 하나를 반환한다. 질문에는 필터, 대상과 인증 정보를 담지 않는다. |
+| `accept`와 함께 `content.limit`에 1부터 64까지의 정수 하나를 제출 | 건수만 바꾼 뒤 일반 조회와 같은 권한, 대상 핸들, 예약과 예산 검사를 거친다. |
+| 내용 없이 `decline` 또는 `cancel` 제출 | `input_declined` 또는 `input_cancelled` 도구 오류로 응답을 마친다. 앞서 접수한 작업에는 영향이 없다. |
+| 잘못된 답, 폼 기능 누락, `requestState` 지정 또는 건수를 지정한 조회에 답을 추가 | `-32602`로 거부한다. 세션 방식은 두 MRTR 필드를 모두 생략해야 한다. |
+
+각 제출은 독립 요청이다. 서버는 `requestState`를 발급하거나 폼 대기 상태를 보관하지 않는다.
+답변 자체에 접근 권한은 없다. stdio 어댑터는 첫 HTTPS POST 전에 로컬에서 질문할 수 있다.
+세션에는 건수를 반영한 인자만 보내며 다시 직렬화한 도구 목록에도 bearer 토큰이 노출되는지 검사한다.
+질문·거절·취소 시 예약, 예산과 원장은 바뀌지 않는다. 중복 접수를 막으려면 질문 전에 ID를
+예약하고 두 요청에 같은 값을 쓴다. 예약이 없으면 제출할 때마다 새 조회가 실행될 수 있다.
+[요청 예제](MCP_SETUP.ko.md#폼에서-조회-건수-고르기)와
+[루프백 검증](VALIDATION.md#mcp-timeline-forms-on-2026-12-21)을 참고한다.
 
 ### OAuth 보호 리소스
 

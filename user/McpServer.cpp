@@ -734,7 +734,7 @@ namespace
         return tool;
     }
 
-    std::wstring BuildToolSchema(const McpToolDef& tool, bool observe)
+    std::wstring BuildToolSchema(const McpToolDef& tool, bool observe, bool offerForm)
     {
         std::wstring schema = L"{\"type\":\"object\",\"properties\":{";
         std::wstring required;
@@ -762,6 +762,10 @@ namespace
                     const std::wstring key(arg.Name);
                     if (key == L"action") { schema += LR"(,"enum":["status"])"; }
                     else if (key == L"order") { schema += LR"(,"enum":["newest","oldest"])"; }
+                    else if (key == L"limit" && offerForm && wcscmp(tool.Name, L"timeline.query") == 0)
+                    {
+                        schema += LR"(,"pattern":"^(ask|[1-9]|[1-5][0-9]|6[0-4])$","default":"50","description":"Use ask to choose the event limit in a form before admission.")";
+                    }
                     else if (key == L"limit") { schema += LR"(,"pattern":"^([1-9]|[1-5][0-9]|6[0-4])$","default":"50")"; }
                     else if (key == L"pid") { schema += LR"(,"pattern":"^(0|[1-9][0-9]{0,9})$","description":"Decimal PID up to 4294967295")"; }
                     else if (key == L"operation_id" || key == L"target_session") { schema += LR"(,"pattern":"^[0-9a-f]{32}$")"; }
@@ -789,7 +793,7 @@ namespace
         return schema;
     }
 
-    std::wstring BuildToolsList(const McpServerConfig& config, const McpObserveGrant& grant)
+    std::wstring BuildToolsList(const McpServerConfig& config, const McpObserveGrant& grant, bool offerForm)
     {
         std::wstring out = L"{\"tools\":[";
         bool first = true;
@@ -811,7 +815,8 @@ namespace
             out += mcpjson::Quote(config.ObserveOnly && wcscmp(tool.Name, L"ti.subscribe") == 0
                 ? L"Read Threat-Intelligence subscription status and counters." : tool.Description);
             out += L",\"inputSchema\":";
-            out += BuildToolSchema(ScopedTool(tool, grant.Target.has_value(), CanReserveQuery(config, grant)), config.ObserveOnly);
+            out += BuildToolSchema(ScopedTool(tool, grant.Target.has_value(), CanReserveQuery(config, grant)),
+                config.ObserveOnly, offerForm);
             out += L",\"annotations\":{\"readOnlyHint\":";
             out += tool.ReadOnly ? L"true" : L"false";
             out += L",\"openWorldHint\":false";
@@ -885,7 +890,7 @@ namespace
     }
 
     std::wstring BuildCapabilitiesResource(const McpServerConfig& config, const std::wstring& budget, const McpObserveGrant& grant,
-        const std::wstring& targetSession)
+        const std::wstring& targetSession, bool offerForm)
     {
         std::wstring out = L"{\"server\":";
         out += mcpjson::Quote(kServerName);
@@ -907,7 +912,7 @@ namespace
         if (grant.ReadsOperations() && !config.OperationJournalDirectory.empty()) { out += L",\"operation_journal\":\"bounded_private_journal\""; }
         if (CanReserveQuery(config, grant)) { out += L",\"timeline_query_reservation\":" + mcpjson::Quote(NextQueryUri); }
         out += L",\"tools\":";
-        out += BuildToolsList(config, grant);
+        out += BuildToolsList(config, grant, offerForm);
         out += L"}";
         return out;
     }
@@ -988,13 +993,13 @@ namespace
                (data.empty() ? L"" : L",\"data\":" + data) + L"}}";
     }
 
-    std::wstring CompleteResult(std::wstring object, const std::wstring& operation = {})
+    std::wstring ProtocolResult(std::wstring object, const wchar_t* type, const std::wstring& operation = {})
     {
         // Build a single metadata object. Completing the RPC says nothing
         // about the outcome of an admitted operation.
         object.pop_back();
         if (object.size() > 1) { object += L","; }
-        object += LR"("resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":)";
+        object += L"\"resultType\":" + mcpjson::Quote(type) + LR"(,"_meta":{"io.modelcontextprotocol/serverInfo":{"name":)";
         object += mcpjson::Quote(kServerName) + L",\"version\":" + mcpjson::Quote(kServerVersion) + L"}";
         if (!operation.empty()) { object += L",\"knlivedbg/operation\":" + operation; }
         object += L"}}";
@@ -1033,7 +1038,7 @@ namespace
         out += L",\"isError\":";
         out += result.IsError ? L"true" : L"false";
         out += L"}";
-        if (perRequest) { return CompleteResult(std::move(out), includeOperation ? result.OperationJson : L""); }
+        if (perRequest) { return ProtocolResult(std::move(out), L"complete", includeOperation ? result.OperationJson : L""); }
         return out;
     }
 }
@@ -3531,7 +3536,7 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
 
         const auto sendResult = [&](std::wstring object)
         {
-            if (perRequest) { object = CompleteResult(std::move(object)); }
+            if (perRequest) { object = ProtocolResult(std::move(object), L"complete"); }
             sendResponse(requestId, 200, "OK", RpcResult(idRaw, object));
         };
         if (perRequest)
@@ -3580,6 +3585,12 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
             return;
         }
         std::wstring offered;
+        if (!perRequest && (mcpjson::FindRawValue(params, L"inputResponses", &offered) ||
+            mcpjson::FindRawValue(params, L"requestState", &offered)))
+        {
+            invalid(-32602, L"input responses require the per-request protocol");
+            return;
+        }
         const bool hasOffer = mcpjson::FindRawValue(params, L"protocolVersion", &offered);
         if (method != L"initialize" && hasOffer)
         {
@@ -3674,7 +3685,7 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
 
         if (method == L"tools/list")
         {
-            sendResult(BuildToolsList(config_, grant));
+            sendResult(BuildToolsList(config_, grant, perRequest && mcprequest::SupportsForm(params)));
             return;
         }
 
@@ -3704,6 +3715,10 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
             McpEngineResult result;
             std::wstring targetSession;
             if (grant.Target && argsRaw.size() <= 4096) { mcpjson::GetString(argsRaw, L"target_session", &targetSession); }
+            using mcprequest::LimitAction;
+            const auto action = perRequest && name == L"timeline.query"
+                ? mcprequest::ResolveTimelineLimit(params, argsRaw) : LimitAction::Execute;
+            bool prompt = false;
             std::wstring decision = L"ok";
             if (config_.ObserveOnly && (tool == nullptr || !ToolVisible(*tool, config_, grant)))
             {
@@ -3715,6 +3730,23 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                 result.IsError = true;
                 result.Text = L"writes are disabled; start the MCP server with --allow-write (lab mode)";
                 decision = L"writes-disabled";
+            }
+            else if (action == LimitAction::Invalid)
+            {
+                invalid(-32602, L"invalid timeline limit response or missing form capability");
+                return;
+            }
+            else if (action == LimitAction::Prompt)
+            {
+                // Never enqueue, reserve or charge while waiting for user input.
+                prompt = true;
+                decision = L"input_required";
+            }
+            else if (action == LimitAction::Cancel || action == LimitAction::Decline)
+            {
+                decision = action == LimitAction::Cancel ? L"input_cancelled" : L"input_declined";
+                result.IsError = true;
+                result.StructuredJson = L"{\"status\":" + mcpjson::Quote(decision) + L",\"automatic_retry\":false}";
             }
             else if (name == L"operations.get")
             {
@@ -3766,7 +3798,11 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                     result.Text.size() + result.StructuredJson.size(), result.OperationJson,
                     result.BudgetLimit != McpBudgetLimit::None ? result.StructuredJson : L"");
             };
-            const auto reply = RpcResult(idRaw, BuildToolResult(result, grant.ReadsOperations(), perRequest));
+            const auto reply = RpcResult(idRaw, prompt ? ProtocolResult(
+                LR"({"inputRequests":{"window":{"method":"elicitation/create","params":{"mode":"form",)"
+                LR"("message":"How many timeline events should this query request?",)"
+                LR"("requestedSchema":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":64}},"required":["limit"]}}}}})",
+                L"input_required") : BuildToolResult(result, grant.ReadsOperations(), perRequest));
             if (grant.Target)
             {
                 const TargetReply target{grant, targetSession, idRaw, perRequest};
@@ -3820,7 +3856,8 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                     }
                     if (now < lease.ExpiresTick) { handle = lease.Handle; }
                 }
-                contentsText = BuildCapabilitiesResource(config_, ObserveBudgetJson(grant), grant, handle);
+                contentsText = BuildCapabilitiesResource(config_, ObserveBudgetJson(grant), grant, handle,
+                    perRequest && mcprequest::SupportsForm(params));
             }
             else if (uri == NextQueryUri && CanReserveQuery(config_, grant))
             {

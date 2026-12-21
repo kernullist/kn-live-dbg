@@ -41,7 +41,7 @@ class Client:
         self.server, self.bearer = server, bearer
 
     def post(self, method, params=None, *, identity=1, headers=None, extra=(), meta=META,
-             status=200, error=None, raw=None, content="application/json", path="/mcp/"):
+             status=200, error=None, raw=None, content="application/json", path="/mcp/", result_type="complete"):
         args = dict(params or {})
         if meta is not None:
             args["_meta"] = meta
@@ -83,7 +83,7 @@ class Client:
             return reply["error"]
         assert set(reply) == {"jsonrpc", "id", "result"} and type(reply["id"]) is type(identity) and reply["id"] == identity
         result = reply["result"]
-        assert result.pop("resultType") == "complete"
+        assert result.pop("resultType") == result_type
         meta = result.pop("_meta")
         assert meta.pop(SERVER) == {"name": "knlivedbg", "version": "0.1.0"}
         if meta:

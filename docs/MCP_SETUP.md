@@ -282,6 +282,32 @@ same bearer can invalidate the handle and an unused reservation. Check
 `isError` and the operation receipt even when the RPC returns `complete`.
 [Session and retry behavior](MCP_SERVER_DESIGN.md#per-request-stdio-adapter)
 
+### Choose the event limit in a form
+
+On current main, use `2026-07-28` stdio or per-request HTTP. These messages
+use a source-scoped evidence grant without a reservation. For HTTP, include
+authentication and version headers plus `Mcp-Method: tools/call` and
+`Mcp-Name: timeline.query` on both requests. For a target grant, include the
+current `target_session` in both argument objects. If you reserved an operation,
+include the same `operation_id` in both.
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"timeline.query","arguments":{"limit":"ask"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}
+```
+
+When `resultType` is `input_required`, present the form in `inputRequests.window`.
+If the user chooses seven events, submit the following request with a new RPC ID.
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"timeline.query","arguments":{"limit":"ask"},"inputResponses":{"window":{"action":"accept","content":{"limit":7}}},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}}
+```
+
+To decline or dismiss the form, send only `{"action":"decline"}` or
+`{"action":"cancel"}` as the `window` value. If the reply to a submission is
+lost, check a saved operation ID with `operations.get`. Never automatically
+resubmit an unreserved query. It could run twice.
+[Form and admission behavior](MCP_SERVER_DESIGN.md#choosing-a-timeline-limit)
+
 ### Choose evidence or operation access
 
 Configure each client's fingerprint with `--principal` or `--principal-target`.

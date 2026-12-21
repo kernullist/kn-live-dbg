@@ -288,12 +288,8 @@ class OAuthClient(wire["ObserveSession"]):
 
     def _post(self, message):
         reply = super()._post(message)
-        # Check the decoded response, including JSON-escaped diagnostics, before
-        # either stdio revision can relay anything from the resource.
-        if self.token and self.token in json.dumps(reply, separators=(",", ":")):
-            self.session = None
-            self.token = None
-            raise wire["AccessFailure"]("Sensitive response withheld. Restart this client to sign in again.")
+        # End OAuth access even for an echoed bearer in a rejected upstream error.
+        self.check_reply(reply)
         return reply
 
     def check_status(self, status):

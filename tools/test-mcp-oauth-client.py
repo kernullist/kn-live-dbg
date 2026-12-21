@@ -220,10 +220,19 @@ class Fixture:
                 result = self.catalog[self.access]["tools"]
             elif method == "resources/read":
                 assert message["params"]["uri"] == "kn://capabilities"
+                text = json.dumps(self.catalog[self.access])
+                if self.case == "form-echo":
+                    # Decoding the embedded manifest makes the synthetic bearer contiguous.
+                    token = self.bearers[self.access]
+                    escaped = "\\u%04x" % ord(token[0]) + token[1:]
+                    text = text[:-1] + ', "diagnostic":"' + escaped + '"}'
+                    assert token not in text and json.loads(text)["diagnostic"] == token
                 result = dict(contents=[dict(uri="kn://capabilities", mimeType="application/json",
-                                             text=json.dumps(self.catalog[self.access]))])
+                                             text=text)])
             else:
                 assert method == "tools/call" and message["params"]["name"] == "timeline.query"
+                if self.case == "form":
+                    assert message["params"] == dict(name="timeline.query", arguments={"operation_id": "1" * 32, "limit": "7"})
                 if self.case in ("unauthorized", "forbidden"):
                     return (401 if self.case == "unauthorized" else 403), [], {"message": self.code}
                 if self.case == "query-redirect":
@@ -334,10 +343,19 @@ class Fixture:
         if revision == LEGACY:
             messages.extend([dict(jsonrpc="2.0", id=0, method="initialize", params=dict(protocolVersion=LEGACY)),
                              dict(jsonrpc="2.0", method="notifications/initialized", params={})])
-        if query:
+        if case == "form":
+            args = dict(name="timeline.query", arguments={"operation_id": "1" * 32, "limit": "ask"})
+            messages.append(request(0, "tools/call", revision, **args))
+            messages.append(request(1, "tools/call", revision, **args,
+                                    inputResponses={"window": {"action": "accept", "content": {"limit": 7}}}))
+            for row in messages:
+                row["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] = {"elicitation": {"form": {}}}
+        elif query:
             messages.append(request(1, "tools/call", revision, name="timeline.query",
                                     arguments={"operation_id": "1" * 32, "limit": "1"}))
         messages.extend([request(2, "tools/list", revision), request(3, "resources/read", revision, uri="kn://capabilities")])
+        if case == "form-echo":
+            messages[-1]["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] = {"elicitation": {}}
         env = dict(os.environ, SSLKEYLOGFILE=str(self.root / "keylog"), KNLIVEDBG_TOKEN=self.static)
         proc = subprocess.run(command, cwd=self.root, input=encode(messages), capture_output=True, env=env, timeout=55)
         assert not self.failed, (case, self.failed)
@@ -362,6 +380,9 @@ class Fixture:
         if case != "unauthorized":
             posted.extend(("tools/list", "resources/read"))
         assert self.calls == posted, (case, self.calls)
+        if case == "form":
+            assert replies[0]["result"]["resultType"] == "input_required"
+            assert replies[0]["result"]["inputRequests"]["window"]["method"] == "elicitation/create"
         if query:
             result = next(row for row in replies if row["id"] == 1)
             if case in ("unauthorized", "forbidden"):
@@ -375,7 +396,7 @@ class Fixture:
         if case == "unauthorized":
             assert all("error" in row for row in replies[-2:])
             return
-        if case == "echo":
+        if case in ("echo", "form-echo"):
             assert replies[-1]["error"] == {"code": -32000, "message":
                                             "Sensitive response withheld. Restart this client to sign in again."}
             return
@@ -451,6 +472,9 @@ def main():
             f.run("appended", access="both", query=True)
             f.run("issuer-optional")
             print("Native signed catalogs over two HTTPS origins, both stdio revisions and all discovery routes passed", flush=True)
+            f.run("form", access="both", query=True)
+            f.run("form-echo")
+            print("Form submitted once with the numeric limit, nested bearer echo withheld", flush=True)
             before_sign_in = ("http", "slash", "resource-ca", "issuer-ca", "probe-redirect", "foreign-challenge",
                               "duplicate-challenge", "resource-redirect", "wrong-resource", "wrong-issuer", "no-scope",
                               "issuer-substitution", "missing-pkce", "implicit-basic", "foreign-token", "foreign-browser",

@@ -103,8 +103,11 @@ For scoped HTTPS observation, operators can enable the
 signed synthetic tokens, discovery and authorization responses.
 The [interactive Windows client](MCP_SETUP.md#sign-in-from-a-windows-stdio-client)
 supports both stdio revisions after browser consent. [Client validation](VALIDATION.md#mcp-oauth-client-on-2026-12-21)
-uses a temporary issuer and browser substitute. External sign-in, automatic
-key rotation, MRTR, Tasks and cross-host verification remain open.
+uses a temporary issuer and browser substitute. The [MRTR form](MCP_SERVER_DESIGN.md#choosing-a-timeline-limit)
+lets users choose a timeline limit before admission on both 2026 transports.
+[Loopback tests](VALIDATION.md#mcp-timeline-forms-on-2026-12-21) check the reservation
+and budget across both rounds. External sign-in, automatic key rotation,
+Tasks, SSE progress and cancellation, and cross-host verification remain open.
 
 P14 and P16 cover [interrupted journal replacement](VALIDATION.md#mcp-journal-publication-on-2026-12-21)
 in three local storage modes. The Windows test checks the previous receipt

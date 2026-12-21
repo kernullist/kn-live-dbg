@@ -201,9 +201,10 @@ handle discards its unused reservation. A session `initialize` still rotates
 the handle and clears the principal's reservation. Coordinate use of a
 shared credential across clients.
 
-The reply preserves `isError` and any permitted operation metadata alongside
+The final tool reply preserves `isError` and any permitted operation metadata alongside
 `resultType: "complete"`. An `unknown_outcome` can still settle later.
-The listener does not offer SSE, subscriptions, MRTR or Tasks.
+An [event limit form](#choosing-a-timeline-limit) may precede admission.
+The listener does not offer SSE, subscriptions or Tasks.
 [Native loopback verification](VALIDATION.md#mcp-per-request-http-on-2026-12-21)
 
 ### Per-request stdio adapter
@@ -230,13 +231,40 @@ adding `resultType: "complete"` and server identity. A completed RPC can
 still contain `isError: true` and an `unknown_outcome` receipt. Check the
 saved ID with `operations.get` when authorized. The bridge never retries
 the query. It forwards no client notifications, including cancellation.
-MRTR, subscriptions and Tasks are unavailable.
+It handles the event limit form locally. Subscriptions and Tasks remain unavailable.
 [Setup](MCP_SETUP.md#use-the-2026-stdio-adapter) and
 [loopback tests](VALIDATION.md#mcp-stdio-adapter-on-2026-12-21)
 
 [mcp-stdio]: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio
 [mcp-meta]: https://modelcontextprotocol.io/specification/2026-07-28/basic
 [mcp-discover]: https://modelcontextprotocol.io/specification/2026-07-28/server/discover
+
+### Choosing a timeline limit
+
+The `2026-07-28` HTTP and stdio bindings support a
+[multi round-trip request](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)
+for `timeline.query`. Declare [form elicitation](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation)
+on each request. With `elicitation.form: {}` or the compatible `elicitation: {}`,
+`tools/list` and the catalog in `kn://capabilities` include `ask` as a limit option.
+An omitted limit still selects 50 events. Explicit decimal strings from `"1"`
+through `"64"` retain their meaning.
+
+| Input | Effect |
+| --- | --- |
+| `limit: "ask"` without a `window` answer | Return `input_required` with one form. The question contains no filter, target or credential. |
+| `accept` with a single integer `content.limit` from 1 through 64 | Replace only the limit. Apply the same authorization, handle, reservation and budget checks as for a numeric query. |
+| `decline` or `cancel` without content | Return a completed tool error with `input_declined` or `input_cancelled`. Neither action cancels an earlier operation. |
+| Malformed answer, missing form support, unexpected `requestState` or an answer to a numeric query | Reject with `-32602`. Session clients must omit both MRTR fields. |
+
+Each submission stands alone. The server issues no `requestState` and retains
+no pending form. An answer alone cannot grant access. The stdio adapter can
+ask locally before the first HTTPS POST. It sends only the resolved arguments
+to the session and checks the rewritten manifest for an echoed bearer token.
+The prompt and stop actions leave the reservation, budget and journal intact.
+For protection against duplicate submissions, reserve an ID before asking and
+keep it across both requests. An unreserved submission can run as a new query
+each time. [Wire example](MCP_SETUP.md#choose-the-event-limit-in-a-form)
+and [loopback checks](VALIDATION.md#mcp-timeline-forms-on-2026-12-21)
 
 ### Observe sessions on current main
 

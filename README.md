@@ -83,7 +83,10 @@ source or to the TI event headers from one process lifetime. Each client can
 receive evidence access, access to its own operation receipts, or both.
 Scoped HTTPS clients can use [OAuth access tokens](docs/MCP_SETUP.md#set-up-an-oauth-client-for-retained-reads)
 from a configured issuer. A [Windows stdio client](docs/MCP_SETUP.md#sign-in-from-a-windows-stdio-client)
-supports interactive sign-in. The human remote session follows the local write policy. AI provider configuration
+supports interactive sign-in. With the 2026 protocol, an
+[optional form](docs/MCP_SETUP.md#choose-the-event-limit-in-a-form) lets users select
+the timeline event count before the query is admitted.
+The human remote session follows the local write policy. AI provider configuration
 is independent of these permissions.
 [MCP session scopes](docs/MCP_SERVER_DESIGN.md#observe-sessions-on-current-main)
 

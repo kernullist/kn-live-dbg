@@ -96,10 +96,18 @@ class ObserveSession:
     def __init__(self, url, ca_file):
         self.host, self.port = endpoint(url)
         self.session = None
+        self.token = None
         self.context = tls_context(ca_file)
 
     def check_status(self, status):
         pass
+
+    def check_reply(self, reply):
+        # Inspect decoded values, including escaped diagnostics, for both client types.
+        if self.token and self.token in json.dumps(reply, separators=(",", ":")):
+            self.session = None
+            self.token = None
+            raise AccessFailure("Sensitive response withheld. Restart this client to sign in again.")
 
     def request(self, message):
         if not isinstance(message, dict):
@@ -123,6 +131,7 @@ class ObserveSession:
             return None if notification else rpc_error(identity, -32000, "initialize the HTTPS session first")
         meta = params.get("_meta", {})
         if (not isinstance(meta, dict) or any(k in meta for k in PER_REQUEST)
+                or "inputResponses" in params or "requestState" in params
                 or (method != "initialize" and "protocolVersion" in params)):
             return None if notification else rpc_error(identity, -32602, "expected session-based MCP parameters")
 
@@ -189,7 +198,13 @@ class ObserveClient(ObserveSession):
         if not re.fullmatch(r"[0-9a-f]{64}", token):
             raise ValueError("set KNLIVEDBG_TOKEN to the assigned client bearer")
         super().__init__(url, ca_file)
-        self.authorization = "Bearer " + token
+        self.token = token
+
+    @property
+    def authorization(self):
+        if not self.token:
+            raise AccessFailure("Access ended. Restart the observation client.")
+        return "Bearer " + self.token
 
 
 def completed(identity, result):
@@ -198,6 +213,69 @@ def completed(identity, result):
     meta = dict(result.get("_meta", {}))
     meta["io.modelcontextprotocol/serverInfo"] = BRIDGE_INFO
     return {"jsonrpc": "2.0", "id": identity, "result": dict(result, resultType="complete", _meta=meta)}
+
+
+def supports_form(capabilities):
+    modes = capabilities.get("elicitation")
+    return modes == {} or (isinstance(modes, dict) and isinstance(modes.get("form"), dict))
+
+
+def offer_limit_form(method, params, result):
+    """Extend only the known timeline schema, including its copy in the manifest."""
+    if method == "tools/list":
+        tools = result["tools"]
+    elif method == "resources/read" and params["uri"] == "kn://capabilities":
+        item = result["contents"][0]
+        manifest = decode_json(item["text"].encode("utf-8"))
+        tools = manifest["tools"]["tools"]
+    else:
+        return
+    for tool in tools:
+        if tool["name"] != "timeline.query":
+            continue
+        fields = tool["inputSchema"].get("properties")
+        if isinstance(fields, dict) and fields.get("limit") == {
+                "type": "string", "pattern": "^([1-9]|[1-5][0-9]|6[0-4])$", "default": "50"}:
+            fields["limit"].update(pattern="^(ask|[1-9]|[1-5][0-9]|6[0-4])$",
+                                   description="Use ask to choose the event limit in a form before admission.")
+            if method == "resources/read":
+                item["text"] = json.dumps(manifest, separators=(",", ":"))
+
+
+def resolve_limit(identity, params, form):
+    """Handle MRTR locally. Only the explicit numeric limit can cross to the session."""
+    invalid = rpc_error(identity, -32602, "invalid timeline limit response or missing form capability")
+    arguments = params.get("arguments", {})
+    if params["name"] != "timeline.query" or arguments.get("limit") != "ask":
+        return invalid if "inputResponses" in params else None
+    responses = params.pop("inputResponses", {})
+    if not form or not isinstance(responses, dict):
+        return invalid
+    if "window" not in responses:
+        schema = {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 64}},
+                  "required": ["limit"]}
+        question = {"method": "elicitation/create", "params": {
+            "mode": "form", "message": "How many timeline events should this query request?", "requestedSchema": schema}}
+        return {"jsonrpc": "2.0", "id": identity, "result": {
+            "resultType": "input_required", "inputRequests": {"window": question},
+            "_meta": {"io.modelcontextprotocol/serverInfo": BRIDGE_INFO}}}
+    answer = responses["window"]
+    if not isinstance(answer, dict):
+        return invalid
+    action = answer.get("action")
+    if action in ("cancel", "decline") and "content" not in answer:
+        status = "input_cancelled" if action == "cancel" else "input_declined"
+        result = {"status": status, "automatic_retry": False}
+        return completed(identity, {"isError": True, "structuredContent": result, "content": [
+            {"type": "text", "text": json.dumps(result, separators=(",", ":"))}]})
+    content = answer.get("content")
+    if action != "accept" or not isinstance(content, dict) or content.keys() != {"limit"}:
+        return invalid
+    limit = content["limit"]
+    if type(limit) is not int or not 1 <= limit <= 64:
+        return invalid
+    params["arguments"] = dict(arguments, limit=str(limit))
+    return None
 
 
 def valid_catalog(entries, key, allowed):
@@ -317,6 +395,7 @@ class StdioAdapter:
         # Nothing in a client's metadata selects a bearer, target or backend
         # protocol. Drop it before crossing the local stdio boundary.
         args = {key: value for key, value in params.items() if key != "_meta"}
+        form = supports_form(meta[capabilities_key])
         if method in ("server/discover", "ping", "resources/templates/list", "tools/list", "resources/list"):
             if args:
                 return rpc_error(identity, -32602, "unexpected parameters")
@@ -328,9 +407,12 @@ class StdioAdapter:
             if method == "resources/templates/list":
                 return completed(identity, {"resourceTemplates": []})
         elif method == "tools/call":
-            if (not permitted(method, args) or set(args) - {"name", "arguments"}
+            if (not permitted(method, args) or set(args) - {"name", "arguments", "inputResponses"}
                     or not isinstance(args.get("arguments", {}), dict)):
                 return rpc_error(identity, -32602, "invalid retained tool call")
+            local = resolve_limit(identity, args, form)
+            if local is not None:
+                return local
         elif method == "resources/read":
             if set(args) != {"uri"} or not permitted(method, args):
                 return rpc_error(identity, -32602, "unknown retained resource")
@@ -346,6 +428,11 @@ class StdioAdapter:
             return rpc_error(identity, -32602, "observation endpoint rejected the parameters")
         if not retained_result(method, args, reply.get("result")):
             return rpc_error(identity, -32603, "observation reply unavailable. Check any saved operation ID before retrying.")
+        if form:
+            offer_limit_form(method, args, reply["result"])
+        # Check what can actually be forwarded. Re-encoding embedded JSON can
+        # turn escapes into literal credentials. Rejected upstream errors stay local.
+        self.upstream.check_reply(reply)
         return completed(identity, reply["result"])
 
 
@@ -372,6 +459,8 @@ def serve_stdio(client, protocol, parser):
         try:
             message = decode_json(line)
             reply = client.request(message)
+            if protocol == PROTOCOL and reply is not None:
+                client.check_reply(reply)
         except AccessFailure as exc:
             reply = rpc_error(message["id"], -32000, str(exc)) if "id" in message else None
         except (ValueError, RecursionError):

@@ -383,7 +383,8 @@ namespace mcpjson
     // Finds a top-level member named key inside a JSON object and returns its
     // raw value substring (verbatim, including quotes for strings, braces for
     // objects). Only scans the outermost object level.
-    inline bool FindRawValue(const std::wstring& object, const std::wstring& key, std::wstring* rawValue)
+    inline bool FindRawValue(const std::wstring& object, const std::wstring& key, std::wstring* rawValue,
+        size_t* valueOffset = nullptr)
     {
         if (rawValue == nullptr || !IsObject(object))
         {
@@ -436,6 +437,7 @@ namespace mcpjson
 
                 if (memberKey == key)
                 {
+                    if (valueOffset) { *valueOffset = pos; }
                     *rawValue = object.substr(pos, valueEnd - pos);
                     found = true;
                     break;

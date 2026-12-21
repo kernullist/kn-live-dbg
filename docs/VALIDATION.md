@@ -14535,6 +14535,34 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## MCP timeline forms on 2026-12-21
+
+The [MRTR test](../tools/test-mcp-mrtr.py) used the Windows x64 Release
+controller built with the timeline form changes on top of `08dcdb2`.
+It used synthetic retained data and disposable credentials. Set `$exe`
+and `$openssl` to the local executable paths and run the tests sequentially.
+
+```powershell
+python -I -B tools/test-mcp-mrtr.py --exe $exe --openssl $openssl
+python -I -B tools/test-mcp-oauth-client.py --exe $exe --openssl $openssl
+```
+
+| Path | Observation |
+| --- | --- |
+| Per-request HTTP | The earlier listener rejected `limit: "ask"`. The new listener sent the same form for explicit and empty elicitation declarations. The test checked 37 invalid calls, decline, cancel and changes to the principal, source and handle against the original journal bytes and live budget. |
+| Session boundary | An earlier session accepted a numeric query carrying a cancellation response and charged one call. The corrected session rejected the mixed request. The saved ID remained usable for a valid submission. |
+| Admission and recovery | The upper bound of 64 reached the queue once. The test checked the saved charge independently, reopened the journal and recovered the same receipt. A duplicate submission and a reservation from a replaced target session failed. |
+| Stdio | Python and two PowerShell launch paths handled the form, malformed responses and both stop actions without a POST. A loopback TLS relay to the product session admitted the lower bound of one, rejected the duplicate and returned the receipt. |
+| Credential handling | Rewriting a nested catalog initially exposed an escaped synthetic bearer. The final static and OAuth clients withheld the response. The OAuth fixture also checked that only the accepted numeric limit and the original operation ID reached the resource. |
+
+The [English](MCP_SETUP.md#choose-the-event-limit-in-a-form) and
+[Korean](MCP_SETUP.ko.md#폼에서-조회-건수-고르기) examples produced one
+seven-event admission on HTTP.sys. The staged stdio client sent the same
+resolved arguments to a local HTTPS fixture. These checks cover the event
+limit form. They do not establish third-party UI behavior, consent through
+an external issuer, cross-host recovery, cancellation after admission or
+an installed release.
+
 ## MCP OAuth client on 2026-12-21
 
 The [client test](../tools/test-mcp-oauth-client.py) ran on Windows build
