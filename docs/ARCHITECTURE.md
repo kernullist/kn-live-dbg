@@ -1998,13 +1998,24 @@ input. The shared MCP parser retains its separate tool contract. A valid
 `assistant.answer` on its own can still route the operator's question to
 the advisory answer path.
 
+The [AI preflight](../user/AiToolPreflight.inl) walks the entire proposal before
+creating a review ID. It checks scalar and field values, mutually exclusive
+options, required arguments, selected numeric bounds and process dependencies.
+One flag per earlier step records whether success would yield a process list.
+An address-only type description cannot supply that list. The pass reuses
+the timeline filter builder and process filter parser without consulting a
+device, symbol engine or target file. Inexpensive built-in playbooks pass
+the same checks before direct execution.
+
 The console holds one immutable list of typed steps and arguments under a
 fresh [local review ID](AI_ASSISTED_WORKFLOWS.md#approve-local-tools).
 Only a matching direct approval takes ownership of the list. The controller
 consumes it before dispatch, including when a later step fails. Model arguments
 do not set the target hints for future queries. The cost shortcut applies only
-to built-in playbooks. Tool-specific value checks still run at dispatch.
-This boundary does not freeze the observed process or provide rollback.
+to built-in playbooks. The review captures the debugger radix. A mismatch
+consumes the review without dispatch. The individual handlers retain their
+own parsing and target checks. The process or file can change after review,
+and earlier effects survive a later runtime failure.
 
 At the provider boundary, collected stdout/stderr and unclassified requests are
 denied for every provider, including CLI. Operator-authored questions and planning

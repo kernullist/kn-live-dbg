@@ -354,6 +354,24 @@ approval, including a single inexpensive query. The same review applies to
 expensive built-in playbooks. A matching inexpensive local playbook or an
 exact evidence command can still run directly.
 
+Before issuing a review ID or running a playbook, the console checks every
+step. For example, a valid `timeline.status` followed by `timeline.query`
+with `"limit":"0"` is rejected at step 2. Neither step runs. Correct the
+request and review a new plan.
+
+- Omit unused options. Supply nonempty strings, `"true"` or `"false"` for
+  switches, and an array of strings for `fields`. Use one spelling per option.
+- Use digits for PIDs and limits. Timeline and graph limits and TI recent
+  counts range from 1 through 5,000. The token limit is 4,096. Check the
+  displayed debugger radix for options interpreted by the debugger, including
+  integrity and snapshot diff limits. Changing the radix expires the review.
+- A process `source` such as `"$0"` refers to the first step, which must
+  already have produced a process result when that reference is used.
+  Supply the reference on its own without a second target. A timeline source
+  is a filter and a snapshot source can name a file.
+- The model can request only a PID filter on `handles.list` and a limit on
+  `kpage.list`. The console rejects options those handlers would ignore.
+
 ```text
 ai chat check recent timeline activity
 ai show pending
@@ -365,8 +383,9 @@ Read each numbered tool and its arguments. Use the `tools-` ID printed by
 the controller for this plan. Copying a summary or typing `ai go` alone
 cannot approve a run. To cancel, use `ai no`. A new question or an unrelated
 command discards the pending review. A mistaken ID leaves it available for
-inspection. Even a failed run consumes the ID, and earlier steps can already
-have taken effect. Check the output before deciding whether to start over.
+inspection. Tool-specific parsing, file access, symbol lookup or target
+checks can still fail during execution. A failed run consumes the ID and
+earlier steps may have taken effect. Check the output before starting over.
 
 Approval covers the displayed steps once in this session. It grants no
 permission to send evidence. The controller marks captured tool text with

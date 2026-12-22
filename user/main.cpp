@@ -832,6 +832,7 @@ struct AiToolReview
     AiCapabilityPlan Plan;
     std::wstring Query;
     bool Verbose;
+    uint32_t NumberBase;
 };
 
 struct AiPlanState
@@ -48575,26 +48576,31 @@ static void UpdateAiSessionFromCapabilityPlan(AiPlanState& aiState, const AiCapa
     }
 }
 
+#include "AiToolPreflight.inl"
+
 static void PrintAiToolApproval(const AiToolReview& review)
 {
-    std::wcout << L"Review all steps. To run once, type ai go " << review.Id
+    std::wcout << L"Review all steps (debugger radix " << std::to_wstring(review.NumberBase)
+               << L"). To run once, type ai go " << review.Id
                << L" confirm\nType ai no to cancel. Other commands discard this review.\n";
 }
 
 static AiCapabilityQueryResult StageAiToolReview(
     AiPlanState& aiState,
+    const DebuggerState& state,
     const AiCapabilityPlan& plan,
     const std::wstring& query,
     bool verbose)
 {
     aiState.PendingTools.reset();
+    if (!PreflightAiTools(plan, state, aiState)) { return AiCapabilityQueryResult::Failed; }
     const auto nonce = NewDisclosureId();
     if (nonce.empty())
     {
         std::wcerr << L"Cannot create a tool review. No tools ran.\n";
         return AiCapabilityQueryResult::Failed;
     }
-    auto review = std::make_unique<const AiToolReview>(AiToolReview{L"tools-" + nonce, plan, query, verbose});
+    auto review = std::make_unique<const AiToolReview>(AiToolReview{L"tools-" + nonce, plan, query, verbose, state.NumberBase});
     PrintAiCapabilityPlanPreview(review->Plan, IsAiCapabilityPlanExpensive(review->Plan));
     PrintAiToolApproval(*review);
     std::wcout.flush();
@@ -48679,7 +48685,9 @@ static AiCapabilityQueryResult RunOrDeferLocalAiPlaybook(
 {
     AiCapabilityQueryResult result = AiCapabilityQueryResult::Failed;
     if (plan.Source != AiCapabilitySource::Playbook) { return AiCapabilityQueryResult::Failed; }
-    if (IsAiCapabilityPlanExpensive(plan)) { return StageAiToolReview(aiState, plan, query, verbose); }
+    if (IsAiCapabilityPlanExpensive(plan)) { return StageAiToolReview(aiState, state, plan, query, verbose); }
+    aiState.PendingTools.reset();
+    if (!PreflightAiTools(plan, state, aiState)) { return AiCapabilityQueryResult::Failed; }
     PrintAiCapabilityPlanPreview(plan, false);
 
     do
@@ -48821,6 +48829,12 @@ static void HandleAiPendingGo(
 
         // Consume before any dispatch, including a failed or partial run.
         const auto review = std::move(aiState.PendingTools);
+        if (review->NumberBase != state.NumberBase)
+        {
+            std::wcerr << L"debugger radix changed since review. No tools ran.\n";
+            WriteAiTranscriptEvent(aiState, L"ai_tool_plan_expired", L"debugger radix changed", L"");
+            break;
+        }
         const auto& plan = review->Plan;
         const auto& query = review->Query;
         std::wstring error;
@@ -48984,7 +48998,7 @@ static AiCapabilityQueryResult TryHandleAiCapabilityQuery(
             break;
         }
 
-        result = StageAiToolReview(aiState, plan, query, verbose);
+        result = StageAiToolReview(aiState, state, plan, query, verbose);
     } while (false);
 
     return result;
@@ -50447,7 +50461,9 @@ static int RunAiDisplayHandlerSelfTest(AiProviderRuntime& ai)
     plan.Schema = L"kn-live-dbg.ai-capability-plan.v1";
     plan.Summary = L"review\nfake-status\u202e";
     plan.Steps.push_back({L"timeline.status", L"{\"note\":\"info\u2066\"}"});
-    if (StageAiToolReview(session, plan, L"test\rquery", false) != AiCapabilityQueryResult::Deferred) { return 1; }
+    PrintAiCapabilityPlanPreview(plan, false);
+    plan.Steps.front().ArgsJson = L"{}";
+    if (StageAiToolReview(session, state, plan, L"test\rquery", false) != AiCapabilityQueryResult::Deferred) { return 1; }
     const auto pending = session.PendingTools->Id;
     run(L"ai show pending");
     RememberAiEvidence(session, L"sample\nfake-status", L"first\r\nfake-status\nlast\x1b[0m");
@@ -50485,7 +50501,7 @@ static int RunAiOriginHandlerSelfTest(AiProviderRuntime& ai, const wchar_t* dire
         !ReadAnalystSnapshot(log, &before, nullptr) || before.find(control) == std::wstring::npos) { return 1; }
     RememberAiEvidence(session, L"private-title", L"private-evidence");
     session.PendingDisclosure.Id = L"synthetic-approval";
-    session.PendingTools = std::make_unique<const AiToolReview>(AiToolReview{L"synthetic", {}, L"private-question", false});
+    session.PendingTools = std::make_unique<const AiToolReview>(AiToolReview{L"synthetic", {}, L"private-question", false, state.NumberBase});
     const auto url = ai.Settings().BaseUrl;
     size_t rejected = 0;
     const auto deny = [&](const wchar_t* line, const wchar_t* origin)
@@ -50532,11 +50548,116 @@ static int RunAiOriginHandlerSelfTest(AiProviderRuntime& ai, const wchar_t* dire
     return rejected == 14 && safeViews && unchanged ? 0 : 1;
 }
 
+// Inspect argument contracts without dispatching any tools or resolving a target.
+static bool TestAiToolPreflight(const DebuggerState& state)
+{
+    AiCapabilityPlan plan{};
+    plan.Source = AiCapabilitySource::Model;
+    std::wstring error;
+    const auto valid = [&]() { return ai_preflight::Validate(plan, state, error); };
+    size_t count = 0;
+    const auto* catalog = AiCapabilityTools(&count);
+    const std::map<std::wstring, std::wstring> examples = {
+        {L"process.describe", LR"({"fields":["pid","image"]})"},
+        {L"vad.list", LR"({"pid":"7","mode":"modules","summary":"true"})"},
+        {L"threads.list", LR"({"pid":"7","apc":"false"})"},
+        {L"payload.inspect", LR"({"address":"0x10"})"},
+        {L"pool.find", LR"({"tag":"Test","min":"1","max":"2"})"},
+        {L"address.inspect", LR"({"address":"0x10"})"},
+        {L"wnf.decode", LR"({"hash":"1"})"},
+        {L"driver.object", LR"({"name":"fixture"})"},
+        {L"device.stack", LR"({"device":"fixture"})"},
+        {L"dump.analyze", LR"({"path":"fixture.dmp"})"},
+        {L"timeline.export", LR"({"limit":"5000","source":"fixture"})"},
+        {L"graph.query", LR"({"order":"oldest-first","image":"fixture"})"},
+        {L"ti.query", LR"({"count":"5000"})"},
+        {L"memory.read_physical", LR"({"phys":"0x10"})"},
+        {L"memory.search", LR"({"address":"0x10","length":"1","value":"0"})"},
+        {L"memory.compare", LR"({"a":"0x10","b":"0x20","length":"1"})"},
+        {L"symbol.search", LR"({"mask":"fixture","limit":"1"})"}
+    };
+    if (count != 66) { return false; }
+    for (size_t i = 0; i < count; ++i)
+    {
+        const std::wstring tool = catalog[i].Name;
+        const auto entry = examples.find(tool);
+        plan.Steps = {{tool, entry != examples.end() ? entry->second :
+            tool.rfind(L"memory.", 0) == 0 ? LR"({"address":"0x10"})" : L"{}"}};
+        if (valid() != (tool != L"assistant.answer"))
+        {
+            std::wcerr << L"unexpected catalog result for " << tool << L"\n";
+            return false;
+        }
+    }
+
+    const AiCapabilityStep invalid[] = {
+        {L"timeline.query", LR"({"limit":"0"})"}, {L"timeline.export", LR"({"limit":"5001"})"},
+        {L"timeline.reconcile", LR"({"snapshot":"a","path":"b"})"},
+        {L"graph.query", LR"({"order":"random"})"}, {L"ti.query", LR"({"pid":"7","task":"sample"})"},
+        {L"ti.query", LR"({"action":"stats","count":"1"})"}, {L"ti.query", LR"({"count":"5001"})"},
+        {L"ti.query", LR"({"action":"grep"})"}, {L"ti.query", LR"({"pattern":" "})"},
+        {L"process.find", LR"({"pid":"4294967296"})"}, {L"process.find", LR"({"pid":"0"})"},
+        {L"process.describe", LR"({"fields":["all","pid"]})"}, {L"type.describe", LR"({"fields":["/option"]})"},
+        {L"threads.list", L"{}"}, {L"vad.list", LR"({"mode":"modules","exec":"true","pid":"7"})"},
+        {L"token.inspect", LR"({"pid":"7","image":"fixture"})"}, {L"wfp.list", LR"({"layer":"test"})"},
+        {L"token.inspect", LR"({"limit":"4097"})"}, {L"token.inspect", LR"({"image":"42"})"},
+        {L"token.inspect", LR"({"eprocess":"fixture.exe"})"}, {L"pool.scan_pe", LR"({"limit":"100000000"})"},
+        {L"snapshot.diff", LR"({"limit":"100000000"})"}, {L"symbol.search", LR"({"mask":"fixture","max":"a"})"},
+        {L"callbacks.list", LR"({"scope":"invalid"})"}, {L"mapper.list", LR"({"limit":"-1"})"},
+        {L"fwtable.list", LR"({"scope":"provider"})"}, {L"pool.find", LR"({"min":"2","max":"1"})"},
+        {L"pool.scan_pe", LR"({"tag":"oversize"})"}, {L"handles.list", LR"({"target":"7"})"},
+        {L"driver.object", L"{}"}, {L"device.stack", L"{}"}, {L"dump.analyze", LR"({"file":"\\device"})"},
+        {L"module.integrity", LR"({"name":"a","module":"b"})"}, {L"snapshot.diff", LR"({"risk":"other"})"},
+        {L"snapshot.show", LR"({"warnings":"maybe"})"}, {L"snapshot.diff", LR"({"old":"a"})"},
+        {L"hunt.run", LR"({"mode":"invalid"})"}, {L"symbol.search", LR"({"mask":"test","max":"0"})"},
+        {L"memory.read_virtual", LR"({"address":"1","count":"0"})"},
+        {L"memory.read_physical", LR"({"phys":"1","unit":"3"})"},
+        {L"memory.read_pointers", LR"({"va":"1","width":"2"})"},
+        {L"memory.search", LR"({"address":"1","value":"0"})"},
+        {L"memory.translate", LR"({"va":"1","pid":"7","dtb":"1"})"},
+        {L"memory.compare", LR"({"a":"1","len":"1"})"},
+        {L"memory.probe", LR"({"va":"1","length":"0x100001"})"}
+    };
+    for (const auto& step : invalid)
+    {
+        plan.Steps = {{L"timeline.status", L"{}"}, step};
+        if (valid() || error.find(L"step 2 ") != 0)
+        {
+            std::wcerr << L"invalid step accepted for " << step.Tool << L"\n";
+            return false;
+        }
+    }
+
+    plan.Steps = {{L"process.find", LR"({"image":"fixture"})"},
+        {L"process.describe", LR"({"source":"$0"})"}, {L"type.describe", LR"({"source":"$1"})"},
+        {L"vad.list", L"{}"}, {L"threads.list", LR"({"source":"$3"})"}, {L"process.describe", LR"({"source":"$4"})"}};
+    if (!valid()) { return false; }
+    for (const auto* args : {LR"({"source":"$00"})", LR"({"source":"$5"})", LR"({"source":"$0","pid":"7"})"})
+    {
+        plan.Steps.back().ArgsJson = args;
+        if (valid() || error.find(L"step 6 ") != 0) { return false; }
+    }
+    plan.Steps = {{L"type.describe", LR"({"address":"0x10"})"}, {L"threads.list", LR"({"source":"$0"})"}};
+    if (valid()) { return false; }
+
+    AiPlanState fixture{};
+    fixture.LastAddress = L"0x10";
+    const auto* playbooks = AiCapabilityPlaybooks(&count);
+    if (count != 10) { return false; }
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (!TryBuildCatalogPlaybookPlan(&playbooks[i], L"fixture", fixture, &plan, &error) || !valid()) { return false; }
+    }
+    std::wcout << L"[ai.tool.preflight] catalog=66 playbooks=10 invalid=" << std::size(invalid) << L"\n";
+    return true;
+}
+
 // Check the fixed timeline steps before any confirmation, even if a
 // different loopback peer answers the self-test.
 static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
 {
     DebuggerState state{}; state.NumberBase = 16; state.Backend = DebuggerState::BackendMode::Native;
+    if (!TestAiToolPreflight(state)) { return 35; }
     DeviceClient device; DriverService service(KNDBG_SERVICE_NAME, KNDBG_DISPLAY_NAME);
     DbgEngBackend dbgeng; SymbolEngine symbols; AiPlanState session{};
     const auto run = [&](const std::wstring& line, const wchar_t* origin = L"operator")
@@ -50609,11 +50730,17 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
     if (!run(L"ai chat review-cost").Error.empty() || !session.PendingTools ||
         !IsAiCapabilityPlanExpensive(session.PendingTools->Plan)) { return 22; }
     for (const auto* question : {L"review-extra", L"review-mixed", L"review-internal", L"review-truncated",
-        L"review-duplicate", L"review-args", L"review-line", L"review-alias", L"review-field"})
+        L"review-duplicate", L"review-args", L"review-line", L"review-alias", L"review-field",
+        L"review-late-limit", L"review-reference", L"review-forward", L"review-fields", L"review-switch",
+        L"review-too-large", L"review-selector", L"review-ignored", L"review-badorder", L"review-alias-clash",
+        L"review-optional", L"review-snapshot-pair", L"review-token-limit", L"review-numeric-image",
+        L"review-limit-overflow"})
     {
         const auto rejected = run(std::wstring(L"ai chat ") + question);
         if (session.PendingTools || rejected.Error.find(L"ai tool plan rejected") == std::wstring::npos ||
-            rejected.Output.find(L"ai go tools-") != std::wstring::npos) { return 23; }
+            rejected.Output.find(L"ai go tools-") != std::wstring::npos ||
+            rejected.Output.find(L"tool>") != std::wstring::npos || rejected.Output.find(L"ai tools:") != std::wstring::npos ||
+            session.LastEvidenceOutput != evidence) { return 23; }
     }
     if (session.LastEvidenceOutput != evidence || session.PendingDisclosure.Id != L"private-disclosure" ||
         session.LastImage != L"private-image" || session.LastDumpPath != L"private-dump") { return 24; }
@@ -50621,12 +50748,13 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
     if (session.PendingTools || !advisory.Error.empty() || advisory.Output.find(L"| advisory-only") == std::wstring::npos ||
         session.LastEvidenceOutput != evidence) { return 29; }
 
-    // Exercise failure after the first step using fixed local inputs only.
+    // A closed fixture device is an execution-time failure, independent of argument validation.
+    if (device.IsOpen()) { return 36; }
     AiCapabilityPlan partial{};
-    partial.Steps = {{L"timeline.status", L"{}"}, {L"timeline.query", LR"({"limit":"0"})"}};
-    if (StageAiToolReview(session, partial, L"fixed failure", false) != AiCapabilityQueryResult::Deferred) { return 25; }
+    partial.Steps = {{L"timeline.status", L"{}"}, {L"snapshot.capture", L"{}"}};
+    if (StageAiToolReview(session, state, partial, L"fixed failure", false) != AiCapabilityQueryResult::Deferred) { return 25; }
     const auto fail = approval(session.PendingTools->Id);
-    if (run(fail).Error.find(L"limit must be") == std::wstring::npos || session.PendingTools ||
+    if (run(fail).Error.find(L"snapshot.capture requires") == std::wstring::npos || session.PendingTools ||
         run(fail).Error.find(L"no pending") == std::wstring::npos) { return 26; }
     // The cost shortcut is reserved for built-in playbooks. Exercise it
     // with the provider off and never run the expensive example.
@@ -50646,12 +50774,21 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
     local.Source = AiCapabilitySource::Model;
     if (localRun() != AiCapabilityQueryResult::Failed || session.LastEvidenceOutput != evidence) { return 31; }
     local.Source = AiCapabilitySource::Playbook;
+    local.Steps.push_back({L"timeline.query", LR"({"limit":"0"})"});
+    if (localRun() != AiCapabilityQueryResult::Failed || session.PendingTools || session.LastEvidenceOutput != evidence) { return 37; }
+    local.Steps.pop_back();
+    if (StageAiToolReview(session, state, local, L"radix fixture", false) != AiCapabilityQueryResult::Deferred) { return 38; }
+    const auto stale = approval(session.PendingTools->Id);
+    state.NumberBase = 10;
+    if (run(stale).Error.find(L"radix changed") == std::wstring::npos || session.PendingTools ||
+        session.LastEvidenceOutput != evidence || run(stale).Error.find(L"no pending") == std::wstring::npos) { return 39; }
+    state.NumberBase = 16;
     if (localRun() != AiCapabilityQueryResult::Handled || session.PendingTools ||
         session.LastEvidenceOutput.find(L"tool> !timeline status") == std::wstring::npos) { return 32; }
     local.Steps = {{L"snapshot.capture", L"{}"}};
     if (localRun() != AiCapabilityQueryResult::Deferred || !session.PendingTools ||
         !run(L"ai no").Error.empty() || session.PendingTools) { return 33; }
-    std::wcout << L"[ai.tool.review] confirmed=1 malformed=8 nonlocal=3 rejected=9 partial=1 local=1\n";
+    std::wcout << L"[ai.tool.review] confirmed=1 malformed=8 nonlocal=3 rejected=24 radix=1 partial=1 local=1\n";
     return 0;
 }
 

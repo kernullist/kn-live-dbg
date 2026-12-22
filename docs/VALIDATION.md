@@ -15269,11 +15269,54 @@ This evidence covers loopback TLS and a local HTTP listener. Cross-host
 reservation and recovery, native HTTPS bindings, browser consent with an
 external issuer and kernel activity were outside this run.
 
+## AI tool preflight on 2026-12-22
+
+The x64 Release controller at `d41f73c` issued a review ID for
+`timeline.status` followed by `timeline.query` with `"limit":"0"`.
+Its fixed partial-failure test ran the first step before the second failed.
+The revised [tool review test](../tools/test-ai-tool-review.py) checks that
+that proposal stops before preview, approval and dispatch.
+
+```powershell
+python -I -B tools/test-ai-tool-review.py --exe .\x64\Release\KnLiveDbg.exe
+```
+
+The loopback provider received 30 planning requests and one separate
+advisory question. The controller rejected nine malformed or unsupported
+plans and 15 plans with a bad second step. The latter included an invalid
+process reference, a limit on a handler that ignores it, a token limit of
+4,097 and a numeric image name that would select a PID. A limit that fits
+in decimal but exceeds 32 bits in radix 16 also stopped at review. One
+approved plan queried an in-memory timeline. No evidence was sent.
+
+The argument checks covered all 66 catalog entries, including the separate
+`assistant.answer` path, and all ten built-in playbooks. They rejected 45
+invalid second steps and checked a six-step process chain, forward and
+noncanonical references, and a type result without a process list. These
+checks did not execute the catalog against a machine. A cheap playbook with
+an invalid last step could not run. Changing the debugger radix consumed
+the pending review. A separate test with a closed device reached the
+second step and failed at runtime. Neither ID could be used again.
+
+The [CLI input test](../tools/test-ai-cli-input.py) encountered a
+`PermissionError` while opening its child start record. The fixture now
+waits for a successful read within the same eight-second deadline and
+stops retrying if the parent runtime exits. Separate checks covered a
+missing then temporarily inaccessible record, expiry, exit, malformed
+JSON and an unrelated I/O failure. The original cause of the access
+error was not established.
+
+The regression run included 4,185 native checks and 597 disclosure checks
+with 14 local requests. The two remote protocol runs left no listeners or
+owned sockets on the fixture ports. This single-host run loaded no driver.
+Tool-specific parsing, actual target identity, file and symbol resolution,
+and rollback of partial effects remain outside this evidence.
+
 ## AI tool approval on 2026-12-22
 
-Run the [tool review test](../tools/test-ai-tool-review.py) against the
-current x64 Release controller. The test provides a loopback model endpoint
-with a placeholder credential and isolates the settings and temporary files.
+The earlier [tool review test](../tools/test-ai-tool-review.py) at
+`d41f73c` used the x64 Release controller and a loopback model endpoint
+with a placeholder credential. It isolated the settings and temporary files.
 
 ```powershell
 python -I -B tools/test-ai-tool-review.py --exe .\x64\Release\KnLiveDbg.exe

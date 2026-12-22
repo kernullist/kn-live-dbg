@@ -46,6 +46,18 @@ def child_main():
         (root / "received.json").write_text(json.dumps(receipt), encoding="utf-8")
 
 
+def read_child_start(opened, runtime):
+    # A visible rename does not guarantee we can already open the published file.
+    deadline = time.monotonic() + 8
+    while True:
+        try:
+            return json.loads(opened.read_bytes())
+        except (FileNotFoundError, PermissionError):
+            if runtime.poll() is not None or time.monotonic() >= deadline:
+                raise
+            time.sleep(.015)
+
+
 def exercise(exe, root):
     k = ct.WinDLL("kernel32", use_last_error=True)
 
@@ -101,10 +113,7 @@ def exercise(exe, root):
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as runtime:
                 try:
                     if mode == "unread":
-                        deadline = time.monotonic() + 8
-                        while not opened.exists() and runtime.poll() is None and time.monotonic() < deadline:
-                            time.sleep(.015)
-                        started = json.loads(opened.read_bytes())
+                        started = read_child_start(opened, runtime)
                         child_handle = open_process(0x101000, False, started["pid"])
                         assert child_handle and wait(child_handle, 0) == 258
                         assert creation_filetime(child_handle) == started["birth"]
