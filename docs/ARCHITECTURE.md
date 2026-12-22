@@ -1982,6 +1982,14 @@ implicit Windows authentication and automatic cookies are disabled using
 [WinHTTP request options](https://learn.microsoft.com/en-us/windows/win32/winhttp/option-flags#winhttp_option_disable_feature).
 OS proxy/DNS configuration and local administrators remain trusted. HTTP provider
 credentials are bound privately and never placed in preview or audit records.
+For operator text, `RunProcessCapture` builds a Unicode environment from
+[explicit path variables](AI_ASSISTED_WORKFLOWS.md#configure-a-provider).
+It never changes the parent environment. If the path lookup fails, the
+launcher stops before creating pipes. A missing variable is omitted.
+The CLI provider checks for six routing overrides at dispatch and refuses
+to start if one is nonempty or the check fails. It leaves executable
+selection, working directory and profile access under the user's control.
+
 External CLI evidence transfer is rejected because that process's file access
 and egress are not confined. `local-only` also blocks reviewed HTTP disclosure.
 Only the local operator can approve a disclosure. The remote listener accepts

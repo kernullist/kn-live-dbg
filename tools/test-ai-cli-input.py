@@ -20,13 +20,19 @@ def creation_filetime(handle):
     return times[0].dwHighDateTime * 2**32 + times[0].dwLowDateTime
 
 
+def environment_digest(paths):
+    encoded = json.dumps(sorted((k.upper(), v) for k, v in paths.items()))
+    return sha256(encoded.encode("ascii")).hexdigest()
+
+
 def child_main():
     root = Path.cwd()
-    mode = os.environ["KN_TEST_INPUT_MODE"]
+    mode = (root / "mode").read_text(encoding="ascii")
     kernel = ct.WinDLL("kernel32")
     kernel.GetCommandLineW.restype = ct.c_wchar_p
     kernel.GetCurrentProcess.restype = w.HANDLE
     row = dict(pid=os.getpid(), birth=creation_filetime(kernel.GetCurrentProcess()), argv=sys.argv[1:],
+               environment=environment_digest(os.environ),
                text_in_command="synthetic-operator-only" in kernel.GetCommandLineW(),
                temp_files=sorted(p.name for p in Path(os.environ["TEMP"]).iterdir()))
     (root / "opened.new").write_text(json.dumps(row), encoding="utf-8")
@@ -92,18 +98,34 @@ def exercise(exe, root):
 
     launcher = f"import runpy\nrunpy.run_path({str(Path(__file__).resolve())!r}, run_name='cli_fixture')\n"
     (root / "exec").write_text(launcher, encoding="utf-8")
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith(
-        ("KNLIVEDBG_", "KERNFORGE_", "OPENAI_", "OPENROUTER_", "DEEPSEEK_", "CODEX_", "PYTHON"))}
-    env.update(KNLIVEDBG_AI_PROVIDER="openai-codex-cli", KNLIVEDBG_CODEX_CLI_PATH=sys.executable,
-               KNLIVEDBG_AI_MODEL="default", TEMP=str(directory), TMP=str(directory), USERPROFILE=str(root),
-               PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
+    # Supply a known parent environment. The child reports a digest, never values.
+    windows = Path(os.environ["SystemRoot"])
+    profile = root / "프로필 = %TEMP%"
+    profile.mkdir()
+    paths = {
+        "SystemRoot": str(windows), "windir": str(windows), "SystemDrive": windows.drive,
+        "ComSpec": str(windows / "System32" / "cmd.exe"), "PaTh": str(windows / "System32"),
+        "PATHEXT": ".EXE;.CMD", "TEMP": str(directory), "TMP": str(directory),
+        "HOME": str(root), "HOMEDRIVE": root.drive, "HOMEPATH": str(root)[len(root.drive):],
+        "USERPROFILE": str(root), "APPDATA": str(root / "roaming"), "LOCALAPPDATA": str(root / "local"),
+        # Match the native ProgramFiles directory for the fixture interpreter.
+        "ProgramData": str(root / "data"), "ProgramFiles": str(root / ("x64" if sys.maxsize > 2**32 else "x86")),
+        "ProgramFiles(x86)": str(root / "x86"), "ProgramW6432": str(root / "x64"), "Codex_Home": str(profile),
+    }
+    env = dict(paths, KNLIVEDBG_AI_PROVIDER="openai-codex-cli", KNLIVEDBG_CODEX_CLI_PATH=sys.executable,
+               KNLIVEDBG_AI_MODEL="default", PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
+    for name in ("KNLIVEDBG_CODEX_ACCESS_TOKEN", "KERNFORGE_TEST", "OpenAi_Api_Key", "CODEX_HOME_EXTRA",
+                 "CODEX_API_KEY", "NODE_OPTIONS", "GIT_CONFIG_GLOBAL", "PATH_EXTRA", "UNRELATED_PRIVATE"):
+        env[name] = "fixture-only"
     opened, received = root / "opened.json", root / "received.json"
-    for mode, action in (("offline", "send-long"), ("invalid", "send-invalid"), ("read", "send"), ("model", "send"), ("read", "send-long"),
+    for mode, action in (("offline", "send-long"), ("invalid", "send-invalid"), ("read", "send"),
+                         ("remote", "send"), ("model", "send"), ("read", "send-long"),
                          ("closed", "send-long"), ("unread", "send-long")):
         opened.unlink(missing_ok=True)
         received.unlink(missing_ok=True)
-        settings = dict(env, KN_TEST_INPUT_MODE=mode, KNLIVEDBG_AI_REMOTE_POLICY="offline" if mode == "offline" else "local-only",
-                        KNLIVEDBG_AI_TIMEOUT_SECONDS="2" if mode == "unread" else "15")
+        (root / "mode").write_text(mode, encoding="ascii")
+        policy = {"offline": "offline", "remote": "allow-remote"}.get(mode, "local-only")
+        settings = dict(env, KNLIVEDBG_AI_REMOTE_POLICY=policy, KNLIVEDBG_AI_TIMEOUT_SECONDS="2" if mode == "unread" else "15")
         if mode == "model":
             settings["KNLIVEDBG_AI_MODEL"] = "fixture-model"
         signal = notification()
@@ -123,13 +145,14 @@ def exercise(exe, root):
                         runtime.kill()
                 assert runtime.returncode == 0 and not errors, (mode, runtime.returncode, errors[:160])
             result = json.loads(output)
-            expect_input = mode in ("read", "model")
+            expect_input = mode in ("read", "model", "remote")
             assert result["ok"] == expect_input and wait(signal, 100) == 258, mode
             if mode in ("offline", "invalid"):
                 reason = "offline" if mode == "offline" else "UTF-8"
                 assert not opened.exists() and reason in result["error"]
                 continue
             start = json.loads(opened.read_bytes())
+            assert start["environment"] == environment_digest(paths), f"unexpected CLI environment in {mode}"
             arguments = ["-c", "model=fixture-model", "-"] if mode == "model" else ["-"]
             assert start["argv"] == arguments and not start["text_in_command"] and start["temp_files"] == ["existing"]
             if expect_input:
@@ -146,7 +169,7 @@ def exercise(exe, root):
                 assert close(child_handle)
             assert close_watch(signal)
         assert sentinel.read_bytes() == b"owned sentinel"
-    print("External CLI verified UTF-8 stdin, stdout backpressure, early close, timeout cleanup and zero temp name changes")
+    print("External CLI verified 19 environment entries, UTF-8 stdin, stdout backpressure, early close, timeout cleanup and zero temp name changes")
 
 
 if __name__ == "cli_fixture":

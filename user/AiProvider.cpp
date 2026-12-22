@@ -2427,6 +2427,57 @@ static bool ReadPipeAvailable(HANDLE pipe, std::string* output, size_t maxBytes,
     return true;
 }
 
+// Preserve paths needed to start the CLI and locate its own profile. Never
+// copy the debugger's entire environment or change it for other threads.
+static bool BuildCaptureEnvironment(std::wstring& block)
+{
+    static constexpr const wchar_t* names[] = {
+        L"APPDATA", L"CODEX_HOME", L"ComSpec", L"HOME", L"HOMEDRIVE", L"HOMEPATH",
+        L"LOCALAPPDATA", L"PATH", L"PATHEXT", L"ProgramData", L"ProgramFiles",
+        L"ProgramFiles(x86)", L"ProgramW6432", L"SystemDrive", L"SystemRoot",
+        L"TEMP", L"TMP", L"USERPROFILE", L"windir"
+    };
+    std::vector<wchar_t> value(32768);
+    block.clear();
+    for (const auto name : names)
+    {
+        SetLastError(ERROR_SUCCESS);
+        const DWORD length = GetEnvironmentVariableW(name, value.data(), static_cast<DWORD>(value.size()));
+        if (length == 0)
+        {
+            const DWORD status = GetLastError();
+            if (status == ERROR_ENVVAR_NOT_FOUND) { continue; }
+            if (status != ERROR_SUCCESS) { return false; }
+        }
+        if (length >= value.size()) { return false; }
+        block.append(name).push_back(L'=');
+        block.append(value.data(), length).push_back(L'\0');
+    }
+    // The string's own terminator supplies the second NUL, even for an empty list.
+    if (block.empty()) { block.push_back(L'\0'); }
+    return true;
+}
+
+// Dropping a configured proxy or base URL could silently change the destination.
+// Refuse these overrides without retrieving their values or passing them through.
+static const wchar_t* CliRouteError()
+{
+    static constexpr const wchar_t* names[] = {
+        L"HTTP_PROXY", L"HTTPS_PROXY", L"ALL_PROXY", L"NO_PROXY", L"OPENAI_BASE_URL", L"OPENAI_API_BASE"
+    };
+    for (const auto name : names)
+    {
+        SetLastError(ERROR_SUCCESS);
+        const DWORD size = GetEnvironmentVariableW(name, nullptr, 0);
+        if (size > 1) { return L"External CLI blocked by proxy or endpoint environment override"; }
+        if (size == 0 && GetLastError() != ERROR_ENVVAR_NOT_FOUND)
+        {
+            return L"Could not check external CLI routing environment";
+        }
+    }
+    return nullptr;
+}
+
 static bool RunProcessCapture(
     const std::wstring& commandLine,
     const std::string& standardInput,
@@ -2456,6 +2507,12 @@ static bool RunProcessCapture(
         }
         output->clear();
         *exitCode = ERROR_GEN_FAILURE;
+        std::wstring environment;
+        if (!BuildCaptureEnvironment(environment))
+        {
+            if (error) { *error = L"Could not prepare restricted process environment"; }
+            break;
+        }
         SECURITY_ATTRIBUTES sa = {};
         sa.nLength = sizeof(sa);
         sa.bInheritHandle = TRUE;
@@ -2519,8 +2576,8 @@ static bool RunProcessCapture(
         PROCESS_INFORMATION info = {};
         std::wstring mutableCommand = commandLine;
         if (!CreateProcessW(nullptr, mutableCommand.data(), nullptr, nullptr, TRUE,
-            CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
-            &startup.StartupInfo, &info))
+            CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+            environment.data(), nullptr, &startup.StartupInfo, &info))
         {
             if (error != nullptr)
             {
@@ -3111,6 +3168,11 @@ std::wstring AiProviderRuntime::HealthText() const
     {
         state = L"blocked";
         next = settings_.RemotePolicy == AiRemotePolicy::Offline ? L"ai use off" : L"ai use private   or   ai config policy allow-remote";
+    }
+    else if (const auto routeError = settings_.Provider == AiProviderKind::CodexCli ? CliRouteError() : nullptr)
+    {
+        state = L"blocked";
+        next = routeError;
     }
     else if (!endpointError.empty())
     {
@@ -3939,6 +4001,11 @@ bool AiProviderRuntime::CompleteWithCodexCli(const AiCompletionRequest& request,
 
     do
     {
+        if (const auto routeError = CliRouteError())
+        {
+            if (error) { *error = routeError; }
+            break;
+        }
         const auto input = WideToUtf8(RenderPrompt(request), WC_ERR_INVALID_CHARS);
         if (input.empty())
         {

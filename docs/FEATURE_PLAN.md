@@ -923,7 +923,12 @@ own binaries; they are not fresh validation of the newer implementation.
 
 The `offline` AI policy blocks provider HTTP requests, catalog refresh and
 external AI processes. The `private` preset can still start an external CLI
-under `local-only`. Offline AI commands check disk output before writing and
+under `local-only`. Current `main` limits inherited settings to 19 path
+variables and blocks launch for six nonempty routing overrides.
+[CLI environment tests](VALIDATION.md#external-cli-environment-on-2026-12-23)
+cover the launch boundary. Child network confinement remains open.
+
+Offline AI commands check disk output before writing and
 repeat the check after inference. [Output rules](AI_ASSISTED_WORKFLOWS.md#run-a-local-model)
 
 The local CPU worker takes operator text or an approved

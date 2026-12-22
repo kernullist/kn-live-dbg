@@ -9389,6 +9389,28 @@ missing settings name with a retained recovery copy, and an output that
 would exceed the 1 MiB read limit. The neighboring `.tmp` file kept its
 original bytes. [Release runtime, storage and disclosure checks](https://github.com/kernullist/kn-live-dbg/actions/runs/47782768108)
 
+## External CLI environment on 2026-12-23
+
+The Windows x64 Release provider test uses a disposable Python program as
+the CLI. [Input checks](../tools/test-ai-cli-input.py) compare a digest of
+the environment visible to the child with the expected 19 name/value pairs.
+The parent supplies extra synthetic settings, including a mixed-case key,
+a name that extends `CODEX_HOME` and an unrelated private variable. A profile
+path includes Korean text, spaces, an equals sign and literal `%TEMP%`.
+The comparison covers both permitted policies and the existing pipe cases.
+
+[Policy checks](../tools/test-ai-offline-policy.py) exercise each of the six
+[route settings](AI_ASSISTED_WORKFLOWS.md#configure-a-provider) under
+`local-only` and `allow-remote`. All 12 refusals must report a blocked
+state without the supplied value, an observed CLI call or an HTTP request.
+An empty override permits launch. Switching to OpenRouter in the same
+process then finds the synthetic parent key without sending a request.
+The earlier executable failed both the environment comparison and the
+first nonempty proxy check.
+
+These tests use a local fixture and loopback HTTP. They do not exercise
+a real CLI installation, its login, profile access or network behavior.
+
 ## External CLI operator input
 
 The external Codex CLI receives UTF-8 operator requests through standard

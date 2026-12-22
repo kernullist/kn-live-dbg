@@ -59,6 +59,26 @@ standard input with `codex exec -`. The child's command line contains the
 model option when configured. KnLiveDbg creates no prompt file. The
 external CLI controls its own logging and retention.
 
+On current `main`, use the CLI's own profile for authentication. Keys set
+only in the debugger's environment are unavailable to the child. KnLiveDbg
+passes the following variables when present, preserving their values.
+
+| Purpose | Variables |
+| --- | --- |
+| Windows and executable lookup | `SystemRoot`, `windir`, `SystemDrive`, `ComSpec`, `PATH`, `PATHEXT` |
+| Program locations | `ProgramData`, `ProgramFiles`, `ProgramFiles(x86)`, `ProgramW6432` |
+| User and CLI profiles | `USERPROFILE`, `HOME`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `CODEX_HOME` |
+| Temporary files | `TEMP`, `TMP` |
+
+A nonempty `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`,
+`OPENAI_BASE_URL` or `OPENAI_API_BASE` in the debugger process blocks
+CLI launch under both `local-only` and `allow-remote`. Run `ai status`
+to see the reason. Dropping these settings could change the destination
+or route. Keep required routing controls in place. Use `offline` if you
+cannot authorize the CLI's network access. The child still has the
+current working directory, the user's file access and its own settings.
+[Environment tests](VALIDATION.md#external-cli-environment-on-2026-12-23)
+
 With `allow-remote`, provider requests and OpenRouter catalog refreshes
 require HTTPS. For a local HTTP endpoint, specify `127.0.0.1` or `[::1]`
 explicitly. KnLiveDbg connects directly to that address and port. Use

@@ -1820,6 +1820,8 @@ typed tool에는 실제 source·target·scope ID와 제한된 parameter만 전�
 
 외부 CLI를 허용한 세션에서는 운영자 요청을 자식의 표준 입력으로 전달한다. KnLiveDbg가 생성하는 자식 명령줄과 임시 파일에는 프롬프트를 기록하지 않는다. 외부 CLI 자체의 로그 및 보존은 해당 프로그램의 설정에 따른다. [외부 AI 입력 검증](VALIDATION.md#external-cli-operator-input)
 
+개발 버전은 외부 CLI의 유니코드 환경 블록을 만들 때 [Windows 실행·프로필·임시 경로 변수 19개](AI_ASSISTED_WORKFLOWS.md#configure-a-provider)만 허용한다. 디버거 환경의 공급자 키와 토큰은 전달하지 않는다. 프록시나 접속 주소가 조용히 바뀌는 일을 막기 위해 지정한 경로 설정 6개 중 하나라도 값이 있으면 실행을 거부한다. 자식은 현재 작업 폴더와 사용자 프로필을 읽고 자체 설정에 따라 통신할 수 있다. [외부 CLI 환경 검증](VALIDATION.md#external-cli-environment-on-2026-12-23)
+
 개발 버전의 `allow-remote`에서도 공급자 요청과 모델 목록 갱신은 HTTPS를 요구한다. 같은 PC에서 `127.0.0.1` 또는 `[::1]`를 명시한 HTTP 주소에만 프록시 없이 연결한다. Codex 구독은 요청 목적지를 먼저 확인하고 토큰이 필요하면 별도의 HTTPS 주소에서 갱신한다. 증거 전송 승인 화면에는 응답을 요청할 주소와 토큰 갱신 경로를 함께 표시한다. [AI 공급자 설정](AI_ASSISTED_WORKFLOWS.md#configure-a-provider)
 
 실제 `offline_inference` 모드는 로컬 모델 provider, 네트워크 egress 차단, child 제한, 승인된 모델·runtime artifact, 민감 데이터 보존 정책을 포함해야 한다. 클라우드 분석은 artifact 자체가 아니라 필요한 최소 facts·redacted byte summary만 내보내는 별도 승인 경로로 둔다. 모델 제품명이나 구독 종류를 보안 속성으로 사용하지 않는다.

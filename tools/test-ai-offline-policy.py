@@ -227,8 +227,8 @@ def exercise(exe, root):
                                     else body["input"][0]["content"][0]["text"])
             self.reply({"choices": [{"message": {"content": "owned reply"}}], "output_text": "owned reply"})
 
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(
-        ("KNLIVEDBG_", "KERNFORGE_", "OPENAI_", "OPENROUTER_", "DEEPSEEK_", "CODEX_", "PYTHON"))}
+    env = {k: os.environ[k] for k in ("SystemRoot", "SystemDrive", "windir", "TEMP", "TMP") if k in os.environ}
+    env["PATH"] = str(Path(env["SystemRoot"]) / "System32")
     env.update({
         "KNLIVEDBG_CODEX_CLI_PATH": sys.executable, "KNLIVEDBG_AI_TIMEOUT_SECONDS": "5",
         "KNLIVEDBG_OPENROUTER_API_KEY": "sk-replace-me", "KNLIVEDBG_DEEPSEEK_API_KEY": "sk-replace-me",
@@ -312,6 +312,20 @@ def exercise(exe, root):
             missing = run(cli, "send")[0]
             assert missing["ok"] and missing["policy"] == "allow-remote" and not missing["source"]
             assert observed() == ([b"exec"] * 3, before[1])
+            # An inherited routing override must neither be forwarded nor silently discarded.
+            before = observed()
+            for name in ("http_proxy", "HtTpS_PrOxY", "ALL_PROXY", "NO_PROXY", "OPENAI_BASE_URL", "OPENAI_API_BASE"):
+                for policy in ("local-only", "allow-remote"):
+                    row, = run(cli, "send", policy=policy, overrides={name: "fixture-route-only"})
+                    assert not row["ok"] and "proxy or endpoint" in row["error"], (name, policy)
+                    assert row["health"].startswith("AI: blocked\n")
+                    assert row["error"] in row["health"] and "fixture-route-only" not in json.dumps(row)
+                    assert observed() == before
+            # Switching providers resets the endpoint. Check key availability without sending.
+            sent, switched = run(cli, "send", "provider", "openrouter", policy="allow-remote",
+                                 overrides={"http_proxy": ""})
+            assert sent["ok"] and switched["ok"] and switched["has_key"]
+            assert observed() == ([*before[0], b"exec"], before[1])
             print(f"AI policy verified with {len(observed()[0])} owned CLI starts and {len(http_calls)} loopback requests")
             check_http_destinations(server.server_port, Receiver, run, observed)
         finally:
