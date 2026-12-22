@@ -2007,8 +2007,21 @@ acting on its behalf remain outside this check.
 It never changes the parent environment. If the path lookup fails, the
 launcher stops before creating pipes. A missing variable is omitted.
 The CLI provider checks for six routing overrides at dispatch and refuses
-to start if one is nonempty or the check fails. The child inherits
-the working directory and retains the user's access to profile files.
+to start if one is nonempty or the check fails. The child retains
+the user's access to profile files.
+
+The provider requires an explicit local directory for
+[`CreateProcessW`'s `lpCurrentDirectory`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw).
+It leaves the debugger's working directory unchanged. Before creation
+it leases the configured directory and its parents through capture.
+The first check records the volume serial number and file ID. Later
+requests and the check just before thread resume must match both.
+Reloading the same normalized path retains that identity. Changing the
+configured path or starting a new session establishes trust again on
+first use. The [directory tests](VALIDATION.md#external-cli-working-directory-on-2026-12-23)
+cover replacement between requests. The check does not inspect the
+child's current directory after launch, authenticate directory contents
+or confine file access.
 
 External CLI evidence transfer is rejected because that process's file access
 and egress are not confined. `local-only` also blocks reviewed HTTP disclosure.

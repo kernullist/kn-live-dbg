@@ -31,6 +31,7 @@ struct AiProviderSettings
     std::wstring ApiKeySource;
     std::wstring CodexCliPath;
     std::wstring CodexCliSha256;
+    std::wstring CodexCliWorkDir;
     std::wstring CodexAuthFile;
     std::wstring ReasoningEffort;
     std::wstring DotEnvPath;
@@ -40,6 +41,7 @@ struct AiProviderSettings
 };
 
 class AiDisclosureGrant;
+class AiCliDirectoryBinding;
 struct EvidenceDisclosurePackage;
 enum class AiRequestOrigin { Unreviewed, OperatorText, ReviewedEvidence };
 
@@ -119,6 +121,7 @@ private:
     };
 
     AiProviderSettings settings_;
+    std::shared_ptr<AiCliDirectoryBinding> cliDirectory_;
     std::vector<ConfigEntry> dotEnvValues_;
     std::wstring unreadableDotEnv_;
 

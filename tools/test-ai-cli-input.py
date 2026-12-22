@@ -1,6 +1,7 @@
 """Check operator input custody and pipe lifetimes using a disposable external CLI."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import ctypes as ct
 from ctypes import wintypes as w
 from hashlib import sha256
@@ -149,15 +150,9 @@ def check_image(exe, root, env):
     print("External CLI image verified for both permitted policies, saved settings and overrides")
 
 
-def check_image_replacement(exe, root, env):
-    # One runtime and one approved name throughout. Replace only the disposable
-    # copy between completed requests, without changing the configured digest.
-    image = Path(env["Codex_Home"]) / "검증 도구.exe"
-    shutil.copyfile(exe, image)
-    approved = sha256(image.read_bytes()).hexdigest()
-    settings = dict(env, KNLIVEDBG_CODEX_CLI_PATH=str(image), KNLIVEDBG_CODEX_CLI_SHA256=approved,
-                    KNLIVEDBG_AI_REMOTE_POLICY="local-only")
-    args = [exe, "--policy", root / "settings.env", "send", "wait-image", "send", "wait-image", "send"]
+@contextmanager
+def replacement_session(exe, root, settings, config, *before_retry):
+    args = [exe, "--policy", config, "send", "wait-image", *before_retry, "send", "wait-image", "send"]
     with ThreadPoolExecutor(max_workers=1) as reader, subprocess.Popen(
             args, cwd=root, env=settings, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as runtime:
         def result():
@@ -168,22 +163,115 @@ def check_image_replacement(exe, root, env):
             runtime.stdin.flush()
 
         try:
-            assert result()["ok"]
-            original = image.with_suffix(".approved")
-            image.rename(original)
-            image.write_bytes(b"unapproved replacement")
-            resume()
-            refused = result()
-            assert not refused["ok"] and "approved SHA-256" in refused["error"]
-            original.replace(image)
-            resume()
-            assert result()["ok"]
+            yield result, resume
             assert runtime.wait(timeout=15) == 0 and not runtime.stdout.read() and not runtime.stderr.read()
         finally:
             if runtime.poll() is None:
                 runtime.kill()
+
+
+def check_image_replacement(exe, root, env):
+    # One runtime and one approved name throughout. Replace only the disposable
+    # copy between completed requests, without changing the configured digest.
+    image = Path(env["Codex_Home"]) / "검증 도구.exe"
+    shutil.copyfile(exe, image)
+    approved = sha256(image.read_bytes()).hexdigest()
+    settings = dict(env, KNLIVEDBG_CODEX_CLI_PATH=str(image), KNLIVEDBG_CODEX_CLI_SHA256=approved,
+                    KNLIVEDBG_AI_REMOTE_POLICY="local-only")
+    with replacement_session(exe, root, settings, root / "settings.env") as (result, resume):
+        assert result()["ok"]
+        original = image.with_suffix(".approved")
+        image.rename(original)
+        image.write_bytes(b"unapproved replacement")
+        resume()
+        refused = result()
+        assert not refused["ok"] and "approved SHA-256" in refused["error"]
+        original.replace(image)
+        resume()
+        assert result()["ok"]
     image.unlink()
     print("External CLI rechecked the image after replacement and accepted the approved bytes again")
+
+
+def check_working_directory(exe, root, env):
+    key = "KNLIVEDBG_CODEX_CLI_WORKDIR"
+    caller = root / "debugger"
+    folder = root / "작업 공간 = %TEMP%"
+    config = root / "folder.env"
+    # Put the same benign receiver in both directories. The actual starting
+    # directory determines where the receipt appears.
+    script = ("import sys\nfrom pathlib import Path\n"
+              "data = sys.stdin.buffer.read()\n"
+              "assert b'synthetic-operator-only' in data\n"
+              "Path('receipt').touch()\nprint('owned reply')\n")
+    for location in (caller, folder):
+        location.mkdir()
+        (location / "exec").write_text(script, encoding="utf-8")
+    received = folder / "receipt"
+    inherited = caller / "receipt"
+
+    def check(settings, allowed, reason=""):
+        received.unlink(missing_ok=True)
+        proc = subprocess.run([exe, "--policy", config, "send"], cwd=caller, env=settings,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=25, check=True)
+        row = json.loads(proc.stdout)
+        assert not inherited.exists(), "CLI inherited debugger working directory"
+        assert received.exists() == allowed and not proc.stderr
+        assert row["ok"] == allowed and reason in row["error"], row["error"]
+        if reason == key:
+            assert row["health"].startswith("AI: blocked\n") and key in row["health"]
+
+    for policy in ("local-only", "allow-remote"):
+        settings = dict(env, KNLIVEDBG_AI_REMOTE_POLICY=policy)
+        check({**settings, key: str(folder)}, True)
+        check({k: v for k, v in settings.items() if k != key}, False, key)
+        for invalid in ("", ".", "work", folder.anchor, r"X:relative", r"\\server\share\cli",
+                        r"\\?\C:\cli", str(root / "absent" / ".." / folder.name), str(folder) + ":data"):
+            check({**settings, key: invalid}, False, key)
+        for path in (root / "missing", caller / "exec"):
+            check({**settings, key: str(path)}, False, "working directory")
+        assert not (root / "missing").exists()
+
+    # Exercise reparse points at both levels without symlink privileges.
+    from _winapi import CreateJunction
+    link = root / "linked"
+    nested = folder / "nested"
+    nested.mkdir()
+    (nested / "exec").write_text(script, encoding="utf-8")
+    assert folder.resolve().parent == link.parent.resolve() == root.resolve()
+    CreateJunction(str(folder), str(link))
+    try:
+        assert link.samefile(folder)
+        check({**settings, key: str(link)}, False, "working directory")
+        check({**settings, key: str(link / "nested")}, False, "working directory")
+        assert not (nested / "receipt").exists()
+    finally:
+        link.rmdir()
+
+    # A saved folder works, but an explicit empty override cannot fall back.
+    config.write_text(f"{key}={folder}\n", encoding="utf-8")
+    saved = {k: v for k, v in settings.items() if k != key}
+    check(saved, True)
+    check({**saved, key: ""}, False, key)
+    with replacement_session(exe, caller, saved, config, "load") as (result, resume):
+        assert result()["ok"] and received.exists()
+        received.unlink()
+        original = root / "original"
+        assert folder.resolve().parent == root.resolve()
+        folder.rename(original)
+        folder.mkdir()
+        (folder / "exec").write_text(script, encoding="utf-8")
+        resume()
+        assert result()["ok"]  # Reloading the same setting must preserve the binding.
+        denied = result()
+        assert not denied["ok"] and "working directory" in denied["error"]
+        assert not received.exists() and not inherited.exists()
+        assert folder.resolve().parent == original.resolve().parent == root.resolve()
+        folder.rename(root / "replacement")
+        original.rename(folder)
+        resume()
+        assert result()["ok"] and received.exists() and not inherited.exists()
+    print("External CLI working directory verified for both policies, junctions, reload, replacement and restoration")
 
 
 def check_child_limit(exe, root, env, paths):
@@ -268,12 +356,13 @@ def exercise(exe, root):
     # process. Approve the interpreter itself for the single-process fixture.
     image = Path(getattr(sys, "_base_executable", None) or sys.executable).resolve(strict=True)
     env = dict(paths, KNLIVEDBG_AI_PROVIDER="openai-codex-cli", KNLIVEDBG_CODEX_CLI_PATH=str(image),
-               KNLIVEDBG_CODEX_CLI_SHA256=sha256(image.read_bytes()).hexdigest(),
+               KNLIVEDBG_CODEX_CLI_SHA256=sha256(image.read_bytes()).hexdigest(), KNLIVEDBG_CODEX_CLI_WORKDIR=str(root),
                KNLIVEDBG_AI_MODEL="default", PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
     for name in ("KNLIVEDBG_CODEX_ACCESS_TOKEN", "KERNFORGE_TEST", "OpenAi_Api_Key", "CODEX_HOME_EXTRA",
                  "CODEX_API_KEY", "NODE_OPTIONS", "GIT_CONFIG_GLOBAL", "PATH_EXTRA", "UNRELATED_PRIVATE"):
         env[name] = "fixture-only"
     opened, received = root / "opened.json", root / "received.json"
+    check_working_directory(exe, root, env)
     check_child_limit(exe, root, env, paths)
     check_image(exe, root, env)
     check_image_replacement(exe, root, env)

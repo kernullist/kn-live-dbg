@@ -9389,6 +9389,34 @@ missing settings name with a retained recovery copy, and an output that
 would exceed the 1 MiB read limit. The neighboring `.tmp` file kept its
 original bytes. [Release runtime, storage and disclosure checks](https://github.com/kernullist/kn-live-dbg/actions/runs/47782768108)
 
+## External CLI working directory on 2026-12-23
+
+On Windows x64, [the CLI input test](../tools/test-ai-cli-input.py)
+placed the same disposable receiver in the debugger's folder and a
+different folder with Korean text, spaces, an equals sign and a literal
+`%TEMP%` in its name. The receiver recorded a relative receipt after
+reading synthetic input. With the previous build the receipt appeared
+in the debugger's folder. With the updated provider it appeared only
+in the configured folder under both `local-only` and `allow-remote`.
+
+The test rejected missing and empty settings, relative and drive-relative
+paths, a drive root, UNC and device paths, traversal, stream syntax, a
+missing directory and an ordinary file. The missing directory stayed
+absent. An empty environment value blocked a valid saved setting.
+The host lacked permission to create a symbolic link. Junctions in the
+last component and a parent both blocked launch.
+
+In one provider session the test waited for the first reply, moved the
+directory aside and placed a different directory at the same path.
+Reloading the saved setting succeeded. The next request failed without
+a receipt. Restoring the original directory allowed the third request.
+
+This test used a local receiver. It did not exercise a real provider,
+a concurrent directory change during startup, ID reuse, profile access
+or network isolation. The configured folder is trusted on first use.
+Its contents can change while the folder keeps its identity.
+[Setup](AI_ASSISTED_WORKFLOWS.md#configure-a-provider)
+
 ## External CLI child processes on 2026-12-23
 
 The x64 Release [CLI fixture](../tools/test-ai-cli-input.py) first starts

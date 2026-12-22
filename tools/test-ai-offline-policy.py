@@ -235,7 +235,7 @@ def exercise(exe, root):
     image = Path(getattr(sys, "_base_executable", None) or sys.executable).resolve(strict=True)
     env.update({
         "KNLIVEDBG_CODEX_CLI_PATH": str(image), "KNLIVEDBG_CODEX_CLI_SHA256": sha256(image.read_bytes()).hexdigest(),
-        "KNLIVEDBG_AI_TIMEOUT_SECONDS": "5",
+        "KNLIVEDBG_CODEX_CLI_WORKDIR": str(root), "KNLIVEDBG_AI_TIMEOUT_SECONDS": "5",
         "KNLIVEDBG_OPENROUTER_API_KEY": "sk-replace-me", "KNLIVEDBG_DEEPSEEK_API_KEY": "sk-replace-me",
         "KNLIVEDBG_CODEX_ACCESS_TOKEN": "sk-replace-me", "USERPROFILE": str(root),
         "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",

@@ -17,6 +17,7 @@
 #include <cstring>
 #include <cwchar>
 #include <iomanip>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -2479,6 +2480,59 @@ static const wchar_t* CliRouteError()
     return nullptr;
 }
 
+static bool AbsoluteCliDirectory(const std::wstring& path)
+{
+    return path.size() > 3 && path.size() <= 29000 && path[1] == L':' && path[2] == L'\\' &&
+        ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
+        path.find_first_of(L"<>\"|?*:", 2) == std::wstring::npos &&
+        std::none_of(path.begin(), path.end(), [](wchar_t c) { return c < 32; }) &&
+        std::filesystem::path(path).lexically_normal().native() == path;
+}
+
+// Keep only an identity between requests. A launch leases the complete directory
+// chain, including the leaf, until capture has finished.
+class AiCliDirectoryBinding
+{
+public:
+    explicit AiCliDirectoryBinding(const std::wstring& path) : Path(path) {}
+    const std::wstring Path;
+
+    bool Pin(symbol_artifacts::Directories& lease)
+    {
+        return AbsoluteCliDirectory(Path) && lease.Pin(Path, false) && Check(true);
+    }
+
+    bool Intact() { return Check(false); }
+
+private:
+    bool Check(bool bind)
+    {
+        const auto raw = CreateFileW(Path.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr);
+        if (raw == INVALID_HANDLE_VALUE) { return false; }
+        disclosure_input::ReadLease handle(raw, CloseHandle);
+        FILE_ID_INFO id{};
+        FILE_ATTRIBUTE_TAG_INFO tag{};
+        constexpr DWORD excluded = FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE |
+            FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+        if (!IsLocalFileDevice(raw) || !GetFileInformationByHandleEx(raw, FileAttributeTagInfo, &tag, sizeof(tag)) ||
+            !(tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (tag.FileAttributes & excluded) ||
+            !GetFileInformationByHandleEx(raw, FileIdInfo, &id, sizeof(id))) { return false; }
+        std::lock_guard<std::mutex> lock(Guard);
+        if (bind && !Bound)
+        {
+            Identity = id;
+            Bound = true;
+        }
+        return Bound && std::memcmp(&Identity, &id, sizeof(id)) == 0;
+    }
+
+    std::mutex Guard;
+    FILE_ID_INFO Identity{};
+    bool Bound = false;
+};
+
 static const wchar_t* CliLaunchError(const AiProviderSettings& settings)
 {
     if (const auto route = CliRouteError()) { return route; }
@@ -2494,6 +2548,10 @@ static const wchar_t* CliLaunchError(const AiProviderSettings& settings)
     if (digest.size() != 64 || digest.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos)
     {
         return L"Set KNLIVEDBG_CODEX_CLI_SHA256 to the approved executable SHA-256";
+    }
+    if (!AbsoluteCliDirectory(settings.CodexCliWorkDir))
+    {
+        return L"Set KNLIVEDBG_CODEX_CLI_WORKDIR to an absolute local working directory";
     }
     return nullptr;
 }
@@ -2534,6 +2592,7 @@ static bool ConfirmCaptureRestrictions(HANDLE process, HANDLE job)
 
 static bool RunProcessCapture(
     disclosure_input::FollowupFile& image,
+    AiCliDirectoryBinding& directory,
     const std::wstring& arguments,
     const std::string& standardInput,
     uint32_t timeoutSeconds,
@@ -2556,6 +2615,7 @@ static bool RunProcessCapture(
     constexpr DWORD attributeCount = 3;
     DWORD childPolicy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
     HANDLE inherited[2]{};
+    symbol_artifacts::Directories directoryLease;
 
     do
     {
@@ -2565,6 +2625,11 @@ static bool RunProcessCapture(
         }
         output->clear();
         *exitCode = ERROR_GEN_FAILURE;
+        if (!directory.Pin(directoryLease))
+        {
+            if (error) { *error = L"External CLI working directory unavailable or changed"; }
+            break;
+        }
         std::wstring mutableCommand = QuoteCommandLineArg(image.File.Path) + arguments;
         std::wstring environment;
         if (!BuildCaptureEnvironment(environment))
@@ -2643,7 +2708,7 @@ static bool RunProcessCapture(
         PROCESS_INFORMATION info = {};
         if (!CreateProcessW(image.File.Path.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE,
             DETACHED_PROCESS | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-            environment.data(), nullptr, &startup.StartupInfo, &info))
+            environment.data(), directory.Path.c_str(), &startup.StartupInfo, &info))
         {
             if (error != nullptr)
             {
@@ -2663,6 +2728,11 @@ static bool RunProcessCapture(
         if (!ConfirmCaptureImage(process, image))
         {
             if (error) { *error = L"Could not confirm the suspended process image"; }
+            break;
+        }
+        if (!directory.Intact())
+        {
+            if (error) { *error = L"External CLI working directory changed during startup"; }
             break;
         }
         if (ResumeThread(thread) != 1)
@@ -2793,11 +2863,12 @@ bool AiProviderRuntime::ProcessCaptureSelfTest()
     }
     disclosure_input::FollowupFile shell;
     if (!shell.Open(std::wstring(systemDirectory) + L"\\cmd.exe", ReferenceArtifactMaxBytes)) { return false; }
+    AiCliDirectoryBinding directory(systemDirectory);
     const std::wstring switches = L" /d /c ";
     std::wstring output;
     std::wstring error;
     uint32_t code = 0;
-    if (!RunProcessCapture(shell, switches + L"\"echo capture-ok& exit /b 7\"", {}, 5, &output, &code, &error) ||
+    if (!RunProcessCapture(shell, directory, switches + L"\"echo capture-ok& exit /b 7\"", {}, 5, &output, &code, &error) ||
         output != L"capture-ok" || code != 7)
     {
         return false;
@@ -2807,7 +2878,7 @@ bool AiProviderRuntime::ProcessCaptureSelfTest()
     if (ConfirmCaptureImage(GetCurrentProcess(), shell)) { return false; }
     const auto digest = shell.File.Sha256;
     shell.File.Sha256[0] = digest[0] == L'0' ? L'1' : L'0';
-    if (RunProcessCapture(shell, switches + L"\"echo rejected\"", {}, 5, &output, &code, &error) ||
+    if (RunProcessCapture(shell, directory, switches + L"\"echo rejected\"", {}, 5, &output, &code, &error) ||
         error != L"Could not confirm the suspended process image" || !output.empty() || code != ERROR_GEN_FAILURE)
     {
         return false;
@@ -2818,13 +2889,13 @@ bool AiProviderRuntime::ProcessCaptureSelfTest()
     // Reach the byte boundary in a few dozen writes even on a busy host.
     // The independent no-output case below exercises the deadline.
     const std::wstring flood = L"\"for /L %n in (0,0,1) do @echo " + std::wstring(2048, L'x') + L"\"";
-    if (RunProcessCapture(shell, switches + flood, {}, 5,
+    if (RunProcessCapture(shell, directory, switches + flood, {}, 5,
         &output, &code, &error, 64 * 1024) || error != L"Process output exceeded capture limit")
     {
         return false;
     }
     const ULONGLONG started = GetTickCount64();
-    return !RunProcessCapture(shell, switches + L"\"for /L %n in (0,0,1) do @rem\"", {}, 1,
+    return !RunProcessCapture(shell, directory, switches + L"\"for /L %n in (0,0,1) do @rem\"", {}, 1,
         &output, &code, &error) && error == L"Codex CLI timed out" &&
         GetTickCount64() - started < 5000;
 }
@@ -3040,6 +3111,14 @@ void AiProviderRuntime::ReloadFromEnvironment()
     settings_.CodexCliPath = ConfigValue(L"KNLIVEDBG_CODEX_CLI_PATH", nullptr, true);
     std::replace(settings_.CodexCliPath.begin(), settings_.CodexCliPath.end(), L'/', L'\\');
     settings_.CodexCliSha256 = ConfigValue(L"KNLIVEDBG_CODEX_CLI_SHA256", nullptr, true);
+    auto& workDir = settings_.CodexCliWorkDir;
+    workDir = ConfigValue(L"KNLIVEDBG_CODEX_CLI_WORKDIR", nullptr, true);
+    std::replace(workDir.begin(), workDir.end(), L'/', L'\\');
+    if (workDir.size() > 3 && workDir.back() == L'\\') { workDir.pop_back(); }
+    if (!cliDirectory_ || cliDirectory_->Path != workDir)
+    {
+        cliDirectory_ = std::make_shared<AiCliDirectoryBinding>(workDir);
+    }
     settings_.CodexAuthFile = ConfigValue(L"KNLIVEDBG_CODEX_AUTH_FILE", nullptr);
     settings_.ReasoningEffort = ConfigValue(L"KNLIVEDBG_AI_REASONING_EFFORT", nullptr);
 
@@ -3220,6 +3299,11 @@ std::wstring AiProviderRuntime::StatusText() const
     stream << L"credential: " << CredentialStatus() << L"\n";
     stream << L"dotenv: " << (settings_.DotEnvPath.empty() ? L"(none)" : settings_.DotEnvPath) << L"\n";
     stream << L"codex cli: " << (settings_.CodexCliPath.empty() ? L"(not set)" : settings_.CodexCliPath) << L"\n";
+    if (settings_.Provider == AiProviderKind::CodexCli)
+    {
+        stream << L"codex cli working directory: " << (AbsoluteCliDirectory(settings_.CodexCliWorkDir)
+            ? settings_.CodexCliWorkDir : L"(missing or invalid)") << L"\n";
+    }
     if (!settings_.ReasoningEffort.empty())
     {
         stream << L"reasoning effort: " << settings_.ReasoningEffort << L"\n";
@@ -3699,6 +3783,7 @@ std::wstring AiProviderRuntime::AuthHelpText() const
     stream << L"  default Codex auth files: %USERPROFILE%\\.kernforge\\codex_auth.json, %USERPROFILE%\\.codex\\auth.json\n";
     stream << L"  KNLIVEDBG_CODEX_CLI_PATH=<absolute local path to codex.exe>\n";
     stream << L"  KNLIVEDBG_CODEX_CLI_SHA256=<approved executable SHA-256>\n";
+    stream << L"  KNLIVEDBG_CODEX_CLI_WORKDIR=<absolute local working directory>\n";
     stream << L"dotenv: " << (settings_.DotEnvPath.empty() ? L"(none loaded)" : settings_.DotEnvPath) << L"\n";
     stream << L"Run codex login outside KnLiveDbg when Codex OAuth credentials are missing.\n";
 
@@ -4123,7 +4208,12 @@ bool AiProviderRuntime::CompleteWithCodexCli(const AiCompletionRequest& request,
 
         std::wstring output;
         uint32_t exitCode = 1;
-        if (!RunProcessCapture(image, arguments, input, settings_.TimeoutSeconds, &output, &exitCode, error))
+        if (!cliDirectory_ || cliDirectory_->Path != settings_.CodexCliWorkDir)
+        {
+            if (error) { *error = L"External CLI working directory configuration changed"; }
+            break;
+        }
+        if (!RunProcessCapture(image, *cliDirectory_, arguments, input, settings_.TimeoutSeconds, &output, &exitCode, error))
         {
             break;
         }

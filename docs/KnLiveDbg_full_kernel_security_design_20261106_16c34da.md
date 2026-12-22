@@ -1820,11 +1820,13 @@ typed tool에는 실제 source·target·scope ID와 제한된 parameter만 전�
 
 개발 버전은 외부 CLI 실행 때마다 운영자가 설정한 고정 로컬 볼륨의 절대 경로와 SHA-256을 확인한다. 현재 폴더나 `PATH`에서 실행 파일을 검색하지 않는다. 상위 폴더와 실행 파일을 열어 둔 채 일시 정지 상태로 만든 자식의 이미지 경로, 해당 경로의 파일 식별자와 실행 파일 해시를 다시 확인한다. 검사에 실패하면 자식의 주 스레드를 시작하거나 요청을 보내지 않는다. [실행 파일 승인 시험](VALIDATION.md#external-cli-executable-on-2026-12-23)
 
+개발 버전의 외부 CLI에는 `KNLIVEDBG_CODEX_CLI_WORKDIR`로 기존 로컬 작업 폴더를 지정해야 한다. 디버거의 조사 폴더를 기본값으로 사용하지 않는다. 실행 파일 확인을 마치고 처음 폴더를 열 때 볼륨과 폴더 식별자를 기록한다. 같은 경로로 설정을 다시 읽어도 이 기록을 유지한다. 주 스레드를 시작하기 전에 식별자가 달라지면 요청을 보내지 않는다. 폴더 내용과 다른 경로의 접근 권한은 별도로 관리해야 한다. [작업 폴더 검증](VALIDATION.md#external-cli-working-directory-on-2026-12-23)
+
 개발 버전은 `local-only`와 `allow-remote` 모두에서 외부 CLI 하나만 승인 대상으로 본다. Windows의 자식 프로세스 생성 금지 정책과 작업 개체의 활성 프로세스 한도 1개를 함께 적용한다. 주 스레드를 시작하기 전에 두 제한을 확인하지 못하면 요청을 보내지 않는다. 이 검사는 CLI 자체의 통신이나 다른 서비스에 위임한 작업을 격리하지 않는다. [하위 프로세스 검증](VALIDATION.md#external-cli-child-processes-on-2026-12-23)
 
 외부 CLI를 허용한 세션에서는 운영자 요청을 자식의 표준 입력으로 전달한다. KnLiveDbg가 생성하는 자식 명령줄과 임시 파일에는 프롬프트를 기록하지 않는다. 외부 CLI 자체의 로그 및 보존은 해당 프로그램의 설정에 따른다. [외부 AI 입력 검증](VALIDATION.md#external-cli-operator-input)
 
-개발 버전은 외부 CLI의 유니코드 환경 블록을 만들 때 [Windows 실행·프로필·임시 경로 변수 19개](AI_ASSISTED_WORKFLOWS.md#configure-a-provider)만 허용한다. 디버거 환경의 공급자 키와 토큰은 전달하지 않는다. 프록시나 접속 주소가 조용히 바뀌는 일을 막기 위해 지정한 경로 설정 6개 중 하나라도 값이 있으면 실행을 거부한다. 자식은 현재 작업 폴더와 사용자 프로필을 읽고 자체 설정에 따라 통신할 수 있다. [외부 CLI 환경 검증](VALIDATION.md#external-cli-environment-on-2026-12-23)
+개발 버전은 외부 CLI의 유니코드 환경 블록을 만들 때 [Windows 실행·프로필·임시 경로 변수 19개](AI_ASSISTED_WORKFLOWS.md#configure-a-provider)만 허용한다. 디버거 환경의 공급자 키와 토큰은 전달하지 않는다. 프록시나 접속 주소가 조용히 바뀌는 일을 막기 위해 지정한 경로 설정 6개 중 하나라도 값이 있으면 실행을 거부한다. 자식은 사용자 권한으로 다른 파일과 프로필을 읽고 자체 설정에 따라 통신할 수 있다. [외부 CLI 환경 검증](VALIDATION.md#external-cli-environment-on-2026-12-23)
 
 개발 버전의 `allow-remote`에서도 공급자 요청과 모델 목록 갱신은 HTTPS를 요구한다. 같은 PC에서 `127.0.0.1` 또는 `[::1]`를 명시한 HTTP 주소에만 프록시 없이 연결한다. Codex 구독은 요청 목적지를 먼저 확인하고 토큰이 필요하면 별도의 HTTPS 주소에서 갱신한다. 증거 전송 승인 화면에는 응답을 요청할 주소와 토큰 갱신 경로를 함께 표시한다. [AI 공급자 설정](AI_ASSISTED_WORKFLOWS.md#configure-a-provider)
 

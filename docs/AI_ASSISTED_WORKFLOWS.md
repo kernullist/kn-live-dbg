@@ -60,7 +60,7 @@ model option when configured. KnLiveDbg creates no prompt file. The
 external CLI controls its own logging and retention.
 
 **Approve the external CLI on current `main`.** If you used `codex` or
-a command wrapper, select the installed native executable first. Set both
+a command wrapper, select the installed native executable first. Set all three
 entries in the [settings file](../.env.example) beside KnLiveDbg or in the
 process environment before starting the debugger.
 
@@ -71,11 +71,22 @@ process environment before starting the debugger.
   for that executable. Compare the file's SHA-256 with an independently
   trusted digest before setting it. A CLI update that changes the bytes
   needs a new approval. Protect the settings and installation directory.
+- Set `KNLIVEDBG_CODEX_CLI_WORKDIR` to the absolute path of an existing
+  directory on a fixed local drive. Use a dedicated folder without case
+  files, credentials or project instructions. Avoid drive roots, links and
+  junctions. KnLiveDbg neither creates this directory nor falls back to
+  the debugger's working directory. Check the path with `ai config status`.
 - An environment setting takes precedence over its matching file entry.
   An explicitly empty value blocks launch. Restart after changing settings.
   Run `ai status`. For this provider, `configured` means the launch settings
   passed initial checks. File identity and contents are checked for each
   request, including `ai test`. [Executable checks](VALIDATION.md#external-cli-executable-on-2026-12-23)
+
+The first launch check records the directory's volume and file ID.
+If the folder is replaced at the same path during the session, requests
+fail even after reloading the same setting. Check the folder before
+restarting. This check does not validate the files inside it or prevent
+the CLI from opening other paths. [Working directory tests](VALIDATION.md#external-cli-working-directory-on-2026-12-23)
 
 Choose a CLI that can answer in one process. Under both `local-only` and
 `allow-remote`, KnLiveDbg requests a Windows restriction on child creation
@@ -103,7 +114,7 @@ CLI launch under both `local-only` and `allow-remote`. Run `ai status`
 to see the reason. Dropping these settings could change the destination
 or route. Keep required routing controls in place. Use `offline` if you
 cannot authorize the CLI's network access. The child still has the
-current working directory, the user's file access and its own settings.
+user's file access and its own settings.
 [Environment tests](VALIDATION.md#external-cli-environment-on-2026-12-23)
 
 With `allow-remote`, provider requests and OpenRouter catalog refreshes
