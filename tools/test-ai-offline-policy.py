@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import ctypes as ct
 from ctypes import wintypes as w
+from hashlib import sha256
 import http.server
 import importlib.util
 import json
@@ -229,8 +230,10 @@ def exercise(exe, root):
 
     env = {k: os.environ[k] for k in ("SystemRoot", "SystemDrive", "windir", "TEMP", "TMP") if k in os.environ}
     env["PATH"] = str(Path(env["SystemRoot"]) / "System32")
+    image = Path(sys.executable).resolve(strict=True)
     env.update({
-        "KNLIVEDBG_CODEX_CLI_PATH": sys.executable, "KNLIVEDBG_AI_TIMEOUT_SECONDS": "5",
+        "KNLIVEDBG_CODEX_CLI_PATH": str(image), "KNLIVEDBG_CODEX_CLI_SHA256": sha256(image.read_bytes()).hexdigest(),
+        "KNLIVEDBG_AI_TIMEOUT_SECONDS": "5",
         "KNLIVEDBG_OPENROUTER_API_KEY": "sk-replace-me", "KNLIVEDBG_DEEPSEEK_API_KEY": "sk-replace-me",
         "KNLIVEDBG_CODEX_ACCESS_TOKEN": "sk-replace-me", "USERPROFILE": str(root),
         "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",

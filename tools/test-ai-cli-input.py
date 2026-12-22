@@ -1,11 +1,13 @@
 """Check operator input custody and pipe lifetimes using a disposable external CLI."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import ctypes as ct
 from ctypes import wintypes as w
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,7 +39,7 @@ def child_main():
                temp_files=sorted(p.name for p in Path(os.environ["TEMP"]).iterdir()))
     (root / "opened.new").write_text(json.dumps(row), encoding="utf-8")
     os.replace(root / "opened.new", root / "opened.json")
-    if mode == "unread":
+    if mode in ("unread", "parent-exit"):
         time.sleep(60)
     elif mode == "closed":
         sys.stdin.close()
@@ -62,6 +64,93 @@ def read_child_start(opened, runtime):
             if runtime.poll() is not None or time.monotonic() >= deadline:
                 raise
             time.sleep(.015)
+
+
+def check_image(exe, root, env):
+    path = "KNLIVEDBG_CODEX_CLI_PATH"
+    pin = "KNLIVEDBG_CODEX_CLI_SHA256"
+    expected = env[pin]
+    other = ("0" if expected[0] != "0" else "1") + expected[1:]
+    config = root / "image.env"
+    opened, received = root / "opened.json", root / "received.json"
+    (root / "mode").write_text("read", encoding="ascii")
+
+    def dispatch(settings, allowed, reason, *commands):
+        opened.unlink(missing_ok=True)
+        received.unlink(missing_ok=True)
+        proc = subprocess.run([exe, "--policy", config, *commands, "send"], cwd=root, env=settings,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=25, check=True)
+        rows = [json.loads(line) for line in proc.stdout.splitlines()]
+        result = rows[-1]
+        assert not proc.stderr and all(r["ok"] for r in rows[:-1])
+        assert (opened.exists(), received.exists()) == (allowed, allowed), "unexpected CLI launch or input"
+        assert result["ok"] == allowed and reason in result["error"], reason
+        if reason in (path, pin):
+            assert result["health"].startswith("AI: blocked\n") and reason in result["health"]
+        elif allowed:
+            assert result["health"].startswith("AI: configured\n")
+        for value in (expected, other, "invalid-digest"):
+            assert value.casefold() not in proc.stdout.decode("utf-8").casefold()
+
+    for policy in ("local-only", "allow-remote"):
+        settings = dict(env, KNLIVEDBG_AI_REMOTE_POLICY=policy)
+        dispatch({**settings, pin: other}, False, "approved SHA-256")
+        dispatch({k: v for k, v in settings.items() if k != pin}, False, pin)
+        dispatch({k: v for k, v in settings.items() if k != path}, False, path)
+        for malformed in (expected[:-1], expected + "0", "invalid-digest".ljust(64, "a")):
+            dispatch({**settings, pin: malformed}, False, pin)
+        for name in ("codex", "codex.exe", r".\codex.exe", "X:codex.exe", r"\\server\share\cli.exe",
+                     r"\\?\C:\cli.exe", str(root / "run.cmd"), env[path] + ":other.exe"):
+            dispatch({**settings, path: name}, False, path)
+        dispatch({**settings, path: str(root / "absent.exe")}, False, "approved SHA-256")
+        dispatch({**settings, pin: expected.upper()}, True, "")
+
+    # Test saved pins and explicit environment overrides, including empty ones.
+    config.write_text(f"{path}={env[path]}\n{pin}={expected}\n", encoding="utf-8")
+    saved = {k: v for k, v in env.items() if k not in (path, pin)}
+    dispatch(saved, True, "", "save", "load")
+    dispatch({**saved, pin: other}, False, "approved SHA-256")
+    dispatch({**saved, pin: ""}, False, pin)
+    dispatch({**saved, path: ""}, False, path)
+    dispatch(dict(saved, KNLIVEDBG_AI_REMOTE_POLICY="offline"), False, "offline")
+    print("External CLI image verified for both permitted policies, saved settings and overrides")
+
+
+def check_image_replacement(exe, root, env):
+    # One runtime and one approved name throughout. Replace only the disposable
+    # copy between completed requests, without changing the configured digest.
+    image = Path(env["Codex_Home"]) / "검증 도구.exe"
+    shutil.copyfile(exe, image)
+    approved = sha256(image.read_bytes()).hexdigest()
+    settings = dict(env, KNLIVEDBG_CODEX_CLI_PATH=str(image), KNLIVEDBG_CODEX_CLI_SHA256=approved,
+                    KNLIVEDBG_AI_REMOTE_POLICY="local-only")
+    args = [exe, "--policy", root / "settings.env", "send", "wait-image", "send", "wait-image", "send"]
+    with ThreadPoolExecutor(max_workers=1) as reader, subprocess.Popen(
+            args, cwd=root, env=settings, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as runtime:
+        def result():
+            return json.loads(reader.submit(runtime.stdout.readline).result(timeout=25))
+
+        def resume():
+            runtime.stdin.write(b"continue\n")
+            runtime.stdin.flush()
+
+        try:
+            assert result()["ok"]
+            original = image.with_suffix(".approved")
+            image.rename(original)
+            image.write_bytes(b"unapproved replacement")
+            resume()
+            refused = result()
+            assert not refused["ok"] and "approved SHA-256" in refused["error"]
+            original.replace(image)
+            resume()
+            assert result()["ok"]
+            assert runtime.wait(timeout=15) == 0 and not runtime.stdout.read() and not runtime.stderr.read()
+        finally:
+            if runtime.poll() is None:
+                runtime.kill()
+    image.unlink()
+    print("External CLI rechecked the image after replacement and accepted the approved bytes again")
 
 
 def exercise(exe, root):
@@ -112,15 +201,19 @@ def exercise(exe, root):
         "ProgramData": str(root / "data"), "ProgramFiles": str(root / ("x64" if sys.maxsize > 2**32 else "x86")),
         "ProgramFiles(x86)": str(root / "x86"), "ProgramW6432": str(root / "x64"), "Codex_Home": str(profile),
     }
-    env = dict(paths, KNLIVEDBG_AI_PROVIDER="openai-codex-cli", KNLIVEDBG_CODEX_CLI_PATH=sys.executable,
+    image = Path(sys.executable).resolve(strict=True)
+    env = dict(paths, KNLIVEDBG_AI_PROVIDER="openai-codex-cli", KNLIVEDBG_CODEX_CLI_PATH=str(image),
+               KNLIVEDBG_CODEX_CLI_SHA256=sha256(image.read_bytes()).hexdigest(),
                KNLIVEDBG_AI_MODEL="default", PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
     for name in ("KNLIVEDBG_CODEX_ACCESS_TOKEN", "KERNFORGE_TEST", "OpenAi_Api_Key", "CODEX_HOME_EXTRA",
                  "CODEX_API_KEY", "NODE_OPTIONS", "GIT_CONFIG_GLOBAL", "PATH_EXTRA", "UNRELATED_PRIVATE"):
         env[name] = "fixture-only"
     opened, received = root / "opened.json", root / "received.json"
+    check_image(exe, root, env)
+    check_image_replacement(exe, root, env)
     for mode, action in (("offline", "send-long"), ("invalid", "send-invalid"), ("read", "send"),
                          ("remote", "send"), ("model", "send"), ("read", "send-long"),
-                         ("closed", "send-long"), ("unread", "send-long")):
+                         ("closed", "send-long"), ("unread", "send-long"), ("parent-exit", "send-long")):
         opened.unlink(missing_ok=True)
         received.unlink(missing_ok=True)
         (root / "mode").write_text(mode, encoding="ascii")
@@ -134,11 +227,20 @@ def exercise(exe, root):
             with subprocess.Popen([exe, "--policy", root / "settings.env", action], cwd=root, env=settings,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as runtime:
                 try:
-                    if mode == "unread":
+                    if mode in ("unread", "parent-exit"):
                         started = read_child_start(opened, runtime)
                         child_handle = open_process(0x101000, False, started["pid"])
                         assert child_handle and wait(child_handle, 0) == 258
                         assert creation_filetime(child_handle) == started["birth"]
+                        if mode == "parent-exit":
+                            # Kill only the owned provider, after observing its child alive.
+                            assert runtime.poll() is None
+                            runtime.kill()
+                            assert runtime.wait(timeout=10) != 0 and wait(child_handle, 5000) == 0
+                            assert not received.exists() and wait(signal, 100) == 258
+                            assert started["environment"] == environment_digest(paths)
+                            assert sentinel.read_bytes() == b"owned sentinel"
+                            continue
                     output, errors = runtime.communicate(timeout=25)
                 finally:
                     if runtime.poll() is None:
@@ -169,7 +271,7 @@ def exercise(exe, root):
                 assert close(child_handle)
             assert close_watch(signal)
         assert sentinel.read_bytes() == b"owned sentinel"
-    print("External CLI verified 19 environment entries, UTF-8 stdin, stdout backpressure, early close, timeout cleanup and zero temp name changes")
+    print("External CLI verified 19 environment entries, UTF-8 stdin, stdout backpressure, early close, timeout and parent exit cleanup, zero temp name changes")
 
 
 if __name__ == "cli_fixture":

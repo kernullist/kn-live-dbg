@@ -30,6 +30,14 @@ static int RunPolicyTest(const wchar_t* settings, int count, wchar_t** commands)
         const std::wstring action = commands[i];
         std::wstring error;
         bool ok = false;
+        // The caller changes its own fixture only after receiving the previous
+        // result, then explicitly releases this same provider instance.
+        if (action == L"wait-image")
+        {
+            std::string resume;
+            if (!std::getline(std::cin, resume) || resume != "continue") { return 2; }
+            continue;
+        }
         if (action == L"load") { ok = ai.LoadDotEnvFiles({settings}, nullptr, &error); }
         else if (action == L"save") { ok = ai.SaveToDotEnv(nullptr, &error); }
         else if (action == L"refresh") { ok = ai.RefreshCloudModels(&error); }
@@ -69,6 +77,17 @@ int wmain(int argc, wchar_t** argv)
 {
     if (argc < 3) { return 2; }
     const std::wstring action = argv[1];
+    // A copy of this test program doubles as the approved CLI image.
+    if (action == L"exec" && argc == 3 && std::wstring(argv[2]) == L"-")
+    {
+        char input[1024]{};
+        std::cin.read(input, sizeof(input));
+        const std::string request(input, static_cast<size_t>(std::cin.gcount()));
+        if (!std::cin.eof() || request.find("## Operator request\n\nsynthetic-operator-only\n") == std::string::npos)
+            { return 2; }
+        Print(L"owned reply");
+        return 0;
+    }
     if (action == L"--create-private-settings" && argc == 4)
     {
         const std::wstring mode = argv[3];

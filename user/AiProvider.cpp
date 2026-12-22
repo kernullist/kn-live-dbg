@@ -4,6 +4,7 @@
 #include <winsock2.h>
 #include <Windows.h>
 #include <winhttp.h>
+#include "DisclosureInput.h"
 #include "EvidenceDisclosure.h"
 #include "EvidencePrivacy.h"
 #include "McpJson.h"
@@ -2478,8 +2479,47 @@ static const wchar_t* CliRouteError()
     return nullptr;
 }
 
+static const wchar_t* CliLaunchError(const AiProviderSettings& settings)
+{
+    if (const auto route = CliRouteError()) { return route; }
+    const auto& path = settings.CodexCliPath;
+    if (path.size() < 8 || path.size() > 29000 || path[1] != L':' || path[2] != L'\\' ||
+        path.find_first_of(L"<>\"|?*:", 2) != std::wstring::npos || path.find(L'\0') != std::wstring::npos ||
+        _wcsicmp(path.c_str() + path.size() - 4, L".exe") != 0 ||
+        std::filesystem::path(path).lexically_normal().native() != path)
+    {
+        return L"Set KNLIVEDBG_CODEX_CLI_PATH to an absolute local .exe path";
+    }
+    const auto& digest = settings.CodexCliSha256;
+    if (digest.size() != 64 || digest.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos)
+    {
+        return L"Set KNLIVEDBG_CODEX_CLI_SHA256 to the approved executable SHA-256";
+    }
+    return nullptr;
+}
+
+// The file and every parent remain leased from the first hash through capture.
+// Confirm the suspended image before running any child code or sending input.
+static bool ConfirmCaptureImage(HANDLE process, disclosure_input::FollowupFile& image)
+{
+    try
+    {
+        std::vector<wchar_t> name(32768);
+        DWORD length = static_cast<DWORD>(name.size());
+        if (!QueryFullProcessImageNameW(process, 0, name.data(), &length)) { return false; }
+        std::wstring_view actual(name.data(), length);
+        if (actual.substr(0, 4) == L"\\\\?\\") { actual.remove_prefix(4); }
+        return actual == std::wstring_view(image.File.Path) && image.File.PathNamesFile() && image.Intact();
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
 static bool RunProcessCapture(
-    const std::wstring& commandLine,
+    disclosure_input::FollowupFile& image,
+    const std::wstring& arguments,
     const std::string& standardInput,
     uint32_t timeoutSeconds,
     std::wstring* output,
@@ -2507,12 +2547,16 @@ static bool RunProcessCapture(
         }
         output->clear();
         *exitCode = ERROR_GEN_FAILURE;
+        std::wstring mutableCommand = QuoteCommandLineArg(image.File.Path) + arguments;
         std::wstring environment;
         if (!BuildCaptureEnvironment(environment))
         {
             if (error) { *error = L"Could not prepare restricted process environment"; }
             break;
         }
+        SIZE_T attributeBytes = 0;
+        InitializeProcThreadAttributeList(nullptr, 2, 0, &attributeBytes);
+        attributes.resize(attributeBytes);
         SECURITY_ATTRIBUTES sa = {};
         sa.nLength = sizeof(sa);
         sa.bInheritHandle = TRUE;
@@ -2545,11 +2589,8 @@ static bool RunProcessCapture(
             }
             break;
         }
-        SIZE_T attributeBytes = 0;
-        InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeBytes);
-        attributes.resize(attributeBytes);
         startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
-        if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &attributeBytes))
+        if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 2, 0, &attributeBytes))
         {
             if (error != nullptr)
             {
@@ -2558,13 +2599,17 @@ static bool RunProcessCapture(
             break;
         }
         attributesInitialized = true;
+        // Assign the kill-on-close job at creation. The child must not be
+        // orphaned if the controller exits during the second hash.
         HANDLE inherited[] = {writePipe, input};
         if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-            inherited, sizeof(inherited), nullptr, nullptr))
+            inherited, sizeof(inherited), nullptr, nullptr) ||
+            !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                &job, sizeof(job), nullptr, nullptr))
         {
             if (error != nullptr)
             {
-                *error = L"Could not restrict inherited process handles";
+                *error = L"Could not restrict process handles and assign the capture job";
             }
             break;
         }
@@ -2574,8 +2619,7 @@ static bool RunProcessCapture(
         startup.StartupInfo.hStdError = writePipe;
         startup.StartupInfo.hStdInput = input;
         PROCESS_INFORMATION info = {};
-        std::wstring mutableCommand = commandLine;
-        if (!CreateProcessW(nullptr, mutableCommand.data(), nullptr, nullptr, TRUE,
+        if (!CreateProcessW(image.File.Path.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE,
             CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
             environment.data(), nullptr, &startup.StartupInfo, &info))
         {
@@ -2587,7 +2631,18 @@ static bool RunProcessCapture(
         }
         process = info.hProcess;
         thread = info.hThread;
-        if (!AssignProcessToJobObject(job, process) || ResumeThread(thread) == static_cast<DWORD>(-1))
+        BOOL assigned = FALSE;
+        if (!IsProcessInJob(process, job, &assigned) || !assigned)
+        {
+            if (error) { *error = L"Could not confirm capture job membership"; }
+            break;
+        }
+        if (!ConfirmCaptureImage(process, image))
+        {
+            if (error) { *error = L"Could not confirm the suspended process image"; }
+            break;
+        }
+        if (ResumeThread(thread) != 1)
         {
             if (error != nullptr)
             {
@@ -2713,25 +2768,40 @@ bool AiProviderRuntime::ProcessCaptureSelfTest()
     {
         return false;
     }
-    const std::wstring shell = L"\"" + std::wstring(systemDirectory) + L"\\cmd.exe\" /d /c ";
+    disclosure_input::FollowupFile shell;
+    if (!shell.Open(std::wstring(systemDirectory) + L"\\cmd.exe", ReferenceArtifactMaxBytes)) { return false; }
+    const std::wstring switches = L" /d /c ";
     std::wstring output;
     std::wstring error;
     uint32_t code = 0;
-    if (!RunProcessCapture(shell + L"\"echo capture-ok& exit /b 7\"", {}, 5, &output, &code, &error) ||
+    if (!RunProcessCapture(shell, switches + L"\"echo capture-ok& exit /b 7\"", {}, 5, &output, &code, &error) ||
         output != L"capture-ok" || code != 7)
     {
         return false;
     }
+    // A different process must not serve as an image witness. Then perturb
+    // only the retained digest to exercise the post-create, pre-resume refusal.
+    if (ConfirmCaptureImage(GetCurrentProcess(), shell)) { return false; }
+    const auto digest = shell.File.Sha256;
+    shell.File.Sha256[0] = digest[0] == L'0' ? L'1' : L'0';
+    if (RunProcessCapture(shell, switches + L"\"echo rejected\"", {}, 5, &output, &code, &error) ||
+        error != L"Could not confirm the suspended process image" || !output.empty() || code != ERROR_GEN_FAILURE)
+    {
+        return false;
+    }
+    shell.File.Sha256 = digest;
+    error.clear();
+
     // Reach the byte boundary in a few dozen writes even on a busy host.
     // The independent no-output case below exercises the deadline.
     const std::wstring flood = L"\"for /L %n in (0,0,1) do @echo " + std::wstring(2048, L'x') + L"\"";
-    if (RunProcessCapture(shell + flood, {}, 5,
+    if (RunProcessCapture(shell, switches + flood, {}, 5,
         &output, &code, &error, 64 * 1024) || error != L"Process output exceeded capture limit")
     {
         return false;
     }
     const ULONGLONG started = GetTickCount64();
-    return !RunProcessCapture(shell + L"\"for /L %n in (0,0,1) do @rem\"", {}, 1,
+    return !RunProcessCapture(shell, switches + L"\"for /L %n in (0,0,1) do @rem\"", {}, 1,
         &output, &code, &error) && error == L"Codex CLI timed out" &&
         GetTickCount64() - started < 5000;
 }
@@ -2944,7 +3014,9 @@ void AiProviderRuntime::ReloadFromEnvironment()
 
     settings_.Model = ConfigValue(L"KNLIVEDBG_AI_MODEL", nullptr);
     settings_.BaseUrl = ConfigValue(L"KNLIVEDBG_AI_BASE_URL", nullptr);
-    settings_.CodexCliPath = ConfigValue(L"KNLIVEDBG_CODEX_CLI_PATH", nullptr);
+    settings_.CodexCliPath = ConfigValue(L"KNLIVEDBG_CODEX_CLI_PATH", nullptr, true);
+    std::replace(settings_.CodexCliPath.begin(), settings_.CodexCliPath.end(), L'/', L'\\');
+    settings_.CodexCliSha256 = ConfigValue(L"KNLIVEDBG_CODEX_CLI_SHA256", nullptr, true);
     settings_.CodexAuthFile = ConfigValue(L"KNLIVEDBG_CODEX_AUTH_FILE", nullptr);
     settings_.ReasoningEffort = ConfigValue(L"KNLIVEDBG_AI_REASONING_EFFORT", nullptr);
 
@@ -3124,7 +3196,7 @@ std::wstring AiProviderRuntime::StatusText() const
     stream << L"\n";
     stream << L"credential: " << CredentialStatus() << L"\n";
     stream << L"dotenv: " << (settings_.DotEnvPath.empty() ? L"(none)" : settings_.DotEnvPath) << L"\n";
-    stream << L"codex cli: " << (settings_.CodexCliPath.empty() ? L"codex" : settings_.CodexCliPath) << L"\n";
+    stream << L"codex cli: " << (settings_.CodexCliPath.empty() ? L"(not set)" : settings_.CodexCliPath) << L"\n";
     if (!settings_.ReasoningEffort.empty())
     {
         stream << L"reasoning effort: " << settings_.ReasoningEffort << L"\n";
@@ -3169,10 +3241,11 @@ std::wstring AiProviderRuntime::HealthText() const
         state = L"blocked";
         next = settings_.RemotePolicy == AiRemotePolicy::Offline ? L"ai use off" : L"ai use private   or   ai config policy allow-remote";
     }
-    else if (const auto routeError = settings_.Provider == AiProviderKind::CodexCli ? CliRouteError() : nullptr)
+    else if (settings_.Provider == AiProviderKind::CodexCli)
     {
-        state = L"blocked";
-        next = routeError;
+        const auto launchError = CliLaunchError(settings_);
+        state = launchError ? L"blocked" : L"configured";
+        next = launchError ? launchError : L"ai test (executable SHA-256 checked at launch)";
     }
     else if (!endpointError.empty())
     {
@@ -3601,7 +3674,8 @@ std::wstring AiProviderRuntime::AuthHelpText() const
     stream << L"  KNLIVEDBG_CODEX_ACCESS_TOKEN or KERNFORGE_CODEX_ACCESS_TOKEN\n";
     stream << L"  KNLIVEDBG_CODEX_AUTH_FILE or KERNFORGE_CODEX_AUTH_FILE\n";
     stream << L"  default Codex auth files: %USERPROFILE%\\.kernforge\\codex_auth.json, %USERPROFILE%\\.codex\\auth.json\n";
-    stream << L"  KNLIVEDBG_CODEX_CLI_PATH=<path to codex.exe>\n";
+    stream << L"  KNLIVEDBG_CODEX_CLI_PATH=<absolute local path to codex.exe>\n";
+    stream << L"  KNLIVEDBG_CODEX_CLI_SHA256=<approved executable SHA-256>\n";
     stream << L"dotenv: " << (settings_.DotEnvPath.empty() ? L"(none loaded)" : settings_.DotEnvPath) << L"\n";
     stream << L"Run codex login outside KnLiveDbg when Codex OAuth credentials are missing.\n";
 
@@ -3988,11 +4062,6 @@ void AiProviderRuntime::LoadCredentials()
             settings_.ApiKeySource = source;
         }
     }
-
-    if (settings_.CodexCliPath.empty())
-    {
-        settings_.CodexCliPath = L"codex";
-    }
 }
 
 bool AiProviderRuntime::CompleteWithCodexCli(const AiCompletionRequest& request, AiCompletionResponse* response, std::wstring* error) const
@@ -4001,9 +4070,9 @@ bool AiProviderRuntime::CompleteWithCodexCli(const AiCompletionRequest& request,
 
     do
     {
-        if (const auto routeError = CliRouteError())
+        if (const auto launchError = CliLaunchError(settings_))
         {
-            if (error) { *error = routeError; }
+            if (error) { *error = launchError; }
             break;
         }
         const auto input = WideToUtf8(RenderPrompt(request), WC_ERR_INVALID_CHARS);
@@ -4013,18 +4082,25 @@ bool AiProviderRuntime::CompleteWithCodexCli(const AiCompletionRequest& request,
             break;
         }
 
-        std::wstring executable = settings_.CodexCliPath.empty() ? L"codex" : settings_.CodexCliPath;
-        std::wstring commandLine = QuoteCommandLineArg(executable) + L" exec";
+        disclosure_input::FollowupFile image;
+        if (!image.Open(settings_.CodexCliPath, SIZE_MAX) || !image.File.PathNamesFile() ||
+            _wcsicmp(image.File.Sha256.c_str(), settings_.CodexCliSha256.c_str()) != 0)
+        {
+            if (error) { *error = L"Could not verify the local Codex CLI executable and approved SHA-256"; }
+            break;
+        }
+
+        std::wstring arguments = L" exec";
         if (!settings_.Model.empty() && settings_.Model != L"default")
         {
-            commandLine += L" -c ";
-            commandLine += QuoteCommandLineArg(L"model=" + settings_.Model);
+            arguments += L" -c ";
+            arguments += QuoteCommandLineArg(L"model=" + settings_.Model);
         }
-        commandLine += L" -";
+        arguments += L" -";
 
         std::wstring output;
         uint32_t exitCode = 1;
-        if (!RunProcessCapture(commandLine, input, settings_.TimeoutSeconds, &output, &exitCode, error))
+        if (!RunProcessCapture(image, arguments, input, settings_.TimeoutSeconds, &output, &exitCode, error))
         {
             break;
         }

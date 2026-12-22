@@ -9389,6 +9389,42 @@ missing settings name with a retained recovery copy, and an output that
 would exceed the 1 MiB read limit. The neighboring `.tmp` file kept its
 original bytes. [Release runtime, storage and disclosure checks](https://github.com/kernullist/kn-live-dbg/actions/runs/47782768108)
 
+## External CLI executable on 2026-12-23
+
+The x64 Release [CLI test](../tools/test-ai-cli-input.py) uses an owned
+program and synthetic text. With one digit changed in the expected digest,
+the previous provider still started the child and delivered input. Under
+both `local-only` and `allow-remote`, the updated provider rejects a wrong
+digest, missing settings, malformed digests, bare and relative names, UNC
+and device paths, a wrapper, a named stream and a missing executable.
+The test checks for both a child start record and an input receipt.
+An uppercase digest works. A saved pair survives save and reload, while
+an empty environment override of either setting prevents execution.
+
+For the replacement test the [provider probe](../tools/evidence-disclosure-selftest.cpp)
+also serves as a disposable CLI at a path with Korean text and spaces.
+The caller waits for each response before changing the file and releasing
+the same provider to handle the next request. The original image consumes
+the synthetic request. Replacement bytes at the same path fail verification.
+Restoring the approved image permits the third request.
+
+The console test `ai-process-capture-bounds-and-timeout` also checks
+the suspended-startup guard. The controller's own process fails the
+shell image check. After a successful shell control, the test changes
+one digit in the retained digest and requires a refusal at the second
+check, with no captured output. It restores the digest before the
+output-limit and timeout cases.
+
+The CLI test separately terminates its own provider after observing a
+live child that has not read its input. It holds a process handle, checks
+the creation time against the child's record and observes exit through
+that same handle. This tests cleanup after startup. Membership of the
+kill-on-close job is checked before the second hash in the launcher.
+
+These tests do not replace a running process image, validate a vendor
+installation or establish trust in DLLs, descendants or profiles.
+[CLI setup](AI_ASSISTED_WORKFLOWS.md#configure-a-provider)
+
 ## External CLI environment on 2026-12-23
 
 The Windows x64 Release provider test uses a disposable Python program as

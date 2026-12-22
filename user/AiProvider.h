@@ -30,6 +30,7 @@ struct AiProviderSettings
     std::wstring ApiKey;
     std::wstring ApiKeySource;
     std::wstring CodexCliPath;
+    std::wstring CodexCliSha256;
     std::wstring CodexAuthFile;
     std::wstring ReasoningEffort;
     std::wstring DotEnvPath;

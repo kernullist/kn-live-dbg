@@ -1818,6 +1818,8 @@ typed tool에는 실제 source·target·scope ID와 제한된 parameter만 전�
 
 이미지 비교와 IRP 관측의 비공개 요약 패키지는 `--offline ai preview`에서 모델에 전달될 지시문과 수치를 검토할 수 있다. `--offline ai explain`은 검토 해시가 모델·워커·매니페스트·요약·프롬프트와 모두 일치할 때만 실행한다. 결과에는 검증한 요약과 모델의 설명이 구분되어 있으며 모델의 자유 서술은 미검증으로 표시된다. 대화형 콘솔과 오프라인 명령의 `ai propose`는 검토한 가설 하나에 한해 로컬 모델의 선택을 검증한다. 다른 증거 유형과의 연동은 남아 있다. [보존 증거의 로컬 분석](AI_ASSISTED_WORKFLOWS.md#explain-a-reviewed-image-or-irp-package-locally)
 
+개발 버전은 외부 CLI 실행 때마다 운영자가 설정한 고정 로컬 볼륨의 절대 경로와 SHA-256을 확인한다. 현재 폴더나 `PATH`에서 실행 파일을 검색하지 않는다. 상위 폴더와 실행 파일을 열어 둔 채 일시 정지 상태로 만든 자식의 이미지 경로, 해당 경로의 파일 식별자와 실행 파일 해시를 다시 확인한다. 검사에 실패하면 자식의 주 스레드를 시작하거나 요청을 보내지 않는다. [실행 파일 승인 시험](VALIDATION.md#external-cli-executable-on-2026-12-23)
+
 외부 CLI를 허용한 세션에서는 운영자 요청을 자식의 표준 입력으로 전달한다. KnLiveDbg가 생성하는 자식 명령줄과 임시 파일에는 프롬프트를 기록하지 않는다. 외부 CLI 자체의 로그 및 보존은 해당 프로그램의 설정에 따른다. [외부 AI 입력 검증](VALIDATION.md#external-cli-operator-input)
 
 개발 버전은 외부 CLI의 유니코드 환경 블록을 만들 때 [Windows 실행·프로필·임시 경로 변수 19개](AI_ASSISTED_WORKFLOWS.md#configure-a-provider)만 허용한다. 디버거 환경의 공급자 키와 토큰은 전달하지 않는다. 프록시나 접속 주소가 조용히 바뀌는 일을 막기 위해 지정한 경로 설정 6개 중 하나라도 값이 있으면 실행을 거부한다. 자식은 현재 작업 폴더와 사용자 프로필을 읽고 자체 설정에 따라 통신할 수 있다. [외부 CLI 환경 검증](VALIDATION.md#external-cli-environment-on-2026-12-23)

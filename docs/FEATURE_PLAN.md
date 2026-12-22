@@ -923,8 +923,10 @@ own binaries; they are not fresh validation of the newer implementation.
 
 The `offline` AI policy blocks provider HTTP requests, catalog refresh and
 external AI processes. The `private` preset can still start an external CLI
-under `local-only`. Current `main` limits inherited settings to 19 path
-variables and blocks launch for six nonempty routing overrides.
+under `local-only`. Current `main` requires an approved absolute path and
+[executable SHA-256](VALIDATION.md#external-cli-executable-on-2026-12-23)
+at every launch. It limits inherited settings to 19 path variables and
+blocks launch for six nonempty routing overrides.
 [CLI environment tests](VALIDATION.md#external-cli-environment-on-2026-12-23)
 cover the launch boundary. Child network confinement remains open.
 

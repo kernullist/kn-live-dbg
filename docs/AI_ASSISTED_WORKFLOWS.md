@@ -22,7 +22,7 @@ ai save
 | `cloud` | OpenRouter over HTTPS | `anthropic/claude-opus-5` |
 | `cheap` | OpenRouter over HTTPS | `openai/gpt-oss-120b` |
 | `deepseek` | DeepSeek over HTTPS | `deepseek-chat` |
-| `private` | External Codex CLI process | CLI configuration/default |
+| `private` | External Codex CLI with approved path and SHA-256 | CLI configuration/default |
 | `chatgpt` | Codex subscription over HTTPS with OAuth | `gpt-5.5` |
 | `off` | Disabled | None |
 
@@ -59,9 +59,29 @@ standard input with `codex exec -`. The child's command line contains the
 model option when configured. KnLiveDbg creates no prompt file. The
 external CLI controls its own logging and retention.
 
-On current `main`, use the CLI's own profile for authentication. Keys set
-only in the debugger's environment are unavailable to the child. KnLiveDbg
-passes the following variables when present, preserving their values.
+**Approve the external CLI on current `main`.** If you used `codex` or
+a command wrapper, select the installed native executable first. Set both
+entries in the [settings file](../.env.example) beside KnLiveDbg or in the
+process environment before starting the debugger.
+
+- Set `KNLIVEDBG_CODEX_CLI_PATH` to the absolute drive path of a resident
+  `.exe` on a fixed local volume. Use a direct path without reparse points.
+  KnLiveDbg does not search the working directory or `PATH`.
+- Set `KNLIVEDBG_CODEX_CLI_SHA256` to the 64 hexadecimal digits approved
+  for that executable. Compare the file's SHA-256 with an independently
+  trusted digest before setting it. A CLI update that changes the bytes
+  needs a new approval. Protect the settings and installation directory.
+- An environment setting takes precedence over its matching file entry.
+  An explicitly empty value blocks launch. Restart after changing settings.
+  Run `ai status`. For this provider, `configured` means the launch settings
+  passed initial checks. File identity and contents are checked for each
+  request, including `ai test`. [Executable checks](VALIDATION.md#external-cli-executable-on-2026-12-23)
+
+The approval covers the executable. Its libraries, profile, working directory
+and any programs it starts still require your trust. Use the CLI's own
+profile for authentication. Keys set only in the debugger's environment
+are unavailable to the child. KnLiveDbg passes the following variables
+when present, preserving their values.
 
 | Purpose | Variables |
 | --- | --- |
