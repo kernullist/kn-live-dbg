@@ -75,6 +75,7 @@
 #include "SnapshotCollector.h"
 #include "SnapshotDiff.h"
 #include "SnapshotJson.h"
+#include "AiSnapshotReview.h"
 #include "SnapshotPrinter.h"
 #include "ThreatIntelSubscriber.h"
 #include "TimelineDashboard.h"
@@ -769,8 +770,7 @@ struct DebuggerState
     ProcessAddressContext KernelProcessContext;
     bool HasProcessContext;
     ProcessAddressContext ProcessContext;
-    bool HasSnapshotBaseline;
-    SnapshotDocument SnapshotBaseline;
+    std::shared_ptr<const SnapshotDocument> SnapshotBaseline;
     std::wstring SnapshotBaselineJsonPath;
     std::wstring SnapshotBaselineReportPath;
     TimelineStore Timeline;
@@ -836,6 +836,7 @@ struct AiToolReview
     std::shared_ptr<const TimelineReviewWindow> Timeline;
     uint32_t MaximumTimelineVisits = 0;
     std::optional<TiReviewWindow> Ti;
+    AiSnapshotReview Snapshots;
 };
 
 struct AiPlanState
@@ -6954,8 +6955,11 @@ static void HandleSnapshotCommand(
     DebuggerState& state,
     DeviceClient& device,
     SymbolEngine& symbols,
-    std::wstring* structuredJsonOut = nullptr)
+    std::wstring* structuredJsonOut = nullptr,
+    const AiSnapshotReview* review = nullptr,
+    bool* completed = nullptr)
 {
+    if (completed) { *completed = false; }
     std::wstring error;
 
     do
@@ -7009,21 +7013,21 @@ static void HandleSnapshotCommand(
 
             if (ToLower(target) == L"baseline")
             {
-                if (!state.HasSnapshotBaseline)
+                if (!state.SnapshotBaseline)
                 {
                     std::wcerr << L"!snapshot show: no session baseline captured\n";
                     break;
                 }
-                PrintSnapshotSummary(state.SnapshotBaseline, domains, warnings);
+                PrintSnapshotSummary(*state.SnapshotBaseline, domains, warnings);
                 if (structuredJsonOut != nullptr)
                 {
-                    *structuredJsonOut = BuildSnapshotJson(state.SnapshotBaseline);
+                    *structuredJsonOut = BuildSnapshotJson(*state.SnapshotBaseline);
                 }
             }
             else
             {
                 SnapshotDocument document = {};
-                if (!ReadSnapshotJsonFile(target, &document, &error))
+                if (!AiSnapshotReview::Read(review, target, &document, &error))
                 {
                     std::wcerr << L"!snapshot show failed: " << error << L"\n";
                     break;
@@ -7034,6 +7038,7 @@ static void HandleSnapshotCommand(
                     *structuredJsonOut = BuildSnapshotJson(document);
                 }
             }
+            if (completed) { *completed = true; }
             break;
         }
 
@@ -7065,8 +7070,7 @@ static void HandleSnapshotCommand(
                 // Side-effect-free path: keep the baseline only in memory (used
                 // by kn://snapshot/current and snapshot.diff baseline mode).
                 PrintSnapshotSummary(document, true, false);
-                state.SnapshotBaseline = document;
-                state.HasSnapshotBaseline = true;
+                state.SnapshotBaseline = std::make_shared<const SnapshotDocument>(document);
                 state.SnapshotBaselineJsonPath.clear();
                 state.SnapshotBaselineReportPath.clear();
             }
@@ -7079,8 +7083,7 @@ static void HandleSnapshotCommand(
                     break;
                 }
 
-                state.SnapshotBaseline = document;
-                state.HasSnapshotBaseline = true;
+                state.SnapshotBaseline = std::make_shared<const SnapshotDocument>(document);
                 state.SnapshotBaselineJsonPath = jsonPath;
                 state.SnapshotBaselineReportPath = reportPath;
             }
@@ -7282,8 +7285,11 @@ static void HandleDiffCommand(
     const std::vector<std::wstring>& args,
     DebuggerState& state,
     DeviceClient& device,
-    SymbolEngine& symbols)
+    SymbolEngine& symbols,
+    const AiSnapshotReview* review = nullptr,
+    bool* completed = nullptr)
 {
+    if (completed) { *completed = false; }
     std::wstring error;
 
     do
@@ -7303,7 +7309,7 @@ static void HandleDiffCommand(
 
         if (target == L"baseline")
         {
-            if (!state.HasSnapshotBaseline)
+            if (!state.SnapshotBaseline)
             {
                 std::wcerr << L"!diff baseline: no session baseline captured\n";
                 break;
@@ -7321,9 +7327,9 @@ static void HandleDiffCommand(
             }
             options.InMemoryBaseline = true;
 
-            oldSnapshot = state.SnapshotBaseline;
+            oldSnapshot = *state.SnapshotBaseline;
             std::wstring label = L"current";
-            if (!CaptureSnapshotForCommand(state, device, symbols, label, true, false, &state.SnapshotBaseline, &newSnapshot, &error))
+            if (!CaptureSnapshotForCommand(state, device, symbols, label, true, false, state.SnapshotBaseline.get(), &newSnapshot, &error))
             {
                 std::wcerr << L"!diff baseline capture failed: " << error << L"\n";
                 break;
@@ -7353,12 +7359,12 @@ static void HandleDiffCommand(
                 break;
             }
 
-            if (!ReadSnapshotJsonFile(args[1], &oldSnapshot, &error))
+            if (!AiSnapshotReview::Read(review, args[1], &oldSnapshot, &error))
             {
                 std::wcerr << L"!diff old snapshot failed: " << error << L"\n";
                 break;
             }
-            if (!ReadSnapshotJsonFile(args[2], &newSnapshot, &error))
+            if (!AiSnapshotReview::Read(review, args[2], &newSnapshot, &error))
             {
                 std::wcerr << L"!diff new snapshot failed: " << error << L"\n";
                 break;
@@ -7399,6 +7405,7 @@ static void HandleDiffCommand(
                        << L" added=" << timelineDiff.Added
                        << L" dropped=" << timelineDiff.Dropped << L"\n";
         }
+        if (completed) { *completed = true; }
     } while (false);
 }
 
@@ -25142,7 +25149,8 @@ static void HandleTimelineCommand(
     std::wstring* structuredJsonOut = nullptr,
     DeviceClient* device = nullptr,
     SymbolEngine* symbols = nullptr,
-    TimelineScanBudget* read = nullptr);
+    TimelineScanBudget* read = nullptr,
+    const AiSnapshotReview* snapshots = nullptr);
 
 static void RunTimelineGuidedRefresh(
     DebuggerState& state,
@@ -25199,7 +25207,8 @@ static void HandleTimelineCommand(
     std::wstring* structuredJsonOut,
     DeviceClient* device,
     SymbolEngine* symbols,
-    TimelineScanBudget* read)
+    TimelineScanBudget* read,
+    const AiSnapshotReview* snapshots)
 {
     do
     {
@@ -25321,10 +25330,10 @@ static void HandleTimelineCommand(
             const auto observer = IngestControllerActions(state.Timeline);
             if (observer.SourceRecords || !observer.Warnings.empty()) { PrintTimelineIngestResult(L"observer", observer); }
 
-            if (state.HasSnapshotBaseline)
+            if (state.SnapshotBaseline)
             {
                 TimelineIngestResult snapshotResult =
-                    state.Timeline.IngestSnapshot(state.SnapshotBaseline, L"baseline");
+                    state.Timeline.IngestSnapshot(*state.SnapshotBaseline, L"baseline");
                 PrintTimelineIngestResult(L"snapshot", snapshotResult);
             }
             else
@@ -25802,12 +25811,12 @@ static void HandleTimelineCommand(
                 std::wstring loadError;
                 if (ToLower(target) == L"baseline")
                 {
-                    if (!state.HasSnapshotBaseline)
+                    if (!state.SnapshotBaseline)
                     {
                         std::wcerr << L"!timeline ingest snapshot: no session baseline captured\n";
                         break;
                     }
-                    document = state.SnapshotBaseline;
+                    document = *state.SnapshotBaseline;
                 }
                 else if (!ReadSnapshotJsonFile(target, &document, &loadError))
                 {
@@ -25906,14 +25915,14 @@ static void HandleTimelineCommand(
             std::wstring loadError;
             if (ToLower(target) == L"baseline")
             {
-                if (!state.HasSnapshotBaseline)
+                if (!state.SnapshotBaseline)
                 {
                     std::wcerr << L"!timeline reconcile: no session baseline captured\n";
                     break;
                 }
-                document = state.SnapshotBaseline;
+                document = *state.SnapshotBaseline;
             }
-            else if (!ReadSnapshotJsonFile(target, &document, &loadError))
+            else if (!AiSnapshotReview::Read(snapshots, target, &document, &loadError))
             {
                 std::wcerr << L"!timeline reconcile failed: " << loadError << L"\n";
                 break;
@@ -29124,6 +29133,7 @@ static void PrintAiHelp()
     std::wcout << L"  ai chat <goal> skips playbooks, process shortcuts, and command-recommendation plans.\n";
     std::wcout << L"  Exact read-only command lines after ai or ai chat still run as evidence.\n";
     std::wcout << L"  All model-selected tools and expensive local playbooks wait for ai go <review-id> confirm.\n";
+    std::wcout << L"  Snapshot files require separate approvals for reading and execution. Check ai show pending.\n";
     std::wcout << L"  Collected stdout/stderr is kept local. Use offline !kmon redact-image or redact-irp, then ai share preview/send.\n";
     std::wcout << L"  offline blocks all configured AI transports. The private/local-only external CLI is not offline inference.\n";
     std::wcout << L"  For local model output use KnLiveDbg.exe --offline ai infer <model.gguf> <model-sha256> <worker-sha256>.\n";
@@ -29378,7 +29388,8 @@ static bool PrintAiSubcommandHelp(const std::wstring& action)
     {
         std::wcout << L"ai go:\n";
         std::wcout << L"  ai go <review-id> confirm\n";
-        std::wcout << L"  Run the tool plan previewed by ai <goal> or ai chat once. Failed runs consume the review.\n";
+        std::wcout << L"  Approve the displayed step of an ai <goal> or ai chat review. Failed runs consume the review.\n";
+        std::wcout << L"  For snapshot files the first ID permits reading only. Check the SHA-256 values and use the new ID to run once.\n";
         std::wcout << L"  Use ai show pending to check the ID and arguments. Type ai no to cancel.\n";
     }
     else if (name == L"no")
@@ -31581,7 +31592,9 @@ static int RunConsoleSurfaceSelfTest()
                     &context,
                     goHelp.find(L"ai go <review-id> confirm") != std::wstring::npos &&
                         goHelp.find(L"Failed runs consume the review") != std::wstring::npos &&
-                        goHelp.find(L"ai chat") != std::wstring::npos,
+                        goHelp.find(L"ai chat") != std::wstring::npos &&
+                        goHelp.find(L"first ID permits reading only") != std::wstring::npos &&
+                        goHelp.find(L"SHA-256") != std::wstring::npos,
                     L"ai-go-subcommand-help");
                 const std::wstring suffixGoHelp = CaptureDetailedHelpOutput({L"ai", L"go", L"help"}, 0);
                 CheckConsoleSurfaceSelfTest(
@@ -46262,7 +46275,8 @@ static bool ExecuteAiCapabilitySnapshotDiff(
     DeviceClient& device,
     SymbolEngine& symbols,
     std::wstring* error,
-    std::wstring* structuredJsonOut = nullptr)
+    std::wstring* structuredJsonOut = nullptr,
+    const AiSnapshotReview* snapshots = nullptr)
 {
     (void)structuredJsonOut;
     bool ok = false;
@@ -46307,7 +46321,7 @@ static bool ExecuteAiCapabilitySnapshotDiff(
                 }
                 break;
             }
-            if (!state.HasSnapshotBaseline)
+            if (!state.SnapshotBaseline)
             {
                 if (error != nullptr)
                 {
@@ -46366,8 +46380,10 @@ static bool ExecuteAiCapabilitySnapshotDiff(
         PrintColoredText(L"ai tool", KNDBG_COLOR_TITLE);
         std::wcout << L": snapshot.diff\n";
         std::wcout << L"tool> " << JoinArgs(args, 0) << L"\n";
-        HandleDiffCommand(args, state, device, symbols);
-        ok = true;
+        bool completed = false;
+        HandleDiffCommand(args, state, device, symbols, snapshots, &completed);
+        ok = !snapshots || completed;
+        if (!ok && error) { *error = L"reviewed snapshot comparison failed"; }
     } while (false);
 
     return ok;
@@ -47157,7 +47173,8 @@ static bool ExecuteAiCapabilityTimelineReconcile(
     DeviceClient& device,
     std::wstring* error,
     std::wstring* structuredJsonOut,
-    TimelineScanBudget* read)
+    TimelineScanBudget* read,
+    const AiSnapshotReview* snapshots)
 {
     bool ok = false;
 
@@ -47198,7 +47215,7 @@ static bool ExecuteAiCapabilityTimelineReconcile(
         PrintColoredText(L"ai tool", KNDBG_COLOR_TITLE);
         std::wcout << L": timeline.reconcile\n";
         std::wcout << L"tool> " << JoinArgs(args, 0) << L"\n";
-        HandleTimelineCommand(args, state, structuredJsonOut, &device, nullptr, read);
+        HandleTimelineCommand(args, state, structuredJsonOut, &device, nullptr, read, snapshots);
         ok = true;
     } while (false);
 
@@ -47928,7 +47945,8 @@ static bool ExecuteAiCapabilitySnapshotShow(
     DeviceClient& device,
     SymbolEngine& symbols,
     std::wstring* error,
-    std::wstring* structuredJsonOut = nullptr)
+    std::wstring* structuredJsonOut = nullptr,
+    const AiSnapshotReview* snapshots = nullptr)
 {
     bool ok = false;
 
@@ -47993,8 +48011,10 @@ static bool ExecuteAiCapabilitySnapshotShow(
         PrintColoredText(L"ai tool", KNDBG_COLOR_TITLE);
         std::wcout << L": snapshot.show\n";
         std::wcout << L"tool> " << JoinArgs(args, 0) << L"\n";
-        HandleSnapshotCommand(args, state, device, symbols, structuredJsonOut);
-        ok = true;
+        bool completed = false;
+        HandleSnapshotCommand(args, state, device, symbols, structuredJsonOut, snapshots, &completed);
+        ok = !snapshots || completed;
+        if (!ok && error) { *error = L"reviewed snapshot display failed"; }
     } while (false);
 
     return ok;
@@ -48014,7 +48034,8 @@ static bool ExecuteAiCapabilityPlan(
     std::wstring* error,
     std::wstring* structuredJsonOut = nullptr,
     TimelineScanBudget* timelineRead = nullptr,
-    TiReviewWindow* tiRead = nullptr)
+    TiReviewWindow* tiRead = nullptr,
+    const AiSnapshotReview* snapshots = nullptr)
 {
     bool ok = false;
     std::vector<AiCapabilityStepResult> results;
@@ -48262,7 +48283,7 @@ static bool ExecuteAiCapabilityPlan(
             }
             else if (step.Tool == L"timeline.reconcile")
             {
-                stepOk = ExecuteAiCapabilityTimelineReconcile(step, state, device, error, structuredJsonOut, timelineRead);
+                stepOk = ExecuteAiCapabilityTimelineReconcile(step, state, device, error, structuredJsonOut, timelineRead, snapshots);
             }
             else if (step.Tool == L"graph.query")
             {
@@ -48387,11 +48408,17 @@ static bool ExecuteAiCapabilityPlan(
             }
             else if (step.Tool == L"snapshot.capture")
             {
+                const auto previous = state.SnapshotBaseline;
                 stepOk = ExecuteAiCapabilitySnapshotCapture(step, state, device, symbols, error, structuredJsonOut);
+                if (stepOk && snapshots && (!state.SnapshotBaseline || state.SnapshotBaseline == previous))
+                {
+                    if (error) { *error = L"reviewed snapshot capture failed"; }
+                    stepOk = false;
+                }
             }
             else if (step.Tool == L"snapshot.show")
             {
-                stepOk = ExecuteAiCapabilitySnapshotShow(step, state, device, symbols, error, structuredJsonOut);
+                stepOk = ExecuteAiCapabilitySnapshotShow(step, state, device, symbols, error, structuredJsonOut, snapshots);
             }
             else if (step.Tool == L"memory.read_virtual")
             {
@@ -48431,7 +48458,7 @@ static bool ExecuteAiCapabilityPlan(
             }
             else if (step.Tool == L"snapshot.diff")
             {
-                stepOk = ExecuteAiCapabilitySnapshotDiff(step, state, device, symbols, error, structuredJsonOut);
+                stepOk = ExecuteAiCapabilitySnapshotDiff(step, state, device, symbols, error, structuredJsonOut, snapshots);
             }
             else if (step.Tool == L"assistant.answer")
             {
@@ -48622,6 +48649,40 @@ static void UpdateAiSessionFromCapabilityPlan(AiPlanState& aiState, const AiCapa
 
 #include "AiToolPreflight.inl"
 
+static bool BindAiSnapshots(AiToolReview& review, const DebuggerState& state)
+{
+    auto& inputs = review.Snapshots;
+    bool captured = false;
+    for (const auto& step : review.Plan.Steps)
+    {
+        if (step.Tool == L"snapshot.capture") { captured = true; continue; }
+        const bool show = step.Tool == L"snapshot.show";
+        const bool diff = step.Tool == L"snapshot.diff";
+        if (!show && !diff && step.Tool != L"timeline.reconcile") { continue; }
+
+        ai_preflight::Args args;
+        if (!args.Read(step)) { return false; }
+        if (diff && args.Has(L"old"))
+        {
+            if (!inputs.Add(args.Get(L"old")) || !inputs.Add(args.Get(L"new"))) { return false; }
+            continue;
+        }
+        if (!diff)
+        {
+            const auto target = args.Has(L"path") ? args.Get(L"path") : args.Get(show ? L"source" : L"snapshot");
+            if (!target.empty() && ToLower(target) != L"baseline")
+            {
+                if (!inputs.Add(target)) { return false; }
+                continue;
+            }
+        }
+        if (captured) { inputs.UsesCapturedBaseline = true; }
+        else if (state.SnapshotBaseline) { inputs.Baseline = state.SnapshotBaseline; }
+        else { return false; }
+    }
+    return true;
+}
+
 static void PrintAiToolApproval(const AiToolReview& review)
 {
     if (review.Timeline)
@@ -48642,6 +48703,37 @@ static void PrintAiToolApproval(const AiToolReview& review)
                    << L" max_visits=" << std::to_wstring(window.MaximumVisits())
                    << L"\nLater TI events are excluded. Clearing or evicting events expires this review.\n";
     }
+    const auto& inputs = review.Snapshots;
+    if (inputs.Baseline)
+    {
+        std::wcout << L"Session baseline at review: processes=" << std::to_wstring(inputs.Baseline->Processes.size())
+                   << L" records=" << std::to_wstring(inputs.Baseline->Records.size()) << L" label=";
+        TeeStreambuf::WriteStatus(ai_display::Field(inputs.Baseline->Label));
+        std::wcout << L"\nReplacing the session baseline expires this review.\n";
+    }
+    if (inputs.UsesCapturedBaseline)
+    {
+        std::wcout << L"A later step uses the new baseline captured by this plan.\n";
+    }
+    for (const auto& pair : inputs.Files)
+    {
+        const auto& input = pair.second;
+        std::wcout << L"Snapshot input ";
+        TeeStreambuf::WriteStatus(ai_display::Field(pair.first) + L" -> " + ai_display::Field(input.AbsolutePath));
+        if (inputs.Prepared)
+        {
+            std::wcout << L" bytes=" << std::to_wstring(input.Bytes) << L" sha256=" << input.Sha256;
+        }
+        std::wcout << L"\n";
+    }
+    if (inputs.NeedsRead())
+    {
+        std::wcout << L"Read local snapshot files only (64 MiB combined). No tools will run.\n"
+                   << L"To read snapshot files only, type ai go " << review.Id
+                   << L" confirm\nCheck the hashes before approving execution with the new ID. Type ai no to cancel.\n";
+        return;
+    }
+    if (inputs.Prepared) { std::wcout << L"Execution uses the reviewed snapshots without reopening files.\n"; }
     std::wcout << L"Review all steps (debugger radix " << std::to_wstring(review.NumberBase)
                << L"). To run once, type ai go " << review.Id
                << L" confirm\nType ai no to cancel. Other commands discard this review.\n";
@@ -48663,6 +48755,12 @@ static AiCapabilityQueryResult StageAiToolReview(
         return AiCapabilityQueryResult::Failed;
     }
     AiToolReview pending{L"tools-" + nonce, plan, query, verbose, state.NumberBase, {}};
+    if (!BindAiSnapshots(pending, state))
+    {
+        std::wcerr << L"Snapshot input requires a session baseline or a valid local path. No tools ran.\n";
+        WriteAiTranscriptEvent(aiState, L"ai_tool_plan_rejected", L"snapshot input unavailable", L"");
+        return AiCapabilityQueryResult::Failed;
+    }
     const auto scans = std::count_if(plan.Steps.begin(), plan.Steps.end(), ReadsRetainedTimeline);
     if (scans)
     {
@@ -48732,7 +48830,8 @@ static bool ExecuteAiCapabilityPlanWithCapture(
     std::wstring* stderrText,
     std::wstring* error,
     TimelineScanBudget* timelineRead = nullptr,
-    TiReviewWindow* tiRead = nullptr)
+    TiReviewWindow* tiRead = nullptr,
+    const AiSnapshotReview* snapshots = nullptr)
 {
     bool ok = false;
     std::wstring captured;
@@ -48741,7 +48840,7 @@ static bool ExecuteAiCapabilityPlanWithCapture(
         // Never tee untrusted observations to the live console before rendering
         // them as evidence. Keep the unmodified text for local replay.
         ScopedWideStreamCapture capture(&captured, &capturedErr, false);
-        ok = ExecuteAiCapabilityPlan(plan, state, device, symbols, error, nullptr, timelineRead, tiRead);
+        ok = ExecuteAiCapabilityPlan(plan, state, device, symbols, error, nullptr, timelineRead, tiRead, snapshots);
     }
     if (!captured.empty()) { TeeStreambuf::WriteStatus(ai_display::Block(captured)); }
     if (!capturedErr.empty()) { std::wcerr << L"| " << ai_display::Diagnostic(capturedErr) << L"\n"; }
@@ -48931,6 +49030,33 @@ static void HandleAiPendingGo(
             WriteAiTranscriptEvent(aiState, L"ai_tool_plan_expired", L"reviewed TI ring expired", L"");
             break;
         }
+        if (review->Snapshots.Baseline && review->Snapshots.Baseline != state.SnapshotBaseline)
+        {
+            std::wcerr << L"reviewed session baseline expired. No tools ran.\n";
+            WriteAiTranscriptEvent(aiState, L"ai_tool_plan_expired", L"session baseline changed", L"");
+            break;
+        }
+        if (review->Snapshots.NeedsRead())
+        {
+            // This ID permits file inspection only. Consume it even when one
+            // input fails, and never dispatch a partial set of documents.
+            auto next = std::make_unique<AiToolReview>(*review);
+            const auto nonce = NewDisclosureId();
+            next->Id = L"tools-" + nonce;
+            if (nonce.empty() || next->Id == review->Id || !next->Snapshots.Prepare())
+            {
+                std::wcerr << L"Snapshot review failed. Check local files, format and combined size. No tools ran.\n";
+                WriteAiTranscriptEvent(aiState, L"ai_tool_plan_expired", L"snapshot review failed", L"");
+                break;
+            }
+            PrintAiCapabilityPlanPreview(next->Plan, IsAiCapabilityPlanExpensive(next->Plan));
+            PrintAiToolApproval(*next);
+            std::wcout.flush();
+            if (!std::wcout.good()) { break; }
+            WriteAiTranscriptEvent(aiState, L"ai_tool_plan_pending", L"snapshot inputs ready for review", L"");
+            aiState.PendingTools = std::move(next);
+            break;
+        }
         std::atomic<uint32_t> remaining{review->MaximumTimelineVisits};
         TimelineScanBudget timelineRead(review->MaximumTimelineVisits, remaining, {}, review->Timeline);
         const auto& plan = review->Plan;
@@ -48953,7 +49079,8 @@ static void HandleAiPendingGo(
                 &capturedErr,
                 &error,
                 review->Timeline ? &timelineRead : nullptr,
-                tiRead ? &*tiRead : nullptr))
+                tiRead ? &*tiRead : nullptr,
+                &review->Snapshots))
         {
             std::wcerr << L"ai tool execution failed: " << ai_display::Diagnostic(error) << L"\n";
             WriteAiTranscriptEvent(aiState, L"ai_tool_execution_failed", error, L"");
@@ -50709,6 +50836,7 @@ static bool TestAiToolPreflight(const DebuggerState& state)
         {L"driver.object", L"{}"}, {L"device.stack", L"{}"}, {L"dump.analyze", LR"({"file":"\\device"})"},
         {L"module.integrity", LR"({"name":"a","module":"b"})"}, {L"snapshot.diff", LR"({"risk":"other"})"},
         {L"snapshot.show", LR"({"warnings":"maybe"})"}, {L"snapshot.diff", LR"({"old":"a"})"},
+        {L"snapshot.diff", LR"({"old":"BASELINE","new":"other.json"})"},
         {L"hunt.run", LR"({"mode":"invalid"})"}, {L"symbol.search", LR"({"mask":"test","max":"0"})"},
         {L"memory.read_virtual", LR"({"address":"1","count":"0"})"},
         {L"memory.read_physical", LR"({"phys":"1","unit":"3"})"},
@@ -50772,6 +50900,8 @@ struct TiReviewTestAccess
         return true;
     }
 };
+
+#include "AiSnapshotReviewSelfTest.inl"
 
 // Check the fixed steps before any confirmation, even if a different
 // loopback peer answers the self-test.
@@ -50924,6 +51054,11 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
         partialOut.find(L"tool> !timeline status") != std::wstring::npos) { return 54; }
     std::wcout << L"[ai.ti.review] reads=5 reset=1 interrupted=1 later=0\n";
 
+    const auto filePreview = run(L"ai chat review-snapshot");
+    if (!filePreview.Error.empty() || !fixedPlan({{L"snapshot.show", LR"({"path":"unopened-fixture.json"})"}}) ||
+        !session.PendingTools->Snapshots.NeedsRead() || filePreview.Output.find(L"To read snapshot files only") == std::wstring::npos ||
+        filePreview.Output.find(L"tool>") != std::wstring::npos || filePreview.Output.find(L"sha256=") != std::wstring::npos ||
+        !run(L"ai no").Error.empty() || session.PendingTools || session.LastEvidenceOutput != tiEvidence) { return 59; }
     const auto advisory = run(L"ai chat review-answer");
     if (session.PendingTools || !advisory.Error.empty() || advisory.Output.find(L"| advisory-only") == std::wstring::npos ||
         session.LastEvidenceOutput != tiEvidence) { return 29; }
@@ -50943,10 +51078,13 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
         denied.Output.find(L"tool>") != std::wstring::npos || session.LastEvidenceOutput != tiEvidence ||
         run(reset).Error.find(L"no pending") == std::wstring::npos) { return 43; }
     AiCapabilityPlan partial{};
-    partial.Steps = {{L"timeline.status", L"{}"}, {L"snapshot.capture", L"{}"}};
+    partial.Steps = {{L"timeline.status", L"{}"}, {L"snapshot.capture", L"{}"}, {L"snapshot.show", L"{}"}};
     if (StageAiToolReview(session, state, partial, L"fixed failure", false) != AiCapabilityQueryResult::Deferred) { return 25; }
+    if (!session.PendingTools->Snapshots.UsesCapturedBaseline) { return 58; }
     const auto fail = approval(session.PendingTools->Id);
-    if (run(fail).Error.find(L"snapshot.capture requires") == std::wstring::npos || session.PendingTools ||
+    const auto partialFailure = run(fail);
+    if (partialFailure.Error.find(L"snapshot.capture requires") == std::wstring::npos || session.PendingTools ||
+        partialFailure.Output.find(L"tool> !snapshot show") != std::wstring::npos ||
         run(fail).Error.find(L"no pending") == std::wstring::npos) { return 26; }
     // The cost shortcut is reserved for built-in playbooks. Exercise it
     // with the provider off and never run the expensive example.
@@ -50983,13 +51121,22 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
     // A handler returning before it reached the store is not an empty successful read.
     AiCapabilityPlan reads{};
     reads.Steps = {{L"timeline.reconcile", L"{}"}, {L"timeline.status", L"{}"}};
-    if (StageAiToolReview(session, state, reads, L"missing fixture", false) != AiCapabilityQueryResult::Deferred) { return 44; }
-    const auto noBaseline = run(approval(session.PendingTools->Id));
-    if (noBaseline.Error.find(L"reviewed timeline read failed") == std::wstring::npos ||
-        noBaseline.Output.find(L"tool> !timeline status") != std::wstring::npos || session.PendingTools) { return 45; }
+    if (StageAiToolReview(session, state, reads, L"missing fixture", false) != AiCapabilityQueryResult::Failed ||
+        session.PendingTools) { return 44; }
 
-    state.HasSnapshotBaseline = true;
-    state.SnapshotBaseline.Label = L"fixture";
+    SnapshotDocument sessionFixture{};
+    sessionFixture.Label = L"fixture";
+    state.SnapshotBaseline = std::make_shared<const SnapshotDocument>(sessionFixture);
+    const auto lastEvidence = session.LastEvidenceOutput;
+    if (StageAiToolReview(session, state, reads, L"replaced baseline", false) != AiCapabilityQueryResult::Deferred)
+        { return 45; }
+    const auto changedBaseline = approval(session.PendingTools->Id);
+    state.SnapshotBaseline = std::make_shared<const SnapshotDocument>(sessionFixture);
+    const auto refused = run(changedBaseline);
+    if (refused.Error.find(L"reviewed session baseline expired") == std::wstring::npos ||
+        refused.Output.find(L"tool>") != std::wstring::npos || session.PendingTools ||
+        session.LastEvidenceOutput != lastEvidence || run(changedBaseline).Error.find(L"no pending") == std::wstring::npos)
+        { return 57; }
     reads.Steps = {{L"timeline.export", L"{}"}, {L"graph.query", L"{}"}, {L"timeline.reconcile", L"{}"}};
     if (StageAiToolReview(session, state, reads, L"fixed windows", false) != AiCapabilityQueryResult::Deferred ||
         session.PendingTools->MaximumTimelineVisits != 6) { return 46; }
@@ -51002,6 +51149,7 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
         rows.find(L"fixed-row-one") == std::wstring::npos || rows.find(L"fixed-row-two") == std::wstring::npos ||
         rows.find(later.Summary) != std::wstring::npos || rows.find(L"total_events=2 matched_events=2") == std::wstring::npos ||
         rows.find(L" timeline_events=2 ") == std::wstring::npos) { return 47; }
+    if (const auto rc = TestAiSnapshotReview(state, session, run)) { return rc; }
     std::wcout << L"[ai.timeline.review] tools=5 reset=1 missing=1 later=0\n";
     std::wcout << L"[ai.tool.review] confirmed=1 malformed=8 nonlocal=3 rejected=24 radix=1 partial=1 local=1\n";
     return 0;
@@ -53158,9 +53306,9 @@ static McpEngineResult DispatchMcpRequest(
         }
         else if (request.Name == L"kn://snapshot/current")
         {
-            if (state.HasSnapshotBaseline)
+            if (state.SnapshotBaseline)
             {
-                result.StructuredJson = BuildSnapshotJson(state.SnapshotBaseline);
+                result.StructuredJson = BuildSnapshotJson(*state.SnapshotBaseline);
             }
             else
             {
@@ -56132,8 +56280,7 @@ int wmain(int argc, wchar_t** argv)
     state.ByovdFixtureCleanupRequested = false;
     state.ByovdFixtureUnloaded = false;
     state.CloakActive = false;
-    state.HasSnapshotBaseline = false;
-    state.SnapshotBaseline = SnapshotDocument{};
+    state.SnapshotBaseline.reset();
     state.SnapshotBaselineJsonPath.clear();
     state.SnapshotBaselineReportPath.clear();
     state.Backend = DebuggerState::BackendMode::Auto;

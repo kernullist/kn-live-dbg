@@ -2262,10 +2262,10 @@ bool WriteSnapshotJsonFile(const std::wstring& path, const SnapshotDocument& doc
     return saved;
 }
 
-bool ReadSnapshotJsonFile(const std::wstring& path, SnapshotDocument* document, std::wstring* error)
+static bool ParseSnapshotDocument(const std::wstring& path, const std::wstring& json,
+    SnapshotDocument* document, std::wstring* error)
 {
     bool ok = false;
-    std::wstring json;
 
     if (error != nullptr)
     {
@@ -2287,10 +2287,6 @@ bool ReadSnapshotJsonFile(const std::wstring& path, SnapshotDocument* document, 
             break;
         }
 
-        if (!ReadSnapshotTextFile(path, &json, error))
-        {
-            break;
-        }
         if (!ValidateJsonDocument(json))
         {
             if (error != nullptr)
@@ -2727,6 +2723,31 @@ bool ReadSnapshotJsonFile(const std::wstring& path, SnapshotDocument* document, 
         *document = SnapshotDocument{};
     }
     return ok;
+}
+
+bool ReadSnapshotJsonFile(const std::wstring& path, SnapshotDocument* document, std::wstring* error)
+{
+    std::wstring json;
+    if (document && !ReadSnapshotTextFile(path, &json, error))
+    {
+        *document = SnapshotDocument{};
+        return false;
+    }
+    return ParseSnapshotDocument(path, json, document, error);
+}
+
+bool ParseSnapshotJsonBytes(const std::wstring& source, const std::vector<uint8_t>& bytes,
+    SnapshotDocument* document, std::wstring* error)
+{
+    std::wstring json;
+    if (bytes.empty() || bytes.size() > SnapshotMaxTextFileBytes ||
+        !Utf8ToWide(std::string(bytes.begin(), bytes.end()), &json))
+    {
+        if (document) { *document = SnapshotDocument{}; }
+        if (error) { *error = L"invalid snapshot byte count or UTF-8"; }
+        return false;
+    }
+    return ParseSnapshotDocument(source, json, document, error);
 }
 
 bool SnapshotJsonStrictParsingSelfTest()

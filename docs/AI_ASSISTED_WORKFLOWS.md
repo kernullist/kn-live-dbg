@@ -389,8 +389,26 @@ original bounds.
 
 These bounds cover `timeline.status`, `timeline.query`, `timeline.export`,
 `graph.query` and the stored events used by `timeline.reconcile`. The
-reconciliation snapshot and live device status are still evaluated at
-execution.
+controller checks live device status at execution.
+
+For `snapshot.show`, `snapshot.diff` and `timeline.reconcile`, check the
+snapshot source. Replacing the session baseline expires a review that
+uses it. A step that depends on `snapshot.capture` in the same plan uses
+that new capture. If capture fails, the remaining steps stop.
+
+**Snapshot files require two approvals.**
+
+1. Check each proposed path and its resolved local path. Use
+   `ai go <review-id> confirm` to read the listed files only. The controller
+   accepts resident files on fixed local drives, with a combined limit of
+   64 MiB. The plan cannot run with a missing or invalid input.
+2. Run `ai show pending` to check each byte count and SHA-256 against the
+   files you intended to use. Confirm with the **new** ID to execute once
+   using those contents. Later edits to the files cannot enter the result.
+
+Use `ai no` at either prompt to discard the review. Ask again to compare
+updated files. In a two-file diff, use a path such as `.\baseline` for a
+file literally named `baseline`. That word alone selects the live mode.
 
 A proposed `ti.query` has its own **Retained TI at review** line. Check
 the number of events, the first and last arrival sequence numbers and
@@ -413,7 +431,8 @@ earlier steps may have taken effect. Check the output before starting over.
 Approval covers the displayed steps once in this session. It grants no
 permission to send evidence. The controller marks captured tool text with
 `| ` on initial display and replay. The target can change between the preview
-and the first read. A review does not pin a live process or file version.
+and the first read. Snapshot approval leaves live processes and other
+kinds of file inputs outside these guarantees.
 
 ### Run a command plan
 

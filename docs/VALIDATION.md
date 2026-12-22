@@ -15269,6 +15269,40 @@ This evidence covers loopback TLS and a local HTTP listener. Cross-host
 reservation and recovery, native HTTPS bindings, browser consent with an
 external issuer and kernel activity were outside this run.
 
+## Reviewed snapshot inputs on 2026-12-22
+
+Run the [loopback review test](../tools/test-ai-tool-review.py) with the
+x64 Release controller. It uses a private working directory and synthetic
+documents. The [snapshot fixture](../user/AiSnapshotReviewSelfTest.inl)
+uses the same console approval and evidence handlers as the operator.
+
+```powershell
+python -I -B tools/test-ai-tool-review.py --exe .\x64\Release\KnLiveDbg.exe
+.\x64\Release\KnLiveDbg.exe --self-test console
+```
+
+The loopback model proposed `snapshot.show` for a missing file. The first
+prompt allowed a file read only. Cancelling left the evidence unchanged.
+A separate fixed plan referenced two files that did not yet exist at
+preview time. A valid first file and malformed second file consumed the
+read ID without running the first tool. Another trial cancelled the
+prepared review and rejected its execution ID.
+
+For the successful trial the review displayed two byte counts and SHA-256
+values. The fixture checked both hashes against the original UTF-8 inputs
+and replaced both files before execution. Ordinary snapshot reads returned
+both replacement labels. The pending review kept the original hashes.
+`snapshot.show`, `timeline.reconcile` and the two-file `snapshot.diff`
+used the original labels on execution and on evidence replay. Both IDs
+were single-use. The controller rejected an unlisted input spelling.
+
+A missing session baseline failed before preview. Replacing a baseline
+with an identical copy invalidated the review before dispatch. With the
+device closed, a failed capture stopped the following display. The
+argument checks rejected `baseline` in the old-file position of a two-file
+diff. These tests do not establish capture success with a live driver,
+concurrent device state or identity guarantees for unrelated file readers.
+
 ## Reviewed TI ring on 2026-12-22
 
 Run the [AI review test](../tools/test-ai-tool-review.py) and the

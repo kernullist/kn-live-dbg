@@ -1049,7 +1049,7 @@ namespace
         { L"ask", L"ai ask <prompt>", L"compatibility: send a free-form request" },
         { L"chat", L"ai chat <goal> [/verbose]", L"natural-language tool picker; skips playbooks" },
         { L"plan", L"ai plan <prompt>", L"build a validated command plan" },
-        { L"go", L"ai go <review-id> confirm", L"approve the pending tool plan once" },
+        { L"go", L"ai go <review-id> confirm", L"approve the displayed file read or tool run once" },
         { L"no", L"ai no", L"cancel the pending tool plan" },
         { L"run", L"ai run [index|all]", L"execute planned read-only commands" },
         { L"write", L"ai write [index] [confirm]", L"preview or confirm a write-like plan step" },

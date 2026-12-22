@@ -773,10 +773,10 @@ static int RunCommandAuditSelfTest()
             L"clearing retained evidence removes operator discovery entries");
     }
     {
-        const bool previousBaseline = state.HasSnapshotBaseline;
-        state.HasSnapshotBaseline = true;
+        const auto previousBaseline = state.SnapshotBaseline;
+        state.SnapshotBaseline = std::make_shared<const SnapshotDocument>();
         const auto reply = run(L"!timeline reconcile snapshot baseline");
-        state.HasSnapshotBaseline = previousBaseline;
+        state.SnapshotBaseline = previousBaseline;
         check(!device.IsOpen() && reply.Error.empty() &&
             reply.Output.find(L"kernel_ring_loss_status=unavailable live_dropped=unknown") != std::wstring::npos &&
             reply.Output.find(L"[timeline.reconcile.live] driver device is not open") != std::wstring::npos,

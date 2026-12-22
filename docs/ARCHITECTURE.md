@@ -2031,9 +2031,8 @@ Newest-first scans start at the reviewed end. Status, graph totals, TI
 coverage and reconciliation use the same prefix. The plan shares a visit
 budget equal to the reviewed row count times the number of retained reads.
 An expired window or a handler that never reaches the store stops the plan.
-No row is kept in the store solely for a review. A separate live status
-query or snapshot input can change. MCP reads keep their existing budgets
-and use the current store.
+No row is kept in the store solely for a review. Live status can change.
+MCP reads keep their existing budgets and use the current store.
 
 For `ti.query`, [TiSubscriber](../user/ThreatIntelSubscriber.cpp) captures
 a separate ring prefix and the number of approved TI reads. The controller
@@ -2050,6 +2049,28 @@ of an empty ring each consume one pass. The handler must make exactly one
 successful reservation per step. A failed check stops dispatch and leaves
 the previous evidence available. The histogram and text search still hold
 the ring lock for their scan. Direct console and MCP queries use live data.
+
+A [snapshot review](../user/AiSnapshotReview.h) records the identity of
+the immutable session baseline if a step reads it. Replacement consumes
+the pending approval before dispatch, even for an identical replacement.
+A read after a capture in the plan depends on that capture succeeding.
+The controller checks that the capture actually installed a new baseline.
+
+For file inputs the initial review resolves each argument against the
+working directory without opening a file. The first confirmation permits
+local reads and parsing only. The controller pins the parent directories,
+opens each resident file with a read lease and feeds the hashed bytes
+to the same [snapshot parser](../user/SnapshotJson.cpp) as the file reader.
+The parser retains the boot receipt checks. The controller charges each
+distinct argument once against a combined 64 MiB input limit. Different
+spellings can count separately. Each lease ends after the consistency check.
+
+Only a complete set of documents earns a fresh execution ID. The second
+review shows the paths, byte counts and digests. The handlers take their
+inputs from that set and reject a missing key. They never reopen the
+approved paths. Both confirmations recheck the timeline, TI ring, radix
+and any session baseline. Discarding the plan releases its documents.
+Direct console and MCP commands retain their usual snapshot readers.
 
 At the provider boundary, collected stdout/stderr and unclassified requests are
 denied for every provider, including CLI. Operator-authored questions and planning

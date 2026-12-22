@@ -368,6 +368,8 @@
     <ClInclude Include="ExecutionSurfaceScanner.h" />
     <ClInclude Include="AiCapabilityCatalog.h" />
     <ClInclude Include="AiToolPreflight.inl" />
+    <ClInclude Include="AiSnapshotReview.h" />
+    <ClInclude Include="AiSnapshotReviewSelfTest.inl" />
     <ClInclude Include="AiDisplay.h" />
     <ClInclude Include="AiModelCatalog.h" />
     <ClInclude Include="AiProvider.h" />

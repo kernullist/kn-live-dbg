@@ -275,7 +275,9 @@ namespace ai_preflight
         if (tool == L"snapshot.show") { return args.Count({L"source", L"path"}) <= 1; }
         if (tool == L"snapshot.diff")
         {
-            return args.Has(L"old") == args.Has(L"new") && OneOf(ToLower(args.Get(L"risk")), {L"", L"high", L"all"});
+            // The console reserves this first positional argument for a live capture.
+            return args.Has(L"old") == args.Has(L"new") && ToLower(args.Get(L"old")) != L"baseline" &&
+                OneOf(ToLower(args.Get(L"risk")), {L"", L"high", L"all"});
         }
         if (tool == L"payload.inspect" || tool == L"address.inspect")
         {
