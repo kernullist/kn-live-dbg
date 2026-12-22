@@ -1488,6 +1488,41 @@ retained hashes. It covers only the disposable objects in that
 operation. It does not attest to the parent or model worker and
 cannot prove a timeout from the absence of a decrement.
 
+## Graded follow-up choices on 2026-12-23
+
+On Windows x64 the [paired review test](../tools/test-claim-review-pair.py)
+used [six synthetic questions](BENCHMARK_CORPUS.md#grade-follow-up-choices),
+two local signing keys and scripted answers. Both reviewers could record
+and replay their decisions while the evaluator's rubric was absent.
+Comparison required the original rubric. Replacing the file, supplying a
+new digest, changing the assignment with the old signatures or removing
+the grading requirement failed verification.
+
+| Measure | Evidence alone | Evidence and recorded choices |
+| --- | ---: | ---: |
+| Acceptable next step over questions with a rule | 2/5 | 3/5 |
+| Acceptable next step over all registered questions | 2/6 | 3/6 |
+| Correct verdict and acceptable next step over questions with both references | 1/5 | 2/5 |
+
+Both reviewers matched the rule on two questions, the assisted reviewer
+alone on one and neither on two. One question had no rule. Different
+choices qualified on the first question. On the third, a reviewer abstained
+on the verdict and still chose an acceptable action. The test clock gave
+400 ns and 200 ns respectively on those two questions. This checks the
+sign of the difference and which rows contributed to it.
+
+The initial unavailable-source test attached its expected action to the
+first question. Only the second had an available original. The corrected
+test checks both role results in registration order, including nulls on
+either side. A separate calculation checked 8,112 combinations of rules,
+answers and references. Ungraded assignments and comparisons matched the
+previous implementation byte for byte for all four combinations of present
+and absent checkpoints in the compatibility test.
+
+These controls do not establish expert agreement, real review times,
+better recommendations or successful investigations. The evaluator must
+document the provenance and timing of the independent rules.
+
 ## Assigned claim review comparisons on 2026-12-21
 
 The [paired review workflow](BENCHMARK_CORPUS.md#compare-two-assigned-claim-reviews)

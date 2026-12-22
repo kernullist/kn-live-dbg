@@ -54,6 +54,9 @@ def arguments():
         proof.add_split_options(sub)
         for flag in (*common, *flags):
             sub.add_argument("--" + flag, required=True, action="append", help=OPTIONS[flag])
+        if action in ("assign", "compare"):
+            sub.add_argument("--followup-rubric", nargs=2, action="append", metavar=("PATH", "SHA256"),
+                             help="private acceptable next steps and separately retained digest, required at both stages if used")
         if action != "assign":
             sub.add_argument("--assignment", nargs=2, action="append", required=action == "compare",
                              metavar=("PATH", "SHA256"), help="private assignment and independently retained digest")
@@ -78,7 +81,7 @@ def arguments():
         value = values[0]
         if name.endswith("_sha256") or name in ("challenge", "review_session"):
             digest(value)
-        if name in ("assignment", "unaided_receipt", "assisted_receipt"):
+        if name in ("assignment", "unaided_receipt", "assisted_receipt", "followup_rubric"):
             digest(value[1])
         setattr(args, name, value)
     if args.action in ("capture", "replay"):
@@ -171,11 +174,13 @@ def execute(stack):
     try:
         registration, execution, _ = proof.replay_with_originals(package, args, allow_repeat=True)
         references.adjudicate(report, originals, registration, execution)
+        rubric = read(*args.followup_rubric, pair.RUBRIC_LIMIT) if getattr(args, "followup_rubric", None) else None
         if args.action == "assign":
-            raw = pair.create(report, registration, args)
+            raw = pair.create(report, registration, args, rubric)
             root, policy = destination(inputs, args.out)
             cohort.publish_file(inputs, root / "assignment.knclaims", policy, raw)
-            result = dict(schema=work.FAMILY + "_assigned.v1", complete=report["complete"],
+            version = "_assigned.v1" if rubric is None else "_assigned.v2"
+            result = dict(schema=work.FAMILY + version, complete=report["complete"],
                           review_assignment_sha256=sha(raw), assignment=proof.decode(raw, pair.LIMIT))
         elif args.action == "compare":
             studies = pair.load(read(*args.assignment, pair.LIMIT), report, registration)
@@ -183,7 +188,7 @@ def execute(stack):
             for role in pair.ROLES:
                 source = getattr(args, role + "_receipt")
                 receipts[role] = read(*source, work.LIMIT) if source else None
-            result = pair.compare(studies, receipts)
+            result = pair.compare(studies, receipts, rubric)
         else:
             if args.assignment:
                 studies = pair.load(read(*args.assignment, pair.LIMIT), report, registration)

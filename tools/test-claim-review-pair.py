@@ -49,6 +49,8 @@ class Pair(unittest.TestCase):
         self.assertTrue(inspect("renamed.txt", self.assignment.read_bytes()))
         self.assertEqual(result["review_assignment_sha256"], pin(self.assignment))
         self.plan = result["assignment"]
+        version = "v2" if "followup_rubric_sha256" in self.plan else "v1"
+        self.assertEqual(result["schema"], "kn.claim_review_assigned." + version)
         self.bound = ["--assignment", self.assignment, pin(self.assignment)]
         self.assertNotEqual(self.plan["unaided"]["review_session"], self.plan["assisted"]["review_session"])
 
@@ -70,6 +72,8 @@ class Pair(unittest.TestCase):
         result, display = capture
         self.assertEqual(display.count(b"Recorded choices"), 0 if role == "unaided" else result["timed"])
         self.assertEqual(result["schema"], "kn.claim_review_report.v2")
+        for marker in (b"acceptable_followups", b"followup_nonce", b"followup_rubric_sha256", b"d"*64):
+            self.assertNotIn(marker, display + encoded(result))
         self.assertEqual(result["review_assignment_sha256"], pin(self.assignment))
         receipt = folder / ("review-%02d.knclaims" % result["timed"])
         self.assertEqual(json.loads(receipt.read_bytes())["schema"], "kn.claim_review_receipt.v2")
@@ -84,6 +88,138 @@ class Pair(unittest.TestCase):
         result, err = self.call("compare", *self.base, *self.bound, *args, code=code)
         self.assertEqual(err, b"")
         return result
+
+    def rubric(self, allowed=None):
+        # These synthetic labels are independent of the answers recorded below.
+        if allowed is None:
+            allowed = [["none", "recheck_facts"], ["seek_counterevidence"], ["more_observations"],
+                       ["none"], None, ["recheck_facts"]]
+        return dict(schema="kn.claim_review_followups.v1", archive_sha256=self.base[self.base.index("--archive-sha256")+1],
+                    followup_nonce="d"*64, questions=[dict(case=i, acceptable_followups=a)
+                                                      for i, a in enumerate(allowed, 1)])
+
+    def write_rubric(self, value):
+        path = self.root / "기준.knclaims"
+        path.write_bytes(encoded(value))
+        return ["--followup-rubric", path, pin(path)]
+
+    def test_preregistered_followups(self):
+        options = self.write_rubric(self.rubric())
+        self.flags.extend(options)
+        self.assign()
+        self.assertEqual(self.plan["schema"], "kn.claim_review_assignment.v2")
+        self.assertEqual(self.plan["followup_rubric_sha256"], options[2])
+        self.assertTrue(inspect("renamed.txt", options[1].read_bytes()))
+        for marker in (b"acceptable_followups", b"followup_nonce", b"d"*64):
+            self.assertNotIn(marker, self.assignment.read_bytes())
+        # Neither reviewer needs access to the answer file.
+        private = options[1].read_bytes()
+        options[1].unlink()
+        left = self.collect("unaided", b"A N\nB F\nC M\nA F\nB R\nA N\n")
+        right = self.collect("assisted", b"B F\nA R\nA M\nB F\nB F\nA N\n")
+        self.compare(left, right, 2)
+        options[1].write_bytes(private)
+        self.bound.extend(options)
+        result = self.compare(left, right)
+        self.assertEqual(result["schema"], "kn.claim_review_comparison.v2")
+        self.assertEqual(result["followup_rubric_sha256"], options[2])
+        self.assertEqual(self.compare(left, right), result)
+        self.assertNotIn(b"acceptable_followups", encoded(result))
+        self.assertNotIn(b"d"*64, encoded(result))
+        scores = result["followup_agreement"]
+        self.assertEqual((scores["known"], scores["unknown"]), (5, 1))
+        self.assertEqual(scores["paired"], dict(pairs=5, both=2, unaided_only=0, assisted_only=1, neither=2))
+        for role, correct, joint in (("unaided", 2, 1), ("assisted", 3, 2)):
+            self.assertEqual(scores[role]["over_known"], dict(numerator=correct, denominator=5, value=correct/5))
+            self.assertEqual(scores[role]["over_registered"], dict(numerator=correct, denominator=6, value=correct/6))
+            self.assertEqual(scores[role]["with_correct_verdict"], dict(numerator=joint, denominator=5, value=joint/5))
+        self.assertEqual([q["unaided"]["followup_match"] for q in result["questions"]],
+                         [True, False, True, False, None, False])
+        self.assertEqual([q["assisted"]["followup_match"] for q in result["questions"]],
+                         [True, True, True, False, None, False])
+        self.assertEqual(scores["paired_times"]["pairs"], 2)
+        self.assertEqual(scores["paired_times"]["assisted_minus_unaided_ns"], "-200")
+
+        # Preserving both reviewer identities and sessions is insufficient
+        # if the evaluator substitutes another answer file after the fact.
+        revised = self.rubric()
+        revised["questions"][0]["acceptable_followups"] = ["more_observations"]
+        replacement = self.write_rubric(revised)
+        self.compare(left, right, 2)  # New file, old external digest.
+        self.bound[-1] = replacement[-1]
+        self.compare(left, right, 2)  # Correct digest, different assignment.
+        other = dict(self.plan, followup_rubric_sha256=replacement[-1])
+        self.assignment.write_bytes(encoded(other))
+        self.bound[2] = pin(self.assignment)
+        self.compare(left, right, 2)  # Valid new assignment, old signatures.
+        self.compare(None, None, 1)
+        self.assignment.write_bytes(encoded(dict(schema="kn.claim_review_assignment.v1",
+                                                 unaided=self.plan["unaided"], assisted=self.plan["assisted"])))
+        self.bound = ["--assignment", self.assignment, pin(self.assignment)]
+        self.compare(left, right, 2)
+        self.bound.extend(replacement)
+        self.compare(None, None, 2)  # Cannot add a rubric to a legacy assignment.
+
+    def test_followup_missing_reviews(self):
+        options = self.write_rubric(self.rubric())
+        self.flags.extend(options)
+        self.assign()
+        left = self.collect("unaided", b"C F\nS\nA M\nQ\n", 1)
+        right = self.collect("assisted", b"A N\nA R\nA N\nB N\nB F\nB F\n")
+        self.bound.extend(options)
+        report = self.compare(left, right, 1)
+        grades = report["followup_agreement"]
+        self.assertEqual(grades["paired"], dict(pairs=2, both=1, unaided_only=1, assisted_only=0, neither=0))
+        self.assertEqual(grades["unaided"]["over_known"], dict(numerator=2, denominator=5, value=2/5))
+        self.assertEqual(grades["unaided"]["with_correct_verdict"]["numerator"], 1)
+        self.assertEqual(grades["assisted"]["over_known"]["numerator"], 4)
+        self.assertEqual(grades["paired_times"]["assisted_minus_unaided_ns"], "-50")
+        self.assertEqual([q["unaided"]["followup_match"] for q in report["questions"]],
+                         [True, None, True, None, None, None])
+        missing = self.compare(None, right, 1)["followup_agreement"]
+        self.assertEqual(missing["paired"]["pairs"], 0)
+        self.assertEqual(missing["unaided"]["over_known"], dict(numerator=0, denominator=5, value=0))
+        self.assertEqual(missing["assisted"]["over_registered"]["numerator"], 4)
+        self.assertIsNone(missing["paired_times"]["assisted_minus_unaided_ns"])
+
+    def test_followup_unknown(self):
+        options = self.write_rubric(self.rubric([None]*6))
+        self.flags.extend(options)
+        self.assign()
+        self.bound.extend(options)
+        report = self.compare(None, None, 1)
+        scores = report["followup_agreement"]
+        self.assertEqual((scores["known"], scores["unknown"], scores["known_with_verdict"]), (0, 6, 0))
+        for role in ROLES:
+            for metric in ("over_known", "with_correct_verdict"):
+                self.assertEqual(scores[role][metric], dict(numerator=0, denominator=0, value=None))
+            self.assertEqual(scores[role]["over_registered"], dict(numerator=0, denominator=6, value=0))
+
+    def test_invalid_followup_rubrics(self):
+        def reject(flags):
+            self.call("assign", *self.base, *self.flags, *flags, "--out", self.assignment.parent, code=2)
+            self.assertFalse(self.assignment.parent.exists())
+
+        for mutation in (lambda r: r.update(schema="other"), lambda r: r.update(archive_sha256="0"*64),
+                         lambda r: r.update(followup_nonce="0"*64), lambda r: r.pop("followup_nonce"),
+                         lambda r: r["questions"].pop(), lambda r: r["questions"].reverse(),
+                         lambda r: r["questions"][0].update(case=True),
+                         lambda r: r["questions"][0].update(note="private"),
+                         lambda r: r["questions"][1].update(case=1)):
+            data = self.rubric()
+            mutation(data)
+            reject(self.write_rubric(data))
+        for invalid in ([], "none", ["none", "none"], ["N"], [False], [["none"]], ["seek_counterevidence\n"]):
+            data = self.rubric()
+            data["questions"][0]["acceptable_followups"] = invalid
+            reject(self.write_rubric(data))
+        opts = self.write_rubric(self.rubric())
+        reject(opts*2)
+        reject([*opts[:2], "0"*64])
+        raw = opts[1].read_bytes()
+        for malformed in (raw.replace(b'"case":1', b'"case":1,"case":1'), raw + b" "*(32 << 10)):
+            opts[1].write_bytes(malformed)
+            reject([*opts[:2], pin(opts[1])])
 
     def test_paired_decisions(self):
         self.assign()
@@ -271,6 +407,26 @@ class Pair(unittest.TestCase):
         self.assertEqual(result["paired_review_times"]["with_advice"]["pairs"], 0)
         self.assertIsNone(result["paired_review_times"]["both_correct"]["unaided_ns"])
         self.assertEqual(result["reviews"]["assisted"]["states"], dict(reviewed=1, unavailable=2))
+
+        # A follow-up can have a reference even if the initial claim does not.
+        self.root = self.root / "followup"
+        self.root.mkdir()
+        self.assignment = self.root / "pair" / "assignment.knclaims"
+        # Only the second registered question has an available original.
+        options = self.write_rubric(self.rubric([["none"], ["more_observations"], ["none"]]))
+        self.flags.extend(options)
+        self.assign(1)
+        left = self.collect("unaided", b"C M\n", 1)
+        right = self.collect("assisted", b"A M\n", 1)
+        self.bound.extend(options)
+        result = self.compare(left, right, 1)
+        scores = result["followup_agreement"]
+        for role in ("unaided", "assisted"):
+            self.assertEqual([q[role]["followup_match"] for q in result["questions"]], [None, True, None])
+        self.assertEqual(scores["paired"]["both"], 1)
+        self.assertEqual(scores["known_with_verdict"], 0)
+        self.assertEqual(scores["assisted"]["over_known"], dict(numerator=1, denominator=3, value=1/3))
+        self.assertIsNone(scores["assisted"]["with_correct_verdict"]["value"])
 
 
 if __name__ == "__main__":

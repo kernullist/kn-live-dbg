@@ -284,8 +284,11 @@ A separate signer records verdicts and proposed next steps with or
 without a model's recorded choices. Windows controls cover interruption,
 missing evidence and replay. A [paired review](BENCHMARK_CORPUS.md#compare-two-assigned-claim-reviews)
 binds two distinct reviewers' keys to one comparison and matches verdict
-times on the same questions. An independent reviewer study is still
-needed to measure time savings, decision quality and follow-up value.
+times on the same questions. An evaluator can [register acceptable next
+steps](BENCHMARK_CORPUS.md#grade-follow-up-choices) before capture and
+measure agreement separately from verdict accuracy. An independent study
+is still needed to measure time savings, decision quality and the outcome
+of actually following the recommendations.
 
 For Gate 4, P16 can replay a registered Windows event corpus and check every
 allocated event in its EVTX files for overlap between development and heldout

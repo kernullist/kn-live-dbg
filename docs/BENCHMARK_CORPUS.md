@@ -1332,11 +1332,15 @@ needs a different key, separate from the execution controller. Choose
 `$reviewMode` as `console` for both participants or `scripted` for automated
 controls. Use `arm-1` or, when registered, `arm-2`.
 
+Set `$grading = @()` to compare choices without grading them. To evaluate
+the next steps, [prepare a private rubric](#grade-follow-up-choices)
+before running this block. Use the same `$grading` for comparison.
+
 ```powershell
 $tool = 'tools/review-claim-evidence.py'
 $directory = Join-Path $work 'assignment'
 $roles = @('--unaided-reviewer-sha256', $unaidedPin, '--assisted-reviewer-sha256', $assistedPin)
-$issued = & $python -I -B $tool assign @trust @evidence @signed @screen @roles --review-mode $reviewMode --view arm-1 --out $directory | ConvertFrom-Json
+$issued = & $python -I -B $tool assign @trust @evidence @signed @screen @roles @grading --review-mode $reviewMode --view arm-1 --out $directory | ConvertFrom-Json
 if ($LASTEXITCODE -notin 0,1 -or !$issued.review_assignment_sha256) { throw 'No assignment' }
 $issued.review_assignment_sha256
 ```
@@ -1375,7 +1379,7 @@ original `$bound` arguments. Comparison requires no private keys.
 ```powershell
 $left = @('--unaided-receipt', $unaidedFile, $unaidedDigest)
 $right = @('--assisted-receipt', $assistedFile, $assistedDigest)
-$paired = & $python -I -B $tool compare @trust @evidence @signed @screen @bound @left @right | ConvertFrom-Json
+$paired = & $python -I -B $tool compare @trust @evidence @signed @screen @bound @left @right @grading | ConvertFrom-Json
 if ($LASTEXITCODE -notin 0,1 -or $paired.review_assignment_sha256 -cne $assignmentPin) { throw 'Review comparison unavailable' }
 $paired | Format-List registered, eligible, known, paired_reviews, paired_answers, paired_known_answers, paired_review_times
 ```
@@ -1402,6 +1406,69 @@ last two. Individual totals in `reviews` still include timed skips and stops.
 The comparison describes these two sessions. Reviewer differences, previous
 exposure, missing checkpoints and input overhead can all affect the results.
 [Windows controls and limitations](VALIDATION.md#assigned-claim-review-comparisons-on-2026-12-21)
+
+### Grade follow-up choices
+
+Have an independent evaluator specify acceptable next steps before
+either reviewer sees a question. Use the frozen archive digest
+`$referencePin` and one entry for each registered question in order,
+including questions that may prove unavailable. Cases start at 1.
+Use `null` when the evaluator cannot judge a next step. Choosing
+`none` means the reviewer recommends no further investigation.
+
+This PowerShell 7.2+ example describes the six synthetic questions in
+the [Windows test](VALIDATION.md#graded-follow-up-choices-on-2026-12-23).
+Replace the rows with the evaluator's decisions for your archive.
+Run it in a private evaluator directory under `$work`. Keep the file
+off both review hosts.
+
+```powershell
+$rubricFile = Join-Path $work 'followups.knclaims'
+$salt = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+$questions = @(
+    [ordered]@{case=1; acceptable_followups=@('none','recheck_facts')}
+    [ordered]@{case=2; acceptable_followups=@('seek_counterevidence')}
+    [ordered]@{case=3; acceptable_followups=@('more_observations')}
+    [ordered]@{case=4; acceptable_followups=@('none')}
+    [ordered]@{case=5; acceptable_followups=$null}
+    [ordered]@{case=6; acceptable_followups=@('recheck_facts')}
+)
+$data = [ordered]@{
+    schema='kn.claim_review_followups.v1'
+    archive_sha256=$referencePin
+    followup_nonce=$salt
+    questions=$questions
+}
+$bytes = [Text.Encoding]::UTF8.GetBytes(($data | ConvertTo-Json -Depth 6 -Compress))
+$file = [IO.File]::Open($rubricFile, 'CreateNew', 'Write', 'None')
+try { $file.Write($bytes, 0, $bytes.Length) } finally { $file.Dispose() }
+$rubricPin = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+$grading = @('--followup-rubric', $rubricFile, $rubricPin)
+```
+
+Retain the approved digest separately for `assign` and `compare`.
+Keep the exact UTF-8 bytes (up to 32 KiB). Use each action at most once
+per list. Empty lists are invalid. Generate a fresh private nonce for
+every rubric so the digest does not reveal a short list of predictable
+choices. Only the digest goes into the assignment. Never pass `$grading`
+to `capture` or `replay`. A different or missing rubric stops a graded
+comparison. An earlier ungraded assignment cannot be graded retroactively.
+
+Read `$paired.followup_agreement` separately from verdict accuracy.
+
+| Field | How to read it |
+| --- | --- |
+| `known` and `unknown` | Counts of registered questions with and without a grading rule. Session completion does not imply full coverage. |
+| Each role's `over_known` and `over_registered` | Accepted next steps over questions with a rule and over all questions, respectively. A verdict abstention can still include an acceptable next step. |
+| Each role's `with_correct_verdict` | Both an accepted action and a correct verdict, over all questions with both references known (`known_with_verdict`). |
+| `paired` | For questions with a rule and two recorded responses, count matches by both, either alone or neither. |
+| `paired_times` | Total review time for each role and the assisted minus unaided difference, only where both actions were acceptable. They may have chosen different actions. |
+
+A missing or skipped response earns no credit and stays in the applicable
+denominators. The per-role `followup_match` is null for those responses
+and for questions without a rule. An empty denominator has a null rate.
+Agreement with the evaluator cannot establish whether an investigation
+would have succeeded.
 
 ## Replay an owned Windows acquisition
 

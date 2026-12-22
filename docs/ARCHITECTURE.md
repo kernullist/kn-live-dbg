@@ -2861,7 +2861,7 @@ establish reviewer identity, expertise or attention.
 ### Binding two review sessions
 
 A [paired review](BENCHMARK_CORPUS.md#compare-two-assigned-claim-reviews)
-uses a private `kn.claim_review_assignment.v1` file. The two entries bind
+uses a private `kn.claim_review_assignment.v1` file by default. The two entries bind
 the same signed execution and frozen independent references to distinct
 reviewer keys and session IDs. One reviewer sees the evidence alone. The
 other sees the same questions with one arm's recorded choices. Both use
@@ -2879,6 +2879,17 @@ The evaluator must establish when the assignment was frozen, who held
 each key and whether the participants had seen the answers. The paired
 time difference is descriptive. It cannot separate the effect of the
 recorded choices from differences between reviewers.
+
+An optional [follow-up rubric](BENCHMARK_CORPUS.md#grade-follow-up-choices)
+binds an ordered set of acceptable actions to the independent reference
+archive. The evaluator retains the rubric and its digest. Assignment v2
+includes only the digest, so the existing v2 receipt signatures cover
+the grading criteria without exposing the answers during review.
+Comparison v2 verifies the original rubric and reports agreement
+separately from verdict accuracy. The rubric requires a nonzero 32-byte
+nonce to make guessing small answer sets from the digest impractical.
+The verifier checks its encoding but cannot prove randomness, secrecy,
+independent authorship or when the labels were chosen.
 
 ### Choosing an observation for an inconclusive claim
 
