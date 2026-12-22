@@ -163,7 +163,8 @@ initialization returns a session header. Follow the
 The listener reserves the `io.modelcontextprotocol/` keys `protocolVersion`,
 `clientInfo` and `clientCapabilities` inside `params._meta` for per-request
 calls. Repeated session headers are rejected, including a combined list.
-For queued observe reads a session can [request progress](#session-scan-progress).
+Observe sessions and debugger sessions with writes locked can
+[request progress](#session-scan-progress) for selected reads.
 
 By default the HTTPS stdio bridge supplies the supported offer for an empty handshake.
 It forwards an explicit valid offer, then requires the supported revision
@@ -311,16 +312,17 @@ The private journal retains the receipt without the evidence body. An
 
 ### Session scan progress
 
-On current main, a direct `2025-06-18` observe POST can request
+On current main, a direct `2025-06-18` session POST can request
 [progress](https://modelcontextprotocol.io/specification/2025-06-18/basic/utilities/progress).
 Send the negotiated version and session ID, accept both JSON and SSE, and
 include `params._meta.progressToken`. Without this combination the session
 keeps its single JSON reply. The existing catalog still controls access.
 
-| Observe session | Eligible tools |
+| Session | Eligible tools |
 | --- | --- |
-| Shared password | `timeline.status`, `timeline.query`, `graph.query` and `ti.subscribe` with `action` omitted or set to `status` |
-| Source or target with evidence access | `timeline.query` only, with the usual target handle when required |
+| Debugger with writes locked | `timeline.status`, `timeline.query` and `graph.query` |
+| Shared observe | `timeline.status`, `timeline.query`, `graph.query` and `ti.subscribe` with `action` omitted or set to `status` |
+| Observe by source or target with evidence access | `timeline.query` only, with the usual target handle when required |
 
 The original POST can carry stages 1 and 2 [as below](#query-progress), then
 the session result with its original ID. Fast reads may skip notifications.
@@ -340,6 +342,22 @@ construction. The listener suppresses the cancelled reply. A late stop can
 still leave a successful receipt. A failed journal write leaves the last
 published phase authoritative.
 
+The debugger reads retained events through the same single-step plan as
+the JSON call. Enabling writes disables progress for the entire debugger
+session. The engine checks for cancellation while scanning, building the
+graph and printing rows. A synchronous call such as JSON encoding can run
+until the next check. Partial results stay off the wire. Text already
+printed locally remains visible. A streamed `timeline.query` takes
+`totalStored` under the same lock as the events it returns.
+
+Debugger sessions keep their usual limits and bounded in-memory receipts.
+They have no observe charges, journal or ID reservations. Text errors and
+timeouts keep the `kn.mcp_text.v1` descriptor. After a dispatched timeout,
+look up the same operation ID again to resolve `unknown_outcome`. The
+debugger audit records the session at admission and up to 512 UTF-16 code
+units of arguments, even if another client initializes a new session.
+[Debugger checks](VALIDATION.md#mcp-debugger-session-scans-on-2026-12-22)
+
 For `ti.subscribe` the engine checks before reading the counters, after
 the snapshot returns and after encoding the result. If the snapshot is
 waiting for a lock, the engine checks the signal when the call returns.
@@ -353,8 +371,8 @@ Following the [session transport rules][mcp-wire], losing the SSE connection
 alone leaves the job pending. The client can still request cancellation
 before the 30-second wait ends. Reinitializing a session withholds further
 frames for the previous session. The new session cannot cancel the old RPC.
-Ordinary timeouts and target expiry still apply. Only `timeline.query` can
-use a reserved operation ID for recovery after a lost first reply.
+Ordinary timeouts and target expiry still apply. Only eligible observe
+sessions can reserve an ID for `timeline.query` to recover a lost first reply.
 [Client example](MCP_SETUP.md#follow-a-session-scan) ·
 [Checks](VALIDATION.md#mcp-session-scans-on-2026-12-22)
 
@@ -427,7 +445,8 @@ and the journal accepts the outcome. Polling and subscriptions then agree.
 | Only dispatch was saved before exit or a failed final write | Recovery reports `unknown_outcome`. Final visit and payload counts remain unknown. |
 
 The response deadline alone allows a late return. Closing a subscription
-only stops its notifications. No path here interrupts a debugger command.
+only stops its notifications. These per-request rules apply to observe
+queries. Debugger reads use the session rules above.
 [Local checks](VALIDATION.md#mcp-query-interruption-on-2026-12-21)
 
 ### Task status subscriptions
@@ -1131,6 +1150,10 @@ as `a0ea541`, to compare the original catalog fields.
 Run the [session bridge test](../tools/test-mcp-session-bridge.py) with
 `--exe` and `--openssl` to check the HTTPS and OAuth launchers, cancellation
 and the saved receipts on loopback.
+
+Run the [debugger session test](../tools/test-mcp-debugger-scans.py) with
+`--exe` pointing to the current controller. It uses five synthetic events
+and waits through the 30-second response deadline.
 
 Run the [session scan test](../tools/test-mcp-session-scans.py) with `--exe`
 pointing to the current controller. Use `--previous-exe` with a build before

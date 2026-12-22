@@ -140,6 +140,7 @@ struct McpServerConfig
 
 class TimelineStore;
 struct TiSubscriberStats;
+bool IsMcpRetainedTimelineRead(const std::wstring& name);
 bool ValidateMcpObservationConfig(const McpServerConfig& config, std::wstring* error);
 bool IsMcpTlsClientUrl(const std::wstring& url);
 McpEngineResult ReadMcpObservedTimeline(const McpEngineRequest& request, const TimelineStore& timeline, TimelineScanBudget& scan);
@@ -231,10 +232,14 @@ public:
     std::shared_ptr<McpJob> TryPopJob();
     McpEngineResult OperationStatus(const std::wstring& operationId, const McpObserveGrant& grant = {}, const std::wstring& targetSession = {}) const;
     std::wstring ObserveBudgetJson(const McpObserveGrant& grant = {}) const;
-    bool DispatchJob(const std::shared_ptr<McpJob>& job, const McpEngineDispatchFn& dispatch);
+    // A debugger timeline stream uses its own reader. The ordinary dispatch
+    // callback still receives a scan budget only for observe requests.
+    bool DispatchJob(const std::shared_ptr<McpJob>& job, const McpEngineDispatchFn& dispatch,
+        const McpEngineDispatchFn& debuggerTimeline = {});
 
 private:
     friend int RunMcpToolCatalogSelfTest();
+    friend int RunMcpDebuggerTimelineFixture(uint16_t, const McpEngineDispatchFn&);
     friend int RunMcpJournalFixture(const wchar_t*, uint16_t, const std::vector<McpObserveGrant>&, uint32_t, bool, const McpOAuthConfig&);
     friend int RunMcpOAuthFixture(const McpServerConfig&);
     // Listener-side (transport) helpers.

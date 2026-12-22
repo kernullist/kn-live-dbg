@@ -834,6 +834,12 @@ namespace
         return config.AllowWrite ? ToolOutput::DebuggerWrite : ToolOutput::Unspecified;
     }
 
+    bool SessionProgressAllowed(const McpServerConfig& config, const std::wstring& name)
+    {
+        if (config.AllowWrite) { return false; }
+        return IsMcpRetainedTimelineRead(name) || (config.ObserveOnly && name == L"ti.subscribe");
+    }
+
     std::wstring BuildToolsList(const McpServerConfig& config, const McpObserveGrant& grant, bool offerForm,
         CatalogPage* page = nullptr)
     {
@@ -1201,8 +1207,23 @@ namespace
     }
 }
 
+bool IsMcpRetainedTimelineRead(const std::wstring& name)
+{
+    return name == L"timeline.query" || name == L"graph.query" || name == L"timeline.status";
+}
+
 bool McpOperationWireSelfTest()
 {
+    McpServerConfig locked;
+    for (const auto& tool : kTools)
+    {
+        const std::wstring name = tool.Name;
+        const bool retained = name == L"timeline.query" || name == L"timeline.status" || name == L"graph.query";
+        if (SessionProgressAllowed(locked, name) != retained || (retained && !tool.ReadOnly)) { return false; }
+    }
+    locked.AllowWrite = true;
+    for (const auto& tool : kTools) { if (SessionProgressAllowed(locked, tool.Name)) { return false; } }
+
     McpEngineResult result;
     result.IsError = true;
     result.Text = L"synthetic timeout";
@@ -2651,17 +2672,17 @@ void McpServer::CompleteJob(const std::shared_ptr<McpJob>& job, McpEngineResult 
     if (!job || job->Owner != this || job->Generation != listenerGeneration_) { return; }
     const bool deliver = TargetSessionAllowedLocked(job->Request.Grant, job->Request.TargetSession);
     McpObserveSettlement cost;
-    if (job->Observe)
+    if (job->Observe) { cost.ExaminedEvents = examinedEvents; }
+    if (interrupted)
     {
-        cost.ExaminedEvents = examinedEvents;
-        if (interrupted)
-        {
-            // Preserve actual visit charges but never retain or charge for a
-            // partial response. The task is settled only after Complete saves it.
-            cost.CancelledAfterDispatch = true;
-            result = InterruptedObservation(job->Request.Name);
-        }
-        else if (result.BudgetLimit != McpBudgetLimit::None)
+        // Publish a stop only after the reader saw it. Never retain a
+        // partial response. Only observe sessions have visit charges.
+        cost.CancelledAfterDispatch = true;
+        result = InterruptedObservation(job->Request.Name);
+    }
+    else if (job->Observe)
+    {
+        if (result.BudgetLimit != McpBudgetLimit::None)
         {
             result = ObserveBudgetError(result.BudgetLimit, L"dispatch");
         }
@@ -2925,7 +2946,8 @@ std::wstring McpServer::ObserveBudgetJson(const McpObserveGrant& grant) const
         L",\"per_result_payload_utf8_bytes\":" + std::to_wstring(usage.MaxResultPayloadBytes) + L"}";
 }
 
-bool McpServer::DispatchJob(const std::shared_ptr<McpJob>& job, const McpEngineDispatchFn& dispatch)
+bool McpServer::DispatchJob(const std::shared_ptr<McpJob>& job, const McpEngineDispatchFn& dispatch,
+    const McpEngineDispatchFn& debuggerTimeline)
 {
     McpEngineResult result;
     McpServerConfig scope;
@@ -2972,6 +2994,29 @@ bool McpServer::DispatchJob(const std::shared_ptr<McpJob>& job, const McpEngineD
                 {
                     result = ObserveBudgetError(scan->ReachedLocalLimit() ? McpBudgetLimit::QueryExaminedEvents :
                         McpBudgetLimit::ExaminedEvents, L"dispatch");
+                }
+            }
+            else if (job->Cancellation)
+            {
+                if (!debuggerTimeline || scope.ObserveOnly || job->Request.Kind != McpRequestKind::ToolCall ||
+                    !SessionProgressAllowed(scope, job->Request.Name))
+                {
+                    result = McpAuthorityError(ScopeNameFor(scope, job->Request.Grant));
+                }
+                else
+                {
+                    // Preserve the debugger's query limits. Visits provide
+                    // checkpoints without sharing any observe allowance.
+                    std::atomic<uint32_t> remaining{UINT32_MAX};
+                    TimelineScanBudget read(UINT32_MAX, remaining, [signal = job->Cancellation]() { return signal->load(); });
+                    if (!read.CheckCancellation()) { result = debuggerTimeline(job->Request, &read); }
+                    interrupted = read.WasInterrupted() && !result.OutcomeUnknown;
+                    if (read.IsIncomplete() && !interrupted && !result.OutcomeUnknown)
+                    {
+                        result = {};
+                        result.IsError = true;
+                        result.Text = L"timeline read exceeded the visit counter";
+                    }
                 }
             }
             else { result = dispatch(job->Request, nullptr); }
@@ -3602,6 +3647,7 @@ struct McpServer::ResponseStream
     std::vector<std::shared_ptr<McpQueryTask>> Watched;
     PendingReply Pending;
     std::wstring ProgressToken;
+    ToolOutput Output = ToolOutput::Unspecified;
     // Session calls can receive an explicit cancellation on a second POST.
     // The per-request protocol has no session and uses the response lifetime.
     std::wstring SessionId;
@@ -3762,7 +3808,7 @@ struct McpServer::ResponseStream
         });
         // A fast request may complete before the first notification. In that
         // case the single response is both the first and last SSE frame.
-        const auto reply = RpcResult(RpcId, BuildToolResult(result, Pending.Job->Request.Grant.ReadsOperations(), perRequest, ToolOutput::Observe));
+        const auto reply = RpcResult(RpcId, BuildToolResult(result, Pending.Job->Request.Grant.ReadsOperations(), perRequest, Output));
         const bool sent = connected && Send(event, Frame(reply), announced == 0, true);
         Audit(result, sent);
         return sent;
@@ -4310,10 +4356,11 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
     auto writeAudit = [this, port = oversized ? 0U : AuditPeerPort(io.Request)](const McpObserveGrant& grant,
                           const std::wstring& method, const std::wstring& name,
                           const std::wstring& args, const std::wstring& decision, bool isError, size_t resultBytes,
-                          const std::wstring& operation = L"", const std::wstring& budgetDenial = L"")
+                          const std::wstring& operation = L"", const std::wstring& budgetDenial = L"",
+                          const std::wstring* admittedSession = nullptr)
     {
         std::wstring record = L"{\"ts\":" + mcpjson::Quote(AuditTimestamp());
-        if (!config_.ObserveOnly) { record += L",\"session\":" + mcpjson::Quote(sessionId_); }
+        if (!config_.ObserveOnly) { record += L",\"session\":" + mcpjson::Quote(admittedSession ? *admittedSession : sessionId_); }
         record += L",\"scope\":" + mcpjson::Quote(ScopeNameFor(config_, grant));
         if (config_.Tls) { record += L",\"transport\":\"https\""; }
         if (!grant.Fingerprint.empty()) { record += L",\"observe_access\":" + mcpjson::Quote(grant.AccessName()); }
@@ -4601,7 +4648,7 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
             std::string clientSession;
             std::wstring key;
             if (method == L"notifications/cancelled" && idRaw.empty() && !perRequest &&
-                config_.ObserveOnly && grant.ReadsEvidence() && !session.empty() &&
+                !config_.AllowWrite && grant.ReadsEvidence() && !session.empty() &&
                 UnknownHeader(request, "mcp-session-id", &clientSession) &&
                 clientSession == mcpjson::WideToUtf8(session) &&
                 mcprequest::OnlyKeys(body, {L"jsonrpc", L"method", L"params"}) &&
@@ -4864,14 +4911,13 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                 }
                 std::shared_ptr<McpQueryTask> created;
                 const bool asyncQuery = tasks && name == L"timeline.query" && CanReserveQuery(config_, grant);
-                // Only queued observe reads may opt into progress. Keep existing
+                // Only explicitly listed reads may opt into progress. Keep existing
                 // session callers on JSON unless they explicitly negotiate
                 // the session revision, both reply types and a token.
                 HttpIo::Slot* slot = nullptr;
                 HttpIo::Slot progress;
                 std::wstring progressSession, requestKey;
-                if (!perRequest && config_.ObserveOnly && headers.Version &&
-                    (name == L"timeline.query" || name == L"graph.query" || name == L"timeline.status" || name == L"ti.subscribe") &&
+                if (!perRequest && headers.Version && SessionProgressAllowed(config_, name) &&
                     accepts("text/event-stream") && accepts("application/json"))
                 {
                     if (!mcprequest::ProgressToken(params, progressToken) ||
@@ -4898,15 +4944,19 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                     }
                     progress = std::make_unique<ResponseStream>(*this, *request, idRaw, access.Access);
                     progress->ProgressToken = std::move(progressToken);
+                    progress->Output = OutputFor(config_, tool);
                     progress->SessionId = std::move(progressSession);
                     progress->RequestKey = std::move(requestKey);
-                    progress->Audit = [writeAudit, grant, name](const McpEngineResult& value, bool sent)
+                    // A new initialize can rotate sessionId_ before the
+                    // worker finishes. Carry the admission identity by value.
+                    progress->Audit = [writeAudit, grant, name, admitted = progress->SessionId,
+                        args = config_.ObserveOnly ? std::wstring() : argsRaw.substr(0, 513)](const McpEngineResult& value, bool sent)
                     {
-                        writeAudit(grant, L"tools/call", name, L"",
+                        writeAudit(grant, L"tools/call", name, args,
                             !sent ? L"progress_interrupted" : value.BudgetLimit != McpBudgetLimit::None ?
                             L"budget_exhausted" : value.IsError ? L"tool-error" : L"ok",
                             !sent || value.IsError, sent ? value.Text.size() + value.StructuredJson.size() : 0,
-                            value.OperationJson, value.BudgetLimit != McpBudgetLimit::None ? value.StructuredJson : L"");
+                            value.OperationJson, value.BudgetLimit != McpBudgetLimit::None ? value.StructuredJson : L"", &admitted);
                     };
                 }
                 if (!EnqueueAndWait(engineRequest, 30000, &result, asyncQuery ? &created : nullptr,

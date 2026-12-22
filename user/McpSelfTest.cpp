@@ -1014,6 +1014,59 @@ struct TimelineScanBudgetTestAccess
     }
 };
 
+// Use the debugger's real session, queue and operation store on loopback.
+// The only engine callback supplied by the fixture reads synthetic events.
+int RunMcpDebuggerTimelineFixture(uint16_t port, const McpEngineDispatchFn& read)
+{
+    McpServer server;
+    McpServerConfig config;
+    config.Port = port;
+    config.BindAddress = L"127.0.0.1";
+    config.AuditPath = L"fixture-audit.jsonl";
+    std::wstring line, error;
+    if (!std::getline(std::wcin, config.Password) || !server.Start(config, &error) ||
+        server.AllowWrite() || server.ObserveOnly() || server.IsNetworkExposed()) { return 1; }
+    std::wcout << L"ready" << std::endl;
+    std::shared_ptr<McpJob> job;
+    while (std::getline(std::wcin, line) && line != L"stop")
+    {
+        if (line == L"queued")
+        {
+            if (WaitForSingleObject(server.JobReadyEvent(), 15000) != WAIT_OBJECT_0) { return 2; }
+            std::lock_guard<std::mutex> lock(server.queueMutex_);
+            if (server.queue_.size() != 1) { return 2; }
+            std::wcout << L"queued " << server.queue_.front()->OperationId << std::endl;
+        }
+        else if (line == L"dispatch" && !job)
+        {
+            job = server.TryPopJob();
+            std::wcout << (job ? L"dispatched " + job->OperationId : L"refused") << std::endl;
+        }
+        else if (job && (line == L"return" || line == L"hold-scan" || line == L"hold-result" || line == L"hold-graph"))
+        {
+            std::wstring outcome = L"skipped";
+            const auto handler = [&](const McpEngineRequest& request, TimelineScanBudget* scan)
+            {
+                if (scan && (line == L"hold-scan" || line == L"hold-graph"))
+                {
+                    TimelineScanBudgetTestAccess::HoldAfterVisits(*scan, line == L"hold-scan" ? 1 : 3);
+                }
+                auto value = read(request, scan);
+                if (scan && line == L"hold-result") { TimelineScanBudgetTestAccess::Pause(L"finished", *scan); }
+                outcome = scan ? (scan->WasInterrupted() ? L"interrupted " : L"returned ") +
+                    std::to_wstring(scan->ExaminedCount()) : L"plain";
+                return value;
+            };
+            if (!server.DispatchJob(job, handler, handler)) { return 2; }
+            job.reset();
+            std::wcout << outcome << std::endl;
+        }
+        else { return 2; }
+    }
+    server.Stop();
+    return 0;
+}
+
 int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vector<McpObserveGrant>& grants, uint32_t targetSessionSeconds, bool tls, const McpOAuthConfig& oauth)
 {
     McpServer server;

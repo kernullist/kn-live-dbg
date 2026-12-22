@@ -149,9 +149,12 @@ ranges are rejected. [Setup](MCP_SETUP.md) / [한국어](MCP_SETUP.ko.md).
 CREATE bodies; they do not replace external registrations. `process.set_protection`
 accepts an explicit PID and is not restricted to the controller process.
 Some tools return structured JSON and others text. On current main,
-[observe session reads](MCP_SERVER_DESIGN.md#session-scan-progress) and
+[selected session reads](MCP_SERVER_DESIGN.md#session-scan-progress) and
 [per-request timeline queries](MCP_SERVER_DESIGN.md#query-progress) can
-report progress over SSE. Shared observe sessions include `ti.subscribe`
+report progress over SSE. With writes locked, debugger sessions support
+`timeline.status`, `timeline.query` and `graph.query` on retained events.
+Their operation receipts stay in memory. Enabling writes disables debugger
+progress. Shared observe sessions include `ti.subscribe`
 with no action or `action` set to `status`. Cancellation targets only the
 status read and leaves the subscription unchanged. The [HTTPS stdio bridge](MCP_SETUP.md#follow-a-session-query-over-stdio)
 also forwards session progress and cancellation for scoped `timeline.query`.

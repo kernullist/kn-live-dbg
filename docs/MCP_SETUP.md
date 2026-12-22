@@ -417,8 +417,8 @@ the saved ID. [Task lifetime and recovery](MCP_SERVER_DESIGN.md#timeline-query-t
 
 ### Follow a session scan
 
-Use direct HTTP on an initialized `2025-06-18` observe session. With the
-shared-password loopback listener, send this POST body using the current
+Initialize a `2025-06-18` session on a shared observe listener or a
+debugger listener with writes locked. Send this POST directly over HTTP using the current
 authorization and `Mcp-Session-Id`, `MCP-Protocol-Version: 2025-06-18`,
 `Content-Type: application/json` and `Accept: application/json, text/event-stream`.
 
@@ -440,7 +440,12 @@ have the operation ID and permission. The request ID cannot recover a lost
 receipt. For scoped sources or targets, use `timeline.query` with the
 approved filters and handle. [Supported scans](MCP_SERVER_DESIGN.md#session-scan-progress)
 
-For TI counters on the shared listener, use `ti.subscribe` with `action`
+On the debugger listener the same steps work for `timeline.status` and
+`timeline.query`. Enabling writes disables all three progress streams.
+Keep the operation ID if available. Debugger receipts expire on eviction
+or restart. A dispatched read can finish after a timeout.
+
+For TI counters on the shared observe listener, use `ti.subscribe` with `action`
 set to `status` or omit `action`. Use the same headers and a fresh request ID
 and progress token. Cancelling this read leaves the subscription running if
 it was active. An in-flight snapshot can finish before the engine sees the
@@ -636,9 +641,10 @@ means the final outcome is uncertain. Neither authorizes an automatic retry.
 The engine admits at most eight pending jobs and waits up to 30 seconds for a
 response. A queued timeout can cancel before execution. A timeout after dispatch
 means the operation may continue and its outcome is unknown to the client.
-Inspect state before retrying a mutation. Cooperative interruption is limited
-to retained timeline tasks and synchronous observe reads with a progress
-stream, including TI status in shared sessions.
+Inspect state before retrying a mutation. Cooperative interruption covers
+retained timeline tasks and eligible reads with a progress stream, including
+TI status in shared observe sessions and the three retained reads in debugger
+sessions with writes locked.
 
 To recover a missing first reply on current main, check `kn://capabilities`
 for `timeline_query_reservation`. If present, read `kn://operations/next` once.

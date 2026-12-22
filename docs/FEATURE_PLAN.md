@@ -106,10 +106,15 @@ for the current grant. [Contract tests](VALIDATION.md#mcp-observe-output-schemas
 cover the five shared tools, narrower grants, both protocol revisions,
 timeout responses and recovered receipts.
 
-P14 and P16 cover [progress and cancellation in observe sessions](MCP_SERVER_DESIGN.md#session-scan-progress).
+P14 and P16 cover [session progress and cancellation](MCP_SERVER_DESIGN.md#session-scan-progress).
+In [debugger sessions with writes locked](VALIDATION.md#mcp-debugger-session-scans-on-2026-12-22),
+`timeline.status`, `timeline.query` and `graph.query` can stop while
+reading retained events. Receipts last only in memory. Interrupting
+live debugger commands remains open.
+
 The [session checks](VALIDATION.md#mcp-session-scans-on-2026-12-22) distinguish a
-lost connection from a cancellation request for retained timeline and graph reads.
-Shared sessions also support [TI status progress](VALIDATION.md#mcp-ti-status-progress-on-2026-12-22).
+lost connection from a cancellation request for observe timeline and graph reads.
+Shared observe sessions also support [TI status progress](VALIDATION.md#mcp-ti-status-progress-on-2026-12-22).
 The engine checks cancellation before and after taking the snapshot and
 after encoding the reply. Reading counters uses no event budget.
 The [HTTPS stdio bridge](MCP_SERVER_DESIGN.md#session-queries-over-https-stdio)

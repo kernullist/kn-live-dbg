@@ -21686,7 +21686,7 @@ static void PrintTimelineTiRingCoverage(const TimelineTiRingCoverage& ring)
     }
 }
 
-static void PrintTimelineStatus(const TimelineStats& stats)
+static void PrintTimelineStatus(const TimelineStats& stats, TimelineScanBudget* read = nullptr)
 {
     PrintColoredText(L"[timeline.status]", KNDBG_COLOR_TITLE);
     std::wcout << L" stored=" << stats.Stored
@@ -21702,6 +21702,7 @@ static void PrintTimelineStatus(const TimelineStats& stats)
     }
     for (const auto& item : stats.BySource)
     {
+        if (read && read->CheckCancellation()) { return; }
         std::wcout << L" " << item.first << L"=" << item.second;
     }
     std::wcout << L"\n";
@@ -21713,6 +21714,7 @@ static void PrintTimelineStatus(const TimelineStats& stats)
     }
     for (const auto& item : stats.ByDomain)
     {
+        if (read && read->CheckCancellation()) { return; }
         std::wcout << L" " << item.first << L"=" << item.second;
     }
     std::wcout << L"\n";
@@ -22104,7 +22106,7 @@ static void PrintTimelineAutoDrainStatus(const TimelineAutoDrainSnapshot& snapsh
     std::wcout << L"\n";
 }
 
-static void PrintTimelineGraph(const TimelineGraphResult& graph)
+static void PrintTimelineGraph(const TimelineGraphResult& graph, TimelineScanBudget* read = nullptr)
 {
     PrintColoredText(L"[timeline.graph]", KNDBG_COLOR_TITLE);
     std::wcout << L" total_events=" << graph.TotalEvents
@@ -22119,6 +22121,7 @@ static void PrintTimelineGraph(const TimelineGraphResult& graph)
 
     for (const TimelineGraphNode& node : graph.Nodes)
     {
+        if (read && read->CheckCancellation()) { return; }
         std::wcout << L"  node kind=" << node.Kind
                    << L" label=" << node.Label
                    << L" events=" << node.EventCount << L"\n";
@@ -22126,6 +22129,7 @@ static void PrintTimelineGraph(const TimelineGraphResult& graph)
 
     for (const TimelineGraphEdge& edge : graph.Edges)
     {
+        if (read && read->CheckCancellation()) { return; }
         std::wcout << L"  edge kind=" << edge.Kind
                    << L" from=" << edge.From
                    << L" to=" << edge.To
@@ -25107,7 +25111,8 @@ static void HandleTimelineCommand(
     DebuggerState& state,
     std::wstring* structuredJsonOut = nullptr,
     DeviceClient* device = nullptr,
-    SymbolEngine* symbols = nullptr);
+    SymbolEngine* symbols = nullptr,
+    TimelineScanBudget* read = nullptr);
 
 static void RunTimelineGuidedRefresh(
     DebuggerState& state,
@@ -25163,7 +25168,8 @@ static void HandleTimelineCommand(
     DebuggerState& state,
     std::wstring* structuredJsonOut,
     DeviceClient* device,
-    SymbolEngine* symbols)
+    SymbolEngine* symbols,
+    TimelineScanBudget* read)
 {
     do
     {
@@ -25243,8 +25249,10 @@ static void HandleTimelineCommand(
         }
         if (action == L"status")
         {
-            TimelineStats stats = state.Timeline.GetStats();
-            PrintTimelineStatus(stats);
+            TimelineStats stats = state.Timeline.GetStats(read);
+            if (read && (read->IsIncomplete() || read->CheckCancellation())) { break; }
+            PrintTimelineStatus(stats, read);
+            if (read && read->CheckCancellation()) { break; }
             if (device != nullptr && device->IsOpen())
             {
                 TimelineLiveStatus live = {};
@@ -25800,15 +25808,21 @@ static void HandleTimelineCommand(
                 break;
             }
 
-            std::vector<TimelineEvent> events = state.Timeline.Query(options);
+            uint64_t stored = 0;
+            std::vector<TimelineEvent> events = read ? state.Timeline.Query(options, &stored, read) : state.Timeline.Query(options);
+            if (read && (read->IsIncomplete() || read->CheckCancellation())) { break; }
             for (const TimelineEvent& event : events)
             {
+                if (read && read->CheckCancellation()) { return; }
                 PrintTimelineEventLine(event);
             }
             std::wcout << L"[timeline.query] returned=" << events.size() << L"\n";
             if (structuredJsonOut != nullptr)
             {
-                *structuredJsonOut = BuildTimelineEventsJson(events, options, state.Timeline.GetStats().Stored);
+                // A streamed read gets the count under the query lock. Do
+                // not start another uncancellable scan to count the store.
+                if (read && read->CheckCancellation()) { break; }
+                *structuredJsonOut = BuildTimelineEventsJson(events, options, read ? stored : state.Timeline.GetStats().Stored);
             }
             break;
         }
@@ -25823,8 +25837,10 @@ static void HandleTimelineCommand(
                 break;
             }
 
-            TimelineGraphResult graph = state.Timeline.BuildGraph(options);
-            PrintTimelineGraph(graph);
+            TimelineGraphResult graph = state.Timeline.BuildGraph(options, read);
+            if (read && (read->IsIncomplete() || read->CheckCancellation())) { break; }
+            PrintTimelineGraph(graph, read);
+            if (read && read->CheckCancellation()) { break; }
             if (structuredJsonOut != nullptr)
             {
                 *structuredJsonOut = BuildTimelineGraphJson(graph);
@@ -46839,7 +46855,8 @@ static bool ExecuteAiCapabilityTimelineStatus(
     const AiCapabilityStep& step,
     DebuggerState& state,
     std::wstring* error,
-    std::wstring* structuredJsonOut = nullptr)
+    std::wstring* structuredJsonOut = nullptr,
+    TimelineScanBudget* read = nullptr)
 {
     bool ok = false;
 
@@ -46855,7 +46872,7 @@ static bool ExecuteAiCapabilityTimelineStatus(
         PrintColoredText(L"ai tool", KNDBG_COLOR_TITLE);
         std::wcout << L": timeline.status\n";
         std::wcout << L"tool> " << JoinArgs(args, 0) << L"\n";
-        HandleTimelineCommand(args, state, structuredJsonOut);
+        HandleTimelineCommand(args, state, structuredJsonOut, nullptr, nullptr, read);
         ok = true;
     } while (false);
 
@@ -46995,7 +47012,8 @@ static bool ExecuteAiCapabilityTimelineQuery(
     const AiCapabilityStep& step,
     DebuggerState& state,
     std::wstring* error,
-    std::wstring* structuredJsonOut = nullptr)
+    std::wstring* structuredJsonOut = nullptr,
+    TimelineScanBudget* read = nullptr)
 {
     bool ok = false;
 
@@ -47012,7 +47030,7 @@ static bool ExecuteAiCapabilityTimelineQuery(
         PrintColoredText(L"ai tool", KNDBG_COLOR_TITLE);
         std::wcout << L": timeline.query\n";
         std::wcout << L"tool> " << JoinArgs(args, 0) << L"\n";
-        HandleTimelineCommand(args, state, structuredJsonOut);
+        HandleTimelineCommand(args, state, structuredJsonOut, nullptr, nullptr, read);
         ok = true;
     } while (false);
 
@@ -47112,7 +47130,8 @@ static bool ExecuteAiCapabilityGraphQuery(
     const AiCapabilityStep& step,
     DebuggerState& state,
     std::wstring* error,
-    std::wstring* structuredJsonOut = nullptr)
+    std::wstring* structuredJsonOut = nullptr,
+    TimelineScanBudget* read = nullptr)
 {
     bool ok = false;
 
@@ -47129,7 +47148,7 @@ static bool ExecuteAiCapabilityGraphQuery(
         PrintColoredText(L"ai tool", KNDBG_COLOR_TITLE);
         std::wcout << L": graph.query\n";
         std::wcout << L"tool> " << JoinArgs(args, 0) << L"\n";
-        HandleTimelineCommand(args, state, structuredJsonOut);
+        HandleTimelineCommand(args, state, structuredJsonOut, nullptr, nullptr, read);
         ok = true;
     } while (false);
 
@@ -47908,7 +47927,8 @@ static bool ExecuteAiCapabilityPlan(
     DeviceClient& device,
     SymbolEngine& symbols,
     std::wstring* error,
-    std::wstring* structuredJsonOut = nullptr)
+    std::wstring* structuredJsonOut = nullptr,
+    TimelineScanBudget* timelineRead = nullptr)
 {
     bool ok = false;
     std::vector<AiCapabilityStepResult> results;
@@ -48142,11 +48162,11 @@ static bool ExecuteAiCapabilityPlan(
             }
             else if (step.Tool == L"timeline.status")
             {
-                stepOk = ExecuteAiCapabilityTimelineStatus(step, state, error, structuredJsonOut);
+                stepOk = ExecuteAiCapabilityTimelineStatus(step, state, error, structuredJsonOut, timelineRead);
             }
             else if (step.Tool == L"timeline.query")
             {
-                stepOk = ExecuteAiCapabilityTimelineQuery(step, state, error, structuredJsonOut);
+                stepOk = ExecuteAiCapabilityTimelineQuery(step, state, error, structuredJsonOut, timelineRead);
             }
             else if (step.Tool == L"timeline.export")
             {
@@ -48158,7 +48178,7 @@ static bool ExecuteAiCapabilityPlan(
             }
             else if (step.Tool == L"graph.query")
             {
-                stepOk = ExecuteAiCapabilityGraphQuery(step, state, error, structuredJsonOut);
+                stepOk = ExecuteAiCapabilityGraphQuery(step, state, error, structuredJsonOut, timelineRead);
             }
             else if (step.Tool == L"module.integrity")
             {
@@ -52388,6 +52408,9 @@ static std::wstring BuildMcpAuditTailJson()
     return out;
 }
 
+static McpEngineResult DispatchMcpReadPlan(const McpEngineRequest& request, DebuggerState& state,
+    DeviceClient& device, SymbolEngine& symbols, TimelineScanBudget* timelineRead);
+
 static McpEngineResult DispatchMcpRequest(
     const McpEngineRequest& request,
     TimelineScanBudget* observeScan,
@@ -52580,6 +52603,14 @@ static McpEngineResult DispatchMcpRequest(
         return result;
     }
 
+    return DispatchMcpReadPlan(request, state, device, symbols, nullptr);
+}
+
+static McpEngineResult DispatchMcpReadPlan(const McpEngineRequest& request, DebuggerState& state,
+    DeviceClient& device, SymbolEngine& symbols, TimelineScanBudget* timelineRead)
+{
+    McpEngineResult result;
+    const auto& tool = request.Name;
     // Read-only tool: reuse the capability validator + executor verbatim by
     // building a single-step synthetic plan. The tool name is a known catalog
     // entry (the listener rejected unknown names before enqueue).
@@ -52596,6 +52627,14 @@ static McpEngineResult DispatchMcpRequest(
         result.Text = L"invalid tool arguments: " + parseError;
         return result;
     }
+    const bool retained = IsMcpRetainedTimelineRead(tool);
+    if ((timelineRead && !retained) || (retained && (request.Kind != McpRequestKind::ToolCall ||
+        plan.Steps.size() != 1 || plan.Steps.front().Tool != tool)))
+    {
+        result.IsError = true;
+        result.Text = L"expected one retained timeline read";
+        return result;
+    }
 
     std::wstring captured;
     std::wstring capturedErr;
@@ -52606,8 +52645,9 @@ static McpEngineResult DispatchMcpRequest(
         ScopedWideStreamCapture capture(&captured, &capturedErr);
         // Tier-B: tools whose scanner has a JSON builder fill structuredJson;
         // the rest leave it empty and fall back to Tier-A captured text.
-        ok = ExecuteAiCapabilityPlan(plan, state, device, symbols, &execError, &structuredJson);
+        ok = ExecuteAiCapabilityPlan(plan, state, device, symbols, &execError, &structuredJson, timelineRead);
     }
+    if (timelineRead && timelineRead->CheckCancellation()) { return {}; }
 
     if (!structuredJson.empty())
     {
@@ -52909,6 +52949,9 @@ static void RunMcpEngineLoop(
                 g_McpServer.DispatchJob(job, [&](const McpEngineRequest& request, TimelineScanBudget* scan)
                 {
                     return DispatchMcpRequest(request, scan, state, dbgeng, device, service, symbols, ai, aiState);
+                }, [&](const McpEngineRequest& request, TimelineScanBudget* read)
+                {
+                    return DispatchMcpReadPlan(request, state, device, symbols, read);
                 });
             }
             catch (...)
@@ -55208,6 +55251,39 @@ int wmain(int argc, wchar_t** argv)
             config.Principals = parsed.Principals;
             config.TargetSessionSeconds = parsed.TargetSessionSeconds;
             return RunMcpOAuthFixture(config);
+        }
+        if (argc >= 3 && ToLower(argv[2]) == L"mcp-debugger-reads")
+        {
+            uint64_t port = 0;
+            if (argc != 4 || !ParseUnsigned(argv[3], 10, &port) || !port || port > UINT16_MAX) { return 2; }
+            DebuggerState state{};
+            state.NumberBase = 16;
+            DeviceClient device;
+            SymbolEngine symbols;
+            uint32_t pid = 0;
+            for (const auto* source : {L"alpha", L"beta", L"Alpha", L"alpha.more", L"alpha"})
+            {
+                TimelineEvent event;
+                event.Source = source;
+                event.Domain = L"process";
+                event.Action = L"fixture-" + std::to_wstring(++pid);
+                event.ProcessId = pid;
+                event.TimestampFileTime = pid;
+                event.Summary = L"synthetic-retained-event";
+                state.Timeline.IngestEvents({event});
+            }
+            return RunMcpDebuggerTimelineFixture(static_cast<uint16_t>(port),
+                [&](const McpEngineRequest& request, TimelineScanBudget* read)
+                {
+                    if (request.Kind != McpRequestKind::ToolCall || !IsMcpRetainedTimelineRead(request.Name))
+                    {
+                        McpEngineResult refusal;
+                        refusal.IsError = true;
+                        refusal.Text = L"fixture only reads retained events";
+                        return refusal;
+                    }
+                    return DispatchMcpReadPlan(request, state, device, symbols, read);
+                });
         }
         if (argc >= 3 && ToLower(argv[2]) == L"mcp-journal-fixture")
         {

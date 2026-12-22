@@ -15269,6 +15269,40 @@ This evidence covers loopback TLS and a local HTTP listener. Cross-host
 reservation and recovery, native HTTPS bindings, browser consent with an
 external issuer and kernel activity were outside this run.
 
+## MCP debugger session scans on 2026-12-22
+
+The [debugger session test](../tools/test-mcp-debugger-scans.py) ran on
+one Windows host against the x64 Release development controller based on
+`bc7041a`. A `2025-06-18` HTTP.sys loopback listener kept writes locked.
+The fixture supplied five synthetic events to the debugger's plan validator
+and reader. It held the engine at known points for `timeline.status`,
+`timeline.query` and `graph.query`.
+
+| Stop requested | Observed result for each of the three tools |
+| --- | --- |
+| Queued | `cancelled_before_execution` and no dispatch |
+| Authorized, before the read | Reader skipped, then `cancelled_after_dispatch` |
+| During the read | Reader stopped after one visit or after the graph's third visit for lookahead, then `cancelled_after_dispatch` |
+| After the last check, before settlement | Reply suppressed, receipt `succeeded` |
+
+All twelve cases checked the final receipt. In the dispatched cases the
+receipt was still unsettled when the client saw the stream close. A second
+stop left each final receipt unchanged. Closing the stream alone allowed
+completion. A separate stop after closing it reached the reader.
+
+Three reports and an invalid-limit error matched the ordinary JSON content
+and structured output on the same build. The controls omitted the explicit
+version, SSE acceptance or the token. A limit of 100 preserved debugger
+semantics. The real 30-second deadline returned `kn.mcp_text.v1` with
+`unknown_outcome`. A later return settled the same operation ID as successful.
+
+Two streams separated numeric `12` from string `"12"`. A third request
+received HTTP 429. Reinitialization withheld the previous reply and the
+audit kept the original session ID and arguments. The sampled receipt
+was absent after restart. The catalog self-test checked the write-enabled
+exclusion in memory. No write-enabled listener, live debugger command,
+driver, external host or release package was exercised.
+
 ## MCP TI status progress on 2026-12-22
 
 The [session test](../tools/test-mcp-session-scans.py) used a shared
