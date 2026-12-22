@@ -1786,6 +1786,8 @@ Question
 
 메모리 문자열, 파일명, 심벌, PE metadata, ETL payload, 저장된 JSON 설명에는 의도적으로 agent를 오도하는 내용이 들어갈 수 있다. 이 자료는 모두 untrusted data이며 system instruction·operator approval·tool 권한으로 승격하지 않는다.
 
+개발 버전의 [AI 콘솔](AI_ASSISTED_WORKFLOWS.md#reading-provider-output)은 답변과 다시 표시한 증거의 각 줄 앞에 `| `를 붙인다. 계획과 오류에 들어 있는 줄바꿈, 터미널 제어 문자와 양방향 서식 문자는 이스케이프해 표시한다. 표시용 변환은 승인 대상 바이트와 증거 원문을 바꾸지 않는다. 공급자 목록은 JSON을 해석한 뒤 자동 완성에 넣을 모델 ID를 검사한다. [루프백 시험](VALIDATION.md#ai-console-display-on-2026-12-22)은 합성 응답으로 이 경계를 확인한다.
+
 typed tool에는 실제 source·target·scope ID와 제한된 parameter만 전달한다. 과거 보고서의 명령 문자열도 실행 허가가 아니다. raw shell·DbgEng command·외부 프로그램 실행은 별도 승인 모드에서만 허용한다. AI가 만든 script는 제한된 offline worker에서 먼저 검증하고, 실행 결과와 script hash를 보존한다.
 
 ### 19.3. “private”와 실제 오프라인을 분리

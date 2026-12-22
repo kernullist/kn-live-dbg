@@ -88,6 +88,11 @@ Gate 3 adds P11/P12 only where actual execution evidence is needed. Gate 4
 combines P09/P15/P16 with operational transport, retention and measured workloads.
 Every meaningful step is reviewed, corrected, validated and committed separately.
 
+P15 and P16 distinguish [provider output](AI_ASSISTED_WORKFLOWS.md#reading-provider-output)
+from console status lines. [Loopback checks](VALIDATION.md#ai-console-display-on-2026-12-22)
+cover command previews, evidence replay, model completion tokens and the
+connectivity marker. Live provider and interactive terminal coverage remains open.
+
 P14 and P16 publish [debugger output schemas](MCP_SERVER_DESIGN.md#debugger-output-schemas)
 for the 68 tools listed with writes locked. The [contract tests](VALIDATION.md#mcp-debugger-output-schemas-on-2026-12-22)
 cover native report formats, captured text, errors and operation receipts.

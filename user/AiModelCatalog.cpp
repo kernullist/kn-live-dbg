@@ -1,4 +1,5 @@
 #include "AiModelCatalog.h"
+#include "AiDisplay.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -58,7 +59,15 @@ namespace
         bool skip = false;
         const std::wstring lowered = ToLower(id);
 
+        // Live IDs become individual completion tokens. Reject ambiguous input
+        // instead of silently rewriting it into a different provider ID.
         if (lowered.empty() ||
+            std::any_of(id.begin(), id.end(), [](wchar_t ch)
+            {
+                return ai_display::IsControl(ch) || std::iswspace(ch) || ch == L'"' ||
+                    ch == L';' || ch == L'\\' || ch == 0xfffd || ch == 0xa0 || ch == 0x1680 ||
+                    (ch >= 0x2000 && ch <= 0x200a) || ch == 0x202f || ch == 0x205f || ch == 0x3000;
+            }) ||
             lowered.front() == L'~' ||
             lowered.find(L":batch") != std::wstring::npos ||
             lowered.find(L"image") != std::wstring::npos ||
@@ -431,56 +440,6 @@ namespace
         return index;
     }
 
-    bool ExtractJsonString(const std::wstring& text, size_t colon, std::wstring* value, size_t* end)
-    {
-        bool ok = false;
-        size_t index = SkipJsonWhitespace(text, colon + 1);
-
-        do
-        {
-            if (value == nullptr || index >= text.size() || text[index] != L'\"')
-            {
-                break;
-            }
-
-            ++index;
-            std::wstring parsed;
-            bool escaped = false;
-            for (; index < text.size(); ++index)
-            {
-                wchar_t ch = text[index];
-                if (escaped)
-                {
-                    parsed += ch;
-                    escaped = false;
-                    continue;
-                }
-
-                if (ch == L'\\')
-                {
-                    escaped = true;
-                    continue;
-                }
-
-                if (ch == L'\"')
-                {
-                    *value = parsed;
-                    if (end != nullptr)
-                    {
-                        *end = index + 1;
-                    }
-
-                    ok = true;
-                    break;
-                }
-
-                parsed += ch;
-            }
-        } while (false);
-
-        return ok;
-    }
-
     bool ExtractJsonNumber(const std::wstring& text, size_t colon, double* value)
     {
         bool ok = false;
@@ -517,31 +476,6 @@ namespace
         return ok;
     }
 
-    bool ExtractObjectFieldString(const std::wstring& object, const wchar_t* key, std::wstring* value)
-    {
-        bool ok = false;
-        const std::wstring pattern = std::wstring(L"\"") + key + L"\"";
-        size_t pos = 0;
-
-        while ((pos = object.find(pattern, pos)) != std::wstring::npos)
-        {
-            size_t colon = SkipJsonWhitespace(object, pos + pattern.size());
-            if (colon < object.size() && object[colon] == L':')
-            {
-                size_t end = 0;
-                if (ExtractJsonString(object, colon, value, &end))
-                {
-                    ok = true;
-                    break;
-                }
-            }
-
-            ++pos;
-        }
-
-        return ok;
-    }
-
     bool ExtractObjectFieldNumber(const std::wstring& object, const wchar_t* key, double* value)
     {
         bool ok = false;
@@ -562,86 +496,6 @@ namespace
 
             ++pos;
         }
-
-        return ok;
-    }
-
-    bool ExtractNextJsonObject(const std::wstring& text, size_t start, std::wstring* object, size_t* end)
-    {
-        bool ok = false;
-        size_t index = start;
-
-        do
-        {
-            while (index < text.size() && text[index] != L'{')
-            {
-                if (text[index] == L']')
-                {
-                    break;
-                }
-
-                ++index;
-            }
-
-            if (index >= text.size() || text[index] != L'{')
-            {
-                break;
-            }
-
-            size_t begin = index;
-            int depth = 0;
-            bool inString = false;
-            bool escaped = false;
-            for (; index < text.size(); ++index)
-            {
-                wchar_t ch = text[index];
-                if (inString)
-                {
-                    if (escaped)
-                    {
-                        escaped = false;
-                    }
-                    else if (ch == L'\\')
-                    {
-                        escaped = true;
-                    }
-                    else if (ch == L'\"')
-                    {
-                        inString = false;
-                    }
-
-                    continue;
-                }
-
-                if (ch == L'\"')
-                {
-                    inString = true;
-                }
-                else if (ch == L'{')
-                {
-                    ++depth;
-                }
-                else if (ch == L'}')
-                {
-                    --depth;
-                    if (depth == 0)
-                    {
-                        if (object != nullptr)
-                        {
-                            *object = text.substr(begin, index - begin + 1);
-                        }
-
-                        if (end != nullptr)
-                        {
-                            *end = index + 1;
-                        }
-
-                        ok = true;
-                        break;
-                    }
-                }
-            }
-        } while (false);
 
         return ok;
     }
@@ -1116,50 +970,37 @@ bool AiModelCatalog::ParseOpenRouterModelsJson(
         }
 
         models->clear();
-        size_t data = json.find(L"\"data\"");
-        if (data == std::wstring::npos)
+        std::wstring data;
+        if (!mcpjson::FindRawValue(json, L"data", &data) || data.empty() || data.front() != L'[')
         {
-            if (error != nullptr)
-            {
-                *error = L"OpenRouter models JSON is missing a data array";
-            }
-
+            if (error != nullptr) { *error = L"OpenRouter models JSON is missing a valid data array"; }
             break;
         }
 
-        size_t array = json.find(L'[', data);
-        if (array == std::wstring::npos)
+        // FindRawValue validates the complete array and rejects duplicate keys.
+        size_t cursor = 1;
+        mcpjson::SkipWhitespace(data, &cursor);
+        while (cursor < data.size() && data[cursor] != L']')
         {
-            if (error != nullptr)
-            {
-                *error = L"OpenRouter models JSON data array is missing";
-            }
-
-            break;
-        }
-
-        size_t cursor = array + 1;
-        for (;;)
-        {
-            std::wstring object;
-            size_t end = 0;
-            if (!ExtractNextJsonObject(json, cursor, &object, &end))
-            {
-                break;
-            }
-
+            size_t end = cursor;
+            if (!mcpjson::ScanValue(data, cursor, &end)) { break; }
+            const auto object = data.substr(cursor, end - cursor);
             cursor = end;
+            mcpjson::SkipWhitespace(data, &cursor);
+            if (cursor < data.size() && data[cursor] == L',') { ++cursor; }
+            mcpjson::SkipWhitespace(data, &cursor);
+
             std::wstring id;
-            if (!ExtractObjectFieldString(object, L"id", &id) || ShouldSkipLiveId(id))
+            if (!mcpjson::GetString(object, L"id", &id) || ShouldSkipLiveId(id))
             {
                 continue;
             }
 
             AiCloudModel model = {};
             model.Id = id;
-            ExtractObjectFieldString(object, L"name", &model.Name);
+            mcpjson::GetString(object, L"name", &model.Name);
             ExtractObjectFieldNumber(object, L"intelligence_index", &model.Intelligence);
-            if (model.Name.empty())
+            if (model.Name.empty() || std::any_of(model.Name.begin(), model.Name.end(), ai_display::IsControl))
             {
                 model.Name = LastPathSegment(id);
             }

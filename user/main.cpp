@@ -1,6 +1,7 @@
 #include "AddressInspector.h"
 #include "AiCapabilityCatalog.h"
 #include "AiModelCatalog.h"
+#include "AiDisplay.h"
 #include "AiProvider.h"
 #include "AlpcScanner.h"
 #include "BindFilterScanner.h"
@@ -33377,7 +33378,7 @@ static bool ContainsUnsafeAiCommandCharacters(const std::wstring& line, std::wst
                 break;
             }
 
-            if (std::iswcntrl(ch) != 0 && ch != L'\t')
+            if ((std::iswcntrl(ch) != 0 || ai_display::IsControl(ch)) && ch != L'\t')
             {
                 unsafe = true;
                 if (reason != nullptr)
@@ -35811,43 +35812,45 @@ static void PrintAiPlan(const AiPlanState& plan)
             break;
         }
 
-        std::wcout << L"AI command plan";
+        std::wostringstream preview;
+        preview << L"AI command plan";
         if (!plan.Title.empty())
         {
-            std::wcout << L": " << plan.Title;
+            preview << L": " << ai_display::Field(plan.Title);
         }
-        std::wcout << L"\n";
+        preview << L"\n";
         if (!plan.Summary.empty())
         {
-            std::wcout << plan.Summary << L"\n";
+            preview << L"summary: " << ai_display::Field(plan.Summary) << L"\n";
         }
 
         for (size_t index = 0; index < plan.Commands.size(); ++index)
         {
             const AiCommandProposal& item = plan.Commands[index];
-            std::wcout << L"[" << (index + 1) << L"] " << item.Command << L"\n";
+            preview << L"[" << (index + 1) << L"] " << ai_display::Field(item.Command) << L"\n";
             if (!item.Purpose.empty())
             {
-                std::wcout << L"    purpose: " << item.Purpose << L"\n";
+                preview << L"    purpose: " << ai_display::Field(item.Purpose) << L"\n";
             }
             if (!item.Risk.empty() || item.WriteLike)
             {
-                std::wcout << L"    risk: " << (item.Risk.empty() ? L"(unspecified)" : item.Risk);
+                preview << L"    risk: " << (item.Risk.empty() ? L"(unspecified)" : ai_display::Field(item.Risk));
                 if (item.WriteLike)
                 {
-                    std::wcout << L" write-like";
+                    preview << L" write-like";
                 }
-                std::wcout << L"\n";
+                preview << L"\n";
             }
             if (!item.Backend.empty())
             {
-                std::wcout << L"    backend: " << item.Backend << L"\n";
+                preview << L"    backend: " << ai_display::Field(item.Backend) << L"\n";
             }
             if (!item.ExpectedOutput.empty())
             {
-                std::wcout << L"    expected: " << item.ExpectedOutput << L"\n";
+                preview << L"    expected: " << ai_display::Field(item.ExpectedOutput) << L"\n";
             }
         }
+        TeeStreambuf::WriteStatus(preview.str());
     } while (false);
 }
 
@@ -37474,7 +37477,7 @@ static void CompleteAndPrintAiRequest(
         std::wstring error;
         if (!ai.Complete(request, &response, &error))
         {
-            std::wcerr << L"ai request failed: " << error << L"\n";
+            std::wcerr << L"ai request failed: " << ai_display::Diagnostic(error) << L"\n";
             WriteAiTranscriptEvent(aiState, eventName + L"_failed", error, L"");
             break;
         }
@@ -37485,11 +37488,7 @@ static void CompleteAndPrintAiRequest(
         if (!report.empty())
         {
             std::wcout << L"\n";
-            std::wcout << report;
-            if (report.back() != L'\n')
-            {
-                std::wcout << L"\n";
-            }
+            TeeStreambuf::WriteStatus(ai_display::Block(report));
         }
 
         if (response.Truncated)
@@ -37775,7 +37774,7 @@ static void HandleAiPlanRequest(
         std::wstring error;
         if (!ai.Complete(request, &response, &error))
         {
-            std::wcerr << L"ai plan failed: " << error << L"\n";
+            std::wcerr << L"ai plan failed: " << ai_display::Diagnostic(error) << L"\n";
             WriteAiTranscriptEvent(aiState, eventName + L"_failed", error, L"");
             break;
         }
@@ -37788,9 +37787,9 @@ static void HandleAiPlanRequest(
         parsed.PendingVerbose = false;
         if (!ParseAiPlanResponse(response.Text, &parsed, &error))
         {
-            aiState.RawResponse = response.Text;
-            std::wcerr << L"ai plan parse failed: " << error << L"\n";
-            std::wcerr << L"raw response:\n" << response.Text << L"\n";
+            std::wcerr << L"ai plan parse failed: " << ai_display::Diagnostic(error) << L"\n";
+            std::wcerr << L"raw response: " << ai_display::Diagnostic(response.Text) << L"\n";
+            if (!aiState.Commands.empty()) { std::wcerr << L"previous AI command plan unchanged\n"; }
             WriteAiTranscriptEvent(aiState, eventName + L"_parse_failed", error, L"");
             break;
         }
@@ -38213,14 +38212,14 @@ static void HandleAiPlannedWrite(
         if (!confirmed)
         {
             std::wcout << L"AI write preview [" << index << L"]\n";
-            std::wcout << L"command: " << item.Command << L"\n";
+            TeeStreambuf::WriteStatus(L"command: " + ai_display::Field(item.Command) + L"\n");
             if (!item.Purpose.empty())
             {
-                std::wcout << L"purpose: " << item.Purpose << L"\n";
+                TeeStreambuf::WriteStatus(L"purpose: " + ai_display::Field(item.Purpose) + L"\n");
             }
             if (!item.Risk.empty())
             {
-                std::wcout << L"risk: " << item.Risk << L"\n";
+                TeeStreambuf::WriteStatus(L"risk: " + ai_display::Field(item.Risk) + L"\n");
             }
             PrintWriteSafetyPlan(safety);
             ExecuteReadOnlySafetyCommand(safety.TranslationCommand, L"ai_write_preflight", state, dbgeng, device, service, symbols, ai, aiState);
@@ -48460,15 +48459,16 @@ static bool IsAiCapabilityPlanExpensive(const AiCapabilityPlan& plan)
 static void PrintAiCapabilityPlanPreview(const AiCapabilityPlan& plan, bool expensive)
 {
     PrintColoredText(L"ai tools", KNDBG_COLOR_TITLE);
-    std::wcout << L": " << (plan.Summary.empty() ? L"(no summary)" : plan.Summary) << L"\n";
+    TeeStreambuf::WriteStatus(L": " + ai_display::Field(plan.Summary.empty() ? L"(no summary)" : plan.Summary) + L"\n");
     for (size_t i = 0; i < plan.Steps.size(); ++i)
     {
         const AiCapabilityStep& step = plan.Steps[i];
         const AiCapabilityToolDef* def = FindAiCapabilityTool(step.Tool);
-        std::wcout << L"  [" << (i + 1) << L"] " << step.Tool;
+        std::wcout << L"  [" << (i + 1) << L"] ";
+        TeeStreambuf::WriteStatus(ai_display::Field(step.Tool));
         if (!step.ArgsJson.empty() && step.ArgsJson != L"{}")
         {
-            std::wcout << L" " << step.ArgsJson;
+            TeeStreambuf::WriteStatus(L" " + ai_display::Field(step.ArgsJson));
         }
         if (def != nullptr && def->RanCommand != nullptr && def->RanCommand[0] != L'\0')
         {
@@ -48644,7 +48644,7 @@ static AiCapabilityQueryResult RunOrDeferAiCapabilityPlan(
                 &capturedErr,
                 &error))
         {
-            std::wcerr << L"ai tool execution failed: " << error << L"\n";
+            std::wcerr << L"ai tool execution failed: " << ai_display::Diagnostic(error) << L"\n";
             WriteAiTranscriptEvent(aiState, L"ai_tool_execution_failed", error, L"");
             break;
         }
@@ -48760,7 +48760,7 @@ static void HandleAiPendingGo(
         std::wstring error;
         if (!ParseAiCapabilityPlanResponse(aiState.PendingCapabilityJson, &plan, &error))
         {
-            std::wcerr << L"pending AI tool plan is invalid: " << error << L"\n";
+            std::wcerr << L"pending AI tool plan is invalid: " << ai_display::Diagnostic(error) << L"\n";
             break;
         }
 
@@ -48784,7 +48784,7 @@ static void HandleAiPendingGo(
                 &capturedErr,
                 &error))
         {
-            std::wcerr << L"ai tool execution failed: " << error << L"\n";
+            std::wcerr << L"ai tool execution failed: " << ai_display::Diagnostic(error) << L"\n";
             WriteAiTranscriptEvent(aiState, L"ai_tool_execution_failed", error, L"");
             break;
         }
@@ -48832,14 +48832,10 @@ static void PrintAiSessionShow(const AiPlanState& aiState, const std::wstring& w
             std::wcout << L"last AI evidence";
             if (!aiState.LastEvidenceTitle.empty())
             {
-                std::wcout << L": " << aiState.LastEvidenceTitle;
+                TeeStreambuf::WriteStatus(L": " + ai_display::Field(aiState.LastEvidenceTitle));
             }
             std::wcout << L"\n";
-            std::wcout << aiState.LastEvidenceOutput;
-            if (!aiState.LastEvidenceOutput.empty() && aiState.LastEvidenceOutput.back() != L'\n')
-            {
-                std::wcout << L"\n";
-            }
+            TeeStreambuf::WriteStatus(ai_display::Block(aiState.LastEvidenceOutput));
             break;
         }
 
@@ -48850,22 +48846,22 @@ static void PrintAiSessionShow(const AiPlanState& aiState, const std::wstring& w
                 std::wcout << L"no pending expensive AI tool plan.\n";
                 break;
             }
-            std::wcout << L"pending AI tool plan for: " << aiState.PendingQuery << L"\n";
-            std::wcout << aiState.PendingCapabilityJson << L"\n";
+            TeeStreambuf::WriteStatus(L"pending AI tool plan for: " + ai_display::Field(aiState.PendingQuery) + L"\n");
+            TeeStreambuf::WriteStatus(ai_display::Field(aiState.PendingCapabilityJson) + L"\n");
             std::wcout << L"type `ai go` to run it, or `ai no` to cancel.\n";
             break;
         }
 
         if (aiState.HasPendingCapabilityPlan)
         {
-            std::wcout << L"pending expensive AI tool plan for: " << aiState.PendingQuery << L"\n";
-            std::wcout << L"  json=" << aiState.PendingCapabilityJson << L"\n";
+            TeeStreambuf::WriteStatus(L"pending expensive AI tool plan for: " + ai_display::Field(aiState.PendingQuery) + L"\n");
+            TeeStreambuf::WriteStatus(L"  json=" + ai_display::Field(aiState.PendingCapabilityJson) + L"\n");
             std::wcout << L"  type `ai go` to run it, or `ai no` to cancel.\n";
         }
         if (!aiState.LastEvidenceTitle.empty())
         {
-            std::wcout << L"last evidence: " << aiState.LastEvidenceTitle
-                       << L"  (type ai show evidence)\n";
+            TeeStreambuf::WriteStatus(L"last evidence: " + ai_display::Field(aiState.LastEvidenceTitle) +
+                L"  (type ai show evidence)\n");
         }
         if (aiState.LastPid != 0 || !aiState.LastImage.empty() || !aiState.LastAddress.empty())
         {
@@ -48876,15 +48872,15 @@ static void PrintAiSessionShow(const AiPlanState& aiState, const std::wstring& w
             }
             if (!aiState.LastImage.empty())
             {
-                std::wcout << L" image=" << aiState.LastImage;
+                TeeStreambuf::WriteStatus(L" image=" + ai_display::Field(aiState.LastImage));
             }
             if (!aiState.LastAddress.empty())
             {
-                std::wcout << L" address=" << aiState.LastAddress;
+                TeeStreambuf::WriteStatus(L" address=" + ai_display::Field(aiState.LastAddress));
             }
             if (!aiState.LastDumpPath.empty())
             {
-                std::wcout << L" dump=" << aiState.LastDumpPath;
+                TeeStreambuf::WriteStatus(L" dump=" + ai_display::Field(aiState.LastDumpPath));
             }
             std::wcout << L"\n";
         }
@@ -48923,7 +48919,7 @@ static AiCapabilityQueryResult TryHandleAiCapabilityQuery(
         std::wstring error;
         if (!ai.Complete(request, &response, &error))
         {
-            std::wcerr << L"ai tool planner failed: " << error << L"\n";
+            std::wcerr << L"ai tool planner failed: " << ai_display::Diagnostic(error) << L"\n";
             WriteAiTranscriptEvent(aiState, L"ai_tool_plan_failed", error, L"");
             result = AiCapabilityQueryResult::Failed;
             break;
@@ -48932,7 +48928,7 @@ static AiCapabilityQueryResult TryHandleAiCapabilityQuery(
         AiCapabilityPlan plan = {};
         if (!ParseAiCapabilityPlanResponse(response.Text, &plan, &error))
         {
-            std::wcerr << L"ai tool planner skipped: " << error << L"\n";
+            std::wcerr << L"ai tool planner skipped: " << ai_display::Diagnostic(error) << L"\n";
             WriteAiTranscriptEvent(aiState, L"ai_tool_plan_parse_failed", error, L"");
             result = AiCapabilityQueryResult::NotAttempted;
             break;
@@ -49006,7 +49002,7 @@ static void HandleAiUseCommand(const std::vector<std::wstring>& args, AiProvider
             std::wcout << L"usage: ai use <preset|model> [model]\n";
             if (args.size() < 3)
             {
-                std::wcout << ai.ModelsText(L"");
+                TeeStreambuf::WriteStatus(ai.ModelsText(L""));
             }
 
             break;
@@ -49046,12 +49042,12 @@ static void HandleAiModelsCommand(const std::vector<std::wstring>& args, AiProvi
             std::wstring error;
             if (!ai.RefreshCloudModels(&error))
             {
-                std::wcerr << L"ai models refresh failed: " << error << L"\n";
+                std::wcerr << L"ai models refresh failed: " << ai_display::Diagnostic(error) << L"\n";
                 break;
             }
 
             std::wcout << L"live models: " << AiModelCatalog::LiveModelCount() << L"\n";
-            std::wcout << ai.ModelsText(L"");
+            TeeStreambuf::WriteStatus(ai.ModelsText(L""));
             break;
         }
 
@@ -49060,7 +49056,7 @@ static void HandleAiModelsCommand(const std::vector<std::wstring>& args, AiProvi
             query = JoinArgs(args, 2);
         }
 
-        std::wcout << ai.ModelsText(query);
+        TeeStreambuf::WriteStatus(ai.ModelsText(query));
     } while (false);
 }
 
@@ -49117,11 +49113,12 @@ static void HandleAiConfigTestCommand(const std::vector<std::wstring>& args, AiP
         {
             std::wcout << L"  transport: failed\n";
             std::wcout << L"  elapsed: " << FormatElapsedSeconds(elapsed) << L"\n";
-            std::wcerr << L"ai config test failed: " << error << L"\n";
+            std::wcerr << L"ai config test failed: " << ai_display::Diagnostic(error) << L"\n";
             break;
         }
 
-        bool markerOk = ContainsNoCase(response.Text, expectedMarker);
+        // The provider adapter has already trimmed the assistant text.
+        const bool markerOk = !response.Truncated && response.Text == expectedMarker;
         std::wcout << L"  transport: ok\n";
         if (response.StatusCode != 0)
         {
@@ -49132,14 +49129,14 @@ static void HandleAiConfigTestCommand(const std::vector<std::wstring>& args, AiP
 
         if (!markerOk)
         {
-            std::wstring preview = TrimWhitespace(response.Text);
+            std::wstring preview = response.Text;
             if (preview.size() > 300)
             {
-                preview.resize(300);
+                preview.resize(IS_HIGH_SURROGATE(preview[299]) ? 299 : 300);
                 preview += L"...";
             }
 
-            std::wcout << L"  response preview: " << (preview.empty() ? L"(empty)" : preview) << L"\n";
+            TeeStreambuf::WriteStatus(L"  response preview: " + ai_display::Field(preview.empty() ? L"(empty)" : preview) + L"\n");
         }
     } while (false);
 }
@@ -49783,9 +49780,9 @@ static void HandleAiShareCommand(const std::vector<std::wstring>& args, AiProvid
         AiProviderRuntime::RevokeEvidenceReview(&review);
         std::wcout << L"ai share: " << response.DisclosureOutcome << L"; private result record=" <<
             (response.DisclosureAuditRecorded ? L"committed" : L"unresolved") << L"; approval consumed\n";
-        if (!completed) { std::wcerr << L"ai share failed: " << mcpjson::Quote(error) << L"\n"; }
+        if (!completed) { std::wcerr << L"ai share failed: " << ai_display::Diagnostic(mcpjson::Quote(error)) << L"\n"; }
         // Advisory text is never parsed as a plan or executed.
-        if (!response.Text.empty()) { WriteCapabilityJson(mcpjson::Quote(response.Text)); }
+        if (!response.Text.empty()) { WriteCapabilityJson(ai_display::Quoted(response.Text)); }
         return;
     }
     std::wcerr << L"usage: ai share preview <private-package-root> | send <review-id> confirm | cancel\n";
@@ -50384,6 +50381,57 @@ static int RunFollowupHandlerSelfTest(AiProviderRuntime& ai, const wchar_t* dire
     return 0;
 }
 
+// Fixed display probes only. Never dispatch a command supplied by the test peer.
+static int RunAiDisplayHandlerSelfTest(AiProviderRuntime& ai)
+{
+    DebuggerState state{}; state.NumberBase = 16; state.Backend = DebuggerState::BackendMode::Native;
+    DeviceClient device; DriverService service(KNDBG_SERVICE_NAME, KNDBG_DISPLAY_NAME);
+    DbgEngBackend dbgeng; SymbolEngine symbols; AiPlanState session{};
+    const auto run = [&](const wchar_t* line)
+    {
+        std::wcout << L"[fixture] " << line << L"\n";
+        HandleAiCommand(Split(line), state, dbgeng, device, service, symbols, ai, session);
+    };
+    run(L"ai ask synthetic-answer");
+    run(L"ai ask synthetic-error");
+    run(L"ai test");
+    run(L"ai config test");
+    run(L"ai test");
+    run(L"ai plan synthetic-plan");
+    const auto accepted = session.RawResponse;
+    run(L"ai show plan");
+    run(L"ai plan synthetic-invalid");
+    run(L"ai plan synthetic-schema");
+    run(L"ai plan synthetic-control");
+    if (accepted.empty() || session.RawResponse != accepted || session.Commands.size() != 1 ||
+        session.Commands.front().Command != L"lm" || !session.Commands.front().RequiresConfirmation) { return 1; }
+    run(L"ai models refresh");
+    run(L"ai models fixture");
+    const auto tokens = AiModelCatalog::ModelCompletionTokens();
+    std::wcout << L"[fixture] models " << AiModelCatalog::LiveModelCount() << L"\n";
+    for (const auto& token : tokens)
+    {
+        if (token.find(L"fixture") != std::wstring::npos)
+            { TeeStreambuf::WriteStatus(L"[fixture] token " + ai_display::Field(token) + L"\n"); }
+    }
+    AiCapabilityPlan plan{};
+    plan.Schema = L"kn-live-dbg.ai-capability-plan.v1";
+    plan.Summary = L"review\nfake-status\u202e";
+    plan.Steps.push_back({L"timeline.status", L"{\"note\":\"info\u2066\"}"});
+    PrintAiCapabilityPlanPreview(plan, true);
+    StorePendingAiCapability(session, plan, L"test\rquery", false);
+    const auto pending = session.PendingCapabilityJson;
+    run(L"ai show pending");
+    RememberAiEvidence(session, L"sample\nfake-status", L"first\r\nfake-status\nlast\x1b[0m");
+    run(L"ai show evidence");
+    if (pending.empty() || session.PendingCapabilityJson != pending ||
+        session.LastEvidenceOutput != L"first\r\nfake-status\nlast\x1b[0m") { return 1; }
+    std::wcout.flush();
+    if (!WriteCapabilityJson(ai_display::Quoted(L"advisory\n\"quoted\"\x1b\u009b\u202e\u2066\u200b"))) { return 1; }
+    std::wcout << L"[fixture] display complete\n";
+    return 0;
+}
+
 // Exercises the real console handlers without starting a controller. The only
 // permitted transport is an explicitly supplied owned loopback test listener.
 static int RunAiHandlerSelfTest(int argc, wchar_t** argv)
@@ -50391,7 +50439,8 @@ static int RunAiHandlerSelfTest(int argc, wchar_t** argv)
     const auto test = ToLower(argv[2]);
     const auto* followup = test == L"ai-image-followup" ? L"FoLLoW-ImAgE" : test == L"ai-irp-followup" ? L"FoLLoW-IrP" :
         test == L"ai-propose" ? L"PrOpOsE" : nullptr;
-    const std::wstring portText = argv[followup ? 3 : 4];
+    const bool display = test == L"ai-display";
+    const std::wstring portText = argv[(followup || display) ? 3 : 4];
     uint64_t port = 0;
     if (portText.empty() || portText.find_first_not_of(L"0123456789") != std::wstring::npos ||
         !ParseUnsigned(portText, 10, &port) || port == 0 || port > 65535) { return 2; }
@@ -50403,6 +50452,7 @@ static int RunAiHandlerSelfTest(int argc, wchar_t** argv)
     if (!ai.LoadDotEnvFiles({config}, nullptr, &error)) { return 2; }
     if (!ai.SetProvider(L"openrouter", &error) || ai.Settings().ApiKey != L"sk-replace-me") { return 2; }
     ai.SetBaseUrl(L"http://127.0.0.1:" + std::to_wstring(port)); ai.SetModel(L"synthetic-model"); ai.SetReasoningEffort(L"");
+    if (display) { return RunAiDisplayHandlerSelfTest(ai); }
     if (followup)
         { return RunFollowupHandlerSelfTest(ai, directory, followup, std::vector<std::wstring>(argv + 4, argv + argc)); }
     const std::wstring root = argv[3];
@@ -55000,7 +55050,8 @@ int wmain(int argc, wchar_t** argv)
     }
     if (argc >= 2 && ToLower(argv[1]) == L"--self-test")
     {
-        if (((argc == 5 || argc == 6) && ToLower(argv[2]) == L"ai-disclosure") ||
+        if ((argc == 4 && ToLower(argv[2]) == L"ai-display") ||
+            ((argc == 5 || argc == 6) && ToLower(argv[2]) == L"ai-disclosure") ||
             (argc >= 5 && argc <= 14 && ToLower(argv[2]) == L"ai-irp-followup") ||
             (argc >= 5 && argc <= 15 && ToLower(argv[2]) == L"ai-image-followup") ||
             (argc >= 5 && argc <= 11 && ToLower(argv[2]) == L"ai-propose"))

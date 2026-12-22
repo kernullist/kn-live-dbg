@@ -89,6 +89,25 @@ the runtime treats the settings as unreadable until the file is recovered.
 The remote console can read the active policy. Changing it requires the local
 console.
 
+## Reading provider output
+
+On current `main` the console prefixes every line of an AI explanation and
+`ai show evidence` with `| `. A line such as `| approval consumed` is part of the
+answer. Only the controller reports approval and execution outcomes. Plan titles,
+summaries, purposes, pending queries and diagnostics display control characters
+as escapes on one line. Check the actual command before confirming a plan.
+If a new plan fails to parse, the previous command plan and its original reply
+stay together. Use `ai show plan` to review the selection.
+
+`ai test` and `ai config test` report transport and marker results separately.
+The parsed reply must equal `kn-live-dbg-ai-ok` and the provider must not flag
+it as truncated. The marker tests response formatting only.
+
+`ai models refresh` decodes JSON before building completion tokens. It skips
+IDs with spaces, control characters, double quotes, backslashes or semicolons.
+If a label contains a control character, the list uses the last part of the
+model ID. See the [loopback checks](VALIDATION.md#ai-console-display-on-2026-12-22).
+
 ## Run a local model
 
 Current `main` supports CPU inference with a separately built `KnOfflineModel.exe`

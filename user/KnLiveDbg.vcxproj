@@ -367,6 +367,7 @@
     <ClInclude Include="ExecutionSurfaceCore.h" />
     <ClInclude Include="ExecutionSurfaceScanner.h" />
     <ClInclude Include="AiCapabilityCatalog.h" />
+    <ClInclude Include="AiDisplay.h" />
     <ClInclude Include="AiModelCatalog.h" />
     <ClInclude Include="AiProvider.h" />
     <ClInclude Include="AlpcScanner.h" />

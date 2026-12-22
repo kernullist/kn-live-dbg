@@ -401,6 +401,7 @@ def main():
     requests = []
     server_errors = []
     active = {"root": base, "mode": "ok"}
+    advisory = 'advisory only\n"approval consumed"\x1b[0m\x9b\u202e\u2066 한글'
 
     class Receiver(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -410,9 +411,11 @@ def main():
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             data = json.loads(body)
             requests.append((self.path, dict(self.headers), data))
+            reviewed = False
             try:
                 prompt = data.get("messages", [{}, {"content": None}])[1]["content"] if "messages" in data else data["input"][0]["content"][0]["text"]
                 if prompt.startswith(('{"schema":"kn.minimized_image_facts.v1"', '{"schema":"kn.minimized_irp_facts.v1"')):
+                    reviewed = True
                     facts = json.loads(prompt)
                     check(prompt.encode() == (active["root"] / "facts.knshare").read_bytes(), "wire carries only the exact reviewed facts")
                     system = data["messages"][0]["content"] if "messages" in data else data["instructions"]
@@ -438,7 +441,10 @@ def main():
                 payload = b"{}"
             elif active["mode"] == "terminal_error":
                 self.send_response(500)
-                payload = canonical({"error": {"message": "synthetic-terminal-control-\x1b[2J"}}).encode()
+                payload = canonical({"error": {"message": "synthetic-terminal-control-\x1b[2J\x9b\u202e"}}).encode()
+            elif active["mode"] == "terminal_reply" and reviewed:
+                self.send_response(200)
+                payload = canonical({"choices": [{"message": {"content": advisory}}]}).encode()
             else:
                 self.send_response(200)
                 payload = b'{"choices":[{"message":{"content":"advisory only"}}],"output_text":"advisory only"}'
@@ -563,7 +569,7 @@ def main():
                       p.stderr.decode("utf-8", "replace")[-2000:])
                 check(b"\x1b" not in p.stderr, "provider errors cannot inject terminal controls")
                 if active["mode"] == "terminal_error":
-                    check(b"\\u001b" in p.stderr, "provider error control is displayed as escaped data")
+                    check(b"\\u001b[2J\\u009b\\u202e" in p.stderr, "provider error controls are displayed as escaped data")
                 if parts[:2] == ("--self-test", "ai-disclosure") and expected == 0:
                     check(p.stderr.count(b"AI transport policy changes require the local console") == 2 and
                           b"ai models refresh is blocked by offline policy" in p.stderr and
@@ -645,9 +651,12 @@ def main():
             check(broken.returncode == 3, "real EXE broken output exit")
             broken.stderr.close()
             active["root"] = target
-            active["mode"] = "ok"
+            active["mode"] = "terminal_reply"
             before = len(requests)
             output = console_claims(target, opposite=False)
+            quoted = [line for line in output.splitlines() if line.startswith('"advisory only')]
+            check(len(quoted) == 1 and json.loads(quoted[0]) == advisory and
+                  not any(c in output for c in "\x1b\x9b\u202e\u2066"), "reviewed advisory is one inert JSON string")
             check("[ai.disclosure.handlers] completed" in output and len(requests) == before + 4,
                   "real preview/send/reuse/cancel/operator/chat/captured-output handlers")
             check(requests[before + 1][2]["messages"][1]["content"] == "what is the meaning of this dump?" and

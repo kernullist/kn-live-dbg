@@ -492,6 +492,9 @@
     <ClInclude Include="ExecutionSurfaceScanner.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="AiDisplay.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="AiModelCatalog.h">
       <Filter>Header Files</Filter>
     </ClInclude>

@@ -15269,6 +15269,42 @@ This evidence covers loopback TLS and a local HTTP listener. Cross-host
 reservation and recovery, native HTTPS bindings, browser consent with an
 external issuer and kernel activity were outside this run.
 
+## AI console display on 2026-12-22
+
+The [display test](../tools/test-ai-display.py) uses two independent loopback
+runs on Windows. Each sends nine synthetic completions and one model list
+through the real handlers. The test alternates literal UTF-8 and JSON Unicode
+escapes. It redirects both output streams, uses a placeholder key and never
+dispatches a command from the provider.
+
+```powershell
+python -I -B tools/test-ai-display.py --exe .\x64\Release\KnLiveDbg.exe
+```
+
+An x64 Release control built from `0471d93` with the probe entry point exposed
+five failures. Output contained active controls, invalid UTF-8 and unprefixed
+status lines. The catalog admitted unsafe IDs and the smoke test accepted both
+an embedded marker and a truncated reply.
+
+The updated build passed both encodings. Korean text and emoji survived the
+pipe. Three valid IDs reached completion, including a model with a substituted
+label. The console displayed one accepted command plan twice. Invalid text,
+an unsupported schema and a command with a directional override left the
+original plan intact. The test also checked the pending tool preview, saved
+evidence and a JSON string decoded back to its original value.
+
+The [disclosure test](../tools/test-evidence-disclosure.py) ran with the
+retained synthetic image slices, sweeps and recipes. Its 597 checks included
+14 loopback requests. The reviewed facts matched the bytes received by the
+listener. The controller displayed the reply as one JSON string even when it
+contained a fake approval line, an escape sequence and directional controls.
+A separate HTTP error consumed the approval without an automatic retry.
+This run did not include the optional IRP fixtures.
+
+These checks cover redirected console output on one host. They leave physical
+terminal wrapping, lookalike characters, real model behavior, external CLI
+network confinement and resistance to misleading natural language open.
+
 ## MCP TI lock contention on 2026-12-22
 
 The [TI lock test](../tools/test-mcp-ti-locks.py) ran on one Windows host

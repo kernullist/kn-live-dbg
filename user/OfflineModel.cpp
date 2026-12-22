@@ -1,4 +1,5 @@
 #include "OfflineModel.h"
+#include "AiDisplay.h"
 #include "OfflineModelProtocol.h"
 #include "OfflineClaimReceipt.h"
 #include "EvidenceDisclosure.h"
@@ -55,23 +56,6 @@ namespace
         if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, nullptr, &value))) { return false; }
         std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> folder(value, CoTaskMemFree);
         return pins.Pin(std::filesystem::path(value), false);
-    }
-
-    std::wstring QuoteModelText(const std::wstring& value)
-    {
-        std::wstring out;
-        for (const auto c : mcpjson::Quote(value))
-        {
-            if ((c >= 0x7f && c <= 0x9f) || c == 0x061c || c == 0x200e || c == 0x200f ||
-                (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069))
-            {
-                wchar_t escaped[8]{};
-                swprintf_s(escaped, L"\\u%04x", static_cast<unsigned>(c));
-                out += escaped;
-            }
-            else { out += c; }
-        }
-        return out;
     }
 
     bool ReadOperatorInput(HANDLE input, std::string& prompt, bool timedPipe = false)
@@ -578,7 +562,7 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
     const auto json = L"{\"schema\":\"kn.offline_inference.v1\",\"worker_sha256\":" + mcpjson::Quote(workerHash) +
         L",\"model_sha256\":" + mcpjson::Quote(modelHash) + L",\"prompt_tokens\":" + std::to_wstring(reply.PromptTokens) +
         L",\"generated_tokens\":" + std::to_wstring(reply.GeneratedTokens) + L",\"stop\":\"" +
-        (reply.ReachedTokenLimit ? L"token_limit" : L"end_of_generation") + L"\",\"text\":" + QuoteModelText(text) + L"}";
+        (reply.ReachedTokenLimit ? L"token_limit" : L"end_of_generation") + L"\",\"text\":" + ai_display::Quoted(text) + L"}";
     // Another writer can change the caller's output file while the worker is running.
     if (infer)
     {

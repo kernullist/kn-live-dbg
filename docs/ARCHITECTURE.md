@@ -1993,8 +1993,12 @@ prompts remain explicit provider requests; automatic symbol paths, module counts
 last-target hints and session-expanded addresses/dump paths are withheld from
 those requests. Local command interpretation can still use the session context.
 Model output from disclosure is advisory text and is never executed as a plan.
-Both response text and provider errors are escaped on display so terminal control
-characters remain data.
+The console displays the advisory reply as a JSON string. It escapes terminal
+controls and bidirectional formatting marks in both the reply and errors.
+The [AI display rules](AI_ASSISTED_WORKFLOWS.md#reading-provider-output) apply
+at the output boundary. Review digests, approved request bytes and stored
+evidence use their original representations. A rejected command plan cannot
+replace the raw reply associated with an earlier accepted plan.
 This is not offline inference or a general egress sandbox for MCP, remote console,
 operator-pasted content, external tools or other evidence families. The owner,
 SYSTEM and administrators remain trusted; approval and hashes are not external
