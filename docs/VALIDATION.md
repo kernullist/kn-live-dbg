@@ -1488,6 +1488,40 @@ retained hashes. It covers only the disposable objects in that
 operation. It does not attest to the parent or model worker and
 cannot prove a timeout from the absence of a decrement.
 
+## Isolated review packets on 2026-12-23
+
+The Windows x64 [paired review tests](../tools/test-claim-review-pair.py)
+exercised [separate reviewer packets](BENCHMARK_CORPUS.md#isolate-the-review-hosts)
+on one host. The evaluator issued six synthetic questions for two
+different signing keys. The test removed the assignment and rubric
+during response collection and restricted the evidence reader to the
+assigned packets. The local summaries and checkpoints omitted the
+independent verdicts, answer lists, partner identities and scores.
+Only the assisted screens showed recorded choices.
+
+After removing both packets, the evaluator reconstructed the expected
+screens from the retained originals. Both sets of six signed answers
+replayed and matched the independent verdicts. The optional follow-up
+rubric had rules for five questions. In a separate partial archive, only
+question 2 of 3 was available. The standalone response retained its
+original number and all three questions remained in the denominator.
+
+| Control | Observed result |
+| --- | --- |
+| Change a question and keep the approved digest | Refused before presentation. |
+| Accept a replacement digest locally and sign the altered text | Local response recorded. Evaluator replay and comparison both rejected it. |
+| Stop after publishing one packet | No assignment published. A retry in the same directory preserved the first packet and failed. |
+| Interrupt presentation of question 2 | The initial checkpoint and the first answer survived. Only one pair contributed to review time. |
+| Swap receipts, change the private nonce or remove isolation from the assignment | Neither original signature could authorize the changed pairing. |
+
+A separate generated boundary test exercised two empty views and all
+65 cumulative checkpoints per role at 64 questions. The prior and current
+readers produced byte-identical comparisons in eight controls covering
+graded and ungraded assignments with either or both receipts present
+or missing. These were scripted inputs. No human review, separate
+physical hosts, trusted delivery channel or prevention of advance
+reading was tested.
+
 ## Graded follow-up choices on 2026-12-23
 
 On Windows x64 the [paired review test](../tools/test-claim-review-pair.py)

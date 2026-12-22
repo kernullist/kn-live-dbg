@@ -50,6 +50,33 @@ def presentation(case, original, index, advice):
     return text, citations
 
 
+def checked_events(raw, schema, binding, displays):
+    """Verify one cumulative checkpoint before summarizing or scoring it."""
+    body = proof.verify(proof.decode(raw, LIMIT), schema, binding["reviewer_sha256"])
+    fields(body, "binding events", "review")
+    check(encoded(body["binding"]) == encoded(binding), "different review")
+    events = body["events"]
+    check(type(events) is list and len(events) <= len(displays), "unexpected review length")
+    last = total = 0
+    terminal = False
+    by_case = {}
+    for i, event in zip(displays, events):
+        fields(event, "case state review_choice review_followup review_started_ns review_finished_ns", "answer")
+        check(not terminal and uint(event["case"]) == i, "out of order review")
+        begin, end = decimal(event["review_started_ns"]), decimal(event["review_finished_ns"])
+        check(last <= begin <= end, "overlapping review intervals")
+        last = end
+        total += end-begin
+        state, choice, follow = event["state"], event["review_choice"], event["review_followup"]
+        if state == "reviewed":
+            check(choice in ("A", "B", "C") and follow in FOLLOWUP.values(), "invalid review decision")
+        else:
+            terminal = state in STOP
+            check((terminal or state == "skipped") and choice is None and follow is None, "invalid nondecision")
+        by_case[i] = event
+    return by_case, total
+
+
 class Study:
     def __init__(self, report, registration, args):
         execution = report["execution"]
@@ -85,6 +112,7 @@ class Study:
                             review_mode=args.review_mode, view=args.view, plan_sha256=report["plan_sha256"],
                             package_sha256=execution["package_sha256"], archive_sha256=report["archive_sha256"],
                             claim_report_sha256=sha(encoded(report)), review_displays_sha256=sha(encoded(self.tasks)))
+        self.receipt_binding = self.binding
 
     receipt_schema = RECEIPT
     report_schema = FAMILY + "_report.v1"
@@ -98,29 +126,7 @@ class Study:
         self.report_schema = FAMILY + "_report.v2"
 
     def replay(self, raw):
-        body = proof.verify(proof.decode(raw, LIMIT), self.receipt_schema, self.binding["reviewer_sha256"])
-        fields(body, "binding events", "review")
-        check(encoded(body["binding"]) == encoded(self.binding), "different review")
-        events = body["events"]
-        check(type(events) is list and len(events) <= len(self.displays), "unexpected review length")
-        last = total = 0
-        terminal = False
-        by_case = {}
-        for i, event in zip(self.displays, events):
-            fields(event, "case state review_choice review_followup review_started_ns review_finished_ns", "answer")
-            check(not terminal and uint(event["case"]) == i, "out of order review")
-            begin, end = decimal(event["review_started_ns"]), decimal(event["review_finished_ns"])
-            check(last <= begin <= end, "overlapping review intervals")
-            last = end
-            total += end-begin
-            state, choice, follow = event["state"], event["review_choice"], event["review_followup"]
-            if state == "reviewed":
-                check(choice in ("A", "B", "C") and follow in FOLLOWUP.values(), "invalid review decision")
-            else:
-                terminal = state in STOP
-                check((terminal or state == "skipped") and choice is None and follow is None, "invalid nondecision")
-            by_case[i] = event
-
+        by_case, total = checked_events(raw, self.receipt_schema, self.receipt_binding, self.displays)
         rows, states, actions = [], Counter(), Counter()
         answered = correct = consistent = known = 0
         for task in self.tasks:
@@ -146,7 +152,7 @@ class Study:
         complete = self.adjudicated and reviewed == n
         return dict(schema=self.report_schema, **self.binding, review_receipt_sha256=sha(raw),
                     adjudication_complete=self.adjudicated, review_complete=reviewed == n, complete=complete,
-                    registered=n, eligible=len(self.displays), timed=len(events), review_elapsed_ns=str(total),
+                    registered=n, eligible=len(self.displays), timed=len(by_case), review_elapsed_ns=str(total),
                     states=dict(states), next_steps=dict(actions), answered=answered, abstained=reviewed-answered,
                     known=known, correct_over_known=cohort.fraction(correct, known),
                     correct_over_registered=cohort.fraction(correct, n),

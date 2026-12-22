@@ -2891,6 +2891,28 @@ nonce to make guessing small answer sets from the digest impractical.
 The verifier checks its encoding but cannot prove randomness, secrecy,
 independent authorship or when the labels were chosen.
 
+### Isolated review packets
+
+The [isolated workflow](BENCHMARK_CORPUS.md#isolate-the-review-hosts)
+keeps adjudication on the evaluator host. The evaluator generates both
+sets of displays from the same inputs as a standard assignment. The v3
+assignment contains a fresh private nonce so its digest also commits
+to an unpredictable value when both session IDs are known. The evaluator
+publishes the two packets first and the assignment last. Each reviewer
+receives only their assigned packet and independently approved scope and
+digest. The assignment itself remains private to the evaluator.
+
+A packet contains the assignment digest, the reviewer's own scope,
+the registered count and the exact ordered screens for eligible cases.
+The reviewer checks the packet digest, scope, case order, printable
+alphabet and view before presenting a question. The trusted digest
+identifies the approved wording. A v3 checkpoint signs the scope, both
+digests and the cumulative timed responses. The same event validator
+runs on both hosts. Only evaluator replay reconstructs the native and
+independent answers, regenerates the expected packet and scores the
+verified responses. This prevents a locally reissued packet with altered
+wording from scoring against the original assignment.
+
 ### Choosing an observation for an inconclusive claim
 
 The optional `plan` member of the v1 investigation report uses

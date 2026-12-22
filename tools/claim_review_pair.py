@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import claim_cohort as cohort
 import claim_execution as proof
+import claim_review_packet as packet
 import claim_review_work as work
 from owned_module_benchmark import check, encoded, fields, sha, uint
 from saved_etl_comparison import digest
@@ -18,6 +19,8 @@ RUBRIC_LIMIT = 32 << 10
 RUBRIC = work.FAMILY + "_followups.v1"
 GRADED_ASSIGNMENT = work.FAMILY + "_assignment.v2"
 GRADED_COMPARISON = work.FAMILY + "_comparison.v2"
+ISOLATED_ASSIGNMENT = work.FAMILY + "_assignment.v3"
+ISOLATED_COMPARISON = work.FAMILY + "_comparison.v3"
 
 
 def followups(raw, archive, count):
@@ -45,6 +48,11 @@ def followups(raw, archive, count):
 
 
 def create(report, registration, args, rubric=None):
+    """Return the canonical assignment bytes for existing callers."""
+    return issue(report, registration, args, rubric)[0]
+
+
+def issue(report, registration, args, rubric=None):
     """Freeze both displays before either reviewer can sign an assigned answer."""
     slots = []
     for role in ROLES:
@@ -57,10 +65,13 @@ def create(report, registration, args, rubric=None):
     if rubric is not None:
         followups(rubric, report["archive_sha256"], len(report["questions"]))
         assignment.update(schema=GRADED_ASSIGNMENT, followup_rubric_sha256=sha(rubric))
+    if getattr(args, "isolated", False):
+        # Keep a random secret on the evaluator even if the reviewers later
+        # exchange their two session IDs. The assignment commits to labels.
+        assignment.update(schema=ISOLATED_ASSIGNMENT, review_isolation_nonce=secrets.token_hex(32))
     raw = encoded(assignment)
     # Apply the same role and scope checks as an independent reader.
-    load(raw, report, registration)
-    return raw
+    return raw, load(raw, report, registration)
 
 
 def load(raw, report, registration):
@@ -84,13 +95,20 @@ def load(raw, report, registration):
         studies[role] = work.Study(report, registration, scope)
     expected = dict(schema=ASSIGNMENT, **{role: study.binding for role, study in studies.items()})
     rubric_pin = None
-    if value["schema"] == GRADED_ASSIGNMENT:
+    isolated = value["schema"] == ISOLATED_ASSIGNMENT
+    if value["schema"] == GRADED_ASSIGNMENT or (isolated and "followup_rubric_sha256" in value):
         rubric_pin = digest(value["followup_rubric_sha256"])
         check(rubric_pin != "0"*64, "missing rubric digest")
         expected.update(schema=GRADED_ASSIGNMENT, followup_rubric_sha256=rubric_pin)
+    if isolated:
+        nonce = digest(value["review_isolation_nonce"])
+        check(nonce not in sessions and nonce not in keys, "invalid isolation nonce")
+        expected.update(schema=ISOLATED_ASSIGNMENT, review_isolation_nonce=nonce)
     check(encoded(expected) == raw, "assignment differs from adjudicated evidence")
     for study in studies.values():
         study.bind_assignment(sha(raw), rubric_pin)
+        if isolated:
+            packet.attach(study)
     return studies
 
 
@@ -197,4 +215,6 @@ def compare(studies, receipts, rubric=None):
         allowed = followups(rubric, baseline.binding["archive_sha256"], n)
         result.update(schema=GRADED_COMPARISON, followup_rubric_sha256=pin,
                       followup_agreement=followup_agreement(rows, allowed))
+    if baseline.receipt_schema == packet.RECEIPT:
+        result["schema"] = ISOLATED_COMPARISON
     return result

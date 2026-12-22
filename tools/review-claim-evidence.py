@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claim_cohort as cohort
 import claim_execution as proof
 import claim_references as references
+import claim_review_packet as packet
 import claim_review_pair as pair
 import claim_review_work as work
 import reviewed_claim_model as model
@@ -46,18 +47,27 @@ def arguments():
     reviewer = ("reviewer-sha256", "review-session")
     for action, flags in (
         ("capture", (*reviewer, "signing-key", "out")),
+        ("respond", (*reviewer, "signing-key", "out")),
         ("replay", (*reviewer, "receipt", "receipt-sha256")),
         ("assign", ("unaided-reviewer-sha256", "assisted-reviewer-sha256", "out")),
         ("compare", ()),
     ):
         sub = actions.add_parser(action, allow_abbrev=False)
-        proof.add_split_options(sub)
-        for flag in (*common, *flags):
+        if action == "respond":
+            sub.add_argument("--packet", nargs=2, action="append", required=True, metavar=("PATH", "SHA256"),
+                             help="assigned screens and independently accepted packet digest")
+        else:
+            proof.add_split_options(sub)
+            flags = (*common, *flags)
+        for flag in flags:
             sub.add_argument("--" + flag, required=True, action="append", help=OPTIONS[flag])
         if action in ("assign", "compare"):
             sub.add_argument("--followup-rubric", nargs=2, action="append", metavar=("PATH", "SHA256"),
                              help="private acceptable next steps and separately retained digest, required at both stages if used")
-        if action != "assign":
+        if action == "assign":
+            sub.add_argument("--isolated", action="append_const", const=True,
+                             help="issue separate packets for review without the reference archive")
+        if action not in ("assign", "respond"):
             sub.add_argument("--assignment", nargs=2, action="append", required=action == "compare",
                              metavar=("PATH", "SHA256"), help="private assignment and independently retained digest")
         if action == "compare":
@@ -81,11 +91,12 @@ def arguments():
         value = values[0]
         if name.endswith("_sha256") or name in ("challenge", "review_session"):
             digest(value)
-        if name in ("assignment", "unaided_receipt", "assisted_receipt", "followup_rubric"):
+        if name in ("packet", "assignment", "unaided_receipt", "assisted_receipt", "followup_rubric"):
             digest(value[1])
         setattr(args, name, value)
     if args.action in ("capture", "replay"):
         check(args.controller_sha256 != args.reviewer_sha256, "review requires a separate key")
+    if args.action in ("capture", "replay", "respond"):
         check(args.review_session != "0"*64, "missing review nonce")
     return args
 
@@ -126,7 +137,7 @@ def capture(inputs, study, args):
     events = []
 
     def publish():
-        data = encoded(proof.signed(key, study.receipt_schema, dict(binding=study.binding, events=events)))
+        data = encoded(proof.signed(key, study.receipt_schema, dict(binding=study.receipt_binding, events=events)))
         report = study.replay(data)
         name = f"review-{len(events):02d}.knclaims"
         cohort.publish_file(inputs, root / name, policy, data)
@@ -162,6 +173,15 @@ def execute(stack):
         check(sha(raw) == pin, "different review input")
         return raw
 
+    if args.action == "respond":
+        session = packet.Session(read(*args.packet, packet.LIMIT))
+        session.check_scope(args)
+        try:
+            result = capture(inputs, session, args)
+        except ImportError:
+            raise ValueError("signature support unavailable") from None
+        return result, int(not result["complete"])
+
     proof.read_split(inputs, args)
     archive = read(args.archive, args.archive_sha256, references.ARCHIVE_LIMIT)
     # Both actions adjudicate against a signed snapshot. Standalone
@@ -176,12 +196,19 @@ def execute(stack):
         references.adjudicate(report, originals, registration, execution)
         rubric = read(*args.followup_rubric, pair.RUBRIC_LIMIT) if getattr(args, "followup_rubric", None) else None
         if args.action == "assign":
-            raw = pair.create(report, registration, args, rubric)
+            raw, studies = pair.issue(report, registration, args, rubric)
             root, policy = destination(inputs, args.out)
-            cohort.publish_file(inputs, root / "assignment.knclaims", policy, raw)
             version = "_assigned.v1" if rubric is None else "_assigned.v2"
             result = dict(schema=work.FAMILY + version, complete=report["complete"],
                           review_assignment_sha256=sha(raw), assignment=proof.decode(raw, pair.LIMIT))
+            if args.isolated:
+                pins = {}
+                for role, study in studies.items():
+                    cohort.publish_file(inputs, root / (role + ".knclaims"), policy, study.packet)
+                    pins[role] = sha(study.packet)
+                result.update(schema=work.FAMILY + "_assigned.v3", review_packets=pins)
+            # Publish the assignment last. An interrupted export is not a roster.
+            cohort.publish_file(inputs, root / "assignment.knclaims", policy, raw)
         elif args.action == "compare":
             studies = pair.load(read(*args.assignment, pair.LIMIT), report, registration)
             receipts = {}
@@ -196,6 +223,7 @@ def execute(stack):
             else:
                 study = work.Study(report, registration, args)
             if args.action == "capture":
+                check(study.receipt_schema != packet.RECEIPT, "use the isolated reviewer packet")
                 result = capture(inputs, study, args)
             else:
                 result = study.replay(read(args.receipt, args.receipt_sha256, work.LIMIT))

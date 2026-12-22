@@ -1225,9 +1225,10 @@ rules and selected observations. `arm-1` and `arm-2` also show the
 recorded choices of the selected configuration, in round order.
 Missing replies appear as unavailable. The screen omits the submitted
 label, independent reference, native verdict and model identity.
-The final report contains the references. Give it to the evaluator
-after the session. Previous access to the inputs or reports can
-compromise a blinded comparison.
+The standard `capture` command opens the reference archive and returns
+the answers in its final report. For paired studies where reviewers
+must not receive the references, [isolate the review hosts](#isolate-the-review-hosts).
+Previous access to the inputs or reports can compromise either study.
 
 ### Capture decisions
 
@@ -1322,7 +1323,9 @@ Use this workflow to compare two reviewers on exactly the same questions.
 One sees only the evidence. The other also sees the recorded choices of
 one arm. The evaluator chooses the assignments before either session and
 retains the assignment digest separately. Do not select partners after
-seeing the answers.
+seeing the answers. For a study on separate hosts, use the
+[isolated workflow](#isolate-the-review-hosts) in place of the standard
+assignment and capture commands.
 
 ### Freeze the two roles
 
@@ -1406,6 +1409,74 @@ last two. Individual totals in `reviews` still include timed skips and stops.
 The comparison describes these two sessions. Reviewer differences, previous
 exposure, missing checkpoints and input overhead can all affect the results.
 [Windows controls and limitations](VALIDATION.md#assigned-claim-review-comparisons-on-2026-12-21)
+
+### Isolate the review hosts
+
+Run `assign --isolated` on the evaluator host. Use the [same inputs and
+roles](#freeze-the-two-roles), including `$grading` (an empty array or
+the optional private rubric arguments). Set `$reviewMode` to `console`
+for people. Choose a fresh directory and use the registered arm.
+
+```powershell
+$tool = 'tools/review-claim-evidence.py'
+$directory = Join-Path $work 'isolated-assignment'
+$roles = @('--unaided-reviewer-sha256', $unaidedPin, '--assisted-reviewer-sha256', $assistedPin)
+$issued = & $python -I -B $tool assign --isolated @trust @evidence @signed @screen @roles @grading --review-mode $reviewMode --view arm-1 --out $directory | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $issued.schema -cne 'kn.claim_review_assigned.v3') { throw 'No isolated assignment' }
+$assignmentFile = Join-Path $directory 'assignment.knclaims'
+$assignmentPin = $issued.review_assignment_sha256
+$bound = @('--assignment', $assignmentFile, $assignmentPin)
+```
+
+Retain the assignment, its independently recorded digest and the entire
+command result on the evaluator host. A failed export can leave one or
+both packet files. Discard that export and start in a new directory.
+Never distribute a packet based solely on its presence.
+
+Give each reviewer **only their own file**, `unaided.knclaims` or
+`assisted.knclaims`. Communicate the corresponding values separately
+using a trusted channel. The following names are local to each reviewer.
+
+| Reviewer variable | Value from the evaluator for this role |
+| --- | --- |
+| `$packetPin` | `$issued.review_packets.$role` |
+| `$reviewerPin` | `$issued.assignment.$role.reviewer_sha256` |
+| `$reviewSession` | `$issued.assignment.$role.review_session` |
+| `$reviewMode` | `$issued.assignment.$role.review_mode` |
+| `$view` | `$issued.assignment.$role.view` |
+
+On the reviewer host set `$packetFile` to the received file,
+`$reviewKey` to the reviewer's own private signing key and `$work`
+to a private local directory. Use the [same response keys](#capture-decisions).
+Keep the assignment, reference archive, trial package, rubric and all
+evaluator reports off this host.
+
+```powershell
+$tool = 'tools/review-claim-evidence.py'
+$reviewDir = Join-Path $work 'responses'
+$scope = @('--reviewer-sha256', $reviewerPin, '--review-session', $reviewSession, '--review-mode', $reviewMode, '--view', $view)
+$response = & $python -I -B $tool respond --packet $packetFile $packetPin @scope --signing-key $reviewKey --out $reviewDir | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $response.review_packet_sha256 -cne $packetPin) { throw 'Review unavailable' }
+$response | Format-List registered, eligible, timed, reviewed, review_elapsed_ns, review_receipt_sha256
+```
+
+Exit 0 from `respond` means every registered question has a verdict and
+next step. Exit 1 retains partial responses, including unavailable
+questions. The local summary cannot establish adjudication completeness
+or correctness. Return the [selected signed checkpoint](#replay-a-review-checkpoint)
+to the evaluator and record its digest independently.
+
+On the evaluator host, use the retained `$bound` to [compare the
+checkpoints](#compare-the-retained-checkpoints) with the original inputs.
+For individual replay, reconstruct `$reviewScope` from the retained
+assignment as in [the standard workflow](#use-the-assignment-during-capture-and-replay).
+Only the evaluator sees scores. The packets are unnecessary during
+replay. Preserve them privately if needed for an audit.
+
+The packet contains every eligible question for its role. It cannot
+prevent early reading, coaching, disclosure by another participant or
+changes to the reviewer's clock. Record who had access to the files and
+how the evaluator verified the transfer. [Windows controls](VALIDATION.md#isolated-review-packets-on-2026-12-23)
 
 ### Grade follow-up choices
 

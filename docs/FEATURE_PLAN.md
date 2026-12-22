@@ -286,8 +286,10 @@ missing evidence and replay. A [paired review](BENCHMARK_CORPUS.md#compare-two-a
 binds two distinct reviewers' keys to one comparison and matches verdict
 times on the same questions. An evaluator can [register acceptable next
 steps](BENCHMARK_CORPUS.md#grade-follow-up-choices) before capture and
-measure agreement separately from verdict accuracy. An independent study
-is still needed to measure time savings, decision quality and the outcome
+measure agreement separately from verdict accuracy. [Role-specific
+packets](BENCHMARK_CORPUS.md#isolate-the-review-hosts) let reviewers
+sign answers without receiving reference labels or scores. An independent
+study is still needed to measure time savings, decision quality and the outcome
 of actually following the recommendations.
 
 For Gate 4, P16 can replay a registered Windows event corpus and check every

@@ -103,6 +103,184 @@ class Pair(unittest.TestCase):
         path.write_bytes(encoded(value))
         return ["--followup-rubric", path, pin(path)]
 
+    def issue(self, code=0):
+        self.flags.append("--isolated")
+        result, err = self.call("assign", *self.base, *self.flags, "--out", self.assignment.parent, code=code)
+        self.assertEqual(err, b"")
+        self.assertEqual(result["schema"], "kn.claim_review_assigned.v3")
+        self.plan = result["assignment"]
+        self.assertEqual(self.plan["schema"], "kn.claim_review_assignment.v3")
+        self.assertEqual(self.assignment.read_bytes(), encoded(self.plan))
+        self.assertEqual(result["review_assignment_sha256"], pin(self.assignment))
+        self.bound = ["--assignment", self.assignment, pin(self.assignment)]
+        self.packets = {}
+        for role in ROLES:
+            path = self.assignment.parent / (role + ".knclaims")
+            self.assertEqual(result["review_packets"][role], pin(path))
+            self.assertTrue(inspect("renamed.txt", path.read_bytes()))
+            self.packets[role] = path
+
+    def isolated_options(self, role):
+        slot = self.plan[role]
+        return ["--packet", self.packets[role], pin(self.packets[role]),
+                "--reviewer-sha256", slot["reviewer_sha256"], "--review-session", slot["review_session"],
+                "--view", slot["view"], "--review-mode", slot["review_mode"],
+                "--signing-key", self.secret if role == "unaided" else self.other, "--out", self.root / role]
+
+    def test_isolated_review(self):
+        options = self.write_rubric(self.rubric())
+        self.flags.extend(options)
+        self.issue()
+        rubric = options[1].read_bytes()
+        options[1].unlink()
+        assignment = self.assignment.read_bytes()
+        self.assignment.unlink()
+        checkpoints = []
+        for role in ROLES:
+            # Reject any attempt to open adjudication inputs on the reviewer host.
+            guard = """
+read = app['cohort'].read_file
+def only_packet(inputs, path, limit):
+    if path.name not in ('assisted.knclaims', 'unaided.knclaims'):
+        raise AssertionError('unexpected adjudication input')
+    return read(inputs, path, limit)
+app['cohort'].read_file = only_packet
+"""
+            script = CLOCK.replace("UNIT", "100").replace("ticks = ", guard + "\nticks = ")
+            report, screen = self.call("respond", *self.isolated_options(role), text=WORK["ANSWERS"], script=script)
+            self.assertEqual(report["schema"], "kn.claim_review_response.v1")
+            self.assertEqual(report["review_packet_sha256"], pin(self.packets[role]))
+            self.assertEqual((report["complete"], report["timed"], report["review_elapsed_ns"]), (True, 6, "2100"))
+            self.assertEqual(screen.count(b"Recorded choices"), 6 if role == "assisted" else 0)
+            retained = self.root / role / "review-06.knclaims"
+            checkpoints.append(retained)
+            self.assertEqual(report["review_receipt_sha256"], pin(retained))
+            envelope = json.loads(retained.read_bytes())
+            self.assertEqual(envelope["schema"], "kn.claim_review_receipt.v3")
+            self.assertEqual(set(envelope["body"]["binding"]), {
+                "reviewer_sha256", "review_session", "view", "review_mode",
+                "review_assignment_sha256", "review_packet_sha256"})
+            other = self.plan["assisted" if role == "unaided" else "unaided"]
+            private = (other["review_session"], other["reviewer_sha256"], self.plan["review_isolation_nonce"],
+                       options[-1], "d"*64, "independent_reference", "policy_verdict", "correct_over", "basis",
+                       "claim_report_sha256", "review_displays_sha256", "archive_sha256", "package_sha256",
+                       "followup_rubric_sha256", "acceptable_followups", "followup_nonce")
+            visible = self.packets[role].read_bytes() + screen + encoded(report) + b"".join(
+                f.read_bytes() for f in (self.root / role).glob("*.knclaims"))
+            for secret in private:
+                self.assertNotIn(secret.encode(), visible)
+            self.packets[role].unlink()  # Replay must derive the same packet independently.
+        self.assignment.write_bytes(assignment)
+        for role, receipt in zip(ROLES, checkpoints):
+            result, _ = self.call("replay", *self.participant(role), "--receipt", receipt,
+                                  "--receipt-sha256", pin(receipt))
+            self.assertEqual(result["schema"], "kn.claim_review_report.v3")
+            self.assertEqual(result["correct_over_known"]["numerator"], 6)
+        options[1].write_bytes(rubric)
+        self.bound.extend(options)
+        paired = self.compare(*checkpoints)
+        self.assertEqual(paired["schema"], "kn.claim_review_comparison.v3")
+        self.assertEqual(paired["paired_known_answers"]["both_correct"], 6)
+        self.assertEqual(paired["followup_agreement"]["known"], 5)
+
+    def test_isolated_rejects_changes(self):
+        self.issue()
+        opts = self.isolated_options("unaided")
+        path = self.packets["unaided"]
+        original = path.read_bytes()
+        for flags in (opts + opts[:3], opts + self.bound, opts + self.base,
+                      change(opts, "review-session", self.plan["assisted"]["review_session"]),
+                      change(opts, "view", "arm-2"), change(opts, "signing-key", self.other),
+                      change(opts, "review-mode", "console"), [*opts[:2], "0"*64, *opts[3:]],
+                      [*self.isolated_options("assisted")[:3], *opts[3:]]):
+            self.call("respond", *flags, code=2)
+        self.call("capture", *self.participant("unaided"), *opts[-4:], code=2)
+        self.call("assign", *self.base, *self.flags, "--isolated", "--out", self.root / "dup", code=2)
+        for mutate in (lambda p: p.update(registered=True), lambda p: p.update(registered=65),
+                       lambda p: p.update(independent_reference="supported"),
+                       lambda p: p["review_displays"].reverse(),
+                       lambda p: p["review_displays"][0].update(case=True),
+                       lambda p: p["review_displays"][1].update(text=p["review_displays"][0]["text"]),
+                       lambda p: p["review_displays"][0].update(
+                           text=p["review_displays"][0]["text"].replace("\n", "\n\x1b[0m", 1)),
+                       lambda p: p["review_displays"][0].update(
+                           text=p["review_displays"][0]["text"].replace("\n", "\nRecorded choices in round order = B\n", 1))):
+            data = json.loads(original)
+            mutate(data)
+            path.write_bytes(encoded(data))
+            self.call("respond", *self.isolated_options("unaided"), code=2)
+        for raw in (original + b"\n", original.replace(b'"registered":6', b'"registered":6,"registered":6'),
+                    b" " * ((2 << 20) + 1)):
+            self.assertNotEqual(raw, original)
+            path.write_bytes(raw)
+            self.call("respond", *self.isolated_options("unaided"), code=2)
+        self.assertFalse((self.root / "unaided").exists())
+
+        # An altered but well-formed question with a newly approved local pin
+        # can be signed locally. It must never score against the frozen pair.
+        data = json.loads(original)
+        first = data["review_displays"][0]
+        first["text"] = first["text"].replace("\n", "\nExtra line\n", 1)
+        path.write_bytes(encoded(data))
+        self.call("respond", *opts, code=2)
+        self.call("respond", *self.isolated_options("unaided"), text=WORK["ANSWERS"])
+        receipt = self.root / "unaided" / "review-06.knclaims"
+        self.call("replay", *self.participant("unaided"), "--receipt", receipt,
+                  "--receipt-sha256", pin(receipt), code=2)
+        self.compare(receipt, None, 2)
+
+    def test_isolated_interrupted_and_reassigned(self):
+        self.issue()
+        self.call("respond", *self.isolated_options("unaided"), text=WORK["ANSWERS"],
+                  code=86, script=WORK["INTERRUPT"])
+        left = self.root / "unaided" / "review-01.knclaims"
+        self.assertEqual(sorted(p.name for p in left.parent.iterdir()), ["review-00.knclaims", left.name])
+        report, _ = self.call("respond", *self.isolated_options("assisted"), text=b"B F\nS\nQ\n", code=1)
+        self.assertEqual((report["timed"], report["reviewed"], report["complete"]), (3, 1, False))
+        right = self.root / "assisted" / "review-03.knclaims"
+        result = self.compare(left, right, 1)
+        self.assertEqual(result["schema"], "kn.claim_review_comparison.v3")
+        self.assertNotIn("followup_agreement", result)
+        self.assertEqual(result["paired_reviews"], dict(numerator=1, denominator=6, value=1/6))
+        self.assertEqual(result["reviews"]["unaided"]["states"], dict(reviewed=1, pending=5))
+        self.assertEqual(result["reviews"]["assisted"]["states"], dict(reviewed=1, skipped=1, quit=1, pending=3))
+        self.compare(right, left, 2)
+        self.assertIsNone(self.compare(None, right, 1)["reviews"]["unaided"])
+        for nonce in ("0"*64, self.plan["unaided"]["review_session"], self.plan["assisted"]["reviewer_sha256"]):
+            self.assignment.write_bytes(encoded(dict(self.plan, review_isolation_nonce=nonce)))
+            self.bound[-1] = pin(self.assignment)
+            self.compare(None, None, 2)
+        for replacement in (dict(self.plan, review_isolation_nonce="e"*64),
+                            dict(schema="kn.claim_review_assignment.v1",
+                                 unaided=self.plan["unaided"], assisted=self.plan["assisted"])):
+            self.assignment.write_bytes(encoded(replacement))
+            self.bound[-1] = pin(self.assignment)
+            self.compare(None, None, 1)
+            self.compare(left, right, 2)
+
+    def test_isolated_partial_publication(self):
+        # An interrupted evaluator must not give out a roster with just one packet.
+        script = """
+import runpy, sys
+sys.argv = sys.argv[1:]
+app = runpy.run_path(sys.argv[0])
+publish = app['cohort'].publish_file
+def interrupt(inputs, path, policy, raw):
+    if path.name == 'assisted.knclaims':
+        raise OSError('interrupted')
+    publish(inputs, path, policy, raw)
+app['cohort'].publish_file = interrupt
+raise SystemExit(app['model'].main(app['work'].FAMILY, app['execute']))
+"""
+        opts = ["assign", *self.base, *self.flags, "--isolated", "--out", self.assignment.parent]
+        self.call(*opts, code=2, script=script)
+        self.assertEqual([p.name for p in self.assignment.parent.iterdir()], ["unaided.knclaims"])
+        one = self.assignment.parent / "unaided.knclaims"
+        digest = pin(one)
+        self.call(*opts, code=2)
+        self.assertEqual(pin(one), digest)
+        self.assertFalse(self.assignment.exists())
+
     def test_preregistered_followups(self):
         options = self.write_rubric(self.rubric())
         self.flags.extend(options)
@@ -427,6 +605,18 @@ class Pair(unittest.TestCase):
         self.assertEqual(scores["known_with_verdict"], 0)
         self.assertEqual(scores["assisted"]["over_known"], dict(numerator=1, denominator=3, value=1/3))
         self.assertIsNone(scores["assisted"]["with_correct_verdict"]["value"])
+
+        self.root = self.root / "isolated"
+        self.root.mkdir()
+        self.assignment = self.root / "pair" / "assignment.knclaims"
+        self.issue(1)
+        self.bound.extend(options)
+        packet = json.loads(self.packets["unaided"].read_bytes())
+        self.assertEqual([s["case"] for s in packet["review_displays"]], [2])
+        report, _ = self.call("respond", *self.isolated_options("unaided"), text=b"C M\n", code=1)
+        self.assertEqual((report["registered"], report["eligible"], report["timed"]), (3, 1, 1))
+        result = self.compare(self.root / "unaided" / "review-01.knclaims", None, 1)
+        self.assertEqual(result["followup_agreement"]["unaided"]["over_registered"]["numerator"], 1)
 
 
 if __name__ == "__main__":
