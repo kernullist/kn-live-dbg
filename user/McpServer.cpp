@@ -15,6 +15,7 @@
 #include "McpJson.h"
 #include "McpRequestProtocol.h"
 #include "McpDebuggerOutput.h"
+#include "McpTiStats.h"
 #include "CommandInput.h"
 #include "TimelineStore.h"
 #include "EvidencePrivacy.h"
@@ -2242,12 +2243,25 @@ static McpEngineResult McpTargetSessionDenied(bool perRequest = false)
     return result;
 }
 
-static McpEngineResult InterruptedRetainedScan()
+static McpEngineResult InterruptedObservation(const std::wstring& name)
 {
     McpEngineResult result;
     result.IsError = true;
-    result.Text = L"retained scan cancelled after dispatch";
+    result.Text = name == L"ti.subscribe" ? L"TI status read cancelled after dispatch" : L"retained scan cancelled after dispatch";
     result.StructuredJson = LR"({"status":"cancelled_after_dispatch","automatic_retry":false})";
+    return result;
+}
+
+McpEngineResult ReadMcpObservedTiStats(TimelineScanBudget& scan, const std::function<TiSubscriberStats()>& snapshot)
+{
+    // SnapshotStats can wait for the subscriber lock. Observe a stop on
+    // either side of that call without charging a retained event visit.
+    if (scan.CheckCancellation()) { return InterruptedObservation(L"ti.subscribe"); }
+    const auto stats = snapshot();
+    if (scan.CheckCancellation()) { return InterruptedObservation(L"ti.subscribe"); }
+    McpEngineResult result;
+    result.StructuredJson = BuildMcpTiStatsJson(stats);
+    if (scan.CheckCancellation()) { return InterruptedObservation(L"ti.subscribe"); }
     return result;
 }
 
@@ -2268,7 +2282,7 @@ McpEngineResult ReadMcpObservedTimeline(const McpEngineRequest& request, const T
         return McpAuthorityError(scope, true);
     }
     McpEngineResult result;
-    if (scan.CheckCancellation()) { return InterruptedRetainedScan(); }
+    if (scan.CheckCancellation()) { return InterruptedObservation(request.Name); }
     if (!request.Grant.Fingerprint.empty() || !request.Grant.Source.empty() || request.Grant.Target)
     {
         const auto* target = request.Grant.Target ? &*request.Grant.Target : nullptr;
@@ -2283,14 +2297,14 @@ McpEngineResult ReadMcpObservedTimeline(const McpEngineRequest& request, const T
         const auto rows = timeline.QuerySource(request.Grant.Source, query, stored, scan, target);
         if (!scan.IsIncomplete())
         {
-            if (scan.CheckCancellation()) { return InterruptedRetainedScan(); }
+            if (scan.CheckCancellation()) { return InterruptedObservation(request.Name); }
             const auto labelJson = [](const std::optional<std::wstring>& label) { return label ? mcpjson::Quote(*label) : L"null"; };
             std::wstring body = target ? L"{\"schema\":\"kn.mcp_target_timeline.v1\",\"subject\":\"event_header_process\"" : L"{\"schema\":\"kn.mcp_source_timeline.v1\"";
             body += L",\"source\":" + mcpjson::Quote(request.Grant.Source) +
                 L",\"total_stored\":" + std::to_wstring(stored) + L",\"returned\":" + std::to_wstring(rows.size()) + L",\"events\":[";
             for (const auto& row : rows)
             {
-                if (scan.CheckCancellation()) { return InterruptedRetainedScan(); }
+                if (scan.CheckCancellation()) { return InterruptedObservation(request.Name); }
                 if (body.back() != L'[') { body += L","; }
                 body += L"{\"timestamp_filetime\":" + mcpjson::Quote(std::to_wstring(row.TimestampFileTime)) +
                     L",\"domain\":" + labelJson(row.Domain) + L",\"action\":" + labelJson(row.Action) +
@@ -2325,7 +2339,7 @@ McpEngineResult ReadMcpObservedTimeline(const McpEngineRequest& request, const T
         return ObserveBudgetError(scan.ReachedLocalLimit() ? McpBudgetLimit::QueryExaminedEvents :
             McpBudgetLimit::ExaminedEvents, L"dispatch");
     }
-    if (scan.CheckCancellation()) { return InterruptedRetainedScan(); }
+    if (scan.CheckCancellation()) { return InterruptedObservation(request.Name); }
     return result;
 }
 
@@ -2645,7 +2659,7 @@ void McpServer::CompleteJob(const std::shared_ptr<McpJob>& job, McpEngineResult 
             // Preserve actual visit charges but never retain or charge for a
             // partial response. The task is settled only after Complete saves it.
             cost.CancelledAfterDispatch = true;
-            result = InterruptedRetainedScan();
+            result = InterruptedObservation(job->Request.Name);
         }
         else if (result.BudgetLimit != McpBudgetLimit::None)
         {
@@ -4850,14 +4864,14 @@ void McpServer::ProcessHttpRequest(HttpIo& io, bool oversized)
                 }
                 std::shared_ptr<McpQueryTask> created;
                 const bool asyncQuery = tasks && name == L"timeline.query" && CanReserveQuery(config_, grant);
-                // Only retained reads may opt into progress. Keep existing
+                // Only queued observe reads may opt into progress. Keep existing
                 // session callers on JSON unless they explicitly negotiate
                 // the session revision, both reply types and a token.
                 HttpIo::Slot* slot = nullptr;
                 HttpIo::Slot progress;
                 std::wstring progressSession, requestKey;
                 if (!perRequest && config_.ObserveOnly && headers.Version &&
-                    (name == L"timeline.query" || name == L"graph.query" || name == L"timeline.status") &&
+                    (name == L"timeline.query" || name == L"graph.query" || name == L"timeline.status" || name == L"ti.subscribe") &&
                     accepts("text/event-stream") && accepts("application/json"))
                 {
                     if (!mcprequest::ProgressToken(params, progressToken) ||

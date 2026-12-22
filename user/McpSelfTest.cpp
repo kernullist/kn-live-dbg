@@ -1216,18 +1216,34 @@ int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vec
             job.reset();
             std::wcout << (interrupted ? L"interrupted " : L"returned ") << examined << std::endl;
         }
-        else if (job && (line == L"return" || (line == L"return-ti-status" && job->Request.Name == L"ti.subscribe")))
+        else if (job && job->Request.Name == L"ti.subscribe" &&
+            (line == L"return-ti-status" || line == L"sample-ti-status" ||
+             line == L"hold-ti-status" || line == L"finish-ti-status"))
+        {
+            // The ordinary timeline-only return also exercises failed TI
+            // operations. These commands opt in to an inert status reader.
+            uint32_t samples = 0;
+            bool interrupted = false;
+            const bool claimed = server.DispatchJob(job, [&](const McpEngineRequest&, TimelineScanBudget* scan)
+            {
+                auto result = ReadMcpObservedTiStats(*scan, [&]
+                {
+                    ++samples;
+                    if (line == L"hold-ti-status") { TimelineScanBudgetTestAccess::Pause(L"sampling", *scan); }
+                    return TiSubscriberStats{};
+                });
+                interrupted = scan->WasInterrupted();
+                if (line == L"finish-ti-status") { TimelineScanBudgetTestAccess::Pause(L"finished", *scan); }
+                return result;
+            });
+            job.reset();
+            if (line == L"return-ti-status" || !claimed) { std::wcout << (claimed ? L"returned" : L"refused") << std::endl; }
+            else { std::wcout << (interrupted ? L"interrupted " : L"returned ") << samples << std::endl; }
+        }
+        else if (job && line == L"return")
         {
             const bool claimed = server.DispatchJob(job, [&](const McpEngineRequest& request, TimelineScanBudget* scan)
             {
-                // The ordinary timeline-only return also exercises recovery
-                // of failed TI operations. Opt in to the status serializer.
-                if (line == L"return-ti-status")
-                {
-                    McpEngineResult result;
-                    result.StructuredJson = BuildMcpTiStatsJson(TiSubscriberStats{});
-                    return result;
-                }
                 return ReadMcpObservedTimeline(request, timeline, *scan);
             });
             job.reset();

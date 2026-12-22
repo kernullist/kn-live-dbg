@@ -52484,9 +52484,7 @@ static McpEngineResult DispatchMcpRequest(
     {
         if (request.Name == L"ti.subscribe")
         {
-            TiSubscriber& ti = GetTiSubscriberInstance();
-            result.StructuredJson = BuildMcpTiStatsJson(ti.SnapshotStats());
-            return result;
+            return ReadMcpObservedTiStats(*observeScan, [] { return GetTiSubscriberInstance().SnapshotStats(); });
         }
         return ReadMcpObservedTimeline(request, state.Timeline, *observeScan);
     }

@@ -15269,6 +15269,40 @@ This evidence covers loopback TLS and a local HTTP listener. Cross-host
 reservation and recovery, native HTTPS bindings, browser consent with an
 external issuer and kernel activity were outside this run.
 
+## MCP TI status progress on 2026-12-22
+
+The [session test](../tools/test-mcp-session-scans.py) used a shared
+`2025-06-18` HTTP.sys listener on one Windows host and an x64 Release
+development build. The fixture supplied idle TI counters to the production
+status reader. It held dispatch, the snapshot callback or the return to
+the ledger so each cancellation had a known position.
+
+| Request or cancellation point | Snapshot calls | Final receipt | Charged payload |
+| --- | ---: | --- | --- |
+| No action or explicit `status`, two requests | 1 each | `succeeded` | Full size each |
+| In the queue | 0 | `cancelled_before_execution` | 0 |
+| Authorized, before the snapshot | 0 | `cancelled_after_dispatch` | 0 |
+| Inside the snapshot | 1 | `cancelled_after_dispatch` | 0 |
+| After the last check, before engine return | 1 | `succeeded` | Full size |
+
+The two ordinary reads delivered both progress stages. The result text
+matched `4f96c92` with `--previous-status-exe` and three current JSON paths
+that omitted the version header, SSE acceptance or the token. Both builds
+reopened all six receipts without replay. The listener charged six calls,
+zero requested or examined events and three complete payloads. The journal
+and audit contained no TI report, progress token, cancellation reason or
+session ID from the test.
+
+Invalid actions, a malformed token and restricted source and target grants
+did not admit a TI job. A stale session could not cancel the read. A stop
+after dispatch withheld the reply while the operation was still unsettled.
+When the test held the journal open to prevent replacement, the listener
+reported `journal_unavailable`. After restart the queued case recovered as
+`cancelled_before_execution`. A stop inside the snapshot recovered as
+`unknown_outcome` because the last saved phase was `dispatch_authorized`.
+Neither operation ran again.
+No live subscription, driver, remote host or lock-wait latency was tested.
+
 ## MCP session scans on 2026-12-22
 
 The [session scan test](../tools/test-mcp-session-scans.py) ran against

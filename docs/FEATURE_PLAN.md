@@ -109,6 +109,9 @@ timeout responses and recovered receipts.
 P14 and P16 cover [progress and cancellation in observe sessions](MCP_SERVER_DESIGN.md#session-scan-progress).
 The [session checks](VALIDATION.md#mcp-session-scans-on-2026-12-22) distinguish a
 lost connection from a cancellation request for retained timeline and graph reads.
+Shared sessions also support [TI status progress](VALIDATION.md#mcp-ti-status-progress-on-2026-12-22).
+The engine checks cancellation before and after taking the snapshot and
+after encoding the reply. Reading counters uses no event budget.
 The [HTTPS stdio bridge](MCP_SERVER_DESIGN.md#session-queries-over-https-stdio)
 forwards scoped session query progress and explicit stops.
 [Loopback checks](VALIDATION.md#mcp-session-bridge-on-2026-12-22) cover both

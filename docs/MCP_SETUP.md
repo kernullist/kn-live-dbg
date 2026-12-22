@@ -440,6 +440,12 @@ have the operation ID and permission. The request ID cannot recover a lost
 receipt. For scoped sources or targets, use `timeline.query` with the
 approved filters and handle. [Supported scans](MCP_SERVER_DESIGN.md#session-scan-progress)
 
+For TI counters on the shared listener, use `ti.subscribe` with `action`
+set to `status` or omit `action`. Use the same headers and a fresh request ID
+and progress token. Cancelling this read leaves the subscription running if
+it was active. An in-flight snapshot can finish before the engine sees the
+stop, and a late cancellation can leave a successful receipt.
+
 #### Follow a session query over stdio
 
 On current main, initialize the scoped HTTPS bridge or OAuth launcher in
@@ -631,7 +637,8 @@ The engine admits at most eight pending jobs and waits up to 30 seconds for a
 response. A queued timeout can cancel before execution. A timeout after dispatch
 means the operation may continue and its outcome is unknown to the client.
 Inspect state before retrying a mutation. Cooperative interruption is limited
-to retained timeline tasks and synchronous queries with a progress stream.
+to retained timeline tasks and synchronous observe reads with a progress
+stream, including TI status in shared sessions.
 
 To recover a missing first reply on current main, check `kn://capabilities`
 for `timeline_query_reservation`. If present, read `kn://operations/next` once.

@@ -163,7 +163,7 @@ initialization returns a session header. Follow the
 The listener reserves the `io.modelcontextprotocol/` keys `protocolVersion`,
 `clientInfo` and `clientCapabilities` inside `params._meta` for per-request
 calls. Repeated session headers are rejected, including a combined list.
-For retained reads a session can [request progress](#session-scan-progress).
+For queued observe reads a session can [request progress](#session-scan-progress).
 
 By default the HTTPS stdio bridge supplies the supported offer for an empty handshake.
 It forwards an explicit valid offer, then requires the supported revision
@@ -319,7 +319,7 @@ keeps its single JSON reply. The existing catalog still controls access.
 
 | Observe session | Eligible tools |
 | --- | --- |
-| Shared password | `timeline.status`, `timeline.query`, `graph.query` |
+| Shared password | `timeline.status`, `timeline.query`, `graph.query` and `ti.subscribe` with `action` omitted or set to `status` |
 | Source or target with evidence access | `timeline.query` only, with the usual target handle when required |
 
 The original POST can carry stages 1 and 2 [as below](#query-progress), then
@@ -335,10 +335,19 @@ For [cancellation](https://modelcontextprotocol.io/specification/2025-06-18/basi
 send `notifications/cancelled` on another POST with the original session,
 effective grant and request ID. A 202 acknowledges the notification. It
 reveals nothing about a matching operation. A queued job leaves the queue.
-A dispatched job can stop at a scan checkpoint, including during graph
+A dispatched job can stop at a checkpoint, including during graph
 construction. The listener suppresses the cancelled reply. A late stop can
 still leave a successful receipt. A failed journal write leaves the last
 published phase authoritative.
+
+For `ti.subscribe` the engine checks before reading the counters, after
+the snapshot returns and after encoding the result. If the snapshot is
+waiting for a lock, the engine checks the signal when the call returns.
+The subscription stays unchanged. The read costs one admission and zero
+requested or examined events.
+An observed stop costs zero payload bytes. A completed read still incurs its
+payload charge if a late stop suppresses delivery.
+[TI status checks](VALIDATION.md#mcp-ti-status-progress-on-2026-12-22)
 
 Following the [session transport rules][mcp-wire], losing the SSE connection
 alone leaves the job pending. The client can still request cancellation
@@ -1124,8 +1133,10 @@ Run the [session bridge test](../tools/test-mcp-session-bridge.py) with
 and the saved receipts on loopback.
 
 Run the [session scan test](../tools/test-mcp-session-scans.py) with `--exe`
-pointing to the current controller. Add `--previous-exe` with the preceding
-session build to compare plain responses and reopen the new receipts.
+pointing to the current controller. Use `--previous-exe` with a build before
+session scan progress and `--previous-status-exe` with a build that supports
+the TI status fixture before TI progress. Each comparison checks the plain
+JSON response and reopens the corresponding receipts.
 
 Run the [per-request HTTP test](../tools/test-mcp-request-http.py) with
 `--exe` pointing to the controller. It starts a private loopback fixture

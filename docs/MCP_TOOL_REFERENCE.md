@@ -149,9 +149,11 @@ ranges are rejected. [Setup](MCP_SETUP.md) / [한국어](MCP_SETUP.ko.md).
 CREATE bodies; they do not replace external registrations. `process.set_protection`
 accepts an explicit PID and is not restricted to the controller process.
 Some tools return structured JSON and others text. On current main,
-[observe session scans](MCP_SERVER_DESIGN.md#session-scan-progress) and
+[observe session reads](MCP_SERVER_DESIGN.md#session-scan-progress) and
 [per-request timeline queries](MCP_SERVER_DESIGN.md#query-progress) can
-report progress over SSE. The [HTTPS stdio bridge](MCP_SETUP.md#follow-a-session-query-over-stdio)
+report progress over SSE. Shared observe sessions include `ti.subscribe`
+with no action or `action` set to `status`. Cancellation targets only the
+status read and leaves the subscription unchanged. The [HTTPS stdio bridge](MCP_SETUP.md#follow-a-session-query-over-stdio)
 also forwards session progress and cancellation for scoped `timeline.query`.
 Each visible observe tool has an [output schema](MCP_SERVER_DESIGN.md#observe-tool-output-schemas)
 for its `structuredContent`, including tool errors. Always check `isError`.

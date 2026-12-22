@@ -139,9 +139,11 @@ struct McpServerConfig
 };
 
 class TimelineStore;
+struct TiSubscriberStats;
 bool ValidateMcpObservationConfig(const McpServerConfig& config, std::wstring* error);
 bool IsMcpTlsClientUrl(const std::wstring& url);
 McpEngineResult ReadMcpObservedTimeline(const McpEngineRequest& request, const TimelineStore& timeline, TimelineScanBudget& scan);
+McpEngineResult ReadMcpObservedTiStats(TimelineScanBudget& scan, const std::function<TiSubscriberStats()>& snapshot);
 
 bool SanitizeMcpPassword(
     const std::wstring& raw,

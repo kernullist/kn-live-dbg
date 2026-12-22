@@ -1,4 +1,4 @@
-"""Exercise retained session reads and cancellation over the real loopback HTTP listener."""
+"""Exercise queued observe reads and cancellation over the real loopback HTTP listener."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -22,12 +22,13 @@ VERSION = "2025-06-18"
 ACCEPT = "application/json, text/event-stream"
 RECEIPT = "knlivedbg/operation"
 QUERY, STATUS, GRAPH = "timeline.query", "timeline.status", "graph.query"
+TI = "ti.subscribe"
 Client = F["SourceClient"]
 NOTICE = "notifications/cancelled"
 
 
 def scan(name, identity, token, **args):
-    if name != STATUS:
+    if name in (QUERY, GRAPH):
         args.setdefault("limit", "2")
     return dict(jsonrpc="2.0", id=identity, method="tools/call",
                 params=dict(name=name, arguments=args, _meta=dict(progressToken=token)))
@@ -101,7 +102,7 @@ def charge(client, key, name, state, examined):
     assert row["operation_finished"] and not row["automatic_retry"]
     assert row["engine_finished"] == row["engine_dispatched"] == (state != "cancelled_before_execution")
     usage = row["observe_charge"]
-    assert usage["admitted_calls"] == 1 and usage["requested_events"] == (0 if name == STATUS else 2)
+    assert usage["admitted_calls"] == 1 and usage["requested_events"] == (0 if name in (STATUS, TI) else 2)
     assert usage["examined_events"] == examined, (name, usage)
     assert (usage["payload_utf8_bytes"] > 0) == (state == "succeeded")
     return row
@@ -194,12 +195,13 @@ def shared(exe, previous, root):
     print("Nine receipts, exact charges, metadata-only audit and restart without replay", flush=True)
 
 
-def compatibility(exe, previous, base):
-    def plain(client, message, **options):
-        with post(client, message, **options) as response:
-            assert response.getheader("Content-Type").startswith("application/json")
-            return json.loads(response.read())["result"]
+def plain(client, message, **options):
+    with post(client, message, **options) as response:
+        assert response.getheader("Content-Type").startswith("application/json")
+        return json.loads(response.read())["result"]
 
+
+def compatibility(exe, previous, base):
     def exercise(controller, folder, original):
         secret = secrets.token_urlsafe(24)
         results = []
@@ -233,6 +235,107 @@ def invalid(client, message, status, code):
     with post(client, message, status=status) as response:
         reply = json.loads(response.read())
         assert reply["error"]["code"] == code and "result" not in reply
+
+
+def ti_compatibility(exe, previous, base):
+    def exercise(controller, root, original):
+        secret = secrets.token_urlsafe(24)
+        with F["listener"](controller, root, secret) as server, ThreadPoolExecutor(max_workers=1) as pool:
+            client = Client(server, secret)
+            bodies = []
+            for index, flags in enumerate([{}] if original else [{"version": None}, {"accept": "application/json"}, {}]):
+                message = scan(TI, index, "ti-progress", action="status")
+                if not original and not flags:
+                    del message["params"]["_meta"]
+                future = pool.submit(plain, client, message, **flags)
+                key = queued(server)
+                assert server.cmd("dispatch") == "dispatched " + key and server.cmd("return-ti-status") == "returned"
+                result = future.result(timeout=20)
+                assert not result["isError"] and result["_meta"] == {RECEIPT: charge(client, key, TI, "succeeded", 0)}
+                bodies.append(result["content"][0]["text"])
+                assert json.loads(bodies[-1]) == result["structuredContent"]
+            assert len(set(bodies)) == 1
+            return bodies[0]
+
+    body = exercise(exe, base / "ti-json", False)
+    if previous is not None:
+        assert body == exercise(previous, base / "ti-original", True)
+        print("Prior TI JSON matches three current compatibility paths", flush=True)
+    return body
+
+
+def ti_status(exe, previous, root, expected):
+    secret = secrets.token_urlsafe(24)
+    rows = []
+    with F["listener"](exe, root, secret) as server:
+        client = Client(server, secret)
+        before = client.caps()["observe_budget"]
+        for action in ("start", "stop", "Status", "status "):
+            denied = plain(client, scan(TI, 1, "private-ti-token", action=action))
+            assert denied["isError"] and "_meta" not in denied
+            assert denied["structuredContent"]["status"] == "blocked_by_policy"
+        invalid(client, scan(TI, 1, False), 200, -32602)
+        invalid(client, scan(TI, 1.25, 0), 200, -32602)
+        assert client.caps()["observe_budget"] == before and server.cmd("dispatch") == "refused"
+        for identity, token, args in [("read-ti", "private-ti-token", {}), (0, 0, {"action": "status"})]:
+            with admitted(client, scan(TI, identity, token, **args)) as (response, key):
+                cancel(client, identity, session="stale")
+                assert client.lookup(key)["state"] == "queued"
+                dispatch(server, response, key, token)
+                assert server.cmd("sample-ti-status") == "returned 1"
+                result = completed(response, identity)
+                assert result["structuredContent"]["schema"] == "kn-live-dbg.ti-stats.v1"
+                assert result["structuredContent"]["active"] is False and result["content"][0]["text"] == expected
+                row = charge(client, key, TI, "succeeded", 0)
+                assert result["_meta"] == {RECEIPT: row} and json.loads(result["content"][-1]["text"]) == row
+                assert row["observe_charge"]["payload_utf8_bytes"] == len(expected.encode("utf-8"))
+                rows.append(row)
+        with admitted(client, scan(TI, "queued", "private-ti-token")) as (response, key):
+            invalid(client, scan(STATUS, "queued", 7), 400, -32602)
+            invalid(client, scan(GRAPH, 7, "private-ti-token"), 400, -32602)
+            cancel(client, "queued")
+            event(response, interrupted=True)
+            assert server.cmd("dispatch") == "refused"
+            rows.append(charge(client, key, TI, "cancelled_before_execution", 0))
+        for moment, barrier, returned in (("before", None, "interrupted 0"),
+                                          ("during", ("hold-ti-status", "sampling 0"), "interrupted 1"),
+                                          ("late", ("finish-ti-status", "finished 0"), "returned 1")):
+            with admitted(client, scan(TI, moment, "private-ti-token", action="status")) as (response, key):
+                dispatch(server, response, key, "private-ti-token")
+                if barrier:
+                    assert server.cmd(barrier[0]) == barrier[1]
+                cancel(client, moment)
+                event(response, interrupted=True)
+                pending = client.lookup(key)
+                assert pending["engine_dispatched"] and not pending["operation_finished"]
+                assert pending["observe_charge"]["payload_utf8_bytes"] is None
+                assert server.cmd("resume" if barrier else "sample-ti-status") == returned
+                row = charge(client, key, TI, "succeeded" if moment == "late" else "cancelled_after_dispatch", 0)
+                cancel(client, moment)
+                assert client.lookup(key) == row
+                rows.append(row)
+        usage = client.caps()["observe_budget"]
+        assert usage["admitted_calls"]["used"] == len(rows) == 6
+        assert usage["examined_events"]["used"] == usage["requested_events"]["used"] == 0
+        assert usage["payload_utf8_bytes"]["used"] == 3 * len(expected.encode("utf-8"))
+        assert server.cmd("dispatch") == "refused"
+    raw, _, saved = F["read_owned_journal"](root, secret)
+    audit = (root / "fixture-audit.jsonl").read_bytes()
+    for marker in (secret, client.session, "private-ti-token", "private-scan-stop", "kn-live-dbg.ti-stats.v1"):
+        assert marker.encode() not in raw + audit
+    records = [json.loads(line) for line in audit.splitlines()]
+    for index, row in enumerate(rows):
+        decisions = [entry["decision"] for entry in records if entry.get("tool") == TI and
+                     entry.get("operation", {}).get("operation_id") == row["operation_id"]]
+        assert decisions == ["ok" if index < 2 else "progress_interrupted"]
+        row["journal"]["recovered"] = True
+    assert rows == saved
+    for reader in (exe, previous):
+        if reader is not None:
+            with F["listener"](reader, root, secret) as server:
+                assert all(server.lookup(row["operation_id"]) == row for row in rows)
+                assert server.cmd("dispatch") == "refused"
+    print("TI status only, six receipts, zero event charges, queued, before, during and late stops with restart", flush=True)
 
 
 def controls(exe, root):
@@ -364,7 +467,7 @@ def scoped(exe, root):
     target = (hashlib.sha256(t.encode()).hexdigest(), "ti", "b" * 32, "73", "100")
     with F["listener"](exe, root, secret, grants=grants + [target], access=[(grants[2][0], "evidence")]) as server:
         owner, peer, evidence = (Client(server, token) for token in (a, b, e))
-        for name in (GRAPH, STATUS):
+        for name in (GRAPH, STATUS, TI):
             with post(owner, scan(name, 99, "blocked")) as response:
                 item = json.loads(response.read())["result"]
                 assert item["isError"] and item["structuredContent"]["status"] == "blocked_by_policy"
@@ -403,6 +506,8 @@ def scoped(exe, root):
             assert server.cmd("return") == "returned"
             P["result"](upstream, 11, key)
         bound = F["TargetClient"](server, t)
+        denied = plain(bound, scan(TI, "blocked", "ti", action="status", target_session=bound.handle))
+        assert denied["isError"] and denied["structuredContent"]["status"] == "blocked_by_policy"
         with admitted(bound, scan(QUERY, 3, 4, target_session=bound.handle)) as (stream, key):
             dispatch(server, stream, key, 4)
             assert server.cmd("hold-result") == "finished 2"
@@ -414,16 +519,19 @@ def scoped(exe, root):
     print("Principal and protocol isolation, evidence-only response and target renewal checked", flush=True)
 
 
-def publication(exe, root, after_dispatch):
+def publication(exe, root, after_dispatch, name=STATUS):
     secret = secrets.token_urlsafe(24)
     image = root / "operations.knmcpjournal"
     with F["listener"](exe, root, secret) as server:
         client = Client(server, secret)
         assert server.cmd("seed-shared") == "seeded 5"
-        with admitted(client, scan(STATUS, 3, "locked")) as (stream, key):
+        with admitted(client, scan(name, 3, "locked")) as (stream, key):
             if after_dispatch:
                 dispatch(server, stream, key, "locked")
-                assert server.cmd("hold-scan") == "examined 1"
+                if name == TI:
+                    assert server.cmd("hold-ti-status") == "sampling 0"
+                else:
+                    assert server.cmd("hold-scan") == "examined 1"
             original = image.read_bytes()
             with image.open("rb"):
                 cancel(client, 3)
@@ -434,24 +542,29 @@ def publication(exe, root, after_dispatch):
             assert client.lookup(key)["status"] == "journal_unavailable"
     assert original == image.read_bytes()
     _, _, (record,) = F["read_owned_journal"](root, secret)
+    assert record["name"] == name and record["operation_id"] == key and not record["automatic_retry"]
     assert record["state"] == ("unknown_outcome" if after_dispatch else "cancelled_before_execution")
     assert record["journal"]["last_recorded_phase"] == ("dispatch_authorized" if after_dispatch else "admitted")
     with F["listener"](exe, root, secret) as server:
         assert server.lookup(key) == record and server.cmd("dispatch") == "refused"
-    print("Failed cancellation write preserved", record["journal"]["last_recorded_phase"], flush=True)
+    print("Failed cancellation write preserved", record["journal"]["last_recorded_phase"], "for", name, flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
     parser.add_argument("--previous-exe", type=Path, help="compare and reopen with the previous Release controller")
+    parser.add_argument("--previous-status-exe", type=Path, help="controller with TI status fixture before session TI progress")
     args = parser.parse_args()
     if not __debug__:
         parser.error("enable assertions")
     exe = args.exe.resolve(strict=True)
     previous = args.previous_exe.resolve(strict=True) if args.previous_exe else None
+    prior_status = args.previous_status_exe.resolve(strict=True) if args.previous_status_exe else None
     with tempfile.TemporaryDirectory(prefix="kn-mcp-session-scans-") as tmp:
         base = Path(tmp)
+        expected = ti_compatibility(exe, prior_status, base)
+        ti_status(exe, prior_status, base / "ti", expected)
         compatibility(exe, previous, base)
         shared(exe, previous, base / "shared")
         controls(exe, base / "controls")
@@ -460,6 +573,8 @@ def main():
         scoped(exe, base / "scoped")
         publication(exe, base / "queue", False)
         publication(exe, base / "running", True)
+        publication(exe, base / "ti-queue", False, TI)
+        publication(exe, base / "ti-running", True, TI)
         disconnect(exe, base / "disconnect")
     assert not base.exists()
     print("Session scan fixtures removed")
