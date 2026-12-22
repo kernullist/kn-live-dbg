@@ -77,8 +77,15 @@ process environment before starting the debugger.
   passed initial checks. File identity and contents are checked for each
   request, including `ai test`. [Executable checks](VALIDATION.md#external-cli-executable-on-2026-12-23)
 
-The approval covers the executable. Its libraries, profile, working directory
-and any programs it starts still require your trust. Use the CLI's own
+Choose a CLI that can answer in one process. Under both `local-only` and
+`allow-remote`, KnLiveDbg requests a Windows restriction on child creation
+and allows one active process in its job. It verifies both settings before
+sending the request. A CLI that needs a shell, a separate login helper or
+another executable may fail. KnLiveDbg does not retry without the limits.
+[Child process tests](VALIDATION.md#external-cli-child-processes-on-2026-12-23)
+
+The CLI itself can still access files and the network. Its libraries,
+profile and working directory still require your trust. Use the CLI's own
 profile for authentication. Keys set only in the debugger's environment
 are unavailable to the child. KnLiveDbg passes the following variables
 when present, preserving their values.

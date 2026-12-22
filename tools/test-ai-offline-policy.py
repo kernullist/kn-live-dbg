@@ -230,7 +230,9 @@ def exercise(exe, root):
 
     env = {k: os.environ[k] for k in ("SystemRoot", "SystemDrive", "windir", "TEMP", "TMP") if k in os.environ}
     env["PATH"] = str(Path(env["SystemRoot"]) / "System32")
-    image = Path(sys.executable).resolve(strict=True)
+    # A Windows virtual environment may use a launcher that starts another
+    # process. Approve the interpreter itself for the single-process fixture.
+    image = Path(getattr(sys, "_base_executable", None) or sys.executable).resolve(strict=True)
     env.update({
         "KNLIVEDBG_CODEX_CLI_PATH": str(image), "KNLIVEDBG_CODEX_CLI_SHA256": sha256(image.read_bytes()).hexdigest(),
         "KNLIVEDBG_AI_TIMEOUT_SECONDS": "5",

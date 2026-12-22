@@ -9389,6 +9389,35 @@ missing settings name with a retained recovery copy, and an output that
 would exceed the 1 MiB read limit. The neighboring `.tmp` file kept its
 original bytes. [Release runtime, storage and disclosure checks](https://github.com/kernullist/kn-live-dbg/actions/runs/47782768108)
 
+## External CLI child processes on 2026-12-23
+
+The x64 Release [CLI fixture](../tools/test-ai-cli-input.py) first starts
+a local helper directly and checks its output. The previous provider also
+allowed the helper. The fixture observed kill on close, no active process
+limit and no child creation restriction.
+
+With the updated provider, the CLI receives the synthetic operator text
+under both `local-only` and `allow-remote`. It independently queries
+its effective policy and job limits, then tries the same helper. Windows
+returns `ERROR_CHILD_PROCESS_BLOCKED` (367) in both cases. The test also
+requires one active process as the limit, kill on close, neither breakaway
+flag and no secure-child exception.
+
+In the initial restricted build, the CLI exited with `0xC0000142` before
+the fixture recorded startup. Changing only the launch flag from
+`CREATE_NO_WINDOW` to `DETACHED_PROCESS` restored normal input and output
+with both restrictions still enabled on this host. This comparison does
+not identify the internal cause of the startup failure.
+
+A Windows Python virtual environment launcher failed with exit code 101
+when it tried to start the interpreter. Both the CLI and [policy tests](../tools/test-ai-offline-policy.py)
+now select the base interpreter directly. Both passed from the tested
+virtual environment with the product restrictions in place.
+
+The test covers a direct child creation request from a local fixture.
+It does not exercise an installed vendor CLI, a brokered launch or network
+isolation. [Provider setup](AI_ASSISTED_WORKFLOWS.md#configure-a-provider)
+
 ## External CLI executable on 2026-12-23
 
 The x64 Release [CLI test](../tools/test-ai-cli-input.py) uses an owned

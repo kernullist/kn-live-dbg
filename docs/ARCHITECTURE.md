@@ -1986,12 +1986,21 @@ Before dispatching operator text to the external CLI, the provider takes
 read and directory leases on the configured local executable, computes
 SHA-256 and checks the approved digest. It supplies the resolved path as
 the application name and quotes the same path for the first argument.
-The process joins a kill-on-close job at creation. Before resuming its
-thread, the launcher checks job membership, compares the reported image
-path with the resolved path, checks the file ID and hashes the leased file again.
+The launcher creates a suspended process with explicit standard handles
+and `DETACHED_PROCESS`. The [Windows child process policy](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)
+requests denial of child creation. A separate [job limit](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information)
+allows one active process. Before resuming the thread, the launcher checks
+membership of that job, the active limit, kill on close, absence of both
+breakaway flags and the child policy without a secure-process exception.
+It compares the reported image path with the resolved path, checks the
+file ID and hashes the leased file again.
 A mismatch ends capture before thread resume or prompt delivery. The
 leases last through capture. The [executable check](VALIDATION.md#external-cli-executable-on-2026-12-23)
 does not authenticate dependencies or restrict the child's network access.
+The [child process tests](VALIDATION.md#external-cli-child-processes-on-2026-12-23)
+exercise direct process creation. The CLI runs as the user, outside the
+AppContainer used for offline inference. Other processes and services
+acting on its behalf remain outside this check.
 
 `RunProcessCapture` builds a Unicode environment from
 [explicit path variables](AI_ASSISTED_WORKFLOWS.md#configure-a-provider).

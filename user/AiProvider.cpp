@@ -2517,6 +2517,21 @@ static bool ConfirmCaptureImage(HANDLE process, disclosure_input::FollowupFile& 
     }
 }
 
+static constexpr DWORD CaptureJobLimits = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+
+static bool ConfirmCaptureRestrictions(HANDLE process, HANDLE job)
+{
+    BOOL assigned = FALSE;
+    JOBOBJECT_BASIC_LIMIT_INFORMATION limits{};
+    PROCESS_MITIGATION_CHILD_PROCESS_POLICY policy{};
+    return IsProcessInJob(process, job, &assigned) && assigned &&
+        QueryInformationJobObject(job, JobObjectBasicLimitInformation, &limits, sizeof(limits), nullptr) &&
+        (limits.LimitFlags & CaptureJobLimits) == CaptureJobLimits && limits.ActiveProcessLimit == 1 &&
+        !(limits.LimitFlags & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)) &&
+        GetProcessMitigationPolicy(process, ProcessChildProcessPolicy, &policy, sizeof(policy)) &&
+        policy.NoChildProcessCreation && !policy.AllowSecureProcessCreation;
+}
+
 static bool RunProcessCapture(
     disclosure_input::FollowupFile& image,
     const std::wstring& arguments,
@@ -2538,6 +2553,9 @@ static bool RunProcessCapture(
     STARTUPINFOEXW startup = {};
     bool attributesInitialized = false;
     std::vector<uint8_t> attributes;
+    constexpr DWORD attributeCount = 3;
+    DWORD childPolicy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
+    HANDLE inherited[2]{};
 
     do
     {
@@ -2555,7 +2573,7 @@ static bool RunProcessCapture(
             break;
         }
         SIZE_T attributeBytes = 0;
-        InitializeProcThreadAttributeList(nullptr, 2, 0, &attributeBytes);
+        InitializeProcThreadAttributeList(nullptr, attributeCount, 0, &attributeBytes);
         attributes.resize(attributeBytes);
         SECURITY_ATTRIBUTES sa = {};
         sa.nLength = sizeof(sa);
@@ -2579,7 +2597,8 @@ static bool RunProcessCapture(
         }
         job = CreateJobObjectW(nullptr, nullptr);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        limits.BasicLimitInformation.LimitFlags = CaptureJobLimits;
+        limits.BasicLimitInformation.ActiveProcessLimit = 1;
         if (input == INVALID_HANDLE_VALUE || job == nullptr ||
             !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
         {
@@ -2590,7 +2609,7 @@ static bool RunProcessCapture(
             break;
         }
         startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
-        if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 2, 0, &attributeBytes))
+        if (!InitializeProcThreadAttributeList(startup.lpAttributeList, attributeCount, 0, &attributeBytes))
         {
             if (error != nullptr)
             {
@@ -2601,15 +2620,18 @@ static bool RunProcessCapture(
         attributesInitialized = true;
         // Assign the kill-on-close job at creation. The child must not be
         // orphaned if the controller exits during the second hash.
-        HANDLE inherited[] = {writePipe, input};
+        inherited[0] = writePipe;
+        inherited[1] = input;
         if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
             inherited, sizeof(inherited), nullptr, nullptr) ||
             !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-                &job, sizeof(job), nullptr, nullptr))
+                &job, sizeof(job), nullptr, nullptr) ||
+            !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+                &childPolicy, sizeof(childPolicy), nullptr, nullptr))
         {
             if (error != nullptr)
             {
-                *error = L"Could not restrict process handles and assign the capture job";
+                *error = L"Could not set capture handles, job and child process restrictions";
             }
             break;
         }
@@ -2620,7 +2642,7 @@ static bool RunProcessCapture(
         startup.StartupInfo.hStdInput = input;
         PROCESS_INFORMATION info = {};
         if (!CreateProcessW(image.File.Path.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE,
-            CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+            DETACHED_PROCESS | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
             environment.data(), nullptr, &startup.StartupInfo, &info))
         {
             if (error != nullptr)
@@ -2631,10 +2653,11 @@ static bool RunProcessCapture(
         }
         process = info.hProcess;
         thread = info.hThread;
-        BOOL assigned = FALSE;
-        if (!IsProcessInJob(process, job, &assigned) || !assigned)
+        // The approval covers one image. Verify both restrictions before
+        // resuming the process or making the operator request available.
+        if (!ConfirmCaptureRestrictions(process, job))
         {
-            if (error) { *error = L"Could not confirm capture job membership"; }
+            if (error) { *error = L"Could not confirm single-process capture restrictions"; }
             break;
         }
         if (!ConfirmCaptureImage(process, image))
@@ -2722,7 +2745,7 @@ static bool RunProcessCapture(
     }
     if (job != nullptr)
     {
-        // Also terminate descendants that inherited the capture pipe.
+        // Keep kill-on-close in force through all capture and error paths.
         CloseHandle(job);
     }
     if (process != nullptr)

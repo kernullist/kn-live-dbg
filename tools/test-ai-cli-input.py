@@ -27,6 +27,37 @@ def environment_digest(paths):
     return sha256(encoded.encode("ascii")).hexdigest()
 
 
+def child_process_check():
+    # Query the effective Windows policies from the running fixture, independently
+    # of the provider's checks on the suspended process and its explicit job.
+    kernel = ct.WinDLL("kernel32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = w.HANDLE
+    kernel.GetProcessMitigationPolicy.argtypes = [w.HANDLE, w.DWORD, w.LPVOID, ct.c_size_t]
+    flags = w.DWORD()
+    process_child_policy = 13  # ProcessChildProcessPolicy
+    assert kernel.GetProcessMitigationPolicy(kernel.GetCurrentProcess(), process_child_policy,
+                                             ct.byref(flags), ct.sizeof(flags))
+
+    class JobLimits(ct.Structure):
+        _fields_ = [("process_time", ct.c_int64), ("job_time", ct.c_int64), ("flags", w.DWORD),
+                    ("minimum", ct.c_size_t), ("maximum", ct.c_size_t), ("active", w.DWORD),
+                    ("affinity", ct.c_size_t), ("priority", w.DWORD), ("scheduling", w.DWORD)]
+
+    kernel.QueryInformationJobObject.argtypes = [w.HANDLE, w.DWORD, w.LPVOID, w.DWORD, w.LPDWORD]
+    limits = JobLimits()
+    job_basic_limits = 2  # JobObjectBasicLimitInformation
+    queried = kernel.QueryInformationJobObject(None, job_basic_limits, ct.byref(limits), ct.sizeof(limits), None)
+    report = dict(policy=flags.value, job=bool(queried), limits=limits.flags, active=limits.active)
+    try:
+        helper = subprocess.run([sys.executable, "-I", "-B", "-c", "print('owned helper')"],
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=True)
+        assert helper.stdout.strip() == b"owned helper" and not helper.stderr
+        report["error"] = 0
+    except OSError as exc:
+        report["error"] = exc.winerror
+    return report
+
+
 def child_main():
     root = Path.cwd()
     mode = (root / "mode").read_text(encoding="ascii")
@@ -51,6 +82,8 @@ def child_main():
         marker = b"## Operator request\n\n"
         payload = data[data.index(marker) + len(marker):]
         receipt = dict(length=len(data), payload=sha256(payload).hexdigest())
+        if mode == "child-limit":
+            receipt["child"] = child_process_check()
         (root / "received.json").write_text(json.dumps(receipt), encoding="utf-8")
 
 
@@ -153,6 +186,36 @@ def check_image_replacement(exe, root, env):
     print("External CLI rechecked the image after replacement and accepted the approved bytes again")
 
 
+def check_child_limit(exe, root, env, paths):
+    (root / "mode").write_text("child-limit", encoding="ascii")
+    receipt = root / "received.json"
+    receipt.unlink(missing_ok=True)
+    # The very same program and helper must work outside the capture job.
+    control = subprocess.run([env["KNLIVEDBG_CODEX_CLI_PATH"], "exec", "-"], cwd=root, env=paths,
+                             input=b"## Operator request\n\ncontrol\n", capture_output=True,
+                             timeout=25, check=True)
+    assert not control.stderr and json.loads(receipt.read_bytes())["child"]["error"] == 0
+    for policy in ("local-only", "allow-remote"):
+        receipt.unlink()
+        sent = subprocess.run([exe, "--policy", root / "settings.env", "send"], cwd=root,
+                              env=dict(env, KNLIVEDBG_AI_REMOTE_POLICY=policy),
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=25, check=True)
+        result = json.loads(sent.stdout)
+        assert not sent.stderr and result["ok"], (policy, result["error"][:120])
+        data = json.loads(receipt.read_bytes())
+        assert data["payload"] == sha256(b"synthetic-operator-only\n").hexdigest()
+        child = data["child"]
+        assert child["error"] == 367, (policy, "expected ERROR_CHILD_PROCESS_BLOCKED", child)
+        deny_creation, allow_secure = 1, 4
+        assert child["policy"] & deny_creation and not child["policy"] & allow_secure, child
+        active_limit, kill_on_close = 0x8, 0x2000
+        breakaway, silent_breakaway = 0x800, 0x1000
+        assert child["job"] and child["active"] == 1, child
+        assert child["limits"] & active_limit and child["limits"] & kill_on_close, child
+        assert not child["limits"] & (breakaway | silent_breakaway), child
+    print("External CLI blocked helper creation under both policies after a successful direct control")
+
+
 def exercise(exe, root):
     k = ct.WinDLL("kernel32", use_last_error=True)
 
@@ -201,7 +264,9 @@ def exercise(exe, root):
         "ProgramData": str(root / "data"), "ProgramFiles": str(root / ("x64" if sys.maxsize > 2**32 else "x86")),
         "ProgramFiles(x86)": str(root / "x86"), "ProgramW6432": str(root / "x64"), "Codex_Home": str(profile),
     }
-    image = Path(sys.executable).resolve(strict=True)
+    # A Windows virtual environment may use a launcher that starts another
+    # process. Approve the interpreter itself for the single-process fixture.
+    image = Path(getattr(sys, "_base_executable", None) or sys.executable).resolve(strict=True)
     env = dict(paths, KNLIVEDBG_AI_PROVIDER="openai-codex-cli", KNLIVEDBG_CODEX_CLI_PATH=str(image),
                KNLIVEDBG_CODEX_CLI_SHA256=sha256(image.read_bytes()).hexdigest(),
                KNLIVEDBG_AI_MODEL="default", PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
@@ -209,6 +274,7 @@ def exercise(exe, root):
                  "CODEX_API_KEY", "NODE_OPTIONS", "GIT_CONFIG_GLOBAL", "PATH_EXTRA", "UNRELATED_PRIVATE"):
         env[name] = "fixture-only"
     opened, received = root / "opened.json", root / "received.json"
+    check_child_limit(exe, root, env, paths)
     check_image(exe, root, env)
     check_image_replacement(exe, root, env)
     for mode, action in (("offline", "send-long"), ("invalid", "send-invalid"), ("read", "send"),
