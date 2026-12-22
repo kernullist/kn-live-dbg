@@ -15269,6 +15269,41 @@ This evidence covers loopback TLS and a local HTTP listener. Cross-host
 reservation and recovery, native HTTPS bindings, browser consent with an
 external issuer and kernel activity were outside this run.
 
+## Reviewed dump inputs on 2026-12-22
+
+Run the [AI tool review test](../tools/test-ai-tool-review.py) against
+the x64 Release controller. Use `--self-test console` for the existing
+direct dump reader and help checks.
+
+```powershell
+python -I -B tools/test-ai-tool-review.py --exe .\x64\Release\KnLiveDbg.exe
+.\x64\Release\KnLiveDbg.exe --self-test console
+```
+
+The loopback provider substituted a missing dump for the snapshot in a
+fixed test question. The previous controller offered execution. The
+updated controller offered only a file read. The test refused the changed
+reply in both cases and never authorized a model-supplied path.
+
+The [local fixture](../user/AiDumpReviewSelfTest.inl) uses a synthetic
+1,048,593-byte file. Python reconstructs the bytes and compares its
+SHA-256 with each displayed digest. The first read failed with the dump
+missing. After a successful read, changing only the last byte prevented
+even the preceding snapshot display. A readable file with a bad signature
+stopped the following timeline query. Cancelling the second approval or
+replaying either ID produced no analysis. The unchanged control produced
+one local result without changing the session dump path. The test permits
+the analyzer's fallback offset warning when the fixture has
+no loaded symbols. It requires the completion message and saved evidence
+and checks that the file is writable again after execution.
+
+The fixture also rejected a different file ID in the receipt and an
+already elapsed read budget. It read across the 1 MiB boundary, checked
+a backward read and rejected out-of-range requests. Altering the expected
+digest of the second block caused a cross-block read to return no bytes
+and the reader to reject a later request. These controlled checks do not
+measure disk stalls, large production dumps or symbol server traffic.
+
 ## Reviewed snapshot inputs on 2026-12-22
 
 Run the [loopback review test](../tools/test-ai-tool-review.py) with the

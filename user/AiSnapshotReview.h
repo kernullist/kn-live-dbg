@@ -23,11 +23,10 @@ struct AiSnapshotReview
     bool NeedsRead() const { return !Files.empty() && !Prepared; }
 
     // Resolve relative spelling for display without probing the proposed file.
-    bool Add(const std::wstring& name)
+    static bool LocalPath(const std::wstring& name, std::wstring& absolute)
     {
         if (name.empty() || name.find(L'\0') != name.npos || name.front() == L'\\' || name.front() == L'/')
             { return false; }
-        if (Files.count(name)) { return true; }
         std::filesystem::path path(name);
         if (path.has_root_name() && !path.is_absolute()) { return false; }
         if (!path.is_absolute())
@@ -41,7 +40,16 @@ struct AiSnapshotReview
         if (full.size() < 4 || full.size() > 29000 || full[1] != L':' || full[2] != L'\\' ||
             full.find(L':', 2) != full.npos || full.find_first_of(L"<>\"|?*") != full.npos)
             { return false; }
-        Files[name].AbsolutePath = full;
+        absolute = full;
+        return true;
+    }
+
+    bool Add(const std::wstring& name)
+    {
+        if (Files.count(name)) { return true; }
+        std::wstring path;
+        if (!LocalPath(name, path)) { return false; }
+        Files[name].AbsolutePath = std::move(path);
         return true;
     }
 

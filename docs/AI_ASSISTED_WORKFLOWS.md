@@ -396,15 +396,26 @@ snapshot source. Replacing the session baseline expires a review that
 uses it. A step that depends on `snapshot.capture` in the same plan uses
 that new capture. If capture fails, the remaining steps stop.
 
-**Snapshot files require two approvals.**
+**Snapshot and dump files require two approvals.**
 
 1. Check each proposed path and its resolved local path. Use
    `ai go <review-id> confirm` to read the listed files only. The controller
-   accepts resident files on fixed local drives, with a combined limit of
-   64 MiB. The plan cannot run with a missing or invalid input.
+   accepts resident files on fixed local drives. Snapshot documents share
+   a 64 MiB limit. For `dump.analyze`, the controller reads the entire dump
+   to compute SHA-256. It closes the file before asking for permission
+   to run. A digest says nothing about whether the dump format is valid.
 2. Run `ai show pending` to check each byte count and SHA-256 against the
    files you intended to use. Confirm with the **new** ID to execute once
-   using those contents. Later edits to the files cannot enter the result.
+   using those contents. Snapshot tools use the documents already parsed.
+   For dumps, execution checks the file identity, length and SHA-256 again
+   before the first step. Replacing a dump or changing even its last byte
+   cancels the entire plan.
+
+Each of the two dump checks has a 30-second budget shared by the listed
+dumps. The controller checks elapsed time between reads and at the end.
+A pending Windows read can take longer. If a read times out, no tool runs.
+If the analyzer rejects the format during execution, the remaining steps
+stop. Neither approval sends the dump or the results to a provider.
 
 Use `ai no` at either prompt to discard the review. Ask again to compare
 updated files. In a two-file diff, use a path such as `.\baseline` for a
@@ -431,8 +442,8 @@ earlier steps may have taken effect. Check the output before starting over.
 Approval covers the displayed steps once in this session. It grants no
 permission to send evidence. The controller marks captured tool text with
 `| ` on initial display and replay. The target can change between the preview
-and the first read. Snapshot approval leaves live processes and other
-kinds of file inputs outside these guarantees.
+and the first read. These file checks cover the named dumps and snapshot
+documents. They do not pin live processes or files used for symbol lookup.
 
 ### Run a command plan
 

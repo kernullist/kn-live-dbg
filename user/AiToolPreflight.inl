@@ -270,7 +270,11 @@ namespace ai_preflight
         if (tool == L"driver.object") { return args.Count({L"driver", L"name", L"target", L"address"}) == 1; }
         if (tool == L"device.stack") { return args.Count({L"address", L"va", L"device"}) == 1; }
         if (tool == L"handles.list") { return !args.Has(L"target") && !args.Has(L"limit"); }
-        if (tool == L"dump.analyze") { return args.Count({L"path", L"file"}) == 1; }
+        if (tool == L"dump.analyze")
+        {
+            return args.Count({L"path", L"file"}) == 1 &&
+                !IsHelpToken(args.Get(args.Has(L"path") ? L"path" : L"file"));
+        }
         if (tool == L"hunt.run") { return OneOf(ToLower(args.Get(L"mode")), {L"", L"quick", L"deep"}); }
         if (tool == L"snapshot.show") { return args.Count({L"source", L"path"}) <= 1; }
         if (tool == L"snapshot.diff")

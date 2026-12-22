@@ -76,6 +76,7 @@
 #include "SnapshotDiff.h"
 #include "SnapshotJson.h"
 #include "AiSnapshotReview.h"
+#include "ReviewedDumpInput.h"
 #include "SnapshotPrinter.h"
 #include "ThreatIntelSubscriber.h"
 #include "TimelineDashboard.h"
@@ -837,7 +838,27 @@ struct AiToolReview
     uint32_t MaximumTimelineVisits = 0;
     std::optional<TiReviewWindow> Ti;
     AiSnapshotReview Snapshots;
+    std::map<std::wstring, ReviewedDumpInput::Receipt> Dumps;
+
+    bool NeedsFileRead() const
+    {
+        return Snapshots.NeedsRead() || std::any_of(Dumps.begin(), Dumps.end(),
+            [](const auto& pair) { return pair.second.Sha256.empty(); });
+    }
+
+    bool PrepareFiles()
+    {
+        if (Snapshots.NeedsRead() && !Snapshots.Prepare()) { return false; }
+        const auto started = GetTickCount64();
+        for (auto& pair : Dumps)
+        {
+            if (!ReviewedDumpInput::Inspect(pair.second, started)) { return false; }
+        }
+        return !NeedsFileRead();
+    }
 };
+
+using AiDumpLeases = std::map<std::wstring, ReviewedDumpInput>;
 
 struct AiPlanState
 {
@@ -20248,8 +20269,11 @@ static void PrintDumpAnalyzeHelp()
 static void HandleDumpAnalyzeCommand(
     const std::vector<std::wstring>& args,
     SymbolEngine& symbols,
-    std::wstring* structuredJsonOut = nullptr)
+    std::wstring* structuredJsonOut = nullptr,
+    ReviewedDumpInput* approved = nullptr,
+    bool* completed = nullptr)
 {
+    if (completed) { *completed = false; }
     do
     {
         if (HasHelpToken(args, 1) || args.size() < 2)
@@ -20304,7 +20328,7 @@ static void HandleDumpAnalyzeCommand(
         DumpAnalyzer analyzer(&symbols);
         DumpAnalyzeResult result = {};
         std::wstring error;
-        if (!analyzer.Analyze(path, &result, &error))
+        if (!analyzer.Analyze(path, &result, &error, approved))
         {
             std::wcerr << L"dump-analyze failed: " << error << L"\n";
             break;
@@ -20340,6 +20364,7 @@ static void HandleDumpAnalyzeCommand(
                    << L" runs=" << std::dec << result.Runs.size()
                    << L" pages=" << result.NumberOfPages
                    << L" modules=" << result.Modules.size() << L"\n";
+        if (completed) { *completed = true; }
         for (const DumpLoadedModuleRecord& module : result.Modules)
         {
             std::wcout << L"  " << module.BaseName
@@ -29133,7 +29158,7 @@ static void PrintAiHelp()
     std::wcout << L"  ai chat <goal> skips playbooks, process shortcuts, and command-recommendation plans.\n";
     std::wcout << L"  Exact read-only command lines after ai or ai chat still run as evidence.\n";
     std::wcout << L"  All model-selected tools and expensive local playbooks wait for ai go <review-id> confirm.\n";
-    std::wcout << L"  Snapshot files require separate approvals for reading and execution. Check ai show pending.\n";
+    std::wcout << L"  Snapshot and dump files require separate approvals for reading and execution. Check ai show pending.\n";
     std::wcout << L"  Collected stdout/stderr is kept local. Use offline !kmon redact-image or redact-irp, then ai share preview/send.\n";
     std::wcout << L"  offline blocks all configured AI transports. The private/local-only external CLI is not offline inference.\n";
     std::wcout << L"  For local model output use KnLiveDbg.exe --offline ai infer <model.gguf> <model-sha256> <worker-sha256>.\n";
@@ -29389,7 +29414,7 @@ static bool PrintAiSubcommandHelp(const std::wstring& action)
         std::wcout << L"ai go:\n";
         std::wcout << L"  ai go <review-id> confirm\n";
         std::wcout << L"  Approve the displayed step of an ai <goal> or ai chat review. Failed runs consume the review.\n";
-        std::wcout << L"  For snapshot files the first ID permits reading only. Check the SHA-256 values and use the new ID to run once.\n";
+        std::wcout << L"  For snapshot and dump files the first ID permits reading only. Check the SHA-256 values and use the new ID to run once.\n";
         std::wcout << L"  Use ai show pending to check the ID and arguments. Type ai no to cancel.\n";
     }
     else if (name == L"no")
@@ -31593,6 +31618,7 @@ static int RunConsoleSurfaceSelfTest()
                     goHelp.find(L"ai go <review-id> confirm") != std::wstring::npos &&
                         goHelp.find(L"Failed runs consume the review") != std::wstring::npos &&
                         goHelp.find(L"ai chat") != std::wstring::npos &&
+                        goHelp.find(L"snapshot and dump files") != std::wstring::npos &&
                         goHelp.find(L"first ID permits reading only") != std::wstring::npos &&
                         goHelp.find(L"SHA-256") != std::wstring::npos,
                     L"ai-go-subcommand-help");
@@ -48035,7 +48061,8 @@ static bool ExecuteAiCapabilityPlan(
     std::wstring* structuredJsonOut = nullptr,
     TimelineScanBudget* timelineRead = nullptr,
     TiReviewWindow* tiRead = nullptr,
-    const AiSnapshotReview* snapshots = nullptr)
+    const AiSnapshotReview* snapshots = nullptr,
+    AiDumpLeases* dumps = nullptr)
 {
     bool ok = false;
     std::vector<AiCapabilityStepResult> results;
@@ -48367,8 +48394,19 @@ static bool ExecuteAiCapabilityPlan(
                 {
                     dumpArgs.push_back(path);
                 }
-                HandleDumpAnalyzeCommand(dumpArgs, symbols, structuredJsonOut);
-                stepOk = structuredJsonOut == nullptr || !structuredJsonOut->empty();
+                ReviewedDumpInput* approved = nullptr;
+                if (dumps)
+                {
+                    auto found = dumps->find(path);
+                    if (found != dumps->end()) { approved = &found->second; }
+                }
+                bool completed = false;
+                if (approved || (!dumps && !snapshots && plan.Source == AiCapabilitySource::Mcp))
+                {
+                    HandleDumpAnalyzeCommand(dumpArgs, symbols, structuredJsonOut, approved, &completed);
+                }
+                stepOk = completed && (!structuredJsonOut || !structuredJsonOut->empty());
+                if (!stepOk && error) { *error = L"dump analysis failed or input was not approved"; }
             }
             else if (step.Tool == L"ssdt.scan")
             {
@@ -48649,13 +48687,21 @@ static void UpdateAiSessionFromCapabilityPlan(AiPlanState& aiState, const AiCapa
 
 #include "AiToolPreflight.inl"
 
-static bool BindAiSnapshots(AiToolReview& review, const DebuggerState& state)
+static bool BindAiFileInputs(AiToolReview& review, const DebuggerState& state)
 {
     auto& inputs = review.Snapshots;
     bool captured = false;
     for (const auto& step : review.Plan.Steps)
     {
         if (step.Tool == L"snapshot.capture") { captured = true; continue; }
+        if (step.Tool == L"dump.analyze")
+        {
+            ai_preflight::Args args;
+            if (!args.Read(step)) { return false; }
+            const auto name = args.Get(args.Has(L"path") ? L"path" : L"file");
+            if (!AiSnapshotReview::LocalPath(name, review.Dumps[name].AbsolutePath)) { return false; }
+            continue;
+        }
         const bool show = step.Tool == L"snapshot.show";
         const bool diff = step.Tool == L"snapshot.diff";
         if (!show && !diff && step.Tool != L"timeline.reconcile") { continue; }
@@ -48726,14 +48772,32 @@ static void PrintAiToolApproval(const AiToolReview& review)
         }
         std::wcout << L"\n";
     }
-    if (inputs.NeedsRead())
+    for (const auto& pair : review.Dumps)
     {
-        std::wcout << L"Read local snapshot files only (64 MiB combined). No tools will run.\n"
-                   << L"To read snapshot files only, type ai go " << review.Id
+        const auto& dump = pair.second;
+        std::wcout << L"Dump input ";
+        TeeStreambuf::WriteStatus(ai_display::Field(pair.first) + L" -> " + ai_display::Field(dump.AbsolutePath));
+        if (!dump.Sha256.empty())
+        {
+            std::wcout << L" bytes=" << std::to_wstring(dump.Bytes) << L" sha256=" << dump.Sha256;
+        }
+        std::wcout << L"\n";
+    }
+    if (review.NeedsFileRead())
+    {
+        if (inputs.NeedsRead()) { std::wcout << L"Local snapshot files: 64 MiB combined.\n"; }
+        if (!review.Dumps.empty()) { std::wcout << L"Read each local dump in full to compute SHA-256 (30 s shared per pass).\n"; }
+        std::wcout << L"No tools will run.\n"
+                   << (review.Dumps.empty() ? L"To read snapshot files only, type ai go " :
+                        L"To read the listed files only, type ai go ") << review.Id
                    << L" confirm\nCheck the hashes before approving execution with the new ID. Type ai no to cancel.\n";
         return;
     }
     if (inputs.Prepared) { std::wcout << L"Execution uses the reviewed snapshots without reopening files.\n"; }
+    if (!review.Dumps.empty())
+    {
+        std::wcout << L"Execution checks dump identity, size and SHA-256 before any tool runs. Changes expire this review.\n";
+    }
     std::wcout << L"Review all steps (debugger radix " << std::to_wstring(review.NumberBase)
                << L"). To run once, type ai go " << review.Id
                << L" confirm\nType ai no to cancel. Other commands discard this review.\n";
@@ -48755,10 +48819,10 @@ static AiCapabilityQueryResult StageAiToolReview(
         return AiCapabilityQueryResult::Failed;
     }
     AiToolReview pending{L"tools-" + nonce, plan, query, verbose, state.NumberBase, {}};
-    if (!BindAiSnapshots(pending, state))
+    if (!BindAiFileInputs(pending, state))
     {
-        std::wcerr << L"Snapshot input requires a session baseline or a valid local path. No tools ran.\n";
-        WriteAiTranscriptEvent(aiState, L"ai_tool_plan_rejected", L"snapshot input unavailable", L"");
+        std::wcerr << L"File review requires valid local paths and any requested session baseline. No tools ran.\n";
+        WriteAiTranscriptEvent(aiState, L"ai_tool_plan_rejected", L"file input unavailable", L"");
         return AiCapabilityQueryResult::Failed;
     }
     const auto scans = std::count_if(plan.Steps.begin(), plan.Steps.end(), ReadsRetainedTimeline);
@@ -48831,7 +48895,8 @@ static bool ExecuteAiCapabilityPlanWithCapture(
     std::wstring* error,
     TimelineScanBudget* timelineRead = nullptr,
     TiReviewWindow* tiRead = nullptr,
-    const AiSnapshotReview* snapshots = nullptr)
+    const AiSnapshotReview* snapshots = nullptr,
+    AiDumpLeases* dumps = nullptr)
 {
     bool ok = false;
     std::wstring captured;
@@ -48840,7 +48905,7 @@ static bool ExecuteAiCapabilityPlanWithCapture(
         // Never tee untrusted observations to the live console before rendering
         // them as evidence. Keep the unmodified text for local replay.
         ScopedWideStreamCapture capture(&captured, &capturedErr, false);
-        ok = ExecuteAiCapabilityPlan(plan, state, device, symbols, error, nullptr, timelineRead, tiRead, snapshots);
+        ok = ExecuteAiCapabilityPlan(plan, state, device, symbols, error, nullptr, timelineRead, tiRead, snapshots, dumps);
     }
     if (!captured.empty()) { TeeStreambuf::WriteStatus(ai_display::Block(captured)); }
     if (!capturedErr.empty()) { std::wcerr << L"| " << ai_display::Diagnostic(capturedErr) << L"\n"; }
@@ -48867,7 +48932,9 @@ static AiCapabilityQueryResult RunOrDeferLocalAiPlaybook(
 {
     AiCapabilityQueryResult result = AiCapabilityQueryResult::Failed;
     if (plan.Source != AiCapabilitySource::Playbook) { return AiCapabilityQueryResult::Failed; }
-    if (IsAiCapabilityPlanExpensive(plan)) { return StageAiToolReview(aiState, state, plan, query, verbose); }
+    if (IsAiCapabilityPlanExpensive(plan) || std::any_of(plan.Steps.begin(), plan.Steps.end(),
+        [](const auto& step) { return step.Tool == L"dump.analyze"; }))
+        { return StageAiToolReview(aiState, state, plan, query, verbose); }
     aiState.PendingTools.reset();
     if (!PreflightAiTools(plan, state, aiState)) { return AiCapabilityQueryResult::Failed; }
     PrintAiCapabilityPlanPreview(plan, false);
@@ -49036,25 +49103,40 @@ static void HandleAiPendingGo(
             WriteAiTranscriptEvent(aiState, L"ai_tool_plan_expired", L"session baseline changed", L"");
             break;
         }
-        if (review->Snapshots.NeedsRead())
+        if (review->NeedsFileRead())
         {
             // This ID permits file inspection only. Consume it even when one
             // input fails, and never dispatch a partial set of documents.
             auto next = std::make_unique<AiToolReview>(*review);
             const auto nonce = NewDisclosureId();
             next->Id = L"tools-" + nonce;
-            if (nonce.empty() || next->Id == review->Id || !next->Snapshots.Prepare())
+            if (nonce.empty() || next->Id == review->Id || !next->PrepareFiles())
             {
-                std::wcerr << L"Snapshot review failed. Check local files, format and combined size. No tools ran.\n";
-                WriteAiTranscriptEvent(aiState, L"ai_tool_plan_expired", L"snapshot review failed", L"");
+                const bool snapshotsOnly = review->Dumps.empty();
+                std::wcerr << (snapshotsOnly ?
+                    L"Snapshot review failed. Check local files, format and combined size. No tools ran.\n" :
+                    L"File review failed. Check local files, snapshot limits and dump read time. No tools ran.\n");
+                WriteAiTranscriptEvent(aiState, L"ai_tool_plan_expired",
+                    snapshotsOnly ? L"snapshot review failed" : L"file review failed", L"");
                 break;
             }
             PrintAiCapabilityPlanPreview(next->Plan, IsAiCapabilityPlanExpensive(next->Plan));
             PrintAiToolApproval(*next);
             std::wcout.flush();
             if (!std::wcout.good()) { break; }
-            WriteAiTranscriptEvent(aiState, L"ai_tool_plan_pending", L"snapshot inputs ready for review", L"");
+            WriteAiTranscriptEvent(aiState, L"ai_tool_plan_pending", L"file inputs ready for review", L"");
             aiState.PendingTools = std::move(next);
+            break;
+        }
+        // No dump is left open at a prompt. Recheck all approved bytes
+        // before dispatching even the first step of a mixed plan.
+        AiDumpLeases dumps;
+        const auto started = GetTickCount64();
+        if (!std::all_of(review->Dumps.begin(), review->Dumps.end(),
+            [&](const auto& pair) { return dumps[pair.first].Acquire(pair.second, started); }))
+        {
+            std::wcerr << L"Reviewed dump changed, is unavailable or timed out. No tools ran.\n";
+            WriteAiTranscriptEvent(aiState, L"ai_tool_plan_expired", L"dump input expired", L"");
             break;
         }
         std::atomic<uint32_t> remaining{review->MaximumTimelineVisits};
@@ -49080,7 +49162,7 @@ static void HandleAiPendingGo(
                 &error,
                 review->Timeline ? &timelineRead : nullptr,
                 tiRead ? &*tiRead : nullptr,
-                &review->Snapshots))
+                &review->Snapshots, &dumps))
         {
             std::wcerr << L"ai tool execution failed: " << ai_display::Diagnostic(error) << L"\n";
             WriteAiTranscriptEvent(aiState, L"ai_tool_execution_failed", error, L"");
@@ -50837,6 +50919,7 @@ static bool TestAiToolPreflight(const DebuggerState& state)
         {L"module.integrity", LR"({"name":"a","module":"b"})"}, {L"snapshot.diff", LR"({"risk":"other"})"},
         {L"snapshot.show", LR"({"warnings":"maybe"})"}, {L"snapshot.diff", LR"({"old":"a"})"},
         {L"snapshot.diff", LR"({"old":"BASELINE","new":"other.json"})"},
+        {L"dump.analyze", LR"({"file":"Help"})"}, {L"dump.analyze", LR"({"file":"a","path":"b"})"},
         {L"hunt.run", LR"({"mode":"invalid"})"}, {L"symbol.search", LR"({"mask":"test","max":"0"})"},
         {L"memory.read_virtual", LR"({"address":"1","count":"0"})"},
         {L"memory.read_physical", LR"({"phys":"1","unit":"3"})"},
@@ -50902,6 +50985,7 @@ struct TiReviewTestAccess
 };
 
 #include "AiSnapshotReviewSelfTest.inl"
+#include "AiDumpReviewSelfTest.inl"
 
 // Check the fixed steps before any confirmation, even if a different
 // loopback peer answers the self-test.
@@ -51059,6 +51143,11 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
         !session.PendingTools->Snapshots.NeedsRead() || filePreview.Output.find(L"To read snapshot files only") == std::wstring::npos ||
         filePreview.Output.find(L"tool>") != std::wstring::npos || filePreview.Output.find(L"sha256=") != std::wstring::npos ||
         !run(L"ai no").Error.empty() || session.PendingTools || session.LastEvidenceOutput != tiEvidence) { return 59; }
+    const auto dumpPreview = run(L"ai chat review-dump");
+    if (!dumpPreview.Error.empty() || !fixedPlan({{L"dump.analyze", LR"({"file":"unopened-fixture.dmp"})"}}) ||
+        !session.PendingTools->NeedsFileRead() || dumpPreview.Output.find(L"To read the listed files only") == std::wstring::npos ||
+        dumpPreview.Output.find(L"tool>") != std::wstring::npos || dumpPreview.Output.find(L"sha256=") != std::wstring::npos ||
+        !run(L"ai no").Error.empty() || session.PendingTools || session.LastEvidenceOutput != tiEvidence) { return 73; }
     const auto advisory = run(L"ai chat review-answer");
     if (session.PendingTools || !advisory.Error.empty() || advisory.Output.find(L"| advisory-only") == std::wstring::npos ||
         session.LastEvidenceOutput != tiEvidence) { return 29; }
@@ -51150,6 +51239,7 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
         rows.find(later.Summary) != std::wstring::npos || rows.find(L"total_events=2 matched_events=2") == std::wstring::npos ||
         rows.find(L" timeline_events=2 ") == std::wstring::npos) { return 47; }
     if (const auto rc = TestAiSnapshotReview(state, session, run)) { return rc; }
+    if (const auto rc = TestAiDumpReview(state, session, run)) { return rc; }
     std::wcout << L"[ai.timeline.review] tools=5 reset=1 missing=1 later=0\n";
     std::wcout << L"[ai.tool.review] confirmed=1 malformed=8 nonlocal=3 rejected=24 radix=1 partial=1 local=1\n";
     return 0;

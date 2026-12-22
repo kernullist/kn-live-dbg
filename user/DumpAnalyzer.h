@@ -61,12 +61,15 @@ struct DumpAnalyzeResult
     bool La57Active = false;
 };
 
+class ReviewedDumpInput;
+
 class DumpAnalyzer
 {
 public:
     explicit DumpAnalyzer(SymbolEngine* symbols);
 
-    bool Analyze(const std::wstring& path, DumpAnalyzeResult* result, std::wstring* error);
+    bool Analyze(const std::wstring& path, DumpAnalyzeResult* result, std::wstring* error,
+        ReviewedDumpInput* approved = nullptr);
 
 private:
     SymbolEngine* symbols_;

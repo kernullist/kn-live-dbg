@@ -2056,7 +2056,7 @@ the pending approval before dispatch, even for an identical replacement.
 A read after a capture in the plan depends on that capture succeeding.
 The controller checks that the capture actually installed a new baseline.
 
-For file inputs the initial review resolves each argument against the
+For snapshot inputs the initial review resolves each argument against the
 working directory without opening a file. The first confirmation permits
 local reads and parsing only. The controller pins the parent directories,
 opens each resident file with a read lease and feeds the hashed bytes
@@ -2071,6 +2071,27 @@ inputs from that set and reject a missing key. They never reopen the
 approved paths. Both confirmations recheck the timeline, TI ring, radix
 and any session baseline. Discarding the plan releases its documents.
 Direct console and MCP commands retain their usual snapshot readers.
+
+For [dump inputs](../user/ReviewedDumpInput.h), the first approval
+records the resolved local path, file identity, byte count and SHA-256.
+Reading the file does not invoke the analyzer. The controller holds no
+dump handles while waiting for input. A mixed plan uses the same two
+confirmations for all snapshots and dumps.
+
+On the second confirmation, the controller acquires a read lease for each
+dump. A different file identity or size stops the plan before hashing the
+replacement. It recomputes SHA-256 over the entire file and hashes each
+1 MiB block from the same buffers. Both the initial pass and this recheck
+have a 30-second budget across all dumps, checked between reads and at
+completion. A synchronous read can outlast the budget.
+
+Only after all checks pass can a tool run. The [analyzer](../user/DumpAnalyzer.cpp)
+reads through the leased handles. Each dump keeps its block digests and
+one cached block. A failed block check discards the requested range and
+invalidates that reader, including during optional reads. A malformed
+dump stops later steps. A direct console or MCP request still uses the
+ordinary file reader. Symbol lookup has its own inputs and is outside
+the dump digest.
 
 At the provider boundary, collected stdout/stderr and unclassified requests are
 denied for every provider, including CLI. Operator-authored questions and planning

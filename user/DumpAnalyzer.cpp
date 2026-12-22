@@ -1,4 +1,5 @@
 #include "DumpAnalyzer.h"
+#include "ReviewedDumpInput.h"
 #include "DumpObservationSource.h"
 
 #include "McpJson.h"
@@ -114,8 +115,19 @@ namespace
         return ok;
     }
 
+    // Pass this lightweight view by value. A retained reader must not
+    // capture a reference to a temporary view created by a direct command.
+    struct DumpFileView
+    {
+        std::ifstream& Stream;
+        ReviewedDumpInput* Approved;
+
+        DumpFileView(std::ifstream& stream, ReviewedDumpInput* approved = nullptr)
+            : Stream(stream), Approved(approved) {}
+    };
+
     bool ReadFileBytes(
-        std::ifstream& file,
+        DumpFileView view,
         uint64_t offset,
         uint32_t length,
         std::vector<uint8_t>* bytes)
@@ -132,6 +144,8 @@ namespace
             {
                 break;
             }
+            if (view.Approved) { return view.Approved->Read(offset, length, *bytes); }
+            auto& file = view.Stream;
             bytes->assign(length, 0);
             file.clear();
             file.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
@@ -192,9 +206,9 @@ namespace
         return ok;
     }
 
-    DumpPhysicalReader PhysicalReader(std::ifstream& file, const std::vector<DumpPhysicalRun>& runs)
+    DumpPhysicalReader PhysicalReader(DumpFileView file, const std::vector<DumpPhysicalRun>& runs)
     {
-        return [&file, &runs](uint64_t address, uint32_t length, std::vector<uint8_t>* bytes)
+        return [file, &runs](uint64_t address, uint32_t length, std::vector<uint8_t>* bytes)
         {
             bytes->clear();
             uint64_t offset = 0, remaining = 0;
@@ -211,7 +225,7 @@ namespace
         };
     }
 
-    DumpObservationSource ReaderView(std::ifstream& file, const std::vector<DumpPhysicalRun>& runs,
+    DumpObservationSource ReaderView(DumpFileView file, const std::vector<DumpPhysicalRun>& runs,
         uint64_t root, uint32_t levels)
     {
         static std::atomic<uint64_t> serial{0};
@@ -219,7 +233,7 @@ namespace
             root, levels, PhysicalReader(file, runs));
     }
 
-    bool TranslateVa(std::ifstream& file, const std::vector<DumpPhysicalRun>& runs,
+    bool TranslateVa(DumpFileView file, const std::vector<DumpPhysicalRun>& runs,
         uint64_t dtb, uint64_t va, uint32_t pagingLevels, uint64_t* physical)
     {
         const auto translated = TranslateDumpAddress(PhysicalReader(file, runs), dtb, pagingLevels, va);
@@ -231,7 +245,7 @@ namespace
         return true;
     }
 
-    bool ReadVirtualU64(std::ifstream& file, const std::vector<DumpPhysicalRun>& runs,
+    bool ReadVirtualU64(DumpFileView file, const std::vector<DumpPhysicalRun>& runs,
         uint64_t dtb, uint64_t va, uint32_t pagingLevels, uint64_t* value)
     {
         if (value == nullptr)
@@ -250,7 +264,7 @@ namespace
     }
 
     bool ReadVirtualUnicode(
-        std::ifstream& file,
+        DumpFileView file,
         const std::vector<DumpPhysicalRun>& runs,
         uint64_t dtb,
         uint64_t va,
@@ -308,7 +322,7 @@ namespace
     }
 
     bool ProbePagingLevel(
-        std::ifstream& file,
+        DumpFileView file,
         const std::vector<DumpPhysicalRun>& runs,
         uint64_t dtb,
         uint64_t listVa,
@@ -359,7 +373,7 @@ namespace
     }
 
     void DetectDumpPagingLevels(
-        std::ifstream& file,
+        DumpFileView file,
         const std::vector<DumpPhysicalRun>& runs,
         uint64_t dtb,
         uint64_t listVa,
@@ -1304,7 +1318,8 @@ DumpAnalyzer::DumpAnalyzer(SymbolEngine* symbols) :
 {
 }
 
-bool DumpAnalyzer::Analyze(const std::wstring& path, DumpAnalyzeResult* result, std::wstring* error)
+bool DumpAnalyzer::Analyze(const std::wstring& path, DumpAnalyzeResult* result, std::wstring* error,
+    ReviewedDumpInput* approved)
 {
     bool ok = false;
 
@@ -1321,28 +1336,35 @@ bool DumpAnalyzer::Analyze(const std::wstring& path, DumpAnalyzeResult* result, 
 
         *result = DumpAnalyzeResult{};
         result->Path = path;
-        std::ifstream file(path, std::ios::binary);
-        if (!file)
+        std::ifstream direct;
+        DumpFileView file(direct, approved);
+        if (approved)
         {
-            if (error != nullptr)
+            if (!approved->Intact())
             {
-                *error = L"could not open dump file";
+                if (error) { *error = L"dump input was not approved"; }
+                break;
             }
-            break;
+            result->FileSize = approved->Length();
         }
-
-        file.seekg(0, std::ios::end);
-        const std::streamoff endPos = file.tellg();
-        if (endPos < 0)
+        else
         {
-            if (error != nullptr)
+            direct.open(path, std::ios::binary);
+            if (!direct)
             {
-                *error = L"could not determine dump file size";
+                if (error) { *error = L"could not open dump file"; }
+                break;
             }
-            break;
+            direct.seekg(0, std::ios::end);
+            const std::streamoff endPos = direct.tellg();
+            if (endPos < 0)
+            {
+                if (error) { *error = L"could not determine dump file size"; }
+                break;
+            }
+            result->FileSize = static_cast<uint64_t>(endPos);
+            direct.seekg(0, std::ios::beg);
         }
-        result->FileSize = static_cast<uint64_t>(endPos);
-        file.seekg(0, std::ios::beg);
         if (result->FileSize < kCrashDumpHeaderBytes)
         {
             if (error != nullptr)
@@ -1647,6 +1669,12 @@ bool DumpAnalyzer::Analyze(const std::wstring& path, DumpAnalyzeResult* result, 
                 L"PsLoadedModuleList is not a canonical kernel VA for the detected paging depth");
         }
 
+        if (approved && !approved->Intact())
+        {
+            *result = DumpAnalyzeResult{};
+            if (error) { *error = L"reviewed dump read failed"; }
+            break;
+        }
         result->CoverageComplete = result->HeaderValid && !result->Runs.empty();
         ok = true;
     } while (false);

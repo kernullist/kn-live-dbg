@@ -109,8 +109,10 @@ bind retained observations and a scan budget to the local review.
 the separate bounds for recent events, PID and task filters, text search
 and statistics. [Snapshot approval tests](VALIDATION.md#reviewed-snapshot-inputs-on-2026-12-22)
 cover session baseline replacement and separate permission to read files
-before approving execution. Remaining work includes handler-specific
-value checks, live process generations and other file inputs.
+before approving execution. [Dump approval tests](VALIDATION.md#reviewed-dump-inputs-on-2026-12-22)
+cover replacement checks before dispatch, verified block reads and
+stopping after a malformed input. Remaining work includes handler-specific
+value checks, live process generations and symbol inputs.
 
 P14 and P16 publish [debugger output schemas](MCP_SERVER_DESIGN.md#debugger-output-schemas)
 for the 68 tools listed with writes locked. The [contract tests](VALIDATION.md#mcp-debugger-output-schemas-on-2026-12-22)

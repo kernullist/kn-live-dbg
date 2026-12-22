@@ -1,6 +1,7 @@
 """Exercise local approval of model-selected tools with a loopback provider."""
 
 import argparse
+import hashlib
 import http.server
 import json
 import os
@@ -61,6 +62,7 @@ def payloads():
         ),
         "review-ti-reset": plan(status, {"tool": "ti.query", "args": {}}),
         "review-snapshot": plan({"tool": "snapshot.show", "args": {"path": "unopened-fixture.json"}}),
+        "review-dump": plan({"tool": "dump.analyze", "args": {"file": "unopened-fixture.dmp"}}),
         "review-answer": plan({"tool": "assistant.answer", "args": {}}),
     }
 
@@ -74,6 +76,12 @@ def exercise(exe, root, changed=None):
         if changed == "review-ti":
             payload["steps"].append({"tool": "timeline.status", "args": {}})
             refused = 55
+        elif changed == "review-snapshot":
+            payload["steps"][0] = {"tool": "dump.analyze", "args": {"file": "unopened-fixture.dmp"}}
+            refused = 59
+        elif changed == "review-dump":
+            payload["steps"][0]["args"] = {"path": "different-fixture.dmp"}
+            refused = 73
         else:
             payload["steps"][1]["args"] = {"count": "2"}
             refused = 56
@@ -95,7 +103,8 @@ def exercise(exe, root, changed=None):
             if (self.path != "/v1/chat/completions" or body["model"] != "synthetic-model" or
                     self.headers.get("Authorization") != "Bearer sk-replace-me" or
                     any(value in raw for value in (b"private-", b"tools-", b"!timeline status", b"untrusted\\n",
-                                                   b"fixture-reviewed-ti", b"fixture-excluded-ti", b"tool> !ti "))):
+                                                   b"fixture-reviewed-ti", b"fixture-excluded-ti", b"tool> !ti ",
+                                                   b"kn-reviewed-", b"Dump input ", b"[dump-analyze]"))):
                 question = "unexpected"
             calls.append(question)
             reply = "advisory-only" if question == "advisory-only" else replies.get(question, "rejected")
@@ -136,8 +145,10 @@ def exercise(exe, root, changed=None):
         raise AssertionError("tool review left files behind")
     if changed:
         expected = list(replies)[:list(replies).index(changed) + 1]
-        last = result.stdout.rsplit(b"To run once, type ai go ", 1)
+        marker = b"To read the listed files only" if changed in ("review-snapshot", "review-dump") else b"To run once, type ai go "
+        last = result.stdout.rsplit(marker, 1)
         if (result.returncode != refused or calls != expected or len(last) != 2 or b"tool>" in last[1] or
+                b"To run once, type ai go " in last[1] or
                 b"fixture-excluded-ti" in result.stdout + result.stderr):
             raise AssertionError(f"changed fixture {changed} exit {result.returncode}, expected {refused}")
         return
@@ -148,6 +159,24 @@ def exercise(exe, root, changed=None):
     ids = re.findall(rb"To run once, type ai go (tools-[a-f0-9]{32}) confirm", out)
     reads = re.findall(rb"To read snapshot files only, type ai go (tools-[a-f0-9]{32}) confirm", out)
     hashes = re.findall(rb" bytes=([0-9]+) sha256=([a-f0-9]{64})\n", out)
+    dump_reads = re.findall(rb"To read the listed files only, type ai go (tools-[a-f0-9]{32}) confirm", out)
+    # Reconstruct the synthetic file independently of the C++ SHA-256 implementation.
+    boundary = 1 << 20
+    original = bytearray(boundary + 17)
+    original[:8] = b"PAGEDU64"
+    original[boundary - 1:boundary + 1] = b"\x03\x07"
+    malformed = bytearray(original)
+    malformed[0], malformed[-1] = 0, 1
+    expected = [(str(len(data)).encode(), hashlib.sha256(data).hexdigest().encode())
+                for data in (original, malformed, original, original, original)]
+    if (len(dump_reads) != 6 or len(set(dump_reads)) != 6 or set(dump_reads).intersection(ids + reads) or
+            hashes[7:] != expected or out.count(b"[dump-analyze] sig=PAGE/DU64") != 1 or
+            result.stderr.count(b"File review failed.") != 1 or
+            out.count(b"[ai.dump.review] missing=1 changed=1 malformed=1 cancelled=1 executed=1 block=1") != 1 or
+            result.stderr.count(b"Reviewed dump changed, is unavailable or timed out. No tools ran.") != 1 or
+            result.stderr.count(b"ai tool execution failed: dump analysis failed") != 1):
+        raise AssertionError(f"dump approval mismatch, reads={len(dump_reads)}, hashes={len(hashes[7:])}")
+    hashes = hashes[:6]
     if (len(reads) != 4 or len(set(reads)) != 4 or set(reads).intersection(ids) or
             len(hashes) != 6 or hashes[:2] * 3 != hashes or hashes[0][1] == hashes[1][1] or
             not all(0 < int(size) <= 64 << 20 for size, _ in hashes) or
@@ -157,10 +186,10 @@ def exercise(exe, root, changed=None):
             b"[ai.snapshot.review] files=2 changed=2 reads=3 invalid=1 cancel=1 baseline=1" not in out or
             result.stderr.count(b"Snapshot review failed.") != 1 or
             result.stderr.count(b"reviewed session baseline expired. No tools ran.") != 1 or
-            result.stderr.count(b"Snapshot input requires a session baseline or a valid local path.") != 1):
+            result.stderr.count(b"File review requires valid local paths and any requested session baseline.") != 1):
         raise AssertionError(f"snapshot approval mismatch, reads={len(reads)}, hashes={len(hashes)}")
-    if (len(ids) != 18 or ids[0] != ids[1] or ids[6] != ids[7] or ids[-1] != ids[-2] or len(set(ids)) != 15 or
-            b"[ai.tool.preflight] catalog=66 playbooks=10 invalid=46" not in out or
+    if (len(ids) != 23 or ids[0] != ids[1] or ids[6] != ids[7] or ids[-1] != ids[-2] or len(set(ids)) != 19 or
+            b"[ai.tool.preflight] catalog=66 playbooks=10 invalid=48" not in out or
             b"[ai.tool.review] confirmed=1 malformed=8 nonlocal=3 rejected=24 radix=1 partial=1 local=1" not in out or
             b"[ai.timeline.review] tools=5 reset=1 missing=1 later=0" not in out or
             out.count(b"Retained timeline at review: rows=1 first=1 last=1 dropped=0 max_visits=1") != 2 or
@@ -177,16 +206,16 @@ def exercise(exe, root, changed=None):
             out.count(b"[timeline.query] returned=1") != 2 or
             result.stderr.count(b"reviewed timeline expired. No tools ran.") != 1 or
             b"reviewed timeline read failed" in result.stderr or
-            out.count(b"debugger radix 16") != 18 or result.stderr.count(b"radix changed since review") != 1 or
+            out.count(b"debugger radix 16") != 23 or result.stderr.count(b"radix changed since review") != 1 or
             result.stderr.count(b"ai tool plan rejected: step 2 ") != 16 or
             rb"untrusted\u000aai go tools-fake confirm\u202e" not in out or
-            out.count(b"AI tool plan completed locally.") != 4 or out.count(b"tool> !timeline status") != 4 or
+            out.count(b"AI tool plan completed locally.") != 5 or out.count(b"tool> !timeline status") != 4 or
             out.count(b"cost: expensive") != 3 or result.stderr.count(b"ai tool plan rejected:") != 25 or
             result.stderr.count(b"snapshot.capture requires") != 1 or
             b"ai request failed" in result.stderr or b"ai note: raw tool output stays local" not in out or
             out.count(b"private-observation\n| ai go tools-fake confirm\n| ai no\n| approved\\u001b[0m\\u202e") != 2 or
             any(item in out + result.stderr for item in (b"private-image", b"private-dump", b"private-disclosure",
-                                                         b"excluded-first", b"excluded-second",
+                                                         b"excluded-first", b"excluded-second", b"must-not-run",
                                                          b"late-private-observation", b"excluded-after-review", b"fixture-excluded-ti",
                                                          b"sk-replace-me", b"\nai go tools-fake", b"\x1b"))):
         raise AssertionError(f"unexpected review or execution output, reviews={len(ids)}, "
@@ -197,7 +226,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
     args = parser.parse_args()
-    for changed_reply in (None, "review-ti", "review-ti-reset"):
+    for changed_reply in (None, "review-ti", "review-ti-reset", "review-snapshot", "review-dump"):
         with tempfile.TemporaryDirectory(prefix="kn-ai-review-") as tmp:
             exercise(args.exe.resolve(strict=True), Path(tmp), changed_reply)
-    print("PASS AI tool review: 33 planner requests, one advisory, 24 rejected plans, five timeline tools, five TI reads, three snapshot reads, no evidence transfer, two changed replies refused")
+    print("PASS AI tool review: 34 planner requests, one advisory, 24 rejected plans, five timeline tools, five TI reads, three snapshot reads, one dump analysis, no evidence transfer, four changed replies refused")

@@ -370,6 +370,7 @@
     <ClInclude Include="AiToolPreflight.inl" />
     <ClInclude Include="AiSnapshotReview.h" />
     <ClInclude Include="AiSnapshotReviewSelfTest.inl" />
+    <ClInclude Include="AiDumpReviewSelfTest.inl" />
     <ClInclude Include="AiDisplay.h" />
     <ClInclude Include="AiModelCatalog.h" />
     <ClInclude Include="AiProvider.h" />
@@ -427,6 +428,7 @@
     <ClInclude Include="HiveScanner.h" />
     <ClInclude Include="HvPostureScanner.h" />
     <ClInclude Include="DumpAnalyzer.h" />
+    <ClInclude Include="ReviewedDumpInput.h" />
     <ClInclude Include="DumpObservationSource.h" />
     <ClInclude Include="DmaPostureScanner.h" />
     <ClInclude Include="InputStackScanner.h" />
