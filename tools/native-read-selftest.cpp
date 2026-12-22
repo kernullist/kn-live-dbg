@@ -1,6 +1,7 @@
 #include "../user/NativeObservationSource.h"
 #include "../user/ReadReceiptJson.h"
 #include <iostream>
+#include <thread>
 
 namespace
 {
@@ -290,13 +291,30 @@ int main()
     Check(closed.BackendContract == L"unavailable" && !closed.BackendCopyAttemptKnown && !closed.TransportAttempted,
         "unqualified-source-does-not-claim-negotiated-contract-or-no-backend-work");
     std::wstring error;
+    const auto closedSession = device.CaptureSession();
+    DeviceClient other;
+    Check(closedSession && *closedSession == 0 && !other.TryPinSession(closedSession) &&
+        !device.TryPinSession({}), "session-rejects-foreign-and-missing-review");
     Check(device.Open(L"NUL", &error), "owned-harmless-device-handle");
+    Check(!device.TryPinSession(closedSession), "session-opening-expires-closed-review");
     Check(!device.QueryVersion(&error) && !device.HasReadObservationContract() && !device.AddressSpace().Valid(),
         "failed-version-query-clears-contract");
     auto unqualified = Request();
     unqualified.SourceEpoch = device.ObservationEpoch();
     Check(device.ReadObservation(unqualified).Rejection == L"native_source_not_qualified", "open-alone-does-not-authorize-legacy-fallback");
+    const auto session = device.CaptureSession();
+    Check(*session != 0 && *session == unqualified.SourceEpoch && session == device.CaptureSession(),
+        "session-repeated-capture-stable");
+    {
+        auto pin = device.TryPinSession(session);
+        bool contended = false;
+        std::thread contender([&] { contended = !device.TryPinSession(session); });
+        contender.join();
+        Check(pin.owns_lock() && contended, "session-second-dispatch-refused-during-pin");
+    }
+    Check(device.TryPinSession(session).owns_lock(), "session-pin-released");
     device.Close();
+    Check(!device.TryPinSession(session), "session-close-expires-review");
     Check(device.ObservationEpoch() == 0 && !device.HasReadObservationContract(), "close-revokes-source-epoch-and-contract");
     std::cerr << "native read controls: " << Checks << " checks, " << Failures << " failures\n";
     return Failures == 0 ? 0 : 1;

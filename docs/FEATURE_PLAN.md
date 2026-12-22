@@ -113,8 +113,10 @@ before approving execution. [Dump approval tests](VALIDATION.md#reviewed-dump-in
 cover replacement checks before dispatch, verified block reads and
 stopping after a malformed input. [Symbol review tests](VALIDATION.md#reviewed-symbol-metadata-on-2026-12-22)
 cover retained indexes and type layouts, cache misses and expiry on a
-symbol path reset. Remaining work includes handler-specific value checks
-and binding approvals to live process, module and device identities.
+symbol path reset. [Device session tests](VALIDATION.md#reviewed-device-sessions-on-2026-12-22)
+cover reconnects and changes to the selected address context. Remaining
+work includes handler-specific value checks, live process and module
+generations and device state changes within a connection.
 
 P14 and P16 publish [debugger output schemas](MCP_SERVER_DESIGN.md#debugger-output-schemas)
 for the 68 tools listed with writes locked. The [contract tests](VALIDATION.md#mcp-debugger-output-schemas-on-2026-12-22)

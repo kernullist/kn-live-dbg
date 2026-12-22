@@ -74,3 +74,15 @@ function Get-MsvcValidationEnvironment
     }
     throw 'Visual C++ x64 build tools were not found'
 }
+
+# Standalone DeviceClient tests link the real timeline ownership and
+# private-store implementation, including teardown of retained files.
+function Get-DeviceClientValidationSources {
+    param([Parameter(Mandatory)][string]$RepoRoot)
+    foreach ($source in @(
+        'DeviceClient.cpp', 'TimelineControlObservation.cpp', 'TimelineImageReference.cpp',
+        'EvidencePrivacy.cpp', 'ReferenceArtifact.cpp', 'AnalystSnapshot.cpp'
+    )) {
+        Join-Path $RepoRoot "user\$source"
+    }
+}

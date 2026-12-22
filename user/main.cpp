@@ -829,6 +829,63 @@ struct AiCapabilityPlan
     std::vector<AiCapabilityStep> Steps;
 };
 
+// The console owns DebuggerState on its command thread. Capture only
+// existing selections. Do not query the OS or open a device to stage a plan.
+struct AiSessionReview
+{
+    DeviceClient::SessionReview Connection;
+    std::optional<ProcessAddressContext> Process;
+    std::optional<ProcessAddressContext> Kernel;
+
+    static AiSessionReview Capture(DeviceClient& device, const DebuggerState& state)
+    {
+        AiSessionReview view;
+        view.Connection = device.CaptureSession();
+        if (state.HasProcessContext) { view.Process = state.ProcessContext; }
+        if (state.HasKernelProcessContext) { view.Kernel = state.KernelProcessContext; }
+        return view;
+    }
+
+    static bool Same(const std::optional<ProcessAddressContext>& saved, bool active,
+        const ProcessAddressContext& current)
+    {
+        if (!saved) { return !active; }
+        return active && saved->Flags == current.Flags && saved->ProcessId == current.ProcessId &&
+            saved->Eprocess == current.Eprocess && saved->DirectoryTableBase == current.DirectoryTableBase &&
+            saved->UserDirectoryTableBase == current.UserDirectoryTableBase;
+    }
+
+    bool Matches(const DebuggerState& state) const
+    {
+        return Same(Process, state.HasProcessContext, state.ProcessContext) &&
+            Same(Kernel, state.HasKernelProcessContext, state.KernelProcessContext);
+    }
+
+    bool Available(DeviceClient& device, const DebuggerState& state) const
+    {
+        return Matches(state) && device.TryPinSession(Connection).owns_lock();
+    }
+
+    bool AfterStep(const DebuggerState& state)
+    {
+        // EnsureKernelProcessAddressContext can fill an initially empty
+        // system cache during an approved read. Keep that value for later
+        // steps of this run only. Never accept a replaced selection.
+        if (!Kernel && state.HasKernelProcessContext && state.KernelProcessContext.ProcessId == KNDBG_SYSTEM_PROCESS_ID)
+        {
+            Kernel = state.KernelProcessContext;
+        }
+        return Matches(state);
+    }
+
+    std::wstring Summary() const
+    {
+        return L"Device session at review: epoch=" + std::to_wstring(*Connection) +
+            L" selected_pid=" + (Process ? std::to_wstring(Process->ProcessId) : L"none") +
+            L" kernel_pid=" + (Kernel ? std::to_wstring(Kernel->ProcessId) : L"none");
+    }
+};
+
 struct AiToolReview
 {
     std::wstring Id;
@@ -839,6 +896,7 @@ struct AiToolReview
     std::shared_ptr<const TimelineReviewWindow> Timeline;
     uint32_t MaximumTimelineVisits = 0;
     std::optional<TiReviewWindow> Ti;
+    AiSessionReview Session;
     std::shared_ptr<SymbolEngine> ReviewedSymbols;
     AiSnapshotReview Snapshots;
     std::map<std::wstring, ReviewedDumpInput::Receipt> Dumps;
@@ -29417,6 +29475,7 @@ static bool PrintAiSubcommandHelp(const std::wstring& action)
         std::wcout << L"ai go:\n";
         std::wcout << L"  ai go <review-id> confirm\n";
         std::wcout << L"  Approve the displayed step of an ai <goal> or ai chat review. Failed runs consume the review.\n";
+        std::wcout << L"  Approval is bound to the device session and selected process context. Epoch 0 means closed.\n";
         std::wcout << L"  Reviewed symbol lookups use cached metadata only. Refreshing symbols or modules expires the ID.\n";
         std::wcout << L"  For snapshot and dump files the first ID permits reading only. Check the SHA-256 values and use the new ID to run once.\n";
         std::wcout << L"  Use ai show pending to check the ID and arguments. Type ai no to cancel.\n";
@@ -31622,6 +31681,7 @@ static int RunConsoleSurfaceSelfTest()
                     goHelp.find(L"ai go <review-id> confirm") != std::wstring::npos &&
                         goHelp.find(L"Failed runs consume the review") != std::wstring::npos &&
                         goHelp.find(L"ai chat") != std::wstring::npos &&
+                        goHelp.find(L"device session and selected process context") != std::wstring::npos &&
                         goHelp.find(L"cached metadata only") != std::wstring::npos &&
                         goHelp.find(L"snapshot and dump files") != std::wstring::npos &&
                         goHelp.find(L"first ID permits reading only") != std::wstring::npos &&
@@ -48067,17 +48127,37 @@ static bool ExecuteAiCapabilityPlan(
     TimelineScanBudget* timelineRead = nullptr,
     TiReviewWindow* tiRead = nullptr,
     const AiSnapshotReview* snapshots = nullptr,
-    AiDumpLeases* dumps = nullptr)
+    AiDumpLeases* dumps = nullptr,
+    const AiSessionReview* reviewedSession = nullptr)
 {
     bool ok = false;
     std::vector<AiCapabilityStepResult> results;
 
     do
     {
-        if ((plan.Source == AiCapabilitySource::Model || snapshots || dumps) && symbols.ReviewSummary().empty())
+        std::unique_lock<std::mutex> pin;
+        AiSessionReview dispatch;
+        if (plan.Source == AiCapabilitySource::Model || snapshots || dumps || reviewedSession)
         {
-            if (error) { *error = L"missing reviewed symbol metadata"; }
-            break;
+            if (symbols.ReviewSummary().empty())
+            {
+                if (error) { *error = L"missing reviewed symbol metadata"; }
+                break;
+            }
+            if (!reviewedSession)
+            {
+                if (error) { *error = L"missing reviewed device session"; }
+                break;
+            }
+            // File verification can take time. Pin at the actual dispatch
+            // boundary and release before rendering captured output.
+            dispatch = *reviewedSession;
+            pin = device.TryPinSession(dispatch.Connection);
+            if (!pin || !dispatch.Matches(state))
+            {
+                if (error) { *error = L"reviewed device session or process context expired"; }
+                break;
+            }
         }
         for (const AiCapabilityStep& step : plan.Steps)
         {
@@ -48526,6 +48606,11 @@ static bool ExecuteAiCapabilityPlan(
                 if (error) { *error = L"reviewed symbol metadata expired"; }
                 break;
             }
+            if (reviewedSession && !dispatch.AfterStep(state))
+            {
+                if (error) { *error = L"process context changed during the reviewed plan"; }
+                break;
+            }
             // A failed snapshot load or an expired window must not turn into
             // an apparently successful empty read, or authorize the next step.
             if (reviewedRead && (timelineRead->WindowReads() != priorReads + 1 ||
@@ -48751,6 +48836,8 @@ static bool BindAiFileInputs(AiToolReview& review, const DebuggerState& state)
 
 static void PrintAiToolApproval(const AiToolReview& review)
 {
+    std::wcout << review.Session.Summary()
+               << L"\nEpoch 0 means closed. PIDs are decimal. Reconnecting or changing context expires the review.\n";
     std::wcout << L"Symbol metadata at review: " << review.ReviewedSymbols->ReviewSummary()
                << L"\nSymbol lookups use this cache only. Refreshing symbols or modules expires the review.\n";
     if (review.Timeline)
@@ -48828,6 +48915,7 @@ static void PrintAiToolApproval(const AiToolReview& review)
 static AiCapabilityQueryResult StageAiToolReview(
     AiPlanState& aiState,
     const DebuggerState& state,
+    DeviceClient& device,
     SymbolEngine& symbols,
     const AiCapabilityPlan& plan,
     const std::wstring& query,
@@ -48848,6 +48936,7 @@ static AiCapabilityQueryResult StageAiToolReview(
         WriteAiTranscriptEvent(aiState, L"ai_tool_plan_rejected", L"file input unavailable", L"");
         return AiCapabilityQueryResult::Failed;
     }
+    pending.Session = AiSessionReview::Capture(device, state);
     pending.ReviewedSymbols = symbols.CaptureReview();
     if (!pending.ReviewedSymbols)
     {
@@ -48926,7 +49015,8 @@ static bool ExecuteAiCapabilityPlanWithCapture(
     TimelineScanBudget* timelineRead = nullptr,
     TiReviewWindow* tiRead = nullptr,
     const AiSnapshotReview* snapshots = nullptr,
-    AiDumpLeases* dumps = nullptr)
+    AiDumpLeases* dumps = nullptr,
+    const AiSessionReview* reviewedSession = nullptr)
 {
     bool ok = false;
     std::wstring captured;
@@ -48935,7 +49025,7 @@ static bool ExecuteAiCapabilityPlanWithCapture(
         // Never tee untrusted observations to the live console before rendering
         // them as evidence. Keep the unmodified text for local replay.
         ScopedWideStreamCapture capture(&captured, &capturedErr, false);
-        ok = ExecuteAiCapabilityPlan(plan, state, device, symbols, error, nullptr, timelineRead, tiRead, snapshots, dumps);
+        ok = ExecuteAiCapabilityPlan(plan, state, device, symbols, error, nullptr, timelineRead, tiRead, snapshots, dumps, reviewedSession);
     }
     if (!captured.empty()) { TeeStreambuf::WriteStatus(ai_display::Block(captured)); }
     if (!capturedErr.empty()) { std::wcerr << L"| " << ai_display::Diagnostic(capturedErr) << L"\n"; }
@@ -48964,7 +49054,7 @@ static AiCapabilityQueryResult RunOrDeferLocalAiPlaybook(
     if (plan.Source != AiCapabilitySource::Playbook) { return AiCapabilityQueryResult::Failed; }
     if (IsAiCapabilityPlanExpensive(plan) || std::any_of(plan.Steps.begin(), plan.Steps.end(),
         [](const auto& step) { return step.Tool == L"dump.analyze"; }))
-        { return StageAiToolReview(aiState, state, symbols, plan, query, verbose); }
+        { return StageAiToolReview(aiState, state, device, symbols, plan, query, verbose); }
     aiState.PendingTools.reset();
     if (!PreflightAiTools(plan, state, aiState)) { return AiCapabilityQueryResult::Failed; }
     PrintAiCapabilityPlanPreview(plan, false);
@@ -49114,6 +49204,12 @@ static void HandleAiPendingGo(
             WriteAiTranscriptEvent(aiState, L"ai_tool_plan_expired", L"debugger radix changed", L"");
             break;
         }
+        if (!review->Session.Available(device, state))
+        {
+            std::wcerr << L"reviewed device session or process context expired. No tools ran.\n";
+            WriteAiTranscriptEvent(aiState, L"ai_tool_plan_expired", L"device or process context changed", L"");
+            break;
+        }
         if (!review->ReviewedSymbols || !symbols.RetainsReview(*review->ReviewedSymbols))
         {
             std::wcerr << L"reviewed symbol metadata expired. No tools ran.\n";
@@ -49154,6 +49250,12 @@ static void HandleAiPendingGo(
                     L"File review failed. Check local files, snapshot limits and dump read time. No tools ran.\n");
                 WriteAiTranscriptEvent(aiState, L"ai_tool_plan_expired",
                     snapshotsOnly ? L"snapshot review failed" : L"file review failed", L"");
+                break;
+            }
+            if (!next->Session.Available(device, state))
+            {
+                std::wcerr << L"reviewed device session or process context expired. No tools ran.\n";
+                WriteAiTranscriptEvent(aiState, L"ai_tool_plan_expired", L"device or process context changed during file review", L"");
                 break;
             }
             if (!symbols.RetainsReview(*next->ReviewedSymbols))
@@ -49204,7 +49306,7 @@ static void HandleAiPendingGo(
                 &error,
                 review->Timeline ? &timelineRead : nullptr,
                 tiRead ? &*tiRead : nullptr,
-                &review->Snapshots, &dumps))
+                &review->Snapshots, &dumps, &review->Session))
         {
             std::wcerr << L"ai tool execution failed: " << ai_display::Diagnostic(error) << L"\n";
             WriteAiTranscriptEvent(aiState, L"ai_tool_execution_failed", error, L"");
@@ -49300,6 +49402,7 @@ static AiCapabilityQueryResult TryHandleAiCapabilityQuery(
     const std::wstring& query,
     bool verbose,
     DebuggerState& state,
+    DeviceClient& device,
     SymbolEngine& symbols,
     AiProviderRuntime& ai,
     AiPlanState& aiState)
@@ -49349,7 +49452,7 @@ static AiCapabilityQueryResult TryHandleAiCapabilityQuery(
             break;
         }
 
-        result = StageAiToolReview(aiState, state, symbols, plan, query, verbose);
+        result = StageAiToolReview(aiState, state, device, symbols, plan, query, verbose);
     } while (false);
 
     return result;
@@ -49903,6 +50006,7 @@ static void HandleAiFreeFormCommand(
             operatorQuery,
             verbose,
             state,
+            device,
             symbols,
             ai,
             aiState);
@@ -50100,6 +50204,7 @@ static void HandleAiChatCommand(
             operatorQuery,
             verbose,
             state,
+            device,
             symbols,
             ai,
             aiState);
@@ -50814,7 +50919,7 @@ static int RunAiDisplayHandlerSelfTest(AiProviderRuntime& ai)
     plan.Steps.push_back({L"timeline.status", L"{\"note\":\"info\u2066\"}"});
     PrintAiCapabilityPlanPreview(plan, false);
     plan.Steps.front().ArgsJson = L"{}";
-    if (StageAiToolReview(session, state, symbols, plan, L"test\rquery", false) != AiCapabilityQueryResult::Deferred) { return 1; }
+    if (StageAiToolReview(session, state, device, symbols, plan, L"test\rquery", false) != AiCapabilityQueryResult::Deferred) { return 1; }
     const auto pending = session.PendingTools->Id;
     run(L"ai show pending");
     RememberAiEvidence(session, L"sample\nfake-status", L"first\r\nfake-status\nlast\x1b[0m");
@@ -51029,6 +51134,7 @@ struct TiReviewTestAccess
 #include "AiSnapshotReviewSelfTest.inl"
 #include "AiDumpReviewSelfTest.inl"
 #include "AiSymbolReviewSelfTest.inl"
+#include "AiSessionReviewSelfTest.inl"
 
 // Check the fixed steps before any confirmation, even if a different
 // loopback peer answers the self-test.
@@ -51210,7 +51316,7 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
     if (device.IsOpen()) { return 36; }
     AiCapabilityPlan replaced{};
     replaced.Steps = {{L"timeline.status", L"{}"}, {L"timeline.query", L"{}"}};
-    if (StageAiToolReview(session, state, symbols, replaced, L"reset fixture", false) != AiCapabilityQueryResult::Deferred) { return 42; }
+    if (StageAiToolReview(session, state, device, symbols, replaced, L"reset fixture", false) != AiCapabilityQueryResult::Deferred) { return 42; }
     const auto reset = approval(session.PendingTools->Id);
     state.Timeline.Clear();
     event.Summary = L"fixed-row-one";
@@ -51222,7 +51328,7 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
         run(reset).Error.find(L"no pending") == std::wstring::npos) { return 43; }
     AiCapabilityPlan partial{};
     partial.Steps = {{L"timeline.status", L"{}"}, {L"snapshot.capture", L"{}"}, {L"snapshot.show", L"{}"}};
-    if (StageAiToolReview(session, state, symbols, partial, L"fixed failure", false) != AiCapabilityQueryResult::Deferred) { return 25; }
+    if (StageAiToolReview(session, state, device, symbols, partial, L"fixed failure", false) != AiCapabilityQueryResult::Deferred) { return 25; }
     if (!session.PendingTools->Snapshots.UsesCapturedBaseline) { return 58; }
     const auto fail = approval(session.PendingTools->Id);
     const auto partialFailure = run(fail);
@@ -51250,7 +51356,7 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
     local.Steps.push_back({L"timeline.query", LR"({"limit":"0"})"});
     if (localRun() != AiCapabilityQueryResult::Failed || session.PendingTools || session.LastEvidenceOutput != tiEvidence) { return 37; }
     local.Steps.pop_back();
-    if (StageAiToolReview(session, state, symbols, local, L"radix fixture", false) != AiCapabilityQueryResult::Deferred) { return 38; }
+    if (StageAiToolReview(session, state, device, symbols, local, L"radix fixture", false) != AiCapabilityQueryResult::Deferred) { return 38; }
     const auto stale = approval(session.PendingTools->Id);
     state.NumberBase = 10;
     if (run(stale).Error.find(L"radix changed") == std::wstring::npos || session.PendingTools ||
@@ -51264,14 +51370,14 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
     // A handler returning before it reached the store is not an empty successful read.
     AiCapabilityPlan reads{};
     reads.Steps = {{L"timeline.reconcile", L"{}"}, {L"timeline.status", L"{}"}};
-    if (StageAiToolReview(session, state, symbols, reads, L"missing fixture", false) != AiCapabilityQueryResult::Failed ||
+    if (StageAiToolReview(session, state, device, symbols, reads, L"missing fixture", false) != AiCapabilityQueryResult::Failed ||
         session.PendingTools) { return 44; }
 
     SnapshotDocument sessionFixture{};
     sessionFixture.Label = L"fixture";
     state.SnapshotBaseline = std::make_shared<const SnapshotDocument>(sessionFixture);
     const auto lastEvidence = session.LastEvidenceOutput;
-    if (StageAiToolReview(session, state, symbols, reads, L"replaced baseline", false) != AiCapabilityQueryResult::Deferred)
+    if (StageAiToolReview(session, state, device, symbols, reads, L"replaced baseline", false) != AiCapabilityQueryResult::Deferred)
         { return 45; }
     const auto changedBaseline = approval(session.PendingTools->Id);
     state.SnapshotBaseline = std::make_shared<const SnapshotDocument>(sessionFixture);
@@ -51281,7 +51387,7 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
         session.LastEvidenceOutput != lastEvidence || run(changedBaseline).Error.find(L"no pending") == std::wstring::npos)
         { return 57; }
     reads.Steps = {{L"timeline.export", L"{}"}, {L"graph.query", L"{}"}, {L"timeline.reconcile", L"{}"}};
-    if (StageAiToolReview(session, state, symbols, reads, L"fixed windows", false) != AiCapabilityQueryResult::Deferred ||
+    if (StageAiToolReview(session, state, device, symbols, reads, L"fixed windows", false) != AiCapabilityQueryResult::Deferred ||
         session.PendingTools->MaximumTimelineVisits != 6) { return 46; }
     later.TimestampFileTime = 3;
     later.Summary = L"excluded-after-review";
@@ -51292,9 +51398,10 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
         rows.find(L"fixed-row-one") == std::wstring::npos || rows.find(L"fixed-row-two") == std::wstring::npos ||
         rows.find(later.Summary) != std::wstring::npos || rows.find(L"total_events=2 matched_events=2") == std::wstring::npos ||
         rows.find(L" timeline_events=2 ") == std::wstring::npos) { return 47; }
-    if (const auto rc = TestAiSnapshotReview(state, session, symbols, run)) { return rc; }
-    if (const auto rc = TestAiDumpReview(state, session, symbols, run)) { return rc; }
-    if (const auto rc = TestAiSymbolReview(state, session, symbols, run)) { return rc; }
+    if (const auto rc = TestAiSnapshotReview(state, session, device, symbols, run)) { return rc; }
+    if (const auto rc = TestAiDumpReview(state, session, device, symbols, run)) { return rc; }
+    if (const auto rc = TestAiSessionReview(state, session, device, symbols, run)) { return rc; }
+    if (const auto rc = TestAiSymbolReview(state, session, device, symbols, run)) { return rc; }
     std::wcout << L"[ai.timeline.review] tools=5 reset=1 missing=1 later=0\n";
     std::wcout << L"[ai.tool.review] confirmed=1 malformed=8 nonlocal=3 rejected=24 radix=1 partial=1 local=1\n";
     return 0;

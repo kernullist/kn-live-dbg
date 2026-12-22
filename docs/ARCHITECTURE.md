@@ -2093,6 +2093,25 @@ dump stops later steps. A direct console or MCP request still uses the
 ordinary file reader. The dump digest covers the dump bytes. The console
 reviews the symbol engine separately.
 
+A pending plan retains a [device session identity](../user/DeviceClient.cpp)
+and copies the active process and cached kernel address contexts. The
+identity contains the local observation epoch, with zero for a closed
+device. A close or open attempt revokes the identity even when the epoch
+returns to zero. Holding the identity keeps no handle open.
+
+The console compares the selection flags, PIDs, process objects and both
+page table bases. It checks the session at confirmation, after preparing
+file inputs and again at dispatch. A busy or replaced session fails
+closed. Only the synchronous execution holds the session lock across
+tool calls. Open and close take it before the callback lock. A tool
+must never reopen or close its own client while it holds this lock.
+
+The command thread owns the debugger state. A first lookup can populate
+an empty system process cache during execution. The dispatcher then
+checks that value after subsequent steps. The [session tests](VALIDATION.md#reviewed-device-sessions-on-2026-12-22)
+cover stored contexts. A live process can exit or a query can resolve
+a different process without a change to those stored fields.
+
 A pending local tool plan owns a [symbol engine view](../user/SymbolEngine.cpp).
 Capture takes the symbol lock before copying the module list, lookup tables
 and index eviction order. The view shares immutable index payloads and

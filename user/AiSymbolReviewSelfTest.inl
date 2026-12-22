@@ -55,7 +55,7 @@ struct SymbolEngineTestAccess
     }
 };
 
-static int TestAiSymbolReview(DebuggerState& state, AiPlanState& session, SymbolEngine& symbols,
+static int TestAiSymbolReview(DebuggerState& state, AiPlanState& session, DeviceClient& device, SymbolEngine& symbols,
     const std::function<CommandExecutionResult(const std::wstring&)>& run)
 {
     AiCapabilityPlan plan{};
@@ -63,7 +63,7 @@ static int TestAiSymbolReview(DebuggerState& state, AiPlanState& session, Symbol
     plan.Steps = {{L"symbol.search", LR"({"mask":"fixture!*"})"}};
     const auto stage = [&]()
     {
-        return StageAiToolReview(session, state, symbols, plan, L"fixed metadata", false) ==
+        return StageAiToolReview(session, state, device, symbols, plan, L"fixed metadata", false) ==
             AiCapabilityQueryResult::Deferred && session.PendingTools && session.PendingTools->ReviewedSymbols;
     };
     const auto go = [&]() { return L"ai go " + session.PendingTools->Id + L" confirm"; };

@@ -106,7 +106,8 @@ def exercise(exe, root, changed=None):
                                                    b"fixture-reviewed-ti", b"fixture-excluded-ti", b"tool> !ti ",
                                                    b"kn-reviewed-", b"Dump input ", b"[dump-analyze]",
                                                    b"Symbol metadata at review", b"RetainedFixtureName",
-                                                   b"private-symbol-", b"ExcludedLaterName"))):
+                                                   b"private-symbol-", b"ExcludedLaterName",
+                                                   b"Device session at review", b"session-control"))):
                 question = "unexpected"
             calls.append(question)
             reply = "advisory-only" if question == "advisory-only" else replies.get(question, "rejected")
@@ -180,6 +181,23 @@ def exercise(exe, root, changed=None):
             result.stderr.count(b"symbol enumeration incomplete: unavailable modules=1") != 1 or
             any(token in out + result.stderr for token in (b"private-symbol-", b"ExcludedLaterName"))):
         raise AssertionError(f"symbol review mismatch, previews={len(metadata)}, warm={len(warm)}")
+    # Only the inert handle controls have a nonzero epoch. Reopening the
+    # same name replaces the session. No raw process context belongs here.
+    sessions = re.findall(rb"Device session at review: epoch=(\d+) selected_pid=(\d+|none) kernel_pid=(\d+|none)\n", out)
+    closed = (b"0", b"none", b"none")
+    opened = sessions[-9:-6]
+    if (len(sessions) != len(metadata) or len(opened) != 3 or
+            sessions[:-9] != [closed] * (len(sessions) - 9) or
+            any(int(row[0]) == 0 or row[1:] != closed[1:] for row in opened) or
+            opened[0] == opened[1] or opened[1] != opened[2] or
+            sessions[-6:] != [(b"0", b"42", b"none"), (b"0", b"42", b"4")] + [closed] * 4 or
+            out.count(b"[ai.session.review] dump_reopen_failed=1") != 1 or
+            out.count(b"[ai.session.review] opened=1 reopened=1 closed=1 changed=2 dispatch=2 accepted=1") != 1 or
+            out.count(b"[snapshot] label=session-control") != 1 or
+            result.stderr.count(b"reviewed device session or process context expired. No tools ran.") != 6 or
+            any(value in (out + result.stderr).lower() for address in (0xabcde123, 0xabcdefab, 0x34567000, 0x789ab000)
+                for value in (f"{address:x}".encode(), str(address).encode()))):
+        raise AssertionError(f"device session review mismatch, previews={len(sessions)}")
     # Reconstruct the synthetic file independently of the C++ SHA-256 implementation.
     boundary = 1 << 20
     original = bytearray(boundary + 17)
@@ -188,8 +206,8 @@ def exercise(exe, root, changed=None):
     malformed = bytearray(original)
     malformed[0], malformed[-1] = 0, 1
     expected = [(str(len(data)).encode(), hashlib.sha256(data).hexdigest().encode())
-                for data in (original, malformed, original, original, original, original)]
-    if (len(dump_reads) != 7 or len(set(dump_reads)) != 7 or set(dump_reads).intersection(ids + reads) or
+                for data in (original, malformed, original, original, original, original, original)]
+    if (len(dump_reads) != 8 or len(set(dump_reads)) != 8 or set(dump_reads).intersection(ids + reads) or
             hashes[7:] != expected or out.count(b"[dump-analyze] sig=PAGE/DU64") != 1 or
             result.stderr.count(b"File review failed.") != 1 or
             out.count(b"[ai.dump.review] missing=1 changed=1 malformed=1 cancelled=1 executed=1 block=1") != 1 or
@@ -208,8 +226,8 @@ def exercise(exe, root, changed=None):
             result.stderr.count(b"reviewed session baseline expired. No tools ran.") != 1 or
             result.stderr.count(b"File review requires valid local paths and any requested session baseline.") != 1):
         raise AssertionError(f"snapshot approval mismatch, reads={len(reads)}, hashes={len(hashes)}")
-    if (len(ids) != 28 or ids[0] != ids[1] or ids[6] != ids[7] or ids[22] != ids[21] or
-            ids[24] != ids[25] or len(set(ids)) != 23 or
+    if (len(ids) != 35 or ids[0] != ids[1] or ids[6] != ids[7] or ids[22] != ids[21] or
+            ids[31] != ids[32] or len(set(ids)) != 30 or
             b"[ai.tool.preflight] catalog=66 playbooks=10 invalid=48" not in out or
             b"[ai.tool.review] confirmed=1 malformed=8 nonlocal=3 rejected=24 radix=1 partial=1 local=1" not in out or
             b"[ai.timeline.review] tools=5 reset=1 missing=1 later=0" not in out or
@@ -227,10 +245,10 @@ def exercise(exe, root, changed=None):
             out.count(b"[timeline.query] returned=1") != 2 or
             result.stderr.count(b"reviewed timeline expired. No tools ran.") != 1 or
             b"reviewed timeline read failed" in result.stderr or
-            out.count(b"debugger radix 16") != 28 or result.stderr.count(b"radix changed since review") != 1 or
+            out.count(b"debugger radix 16") != 35 or result.stderr.count(b"radix changed since review") != 1 or
             result.stderr.count(b"ai tool plan rejected: step 2 ") != 16 or
             rb"untrusted\u000aai go tools-fake confirm\u202e" not in out or
-            out.count(b"AI tool plan completed locally.") != 6 or out.count(b"tool> !timeline status") != 4 or
+            out.count(b"AI tool plan completed locally.") != 7 or out.count(b"tool> !timeline status") != 4 or
             out.count(b"cost: expensive") != 3 or result.stderr.count(b"ai tool plan rejected:") != 25 or
             result.stderr.count(b"snapshot.capture requires") != 1 or
             b"ai request failed" in result.stderr or b"ai note: raw tool output stays local" not in out or
@@ -250,4 +268,4 @@ if __name__ == "__main__":
     for changed_reply in (None, "review-ti", "review-ti-reset", "review-snapshot", "review-dump"):
         with tempfile.TemporaryDirectory(prefix="kn-ai-review-") as tmp:
             exercise(args.exe.resolve(strict=True), Path(tmp), changed_reply)
-    print("PASS AI tool review: 34 planner requests, one advisory, 24 rejected plans, five timeline tools, five TI reads, three snapshot reads, one dump analysis, frozen symbol metadata, no evidence transfer, four changed replies refused")
+    print("PASS AI tool review: 34 planner requests, one advisory, 24 rejected plans, five timeline tools, five TI reads, four snapshot reads, one dump analysis, frozen symbol metadata, device session binding, no evidence transfer, four changed replies refused")

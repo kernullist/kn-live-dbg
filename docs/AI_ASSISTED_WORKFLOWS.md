@@ -379,6 +379,19 @@ ai go <review-id> confirm
 ai show evidence
 ```
 
+**Check the selected session.** The `Device session at review` line
+shows the local connection epoch and two decimal PIDs. Epoch 0 means
+the device was closed. `selected_pid` identifies the console selection
+and `kernel_pid` the cached kernel context. A missing selection appears
+as `none`. These fields describe the console. A tool's explicit selector
+still appears in its arguments.
+
+Reconnecting, closing the device or changing the selected address
+context invalidates the pending plan. This applies to both file
+confirmations. Ask for a new plan if the session expires. A matching
+selection cannot tell you whether Windows has reused a PID, and a tool
+may resolve new targets during execution.
+
 **Check the symbol cache before approving.** The
 `Symbol metadata at review` line shows the module, index and type layout
 counts and a SHA-256 digest. The reviewed symbol engine can use only

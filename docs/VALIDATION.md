@@ -15269,6 +15269,56 @@ This evidence covers loopback TLS and a local HTTP listener. Cross-host
 reservation and recovery, native HTTPS bindings, browser consent with an
 external issuer and kernel activity were outside this run.
 
+## Reviewed device sessions on 2026-12-22
+
+Run the [loopback approval test](../tools/test-ai-tool-review.py) against
+the current main x64 Release controller.
+
+```powershell
+python -I -B tools/test-ai-tool-review.py --exe .\x64\Release\KnLiveDbg.exe
+```
+
+The [session fixture](../user/AiSessionReviewSelfTest.inl) opens the
+inert Windows `NUL` handle and reopens the same name. The first transition,
+replacement and close must each consume a pending approval without
+running a tool. The unchanged control displays one in-memory snapshot.
+The fixture also calls dispatch directly with an expired session and
+with the session missing. Neither call may produce tool output.
+
+A selected process object changes without a PID change. A separate
+case changes only a cached kernel page table base. The test checks
+all five context fields and removal of an active selection. A first
+system cache fill during execution is allowed. Replacing it later
+must stop the plan. The [dump fixture](../user/AiDumpReviewSelfTest.inl)
+uses a failed open between confirmations to check that returning to
+epoch zero cannot restore an approval. Python checks the displayed
+epoch transitions, decimal PIDs, six denials and single positive result.
+
+The [native controls](../tools/native-read-selftest.cpp) also test a
+foreign client, an absent identity and a competing pin on another
+thread. Both standalone test builds now include the timeline reference
+and privacy sources linked by the controller. The previous source lists
+left the retention method and the privacy guard destructor unresolved.
+
+```powershell
+.\tools\validate-native-read.ps1
+.\tools\validate-managed-callback-close.ps1 -BuildOnly
+```
+
+The native run passed 145 checks and 14 independent JSON observations.
+The callback test compiled only. These checks use no kernel driver.
+They do not establish the identity of a live process or module, exercise
+the provider callback race or measure how long shutdown could wait for
+an in-progress tool.
+
+The first console run of the candidate reported 580 passes and one
+`kmon-classification` failure. The same failure occurred on the second
+of three isolated runs. Each failure reported successful cleanup of
+the owned fixture. Four later rounds alternated a diagnostic build,
+the parent controller and the unchanged candidate with the same
+target fixture. All three passed all 581 checks in every round.
+These reruns do not establish the cause of the two failures.
+
 ## Reviewed symbol metadata on 2026-12-22
 
 Run the [AI tool review test](../tools/test-ai-tool-review.py) against

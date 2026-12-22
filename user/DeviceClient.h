@@ -145,6 +145,15 @@ public:
     bool Close(DWORD& firstError);
     bool IsOpen() const;
 
+    // A review retains an identity, never a HANDLE. The value is the local
+    // observation epoch (zero when closed). Identity also distinguishes two
+    // closed sessions and different clients with the same epoch.
+    using SessionReview = std::shared_ptr<const uint64_t>;
+    SessionReview CaptureSession();
+    // Hold only for synchronous dispatch. Do not call Open or Close from
+    // inside a pin. A stale or busy session returns a non-owning lock.
+    std::unique_lock<std::mutex> TryPinSession(const SessionReview& review);
+
     // The provider owns callbacks and rundown. Closing this client releases
     // its control lease; no provider code ever points into KnLiveDbg.sys.
     bool ControlManagedCallbacks(uint32_t action, uint32_t mask, uint64_t expectedFilter,
@@ -323,6 +332,10 @@ private:
     std::atomic<uint32_t> versionFlags_{0};
     std::atomic<uint64_t> observationEpoch_{0};
     HANDLE managedCallbackPort_ = INVALID_HANDLE_VALUE;
+    // Open and Close always take this before managedCallbackMutex_. Calls
+    // on the pinned handle can still take the callback lock independently.
+    std::mutex sessionMutex_;
+    SessionReview reviewedSession_;
     std::mutex managedCallbackMutex_;
     std::unique_ptr<TimelineImageReference> timelineReference_;
 };

@@ -14,7 +14,7 @@ struct ReviewedDumpInputTestAccess
 
 // The loopback provider may only propose a missing input for cancellation.
 // Every confirmed pathname below is generated here, never taken from a reply.
-static int TestAiDumpReview(DebuggerState& state, AiPlanState& session, SymbolEngine& symbols,
+static int TestAiDumpReview(DebuggerState& state, AiPlanState& session, DeviceClient& device, SymbolEngine& symbols,
     const std::function<CommandExecutionResult(const std::wstring&)>& run)
 {
     const auto nonce = NewDisclosureId();
@@ -70,7 +70,7 @@ static int TestAiDumpReview(DebuggerState& state, AiPlanState& session, SymbolEn
     plan.Steps = {{L"snapshot.show", L"{\"path\":" + mcpjson::Quote(snapshotName) + L"}"}, dump};
     const auto stage = [&]()
     {
-        return StageAiToolReview(session, state, symbols, plan, L"fixed dump input", false) == AiCapabilityQueryResult::Deferred &&
+        return StageAiToolReview(session, state, device, symbols, plan, L"fixed dump input", false) == AiCapabilityQueryResult::Deferred &&
             session.PendingTools && session.PendingTools->NeedsFileRead() && session.PendingTools->Dumps.size() == 1 &&
             session.PendingTools->Dumps.count(name) && session.PendingTools->Dumps.at(name).AbsolutePath == path && session.LastEvidenceOutput == prior;
     };
@@ -143,7 +143,7 @@ static int TestAiDumpReview(DebuggerState& state, AiPlanState& session, SymbolEn
     if (run(finalId).Error.find(L"no pending") == std::wstring::npos || !write()) { return 90; }
     std::wcout << L"[ai.dump.review] missing=1 changed=1 malformed=1 cancelled=1 executed=1 block=1\n";
     const auto saved = session.LastEvidenceOutput;
-    if (StageAiToolReview(session, state, symbols, plan, L"dump symbols", false) != AiCapabilityQueryResult::Deferred ||
+    if (StageAiToolReview(session, state, device, symbols, plan, L"dump symbols", false) != AiCapabilityQueryResult::Deferred ||
         !session.PendingTools) { return 91; }
     const auto firstView = session.PendingTools->ReviewedSymbols;
     if (!run(go()).Error.empty() || !session.PendingTools ||
@@ -156,5 +156,18 @@ static int TestAiDumpReview(DebuggerState& state, AiPlanState& session, SymbolEn
         session.LastEvidenceOutput != saved || run(stale).Error.find(L"no pending") == std::wstring::npos)
         { return 92; }
     std::wcout << L"[ai.symbol.review] dump_refresh=1\n";
+    if (StageAiToolReview(session, state, device, symbols, plan, L"dump session", false) != AiCapabilityQueryResult::Deferred ||
+        !session.PendingTools) { return 121; }
+    const auto closed = session.PendingTools->Session.Connection;
+    if (!closed || *closed || !run(go()).Error.empty() || !session.PendingTools ||
+        session.PendingTools->Session.Connection != closed || session.PendingTools->NeedsFileRead()) { return 122; }
+    const auto expiredSession = go();
+    if (device.Open(L"", nullptr) || device.IsOpen()) { return 123; }
+    const auto stopped = run(expiredSession);
+    if (stopped.Error.find(L"reviewed device session or process context expired") == std::wstring::npos ||
+        stopped.Output.find(L"tool>") != std::wstring::npos || session.PendingTools ||
+        session.LastEvidenceOutput != saved || run(expiredSession).Error.find(L"no pending") == std::wstring::npos)
+        { return 124; }
+    std::wcout << L"[ai.session.review] dump_reopen_failed=1\n";
     return 0;
 }

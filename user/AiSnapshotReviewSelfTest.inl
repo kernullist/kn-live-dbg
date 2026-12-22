@@ -1,6 +1,6 @@
 // Fixed local plans only. Use exclusively created files in the private test
 // directory and check their identities before changing or deleting them.
-static int TestAiSnapshotReview(DebuggerState& state, AiPlanState& session, SymbolEngine& symbols,
+static int TestAiSnapshotReview(DebuggerState& state, AiPlanState& session, DeviceClient& device, SymbolEngine& symbols,
     const std::function<CommandExecutionResult(const std::wstring&)>& run)
 {
     const auto nonce = NewDisclosureId();
@@ -55,7 +55,7 @@ static int TestAiSnapshotReview(DebuggerState& state, AiPlanState& session, Symb
     const auto prior = session.LastEvidenceOutput;
     const auto stage = [&]()
     {
-        return StageAiToolReview(session, state, symbols, plan, L"snapshot fixture", false) == AiCapabilityQueryResult::Deferred &&
+        return StageAiToolReview(session, state, device, symbols, plan, L"snapshot fixture", false) == AiCapabilityQueryResult::Deferred &&
             session.PendingTools && session.PendingTools->Snapshots.NeedsRead() &&
             session.PendingTools->Snapshots.Files.size() == 2 && session.LastEvidenceOutput == prior;
     };

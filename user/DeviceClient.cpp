@@ -47,6 +47,7 @@ bool DeviceClient::Open(std::wstring* error)
 
 bool DeviceClient::Open(const std::wstring& userDeviceName, std::wstring* error)
 {
+    std::lock_guard<std::mutex> session(sessionMutex_);
     std::lock_guard<std::mutex> lock(managedCallbackMutex_);
     bool ok = false;
 
@@ -91,18 +92,22 @@ bool DeviceClient::Open(const std::wstring& userDeviceName, std::wstring* error)
 
 void DeviceClient::Close()
 {
+    std::lock_guard<std::mutex> session(sessionMutex_);
     std::lock_guard<std::mutex> lock(managedCallbackMutex_);
     CloseLocked();
 }
 
 bool DeviceClient::Close(DWORD& firstError)
 {
+    std::lock_guard<std::mutex> session(sessionMutex_);
     std::lock_guard<std::mutex> lock(managedCallbackMutex_);
     return CloseLocked(&firstError);
 }
 
 bool DeviceClient::CloseLocked(DWORD* firstError)
 {
+    // Revoke even when replacing a closed session or the next open fails.
+    reviewedSession_.reset();
     timelineReference_.reset();
     observationEpoch_.store(0);
     pagingLevels_.store(0);
@@ -123,6 +128,20 @@ bool DeviceClient::CloseLocked(DWORD* firstError)
         *owned = INVALID_HANDLE_VALUE;
     }
     return closed;
+}
+
+DeviceClient::SessionReview DeviceClient::CaptureSession()
+{
+    std::lock_guard<std::mutex> session(sessionMutex_);
+    if (!reviewedSession_) { reviewedSession_ = std::make_shared<const uint64_t>(ObservationEpoch()); }
+    return reviewedSession_;
+}
+
+std::unique_lock<std::mutex> DeviceClient::TryPinSession(const SessionReview& review)
+{
+    std::unique_lock<std::mutex> pin(sessionMutex_, std::try_to_lock);
+    if (!pin || !review || review != reviewedSession_) { return {}; }
+    return pin;
 }
 
 bool DeviceClient::IsOpen() const
