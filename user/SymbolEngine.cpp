@@ -1,4 +1,5 @@
 #include "SymbolEngine.h"
+#include "ContentHash.h"
 #include "BrokeredTypeLayouts.h"
 #include "BrokeredSymbolIndexes.h"
 #include "SymbolIndexBroker.h"
@@ -520,30 +521,104 @@ std::wstring SymbolEngine::ResolveModuleImagePath(const KernelModuleInfo& module
 SymbolEngine::SymbolEngine() : ready_(false), symbolPath_(L"SRV*https://msdl.microsoft.com/download/symbols"),
     typeLayouts_(std::make_unique<BrokeredTypeLayouts>()), symbolIndexes_(std::make_unique<BrokeredSymbolIndexes>()) {}
 SymbolEngine::~SymbolEngine() { Shutdown(); }
+
+std::shared_ptr<SymbolEngine> SymbolEngine::CaptureReview()
+{
+    std::lock_guard<std::recursive_mutex> lock(symbolMutex_);
+    if (reviewOnly_) { return {}; }
+    try
+    {
+        auto view = std::make_shared<SymbolEngine>();
+        view->reviewOnly_ = true;
+        view->ready_ = true;
+        view->symbolPath_.clear();
+        view->modules_ = CopyModules();
+        // Copy the lookup tables and LRU list. Index payloads and accepted
+        // schema packages are immutable and can outlive source eviction.
+        *view->symbolIndexes_ = *symbolIndexes_;
+        *view->typeLayouts_ = *typeLayouts_;
+        view->indexedModules_ = indexedModules_;
+
+        // Frame variable-length Windows strings. Do not display paths,
+        // module names or symbol text as part of the approval prompt.
+        ContentHash hash;
+        const auto number = [&](uint64_t n)
+        {
+            return hash.Add(reinterpret_cast<const uint8_t*>(&n), sizeof(n));
+        };
+        const auto text = [&](const std::wstring& s)
+        {
+            return number(s.size()) && hash.Add(reinterpret_cast<const uint8_t*>(s.data()), s.size() * sizeof(wchar_t));
+        };
+        if (!text(L"symbol-review-v1") || !number(view->modules_.size())) { return {}; }
+        for (const auto& module : view->modules_)
+        {
+            const auto index = view->symbolIndexes_->Find(module.Base);
+            if (!number(module.Base) || !number(module.Size) || !text(module.ImageName) ||
+                !text(module.ImagePath) || !number(view->indexedModules_.count(module.Base)) ||
+                !number(index != nullptr) || (index && !text(index->Index.IndexSha256))) { return {}; }
+        }
+        const auto& layouts = *view->typeLayouts_;
+        if (!number(layouts.Roots.size())) { return {}; }
+        for (const auto& pair : layouts.Roots)
+        {
+            const auto& layout = layouts.Nodes.at(pair.second);
+            if (!number(pair.first.first) || !text(pair.first.second) ||
+                !text(layout.SchemaPackageSha256)) { return {}; }
+        }
+        const auto digest = hash.Finish();
+        if (digest.empty()) { return {}; }
+        view->reviewSummary_ = L"modules=" + std::to_wstring(view->modules_.size()) +
+            L" indexes=" + std::to_wstring(view->symbolIndexes_->Size()) +
+            L" layouts=" + std::to_wstring(layouts.Roots.size()) + L" sha256=" + digest;
+        if (!reviewEpoch_) { reviewEpoch_ = std::make_shared<const ReviewEpoch>(); }
+        view->reviewedEpoch_ = reviewEpoch_;
+        return view;
+    }
+    catch (const std::exception&) { return {}; }
+}
+
+bool SymbolEngine::RetainsReview(const SymbolEngine& view) const
+{
+    std::lock_guard<std::recursive_mutex> lock(symbolMutex_);
+    return !reviewOnly_ && view.reviewOnly_ && reviewEpoch_ && view.reviewedEpoch_.lock() == reviewEpoch_;
+}
+
 void SymbolEngine::ClearMetadata()
-{ typeLayouts_->Clear(); symbolIndexes_->Clear(); indexedModules_.clear(); admittedModules_.clear(); indexFailures_.clear(); }
+{ reviewEpoch_.reset(); typeLayouts_->Clear(); symbolIndexes_->Clear(); indexedModules_.clear(); admittedModules_.clear(); indexFailures_.clear(); }
 bool SymbolEngine::Initialize(const std::wstring& symbolPath, std::wstring* error)
 {
     std::lock_guard<std::recursive_mutex> lock(symbolMutex_);
+    if (reviewOnly_) { if (error) { *error = L"reviewed symbol metadata is read-only"; } return false; }
     Shutdown(); symbolPath_ = symbolPath; ready_ = true;
     if (error != nullptr) { error->clear(); } return true;
 }
 void SymbolEngine::Shutdown()
 {
     std::lock_guard<std::recursive_mutex> lock(symbolMutex_);
+    if (reviewOnly_) { return; }
     ClearMetadata(); ready_ = false;
     std::lock_guard<std::mutex> modulesLock(modulesMutex_); modules_.clear();
 }
 bool SymbolEngine::IsReady() const
-{ std::lock_guard<std::recursive_mutex> lock(symbolMutex_); return ready_; }
+{ std::lock_guard<std::recursive_mutex> lock(symbolMutex_); return ready_ && !ReviewExpired(); }
 const std::wstring& SymbolEngine::SymbolPath() const { return symbolPath_; }
 void SymbolEngine::SetSymbolPath(const std::wstring& symbolPath)
-{ std::lock_guard<std::recursive_mutex> lock(symbolMutex_); ClearMetadata(); symbolPath_ = symbolPath; }
+{
+    std::lock_guard<std::recursive_mutex> lock(symbolMutex_);
+    if (reviewOnly_) { return; }
+    ClearMetadata(); symbolPath_ = symbolPath;
+}
 std::vector<KernelModuleInfo> SymbolEngine::Modules() const { return CopyModules(); }
 std::vector<KernelModuleInfo> SymbolEngine::CopyModules() const
-{ std::lock_guard<std::mutex> lock(modulesMutex_); return modules_; }
+{
+    std::lock_guard<std::mutex> lock(modulesMutex_);
+    if (ReviewExpired()) { return {}; }
+    return modules_;
+}
 bool SymbolEngine::ReadyModules(std::wstring* error)
 {
+    if (ReviewExpired()) { if (error) { *error = L"reviewed symbol metadata expired"; } return false; }
     if (!ready_ && !Initialize(symbolPath_, error)) { return false; }
     return !modules_.empty() || LoadKernelModules(error);
 }
@@ -551,6 +626,11 @@ bool SymbolEngine::LoadKernelModules(std::wstring* error)
 {
     std::lock_guard<std::recursive_mutex> lock(symbolMutex_);
     if (!ready_ && !Initialize(symbolPath_, error)) { return false; }
+    if (reviewOnly_)
+    {
+        if (error) { *error = L"module discovery is unavailable in a symbol review"; }
+        return false;
+    }
     ClearMetadata();
     std::vector<KernelModuleInfo> discovered;
     const bool ok = EnumKernelModules(&discovered, error);
@@ -563,6 +643,7 @@ bool SymbolEngine::EnsureModuleSymbolsLoaded(const KernelModuleInfo& module, std
 {
     if (error != nullptr) { error->clear(); }
     if (symbolIndexes_->Contains(module.Base)) { return true; }
+    if (reviewOnly_) { if (error) { *error = L"symbol index was not cached at review"; } return false; }
     const auto failed = indexFailures_.find(module.Base);
     if (failed != indexFailures_.end())
     { if (error != nullptr) { *error = failed->second + L"; cached until symbol/module refresh"; } return false; }
@@ -768,7 +849,7 @@ bool SymbolEngine::GetTypeLayoutById(uint64_t moduleBase, ULONG typeId, const st
 {
     std::lock_guard<std::recursive_mutex> lock(symbolMutex_);
     if (layout != nullptr) { *layout = {}; }
-    if (!ready_ || !typeLayouts_->FindById(moduleBase, typeId, typeName, layout))
+    if (ReviewExpired() || !ready_ || !typeLayouts_->FindById(moduleBase, typeId, typeName, layout))
     {
         if (error != nullptr) { *error = L"isolated type ID is unavailable or was invalidated; resolve its root again"; }
         return false;
@@ -787,12 +868,18 @@ bool SymbolEngine::GetTypeLayout(const std::wstring& typeName, TypeLayoutInfo* l
     try
     {
         if (!ready_ && !Initialize(symbolPath_, error)) { return false; }
+        if (reviewOnly_ && (ReviewExpired() || modules_.empty()))
+        {
+            if (error) { *error = L"no current reviewed type metadata"; }
+            return false;
+        }
         if (modules_.empty())
         {
             // Discovery for a type request does not register/load images in
             // DbgHelp. The artifact resolver and restricted worker own this path.
             std::vector<KernelModuleInfo> discovered;
             if (!EnumKernelModules(&discovered, error)) { return false; }
+            reviewEpoch_.reset();
             std::lock_guard<std::mutex> modulesLock(modulesMutex_);
             modules_ = std::move(discovered);
         }
@@ -801,9 +888,7 @@ bool SymbolEngine::GetTypeLayout(const std::wstring& typeName, TypeLayoutInfo* l
         const auto leaf = bang == std::wstring::npos ? typeName : typeName.substr(bang + 1);
         if (leaf.empty() || leaf.size() > 1024 || leaf.find(L'!') != std::wstring::npos)
         { if (error != nullptr) { *error = L"invalid qualified type name"; } return false; }
-        std::vector<wchar_t> executable(32768);
-        const auto count = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-        if (count == 0 || count >= executable.size()) { return false; }
+        std::wstring executable;
         std::wstring lastError = L"no module matched isolated type query";
         for (const auto& module : modules_)
         {
@@ -811,8 +896,16 @@ bool SymbolEngine::GetTypeLayout(const std::wstring& typeName, TypeLayoutInfo* l
                 (moduleFilter.empty() && !IsNtKernelImageName(module.ImageName) && !ShouldSearchTypeModule(module, L""))) { continue; }
             if (typeLayouts_->Find(module.Base, typeName, layout))
             { if (error != nullptr) { error->clear(); } return true; }
+            if (reviewOnly_) { lastError = L"type layout was not cached at review"; continue; }
+            if (executable.empty())
+            {
+                executable.resize(32768);
+                const auto count = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+                if (count == 0 || count >= executable.size()) { return false; }
+                executable.resize(count);
+            }
             TypeSchemaPackage schema;
-            if (ResolveBrokeredTypeSchema(std::wstring(executable.data(), count), ResolveModuleImagePath(module),
+            if (ResolveBrokeredTypeSchema(executable, ResolveModuleImagePath(module),
                 module.Size, symbolPath_, leaf, &schema, &lastError) &&
                 typeLayouts_->Insert(module.Base, typeName, schema, layout, &lastError))
             { if (error != nullptr) { error->clear(); } return true; }

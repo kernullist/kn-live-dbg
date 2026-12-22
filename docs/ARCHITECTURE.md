@@ -2090,8 +2090,30 @@ reads through the leased handles. Each dump keeps its block digests and
 one cached block. A failed block check discards the requested range and
 invalidates that reader, including during optional reads. A malformed
 dump stops later steps. A direct console or MCP request still uses the
-ordinary file reader. Symbol lookup has its own inputs and is outside
-the dump digest.
+ordinary file reader. The dump digest covers the dump bytes. The console
+reviews the symbol engine separately.
+
+A pending local tool plan owns a [symbol engine view](../user/SymbolEngine.cpp).
+Capture takes the symbol lock before copying the module list, lookup tables
+and index eviction order. The view shares immutable index payloads and
+schema packages with the source. It has no symbol search path. A cache
+miss cannot enumerate host modules or enter the image, PDB or provider
+acquisition paths. Newly cached data and eviction in the source engine
+leave the pending view unchanged.
+
+The local digest covers the ordered module identities and image paths,
+index eligibility and index digests, followed by the qualified type roots
+and package digests. A separate generation token expires on a path reset,
+module refresh or shutdown. Reusing a path or rebuilding equal metadata
+cannot revive an approval. The console checks the source generation on
+each confirmation, after file preparation and around each tool step.
+Refreshing during a running step can stop later steps. It cannot undo
+output or effects of the step already in progress. The view does not
+observe kernel module unloads independently of the debugger's module list.
+
+The [approval tests](VALIDATION.md#reviewed-symbol-metadata-on-2026-12-22)
+exercise both cache replacement and generation expiry. Ordinary symbol
+commands and MCP handlers retain the session engine.
 
 At the provider boundary, collected stdout/stderr and unclassified requests are
 denied for every provider, including CLI. Operator-authored questions and planning

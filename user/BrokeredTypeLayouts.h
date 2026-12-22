@@ -15,6 +15,7 @@ public:
     bool Insert(uint64_t moduleBase, const std::wstring& qualifiedName, const TypeSchemaPackage& schema,
         TypeLayoutInfo* layout, std::wstring* error);
 private:
+    friend class SymbolEngine;
     std::map<std::pair<uint64_t, std::wstring>, ULONG> Roots;
     std::map<ULONG, TypeLayoutInfo> Nodes;
     size_t EncodedBytes = 0;

@@ -371,6 +371,7 @@
     <ClInclude Include="AiSnapshotReview.h" />
     <ClInclude Include="AiSnapshotReviewSelfTest.inl" />
     <ClInclude Include="AiDumpReviewSelfTest.inl" />
+    <ClInclude Include="AiSymbolReviewSelfTest.inl" />
     <ClInclude Include="AiDisplay.h" />
     <ClInclude Include="AiModelCatalog.h" />
     <ClInclude Include="AiProvider.h" />

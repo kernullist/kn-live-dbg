@@ -14,7 +14,7 @@ struct ReviewedDumpInputTestAccess
 
 // The loopback provider may only propose a missing input for cancellation.
 // Every confirmed pathname below is generated here, never taken from a reply.
-static int TestAiDumpReview(DebuggerState& state, AiPlanState& session,
+static int TestAiDumpReview(DebuggerState& state, AiPlanState& session, SymbolEngine& symbols,
     const std::function<CommandExecutionResult(const std::wstring&)>& run)
 {
     const auto nonce = NewDisclosureId();
@@ -70,7 +70,7 @@ static int TestAiDumpReview(DebuggerState& state, AiPlanState& session,
     plan.Steps = {{L"snapshot.show", L"{\"path\":" + mcpjson::Quote(snapshotName) + L"}"}, dump};
     const auto stage = [&]()
     {
-        return StageAiToolReview(session, state, plan, L"fixed dump input", false) == AiCapabilityQueryResult::Deferred &&
+        return StageAiToolReview(session, state, symbols, plan, L"fixed dump input", false) == AiCapabilityQueryResult::Deferred &&
             session.PendingTools && session.PendingTools->NeedsFileRead() && session.PendingTools->Dumps.size() == 1 &&
             session.PendingTools->Dumps.count(name) && session.PendingTools->Dumps.at(name).AbsolutePath == path && session.LastEvidenceOutput == prior;
     };
@@ -142,5 +142,19 @@ static int TestAiDumpReview(DebuggerState& state, AiPlanState& session,
         session.LastEvidenceOutput.find(L"[dump-analyze] sig=PAGE/DU64") == std::wstring::npos) { return 89; }
     if (run(finalId).Error.find(L"no pending") == std::wstring::npos || !write()) { return 90; }
     std::wcout << L"[ai.dump.review] missing=1 changed=1 malformed=1 cancelled=1 executed=1 block=1\n";
+    const auto saved = session.LastEvidenceOutput;
+    if (StageAiToolReview(session, state, symbols, plan, L"dump symbols", false) != AiCapabilityQueryResult::Deferred ||
+        !session.PendingTools) { return 91; }
+    const auto firstView = session.PendingTools->ReviewedSymbols;
+    if (!run(go()).Error.empty() || !session.PendingTools ||
+        session.PendingTools->ReviewedSymbols != firstView || session.PendingTools->NeedsFileRead()) { return 91; }
+    const auto stale = go();
+    symbols.SetSymbolPath(symbols.SymbolPath());
+    const auto denied = run(stale);
+    if (denied.Error.find(L"reviewed symbol metadata expired") == std::wstring::npos ||
+        denied.Output.find(L"[dump-analyze]") != std::wstring::npos || session.PendingTools ||
+        session.LastEvidenceOutput != saved || run(stale).Error.find(L"no pending") == std::wstring::npos)
+        { return 92; }
+    std::wcout << L"[ai.symbol.review] dump_refresh=1\n";
     return 0;
 }

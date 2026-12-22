@@ -93,6 +93,13 @@ public:
     SymbolEngine();
     ~SymbolEngine();
 
+    // A review gets a detached view of accepted metadata. It cannot load
+    // files, discover modules or populate caches on a miss.
+    std::shared_ptr<SymbolEngine> CaptureReview();
+    bool RetainsReview(const SymbolEngine& view) const;
+    bool ReviewExpired() const { return reviewOnly_ && reviewedEpoch_.expired(); }
+    const std::wstring& ReviewSummary() const { return reviewSummary_; }
+
     bool Initialize(const std::wstring& symbolPath, std::wstring* error);
     void Shutdown();
     bool IsReady() const;
@@ -123,6 +130,11 @@ private:
     bool ReadyModules(std::wstring* error);
     void ClearMetadata();
     bool ShouldSearchTypeModule(const KernelModuleInfo& module, const std::wstring& moduleFilter) const;
+    struct ReviewEpoch {};
+    std::shared_ptr<const ReviewEpoch> reviewEpoch_;
+    std::weak_ptr<const ReviewEpoch> reviewedEpoch_;
+    std::wstring reviewSummary_;
+    bool reviewOnly_ = false;
     bool ready_;
     std::wstring symbolPath_;
     mutable std::mutex modulesMutex_;

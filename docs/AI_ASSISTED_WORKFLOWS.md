@@ -379,6 +379,22 @@ ai go <review-id> confirm
 ai show evidence
 ```
 
+**Check the symbol cache before approving.** The
+`Symbol metadata at review` line shows the module, index and type layout
+counts and a SHA-256 digest. The reviewed symbol engine can use only
+metadata already in memory. It cannot discover modules, open images or
+PDB files, or ask a symbol provider to fill a gap. This applies to
+`symbol.search` and to indirect lookups such as dump analysis.
+
+If a search has no usable index, the plan stops. Check partial coverage
+messages and any fallback warnings before relying on a result. To use
+new symbols, cancel the plan, perform the intended lookup directly and
+ask the question again. Loading another index during review does not add
+it to the plan. Resetting the symbol path, reloading the module list or
+reinitializing the engine invalidates the approval, even when the path
+or digest is unchanged. A file read and its later execution share one
+symbol review.
+
 For a retained timeline read, check the row count, first and last event
 IDs, dropped count and `max_visits` on the review. For example, two scans
 of 300 rows have a combined ceiling of 600 row visits. An event arriving
@@ -443,7 +459,8 @@ Approval covers the displayed steps once in this session. It grants no
 permission to send evidence. The controller marks captured tool text with
 `| ` on initial display and replay. The target can change between the preview
 and the first read. These file checks cover the named dumps and snapshot
-documents. They do not pin live processes or files used for symbol lookup.
+documents. The symbol review retains parsed metadata. Neither check
+establishes that a live process or loaded image still has the same identity.
 
 ### Run a command plan
 

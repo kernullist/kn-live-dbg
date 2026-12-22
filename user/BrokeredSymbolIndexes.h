@@ -25,7 +25,7 @@ public:
     size_t Size() const { return entries_.size(); }
     size_t AccountedBytes() const { return bytes_; }
 private:
-    struct Cached { uint64_t Module; size_t Bytes; std::shared_ptr<Entry> Value; };
+    struct Cached { uint64_t Module; size_t Bytes; std::shared_ptr<const Entry> Value; };
     std::list<Cached> entries_;
     size_t bytes_ = 0, maxBytes_, maxModules_;
 };

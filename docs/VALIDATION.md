@@ -15269,6 +15269,34 @@ This evidence covers loopback TLS and a local HTTP listener. Cross-host
 reservation and recovery, native HTTPS bindings, browser consent with an
 external issuer and kernel activity were outside this run.
 
+## Reviewed symbol metadata on 2026-12-22
+
+Run the [AI tool review test](../tools/test-ai-tool-review.py) against
+the current main x64 Release controller.
+
+```powershell
+python -I -B tools/test-ai-tool-review.py --exe .\x64\Release\KnLiveDbg.exe
+```
+
+The [local fixture](../user/AiSymbolReviewSelfTest.inl) inserts a synthetic
+module, a validated index and a type layout. It replaces the symbol name
+and moves a field from byte 0 to byte 4 after staging the plan. The
+pending summary stays the same. Execution must return the first name and
+the retained view must resolve the field at byte 0. A new plan must show
+a different digest. The Python check independently hashes an empty view
+and checks that the synthetic image and search paths stay private.
+
+Resetting the same symbol path must consume the pending approval without
+running a tool. The [dump test](../user/AiDumpReviewSelfTest.inl) repeats
+this reset between read and execution. A cold symbol search must stop
+before the following timeline query. The fixture checks for an empty
+search path, no newly admitted images and no recorded index acquisition
+failures in the reviewed engine.
+
+These checks exercise local approval with a loopback provider. They do
+not measure live provider traffic, establish the identity of a running
+process or loaded module, or cover file readers outside the symbol engine.
+
 ## Reviewed dump inputs on 2026-12-22
 
 Run the [AI tool review test](../tools/test-ai-tool-review.py) against

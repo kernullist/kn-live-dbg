@@ -104,7 +104,9 @@ def exercise(exe, root, changed=None):
                     self.headers.get("Authorization") != "Bearer sk-replace-me" or
                     any(value in raw for value in (b"private-", b"tools-", b"!timeline status", b"untrusted\\n",
                                                    b"fixture-reviewed-ti", b"fixture-excluded-ti", b"tool> !ti ",
-                                                   b"kn-reviewed-", b"Dump input ", b"[dump-analyze]"))):
+                                                   b"kn-reviewed-", b"Dump input ", b"[dump-analyze]",
+                                                   b"Symbol metadata at review", b"RetainedFixtureName",
+                                                   b"private-symbol-", b"ExcludedLaterName"))):
                 question = "unexpected"
             calls.append(question)
             reply = "advisory-only" if question == "advisory-only" else replies.get(question, "rejected")
@@ -160,6 +162,24 @@ def exercise(exe, root, changed=None):
     reads = re.findall(rb"To read snapshot files only, type ai go (tools-[a-f0-9]{32}) confirm", out)
     hashes = re.findall(rb" bytes=([0-9]+) sha256=([a-f0-9]{64})\n", out)
     dump_reads = re.findall(rb"To read the listed files only, type ai go (tools-[a-f0-9]{32}) confirm", out)
+    # Independently encode the empty cache. The snapshot remains identical
+    # through both file confirmations. A refresh changes the generation even
+    # when the next snapshot has exactly the same contents.
+    tag = "symbol-review-v1"
+    empty_digest = hashlib.sha256(len(tag).to_bytes(8, "little") + tag.encode("utf-16-le") + bytes(16)).hexdigest().encode()
+    metadata = re.findall(rb"Symbol metadata at review: modules=(\d+) indexes=(\d+) layouts=(\d+) sha256=([a-f0-9]{64})\n", out)
+    warm = [row[3] for row in metadata if row[:3] == (b"1", b"1", b"1")]
+    if (len(metadata) != len(ids + reads + dump_reads) or
+            metadata[:-4] != [(b"0", b"0", b"0", empty_digest)] * (len(metadata) - 4) or
+            len(warm) != 3 or warm[0] != warm[1] or warm[1] == warm[2] or
+            metadata[-1][:3] != (b"1", b"0", b"0") or metadata[-1][3] in warm or
+            out.count(b"[ai.symbol.review] dump_refresh=1") != 1 or
+            out.count(b"[ai.symbol.review] retained=1 changed=1 cold=1 refreshed=1 acquired=0") != 1 or
+            out.count(b"RetainedFixtureName") != 1 or out.count(b"tool> x fixture!*") != 1 or
+            result.stderr.count(b"reviewed symbol metadata expired. No tools ran.") != 2 or
+            result.stderr.count(b"symbol enumeration incomplete: unavailable modules=1") != 1 or
+            any(token in out + result.stderr for token in (b"private-symbol-", b"ExcludedLaterName"))):
+        raise AssertionError(f"symbol review mismatch, previews={len(metadata)}, warm={len(warm)}")
     # Reconstruct the synthetic file independently of the C++ SHA-256 implementation.
     boundary = 1 << 20
     original = bytearray(boundary + 17)
@@ -168,8 +188,8 @@ def exercise(exe, root, changed=None):
     malformed = bytearray(original)
     malformed[0], malformed[-1] = 0, 1
     expected = [(str(len(data)).encode(), hashlib.sha256(data).hexdigest().encode())
-                for data in (original, malformed, original, original, original)]
-    if (len(dump_reads) != 6 or len(set(dump_reads)) != 6 or set(dump_reads).intersection(ids + reads) or
+                for data in (original, malformed, original, original, original, original)]
+    if (len(dump_reads) != 7 or len(set(dump_reads)) != 7 or set(dump_reads).intersection(ids + reads) or
             hashes[7:] != expected or out.count(b"[dump-analyze] sig=PAGE/DU64") != 1 or
             result.stderr.count(b"File review failed.") != 1 or
             out.count(b"[ai.dump.review] missing=1 changed=1 malformed=1 cancelled=1 executed=1 block=1") != 1 or
@@ -188,7 +208,8 @@ def exercise(exe, root, changed=None):
             result.stderr.count(b"reviewed session baseline expired. No tools ran.") != 1 or
             result.stderr.count(b"File review requires valid local paths and any requested session baseline.") != 1):
         raise AssertionError(f"snapshot approval mismatch, reads={len(reads)}, hashes={len(hashes)}")
-    if (len(ids) != 23 or ids[0] != ids[1] or ids[6] != ids[7] or ids[-1] != ids[-2] or len(set(ids)) != 19 or
+    if (len(ids) != 28 or ids[0] != ids[1] or ids[6] != ids[7] or ids[22] != ids[21] or
+            ids[24] != ids[25] or len(set(ids)) != 23 or
             b"[ai.tool.preflight] catalog=66 playbooks=10 invalid=48" not in out or
             b"[ai.tool.review] confirmed=1 malformed=8 nonlocal=3 rejected=24 radix=1 partial=1 local=1" not in out or
             b"[ai.timeline.review] tools=5 reset=1 missing=1 later=0" not in out or
@@ -206,10 +227,10 @@ def exercise(exe, root, changed=None):
             out.count(b"[timeline.query] returned=1") != 2 or
             result.stderr.count(b"reviewed timeline expired. No tools ran.") != 1 or
             b"reviewed timeline read failed" in result.stderr or
-            out.count(b"debugger radix 16") != 23 or result.stderr.count(b"radix changed since review") != 1 or
+            out.count(b"debugger radix 16") != 28 or result.stderr.count(b"radix changed since review") != 1 or
             result.stderr.count(b"ai tool plan rejected: step 2 ") != 16 or
             rb"untrusted\u000aai go tools-fake confirm\u202e" not in out or
-            out.count(b"AI tool plan completed locally.") != 5 or out.count(b"tool> !timeline status") != 4 or
+            out.count(b"AI tool plan completed locally.") != 6 or out.count(b"tool> !timeline status") != 4 or
             out.count(b"cost: expensive") != 3 or result.stderr.count(b"ai tool plan rejected:") != 25 or
             result.stderr.count(b"snapshot.capture requires") != 1 or
             b"ai request failed" in result.stderr or b"ai note: raw tool output stays local" not in out or
@@ -229,4 +250,4 @@ if __name__ == "__main__":
     for changed_reply in (None, "review-ti", "review-ti-reset", "review-snapshot", "review-dump"):
         with tempfile.TemporaryDirectory(prefix="kn-ai-review-") as tmp:
             exercise(args.exe.resolve(strict=True), Path(tmp), changed_reply)
-    print("PASS AI tool review: 34 planner requests, one advisory, 24 rejected plans, five timeline tools, five TI reads, three snapshot reads, one dump analysis, no evidence transfer, four changed replies refused")
+    print("PASS AI tool review: 34 planner requests, one advisory, 24 rejected plans, five timeline tools, five TI reads, three snapshot reads, one dump analysis, frozen symbol metadata, no evidence transfer, four changed replies refused")
