@@ -1414,8 +1414,9 @@ exposure, missing checkpoints and input overhead can all affect the results.
 
 Run `assign --isolated` on the evaluator host. Use the [same inputs and
 roles](#freeze-the-two-roles), including `$grading` (an empty array or
-the optional private rubric arguments). Set `$reviewMode` to `console`
-for people. Choose a fresh directory and use the registered arm.
+the optional private rubric arguments). For people choose `console`
+or [verify the console before timing a response](#verify-the-console-before-timing-a-response)
+with `console-readback`. Choose a fresh directory and use the registered arm.
 
 ```powershell
 $tool = 'tools/review-claim-evidence.py'
@@ -1477,6 +1478,47 @@ The packet contains every eligible question for its role. It cannot
 prevent early reading, coaching, disclosure by another participant or
 changes to the reviewer's clock. Record who had access to the files and
 how the evaluator verified the transfer. [Windows controls](VALIDATION.md#isolated-review-packets-on-2026-12-23)
+
+### Verify the console before timing a response
+
+Set `$reviewMode = 'console-readback'` on the evaluator host before
+[issuing isolated packets](#isolate-the-review-hosts). Use this same
+mode for both participants and for individual replay. The standard
+`console` mode measures the whole interval from the start of the write
+and can accept lines that were already waiting. A prior recording
+cannot supply the extra timestamps.
+
+Use a dedicated Windows console for `respond`. Keep input and standard
+error attached to it and use line input. Size the window to fit a whole
+question including instructions and the answer prompt. Leave the view at
+the left edge. Enter one response at a time. Avoid typing ahead or pasting
+multiple lines. The tool checks for pending key presses and leaves the
+input queue intact.
+
+This mode wraps the approved ASCII text within the window. Before reading
+each answer it verifies the question rows against the console buffer,
+checks the cursor and visible region and rejects pending key presses.
+If these checks fail, the command exits with code 2. The current question
+has no signed response. Use the last independently retained checkpoint
+for partial replay. Do not reuse a failed session as a new observation.
+
+| Field | Interval |
+| --- | --- |
+| `review_setup_ns` | From the start of presenting the question through the buffer and input checks. |
+| `review_response_ns` | From completion of those checks through reading the answer. |
+| `review_elapsed_ns` | Sum of both intervals, including timed skips and stops in the individual totals. |
+
+For matched questions compare `paired_setup_times` and
+`paired_response_times` alongside `paired_review_times`. All three
+use the same subsets and signed direction of subtraction. With a rubric,
+`followup_agreement` also splits times for pairs where both next steps
+were acceptable. A question without a timed response has null durations.
+An empty paired subset has null totals.
+
+A console buffer check cannot establish when pixels reached a monitor,
+whether a reviewer had already read the question, or how long they spent
+thinking. The packet itself permits advance reading. The measured response
+interval includes input overhead. [Windows controls](VALIDATION.md#console-review-timing-on-2026-12-23)
 
 ### Grade follow-up choices
 

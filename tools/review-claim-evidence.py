@@ -81,8 +81,9 @@ def arguments():
             views = ("arm-1", "arm-2") if action == "assign" else ("unaided", "arm-1", "arm-2")
             sub.add_argument("--view", choices=views, required=True, action="append",
                              help="show evidence alone or include the specified arm's recorded choices")
-            sub.add_argument("--review-mode", choices=("console", "scripted"), required=True, action="append",
-                             help="declare the original input channel, scripted is for piped test inputs")
+            modes = ("console", "scripted") if action == "capture" else ("console", "scripted", work.READBACK)
+            sub.add_argument("--review-mode", choices=modes, required=True, action="append",
+                             help="console-readback requires isolation, scripted is for piped test inputs")
     args = parser.parse_args()
     for name, values in vars(args).items():
         if name in ("action", "development_plan") or values is None:
@@ -94,6 +95,11 @@ def arguments():
         if name in ("packet", "assignment", "unaided_receipt", "assisted_receipt", "followup_rubric"):
             digest(value[1])
         setattr(args, name, value)
+    if getattr(args, "review_mode", None) == work.READBACK:
+        if args.action == "assign":
+            check(args.isolated, "screen readback requires isolation")
+        elif args.action == "replay":
+            check(args.assignment, "screen readback requires an assignment")
     if args.action in ("capture", "replay"):
         check(args.controller_sha256 != args.reviewer_sha256, "review requires a separate key")
     if args.action in ("capture", "replay", "respond"):
@@ -126,8 +132,12 @@ def capture(inputs, study, args):
     from file_read_scope import signing_key
 
     check(sys.stdin is not None, "missing review input")
-    if args.review_mode == "console":
+    terminal = None
+    if args.review_mode in ("console", work.READBACK):
         check(console(sys.stdin) and console(sys.stderr), "expected console")
+        if args.review_mode == work.READBACK:
+            from claim_review_console import Console
+            terminal = Console(inputs.stack)
     else:
         check(stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode), "expected scripted pipe")
     stream, _ = inputs.open(local_path(args.signing_key), 8192)
@@ -149,15 +159,21 @@ def capture(inputs, study, args):
     origin = time.perf_counter_ns()
     for i, text in study.displays.items():
         begin = time.perf_counter_ns() - origin
-        show(text)
+        if terminal is None:
+            show(text)
+        else:
+            terminal.present(text, show)
+            ready = time.perf_counter_ns() - origin
         try:
-            line = sys.stdin.buffer.readline(9)
+            line = terminal.answer() if terminal is not None else sys.stdin.buffer.readline(9)
             state, choice, follow = work.response(line)
         except KeyboardInterrupt:
             state, choice, follow = "interrupted", None, None
         end = time.perf_counter_ns() - origin
         events.append(dict(case=i, state=state, review_choice=choice, review_followup=follow,
                            review_started_ns=str(begin), review_finished_ns=str(end)))
+        if terminal is not None:
+            events[-1]["review_ready_ns"] = str(ready)
         report = publish()
         if state in work.STOP:
             break
@@ -223,7 +239,8 @@ def execute(stack):
             else:
                 study = work.Study(report, registration, args)
             if args.action == "capture":
-                check(study.receipt_schema != packet.RECEIPT, "use the isolated reviewer packet")
+                check(study.receipt_schema not in (packet.RECEIPT, packet.READBACK_RECEIPT),
+                      "use the isolated reviewer packet")
                 result = capture(inputs, study, args)
             else:
                 result = study.replay(read(args.receipt, args.receipt_sha256, work.LIMIT))

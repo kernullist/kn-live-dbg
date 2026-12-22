@@ -20,6 +20,92 @@ CLOCK = WORK["CLOCK"].replace("[100, 110, 120, 170, 200, 255, 300, 301, 305]",
                               "[0] + [t for i in range(1, 7) for t in (1000*i, 1000*i + i*UNIT)]")
 
 
+# Only the child of hidden_console uses the native input API. Give each test
+# its own hidden console and check its membership before posting any test line.
+CONSOLE_FIXTURE = r"""
+import ctypes as ct
+from ctypes import wintypes as wt
+import msvcrt
+import os
+import runpy
+import sys
+
+scenario = sys.argv[1]
+sys.argv = sys.argv[2:]
+kernel = ct.WinDLL("kernel32", use_last_error=True)
+kernel.GetConsoleWindow.restype = wt.HWND
+windows = ct.WinDLL("user32")
+members = (wt.DWORD * 8)()
+
+
+def private_console():
+    # A venv can have a separate launcher process in the same console.
+    count = kernel.GetConsoleProcessList(members, len(members))
+    if not (0 < count <= 2 and os.getpid() in members[:count] and
+            set(members[:count]) <= {os.getpid(), os.getppid()} and
+            not windows.IsWindowVisible(kernel.GetConsoleWindow())):
+        raise RuntimeError("expected a dedicated hidden test console")
+
+
+private_console()
+sys.stdin = open("CONIN$", "r")
+sys.stderr = open("CONOUT$", "w")
+handle = wt.HANDLE(msvcrt.get_osfhandle(sys.stdin.fileno()))
+
+
+class Key(ct.Structure):
+    _fields_ = [("kind", wt.WORD), ("down", wt.BOOL), ("count", wt.WORD), ("code", wt.WORD),
+                ("scan", wt.WORD), ("ch", wt.WCHAR), ("mods", wt.DWORD)]
+
+
+def submit(line):
+    private_console()
+    records = (Key * len(line))(*(Key(1, 1, 1, ord(c), 0, c, 0) for c in line))
+    size = wt.DWORD()
+    if not kernel.WriteConsoleInputW(handle, records, len(line), ct.byref(size)) or size.value != len(line):
+        raise RuntimeError("test input failed")
+
+
+app = runpy.run_path(sys.argv[0])
+if scenario == "early":
+    submit("A N\rQ\r")
+else:
+    import claim_review_console as console
+
+    class OwnedConsole(console.Console):
+        count = 0
+
+        def present(self, text, show):
+            self.count += 1
+            if scenario == "changed" and self.count == 2:
+                return super().present(text, lambda data: show(data.replace(b"Choose a next", b"CHOOSE A NEXT", 1)))
+            if scenario == "queued" and self.count == 2:
+                def early(data):
+                    show(data)
+                    submit("B M\r")
+                return super().present(text, early)
+            return super().present(text, show)
+
+        def answer(self):
+            # Only submit after the actual readback and queue check.
+            value = "A N" if scenario in ("changed", "queued") else scenario.split(",")[self.count-1]
+            submit(value + "\r")
+            return super().answer()
+
+    console.Console = OwnedConsole
+raise SystemExit(app["model"].main(app["work"].FAMILY, app["execute"]))
+"""
+
+
+def hidden_console(scenario, args):
+    start = subprocess.STARTUPINFO()
+    start.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    start.wShowWindow = subprocess.SW_HIDE
+    return subprocess.run([*PY, "-c", CONSOLE_FIXTURE, scenario, CLI, *args],
+                          creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=start,
+                          capture_output=True, timeout=60)
+
+
 class Pair(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -182,6 +268,110 @@ app['cohort'].read_file = only_packet
         self.assertEqual(paired["schema"], "kn.claim_review_comparison.v3")
         self.assertEqual(paired["paired_known_answers"]["both_correct"], 6)
         self.assertEqual(paired["followup_agreement"]["known"], 5)
+
+    def test_console_readback(self):
+        self.flags = change(self.flags, "review-mode", "console-readback")
+        rubric = self.write_rubric(self.rubric())
+        self.flags.extend(rubric)
+        self.issue()
+        receipts = []
+        for role, answers in zip(ROLES, ("A N,A F,A M,B R,B N,B N", "A F,B F,A M,B R,B N,B N")):
+            opts = self.isolated_options(role)
+            self.call("respond", *opts, text=WORK["ANSWERS"], code=2)
+            self.assertFalse((self.root / role).exists())
+            p = hidden_console(answers, ["respond", *opts])
+            self.assertEqual(p.returncode, 0, (p.stdout[:80], p.stderr[-150:]))
+            summary = json.loads(p.stdout)
+            self.assertTrue(inspect("renamed.txt", p.stdout))
+            self.assertEqual(summary["schema"], "kn.claim_review_response.v2")
+            self.assertNotIn("questions", summary)
+            self.assertEqual(summary["reviewed"], 6)
+            receipt = self.root / role / "review-06.knclaims"
+            receipts.append(receipt)
+            self.assertEqual(summary["review_receipt_sha256"], pin(receipt))
+            record = json.loads(receipt.read_bytes())
+            self.assertEqual(record["schema"], "kn.claim_review_receipt.v4")
+            events = record["body"]["events"]
+            replay, _ = self.call("replay", *self.participant(role), "--receipt", receipt,
+                                  "--receipt-sha256", pin(receipt))
+            self.assertEqual(replay["schema"], "kn.claim_review_report.v4")
+            setup = response = 0
+            for q, e in zip(replay["questions"], events, strict=True):
+                start, ready, end = (int(e[k]) for k in ("review_started_ns", "review_ready_ns", "review_finished_ns"))
+                self.assertLessEqual(start, ready)
+                self.assertLessEqual(ready, end)
+                self.assertEqual(q["review_setup_ns"], str(ready - start))
+                self.assertEqual(q["review_response_ns"], str(end - ready))
+                setup += ready - start
+                response += end - ready
+            self.assertGreater(setup, 0)
+            self.assertGreater(response, 0)
+            for result in (summary, replay):
+                self.assertEqual((result["review_setup_ns"], result["review_response_ns"],
+                                  result["review_elapsed_ns"]), (str(setup), str(response), str(setup+response)))
+        self.bound.extend(rubric)
+        result = self.compare(*receipts)
+        self.assertEqual(result["schema"], "kn.claim_review_comparison.v4")
+        for bucket in ("reviewed", "with_advice", "both_correct", "both_correct_with_advice"):
+            total, setup, response = (result[name][bucket] for name in (
+                "paired_review_times", "paired_setup_times", "paired_response_times"))
+            self.assertEqual(total["pairs"], 5 if bucket.startswith("both_correct") else 6)
+            for name in ("unaided_ns", "assisted_ns", "assisted_minus_unaided_ns"):
+                self.assertEqual(int(total[name]), int(setup[name]) + int(response[name]))
+        self.assertEqual(result["followup_agreement"]["paired_response_times"]["pairs"], 2)
+        missing = self.compare(receipts[0], None, 1)
+        self.assertIsNone(missing["questions"][0]["assisted"]["review_response_ns"])
+        self.assertIsNone(missing["paired_setup_times"]["reviewed"]["assisted_ns"])
+
+    def test_console_readback_failures(self):
+        self.flags = change(self.flags, "review-mode", "console-readback")
+        self.call("assign", *self.base, *self.flags, "--out", self.root / "plain", code=2)
+        self.issue()
+        opts = self.isolated_options("unaided")
+        self.call("respond", *change(opts, "review-mode", "console"), code=2)
+        for scenario, count in (("early", 0), ("queued", 1), ("changed", 1)):
+            folder = self.root / scenario
+            p = hidden_console(scenario, ["respond", *change(opts, "out", folder)])
+            self.assertEqual(p.returncode, 2, (scenario, p.stdout[:64], p.stderr[-80:]))
+            self.assertEqual(json.loads(p.stdout), dict(schema="kn.claim_review_error.v1", outcome="unavailable"))
+            self.assertEqual(sorted(f.name for f in folder.iterdir()),
+                             ["review-%02d.knclaims" % i for i in range(count+1)])
+            path = folder / ("review-%02d.knclaims" % count)
+            result = self.compare(path, None, 1)
+            self.assertEqual(result["reviews"]["unaided"]["timed"], count)
+            self.assertEqual(result["questions"][count]["unaided"]["state"], "pending")
+            self.assertIsNone(result["questions"][count]["unaided"]["review_setup_ns"])
+        # A valid reviewer signature cannot legitimize inconsistent intervals.
+        for mutate in (lambda e: e.pop("review_ready_ns"), lambda e: e.update(review_ready_ns=12),
+                       lambda e: e.update(review_ready_ns="012"), lambda e: e.update(review_ready_ns="9"),
+                       lambda e: e.update(review_ready_ns="21")):
+            record = json.loads(path.read_bytes())
+            event = record["body"]["events"][0]
+            event.update(review_started_ns="10", review_ready_ns="12", review_finished_ns="20")
+            mutate(event)
+            EXEC["sign"](self.key, record)
+            altered = self.root / "altered.knclaims"
+            altered.write_bytes(encoded(record))
+            self.compare(altered, None, 2)
+
+    def test_console_readback_partial(self):
+        self.flags = change(self.flags, "review-mode", "console-readback")
+        self.issue()
+        for role in ROLES:
+            p = hidden_console("A N,S,Q", ["respond", *self.isolated_options(role)])
+            self.assertEqual(p.returncode, 1)
+            report = json.loads(p.stdout)
+            self.assertEqual((report["reviewed"], report["timed"]), (1, 3))
+        paired = self.compare(*(self.root / r / "review-03.knclaims" for r in ROLES), code=1)
+        for metric in ("paired_setup_times", "paired_response_times"):
+            self.assertEqual(paired[metric]["reviewed"]["pairs"], 1)
+        for role in ROLES:
+            report = paired["reviews"][role]
+            rows = [q[role] for q in paired["questions"]]
+            self.assertEqual([r["state"] for r in rows[:4]], ["reviewed", "skipped", "quit", "pending"])
+            for field in ("review_setup_ns", "review_response_ns"):
+                self.assertEqual(sum(int(q[field]) for q in rows[:3]), int(report[field]))
+                self.assertIsNone(rows[3][field])
 
     def test_isolated_rejects_changes(self):
         self.issue()

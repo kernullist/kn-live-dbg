@@ -2913,6 +2913,25 @@ independent answers, regenerates the expected packet and scores the
 verified responses. This prevents a locally reissued packet with altered
 wording from scoring against the original assignment.
 
+### Console review timing
+
+The optional [console readback mode](BENCHMARK_CORPUS.md#verify-the-console-before-timing-a-response)
+is part of the isolated assignment and both reviewer packets. Before
+accepting input, the reviewer process compares the ordered question rows
+with the active Windows console buffer. It reads the current input queue
+without consuming events and stops if a key press is waiting. Neither
+screen contents nor queued input become part of the receipt.
+
+The v4 receipt adds `review_ready_ns` to each signed event. The reviewer
+and evaluator check that the start, ready and finish timestamps are in
+order and intervals do not overlap. The local v2 response summary and
+the evaluator's v4 report derive both intervals from these timestamps.
+The v4 comparison uses the same paired subsets for presentation and
+response costs. Earlier receipts retain their original timing semantics.
+The host and clock remain trusted. A successful check describes the
+console buffer at readback and cannot attest to physical display or
+human attention.
+
 ### Choosing an observation for an inconclusive claim
 
 The optional `plan` member of the v1 investigation report uses

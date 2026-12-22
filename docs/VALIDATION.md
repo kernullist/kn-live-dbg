@@ -1488,6 +1488,45 @@ retained hashes. It covers only the disposable objects in that
 operation. It does not attest to the parent or model worker and
 cannot prove a timeout from the absence of a decrement.
 
+## Console review timing on 2026-12-23
+
+The [paired review fixture](../tools/test-claim-review-pair.py) exercised
+[console readback](BENCHMARK_CORPUS.md#verify-the-console-before-timing-a-response)
+in dedicated hidden Windows x64 consoles. In the standard console mode,
+queuing an answer and a quit line before the first question produced one
+reviewed question and two timed events. With readback enabled, the same
+input left only the initial signed checkpoint.
+
+For the successful runs the test submitted a line to the console input
+buffer after each actual readback. Both reviewers answered six synthetic
+questions. Five pairs had two correct verdicts and two pairs had two
+acceptable follow-up choices. The signed timestamps reproduced the
+setup, response and total durations. A skip and a quit contributed to
+the individual totals in a separate run and left only the first question
+in the paired intervals.
+
+| Control | Result |
+| --- | --- |
+| Replace displayed text with a string of equal length on question 2 | Stopped with only the first response recorded. |
+| Queue input during presentation of question 2 | Stopped with the second question pending. |
+| Sign events with a missing, numeric, padded or out-of-range readiness timestamp | All five comparisons failed verification. |
+| Provide piped responses in readback mode | Rejected before creating the response directory. |
+
+A separate console check read back 12 prompts across wrapping and
+scrolling, rejected an over-height question before writing it and
+confirmed that a rejected input line remained in the console queue.
+
+A separate calculation checked all 130 cumulative checkpoints for two
+roles with 64 synthetic questions. With constant total time on both
+sides, the assisted minus unaided differences were −384 ns for setup
+and +384 ns for response, giving zero overall. These values test the
+arithmetic. The prior isolated packets, replay and comparison matched
+the previous implementation byte for byte in a separate control.
+
+The test verified console buffer contents and queue state at a specific
+instant. It did not measure physical display latency, human attention,
+input from remote terminals or expert performance.
+
 ## Isolated review packets on 2026-12-23
 
 The Windows x64 [paired review tests](../tools/test-claim-review-pair.py)

@@ -10,6 +10,7 @@ from saved_etl_comparison import digest
 LIMIT = 2 << 20
 PACKET = work.FAMILY + "_packet.v1"
 RECEIPT = work.FAMILY + "_receipt.v3"
+READBACK_RECEIPT = work.FAMILY + "_receipt.v4"
 SCOPE = ("reviewer_sha256", "review_session", "view", "review_mode", "review_assignment_sha256")
 ADVICE = "Recorded choices in round order = "
 
@@ -23,8 +24,8 @@ def attach(study):
     session = Session(raw)
     check(session.displays == study.displays, "different review screens")
     study.packet = raw
-    study.receipt_schema = RECEIPT
-    study.report_schema = work.FAMILY + "_report.v3"
+    study.receipt_schema = session.receipt_schema
+    study.report_schema = work.FAMILY + ("_report.v4" if session.readback else "_report.v3")
     study.receipt_binding = session.receipt_binding
     study.binding["review_packet_sha256"] = sha(raw)
 
@@ -54,13 +55,14 @@ def display(text, index, view):
 
 class Session:
     """Validate, present and sign a packet without access to adjudication inputs."""
-    receipt_schema = RECEIPT
 
     def __init__(self, raw):
         data = proof.decode(raw, LIMIT)
         fields(data, "schema registered review_displays " + " ".join(SCOPE), "review packet")
         check(data["schema"] == PACKET and data["view"] in ("unaided", "arm-1", "arm-2")
-              and data["review_mode"] in ("console", "scripted"), "invalid review scope")
+              and data["review_mode"] in ("console", "scripted", work.READBACK), "invalid review scope")
+        self.readback = data["review_mode"] == work.READBACK
+        self.receipt_schema = READBACK_RECEIPT if self.readback else RECEIPT
         for k in ("reviewer_sha256", "review_session", "review_assignment_sha256"):
             check(digest(data[k]) != "0"*64, "invalid review identity")
         self.registered = uint(data["registered"], 64)
@@ -82,8 +84,10 @@ class Session:
             check(self.receipt_binding[k] == getattr(args, k), "different review scope")
 
     def replay(self, raw):
-        events, total = work.checked_events(raw, RECEIPT, self.receipt_binding, self.displays)
+        events, total = work.checked_events(raw, self.receipt_schema, self.receipt_binding, self.displays)
         reviewed = sum(e["state"] == "reviewed" for e in events.values())
-        return dict(schema=work.FAMILY + "_response.v1", **self.receipt_binding, review_receipt_sha256=sha(raw),
+        times = work.split_time(events.values()) if self.readback else {}
+        version = "_response.v2" if self.readback else "_response.v1"
+        return dict(schema=work.FAMILY + version, **self.receipt_binding, **times, review_receipt_sha256=sha(raw),
                     registered=self.registered, eligible=len(self.displays), timed=len(events), reviewed=reviewed,
                     review_elapsed_ns=str(total), complete=reviewed == self.registered)

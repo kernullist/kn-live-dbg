@@ -8,6 +8,7 @@ from owned_module_benchmark import check, decimal, encoded, fields, sha, uint
 
 FAMILY = "kn.claim_review"
 RECEIPT = FAMILY + "_receipt.v1"
+READBACK = "console-readback"
 LIMIT = 64 << 10
 FOLLOWUP = {"N": "none", "F": "recheck_facts", "R": "seek_counterevidence", "M": "more_observations"}
 STOP = ("quit", "eof", "invalid_input", "interrupted")
@@ -60,11 +61,15 @@ def checked_events(raw, schema, binding, displays):
     last = total = 0
     terminal = False
     by_case = {}
+    timed = binding["review_mode"] == READBACK
+    names = "case state review_choice review_followup review_started_ns review_finished_ns"
     for i, event in zip(displays, events):
-        fields(event, "case state review_choice review_followup review_started_ns review_finished_ns", "answer")
+        fields(event, names + (" review_ready_ns" if timed else ""), "answer")
         check(not terminal and uint(event["case"]) == i, "out of order review")
         begin, end = decimal(event["review_started_ns"]), decimal(event["review_finished_ns"])
         check(last <= begin <= end, "overlapping review intervals")
+        if timed:
+            check(begin <= decimal(event["review_ready_ns"]) <= end, "invalid presentation time")
         last = end
         total += end-begin
         state, choice, follow = event["state"], event["review_choice"], event["review_followup"]
@@ -75,6 +80,12 @@ def checked_events(raw, schema, binding, displays):
             check((terminal or state == "skipped") and choice is None and follow is None, "invalid nondecision")
         by_case[i] = event
     return by_case, total
+
+
+def split_time(events):
+    setup = sum(int(e["review_ready_ns"]) - int(e["review_started_ns"]) for e in events)
+    response = sum(int(e["review_finished_ns"]) - int(e["review_ready_ns"]) for e in events)
+    return dict(review_setup_ns=str(setup), review_response_ns=str(response))
 
 
 class Study:
@@ -127,6 +138,7 @@ class Study:
 
     def replay(self, raw):
         by_case, total = checked_events(raw, self.receipt_schema, self.receipt_binding, self.displays)
+        timed = self.binding["review_mode"] == READBACK
         rows, states, actions = [], Counter(), Counter()
         answered = correct = consistent = known = 0
         for task in self.tasks:
@@ -136,6 +148,11 @@ class Study:
             if i in by_case:
                 row.update(by_case[i])
                 row["review_elapsed_ns"] = str(int(row["review_finished_ns"]) - int(row["review_started_ns"]))
+            if timed:
+                if i in by_case:
+                    row.update(split_time([row]))
+                else:
+                    row.update(review_ready_ns=None, review_setup_ns=None, review_response_ns=None)
             states[row["state"]] += 1
             if row["review_followup"]:
                 actions[row["review_followup"]] += 1
@@ -150,7 +167,8 @@ class Study:
         n = len(rows)
         reviewed = states["reviewed"]
         complete = self.adjudicated and reviewed == n
-        return dict(schema=self.report_schema, **self.binding, review_receipt_sha256=sha(raw),
+        times = split_time(by_case.values()) if timed else {}
+        return dict(schema=self.report_schema, **self.binding, **times, review_receipt_sha256=sha(raw),
                     adjudication_complete=self.adjudicated, review_complete=reviewed == n, complete=complete,
                     registered=n, eligible=len(self.displays), timed=len(by_case), review_elapsed_ns=str(total),
                     states=dict(states), next_steps=dict(actions), answered=answered, abstained=reviewed-answered,

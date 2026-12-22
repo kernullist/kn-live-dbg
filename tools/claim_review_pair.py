@@ -76,6 +76,8 @@ def issue(report, registration, args, rubric=None):
 
 def load(raw, report, registration):
     value = proof.decode(raw, LIMIT)
+    isolated = value["schema"] == ISOLATED_ASSIGNMENT
+    modes = ("console", "scripted", work.READBACK) if isolated else ("console", "scripted")
     studies = {}
     keys = {registration.controller, "0"*64}
     sessions = {"0"*64, report["challenge"]}
@@ -88,14 +90,13 @@ def load(raw, report, registration):
         keys.add(key)
         sessions.add(session)
         if role == "unaided":
-            check(view == "unaided" and mode in ("scripted", "console"), "expected unaided session")
+            check(view == "unaided" and mode in modes, "expected unaided session")
         else:
             check(view in ("arm-1", "arm-2") and mode == value["unaided"]["review_mode"], "wrong assisted view")
         scope = SimpleNamespace(view=view, review_mode=mode, reviewer_sha256=key, review_session=session)
         studies[role] = work.Study(report, registration, scope)
     expected = dict(schema=ASSIGNMENT, **{role: study.binding for role, study in studies.items()})
     rubric_pin = None
-    isolated = value["schema"] == ISOLATED_ASSIGNMENT
     if value["schema"] == GRADED_ASSIGNMENT or (isolated and "followup_rubric_sha256" in value):
         rubric_pin = digest(value["followup_rubric_sha256"])
         check(rubric_pin != "0"*64, "missing rubric digest")
@@ -120,22 +121,25 @@ def select(studies, args):
     return study
 
 
-def observation(review, index):
+def observation(review, index, readback):
+    names = ("state", "review_choice", "review_followup", "review_elapsed_ns")
+    if readback:
+        names += ("review_setup_ns", "review_response_ns")
     if review is None:
-        return dict(state="missing_receipt", review_choice=None, review_followup=None, review_elapsed_ns=None)
+        return dict(dict.fromkeys(names), state="missing_receipt")
     item = review["questions"][index]
-    return {k: item[k] for k in ("state", "review_choice", "review_followup", "review_elapsed_ns")}
+    return {k: item[k] for k in names}
 
 
-def intervals(rows):
+def intervals(rows, field="review_elapsed_ns"):
     """Sum only intervals from the same questions on both sides."""
-    totals = [sum(int(row[role]["review_elapsed_ns"]) for row in rows) for role in ROLES]
+    totals = [sum(int(row[role][field]) for row in rows) for role in ROLES]
     return dict(pairs=len(rows), unaided_ns=str(totals[0]) if rows else None,
                 assisted_ns=str(totals[1]) if rows else None,
                 assisted_minus_unaided_ns=str(totals[1] - totals[0]) if rows else None)
 
 
-def followup_agreement(rows, allowed):
+def followup_agreement(rows, allowed, readback=False):
     """Count next steps even for abstentions. Never infer a missing response."""
     for row, options in zip(rows, allowed, strict=True):
         row["followup_known"] = options is not None
@@ -153,6 +157,9 @@ def followup_agreement(rows, allowed):
                   paired=dict(pairs=len(paired), both=len(both), unaided_only=only["unaided"],
                               assisted_only=only["assisted"], neither=len(paired) - len(both) - sum(only.values())),
                   paired_times=intervals(both))
+    if readback:
+        scores.update(paired_setup_times=intervals(both, "review_setup_ns"),
+                      paired_response_times=intervals(both, "review_response_ns"))
     for role in ROLES:
         matches = sum(q[role]["followup_match"] is True for q in known)
         correct = sum(q[role]["followup_match"] is True and
@@ -167,6 +174,7 @@ def compare(studies, receipts, rubric=None):
     # A missing checkpoint must be declared. Never treat a failed verification as absence.
     reports = {role: studies[role].replay(receipts[role]) if receipts[role] is not None else None for role in ROLES}
     baseline, assisted = studies["unaided"], studies["assisted"]
+    readback = baseline.receipt_schema == packet.READBACK_RECEIPT
     pin = baseline.rubric_pin
     check(pin == assisted.rubric_pin and (sha(rubric) if rubric is not None else None) == pin,
           "different follow-up rubric")
@@ -176,7 +184,7 @@ def compare(studies, receipts, rubric=None):
         check(all(other[k] == v for k, v in row.items()), "different question")
         row["available_advice_rounds"] = sum(c is not None for c in other["advice"] or [])
         for role in ROLES:
-            row[role] = observation(reports[role], index)
+            row[role] = observation(reports[role], index, readback)
         rows.append(row)
 
     reviewed = [q for q in rows if all(q[r]["state"] == "reviewed" for r in ROLES)]
@@ -190,6 +198,11 @@ def compare(studies, receipts, rubric=None):
     both = [q for q in known if all(correct(q, r) for r in ROLES)]
     outcomes = {r: sum(correct(q, r) for q in known) - len(both) for r in ROLES}
     both_advised = [q for q in both if q["available_advice_rounds"]]
+
+    def times(field):
+        return dict(reviewed=intervals(reviewed, field), with_advice=intervals(advised, field),
+                    both_correct=intervals(both, field), both_correct_with_advice=intervals(both_advised, field))
+
     n = len(rows)
     result = dict(schema=COMPARISON, review_assignment_sha256=baseline.binding["review_assignment_sha256"],
                   review_mode=baseline.binding["review_mode"], assisted_view=assisted.binding["view"],
@@ -207,14 +220,15 @@ def compare(studies, receipts, rubric=None):
                                             unaided_only_correct=outcomes["unaided"],
                                             assisted_only_correct=outcomes["assisted"],
                                             neither_correct=len(known) - len(both) - sum(outcomes.values())),
-                  paired_review_times=dict(reviewed=intervals(reviewed), with_advice=intervals(advised),
-                                           both_correct=intervals(both),
-                                           both_correct_with_advice=intervals(both_advised)),
+                  paired_review_times=times("review_elapsed_ns"),
                   questions=rows)
     if rubric is not None:
         allowed = followups(rubric, baseline.binding["archive_sha256"], n)
         result.update(schema=GRADED_COMPARISON, followup_rubric_sha256=pin,
-                      followup_agreement=followup_agreement(rows, allowed))
-    if baseline.receipt_schema == packet.RECEIPT:
+                      followup_agreement=followup_agreement(rows, allowed, readback))
+    if readback:
+        result.update(schema=work.FAMILY + "_comparison.v4", paired_setup_times=times("review_setup_ns"),
+                      paired_response_times=times("review_response_ns"))
+    elif baseline.receipt_schema == packet.RECEIPT:
         result["schema"] = ISOLATED_COMPARISON
     return result
