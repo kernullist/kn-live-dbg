@@ -624,6 +624,11 @@ def main():
                 check(b"\x1b" not in p.stderr, "provider errors cannot inject terminal controls")
                 if active["mode"] == "terminal_error":
                     check(b"\\u001b[2J\\u009b\\u202e" in p.stderr, "provider error controls are displayed as escaped data")
+                if parts[:2] == ("--self-test", "ai-disclosure"):
+                    check(b"[ai.share.handlers] history_changed" not in p.stderr and
+                          p.stderr.count(b"expected a complete ai share command on one line") == 4 and
+                          p.stderr.count(b"usage: ai share preview") == 2,
+                          "share syntax denials and private history through dispatch")
                 if parts[:2] == ("--self-test", "ai-disclosure") and expected == 0:
                     check(p.stderr.count(b"AI transport policy changes require the local console") == 2 and
                           b"ai models refresh is blocked by offline policy" in p.stderr and
@@ -638,6 +643,15 @@ def main():
                               lines.count("ai share: provider settings changed, pending review revoked") == 1 and
                               [(Path(parts[2]) / f"transfer-{key}.knsend").exists() for key in reviews] == [False, True, False],
                               "policy change revoked the old preview, only a fresh preview transferred")
+                        check(lines.count("[ai.share.handlers] history, transcript and output log unchanged after private review") == 1 and
+                              p.stderr.count(b"ai share denied before dispatch") == 2 and
+                              lines.count("ai share: pending review revoked") == 1,
+                              "private share commands still report cancellation and consumed IDs")
+                        results = [Path(parts[2]) / f"transfer-{key}.knsendresult" for key in reviews]
+                        check([path.is_file() for path in results] == [False, True, False] and
+                              json.loads(results[1].read_bytes())["review_id"] == reviews[1] and
+                              json.loads(results[1].read_bytes())["outcome"] == "completion_received",
+                              "private review retains the matching transfer result")
                         check(len(config_lines) == 5 and len(set(config_lines)) == 1 and
                               Path(config_lines[0]).parent == settings and Path(config_lines[0]).suffix == ".tmp" and
                               not list(settings.iterdir()),

@@ -1977,6 +1977,22 @@ failure. A new preview and confirmation are required. OAuth may refresh and retr
 one logical completion at the displayed endpoints; this is not an exactly-once
 HTTP delivery guarantee. Recipient processing, storage and deletion remain unknown.
 
+The local dispatcher classifies `ai share` before history insertion and
+before starting a progress display. It omits the whole command event from
+the AI transcript even when arguments are invalid or output redaction is
+off. A preview may quote a path. A send requires one unquoted line whose
+parsed arguments match the dispatch arguments. A syntax rejection at this
+boundary leaves the pending review untouched. Once the handler accepts
+the send syntax it consumes the pending review even on an ID mismatch.
+[Private command tests](VALIDATION.md#private-ai-share-commands-on-2026-12-23)
+also verify that the separate intent and result files remain available.
+
+The input editor can echo fragments before the dispatcher knows the
+command. The console skips the output log while reading any interactive
+line and while handling `ai share`. This setting is local to the writing
+thread. Other threads keep their file sink and the operator still sees
+the review ID. The preview JSON and advisory use direct output.
+
 Each provider runtime owns a private object that identifies its current
 configuration. An evidence grant retains that object along with its existing
 payload and destination checks. A provider, policy, model, base URL, reasoning

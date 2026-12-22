@@ -337,6 +337,18 @@ public:
     {
     }
 
+    // Keep the console and any in-memory capture live. Never detach the
+    // shared file while another thread may be logging ordinary output.
+    class ScopedSkipOutputLog
+    {
+        bool previous_ = skipOutputLog_;
+    public:
+        explicit ScopedSkipOutputLog(bool skip = true) { skipOutputLog_ = previous_ || skip; }
+        ~ScopedSkipOutputLog() { skipOutputLog_ = previous_; }
+        ScopedSkipOutputLog(const ScopedSkipOutputLog&) = delete;
+        ScopedSkipOutputLog& operator=(const ScopedSkipOutputLog&) = delete;
+    };
+
     void SetFile(std::ofstream* file)
     {
         std::lock_guard<std::mutex> guard(file_lock_);
@@ -388,7 +400,7 @@ protected:
         }
 
         std::lock_guard<std::mutex> guard(file_lock_);
-        if (file_ != nullptr && file_->good())
+        if (!skipOutputLog_ && file_ != nullptr && file_->good())
         {
             char buf[8] = {};
             int len = WideCharToMultiByte(
@@ -424,7 +436,7 @@ protected:
         }
 
         std::lock_guard<std::mutex> guard(file_lock_);
-        if (file_ != nullptr && file_->good())
+        if (!skipOutputLog_ && file_ != nullptr && file_->good())
         {
             // WideCharToMultiByte takes int; cap chunk size to INT_MAX
             // so a hypothetical INT_MAX+ streamsize cannot wrap into a
@@ -490,6 +502,7 @@ protected:
     }
 
 private:
+    inline static thread_local bool skipOutputLog_ = false;
     inline static thread_local HANDLE utf8Sink_ = nullptr;
 
     static bool WriteUtf8Status(const wchar_t* text, std::streamsize count)
@@ -4314,6 +4327,9 @@ static bool ReadInteractiveCommandLine(
     const std::vector<std::wstring>& history,
     std::wstring* line)
 {
+    // The editor can echo partial input, pasted text and recalled lines
+    // before a command can be classified. Keep all editing out of the log.
+    TeeStreambuf::ScopedSkipOutputLog privateInput;
     bool ok = false;
 
     do
@@ -29019,6 +29035,7 @@ static void PrintLogHelp()
     std::wcout << L"\n";
     std::wcout << L"notes:\n";
     std::wcout << L"  The live console keeps colors; the log file receives clean text without console attributes.\n";
+    std::wcout << L"  The log omits interactive input editing and ai share output. Protect terminal scrollback separately.\n";
     std::wcout << L"  The default subcommand is status.\n";
     std::wcout << L"  A custom path argument is not accepted; enable/on/start choose a new file in the EXE directory.\n";
     std::wcout << L"\n";
@@ -29293,6 +29310,8 @@ static bool PrintAiSubcommandHelp(const std::wstring& action)
     {
         std::wcout << L"ai share:\n  ai share preview <private-package-root>\n  ai share send <review-id> confirm\n  ai share cancel\n";
         std::wcout << L"  Preview pins and displays exact minimized facts, system instructions and HTTP destination; it sends nothing.\n";
+        std::wcout << L"  Type send on one line without quotes. Preview accepts a quoted package path.\n";
+        std::wcout << L"  Share commands stay out of history, the output log and the AI transcript. Protect terminal output separately.\n";
         std::wcout << L"  Send requires a matching one-use review and committed private intent. No automatic retry or CLI evidence transfer.\n";
         std::wcout << L"  Responses are advisory only. Raw captures, artifact identities and paths are withheld.\n";
     }
@@ -29512,6 +29531,7 @@ static bool PrintAiSubcommandHelp(const std::wstring& action)
         std::wcout << L"  ai transcript <path|off|status>\n";
         std::wcout << L"  ai transcript max <bytes|off>\n";
         std::wcout << L"  ai transcript redact <on|off>\n";
+        std::wcout << L"  Private claim checks and ai share are excluded even when output redaction is off.\n";
     }
     else if (name == L"audit")
     {
@@ -50306,6 +50326,7 @@ static void HandleAiCommand(
         }
 
         std::wstring action = ToLower(args[1]);
+        TeeStreambuf::ScopedSkipOutputLog privateOutput(action == L"share");
         if (action == L"help")
         {
             PrintAiHelpFromArgs(args, 1);
@@ -51464,31 +51485,102 @@ static int RunAiHandlerSelfTest(int argc, wchar_t** argv)
     DeviceClient device; DriverService service(KNDBG_SERVICE_NAME, KNDBG_DISPLAY_NAME);
     DbgEngBackend dbgeng; SymbolEngine symbols;
     AiPlanState aiState{};
-    const auto command = [&](const wchar_t* line) {
-        HandleAiCommand(Split(line), state, dbgeng, device, service, symbols, ai, aiState);
-    };
-    HandleAiShareCommand({L"ai", L"share", L"preview", root}, ai, aiState);
-    const auto stale = aiState.PendingDisclosure.Id;
-    command(L"ai policy status");
-    if (stale.empty() || stale != aiState.PendingDisclosure.Id) { return 1; }
-    command(L"ai policy offline");
-    if (ai.Settings().RemotePolicy != AiRemotePolicy::Offline || !aiState.PendingDisclosure.Id.empty()) { return 1; }
-    command(L"ai config policy allow-remote");
-    if (ai.Settings().RemotePolicy != AiRemotePolicy::AllowRemote) { return 1; }
-    HandleAiShareCommand({L"ai", L"share", L"send", stale, L"confirm"}, ai, aiState);
-    if (std::filesystem::exists(std::filesystem::path(package.Root) / (L"transfer-" + stale + L".knsend"))) { return 1; }
-    HandleAiShareCommand({L"ai", L"share", L"preview", root}, ai, aiState);
-    const auto id = aiState.PendingDisclosure.Id;
-    if (id.empty() || id == stale) { return 1; }
-    HandleAiShareCommand({L"ai", L"share", L"send", id, L"confirm"}, ai, aiState);
-    if (!aiState.PendingDisclosure.Id.empty()) { return 1; }
-    std::wstring result;
-    if (!ReadAnalystSnapshot((std::filesystem::path(package.Root) / (L"transfer-" + id + L".knsendresult")).wstring(), &result, nullptr) ||
-        result.find(L"\"completion_received\"") == std::wstring::npos) { return 1; }
-    HandleAiShareCommand({L"ai", L"share", L"send", id, L"confirm"}, ai, aiState);
-    HandleAiShareCommand({L"ai", L"share", L"preview", root}, ai, aiState);
-    HandleAiShareCommand({L"ai", L"share", L"cancel"}, ai, aiState);
-    if (!aiState.PendingDisclosure.Id.empty()) { return 1; }
+    {
+        // Drive the operator entry point. Calling HandleAiShareCommand directly
+        // would miss history, progress, origin checks and the command transcript.
+        wchar_t log[MAX_PATH + 1]{};
+        if (!GetTempFileNameW(directory, L"kns", 0, log)) { return 2; }
+        TempConfig cleanup{log};
+        wchar_t mirror[MAX_PATH + 1]{};
+        auto* tee = g_OutputLog.Tee.get();
+        if (!tee || tee->HasFile() || !GetTempFileNameW(directory, L"knl", 0, mirror)) { return 2; }
+        TempConfig cleanupMirror{mirror};
+        std::ofstream outputLog(std::filesystem::path(mirror), std::ios::binary | std::ios::trunc);
+        if (!outputLog) { return 2; }
+        struct Detach
+        {
+            TeeStreambuf* Tee;
+            ~Detach() { Tee->SetFile(nullptr); }
+        } detach{tee};
+        tee->SetFile(&outputLog);
+        const auto loggedBytes = [&]() -> std::streamoff {
+            outputLog.flush();
+            return static_cast<std::streamoff>(outputLog.tellp());
+        };
+        aiState.TranscriptEnabled = true;
+        aiState.TranscriptRedactOutput = false;
+        aiState.TranscriptPath = log;
+        const auto execute = [&](const std::wstring& line, const wchar_t* origin = L"operator") {
+            return ExecuteCommandWithTranscript(Split(line), line, origin, state, dbgeng, device,
+                service, symbols, ai, aiState, true);
+        };
+        const std::wstring control = L"ai policy status";
+        const auto status = execute(control);
+        std::wstring before;
+        if (!status.KeepRunning || status.Output.empty() || !ReadAnalystSnapshot(log, &before, nullptr) ||
+            before.find(control) == std::wstring::npos || before.find(EscapeJsonText(status.Output)) == std::wstring::npos)
+        { return 1; }
+        auto history = state.CommandHistory;
+        auto bytes = loggedBytes();
+        if (bytes <= 0 || history != std::vector<std::wstring>{control}) { return 1; }
+        const auto unchanged = [&]() {
+            std::wstring after;
+            const bool sameLog = ReadAnalystSnapshot(log, &after, nullptr) && after == before;
+            const bool sameHistory = history == state.CommandHistory;
+            const bool sameMirror = tee->HasFile() && loggedBytes() == bytes;
+            if (!sameLog || !sameHistory || !sameMirror)
+            {
+                std::wcerr << L"[ai.share.handlers] history_changed=" << !sameHistory
+                           << L" transcript_changed=" << !sameLog << L" output_log_changed=" << !sameMirror << L"\n";
+            }
+            return sameLog && sameHistory && sameMirror && aiState.TranscriptEnabled && !aiState.TranscriptRedactOutput;
+        };
+        const std::wstring preview = L"AI ShArE preview \"" + root + L"\"";
+        if (!execute(preview).KeepRunning || !unchanged()) { return 1; }
+        const auto stale = aiState.PendingDisclosure.Id;
+        if (execute(L"ai share help").Output.find(L"ai share send <review-id>") == std::wstring::npos || !unchanged())
+        { return 1; }
+        if (stale.empty() || execute(L"ai share cancel", L"remote").Error.find(L"local operator") == std::wstring::npos ||
+            execute(L"ai share send " + stale + L" confirm", L"ai_run").Error.find(L"local operator") == std::wstring::npos ||
+            aiState.PendingDisclosure.Id != stale || !unchanged()) { return 1; }
+        // Ordinary settings commands must continue to reach all three stores.
+        if (!execute(control).KeepRunning || stale != aiState.PendingDisclosure.Id ||
+            !execute(L"ai policy offline").KeepRunning || ai.Settings().RemotePolicy != AiRemotePolicy::Offline ||
+            !aiState.PendingDisclosure.Id.empty() || !execute(L"ai config policy allow-remote").KeepRunning ||
+            ai.Settings().RemotePolicy != AiRemotePolicy::AllowRemote) { return 1; }
+        history = state.CommandHistory;
+        const auto updatedBytes = loggedBytes();
+        if (updatedBytes <= bytes) { return 1; }
+        bytes = updatedBytes;
+        if (history != std::vector<std::wstring>{control, L"ai policy offline", L"ai config policy allow-remote"} ||
+            !ReadAnalystSnapshot(log, &before, nullptr) || before.find(L"ai policy offline") == std::wstring::npos ||
+            before.find(L"ai config policy allow-remote") == std::wstring::npos) { return 1; }
+        if (execute(L"ai share send " + stale + L" confirm").Error.empty() || !unchanged() ||
+            std::filesystem::exists(std::filesystem::path(package.Root) / (L"transfer-" + stale + L".knsend")))
+        { return 1; }
+        if (execute(preview + L" extra").Error.empty() || execute(preview.substr(0, preview.size() - 1)).Error.empty() ||
+            !aiState.PendingDisclosure.Id.empty() || !unchanged() || !execute(preview).KeepRunning) { return 1; }
+        const auto id = aiState.PendingDisclosure.Id;
+        if (id.empty() || id == stale) { return 1; }
+        const std::wstring send = L"ai share send " + id + L" confirm";
+        const auto mismatch = ExecuteCommandWithTranscript(Split(send), L"ai share cancel", L"operator",
+            state, dbgeng, device, service, symbols, ai, aiState, false);
+        if (mismatch.Error.empty() || execute(L"ai share send \"" + id + L"\" confirm").Error.empty() ||
+            execute(L"ai share send " + id + L"\r\nconfirm").Error.empty() ||
+            execute(send + L" extra").Error.empty() || aiState.PendingDisclosure.Id != id || !unchanged()) { return 1; }
+        const auto sent = execute(send);
+        if (!sent.KeepRunning || !aiState.PendingDisclosure.Id.empty() || !unchanged()) { return 1; }
+        std::wstring result;
+        if (!ReadAnalystSnapshot((std::filesystem::path(package.Root) / (L"transfer-" + id + L".knsendresult")).wstring(), &result, nullptr) ||
+            result.find(L"\"completion_received\"") == std::wstring::npos) { return 1; }
+        if (execute(send).Error.empty() || !execute(preview).KeepRunning || aiState.PendingDisclosure.Id.empty() ||
+            !execute(L"ai share cancel").KeepRunning || !aiState.PendingDisclosure.Id.empty() || !unchanged()) { return 1; }
+        if (!execute(control).KeepRunning || loggedBytes() <= bytes) { return 1; }
+        aiState.TranscriptEnabled = false;
+        aiState.TranscriptPath.clear();
+        state.CommandHistory.clear();
+        std::wcout << L"[ai.share.handlers] history, transcript and output log unchanged after private review\n";
+    }
     if (proposal)
     {
         wchar_t log[MAX_PATH + 1]{};
@@ -52587,7 +52679,9 @@ static CommandExecutionResult ExecuteCommandWithTranscript(
     CommandExecutionResult result = {};
     result.KeepRunning = true;
     const bool aiCommand = !args.empty() && NormalizeInputCommand(args[0]) == L"ai";
-    const bool privateClaims = aiCommand && args.size() >= 2 && IsAiClaimAction(ToLower(args[1]));
+    const auto action = aiCommand && args.size() >= 2 ? ToLower(args[1]) : L"";
+    const bool privateClaims = IsAiClaimAction(action);
+    const bool privateReview = privateClaims || action == L"share";
     if (aiCommand && (origin != L"operator" || g_RemoteOriginActive.load()))
     {
         if (privateClaims)
@@ -52625,7 +52719,6 @@ static CommandExecutionResult ExecuteCommandWithTranscript(
     }
     // Reviews live only across the review dialogue. In particular a new
     // question (even a failed request) cannot leave the old plan armed.
-    const auto action = aiCommand && args.size() >= 2 ? ToLower(args[1]) : L"";
     const bool showTools = action == L"show" && (args.size() == 2 ||
         (args.size() == 3 && (ToLower(args[2]) == L"pending" || ToLower(args[2]) == L"tools")));
     if (action != L"go" && action != L"no" && !showTools) { aiState.PendingTools.reset(); }
@@ -52636,14 +52729,29 @@ static CommandExecutionResult ExecuteCommandWithTranscript(
         std::wcerr << result.Error;
         return result;
     }
-    if (origin == L"operator" && !privateClaims) { AddCommandHistory(&state, originalLine); }
+    if (action == L"share")
+    {
+        // Preview paths may need quotes. Approval must be visible as a
+        // complete command on one line, like the ai go confirmation.
+        bool complete = false;
+        const bool send = args.size() >= 3 && ToLower(args[2]) == L"send";
+        if (Split(originalLine, &complete) != args || !complete ||
+            originalLine.find_first_of(L"\r\n\v\f\u0085\u2028\u2029") != std::wstring::npos ||
+            (send && originalLine.find(L'"') != std::wstring::npos))
+        {
+            result.Error = L"expected a complete ai share command on one line, without quotes for send\n";
+            std::wcerr << result.Error;
+            return result;
+        }
+    }
+    if (origin == L"operator" && !privateReview) { AddCommandHistory(&state, originalLine); }
     std::wstring backendBefore = BackendModeText(state.Backend);
     bool writeLike = IsWriteLikeCommandLine(originalLine);
     std::wstring commandClass = ClassifyCommandLine(originalLine, writeLike);
 
     do
     {
-        ScopedCommandProgress progress(originalLine, origin, enableConsoleProgress && !args.empty() && !privateClaims);
+        ScopedCommandProgress progress(originalLine, origin, enableConsoleProgress && !args.empty() && !privateReview);
         const LONG sehFaultsBefore = g_CommandSehFaultCount;
         try
         {
@@ -52675,7 +52783,7 @@ static CommandExecutionResult ExecuteCommandWithTranscript(
 
         // Both paths and the resulting evidence belong to the private review.
         // This applies to malformed requests too, even with transcript redaction off.
-        if (privateClaims) { break; }
+        if (privateReview) { break; }
         WriteCommandTranscriptEvent(
             aiState,
             origin,

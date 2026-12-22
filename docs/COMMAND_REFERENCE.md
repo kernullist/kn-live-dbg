@@ -877,7 +877,12 @@ In the local console, `ai share preview <root>` displays and pins the exact fact
 and HTTP destination without sending. On current `main`,
 [control characters in the destination](VALIDATION.md#ai-disclosure-destination-fields-on-2026-12-23)
 block review. Check the URL, model and reasoning effort in `ai config status`.
-`ai share send <review-id> confirm` approves that review once.
+Quote a path containing spaces for preview. Type
+`ai share send <review-id> confirm` on one line without quotes to approve
+that review once. The [share commands](VALIDATION.md#private-ai-share-commands-on-2026-12-23)
+bypass command history, progress display and the AI transcript.
+`log enable` skips interactive editing for every command and omits
+`ai share` output. Keep terminal scrollback and redirected output private.
 `ai share cancel` revokes it. After changing provider settings or policy,
 run `ai share preview` again. Restoring a previous setting leaves the old
 [review ID expired](VALIDATION.md#ai-disclosure-approval-lifetime-on-2026-12-23).

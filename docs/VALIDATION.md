@@ -9389,6 +9389,28 @@ missing settings name with a retained recovery copy, and an output that
 would exceed the 1 MiB read limit. The neighboring `.tmp` file kept its
 original bytes. [Release runtime, storage and disclosure checks](https://github.com/kernullist/kn-live-dbg/actions/runs/47782768108)
 
+## Private AI share commands on 2026-12-23
+
+On current `main`, the x64 Release controller ran the
+[disclosure test](../tools/test-evidence-disclosure.py) through the
+operator dispatcher. With the same initial commands on the previous
+implementation, preview changed both history and the unredacted AI
+transcript before any request. The transcript captured the command
+and the approval instruction. Preview JSON uses a separate writer.
+
+The updated test checks history entries, transcript contents and the
+byte position of an attached output log. Ordinary policy commands
+produce records. A quoted package path with spaces, remote and
+AI-origin denials, invalid syntax, stale and reused IDs, send and cancel
+leave those stores unchanged. A mismatched command line, quoted ID,
+split confirmation and extra argument leave the fresh review available.
+Only the middle of three previews produced a transfer intent and result.
+A synthetic loopback receiver saw the approved facts once.
+
+The dispatcher test exercises the progress setting. Input editing and
+interactive progress rendering were checked in source only. This test
+does not cover terminal recording, external redirection or live providers.
+
 ## AI disclosure approval lifetime on 2026-12-23
 
 The Windows x64 [native fixture](../tools/evidence-disclosure-selftest.cpp)

@@ -997,6 +997,18 @@ derivative contains comparison counts, scope and fixed limitations. Original
 paths, addresses, bytes, source text and hashes stay in the private local evidence
 and linkage sidecar. An unread or unobserved range is never promoted to a match.
 
+On current `main`, use the local console for `ai share`. Quote the package
+path if it contains spaces. Enter the entire send command on one line
+without quotes, including the review ID and `confirm`. The console rejects
+a split or quoted confirmation before attempting to send.
+
+The [private review dialogue](VALIDATION.md#private-ai-share-commands-on-2026-12-23)
+stays out of KnLiveDbg command history, progress messages, the AI
+transcript and the console output log, including when a command fails.
+With `log enable`, the console omits input editing for all commands.
+Keep terminal scrollback and redirected output private. The transfer intent and result remain in the
+private package.
+
 Preview displays the exact payload and system instructions, provider endpoint,
 model and applicable OAuth refresh endpoint. It sends nothing and retains file
 leases. Send requires the matching review ID, `confirm`, unchanged provider
@@ -1055,7 +1067,7 @@ verification output; unsupported or incomplete backups cannot promise restoratio
 ## Records and limits
 
 `ai transcript` records AI events and dispatched command output after it is
-enabled. The console excludes `ai investigate`, `ai check-claims`,
+enabled. The console excludes `ai share`, `ai investigate`, `ai check-claims`,
 `ai propose`, `ai follow-image` and `ai follow-irp`. `ai transcript max`
 and `ai transcript redact` control rotation and
 output redaction. `ai audit <path>` records write-like commands passing through

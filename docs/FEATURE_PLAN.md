@@ -95,7 +95,10 @@ connectivity marker. [Destination tests](VALIDATION.md#ai-disclosure-destination
 cover control characters in provider URLs, models and reasoning settings
 before disclosure approval. [Approval lifetime checks](VALIDATION.md#ai-disclosure-approval-lifetime-on-2026-12-23)
 cover settings changes before and after the intent record and separate
-provider sessions. Live provider and interactive terminal coverage remains open.
+provider sessions. [Private console checks](VALIDATION.md#private-ai-share-commands-on-2026-12-23)
+cover the share dialogue with an unredacted transcript and verify the
+separate transfer records. Live provider and interactive terminal coverage
+remains open.
 
 The [remote AI queries](REMOTE_SETUP.md#ai-queries-from-b) in P15 and P16
 return a limited status or static help. [Listener and engine checks](VALIDATION.md#remote-ai-queries-on-2026-12-22)
