@@ -50432,6 +50432,79 @@ static int RunAiDisplayHandlerSelfTest(AiProviderRuntime& ai)
     return 0;
 }
 
+// Exercise the engine gate independently of listener filtering. The only
+// accepted provider call should be the initial local control.
+static int RunAiOriginHandlerSelfTest(AiProviderRuntime& ai, const wchar_t* directory)
+{
+    DebuggerState state{}; state.NumberBase = 16; state.Backend = DebuggerState::BackendMode::Native;
+    DeviceClient device; DriverService service(KNDBG_SERVICE_NAME, KNDBG_DISPLAY_NAME);
+    DbgEngBackend dbgeng; SymbolEngine symbols; AiPlanState session{};
+    wchar_t log[MAX_PATH + 1]{};
+    if (!GetTempFileNameW(directory, L"knr", 0, log)) { return 2; }
+    struct Log { const wchar_t* Path; ~Log() { DeleteFileW(Path); } } cleanup{log};
+    session.TranscriptEnabled = true;
+    session.TranscriptRedactOutput = false;
+    session.TranscriptPath = log;
+    const auto execute = [&](const std::wstring& line, const wchar_t* origin)
+    {
+        return ExecuteCommandWithTranscript(Split(line), line, origin, state, dbgeng, device,
+            service, symbols, ai, session, false);
+    };
+    const std::wstring control = L"ai ask direct-control";
+    const auto accepted = execute(control, L"operator");
+    std::wstring before, after;
+    if (!accepted.KeepRunning || !accepted.Error.empty() || accepted.Output.find(L"| owned-answer") == std::wstring::npos ||
+        !ReadAnalystSnapshot(log, &before, nullptr) || before.find(control) == std::wstring::npos) { return 1; }
+    RememberAiEvidence(session, L"private-title", L"private-evidence");
+    session.PendingDisclosure.Id = L"synthetic-approval";
+    session.HasPendingCapabilityPlan = true;
+    session.PendingQuery = L"private-question";
+    const auto url = ai.Settings().BaseUrl;
+    size_t rejected = 0;
+    const auto deny = [&](const wchar_t* line, const wchar_t* origin)
+    {
+        const auto result = execute(line, origin);
+        if (result.KeepRunning && result.Output.empty() &&
+            result.Error == L"AI command requires the local operator console\n") { ++rejected; }
+    };
+    deny(L"ai ask remote-text", L"remote");
+    deny(L"AI CONFIG TEST", L"remote");
+    deny(L"ai models refresh", L"remote");
+    deny(L"ai ask nested-text", L"ai_run");
+    deny(L"ai show evidence", L"remote");
+    deny(L"ai no", L"remote");
+    deny(L"ai share cancel", L"remote");
+    deny(L"ai run all", L"remote");
+    deny(L"ai transcript off", L"remote");
+    deny(L"ai policy status extra", L"remote");
+    deny(L"ai \"status\"", L"remote");
+    g_RemoteOriginActive.store(true);
+    deny(L"ai ask scoped-text", L"operator");
+    const auto status = execute(L"ai config status", L"remote");
+    const auto policy = execute(L"AI POLICY status", L"remote");
+    const auto help = execute(L"ai help", L"remote");
+    const auto providers = execute(L"ai providers", L"remote");
+    deny(L"ai base-url http://127.0.0.1:1", L"remote");
+    g_RemoteOriginActive.store(false);
+    const bool safeViews = status.Output == L"AI provider: openrouter\nai remote policy: allow-remote\n" &&
+        policy.Output == L"ai remote policy: allow-remote\n" &&
+        help.Output.find(L"local operator") != std::wstring::npos &&
+        providers.Output.find(L"openrouter") != std::wstring::npos &&
+        status.Error.empty() && policy.Error.empty() && help.Error.empty() && providers.Error.empty();
+    const bool sameEndpoint = ai.Settings().BaseUrl == url;
+    std::wstring error;
+    if (!ai.SetProvider(L"openai-codex-cli", &error)) { return 2; }
+    deny(L"ai test", L"remote");
+    const bool unchanged = sameEndpoint && session.TranscriptEnabled &&
+        session.LastEvidenceOutput == L"private-evidence" &&
+        session.PendingDisclosure.Id == L"synthetic-approval" &&
+        session.HasPendingCapabilityPlan && session.PendingQuery == L"private-question" &&
+        state.CommandHistory == std::vector<std::wstring>{control} &&
+        ReadAnalystSnapshot(log, &after, nullptr) && after == before;
+    std::wcout << L"[ai.origin] denied=" << rejected << L" views=" << safeViews << L" unchanged=" << unchanged << L"\n";
+    return rejected == 14 && safeViews && unchanged ? 0 : 1;
+}
+
 // Exercises the real console handlers without starting a controller. The only
 // permitted transport is an explicitly supplied owned loopback test listener.
 static int RunAiHandlerSelfTest(int argc, wchar_t** argv)
@@ -50440,7 +50513,8 @@ static int RunAiHandlerSelfTest(int argc, wchar_t** argv)
     const auto* followup = test == L"ai-image-followup" ? L"FoLLoW-ImAgE" : test == L"ai-irp-followup" ? L"FoLLoW-IrP" :
         test == L"ai-propose" ? L"PrOpOsE" : nullptr;
     const bool display = test == L"ai-display";
-    const std::wstring portText = argv[(followup || display) ? 3 : 4];
+    const bool originTest = test == L"ai-origin";
+    const std::wstring portText = argv[(followup || display || originTest) ? 3 : 4];
     uint64_t port = 0;
     if (portText.empty() || portText.find_first_not_of(L"0123456789") != std::wstring::npos ||
         !ParseUnsigned(portText, 10, &port) || port == 0 || port > 65535) { return 2; }
@@ -50448,11 +50522,16 @@ static int RunAiHandlerSelfTest(int argc, wchar_t** argv)
     const DWORD length = GetTempPathW(_countof(directory), directory);
     if (!length || length >= _countof(directory) || !GetTempFileNameW(directory, L"kna", 0, config)) { return 2; }
     struct TempConfig { const wchar_t* Path; ~TempConfig() { DeleteFileW(Path); } } tempConfig{config};
+    // The synthetic CLI path is beneath an existing regular file.
+    const auto missingCli = std::wstring(config) + L"\\missing.exe";
+    if (originTest && !SetEnvironmentVariableW(L"KNLIVEDBG_CODEX_CLI_PATH", missingCli.c_str())) { return 2; }
     AiProviderRuntime ai; std::wstring error;
     if (!ai.LoadDotEnvFiles({config}, nullptr, &error)) { return 2; }
     if (!ai.SetProvider(L"openrouter", &error) || ai.Settings().ApiKey != L"sk-replace-me") { return 2; }
     ai.SetBaseUrl(L"http://127.0.0.1:" + std::to_wstring(port)); ai.SetModel(L"synthetic-model"); ai.SetReasoningEffort(L"");
     if (display) { return RunAiDisplayHandlerSelfTest(ai); }
+    if (originTest)
+        { return ai.Settings().CodexCliPath == missingCli ? RunAiOriginHandlerSelfTest(ai, directory) : 2; }
     if (followup)
         { return RunFollowupHandlerSelfTest(ai, directory, followup, std::vector<std::wstring>(argv + 4, argv + argc)); }
     const std::wstring root = argv[3];
@@ -51572,11 +51651,41 @@ static CommandExecutionResult ExecuteCommandWithTranscript(
 {
     CommandExecutionResult result = {};
     result.KeepRunning = true;
-    const bool privateClaims = args.size() >= 2 && NormalizeInputCommand(args[0]) == L"ai" && IsAiClaimAction(ToLower(args[1]));
-    if (privateClaims && (origin != L"operator" || g_RemoteOriginActive.load()))
+    const bool aiCommand = !args.empty() && NormalizeInputCommand(args[0]) == L"ai";
+    const bool privateClaims = aiCommand && args.size() >= 2 && IsAiClaimAction(ToLower(args[1]));
+    if (aiCommand && (origin != L"operator" || g_RemoteOriginActive.load()))
     {
-        result.Error = L"ai claim checks require the local operator console\n";
-        std::wcerr << result.Error;
+        if (privateClaims)
+        {
+            result.Error = L"ai claim checks require the local operator console\n";
+            std::wcerr << result.Error;
+            return result;
+        }
+        // Render the small remote view here, before history, transcripts,
+        // free-form routing, provider requests or ai run can use local state.
+        const auto query = origin == L"remote" && args == knremote::SplitLine(originalLine)
+            ? ClassifyRemoteAiQuery(args) : RemoteAiQuery::Denied;
+        switch (query)
+        {
+        case RemoteAiQuery::Status:
+            result.Output = L"AI provider: " + ai.ProviderName() + L"\n";
+            [[fallthrough]];
+        case RemoteAiQuery::Policy:
+            result.Output += L"ai remote policy: " + ai.RemotePolicyName() + L"\n";
+            break;
+        case RemoteAiQuery::Providers:
+            result.Output = L"supported AI providers:\n";
+            for (const auto& name : AiProviderRuntime::SupportedProviderNames())
+                { result.Output += L"  " + name + L"\n"; }
+            break;
+        case RemoteAiQuery::Help:
+            result.Output = L"Remote AI queries: ai [status|providers|policy [status]|help]\n"
+                            L"Other AI commands require the local operator console.\n";
+            break;
+        default:
+            result.Error = L"AI command requires the local operator console\n";
+            break;
+        }
         return result;
     }
     if (origin == L"operator" && !privateClaims) { AddCommandHistory(&state, originalLine); }
@@ -55050,7 +55159,7 @@ int wmain(int argc, wchar_t** argv)
     }
     if (argc >= 2 && ToLower(argv[1]) == L"--self-test")
     {
-        if ((argc == 4 && ToLower(argv[2]) == L"ai-display") ||
+        if ((argc == 4 && (ToLower(argv[2]) == L"ai-display" || ToLower(argv[2]) == L"ai-origin")) ||
             ((argc == 5 || argc == 6) && ToLower(argv[2]) == L"ai-disclosure") ||
             (argc >= 5 && argc <= 14 && ToLower(argv[2]) == L"ai-irp-followup") ||
             (argc >= 5 && argc <= 15 && ToLower(argv[2]) == L"ai-image-followup") ||

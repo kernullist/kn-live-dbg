@@ -15269,6 +15269,38 @@ This evidence covers loopback TLS and a local HTTP listener. Cross-host
 reservation and recovery, native HTTPS bindings, browser consent with an
 external issuer and kernel activity were outside this run.
 
+## Remote AI queries on 2026-12-22
+
+The [origin test](../tools/test-ai-origin.py) uses a loopback provider and
+calls the controller independently of the remote listener. Its local control
+sends one explicit question. It checks the provider name, transport policy,
+help and provider list without exposing the settings file or session state.
+The test records synthetic data in an unredacted temporary transcript.
+It uses an unreachable CLI path beneath an existing regular file.
+
+```powershell
+python -I -B tools/test-ai-origin.py --exe .\x64\Release\KnLiveDbg.exe
+.\x64\Release\KnLiveDbg.exe --self-test remote-protocol
+.\x64\Release\KnLiveDbg.exe --self-test connect-argv
+```
+
+An x64 Release control based on `bc91fb1` with the initial probe sent four
+additional completion requests and one catalog request. The calls included
+remote, nested and operator-labelled input within a remote dispatch scope.
+
+The updated build sent only the local question. The controller rejected 14
+requests and returned four limited views. The destination, evidence, pending
+disclosure and tool plan, history and transcript stayed unchanged. A quoted
+status token that the two parsers read differently was also denied.
+
+In a separate test, an authenticated loopback client received five `denied`
+replies without any jobs reaching the queue. It then submitted a permitted
+policy query on the same connection. The protocol test used a synthetic
+engine reply and passed 72 checks. The connection argument test passed four.
+The two tests cover different parts of the path on one host. They do not
+measure cross-host behavior, confine a CLI launched locally or establish
+isolation from other commands available to a trusted remote operator.
+
 ## AI console display on 2026-12-22
 
 The [display test](../tools/test-ai-display.py) uses two independent loopback

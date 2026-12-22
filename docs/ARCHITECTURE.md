@@ -1984,8 +1984,12 @@ OS proxy/DNS configuration and local administrators remain trusted. HTTP provide
 credentials are bound privately and never placed in preview or audit records.
 External CLI evidence transfer is rejected because that process's file access
 and egress are not confined. `local-only` also blocks reviewed HTTP disclosure.
-Approval is console-local: remote console commands and nested AI plans cannot
-invoke it, and no MCP approval tool is exposed.
+Only the local operator can approve a disclosure. The remote listener accepts
+[fixed AI queries](REMOTE_SETUP.md#ai-queries-from-b) and rejects other AI
+commands before queueing. The controller verifies the origin and compares
+the console tokens with the remote tokens before rendering a limited reply.
+It never routes these queries through the prompt handler. A nested AI plan
+cannot invoke approval, and no MCP approval tool is exposed.
 
 At the provider boundary, collected stdout/stderr and unclassified requests are
 denied for every provider, including CLI. Operator-authored questions and planning

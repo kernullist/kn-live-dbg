@@ -51,6 +51,12 @@ Session takeover, arbitrary backend/control operations, nested listeners and
 shutdown commands are restricted; see the operator guide's supported/blocked
 table. A retains local stop/status/write-off controls.
 
+The listener admits only [fixed AI queries](REMOTE_SETUP.md#ai-queries-from-b)
+before queueing a command. The engine checks the origin and parsed arguments
+again. It builds these replies separately from local AI output. Status omits
+model names, credential sources, paths, endpoints and session evidence.
+Unknown AI verbs and extra arguments are denied without echoing the input.
+
 Disconnect/stop removes queued requests that have not begun. An already running
 command may complete; a lost response does not mean rollback. Do not blindly
 retry a write after disconnection. State and output files belong to A.

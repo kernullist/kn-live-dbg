@@ -24,18 +24,25 @@ static int RunCommandAuditSelfTest()
     DbgEngBackend dbgeng;
     AiProviderRuntime ai;
     AiPlanState aiState = {};
-    auto run = [&](const std::wstring& line, std::wstring* delivered = nullptr)
+    // The command audit models direct console input. Exercise the production
+    // origin check without granting a special privilege to a test label.
+    auto run = [&](const std::wstring& line, std::wstring* delivered = nullptr, const wchar_t* origin = L"operator")
     {
         std::wostringstream sink;
         std::wstreambuf* oldOut = std::wcout.rdbuf(sink.rdbuf());
         std::wstreambuf* oldErr = std::wcerr.rdbuf(sink.rdbuf());
         CommandExecutionResult result = ExecuteCommandWithTranscript(
-            Split(line), line, L"selftest", state, dbgeng, device, service, symbols, ai, aiState, false);
+            Split(line), line, origin, state, dbgeng, device, service, symbols, ai, aiState, false);
         std::wcout.rdbuf(oldOut);
         std::wcerr.rdbuf(oldErr);
         if (delivered) { *delivered = sink.str(); }
         return result;
     };
+
+    const auto untrustedOrigin = run(L"ai status", nullptr, L"selftest");
+    check(untrustedOrigin.KeepRunning && untrustedOrigin.Output.empty() &&
+        untrustedOrigin.Error == L"AI command requires the local operator console\n" && state.CommandHistory.empty(),
+        L"unknown AI origin has no operator access");
 
     // Exercise the API boundary as well as the documented bit meanings. A
     // failed/short query may leave plausible bytes behind; they are not evidence.

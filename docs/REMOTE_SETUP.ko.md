@@ -153,7 +153,7 @@ B는 raw `knkd>` 줄을 보낸다. 계약은 **deny-list**이지 MCP 툴 카탈�
 - `log enable|disable|status`
 - unknown / DbgEng-only 이름 (`CommandRegistry` miss)
 
-**B에서 허용**, 쓰기 포함: native 스캐너, `dt`, `d*`, 값이 있는 `e*` / `pe*`, `dump-*`, `!snapshot`, `!diff`, `!ti`, `!timeline`, `ai`, `write on` / `write off`, `probe status` / `info`, 인자 없는 `.sympath`, `.reload`, `home`.
+**B에서 허용하는 명령**에는 native 스캐너, `dt`, `d*`, 값이 있는 `e*` / `pe*`, `dump-*`, `!snapshot`, `!diff`, `!ti`, `!timeline`, [AI 상태 조회](#b에서-ai-상태-조회), `write on` / `write off`, `probe status` / `info`, 인자 없는 `.sympath`, `.reload`, `home`이 있다.
 
 dump / snapshot은 **A 디스크**에, 로컬 TUI와 같은 경로로 쓴다. B로 multi-GB pull은 없다.
 
@@ -163,7 +163,18 @@ dump / snapshot은 **A 디스크**에, 로컬 TUI와 같은 경로로 쓴다. B�
 
 서버는 엔진을 기다리는 동안에도 제어 프레임을 읽는다. 프로토콜 `cancel`은 큐의 요청을 제거하고 `cancelled`를 반환하며, 이미 디스패치됐으면 `not-cancelable`을 반환한다. 연결 종료와 리스너 중지도 큐의 요청을 제거하므로 버려진 명령이 나중에 실행되지 않는다. 실행 중인 명령은 끝까지 진행한다. 현재 클라이언트는 결과를 동기적으로 기다리며, 실행 중 Ctrl+C를 `cancel` 요청에 연결하지 않는다.
 
-B의 `ai`는 A의 provider 설정을 사용한다. `local-only`는 KnLiveDbg HTTP 호출을 차단하지만 외부 CLI는 네트워크를 사용할 수 있고, 허용된 운영자는 AI 설정을 변경할 수 있다. 별도의 자격 증명 접근 경계가 아니다.
+### B에서 AI 상태 조회
+
+개발 버전의 B에서 `ai` 또는 `ai status`를 입력하면 공급자 이름과 전송 정책을 확인할 수 있다.
+`ai policy`와 `ai policy status`는 정책만 표시한다. `ai providers`는 지원하는 공급자 목록을,
+`ai help`는 원격에서 쓸 수 있는 조회 명령을 보여 준다. 각 명령의 첫 `ai`를 `ai config`로 바꿔도 된다.
+따옴표나 추가 인자 없이 입력한다.
+
+공급자 호출, 설정 변경, 모델 목록 갱신, 비공개 증거 검토, 계획 실행 등 나머지 AI 명령은 A에서 입력한다.
+이전 빌드에서는 B도 A의 공급자를 사용할 수 있었다. 현재는 A에서 `allow-remote` 정책이나 `private`을
+선택했더라도 이 제한을 적용한다. A에서 직접 실행한 CLI는 여전히 네트워크를 사용할 수 있다.
+B의 자동 완성은 로컬 표를 사용하므로 A가 거부하는 명령도 제시할 수 있다.
+[Windows 검증 범위](VALIDATION.md#remote-ai-queries-on-2026-12-22)
 
 ---
 

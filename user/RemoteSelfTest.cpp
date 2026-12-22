@@ -356,6 +356,28 @@ int RunRemoteProtocolSelfTest()
     Check(&ctx, IsRemoteDeniedCommandLine(L"probe load", nullptr), L"deny-probe-load");
     Check(&ctx, IsRemoteDeniedCommandLine(L"AI SHARE send 123 confirm", nullptr), L"deny-remote-evidence-approval");
     Check(&ctx, IsRemoteDeniedCommandLine(L"ai share preview package", nullptr), L"deny-remote-evidence-review");
+    bool closed = true;
+    for (const auto* line : {
+        L"AI ASK text", L"ai arbitrary text", L"ai preview question", L"ai chat text", L"ai diagnose text",
+        L"ai use private", L"ai config test", L"ai config base-url http://127.0.0.1", L"ai auth", L"ai save",
+        L"ai config policy allow-remote", L"ai policy local-only", L"ai models refresh", L"ai plan task",
+        L"ai run all", L"ai go", L"ai write confirm", L"ai show evidence", L"ai report path",
+        L"ai transcript off", L"ai propose package", L"ai follow-image help", L"ai status extra",
+        L"ai config status extra", L"ai providers extra", L"ai policy status extra", L"ai help ask",
+        L"ai config policy status extra", L"ai \"ask\" text", L"ai test --help", L"ai config config" })
+    {
+        closed &= IsRemoteDeniedCommandLine(line, nullptr);
+    }
+    Check(&ctx, closed, L"remote-ai-default-deny");
+    bool readOnly = true;
+    for (const auto* line : {
+        L"ai", L"ai status", L"ai help", L"ai providers", L"ai policy", L"ai policy status",
+        L"AI CONFIG", L"ai config status", L"ai config help", L"ai config providers", L"ai config policy",
+        L"  aI\tConfig\tPolicy STaTUS " })
+    {
+        readOnly &= !IsRemoteDeniedCommandLine(line, nullptr);
+    }
+    Check(&ctx, readOnly, L"remote-ai-read-only-queries");
     Check(&ctx, !IsRemoteDeniedCommandLine(L"dt nt!_EPROCESS", nullptr), L"allow-dt");
     Check(&ctx, IsRemoteAddressOnlyEnter(L"eb ffff800000000000"), L"address-only-eb");
     Check(&ctx, IsRemoteAddressOnlyEnter(L"ef ffff800000000000"), L"address-only-ef");
@@ -484,15 +506,35 @@ int RunRemoteProtocolSelfTest()
                 std::wstring helloType;
                 knremote::GetStringField(hello, L"type", &helloType);
                 Check(&ctx, gotHello && helloType == L"hello", L"auth-ok-hello");
-                const auto resultRoundTrip = [&](const std::wstring& expectedOut, const std::wstring& expectedErr)
+                const auto deniedBeforeQueue = [&](const std::wstring& line)
                 {
-                    if (!SendTestJson(okSock, knremote::MakeObject(L"command-submit", L"c-output", L"\"line\":\"version\"")) ||
+                    const auto frame = knremote::MakeObject(L"command-submit", L"c-ai", L"\"line\":" + knremote::Quote(line));
+                    std::wstring response, kind, id, code, text, details;
+                    bool failed = false, last = false;
+                    return SendTestJson(okSock, frame) && RecvAuthJson(okSock, &response, &recvError) &&
+                        knremote::GetStringField(response, L"type", &kind) && kind == L"command-result" &&
+                        knremote::GetStringField(response, L"id", &id) && id == L"c-ai" &&
+                        knremote::GetStringField(response, L"code", &code) && code == L"denied" &&
+                        knremote::GetStringField(response, L"stdout", &text) && text.empty() &&
+                        knremote::GetStringField(response, L"stderr", &details) &&
+                        details == L"denied: AI command requires the local operator console" &&
+                        knremote::GetBoolField(response, L"isError", &failed) && failed &&
+                        knremote::GetBoolField(response, L"last", &last) && last && !server.TryPopJob();
+                };
+                Check(&ctx, deniedBeforeQueue(L"AI ask synthetic-question") &&
+                    deniedBeforeQueue(L"ai use private") && deniedBeforeQueue(L"ai write confirm") &&
+                    deniedBeforeQueue(L"ai config policy status extra") && deniedBeforeQueue(L"ai show evidence"),
+                    L"remote-ai-denied-before-enqueue");
+                const auto resultRoundTrip = [&](const std::wstring& expectedOut, const std::wstring& expectedErr,
+                                                 const std::wstring& line = L"version")
+                {
+                    if (!SendTestJson(okSock, knremote::MakeObject(L"command-submit", L"c-output", L"\"line\":" + knremote::Quote(line))) ||
                         WaitForSingleObject(server.JobReadyEvent(), 5000) != WAIT_OBJECT_0)
                     {
                         return false;
                     }
                     const auto job = server.TryPopJob();
-                    if (!job)
+                    if (!job || job->Line != line)
                     {
                         return false;
                     }
@@ -531,6 +573,8 @@ int RunRemoteProtocolSelfTest()
                 Check(&ctx, resultRoundTrip(L"", std::wstring(1024 * 1024 + 17, L'x')),
                     L"result-stderr-spans-frames");
                 Check(&ctx, resultRoundTrip(L"", L""), L"result-empty-streams-terminate");
+                Check(&ctx, resultRoundTrip(L"policy read", L"", L"AI config policy status"),
+                    L"remote-ai-query-after-denials");
                 Check(&ctx, SendTestJson(okSock, knremote::MakeObject(L"command-submit", L"c-2", L"\"line\":\"version\"")),
                     L"queued-command-send");
                 Check(&ctx, WaitForSingleObject(server.JobReadyEvent(), 5000) == WAIT_OBJECT_0, L"queued-command-arrived");

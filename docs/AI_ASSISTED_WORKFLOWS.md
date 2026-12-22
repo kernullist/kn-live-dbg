@@ -86,8 +86,11 @@ If another save is in progress, retry after it finishes. A recovery error
 identifies the retained files in the local console.
 If the settings name is missing while its previous copy is present,
 the runtime treats the settings as unreadable until the file is recovered.
-The remote console can read the active policy. Changing it requires the local
-console.
+The [remote console](REMOTE_SETUP.md#ai-queries-from-b) can read the provider
+name and policy, list supported providers and display remote AI help. Type
+questions, settings changes, evidence commands and approvals at the local
+console. The `allow-remote` policy controls outbound transport from this host.
+It grants no additional commands to a connected client.
 
 ## Reading provider output
 

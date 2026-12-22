@@ -134,6 +134,10 @@ bool ParseRemoteConnectArgs(
     std::wstring* error);
 
 bool HasUnknownControllerArgv(int argc, wchar_t** argv);
+// The listener and controller both check the exact query shape. A remote
+// credential does not grant access to the controller's AI session.
+enum class RemoteAiQuery { Denied, Status, Policy, Providers, Help };
+RemoteAiQuery ClassifyRemoteAiQuery(const std::vector<std::wstring>& args);
 bool IsRemoteDeniedCommandLine(const std::wstring& line, std::wstring* reason);
 bool IsRemoteAddressOnlyEnter(const std::wstring& line);
 

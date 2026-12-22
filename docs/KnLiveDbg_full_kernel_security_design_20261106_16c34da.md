@@ -1792,6 +1792,8 @@ typed tool에는 실제 source·target·scope ID와 제한된 parameter만 전�
 
 ### 19.3. “private”와 실제 오프라인을 분리
 
+개발 버전은 원격 콘솔 접속 권한과 분석 호스트의 AI 사용 권한을 구분한다. 원격 접속자는 [공급자 이름·정책 조회와 정적 안내](REMOTE_SETUP.ko.md#b에서-ai-상태-조회)만 사용할 수 있다. 수신기는 다른 AI 명령을 대기열에 넣기 전에 거부한다. 엔진도 실행 출처와 인자를 다시 확인한다. 공급자 호출, 외부 CLI 시작, 설정 변경, 비공개 증거와 승인 처리는 로컬 운영자에게만 허용한다. [원격 AI 조회 시험](VALIDATION.md#remote-ai-queries-on-2026-12-22)
+
 현재 `private` preset은 외부 CLI를 사용하며 `local-only`가 그 자식 프로세스의 네트워크를 차단하는 계약은 아니다. 이 상태를 문서에 명시한 점은 유지해야 한다. [R20]
 
 개발 버전의 `ai config policy offline`은 AI 공급자 HTTP 요청, 모델 목록 갱신, 외부 Codex CLI 실행을 차단한다. 이전 버전에서 `offline`을 선택하고 저장한 설정에는 `local-only`가 기록돼 있으므로 명시적으로 바꿔야 한다. [AI 정책 설정](AI_ASSISTED_WORKFLOWS.md#configure-a-provider)

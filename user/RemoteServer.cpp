@@ -1256,6 +1256,31 @@ void RemoteServer::HandleClient(SOCKET client, const std::wstring& peerIp, uint3
     knremote::CloseTcpGraceful(client, knremote::kCloseDrainMs);
 }
 
+RemoteAiQuery ClassifyRemoteAiQuery(const std::vector<std::wstring>& args)
+{
+    if (args.empty() || args.size() > 4) { return RemoteAiQuery::Denied; }
+    auto words = args;
+    for (auto& word : words)
+    {
+        for (auto& ch : word) { ch = static_cast<wchar_t>(towlower(ch)); }
+    }
+    if (words[0] != L"ai") { return RemoteAiQuery::Denied; }
+    const size_t action = words.size() > 1 && words[1] == L"config" ? 2 : 1;
+    if (words.size() == action) { return RemoteAiQuery::Status; }
+    if (words.size() == action + 1)
+    {
+        if (words[action] == L"status") { return RemoteAiQuery::Status; }
+        if (words[action] == L"help") { return RemoteAiQuery::Help; }
+        if (words[action] == L"providers") { return RemoteAiQuery::Providers; }
+        if (words[action] == L"policy") { return RemoteAiQuery::Policy; }
+    }
+    if (words.size() == action + 2 && words[action] == L"policy" && words[action + 1] == L"status")
+    {
+        return RemoteAiQuery::Policy;
+    }
+    return RemoteAiQuery::Denied;
+}
+
 bool IsRemoteDeniedCommandLine(const std::wstring& line, std::wstring* reason)
 {
     bool denied = false;
@@ -1309,11 +1334,10 @@ bool IsRemoteDeniedCommandLine(const std::wstring& line, std::wstring* reason)
             set(L"log is console-local");
             break;
         }
-        if (canonical == L"ai" && args.size() >= 2)
+        if (canonical == L"ai" && ClassifyRemoteAiQuery(args) == RemoteAiQuery::Denied)
         {
-            auto action = args[1];
-            for (auto& c : action) { c = static_cast<wchar_t>(towlower(c)); }
-            if (action == L"share") { set(L"evidence disclosure approval is console-local"); break; }
+            set(L"AI command requires the local operator console");
+            break;
         }
         if (canonical == L".sympath+")
         {

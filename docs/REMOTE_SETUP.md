@@ -153,7 +153,7 @@ B submits raw `knkd>` lines. The contract is a **deny-list**, not the MCP tool c
 - `log enable|disable|status`
 - unknown / DbgEng-only names (`CommandRegistry` miss)
 
-**Allowed from B**, including writes: native scanners, `dt`, `d*`, `e*` / `pe*` **with values on the line**, `dump-*`, `!snapshot`, `!diff`, `!ti`, `!timeline`, `ai`, `write on` / `write off`, `probe status` / `info`, `.sympath` with no args, `.reload`, `home`.
+**Commands allowed from B** include native scanners, `dt`, `d*`, `e*` / `pe*` **with values on the line**, `dump-*`, `!snapshot`, `!diff`, `!ti`, `!timeline`, [AI status queries](#ai-queries-from-b), `write on` / `write off`, `probe status` / `info`, `.sympath` with no args, `.reload` and `home`.
 
 Dumps and snapshots land on **A's filesystem**, at the same paths the local TUI would use. B does not pull multi-GB files.
 
@@ -163,7 +163,20 @@ Command failures propagate as error frames with a code such as `command-failed`,
 
 While waiting for the engine, the server continues reading control frames. Protocol `cancel` removes a queued request and returns `cancelled`; if dispatch has started, it returns `not-cancelable`. Disconnect and listener stop also remove queued work, so abandoned commands cannot execute later. Running commands continue to completion. The shipped client waits synchronously for each result and does not bind Ctrl+C to an in-flight `cancel` request.
 
-`ai` from B uses A's provider configuration. `local-only` blocks KnLiveDbg HTTP calls, but an external CLI may still use the network, and an authorized operator can change AI settings. It is not a separate credential-access boundary.
+### AI queries from B
+
+On current `main`, B can type `ai` or `ai status` to see the provider name
+and transport policy. `ai policy` and `ai policy status` show just the policy.
+`ai providers` lists supported providers and `ai help` lists remote queries.
+Each form also accepts `ai config` in place of `ai`. Use plain words without
+quotes or extra arguments.
+
+Run all other AI commands on A. This includes provider requests, changes to
+settings, model refreshes, private evidence review and plan execution. Earlier
+builds let B use A's provider. The new restriction applies even when A uses
+`allow-remote` or the `private` preset. A's own CLI can still use the network.
+Completion suggestions on B come from local tables and may include commands
+that A rejects. [Windows origin checks](VALIDATION.md#remote-ai-queries-on-2026-12-22)
 
 ---
 
