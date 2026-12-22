@@ -31,9 +31,14 @@ static constexpr wchar_t kRemotePolicyVariable[] = L"KNLIVEDBG_AI_REMOTE_POLICY"
 static const wchar_t* kCodexOAuthTokenUrl = L"https://auth.openai.com/oauth/token";
 static const wchar_t* kCodexOAuthClientId = L"app_EMoamEEZ73f0CkXaXp7hrann";
 
+// A retained grant keeps its own marker alive. Restoring the same settings
+// in this or another runtime can never recreate the previous identity.
+struct AiDisclosureScope {};
+
 class AiDisclosureGrant
 {
 public:
+    std::shared_ptr<const AiDisclosureScope> Scope;
     std::wstring Id, Destination, Binding, Facts, FactsSha, ManifestSha, System, Access, Refresh;
     EvidenceDisclosurePackage Package;
     std::atomic<unsigned> State{0}; // 0 reviewed; 1 approved with intent; 2 consumed/revoked; 3 preparing intent.
@@ -3079,8 +3084,15 @@ bool AiProviderRuntime::LoadDotEnvFiles(const std::vector<std::wstring>& paths, 
     return loaded;
 }
 
+void AiProviderRuntime::StartDisclosureScope()
+{
+    disclosureScope_ = std::make_shared<AiDisclosureScope>();
+}
+
 void AiProviderRuntime::ReloadFromEnvironment()
 {
+    // A full reload reselects settings and credential sources.
+    StartDisclosureScope();
     std::wstring provider = ConfigValue(L"KNLIVEDBG_AI_PROVIDER", nullptr);
     if (!provider.empty())
     {
@@ -3167,6 +3179,7 @@ bool AiProviderRuntime::SetProvider(const std::wstring& provider, std::wstring* 
             break;
         }
 
+        StartDisclosureScope();
         settings_.Provider = kind;
         ApplyProviderDefaults(false);
         LoadCredentials();
@@ -3178,19 +3191,25 @@ bool AiProviderRuntime::SetProvider(const std::wstring& provider, std::wstring* 
 
 void AiProviderRuntime::SetModel(const std::wstring& model)
 {
-    settings_.Model = Trim(model);
+    auto next = Trim(model);
+    if (settings_.Model != next) { StartDisclosureScope(); }
+    settings_.Model = std::move(next);
     ApplyProviderDefaults(true);
 }
 
 void AiProviderRuntime::SetBaseUrl(const std::wstring& baseUrl)
 {
-    settings_.BaseUrl = Trim(baseUrl);
+    auto next = Trim(baseUrl);
+    if (settings_.BaseUrl != next) { StartDisclosureScope(); }
+    settings_.BaseUrl = std::move(next);
     ApplyProviderDefaults(true);
 }
 
 void AiProviderRuntime::SetReasoningEffort(const std::wstring& effort)
 {
-    settings_.ReasoningEffort = Trim(effort);
+    auto next = Trim(effort);
+    if (settings_.ReasoningEffort != next) { StartDisclosureScope(); }
+    settings_.ReasoningEffort = std::move(next);
 }
 
 bool AiProviderRuntime::SetRemotePolicy(const std::wstring& policy, std::wstring* error)
@@ -3209,6 +3228,7 @@ bool AiProviderRuntime::SetRemotePolicy(const std::wstring& policy, std::wstring
             break;
         }
 
+        if (settings_.RemotePolicy != parsed) { StartDisclosureScope(); }
         settings_.RemotePolicy = parsed;
         settings_.RemotePolicySource = L"session";
         LoadCredentials();
@@ -3861,6 +3881,13 @@ void AiProviderRuntime::RevokeEvidenceReview(AiEvidenceReview* review)
     *review = {};
 }
 
+bool AiProviderRuntime::RevokeStaleEvidenceReview(AiEvidenceReview* review) const
+{
+    if (!review || !review->Grant || review->Grant->Scope == disclosureScope_) { return false; }
+    RevokeEvidenceReview(review);
+    return true;
+}
+
 bool AiProviderRuntime::PrepareEvidenceReview(const EvidenceDisclosurePackage& package, AiEvidenceReview* review, std::wstring* error) const
 {
     if (!review) { return false; }
@@ -3876,6 +3903,7 @@ bool AiProviderRuntime::PrepareEvidenceReview(const EvidenceDisclosurePackage& p
         return false;
     }
     auto grant = std::make_shared<AiDisclosureGrant>();
+    grant->Scope = disclosureScope_;
     if (!DisclosureDestination(&grant->Destination, &grant->Binding, &grant->Access, &grant->Refresh, error)) { return false; }
     grant->Id = NewDisclosureId(); grant->Facts = verified.Facts; grant->FactsSha = verified.FactsSha256;
     grant->ManifestSha = verified.ManifestSha256; grant->System = DisclosureExplanationInstructions(parsed.Family);
@@ -3896,6 +3924,7 @@ bool AiProviderRuntime::ApproveEvidenceReview(const AiEvidenceReview& review, co
     if (!grant || confirmationId != grant->Id || review.Id != grant->Id || review.Facts != grant->Facts ||
         review.Destination != grant->Destination || review.System != grant->System || review.FactsSha256 != grant->FactsSha || review.ManifestSha256 != grant->ManifestSha)
         { return fail(L"exact pending evidence review and confirmation ID required"); }
+    if (grant->Scope != disclosureScope_) { return fail(L"provider session or settings changed; prepare a new review"); }
     std::wstring destination, binding, access, refresh;
     if (!DisclosureDestination(&destination, &binding, &access, &refresh, error)) { return false; }
     if (binding != grant->Binding) { return fail(L"provider settings or credentials changed; prepare a new review"); }
@@ -3946,6 +3975,12 @@ bool AiProviderRuntime::Complete(const AiCompletionRequest& request, AiCompletio
             if (!grant || !grant->State.compare_exchange_strong(expected, 2))
                 { if (error) { *error = L"evidence transfer requires unused explicit approval and committed intent"; } break; }
             disclosureConsumed = true;
+            // Consume first so a change after intent still gets a terminal record.
+            if (grant->Scope != disclosureScope_)
+            {
+                if (error) { *error = L"provider session or settings changed before dispatch"; }
+                break;
+            }
             std::wstring destination, binding, access, refresh;
             DisclosureFactsIdentity facts;
             if (request.System != grant->System || request.Prompt != grant->Facts || !ParseDisclosureFacts(request.Prompt, &facts))
@@ -4141,33 +4176,24 @@ void AiProviderRuntime::ApplyProviderDefaults(bool preserveModel)
 
 void AiProviderRuntime::LoadCredentials()
 {
-    settings_.ApiKey.clear();
-    settings_.ApiKeySource.clear();
-
-    if (settings_.RemotePolicy == AiRemotePolicy::Offline) { return; }
-
-    if (settings_.Provider == AiProviderKind::DeepSeek)
+    std::wstring key, source;
+    if (settings_.RemotePolicy != AiRemotePolicy::Offline)
     {
-        std::wstring source;
-        settings_.ApiKey = ConfigValue(L"KNLIVEDBG_DEEPSEEK_API_KEY", &source);
-        settings_.ApiKeySource = source;
-        if (settings_.ApiKey.empty())
+        if (settings_.Provider == AiProviderKind::DeepSeek)
         {
-            settings_.ApiKey = ConfigValue(L"DEEPSEEK_API_KEY", &source);
-            settings_.ApiKeySource = source;
+            key = ConfigValue(L"KNLIVEDBG_DEEPSEEK_API_KEY", &source);
+            if (key.empty()) { key = ConfigValue(L"DEEPSEEK_API_KEY", &source); }
+        }
+        else if (settings_.Provider == AiProviderKind::OpenRouter)
+        {
+            key = ConfigValue(L"KNLIVEDBG_OPENROUTER_API_KEY", &source);
+            if (key.empty()) { key = ConfigValue(L"OPENROUTER_API_KEY", &source); }
         }
     }
-    else if (settings_.Provider == AiProviderKind::OpenRouter)
-    {
-        std::wstring source;
-        settings_.ApiKey = ConfigValue(L"KNLIVEDBG_OPENROUTER_API_KEY", &source);
-        settings_.ApiKeySource = source;
-        if (settings_.ApiKey.empty())
-        {
-            settings_.ApiKey = ConfigValue(L"OPENROUTER_API_KEY", &source);
-            settings_.ApiKeySource = source;
-        }
-    }
+    // Even reselecting the same provider can load a different key.
+    if (settings_.ApiKey != key) { StartDisclosureScope(); }
+    settings_.ApiKey = std::move(key);
+    settings_.ApiKeySource = std::move(source);
 }
 
 bool AiProviderRuntime::CompleteWithCodexCli(const AiCompletionRequest& request, AiCompletionResponse* response, std::wstring* error) const

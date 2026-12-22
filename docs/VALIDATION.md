@@ -9389,6 +9389,38 @@ missing settings name with a retained recovery copy, and an output that
 would exceed the 1 MiB read limit. The neighboring `.tmp` file kept its
 original bytes. [Release runtime, storage and disclosure checks](https://github.com/kernullist/kn-live-dbg/actions/runs/47782768108)
 
+## AI disclosure approval lifetime on 2026-12-23
+
+The Windows x64 [native fixture](../tools/evidence-disclosure-selftest.cpp)
+presented synthetic minimized image facts to a numeric loopback receiver.
+With the previous provider, changing and restoring a setting left the old
+approval usable. A second runtime with matching settings could also use it.
+The receiver observed all 16 requests in the first row below and both
+unchanged controls. The test changed state either before approval or
+after intent publication, before calling the provider to dispatch.
+
+| Cases at each boundary | Before intent on current main | After intent on current main |
+| --- | --- | --- |
+| Switch to offline or local-only and back, restore the model, provider, base URL or reasoning effort, reload a changed model and restore it, or use a separate runtime | 8 denied | 8 denied |
+| Reload unchanged settings or refresh and restore a synthetic API key by reselecting the provider | 2 denied | 2 denied |
+| Set the same values again without a full reload | 1 sent | 1 sent |
+
+[The Python check](../tools/test-evidence-disclosure.py) compares request
+counts and private records. The ten preapproval denials created no intent
+or result. The ten denials after intent had a matching result under the
+original ID, with `not_dispatched` and HTTP status zero. Neither case sent
+a request. The two positive controls each sent once.
+
+The console check reads the policy, switches to `offline` and back to
+`allow-remote`, then tries the old ID. It requires the pending review to
+clear on the first change. Only a fresh preview may produce a transfer
+intent. A third preview is canceled.
+
+These checks use one command at a time and synthetic settings. They do
+not cover a live provider, concurrent configuration writes, changes
+between reads of external credential files or cancellation after dispatch.
+[Review procedure](AI_ASSISTED_WORKFLOWS.md#review-minimized-image-evidence)
+
 ## AI disclosure destination fields on 2026-12-23
 
 On Windows x64 the previous provider issued a disclosure review ID

@@ -486,6 +486,34 @@ def main():
                 check("unreviewed collected output" in result["error"], "origin guard precedes transport resolution")
             if mode in ("model_after", "key_after", "offline_after", "payload_after"):
                 check(result["outcome"] == "not_dispatched" and result["audit"], "consumed denial recorded")
+        # Change a setting and restore the original bytes. Check both sides
+        # of intent publication, including the durable result for a spent grant.
+        for field in ("offline", "local-only", "model", "provider", "url", "effort", "reload",
+                      "reload-same", "refresh", "other", "same"):
+            for when in ("before", "after"):
+                mode = f"other_{when}" if field == "other" else f"{when}_restore_{field}"
+                before = len(requests)
+                preview, outcome = run("--ai", base, mode)
+                check(preview["prepared"] and not outcome["reused"], f"{mode} single use")
+                review_id = preview["id"]
+                intent = base / f"transfer-{review_id}.knsend"
+                result = base / f"transfer-{review_id}.knsendresult"
+                if field == "same":
+                    check(outcome["approved"] and outcome["completed"] and outcome["audit"] and
+                          outcome["outcome"] == "completion_received" and len(requests) == before + 1,
+                          f"{mode} unchanged settings retain approval")
+                    continue
+                check(not outcome["completed"] and len(requests) == before and
+                      "provider session or settings changed" in outcome["error"], f"{mode} no dispatch")
+                if when == "before":
+                    check(not outcome["approved"] and not outcome["audit"] and not intent.exists() and
+                          not result.exists(), f"{mode} no intent")
+                else:
+                    receipt = json.loads(result.read_bytes())
+                    check(outcome["approved"] and outcome["audit"] and
+                          json.loads(intent.read_bytes())["review_id"] == receipt["review_id"] == review_id and
+                          receipt["outcome"] == outcome["outcome"] == "not_dispatched" and receipt["http_status"] == "0",
+                          f"{mode} consumed denial recorded under original intent")
         for provider in ("openrouter", "deepseek", "openai-codex-subscription"):
             before = len(requests)
             sent = run("--ai", base, "send", overrides={"KNLIVEDBG_AI_PROVIDER": provider})
@@ -604,7 +632,13 @@ def main():
                     if console_check:
                         lines = p.stdout.decode("utf-8").splitlines()
                         config_lines = [line.removeprefix("  env:    ") for line in lines if line.startswith("  env:    ")]
-                        check(len(config_lines) == 3 and len(set(config_lines)) == 1 and
+                        reviews = [json.loads(line)["review_id"] for line in lines
+                                   if line.startswith('{"schema":"kn.disclosure_review.v1"')]
+                        check(len(reviews) == len(set(reviews)) == 3 and
+                              lines.count("ai share: provider settings changed, pending review revoked") == 1 and
+                              [(Path(parts[2]) / f"transfer-{key}.knsend").exists() for key in reviews] == [False, True, False],
+                              "policy change revoked the old preview, only a fresh preview transferred")
+                        check(len(config_lines) == 5 and len(set(config_lines)) == 1 and
                               Path(config_lines[0]).parent == settings and Path(config_lines[0]).suffix == ".tmp" and
                               not list(settings.iterdir()),
                               "complete localized temporary settings path and cleanup")

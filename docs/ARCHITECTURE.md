@@ -1977,6 +1977,21 @@ failure. A new preview and confirmation are required. OAuth may refresh and retr
 one logical completion at the displayed endpoints; this is not an exactly-once
 HTTP delivery guarantee. Recipient processing, storage and deletion remain unknown.
 
+Each provider runtime owns a private object that identifies its current
+configuration. An evidence grant retains that object along with its existing
+payload and destination checks. A provider, policy, model, base URL, reasoning
+effort or loaded API key change replaces the object. A full settings reload
+does so even when it resolves to the same values. Neither restoring a value
+nor starting another runtime restores the previous identity.
+
+The console releases a stale preview after the settings command. The provider
+checks identity independently before publishing intent and after consuming
+approval, before dispatch. A mismatch before intent leaves no transfer record.
+A mismatch after intent consumes approval and attempts to record
+`not_dispatched`. [Approval lifetime tests](VALIDATION.md#ai-disclosure-approval-lifetime-on-2026-12-23)
+cover serial changes. This mechanism does not monitor external files between
+reads or cancel a request already in flight.
+
 The [destination check](VALIDATION.md#ai-disclosure-destination-fields-on-2026-12-23)
 uses the console's control character rules. The shared URL parser rejects
 these characters before passing a URL to WinHTTP. The disclosure provider

@@ -1000,8 +1000,18 @@ and linkage sidecar. An unread or unobserved range is never promoted to a match.
 Preview displays the exact payload and system instructions, provider endpoint,
 model and applicable OAuth refresh endpoint. It sends nothing and retains file
 leases. Send requires the matching review ID, `confirm`, unchanged provider
-settings/credentials and a committed private intent. Approval is used once, even
-when dispatch or the response fails. The private outcome record distinguishes a
+settings and credentials, and a committed private intent.
+
+On current `main`, changing the provider, policy, model, base URL or reasoning
+effort cancels the pending review. For example, switching to `offline` and
+then back to `allow-remote` requires a new preview. A full settings reload
+or a change to the loaded API key also ends the review. Checking status or
+assigning the same settings with an unchanged key keeps it available.
+A different provider session cannot use the review ID.
+[Approval lifetime tests](VALIDATION.md#ai-disclosure-approval-lifetime-on-2026-12-23)
+
+Approval is used once, even when dispatch or the response fails.
+The private outcome record distinguishes a
 received completion from unknown delivery; a missing result leaves the intent
 unresolved. Review again before making a new transfer decision. The OAuth path
 may refresh and retry the same logical completion; exactly-once delivery and

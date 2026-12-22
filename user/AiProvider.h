@@ -41,6 +41,7 @@ struct AiProviderSettings
 };
 
 class AiDisclosureGrant;
+struct AiDisclosureScope;
 class AiCliDirectoryBinding;
 struct EvidenceDisclosurePackage;
 enum class AiRequestOrigin { Unreviewed, OperatorText, ReviewedEvidence };
@@ -75,6 +76,8 @@ class AiProviderRuntime
 {
 public:
     AiProviderRuntime();
+    AiProviderRuntime(const AiProviderRuntime&) = delete;
+    AiProviderRuntime& operator=(const AiProviderRuntime&) = delete;
 
     const AiProviderSettings& Settings() const;
 
@@ -104,6 +107,7 @@ public:
     bool PrepareEvidenceReview(const EvidenceDisclosurePackage& package, AiEvidenceReview* review, std::wstring* error) const;
     bool ApproveEvidenceReview(const AiEvidenceReview& review, const std::wstring& confirmationId, AiCompletionRequest* request, std::wstring* error) const;
     static void RevokeEvidenceReview(AiEvidenceReview* review);
+    bool RevokeStaleEvidenceReview(AiEvidenceReview* review) const;
 
     static std::vector<std::wstring> SupportedProviderNames();
     static bool NormalizeProviderName(const std::wstring& value, AiProviderKind* provider, std::wstring* normalized);
@@ -121,10 +125,12 @@ private:
     };
 
     AiProviderSettings settings_;
+    std::shared_ptr<const AiDisclosureScope> disclosureScope_;
     std::shared_ptr<AiCliDirectoryBinding> cliDirectory_;
     std::vector<ConfigEntry> dotEnvValues_;
     std::wstring unreadableDotEnv_;
 
+    void StartDisclosureScope();
     void ApplyProviderDefaults(bool preserveModel);
     void LoadCredentials();
     std::wstring ConfigValue(const wchar_t* name, std::wstring* source, bool keepEmpty = false) const;

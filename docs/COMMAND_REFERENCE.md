@@ -878,8 +878,11 @@ and HTTP destination without sending. On current `main`,
 [control characters in the destination](VALIDATION.md#ai-disclosure-destination-fields-on-2026-12-23)
 block review. Check the URL, model and reasoning effort in `ai config status`.
 `ai share send <review-id> confirm` approves that review once.
-`ai share cancel` revokes it. A private intent must commit before
-dispatch. Configuration/payload changes, partial packages and reused approvals
+`ai share cancel` revokes it. After changing provider settings or policy,
+run `ai share preview` again. Restoring a previous setting leaves the old
+[review ID expired](VALIDATION.md#ai-disclosure-approval-lifetime-on-2026-12-23).
+A private intent must commit before dispatch.
+Configuration or payload changes, partial packages and reused approvals
 are denied. Failed or uncertain transfers need a new review and explicit decision;
 they are not retried automatically. Raw captured output cannot be sent through
 `ai explain`/`analyze` or automatic tool explanations. Operator-authored prompts

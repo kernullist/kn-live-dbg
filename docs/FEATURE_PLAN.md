@@ -93,8 +93,9 @@ from console status lines. [Loopback checks](VALIDATION.md#ai-console-display-on
 cover command previews, evidence replay, model completion tokens and the
 connectivity marker. [Destination tests](VALIDATION.md#ai-disclosure-destination-fields-on-2026-12-23)
 cover control characters in provider URLs, models and reasoning settings
-before disclosure approval. Live provider and interactive terminal coverage
-remains open.
+before disclosure approval. [Approval lifetime checks](VALIDATION.md#ai-disclosure-approval-lifetime-on-2026-12-23)
+cover settings changes before and after the intent record and separate
+provider sessions. Live provider and interactive terminal coverage remains open.
 
 The [remote AI queries](REMOTE_SETUP.md#ai-queries-from-b) in P15 and P16
 return a limited status or static help. [Listener and engine checks](VALIDATION.md#remote-ai-queries-on-2026-12-22)

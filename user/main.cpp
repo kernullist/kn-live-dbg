@@ -50817,6 +50817,13 @@ static void HandleAiCommand(
             HandleAiFreeFormCommand(args, state, dbgeng, device, service, symbols, ai, aiState);
         }
     } while (false);
+
+    // Release a stale preview's package leases immediately. Approval and
+    // dispatch also enforce this in the provider, including for copied grants.
+    if (ai.RevokeStaleEvidenceReview(&aiState.PendingDisclosure))
+    {
+        std::wcout << L"ai share: provider settings changed, pending review revoked\n";
+    }
 }
 
 // The caller checks the actual JSON and the loopback listener independently.
@@ -51453,10 +51460,26 @@ static int RunAiHandlerSelfTest(int argc, wchar_t** argv)
     const auto* proposal = argc == 6 ? argv[5] : nullptr;
     const auto package = LoadEvidenceDisclosure(root);
     if (package.Status != L"ready") { return 1; }
+    DebuggerState state{}; state.NumberBase = 16; state.Backend = DebuggerState::BackendMode::Native;
+    DeviceClient device; DriverService service(KNDBG_SERVICE_NAME, KNDBG_DISPLAY_NAME);
+    DbgEngBackend dbgeng; SymbolEngine symbols;
     AiPlanState aiState{};
+    const auto command = [&](const wchar_t* line) {
+        HandleAiCommand(Split(line), state, dbgeng, device, service, symbols, ai, aiState);
+    };
+    HandleAiShareCommand({L"ai", L"share", L"preview", root}, ai, aiState);
+    const auto stale = aiState.PendingDisclosure.Id;
+    command(L"ai policy status");
+    if (stale.empty() || stale != aiState.PendingDisclosure.Id) { return 1; }
+    command(L"ai policy offline");
+    if (ai.Settings().RemotePolicy != AiRemotePolicy::Offline || !aiState.PendingDisclosure.Id.empty()) { return 1; }
+    command(L"ai config policy allow-remote");
+    if (ai.Settings().RemotePolicy != AiRemotePolicy::AllowRemote) { return 1; }
+    HandleAiShareCommand({L"ai", L"share", L"send", stale, L"confirm"}, ai, aiState);
+    if (std::filesystem::exists(std::filesystem::path(package.Root) / (L"transfer-" + stale + L".knsend"))) { return 1; }
     HandleAiShareCommand({L"ai", L"share", L"preview", root}, ai, aiState);
     const auto id = aiState.PendingDisclosure.Id;
-    if (id.empty()) { return 1; }
+    if (id.empty() || id == stale) { return 1; }
     HandleAiShareCommand({L"ai", L"share", L"send", id, L"confirm"}, ai, aiState);
     if (!aiState.PendingDisclosure.Id.empty()) { return 1; }
     std::wstring result;
@@ -51466,9 +51489,6 @@ static int RunAiHandlerSelfTest(int argc, wchar_t** argv)
     HandleAiShareCommand({L"ai", L"share", L"preview", root}, ai, aiState);
     HandleAiShareCommand({L"ai", L"share", L"cancel"}, ai, aiState);
     if (!aiState.PendingDisclosure.Id.empty()) { return 1; }
-    DebuggerState state{}; state.NumberBase = 16; state.Backend = DebuggerState::BackendMode::Native;
-    DeviceClient device; DriverService service(KNDBG_SERVICE_NAME, KNDBG_DISPLAY_NAME);
-    DbgEngBackend dbgeng; SymbolEngine symbols;
     if (proposal)
     {
         wchar_t log[MAX_PATH + 1]{};

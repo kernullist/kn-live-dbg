@@ -73,6 +73,54 @@ static int RunPolicyTest(const wchar_t* settings, int count, wchar_t** commands)
     return 0;
 }
 
+// Keep the final settings identical so a comparison of the two endpoints
+// alone cannot observe the intervening change.
+static bool RestoreReviewSettings(AiProviderRuntime& ai, const std::wstring& field)
+{
+    const auto model = ai.Settings().Model;
+    const auto url = ai.Settings().BaseUrl;
+    const auto effort = ai.Settings().ReasoningEffort;
+    std::wstring error;
+    if (field == L"offline" || field == L"local-only")
+    {
+        if (!ai.SetRemotePolicy(field, &error) || ai.Settings().RemotePolicy == AiRemotePolicy::AllowRemote ||
+            !ai.SetRemotePolicy(L"allow-remote", &error)) { return false; }
+    }
+    else if (field == L"model") { ai.SetModel(L"another-model"); ai.SetModel(model); }
+    else if (field == L"url") { ai.SetBaseUrl(L"http://127.0.0.1:1"); ai.SetBaseUrl(url); }
+    else if (field == L"effort") { ai.SetReasoningEffort(L"another-effort"); ai.SetReasoningEffort(effort); }
+    else if (field == L"provider")
+    {
+        if (!ai.SetProvider(L"off", &error) || !ai.SetProvider(L"openrouter", &error)) { return false; }
+        ai.SetModel(model); ai.SetBaseUrl(url);
+    }
+    else if (field == L"reload")
+    {
+        if (!SetEnvironmentVariableW(L"KNLIVEDBG_AI_MODEL", L"another-model")) { return false; }
+        ai.ReloadFromEnvironment();
+        if (ai.Settings().Model == model || !SetEnvironmentVariableW(L"KNLIVEDBG_AI_MODEL", model.c_str())) { return false; }
+        ai.ReloadFromEnvironment();
+    }
+    else if (field == L"reload-same") { ai.ReloadFromEnvironment(); }
+    else if (field == L"refresh")
+    {
+        if (ai.Settings().ApiKey != L"sk-replace-me" ||
+            !SetEnvironmentVariableW(L"KNLIVEDBG_OPENROUTER_API_KEY", L"changed-synthetic-key") ||
+            !ai.SetProvider(L"openrouter", &error) || ai.Settings().ApiKey != L"changed-synthetic-key" ||
+            !SetEnvironmentVariableW(L"KNLIVEDBG_OPENROUTER_API_KEY", L"sk-replace-me") ||
+            !ai.SetProvider(L"openrouter", &error) || ai.Settings().ApiKey != L"sk-replace-me") { return false; }
+    }
+    else if (field == L"same")
+    {
+        if (!ai.SetRemotePolicy(L"allow-remote", &error) || !ai.SetProvider(L"openrouter", &error)) { return false; }
+        ai.SetModel(model); ai.SetReasoningEffort(effort); ai.SetBaseUrl(url);
+    }
+    else { return false; }
+    return ai.Settings().Provider == AiProviderKind::OpenRouter &&
+        ai.Settings().RemotePolicy == AiRemotePolicy::AllowRemote && ai.Settings().Model == model &&
+        ai.Settings().BaseUrl == url && ai.Settings().ReasoningEffort == effort;
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     if (argc < 3) { return 2; }
@@ -171,7 +219,13 @@ int wmain(int argc, wchar_t** argv)
     {
         if (!SaveObservationJson((fs::path(package.Root) / (L"transfer-" + review.Id + L".knsend")).wstring(), L"{}", nullptr)) { return 4; }
     }
-    const bool approved = ai.ApproveEvidenceReview(review, mode == L"wrong_id" ? L"wrong" : review.Id, &request, &error);
+    const auto change = [&](const std::wstring& prefix) {
+        return mode.compare(0, prefix.size(), prefix) != 0 || RestoreReviewSettings(ai, mode.substr(prefix.size()));
+    };
+    if (!change(L"before_restore_")) { return 7; }
+    AiProviderRuntime other;
+    auto& approver = mode == L"other_before" ? other : ai;
+    const bool approved = approver.ApproveEvidenceReview(review, mode == L"wrong_id" ? L"wrong" : review.Id, &request, &error);
     bool completed = false, second = false;
     if (approved)
     {
@@ -191,7 +245,9 @@ int wmain(int argc, wchar_t** argv)
         {
             if (!SaveObservationJson((fs::path(package.Root) / (L"transfer-" + review.Id + L".knsendresult")).wstring(), L"{}", nullptr)) { return 4; }
         }
-        completed = ai.Complete(request, &response, &error);
+        if (!change(L"after_restore_")) { return 7; }
+        auto& sender = mode == L"other_after" ? other : ai;
+        completed = sender.Complete(request, &response, &error);
         AiCompletionResponse repeated{}; std::wstring secondError;
         second = ai.Complete(request, &repeated, &secondError);
         AiCompletionRequest repeatedApproval;
