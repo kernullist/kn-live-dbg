@@ -449,6 +449,16 @@ ai go <review-id> confirm
 ai show evidence
 ```
 
+On current `main`, [`ai show` is a local command](VALIDATION.md#local-ai-session-views-on-2026-12-23).
+Use it alone for the session summary or with one view. `pending` and
+`tools` display the pending review. `plan` displays the command plan and
+`evidence` displays the last observation. Opening `plan` or `evidence`
+discards a pending tool review. An unknown view or extra argument returns
+usage locally and leaves the review available. To ask the provider a
+question beginning with “show”, use `ai ask show …`. Close all double
+quotes in console AI commands. An unfinished quote or embedded null
+stops the command before the console contacts a provider.
+
 **Check the selected session.** The `Device session at review` line
 shows the local connection epoch and two decimal PIDs. Epoch 0 means
 the device was closed. `selected_pid` identifies the console selection
@@ -532,8 +542,9 @@ current ring.
 
 Read each numbered tool and its arguments. Use the `tools-` ID printed by
 the controller for this plan. Copying a summary or typing `ai go` alone
-cannot approve a run. To cancel, use `ai no`. A new question or an unrelated
-command discards the pending review. A mistaken ID leaves it available for
+cannot approve a run. Type `ai go <review-id> confirm` or `ai no` on one
+line without quotes. A new question or an unrelated command discards
+the pending review. A mistaken ID leaves it available for
 inspection. Tool-specific parsing, file access, symbol lookup or target
 checks can still fail during execution. A failed run consumes the ID and
 earlier steps may have taken effect. Check the output before starting over.

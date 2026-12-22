@@ -9389,6 +9389,33 @@ missing settings name with a retained recovery copy, and an output that
 would exceed the 1 MiB read limit. The neighboring `.tmp` file kept its
 original bytes. [Release runtime, storage and disclosure checks](https://github.com/kernullist/kn-live-dbg/actions/runs/47782768108)
 
+## Local AI session views on 2026-12-23
+
+The x64 Release controller used a synthetic loopback provider and the
+operator dispatcher in [the tool review test](../tools/test-ai-tool-review.py).
+On the previous implementation, a request for a plan was followed by a
+second provider request containing the unknown view from `ai show`.
+The control stopped at that point. No tool ran.
+
+On current `main`, the following 31 inputs returned local errors. Each
+check compared the pending ID, the expected single-step plan, the last
+evidence text and command history with the state before the input.
+
+| Input | Cases |
+| --- | ---: |
+| Unknown view, extra arguments, invalid quotes, empty view or split line | 8 |
+| Dispatch arguments different from the original line | 4 |
+| Unclosed quote or embedded null inside the verb | 2 |
+| Seven line separators each in confirmation and cancellation | 14 |
+| Quoted cancellation or embedded null in confirmation or cancellation | 3 |
+
+The fixture also checked ordinary views, help, a mixed-case `tools`
+alias and a quoted planner question. The complete run received the expected 34 planner requests and
+one advisory request. No synthetic marker from the rejected
+inputs appeared in requests or console output. Four runs with altered provider replies also
+checked local refusals. The test uses the dispatcher directly and does
+not exercise keyboard input, a live provider or an installed external CLI.
+
 ## Private AI share commands on 2026-12-23
 
 On current `main`, the x64 Release controller ran the

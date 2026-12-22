@@ -2086,6 +2086,18 @@ the timeline filter builder and process filter parser without consulting a
 device, symbol engine or target file. Inexpensive built-in playbooks pass
 the same checks before direct execution.
 
+The [local review dispatcher](VALIDATION.md#local-ai-session-views-on-2026-12-23)
+checks `ai show`, `ai go` and `ai no` before changing the pending tool
+review, adding to history or starting progress output. It parses the
+original line again for every local AI command and checks for balanced
+quotes, embedded nulls and agreement with the dispatch arguments. Even a
+damaged verb must pass this check before free-form routing. Preview
+paths in `ai share` can contain spaces.
+Confirmation and cancellation of a tool plan require one unquoted line.
+An unknown session view has no route to free-form planning. Only valid
+views reach the session renderer. Existing transcript and output log
+settings still apply to successful views.
+
 The console holds one immutable list of typed steps and arguments under a
 fresh [local review ID](AI_ASSISTED_WORKFLOWS.md#approve-local-tools).
 Only a matching direct approval takes ownership of the list. The controller

@@ -873,6 +873,12 @@ reproduction. Use `disclosure <root>` to inspect it and `ai share preview <root>
 to review the minimized facts and destination. EFS is the default. Exit codes
 match `redact-image`. [IRP disclosure semantics](ARCHITECTURE.md#minimized-irp-disclosure)
 
+Use [`ai show [pending|tools|plan|evidence]`](AI_ASSISTED_WORKFLOWS.md#approve-local-tools)
+for local inspection. On current `main`, an unknown view or an extra argument
+returns usage without contacting a provider. To check a pending tool review
+without cancelling it, use `ai show pending` or `ai show tools`. Enter
+`ai go <review-id> confirm` or `ai no` on one line without quotes.
+
 In the local console, `ai share preview <root>` displays and pins the exact facts
 and HTTP destination without sending. On current `main`,
 [control characters in the destination](VALIDATION.md#ai-disclosure-destination-fields-on-2026-12-23)

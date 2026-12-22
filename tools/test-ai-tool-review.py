@@ -146,6 +146,23 @@ def exercise(exe, root, changed=None):
             thread.join()
     if any(root.iterdir()):
         raise AssertionError("tool review left files behind")
+    # Malformed local views must neither reach the provider nor reveal the
+    # supplied text. The provider checks every request for private markers.
+    view = b"usage: ai show [pending|tools|plan|evidence]"
+    go = b"expected an unquoted ai go <review-id> confirm on one line"
+    cancel = b"expected an unquoted ai no on one line"
+    mismatch = b"expected a complete AI command matching the input line"
+    malformed = b"invalid command: embedded NUL or unterminated quote"
+    # A trailing null changes the verb in "ai no", but only the final
+    # argument in "ai go <id> confirm". Check each rejection in order.
+    denials = ([view] * 8 + [view, go, cancel, mismatch] + [malformed] * 2 +
+               [go, cancel] * 7 + [cancel, go, malformed])
+    if (result.stdout.count(b"[ai.local.review] views=8 mismatched=4 broken_verbs=2 split=14 quoted_or_null=3 pending=1") != 1 or
+            result.stderr.splitlines()[:len(denials)] != denials or
+            any(value in result.stdout + result.stderr for value in (
+                b"private-review-typo", b"private-view-extra", b"private-unclosed", b"private-null", b"private-mismatch")) or
+            "unexpected" in calls):
+        raise AssertionError(f"local review mismatch, exit {result.returncode}, unexpected {calls.count('unexpected')}")
     if changed:
         expected = list(replies)[:list(replies).index(changed) + 1]
         marker = b"To read the listed files only" if changed in ("review-snapshot", "review-dump") else b"To run once, type ai go "
@@ -268,4 +285,4 @@ if __name__ == "__main__":
     for changed_reply in (None, "review-ti", "review-ti-reset", "review-snapshot", "review-dump"):
         with tempfile.TemporaryDirectory(prefix="kn-ai-review-") as tmp:
             exercise(args.exe.resolve(strict=True), Path(tmp), changed_reply)
-    print("PASS AI tool review: 34 planner requests, one advisory, 24 rejected plans, five timeline tools, five TI reads, four snapshot reads, one dump analysis, frozen symbol metadata, device session binding, no evidence transfer, four changed replies refused")
+    print("PASS AI tool review: 31 malformed local inputs refused, 34 planner requests, one advisory, 24 rejected plans, five timeline tools, five TI reads, four snapshot reads, one dump analysis, frozen symbol metadata, device session binding, no evidence transfer, four changed replies refused")

@@ -108,6 +108,9 @@ evidence and approvals.
 P15 and P16 require [one-time local approval](AI_ASSISTED_WORKFLOWS.md#approve-local-tools)
 for model-selected catalog tools. [T29 tests](VALIDATION.md#ai-tool-approval-on-2026-12-22)
 exercise a synthetic observation, plan replacement and partial execution.
+[Local session tests](VALIDATION.md#local-ai-session-views-on-2026-12-23)
+check that invalid views cannot become provider prompts and malformed
+tool confirmations and cancellations leave the review available.
 [Preflight tests](VALIDATION.md#ai-tool-preflight-on-2026-12-22) also check
 later-step arguments and process references before any tool runs.
 [Reviewed timeline windows](VALIDATION.md#reviewed-timeline-windows-on-2026-12-22)
