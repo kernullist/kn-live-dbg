@@ -412,8 +412,10 @@ def main():
             data = json.loads(body)
             requests.append((self.path, dict(self.headers), data))
             reviewed = False
+            planner = False
             try:
                 prompt = data.get("messages", [{}, {"content": None}])[1]["content"] if "messages" in data else data["input"][0]["content"][0]["text"]
+                planner = prompt.startswith("You are the KnLiveDbg tool router.")
                 if prompt.startswith(('{"schema":"kn.minimized_image_facts.v1"', '{"schema":"kn.minimized_irp_facts.v1"')):
                     reviewed = True
                     facts = json.loads(prompt)
@@ -445,6 +447,13 @@ def main():
             elif active["mode"] == "terminal_reply" and reviewed:
                 self.send_response(200)
                 payload = canonical({"choices": [{"message": {"content": advisory}}]}).encode()
+            elif planner:
+                # Only a standalone answer plan may request an advisory reply.
+                # Malformed proposals are tested separately in test-ai-tool-review.py.
+                self.send_response(200)
+                plan = {"schema": "kn-live-dbg.ai-capability-plan.v1", "summary": "answer only",
+                        "steps": [{"tool": "assistant.answer", "args": {}}]}
+                payload = canonical({"choices": [{"message": {"content": canonical(plan)}}]}).encode()
             else:
                 self.send_response(200)
                 payload = b'{"choices":[{"message":{"content":"advisory only"}}],"output_text":"advisory only"}'
@@ -662,7 +671,9 @@ def main():
             check(requests[before + 1][2]["messages"][1]["content"] == "what is the meaning of this dump?" and
                   requests[before + 3][2]["messages"][1]["content"] == "what is the meaning of this dump?",
                   "real operator question never includes expanded local context")
-            check("what is the meaning of this dump?" in requests[before + 2][2]["messages"][1]["content"], "real catalog planner preserves operator text")
+            planner_prompt = requests[before + 2][2]["messages"][1]["content"]
+            check(planner_prompt.startswith("You are the KnLiveDbg tool router.") and
+                  planner_prompt.endswith("what is the meaning of this dump?\n"), "real catalog planner preserves operator text")
             active["mode"] = "terminal_error"
             before = len(requests)
             cli("--self-test", "ai-disclosure", target, str(server.server_port), expected=1)

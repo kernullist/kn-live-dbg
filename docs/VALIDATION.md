@@ -15269,6 +15269,45 @@ This evidence covers loopback TLS and a local HTTP listener. Cross-host
 reservation and recovery, native HTTPS bindings, browser consent with an
 external issuer and kernel activity were outside this run.
 
+## AI tool approval on 2026-12-22
+
+Run the [tool review test](../tools/test-ai-tool-review.py) against the
+current x64 Release controller. The test provides a loopback model endpoint
+with a placeholder credential and isolates the settings and temporary files.
+
+```powershell
+python -I -B tools/test-ai-tool-review.py --exe .\x64\Release\KnLiveDbg.exe
+```
+
+In a separate build based on `42c2d45`, a fixed test hook passed a parsed
+`timeline.status` plan to the cost check. It ran immediately. When the
+hook put that same fixture in the pending slot, `ai go wrong extra` ran
+it again. The control opened no driver. With the provider off, both attempts to
+explain the result stopped at the existing disclosure policy.
+
+The updated controller received 15 planner replies. Four inexpensive
+proposals and one expensive proposal waited for review. Nine invalid
+replies stopped without another request. These included a second JSON
+document, duplicate keys, truncation, an internal MCP tool and a mixed
+answer and tool plan. Only a standalone `assistant.answer` led to an
+additional advisory request. The listener saw no private observation,
+review ID, captured tool output or session hint.
+
+Eight malformed review actions and three nonlocal attempts left the
+pending plan unchanged. A replacement invalidated the first ID. The
+local approval ran two checked steps against a synthetic timeline.
+The event contained a fake confirmation, a cancellation and terminal
+controls. Both the initial capture and evidence replay marked these lines
+as data. The model's PID filter did not change the next query's target.
+Cancellation, expiry, a successful run and a separate fixed plan that
+failed at step two all prevented reuse.
+
+The controller also ran a fixed inexpensive playbook and deferred an
+expensive one with the provider off. It checked the disabled state directly
+and skipped the explanation request. This single-host test covers captured
+wide streams and in-memory events. It does not test a live target change,
+an external CLI's network isolation, rollback or every tool's value checks.
+
 ## Remote AI queries on 2026-12-22
 
 The [origin test](../tools/test-ai-origin.py) uses a loopback provider and

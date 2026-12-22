@@ -1049,8 +1049,8 @@ namespace
         { L"ask", L"ai ask <prompt>", L"compatibility: send a free-form request" },
         { L"chat", L"ai chat <goal> [/verbose]", L"natural-language tool picker; skips playbooks" },
         { L"plan", L"ai plan <prompt>", L"build a validated command plan" },
-        { L"go", L"ai go", L"run a pending expensive local-tool plan" },
-        { L"no", L"ai no", L"cancel a pending expensive local-tool plan" },
+        { L"go", L"ai go <review-id> confirm", L"approve the pending tool plan once" },
+        { L"no", L"ai no", L"cancel the pending tool plan" },
         { L"run", L"ai run [index|all]", L"execute planned read-only commands" },
         { L"write", L"ai write [index] [confirm]", L"preview or confirm a write-like plan step" },
         { L"explain", L"ai explain <read-only-command...>", L"collect locally; raw output transfer is blocked" },
@@ -1114,7 +1114,7 @@ namespace
     const CompletionHint kAiShowTokens[] =
     {
         { L"plan", L"ai show plan", L"print the loaded command plan" },
-        { L"pending", L"ai show pending", L"print the pending expensive tool plan" },
+        { L"pending", L"ai show pending", L"print the pending tool plan and review ID" },
         { L"evidence", L"ai show evidence", L"print the last captured tool or evidence output" },
         { L"help", nullptr, L"show ai show usage" },
     };

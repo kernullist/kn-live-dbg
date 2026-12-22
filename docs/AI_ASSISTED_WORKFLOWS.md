@@ -347,6 +347,34 @@ minimized package is prepared and approved. `ai ask` requests advisory text;
 PID/image/address/dump hints and symbol paths are not appended to remote prompts.
 Use explicit planning when you need to inspect proposed commands first.
 
+### Approve local tools
+
+On current main, every catalog tool selected by the model waits for local
+approval, including a single inexpensive query. The same review applies to
+expensive built-in playbooks. A matching inexpensive local playbook or an
+exact evidence command can still run directly.
+
+```text
+ai chat check recent timeline activity
+ai show pending
+ai go <review-id> confirm
+ai show evidence
+```
+
+Read each numbered tool and its arguments. Use the `tools-` ID printed by
+the controller for this plan. Copying a summary or typing `ai go` alone
+cannot approve a run. To cancel, use `ai no`. A new question or an unrelated
+command discards the pending review. A mistaken ID leaves it available for
+inspection. Even a failed run consumes the ID, and earlier steps can already
+have taken effect. Check the output before deciding whether to start over.
+
+Approval covers the displayed steps once in this session. It grants no
+permission to send evidence. The controller marks captured tool text with
+`| ` on initial display and replay. The target can change between the preview
+and the first read. A review does not pin a live process or file version.
+
+### Run a command plan
+
 Plans use `kn-live-dbg.ai-plan.v2` and include purpose, risk, backend expectation
 and expected output. `ai run [index|all]` rejects write-like, shutdown/unload and
 nested AI commands. An index can be omitted for a single read-only item.

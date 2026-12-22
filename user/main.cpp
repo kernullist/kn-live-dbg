@@ -129,6 +129,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -809,6 +810,30 @@ struct AiCommandProposal
     bool WriteLike;
 };
 
+struct AiCapabilityStep
+{
+    std::wstring Tool;
+    std::wstring ArgsJson;
+};
+
+enum class AiCapabilitySource { Model, Mcp, Playbook };
+
+struct AiCapabilityPlan
+{
+    std::wstring Schema;
+    std::wstring Summary;
+    AiCapabilitySource Source = AiCapabilitySource::Playbook;
+    std::vector<AiCapabilityStep> Steps;
+};
+
+struct AiToolReview
+{
+    std::wstring Id;
+    AiCapabilityPlan Plan;
+    std::wstring Query;
+    bool Verbose;
+};
+
 struct AiPlanState
 {
     AiEvidenceReview PendingDisclosure;
@@ -830,10 +855,8 @@ struct AiPlanState
     std::wstring LastDumpPath;
     std::wstring LastEvidenceTitle;
     std::wstring LastEvidenceOutput;
-    bool HasPendingCapabilityPlan = false;
-    std::wstring PendingCapabilityJson;
-    std::wstring PendingQuery;
-    bool PendingVerbose = false;
+    // Only this session can consume the exact steps shown to the operator.
+    std::unique_ptr<const AiToolReview> PendingTools;
 };
 
 struct CommandExecutionResult
@@ -874,10 +897,6 @@ static void PreserveAiSessionSettings(AiPlanState& target, const AiPlanState& so
     target.LastDumpPath = source.LastDumpPath;
     target.LastEvidenceTitle = source.LastEvidenceTitle;
     target.LastEvidenceOutput = source.LastEvidenceOutput;
-    target.HasPendingCapabilityPlan = source.HasPendingCapabilityPlan;
-    target.PendingCapabilityJson = source.PendingCapabilityJson;
-    target.PendingQuery = source.PendingQuery;
-    target.PendingVerbose = source.PendingVerbose;
 }
 
 static bool WriteUtf8TextFile(const std::wstring& path, const std::wstring& text, std::wstring* error);
@@ -29046,8 +29065,8 @@ static void PrintAiHelp()
     std::wcout << L"  share        preview minimized image or IRP facts, then explicitly send once or cancel\n";
     std::wcout << L"  save         write the current provider/model to the EXE-dir .env\n";
     std::wcout << L"  config       advanced provider, policy, base URL, effort, or auth\n";
-    std::wcout << L"  go           run a pending expensive local-tool plan\n";
-    std::wcout << L"  no           cancel a pending expensive local-tool plan\n";
+    std::wcout << L"  go           approve the pending tool plan once\n";
+    std::wcout << L"  no           cancel a pending tool plan\n";
     std::wcout << L"  show         show the loaded command plan, pending tools, or last evidence\n";
     std::wcout << L"  chat         natural-language tool picker; the model selects catalog tools\n";
     std::wcout << L"  plan         explicitly ask AI to produce executable command proposals\n";
@@ -29080,7 +29099,7 @@ static void PrintAiHelp()
     std::wcout << L"  ai uf nt!PspCreateProcessNotifyRoutine 128\n";
     std::wcout << L"  ai check VBS status\n";
     std::wcout << L"  ai !ci options\n";
-    std::wcout << L"  ai go\n";
+    std::wcout << L"  ai go <review-id> confirm\n";
     std::wcout << L"  ai show evidence\n";
     std::wcout << L"  ai explain !module integrity all /summary\n";
     std::wcout << L"  ai analyze !wnf candidates\n";
@@ -29093,7 +29112,7 @@ static void PrintAiHelp()
     std::wcout << L"  Prefer ai <goal>. Local process queries and playbooks run first; the model only picks tools.\n";
     std::wcout << L"  ai chat <goal> skips playbooks, process shortcuts, and command-recommendation plans.\n";
     std::wcout << L"  Exact read-only command lines after ai or ai chat still run as evidence.\n";
-    std::wcout << L"  Cheap tools run after a short preview. hunt.run, payload.scan, snapshot.capture, and kpage.list deep wait for ai go.\n";
+    std::wcout << L"  All model-selected tools and expensive local playbooks wait for ai go <review-id> confirm.\n";
     std::wcout << L"  Collected stdout/stderr is kept local. Use offline !kmon redact-image or redact-irp, then ai share preview/send.\n";
     std::wcout << L"  offline blocks all configured AI transports. The private/local-only external CLI is not offline inference.\n";
     std::wcout << L"  For local model output use KnLiveDbg.exe --offline ai infer <model.gguf> <model-sha256> <worker-sha256>.\n";
@@ -29274,9 +29293,9 @@ static bool PrintAiSubcommandHelp(const std::wstring& action)
         std::wcout << L"  Send a Korean or English request to the catalog tool planner.\n";
         std::wcout << L"  Local playbooks, process-field shortcuts, and command-recommendation plans are not used.\n";
         std::wcout << L"  Exact read-only command lines still run as evidence and are explained.\n";
-        std::wcout << L"  Cheap tools preview and run locally; captured output transfer requires a supported minimized package.\n";
+        std::wcout << L"  Every model-selected tool needs local approval, including cheap tools.\n";
         std::wcout << L"  Collected stdout/stderr is not sent to the provider.\n";
-        std::wcout << L"  hunt.run, payload.scan, snapshot.capture, and kpage.list deep wait for ai go.\n";
+        std::wcout << L"  Review the steps with ai show pending. Type ai go <review-id> confirm or ai no.\n";
         std::wcout << L"  disable/enable and exact write-like lines still stage a write plan.\n";
         std::wcout << L"  dump-kernel and dump-live are not available through ai chat.\n";
         std::wcout << L"  write/log/mcp/probe/backend stay session commands; they are not staged.\n";
@@ -29342,19 +29361,20 @@ static bool PrintAiSubcommandHelp(const std::wstring& action)
         std::wcout << L"  ai show plan\n";
         std::wcout << L"  ai show pending\n";
         std::wcout << L"  ai show evidence\n";
-        std::wcout << L"  Show the current command plan, a pending expensive tool plan, or the last captured tool output.\n";
+        std::wcout << L"  Show the current command plan, a pending tool plan, or the last captured tool output.\n";
     }
     else if (name == L"go")
     {
         std::wcout << L"ai go:\n";
-        std::wcout << L"  ai go\n";
-        std::wcout << L"  Run the pending expensive local-tool plan previewed by ai <goal> or ai chat.\n";
+        std::wcout << L"  ai go <review-id> confirm\n";
+        std::wcout << L"  Run the tool plan previewed by ai <goal> or ai chat once. Failed runs consume the review.\n";
+        std::wcout << L"  Use ai show pending to check the ID and arguments. Type ai no to cancel.\n";
     }
     else if (name == L"no")
     {
         std::wcout << L"ai no:\n";
         std::wcout << L"  ai no\n";
-        std::wcout << L"  Cancel the pending expensive local-tool plan without running it.\n";
+        std::wcout << L"  Cancel the pending tool plan without running it.\n";
     }
     else if (name == L"run")
     {
@@ -31480,7 +31500,8 @@ static int RunConsoleSurfaceSelfTest()
                 const std::wstring aiHelp = CaptureDetailedHelpOutput({L"help", L"ai"}, 1);
                 CheckConsoleSurfaceSelfTest(
                     &context,
-                    aiHelp.find(L"ai go") != std::wstring::npos &&
+                    aiHelp.find(L"ai go <review-id> confirm") != std::wstring::npos &&
+                        aiHelp.find(L"All model-selected tools") != std::wstring::npos &&
                         aiHelp.find(L"ai show evidence") != std::wstring::npos &&
                         aiHelp.find(L"ai use cloud") != std::wstring::npos &&
                         aiHelp.find(L"ai chat") != std::wstring::npos &&
@@ -31547,15 +31568,15 @@ static int RunConsoleSurfaceSelfTest()
                 const std::wstring goHelp = CaptureDetailedHelpOutput({L"help", L"ai", L"go"}, 1);
                 CheckConsoleSurfaceSelfTest(
                     &context,
-                    goHelp.find(L"ai go") != std::wstring::npos &&
-                        goHelp.find(L"pending expensive") != std::wstring::npos &&
+                    goHelp.find(L"ai go <review-id> confirm") != std::wstring::npos &&
+                        goHelp.find(L"Failed runs consume the review") != std::wstring::npos &&
                         goHelp.find(L"ai chat") != std::wstring::npos,
                     L"ai-go-subcommand-help");
                 const std::wstring suffixGoHelp = CaptureDetailedHelpOutput({L"ai", L"go", L"help"}, 0);
                 CheckConsoleSurfaceSelfTest(
                     &context,
-                    suffixGoHelp.find(L"ai go") != std::wstring::npos &&
-                        suffixGoHelp.find(L"pending expensive") != std::wstring::npos,
+                    suffixGoHelp.find(L"ai go <review-id> confirm") != std::wstring::npos &&
+                        suffixGoHelp.find(L"ai show pending") != std::wstring::npos,
                     L"ai-go-suffix-help");
                 const std::wstring nestedVadHelp = CaptureDetailedHelpOutput(
                     {L"ai", L"explain", L"!vad", L"help"},
@@ -35758,7 +35779,7 @@ static bool ParseAiPlanResponse(const std::wstring& responseText, AiPlanState* p
             break;
         }
 
-        *plan = parsed;
+        *plan = std::move(parsed);
         ok = true;
     } while (false);
 
@@ -35916,7 +35937,7 @@ static std::wstring BuildAiSessionReport(
     }
     stream << L"\n";
     stream << L"- last address: " << (plan.LastAddress.empty() ? L"(none)" : plan.LastAddress) << L"\n";
-    stream << L"- pending expensive tools: " << (plan.HasPendingCapabilityPlan ? L"yes" : L"no") << L"\n\n";
+    stream << L"- pending tool review: " << (plan.PendingTools ? L"yes" : L"no") << L"\n\n";
 
     stream << L"## Current AI Plan\n\n";
     if (plan.Commands.empty())
@@ -36042,9 +36063,9 @@ private:
 class ScopedWideStreamCapture
 {
 public:
-    ScopedWideStreamCapture(std::wstring* output, std::wstring* error) :
-        outBuffer_(std::wcout.rdbuf(), output),
-        errBuffer_(std::wcerr.rdbuf(), error),
+    ScopedWideStreamCapture(std::wstring* output, std::wstring* error, bool forward = true) :
+        outBuffer_(forward ? std::wcout.rdbuf() : nullptr, output),
+        errBuffer_(forward ? std::wcerr.rdbuf() : nullptr, error),
         oldOut_(std::wcout.rdbuf(&outBuffer_)),
         oldErr_(std::wcerr.rdbuf(&errBuffer_))
     {
@@ -37781,10 +37802,6 @@ static void HandleAiPlanRequest(
 
         AiPlanState parsed = {};
         PreserveAiSessionSettings(parsed, aiState);
-        parsed.HasPendingCapabilityPlan = false;
-        parsed.PendingCapabilityJson.clear();
-        parsed.PendingQuery.clear();
-        parsed.PendingVerbose = false;
         if (!ParseAiPlanResponse(response.Text, &parsed, &error))
         {
             std::wcerr << L"ai plan parse failed: " << ai_display::Diagnostic(error) << L"\n";
@@ -37794,7 +37811,7 @@ static void HandleAiPlanRequest(
             break;
         }
 
-        aiState = parsed;
+        aiState = std::move(parsed);
         WriteAiTranscriptEvent(aiState, eventName, L"plan loaded", L"");
         PrintAiPlan(aiState);
     } while (false);
@@ -38074,11 +38091,7 @@ static void HandleAiPlaybookCommand(
         }
 
         PreserveAiSessionSettings(plan, aiState);
-        plan.HasPendingCapabilityPlan = false;
-        plan.PendingCapabilityJson.clear();
-        plan.PendingQuery.clear();
-        plan.PendingVerbose = false;
-        aiState = plan;
+        aiState = std::move(plan);
         WriteAiTranscriptEvent(aiState, L"ai_playbook", L"playbook loaded", args[2]);
         PrintAiPlan(aiState);
 
@@ -42747,20 +42760,6 @@ enum class AiCapabilityQueryResult
     Deferred
 };
 
-struct AiCapabilityStep
-{
-    std::wstring Tool;
-    std::wstring ArgsJson;
-};
-
-struct AiCapabilityPlan
-{
-    std::wstring Schema;
-    std::wstring Summary;
-    std::wstring RawResponse;
-    std::vector<AiCapabilityStep> Steps;
-};
-
 struct AiCapabilityProcessFilter
 {
     bool HasImage = false;
@@ -43512,8 +43511,33 @@ static bool ValidateAiCapabilityToolArgKeys(
     return ValidateJsonObjectKeys(argsJson, allowed, tool + L" args", error);
 }
 
+// The model is offered a narrower contract than the shared MCP dispatcher.
+// Check the entire proposal before previewing even the first step.
+static bool ValidateModelToolArgs(const std::wstring& args)
+{
+    const auto safe = [](const std::wstring& text)
+    {
+        return text.find(L'\t') == std::wstring::npos && !ContainsUnsafeAiCommandCharacters(text, nullptr);
+    };
+    for (const auto& key : ExtractJsonObjectKeys(args))
+    {
+        if (key == L"fields")
+        {
+            const auto fields = ExtractJsonStringArrayValues(args, key);
+            if (fields.empty() || !std::all_of(fields.begin(), fields.end(), safe)) { return false; }
+        }
+        else
+        {
+            std::wstring value;
+            if (!mcpjson::GetString(args, key, &value) || !safe(value)) { return false; }
+        }
+    }
+    return true;
+}
+
 static bool ParseAiCapabilityPlanResponse(
     const std::wstring& responseText,
+    AiCapabilitySource source,
     AiCapabilityPlan* plan,
     std::wstring* error)
 {
@@ -43527,7 +43551,17 @@ static bool ParseAiCapabilityPlanResponse(
         }
 
         std::wstring json;
-        if (!ExtractBalancedJsonObject(responseText, &json))
+        const bool model = source == AiCapabilitySource::Model;
+        if (model)
+        {
+            if (responseText.size() > 32768 || !mcpjson::IsObject(responseText))
+            {
+                if (error) { *error = L"expected one complete tool plan of at most 32768 UTF-16 code units"; }
+                break;
+            }
+            json = responseText;
+        }
+        else if (!ExtractBalancedJsonObject(responseText, &json))
         {
             if (error != nullptr)
             {
@@ -43537,14 +43571,18 @@ static bool ParseAiCapabilityPlanResponse(
         }
 
         AiCapabilityPlan parsed = {};
-        parsed.RawResponse = responseText;
+        parsed.Source = source;
         if (!ValidateJsonObjectKeys(json, {L"schema", L"summary", L"steps"}, L"AI capability plan", error))
         {
             break;
         }
 
         ExtractJsonStringValue(json, L"schema", &parsed.Schema);
-        ExtractJsonStringValue(json, L"summary", &parsed.Summary);
+        if (!ExtractJsonStringValue(json, L"summary", &parsed.Summary) && model)
+        {
+            if (error) { *error = L"expected a tool plan summary string"; }
+            break;
+        }
         if (parsed.Schema != L"kn-live-dbg.ai-capability-plan.v1")
         {
             if (error != nullptr)
@@ -43584,6 +43622,14 @@ static bool ParseAiCapabilityPlanResponse(
             }
 
             ExtractJsonStringValue(stepObject, L"tool", &step.Tool);
+            if (model && (stepKeys.size() != 2 || !JsonKeyAllowed(L"args", stepKeys) ||
+                !IsAiCapabilityCatalogTool(step.Tool) || step.Tool != ToLower(TrimWhitespace(step.Tool)) ||
+                (step.Tool == L"assistant.answer" && stepObjects.size() != 1)))
+            {
+                if (error) { *error = L"expected a catalog tool and args, or assistant.answer on its own"; }
+                parsed.Steps.clear();
+                break;
+            }
             if (step.Tool.empty())
             {
                 ExtractJsonStringValue(stepObject, L"capability", &step.Tool);
@@ -43616,6 +43662,12 @@ static bool ParseAiCapabilityPlanResponse(
 
             if (!ValidateAiCapabilityToolArgKeys(step.Tool, step.ArgsJson, error))
             {
+                parsed.Steps.clear();
+                break;
+            }
+            if (model && !ValidateModelToolArgs(step.ArgsJson))
+            {
+                if (error) { *error = L"expected single-line string arguments and a string array for fields"; }
                 parsed.Steps.clear();
                 break;
             }
@@ -48523,24 +48575,33 @@ static void UpdateAiSessionFromCapabilityPlan(AiPlanState& aiState, const AiCapa
     }
 }
 
-static void ClearPendingAiCapability(AiPlanState& aiState)
+static void PrintAiToolApproval(const AiToolReview& review)
 {
-    aiState.HasPendingCapabilityPlan = false;
-    aiState.PendingCapabilityJson.clear();
-    aiState.PendingQuery.clear();
-    aiState.PendingVerbose = false;
+    std::wcout << L"Review all steps. To run once, type ai go " << review.Id
+               << L" confirm\nType ai no to cancel. Other commands discard this review.\n";
 }
 
-static void StorePendingAiCapability(
+static AiCapabilityQueryResult StageAiToolReview(
     AiPlanState& aiState,
     const AiCapabilityPlan& plan,
     const std::wstring& query,
     bool verbose)
 {
-    aiState.HasPendingCapabilityPlan = true;
-    aiState.PendingCapabilityJson = SerializeAiCapabilityPlan(plan);
-    aiState.PendingQuery = query;
-    aiState.PendingVerbose = verbose;
+    aiState.PendingTools.reset();
+    const auto nonce = NewDisclosureId();
+    if (nonce.empty())
+    {
+        std::wcerr << L"Cannot create a tool review. No tools ran.\n";
+        return AiCapabilityQueryResult::Failed;
+    }
+    auto review = std::make_unique<const AiToolReview>(AiToolReview{L"tools-" + nonce, plan, query, verbose});
+    PrintAiCapabilityPlanPreview(review->Plan, IsAiCapabilityPlanExpensive(review->Plan));
+    PrintAiToolApproval(*review);
+    std::wcout.flush();
+    if (!std::wcout.good()) { return AiCapabilityQueryResult::Failed; }
+    WriteAiTranscriptEvent(aiState, L"ai_tool_plan_pending", L"waiting for local tool approval", query);
+    aiState.PendingTools = std::move(review);
+    return AiCapabilityQueryResult::Deferred;
 }
 
 static void ExplainAiCapturedTools(
@@ -48554,7 +48615,7 @@ static void ExplainAiCapturedTools(
     AiPlanState& aiState)
 {
     RememberAiEvidence(aiState, summary.empty() ? query : summary, stdoutText);
-    if (ToLower(ai.ProviderName()) == L"off")
+    if (ai.Settings().Provider == AiProviderKind::Disabled)
     {
         std::wcout << L"ai note: raw tool output stays local; ai share accepts reviewed image or IRP counts.\n";
         return;
@@ -48588,9 +48649,13 @@ static bool ExecuteAiCapabilityPlanWithCapture(
     std::wstring captured;
     std::wstring capturedErr;
     {
-        ScopedWideStreamCapture capture(&captured, &capturedErr);
+        // Never tee untrusted observations to the live console before rendering
+        // them as evidence. Keep the unmodified text for local replay.
+        ScopedWideStreamCapture capture(&captured, &capturedErr, false);
         ok = ExecuteAiCapabilityPlan(plan, state, device, symbols, error);
     }
+    if (!captured.empty()) { TeeStreambuf::WriteStatus(ai_display::Block(captured)); }
+    if (!capturedErr.empty()) { std::wcerr << L"| " << ai_display::Diagnostic(capturedErr) << L"\n"; }
     if (stdoutText != nullptr)
     {
         *stdoutText = captured;
@@ -48602,7 +48667,7 @@ static bool ExecuteAiCapabilityPlanWithCapture(
     return ok;
 }
 
-static AiCapabilityQueryResult RunOrDeferAiCapabilityPlan(
+static AiCapabilityQueryResult RunOrDeferLocalAiPlaybook(
     const AiCapabilityPlan& plan,
     const std::wstring& query,
     bool verbose,
@@ -48613,20 +48678,12 @@ static AiCapabilityQueryResult RunOrDeferAiCapabilityPlan(
     AiPlanState& aiState)
 {
     AiCapabilityQueryResult result = AiCapabilityQueryResult::Failed;
-    const bool expensive = IsAiCapabilityPlanExpensive(plan);
-    PrintAiCapabilityPlanPreview(plan, expensive);
+    if (plan.Source != AiCapabilitySource::Playbook) { return AiCapabilityQueryResult::Failed; }
+    if (IsAiCapabilityPlanExpensive(plan)) { return StageAiToolReview(aiState, plan, query, verbose); }
+    PrintAiCapabilityPlanPreview(plan, false);
 
     do
     {
-        if (expensive)
-        {
-            StorePendingAiCapability(aiState, plan, query, verbose);
-            std::wcout << L"this plan is expensive. type `ai go` to run it, or `ai no` to cancel.\n";
-            WriteAiTranscriptEvent(aiState, L"ai_tool_plan_pending", L"expensive plan waiting for ai go", query);
-            result = AiCapabilityQueryResult::Deferred;
-            break;
-        }
-
         if (verbose)
         {
             std::wcout << L"ai verbose: executing " << plan.Steps.size() << L" local tool(s)\n";
@@ -48742,33 +48799,33 @@ static bool TryBuildCatalogPlaybookPlan(
 }
 
 static void HandleAiPendingGo(
+    const std::vector<std::wstring>& args,
     DebuggerState& state,
     DeviceClient& device,
     SymbolEngine& symbols,
-    AiProviderRuntime& ai,
     AiPlanState& aiState)
 {
     do
     {
-        if (!aiState.HasPendingCapabilityPlan || aiState.PendingCapabilityJson.empty())
+        if (!aiState.PendingTools)
         {
-            std::wcerr << L"no pending expensive AI tool plan. type an ai <goal> first.\n";
+            std::wcerr << L"no pending AI tool plan.\n";
             break;
         }
 
-        AiCapabilityPlan plan = {};
+        if (args.size() != 4 || args[2] != aiState.PendingTools->Id || args[3] != L"confirm")
+        {
+            std::wcerr << L"expected ai go <review-id> confirm for the pending plan. Check ai show pending.\n";
+            break;
+        }
+
+        // Consume before any dispatch, including a failed or partial run.
+        const auto review = std::move(aiState.PendingTools);
+        const auto& plan = review->Plan;
+        const auto& query = review->Query;
         std::wstring error;
-        if (!ParseAiCapabilityPlanResponse(aiState.PendingCapabilityJson, &plan, &error))
-        {
-            std::wcerr << L"pending AI tool plan is invalid: " << ai_display::Diagnostic(error) << L"\n";
-            break;
-        }
-
-        const std::wstring query = aiState.PendingQuery;
-        const bool verbose = aiState.PendingVerbose;
-        ClearPendingAiCapability(aiState);
-        WriteAiTranscriptEvent(aiState, L"ai_tool_plan_go", L"operator confirmed expensive plan", query);
-        if (verbose)
+        WriteAiTranscriptEvent(aiState, L"ai_tool_plan_go", L"operator confirmed tool plan", query);
+        if (review->Verbose)
         {
             std::wcout << L"ai verbose: executing " << plan.Steps.size() << L" local tool(s)\n";
         }
@@ -48789,16 +48846,11 @@ static void HandleAiPendingGo(
             break;
         }
 
-        UpdateAiSessionFromCapabilityPlan(aiState, plan);
-        ExplainAiCapturedTools(
-            query,
-            plan.Summary,
-            captured,
-            capturedErr,
-            state,
-            symbols,
-            ai,
-            aiState);
+        // A reviewed model argument applies to this run only. It must not
+        // change the target inferred for a future local command.
+        if (plan.Source == AiCapabilitySource::Playbook) { UpdateAiSessionFromCapabilityPlan(aiState, plan); }
+        RememberAiEvidence(aiState, plan.Summary.empty() ? query : plan.Summary, captured);
+        std::wcout << L"AI tool plan completed locally. Review the output with ai show evidence.\n";
     } while (false);
 }
 
@@ -48806,15 +48858,15 @@ static void HandleAiPendingNo(AiPlanState& aiState)
 {
     do
     {
-        if (!aiState.HasPendingCapabilityPlan)
+        if (!aiState.PendingTools)
         {
             std::wcerr << L"no pending AI tool plan to cancel.\n";
             break;
         }
 
-        WriteAiTranscriptEvent(aiState, L"ai_tool_plan_no", L"operator cancelled expensive plan", aiState.PendingQuery);
-        ClearPendingAiCapability(aiState);
-        std::wcout << L"pending expensive AI tool plan cancelled.\n";
+        const auto review = std::move(aiState.PendingTools);
+        WriteAiTranscriptEvent(aiState, L"ai_tool_plan_no", L"operator cancelled tool plan", review->Query);
+        std::wcout << L"pending AI tool plan cancelled.\n";
     } while (false);
 }
 
@@ -48839,25 +48891,16 @@ static void PrintAiSessionShow(const AiPlanState& aiState, const std::wstring& w
             break;
         }
 
-        if (what == L"pending" || what == L"tools")
+        const bool pendingOnly = what == L"pending" || what == L"tools";
+        if (aiState.PendingTools)
         {
-            if (!aiState.HasPendingCapabilityPlan)
-            {
-                std::wcout << L"no pending expensive AI tool plan.\n";
-                break;
-            }
-            TeeStreambuf::WriteStatus(L"pending AI tool plan for: " + ai_display::Field(aiState.PendingQuery) + L"\n");
-            TeeStreambuf::WriteStatus(ai_display::Field(aiState.PendingCapabilityJson) + L"\n");
-            std::wcout << L"type `ai go` to run it, or `ai no` to cancel.\n";
-            break;
+            const auto& review = *aiState.PendingTools;
+            TeeStreambuf::WriteStatus(L"pending AI tool plan for: " + ai_display::Field(review.Query) + L"\n");
+            TeeStreambuf::WriteStatus(ai_display::Field(SerializeAiCapabilityPlan(review.Plan)) + L"\n");
+            PrintAiToolApproval(review);
         }
-
-        if (aiState.HasPendingCapabilityPlan)
-        {
-            TeeStreambuf::WriteStatus(L"pending expensive AI tool plan for: " + ai_display::Field(aiState.PendingQuery) + L"\n");
-            TeeStreambuf::WriteStatus(L"  json=" + ai_display::Field(aiState.PendingCapabilityJson) + L"\n");
-            std::wcout << L"  type `ai go` to run it, or `ai no` to cancel.\n";
-        }
+        else if (pendingOnly) { std::wcout << L"no pending AI tool plan.\n"; }
+        if (pendingOnly) { break; }
         if (!aiState.LastEvidenceTitle.empty())
         {
             TeeStreambuf::WriteStatus(L"last evidence: " + ai_display::Field(aiState.LastEvidenceTitle) +
@@ -48892,7 +48935,6 @@ static AiCapabilityQueryResult TryHandleAiCapabilityQuery(
     const std::wstring& query,
     bool verbose,
     DebuggerState& state,
-    DeviceClient& device,
     SymbolEngine& symbols,
     AiProviderRuntime& ai,
     AiPlanState& aiState)
@@ -48901,7 +48943,7 @@ static AiCapabilityQueryResult TryHandleAiCapabilityQuery(
 
     do
     {
-        if (ToLower(ai.ProviderName()) == L"off")
+        if (ai.Settings().Provider == AiProviderKind::Disabled)
         {
             break;
         }
@@ -48926,11 +48968,12 @@ static AiCapabilityQueryResult TryHandleAiCapabilityQuery(
         }
 
         AiCapabilityPlan plan = {};
-        if (!ParseAiCapabilityPlanResponse(response.Text, &plan, &error))
+        if (response.Truncated) { error = L"truncated tool plan"; }
+        if (response.Truncated || !ParseAiCapabilityPlanResponse(response.Text, AiCapabilitySource::Model, &plan, &error))
         {
-            std::wcerr << L"ai tool planner skipped: " << ai_display::Diagnostic(error) << L"\n";
+            std::wcerr << L"ai tool plan rejected: " << ai_display::Diagnostic(error) << L"\n";
             WriteAiTranscriptEvent(aiState, L"ai_tool_plan_parse_failed", error, L"");
-            result = AiCapabilityQueryResult::NotAttempted;
+            result = AiCapabilityQueryResult::Failed;
             break;
         }
 
@@ -48941,16 +48984,7 @@ static AiCapabilityQueryResult TryHandleAiCapabilityQuery(
             break;
         }
 
-        WriteAiTranscriptEvent(aiState, L"ai_tool_plan", L"capability plan accepted", L"");
-        result = RunOrDeferAiCapabilityPlan(
-            plan,
-            query,
-            verbose,
-            state,
-            device,
-            symbols,
-            ai,
-            aiState);
+        result = StageAiToolReview(aiState, plan, query, verbose);
     } while (false);
 
     return result;
@@ -49285,11 +49319,7 @@ static bool InstallAiWritePlan(
         plan.Summary = L"Write-like command is staged. It does not run until ai write confirm.";
         plan.Commands.push_back(item);
         PreserveAiSessionSettings(plan, aiState);
-        plan.HasPendingCapabilityPlan = false;
-        plan.PendingCapabilityJson.clear();
-        plan.PendingQuery.clear();
-        plan.PendingVerbose = false;
-        aiState = plan;
+        aiState = std::move(plan);
         WriteAiTranscriptEvent(aiState, L"ai_mutation_plan", L"write plan staged", item.Command);
         std::wcout << L"ai auto: write plan (not executed)\n";
         if (replacing)
@@ -49461,7 +49491,7 @@ static void HandleAiFreeFormCommand(
             }
 
             std::wcout << L"ai auto: playbook " << playbook->Name << L"\n";
-            RunOrDeferAiCapabilityPlan(
+            RunOrDeferLocalAiPlaybook(
                 plan,
                 query,
                 verbose,
@@ -49508,7 +49538,6 @@ static void HandleAiFreeFormCommand(
             operatorQuery,
             verbose,
             state,
-            device,
             symbols,
             ai,
             aiState);
@@ -49519,7 +49548,7 @@ static void HandleAiFreeFormCommand(
             break;
         }
 
-        if (ToLower(ai.ProviderName()) == L"off")
+        if (ai.Settings().Provider == AiProviderKind::Disabled)
         {
             std::wcout << L"ai provider is off. Local playbooks still run for known goals such as hidden processes or callbacks.\n";
             std::wcout << L"type ai use cloud to enable planning from operator text; collected output stays local.\n";
@@ -49691,7 +49720,7 @@ static void HandleAiChatCommand(
             break;
         }
 
-        if (ToLower(ai.ProviderName()) == L"off")
+        if (ai.Settings().Provider == AiProviderKind::Disabled)
         {
             std::wcout << L"ai chat needs a model. type ai use cloud.\n";
             std::wcout << L"playbooks still run from ai <goal>, for example ai "
@@ -49706,7 +49735,6 @@ static void HandleAiChatCommand(
             operatorQuery,
             verbose,
             state,
-            device,
             symbols,
             ai,
             aiState);
@@ -49918,11 +49946,12 @@ static void HandleAiCommand(
         }
         else if (action == L"go")
         {
-            HandleAiPendingGo(state, device, symbols, ai, aiState);
+            HandleAiPendingGo(args, state, device, symbols, aiState);
         }
         else if (action == L"no")
         {
-            HandleAiPendingNo(aiState);
+            if (args.size() == 2) { HandleAiPendingNo(aiState); }
+            else { std::wcerr << L"expected ai no\n"; }
         }
         else if (action == L"show")
         {
@@ -50418,13 +50447,12 @@ static int RunAiDisplayHandlerSelfTest(AiProviderRuntime& ai)
     plan.Schema = L"kn-live-dbg.ai-capability-plan.v1";
     plan.Summary = L"review\nfake-status\u202e";
     plan.Steps.push_back({L"timeline.status", L"{\"note\":\"info\u2066\"}"});
-    PrintAiCapabilityPlanPreview(plan, true);
-    StorePendingAiCapability(session, plan, L"test\rquery", false);
-    const auto pending = session.PendingCapabilityJson;
+    if (StageAiToolReview(session, plan, L"test\rquery", false) != AiCapabilityQueryResult::Deferred) { return 1; }
+    const auto pending = session.PendingTools->Id;
     run(L"ai show pending");
     RememberAiEvidence(session, L"sample\nfake-status", L"first\r\nfake-status\nlast\x1b[0m");
     run(L"ai show evidence");
-    if (pending.empty() || session.PendingCapabilityJson != pending ||
+    if (pending.empty() || !session.PendingTools || session.PendingTools->Id != pending ||
         session.LastEvidenceOutput != L"first\r\nfake-status\nlast\x1b[0m") { return 1; }
     std::wcout.flush();
     if (!WriteCapabilityJson(ai_display::Quoted(L"advisory\n\"quoted\"\x1b\u009b\u202e\u2066\u200b"))) { return 1; }
@@ -50457,8 +50485,7 @@ static int RunAiOriginHandlerSelfTest(AiProviderRuntime& ai, const wchar_t* dire
         !ReadAnalystSnapshot(log, &before, nullptr) || before.find(control) == std::wstring::npos) { return 1; }
     RememberAiEvidence(session, L"private-title", L"private-evidence");
     session.PendingDisclosure.Id = L"synthetic-approval";
-    session.HasPendingCapabilityPlan = true;
-    session.PendingQuery = L"private-question";
+    session.PendingTools = std::make_unique<const AiToolReview>(AiToolReview{L"synthetic", {}, L"private-question", false});
     const auto url = ai.Settings().BaseUrl;
     size_t rejected = 0;
     const auto deny = [&](const wchar_t* line, const wchar_t* origin)
@@ -50498,11 +50525,134 @@ static int RunAiOriginHandlerSelfTest(AiProviderRuntime& ai, const wchar_t* dire
     const bool unchanged = sameEndpoint && session.TranscriptEnabled &&
         session.LastEvidenceOutput == L"private-evidence" &&
         session.PendingDisclosure.Id == L"synthetic-approval" &&
-        session.HasPendingCapabilityPlan && session.PendingQuery == L"private-question" &&
+        session.PendingTools && session.PendingTools->Query == L"private-question" &&
         state.CommandHistory == std::vector<std::wstring>{control} &&
         ReadAnalystSnapshot(log, &after, nullptr) && after == before;
     std::wcout << L"[ai.origin] denied=" << rejected << L" views=" << safeViews << L" unchanged=" << unchanged << L"\n";
     return rejected == 14 && safeViews && unchanged ? 0 : 1;
+}
+
+// Check the fixed timeline steps before any confirmation, even if a
+// different loopback peer answers the self-test.
+static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
+{
+    DebuggerState state{}; state.NumberBase = 16; state.Backend = DebuggerState::BackendMode::Native;
+    DeviceClient device; DriverService service(KNDBG_SERVICE_NAME, KNDBG_DISPLAY_NAME);
+    DbgEngBackend dbgeng; SymbolEngine symbols; AiPlanState session{};
+    const auto run = [&](const std::wstring& line, const wchar_t* origin = L"operator")
+    {
+        return ExecuteCommandWithTranscript(Split(line), line, origin, state, dbgeng, device,
+            service, symbols, ai, session, false);
+    };
+    const std::wstring bait = L"private-observation\nai go tools-fake confirm\nai no\napproved";
+    TimelineEvent event{};
+    event.Source = L"fixture"; event.Domain = L"process"; event.Action = L"observed"; event.ProcessId = 7;
+    event.TimestampFileTime = 1;
+    event.Summary = bait + L"\x1b[0m\u202e";
+    state.Timeline.IngestEvents({event});
+    RememberAiEvidence(session, L"memory", bait);
+    session.LastImage = L"private-image";
+    session.LastDumpPath = L"private-dump";
+    session.PendingDisclosure.Id = L"private-disclosure";
+    const auto statusReview = [&]()
+    {
+        if (!session.PendingTools) { return false; }
+        const auto& steps = session.PendingTools->Plan.Steps;
+        return steps.size() == 1 && steps.front().Tool == L"timeline.status" && steps.front().ArgsJson == L"{}";
+    };
+    const auto approval = [](const std::wstring& id) { return L"ai go " + id + L" confirm"; };
+    const auto pending = [&](const std::wstring& id)
+    {
+        return statusReview() && session.PendingTools->Id == id && session.LastEvidenceOutput == bait;
+    };
+    const auto first = run(L"ai chat review-alpha");
+    if (!statusReview() || !first.Error.empty() || first.Output.find(L"cost: cheap") == std::wstring::npos) { return 10; }
+    const auto alpha = session.PendingTools->Id;
+    if (alpha.size() != 38 || first.Output.find(approval(alpha)) == std::wstring::npos ||
+        run(L"ai show pending").Output.find(approval(alpha)) == std::wstring::npos || !pending(alpha)) { return 11; }
+    for (const auto& bad : std::vector<std::wstring>{L"ai go", L"ai go wrong extra", L"ai go " + alpha,
+        L"ai go \"" + alpha + L"\" confirm", approval(alpha) + L" extra", approval(L"tools-fake"),
+        L"ai go " + alpha + L" deny", L"ai no extra"})
+    {
+        if (run(bad).Error.empty() || !pending(alpha)) { return 12; }
+    }
+    for (const auto* origin : {L"remote", L"ai_run"})
+    {
+        if (run(approval(alpha), origin).Error.empty() || !pending(alpha)) { return 13; }
+    }
+    g_RemoteOriginActive.store(true);
+    const auto scoped = run(approval(alpha));
+    g_RemoteOriginActive.store(false);
+    if (scoped.Error.empty() || !pending(alpha)) { return 14; }
+
+    if (!run(L"ai review-beta").Error.empty() || !session.PendingTools) { return 15; }
+    const auto& steps = session.PendingTools->Plan.Steps;
+    if (steps.size() != 2 || steps[0].Tool != L"timeline.status" || steps[0].ArgsJson != L"{}" ||
+        steps[1].Tool != L"timeline.query" || steps[1].ArgsJson != LR"({"pid":"7"})") { return 27; }
+    const auto beta = session.PendingTools->Id;
+    if (alpha == beta || run(approval(alpha)).Error.empty() || !session.PendingTools ||
+        session.PendingTools->Id != beta || session.LastEvidenceOutput != bait) { return 16; }
+    const auto ok = run(approval(beta));
+    if (!ok.Error.empty() || session.PendingTools || session.LastEvidenceOutput.find(L"tool> !timeline status") == std::wstring::npos ||
+        session.LastEvidenceTitle != L"second" || run(approval(beta)).Error.empty()) { return 17; }
+    const auto evidence = session.LastEvidenceOutput;
+    if (evidence.find(event.Summary) == std::wstring::npos || session.LastPid != 0 ||
+        ok.Output.find(ai_display::Block(evidence)) == std::wstring::npos || ok.Output.find(bait) != std::wstring::npos) { return 28; }
+
+    if (!run(L"ai chat review-cancel").Error.empty() || !statusReview()) { return 18; }
+    const auto cancel = session.PendingTools->Id;
+    if (!run(L"ai no").Error.empty() || session.PendingTools || run(approval(cancel)).Error.empty()) { return 19; }
+    if (!run(L"ai chat review-expire").Error.empty() || !statusReview()) { return 20; }
+    const auto expired = session.PendingTools->Id;
+    if (!run(L"ai show evidence").Error.empty() || session.PendingTools || run(approval(expired)).Error.empty()) { return 21; }
+
+    if (!run(L"ai chat review-cost").Error.empty() || !session.PendingTools ||
+        !IsAiCapabilityPlanExpensive(session.PendingTools->Plan)) { return 22; }
+    for (const auto* question : {L"review-extra", L"review-mixed", L"review-internal", L"review-truncated",
+        L"review-duplicate", L"review-args", L"review-line", L"review-alias", L"review-field"})
+    {
+        const auto rejected = run(std::wstring(L"ai chat ") + question);
+        if (session.PendingTools || rejected.Error.find(L"ai tool plan rejected") == std::wstring::npos ||
+            rejected.Output.find(L"ai go tools-") != std::wstring::npos) { return 23; }
+    }
+    if (session.LastEvidenceOutput != evidence || session.PendingDisclosure.Id != L"private-disclosure" ||
+        session.LastImage != L"private-image" || session.LastDumpPath != L"private-dump") { return 24; }
+    const auto advisory = run(L"ai chat review-answer");
+    if (session.PendingTools || !advisory.Error.empty() || advisory.Output.find(L"| advisory-only") == std::wstring::npos ||
+        session.LastEvidenceOutput != evidence) { return 29; }
+
+    // Exercise failure after the first step using fixed local inputs only.
+    AiCapabilityPlan partial{};
+    partial.Steps = {{L"timeline.status", L"{}"}, {L"timeline.query", LR"({"limit":"0"})"}};
+    if (StageAiToolReview(session, partial, L"fixed failure", false) != AiCapabilityQueryResult::Deferred) { return 25; }
+    const auto fail = approval(session.PendingTools->Id);
+    if (run(fail).Error.find(L"limit must be") == std::wstring::npos || session.PendingTools ||
+        run(fail).Error.find(L"no pending") == std::wstring::npos) { return 26; }
+    // The cost shortcut is reserved for built-in playbooks. Exercise it
+    // with the provider off and never run the expensive example.
+    std::wstring error;
+    if (!ai.SetProvider(L"off", &error)) { return 30; }
+    const auto offChat = run(L"ai chat review-disabled");
+    const auto offGoal = run(L"ai review-disabled");
+    if (!offChat.Error.empty() || !offGoal.Error.empty() || session.PendingTools ||
+        offChat.Output.find(L"ai chat needs a model") == std::wstring::npos ||
+        offGoal.Output.find(L"ai provider is off") == std::wstring::npos) { return 34; }
+    AiCapabilityPlan local{};
+    local.Steps = {{L"timeline.status", L"{}"}};
+    const auto localRun = [&]()
+    {
+        return RunOrDeferLocalAiPlaybook(local, L"local fixture", false, state, device, symbols, ai, session);
+    };
+    local.Source = AiCapabilitySource::Model;
+    if (localRun() != AiCapabilityQueryResult::Failed || session.LastEvidenceOutput != evidence) { return 31; }
+    local.Source = AiCapabilitySource::Playbook;
+    if (localRun() != AiCapabilityQueryResult::Handled || session.PendingTools ||
+        session.LastEvidenceOutput.find(L"tool> !timeline status") == std::wstring::npos) { return 32; }
+    local.Steps = {{L"snapshot.capture", L"{}"}};
+    if (localRun() != AiCapabilityQueryResult::Deferred || !session.PendingTools ||
+        !run(L"ai no").Error.empty() || session.PendingTools) { return 33; }
+    std::wcout << L"[ai.tool.review] confirmed=1 malformed=8 nonlocal=3 rejected=9 partial=1 local=1\n";
+    return 0;
 }
 
 // Exercises the real console handlers without starting a controller. The only
@@ -50514,7 +50664,8 @@ static int RunAiHandlerSelfTest(int argc, wchar_t** argv)
         test == L"ai-propose" ? L"PrOpOsE" : nullptr;
     const bool display = test == L"ai-display";
     const bool originTest = test == L"ai-origin";
-    const std::wstring portText = argv[(followup || display || originTest) ? 3 : 4];
+    const bool toolReview = test == L"ai-tool-review";
+    const std::wstring portText = argv[(followup || display || originTest || toolReview) ? 3 : 4];
     uint64_t port = 0;
     if (portText.empty() || portText.find_first_not_of(L"0123456789") != std::wstring::npos ||
         !ParseUnsigned(portText, 10, &port) || port == 0 || port > 65535) { return 2; }
@@ -50524,12 +50675,13 @@ static int RunAiHandlerSelfTest(int argc, wchar_t** argv)
     struct TempConfig { const wchar_t* Path; ~TempConfig() { DeleteFileW(Path); } } tempConfig{config};
     // The synthetic CLI path is beneath an existing regular file.
     const auto missingCli = std::wstring(config) + L"\\missing.exe";
-    if (originTest && !SetEnvironmentVariableW(L"KNLIVEDBG_CODEX_CLI_PATH", missingCli.c_str())) { return 2; }
+    if ((originTest || toolReview) && !SetEnvironmentVariableW(L"KNLIVEDBG_CODEX_CLI_PATH", missingCli.c_str())) { return 2; }
     AiProviderRuntime ai; std::wstring error;
     if (!ai.LoadDotEnvFiles({config}, nullptr, &error)) { return 2; }
     if (!ai.SetProvider(L"openrouter", &error) || ai.Settings().ApiKey != L"sk-replace-me") { return 2; }
     ai.SetBaseUrl(L"http://127.0.0.1:" + std::to_wstring(port)); ai.SetModel(L"synthetic-model"); ai.SetReasoningEffort(L"");
     if (display) { return RunAiDisplayHandlerSelfTest(ai); }
+    if (toolReview) { return ai.Settings().CodexCliPath == missingCli ? RunAiToolReviewSelfTest(ai) : 2; }
     if (originTest)
         { return ai.Settings().CodexCliPath == missingCli ? RunAiOriginHandlerSelfTest(ai, directory) : 2; }
     if (followup)
@@ -51688,6 +51840,19 @@ static CommandExecutionResult ExecuteCommandWithTranscript(
         }
         return result;
     }
+    // Reviews live only across the review dialogue. In particular a new
+    // question (even a failed request) cannot leave the old plan armed.
+    const auto action = aiCommand && args.size() >= 2 ? ToLower(args[1]) : L"";
+    const bool showTools = action == L"show" && (args.size() == 2 ||
+        (args.size() == 3 && (ToLower(args[2]) == L"pending" || ToLower(args[2]) == L"tools")));
+    if (action != L"go" && action != L"no" && !showTools) { aiState.PendingTools.reset(); }
+    if (action == L"go" && (originalLine.find_first_of(L"\"\r\n") != std::wstring::npos ||
+        originalLine.find(L'\0') != std::wstring::npos || args != Split(originalLine)))
+    {
+        result.Error = L"expected an unquoted ai go <review-id> confirm on one line\n";
+        std::wcerr << result.Error;
+        return result;
+    }
     if (origin == L"operator" && !privateClaims) { AddCommandHistory(&state, originalLine); }
     std::wstring backendBefore = BackendModeText(state.Backend);
     bool writeLike = IsWriteLikeCommandLine(originalLine);
@@ -52783,7 +52948,7 @@ static McpEngineResult DispatchMcpReadPlan(const McpEngineRequest& request, Debu
 
     AiCapabilityPlan plan;
     std::wstring parseError;
-    if (!ParseAiCapabilityPlanResponse(planText, &plan, &parseError))
+    if (!ParseAiCapabilityPlanResponse(planText, AiCapabilitySource::Mcp, &plan, &parseError))
     {
         result.IsError = true;
         result.Text = L"invalid tool arguments: " + parseError;
@@ -55159,7 +55324,8 @@ int wmain(int argc, wchar_t** argv)
     }
     if (argc >= 2 && ToLower(argv[1]) == L"--self-test")
     {
-        if ((argc == 4 && (ToLower(argv[2]) == L"ai-display" || ToLower(argv[2]) == L"ai-origin")) ||
+        if ((argc == 4 && (ToLower(argv[2]) == L"ai-display" || ToLower(argv[2]) == L"ai-origin" ||
+                           ToLower(argv[2]) == L"ai-tool-review")) ||
             ((argc == 5 || argc == 6) && ToLower(argv[2]) == L"ai-disclosure") ||
             (argc >= 5 && argc <= 14 && ToLower(argv[2]) == L"ai-irp-followup") ||
             (argc >= 5 && argc <= 15 && ToLower(argv[2]) == L"ai-image-followup") ||

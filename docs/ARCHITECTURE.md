@@ -1991,6 +1991,21 @@ the console tokens with the remote tokens before rendering a limited reply.
 It never routes these queries through the prompt handler. A nested AI plan
 cannot invoke approval, and no MCP approval tool is exposed.
 
+The interactive model router can only propose tools in its advertised
+catalog. It has no device handle. It accepts one complete v1 plan, rejects
+truncated replies and mixed `assistant.answer` steps, and stops on invalid
+input. The shared MCP parser retains its separate tool contract. A valid
+`assistant.answer` on its own can still route the operator's question to
+the advisory answer path.
+
+The console holds one immutable list of typed steps and arguments under a
+fresh [local review ID](AI_ASSISTED_WORKFLOWS.md#approve-local-tools).
+Only a matching direct approval takes ownership of the list. The controller
+consumes it before dispatch, including when a later step fails. Model arguments
+do not set the target hints for future queries. The cost shortcut applies only
+to built-in playbooks. Tool-specific value checks still run at dispatch.
+This boundary does not freeze the observed process or provide rollback.
+
 At the provider boundary, collected stdout/stderr and unclassified requests are
 denied for every provider, including CLI. Operator-authored questions and planning
 prompts remain explicit provider requests; automatic symbol paths, module counts,

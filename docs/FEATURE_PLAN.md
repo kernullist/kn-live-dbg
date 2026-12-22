@@ -98,6 +98,12 @@ return a limited status or static help. [Listener and engine checks](VALIDATION.
 cover denial before queueing and the local operator's control of requests,
 evidence and approvals.
 
+P15 and P16 require [one-time local approval](AI_ASSISTED_WORKFLOWS.md#approve-local-tools)
+for model-selected catalog tools. [T29 tests](VALIDATION.md#ai-tool-approval-on-2026-12-22)
+exercise a synthetic observation, plan replacement and partial execution.
+Binding every tool to a live target generation and checking all arguments
+before any step runs remain open.
+
 P14 and P16 publish [debugger output schemas](MCP_SERVER_DESIGN.md#debugger-output-schemas)
 for the 68 tools listed with writes locked. The [contract tests](VALIDATION.md#mcp-debugger-output-schemas-on-2026-12-22)
 cover native report formats, captured text, errors and operation receipts.
