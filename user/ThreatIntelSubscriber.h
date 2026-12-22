@@ -285,6 +285,8 @@ public:
         size_t* totalCounted) const;
 
     TiSubscriberStats SnapshotStats(bool refreshSessionLoss = false) const;
+    // A busy lock yields no snapshot. A native loss query can still block.
+    std::optional<TiSubscriberStats> TrySnapshotStats() const;
     TiOptions CurrentOptions() const;
 
     // Drain the bounded print queue used by '!ti watch'. Caller polls this
@@ -302,6 +304,7 @@ public:
     std::wstring ResolveImageBasename(uint32_t pid);
 
 private:
+    friend struct TiStatusLockTestAccess;
     friend bool KmonPipelineSelfTest();
     friend bool TiObserverOwnershipSelfTest(bool native);
     friend int RunTimelineSelfTest();
@@ -311,6 +314,7 @@ private:
     void ProcessTraceThread(TRACEHANDLE processHandle, uint64_t generation);
     bool StopLocked(std::wstring* error);
     bool ReleaseSessionLocked(std::wstring* error);
+    std::optional<TiSubscriberStats> ReadStats(bool refreshSessionLoss, bool waitForLocks) const;
     void RefreshSessionLossLocked(bool force) const;
     void ObserveSessionLossLocked(TiLossRequest request, ULONG status, const EVENT_TRACE_PROPERTIES& properties) const;
     void RecordObserverAction(TiObserverRequest request, uint64_t started, ULONG status, bool mismatch = false);

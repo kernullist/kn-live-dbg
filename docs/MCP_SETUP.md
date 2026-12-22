@@ -448,8 +448,9 @@ or restart. A dispatched read can finish after a timeout.
 For TI counters on the shared observe listener, use `ti.subscribe` with `action`
 set to `status` or omit `action`. Use the same headers and a fresh request ID
 and progress token. Cancelling this read leaves the subscription running if
-it was active. An in-flight snapshot can finish before the engine sees the
-stop, and a late cancellation can leave a successful receipt.
+it was active. The reader checks for cancellation between lock attempts.
+An in-flight Windows query can still finish before the reader sees the
+stop. A cancellation after the last check can leave a successful receipt.
 
 #### Follow a session query over stdio
 

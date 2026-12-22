@@ -52507,7 +52507,10 @@ static McpEngineResult DispatchMcpRequest(
     {
         if (request.Name == L"ti.subscribe")
         {
-            return ReadMcpObservedTiStats(*observeScan, [] { return GetTiSubscriberInstance().SnapshotStats(); });
+            return ReadMcpObservedTiStats(*observeScan, [observeScan]
+            {
+                return SampleMcpTiStats(GetTiSubscriberInstance(), observeScan->HasCancellation());
+            });
         }
         return ReadMcpObservedTimeline(request, state.Timeline, *observeScan);
     }

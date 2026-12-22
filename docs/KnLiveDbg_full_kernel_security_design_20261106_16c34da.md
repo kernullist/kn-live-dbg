@@ -1869,7 +1869,9 @@ raw `!kmon iotrace`는 publication-before-entry와 unload 안전 계약이 해�
 
 관찰 세션의 [진행 알림과 취소](MCP_SERVER_DESIGN.ko.md#세션-조회-진행-알림)는 같은 세션과 유효 권한, 요청 ID로 해당 조회를 식별한다. 공유 세션에서 `timeline.status`, `timeline.query`, `graph.query`와 `ti.subscribe`의 상태 조회를 지원한다. 소스·대상별 세션에서는 증거 권한으로 `timeline.query`만 요청할 수 있다. `2025-06-18`에서는 연결 유실만으로 취소하지 않는다. [T28 세션 시험](VALIDATION.md#mcp-session-scans-on-2026-12-22)에서 명시적 취소와 검사 비용, 응답 기한, 세션 교체와 저장 실패 후 복구를 검증했다.
 
-공유 세션에서 `ti.subscribe`의 `action`은 생략하거나 `status`로 지정한다. 엔진은 구독 상태를 읽기 전후와 응답을 구성한 직후에 중단 신호를 확인한다. 진행 중인 잠금 대기는 강제로 끊지 않는다. [TI 상태 시험](VALIDATION.md#mcp-ti-status-progress-on-2026-12-22)은 실제 구독 설정을 바꾸지 않고 취소 시점별 영수증과 응답 비용을 확인한다.
+공유 관찰 세션에서 `ti.subscribe`의 `action`은 생략하거나 `status`로 지정한다. 진행 알림을 요청하면 엔진은 구독 상태를 읽으려는 시도 전후와 응답을 구성한 직후에 중단 신호를 확인한다. [TI 상태 시험](VALIDATION.md#mcp-ti-status-progress-on-2026-12-22)은 구독 설정을 바꾸지 않고 취소 시점별 영수증과 응답 비용을 확인한다.
+
+상태·추적·이벤트 보관함 중 하나라도 잠겨 있으면 읽던 통계를 버리고 모든 잠금을 해제한다. 이때 Windows에 손실 통계 갱신을 요청하지 않는다. 재시도는 처음 접수한 작업 안에서 수행하며 취소가 확인되면 종료한다. 이미 호출한 Windows API는 반환을 기다린다. [T28 잠금 경합 시험](VALIDATION.md#mcp-ti-lock-contention-on-2026-12-22)은 잠금을 해제하기 전의 취소, 해제 뒤의 새 통계, 응답 기한 뒤 반환과 영수증 복구를 구분한다.
 
 쓰기를 잠근 디버거의 `2025-06-18` 세션에서도 보관된 이벤트를 읽는 `timeline.status`, `timeline.query`와 `graph.query`에 진행 알림을 요청할 수 있다. 대기 중인 요청은 큐에서 제거한다. 실행을 승인한 뒤에는 엔진이 중단 신호를 확인하고 돌아와야 `cancelled_after_dispatch`를 기록한다. 디버거는 기존 조회 한도를 적용하고 영수증을 메모리에만 보관한다. [T28 디버거 세션 시험](VALIDATION.md#mcp-debugger-session-scans-on-2026-12-22)은 동시 요청의 분리, 세션 교체와 응답 기한 뒤의 완료를 확인한다.
 

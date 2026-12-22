@@ -2273,17 +2273,25 @@ static McpEngineResult InterruptedObservation(const std::wstring& name)
     return result;
 }
 
-McpEngineResult ReadMcpObservedTiStats(TimelineScanBudget& scan, const std::function<TiSubscriberStats()>& snapshot)
+McpEngineResult ReadMcpObservedTiStats(TimelineScanBudget& scan, const std::function<std::optional<TiSubscriberStats>()>& snapshot)
 {
-    // SnapshotStats can wait for the subscriber lock. Observe a stop on
-    // either side of that call without charging a retained event visit.
-    if (scan.CheckCancellation()) { return InterruptedObservation(L"ti.subscribe"); }
-    const auto stats = snapshot();
-    if (scan.CheckCancellation()) { return InterruptedObservation(L"ti.subscribe"); }
-    McpEngineResult result;
-    result.StructuredJson = BuildMcpTiStatsJson(stats);
-    if (scan.CheckCancellation()) { return InterruptedObservation(L"ti.subscribe"); }
-    return result;
+    while (!scan.CheckCancellation())
+    {
+        const auto stats = snapshot();
+        if (scan.CheckCancellation()) { break; }
+        if (!stats)
+        {
+            // The subscriber dropped all locks. Back off without charging
+            // visits or issuing a second operation.
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            continue;
+        }
+        McpEngineResult result;
+        result.StructuredJson = BuildMcpTiStatsJson(*stats);
+        if (scan.CheckCancellation()) { break; }
+        return result;
+    }
+    return InterruptedObservation(L"ti.subscribe");
 }
 
 McpEngineResult ReadMcpObservedTimeline(const McpEngineRequest& request, const TimelineStore& timeline, TimelineScanBudget& scan)

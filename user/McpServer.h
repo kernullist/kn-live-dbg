@@ -21,6 +21,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -144,7 +145,7 @@ bool IsMcpRetainedTimelineRead(const std::wstring& name);
 bool ValidateMcpObservationConfig(const McpServerConfig& config, std::wstring* error);
 bool IsMcpTlsClientUrl(const std::wstring& url);
 McpEngineResult ReadMcpObservedTimeline(const McpEngineRequest& request, const TimelineStore& timeline, TimelineScanBudget& scan);
-McpEngineResult ReadMcpObservedTiStats(TimelineScanBudget& scan, const std::function<TiSubscriberStats()>& snapshot);
+McpEngineResult ReadMcpObservedTiStats(TimelineScanBudget& scan, const std::function<std::optional<TiSubscriberStats>()>& snapshot);
 
 bool SanitizeMcpPassword(
     const std::wstring& raw,

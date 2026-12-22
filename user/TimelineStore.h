@@ -54,6 +54,7 @@ public:
         return Interrupted;
     }
     bool WasInterrupted() const { return Interrupted; }
+    bool HasCancellation() const { return static_cast<bool>(Cancellation); }
 
     bool Visit()
     {

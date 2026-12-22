@@ -252,6 +252,28 @@ bool TiObserverOwnershipSelfTest(bool native)
             if (EventWrite(provider.Handle, &event, 1, &data) != ERROR_MORE_DATA) { return false; }
             EventDataDescCreate(&data, payload.data(), 1);
             if (EventWrite(provider.Handle, &event, 1, &data) != ERROR_SUCCESS) { return false; }
+            // Expire the cached pre-write sample. The cancellable reader must
+            // query the same private session and see the oversized event loss.
+            const auto expired = GetTickCount64() - 1001;
+            observed.LastSessionLossTick = expired;
+            for (auto* mutex : { &observed.StateMutex, &observed.TraceMutex, &observed.RingMutex })
+            {
+                std::future<std::optional<TiSubscriberStats>> attemptWorker;
+                std::unique_lock<std::mutex> owner(*mutex);
+                attemptWorker = std::async(std::launch::async, [&] { return observed.TrySnapshotStats(); });
+                if (attemptWorker.wait_for(std::chrono::seconds(5)) != std::future_status::ready || attemptWorker.get())
+                { return false; }
+                if (observed.LastSessionLossTick != expired || observed.SessionLoss.Events != before.Events)
+                {
+                    std::wcerr << L"busy status attempt refreshed native loss counters\n";
+                    return false;
+                }
+            }
+            const auto attempt = observed.TrySnapshotStats();
+            if (!attempt || !attempt->SessionLoss.LatestSucceeded() || attempt->EventsLost != 1 ||
+                attempt->SessionLoss.Generation != before.Generation || attempt->SessionLoss.Sample != TiLossRequest::Query)
+            { return false; }
+            std::wcout << L"[ti.ownership] three busy attempts skipped native query, released attempt read session loss\n";
             const auto live = observed.SnapshotStats(true);
             if (!observed.Stop(&error)) { return false; }
             const auto final = observed.SnapshotStats().SessionLoss;

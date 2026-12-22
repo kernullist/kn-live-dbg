@@ -15269,6 +15269,43 @@ This evidence covers loopback TLS and a local HTTP listener. Cross-host
 reservation and recovery, native HTTPS bindings, browser consent with an
 external issuer and kernel activity were outside this run.
 
+## MCP TI lock contention on 2026-12-22
+
+The [TI lock test](../tools/test-mcp-ti-locks.py) ran on one Windows host
+with an x64 Release development build based on `9990b5d`. It sent
+`ti.subscribe` status reads to a shared `2025-06-18` HTTP.sys loopback
+listener. The fixture held one mutex of an idle `TiSubscriber` at a time.
+It acknowledged contention only after two failed acquisition attempts.
+
+| Lock held | Command to second miss (ms) | Cancel POST to final receipt lookup (ms) |
+| --- | ---: | ---: |
+| State | 13.428 | 34.573 |
+| Trace | 15.402 | 35.400 |
+| Ring | 15.889 | 39.687 |
+
+Each row is one controlled stop, timed at the Python client. The intervals
+include scheduling and fixture communication. The second also includes
+HTTP and journal work. These observations establish no latency bound.
+The fixture joined the reader while it still held the mutex. Each receipt
+showed `cancelled_after_dispatch` with zero event visits and payload bytes.
+
+For each release control, the fixture changed the received count from
+one to seven before unlocking. The caller saw seven in the full report.
+A seventh read held the ring lock past the 30-second deadline. The caller
+saw `unknown_outcome` and then success under the same operation ID after
+release. Seven admissions charged four payloads and zero events. Both
+the current and previous readers reopened all seven receipts without
+replay. The three ordinary JSON controls also matched `9990b5d`.
+
+Separately, `--self-test ti-ownership` exercised the subscriber against
+two private in-process ETW sessions with a fixture provider. The first
+implementation refreshed cached loss even when the trace lock was busy.
+After the fix, all three busy attempts in each session left the expired
+cache unchanged. The next attempt saw one lost event, matching the forced
+query and final stop. These tests did not enable the system TI provider
+or measure cancellation inside a running Windows call. No driver, remote
+host or release package was used.
+
 ## MCP debugger session scans on 2026-12-22
 
 The [debugger session test](../tools/test-mcp-debugger-scans.py) ran on

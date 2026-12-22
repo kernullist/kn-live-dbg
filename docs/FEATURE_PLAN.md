@@ -115,8 +115,9 @@ live debugger commands remains open.
 The [session checks](VALIDATION.md#mcp-session-scans-on-2026-12-22) distinguish a
 lost connection from a cancellation request for observe timeline and graph reads.
 Shared observe sessions also support [TI status progress](VALIDATION.md#mcp-ti-status-progress-on-2026-12-22).
-The engine checks cancellation before and after taking the snapshot and
-after encoding the reply. Reading counters uses no event budget.
+The engine checks cancellation between [lock attempts](VALIDATION.md#mcp-ti-lock-contention-on-2026-12-22)
+and after encoding the reply. A failed attempt releases all locks and
+leaves cached session loss unchanged. Reading counters uses no event budget.
 The [HTTPS stdio bridge](MCP_SERVER_DESIGN.md#session-queries-over-https-stdio)
 forwards scoped session query progress and explicit stops.
 [Loopback checks](VALIDATION.md#mcp-session-bridge-on-2026-12-22) cover both

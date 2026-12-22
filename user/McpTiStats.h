@@ -3,6 +3,12 @@
 #include "ThreatIntelSubscriber.h"
 #include <string>
 
+inline std::optional<TiSubscriberStats> SampleMcpTiStats(const TiSubscriber& subscriber, bool cancellable)
+{
+    if (cancellable) { return subscriber.TrySnapshotStats(); }
+    return subscriber.SnapshotStats();
+}
+
 inline std::wstring BuildMcpTiStatsJson(const TiSubscriberStats& stats)
 {
     std::wstring out = L"{\"schema\":\"kn-live-dbg.ti-stats.v1\",\"active\":";

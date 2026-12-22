@@ -358,14 +358,22 @@ debugger audit records the session at admission and up to 512 UTF-16 code
 units of arguments, even if another client initializes a new session.
 [Debugger checks](VALIDATION.md#mcp-debugger-session-scans-on-2026-12-22)
 
-For `ti.subscribe` the engine checks before reading the counters, after
-the snapshot returns and after encoding the result. If the snapshot is
-waiting for a lock, the engine checks the signal when the call returns.
+For `ti.subscribe` the engine checks for cancellation before and after each
+snapshot attempt and after encoding the result. With progress enabled it
+tries the state, trace and ring locks in that order. If a lock is busy it
+discards the sample, releases all locks and checks for cancellation. It
+waits 5 ms before retrying. Scheduling can extend that interval.
+
+Only a complete sample can refresh the Windows session loss counters.
+The state lock pins the subscription generation during that call. A native
+query already in progress must return before the engine can see a stop.
+Ordinary JSON reads still wait for the locks.
 The subscription stays unchanged. The read costs one admission and zero
 requested or examined events.
 An observed stop costs zero payload bytes. A completed read still incurs its
 payload charge if a late stop suppresses delivery.
-[TI status checks](VALIDATION.md#mcp-ti-status-progress-on-2026-12-22)
+[TI status checks](VALIDATION.md#mcp-ti-status-progress-on-2026-12-22) ·
+[Lock contention](VALIDATION.md#mcp-ti-lock-contention-on-2026-12-22)
 
 Following the [session transport rules][mcp-wire], losing the SSE connection
 alone leaves the job pending. The client can still request cancellation
@@ -1150,6 +1158,11 @@ as `a0ea541`, to compare the original catalog fields.
 Run the [session bridge test](../tools/test-mcp-session-bridge.py) with
 `--exe` and `--openssl` to check the HTTPS and OAuth launchers, cancellation
 and the saved receipts on loopback.
+
+Run the [TI lock test](../tools/test-mcp-ti-locks.py) with `--exe` pointing
+to the current controller. Add `--previous-exe` with a build such as
+`9990b5d` to compare ordinary reads and reopen the seven receipts. The
+separate `--self-test ti-ownership` checks private ETW session loss.
 
 Run the [debugger session test](../tools/test-mcp-debugger-scans.py) with
 `--exe` pointing to the current controller. It uses five synthetic events

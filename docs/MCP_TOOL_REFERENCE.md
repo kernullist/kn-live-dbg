@@ -156,7 +156,9 @@ report progress over SSE. With writes locked, debugger sessions support
 Their operation receipts stay in memory. Enabling writes disables debugger
 progress. Shared observe sessions include `ti.subscribe`
 with no action or `action` set to `status`. Cancellation targets only the
-status read and leaves the subscription unchanged. The [HTTPS stdio bridge](MCP_SETUP.md#follow-a-session-query-over-stdio)
+status read and leaves the subscription unchanged. The reader checks
+between lock attempts. A Windows session loss query already in progress
+can still finish. The [HTTPS stdio bridge](MCP_SETUP.md#follow-a-session-query-over-stdio)
 also forwards session progress and cancellation for scoped `timeline.query`.
 Each visible observe tool has an [output schema](MCP_SERVER_DESIGN.md#observe-tool-output-schemas)
 for its `structuredContent`, including tool errors. Always check `isError`.

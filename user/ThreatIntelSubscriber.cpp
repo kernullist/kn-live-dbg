@@ -2033,8 +2033,26 @@ std::wstring BuildTiReaderGapJson(const TiReaderGap& gap)
 
 TiSubscriberStats TiSubscriber::SnapshotStats(bool refreshSessionLoss) const
 {
-    std::lock_guard<std::mutex> stateLock(StateMutex);
-    RefreshSessionLossLocked(refreshSessionLoss);
+    return ReadStats(refreshSessionLoss, true).value();
+}
+
+std::optional<TiSubscriberStats> TiSubscriber::TrySnapshotStats() const
+{
+    return ReadStats(false, false);
+}
+
+std::optional<TiSubscriberStats> TiSubscriber::ReadStats(bool refreshSessionLoss, bool waitForLocks) const
+{
+    // Keep the existing lock order. On contention discard the entire sample
+    // and release StateMutex before the caller checks for cancellation.
+    const auto acquire = [waitForLocks](std::mutex& mutex)
+    {
+        return waitForLocks ? std::unique_lock<std::mutex>(mutex) :
+            std::unique_lock<std::mutex>(mutex, std::try_to_lock);
+    };
+    const auto stateLock = acquire(StateMutex);
+    if (!stateLock) { return std::nullopt; }
+    if (waitForLocks) { RefreshSessionLossLocked(refreshSessionLoss); }
     TiSubscriberStats s;
     s.EventsReceived = Stats.EventsReceived.load(std::memory_order_relaxed);
     s.EventsKept = Stats.EventsKept.load(std::memory_order_relaxed);
@@ -2046,23 +2064,28 @@ TiSubscriberStats TiSubscriber::SnapshotStats(bool refreshSessionLoss) const
     s.LastLogError = Stats.LastLogError.load(std::memory_order_relaxed);
     s.LogBytesWritten = Stats.LogBytesWritten.load(std::memory_order_relaxed);
     s.LogRotations = Stats.LogRotations.load(std::memory_order_relaxed);
-    s.SessionLoss = SessionLoss;
-    s.EventsLost = SessionLoss.Events;
     s.MatchAnyKeyword = kThreatIntelMatchAnyKeyword;
     s.MatchAllKeyword = kThreatIntelMatchAllKeyword;
     s.StartTickMs = Stats.StartTickMs.load(std::memory_order_relaxed);
     s.LastEventTickMs = Stats.LastEventTickMs.load(std::memory_order_relaxed);
     {
-        std::lock_guard<std::mutex> traceLock(TraceMutex);
+        const auto traceLock = acquire(TraceMutex);
+        if (!traceLock) { return std::nullopt; }
         s.Trace = TraceLifecycle;
         s.Active = Active.load(std::memory_order_relaxed);
     }
     {
-        std::lock_guard<std::mutex> ringLock(RingMutex);
+        const auto ringLock = acquire(RingMutex);
+        if (!ringLock) { return std::nullopt; }
         s.ExcludedCallbacks = ExcludedCallbacks;
         s.EarliestAvailableSequence = Ring.empty() ? 0 : Ring.front().Sequence;
         s.LatestAssignedSequence = NextRingSequence - 1;
     }
+    // A failed try must not issue a native query or change its cache. The
+    // generation remains pinned by StateMutex, with no callback locks held.
+    if (!waitForLocks) { RefreshSessionLossLocked(false); }
+    s.SessionLoss = SessionLoss;
+    s.EventsLost = SessionLoss.Events;
     return s;
 }
 

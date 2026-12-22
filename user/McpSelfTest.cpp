@@ -10,8 +10,10 @@
 #include <Aclapi.h>
 #include <winhttp.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <set>
@@ -1067,6 +1069,53 @@ int RunMcpDebuggerTimelineFixture(uint16_t port, const McpEngineDispatchFn& read
     return 0;
 }
 
+struct TiStatusLockTestAccess
+{
+    static bool Exercise(McpServer& server, const std::shared_ptr<McpJob>& job, const std::wstring& mode)
+    {
+        TiSubscriber subscriber;
+        subscriber.Stats.EventsReceived.store(1);
+        auto& mutex = mode == L"lock-ti-state" ? subscriber.StateMutex :
+            mode == L"lock-ti-trace" ? subscriber.TraceMutex : subscriber.RingMutex;
+        std::promise<void> retried;
+        auto waiting = retried.get_future();
+        bool interrupted = false;
+        // Unwind the lock before joining the worker on every error path.
+        std::future<bool> worker;
+        std::unique_lock<std::mutex> owner(mutex);
+        worker = std::async(std::launch::async, [&]
+        {
+            return server.DispatchJob(job, [&](const McpEngineRequest&, TimelineScanBudget* scan)
+            {
+                unsigned misses = 0;
+                auto result = ReadMcpObservedTiStats(*scan, [&]
+                {
+                    auto sample = SampleMcpTiStats(subscriber, scan->HasCancellation());
+                    if (!sample && ++misses == 2) { retried.set_value(); }
+                    return sample;
+                });
+                interrupted = scan->WasInterrupted();
+                return result;
+            });
+        });
+        if (waiting.wait_for(std::chrono::seconds(5)) != std::future_status::ready) { return false; }
+        std::wcout << L"contended" << std::endl;
+        std::wstring command;
+        if (!std::getline(std::wcin, command)) { return false; }
+        if (command == L"release")
+        {
+            // Reject a retry that mixed a pre-contention counter into its report.
+            subscriber.Stats.EventsReceived.store(7);
+            owner.unlock();
+        }
+        else if (command != L"confirm") { return false; }
+        if (worker.wait_for(std::chrono::seconds(5)) != std::future_status::ready || !worker.get() ||
+            interrupted != owner.owns_lock()) { return false; }
+        std::wcout << (interrupted ? L"interrupted while locked" : L"returned after release") << std::endl;
+        return true;
+    }
+};
+
 int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vector<McpObserveGrant>& grants, uint32_t targetSessionSeconds, bool tls, const McpOAuthConfig& oauth)
 {
     McpServer server;
@@ -1270,6 +1319,12 @@ int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vec
             std::wcout << (interrupted ? L"interrupted " : L"returned ") << examined << std::endl;
         }
         else if (job && job->Request.Name == L"ti.subscribe" &&
+            (line == L"lock-ti-state" || line == L"lock-ti-trace" || line == L"lock-ti-ring"))
+        {
+            if (!TiStatusLockTestAccess::Exercise(server, job, line)) { return 2; }
+            job.reset();
+        }
+        else if (job && job->Request.Name == L"ti.subscribe" &&
             (line == L"return-ti-status" || line == L"sample-ti-status" ||
              line == L"hold-ti-status" || line == L"finish-ti-status"))
         {
@@ -1279,11 +1334,12 @@ int RunMcpJournalFixture(const wchar_t* directory, uint16_t port, const std::vec
             bool interrupted = false;
             const bool claimed = server.DispatchJob(job, [&](const McpEngineRequest&, TimelineScanBudget* scan)
             {
+                TiSubscriber subscriber;
                 auto result = ReadMcpObservedTiStats(*scan, [&]
                 {
                     ++samples;
                     if (line == L"hold-ti-status") { TimelineScanBudgetTestAccess::Pause(L"sampling", *scan); }
-                    return TiSubscriberStats{};
+                    return SampleMcpTiStats(subscriber, scan->HasCancellation());
                 });
                 interrupted = scan->WasInterrupted();
                 if (line == L"finish-ti-status") { TimelineScanBudgetTestAccess::Pause(L"finished", *scan); }
