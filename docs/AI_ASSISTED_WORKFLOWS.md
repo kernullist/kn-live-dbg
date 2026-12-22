@@ -379,6 +379,19 @@ ai go <review-id> confirm
 ai show evidence
 ```
 
+For a retained timeline read, check the row count, first and last event
+IDs, dropped count and `max_visits` on the review. For example, two scans
+of 300 rows have a combined ceiling of 600 row visits. An event arriving
+after review cannot enter either scan, even in newest-first order.
+Clearing the timeline or evicting its oldest row invalidates the review.
+Ask again for a fresh view. Reopening `ai show pending` displays the
+original bounds.
+
+These bounds cover `timeline.status`, `timeline.query`, `timeline.export`,
+`graph.query` and the stored events used by `timeline.reconcile`. The
+reconciliation snapshot and live device status are still evaluated at
+execution. A separate `ti.query` reads the subscriber at execution time.
+
 Read each numbered tool and its arguments. Use the `tools-` ID printed by
 the controller for this plan. Copying a summary or typing `ai go` alone
 cannot approve a run. To cancel, use `ai no`. A new question or an unrelated

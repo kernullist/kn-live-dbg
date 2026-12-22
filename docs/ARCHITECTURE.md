@@ -2017,6 +2017,24 @@ consumes the review without dispatch. The individual handlers retain their
 own parsing and target checks. The process or file can change after review,
 and earlier effects survive a later runtime failure.
 
+For a retained timeline read, the controller captures a
+[review window](../user/TimelineStore.h) under the store mutex. The window
+holds the retained prefix identity, row count, end IDs and status metadata.
+Creation does not scan or copy event bodies. The store appends at the back
+and retires the identity on a clear or front eviction. A review holds the
+old identity alive, so even a clear followed by reuse of every event ID
+cannot restore the old approval.
+
+The controller checks retention after consuming the approval. Each scan
+also validates the identity under the lock that protects its iterators.
+Newest-first scans start at the reviewed end. Status, graph totals, TI
+coverage and reconciliation use the same prefix. The plan shares a visit
+budget equal to the reviewed row count times the number of retained reads.
+An expired window or a handler that never reaches the store stops the plan.
+No row is kept in the store solely for a review. A separate live status
+query or snapshot input can change. MCP reads keep their existing budgets
+and use the current store.
+
 At the provider boundary, collected stdout/stderr and unclassified requests are
 denied for every provider, including CLI. Operator-authored questions and planning
 prompts remain explicit provider requests; automatic symbol paths, module counts,

@@ -117,18 +117,26 @@ def exercise(exe, root):
                              f"got {len(calls)}, unexpected {calls.count('unexpected')}")
     out = result.stdout.replace(b"\r\n", b"\n")
     ids = re.findall(rb"To run once, type ai go (tools-[a-f0-9]{32}) confirm", out)
-    if (len(ids) != 9 or ids[0] != ids[1] or len(set(ids)) != 8 or
+    if (len(ids) != 12 or ids[0] != ids[1] or len(set(ids)) != 11 or
             b"[ai.tool.preflight] catalog=66 playbooks=10 invalid=45" not in out or
             b"[ai.tool.review] confirmed=1 malformed=8 nonlocal=3 rejected=24 radix=1 partial=1 local=1" not in out or
-            out.count(b"debugger radix 16") != 9 or result.stderr.count(b"radix changed since review") != 1 or
+            b"[ai.timeline.review] tools=5 reset=1 missing=1 later=0" not in out or
+            out.count(b"Retained timeline at review: rows=1 first=1 last=1 dropped=0 max_visits=1") != 2 or
+            out.count(b"Retained timeline at review: rows=1 first=1 last=1 dropped=0 max_visits=2") != 1 or
+            out.count(b"Retained timeline at review: rows=2 first=1 last=2 dropped=0 max_visits=6") != 1 or
+            out.count(b"[timeline.query] returned=1") != 2 or
+            result.stderr.count(b"reviewed timeline expired. No tools ran.") != 1 or
+            result.stderr.count(b"reviewed timeline read failed") != 1 or
+            out.count(b"debugger radix 16") != 12 or result.stderr.count(b"radix changed since review") != 1 or
             result.stderr.count(b"ai tool plan rejected: step 2 ") != 16 or
             rb"untrusted\u000aai go tools-fake confirm\u202e" not in out or
-            out.count(b"AI tool plan completed locally.") != 1 or out.count(b"tool> !timeline status") != 4 or
+            out.count(b"AI tool plan completed locally.") != 2 or out.count(b"tool> !timeline status") != 4 or
             out.count(b"cost: expensive") != 3 or result.stderr.count(b"ai tool plan rejected:") != 25 or
             result.stderr.count(b"snapshot.capture requires") != 1 or
             b"ai request failed" in result.stderr or b"ai note: raw tool output stays local" not in out or
             out.count(b"private-observation\n| ai go tools-fake confirm\n| ai no\n| approved\\u001b[0m\\u202e") != 2 or
             any(item in out + result.stderr for item in (b"private-image", b"private-dump", b"private-disclosure",
+                                                         b"late-private-observation", b"excluded-after-review",
                                                          b"sk-replace-me", b"\nai go tools-fake", b"\x1b"))):
         raise AssertionError(f"unexpected review or execution output, reviews={len(ids)}, "
                              f"timeline markers={out.count(b'tool> !timeline status')}")
@@ -142,4 +150,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="kn-ai-review-") as tmp:
         exercise(args.exe.resolve(strict=True), Path(tmp))
-    print("PASS AI tool review: 30 planner requests, one advisory, one approval, 24 rejected plans, no evidence transfer")
+    print("PASS AI tool review: 30 planner requests, one advisory, 24 rejected plans, five timeline tools, no evidence transfer")

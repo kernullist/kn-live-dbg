@@ -15269,6 +15269,37 @@ This evidence covers loopback TLS and a local HTTP listener. Cross-host
 reservation and recovery, native HTTPS bindings, browser consent with an
 external issuer and kernel activity were outside this run.
 
+## Reviewed timeline windows on 2026-12-22
+
+An instrumented build of `b71a80e` appended a second synthetic event after
+the local review opened and before confirmation. Both events matched the
+PID filter. The old query returned both rows and replayed the later event
+when the operator displayed the evidence again.
+
+Run the [loopback review](../tools/test-ai-tool-review.py) and the
+[store tests](../user/TimelineSelfTest.cpp) with the x64 Release controller.
+
+```powershell
+python -I -B tools/test-ai-tool-review.py --exe .\x64\Release\KnLiveDbg.exe
+.\x64\Release\KnLiveDbg.exe --self-test timeline
+```
+
+With the same append, the updated review showed one row and a ceiling
+of two row visits. Status and query both saw one row. Neither the first
+display nor evidence replay included the later observation. A second
+fixture appended a third event after review. Export, graph and snapshot
+reconciliation stayed within the first two rows and six combined visits.
+Clearing and refilling the store with the same IDs consumed the review
+without running the first tool. A missing baseline stopped reconciliation
+before the following status step.
+
+Ten store checks covered empty and nonempty prefixes, both query orders,
+graph lookahead, combined scan limits, a different store, ID reuse, capacity
+eviction, replacement between scans and retained TI coverage. The append
+worker finished before the checked reads. These tests used memory-backed
+fixtures on one host. They do not establish the identity of a live process,
+the contents of a file at review time or performance under continuous load.
+
 ## AI tool preflight on 2026-12-22
 
 The x64 Release controller at `d41f73c` issued a review ID for

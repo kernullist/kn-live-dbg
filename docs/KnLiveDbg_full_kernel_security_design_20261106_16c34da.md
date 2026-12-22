@@ -1792,6 +1792,8 @@ Question
 
 개발 버전의 [AI 콘솔](AI_ASSISTED_WORKFLOWS.md#reading-provider-output)은 답변과 다시 표시한 증거의 각 줄 앞에 `| `를 붙인다. 계획과 오류에 들어 있는 줄바꿈, 터미널 제어 문자와 양방향 서식 문자는 이스케이프해 표시한다. 표시용 변환은 승인 대상 바이트와 증거 원문을 바꾸지 않는다. 공급자 목록은 JSON을 해석한 뒤 자동 완성에 넣을 모델 ID를 검사한다. [루프백 시험](VALIDATION.md#ai-console-display-on-2026-12-22)은 합성 응답으로 이 경계를 확인한다.
 
+저장된 타임라인을 읽는 경우 [검토 시점의 기록 범위](VALIDATION.md#reviewed-timeline-windows-on-2026-12-22)와 조회 예산을 승인에 연결한다. 검토 화면에 행 수, 처음과 끝 이벤트 번호, 누락 건수와 최대 검사 행 수를 표시한다. 이후에 추가된 행은 제외한다. 저장소를 비우거나 오래된 행을 제거하면 기존 범위의 식별자를 폐기한다. 각 조회는 저장소 잠금 안에서 식별자를 다시 확인한다. 대조할 스냅샷과 실시간 장치 상태는 실행 시점에 확인한다.
+
 typed tool에는 실제 source·target·scope ID와 제한된 parameter만 전달한다. 과거 보고서의 명령 문자열도 실행 허가가 아니다. raw shell·DbgEng command·외부 프로그램 실행은 별도 승인 모드에서만 허용한다. AI가 만든 script는 제한된 offline worker에서 먼저 검증하고, 실행 결과와 script hash를 보존한다.
 
 ### 19.3. “private”와 실제 오프라인을 분리

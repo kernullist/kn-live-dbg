@@ -10,7 +10,9 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstddef>
 #include <cwchar>
+#include <iterator>
 #include <map>
 #include <set>
 #include <sstream>
@@ -2772,10 +2774,56 @@ TimelineStore::TimelineStore(size_t capacity)
     SetCapacity(capacity);
 }
 
+std::shared_ptr<const TimelineReviewWindow> TimelineStore::CaptureReviewWindow() const
+{
+    auto window = std::make_shared<TimelineReviewWindow>();
+    std::lock_guard<std::mutex> lock(Mutex);
+    if (!ReviewPrefix) { ReviewPrefix = std::make_shared<TimelineReviewWindow::Prefix>(); }
+    window->Identity = ReviewPrefix;
+    window->Stats.Stored = Events.size();
+    window->Stats.Capacity = MaxEvents;
+    window->Stats.NextEventId = NextEventId;
+    window->Stats.Dropped = DroppedEvents;
+    window->Stats.TiRing = TiRing;
+    if (!Events.empty())
+    {
+        window->First = Events.front().EventId;
+        window->Last = Events.back().EventId;
+    }
+    return window;
+}
+
+bool TimelineStore::RetainsLocked(const TimelineReviewWindow& window) const
+{
+    return window.Identity && window.Identity == ReviewPrefix && window.Stored() <= Events.size();
+}
+
+bool TimelineStore::Retains(const TimelineReviewWindow& window) const
+{
+    std::lock_guard<std::mutex> lock(Mutex);
+    return RetainsLocked(window);
+}
+
+// Resolve the reviewed prefix under the same lock as the scan. A check at
+// confirmation alone would leave a gap before and between individual reads.
+size_t TimelineStore::ReadCountLocked(TimelineScanBudget* budget) const
+{
+    if (!budget || !budget->Window) { return Events.size(); }
+    if (budget->Expired || !RetainsLocked(*budget->Window))
+    {
+        budget->Expired = true;
+        budget->Incomplete = true;
+        return 0;
+    }
+    ++budget->Reads;
+    return static_cast<size_t>(budget->Window->Stored());
+}
+
 void TimelineStore::Clear()
 {
     std::lock_guard<std::mutex> readLock(TiReadMutex);
     std::lock_guard<std::mutex> lock(Mutex);
+    ReviewPrefix.reset();
     Groups.clear();
     Events.clear();
     EventKeysInOrder.clear();
@@ -3618,7 +3666,8 @@ std::vector<TimelineEvent> TimelineStore::Query(const TimelineQueryOptions& opti
 {
     std::vector<TimelineEvent> out;
     std::lock_guard<std::mutex> lock(Mutex);
-    if (totalStored != nullptr) { *totalStored = Events.size(); }
+    const auto count = ReadCountLocked(budget);
+    if (totalStored != nullptr) { *totalStored = count; }
 
     auto matches = [&options](const TimelineEvent& event) -> bool
     {
@@ -3659,8 +3708,9 @@ std::vector<TimelineEvent> TimelineStore::Query(const TimelineQueryOptions& opti
             }
         }
     };
-    if (options.NewestFirst) { collect(Events.rbegin(), Events.rend()); }
-    else { collect(Events.begin(), Events.end()); }
+    const auto past = Events.cbegin() + static_cast<std::ptrdiff_t>(count);
+    if (options.NewestFirst) { collect(std::make_reverse_iterator(past), Events.crend()); }
+    else { collect(Events.cbegin(), past); }
 
     return out;
 }
@@ -3757,7 +3807,8 @@ TimelineGraphResult TimelineStore::BuildGraph(const TimelineGraphQueryOptions& o
 
     {
         std::lock_guard<std::mutex> lock(Mutex);
-        result.TotalEvents = Events.size();
+        const auto count = ReadCountLocked(budget);
+        result.TotalEvents = count;
         auto collect = [&](auto begin, auto end)
         {
             for (auto it = begin; it != end; ++it)
@@ -3772,8 +3823,9 @@ TimelineGraphResult TimelineStore::BuildGraph(const TimelineGraphQueryOptions& o
                 events.push_back(*it);
             }
         };
-        if (options.NewestFirst) { collect(Events.rbegin(), Events.rend()); }
-        else { collect(Events.begin(), Events.end()); }
+        const auto past = Events.cbegin() + static_cast<std::ptrdiff_t>(count);
+        if (options.NewestFirst) { collect(std::make_reverse_iterator(past), Events.crend()); }
+        else { collect(Events.cbegin(), past); }
     }
     result.MatchedEvents = events.size();
     if (budget && budget->IsIncomplete()) { return result; }
@@ -3799,7 +3851,8 @@ TimelineGraphResult TimelineStore::BuildGraph(const TimelineGraphQueryOptions& o
 
 TimelineReconcileResult TimelineStore::ReconcileSnapshot(
     const SnapshotDocument& document,
-    const TimelineReconcileOptions& options) const
+    const TimelineReconcileOptions& options,
+    TimelineScanBudget* budget) const
 {
     TimelineReconcileResult result = {};
     result.Options = options;
@@ -3862,11 +3915,17 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
         domain == L"observer_action";
     {
         std::lock_guard<std::mutex> lock(Mutex);
-        result.TimelineEvents = Events.size();
-        result.TimelineDropped = DroppedEvents;
-        result.TiRing = TiRing;
-        for (const auto& event : Events)
+        const auto count = ReadCountLocked(budget);
+        if (budget && budget->WindowExpired()) { return {}; }
+        const auto* window = budget ? budget->ReviewWindow() : nullptr;
+        result.TimelineEvents = count;
+        result.TimelineDropped = window ? window->Stats.Dropped : DroppedEvents;
+        result.TiRing = window ? window->Stats.TiRing : TiRing;
+        auto it = Events.cbegin();
+        for (size_t i = 0; i < count; ++i, ++it)
         {
+            if (budget && !budget->Visit()) { return {}; }
+            const auto& event = *it;
             if (!TimelineEventMatchesReconcile(event, options)) { continue; }
             if (event.Origin == TimelineOrigin::Snapshot || event.Origin == TimelineOrigin::SnapshotDiff) { ++result.SnapshotEvents; }
             else if (event.Origin == TimelineOrigin::Controller || TimelineIsObserverRow(event)) { ++result.ObserverEvents; }
@@ -4402,14 +4461,22 @@ TimelineStats TimelineStore::GetStats(TimelineScanBudget* budget) const
     TimelineStats stats = {};
     std::lock_guard<std::mutex> lock(Mutex);
 
-    stats.Stored = Events.size();
-    stats.Capacity = MaxEvents;
-    stats.NextEventId = NextEventId;
-    stats.Dropped = DroppedEvents;
-    stats.TiRing = TiRing;
-    for (const TimelineEvent& event : Events)
+    const auto count = ReadCountLocked(budget);
+    if (budget && budget->WindowExpired()) { return {}; }
+    if (budget && budget->Window) { stats = budget->Window->Stats; }
+    else
+    {
+        stats.Stored = count;
+        stats.Capacity = MaxEvents;
+        stats.NextEventId = NextEventId;
+        stats.Dropped = DroppedEvents;
+        stats.TiRing = TiRing;
+    }
+    auto it = Events.cbegin();
+    for (size_t i = 0; i < count; ++i, ++it)
     {
         if (budget && !budget->Visit()) { break; }
+        const auto& event = *it;
         ++stats.BySource[event.Source.empty() ? L"<unknown>" : event.Source];
         ++stats.ByDomain[event.Domain.empty() ? L"<unknown>" : event.Domain];
     }
@@ -4507,6 +4574,7 @@ bool TimelineStore::AddEventLocked(TimelineEvent event, TimelineOrigin origin, c
 void TimelineStore::DropOldestEventLocked()
 {
     if (Events.empty()) { return; }
+    ReviewPrefix.reset();
     const auto& keys = EventKeysInOrder.front();
     for (auto group : {keys.Source, keys.Lifetime})
     {

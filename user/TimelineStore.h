@@ -13,6 +13,7 @@
 #include <functional>
 #include <list>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -35,14 +36,33 @@ struct TimelineSourceRow
     std::optional<std::wstring> Domain, Action;
 };
 
+// A review describes a prefix of this store. It owns no rows, iterators or
+// locks. Appending preserves the prefix. Clear and front eviction retire it,
+// even when event IDs and counts are subsequently reused.
+class TimelineReviewWindow
+{
+public:
+    uint64_t Stored() const { return Stats.Stored; }
+    uint64_t FirstId() const { return First; }
+    uint64_t LastId() const { return Last; }
+    uint64_t Dropped() const { return Stats.Dropped; }
+
+private:
+    friend class TimelineStore;
+    struct Prefix {};
+    std::shared_ptr<const Prefix> Identity;
+    TimelineStats Stats;
+    uint64_t First = 0, Last = 0;
+};
+
 // A retained query counts every predicate visit, including a nonmatch and a
 // graph lookahead. Concurrent queries can share a listener's remaining count.
 class TimelineScanBudget
 {
 public:
     TimelineScanBudget(uint32_t maximum, std::atomic<uint32_t>& remaining,
-        std::function<bool()> cancellation = {})
-        : Maximum(maximum), Remaining(remaining), Cancellation(std::move(cancellation)) {}
+        std::function<bool()> cancellation = {}, std::shared_ptr<const TimelineReviewWindow> window = {})
+        : Maximum(maximum), Remaining(remaining), Cancellation(std::move(cancellation)), Window(std::move(window)) {}
     TimelineScanBudget(const TimelineScanBudget&) = delete;
     TimelineScanBudget& operator=(const TimelineScanBudget&) = delete;
 
@@ -75,14 +95,21 @@ public:
         return false;
     }
     bool IsIncomplete() const { return Incomplete; }
+    const TimelineReviewWindow* ReviewWindow() const { return Window.get(); }
+    bool WindowExpired() const { return Expired; }
+    uint32_t WindowReads() const { return Reads; }
     uint32_t ExaminedCount() const { return Examined; }
     bool ReachedLocalLimit() const { return Examined == Maximum; }
 
 private:
     friend struct TimelineScanBudgetTestAccess;
+    friend class TimelineStore;
     const uint32_t Maximum;
     std::atomic<uint32_t>& Remaining;
     std::function<bool()> Cancellation;
+    std::shared_ptr<const TimelineReviewWindow> Window;
+    uint32_t Reads = 0;
+    bool Expired = false;
     uint32_t Examined = 0;
     bool Incomplete = false;
     bool Interrupted = false;
@@ -98,6 +125,8 @@ public:
     TimelineStore& operator=(const TimelineStore&) = delete;
 
     void Clear();
+    std::shared_ptr<const TimelineReviewWindow> CaptureReviewWindow() const;
+    bool Retains(const TimelineReviewWindow& window) const;
     void SetCapacity(size_t capacity);
     size_t Capacity() const;
     uint64_t Dropped() const;
@@ -143,7 +172,8 @@ public:
     TimelineGraphResult BuildGraph(const TimelineGraphQueryOptions& options, TimelineScanBudget* budget) const;
     TimelineReconcileResult ReconcileSnapshot(
         const SnapshotDocument& document,
-        const TimelineReconcileOptions& options) const;
+        const TimelineReconcileOptions& options,
+        TimelineScanBudget* budget = nullptr) const;
     TimelineAnalysisResult AnalyzeLiveSignals(size_t limit) const;
     TimelineStats GetStats() const;
     TimelineStats GetStats(TimelineScanBudget* budget) const;
@@ -162,11 +192,14 @@ private:
     bool AddEventLocked(TimelineEvent event, TimelineOrigin origin, const ObservationIdentity* target = nullptr);
     void DropOldestEventLocked();
     uint64_t NextEventIdLocked();
+    bool RetainsLocked(const TimelineReviewWindow& window) const;
+    size_t ReadCountLocked(TimelineScanBudget* budget) const;
 
     // Serializes subscriber page reads with each other and with timeline clear.
     // Other timeline readers only need Mutex.
     std::mutex TiReadMutex;
     mutable std::mutex Mutex;
+    mutable std::shared_ptr<const TimelineReviewWindow::Prefix> ReviewPrefix;
     std::deque<TimelineEvent> Events;
     // Deque end insertion and front eviction preserve pointers to other rows.
     using GroupKey = std::tuple<std::wstring, uint32_t, std::wstring, uint64_t>; // source, PID, boot GUID, creation FILETIME

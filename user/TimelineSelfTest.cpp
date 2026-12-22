@@ -259,6 +259,88 @@ namespace
         return found;
     }
 
+    void CheckReviewedTimeline(SelfTestContext* context)
+    {
+        TimelineStore store(2048);
+        const auto empty = store.CaptureReviewWindow();
+        const auto first = MakeProcessEvent(101, L"first.exe");
+        const auto second = MakeProcessEvent(102, L"second.exe");
+        store.IngestEvents({first, second});
+        uint64_t total = 99;
+        std::atomic<uint32_t> none{0};
+        TimelineScanBudget emptyRead(0, none, {}, empty);
+        Check(context, store.Query({}, &total, &emptyRead).empty() && total == 0 &&
+            store.GetStats(&emptyRead).NextEventId == 1 && !emptyRead.IsIncomplete() && emptyRead.WindowReads() == 2,
+            L"reviewed-empty-timeline-cannot-grow");
+
+        const auto window = store.CaptureReviewWindow();
+        // Synchronize with a completed append, independent of scheduler timing.
+        auto writer = std::async(std::launch::async, [&store]()
+        {
+            store.SetCapacity(1024);
+            return store.IngestEvents({MakeProcessEvent(103, L"later.exe")}).Added;
+        });
+        const auto added = writer.get();
+        std::atomic<uint32_t> remaining{10};
+        TimelineScanBudget read(10, remaining, {}, window);
+        const auto stats = store.GetStats(&read);
+        Check(context, added == 1 && store.Retains(*window) && window->FirstId() == 1 && window->LastId() == 2 &&
+            stats.Capacity == 2048 && stats.Stored == 2 && stats.NextEventId == 3 && stats.BySource.at(L"live") == 2 &&
+            store.GetStats().Stored == 3 && store.GetStats().Capacity == 1024, L"reviewed-status-binds-prefix-and-metadata");
+
+        TimelineQueryOptions query{};
+        query.NewestFirst = true;
+        const auto newest = store.Query(query, &total, &read);
+        query.NewestFirst = false;
+        const auto oldest = store.Query(query, nullptr, &read);
+        Check(context, total == 2 && newest.size() == 2 && oldest.size() == 2 && newest.front().ProcessId == 102 &&
+            oldest.front().ProcessId == 101 && store.Query(query).size() == 3, L"reviewed-query-bounds-both-orders");
+
+        TimelineGraphQueryOptions graphOptions{};
+        graphOptions.NewestFirst = true;
+        graphOptions.Limit = 2;
+        const auto graph = store.BuildGraph(graphOptions, &read);
+        Check(context, graph.TotalEvents == 2 && graph.MatchedEvents == 2 && !graph.Truncated &&
+            store.BuildGraph(graphOptions).Truncated, L"reviewed-graph-excludes-later-lookahead");
+        const auto result = store.ReconcileSnapshot({}, {}, &read);
+        Check(context, result.TimelineEvents == 2 && read.WindowReads() == 5 && read.ExaminedCount() == 10 &&
+            remaining.load() == 0 && !read.IsIncomplete(), L"reviewed-reconcile-and-plan-wide-visits");
+
+        const auto checkExpired = [&](TimelineStore& target)
+        {
+            std::atomic<uint32_t> left{10};
+            TimelineScanBudget stale(10, left, {}, window);
+            return !target.Retains(*window) && target.Query({}, &total, &stale).empty() && !total &&
+                stale.WindowExpired() && stale.IsIncomplete() && !stale.WindowReads() &&
+                !target.GetStats(&stale).Stored && !target.BuildGraph({}, &stale).TotalEvents &&
+                !target.ReconcileSnapshot({}, {}, &stale).TimelineEvents && left.load() == 10;
+        };
+        TimelineStore other;
+        other.IngestEvents({first, second});
+        Check(context, checkExpired(other), L"reviewed-window-is-store-specific");
+        store.Clear();
+        store.IngestEvents({first, second});
+        Check(context, store.PeekNextEventId() == stats.NextEventId && checkExpired(store),
+            L"reviewed-window-rejects-reset-and-id-reuse");
+
+        TimelineStore full(2048);
+        std::vector<TimelineEvent> rows;
+        for (uint32_t pid = 1; pid <= 1025; ++pid) { rows.push_back(MakeProcessEvent(pid, L"row.exe")); }
+        full.IngestEvents(rows);
+        const auto wide = full.CaptureReviewWindow();
+        full.SetCapacity(1024);
+        const auto narrow = full.CaptureReviewWindow();
+        Check(context, !full.Retains(*wide) && full.Retains(*narrow) && narrow->Stored() == 1024 && narrow->Dropped() == 1,
+            L"reviewed-window-expires-on-capacity-eviction");
+        std::atomic<uint32_t> left{2048};
+        TimelineScanBudget active(2048, left, {}, narrow);
+        const auto before = full.GetStats(&active);
+        full.IngestEvents({MakeProcessEvent(1026, L"roll.exe")});
+        Check(context, before.Stored == 1024 && full.GetStats().Stored == 1024 &&
+            full.Query({}, &total, &active).empty() && active.WindowExpired() && active.ExaminedCount() == 1024 &&
+            active.WindowReads() == 1 && left.load() == 1024, L"reviewed-window-evicted-between-reads");
+    }
+
     void CheckReconcileProvenance(SelfTestContext* context)
     {
         SnapshotDocument doc = MakeSnapshotFixture();
@@ -554,6 +636,7 @@ int RunTimelineSelfTest()
 {
     int exitCode = 1;
     SelfTestContext context = {};
+    CheckReviewedTimeline(&context);
 
     do
     {
@@ -580,11 +663,19 @@ int RunTimelineSelfTest()
         };
         TimelineStore reader, late;
         reader.IngestTiRing(source, L"recent");
+        const auto prior = reader.CaptureReviewWindow();
         emit(6);
         const auto tail = reader.IngestTiRing(source, L"all", 1);
         const auto cursorBeforeRecent = reader.GetStats().TiRing.Cursor;
         const auto first = reader.IngestTiRing(source, L"recent", 1);
         auto ring = reader.GetStats().TiRing;
+        std::atomic<uint32_t> noRows{0};
+        TimelineScanBudget priorRead(0, noRows, {}, prior);
+        const auto retained = reader.GetStats(&priorRead);
+        const auto comparison = reader.ReconcileSnapshot(doc, {}, &priorRead);
+        Check(&context, retained.TiRing.Sampled && retained.TiRing.Cursor == 0 &&
+            comparison.TiRing.MissingSequences == 0 && !priorRead.IsIncomplete() && ring.MissingSequences == 3,
+            L"reviewed-ti-coverage-does-not-advance-with-ring");
         Check(&context, tail.Added == 1 && cursorBeforeRecent == 0 && first.Added == 1 && ring.Sampled &&
             ring.Cursor == 4 && ring.MissingSequences == 3 && first.TiRingRecords == 3 && first.SourceRecords == 1,
             L"ti-early-empty-baseline-detects-eviction-after-limited-rescan");

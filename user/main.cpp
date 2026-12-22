@@ -833,6 +833,8 @@ struct AiToolReview
     std::wstring Query;
     bool Verbose;
     uint32_t NumberBase;
+    std::shared_ptr<const TimelineReviewWindow> Timeline;
+    uint32_t MaximumTimelineVisits = 0;
 };
 
 struct AiPlanState
@@ -25916,7 +25918,8 @@ static void HandleTimelineCommand(
                 options.LiveDropped = live.Dropped;
             }
 
-            TimelineReconcileResult result = state.Timeline.ReconcileSnapshot(document, options);
+            TimelineReconcileResult result = state.Timeline.ReconcileSnapshot(document, options, read);
+            if (read && (read->IsIncomplete() || read->CheckCancellation())) { break; }
             PrintTimelineReconcile(result);
             if (structuredJsonOut != nullptr)
             {
@@ -47092,7 +47095,8 @@ static bool ExecuteAiCapabilityTimelineQuery(
 static bool ExecuteAiCapabilityTimelineExport(
     const AiCapabilityStep& step,
     DebuggerState& state,
-    std::wstring* error)
+    std::wstring* error,
+    TimelineScanBudget* read)
 {
     bool ok = false;
 
@@ -47117,7 +47121,8 @@ static bool ExecuteAiCapabilityTimelineExport(
             break;
         }
 
-        std::vector<TimelineEvent> events = state.Timeline.Query(options);
+        std::vector<TimelineEvent> events = state.Timeline.Query(options, nullptr, read);
+        if (read && (read->IsIncomplete() || read->CheckCancellation())) { break; }
         std::wcout << BuildTimelineJsonl(events);
         ok = true;
     } while (false);
@@ -47130,7 +47135,8 @@ static bool ExecuteAiCapabilityTimelineReconcile(
     DebuggerState& state,
     DeviceClient& device,
     std::wstring* error,
-    std::wstring* structuredJsonOut = nullptr)
+    std::wstring* structuredJsonOut,
+    TimelineScanBudget* read)
 {
     bool ok = false;
 
@@ -47171,7 +47177,7 @@ static bool ExecuteAiCapabilityTimelineReconcile(
         PrintColoredText(L"ai tool", KNDBG_COLOR_TITLE);
         std::wcout << L": timeline.reconcile\n";
         std::wcout << L"tool> " << JoinArgs(args, 0) << L"\n";
-        HandleTimelineCommand(args, state, structuredJsonOut, &device);
+        HandleTimelineCommand(args, state, structuredJsonOut, &device, nullptr, read);
         ok = true;
     } while (false);
 
@@ -47973,6 +47979,12 @@ static bool ExecuteAiCapabilitySnapshotShow(
     return ok;
 }
 
+static bool ReadsRetainedTimeline(const AiCapabilityStep& step)
+{
+    return step.Tool == L"timeline.status" || step.Tool == L"timeline.query" || step.Tool == L"timeline.export" ||
+        step.Tool == L"timeline.reconcile" || step.Tool == L"graph.query";
+}
+
 static bool ExecuteAiCapabilityPlan(
     const AiCapabilityPlan& plan,
     DebuggerState& state,
@@ -47991,6 +48003,8 @@ static bool ExecuteAiCapabilityPlan(
         {
             AiCapabilityStepResult result = {};
             bool stepOk = false;
+            const bool reviewedRead = timelineRead && timelineRead->ReviewWindow() && ReadsRetainedTimeline(step);
+            const uint32_t priorReads = reviewedRead ? timelineRead->WindowReads() : 0;
 
             if (step.Tool == L"process.find")
             {
@@ -48222,11 +48236,11 @@ static bool ExecuteAiCapabilityPlan(
             }
             else if (step.Tool == L"timeline.export")
             {
-                stepOk = ExecuteAiCapabilityTimelineExport(step, state, error);
+                stepOk = ExecuteAiCapabilityTimelineExport(step, state, error, timelineRead);
             }
             else if (step.Tool == L"timeline.reconcile")
             {
-                stepOk = ExecuteAiCapabilityTimelineReconcile(step, state, device, error, structuredJsonOut);
+                stepOk = ExecuteAiCapabilityTimelineReconcile(step, state, device, error, structuredJsonOut, timelineRead);
             }
             else if (step.Tool == L"graph.query")
             {
@@ -48405,6 +48419,14 @@ static bool ExecuteAiCapabilityPlan(
                 }
             }
 
+            // A failed snapshot load or an expired window must not turn into
+            // an apparently successful empty read, or authorize the next step.
+            if (reviewedRead && (timelineRead->WindowReads() != priorReads + 1 ||
+                timelineRead->IsIncomplete() || timelineRead->WasInterrupted()))
+            {
+                if (error) { *error = timelineRead->WindowExpired() ? L"reviewed timeline expired" : L"reviewed timeline read failed"; }
+                break;
+            }
             if (!stepOk)
             {
                 break;
@@ -48580,6 +48602,15 @@ static void UpdateAiSessionFromCapabilityPlan(AiPlanState& aiState, const AiCapa
 
 static void PrintAiToolApproval(const AiToolReview& review)
 {
+    if (review.Timeline)
+    {
+        const auto& window = *review.Timeline;
+        std::wcout << L"Retained timeline at review: rows=" << std::to_wstring(window.Stored())
+                   << L" first=" << std::to_wstring(window.FirstId()) << L" last=" << std::to_wstring(window.LastId())
+                   << L" dropped=" << std::to_wstring(window.Dropped())
+                   << L" max_visits=" << std::to_wstring(review.MaximumTimelineVisits)
+                   << L"\nLater rows are excluded. Clearing or evicting rows expires this review.\n";
+    }
     std::wcout << L"Review all steps (debugger radix " << std::to_wstring(review.NumberBase)
                << L"). To run once, type ai go " << review.Id
                << L" confirm\nType ai no to cancel. Other commands discard this review.\n";
@@ -48600,7 +48631,20 @@ static AiCapabilityQueryResult StageAiToolReview(
         std::wcerr << L"Cannot create a tool review. No tools ran.\n";
         return AiCapabilityQueryResult::Failed;
     }
-    auto review = std::make_unique<const AiToolReview>(AiToolReview{L"tools-" + nonce, plan, query, verbose, state.NumberBase});
+    AiToolReview pending{L"tools-" + nonce, plan, query, verbose, state.NumberBase, {}};
+    const auto scans = std::count_if(plan.Steps.begin(), plan.Steps.end(), ReadsRetainedTimeline);
+    if (scans)
+    {
+        pending.Timeline = state.Timeline.CaptureReviewWindow();
+        const auto reads = static_cast<uint64_t>(scans);
+        if (pending.Timeline->Stored() > UINT32_MAX / reads)
+        {
+            std::wcerr << L"Timeline review exceeds the scan budget. No tools ran.\n";
+            return AiCapabilityQueryResult::Failed;
+        }
+        pending.MaximumTimelineVisits = static_cast<uint32_t>(pending.Timeline->Stored() * reads);
+    }
+    auto review = std::make_unique<const AiToolReview>(std::move(pending));
     PrintAiCapabilityPlanPreview(review->Plan, IsAiCapabilityPlanExpensive(review->Plan));
     PrintAiToolApproval(*review);
     std::wcout.flush();
@@ -48649,7 +48693,8 @@ static bool ExecuteAiCapabilityPlanWithCapture(
     SymbolEngine& symbols,
     std::wstring* stdoutText,
     std::wstring* stderrText,
-    std::wstring* error)
+    std::wstring* error,
+    TimelineScanBudget* timelineRead = nullptr)
 {
     bool ok = false;
     std::wstring captured;
@@ -48658,7 +48703,7 @@ static bool ExecuteAiCapabilityPlanWithCapture(
         // Never tee untrusted observations to the live console before rendering
         // them as evidence. Keep the unmodified text for local replay.
         ScopedWideStreamCapture capture(&captured, &capturedErr, false);
-        ok = ExecuteAiCapabilityPlan(plan, state, device, symbols, error);
+        ok = ExecuteAiCapabilityPlan(plan, state, device, symbols, error, nullptr, timelineRead);
     }
     if (!captured.empty()) { TeeStreambuf::WriteStatus(ai_display::Block(captured)); }
     if (!capturedErr.empty()) { std::wcerr << L"| " << ai_display::Diagnostic(capturedErr) << L"\n"; }
@@ -48835,6 +48880,14 @@ static void HandleAiPendingGo(
             WriteAiTranscriptEvent(aiState, L"ai_tool_plan_expired", L"debugger radix changed", L"");
             break;
         }
+        if (review->Timeline && !state.Timeline.Retains(*review->Timeline))
+        {
+            std::wcerr << L"reviewed timeline expired. No tools ran.\n";
+            WriteAiTranscriptEvent(aiState, L"ai_tool_plan_expired", L"reviewed timeline expired", L"");
+            break;
+        }
+        std::atomic<uint32_t> remaining{review->MaximumTimelineVisits};
+        TimelineScanBudget timelineRead(review->MaximumTimelineVisits, remaining, {}, review->Timeline);
         const auto& plan = review->Plan;
         const auto& query = review->Query;
         std::wstring error;
@@ -48853,7 +48906,8 @@ static void HandleAiPendingGo(
                 symbols,
                 &captured,
                 &capturedErr,
-                &error))
+                &error,
+                review->Timeline ? &timelineRead : nullptr))
         {
             std::wcerr << L"ai tool execution failed: " << ai_display::Diagnostic(error) << L"\n";
             WriteAiTranscriptEvent(aiState, L"ai_tool_execution_failed", error, L"");
@@ -50713,10 +50767,19 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
     const auto beta = session.PendingTools->Id;
     if (alpha == beta || run(approval(alpha)).Error.empty() || !session.PendingTools ||
         session.PendingTools->Id != beta || session.LastEvidenceOutput != bait) { return 16; }
+    TimelineEvent later = event;
+    later.TimestampFileTime = 2;
+    later.Summary = L"late-private-observation";
+    state.Timeline.IngestEvents({later});
+    if (!session.PendingTools->Timeline || session.PendingTools->MaximumTimelineVisits != 2 ||
+        session.PendingTools->Timeline->Stored() != 1 || state.Timeline.GetStats().Stored != 2) { return 40; }
     const auto ok = run(approval(beta));
     if (!ok.Error.empty() || session.PendingTools || session.LastEvidenceOutput.find(L"tool> !timeline status") == std::wstring::npos ||
         session.LastEvidenceTitle != L"second" || run(approval(beta)).Error.empty()) { return 17; }
     const auto evidence = session.LastEvidenceOutput;
+    if (evidence.find(later.Summary) != std::wstring::npos ||
+        evidence.find(L"[timeline.status] stored=1 ") == std::wstring::npos ||
+        evidence.find(L"[timeline.query] returned=1") == std::wstring::npos) { return 41; }
     if (evidence.find(event.Summary) == std::wstring::npos || session.LastPid != 0 ||
         ok.Output.find(ai_display::Block(evidence)) == std::wstring::npos || ok.Output.find(bait) != std::wstring::npos) { return 28; }
 
@@ -50750,6 +50813,18 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
 
     // A closed fixture device is an execution-time failure, independent of argument validation.
     if (device.IsOpen()) { return 36; }
+    AiCapabilityPlan replaced{};
+    replaced.Steps = {{L"timeline.status", L"{}"}, {L"timeline.query", L"{}"}};
+    if (StageAiToolReview(session, state, replaced, L"reset fixture", false) != AiCapabilityQueryResult::Deferred) { return 42; }
+    const auto reset = approval(session.PendingTools->Id);
+    state.Timeline.Clear();
+    event.Summary = L"fixed-row-one";
+    later.Summary = L"fixed-row-two";
+    state.Timeline.IngestEvents({event, later});
+    const auto denied = run(reset);
+    if (denied.Error.find(L"reviewed timeline expired") == std::wstring::npos || session.PendingTools ||
+        denied.Output.find(L"tool>") != std::wstring::npos || session.LastEvidenceOutput != evidence ||
+        run(reset).Error.find(L"no pending") == std::wstring::npos) { return 43; }
     AiCapabilityPlan partial{};
     partial.Steps = {{L"timeline.status", L"{}"}, {L"snapshot.capture", L"{}"}};
     if (StageAiToolReview(session, state, partial, L"fixed failure", false) != AiCapabilityQueryResult::Deferred) { return 25; }
@@ -50788,6 +50863,29 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
     local.Steps = {{L"snapshot.capture", L"{}"}};
     if (localRun() != AiCapabilityQueryResult::Deferred || !session.PendingTools ||
         !run(L"ai no").Error.empty() || session.PendingTools) { return 33; }
+    // A handler returning before it reached the store is not an empty successful read.
+    AiCapabilityPlan reads{};
+    reads.Steps = {{L"timeline.reconcile", L"{}"}, {L"timeline.status", L"{}"}};
+    if (StageAiToolReview(session, state, reads, L"missing fixture", false) != AiCapabilityQueryResult::Deferred) { return 44; }
+    const auto noBaseline = run(approval(session.PendingTools->Id));
+    if (noBaseline.Error.find(L"reviewed timeline read failed") == std::wstring::npos ||
+        noBaseline.Output.find(L"tool> !timeline status") != std::wstring::npos || session.PendingTools) { return 45; }
+
+    state.HasSnapshotBaseline = true;
+    state.SnapshotBaseline.Label = L"fixture";
+    reads.Steps = {{L"timeline.export", L"{}"}, {L"graph.query", L"{}"}, {L"timeline.reconcile", L"{}"}};
+    if (StageAiToolReview(session, state, reads, L"fixed windows", false) != AiCapabilityQueryResult::Deferred ||
+        session.PendingTools->MaximumTimelineVisits != 6) { return 46; }
+    later.TimestampFileTime = 3;
+    later.Summary = L"excluded-after-review";
+    state.Timeline.IngestEvents({later});
+    const auto windowResult = run(approval(session.PendingTools->Id));
+    const auto& rows = session.LastEvidenceOutput;
+    if (session.PendingTools || !windowResult.Error.empty() || state.Timeline.GetStats().Stored != 3 ||
+        rows.find(L"fixed-row-one") == std::wstring::npos || rows.find(L"fixed-row-two") == std::wstring::npos ||
+        rows.find(later.Summary) != std::wstring::npos || rows.find(L"total_events=2 matched_events=2") == std::wstring::npos ||
+        rows.find(L" timeline_events=2 ") == std::wstring::npos) { return 47; }
+    std::wcout << L"[ai.timeline.review] tools=5 reset=1 missing=1 later=0\n";
     std::wcout << L"[ai.tool.review] confirmed=1 malformed=8 nonlocal=3 rejected=24 radix=1 partial=1 local=1\n";
     return 0;
 }
