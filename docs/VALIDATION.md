@@ -15269,6 +15269,45 @@ This evidence covers loopback TLS and a local HTTP listener. Cross-host
 reservation and recovery, native HTTPS bindings, browser consent with an
 external issuer and kernel activity were outside this run.
 
+## Reviewed TI ring on 2026-12-22
+
+Run the [AI review test](../tools/test-ai-tool-review.py) and the
+[ring checks](../user/TimelineSelfTest.cpp) with the x64 Release controller.
+
+```powershell
+python -I -B tools/test-ai-tool-review.py --exe .\x64\Release\KnLiveDbg.exe
+.\x64\Release\KnLiveDbg.exe --self-test timeline
+```
+
+A loopback model proposed five `ti.query` steps while the ring held one
+synthetic event. After a second matching event arrived, `ai show pending`
+still displayed one event and a five-visit ceiling. A direct recent read
+saw the second event. The approved recent read, PID and task filters,
+text search and histogram saw only the first. Evidence replay showed the
+same results. The provider received neither event marker.
+
+A mixed plan put timeline status before the TI query. Clearing and
+refilling the ring with the same sequence numbers expired the approval
+before either step ran. Reusing the ID failed. A separate dispatch test
+supplied an expired window directly to the executor. The first TI read
+failed without printing a successful empty result, and the following
+timeline step did not run.
+
+Two additional loopback runs changed the self-test's expected plan. The
+first added a harmless timeline step to the five TI reads. The second
+changed the count in the mixed plan. A test build that checked only the
+number of TI reads accepted both replies. The revised self-test compares
+the entire sequence of tools and arguments before confirming a fixture.
+It refused both changes. The operator still reviews the actual displayed
+plan in normal use.
+
+Nine ring checks cover empty windows, both orders, matching against the
+payload, task and image totals, the scan cap, a miss, a different
+subscriber, an empty clear and eviction between reads. They exercise the
+production ring writer with a private subscriber. These tests use
+controlled ordering on one host. They do not measure lock latency or
+event loss during live collection.
+
 ## Reviewed timeline windows on 2026-12-22
 
 An instrumented build of `b71a80e` appended a second synthetic event after

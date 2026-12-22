@@ -1680,28 +1680,67 @@ TiSequenceSnapshot TiSubscriber::RecentAfterSequenceWithStatus(uint64_t minSeque
     return snapshot;
 }
 
-std::vector<TiEventRecord> TiSubscriber::Recent(size_t maxCount, bool newestFirst) const
+TiReviewWindow TiSubscriber::CaptureReviewWindow(uint32_t scans) const
+{
+    std::lock_guard<std::mutex> lock(RingMutex);
+    if (!ReviewPrefix) { ReviewPrefix = std::make_shared<const TiReviewWindow::Prefix>(); }
+    TiReviewWindow window;
+    window.Identity = ReviewPrefix;
+    window.Scans = scans;
+    window.Rows = Ring.size();
+    if (!Ring.empty())
+    {
+        window.First = Ring.front().Sequence;
+        window.Last = Ring.back().Sequence;
+    }
+    return window;
+}
+
+bool TiSubscriber::RetainsLocked(const TiReviewWindow& window) const
+{
+    return window.Identity && window.Identity == ReviewPrefix && window.Rows <= Ring.size();
+}
+
+bool TiSubscriber::Retains(const TiReviewWindow& window) const
+{
+    std::lock_guard<std::mutex> lock(RingMutex);
+    return RetainsLocked(window);
+}
+
+size_t TiSubscriber::ReadCountLocked(TiReviewWindow* review) const
+{
+    if (!review) { return Ring.size(); }
+    if (review->Rejected) { return 0; }
+    review->Stale = !RetainsLocked(*review);
+    if (review->Stale || review->Completed >= review->Scans)
+    {
+        review->Rejected = true;
+        return 0;
+    }
+    // Reserve a complete pass, including nonmatches, even for an empty prefix.
+    ++review->Completed;
+    return review->Rows;
+}
+
+std::vector<TiEventRecord> TiSubscriber::Recent(size_t maxCount, bool newestFirst, TiReviewWindow* review) const
 {
     std::vector<TiEventRecord> out;
     std::lock_guard<std::mutex> lock(RingMutex);
-    if (Ring.empty())
-    {
-        return out;
-    }
-    size_t total = (maxCount == 0 || maxCount > Ring.size()) ? Ring.size() : maxCount;
+    const size_t rows = ReadCountLocked(review);
+    const size_t total = maxCount == 0 ? rows : (std::min)(maxCount, rows);
     if (newestFirst)
     {
         out.reserve(total);
         for (size_t i = 0; i < total; ++i)
         {
-            out.push_back(Ring[Ring.size() - 1 - i]);
+            out.push_back(Ring[rows - 1 - i]);
         }
     }
     else
     {
-        size_t start = Ring.size() - total;
+        size_t start = rows - total;
         out.reserve(total);
-        for (size_t i = start; i < Ring.size(); ++i)
+        for (size_t i = start; i < rows; ++i)
         {
             out.push_back(Ring[i]);
         }
@@ -1709,17 +1748,18 @@ std::vector<TiEventRecord> TiSubscriber::Recent(size_t maxCount, bool newestFirs
     return out;
 }
 
-std::vector<TiEventRecord> TiSubscriber::FilterByPid(uint32_t pid, size_t maxCount) const
+std::vector<TiEventRecord> TiSubscriber::FilterByPid(uint32_t pid, size_t maxCount, TiReviewWindow* review) const
 {
     std::vector<TiEventRecord> out;
     std::lock_guard<std::mutex> lock(RingMutex);
-    for (auto it = Ring.rbegin(); it != Ring.rend(); ++it)
+    for (size_t i = ReadCountLocked(review); i > 0; --i)
     {
+        const auto& row = Ring[i - 1];
         // Match caller or cross-process target so !ti by pid <victim> surfaces
         // WriteVM/AllocVM/etc. against that process (same as MatchesWatch).
-        if (it->ProcessId == pid || it->TargetProcessId == pid)
+        if (row.ProcessId == pid || row.TargetProcessId == pid)
         {
-            out.push_back(*it);
+            out.push_back(row);
             if (maxCount != 0 && out.size() >= maxCount)
             {
                 break;
@@ -1729,17 +1769,18 @@ std::vector<TiEventRecord> TiSubscriber::FilterByPid(uint32_t pid, size_t maxCou
     return out;
 }
 
-std::vector<TiEventRecord> TiSubscriber::FilterByTask(const std::wstring& taskName, size_t maxCount) const
+std::vector<TiEventRecord> TiSubscriber::FilterByTask(const std::wstring& taskName, size_t maxCount, TiReviewWindow* review) const
 {
     std::vector<TiEventRecord> out;
     std::wstring needle = ToLowerInPlace(taskName);
     std::lock_guard<std::mutex> lock(RingMutex);
-    for (auto it = Ring.rbegin(); it != Ring.rend(); ++it)
+    for (size_t i = ReadCountLocked(review); i > 0; --i)
     {
-        std::wstring hay = ToLowerInPlace(it->TaskName);
+        const auto& row = Ring[i - 1];
+        std::wstring hay = ToLowerInPlace(row.TaskName);
         if (hay.find(needle) != std::wstring::npos)
         {
-            out.push_back(*it);
+            out.push_back(row);
             if (maxCount != 0 && out.size() >= maxCount)
             {
                 break;
@@ -1749,19 +1790,20 @@ std::vector<TiEventRecord> TiSubscriber::FilterByTask(const std::wstring& taskNa
     return out;
 }
 
-std::vector<TiEventRecord> TiSubscriber::Grep(const std::wstring& pattern, size_t maxCount) const
+std::vector<TiEventRecord> TiSubscriber::Grep(const std::wstring& pattern, size_t maxCount, TiReviewWindow* review) const
 {
     std::vector<TiEventRecord> out;
     std::wstring needle = ToLowerInPlace(pattern);
     std::lock_guard<std::mutex> lock(RingMutex);
-    for (auto it = Ring.rbegin(); it != Ring.rend(); ++it)
+    for (size_t i = ReadCountLocked(review); i > 0; --i)
     {
+        const auto& row = Ring[i - 1];
         std::wstring hay;
         hay.reserve(256);
-        hay += ToLowerInPlace(it->ImagePath);
+        hay += ToLowerInPlace(row.ImagePath);
         hay.push_back(L'|');
-        hay += ToLowerInPlace(it->TaskName);
-        for (const TiPayloadField& f : it->Payload)
+        hay += ToLowerInPlace(row.TaskName);
+        for (const TiPayloadField& f : row.Payload)
         {
             hay.push_back(L'|');
             hay += ToLowerInPlace(f.Name);
@@ -1770,7 +1812,7 @@ std::vector<TiEventRecord> TiSubscriber::Grep(const std::wstring& pattern, size_
         }
         if (hay.find(needle) != std::wstring::npos)
         {
-            out.push_back(*it);
+            out.push_back(row);
             if (maxCount != 0 && out.size() >= maxCount)
             {
                 break;
@@ -1887,6 +1929,8 @@ bool TiSubscriber::SaveTo(const std::wstring& path, std::wstring* error) const
 
 void TiSubscriber::RememberRemovalsLocked(size_t count, bool cleared)
 {
+    // Either removal path invalidates all earlier reviews, even an empty clear.
+    ReviewPrefix.reset();
     // Only the last window of a bulk clear or capacity reduction can survive.
     const size_t first = count - (std::min)(count, RemovalHistoryCapacity);
     for (size_t i = first; i < count; ++i)
@@ -1914,15 +1958,17 @@ void TiSubscriber::Clear()
 void TiSubscriber::Histogram(
     std::map<std::wstring, uint64_t>* byTaskName,
     std::map<std::wstring, uint64_t>* byImageBase,
-    size_t* totalCounted) const
+    size_t* totalCounted, TiReviewWindow* review) const
 {
     if (byTaskName != nullptr) byTaskName->clear();
     if (byImageBase != nullptr) byImageBase->clear();
     if (totalCounted != nullptr) *totalCounted = 0;
 
     std::lock_guard<std::mutex> lock(RingMutex);
-    for (const TiEventRecord& r : Ring)
+    const size_t rows = ReadCountLocked(review);
+    for (size_t i = 0; i < rows; ++i)
     {
+        const TiEventRecord& r = Ring[i];
         if (byTaskName != nullptr)
         {
             const std::wstring& key = r.TaskName.empty()
@@ -1949,7 +1995,7 @@ void TiSubscriber::Histogram(
     }
     if (totalCounted != nullptr)
     {
-        *totalCounted = Ring.size();
+        *totalCounted = rows;
     }
 }
 

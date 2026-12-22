@@ -835,6 +835,7 @@ struct AiToolReview
     uint32_t NumberBase;
     std::shared_ptr<const TimelineReviewWindow> Timeline;
     uint32_t MaximumTimelineVisits = 0;
+    std::optional<TiReviewWindow> Ti;
 };
 
 struct AiPlanState
@@ -21014,7 +21015,8 @@ static void HandleTiCommand(
     DebuggerState& state,
     DeviceClient& device,
     SymbolEngine& symbols,
-    std::wstring* lifecycleError = nullptr)
+    std::wstring* lifecycleError = nullptr,
+    TiReviewWindow* review = nullptr)
 {
     TiSubscriber& sub = GetTiSubscriberInstance();
     auto reportLifecycle = [&](std::wstring_view message)
@@ -21347,7 +21349,8 @@ static void HandleTiCommand(
                 }
                 n = static_cast<size_t>(v);
             }
-            std::vector<TiEventRecord> recent = sub.Recent(n, false);
+            std::vector<TiEventRecord> recent = sub.Recent(n, false, review);
+            if (review && review->Failed()) { break; }
             for (const TiEventRecord& r : recent)
             {
                 PrintTiEventLine(r);
@@ -21361,7 +21364,8 @@ static void HandleTiCommand(
             std::map<std::wstring, uint64_t> taskHist;
             std::map<std::wstring, uint64_t> imageHist;
             size_t total = 0;
-            sub.Histogram(&taskHist, &imageHist, &total);
+            sub.Histogram(&taskHist, &imageHist, &total, review);
+            if (review && review->Failed()) { break; }
 
             PrintColoredText(L"[ti.stats.task]", KNDBG_COLOR_TITLE);
             std::wcout << L" total ring=" << total << L"\n";
@@ -21394,7 +21398,8 @@ static void HandleTiCommand(
                     std::wcerr << L"!ti by pid: invalid PID: " << args[3] << L"\n";
                     break;
                 }
-                std::vector<TiEventRecord> filtered = sub.FilterByPid(static_cast<uint32_t>(v), 200);
+                std::vector<TiEventRecord> filtered = sub.FilterByPid(static_cast<uint32_t>(v), 200, review);
+                if (review && review->Failed()) { break; }
                 for (const TiEventRecord& r : filtered)
                 {
                     PrintTiEventLine(r);
@@ -21403,7 +21408,8 @@ static void HandleTiCommand(
             }
             else if (kind == L"task")
             {
-                std::vector<TiEventRecord> filtered = sub.FilterByTask(args[3], 200);
+                std::vector<TiEventRecord> filtered = sub.FilterByTask(args[3], 200, review);
+                if (review && review->Failed()) { break; }
                 for (const TiEventRecord& r : filtered)
                 {
                     PrintTiEventLine(r);
@@ -21425,7 +21431,8 @@ static void HandleTiCommand(
                 break;
             }
             const std::wstring pattern = JoinArgs(args, 2);
-            std::vector<TiEventRecord> filtered = sub.Grep(pattern, 200);
+            std::vector<TiEventRecord> filtered = sub.Grep(pattern, 200, review);
+            if (review && review->Failed()) { break; }
             for (const TiEventRecord& r : filtered)
             {
                 PrintTiEventLine(r);
@@ -46725,7 +46732,8 @@ static bool ExecuteAiCapabilityTiQuery(
     DeviceClient& device,
     SymbolEngine& symbols,
     std::wstring* error,
-    std::wstring* structuredJsonOut = nullptr)
+    std::wstring* structuredJsonOut = nullptr,
+    TiReviewWindow* review = nullptr)
 {
     bool ok = false;
 
@@ -46850,10 +46858,23 @@ static bool ExecuteAiCapabilityTiQuery(
             break;
         }
 
+        // Structured callers have their own live read. A local approval must
+        // never fall through to that second, unbounded read.
+        if (review && structuredJsonOut)
+        {
+            if (error) { *error = L"reviewed TI reads require local output"; }
+            break;
+        }
         PrintColoredText(L"ai tool", KNDBG_COLOR_TITLE);
         std::wcout << L": ti.query\n";
         std::wcout << L"tool> " << JoinArgs(args, 0) << L"\n";
-        HandleTiCommand(args, state, device, symbols);
+        const uint32_t priorReads = review ? review->Reads() : 0;
+        HandleTiCommand(args, state, device, symbols, nullptr, review);
+        if (review && (review->Failed() || review->Reads() != priorReads + 1))
+        {
+            if (error) { *error = review->Expired() ? L"reviewed TI ring expired" : L"reviewed TI read failed"; }
+            break;
+        }
 
         if (structuredJsonOut != nullptr)
         {
@@ -47992,7 +48013,8 @@ static bool ExecuteAiCapabilityPlan(
     SymbolEngine& symbols,
     std::wstring* error,
     std::wstring* structuredJsonOut = nullptr,
-    TimelineScanBudget* timelineRead = nullptr)
+    TimelineScanBudget* timelineRead = nullptr,
+    TiReviewWindow* tiRead = nullptr)
 {
     bool ok = false;
     std::vector<AiCapabilityStepResult> results;
@@ -48224,7 +48246,7 @@ static bool ExecuteAiCapabilityPlan(
             }
             else if (step.Tool == L"ti.query")
             {
-                stepOk = ExecuteAiCapabilityTiQuery(step, state, device, symbols, error, structuredJsonOut);
+                stepOk = ExecuteAiCapabilityTiQuery(step, state, device, symbols, error, structuredJsonOut, tiRead);
             }
             else if (step.Tool == L"timeline.status")
             {
@@ -48611,6 +48633,15 @@ static void PrintAiToolApproval(const AiToolReview& review)
                    << L" max_visits=" << std::to_wstring(review.MaximumTimelineVisits)
                    << L"\nLater rows are excluded. Clearing or evicting rows expires this review.\n";
     }
+    if (review.Ti)
+    {
+        const auto& window = *review.Ti;
+        std::wcout << L"Retained TI at review: rows=" << std::to_wstring(window.Stored())
+                   << L" first=" << std::to_wstring(window.FirstSequence())
+                   << L" last=" << std::to_wstring(window.LastSequence())
+                   << L" max_visits=" << std::to_wstring(window.MaximumVisits())
+                   << L"\nLater TI events are excluded. Clearing or evicting events expires this review.\n";
+    }
     std::wcout << L"Review all steps (debugger radix " << std::to_wstring(review.NumberBase)
                << L"). To run once, type ai go " << review.Id
                << L" confirm\nType ai no to cancel. Other commands discard this review.\n";
@@ -48643,6 +48674,12 @@ static AiCapabilityQueryResult StageAiToolReview(
             return AiCapabilityQueryResult::Failed;
         }
         pending.MaximumTimelineVisits = static_cast<uint32_t>(pending.Timeline->Stored() * reads);
+    }
+    const auto tiScans = std::count_if(plan.Steps.begin(), plan.Steps.end(),
+        [](const AiCapabilityStep& step) { return step.Tool == L"ti.query"; });
+    if (tiScans)
+    {
+        pending.Ti = GetTiSubscriberInstance().CaptureReviewWindow(static_cast<uint32_t>(tiScans));
     }
     auto review = std::make_unique<const AiToolReview>(std::move(pending));
     PrintAiCapabilityPlanPreview(review->Plan, IsAiCapabilityPlanExpensive(review->Plan));
@@ -48694,7 +48731,8 @@ static bool ExecuteAiCapabilityPlanWithCapture(
     std::wstring* stdoutText,
     std::wstring* stderrText,
     std::wstring* error,
-    TimelineScanBudget* timelineRead = nullptr)
+    TimelineScanBudget* timelineRead = nullptr,
+    TiReviewWindow* tiRead = nullptr)
 {
     bool ok = false;
     std::wstring captured;
@@ -48703,7 +48741,7 @@ static bool ExecuteAiCapabilityPlanWithCapture(
         // Never tee untrusted observations to the live console before rendering
         // them as evidence. Keep the unmodified text for local replay.
         ScopedWideStreamCapture capture(&captured, &capturedErr, false);
-        ok = ExecuteAiCapabilityPlan(plan, state, device, symbols, error, nullptr, timelineRead);
+        ok = ExecuteAiCapabilityPlan(plan, state, device, symbols, error, nullptr, timelineRead, tiRead);
     }
     if (!captured.empty()) { TeeStreambuf::WriteStatus(ai_display::Block(captured)); }
     if (!capturedErr.empty()) { std::wcerr << L"| " << ai_display::Diagnostic(capturedErr) << L"\n"; }
@@ -48886,6 +48924,13 @@ static void HandleAiPendingGo(
             WriteAiTranscriptEvent(aiState, L"ai_tool_plan_expired", L"reviewed timeline expired", L"");
             break;
         }
+        auto tiRead = review->Ti;
+        if (tiRead && !GetTiSubscriberInstance().Retains(*tiRead))
+        {
+            std::wcerr << L"reviewed TI ring expired. No tools ran.\n";
+            WriteAiTranscriptEvent(aiState, L"ai_tool_plan_expired", L"reviewed TI ring expired", L"");
+            break;
+        }
         std::atomic<uint32_t> remaining{review->MaximumTimelineVisits};
         TimelineScanBudget timelineRead(review->MaximumTimelineVisits, remaining, {}, review->Timeline);
         const auto& plan = review->Plan;
@@ -48907,7 +48952,8 @@ static void HandleAiPendingGo(
                 &captured,
                 &capturedErr,
                 &error,
-                review->Timeline ? &timelineRead : nullptr))
+                review->Timeline ? &timelineRead : nullptr,
+                tiRead ? &*tiRead : nullptr))
         {
             std::wcerr << L"ai tool execution failed: " << ai_display::Diagnostic(error) << L"\n";
             WriteAiTranscriptEvent(aiState, L"ai_tool_execution_failed", error, L"");
@@ -50706,8 +50752,29 @@ static bool TestAiToolPreflight(const DebuggerState& state)
     return true;
 }
 
-// Check the fixed timeline steps before any confirmation, even if a
-// different loopback peer answers the self-test.
+// Only the dedicated console self-test calls this, with no active subscription.
+struct TiReviewTestAccess
+{
+    static bool Append(bool later)
+    {
+        auto& sub = GetTiSubscriberInstance();
+        if (sub.HasTraceResources()) { return false; }
+        std::lock_guard<std::mutex> lock(sub.RingMutex);
+        if (sub.Ring.size() != (later ? 1u : 0u)) { return false; }
+        TiEventRecord row{};
+        row.ProcessId = 7;
+        row.Timestamp = 1;
+        row.TaskName = later ? L"fixture-excluded-ti" : L"fixture-reviewed-ti";
+        row.ImagePath = L"sample.exe";
+        // Reuse identifiers after Clear to exercise an otherwise identical ring.
+        row.Sequence = later ? 2 : 1;
+        sub.Ring.push_back(std::move(row));
+        return true;
+    }
+};
+
+// Check the fixed steps before any confirmation, even if a different
+// loopback peer answers the self-test.
 static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
 {
     DebuggerState state{}; state.NumberBase = 16; state.Backend = DebuggerState::BackendMode::Native;
@@ -50807,9 +50874,59 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
     }
     if (session.LastEvidenceOutput != evidence || session.PendingDisclosure.Id != L"private-disclosure" ||
         session.LastImage != L"private-image" || session.LastDumpPath != L"private-dump") { return 24; }
+    const auto fixedPlan = [&](const std::vector<AiCapabilityStep>& expected)
+    {
+        if (!session.PendingTools) { return false; }
+        const auto& actual = session.PendingTools->Plan.Steps;
+        return actual.size() == expected.size() && std::equal(actual.begin(), actual.end(), expected.begin(),
+            [](const auto& a, const auto& b) { return a.Tool == b.Tool && a.ArgsJson == b.ArgsJson; });
+    };
+    auto& ti = GetTiSubscriberInstance();
+    if (!TiReviewTestAccess::Append(false) || !run(L"ai chat review-ti").Error.empty() ||
+        !session.PendingTools || !session.PendingTools->Ti || session.PendingTools->Ti->MaximumVisits() != 5 ||
+        session.LastEvidenceOutput != evidence) { return 48; }
+    if (!fixedPlan({{L"ti.query", LR"({"count":"1"})"}, {L"ti.query", LR"({"pid":"7"})"},
+            {L"ti.query", LR"({"task":"fixture"})"}, {L"ti.query", LR"({"pattern":"fixture"})"},
+            {L"ti.query", LR"({"action":"stats"})"}})) { return 55; }
+    if (!TiReviewTestAccess::Append(true)) { return 48; }
+    const auto tiGo = approval(session.PendingTools->Id);
+    const auto liveTi = ti.Recent(1, false);
+    const auto preview = run(L"ai show pending");
+    if (preview.Output.find(L"Retained TI at review: rows=1 first=1 last=1 max_visits=5") == std::wstring::npos ||
+        preview.Output.find(tiGo) == std::wstring::npos || preview.Output.find(L"fixture-reviewed-ti") != std::wstring::npos ||
+        liveTi.size() != 1 || liveTi.front().TaskName != L"fixture-excluded-ti") { return 49; }
+    const auto applied = run(tiGo);
+    const auto tiEvidence = session.LastEvidenceOutput;
+    if (!applied.Error.empty() || session.PendingTools || tiEvidence.find(L"fixture-reviewed-ti") == std::wstring::npos ||
+        tiEvidence.find(L"fixture-excluded-ti") != std::wstring::npos || tiEvidence.find(L"total ring=1") == std::wstring::npos ||
+        run(tiGo).Error.find(L"no pending") == std::wstring::npos ||
+        run(L"ai show evidence").Output.find(ai_display::Block(tiEvidence)) == std::wstring::npos) { return 50; }
+    if (!run(L"ai chat review-ti-reset").Error.empty() || !session.PendingTools ||
+        !session.PendingTools->Timeline || !session.PendingTools->Ti) { return 51; }
+    if (!fixedPlan({{L"timeline.status", L"{}"}, {L"ti.query", L"{}"}})) { return 56; }
+    auto duringDispatch = *session.PendingTools->Ti;
+    const auto tiReset = approval(session.PendingTools->Id);
+    ti.Clear();
+    if (!TiReviewTestAccess::Append(false) || !TiReviewTestAccess::Append(true)) { return 52; }
+    const auto expiredTi = run(tiReset);
+    if (expiredTi.Error.find(L"reviewed TI ring expired. No tools ran.") == std::wstring::npos ||
+        expiredTi.Output.find(L"tool>") != std::wstring::npos || session.PendingTools ||
+        session.LastEvidenceOutput != tiEvidence || run(tiReset).Error.find(L"no pending") == std::wstring::npos) { return 53; }
+    ti.Clear();
+    // Simulate removal after the plan-wide check but before the first ring lock.
+    AiCapabilityPlan interrupted{};
+    interrupted.Steps = {{L"ti.query", L"{}"}, {L"timeline.status", L"{}"}};
+    std::wstring partialOut, partialErr, dispatchError;
+    if (ExecuteAiCapabilityPlanWithCapture(interrupted, state, device, symbols, &partialOut, &partialErr,
+            &dispatchError, nullptr, &duringDispatch) || !duringDispatch.Expired() ||
+        dispatchError != L"reviewed TI ring expired" || partialOut.find(L"tool> !ti recent") == std::wstring::npos ||
+        partialOut.find(L"[ti.recent]") != std::wstring::npos ||
+        partialOut.find(L"tool> !timeline status") != std::wstring::npos) { return 54; }
+    std::wcout << L"[ai.ti.review] reads=5 reset=1 interrupted=1 later=0\n";
+
     const auto advisory = run(L"ai chat review-answer");
     if (session.PendingTools || !advisory.Error.empty() || advisory.Output.find(L"| advisory-only") == std::wstring::npos ||
-        session.LastEvidenceOutput != evidence) { return 29; }
+        session.LastEvidenceOutput != tiEvidence) { return 29; }
 
     // A closed fixture device is an execution-time failure, independent of argument validation.
     if (device.IsOpen()) { return 36; }
@@ -50823,7 +50940,7 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
     state.Timeline.IngestEvents({event, later});
     const auto denied = run(reset);
     if (denied.Error.find(L"reviewed timeline expired") == std::wstring::npos || session.PendingTools ||
-        denied.Output.find(L"tool>") != std::wstring::npos || session.LastEvidenceOutput != evidence ||
+        denied.Output.find(L"tool>") != std::wstring::npos || session.LastEvidenceOutput != tiEvidence ||
         run(reset).Error.find(L"no pending") == std::wstring::npos) { return 43; }
     AiCapabilityPlan partial{};
     partial.Steps = {{L"timeline.status", L"{}"}, {L"snapshot.capture", L"{}"}};
@@ -50847,16 +50964,16 @@ static int RunAiToolReviewSelfTest(AiProviderRuntime& ai)
         return RunOrDeferLocalAiPlaybook(local, L"local fixture", false, state, device, symbols, ai, session);
     };
     local.Source = AiCapabilitySource::Model;
-    if (localRun() != AiCapabilityQueryResult::Failed || session.LastEvidenceOutput != evidence) { return 31; }
+    if (localRun() != AiCapabilityQueryResult::Failed || session.LastEvidenceOutput != tiEvidence) { return 31; }
     local.Source = AiCapabilitySource::Playbook;
     local.Steps.push_back({L"timeline.query", LR"({"limit":"0"})"});
-    if (localRun() != AiCapabilityQueryResult::Failed || session.PendingTools || session.LastEvidenceOutput != evidence) { return 37; }
+    if (localRun() != AiCapabilityQueryResult::Failed || session.PendingTools || session.LastEvidenceOutput != tiEvidence) { return 37; }
     local.Steps.pop_back();
     if (StageAiToolReview(session, state, local, L"radix fixture", false) != AiCapabilityQueryResult::Deferred) { return 38; }
     const auto stale = approval(session.PendingTools->Id);
     state.NumberBase = 10;
     if (run(stale).Error.find(L"radix changed") == std::wstring::npos || session.PendingTools ||
-        session.LastEvidenceOutput != evidence || run(stale).Error.find(L"no pending") == std::wstring::npos) { return 39; }
+        session.LastEvidenceOutput != tiEvidence || run(stale).Error.find(L"no pending") == std::wstring::npos) { return 39; }
     state.NumberBase = 16;
     if (localRun() != AiCapabilityQueryResult::Handled || session.PendingTools ||
         session.LastEvidenceOutput.find(L"tool> !timeline status") == std::wstring::npos) { return 32; }

@@ -229,6 +229,29 @@ struct TiOptions
     bool     LiveOutputEnabled = false;   // start-time default
 };
 
+// A review owns only the identity of an immutable prefix, never the events.
+// Execution uses a private copy with a shared scan allowance across all steps.
+class TiReviewWindow
+{
+public:
+    size_t Stored() const { return Rows; }
+    uint64_t FirstSequence() const { return First; }
+    uint64_t LastSequence() const { return Last; }
+    uint64_t MaximumVisits() const { return static_cast<uint64_t>(Rows) * Scans; }
+    uint32_t Reads() const { return Completed; }
+    bool Failed() const { return Rejected; }
+    bool Expired() const { return Stale; }
+
+private:
+    friend class TiSubscriber;
+    struct Prefix {};
+    std::shared_ptr<const Prefix> Identity;
+    size_t Rows = 0;
+    uint64_t First = 0, Last = 0;
+    uint32_t Scans = 0, Completed = 0;
+    bool Rejected = false, Stale = false;
+};
+
 class TiSubscriber
 {
 public:
@@ -257,9 +280,12 @@ public:
     void SetLiveOutput(bool enabled);
     bool IsLiveOutputEnabled() const;
 
+    TiReviewWindow CaptureReviewWindow(uint32_t scans = 1) const;
+    bool Retains(const TiReviewWindow& window) const;
+
     // Ring snapshot helpers. Copies under lock; returns newest-first when
     // newestFirst is true. maxCount == 0 means unlimited.
-    std::vector<TiEventRecord> Recent(size_t maxCount, bool newestFirst) const;
+    std::vector<TiEventRecord> Recent(size_t maxCount, bool newestFirst, TiReviewWindow* review = nullptr) const;
     // Chronological events with Timestamp >= minTimestampInclusive.
     // maxCount == 0 means unlimited after the timestamp filter.
     std::vector<TiEventRecord> RecentSince(uint64_t minTimestampInclusive, size_t maxCount) const;
@@ -271,9 +297,9 @@ public:
     TiSequenceSnapshot RecentAfterSequenceWithStatus(uint64_t minSequenceExclusive, size_t maxCount,
         bool includeSessionLoss = false, std::optional<uint64_t> gapThrough = std::nullopt) const;
     uint64_t PeekNextSequence() const;
-    std::vector<TiEventRecord> FilterByPid(uint32_t pid, size_t maxCount) const;
-    std::vector<TiEventRecord> FilterByTask(const std::wstring& taskName, size_t maxCount) const;
-    std::vector<TiEventRecord> Grep(const std::wstring& pattern, size_t maxCount) const;
+    std::vector<TiEventRecord> FilterByPid(uint32_t pid, size_t maxCount, TiReviewWindow* review = nullptr) const;
+    std::vector<TiEventRecord> FilterByTask(const std::wstring& taskName, size_t maxCount, TiReviewWindow* review = nullptr) const;
+    std::vector<TiEventRecord> Grep(const std::wstring& pattern, size_t maxCount, TiReviewWindow* review = nullptr) const;
     bool SaveTo(const std::wstring& path, std::wstring* error) const;
     void Clear();
 
@@ -282,7 +308,7 @@ public:
     void Histogram(
         std::map<std::wstring, uint64_t>* byTaskName,
         std::map<std::wstring, uint64_t>* byImageBase,
-        size_t* totalCounted) const;
+        size_t* totalCounted, TiReviewWindow* review = nullptr) const;
 
     TiSubscriberStats SnapshotStats(bool refreshSessionLoss = false) const;
     // A busy lock yields no snapshot. A native loss query can still block.
@@ -305,6 +331,7 @@ public:
 
 private:
     friend struct TiStatusLockTestAccess;
+    friend struct TiReviewTestAccess;
     friend bool KmonPipelineSelfTest();
     friend bool TiObserverOwnershipSelfTest(bool native);
     friend int RunTimelineSelfTest();
@@ -322,6 +349,8 @@ private:
     bool DecodePayloadViaTdh(PEVENT_RECORD eventRecord, TiEventRecord* out);
     void DecodePayloadAsRawHex(PEVENT_RECORD eventRecord, TiEventRecord* out);
     void RecordKeep(TiEventRecord&& record, bool nativeCallback = false);
+    bool RetainsLocked(const TiReviewWindow& window) const;
+    size_t ReadCountLocked(TiReviewWindow* review) const;
     void RememberRemovalsLocked(size_t count, bool cleared);
     // Name watches use generation-validated event names without PID promotion.
     bool MatchesWatch(const TiEventRecord& record);
@@ -372,6 +401,7 @@ private:
 
     // Ring buffer (mutex-protected; deque keeps insertion order).
     mutable std::mutex RingMutex;
+    mutable std::shared_ptr<const TiReviewWindow::Prefix> ReviewPrefix;
     std::deque<TiEventRecord> Ring;
     struct RemovalReceipt
     {

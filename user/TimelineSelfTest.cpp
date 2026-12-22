@@ -664,7 +664,54 @@ int RunTimelineSelfTest()
         TimelineStore reader, late;
         reader.IngestTiRing(source, L"recent");
         const auto prior = reader.CaptureReviewWindow();
-        emit(6);
+        auto emptyTi = source.CaptureReviewWindow();
+        emit(2);
+        auto prefix = source.CaptureReviewWindow(6);
+        auto interrupted = source.CaptureReviewWindow(2);
+        emit(1);
+        Check(&context, source.Recent(0, false, &emptyTi).empty() && !emptyTi.Failed() &&
+            emptyTi.Reads() == 1 && emptyTi.MaximumVisits() == 0 && !emptyTi.FirstSequence() &&
+            !emptyTi.LastSequence(), L"reviewed-ti-empty-prefix-stays-empty");
+        const auto newest = source.Recent(1, true, &prefix);
+        const auto ordered = source.Recent(0, false, &prefix);
+        const auto liveTi = source.Recent(1, true);
+        Check(&context, source.Retains(prefix) && prefix.Stored() == 2 && prefix.FirstSequence() == 1 &&
+            prefix.LastSequence() == 2 && prefix.MaximumVisits() == 12 && newest.size() == 1 &&
+            newest[0].Sequence == 2 && ordered.size() == 2 && ordered[0].Sequence == 1 &&
+            ordered[1].Sequence == 2 && liveTi.size() == 1 && liveTi[0].Sequence == 3,
+            L"reviewed-ti-order-and-live-control");
+        const auto pid = source.FilterByPid(100, 1, &prefix);
+        const auto task = source.FilterByTask(L"fixtureread", 0, &prefix);
+        const auto matches = source.Grep(L"operation=fixtureread", 0, &prefix);
+        Check(&context, pid.size() == 1 && pid[0].Sequence == 2 && task.size() == 2 &&
+            task[0].Sequence == 2 && task[1].Sequence == 1 && matches.size() == 2 &&
+            matches[0].Sequence == 2 && matches[1].Sequence == 1 && source.FilterByPid(100, 0).size() == 3 &&
+            source.Grep(L"fixture", 0).size() == 3 && source.FilterByTask(L"fixture", 0).size() == 3,
+            L"reviewed-ti-pid-task-and-payload");
+        std::map<std::wstring, uint64_t> tasks, images;
+        size_t total = 0;
+        source.Histogram(&tasks, &images, &total, &prefix);
+        Check(&context, total == 2 && tasks[L"FixtureRead"] == 2 && images[L"clean.exe"] == 2 &&
+            prefix.Reads() == 6 && !prefix.Failed(), L"reviewed-ti-histogram-excludes-append");
+        source.Histogram(&tasks, &images, &total);
+        Check(&context, total == 3 && tasks[L"FixtureRead"] == 3 && images[L"clean.exe"] == 3 &&
+            source.Recent(1, false, &prefix).empty() && prefix.Failed() && !prefix.Expired() &&
+            prefix.Reads() == 6, L"reviewed-ti-budget-rejects-extra-read");
+        Check(&context, source.Grep(L"absent", 0, &interrupted).empty() && !interrupted.Failed() &&
+            interrupted.Reads() == 1, L"reviewed-ti-no-match-consumes-pass");
+        TiSubscriber other;
+        auto initial = other.CaptureReviewWindow();
+        auto foreign = source.CaptureReviewWindow();
+        Check(&context, !other.Retains(foreign) && other.Recent(1, false, &foreign).empty() &&
+            foreign.Expired() && foreign.Failed() && !foreign.Reads(), L"reviewed-ti-cross-subscriber");
+        other.Clear();
+        Check(&context, !other.Retains(initial) && other.Recent(0, true, &initial).empty() &&
+            initial.Expired(), L"reviewed-ti-empty-clear-expires");
+        emit(3);
+        source.Histogram(&tasks, &images, &total, &interrupted);
+        Check(&context, !source.Retains(interrupted) && interrupted.Expired() && interrupted.Failed() &&
+            interrupted.Reads() == 1 && !total && tasks.empty() && images.empty() &&
+            source.FilterByTask(L"fixture", 0, &interrupted).empty(), L"reviewed-ti-eviction-between-reads");
         const auto tail = reader.IngestTiRing(source, L"all", 1);
         const auto cursorBeforeRecent = reader.GetStats().TiRing.Cursor;
         const auto first = reader.IngestTiRing(source, L"recent", 1);

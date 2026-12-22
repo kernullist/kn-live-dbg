@@ -2035,6 +2035,22 @@ No row is kept in the store solely for a review. A separate live status
 query or snapshot input can change. MCP reads keep their existing budgets
 and use the current store.
 
+For `ti.query`, [TiSubscriber](../user/ThreatIntelSubscriber.cpp) captures
+a separate ring prefix and the number of approved TI reads. The controller
+captures the timeline and TI bounds under their respective locks. They can
+describe different instants. Each ring insertion appends to the deque.
+A clear, even on an empty ring, or a front eviction retires the prefix
+identity under the ring lock. Reusing sequence numbers cannot restore it.
+
+The controller checks both identities before starting the plan. The ring
+reader rechecks its prefix and reserves one pass while holding the same
+lock it uses for the read. The scan bound is the reviewed row count times
+the number of `ti.query` steps. A filter that matches nothing and a read
+of an empty ring each consume one pass. The handler must make exactly one
+successful reservation per step. A failed check stops dispatch and leaves
+the previous evidence available. The histogram and text search still hold
+the ring lock for their scan. Direct console and MCP queries use live data.
+
 At the provider boundary, collected stdout/stderr and unclassified requests are
 denied for every provider, including CLI. Operator-authored questions and planning
 prompts remain explicit provider requests; automatic symbol paths, module counts,

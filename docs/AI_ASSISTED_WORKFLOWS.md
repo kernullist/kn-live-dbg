@@ -390,7 +390,17 @@ original bounds.
 These bounds cover `timeline.status`, `timeline.query`, `timeline.export`,
 `graph.query` and the stored events used by `timeline.reconcile`. The
 reconciliation snapshot and live device status are still evaluated at
-execution. A separate `ti.query` reads the subscriber at execution time.
+execution.
+
+A proposed `ti.query` has its own **Retained TI at review** line. Check
+the number of events, the first and last arrival sequence numbers and
+`max_visits`. A recent read, PID or task filter, text search and histogram
+each reserve one pass over those events. If the ring was empty, approving
+the plan still returns no events. Later arrivals require a new question.
+Clearing the ring or evicting an event expires the review. If this happens
+during execution, the current read can finish under the ring lock. A
+subsequent TI read stops the plan. Direct `!ti` commands still use the
+current ring.
 
 Read each numbered tool and its arguments. Use the `tools-` ID printed by
 the controller for this plan. Copying a summary or typing `ai go` alone
