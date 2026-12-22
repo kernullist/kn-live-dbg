@@ -152,6 +152,18 @@ It grants no additional commands to a connected client.
 
 ## Reading provider output
 
+On current `main`, inspect the active model and settings with `ai config status`.
+The console shows control characters in individual values as escapes such
+as `\u202e`. This also applies to the model in `ai status`, `ai models` and
+`ai preview`. A provider URL with such a character is invalid.
+
+For `ai share preview`, a control character in the endpoint, model or
+reasoning effort prevents the review from opening. Check the corresponding
+environment variable or settings file, correct the value and start a new
+review. KnLiveDbg does not strip characters to select a different destination.
+Ordinary Unicode model names are preserved.
+[Destination checks](VALIDATION.md#ai-disclosure-destination-fields-on-2026-12-23)
+
 On current `main` the console prefixes every line of an AI explanation and
 `ai show evidence` with `| `. A line such as `| approval consumed` is part of the
 answer. Only the controller reports approval and execution outcomes. Plan titles,

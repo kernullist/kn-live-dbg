@@ -11217,8 +11217,8 @@ static void PrintStartupTui(
     const AiProviderRuntime& ai)
 {
     const AiProviderSettings& aiSettings = ai.Settings();
-    std::wstring model = aiSettings.Model.empty() ? L"default" : aiSettings.Model;
-    std::wstring dotEnv = aiSettings.DotEnvPath.empty() ? L"none" : aiSettings.DotEnvPath;
+    std::wstring model = aiSettings.Model.empty() ? L"default" : ai_display::Field(aiSettings.Model);
+    std::wstring dotEnv = aiSettings.DotEnvPath.empty() ? L"none" : ai_display::Field(aiSettings.DotEnvPath);
     std::wstring dbgengMode = state.DbgEngRemoteKernel ? L"remote-kernel" : L"local-kernel";
 
     PrintWelcomeBanner();
@@ -11230,7 +11230,7 @@ static void PrintStartupTui(
     PrintTuiLine(L"Symbols: ready=" + std::wstring(symbols.IsReady() ? L"yes" : L"no") +
                  L" modules=" + std::to_wstring(symbols.Modules().size()), symbols.IsReady() ? KNDBG_COLOR_OK : KNDBG_COLOR_WARN);
     PrintTuiLine(L"AI: provider=" + ai.ProviderName() + L" model=" + model +
-                 L" policy=" + ai.RemotePolicyName() + L" credential=" + ai.CredentialStatus(), KNDBG_COLOR_TEXT);
+                 L" policy=" + ai.RemotePolicyName() + L" credential=" + ai_display::Field(ai.CredentialStatus()), KNDBG_COLOR_TEXT);
     PrintTuiLine(L"Env: " + dotEnv + L"  (ai use cloud | ai models)", dotEnv == L"none" ? KNDBG_COLOR_DIM : KNDBG_COLOR_OK);
     PrintTuiLine(BuildProbePanelText(), KNDBG_COLOR_TEXT);
     PrintTuiRule();
@@ -36005,8 +36005,8 @@ static std::wstring BuildAiSessionReport(
     stream << L"- symbol path: `" << symbols.SymbolPath() << L"`\n";
     stream << L"- loaded kernel modules: " << symbols.Modules().size() << L"\n";
     stream << L"- ai provider: " << ai.ProviderName() << L"\n";
-    stream << L"- ai model: " << (ai.Settings().Model.empty() ? L"(default)" : ai.Settings().Model) << L"\n";
-    stream << L"- ai credential: " << ai.CredentialStatus() << L"\n";
+    stream << L"- ai model: " << ai_display::Field(ai.Settings().Model.empty() ? L"(default)" : ai.Settings().Model) << L"\n";
+    stream << L"- ai credential: " << ai_display::Field(ai.CredentialStatus()) << L"\n";
     stream << L"- transcript: " << (plan.TranscriptEnabled ? L"enabled" : L"disabled");
     if (!plan.TranscriptPath.empty())
     {
@@ -37606,8 +37606,8 @@ static void CompleteAndPrintAiRequest(
     {
         std::wcout << L"\n";
         PrintColoredText(L"ai explain", KNDBG_COLOR_TITLE);
-        std::wcout << L": " << ai.ProviderName() << L" / "
-                   << (ai.Settings().Model.empty() ? L"(default)" : ai.Settings().Model) << L"\n";
+        TeeStreambuf::WriteStatus(L": " + ai.ProviderName() + L" / " +
+            ai_display::Field(ai.Settings().Model.empty() ? L"(default)" : ai.Settings().Model) + L"\n");
 
         AiCompletionResponse response = {};
         std::wstring error;
@@ -37902,9 +37902,9 @@ static void HandleAiPlanRequest(
         request.Prompt = BuildAiPlanPrompt(prompt);
         request.Origin = AiRequestOrigin::OperatorText;
 
-        std::wcout << requestLabel << L": provider=" << ai.ProviderName()
-                   << L" model=" << ai.Settings().Model
-                   << L" credential=" << ai.CredentialStatus() << L"\n";
+        TeeStreambuf::WriteStatus(std::wstring(requestLabel) + L": provider=" + ai.ProviderName() +
+            L" model=" + ai_display::Field(ai.Settings().Model) +
+            L" credential=" + ai_display::Field(ai.CredentialStatus()) + L"\n");
 
         AiCompletionResponse response = {};
         std::wstring error;
@@ -49421,9 +49421,9 @@ static AiCapabilityQueryResult TryHandleAiCapabilityQuery(
         request.Prompt = BuildAiCapabilityPlannerPrompt(query, L"");
         request.Origin = AiRequestOrigin::OperatorText;
 
-        std::wcout << L"ai tool planner: provider=" << ai.ProviderName()
-                   << L" model=" << ai.Settings().Model
-                   << L" credential=" << ai.CredentialStatus() << L"\n";
+        TeeStreambuf::WriteStatus(L"ai tool planner: provider=" + ai.ProviderName() +
+            L" model=" + ai_display::Field(ai.Settings().Model) +
+            L" credential=" + ai_display::Field(ai.CredentialStatus()) + L"\n");
 
         AiCompletionResponse response = {};
         std::wstring error;
@@ -49464,11 +49464,11 @@ static void PersistAiSettings(AiProviderRuntime& ai)
     std::wstring error;
     if (!ai.SaveToDotEnv(&path, &error))
     {
-        TeeStreambuf::WriteStatus(L"ai note: session updated, but .env was not saved: " + error + L"\n");
+        TeeStreambuf::WriteStatus(L"ai note: session updated, but .env was not saved: " + ai_display::Field(error) + L"\n");
     }
     else
     {
-        TeeStreambuf::WriteStatus(L"saved: " + path + L"\n");
+        TeeStreambuf::WriteStatus(L"saved: " + ai_display::Field(path) + L"\n");
     }
 }
 
@@ -49519,7 +49519,7 @@ static void HandleAiUseCommand(const std::vector<std::wstring>& args, AiProvider
         std::wstring error;
         if (!ai.ApplyUse(args[2], overrideModel, &error))
         {
-            std::wcerr << L"ai use failed: " << error << L"\n";
+            std::wcerr << L"ai use failed: " << ai_display::Diagnostic(error) << L"\n";
             break;
         }
 
@@ -49595,9 +49595,10 @@ static void HandleAiConfigTestCommand(const std::vector<std::wstring>& args, AiP
             std::wcout << L"ai config test\n";
         }
         std::wcout << L"  provider: " << ai.ProviderName() << L"\n";
-        std::wcout << L"  model: " << (ai.Settings().Model.empty() ? L"(default)" : ai.Settings().Model) << L"\n";
+        TeeStreambuf::WriteStatus(L"  model: " +
+            ai_display::Field(ai.Settings().Model.empty() ? L"(default)" : ai.Settings().Model) + L"\n");
         std::wcout << L"  remote policy: " << ai.RemotePolicyName() << L"\n";
-        std::wcout << L"  credential: " << ai.CredentialStatus() << L"\n";
+        TeeStreambuf::WriteStatus(L"  credential: " + ai_display::Field(ai.CredentialStatus()) + L"\n");
         if (const auto reason = ai.ProviderBlockReason(ai.Settings().Provider))
         {
             std::wcout << L"  transport: blocked\n  " << reason << L"\n";
@@ -49677,7 +49678,7 @@ static void HandleAiConfigCommand(
             std::wstring error;
             if (!ai.SetProvider(args[3], &error))
             {
-                std::wcerr << L"ai config provider failed: " << error << L"\n";
+                std::wcerr << L"ai config provider failed: " << ai_display::Diagnostic(error) << L"\n";
                 break;
             }
 
@@ -50365,7 +50366,7 @@ static void HandleAiCommand(
             std::wstring error;
             if (!ai.SetProvider(args[2], &error))
             {
-                std::wcerr << L"ai provider failed: " << error << L"\n";
+                std::wcerr << L"ai provider failed: " << ai_display::Diagnostic(error) << L"\n";
                 break;
             }
 
@@ -50788,7 +50789,7 @@ static void HandleAiCommand(
 
             if (action == L"preview")
             {
-                std::wcout << ai.PreviewText(request);
+                TeeStreambuf::WriteStatus(ai.PreviewText(request));
                 break;
             }
 
@@ -50928,6 +50929,16 @@ static int RunAiDisplayHandlerSelfTest(AiProviderRuntime& ai)
         session.LastEvidenceOutput != L"first\r\nfake-status\nlast\x1b[0m") { return 1; }
     std::wcout.flush();
     if (!WriteCapabilityJson(ai_display::Quoted(L"advisory\n\"quoted\"\x1b\u009b\u202e\u2066\u200b"))) { return 1; }
+    // Exercise configuration rendering after the last provider request.
+    const std::wstring model = L"local-\ud55c\uae00\nfake-status\u202e";
+    const std::wstring effort = L"effort\x1b[0m\u2066";
+    ai.SetModel(model);
+    ai.SetReasoningEffort(effort);
+    run(L"ai status");
+    run(L"ai config status");
+    run(L"ai preview synthetic-preview");
+    HandleAiCommand({L"ai", L"models", L"search\rquery\u2029end"}, state, dbgeng, device, service, symbols, ai, session);
+    if (ai.Settings().Model != model || ai.Settings().ReasoningEffort != effort) { return 1; }
     std::wcout << L"[fixture] display complete\n";
     return 0;
 }

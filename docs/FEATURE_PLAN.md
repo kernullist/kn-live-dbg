@@ -91,7 +91,10 @@ Every meaningful step is reviewed, corrected, validated and committed separately
 P15 and P16 distinguish [provider output](AI_ASSISTED_WORKFLOWS.md#reading-provider-output)
 from console status lines. [Loopback checks](VALIDATION.md#ai-console-display-on-2026-12-22)
 cover command previews, evidence replay, model completion tokens and the
-connectivity marker. Live provider and interactive terminal coverage remains open.
+connectivity marker. [Destination tests](VALIDATION.md#ai-disclosure-destination-fields-on-2026-12-23)
+cover control characters in provider URLs, models and reasoning settings
+before disclosure approval. Live provider and interactive terminal coverage
+remains open.
 
 The [remote AI queries](REMOTE_SETUP.md#ai-queries-from-b) in P15 and P16
 return a limited status or static help. [Listener and engine checks](VALIDATION.md#remote-ai-queries-on-2026-12-22)

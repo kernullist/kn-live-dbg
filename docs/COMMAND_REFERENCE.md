@@ -874,8 +874,11 @@ to review the minimized facts and destination. EFS is the default. Exit codes
 match `redact-image`. [IRP disclosure semantics](ARCHITECTURE.md#minimized-irp-disclosure)
 
 In the local console, `ai share preview <root>` displays and pins the exact facts
-and HTTP destination without sending. `ai share send <review-id> confirm` approves
-that review once; `ai share cancel` revokes it. A private intent must commit before
+and HTTP destination without sending. On current `main`,
+[control characters in the destination](VALIDATION.md#ai-disclosure-destination-fields-on-2026-12-23)
+block review. Check the URL, model and reasoning effort in `ai config status`.
+`ai share send <review-id> confirm` approves that review once.
+`ai share cancel` revokes it. A private intent must commit before
 dispatch. Configuration/payload changes, partial packages and reused approvals
 are denied. Failed or uncertain transfers need a new review and explicit decision;
 they are not retried automatically. Raw captured output cannot be sent through

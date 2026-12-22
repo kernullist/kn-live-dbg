@@ -14,6 +14,16 @@ namespace ai_display
             (ch >= 0x2060 && ch <= 0x206f) || ch == 0xfeff;
     }
 
+    // Never issue an approval for a destination that needs display escaping.
+    inline bool ContainsControl(std::wstring_view value)
+    {
+        for (const wchar_t ch : value)
+        {
+            if (IsControl(ch)) { return true; }
+        }
+        return false;
+    }
+
     inline std::wstring Field(std::wstring_view value, bool asciiOnly = false)
     {
         std::wstring out;

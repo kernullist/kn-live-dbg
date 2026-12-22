@@ -9389,6 +9389,35 @@ missing settings name with a retained recovery copy, and an output that
 would exceed the 1 MiB read limit. The neighboring `.tmp` file kept its
 original bytes. [Release runtime, storage and disclosure checks](https://github.com/kernullist/kn-live-dbg/actions/runs/47782768108)
 
+## AI disclosure destination fields on 2026-12-23
+
+On Windows x64 the previous provider issued a disclosure review ID
+with U+202E in a model name, U+009B in the reasoning effort or U+2066
+in a URL path. The local status contained the original control in each
+case. These were previews of a synthetic package. No transfer was requested.
+
+With the updated provider, [the disclosure test](../tools/test-evidence-disclosure.py)
+checks each of the three fields separately with U+001B, U+007F, U+0085,
+U+009B, U+061C, U+200B, U+200F, U+2028, U+2029, U+202E, U+2066, U+2069
+and U+FEFF. All 39 combinations failed before the provider issued a review
+ID. The localized model name and ordinary reasoning setting in the positive
+control survived JSON decoding unchanged. The previews added no transfer
+files or loopback requests.
+
+[Provider policy tests](../tools/test-ai-offline-policy.py) check URL
+rejection for completion and catalog requests. They also check status and
+request preview text with a synthetic model and CLI paths. [Console display
+tests](../tools/test-ai-display.py) exercise `ai status`, `ai config status`,
+`ai preview` and `ai models` through the command handler. The model name
+contains Korean text, a newline and a directional override. All five
+renderings must preserve the Korean text and show the two controls as
+`\u000a` and `\u202e`. The handler checks the original settings afterward.
+
+The tests cover redirected output and synthetic inputs. They do not
+measure font rendering, wrapping, visually similar characters or the
+behavior of a live external provider.
+[Reading provider output](AI_ASSISTED_WORKFLOWS.md#reading-provider-output)
+
 ## External CLI working directory on 2026-12-23
 
 On Windows x64, [the CLI input test](../tools/test-ai-cli-input.py)

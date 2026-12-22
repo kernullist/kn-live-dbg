@@ -1977,6 +1977,13 @@ failure. A new preview and confirmation are required. OAuth may refresh and retr
 one logical completion at the displayed endpoints; this is not an exactly-once
 HTTP delivery guarantee. Recipient processing, storage and deletion remain unknown.
 
+The [destination check](VALIDATION.md#ai-disclosure-destination-fields-on-2026-12-23)
+uses the console's control character rules. The shared URL parser rejects
+these characters before passing a URL to WinHTTP. The disclosure provider
+also checks the model and reasoning effort before issuing a review ID
+and when it checks the destination again. It compares the original values.
+Display escapes stay in the rendered output.
+
 The endpoint must be HTTPS, except numeric loopback HTTP for owned tests. Redirects,
 implicit Windows authentication and automatic cookies are disabled using
 [WinHTTP request options](https://learn.microsoft.com/en-us/windows/win32/winhttp/option-flags#winhttp_option_disable_feature).

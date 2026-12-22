@@ -518,6 +518,23 @@ def main():
             before = len(requests)
             check(not run("--ai", base, "preview", overrides=override)[-1]["prepared"] and len(requests) == before, "disallowed destination or mode")
         before = len(requests)
+        # The destination is shown as JSON before operator approval. Reject
+        # invisible formatting in each field before issuing a review ID.
+        existing = set(base.glob("transfer-*"))
+        controls = "\x1b\x7f\x85\x9b\u061c\u200b\u200f\u2028\u2029\u202e\u2066\u2069\ufeff"
+        for ch in controls:
+            for field, prefix in (("MODEL", "local"), ("REASONING_EFFORT", "low"),
+                                  ("BASE_URL", env["KNLIVEDBG_AI_BASE_URL"] + "/path")):
+                override = {"KNLIVEDBG_AI_" + field: prefix + ch + "end"}
+                denied, = run("--ai", base, "preview", overrides=override)
+                reason = "Invalid AI provider URL" if field == "BASE_URL" else "invalid disclosure model settings"
+                check(not denied["prepared"] and "id" not in denied and reason in denied["error"] and
+                      len(requests) == before, f"blocked {field} U+{ord(ch):04X}")
+        localized = {"KNLIVEDBG_AI_MODEL": "한글-모델", "KNLIVEDBG_AI_REASONING_EFFORT": "medium"}
+        reviewed, = run("--ai", base, "preview", overrides=localized)
+        check(reviewed["prepared"] and reviewed["id"] and reviewed["destination"]["model"] == localized["KNLIVEDBG_AI_MODEL"]
+              and reviewed["destination"]["reasoning_effort"] == "medium", "localized destination preserved")
+        check(set(base.glob("transfer-*")) == existing and len(requests) == before, "previews left no intent or transport")
         raw_cli = run("--ai", base, "raw", overrides={"KNLIVEDBG_AI_PROVIDER": "openai-codex-cli"})[-1]
         check(not raw_cli["completed"] and "unreviewed collected output" in raw_cli["error"] and len(requests) == before,
               "raw external CLI blocked before missing executable launch")

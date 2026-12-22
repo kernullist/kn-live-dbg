@@ -166,6 +166,22 @@ def check_http_destinations(port, receiver, run, observed):
         assert all("(invalid provider URL)" in text and "owned-secret" not in text for text in info.values())
     info, = run("openrouter", "inspect-url", overrides={"KNLIVEDBG_AI_BASE_URL": "https://example.invalid/v1?detail=private-fixture#fragment"})
     assert all("https://example.invalid/v1 (query or fragment omitted)" in text and "private-fixture" not in text for text in info.values())
+    # A rejected destination must also stay out of both configuration views.
+    overrides = {"KNLIVEDBG_AI_BASE_URL": f"http://127.0.0.1:{port}/hidden\u2066route"}
+    info, = run("openrouter", "inspect-url", overrides=overrides)
+    assert all("(invalid provider URL)" in text and "hidden" not in text for text in info.values())
+    for row in run("openrouter", "send", "refresh", overrides=overrides):
+        assert not row["ok"] and "Invalid AI provider URL" in row["error"] and "AI: invalid endpoint" in row["health"]
+    # Invalid model text is still visible for local diagnosis without adding a line.
+    info, = run("openai-codex-cli", "inspect-url", overrides={
+        "KNLIVEDBG_AI_MODEL": "local-한글\nfake-status\u202e",
+        "KNLIVEDBG_AI_REASONING_EFFORT": "test\x9bvalue",
+        "KNLIVEDBG_CODEX_CLI_PATH": "example\u061cname.exe",
+        "KNLIVEDBG_CODEX_CLI_WORKDIR": "X:\\folder\u200bname",
+    })
+    assert all(r"model: local-한글\u000afake-status\u202e" in text for text in info.values())
+    for value in (r"test\u009bvalue", r"example\u061cname.exe", r"X:\folder\u200bname"):
+        assert value in info["status"]
     # Destination admission precedes the OAuth credential lookup or refresh.
     row, = run("openai-codex-subscription", "send", overrides={
         "KNLIVEDBG_AI_BASE_URL": f"http://localhost:{port}", "KNLIVEDBG_CODEX_ACCESS_TOKEN": ""})

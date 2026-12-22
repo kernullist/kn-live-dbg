@@ -1,5 +1,6 @@
 #include "AiProvider.h"
 #include "AiModelCatalog.h"
+#include "AiDisplay.h"
 
 #include <winsock2.h>
 #include <Windows.h>
@@ -1535,7 +1536,7 @@ static bool ParseAiHttpDestination(const std::wstring& url, URL_COMPONENTS& part
     parts.dwSchemeLength = parts.dwHostNameLength = parts.dwUrlPathLength = static_cast<DWORD>(-1);
     parts.dwExtraInfoLength = static_cast<DWORD>(-1);
     if (url.empty() || url.size() > MAXDWORD ||
-        std::any_of(url.begin(), url.end(), [](wchar_t c) { return c < 32 || c == 127; }) ||
+        ai_display::ContainsControl(url) ||
         !WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), ICU_REJECT_USERPWD, &parts) || !parts.dwHostNameLength)
     {
         if (error) { *error = L"Invalid AI provider URL or embedded credentials"; }
@@ -3288,25 +3289,25 @@ std::wstring AiProviderRuntime::StatusText() const
     std::wstringstream stream;
 
     stream << L"ai provider: " << ProviderName() << L"\n";
-    stream << L"model: " << (settings_.Model.empty() ? L"(default)" : settings_.Model) << L"\n";
+    stream << L"model: " << ai_display::Field(settings_.Model.empty() ? L"(default)" : settings_.Model) << L"\n";
     stream << L"base url: " << DescribeAiBaseUrl(settings_.BaseUrl) << L"\n";
     stream << L"remote policy: " << RemotePolicyName();
     if (!settings_.RemotePolicySource.empty())
     {
-        stream << L" from " << settings_.RemotePolicySource;
+        stream << L" from " << ai_display::Field(settings_.RemotePolicySource);
     }
     stream << L"\n";
-    stream << L"credential: " << CredentialStatus() << L"\n";
-    stream << L"dotenv: " << (settings_.DotEnvPath.empty() ? L"(none)" : settings_.DotEnvPath) << L"\n";
-    stream << L"codex cli: " << (settings_.CodexCliPath.empty() ? L"(not set)" : settings_.CodexCliPath) << L"\n";
+    stream << L"credential: " << ai_display::Field(CredentialStatus()) << L"\n";
+    stream << L"dotenv: " << ai_display::Field(settings_.DotEnvPath.empty() ? L"(none)" : settings_.DotEnvPath) << L"\n";
+    stream << L"codex cli: " << ai_display::Field(settings_.CodexCliPath.empty() ? L"(not set)" : settings_.CodexCliPath) << L"\n";
     if (settings_.Provider == AiProviderKind::CodexCli)
     {
-        stream << L"codex cli working directory: " << (AbsoluteCliDirectory(settings_.CodexCliWorkDir)
+        stream << L"codex cli working directory: " << ai_display::Field(AbsoluteCliDirectory(settings_.CodexCliWorkDir)
             ? settings_.CodexCliWorkDir : L"(missing or invalid)") << L"\n";
     }
     if (!settings_.ReasoningEffort.empty())
     {
-        stream << L"reasoning effort: " << settings_.ReasoningEffort << L"\n";
+        stream << L"reasoning effort: " << ai_display::Field(settings_.ReasoningEffort) << L"\n";
     }
     stream << L"timeout: " << settings_.TimeoutSeconds << L"s\n";
     if (AiModelCatalog::LiveModelCount() > 0)
@@ -3392,13 +3393,13 @@ std::wstring AiProviderRuntime::HealthText() const
     stream << L"  using:  " << ProviderName();
     if (!settings_.Model.empty())
     {
-        stream << L" / " << settings_.Model;
+        stream << L" / " << ai_display::Field(settings_.Model);
     }
 
     stream << L"\n";
     stream << L"  data:   " << RemotePolicyName() << L"\n";
-    stream << L"  auth:   " << CredentialStatus() << L"\n";
-    stream << L"  env:    " << (settings_.DotEnvPath.empty() ? L"(none next to KnLiveDbg.exe)" : settings_.DotEnvPath) << L"\n";
+    stream << L"  auth:   " << ai_display::Field(CredentialStatus()) << L"\n";
+    stream << L"  env:    " << ai_display::Field(settings_.DotEnvPath.empty() ? L"(none next to KnLiveDbg.exe)" : settings_.DotEnvPath) << L"\n";
     if (AiModelCatalog::LiveModelCount() > 0)
     {
         stream << L"  live:   " << AiModelCatalog::LiveModelCount() << L" OpenRouter models cached\n";
@@ -3796,10 +3797,10 @@ std::wstring AiProviderRuntime::PreviewText(const AiCompletionRequest& request) 
 
     stream << L"AI request preview\n";
     stream << L"provider: " << ProviderName() << L"\n";
-    stream << L"model: " << (settings_.Model.empty() ? L"(default)" : settings_.Model) << L"\n";
+    stream << L"model: " << ai_display::Field(settings_.Model.empty() ? L"(default)" : settings_.Model) << L"\n";
     stream << L"base url: " << DescribeAiBaseUrl(settings_.BaseUrl) << L"\n";
     stream << L"remote policy: " << RemotePolicyName() << L"\n";
-    stream << L"credential: " << CredentialStatus() << L"\n";
+    stream << L"credential: " << ai_display::Field(CredentialStatus()) << L"\n";
     stream << L"system-bytes: " << WideToUtf8(request.System).size() << L"\n";
     stream << L"prompt-bytes: " << WideToUtf8(request.Prompt).size() << L"\n";
     stream << L"no request was sent\n";
@@ -3819,17 +3820,14 @@ bool AiProviderRuntime::DisclosureDestination(std::wstring* destination, std::ws
     if (settings_.Provider != AiProviderKind::OpenAICodex && settings_.Provider != AiProviderKind::DeepSeek && settings_.Provider != AiProviderKind::OpenRouter)
         { return fail(L"minimized evidence requires an HTTP provider; external CLI egress and file access are not confined"); }
     const auto url = settings_.Provider == AiProviderKind::OpenAICodex ? CodexApiUrl(settings_.BaseUrl) : OpenAICompatibleUrl(settings_.Provider, settings_.BaseUrl);
-    const auto controls = [](const std::wstring& value) {
-        return std::any_of(value.begin(), value.end(), [](wchar_t c) { return c < 32 || c == 127; });
-    };
     if (url.size() > 4096 || mcpjson::SanitizeUtf16(url) != url)
         { return fail(L"invalid disclosure destination"); }
     URL_COMPONENTS parts{};
     if (!ParseAiHttpDestination(url, parts, error)) { return false; }
     if (parts.dwExtraInfoLength) { return fail(L"disclosure destination cannot contain a query or fragment"); }
     if (settings_.Model.empty() || settings_.Model.size() > 256 || settings_.ReasoningEffort.size() > 64 ||
-        mcpjson::SanitizeUtf16(settings_.Model) != settings_.Model || controls(settings_.Model) ||
-        mcpjson::SanitizeUtf16(settings_.ReasoningEffort) != settings_.ReasoningEffort || controls(settings_.ReasoningEffort))
+        mcpjson::SanitizeUtf16(settings_.Model) != settings_.Model || ai_display::ContainsControl(settings_.Model) ||
+        mcpjson::SanitizeUtf16(settings_.ReasoningEffort) != settings_.ReasoningEffort || ai_display::ContainsControl(settings_.ReasoningEffort))
         { return fail(L"invalid disclosure model settings"); }
     access->clear(); refresh->clear();
     if (settings_.Provider == AiProviderKind::OpenAICodex)

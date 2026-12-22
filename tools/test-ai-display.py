@@ -133,6 +133,12 @@ def verify(text):
         "[fixture] display complete",
     ):
         check(fragment in text, f"missing display check {ascii(fragment)}")
+    # Health once, config health and details, a request preview, then the model list.
+    model = r"local-한글\u000afake-status\u202e"
+    check(text.count(model) == 5, "localized model field on every configuration view")
+    check(text.count("model: " + model) == 2, "config details and request preview")
+    check(r"reasoning effort: effort\u001b[0m\u2066" in text, "effort field")
+    check(r"matches for 'search\u000dquery\u2029end':" in text, "model search field")
     check(text.count("AI command plan: title\\u000afake-status") == 2, "loading or replaying plan")
     check(text.count("ai plan parse failed:") == 3, "invalid plan admission")
     check(text.count("previous AI command plan unchanged") == 3, "prior plan review")
@@ -150,7 +156,7 @@ def main():
     for escape_catalog in (True, False):
         with tempfile.TemporaryDirectory(prefix="kn-ai-display-") as tmp:
             verify(exercise(args.exe.resolve(strict=True), Path(tmp), escape_catalog))
-    print("PASS AI display: replies, errors, marker, plans, models, completions and evidence")
+    print("PASS AI display: replies, errors, marker, plans, models, completions, evidence and configuration fields")
 
 
 if __name__ == "__main__":

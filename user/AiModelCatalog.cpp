@@ -1064,7 +1064,7 @@ std::wstring AiModelCatalog::ModelsText(
     stream << ProviderDisplayName(provider);
     if (!model.empty())
     {
-        stream << L" / " << model;
+        stream << L" / " << ai_display::Field(model);
     }
 
     stream << L"\n";
@@ -1072,7 +1072,7 @@ std::wstring AiModelCatalog::ModelsText(
     if (!needle.empty() && ToLower(needle) != L"refresh")
     {
         std::vector<AiCloudModel> matches = Search(needle);
-        stream << L"matches for '" << needle << L"':\n";
+        stream << L"matches for '" << ai_display::Field(needle) << L"':\n";
         if (matches.empty())
         {
             stream << L"  (none). type ai models refresh if the id is new.\n";
