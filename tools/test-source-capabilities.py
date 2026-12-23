@@ -309,11 +309,12 @@ def main():
     assert "--capabilities" in help_result.stdout
     assert "--capabilities --probe" in help_result.stdout
     catalog = {c["id"]: c for c in data["probe_contracts"]}
-    assert set(catalog) == {"owned_read", "native_connection", "saved_etl_family", "saved_dump_range", "trace_cpu"}
+    assert set(catalog) == {"owned_read", "native_connection", "saved_etl_family", "saved_dump_range", "saved_crash_stop", "trace_cpu"}
     assert len(catalog) == len(data["probe_contracts"])
     for contract in catalog.values():
         assert "KnLiveDbg.exe " + contract["invocation"] in help_result.stdout and contract["observation"]
-    expected_routes = {("io", "disk_io", "etl"): "saved_etl_family",
+    expected_routes = {("diagnostics", "crash_diagnosis", "dbgeng_dump"): "saved_crash_stop",
+                       ("io", "disk_io", "etl"): "saved_etl_family",
                        ("memory", "hard_fault", "etl"): "saved_etl_family",
                        ("memory", "read_virtual", "process_handle"): "owned_read",
                        ("memory", "read_virtual", "dump"): "saved_dump_range",

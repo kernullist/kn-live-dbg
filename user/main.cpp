@@ -56000,6 +56000,8 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"    observe also accepts --capabilities --probe --allow-residency (self only, 32 bytes)\n";
         std::wcout << L"  KnLiveDbg.exe --capabilities           print compiled source contracts as JSON; no target probe\n";
         std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::OwnedRead) << L"   probe an owned read and existing device; no driver load\n";
+        std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedCrash)
+            << L"   compare a saved kernel stop and first stack frame\n";
         std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedDump) << L"\n";
         std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::TraceCpu)
             << L"   local CPUID only, no capture\n"
@@ -56091,6 +56093,10 @@ int wmain(int argc, wchar_t** argv)
 
     if (argc >= 2 && ToLower(argv[1]) == L"--capabilities")
     {
+        if (std::any_of(argv + 2, argv + argc, [](const wchar_t* arg) { return _wcsicmp(arg, capability_probes::SavedCrash.Selector) == 0; }))
+        {
+            return RunCrashCapabilityProbe(std::vector<std::wstring>(argv + 2, argv + argc), mcpjson::Utf8ToWide(KN_LIVE_DBG_VERSION_TEXT));
+        }
         if (std::any_of(argv + 2, argv + argc, [](const wchar_t* arg) { return _wcsicmp(arg, capability_probes::TraceCpu.Selector) == 0; }))
         {
             return RunTraceCpuProbe(argc, argv, mcpjson::Utf8ToWide(KN_LIVE_DBG_VERSION_TEXT));
@@ -56108,6 +56114,7 @@ int wmain(int argc, wchar_t** argv)
             std::wcerr << L"usage: KnLiveDbg.exe --capabilities [" << capability_probes::LiveSelector << L" | "
                 << capability_probes::TraceCpu.Selector << L" " << capability_probes::TraceCpu.Arguments << L" | "
                 << capability_probes::SavedEtl.Selector << L" " << capability_probes::SavedEtl.Arguments << L" | "
+                << capability_probes::SavedCrash.Selector << L" " << capability_probes::SavedCrash.Arguments << L" | "
                 << capability_probes::SavedDump.Selector << L" " << capability_probes::SavedDump.Arguments << L"]\n";
             return 1;
         }

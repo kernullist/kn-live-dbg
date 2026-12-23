@@ -42,7 +42,11 @@ FAULT_SITE_FIELDS = ("fault_site", "matching_loaded_ranges", "stop_parameter", "
                      "stop_irql", "page_fault_type", "matches_saved_ip", "matches_selected_ip", "matching_frame_indices",
                      "same_loaded_range", "loaded_list_complete", "code_bytes_verified", "triage_entry_offset",
                      "triage_directory", "top_range_confirmed")
-REBOOT_EVIDENCE_FIELDS = ("storage_window", "storage_record_id", "storage_record_status", "storage_win32_error",
+REBOOT_EVIDENCE_FIELDS = ("dump_sha256", "crash_probe_status", "crash_input_revalidated", "debugger_input_opened",
+                          "debugger_session_ended", "debugger_file_version", "debugger_calls", "crash_sample",
+                          "header_dump_type", "ordinary_dump_attributes", "debugger_target", "stop_tuple_match",
+                          "header_control_present", "selected_registers_match", "header_context_matches_stack_top",
+                          "unwind_verified", "storage_window", "storage_record_id", "storage_record_status", "storage_win32_error",
                           "storage_event", "storage_record_window", "storage_timestamp_window", "recorded_tuple_equal",
                           "storage_provider_in_driver_text", "stored_dump_second", "storage_publication_order",
                           "storage_minus_dump_100ns", "same_device_verified", "same_host_boot_verified", "reset_cause_verified",
@@ -1267,7 +1271,7 @@ WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
 TRACE_CPU_FIELDS = ("trace_processors", "trace_cpuid", "cpuid_check_passed", "cpuid_evidence",
                     "cpu_masks_before", "cpu_masks_after", "leaf_1_ecx", "leaf_7_ebx", "leaf_14_ecx",
                     "leaf_80000001_ecx", "leaf_8000001b_eax")
-DUMP_EVIDENCE_SCHEMAS = (*REBOOT_REPORT_SCHEMAS, "kn.dump_read.v2", "kn.dump_initialization.v1", "kn.dump_capability_probe.v1")
+DUMP_EVIDENCE_SCHEMAS = (*REBOOT_REPORT_SCHEMAS, "kn.dump_read.v2", "kn.dump_initialization.v1", "kn.dump_capability_probe.v1", "kn.crash_capability_probe.v1")
 ETL_COMPARISON_MARKERS = (*ETL_COMPARISON_SCHEMAS, '"retained_sha256"', '"before_sha256"', '"supported_descriptors"',
                           '"verdict"', '"process_state"', '"started_ns"', '"unresolved_opcode_names"', '"admission_id"',
                           '"admission_sha256"', '"planned_slots"', '"distinct_source_hashes"', '"agreement_per_planned"', '"acquisition"', '"prefix_sha256"', '"observed_sha256"',
@@ -1299,7 +1303,7 @@ DUMP_EVIDENCE_MARKERS = (*DUMP_EVIDENCE_SCHEMAS, *(f'"{field}"' for field in REB
                          *(f'"{field}"' for field in FAULT_SITE_FIELDS), '"entry_stride"', '"lookup_hr"',
                          '"base"', "saved_context_at_reported_instruction",
                          *(f'"{field}"' for field in EXCEPTION_CONTEXT_FIELDS), "exception_context_at_reported_instruction",
-                         '"candidate_levels"', '"seek_win32_status"', '"first_file_sequence"', "saved_dump_probe",
+                         '"candidate_levels"', '"seek_win32_status"', '"first_file_sequence"', "saved_dump_probe", "saved_crash_probe",
                          '"expected_header_sha256"', '"range_evidence"', '"range_state"', '"span_sha256"', '"physical_read_sequence"', '"translation_reason"')
 DISK_IO_MARKERS = (DISK_IO_SCHEMA, DISK_REQUEST_SCHEMA, *FILE_OPERATION_SCHEMAS, '"disk_event_ordinal"', '"high_res_response_ticks"', '"longest_response_ties"',
                    '"response_ticks_per_second"', '"decoded_disk_records"', '"cross_provider_join"', '"packet_first_ordinal"',
@@ -2879,7 +2883,7 @@ def detached_evidence_object(text, offset, decoder, field_sets, schemas) -> bool
                 retention_class = True
                 if "paths" in keys and "named_bytes" in keys:
                     return True
-            if key == "scope" and value in ("saved_dump_probe", "saved_etl_probe"):
+            if key == "scope" and value in ("saved_dump_probe", "saved_etl_probe", "saved_crash_probe"):
                 return True
             if key == "candidate" and value in ("low_available_memory_around_faults",
                                                 "outside_request_present_throughout_selected_disk_time",
@@ -3133,10 +3137,10 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
             if marker:
                 add("private-runtime-probe", text.count("\n", 0, marker.start()) + 1)
         if (not binary or view is not data) and any(m in text for m in (
-                "saved_etl_probe", "kn.etl_capability_probe.v1", "saved_dump_probe", "kn.dump_capability_probe.v1", *ETL_PLATFORM_MARKERS)):
+                "saved_etl_probe", "kn.etl_capability_probe.v1", "saved_dump_probe", "kn.dump_capability_probe.v1", "saved_crash_probe", "kn.crash_capability_probe.v1", *ETL_PLATFORM_MARKERS)):
             # Outer scope and detached probe metadata can survive a truncated export.
-            marker = re.search(r'(?m)^[ \t]*(?:\{[^\r\n]*?)?"(?:scope"\s*:\s*"saved_(?:etl|dump)_probe"|'
-                               r'schema"\s*:\s*"kn\.(?:etl_capability_probe\.v[12]|etl_platform\.v(?:[1-9]|1[0-4])|etl_boot_revision\.v1|etl_kernel_build\.v1|etl_cpu_vendor\.v1|etl_ci_policy_load\.v1|etl_ci_evaluation\.v1|etl_credential_guard\.v1|etl_vbs_boot\.v1|etl_boot_configuration\.v1|etl_driver_load\.v1|etl_whql_boot\.v1|etl_driver_metadata\.v[1-3]|pe_embedded_signature\.v1|pe_catalog_membership\.v1|dump_capability_probe\.v1)"|'
+            marker = re.search(r'(?m)^[ \t]*(?:\{[^\r\n]*?)?"(?:scope"\s*:\s*"saved_(?:etl|dump|crash)_probe"|'
+                               r'schema"\s*:\s*"kn\.(?:etl_capability_probe\.v[12]|etl_platform\.v(?:[1-9]|1[0-4])|etl_boot_revision\.v1|etl_kernel_build\.v1|etl_cpu_vendor\.v1|etl_ci_policy_load\.v1|etl_ci_evaluation\.v1|etl_credential_guard\.v1|etl_vbs_boot\.v1|etl_boot_configuration\.v1|etl_driver_load\.v1|etl_whql_boot\.v1|etl_driver_metadata\.v[1-3]|pe_embedded_signature\.v1|pe_catalog_membership\.v1|(?:dump|crash)_capability_probe\.v1)"|'
                                r'(?:single_header_matches_open_trace|expected_source_evidence_sha256|same_recorded_boot_start|servicing_revision_at_boot|kernel_loader_records|capture_time_pdb_sha256|common_vendor_id|vendor_evidence|ci_policy_load|policy_guid|policy_hash_hex|recorded_time_relation|'
                                + "|".join((*WHQL_EVIDENCE_FIELDS, *DRIVER_METADATA_FIELDS, *CI_EVALUATION_FIELDS, *WININIT_FIELDS, *VBS_BOOT_FIELDS, *BCD_EVIDENCE_FIELDS, *DRIVER_LOAD_FIELDS)) + r')"\s*:)', text)
             if marker:
@@ -3147,7 +3151,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                 document = json.loads(text)
                 schema = document.get("schema") if isinstance(document, dict) else None
                 if (schema == "kn.capabilities.v1" and
-                        (document.get("target_probed") is not False or document.get("scope") in ("runtime_probe", "saved_etl_probe", "saved_dump_probe", "trace_cpu_probe") or "probe" in document)):
+                        (document.get("target_probed") is not False or document.get("scope") in ("runtime_probe", "saved_etl_probe", "saved_dump_probe", "saved_crash_probe", "trace_cpu_probe") or "probe" in document)):
                     add("private-runtime-probe")
                 if isinstance(schema, str) and (schema in BENCHMARK_RECORD_SCHEMAS or schema in {
                     "kmon.bundle.v1", "kmon.bundle.v2", "kmon.evidence.v1", "kmon.evidence.v2", "kn.temporal_facts.v1", "kn.evidence_publication.v1", "kn.evidence_arrival.v1", "kn.evidence_mapping.v1", "kn.evidence_allocation.v1", "kn.evidence_event_time.v1", "kn.evidence_etw_delivery.v1", "kmon.evidence_session.v1",

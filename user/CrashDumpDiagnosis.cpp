@@ -4,7 +4,7 @@
 #include "WheaRecord.h"
 #include "WheaEvent.h"
 #include "RebootEvent.h"
-#include "RuntimeCapabilities.h"
+#include "SourceCapabilities.h"
 #include "ArtifactOutput.h"
 
 #include <DbgEng.h>
@@ -47,6 +47,8 @@ namespace
         std::wstring calls, type = L"null", execution = L"null", selected = L"null", frames = L"null";
         std::optional<SavedCrashStop> stop;
         std::optional<bool> sameContext;
+        std::optional<bool> inputOpened, sessionEnded;
+        bool kernelDump = false;
         bool initialStop = false;
         bool atLimit = false;
         bool topInModule = false;
@@ -728,7 +730,8 @@ namespace
         // Once handed off, even a rejected input may have been closed by the engine.
         // EndSession and this one-shot process own any remaining debugger input lifetime.
         const bool opened = e.Call(L"open_handle", client->OpenDumpFileWide(nullptr, reinterpret_cast<ULONG64>(input)));
-        if (!opened) { e.Call(L"end_session", client->EndSession(DEBUG_END_PASSIVE)); return; }
+        e.inputOpened = opened;
+        if (!opened) { e.sessionEnded = e.Call(L"end_session", client->EndSession(DEBUG_END_PASSIVE)); return; }
 
         const bool event = e.Call(L"wait_event", control->WaitForEvent(0, 5000));
         ULONG kind = 0, qualifier = 0;
@@ -738,6 +741,7 @@ namespace
             if (kind == DEBUG_CLASS_KERNEL && (qualifier == DEBUG_KERNEL_SMALL_DUMP || qualifier == DEBUG_KERNEL_DUMP ||
                 qualifier == DEBUG_KERNEL_FULL_DUMP || qualifier == DEBUG_KERNEL_ACTIVE_DUMP))
             {
+                e.kernelDump = true;
                 // An incomplete dump may still expose its stored tuple even when the initial stop is unavailable.
                 SavedCrashStop s;
                 if (e.Call(L"bugcheck", control->ReadBugCheckData(&s.code, &s.args[0], &s.args[1], &s.args[2], &s.args[3])))
@@ -799,7 +803,7 @@ namespace
                 }
             }
         }
-        e.Call(L"end_session", client->EndSession(DEBUG_END_PASSIVE));
+        e.sessionEnded = e.Call(L"end_session", client->EndSession(DEBUG_END_PASSIVE));
     }
 
     int Failure(unsigned version, const wchar_t* status)
@@ -818,6 +822,133 @@ namespace
             return c >= L'A' && c <= L'F' ? static_cast<wchar_t>(c + L'a' - L'A') : c; });
         return digest;
     }
+
+    // Both callers keep the same pinned file and directory handles through publication.
+    struct CrashInput
+    {
+        symbol_artifacts::Directories parents;
+        SchemaArtifact source;
+        DUMP_HEADER64 header{};
+        CONTEXT context{};
+        SavedCrashStop stop{};
+        bool opened = false, hasContext = false, knownAttributes = false, ordinary = false;
+
+        const wchar_t* Open(const std::wstring& name, const std::wstring& expected)
+        {
+            std::filesystem::path path;
+            if (!symbol_artifacts::LocalRoot(name, &path) || !parents.Pin(path.parent_path(), false) ||
+                !source.Open(path.wstring(), MaxDumpBytes)) { return L"source_unavailable"; }
+            opened = true;
+            if (source.Sha256 != expected) { return L"digest_mismatch"; }
+            DWORD got = 0;
+            const auto& h = header;
+            if (!approved_file::ReadAt(source.Handle(), 0, &header, sizeof(header), &got) || got != sizeof(header) ||
+                h.Signature != DUMP_SIGNATURE64 || h.ValidDump != DUMP_VALID_DUMP64 ||
+                h.MachineImageType != IMAGE_FILE_MACHINE_AMD64) { return L"unsupported_header"; }
+            stop = {h.BugCheckCode, {h.BugCheckParameter1, h.BugCheckParameter2, h.BugCheckParameter3, h.BugCheckParameter4}};
+            static_assert(sizeof(context) <= sizeof(h.ContextRecord));
+            std::memcpy(&context, h.ContextRecord, sizeof(context));
+            hasContext = (context.ContextFlags & 0x00ff0001u) == CONTEXT_CONTROL && context.Rip && context.Rsp;
+            knownAttributes = (h.Attributes.Attributes & ~KnownDumpBits) == 0;
+            ordinary = knownAttributes && !h.Attributes.LiveDumpGeneratedDump && !h.Attributes.DumpIsGeneratedOffline;
+            return nullptr;
+        }
+    };
+
+    struct SavedCrashProbe
+    {
+        static constexpr auto Scope = L"saved_crash_probe";
+        static constexpr bool ProbesTarget = false;
+        static constexpr auto AvailabilityScope = capability_probes::SavedCrash.AvailabilityScope;
+        CrashInput input;
+        Engine engine;
+        const wchar_t* status = L"source_unavailable";
+        std::optional<bool> layout, unchanged, matchingStop;
+        const wchar_t* sample = L"not_probed";
+        const wchar_t* semantic = L"not_probed";
+
+        static bool Covers(std::wstring_view domain, std::wstring_view operation, std::wstring_view backend)
+        {
+            return capability_probes::For(domain, operation, backend) == &capability_probes::SavedCrash;
+        }
+
+        const wchar_t* Check(const std::wstring& path, const std::wstring& digest)
+        {
+            if (const auto issue = input.Open(path, digest))
+            {
+                if (input.opened && input.source.Sha256 == digest) { layout = false; }
+                return issue;
+            }
+            layout = true;
+            Inspect(input.source.Handle(), input.context, input.hasContext, engine, input.stop,
+                input.ordinary, nullptr, nullptr, input.header.MinorVersion, nullptr, nullptr);
+            unchanged = input.source.Unchanged();
+            if (!*unchanged) { layout.reset(); return L"source_changed_or_unreadable"; }
+
+            const auto& e = engine;
+            if (!e.kernelDump) { return L"debugger_source_unavailable"; }
+            sample = L"failed";
+            if (e.stop) { matchingStop = *e.stop == input.stop; }
+            if (!e.initialStop) { return L"initial_stop_unavailable"; }
+            if (!e.stop) { return L"stop_unavailable"; }
+            if (e.frameIps.empty()) { return L"stack_unavailable"; }
+            sample = L"passed";
+
+            semantic = L"failed";
+            if (!*matchingStop) { return L"stop_conflict"; }
+            if (e.topMatches == false) { return L"stack_top_conflict"; }
+            if (e.sameContext == false) { return L"register_conflict"; }
+            semantic = L"inconclusive";
+            if (!input.stop.code) { return L"missing_stop_code"; }
+            if (!input.ordinary) { return L"unqualified_dump_attributes"; }
+            if (!e.topMatches) { return L"control_context_unavailable"; }
+            if (e.sessionEnded != true) { return L"session_end_unconfirmed"; }
+            semantic = L"passed";
+            return L"compared";
+        }
+
+        const wchar_t* Availability(std::wstring_view) const
+        {
+            if (unchanged != true || !engine.kernelDump) { return L"unavailable"; }
+            return std::wstring_view(status) == L"compared" ? L"available" : L"partial";
+        }
+
+        std::wstring StagesJson(std::wstring_view) const
+        {
+            return L"{\"source_opened\":" + Quote(input.opened ? L"passed" : L"failed") +
+                L",\"sample_read\":" + Quote(sample) +
+                L",\"layout_qualified\":" + Quote(!layout ? L"not_probed" : *layout ? L"passed" : L"failed") +
+                L",\"semantic_validation\":" + Quote(semantic) + L",\"environment_regression\":\"not_performed\"}";
+        }
+
+        std::wstring EvidenceJson(std::wstring_view) const
+        {
+            return L",\"crash_probe_status\":" + Quote(status);
+        }
+
+        std::wstring Json() const
+        {
+            const auto flag = [](std::optional<bool> value) { return value ? Bool(*value) : L"null"; };
+            const auto& e = engine;
+            std::wstring result = L"{\"schema\":\"kn.crash_capability_probe.v1\",\"status\":" + Quote(status) +
+                L",\"dump_sha256\":" + (layout.has_value() ? Quote(input.source.Sha256) : L"null") +
+                L",\"crash_input_revalidated\":" + flag(unchanged) + L",\"source_authenticated\":false" +
+                L",\"debugger_file_version\":" + EngineVersion() + L",\"debugger_input_opened\":" + flag(e.inputOpened) +
+                L",\"debugger_session_ended\":" + flag(e.sessionEnded) + L",\"debugger_calls\":{" + e.calls + L"}";
+            // A failed final identity check invalidates all data derived from the dump.
+            if (unchanged != true) { return result + L",\"crash_sample\":null}"; }
+            return result + L",\"crash_sample\":{\"header_build\":" + std::to_wstring(input.header.MinorVersion) +
+                L",\"header_dump_type\":" + std::to_wstring(input.header.DumpType) +
+                L",\"attribute_bits\":" + Hex(input.header.Attributes.Attributes) +
+                L",\"ordinary_dump_attributes\":" + Bool(input.ordinary) +
+                L",\"debugger_target\":" + e.type + L",\"execution_status\":" + e.execution +
+                L",\"initial_stop\":" + Bool(e.initialStop) + L",\"stop_tuple_match\":" + flag(matchingStop) +
+                L",\"header_control_present\":" + Bool(input.hasContext) + L",\"selected_registers_match\":" + flag(e.sameContext) +
+                L",\"frames_returned\":" + (e.frames == L"null" ? L"null" : std::to_wstring(e.frameIps.size())) +
+                L",\"frame_limit_reached\":" + Bool(e.atLimit) + L",\"header_context_matches_stack_top\":" + flag(e.topMatches) +
+                L",\"unwind_verified\":false,\"host_crash_verified\":false}}";
+        }
+    };
 
     struct Options
     {
@@ -901,29 +1032,20 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
         options.fault ? 7 : options.bootWindow ? 6 : options.firstClockRecord ? 5 :
         options.compareTime ? 4 : options.rebootArg ? 3 : options.whea ? 2 : 1;
     const auto expected = LowerDigest(args[2]);
-    std::filesystem::path path;
-    symbol_artifacts::Directories parents;
-    SchemaArtifact source;
-    if (!symbol_artifacts::LocalRoot(args[0], &path) || !parents.Pin(path.parent_path(), false) ||
-        !source.Open(path.wstring(), MaxDumpBytes))
+    CrashInput input;
+    if (const auto issue = input.Open(args[0], expected))
     {
-        return WriteWithDistinctInput(STD_OUTPUT_HANDLE, args[0], [version] { return Failure(version, L"source_unavailable"); });
+        if (!input.opened)
+        { return WriteWithDistinctInput(STD_OUTPUT_HANDLE, args[0], [&] { return Failure(version, issue); }); }
+        return Failure(version, issue);
     }
-    if (source.Sha256 != expected) { return Failure(version, L"digest_mismatch"); }
-    DUMP_HEADER64 h{};
-    DWORD got = 0;
-    if (!approved_file::ReadAt(source.Handle(), 0, &h, sizeof(h), &got) || got != sizeof(h) ||
-        h.Signature != DUMP_SIGNATURE64 || h.ValidDump != DUMP_VALID_DUMP64 ||
-        h.MachineImageType != IMAGE_FILE_MACHINE_AMD64) { return Failure(version, L"unsupported_header"); }
-
-    SavedCrashStop stop{h.BugCheckCode, {h.BugCheckParameter1, h.BugCheckParameter2, h.BugCheckParameter3, h.BugCheckParameter4}};
-    CONTEXT context{};
-    static_assert(sizeof(context) <= sizeof(h.ContextRecord));
-    std::memcpy(&context, h.ContextRecord, sizeof(context));
-    const bool hasContext = (context.ContextFlags & 0x00ff0001u) == CONTEXT_CONTROL && context.Rip && context.Rsp;
-    const bool knownAttributes = (h.Attributes.Attributes & ~KnownDumpBits) == 0;
+    auto& source = input.source;
+    const auto& h = input.header;
+    const auto& stop = input.stop;
+    const auto& context = input.context;
+    const bool hasContext = input.hasContext, knownAttributes = input.knownAttributes;
     Engine e;
-    const bool ordinaryDump = knownAttributes && !h.Attributes.LiveDumpGeneratedDump && !h.Attributes.DumpIsGeneratedOffline;
+    const bool ordinaryDump = input.ordinary;
     WheaRecord record;
     DriverObservation driver;
     driver.attributes = h.Attributes.Attributes;
@@ -1037,6 +1159,25 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
     const bool complete = match && (!options.driver || driver.complete) && (!options.fault || fault.complete) && (!options.wheaRecordId || event.samePayload.has_value()) &&
         (!wheaWindow || wheaWindow->complete) && (!storage || storage->complete);
     return WriteCapabilityJson(report) ? (complete ? 0 : 1) : 2;
+}
+
+int RunCrashCapabilityProbe(const std::vector<std::wstring>& args, const std::wstring& binaryVersion)
+{
+    const auto& contract = capability_probes::SavedCrash;
+    if (args.size() != 4 || _wcsicmp(args[0].c_str(), contract.Selector) || args[1].empty() ||
+        args[1].rfind(L"--", 0) == 0 || args[2] != L"--sha256" || !IsDigest(args[3]))
+    {
+        // Mixed selectors may put another input anywhere in this malformed invocation.
+        if (GetFileType(GetStdHandle(STD_ERROR_HANDLE)) != FILE_TYPE_DISK)
+        { std::wcerr << L"usage: KnLiveDbg.exe " << capability_probes::Invocation(contract) << L"\n"; }
+        return 2;
+    }
+    return WriteWithDistinctInput(STD_OUTPUT_HANDLE, args[1], [&] {
+        SavedCrashProbe probe;
+        probe.status = probe.Check(args[1], LowerDigest(args[3]));
+        if (!WriteCapabilityJson(RenderSourceCapabilities(binaryVersion, nullptr, &probe))) { return 2; }
+        return std::wstring_view(probe.status) == L"compared" ? 0 : 1;
+    });
 }
 
 int RunCrashDumpDiagnosis(const std::vector<std::wstring>& args)

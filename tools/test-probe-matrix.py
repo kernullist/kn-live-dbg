@@ -87,6 +87,13 @@ def main():
     parser.add_argument("--dump", type=Path, required=True, help="owned probed-4.dmp from the dump-source harness")
     parser.add_argument("--etl", type=Path, required=True, help="saved ETL with a stable, loss-free scan")
     args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="kn-matrix-crash-") as work:
+        crash = Path(work).resolve() / "owned.dmp"
+        crash.write_bytes(run_path(str(Path(__file__).with_name("test-crash-diagnosis.py")))["triage"]())
+        check_matrix(args, crash)
+
+
+def check_matrix(args, crash):
     exe, dump, etl = (p.resolve(strict=True) for p in (args.exe, args.dump, args.etl))
     with dump.open("rb") as stream:
         header_pin = hashlib.sha256(stream.read(8192)).hexdigest()
@@ -108,8 +115,11 @@ def main():
              (["--capabilities", "--probe-trace-cpu"], {"trace_cpu"}, False),
              (["--mode", "observe", "--capabilities", "--probe", "--allow-residency"], {"owned_read", "native_connection"}, True),
              (["--capabilities", "--probe-dump", dump, "--header-sha256", header_pin], {"saved_dump_range"}, False),
+             (["--capabilities", "--probe-crash", crash, "--sha256", hashlib.sha256(crash.read_bytes()).hexdigest()],
+              {"saved_crash_stop"}, False),
              (["--capabilities", "--probe-etl", etl, "--sha256", etl_pin], {"saved_etl_family"}, False))
     counts = Counter(row["probe_contract"] for row in data["capabilities"])
+    assert set().union(*(selected for _, selected, _ in calls)) == set(catalog)
     for argv, selected, restricted in calls:
         evidence = report(exe, *argv)
         assert "probe_contracts" not in evidence and len(evidence["capabilities"]) == len(data["capabilities"])

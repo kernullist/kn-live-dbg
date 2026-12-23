@@ -1653,6 +1653,8 @@ OS build·revision, kernel/image/PDB hash, CPU vendor/기능, 활성 paging mode
 
 현재 릴리즈·개발 문서의 Windows 28000 계열 실측을 사용자 주 대상인 24H2 또는 다른 build의 검증으로 대체하지 않는다. 같은 버전 이름의 누적 업데이트 차이도 exact artifact identity와 함께 기록한다. [R04]
 
+현재 `main`의 [저장 덤프 검사](COMMAND_REFERENCE.md#check-a-saved-kernel-stop-and-first-stack-frame)는 파일 전체의 해시를 고정하고 AMD64 커널 덤프의 중지 코드와 인수 네 개, 처음 선택한 스택 프레임의 명령 및 스택 포인터를 헤더와 대조한다. 초기 정지 확인과 프레임 판독, 별도 레지스터 조회의 결과를 구분한다. 속성을 모두 해석할 수 없거나 최초 정지 상태를 확인할 수 없으면 중지 정보가 같아도 가용하다고 표시하지 않는다. [가용성 범위](ARCHITECTURE.md#saved-crash-capability-probe)는 해당 파일의 대조에 한정한다. 전체 스택 복원과 라이브 또는 원격 디버깅은 별도로 검증한다.
+
 현재 `main`의 저장 ETL 경로에서 `--capabilities --probe-etl`에 `--platform`을 붙이면 파일 헤더의 Windows 빌드와 SystemConfig의 CPU 아키텍처·프로세서별 기능 마스크·Secure Boot·가상화·CI 구성을 읽는다. 각 값은 원본 행 번호와 페이로드 해시에 연결한다. 행이 없거나 해석이 충돌하면 값을 비워 두며, 분석 PC의 빌드·누적 업데이트 번호·아키텍처는 별도로 기록한다. ETL 헤더와 이 SystemConfig 행만으로는 원본의 누적 업데이트 번호, 정확한 커널 이미지·PDB, 활성 페이징 모드와 VTL 가시성을 확정할 수 없다. [사용법과 재생 범위](COMMAND_REFERENCE.md#read-platform-evidence-from-a-saved-etl)
 
 Windows 11 28000.3501과 Windows Server 26100.33828에서 원본 빌드 18362·22000·22623의 공개 ETL을 재생했다. 파일별 증거 해시는 두 분석 환경에서 일치했다. 22623 파일에는 플랫폼 헤더만 있어 CPU 아키텍처·보안 구성은 미관측으로 남았다. [교차 재생 검증](VALIDATION.md#platform-evidence-in-three-saved-etls)

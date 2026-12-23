@@ -13917,6 +13917,40 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Saved crash capability on 2026-12-23
+
+The [controller probe](COMMAND_REFERENCE.md#check-a-saved-kernel-stop-and-first-stack-frame)
+read one private AMD64 kernel small dump. The debugger stopped and
+returned ten frames. Its five stop fields, selected registers and first
+frame agreed with the saved header. A separate byte read checked the
+build, type, flags, bugcheck tuple and first-frame comparison. Unknown
+attribute bits left semantic validation inconclusive. Only the saved
+crash row was sampled. Its availability was `partial`.
+
+The preceding controller and the candidate produced equal parsed
+diagnoses for six synthetic dumps. They also agreed on the basic,
+driver-name and storage-window reports for the private dump. These are
+compatibility checks on the same inputs. The comparison cannot establish
+host provenance, reliable unwinding or the cause of the crash.
+
+The Windows x64 serial build recompiled 15 controller units and linked
+191 existing objects after checking their hashes. Nine cases in
+`tools/test-crash-capabilities.py` exercise the public command, including
+a readable tuple without a break, an absent control context, a 32-frame
+limit, an open writer, output aliases and restricted launches. The
+first build exposed the actual digest on a wrong pin and omitted the
+reason from the operation row. The corrected command withholds that
+digest and includes the reason. An isolated dump hash in a clipped
+text export now triggers the public content check.
+
+The run passed 91 further crash, WHEA and restart tests, two clock
+and boot history checks, 3,112 command checks and 160 public content
+tests. The generated [matrix](SUPPORT_MATRIX.md) matched the binary.
+The catalog test exercised all six contracts across 29 operation rows
+and rejected 24 invalid inventories. No driver was loaded. The default
+Release configuration, other debugger versions and live or remote
+targets remain outside this run.
+
 ## Compiled probe catalog on 2026-11-22
 
 The Release executable declared four probe contracts across 23 of its 61

@@ -15,6 +15,7 @@ one invocation when it collects more than one observation.
 | `native_connection` | `--capabilities --probe` | `connection_contract_only` | Checks the existing device connection, ABI and session. Native operations require separate evidence. |
 | `saved_etl_family` | `--capabilities --probe-etl <local.etl> --sha256 <digest>` | `supplied_etl_record_family` | Checks the decoded layout and records of one event family in a pinned ETL. |
 | `saved_dump_range` | `--capabilities --probe-dump <local.dmp> --header-sha256 <digest> [--range <hex-va> <1..4096>] [--expect-sha256 <digest>]` | `supplied_dump_virtual_range` | Reads one virtual range in a header-pinned full dump. The default module list head also checks reciprocal links. |
+| `saved_crash_stop` | `--capabilities --probe-crash <local.dmp> --sha256 <digest>` | `supplied_dump_stop_and_stack_top` | Compares a saved AMD64 kernel dump with the initial DbgEng stop and first stack frame. Live debugging and unwind quality are untested. |
 | `trace_cpu` | `--capabilities --probe-trace-cpu [--require-all <feature>]` | `local_cpu_advertisement_only` | Checks Intel PT memory output and AMD IBS fetch and operation flags on each active logical CPU. Capture is untested. |
 
 ## Address and backend contracts
@@ -102,7 +103,7 @@ A dash means the binary declares no standalone probe for that operation.
 | session / operation_status | mcp | implemented | not_an_address_reader | engine_reported | — |
 | memory / read_virtual | process_handle | implemented | caller_descriptor_la48_la57;user_only;pointer_bytes_8 | handle_bound_single_read | `owned_read` |
 | io / request_graph | native | implemented | source_descriptor_la48_la57;amd64;pointer_bytes_8;selected_paths_only | repeated_snapshot | `native_connection` |
-| diagnostics / crash_diagnosis | dbgeng_dump | implemented | typed_amd64_saved_context;no_arbitrary_address_input | pinned_offline_dump | — |
+| diagnostics / crash_diagnosis | dbgeng_dump | implemented | typed_amd64_saved_context;no_arbitrary_address_input | pinned_offline_dump | `saved_crash_stop` |
 | diagnostics / wer_reports | saved_evtx | implemented | not_an_address_reader | pinned_system_and_application_records | — |
 | diagnostics / io_request_lifetime | win32_directory_changes | implemented | not_an_address_reader | retained_overlapped_request | — |
 | diagnostics / sample_wait_objects | windows_pss | implemented | not_an_address_reader | per_handle_snapshot | — |

@@ -14,4 +14,5 @@ inline std::optional<bool> CompareSavedCrashContext(uint64_t savedIp, uint64_t s
     return std::nullopt;
 }
 
+int RunCrashCapabilityProbe(const std::vector<std::wstring>& args, const std::wstring& binaryVersion);
 int RunCrashDumpDiagnosis(const std::vector<std::wstring>& args);

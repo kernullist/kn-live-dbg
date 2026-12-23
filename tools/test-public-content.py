@@ -3684,6 +3684,20 @@ class PublicContentTests(unittest.TestCase):
 
         self.assertFalse(AUDIT.inspect("guide.md", b"The receiver_created field identifies a recorded thread generation."))
 
+    def test_saved_crash_probe_exports(self):
+        rows = [dict(scope="saved_crash_probe"), dict(schema="kn.crash_capability_probe.v1")]
+        keys = ("dump_sha256", "crash_probe_status", "crash_input_revalidated", "debugger_input_opened",
+                "debugger_session_ended", "debugger_file_version", "debugger_calls", "crash_sample",
+                "header_dump_type", "ordinary_dump_attributes", "debugger_target", "stop_tuple_match",
+                "header_control_present", "selected_registers_match", "header_context_matches_stack_top",
+                "unwind_verified")
+        for row in rows + [{key: None} for key in keys]:
+            for enc in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(row=row, enc=enc):
+                    clipped = "report\n" + json.dumps({"nested": [row]})[:-2]
+                    self.assertIn("private-evidence-bundle", {m["rule"] for m in AUDIT.inspect("log.txt", clipped.encode(enc))})
+        self.assertFalse(AUDIT.inspect("manual.md", b"saved_crash_probe compares the stop and first stack frame."))
+
     def test_saved_dump_probe_exports(self):
         scope = dict(schema="kn.capabilities.v1", target_probed=False, scope="saved_dump_probe")
         metadata = dict(status="header_digest_mismatch", schema="kn.dump_capability_probe.v1")

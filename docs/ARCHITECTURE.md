@@ -91,6 +91,37 @@ by the hypervisor. It gives no trace session, VBS, VTL or execution guarantee.
 [intel-cpuid]: https://www.intel.com/content/dam/develop/external/us/en/documents/architecture-instruction-set-extensions-programming-reference-806695.pdf
 [amd-cpuid]: https://www.amd.com/content/dam/amd/en/documents/archived-tech-docs/design-guides/25481.pdf
 
+### Saved crash capability probe
+
+The [saved crash probe](COMMAND_REFERENCE.md#check-a-saved-kernel-stop-and-first-stack-frame)
+uses the same file lease, AMD64 header decoder and typed DbgEng
+session as `--crash-diagnose`. It changes only the
+`diagnostics/crash_diagnosis/dbgeng_dump` row of the capability report.
+The ordinary inventory lists the probe contract without opening a file.
+The full dump virtual read probe and live debugger have separate scopes.
+
+- `source_opened` records acquisition and hashing of the local file.
+  A pin mismatch stops before layout inspection. The maximum input is
+  16 GiB, with a 30-second budget per hash pass.
+- `layout_qualified` checks the complete header, signatures and AMD64
+  machine field. The debugger separately reports its input open result,
+  target class, qualifier and execution status.
+- `sample_read` requires the initial break, bugcheck tuple and a nonempty
+  stack. The probe retains call results and a frame count capped at 32.
+  It withholds the sample if rechecking file identity and digest fails.
+- `semantic_validation` checks the tuple and the first frame against the
+  saved control context. A register mismatch also prevents success.
+  Missing register reads stay visible independently. An unknown attribute,
+  a live or offline-generated dump, zero stop code, missing control context
+  or unconfirmed session end leaves the comparison inconclusive.
+
+The controller reports `available` only for this comparison. An admitted
+kernel dump with incomplete or conflicting evidence remains `partial`.
+A failed pin, unrecognized header, unavailable debugger source or failed
+recheck leaves the row `unavailable`. Environment validation always
+remains unperformed. The sample contains no instruction addresses,
+module names, raw stop arguments or file paths.
+
 ### Saved ETL and dump capability probes
 
 The standalone `--capabilities --probe-etl <file> --sha256 <digest>` path

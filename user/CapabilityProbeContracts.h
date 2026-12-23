@@ -24,10 +24,13 @@ namespace capability_probes
     inline constexpr Contract SavedDump{L"saved_dump_range", L"--probe-dump",
         L"<local.dmp> --header-sha256 <digest> [--range <hex-va> <1..4096>] [--expect-sha256 <digest>]", L"supplied_dump_virtual_range",
         L"Reads one virtual range in a header-pinned full dump. The default module list head also checks reciprocal links."};
+    inline constexpr Contract SavedCrash{L"saved_crash_stop", L"--probe-crash", L"<local.dmp> --sha256 <digest>",
+        L"supplied_dump_stop_and_stack_top",
+        L"Compares a saved AMD64 kernel dump with the initial DbgEng stop and first stack frame. Live debugging and unwind quality are untested."};
     inline constexpr Contract TraceCpu{L"trace_cpu", L"--probe-trace-cpu", L"[--require-all <feature>]",
         L"local_cpu_advertisement_only",
         L"Checks Intel PT memory output and AMD IBS fetch and operation flags on each active logical CPU. Capture is untested."};
-    inline constexpr const Contract* All[] = {&OwnedRead, &NativeConnection, &SavedEtl, &SavedDump, &TraceCpu};
+    inline constexpr const Contract* All[] = {&OwnedRead, &NativeConnection, &SavedEtl, &SavedDump, &SavedCrash, &TraceCpu};
 
     inline constexpr auto PtMemory = L"intel_pt_memory";
     inline constexpr auto IbsFetch = L"amd_ibs_fetch";
@@ -43,6 +46,7 @@ namespace capability_probes
             if (backend == L"process_handle") { return &OwnedRead; }
             if (backend == L"dump") { return &SavedDump; }
         }
+        if (backend == L"dbgeng_dump" && domain == L"diagnostics" && operation == L"crash_diagnosis") { return &SavedCrash; }
         if (backend == L"etl" && domain == L"io" && operation == L"disk_io") { return &SavedEtl; }
         if (backend == L"etl" && domain == L"memory" && operation == L"hard_fault") { return &SavedEtl; }
         if (backend == L"etl" && domain == L"execution" && (operation == L"cpu_profile" || operation == L"context_switch")) { return &SavedEtl; }

@@ -691,6 +691,39 @@ trace. Keep the inventory and its processor masks private.
 [Measurement details](ARCHITECTURE.md#local-trace-cpu-inventory) and
 [validation limits](VALIDATION.md#local-trace-cpu-checks)
 
+### Check a saved kernel stop and first stack frame
+
+On development main, `--capabilities --probe-crash` checks whether
+DbgEng can compare one local AMD64 kernel dump with its header. Use
+the complete file's SHA-256. This example computes it from the local
+copy. Compare it against any independently supplied pin before use.
+
+```powershell
+$dump = Get-Item -LiteralPath '.\saved-kernel.dmp'
+$pin = (Get-FileHash -LiteralPath $dump.FullName -Algorithm SHA256).Hash
+$json = & KnLiveDbg.exe --capabilities --probe-crash $dump.FullName --sha256 $pin
+$code = $LASTEXITCODE
+if ($code -eq 2) { throw 'Check the arguments and output destination.' }
+$report = $json | ConvertFrom-Json
+$row = $report.capabilities | Where-Object operation -eq 'crash_diagnosis'
+$row | Select-Object availability, availability_scope, crash_probe_status
+$row.probe_stages
+$report.probe.crash_sample
+```
+
+Look for `compared` and exit 0. The [scope](SUPPORT_MATRIX.md#standalone-probe-contracts)
+covers the saved stop code, four parameters and the first frame's
+instruction and stack pointers. It leaves the unwind, host crash and
+cause unverified. Register queries can be unavailable even when the
+first frame matches. Inspect `debugger_calls` in `probe` for individual
+call results. Use [crash diagnosis](#diagnose-a-saved-kernel-dump) for the underlying values.
+
+Exit 1 covers a partial comparison or unavailable input. A matching
+tuple with `unqualified_dump_attributes` is partial. A wrong pin leaves
+the debugger unopened. Exit 2 covers usage and output errors. Redirect
+output to a separate file and keep it private. Restricted launch modes
+reject the named dump. [Probe stages](ARCHITECTURE.md#saved-crash-capability-probe)
+
 ### Probe saved trace and dump files
 
 To check what a saved Windows ETL contains, supply the file and its SHA-256 to

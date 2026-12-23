@@ -1,10 +1,23 @@
 # KnLiveDbg 구현 인수인계
 
-2026-12-23 KST · `main` · P13/P16 · 저장장치 재설정 경고와 재부팅 기록 대조
+2026-12-23 KST · `main` · P04/P13/P16 · 저장 덤프의 중지 정보와 첫 프레임 검사
+
+**실제 소형 덤프에서 중지 정보와 첫 프레임이 헤더와 일치했지만 덤프 속성 일부를 해석할 수 없어 `partial`로 판정했다.** 이 결과는 해당 파일에서 확인한 범위에만 적용한다.
+
+## 완료한 P04·P13·P16 덤프 가용성 검사
+
+- [`--capabilities --probe-crash`](docs/COMMAND_REFERENCE.md#check-a-saved-kernel-stop-and-first-stack-frame)는 파일 전체의 해시를 고정하고 저장된 중지 코드와 인수 네 개, 첫 프레임의 명령 및 스택 포인터를 대조한다. [지원 행렬](docs/SUPPORT_MATRIX.md#standalone-probe-contracts)은 실행 파일의 계약에서 다시 생성했다.
+- [판정 단계](docs/ARCHITECTURE.md#saved-crash-capability-probe)에서 초기 정지, 스택, 레지스터 조회 및 파일 재확인을 구분했다. 잘못된 해시를 지정하면 실제 해시를 반환하지 않는다. 별도로 복사한 덤프 해시도 공개 검사에서 차단한다.
+- [검증 기록](docs/VALIDATION.md#saved-crash-capability-on-2026-12-23)에 실제 덤프 한 건과 합성 자료를 구분했다. 기존 실행 파일과 합성 덤프 6개의 진단 결과, 실제 덤프의 기본·드라이버 이름·저장장치 기록 대조 결과가 일치했다.
+
+## 남은 P04·P13·P16 과제
+
+- 다른 Windows 빌드와 덤프 형식에서 같은 검사를 반복하고, 라이브·원격 디버거의 정지 상태와 작업별 가용성은 별도로 검증해야 한다.
+- 첫 프레임 대조로 전체 스택 복원의 정확도와 장애 원인을 판정할 수 없다. 아래의 장치 식별과 호스트 로그 확인도 남았다.
+
+## 앞서 완료한 P13·P16 저장장치 기록 대조
 
 **실제 System 로그에서 재설정 경고가 두 시작 기록 사이에 있음을 확인했다.** 재부팅 기록과 덤프의 중지 코드 및 네 인수가 같았다. 덤프 속성 중 해석되지 않은 부분이 남아 경고와 장애의 선후 관계와 시간 차이는 판정하지 않았다.
-
-## 완료한 P13·P16 저장장치 기록 대조
 
 - [`--storage-record-id`](docs/COMMAND_REFERENCE.md#compare-a-storage-reset-with-a-saved-restart)로 지정한 `stornvme` 이벤트 129의 속성과 XML을 대조한다. [판정 조건](docs/ARCHITECTURE.md#storage-resets-between-saved-starts)에 따라 로그 안의 위치, 중지 정보의 일치 여부와 드라이버 이름의 일치 여부를 나누어 보고한다.
 - [검증 기록](docs/VALIDATION.md#storage-reset-comparison-on-2026-12-23)에 실제 로그 127건의 별도 판독 결과와 합성 자료 시험을 남겼다. 순번과 시각의 충돌 검사를 뺀 시험용 빌드에서 반례 한 건이 실패했다. 원래 빌드에서는 신규 9건과 관련 회귀 시험 82건을 통과했다.
