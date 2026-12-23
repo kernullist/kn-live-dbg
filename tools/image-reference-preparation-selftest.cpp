@@ -478,6 +478,28 @@ int wmain(int argc, wchar_t** argv)
                 "cancelled native parser cannot return stale caller metadata");
             check(executable_image::ReadDiskPeMetadata(executable, &metadata, nullptr) && metadata.SizeOfImage != 0,
                 "cancellation scope does not contaminate later ordinary parsing");
+            using Identity = executable_image::DiskIdentityResult;
+            const auto compare = [&](HANDLE file, Identity expected, const char* label)
+            {
+                check(executable_image::CompareDiskFileIdentity(file, metadata) == expected &&
+                    executable_image::DiskFileIdentityMatches(file, metadata) == (expected == Identity::Same), label);
+            };
+            compare(INVALID_HANDLE_VALUE, Identity::Unavailable, "no open file is not a mismatch");
+            const auto file = CreateFileW(executable, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (file == INVALID_HANDLE_VALUE) { throw std::runtime_error("identity fixture open"); }
+            compare(file, Identity::Same, "original metadata matches the running fixture");
+            metadata.HasFileIdentity = false;
+            compare(file, Identity::Unavailable, "no recorded identity is not a mismatch");
+            metadata.HasFileIdentity = true;
+            metadata.FileIdentity.nFileSizeLow ^= 1;
+            compare(file, Identity::Different, "a different recorded size invalidates the reference");
+            metadata.FileIdentity.nFileSizeLow ^= 1;
+            check(metadata.HasFileBasicIdentity, "owned file has extended identity");
+            metadata.FileBasicIdentity.ChangeTime.QuadPart ^= 1;
+            compare(file, Identity::Different, "different extended change time invalidates the reference");
+            metadata.HasFileBasicIdentity = false;
+            compare(file, Identity::Same, "unrecorded extended fields are not compared");
+            check(CloseHandle(file) != FALSE, "identity fixture closed");
         }
         {
             wchar_t executable[32768]{}, directory[MAX_PATH]{}, path[MAX_PATH]{};

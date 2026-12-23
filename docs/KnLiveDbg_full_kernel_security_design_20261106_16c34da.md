@@ -2077,6 +2077,8 @@ P12를 먼저 크게 만들기보다 P03의 한 실제 사건을 완결하는 �
 
 [참조 파일 준비 시간](VALIDATION.md#console-reference-timing-on-2026-12-23)은 최초 조회와 변경 후 재조회를 분리한다. 요청 번호와 보존 회차가 일치할 때만 [큐와 작업자 구간](ARCHITECTURE.md#delivery-clocks)을 연결한다. 10초 대기가 만료되면 확인 당시의 상태와 측정이 끝난 구간만 기록한다. 완료 시각이 없는 구간은 미측정으로 남기고 실패한 실행도 집계에 포함한다.
 
+P09·P16의 [큐 등록 전 검증](VALIDATION.md#reference-admission-on-2026-12-23)은 파일 열기, 정보 대조, 닫기와 요청 등록 시간을 구분한다. 저장한 파일 정보와 실제로 비교해 차이를 확인해야 변경 시험을 통과한다. 파일을 열지 못하거나 정보를 읽지 못해도 기존 정보를 무효화하고 다시 준비할 수 있다. 이때 재준비 성공만으로는 [변경을 확인한 근거](ARCHITECTURE.md#file-identity-before-queue-admission)가 부족하다.
+
 **소유 커널 fixture 통합:** loader·callback·IRP·device·cleanup을 정확히 알고 있는 대상에서 관측과 실제 상태를 비교한다. 수집기와 oracle이 동일 parser·동일 source만 공유하지 않도록 한다.
 
 **실 host workload:** 게임·정상 overlay·JIT·보안제품·sleep/resume·driver update·대형 프로세스 환경에서 관측 지연·호환성·오탐·자원 사용을 측정한다.

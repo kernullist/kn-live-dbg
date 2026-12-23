@@ -11,7 +11,9 @@ import tempfile
 
 REFERENCE = b"[kmon.pipeline] reference="
 STAGES = ("before_queue", "queue", "worker", "publish", "ready_to_take", "after_take")
-FIELDS = ("setup", "lookup", "wait", *STAGES, "sample_lag")
+RECHECK = ("open", "identity", "close", "reset")
+ADMISSION = ("prepare", *RECHECK, "submit")
+FIELDS = ("setup", "lookup", "wait", *STAGES, "sample_lag", "recheck", *ADMISSION, "to_wait")
 
 
 def check_timing(line: bytes, lookup: str) -> None:
@@ -21,14 +23,24 @@ def check_timing(line: bytes, lookup: str) -> None:
         raise ValueError(f"unexpected {lookup} delivery")
     us = {}
     for name, field in zip(FIELDS, fields):
+        if name == "recheck":
+            if field != (b"recheck=skipped" if lookup == "initial" else b"recheck=different"):
+                raise ValueError(f"unexpected {lookup} identity check")
+            continue
+        if lookup == "initial" and name in RECHECK:
+            if field != f"{name}_us=-1".encode("ascii"):
+                raise ValueError(f"unexpected initial {name} interval")
+            continue
         match = re.fullmatch(name.encode("ascii") + rb"_us=(0|[1-9][0-9]{0,18})", field)
         if not match or int(match[1]) >= 2**63:
             raise ValueError(f"missing or invalid {lookup} {name} interval")
         us[name] = int(match[1])
     if sum(us[k] for k in STAGES) != us["lookup"]:
         raise ValueError(f"inconsistent {lookup} intervals")
+    if sum(us[k] for k in ADMISSION if k in us) != us["before_queue"]:
+        raise ValueError(f"inconsistent {lookup} admission")
     # The deadline starts when FindImageWork returns with a queued ticket.
-    if us["wait"] + us["before_queue"] > us["lookup"] or us["wait"] < us["after_take"]:
+    if us["before_queue"] + us["to_wait"] + us["wait"] != us["lookup"] or us["wait"] < us["after_take"]:
         raise ValueError(f"inconsistent {lookup} wait")
 
 

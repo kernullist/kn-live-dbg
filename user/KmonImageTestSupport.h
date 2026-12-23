@@ -13,6 +13,16 @@ struct KmonImageTestAccess
     {
         uint64_t Id = 0, Episode = 0, BeginUs = 0;
         bool TimedOut = false;
+        KernelMonitor::ReferenceAdmissionTiming Admission;
+
+        const char* Recheck() const
+        {
+            if (!Admission.OpenBeginUs) { return "skipped"; }
+            if (!Admission.Opened) { return "open_failed"; }
+            if (!Admission.Closed) { return "close_failed"; }
+            if (Admission.Comparison == executable_image::DiskIdentityResult::Unavailable) { return "unavailable"; }
+            return Admission.Comparison == executable_image::DiskIdentityResult::Same ? "same" : "different";
+        }
     };
     static KernelMonitor::ImageVerificationWork* Find(KernelMonitor& monitor, const std::wstring& path,
         uint64_t base, const ObservationIdentity& identity, bool* unavailable = nullptr, bool discovery = true,
@@ -20,11 +30,14 @@ struct KmonImageTestAccess
     {
         if (wait) { *wait = {}; }
         KernelMonitor::ImageVerificationWork* admitted = nullptr;
-        auto ready = monitor.FindImageWork(path, base, identity, unavailable, &admitted, discovery);
+        auto ready = monitor.FindImageWork(path, base, identity, unavailable, &admitted, discovery,
+            wait ? &wait->Admission : nullptr);
         if (ready != nullptr || admitted == nullptr) { return ready; }
         if (wait && admitted->PreparationId)
         {
-            *wait = {admitted->PreparationId, admitted->RetentionEpisode, ObservationPublicationNowUs()};
+            wait->Id = admitted->PreparationId;
+            wait->Episode = admitted->RetentionEpisode;
+            wait->BeginUs = ObservationPublicationNowUs();
         }
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (admitted->PreparationId != 0 && std::chrono::steady_clock::now() < deadline)

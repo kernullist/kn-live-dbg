@@ -5,6 +5,7 @@
 #include "ExecutableImagePermissions.h"
 #include "ExecutionSurfaceScanner.h"
 #include "NativeObservationSource.h"
+#include "ObservationPublicationClock.h"
 #include "ProcessObservationSource.h"
 
 #include <TlHelp32.h>
@@ -381,8 +382,10 @@ void KernelMonitor::QueueImageReferenceContent(ImageVerificationWork& work, bool
 }
 
 KernelMonitor::ImageVerificationWork* KernelMonitor::FindImageWork(const std::wstring& path,
-    uint64_t base, const ObservationIdentity& identity, bool* referenceUnavailable, ImageVerificationWork** admitted, bool discovery)
+    uint64_t base, const ObservationIdentity& identity, bool* referenceUnavailable, ImageVerificationWork** admitted,
+    bool discovery, ReferenceAdmissionTiming* timing)
 {
+    if (timing) { *timing = {}; }
     if (admitted != nullptr) { *admitted = nullptr; }
     const auto lookupStarted = GetTickCount64();
     bool lookupReady = false;
@@ -489,13 +492,24 @@ KernelMonitor::ImageVerificationWork* KernelMonitor::FindImageWork(const std::ws
     if (work.Loaded && (work.LastReferenceCheckMs == 0 || now - work.LastReferenceCheckMs >= 1000))
     {
         work.LastReferenceCheckMs = now;
+        if (timing) { timing->OpenBeginUs = ObservationPublicationNowUs(); }
         HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-        const bool stable = file != INVALID_HANDLE_VALUE && executable_image::DiskFileIdentityMatches(file, work.Reference);
+        if (timing) { timing->OpenEndUs = ObservationPublicationNowUs(); }
+        auto comparison = executable_image::DiskIdentityResult::Unavailable;
         if (file != INVALID_HANDLE_VALUE)
         {
-            CloseHandle(file);
+            comparison = executable_image::CompareDiskFileIdentity(file, work.Reference);
+            if (timing) { timing->ComparedUs = ObservationPublicationNowUs(); }
+            const bool closed = CloseHandle(file) != FALSE;
+            if (timing)
+            {
+                timing->ClosedUs = ObservationPublicationNowUs();
+                timing->Opened = true;
+                timing->Closed = closed;
+                timing->Comparison = comparison;
+            }
         }
-        if (!stable)
+        if (comparison != executable_image::DiskIdentityResult::Same)
         {
             // A DLL can be unloaded and replaced at the same base/path. Never
             // let a failed cached reference disable verification indefinitely.
@@ -526,6 +540,7 @@ KernelMonitor::ImageVerificationWork* KernelMonitor::FindImageWork(const std::ws
         ImageReferencePreparation::Request request;
         request.Key = it->first; request.Path = work.Path; request.Identity = work.Identity;
         request.Base = work.Base; request.Episode = work.RetentionEpisode; request.FirstSeen = work.Scheduling.FirstSeen;
+        if (timing) { timing->SubmitUs = ObservationPublicationNowUs(); }
         const auto ticket = ImageReferences->Submit(std::move(request), now);
         if (ticket.Status == ImageReferencePreparation::Admission::Queued)
         {

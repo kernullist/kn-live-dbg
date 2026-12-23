@@ -1792,10 +1792,15 @@ namespace executable_image
         HANDLE file,
         const DiskPeMetadata& metadata)
     {
+        return CompareDiskFileIdentity(file, metadata) == DiskIdentityResult::Same;
+    }
+
+    DiskIdentityResult CompareDiskFileIdentity(HANDLE file, const DiskPeMetadata& metadata)
+    {
         if (file == INVALID_HANDLE_VALUE ||
             !metadata.HasFileIdentity)
         {
-            return false;
+            return DiskIdentityResult::Unavailable;
         }
 
         BY_HANDLE_FILE_INFORMATION current = {};
@@ -1803,12 +1808,12 @@ namespace executable_image
                 file,
                 &current))
         {
-            return false;
+            return DiskIdentityResult::Unavailable;
         }
 
         const BY_HANDLE_FILE_INFORMATION& expected =
             metadata.FileIdentity;
-        bool matches =
+        const bool matches =
             current.dwVolumeSerialNumber ==
                 expected.dwVolumeSerialNumber &&
             current.nFileIndexHigh ==
@@ -1827,24 +1832,21 @@ namespace executable_image
                 expected.ftLastWriteTime.dwHighDateTime &&
             current.ftLastWriteTime.dwLowDateTime ==
                 expected.ftLastWriteTime.dwLowDateTime;
-        if (!matches ||
-            !metadata.HasFileBasicIdentity)
-        {
-            return matches;
-        }
+        if (!matches) { return DiskIdentityResult::Different; }
+        if (!metadata.HasFileBasicIdentity) { return DiskIdentityResult::Same; }
 
         FILE_BASIC_INFO currentBasic = {};
-        return GetFileInformationByHandleEx(
-                   file,
-                   FileBasicInfo,
-                   &currentBasic,
-                   sizeof(currentBasic)) != FALSE &&
-            currentBasic.CreationTime.QuadPart ==
+        if (!GetFileInformationByHandleEx(file, FileBasicInfo, &currentBasic, sizeof(currentBasic)))
+        {
+            return DiskIdentityResult::Unavailable;
+        }
+        const bool basicMatches = currentBasic.CreationTime.QuadPart ==
                 metadata.FileBasicIdentity.CreationTime.QuadPart &&
             currentBasic.LastWriteTime.QuadPart ==
                 metadata.FileBasicIdentity.LastWriteTime.QuadPart &&
             currentBasic.ChangeTime.QuadPart ==
                 metadata.FileBasicIdentity.ChangeTime.QuadPart;
+        return basicMatches ? DiskIdentityResult::Same : DiskIdentityResult::Different;
     }
 
     bool ApplyBaseRelocationsToDiskPage(

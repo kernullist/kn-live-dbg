@@ -11556,6 +11556,25 @@ reads that field only for a published result. It never waits for completion,
 takes a result, expires entries or wakes a worker. A timeout records the state seen at
 inspection, which may have advanced since the deadline.
 
+#### File identity before queue admission
+
+The console fixture lends the lookup a stack record for the duration of
+one call. No worker retains it. On a cached lookup the caller records the
+start and return of the file open, the end of the identity comparison
+and the return from closing the handle. It marks the call to `Submit`
+after invalidating the cached state and building the request. The matching
+ticket supplies the queue timestamp. Production callers pass no record.
+
+`CompareDiskFileIdentity` returns `Different` only after comparing a recorded
+field. A missing handle, missing reference identity or failed information
+query returns `Unavailable`. A mismatch in the first set of fields already
+decides the comparison. Extended fields are required only if the first
+set matches and the reference recorded them. Only `Same` permits reuse.
+Either other result invalidates the cached entry and permits a retry.
+The [append test](VALIDATION.md#reference-admission-on-2026-12-23)
+also requires a successful close and an observed difference before it
+accepts the newly prepared reference.
+
 The two preparation modes have one producer of routine image records.
 The fixture checks for a free routine slot before offering the next
 comparison. A worker that has already removed a record from its queue

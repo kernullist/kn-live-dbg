@@ -92,7 +92,10 @@ P09 and P16 use [console reference timing](VALIDATION.md#console-reference-timin
 to separate preparation of the test input from the two asynchronous lookups.
 The [delivery clocks](ARCHITECTURE.md#delivery-clocks) cover worker dispatch,
 execution, publication and collection. The console fixture records incomplete
-intervals when a lookup times out. Production workload acceptance remains open.
+intervals when a lookup times out. The [admission checks](VALIDATION.md#reference-admission-on-2026-12-23)
+separate synchronous file operations from request submission and require
+an observed metadata difference after the append. Production workload
+acceptance remains open.
 
 P15 and P16 distinguish [provider output](AI_ASSISTED_WORKFLOWS.md#reading-provider-output)
 from console status lines. [Loopback checks](VALIDATION.md#ai-console-display-on-2026-12-22)

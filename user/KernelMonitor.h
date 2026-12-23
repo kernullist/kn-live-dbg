@@ -1011,9 +1011,17 @@ private:
     };
     void RecordGameObjectPass(const std::wstring& path, const ObservationIdentity& identity,
         ImageVerificationWork& image, const std::vector<GameObjectObservation>& observations);
+    // Borrowed by one synchronous fixture call. Never retained by a work item or worker.
+    struct ReferenceAdmissionTiming
+    {
+        uint64_t OpenBeginUs = 0, OpenEndUs = 0, ComparedUs = 0, ClosedUs = 0, SubmitUs = 0;
+        executable_image::DiskIdentityResult Comparison = executable_image::DiskIdentityResult::Unavailable;
+        bool Opened = false, Closed = false;
+    };
     ImageVerificationWork* FindImageWork(const std::wstring& path, uint64_t base,
         const ObservationIdentity& identity, bool* referenceUnavailable = nullptr,
-        ImageVerificationWork** admitted = nullptr, bool discovery = true);
+        ImageVerificationWork** admitted = nullptr, bool discovery = true,
+        ReferenceAdmissionTiming* timing = nullptr);
     std::wstring ImageSchedulingJson(uint64_t now) const;
     struct ImageContentHandoff
     {

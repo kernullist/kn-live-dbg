@@ -3242,13 +3242,18 @@ static void ReportReferenceWait(const char* lookup, const char* outcome,
     };
     const char* state = t.TakenUs ? "taken" : t.ReadyUs ? "ready" :
         t.StartedUs ? "started" : t.QueuedUs ? "queued" : "unknown";
+    const auto& a = wait.Admission;
+    const auto resetBegin = a.Opened ? a.ClosedUs : a.OpenEndUs;
     std::fprintf(stderr, "[kmon.pipeline] reference=%s outcome=%s state=%s setup_us=%lld lookup_us=%lld "
         "wait_us=%lld before_queue_us=%lld queue_us=%lld worker_us=%lld publish_us=%lld "
-        "ready_to_take_us=%lld after_take_us=%lld sample_lag_us=%lld\n",
+        "ready_to_take_us=%lld after_take_us=%lld sample_lag_us=%lld recheck=%s "
+        "prepare_us=%lld open_us=%lld identity_us=%lld close_us=%lld reset_us=%lld submit_us=%lld to_wait_us=%lld\n",
         lookup, outcome, state, elapsed(setup, begin), elapsed(begin, end), elapsed(wait.BeginUs, end),
         elapsed(begin, t.QueuedUs), elapsed(t.QueuedUs, t.StartedUs), elapsed(t.StartedUs, t.FinishedUs),
         elapsed(t.FinishedUs, t.ReadyUs), elapsed(t.ReadyUs, t.TakenUs), elapsed(t.TakenUs, end),
-        elapsed(end, sampled));
+        elapsed(end, sampled), wait.Recheck(), elapsed(begin, a.OpenBeginUs ? a.OpenBeginUs : a.SubmitUs),
+        elapsed(a.OpenBeginUs, a.OpenEndUs), elapsed(a.OpenEndUs, a.ComparedUs), elapsed(a.ComparedUs, a.ClosedUs),
+        elapsed(resetBegin, a.SubmitUs), elapsed(a.SubmitUs, t.QueuedUs), elapsed(t.QueuedUs, wait.BeginUs));
 }
 
 bool KmonPipelineSelfTest()
@@ -4824,13 +4829,13 @@ bool KmonPipelineSelfTest()
             monitor.StopRequested.store(false);
             monitor.ImageReferences->Reset();
             monitor.ImageContents->Reset();
-            const auto findReference = [&](const char* lookup, uint64_t setup)
+            const auto findReference = [&](bool reload, uint64_t setup)
             {
                 KmonImageTestAccess::ReferenceWait wait;
                 const auto begin = ObservationPublicationNowUs();
                 const auto report = [&](const char* outcome)
                 {
-                    ReportReferenceWait(lookup, outcome, *monitor.ImageReferences, wait,
+                    ReportReferenceWait(reload ? "reload" : "initial", outcome, *monitor.ImageReferences, wait,
                         setup, begin, ObservationPublicationNowUs());
                 };
                 try
@@ -4838,6 +4843,11 @@ bool KmonPipelineSelfTest()
                     auto result = KmonImageTestAccess::Find(monitor, referencePath, 0x140000000ull,
                         identity, nullptr, true, &wait);
                     report(result ? "loaded" : "unavailable");
+                    // A failed open or metadata query also triggers a reload. It cannot
+                    // demonstrate that the cached identity was compared and rejected.
+                    const auto& a = wait.Admission;
+                    if (reload ? (!a.Closed || a.Comparison != executable_image::DiskIdentityResult::Different)
+                               : a.OpenBeginUs != 0) { ok = false; }
                     return result;
                 }
                 catch (...)
@@ -4846,7 +4856,7 @@ bool KmonPipelineSelfTest()
                     throw;
                 }
             };
-            auto work = findReference("initial", initialSetup);
+            auto work = findReference(false, initialSetup);
             if (work == nullptr || !work->Reference.HasFileIdentity || work->LastPreparationId == 0 ||
                 work->PreparationSuccessEpisode != work->RetentionEpisode)
             {
@@ -4875,7 +4885,7 @@ bool KmonPipelineSelfTest()
             }
             if (ok) { phase = "reference_reload"; }
             work->LastReferenceCheckMs = 0;
-            work = findReference("reload", appendSetup);
+            work = findReference(true, appendSetup);
             ok = ok && work != nullptr && !work->ManifestChecked && work->Reference.HasFileIdentity &&
                 fileBytes(work->Reference.FileIdentity) == originalBytes + 1 &&
                 work->LastPreparationId != 0 && work->LastPreparationId != originalTicket &&

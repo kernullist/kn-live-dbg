@@ -174,6 +174,8 @@ namespace executable_image
     // Approved inherited handle: do not reopen under the parser's reduced token.
     // The shared file object's implicit cursor is not preserved; reads use offsets.
     bool ReadApprovedDiskPeIdentityHandle(HANDLE source, DiskPeMetadata* metadata, std::wstring* error);
+    enum class DiskIdentityResult { Unavailable, Different, Same };
+    DiskIdentityResult CompareDiskFileIdentity(HANDLE file, const DiskPeMetadata& metadata);
     bool DiskFileIdentityMatches(
         HANDLE file,
         const DiskPeMetadata& metadata);

@@ -1701,6 +1701,90 @@ These controls used automated answers on one host. They do not measure
 expert performance, establish who held a key, provide a trusted clock
 or show the outcome of any real follow-up investigation.
 
+## Reference admission on 2026-12-23
+
+Run the [console isolation test](../tools/test-console-fixture-isolation.py)
+with a controller built from the same revision. Keep both output streams.
+The earlier [six trials](VALIDATION.md#console-reference-timing-on-2026-12-23)
+lack the new boundaries. Their 1228.956 ms interval cannot be decomposed
+after the fact.
+
+```powershell
+python tools/test-console-reference-timing.py
+python tools/test-console-fixture-isolation.py --exe x64/Release/KnLiveDbg.exe --runs 3
+```
+
+A successful initial lookup reports `recheck=skipped`. The subsequent
+lookup must report `recheck=different` after one byte is appended.
+The fixture still checks the new size, ticket, retention episode and
+cleared manifest decision. A new ticket and a successful load alone
+cannot distinguish a [file difference from a failed query](ARCHITECTURE.md#file-identity-before-queue-admission).
+
+| Interval | Starts | Ends |
+| --- | --- | --- |
+| `prepare_us` | Lookup entry | Start of cached open, or submission on the first lookup |
+| `open_us` | Cached open | Return from the open attempt |
+| `identity_us` | Successful open | Return from comparing file information |
+| `close_us` | Comparison return | Return from closing the file |
+| `reset_us` | Close return, or failed open | Submission after clearing old state and preparing the request |
+| `submit_us` | Call to submit the request | Queue timestamp of the matching ticket |
+| `to_wait_us` | Queue timestamp | Polling helper receives the pending ticket |
+
+The first six intervals sum to `before_queue_us` on a successful reload.
+On the initial lookup the four middle intervals are absent (`-1`), so
+only preparation and submission count. A measured zero remains valid.
+For both lookups `before_queue_us + to_wait_us + wait_us = lookup_us`.
+This second partition overlaps the [delivery intervals](ARCHITECTURE.md#delivery-clocks).
+The worker may already be running by the time polling begins. All intervals
+include any time the measuring thread spent off CPU.
+
+The x64 Release controller ran three times before the negative control
+build. All six lookups completed, and all three trials passed console
+classification, previous rotation checks and cleanup. The initial
+lookups took 46.283 to 184.325 ms, including 0.132 to 0.169 ms before
+queue admission. The table covers the second lookup in each trial.
+All measurements are in milliseconds.
+
+| Trial | Lookup | Before queue | Prepare | Open | Compare | Close | Reset | Submit | To wait | Wait |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 609.679 | 579.944 | 0.009 | 579.853 | 0.036 | 0.020 | 0.018 | 0.008 | 1.746 | 27.989 |
+| 2 | 499.359 | 464.764 | 0.006 | 464.666 | 0.024 | 0.033 | 0.024 | 0.011 | 0.007 | 34.588 |
+| 3 | 722.040 | 587.006 | 0.007 | 586.921 | 0.023 | 0.026 | 0.020 | 0.009 | 1.609 | 133.425 |
+
+In each reload the synchronous open accounted for over 99.9% of the
+time before queue admission. The other five intervals together took
+85 to 98 microseconds. The third reload also spent 133.423 ms after
+collection, including the last polling sleep. No observation separates
+filesystem work from time spent waiting to run. The files were copies
+of a single executable on one host. This does not establish a production
+latency distribution or explain the [earlier timeout](VALIDATION.md#kmon-console-fixture-isolation-on-2026-12-23).
+
+During one additional trial the same linker process was running at
+launch and return. Both lookups passed. The initial lookup took
+341.556 ms, including 301.669 ms queued. Reload took 622.046 ms,
+including 588.103 ms before admission and 588.001 ms in the open.
+Overlap does not establish how much CPU either process used.
+
+Debug and Release each passed 231 native checks, 165 independent
+checks and 11 dispatch snapshots. The native tests distinguish missing
+identity from a changed recorded size or change time, and check the
+existing boolean API in every case. The Release controller passed 133
+preparation and 968 scheduling checks. The [timing tests](../tools/test-console-reference-timing.py)
+reject mismatched totals, missing or duplicated fields, unobserved
+comparisons, and polling that starts after collection.
+
+#### Failed open followed by a successful reload
+
+Keep the control in a separate diagnostic build. In the timed cached
+lookup, hold the fixture copy open for reading without sharing. Attempt
+the ordinary open and verify that the sharing violation occurred. Release
+the extra handle before requesting preparation. Check both the controller
+and the isolation test. The expected result is a loaded replacement with
+`recheck=open_failed`, unavailable comparison and close intervals, a
+failed `reference_reload` phase and successful cleanup. A timeout or a
+failure to load the replacement does not exercise this case. The regular
+controller has no switch for the control.
+
 ## Console reference timing on 2026-12-23
 
 The [console isolation test](../tools/test-console-fixture-isolation.py)
