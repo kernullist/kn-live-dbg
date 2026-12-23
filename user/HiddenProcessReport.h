@@ -55,8 +55,30 @@ struct HiddenProcessRecord
     }
 };
 
+// Membership in adjacent scheduler calls, keyed by PID only. A candidate
+// can leave after reconciliation, loss of inventory coverage, or PID reuse.
+struct HiddenProcessTurnover
+{
+    const wchar_t* Status = L"not_run";
+    bool Compared = false;
+    bool InventoryComplete = false;
+    bool PreviousInventoryComplete = false;
+    uint64_t PreviousFinishMs = 0;
+    uint32_t Previous = 0;
+    uint32_t LeftWaiting = 0;
+    uint32_t LeftUnattempted = 0;
+    uint32_t LeftOpen = 0;
+    uint32_t LeftSuccessful = 0;
+    uint64_t MaxFirstToScanMs = 0;
+    uint64_t MaxOpenToScanMs = 0;
+
+    uint32_t Left() const { return LeftWaiting + LeftOpen + LeftSuccessful; }
+};
+
 struct HiddenProcessScheduling
 {
+    HiddenProcessTurnover Turnover;
+    uint64_t Batch = 0;
     uint64_t SourceEpoch = 0;
     uint64_t StartedMs = 0;
     uint64_t FinishedMs = 0;
@@ -118,5 +140,6 @@ struct HiddenProcessScanResult
 };
 
 void AddHiddenProcessDecision(HiddenProcessScanResult& result, HiddenProcessRecord record);
+std::wstring BuildHiddenProcessTurnoverJson(const HiddenProcessScheduling& scheduling);
 std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result);
 std::wstring BuildHiddenProcessEventJson(const HiddenProcessScanResult& batch, const HiddenProcessRecord& record);

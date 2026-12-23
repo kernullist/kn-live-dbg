@@ -33977,6 +33977,55 @@ evidence, and connection handles close before output. Native raw error domains
 and operation-wide deadlines were outside this checkpoint; selected operation
 budgets are covered above. Signing trust remains unvalidated.
 
+## Process candidate turnover on 2026-12-24
+
+On development main, the [scheduler](ARCHITECTURE.md#process-candidate-turnover)
+retains one aggregate for candidates leaving between calls. The previous
+executable lost the outgoing partition when it erased the queue entries.
+In the 1,025-candidate control with failure every fifth batch and 64
+arrivals per batch, 98 comparisons covered 6,272 departures. Of those,
+392 succeeded, 5,880 left before first success and 3,172 of those 5,880
+had no attempt. Arrivals in batch 99 had no following batch. They stay
+in the current counts and contribute no departures.
+
+The [independent checks](../tools/test-hidden-process-report.py) derive
+membership, attempt lists, timely pairs and clock ticks from the fixture
+schedule. Only the one-batch arrivals leave in these series. All rows
+below count departures once per adjacent pair, including comparisons
+where no candidates left.
+
+| Workload | Batches | Comparisons | Left | Succeeded | Waiting for first | Of those, unattempted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Five series with 257 or 1,025 candidates | 351 | 346 | 14,208 | 888 | 13,320 | 7,768 |
+| 27 short-window series | 3,600 | 3,573 | 2,268 | 165 | 2,103 | 1,370 |
+
+The separate 16-batch `--turnover-json` fixture includes a cancelled
+suffix and an empty scan after four candidates. Two left before first
+success, one with a missed revisit and one after success. The longest
+intervals to the new scan were 34 and 20 ms. The next empty scan had zero
+departures. The [JSON](COMMAND_REFERENCE.md#process-candidate-turnover)
+distinguished a zero-length wait from an empty group. It marked either
+incomplete inventory and withheld comparisons across source changes and
+clock conflicts. Native checks also interrupted a call with an allocation
+exception and checked attempt history after invalidation and deferral.
+
+All five prior JSON modes matched the previous executable after removing
+only the new turnover object. The new checks rejected both old workload
+outputs and 14 deliberately altered results, including a wrong unattempted
+count, a missing open interval and a false comparison across a reset.
+
+MSVC x64 Release and checked iterators passed 226 policy and 1,449
+scheduler controls and the JSON checks. Default AddressSanitizer stopped
+during Windows interceptor setup. The supplemental run allowing interception
+failures reported two warnings per process and no other diagnostics.
+Interceptor coverage remains uncertain.
+
+The offline x64 controller build recompiled 15 units and verified 191
+unchanged objects. Linked self-tests checked two successive aggregates
+in the KMON ring, the suppressed display flag and JSON line encoding.
+No live driver was loaded. These tests do not measure actual process
+lifetimes, host latency, ring loss under pressure or durable delivery.
+
 ## Short process qualification windows on 2026-12-24
 
 On development main the [scheduler](ARCHITECTURE.md#short-process-qualification-windows)

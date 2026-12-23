@@ -98,11 +98,11 @@ namespace
     }
 
     HiddenProcessScanResult Run(HiddenProcessScheduler& scheduler, Source& source,
-        std::vector<HiddenProcessRecord>& values, uint64_t budget = 5000)
+        std::vector<HiddenProcessRecord>& values, uint64_t budget = 5000, bool complete = true)
     {
         source.Begin();
         HiddenProcessScanResult result;
-        result.InventoryComplete = result.CoverageComplete = true;
+        result.InventoryComplete = result.CoverageComplete = complete;
         std::vector<HiddenProcessRecord*> pointers;
         for (auto& value : values)
         {
@@ -571,6 +571,8 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
         }
         source.OnCompare = {};
         auto retry = Run(scheduler, source, values);
+        check(!retry.Scheduling.Turnover.Compared && retry.Scheduling.Batch == 4,
+            "an exception breaks the comparison even when all the PIDs return");
         check(threw && !retry.Scheduling.SuccessRevisits && retry.Scheduling.TimedSuccesses == 2,
             "an interrupted batch cannot contribute old timing state to a retry");
         source.OnInventory = [](HiddenProcessComparison& c)
@@ -582,6 +584,26 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
         auto deferred = Run(scheduler, source, values, 4);
         check(deferred.Scheduling.Attempted == 1 && !deferred.Records[1].Qualification.Attempted &&
             deferred.Records[1].Visit.PriorInvalidated, "a fresh kernel entry can contradict a deferred PID");
+        values.clear();
+        const auto empty = Run(scheduler, source, values);
+        const auto& t = empty.Scheduling.Turnover;
+        check(empty.CoverageComplete && empty.Records.empty() && t.Compared && t.Left() == 2 &&
+            t.LeftSuccessful == 1 && t.LeftWaiting == 1 && t.LeftUnattempted == 1 && !t.LeftOpen,
+            "a retired success cannot lend an attempt to the next first wait");
+    }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(2);
+        source.Failed = {100};
+        Run(scheduler, source, values);
+        Run(scheduler, source, values, 0);
+        values.clear();
+        const auto empty = Run(scheduler, source, values);
+        const auto& t = empty.Scheduling.Turnover;
+        check(t.Compared && t.LeftWaiting == 1 && !t.LeftUnattempted && t.LeftOpen == 1 &&
+            t.MaxFirstToScanMs == 10014 && t.MaxOpenToScanMs == 10000,
+            "a deferred batch keeps the first attempt and the last success until removal");
     }
     {
         HiddenProcessScheduler scheduler;
@@ -1000,6 +1022,50 @@ std::wstring BuildHiddenProcessServiceFixture()
             }
         }
     }
+    json << L"]";
+    return json.str();
+}
+
+std::wstring BuildHiddenProcessTurnoverFixture()
+{
+    HiddenProcessScheduler scheduler;
+    Source source;
+    source.Pause = 0;
+    std::wostringstream json;
+    json << L"[";
+    const auto emit = [&](uint32_t count, uint32_t first = 100, uint64_t budget = 5000, bool complete = true)
+    {
+        auto values = Candidates(count, first);
+        const auto batch = Run(scheduler, source, values, budget, complete);
+        json << (batch.Scheduling.Batch == 1 ? L"" : L",") << BuildHiddenProcessJson(batch);
+    };
+
+    source.Failed = {102};
+    emit(3);
+    source.Failed.insert(100);
+    source.OnRead = [&](uint32_t pid, bool after) { if (after && pid == 103) source.Stop = true; };
+    emit(4);
+    source.OnRead = {};
+    source.Failed.clear();
+    emit(0);
+    emit(0);
+    emit(2, 100, 0);
+    emit(2, 101, 0, false);
+    emit(0);
+    emit(3);
+    source.Now = 0;
+    emit(0);
+    emit(2);
+    emit(0);
+    emit(2);
+    ++source.Connection;
+    emit(1, 101);
+    source.OnCompare = [&]() { ++source.Connection; };
+    emit(1, 102);
+    source.OnCompare = {};
+    emit(1);
+    source.OnCompare = [&]() { source.Now = 0; };
+    emit(1, 102);
     json << L"]";
     return json.str();
 }

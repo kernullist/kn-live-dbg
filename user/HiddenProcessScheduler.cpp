@@ -216,7 +216,9 @@ void HiddenProcessScheduler::MeasureVisit(HiddenProcessRecord& record, const Hid
         {
             pending.FirstSinceMs = stats.StartedMs;
             pending.WaitingForFirst = true;
+            pending.FirstAttempted = false;
         }
+        pending.FirstAttempted = pending.FirstAttempted || q.Attempted;
         visit.FirstWaitMs = (active ? visit.AfterFinishedMs : stats.FinishedMs) - pending.FirstSinceMs;
         if (active)
         {
@@ -304,6 +306,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     SourceEpoch = 0;
     auto& stats = result.Scheduling;
     stats = {};
+    stats.Batch = ++Batch;
     result.ComparisonStartedMs = result.ComparisonFinishedMs = 0;
     stats.SourceEpoch = source.Epoch();
     stats.StartedMs = source.NowMs();
@@ -336,10 +339,43 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         candidate->Qualification.BudgetExceeded = true;
         current.emplace(candidate->ProcessId, candidate);
     }
+    // Compute the outgoing partition before pruning. Only publish it once
+    // this batch has a valid end. An empty previous inventory is a baseline.
+    HiddenProcessTurnover change;
+    const bool comparable = priorEpoch && priorEpoch == stats.SourceEpoch &&
+        PreviousClockValid && clockValid;
+    if (comparable)
+    {
+        change.Compared = true;
+        change.PreviousInventoryComplete = PreviousInventoryComplete;
+        change.PreviousFinishMs = PreviousFinishMs;
+        change.Previous = static_cast<uint32_t>(Entries.size());
+    }
     for (auto it = Entries.begin(); it != Entries.end();)
     {
         if (current.count(it->first) == 0)
         {
+            if (comparable)
+            {
+                const auto& pending = it->second;
+                if (pending.WaitingForFirst)
+                {
+                    ++change.LeftWaiting;
+                    change.LeftUnattempted += pending.FirstAttempted ? 0 : 1;
+                    change.MaxFirstToScanMs = (std::max)(change.MaxFirstToScanMs,
+                        stats.StartedMs - pending.FirstSinceMs);
+                }
+                else if (pending.Success.MissedBatches)
+                {
+                    ++change.LeftOpen;
+                    change.MaxOpenToScanMs = (std::max)(change.MaxOpenToScanMs,
+                        stats.StartedMs - pending.Success.FinishedMs);
+                }
+                else
+                {
+                    ++change.LeftSuccessful;
+                }
+            }
             Order.erase(it->second.Position);
             BoundaryOrder.erase(it->second.BoundaryPosition);
             it = Entries.erase(it);
@@ -569,6 +605,20 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     {
         AdvanceService(stats);
     }
+    if (batchSourceChanged || !clockValid)
+    {
+        change = {};
+    }
+    change.InventoryComplete = result.InventoryComplete;
+    change.Status = batchSourceChanged ? L"source_changed" :
+        !clockValid ? L"clock_conflict" :
+        !priorEpoch ? L"no_baseline" :
+        priorEpoch != stats.SourceEpoch ? L"source_changed" :
+        !PreviousClockValid ? L"prior_clock_conflict" :
+        !PreviousInventoryComplete || !result.InventoryComplete ? L"incomplete_inventory" : L"compared";
+    stats.Turnover = change;
+    PreviousClockValid = clockValid;
+    PreviousInventoryComplete = result.InventoryComplete;
     if (!batchSourceChanged)
     {
         SourceEpoch = stats.SourceEpoch;

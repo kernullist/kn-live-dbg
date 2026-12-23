@@ -10341,6 +10341,23 @@ void KernelMonitor::IngestLiveTimeline(size_t maxCount, uint64_t budgetMs)
     }
 }
 
+// A departing PID has no current row. Report one aggregate even if this
+// scan is empty or the record-level events are suppressed as duplicates.
+static std::optional<KmonEvent> KmonCandidateTurnover(const HiddenProcessScheduling& stats, uint64_t timestamp)
+{
+    const auto& change = stats.Turnover;
+    if (!change.Compared || !change.Left())
+    {
+        return std::nullopt;
+    }
+    KmonEvent event = {};
+    event.Timestamp = timestamp;
+    event.Kind = L"coverage.process_candidates";
+    event.Summary = L"PIDs leaving the cross-view candidate set: " + std::to_wstring(change.Left());
+    event.Evidence[L"turnover_json"] = BuildHiddenProcessTurnoverJson(stats);
+    return event;
+}
+
 void KernelMonitor::ScanHiddenProcesses()
 {
     DeviceClient* device = nullptr;
@@ -10457,6 +10474,10 @@ void KernelMonitor::ScanHiddenProcesses()
     GetSystemTimeAsFileTime(&now);
     const uint64_t ts = (static_cast<uint64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
 
+    if (auto change = KmonCandidateTurnover(result.Scheduling, ts))
+    {
+        RecordEvent(std::move(*change));
+    }
     for (const HiddenProcessRecord& record : result.Records)
     {
         if (!record.Suspicious && !record.Unverified)
@@ -21599,7 +21620,7 @@ void KernelMonitor::RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent>
     const bool quietCoverage = event.Kind == L"coverage.region" || event.Kind == L"coverage.pipeline" ||
         event.Kind == L"io.request_observation" || event.Kind == L"io.claim_assessment" || event.Kind == L"observation.game_object" ||
         (event.Kind == L"coverage.layout" && (event.Task == L"complete" || event.Task == L"initial_observation")) ||
-        event.Kind == L"coverage.page_candidates" ||
+        event.Kind == L"coverage.page_candidates" || event.Kind == L"coverage.process_candidates" ||
         event.Kind == L"coverage.image_permissions" ||
         ((event.Kind == L"coverage.channel" || event.Kind == L"coverage.user_references" || event.Kind == L"coverage.user_pages") &&
             event.Evidence[L"source_status"] != L"failed") ||
@@ -25273,6 +25294,45 @@ bool KernelMonitorSelfTest()
 
     do
     {
+        {
+            HiddenProcessScheduling stats;
+            if (KmonCandidateTurnover(stats, 0))
+            {
+                break;
+            }
+            stats.SourceEpoch = 1;
+            stats.Batch = 2;
+            auto& change = stats.Turnover;
+            change.Compared = true;
+            change.InventoryComplete = change.PreviousInventoryComplete = true;
+            change.Status = L"compared";
+            if (KmonCandidateTurnover(stats, 0))
+            {
+                break;
+            }
+            change.Previous = change.LeftWaiting = 1;
+            const auto owner = std::make_unique<KernelMonitor>();
+            const auto stamp = ObservationFileTime();
+            for (int i = 0; i < 2; ++i)
+            {
+                auto event = KmonCandidateTurnover(stats, stamp);
+                if (!event || !KmonWatchUnconditional(*event))
+                {
+                    return false;
+                }
+                owner->RecordEvent(std::move(*event));
+                ++stats.Batch;
+            }
+            const auto rows = owner->Recent(2, false);
+            if (rows.size() != 2 || rows[0].ProcessId || rows[0].Timestamp != stamp ||
+                rows[0].Kind != L"coverage.process_candidates" ||
+                rows[0].Evidence.at(L"display_suppressed") != L"true" ||
+                rows[0].Evidence.at(L"turnover_json") == rows[1].Evidence.at(L"turnover_json") ||
+                FormatKmonJsonLine(rows[1]).find(L"\\\"left_waiting_for_first\\\":1") == std::wstring::npos)
+            {
+                break;
+            }
+        }
         {
             KmonTiIngestPage page;
             unsigned reads = 0;

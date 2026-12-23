@@ -41,6 +41,16 @@ stalls yields one turn without completing a pair. Check the two recovery
 periods, zero budget, cancellation and a complete change of candidates.
 After building, `--self-test all` includes the linked scheduler controls.
 
+Use the standalone `--turnover-json` control for
+[candidate departures](COMMAND_REFERENCE.md#process-candidate-turnover).
+The first empty batch must retain four departures. The next empty
+batch must report zero. Check missing inventories, a zero-length wait,
+replacement during comparison and a clock rollback after pruning.
+Compare [the expected counts](VALIDATION.md#process-candidate-turnover-on-2026-12-24)
+with the call lists. Verify that an empty scan still allows a KMON
+aggregate with no process identity. Never add parent totals from
+individual process events.
+
 In an authorized native lab, additionally repeat `!hiddenproc` and KMON scans
 against an owned candidate source. Verify attempted/deferred counts, maximum
 pending queue age, no stale before/after generations, source close/reopen and

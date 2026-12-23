@@ -127,6 +127,32 @@ namespace
     }
 }
 
+std::wstring BuildHiddenProcessTurnoverJson(const HiddenProcessScheduling& s)
+{
+    const auto& t = s.Turnover;
+    const uint32_t retained = t.Previous - t.Left();
+    std::wostringstream json;
+    json << L"{\"scope\":\"adjacent_candidate_pids\",\"status\":\"" << t.Status
+        << L"\",\"source_epoch\":" << s.SourceEpoch << L",\"batch\":" << s.Batch
+        << L",\"started_ms\":" << s.StartedMs
+        << L",\"inventory_complete\":" << (t.InventoryComplete ? L"true" : L"false")
+        << L",\"previous_inventory_complete\":" << (!t.Compared ? L"null" :
+            t.PreviousInventoryComplete ? L"true" : L"false")
+        << L",\"previous_finished_ms\":" << Measured(t.Compared, t.PreviousFinishMs)
+        << L",\"previous\":" << Measured(t.Compared, t.Previous)
+        << L",\"current\":" << s.Candidates
+        << L",\"retained\":" << Measured(t.Compared, retained)
+        << L",\"added\":" << Measured(t.Compared, s.Candidates - retained)
+        << L",\"left\":" << Measured(t.Compared, t.Left())
+        << L",\"left_waiting_for_first\":" << Measured(t.Compared, t.LeftWaiting)
+        << L",\"left_unattempted\":" << Measured(t.Compared, t.LeftUnattempted)
+        << L",\"left_open\":" << Measured(t.Compared, t.LeftOpen)
+        << L",\"left_successful\":" << Measured(t.Compared, t.LeftSuccessful)
+        << L",\"max_first_to_scan_ms\":" << Measured(t.LeftWaiting != 0, t.MaxFirstToScanMs)
+        << L",\"max_open_to_scan_ms\":" << Measured(t.LeftOpen != 0, t.MaxOpenToScanMs) << L"}";
+    return json.str();
+}
+
 std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result)
 {
     std::wstringstream json;
@@ -169,6 +195,7 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result)
         << L",\"max_pending_wait_ms\":" << s.MaxPendingWaitMs
         << L",\"wait_scope\":\"discovered_pid_scheduling_hint\""
         << L",\"scope\":\"" << (result.SingleRecord ? L"parent_batch" : L"reported_batch") << L"\""
+        << L",\"turnover\":" << BuildHiddenProcessTurnoverJson(s)
         << L",\"revisit_policy\":\"sampled-active-v1\",\"revisit_status\":\"" << s.RevisitStatus << L"\""
         << L",\"timed_successes\":" << s.TimedSuccesses
         << L",\"success_revisits\":" << s.SuccessRevisits

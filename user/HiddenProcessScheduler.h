@@ -62,6 +62,7 @@ private:
         uint32_t RetryPeriod = 0;
         uint32_t Cooldown = 0;
         bool WaitingForFirst = false;
+        bool FirstAttempted = false;
     };
 
     std::vector<HiddenProcessRecord*> Select(const std::map<uint32_t, HiddenProcessRecord*>& current,
@@ -75,6 +76,9 @@ private:
     // lifetime sample. Memory is bounded by the current discovery candidate set.
     std::mutex Mutex;
     uint64_t SourceEpoch = 0;
+    uint64_t Batch = 0;
+    bool PreviousClockValid = false;
+    bool PreviousInventoryComplete = false;
     uint64_t PreviousFinishMs = 0;
     std::list<uint32_t> Order;
     std::list<uint32_t> BoundaryOrder;
@@ -94,3 +98,4 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks = nullptr);
 std::wstring BuildHiddenProcessSchedulingFixture(bool partial = false);
 std::wstring BuildHiddenProcessVisitFixture();
 std::wstring BuildHiddenProcessServiceFixture();
+std::wstring BuildHiddenProcessTurnoverFixture();

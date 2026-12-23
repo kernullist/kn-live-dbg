@@ -156,6 +156,80 @@ def check_priority_history(s, event, before, after, arrivals, due):
     assert s["timed_successes"] + s["open_histories"] + s["waiting_for_first"] == s["candidates"]
 
 
+def check_turnover(s, batch, status, epoch, start, current, complete=True, *,
+                   prior=None, retained=0, waiting=0, unattempted=0, opened=0, successful=0,
+                   first_age=None, open_age=None):
+    previous, finish, prior_complete = prior if prior is not None else (None, None, None)
+    left = waiting + opened + successful
+    if prior is not None:
+        assert previous == retained + left and retained <= current and unattempted <= waiting
+        assert (first_age is not None) == bool(waiting) and (open_age is not None) == bool(opened)
+    expected = {
+        "scope": "adjacent_candidate_pids", "status": status, "source_epoch": epoch,
+        "batch": batch, "started_ms": start, "inventory_complete": complete,
+        "previous_inventory_complete": prior_complete, "previous_finished_ms": finish,
+        "previous": previous, "current": current, "retained": retained, "added": current - retained,
+        "left": left, "left_waiting_for_first": waiting, "left_unattempted": unattempted,
+        "left_open": opened, "left_successful": successful, "max_first_to_scan_ms": first_age,
+        "max_open_to_scan_ms": open_age,
+    }
+    if prior is None:
+        for key in ("retained", "added", "left", "left_waiting_for_first", "left_unattempted",
+                    "left_open", "left_successful"):
+            expected[key] = None
+    assert (s["source_epoch"], s["started_ms"], s["candidates"]) == (epoch, start, current)
+    actual = s["turnover"]
+    assert actual == expected and all(type(actual[k]) is type(v) for k, v in expected.items()), (
+        batch, expected, actual)
+
+
+def check_churn(s, i, start, current, last):
+    # Only arrivals can leave these series. Rebuild the partition from the
+    # prior fixture inputs and the two call lists, never from previous JSON totals.
+    if last is None:
+        check_turnover(s, 1, "no_baseline", 1, start, len(current))
+        return
+    pids, before, success, began, ended = last
+    left = pids - current
+    missed = left - success
+    check_turnover(s, i + 1, "compared", 1, start, len(current), prior=(len(pids), ended, True),
+                   retained=len(pids & current), waiting=len(missed), unattempted=len(missed - set(before)),
+                   successful=len(left & success), first_age=start - began if missed else None)
+
+
+def check_turnover_examples(reports):
+    # At tick 100 PID 100 completes at 114. PID 102 is unreadable.
+    # At 116 PID 100 fails and the last second read cancels. At 134 all leave.
+    assert len(reports) == 16
+    def check(i, *args, **kwargs):
+        row = reports[i - 1]
+        assert row["inventory_complete"] is (i != 6)
+        check_turnover(row["scheduling"], i, *args, **kwargs)
+
+    check(1, "no_baseline", 1, 100, 3)
+    check(2, "compared", 1, 116, 4, prior=(3, 116, True), retained=3)
+    check(3, "compared", 1, 134, 0, prior=(4, 134, True), waiting=2, opened=1,
+          successful=1, first_age=34, open_age=20)
+    assert reports[2]["coverage_complete"] and reports[2]["records"] == []
+    check(4, "compared", 1, 134, 0, prior=(0, 134, True))
+    check(5, "compared", 1, 134, 2, prior=(0, 134, True))
+    check(6, "incomplete_inventory", 1, 134, 2, False, prior=(2, 134, True), retained=1,
+          waiting=1, unattempted=1, first_age=0)
+    check(7, "incomplete_inventory", 1, 134, 0, prior=(2, 134, False),
+          waiting=2, unattempted=2, first_age=0)
+    check(8, "compared", 1, 134, 3, prior=(0, 134, True))
+    assert reports[7]["scheduling"]["success_revisits"] == 0
+    check(9, "clock_conflict", 1, 0, 0)
+    check(10, "prior_clock_conflict", 1, 0, 2)
+    check(11, "compared", 1, 14, 0, prior=(2, 14, True), successful=2)
+    check(12, "compared", 1, 14, 2, prior=(0, 14, True))
+    check(13, "source_changed", 2, 28, 1)
+    check(14, "source_changed", 2, 40, 1)
+    check(15, "no_baseline", 3, 51, 1)
+    check(16, "clock_conflict", 3, 63, 1)
+    print("turnover JSON oracle passed for 16 batches including empty sets and discontinuities")
+
+
 def check_visit_series(series, period=5):
     size, arrivals, rounds = series["size"], series["arrivals"], series["rounds"]
     assert len(rounds) == 3 * ((size + 31) // 32)
@@ -165,6 +239,7 @@ def check_visit_series(series, period=5):
     last_boundary = last_before.copy()
     first_seen = {}
     retry = {}
+    last_churn = None
     retry_calls = fresh_calls = 0
     totals = [0, 0, 0]
     maxima = [0, 0, 0]
@@ -191,6 +266,8 @@ def check_visit_series(series, period=5):
         if i % period == 1:
             failed.update(range(105, 100 + size - arrivals, 7))
         success = {pid: start + 128 + 4839 + n for n, pid in enumerate(after[:-1], 1) if pid not in failed}
+        check_churn(s, i, start, current, last_churn)
+        last_churn = current, before, set(success), start, start + 5000
         arrivals_now = current - stable
         due = {pid for pid, (_, next_round) in retry.items() if next_round <= i}
         check_priority_history(s, event, before, after, arrivals_now, due)
@@ -263,6 +340,8 @@ def check_short_series(series):
     admissions = boundaries = withheld = delay = 0
     successes_at = []
     due_at = {}
+    last_churn = None
+    start = 5100
     for i, sample in enumerate(rounds):
         before, after = sample["before"], sample["after"]
         s = sample["sample"]["scheduling"]
@@ -303,6 +382,14 @@ def check_short_series(series):
 
         failed = ({100} if i % 2 else {100, 101, 102, 103}) if churn else set()
         success = set(done) - failed
+        cost = int(mode != 0)
+        budget = 5000 if mode == 1 else 4 * (width + cost)
+        comparison = budget - len(current) - width - 1 if mode == 1 else budget // 2
+        finish = start + cost * (len(before) + len(after)) + (budget if lost else comparison)
+        assert s["finished_ms"] == finish
+        check_churn(s, i, start, current, last_churn)
+        last_churn = current, before, success, start, finish
+        start = finish + 5000
         assert s["timed_successes"] == len(success)
         assert s["retry_eligible"] == len(due)
         assert s["retry_attempted"] == len(due.intersection(before))
@@ -443,6 +530,8 @@ def main():
     assert ever_visited == set(range(100, 357))
     print("hidden-process scheduling JSON oracle passed: all 257 candidates, 3 fresh batches")
     check_boundary_rounds(args.exe.resolve())
+    check_turnover_examples(json.loads(subprocess.check_output(
+        [str(args.exe.resolve()), "--turnover-json"], timeout=30)))
     check_visits(args.exe.resolve())
     check_short_windows(args.exe.resolve())
 

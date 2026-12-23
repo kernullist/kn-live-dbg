@@ -19857,6 +19857,7 @@ static void PrintHiddenProcHelp()
     std::wcout << L"keeps its place unless it was first in its phase. Retries and new candidates\n";
     std::wcout << L"share optional slots. Extra FIFO turns can shift recovery after missed scans.\n";
     std::wcout << L"First waits follow candidate PIDs. Repeated failures slow priority retries.\n";
+    std::wcout << L"Turnover compares candidate PID sets. Leaving the set does not prove exit.\n";
     std::wcout << L"JSON reports timed active revisits for matching sampled lifetimes. Open history\n";
     std::wcout << L"does not confirm the current PID owner. In-flight calls are not interrupted.\n";
     std::wcout << L"A sampled discrepancy does not establish deliberate hiding or actor identity.\n";
@@ -19973,6 +19974,7 @@ static void HandleHiddenProcCommand(
             }
             std::wcout << L"\n";
         }
+        const auto& turnover = result.Scheduling.Turnover;
         PrintColoredText(L"[hiddenproc.summary]", KNDBG_COLOR_TITLE);
         std::wcout << L" kernel=" << result.KernelListCount
                    << L" spi=" << result.SystemProcessInfoCount
@@ -19992,6 +19994,11 @@ static void HandleHiddenProcCommand(
                    << L" success_revisits=" << result.Scheduling.SuccessRevisits
                    << L" open_histories=" << result.Scheduling.OpenHistories
                    << L" waiting_for_first=" << result.Scheduling.WaitingForFirst
+                   << L" turnover=" << turnover.Status
+                   << L" left=" << (turnover.Compared ? std::to_wstring(turnover.Left()) : L"n/a")
+                   << L" left_waiting_for_first=" << (turnover.Compared ?
+                       std::to_wstring(turnover.LeftWaiting) : L"n/a")
+                   << L" left_open=" << (turnover.Compared ? std::to_wstring(turnover.LeftOpen) : L"n/a")
                    << L" max_first_pending_ms=" << (result.Scheduling.WaitingForFirst ?
                        std::to_wstring(result.Scheduling.MaxFirstPendingMs) : L"n/a")
                    << L" retry_completed=" << result.Scheduling.RetryCompleted

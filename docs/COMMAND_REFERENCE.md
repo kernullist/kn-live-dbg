@@ -9955,6 +9955,47 @@ Compare `attempted`, `before_on_time`, `after_attempted` and
 `completed_boundaries` before interpreting any shortfall. Each counts
 a different step. A timely return alone cannot establish a lifetime.
 
+<a id="process-candidate-turnover"></a>
+
+**Process candidate turnover**
+
+On development main, `!hiddenproc` includes `turnover`, `left`,
+`left_waiting_for_first` and `left_open` in its summary. In the JSON
+report, `scheduling.turnover` describes two calls of the same scheduler.
+The scope is `adjacent_candidate_pids`. Read `source_epoch`, the
+scheduler-local `batch` number and `started_ms` within one session.
+The command and KMON have separate queues.
+
+| Field | Meaning |
+| --- | --- |
+| `previous_finished_ms` | End of the previous qualification batch on the same clock |
+| `previous`, `current` | Candidate counts before and after the list change |
+| `retained`, `added`, `left` | PID intersection and the two differences. Previous equals retained plus left. Current equals retained plus added |
+| `left_waiting_for_first` | Left while still waiting for a first qualified observation |
+| `left_unattempted` | Subset of that first group without a first read attempt during this wait |
+| `left_open` | Left after one or more misses following a success |
+| `left_successful` | Left after succeeding in the previous batch |
+| `max_first_to_scan_ms`, `max_open_to_scan_ms` | Longest interval in each unresolved group to this scan's start. An empty group gives `null`. A measured zero is valid |
+
+The three groups sum to `left`. A departure only means the PID left the
+candidate set. The current `coverage_complete` flag concerns this scan.
+A complete empty scan can follow an unresolved wait.
+
+With `status=compared`, both discovery inventories were complete.
+With `incomplete_inventory`, use `previous_inventory_complete` and
+`inventory_complete` to identify missing coverage. Counts still describe
+the queues. With `no_baseline`, `source_changed`, `clock_conflict` or
+`prior_clock_conflict`, the previous fields, differences and intervals
+are `null`. The console prints `n/a` for unavailable counts. A report
+built without scheduling has status `not_run`.
+
+For each comparison with departures KMON submits
+`coverage.process_candidates`. Read the JSON string in
+`evidence.turnover_json` once per event. It has no subject PID and
+is suppressed on live display. Per-record `cross_view_json` repeats the
+parent batch's totals. Summing those copies would double count.
+See [membership and timing](ARCHITECTURE.md#process-candidate-turnover).
+
 CI/VBS structured output is `kn-live-dbg.vbs.v2`. Unavailable values are `null`;
 HVCI flags and CI debugger mode have distinct meanings. The removed v1 fields
 `hvciEnforced` and `hvciDebugMode` must not be inferred from renamed booleans.

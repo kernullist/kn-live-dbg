@@ -3603,6 +3603,46 @@ use periodic losses and a controlled clock. Irregular outages, persistent
 unreadability and arrivals that disappear before their next turn still
 limit coverage.
 
+### Process candidate turnover
+
+On development main, the scheduler compares the incoming PID set with
+its previous queue before pruning it. A PID can leave when the sources
+agree again, a source misses it, or the process exits. The comparison
+cannot tell those cases apart. A PID retained across the two calls
+may have changed owners. Existing lifetime checks still decide whether
+a success can be used for revisit timing.
+
+Each departing entry contributes once to one of three groups. It was
+waiting for a first success, had a prior success followed by one or more
+misses, or succeeded in the preceding batch. The first group also records
+how many had no attempt since that wait began. A deferred turn preserves
+any earlier attempt. Invalidating a sampled lifetime starts a new first
+wait if the new observation fails. The old lifetime contributes no attempt
+to that wait.
+
+For both unresolved groups the interval ends at the **start of the next
+qualification call**. It starts at first admission to the current wait
+or at the end of the last successful read, respectively. This measures
+time until the list changed at a sampling point. The actual change can
+precede that point. We cannot infer continuous presence or time of exit.
+No PID or lifetime history survives removal. The final queue still has
+open waits unless a later call observes a change.
+
+The scheduler lock orders calls. Each call gets a local ordinal, including
+one interrupted by an exception. Discovery can fail before admission, so
+adjacent calls can span skipped scans. The scheduler publishes the
+partition only after checking the clock and connection. Partial inventories
+can still describe queue changes with explicit qualification. An empty
+baseline is usable. A source change, exception or invalid clock breaks
+the comparison. No extra walk or history of departed PIDs is required.
+
+KMON records a single [coverage event](COMMAND_REFERENCE.md#process-candidate-turnover)
+when a comparison has departures. It uses the regular event ring before
+the per-record loop, including when that loop is empty. The
+[controls](VALIDATION.md#process-candidate-turnover-on-2026-12-24)
+exercise this path offline. Ring retention and log delivery still have
+their ordinary limits.
+
 ## Native execution evidence levels
 
 The selected native user-evidence adapters now emit `kn.execution_evidence.v1`.
