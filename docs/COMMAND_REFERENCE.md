@@ -9831,8 +9831,9 @@ The report contains private process evidence and must not be committed.
 
 **Hidden-process comparison coverage**
 
-On development main, look for `scheduling.after_policy` set to
-`oldest-boundary-v1`. Older reports omit it. The candidate count minus
+The boundary counts apply to both `oldest-boundary-v1` and
+[`oldest-boundary-v2`](#hidden-process-retry-scheduling) under
+`scheduling.after_policy`. The candidate count minus
 `completed_boundaries` includes deferred candidates and attempts that
 did not finish both calls on time within the same connection.
 
@@ -9892,6 +9893,41 @@ For open history, subtract it from `scheduling.finished_ms` for
 identify the current PID owner. `missed_batches` includes the current batch
 only while open. Unavailable values are `null`. A contradiction that
 retires the prior key sets `prior_invalidated` on that record.
+
+<a id="hidden-process-retry-scheduling"></a>
+
+**Hidden-process retry scheduling**
+
+On development main, look for `scheduling.policy` set to
+`fair-fresh-batch-v2` and `after_policy` set to `oldest-boundary-v2`.
+Earlier schedulers can omit the following fields. An absent field gives
+no measurement. The [retry order](ARCHITECTURE.md#hidden-process-retry-scheduling)
+affects both phases. The existing disposition rules still apply.
+
+When `revisit_status` is `measured`, check that `timed_successes`,
+`open_histories` and `waiting_for_first` sum to `candidates`. For a
+one-record event use the parent batch for all four counts.
+
+| Field under `scheduling` | What it counts or measures |
+| --- | --- |
+| `waiting_for_first` | Candidates with no retained active success at batch finish |
+| `max_first_pending_ms` | Longest such wait at batch finish |
+| `max_first_wait_ms` | Longest first wait ending at a successful second read in this batch |
+| `retry_eligible`, `retry_attempted`, `retry_completed` | Candidates due for another try, those entering the first read and those completing both calls on time |
+| `new_priority_completed` | Candidates with new API-unlisted priority completing both calls on time |
+
+The retry and new counts include ordinary queue service. A completed
+call pair can still fail to identify the candidate. The console and
+KMON incomplete-coverage warning include `waiting_for_first`,
+`retry_completed` and `new_priority_completed`. The console also shows
+`max_first_pending_ms` or `n/a`.
+
+In each `qualification_visit`, `retry_eligible` and `new_priority`
+are flags at selection time. `first_wait_ms` applies to `first_success`
+and `without_success`. It ends at the second read or batch finish,
+respectively. This is a PID queue interval. Do not assign it to a
+particular process lifetime. A clock conflict or source change leaves
+visit intervals and their maxima null.
 
 CI/VBS structured output is `kn-live-dbg.vbs.v2`. Unavailable values are `null`;
 HVCI flags and CI debugger mode have distinct meanings. The removed v1 fields

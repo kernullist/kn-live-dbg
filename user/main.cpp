@@ -19853,7 +19853,8 @@ static void PrintHiddenProcHelp()
     std::wcout << L"and budget limits remain unverified records. A session queue rotates up to 128\n";
     std::wcout << L"candidates, reserving fresh comparison time within a cooperative 5-second budget.\n";
     std::wcout << L"Repeated scans resume pending work; source replacement resets scheduling hints.\n";
-    std::wcout << L"Failed attempts rotate too; queue wait is not a successful revisit measurement.\n";
+    std::wcout << L"Retries share optional slots with new candidates. Failed attempts rotate too.\n";
+    std::wcout << L"First waits follow candidate PIDs. Repeated failures slow priority retries.\n";
     std::wcout << L"JSON reports timed active revisits for matching sampled lifetimes. Open history\n";
     std::wcout << L"does not confirm the current PID owner. In-flight calls are not interrupted.\n";
     std::wcout << L"A sampled discrepancy does not establish deliberate hiding or actor identity.\n";
@@ -19987,6 +19988,11 @@ static void HandleHiddenProcCommand(
                    << L" timed_successes=" << result.Scheduling.TimedSuccesses
                    << L" success_revisits=" << result.Scheduling.SuccessRevisits
                    << L" open_histories=" << result.Scheduling.OpenHistories
+                   << L" waiting_for_first=" << result.Scheduling.WaitingForFirst
+                   << L" max_first_pending_ms=" << (result.Scheduling.WaitingForFirst ?
+                       std::to_wstring(result.Scheduling.MaxFirstPendingMs) : L"n/a")
+                   << L" retry_completed=" << result.Scheduling.RetryCompleted
+                   << L" new_priority_completed=" << result.Scheduling.NewPriorityCompleted
                    << L" max_revisit_ms=" << (result.Scheduling.SuccessRevisits ?
                        std::to_wstring(result.Scheduling.MaxRevisitMs) : L"n/a")
                    << L" max_pending_boundary_ms=" << result.Scheduling.MaxPendingBoundaryWaitMs

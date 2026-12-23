@@ -20,6 +20,9 @@ struct HiddenProcessVisit
     uint64_t PreviousSuccessMs = 0;
     uint64_t MissedBatches = 0;
     bool PriorInvalidated = false;
+    bool RetryEligible = false;
+    bool NewPriority = false;
+    uint64_t FirstWaitMs = 0;
 };
 
 struct HiddenProcessRecord
@@ -75,6 +78,13 @@ struct HiddenProcessScheduling
     uint64_t MaxRevisitMs = 0;
     uint64_t MaxBetweenWindowsMs = 0;
     uint64_t MaxOpenAgeMs = 0;
+    uint32_t WaitingForFirst = 0;
+    uint64_t MaxFirstPendingMs = 0;
+    uint64_t MaxFirstWaitMs = 0;
+    uint32_t RetryEligible = 0;
+    uint32_t RetryAttempted = 0;
+    uint32_t RetryCompleted = 0;
+    uint32_t NewPriorityCompleted = 0;
 };
 
 struct HiddenProcessScanResult

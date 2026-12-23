@@ -40,7 +40,7 @@ public:
         HiddenProcessScanResult& result, uint64_t budgetMs = 5000);
 
 private:
-    // Only a timing reference. This key cannot supply either boundary or
+    // A timing and ordering reference. It cannot supply either boundary or
     // a decision for a future scan. A zero object denotes no prior success.
     struct SuccessHistory
     {
@@ -58,10 +58,16 @@ private:
         uint64_t BoundarySinceMs = 0;
         bool NewPriority = false;
         SuccessHistory Success{};
+        uint64_t FirstSinceMs = 0;
+        uint32_t RetryPeriod = 0;
+        uint32_t Cooldown = 0;
+        bool WaitingForFirst = false;
     };
 
+    std::vector<HiddenProcessRecord*> Select(const std::map<uint32_t, HiddenProcessRecord*>& current,
+        uint32_t limit, bool after) const;
     static void MeasureVisit(HiddenProcessRecord& record, const HiddenProcessComparison& comparison,
-        SuccessHistory& previous, HiddenProcessScheduling& stats);
+        Pending& pending, HiddenProcessScheduling& stats);
 
     // Queue membership is only a scheduling hint, never a process identity or a
     // lifetime sample. Memory is bounded by the current discovery candidate set.

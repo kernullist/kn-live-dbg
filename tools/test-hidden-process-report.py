@@ -14,11 +14,13 @@ def check_boundary_rounds(exe):
     since = {}
     for index, (report, calls) in enumerate(zip(reports, expected)):
         s = report["scheduling"]
-        assert s["policy"] == "fair-fresh-batch-v1" and s["after_policy"] == "oldest-boundary-v1"
+        assert s["policy"] == "fair-fresh-batch-v2" and s["after_policy"] == "oldest-boundary-v2"
         assert s["success_revisit_measured"] is False
         assert s["revisit_status"] == ("source_changed" if index == 7 else "measured")
         if index == 7:
             check_visit_totals(s, 0, [], [], [])
+            assert not s["waiting_for_first"] and s["max_first_pending_ms"] is None
+            assert not s["retry_completed"] and not s["new_priority_completed"]
         assert s["candidates"] == s["attempted"] == len(report["records"]) == 8 and s["deferred"] == 0
         assert s["source_epoch"] == (1 if index < 6 else 2)
         assert report["coverage_complete"] is False
@@ -108,17 +110,52 @@ def check_visit_examples(examples):
             assert row["discovery_create_time"] is None
             assert row["qualification_visit"] == {
                 "state": state, "before_started_ms": before, "after_finished_ms": after,
+                "retry_eligible": False, "new_priority": i in (0, 6),
+                "first_wait_ms": after - start if state == "first_success" else None,
                 "prior_invalidated": i == 4, "previous_success_ms": prior, "missed_batches": missed,
                 "revisit_ms": elapsed, "between_windows_ms": gap, "open_age_ms": age,
             }, (i, offset, row["qualification_visit"])
         check_visit_totals(s, successes, revisits, gaps, ages)
+        assert s["waiting_for_first"] == 0 and s["max_first_pending_ms"] is None
+        assert s["max_first_wait_ms"] == (14 if i in (0, 4, 6, 9) else None)
+        assert s["new_priority_completed"] == (2 if i in (0, 6) else 0)
 
 
-def check_visit_series(series):
+def check_service_order(calls, candidates, last_service, optional):
+    # Reconstruct FIFO independently from the order of observed calls.
+    order = iter(sorted(candidates, key=last_service.__getitem__))
+    served = set()
+    head = next(order)
+    for position, pid in enumerate(calls, 1):
+        while head in served:
+            head = next(order)
+        if pid != head:
+            assert position % 4 == 0 and pid in optional, (position, pid, head)
+        served.add(pid)
+
+
+def check_priority_history(s, event, before, after, arrivals, due):
+    assert s["policy"] == "fair-fresh-batch-v2" and s["after_policy"] == "oldest-boundary-v2"
+    assert s["retry_eligible"] == len(due)
+    assert s["retry_attempted"] == len(due.intersection(before))
+    assert s["retry_completed"] == len(due.intersection(after[:-1]))
+    assert s["new_priority_completed"] == len(arrivals.intersection(after[:-1]))
+    visit = event["records"][0]["qualification_visit"]
+    assert visit["retry_eligible"] is (100 in due) and visit["new_priority"] is False
+    assert visit["first_wait_ms"] == s["finished_ms"] - 5100
+    assert s["timed_successes"] + s["open_histories"] + s["waiting_for_first"] == s["candidates"]
+
+
+def check_visit_series(series, period=5):
     size, arrivals, rounds = series["size"], series["arrivals"], series["rounds"]
     assert len(rounds) == 3 * ((size + 31) // 32)
     stable = set(range(100, 100 + size - arrivals))
     previous = {}
+    last_before = {pid: (0, -1, pid) for pid in stable}
+    last_boundary = last_before.copy()
+    first_seen = {}
+    retry = {}
+    retry_calls = fresh_calls = 0
     totals = [0, 0, 0]
     maxima = [0, 0, 0]
     for i, run in enumerate(rounds):
@@ -139,9 +176,39 @@ def check_visit_series(series):
         start = 5100 + i * 10000
         assert (s["started_ms"], s["finished_ms"]) == (start, start + 5000)
         failed = {100}
-        if i % 5 == 1:
+        if i % period == 1:
             failed.update(range(105, 100 + size - arrivals, 7))
         success = {pid: start + 128 + 4839 + n for n, pid in enumerate(after[:-1], 1) if pid not in failed}
+        arrivals_now = current - stable
+        due = {pid for pid, (_, next_round) in retry.items() if next_round <= i}
+        check_priority_history(s, event, before, after, arrivals_now, due)
+        for pid in arrivals_now:
+            last_before[pid] = last_boundary[pid] = (i, -1, pid)
+        check_service_order(before, current, last_before, due | arrivals_now)
+        check_service_order(after, before, last_boundary, due | arrivals_now)
+        for n, pid in enumerate(before):
+            last_before[pid] = (i, n, pid)
+        for n, pid in enumerate(after[:-1]):
+            last_boundary[pid] = (i, n, pid)
+
+        # Compute due dates using absolute batch numbers. Only a retry
+        # already due can back off on an overrun of the last second call.
+        for pid in success:
+            retry.pop(pid, None)
+        for pid in (failed.intersection(after[:-1]) | due.intersection(after[-1:])):
+            failures = retry.get(pid, (0, 0))[0] + 1
+            spacing = (1 + 2 ** (failures - 1)) if failures < 7 else (63 + failures % 2)
+            retry[pid] = (failures, i + spacing)
+        retry_calls += len(due.intersection(after[:-1]))
+        fresh_calls += len(arrivals_now.intersection(after[:-1]))
+        starts = {pid: 5100 if pid in stable else start for pid in current - previous.keys()}
+        first_waits = [success[pid] - starts[pid] for pid in starts.keys() & success.keys()]
+        waiting = [start + 5000 - starts[pid] for pid in starts.keys() - success.keys()]
+        assert s["waiting_for_first"] == len(waiting)
+        assert s["max_first_pending_ms"] == max(waiting, default=None)
+        assert s["max_first_wait_ms"] == max(first_waits, default=None)
+        for pid in (starts.keys() & success.keys() & stable):
+            first_seen[pid] = i + 1
         repeated = previous.keys() & success.keys()
         revisits = [success[pid] - previous[pid] for pid in repeated]
         gaps = [start + before.index(pid) - previous[pid] for pid in repeated]
@@ -152,7 +219,11 @@ def check_visit_series(series):
         for j, count in enumerate((len(success), len(revisits), len(ages))):
             totals[j] += count
         previous.update(success)
-    print(f"visit oracle passed for {size}/{arrivals} in {len(rounds)} batches, "
+    assert first_seen.keys() == stable - {100}
+    assert retry_calls > 0 and fresh_calls == (4 * len(rounds) if arrivals else 0)
+    print(f"{len(first_seen)}/{len(stable)} continuing candidates succeeded by batch "
+          f"{max(first_seen.values())}, retry/new completions {retry_calls}/{fresh_calls}")
+    print(f"visit oracle passed for {size}/{arrivals} period {period} in {len(rounds)} batches, "
           f"success/revisit/open counts {totals}, revisit/gap/open maxima in ms {maxima}")
 
 
@@ -163,6 +234,9 @@ def check_visits(exe):
         (257, 0), (257, 64), (1025, 0), (1025, 64)]
     for series in data["series"]:
         check_visit_series(series)
+    alternating = data["alternating"]
+    assert (alternating["size"], alternating["arrivals"]) == (1025, 64)
+    check_visit_series(alternating, period=2)
 
 
 def main():
@@ -229,7 +303,7 @@ def main():
     ever_visited = set()
     for index, report in enumerate(rounds):
         scheduling = report["scheduling"]
-        assert scheduling["policy"] == "fair-fresh-batch-v1"
+        assert scheduling["policy"] == "fair-fresh-batch-v2"
         assert scheduling["candidates"] == len(report["records"]) == 257
         assert scheduling["attempted"] == scheduling["completed_boundaries"] == 128
         assert scheduling["deferred"] == report["unverified"] == 129

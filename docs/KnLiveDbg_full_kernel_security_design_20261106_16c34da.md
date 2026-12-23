@@ -759,7 +759,9 @@ P06·P07의 이미지 로드 보관 경로는 원본 JSONL에서 선택한 행, 
 
 대상별로 `first_seen`, `last_success`, `last_attempt`, `pending_since`, `expiry_risk`, `remaining_work`, `failure_class`를 저장한다. 반복 실패를 성공한 재방문처럼 계산하지 않는다. 새로운 observation이 왔다고 오래 기다린 pending의 최초 대기 시각을 계속 뒤로 미루지 않는다.
 
-2026-12-24 개발 브랜치에서 프로세스 교차 검사의 [성공 간격](ARCHITECTURE.md#hidden-process-success-revisits)을 따로 측정한다. 같은 연결에서 PID·객체·생성 시각이 일치한 활성 표본을 다시 확인하면 직전 성공의 끝에서 이번 관측의 시작과 끝까지를 각각 잰다. 실패나 보류가 이어지면 이전 성공 이후의 경과 시간을 [별도 항목](COMMAND_REFERENCE.md#hidden-process-success-revisits)에 남긴다. 이전 수명이 계속 유지됐다고 추정하지 않는다. [모의 시험](VALIDATION.md#hidden-process-success-revisits-on-2026-12-24)은 마지막 성공이 있는 후보에 한정해 이 간격을 검증했다. 장치별 측정과 우선순위 반영은 남아 있다.
+2026-12-24 개발 브랜치에서 프로세스 교차 검사의 [성공 간격](ARCHITECTURE.md#hidden-process-success-revisits)을 따로 측정한다. 같은 연결에서 PID·객체·생성 시각이 일치한 활성 표본을 다시 확인하면 직전 성공의 끝에서 이번 관측의 시작과 끝까지를 각각 잰다. 실패나 보류가 이어지면 이전 성공 이후의 경과 시간을 [별도 항목](COMMAND_REFERENCE.md#hidden-process-success-revisits)에 남긴다. 이전 수명이 계속 유지됐다고 추정하지 않는다. [모의 시험](VALIDATION.md#hidden-process-success-revisits-on-2026-12-24)은 마지막 성공이 있는 후보에 한정해 이 간격을 검증했다. 이 단계에서는 재시도 순서를 바꾸지 않았다.
+
+후속 구현에서 [재시도 순서](ARCHITECTURE.md#hidden-process-retry-scheduling)에 이전 성공 시각을 사용한다. 성공 기록이 없으면 PID가 후보로 남은 동안의 [최초 대기 시간](COMMAND_REFERENCE.md#hidden-process-retry-scheduling)을 사용한다. 두 읽기 단계에서 각각 네 자리 중 세 자리는 대기 순서를 지킨다. 나머지는 재시도와 신규 후보에게 배정한다. 두 회마다 반복되는 실패와 겹치지 않도록 우선 재시도 간격을 2·3·5·9·17·33회차로 늘린 뒤 64회차와 63회차를 번갈아 적용한다. 일반 차례는 그대로 유지한다. [변경 전후 대조](VALIDATION.md#hidden-process-retry-scheduling-on-2026-12-24)에서 간헐적 실패가 반복되던 후보들의 최초 성공을 확인했다. 실제 부하에서의 장치별 비용과 기한은 아직 미확정이다.
 
 우선순위는 다음 요인을 함께 사용한다.
 

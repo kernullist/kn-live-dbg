@@ -33977,7 +33977,94 @@ evidence, and connection handles close before output. Native raw error domains
 and operation-wide deadlines were outside this checkpoint; selected operation
 budgets are covered above. Signing trust remains unvalidated.
 
+## Hidden-process retry scheduling on 2026-12-24
+
+On development main, the [new order](ARCHITECTURE.md#hidden-process-retry-scheduling)
+and the previous executable ran the same [four controlled series](#hidden-process-success-revisits-on-2026-12-24).
+Each batch still admitted 128 candidates and completed 32 timely pairs.
+One continuing candidate always failed. Additional identities failed
+intermittently. No host or driver data entered the experiment.
+
+### Continuing candidates and arrivals
+
+Each comparison shows the old result followed by the new one.
+The last first success counts only continuing candidates that succeeded
+at least once. A candidate missing from that denominator could still
+have had regular service.
+
+| Candidates | New per batch | Continuing | Never succeeded | Last first success in batch | Timely pairs for arrivals |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 257 | 0 | 257 | 1 → 1 | 16 → 11 | 0 → 0 |
+| 257 | 64 | 193 | 1 → 1 | 8 → 9 | 0 → 108 |
+| 1,025 | 0 | 1,025 | 1 → 1 | 89 → 40 | 0 → 0 |
+| 1,025 | 64 | 961 | 27 → 1 | 53 → 40 | 0 → 396 |
+
+In the last series, 26 intermittently failing candidates previously
+completed pairs only in failure batches. All 26 now succeeded. Each
+replacement batch also completed four pairs for that batch's arrivals.
+A count of four leaves 60 arrivals without a timely pair before departure.
+
+### Timing costs
+
+These are independent maxima over the same 27 or 99 simulated batches.
+The first pending column includes the permanently unreadable candidate.
+The open column requires an earlier successful observation.
+
+| Candidates | New per batch | Retry pairs | Longest revisit ms | Oldest open ms | Longest first pending ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 257 | 0 | 41 | 160,002 → 109,984 | 150,026 → 100,010 | 265,000 |
+| 257 | 64 | 27 | 120,006 → 99,998 | 110,031 → 90,013 | 265,000 |
+| 1,025 | 0 | 82 | 649,979 → 429,992 | 640,011 → 420,021 | 985,000 |
+| 1,025 | 64 | 37 | 399,969 → 410,001 | 730,002 → 400,030 | 985,000 |
+
+The longest completed revisit grew in the last series. More candidates
+had an initial success and new arrivals used some second reads. The
+comparison does not isolate the contribution of each change. These
+numbers cannot bound latency on a live host.
+
+### Controls and limits
+
+A separate 99-batch case replaces 64 of 1,025 candidates and injects
+intermittent failures every other batch. Doubling the interval between
+priority retries left 22 intermittently failing candidates without any
+success. Doubling the number of skipped batches instead, then alternating
+64 and 63 at the cap, brought all 960 readable continuing candidates
+to a first success by batch 45. The permanent failure remained visible.
+The longest completed revisit was 539,998 ms and the oldest open
+interval was 530,027 ms. This case runs alongside the four series above.
+
+A separate native experiment on the same cohort varied the failure
+period over 2 through 11, 13, 16, 17, 19, 23 and 31 batches. Each
+99-batch run reached all 960 readable continuing candidates. Only periods
+2 and 5 are part of the regular JSON test. Other phases or correlated
+source failures could still cause missed observations.
+
+The [independent reader](../tools/test-hidden-process-report.py)
+reconstructed both queue orders, absolute retry dates, first waits and
+visit intervals from the fixture calls. It rejected 17 single-unit
+changes to reported values and two swaps of FIFO service. Ten paired
+examples retained the existing record values for full reports and
+single-record KMON events.
+
+An early retry implementation let a failed prefix displace the next
+cohort. The [native controls](../user/HiddenProcessSchedulerTests.cpp)
+now require a full intervening batch, the three reserved FIFO slots,
+oldest unresolved time ahead of PID order, spacing through 64 batches,
+service during cooldown, retirement of priority on exit and resets on
+source change, departure or clock conflict.
+
+MSVC x64 Release and checked iterators passed 226 policy and 1,438
+scheduler checks plus the JSON checks. The default AddressSanitizer run
+stopped at Windows interception setup. A supplemental run allowing
+interception failures passed with two warnings per process. Interceptor
+coverage remains incomplete. The offline x64 user-mode build recompiled
+15 units and verified 191 reused objects. No driver was loaded.
+Live source costs, event delivery, shorter service windows and other
+failure patterns still need separate evidence.
+
 ## Hidden-process success revisits on 2026-12-24
+
+This section describes the baseline before [priority retries](#hidden-process-retry-scheduling-on-2026-12-24).
 
 On development main, the third scan of the 257-candidate fixture had
 127 repeated active keys. The previous report always returned false

@@ -581,6 +581,140 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
         check(deferred.Scheduling.Attempted == 1 && !deferred.Records[1].Qualification.Attempted &&
             deferred.Records[1].Visit.PriorInvalidated, "a fresh kernel entry can contradict a deferred PID");
     }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(1025);
+        for (auto& record : values)
+        {
+            record.InSystemProcessInfo = true;
+        }
+        for (uint32_t pid = 100; pid < 228; ++pid)
+        {
+            source.Failed.insert(pid);
+        }
+        auto first = Run(scheduler, source, values);
+        check(first.Scheduling.WaitingForFirst == 1025 && first.Scheduling.MaxFirstPendingMs == 266 &&
+            !first.Scheduling.TimedSuccesses && !first.Scheduling.RetryEligible,
+            "timely unreadable pairs still await first success");
+        source.Failed.clear();
+        auto second = Run(scheduler, source, values);
+        check(!second.Scheduling.RetryEligible && second.Scheduling.TimedSuccesses == 128 &&
+            source.Before.front() == 228 && source.Before.back() == 355,
+            "failure burst leaves the next cohort intact");
+        auto third = Run(scheduler, source, values);
+        const auto& s = third.Scheduling;
+        check(s.RetryEligible == 128 && s.RetryAttempted == 32 && s.RetryCompleted == 32 &&
+            s.TimedSuccesses == 128 && s.WaitingForFirst == 769 && !s.SuccessRevisits &&
+            source.Before.at(3) == 100 && source.After.at(3) == 100,
+            "deferred first successes can use at most one in four calls ahead of the queue");
+        check(s.MaxFirstPendingMs == 10798 && s.MaxFirstWaitMs == 10798 &&
+            third.Records[0].Visit.FirstWaitMs == 10674 && !third.Records[0].Visit.NewPriority,
+            "first wait includes failed calls and ends at the actual successful read");
+    }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(8);
+        Run(scheduler, source, values);
+        source.Failed.insert(107);
+        auto older = Run(scheduler, source, values);
+        source.Failed.insert(106);
+        Run(scheduler, source, values);
+        for (int i = 0; i < 3; ++i)
+        {
+            Run(scheduler, source, values, 0);
+        }
+        source.Failed.clear();
+        auto result = Run(scheduler, source, values);
+        check(result.Scheduling.RetryCompleted == 2 && result.Scheduling.SuccessRevisits == 8 &&
+            source.Before.at(3) == 107 && source.After.at(3) == 107 &&
+            result.Records[7].Visit.PreviousSuccessMs == older.Records[7].Visit.PreviousSuccessMs,
+            "oldest unresolved success wins against a lower PID and more recent failure");
+        source.Failed = {106, 107};
+        Run(scheduler, source, values);
+        Run(scheduler, source, values, 0);
+        values[7].DiscoveryCreateTime = 10;
+        auto changed = Run(scheduler, source, values, 0);
+        check(changed.Scheduling.RetryEligible == 1 && !changed.Records[7].Visit.RetryEligible &&
+            changed.Records[7].Visit.PriorInvalidated && changed.Records[7].Visit.FirstWaitMs == 0,
+            "a changed discovery lifetime cannot carry retry priority or first wait from a prior success");
+        ++source.Connection;
+        auto reset = Run(scheduler, source, values, 0);
+        check(!reset.Scheduling.RetryEligible && reset.Scheduling.WaitingForFirst == 8 &&
+            !reset.Scheduling.MaxFirstPendingMs, "epoch resets first waits and retry priority");
+    }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(1);
+        source.Now = source.Pause = source.Cost = source.ComparisonCost = 0;
+        source.Failed.insert(100);
+        bool backoff = true;
+        uint64_t waited = 0;
+        for (uint32_t interval : {2u, 3u, 5u, 9u, 17u, 33u, 64u, 63u, 64u})
+        {
+            auto failure = Run(scheduler, source, values);
+            backoff = backoff && failure.Scheduling.RetryEligible == (waited ? 1u : 0u) &&
+                failure.Scheduling.MaxFirstPendingMs == waited;
+            for (uint32_t skipped = 1; skipped < interval; ++skipped)
+            {
+                ++source.Now;
+                auto quiet = Run(scheduler, source, values, 0);
+                backoff = backoff && !quiet.Scheduling.RetryEligible && quiet.Scheduling.WaitingForFirst == 1;
+            }
+            ++source.Now;
+            waited += interval;
+        }
+        auto due = Run(scheduler, source, values, 0);
+        source.Failed.clear();
+        auto recovered = Run(scheduler, source, values);
+        check(backoff && due.Scheduling.RetryEligible == 1 && !due.Scheduling.RetryAttempted &&
+            recovered.Scheduling.RetryCompleted == 1 && recovered.Scheduling.MaxFirstWaitMs == waited &&
+            !recovered.Scheduling.WaitingForFirst, "bounded retry intervals preserve a first wait starting at tick zero");
+        source.Failed.insert(100);
+        Run(scheduler, source, values);
+        source.Failed.clear();
+        auto fifo = Run(scheduler, source, values);
+        check(!fifo.Scheduling.RetryEligible && fifo.Scheduling.SuccessRevisits == 1,
+            "cooldown never blocks FIFO service");
+        source.Failed.insert(100);
+        Run(scheduler, source, values);
+        source.Now = 1;
+        auto rollback = Run(scheduler, source, values);
+        auto restarted = Run(scheduler, source, values);
+        check(!rollback.Scheduling.WaitingForFirst && !rollback.Scheduling.RetryEligible &&
+            !restarted.Scheduling.RetryEligible && restarted.Scheduling.WaitingForFirst == 1 &&
+            !restarted.Scheduling.MaxFirstPendingMs, "clock rollback drops waiting time and priority across scans");
+    }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(4);
+        source.OnSample = [](HiddenProcessLifetime& value, bool)
+        {
+            if (value.Pid == 100) value.ExitTime = 1;
+            if (value.Pid == 101) value.ActiveThreads = 0;
+            if (value.Pid == 102) value.StateTransition = true;
+            if (value.Pid == 103) value.HasExitTime = false;
+        };
+        Run(scheduler, source, values);
+        Run(scheduler, source, values, 0);
+        auto pending = Run(scheduler, source, values, 0);
+        check(pending.Scheduling.RetryEligible == 1 && pending.Records[3].Visit.RetryEligible,
+            "exit and transition samples yield to missing lifecycle information");
+        source.OnInventory = [](HiddenProcessComparison& c) { c.SpiComplete = false; };
+        Run(scheduler, source, values);
+        Run(scheduler, source, values, 0);
+        auto incomplete = Run(scheduler, source, values, 0);
+        check(!incomplete.Scheduling.RetryEligible, "an incomplete shared inventory does not promote every PID");
+        values.clear();
+        Run(scheduler, source, values);
+        values = Candidates(4);
+        auto returned = Run(scheduler, source, values, 0);
+        check(!returned.Scheduling.MaxFirstPendingMs && !returned.Scheduling.RetryEligible,
+            "departure drops outstanding first waits and retries");
+    }
     if (checks != nullptr)
     {
         *checks = count;
@@ -629,7 +763,7 @@ std::wstring BuildHiddenProcessSchedulingFixture(bool partial)
 namespace
 {
     // Emit acquisition order separately from reported counts and intervals.
-    void WriteVisitSeries(std::wostream& json, uint32_t size, uint32_t arrivals)
+    void WriteVisitSeries(std::wostream& json, uint32_t size, uint32_t arrivals, uint32_t period = 5)
     {
         HiddenProcessScheduler scheduler;
         Source source;
@@ -653,7 +787,7 @@ namespace
         for (uint32_t round = 0; round < 3 * ((size + 31) / 32); ++round)
         {
             source.Failed = {100};
-            if (round % 5 == 1)
+            if (round % period == 1)
             {
                 for (uint32_t pid = 105; pid < 100 + stable; pid += 7)
                 {
@@ -717,6 +851,8 @@ std::wstring BuildHiddenProcessVisitFixture()
         json << L",";
         WriteVisitSeries(json, size, 64);
     }
-    json << L"]}";
+    json << L"],\"alternating\":";
+    WriteVisitSeries(json, 1025, 64, 2);
+    json << L"}";
     return json.str();
 }

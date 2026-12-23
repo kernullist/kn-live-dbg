@@ -70,6 +70,10 @@ namespace
             << L",\"before_started_ms\":" << Measured(measured && q.Attempted, v.BeforeStartedMs)
             << L",\"after_finished_ms\":" << Measured(measured && q.AfterAttempted, v.AfterFinishedMs)
             << L",\"prior_invalidated\":" << (v.PriorInvalidated ? L"true" : L"false")
+            << L",\"retry_eligible\":" << (v.RetryEligible ? L"true" : L"false")
+            << L",\"new_priority\":" << (v.NewPriority ? L"true" : L"false")
+            << L",\"first_wait_ms\":" << Measured(v.State == HiddenProcessVisitState::First ||
+                v.State == HiddenProcessVisitState::WithoutSuccess, v.FirstWaitMs)
             << L",\"previous_success_ms\":" << Measured(open || repeated, v.PreviousSuccessMs)
             << L",\"missed_batches\":" << Measured(open || repeated, v.MissedBatches)
             << L",\"revisit_ms\":" << Interval(repeated, v.PreviousSuccessMs, v.AfterFinishedMs)
@@ -147,12 +151,12 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result)
     json << L",\"comparison_started_ms\":" << result.ComparisonStartedMs;
     json << L",\"comparison_finished_ms\":" << result.ComparisonFinishedMs;
     const auto& s = result.Scheduling;
-    json << L",\"scheduling\":{\"policy\":\"fair-fresh-batch-v1\",\"source_epoch\":" << s.SourceEpoch
+    json << L",\"scheduling\":{\"policy\":\"fair-fresh-batch-v2\",\"source_epoch\":" << s.SourceEpoch
         << L",\"started_ms\":" << s.StartedMs << L",\"finished_ms\":" << s.FinishedMs
         << L",\"candidates\":" << s.Candidates << L",\"batch_limit\":" << s.BatchLimit
         << L",\"selected\":" << s.Selected << L",\"attempted\":" << s.Attempted
         << L",\"deferred\":" << s.Deferred << L",\"completed_boundaries\":" << s.CompletedBoundaries
-        << L",\"after_policy\":\"oldest-boundary-v1\",\"after_attempted\":" << s.AfterAttempted
+        << L",\"after_policy\":\"oldest-boundary-v2\",\"after_attempted\":" << s.AfterAttempted
         << L",\"max_completed_boundary_wait_ms\":" << s.MaxCompletedBoundaryWaitMs
         << L",\"max_pending_boundary_wait_ms\":" << s.MaxPendingBoundaryWaitMs
         << L",\"max_serviced_wait_ms\":" << s.MaxServicedWaitMs
@@ -163,6 +167,13 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result)
         << L",\"timed_successes\":" << s.TimedSuccesses
         << L",\"success_revisits\":" << s.SuccessRevisits
         << L",\"open_histories\":" << s.OpenHistories
+        << L",\"waiting_for_first\":" << s.WaitingForFirst
+        << L",\"max_first_pending_ms\":" << Measured(s.WaitingForFirst != 0, s.MaxFirstPendingMs)
+        << L",\"max_first_wait_ms\":" << Measured(s.TimedSuccesses > s.SuccessRevisits, s.MaxFirstWaitMs)
+        << L",\"retry_eligible\":" << s.RetryEligible
+        << L",\"retry_attempted\":" << s.RetryAttempted
+        << L",\"retry_completed\":" << s.RetryCompleted
+        << L",\"new_priority_completed\":" << s.NewPriorityCompleted
         << L",\"max_revisit_ms\":" << Measured(s.SuccessRevisits != 0, s.MaxRevisitMs)
         << L",\"max_between_windows_ms\":" << Measured(s.SuccessRevisits != 0, s.MaxBetweenWindowsMs)
         << L",\"max_open_age_ms\":" << Measured(s.OpenHistories != 0, s.MaxOpenAgeMs)

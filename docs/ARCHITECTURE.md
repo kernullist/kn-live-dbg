@@ -3426,8 +3426,9 @@ At most 128 candidates enter confirmation per scan under a cooperative
 five-second budget. CLI and KMON each retain a session scheduler across scanner
 instances, bound to the device connection epoch. Pending candidates rotate after
 each actual attempt, including failures; unattempted selections keep their place.
-At least three of four selection slots serve the oldest queue entries; new
-API-unlisted candidates may use the fourth. Departed candidates are pruned.
+At least three of four selection slots serve the oldest queue entries.
+New API-unlisted candidates and [retries](#hidden-process-retry-scheduling)
+share the remaining slots. Departed candidates are pruned.
 The queues use PID scheduling hints. A separate timing record tracks
 [successful visits](#hidden-process-success-revisits).
 Every batch starts with fresh before/after state and fresh inventories.
@@ -3496,8 +3497,8 @@ transition. Reconciliation alone can occur without these flags.
 The [scheduler](../user/HiddenProcessScheduler.cpp) keeps one timing
 record per candidate with a prior success. It contains the object,
 creation time, end tick and missed batch count. PID and connection epoch
-scope the lookup. The timing record has no role in deciding the next
-sample's identity, disposition or place in either queue.
+scope the lookup. Timing can affect retry order. The record cannot supply the
+next sample's identity or disposition.
 
 - After a missed read, deferment or cancellation, the previous success
   can stay open. A later match spans the intervening misses. A candidate
@@ -3517,6 +3518,44 @@ use local monotonic ticks. Matching endpoints leave the time between
 samples unobserved. They cannot establish continuous membership or rule
 out reuse between reads. The [controlled runs](VALIDATION.md#hidden-process-success-revisits-on-2026-12-24)
 show why the longest completed interval can understate the oldest open one.
+
+### Hidden-process retry scheduling
+
+A regular rotation can visit a candidate only when its identity is
+unreadable. In a [controlled run](VALIDATION.md#hidden-process-retry-scheduling-on-2026-12-24)
+one candidate completed both reads in batches 2, 32, 62 and 92. Each
+coincided with an intermittent failure injected every fifth batch.
+
+On development main, [the scheduler](../user/HiddenProcessScheduler.cpp)
+uses the first three slots of every four in queue order, separately for
+first and second reads. The fourth can bring forward a retry. The eighth
+prefers a new candidate missing from both API views. An unused retry
+slot can also serve a new candidate on admission. An unused new slot
+can serve a retry in either phase. Recovery from an entire missed
+comparison retains precedence at the fourth admission. Fewer than four
+calls in a phase leave no room to bypass the queue.
+
+A timely pair with complete inventories can earn a retry when it fails
+to establish an active observation. Exit and transition signals, a
+retired success or incomplete shared comparison clear retry priority.
+The first retry can move forward two batches after the failure. Further
+failures double the number of skipped batches. Retries can thus take
+priority after 2, 3, 5, 9, 17 and 33 batches. At the cap the spacings
+alternate between 64 and 63. This avoids repeatedly picking the same
+parity of batch when a source fails every other time. An overrun on
+the second read of a due retry also increases backoff. Ordinary queue
+service remains available throughout.
+Even a batch without time to start a read advances the batch clock.
+Selection alone cannot discharge a retry.
+
+Eligible retries are ranked by the time of the last active success or
+the start of the wait for a first one. Older boundary waits and then
+lower PIDs break ties. The [first wait](COMMAND_REFERENCE.md#hidden-process-retry-scheduling)
+tracks continuous presence in the candidate queue by PID. It begins
+again after an observed contradiction retires a success. Without a
+success there may be no identity to compare. A PID wait can therefore
+span unobserved reuse. Neither priority nor age supplies evidence for a
+verdict.
 
 ## Native execution evidence levels
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <tuple>
 
 namespace
 {
@@ -22,9 +23,100 @@ namespace
     }
 }
 
-void HiddenProcessScheduler::MeasureVisit(HiddenProcessRecord& record, const HiddenProcessComparison& comparison,
-    SuccessHistory& previous, HiddenProcessScheduling& stats)
+std::vector<HiddenProcessRecord*> HiddenProcessScheduler::Select(
+    const std::map<uint32_t, HiddenProcessRecord*>& current, uint32_t limit, bool after) const
 {
+    const auto& queue = after ? BoundaryOrder : Order;
+    const auto ready = [&](uint32_t pid)
+    {
+        const auto& q = current.at(pid)->Qualification;
+        return !after || (q.Attempted && !q.BudgetExceeded);
+    };
+
+    // Only the optional slots can bypass service order. Rank retries by the
+    // beginning of their unresolved interval, even after a failed attempt.
+    std::vector<std::tuple<uint64_t, uint64_t, uint32_t>> retry;
+    std::vector<uint32_t> fresh;
+    for (uint32_t pid : queue)
+    {
+        if (!ready(pid))
+        {
+            continue;
+        }
+        const auto& visit = current.at(pid)->Visit;
+        if (visit.RetryEligible)
+        {
+            const auto& pending = Entries.at(pid);
+            const auto& history = pending.Success;
+            retry.emplace_back(history.Object ? history.FinishedMs : pending.FirstSinceMs,
+                pending.BoundarySinceMs, pid);
+        }
+        if (visit.NewPriority && fresh.size() < limit)
+        {
+            fresh.push_back(pid);
+        }
+    }
+    const auto ranked = (std::min)(retry.size(), static_cast<size_t>(limit));
+    std::partial_sort(retry.begin(), retry.begin() + ranked, retry.end());
+    size_t nextRetry = 0;
+    size_t nextFresh = 0;
+    auto oldest = queue.begin();
+    std::vector<HiddenProcessRecord*> selected;
+    std::set<uint32_t> used;
+    for (uint32_t slot = 0; slot < limit; ++slot)
+    {
+        while (oldest != queue.end() && (used.count(*oldest) || !ready(*oldest)))
+        {
+            ++oldest;
+        }
+        if (oldest == queue.end())
+        {
+            break;
+        }
+        uint32_t pid = *oldest;
+        if (!after && slot == 3 && MissedAfterPhase && !used.count(BoundaryOrder.front()))
+        {
+            // Recover an entire missed comparison before optional retries.
+            pid = BoundaryOrder.front();
+        }
+        else if (slot % 4 == 3)
+        {
+            while (nextRetry < ranked && used.count(std::get<2>(retry[nextRetry])))
+            {
+                ++nextRetry;
+            }
+            while (nextFresh < fresh.size() && used.count(fresh[nextFresh]))
+            {
+                ++nextFresh;
+            }
+            // Share the fourth and eighth slots. Keep at most one in eight
+            // after calls reserved for new arrivals under sustained churn.
+            const bool freshTurn = slot % 8 == 7;
+            if (nextRetry < ranked && (!freshTurn || nextFresh == fresh.size()))
+            {
+                pid = std::get<2>(retry[nextRetry++]);
+            }
+            else if (nextFresh < fresh.size() && (!after || freshTurn))
+            {
+                pid = fresh[nextFresh++];
+            }
+        }
+        used.insert(pid);
+        selected.push_back(current.at(pid));
+    }
+    return selected;
+}
+
+void HiddenProcessScheduler::MeasureVisit(HiddenProcessRecord& record, const HiddenProcessComparison& comparison,
+    Pending& pending, HiddenProcessScheduling& stats)
+{
+    auto& previous = pending.Success;
+    const auto ended = [](const HiddenProcessLifetime& sample)
+    {
+        return (sample.HasExitTime && sample.ExitTime) ||
+            (sample.HasActiveThreads && !sample.ActiveThreads) ||
+            (sample.HasStateFlags && sample.StateTransition);
+    };
     auto& visit = record.Visit;
     const auto& q = record.Qualification;
     if (previous.Object != 0)
@@ -38,10 +130,7 @@ void HiddenProcessScheduler::MeasureVisit(HiddenProcessRecord& record, const Hid
         const auto breaksHistory = [&](const HiddenProcessLifetime& sample)
         {
             return conflicts(sample.Eprocess, sample.CreateTime) ||
-                (sample.Pid && sample.Pid != record.ProcessId) ||
-                (sample.HasExitTime && sample.ExitTime) ||
-                (sample.HasActiveThreads && !sample.ActiveThreads) ||
-                (sample.HasStateFlags && sample.StateTransition);
+                (sample.Pid && sample.Pid != record.ProcessId) || ended(sample);
         };
         const auto found = comparison.Kernel.Entries.find(record.ProcessId);
         if (conflicts(record.Eprocess, record.DiscoveryCreateTime) ||
@@ -62,6 +151,58 @@ void HiddenProcessScheduler::MeasureVisit(HiddenProcessRecord& record, const Hid
         (decision.Disposition == HiddenProcessDisposition::CrossViewDiscrepancy ||
             decision.Disposition == HiddenProcessDisposition::Reconciled ||
             decision.Disposition == HiddenProcessDisposition::Auxiliary);
+    // The first wait follows continuous candidate presence by PID. A retired
+    // success starts a new interval here. Missing evidence cannot bind a PID
+    // to a lifetime during that wait.
+    if (!previous.Object)
+    {
+        if (!pending.WaitingForFirst)
+        {
+            pending.FirstSinceMs = stats.StartedMs;
+            pending.WaitingForFirst = true;
+        }
+        visit.FirstWaitMs = (active ? visit.AfterFinishedMs : stats.FinishedMs) - pending.FirstSinceMs;
+        if (active)
+        {
+            stats.MaxFirstWaitMs = (std::max)(stats.MaxFirstWaitMs, visit.FirstWaitMs);
+            pending.WaitingForFirst = false;
+        }
+        else
+        {
+            ++stats.WaitingForFirst;
+            stats.MaxFirstPendingMs = (std::max)(stats.MaxFirstPendingMs, visit.FirstWaitMs);
+        }
+    }
+
+    // Only a completed, otherwise usable comparison can establish a new
+    // retry. Leave the next batch free of retries from this one so a
+    // completely failed prefix cannot immediately displace the next cohort.
+    // Backoff never removes ordinary FIFO opportunities.
+    if (active || visit.PriorInvalidated || ended(q.Before) || ended(q.After) ||
+        (q.BoundaryComplete && (!q.KernelComplete || !q.SpiComplete || !q.ToolhelpComplete)))
+    {
+        pending.RetryPeriod = pending.Cooldown = 0;
+    }
+    else if (q.BoundaryComplete || (visit.RetryEligible && q.AfterAttempted))
+    {
+        // Double the number of skipped batches. Repeated even intervals
+        // can align every retry with an alternating failure. At the cap,
+        // alternate adjacent spacings instead of locking to a fixed period.
+        if (!pending.RetryPeriod)
+        {
+            pending.RetryPeriod = 2;
+        }
+        else
+        {
+            pending.RetryPeriod = pending.RetryPeriod == 64 ? 63 :
+                (std::min)(64u, 2 * pending.RetryPeriod - 1);
+        }
+        pending.Cooldown = pending.RetryPeriod - 1;
+    }
+    else if (pending.Cooldown)
+    {
+        --pending.Cooldown;
+    }
     if (previous.Object != 0)
     {
         visit.PreviousSuccessMs = previous.FinishedMs;
@@ -188,49 +329,18 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     const uint64_t beforeDeadline = Deadline(stats.StartedMs, boundaryAllowance);
     const uint64_t deadline = Deadline(stats.StartedMs, budgetMs);
 
-    std::vector<HiddenProcessRecord*> selected;
-    std::set<uint32_t> selectedPids;
-    auto oldest = Order.begin();
-    auto priority = Order.begin();
-    for (uint32_t slot = 0; slot < stats.BatchLimit && selected.size() < current.size(); ++slot)
+    for (const auto& item : current)
     {
-        // At least three in four slots serve the oldest pending candidates.
-        // With a one-item batch the old cohort always receives service.
-        auto chosen = Order.end();
-        // If whole after phases are lost on alternating scans, a fixed-size
-        // batch could otherwise repeatedly miss the same cohort. Re-admit its
-        // oldest boundary using one optional slot, with a fresh first read.
-        if (slot == 3 && MissedAfterPhase && selectedPids.count(BoundaryOrder.front()) == 0)
-        {
-            chosen = Entries.at(BoundaryOrder.front()).Position;
-        }
-        else if (slot % 4 == 3)
-        {
-            while (priority != Order.end() &&
-                (!Entries.at(*priority).NewPriority || selectedPids.count(*priority) != 0))
-            {
-                ++priority;
-            }
-            if (priority != Order.end())
-            {
-                chosen = priority++;
-            }
-        }
-        if (chosen == Order.end())
-        {
-            while (oldest != Order.end() && selectedPids.count(*oldest) != 0)
-            {
-                ++oldest;
-            }
-            if (oldest == Order.end())
-            {
-                break;
-            }
-            chosen = oldest++;
-        }
-        selectedPids.insert(*chosen);
-        selected.push_back(current.at(*chosen));
+        auto& record = *item.second;
+        const auto& pending = Entries.at(item.first);
+        const auto& prior = pending.Success;
+        const bool changed = prior.Object && ((record.Eprocess && record.Eprocess != prior.Object) ||
+            (record.DiscoveryCreateTime && record.DiscoveryCreateTime != prior.Created));
+        record.Visit.NewPriority = pending.NewPriority && !record.InSystemProcessInfo && !record.InToolhelp;
+        record.Visit.RetryEligible = clockValid && !changed && pending.RetryPeriod && !pending.Cooldown;
+        stats.RetryEligible += record.Visit.RetryEligible ? 1 : 0;
     }
+    const auto selected = Select(current, stats.BatchLimit, false);
     stats.Selected = static_cast<uint32_t>(selected.size());
 
     bool invalidated = stats.SourceEpoch == 0;
@@ -241,7 +351,6 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     };
     uint64_t slowestLifetimeMs = 0;
     std::vector<HiddenProcessRecord*> afterOrder;
-    afterOrder.reserve(selected.size());
     for (auto* candidate : selected)
     {
         if (source.Cancelled() || sourceChanged() || now() >= beforeDeadline)
@@ -256,6 +365,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         Order.splice(Order.end(), Order, pending.Position);
         pending.SinceMs = begin;
         pending.NewPriority = false;
+        stats.RetryAttempted += candidate->Visit.RetryEligible ? 1 : 0;
         auto& q = candidate->Qualification;
         q.Attempted = true;
         q.BudgetExceeded = false;
@@ -270,14 +380,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     {
         // Service after reads independently of the admission order. The only
         // possible late before sample is the final one. It cannot qualify.
-        for (uint32_t pid : BoundaryOrder)
-        {
-            auto* candidate = current.at(pid);
-            if (candidate->Qualification.Attempted && !candidate->Qualification.BudgetExceeded)
-            {
-                afterOrder.push_back(candidate);
-            }
-        }
+        afterOrder = Select(current, stats.Attempted, true);
     }
     HiddenProcessComparison comparison;
     if (!afterOrder.empty() && !source.Cancelled() && !sourceChanged() && now() < deadline)
@@ -366,13 +469,20 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     stats.RevisitStatus = batchSourceChanged ? L"source_changed" : !clockValid ? L"clock_conflict" : L"measured";
     for (auto* candidate : candidates)
     {
-        auto& previous = Entries.at(candidate->ProcessId).Success;
+        auto& pending = Entries.at(candidate->ProcessId);
+        if (candidate->Qualification.BoundaryComplete)
+        {
+            stats.RetryCompleted += candidate->Visit.RetryEligible ? 1 : 0;
+            stats.NewPriorityCompleted += candidate->Visit.NewPriority ? 1 : 0;
+        }
         if (batchSourceChanged || !clockValid)
         {
-            previous = {};
+            pending.Success = {};
+            pending.WaitingForFirst = false;
+            pending.RetryPeriod = pending.Cooldown = 0;
             continue;
         }
-        MeasureVisit(*candidate, comparison, previous, stats);
+        MeasureVisit(*candidate, comparison, pending, stats);
     }
     for (const auto& entry : Entries)
     {

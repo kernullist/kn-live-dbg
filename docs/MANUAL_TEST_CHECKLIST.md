@@ -23,7 +23,15 @@ Recompute intervals from the acquisition order. Keep failed reads and
 deferred work open only with a prior success and no contradiction.
 Check that a new lifetime starts fresh and a clock conflict suppresses
 timing. Match each KMON example to one CLI row and its full batch totals.
-Record candidates still awaiting their first success separately.
+For [retry scheduling](COMMAND_REFERENCE.md#hidden-process-retry-scheduling),
+check the [current comparison](VALIDATION.md#hidden-process-retry-scheduling-on-2026-12-24).
+Reconstruct the oldest three of every four calls for each phase. Confirm
+that a failed prefix leaves the next batch intact and that ordinary
+service continues during backoff. Count the candidates still waiting for
+a first success separately from those with a previous one. Verify
+`timed_successes + waiting_for_first + open_histories == candidates`
+when timing is measured. Check both the five-batch failure period and
+the every-other-batch control. Record departures before a successful read.
 After building, `--self-test all` includes the linked scheduler controls.
 
 In an authorized native lab, additionally repeat `!hiddenproc` and KMON scans
