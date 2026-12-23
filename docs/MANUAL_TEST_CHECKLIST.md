@@ -25,13 +25,20 @@ Check that a new lifetime starts fresh and a clock conflict suppresses
 timing. Match each KMON example to one CLI row and its full batch totals.
 For [retry scheduling](COMMAND_REFERENCE.md#hidden-process-retry-scheduling),
 check the [current comparison](VALIDATION.md#hidden-process-retry-scheduling-on-2026-12-24).
-Reconstruct the oldest three of every four calls for each phase. Confirm
+Reconstruct the oldest three of every four turns across batches in
+each phase. Count calls separately from turns. Confirm
 that a failed prefix leaves the next batch intact and that ordinary
 service continues during backoff. Count the candidates still waiting for
 a first success separately from those with a previous one. Verify
 `timed_successes + waiting_for_first + open_histories == candidates`
 when timing is measured. Check both the five-batch failure period and
 the every-other-batch control. Record departures before a successful read.
+Check the [short windows](VALIDATION.md#short-process-qualification-windows-on-2026-12-24)
+using the standalone harness and its `--service-json` fixture. Rebuild
+the [two offsets](COMMAND_REFERENCE.md#short-process-qualification-windows)
+from actual service. A late suffix keeps its turn. A first call that
+stalls yields one turn without completing a pair. Check the two recovery
+periods, zero budget, cancellation and a complete change of candidates.
 After building, `--self-test all` includes the linked scheduler controls.
 
 In an authorized native lab, additionally repeat `!hiddenproc` and KMON scans

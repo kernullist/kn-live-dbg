@@ -66,6 +66,8 @@ private:
 
     std::vector<HiddenProcessRecord*> Select(const std::map<uint32_t, HiddenProcessRecord*>& current,
         uint32_t limit, bool after) const;
+    void ResetService();
+    void AdvanceService(const HiddenProcessScheduling& stats);
     static void MeasureVisit(HiddenProcessRecord& record, const HiddenProcessComparison& comparison,
         Pending& pending, HiddenProcessScheduling& stats);
 
@@ -77,6 +79,12 @@ private:
     std::list<uint32_t> Order;
     std::list<uint32_t> BoundaryOrder;
     bool MissedAfterPhase = false;
+    uint32_t AdmissionOffset = 0;
+    uint32_t AfterOffset = 0;
+    uint32_t RecoveryDelay = 0;
+    uint32_t SinceCompletion = 0;
+    uint32_t CompletionSpacing = 0;
+    bool HaveCompletion = false;
     std::map<uint32_t, Pending> Entries;
     uint64_t LifetimeCostMs = 1;
     uint64_t InventoryCostMs = 2000;
@@ -85,3 +93,4 @@ private:
 bool HiddenProcessSchedulerSelfTest(uint32_t* checks = nullptr);
 std::wstring BuildHiddenProcessSchedulingFixture(bool partial = false);
 std::wstring BuildHiddenProcessVisitFixture();
+std::wstring BuildHiddenProcessServiceFixture();

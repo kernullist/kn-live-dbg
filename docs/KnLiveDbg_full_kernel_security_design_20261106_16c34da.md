@@ -136,6 +136,8 @@
 
 2026-12-24 개발 브랜치에서 [비교 후 읽기](ARCHITECTURE.md#hidden-process-boundary-service)의 순서를 별도로 관리한다. 첫 읽기를 순환해도 비교 후 남는 시간이 매회 짧으면 같은 일부 후보만 두 읽기를 마칠 수 있다. 두 번째 읽기까지 기한 안에 마친 후보를 뒤로 보내고, 미완료 후보의 대기 시간을 다음 회차로 이어 간다. [출력](COMMAND_REFERENCE.md#hidden-process-comparison-coverage)은 첫 읽기, 두 번째 읽기와 두 경계 완료를 구분한다. [고정·변동 집합 대조](VALIDATION.md#hidden-process-boundary-service-on-2026-12-24)에서 수명 정보가 읽히지 않아도 시도 수와 실패 사유가 유지되는지 확인했다. 같은 PID가 다음 회차에도 있다는 사실만으로 이전 수명의 표본을 재사용하지 않는다.
 
+후속 구현에서는 [짧은 회차의 순환 검사](ARCHITECTURE.md#short-process-qualification-windows)를 위해 두 읽기 단계의 순서를 다음 회차까지 이어 간다. 앞선 호출이 제때 끝났는데 마지막 호출만 늦으면 해당 후보의 자리를 유지한다. 처음부터 지연되면 다음 후보에게 차례를 넘긴다. 비교 실패와 복구 시점이 계속 겹칠 때는 앞서 관측한 두 완료 회차 사이의 진행 횟수와 서로소인 간격으로 다음 우선 배정을 늦춘다. 그동안 일반 대기 후보를 처리한다. [출력 항목](COMMAND_REFERENCE.md#short-process-qualification-windows)에 각 단계의 시작 위치와 추가 대기 횟수를 기록한다. [주기적 중단 시험](VALIDATION.md#short-process-qualification-windows-on-2026-12-24)은 제어한 소스의 결과이며 실제 부하에서의 완료 기한은 남아 있다.
+
 **완료 조건:** 고정 257·1,025 후보에서 모든 후보가 순환 선택됨, 생성·종료·PID 재사용 중 stale lifetime 결합 없음, 실패가 반복되는 앞쪽 후보가 정상 후보를 막지 않음, 취소와 예산 부족에도 정확한 미검증 분모 유지.
 
 ### F02. 주소 계약의 구현과 범위 문서가 어긋난다 — P1

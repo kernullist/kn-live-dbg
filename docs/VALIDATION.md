@@ -33977,7 +33977,74 @@ evidence, and connection handles close before output. Native raw error domains
 and operation-wide deadlines were outside this checkpoint; selected operation
 budgets are covered above. Signing trust remains unvalidated.
 
+## Short process qualification windows on 2026-12-24
+
+On development main the [scheduler](ARCHITECTURE.md#short-process-qualification-windows)
+carries service turns between batches. The previous scheduler restarted
+each phase at slot one. In a 192-batch run with one timely first read
+and one late first read per batch, only eight of 16 continuing PIDs
+completed both calls. Losing every other comparison reduced that
+number to four. The new scheduler reached all 16 in both cases.
+
+### Periodic comparison loss
+
+A separate native experiment linked the original and revised Release
+objects to the same controlled source. It used 16 persistent readable
+candidates, one usable comparison in every 2 through 16 batches and
+each possible starting phase. It allowed one through four timely pairs
+per usable comparison. Each case ran for 60 usable comparisons.
+
+Three schedules limited admission, limited the time after comparison
+or made the final admission late. A case failed if any candidate never
+completed a successful qualification. The first row is a subset of the
+second.
+
+| Comparison periods | Cases | v2 failures | v3 failures |
+| --- | ---: | ---: | ---: |
+| 2 through 8 | 420 | 134 | 0 |
+| 2 through 16 | 1,620 | 494 | 0 |
+
+In the smaller set, carrying the turn and keeping the late suffix
+alone still left 52 failing cases. The optional admission could always
+land on a lost comparison. Inserting extra FIFO turns after such
+collisions resolved these cases.
+
+### Repeatable JSON checks
+
+The [standalone checks](../tools/validate-hidden-process.ps1) exercise
+`--service-json` on the test executable. The [independent reader](../tools/test-hidden-process-report.py)
+checks both call orders, first-read deadlines, carried offsets, recovery
+delay, retry dates and parent-batch counts. It rejected 12 altered
+fields and two FIFO swaps. Each of the following rows covers three
+schedules and one through three usable pairs per comparison.
+
+| Workload | Cases | Batches | Result for continuing candidates |
+| --- | ---: | ---: | --- |
+| Four arrivals per batch, one permanent and three intermittent failures | 9 | 576 | 15 of 16 succeeded in every case |
+| Comparison every other batch | 9 | 864 | 16 of 16 succeeded in every case |
+| Comparison every fifth batch | 9 | 2,160 | 16 of 16 succeeded in every case |
+
+The first row produced 174 timely pairs for 2,304 arrivals and 110
+for retries. A pair can still fail to identify a candidate. The five
+earlier revisit series retained their call order and all previous
+JSON values except for the scheduling policy labels. A separate
+eight-batch control now checks the changed order at short deadlines.
+
+MSVC x64 Release and checked iterators passed 226 policy and 1,446
+scheduler checks plus the JSON checks. The default AddressSanitizer
+run stopped during Windows interceptor setup. Allowing interception
+failures produced two warnings per process with no further diagnostics.
+This supplemental run leaves interceptor coverage uncertain. The
+offline x64 user-mode build recompiled 15 affected units and verified
+191 reused objects. The final CLI and KMON wording changes rebuilt both
+callers. The linked offline self-tests passed. No driver was loaded.
+These controlled runs do
+not establish a bound on live latency or coverage under arbitrary
+interruptions.
+
 ## Hidden-process retry scheduling on 2026-12-24
+
+This section describes v2 before [turns carried between scans](#short-process-qualification-windows-on-2026-12-24).
 
 On development main, the [new order](ARCHITECTURE.md#hidden-process-retry-scheduling)
 and the previous executable ran the same [four controlled series](#hidden-process-success-revisits-on-2026-12-24).

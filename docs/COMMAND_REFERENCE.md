@@ -9821,7 +9821,7 @@ actor attribution. SPI and Toolhelp have a shared process-list dependency.
 Confirmation rotates a session-bound pending queue, attempting at most 128
 candidates per scan with a cooperative five-second budget, excluding initial
 discovery. The batch adapts to recent read costs and reserves fresh comparison
-time. Failed attempts rotate; cancellation and connection changes preserve
+time. Timely failures rotate. Cancellation and connection changes preserve
 unverified records. `scheduling` reports attempt/deferred counts and queue wait,
 which does not measure successful revisits. Remaining candidates stay unverified;
 zero suspicious records with incomplete coverage is not a clean bill of health.
@@ -9831,8 +9831,9 @@ The report contains private process evidence and must not be committed.
 
 **Hidden-process comparison coverage**
 
-The boundary counts apply to both `oldest-boundary-v1` and
-[`oldest-boundary-v2`](#hidden-process-retry-scheduling) under
+The boundary counts apply to `oldest-boundary-v1`,
+[`oldest-boundary-v2`](#hidden-process-retry-scheduling) and
+[`oldest-boundary-v3`](#short-process-qualification-windows) under
 `scheduling.after_policy`. The candidate count minus
 `completed_boundaries` includes deferred candidates and attempts that
 did not finish both calls on time within the same connection.
@@ -9899,8 +9900,8 @@ retires the prior key sets `prior_invalidated` on that record.
 **Hidden-process retry scheduling**
 
 On development main, look for `scheduling.policy` set to
-`fair-fresh-batch-v2` and `after_policy` set to `oldest-boundary-v2`.
-Earlier schedulers can omit the following fields. An absent field gives
+`fair-fresh-batch-v3` and `after_policy` set to `oldest-boundary-v3`.
+The v2 pair also reports these retry counts. An absent field gives
 no measurement. The [retry order](ARCHITECTURE.md#hidden-process-retry-scheduling)
 affects both phases. The existing disposition rules still apply.
 
@@ -9928,6 +9929,31 @@ and `without_success`. It ends at the second read or batch finish,
 respectively. This is a PID queue interval. Do not assign it to a
 particular process lifetime. A clock conflict or source change leaves
 visit intervals and their maxima null.
+
+<a id="short-process-qualification-windows"></a>
+
+**Short process qualification windows**
+
+The v3 scheduling policies keep a turn across short scans. CLI reports
+and KMON `cross_view_json` events expose the following fields under
+`scheduling`. Use the parent batch once when reading multiple events.
+
+| Field | Meaning |
+| --- | --- |
+| `before_on_time` | First reads returning before the reserved deadline, even when no identity was available |
+| `admission_offset`, `after_offset` | Starting positions from 0 through 7 in the two independent cycles |
+| `recover_boundary` | A previous admission phase produced no complete pair and the oldest unfinished boundary can receive priority |
+| `completion_spacing` | Admission turns between the last two batches with completed pairs, zero until both exist, saturated at the 32-bit unsigned maximum |
+| `recovery_delay` | Extra FIFO turns left before resuming the admission cycle, independent of wall time |
+
+The console summary and KMON incomplete-coverage warning also include
+`before_on_time`. The other fields describe the state entering the scan.
+Positions 3 and 7 can serve priorities. A first call that stalls uses a
+turn, while a late call after a timely prefix retains its turn. See the
+[service rules](ARCHITECTURE.md#short-process-qualification-windows).
+Compare `attempted`, `before_on_time`, `after_attempted` and
+`completed_boundaries` before interpreting any shortfall. Each counts
+a different step. A timely return alone cannot establish a lifetime.
 
 CI/VBS structured output is `kn-live-dbg.vbs.v2`. Unavailable values are `null`;
 HVCI flags and CI debugger mode have distinct meanings. The removed v1 fields

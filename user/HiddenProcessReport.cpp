@@ -151,12 +151,18 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result)
     json << L",\"comparison_started_ms\":" << result.ComparisonStartedMs;
     json << L",\"comparison_finished_ms\":" << result.ComparisonFinishedMs;
     const auto& s = result.Scheduling;
-    json << L",\"scheduling\":{\"policy\":\"fair-fresh-batch-v2\",\"source_epoch\":" << s.SourceEpoch
+    json << L",\"scheduling\":{\"policy\":\"fair-fresh-batch-v3\",\"source_epoch\":" << s.SourceEpoch
         << L",\"started_ms\":" << s.StartedMs << L",\"finished_ms\":" << s.FinishedMs
         << L",\"candidates\":" << s.Candidates << L",\"batch_limit\":" << s.BatchLimit
         << L",\"selected\":" << s.Selected << L",\"attempted\":" << s.Attempted
         << L",\"deferred\":" << s.Deferred << L",\"completed_boundaries\":" << s.CompletedBoundaries
-        << L",\"after_policy\":\"oldest-boundary-v2\",\"after_attempted\":" << s.AfterAttempted
+        << L",\"before_on_time\":" << s.BeforeOnTime
+        << L",\"admission_offset\":" << s.AdmissionOffset
+        << L",\"after_offset\":" << s.AfterOffset
+        << L",\"recovery_delay\":" << s.RecoveryDelay
+        << L",\"completion_spacing\":" << s.CompletionSpacing
+        << L",\"recover_boundary\":" << (s.RecoverBoundary ? L"true" : L"false")
+        << L",\"after_policy\":\"oldest-boundary-v3\",\"after_attempted\":" << s.AfterAttempted
         << L",\"max_completed_boundary_wait_ms\":" << s.MaxCompletedBoundaryWaitMs
         << L",\"max_pending_boundary_wait_ms\":" << s.MaxPendingBoundaryWaitMs
         << L",\"max_serviced_wait_ms\":" << s.MaxServicedWaitMs

@@ -19853,7 +19853,9 @@ static void PrintHiddenProcHelp()
     std::wcout << L"and budget limits remain unverified records. A session queue rotates up to 128\n";
     std::wcout << L"candidates, reserving fresh comparison time within a cooperative 5-second budget.\n";
     std::wcout << L"Repeated scans resume pending work; source replacement resets scheduling hints.\n";
-    std::wcout << L"Retries share optional slots with new candidates. Failed attempts rotate too.\n";
+    std::wcout << L"Both phases carry their turn across scans. Timely failures rotate. A late call\n";
+    std::wcout << L"keeps its place unless it was first in its phase. Retries and new candidates\n";
+    std::wcout << L"share optional slots. Extra FIFO turns can shift recovery after missed scans.\n";
     std::wcout << L"First waits follow candidate PIDs. Repeated failures slow priority retries.\n";
     std::wcout << L"JSON reports timed active revisits for matching sampled lifetimes. Open history\n";
     std::wcout << L"does not confirm the current PID owner. In-flight calls are not interrupted.\n";
@@ -19983,6 +19985,7 @@ static void HandleHiddenProcCommand(
                    << L" ignored=" << result.IgnoredCount
                    << L" attempted=" << result.Scheduling.Attempted
                    << L" deferred=" << result.Scheduling.Deferred
+                   << L" before_on_time=" << result.Scheduling.BeforeOnTime
                    << L" after_attempted=" << result.Scheduling.AfterAttempted
                    << L" completed_boundaries=" << result.Scheduling.CompletedBoundaries
                    << L" timed_successes=" << result.Scheduling.TimedSuccesses

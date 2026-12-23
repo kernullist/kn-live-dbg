@@ -69,6 +69,12 @@ struct HiddenProcessScheduling
     uint32_t Selected = 0;
     uint32_t Attempted = 0;
     uint32_t Deferred = 0;
+    uint32_t BeforeOnTime = 0;
+    uint32_t AdmissionOffset = 0;
+    uint32_t AfterOffset = 0;
+    uint32_t RecoveryDelay = 0;
+    uint32_t CompletionSpacing = 0;
+    bool RecoverBoundary = false;
     uint32_t AfterAttempted = 0;
     uint32_t CompletedBoundaries = 0;
     const wchar_t* RevisitStatus = L"not_run";

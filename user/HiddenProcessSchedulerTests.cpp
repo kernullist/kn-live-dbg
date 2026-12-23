@@ -361,7 +361,9 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
         auto second = Run(scheduler, source, values);
         check(second.Scheduling.BatchLimit < 128 && second.Scheduling.Attempted <= second.Scheduling.BatchLimit,
             "batch adapts to measured lifetime cost");
-        check(source.Before.front() == 115, "partial before batch advances only attempted candidates");
+        check(first.Scheduling.BeforeOnTime == 14 && source.Before.front() == 114 &&
+            second.Records[14].Qualification.BoundaryComplete,
+            "a late first-read suffix retains its place and needs two fresh calls");
     }
     {
         HiddenProcessScheduler scheduler;
@@ -715,6 +717,88 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
         check(!returned.Scheduling.MaxFirstPendingMs && !returned.Scheduling.RetryEligible,
             "departure drops outstanding first waits and retries");
     }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(16);
+        for (auto& v : values)
+        {
+            v.InSystemProcessInfo = true;
+        }
+        // Two calls enter the first phase but only one can return in time.
+        // Every other comparison is lost. Test both alignments of that loss.
+        for (uint32_t phase : {0u, 1u})
+        {
+            ++source.Connection;
+            std::set<uint32_t> completed;
+            bool valid = true;
+            for (uint32_t round = 0; round < 96; ++round)
+            {
+                const bool lost = round % 2 == phase;
+                source.ComparisonCost = lost ? 8 : 4;
+                const auto result = Run(scheduler, source, values, 8);
+                const auto& s = result.Scheduling;
+                valid = valid && s.Attempted == 2 && s.BeforeOnTime == 1 &&
+                    s.CompletedBoundaries == (lost ? 0u : 1u) && result.UnverifiedCount == (lost ? 16u : 15u);
+                if (!lost)
+                {
+                    valid = valid && source.After.size() == 1 && source.After.front() == source.Before.front();
+                    completed.insert(source.After.begin(), source.After.end());
+                }
+            }
+            check(valid && completed.size() == 16, "short phases cannot repeatedly isolate a fixed cohort");
+        }
+    }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(8);
+        source.Cost = 0;
+        source.ComparisonCost = 6;
+        Run(scheduler, source, values, 12);
+        auto quiet = Run(scheduler, source, values, 0);
+        auto resumed = Run(scheduler, source, values, 12);
+        check(!quiet.Scheduling.Attempted && quiet.Scheduling.AdmissionOffset == 3 &&
+            resumed.Scheduling.AdmissionOffset == 3 && resumed.Scheduling.AfterOffset == 3,
+            "unattempted selections cannot spend turns");
+        source.OnRead = [&](uint32_t, bool after) { if (after) source.Stop = true; };
+        auto stopped = Run(scheduler, source, values, 12);
+        source.OnRead = {};
+        auto next = Run(scheduler, source, values, 12);
+        check(stopped.Scheduling.AfterAttempted == 1 && !stopped.Scheduling.CompletedBoundaries &&
+            next.Scheduling.AfterOffset == 7 && next.Scheduling.RecoverBoundary,
+            "a cancelled first after call yields one turn and earns no completion");
+        source.OnRead = [&](uint32_t, bool after) { if (after) ++source.Connection; };
+        auto replaced = Run(scheduler, source, values, 12);
+        source.OnRead = {};
+        auto reset = Run(scheduler, source, values, 12);
+        check(!replaced.Scheduling.CompletedBoundaries && !reset.Scheduling.AdmissionOffset &&
+            !reset.Scheduling.AfterOffset && !reset.Scheduling.RecoverBoundary && !reset.Scheduling.CompletionSpacing,
+            "turns do not cross an interrupted connection");
+        values = Candidates(8, 500);
+        auto newSet = Run(scheduler, source, values, 12);
+        check(!newSet.Scheduling.AdmissionOffset && !newSet.Scheduling.AfterOffset,
+            "a wholly replaced cohort starts at the head of the service cycle");
+        source.Now = 0;
+        source.Pause = 0;
+        auto reversed = Run(scheduler, source, values, 12);
+        auto restarted = Run(scheduler, source, values, 12);
+        check(!reversed.Scheduling.AdmissionOffset && !reversed.Scheduling.AfterOffset &&
+            !restarted.Scheduling.AdmissionOffset && !restarted.Scheduling.AfterOffset,
+            "a clock conflict cannot supply turns to a later batch");
+    }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(8);
+        source.ComparisonCost = 2;
+        auto late = Run(scheduler, source, values, 4);
+        auto next = Run(scheduler, source, values, 4);
+        check(!late.Scheduling.BeforeOnTime && !next.Scheduling.BeforeOnTime &&
+            next.Scheduling.AdmissionOffset == 1 && source.Before.front() == 101 &&
+            !next.Scheduling.AfterOffset && !next.Scheduling.CompletedBoundaries,
+            "a stalled first admission yields to another candidate without using a second read");
+    }
     if (checks != nullptr)
     {
         *checks = count;
@@ -762,6 +846,27 @@ std::wstring BuildHiddenProcessSchedulingFixture(bool partial)
 
 namespace
 {
+    void WriteServiceRound(std::wostream& json, uint32_t round, const Source& source,
+        const HiddenProcessScanResult& result)
+    {
+        const auto writePids = [&](const std::vector<uint32_t>& pids)
+        {
+            json << L"[";
+            for (size_t i = 0; i < pids.size(); ++i)
+            {
+                json << (i ? L"," : L"") << pids[i];
+            }
+            json << L"]";
+        };
+        json << (round ? L"," : L"") << L"{\"before\":";
+        writePids(source.Before);
+        json << L",\"after\":";
+        writePids(source.After);
+        // Exercise the production summary writer without emitting hundreds
+        // of thousands of synthetic process records.
+        json << L",\"sample\":" << BuildHiddenProcessEventJson(result, result.Records.front()) << L"}";
+    }
+
     // Emit acquisition order separately from reported counts and intervals.
     void WriteVisitSeries(std::wostream& json, uint32_t size, uint32_t arrivals, uint32_t period = 5)
     {
@@ -774,15 +879,6 @@ namespace
         {
             record.InSystemProcessInfo = true;
         }
-        const auto writePids = [&](const std::vector<uint32_t>& pids)
-        {
-            json << L"[";
-            for (size_t i = 0; i < pids.size(); ++i)
-            {
-                json << (i ? L"," : L"") << pids[i];
-            }
-            json << L"]";
-        };
         json << L"{\"size\":" << size << L",\"arrivals\":" << arrivals << L",\"rounds\":[";
         for (uint32_t round = 0; round < 3 * ((size + 31) / 32); ++round)
         {
@@ -798,13 +894,7 @@ namespace
             auto fresh = Candidates(arrivals, 10000 + round * 100);
             values.insert(values.end(), fresh.begin(), fresh.end());
             auto result = Run(scheduler, source, values);
-            json << (round ? L"," : L"") << L"{\"before\":";
-            writePids(source.Before);
-            json << L",\"after\":";
-            writePids(source.After);
-            // Exercise the production summary writer without emitting hundreds
-            // of thousands of synthetic process records.
-            json << L",\"sample\":" << BuildHiddenProcessEventJson(result, result.Records.front()) << L"}";
+            WriteServiceRound(json, round, source, result);
         }
         json << L"]}";
     }
@@ -854,5 +944,62 @@ std::wstring BuildHiddenProcessVisitFixture()
     json << L"],\"alternating\":";
     WriteVisitSeries(json, 1025, 64, 2);
     json << L"}";
+    return json.str();
+}
+
+std::wstring BuildHiddenProcessServiceFixture()
+{
+    // Small admission limit, short time after comparison, or a late final
+    // admission as well. Only the first case uses zero-cost reads.
+    std::wostringstream json;
+    json << L"[";
+    bool first = true;
+    for (uint32_t width : {1u, 2u, 3u})
+    {
+        for (uint32_t mode = 0; mode < 3; ++mode)
+        {
+            for (uint32_t period : {1u, 2u, 5u})
+            {
+                HiddenProcessScheduler scheduler;
+                Source source;
+                source.Cost = mode == 0 ? 0 : 1;
+                const uint64_t budget = mode == 1 ? 5000 : 4 * (width + source.Cost);
+                const uint32_t arrivals = period == 1 ? 4 : 0;
+                const uint32_t rounds = period == 1 ? 64 : period * 48;
+                auto values = Candidates(16);
+                for (auto& record : values)
+                {
+                    record.InSystemProcessInfo = true;
+                }
+                json << (first ? L"" : L",") << L"{\"width\":" << width << L",\"mode\":" << mode
+                    << L",\"period\":" << period << L",\"rounds\":[";
+                first = false;
+                for (uint32_t i = 0; i < rounds; ++i)
+                {
+                    values.resize(16);
+                    auto fresh = Candidates(arrivals, 10000 + 10 * i);
+                    values.insert(values.end(), fresh.begin(), fresh.end());
+                    source.Failed.clear();
+                    if (arrivals)
+                    {
+                        source.Failed.insert(100);
+                        if (i % 2 == 0)
+                        {
+                            source.Failed.insert({101, 102, 103});
+                        }
+                    }
+                    source.ComparisonCost = mode == 1 ? budget - values.size() - width - 1 : budget / 2;
+                    if (i % period != 0)
+                    {
+                        source.ComparisonCost = budget;
+                    }
+                    const auto result = Run(scheduler, source, values, budget);
+                    WriteServiceRound(json, i, source, result);
+                }
+                json << L"]}";
+            }
+        }
+    }
+    json << L"]";
     return json.str();
 }

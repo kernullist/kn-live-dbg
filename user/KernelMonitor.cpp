@@ -10433,6 +10433,7 @@ void KernelMonitor::ScanHiddenProcesses()
         notes += L"; qualification_attempted=" + std::to_wstring(result.Scheduling.Attempted) +
             L"/" + std::to_wstring(result.Scheduling.Candidates) +
             L" deferred=" + std::to_wstring(result.Scheduling.Deferred) +
+            L" before_on_time=" + std::to_wstring(result.Scheduling.BeforeOnTime) +
             L" after_attempted=" + std::to_wstring(result.Scheduling.AfterAttempted) +
             L" completed_boundaries=" + std::to_wstring(result.Scheduling.CompletedBoundaries) +
             L" timed_successes=" + std::to_wstring(result.Scheduling.TimedSuccesses) +

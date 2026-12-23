@@ -3424,8 +3424,9 @@ authentication of a potentially compromised kernel.
 
 At most 128 candidates enter confirmation per scan under a cooperative
 five-second budget. CLI and KMON each retain a session scheduler across scanner
-instances, bound to the device connection epoch. Pending candidates rotate after
-each actual attempt, including failures; unattempted selections keep their place.
+instances, bound to the device connection epoch. A timely call rotates the
+candidate even if it fails. Unattempted selections and a late suffix keep
+their place. A stalled first call yields a turn.
 At least three of four selection slots serve the oldest queue entries.
 New API-unlisted candidates and [retries](#hidden-process-retry-scheduling)
 share the remaining slots. Departed candidates are pruned.
@@ -3472,10 +3473,9 @@ timely first call in this batch enter its after phase. Timely pairs
 move to the back even when the source could not read an identity.
 An interrupted tail stays in front of those finished pairs. When even
 the first after call runs out of time or is cancelled, that candidate
-yields its place without resetting its wait. If the previous batch
-attempted first reads and made no after call, the fourth selection
-slot can bring the oldest outstanding boundary into this batch for a
-fresh first read. The three reserved FIFO slots are unchanged.
+yields its place without resetting its wait. When a batch enters
+admission and completes no pair, the next optional admission can
+bring forward the oldest outstanding boundary for a fresh first read.
 
 Both queues discard departed PIDs and reset on connection changes.
 Neither carries process evidence into the next scan. A source change
@@ -3531,9 +3531,10 @@ uses the first three slots of every four in queue order, separately for
 first and second reads. The fourth can bring forward a retry. The eighth
 prefers a new candidate missing from both API views. An unused retry
 slot can also serve a new candidate on admission. An unused new slot
-can serve a retry in either phase. Recovery from an entire missed
-comparison retains precedence at the fourth admission. Fewer than four
-calls in a phase leave no room to bypass the queue.
+can serve a retry in either phase. Recovery from a missed comparison
+takes precedence at the first optional admission. The scheduler counts
+[turns across scans](#short-process-qualification-windows) even when a
+phase can serve fewer than four calls.
 
 A timely pair with complete inventories can earn a retry when it fails
 to establish an active observation. Exit and transition signals, a
@@ -3556,6 +3557,51 @@ again after an observed contradiction retires a success. Without a
 success there may be no identity to compare. A PID wait can therefore
 span unobserved reuse. Neither priority nor age supplies evidence for a
 verdict.
+
+### Short process qualification windows
+
+A batch with one usable read cannot reach its fourth slot on its own.
+On development main, [the scheduler](../user/HiddenProcessScheduler.cpp)
+carries the position in each eight-turn cycle between scans. The two
+positions advance independently. Only the scheduling state carries
+over. Each comparison still requires two fresh reads.
+
+| Phase | Turns consumed |
+| --- | --- |
+| Admission | First calls returning before the reserved deadline, including failed reads |
+| After the comparison | Pairs that finish on time before cancellation with the same source |
+
+In either phase a late call after a timely prefix keeps its queue
+position. If the first call itself stalls, that candidate yields one
+turn so someone else can try. This exception gives no completion credit.
+A phase with no calls spends nothing. A late suffix may therefore try
+the same position in the next scan. Count protected FIFO turns across
+scans, separately from attempted calls.
+
+#### Repeated loss of the comparison
+
+When admissions yield no complete pair, the next available optional
+admission can bring forward the oldest unfinished boundary. If an
+optional turn repeatedly falls in a lost comparison, even that recovery
+can miss the same subset indefinitely.
+
+The scheduler counts admission turns between the two most recent batches
+that completed at least one pair. On a miss using an optional position
+with fewer than four admission turns, it uses that spacing to delay the
+next optional turn. Starting at four, it finds the smallest stride
+coprime to the spacing and inserts the difference as extra FIFO turns.
+For example, when a comparison succeeds every two turns, a stride of
+five moves the opportunity from an even turn to an odd one. The older
+candidates keep their reserved share. No spacing is inferred before two
+batches have completed pairs.
+
+A source change, inconsistent clock, empty queue or complete replacement
+of the candidate set clears both offsets and recovery state. The
+[reported counters](COMMAND_REFERENCE.md#short-process-qualification-windows)
+describe queue service. The [phase tests](VALIDATION.md#short-process-qualification-windows-on-2026-12-24)
+use periodic losses and a controlled clock. Irregular outages, persistent
+unreadability and arrivals that disappear before their next turn still
+limit coverage.
 
 ## Native execution evidence levels
 

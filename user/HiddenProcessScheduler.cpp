@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <numeric>
 #include <tuple>
 
 namespace
@@ -23,10 +24,64 @@ namespace
     }
 }
 
+void HiddenProcessScheduler::ResetService()
+{
+    AdmissionOffset = AfterOffset = RecoveryDelay = 0;
+    SinceCompletion = CompletionSpacing = 0;
+    HaveCompletion = MissedAfterPhase = false;
+}
+
+void HiddenProcessScheduler::AdvanceService(const HiddenProcessScheduling& stats)
+{
+    // An overrun after a timely prefix leaves its slot available. A stalled
+    // first call yields one turn, without earning any completion credit.
+    const uint32_t admissions = stats.BeforeOnTime ? stats.BeforeOnTime : (stats.Attempted ? 1u : 0u);
+    const uint32_t completed = stats.CompletedBoundaries;
+    const uint32_t afterTurns = completed ? completed : (stats.AfterAttempted ? 1u : 0u);
+    AfterOffset = (AfterOffset + afterTurns) % 8;
+    if (!admissions)
+    {
+        return;
+    }
+    const uint32_t held = (std::min)(admissions, RecoveryDelay);
+    RecoveryDelay -= held;
+    const uint32_t turns = admissions - held;
+    const bool usedOptional = AdmissionOffset % 4 + turns >= 4;
+    AdmissionOffset = (AdmissionOffset + turns) % 8;
+    SinceCompletion += (std::min)(admissions, UINT32_MAX - SinceCompletion);
+    if (completed)
+    {
+        if (HaveCompletion)
+        {
+            CompletionSpacing = SinceCompletion;
+        }
+        HaveCompletion = true;
+        SinceCompletion = 0;
+        MissedAfterPhase = false;
+        return;
+    }
+
+    MissedAfterPhase = true;
+    if (admissions < 4 && usedOptional && CompletionSpacing)
+    {
+        // A fixed fourth slot can coincide with the same outage forever.
+        // Add FIFO turns until the spacing and the observed service period
+        // are coprime. For a 32-bit nonzero period a stride <= 29 suffices.
+        uint32_t stride = 4;
+        while (std::gcd(stride, CompletionSpacing) != 1)
+        {
+            ++stride;
+        }
+        RecoveryDelay = stride - 4;
+    }
+}
+
 std::vector<HiddenProcessRecord*> HiddenProcessScheduler::Select(
     const std::map<uint32_t, HiddenProcessRecord*>& current, uint32_t limit, bool after) const
 {
     const auto& queue = after ? BoundaryOrder : Order;
+    const uint32_t offset = after ? AfterOffset : AdmissionOffset;
+    const uint32_t delay = after ? 0 : RecoveryDelay;
     const auto ready = [&](uint32_t pid)
     {
         const auto& q = current.at(pid)->Qualification;
@@ -74,12 +129,13 @@ std::vector<HiddenProcessRecord*> HiddenProcessScheduler::Select(
             break;
         }
         uint32_t pid = *oldest;
-        if (!after && slot == 3 && MissedAfterPhase && !used.count(BoundaryOrder.front()))
+        const uint32_t turn = slot < delay ? 0 : (offset + slot - delay) % 8;
+        if (!after && slot < delay + 4 && turn % 4 == 3 && MissedAfterPhase && !used.count(BoundaryOrder.front()))
         {
             // Recover an entire missed comparison before optional retries.
             pid = BoundaryOrder.front();
         }
-        else if (slot % 4 == 3)
+        else if (turn % 4 == 3)
         {
             while (nextRetry < ranked && used.count(std::get<2>(retry[nextRetry])))
             {
@@ -91,7 +147,7 @@ std::vector<HiddenProcessRecord*> HiddenProcessScheduler::Select(
             }
             // Share the fourth and eighth slots. Keep at most one in eight
             // after calls reserved for new arrivals under sustained churn.
-            const bool freshTurn = slot % 8 == 7;
+            const bool freshTurn = turn == 7;
             if (nextRetry < ranked && (!freshTurn || nextFresh == fresh.size()))
             {
                 pid = std::get<2>(retry[nextRetry++]);
@@ -257,7 +313,6 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         Entries.clear();
         Order.clear();
         BoundaryOrder.clear();
-        MissedAfterPhase = false;
         PreviousFinishMs = 0;
         LifetimeCostMs = 1;
         InventoryCostMs = 2000;
@@ -294,6 +349,10 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
             ++it;
         }
     }
+    if (!clockValid || Entries.empty())
+    {
+        ResetService();
+    }
     for (const auto& item : current)
     {
         if (Entries.count(item.first) == 0)
@@ -318,6 +377,12 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
             }
         }
     }
+
+    stats.RecoveryDelay = RecoveryDelay;
+    stats.CompletionSpacing = CompletionSpacing;
+    stats.RecoverBoundary = MissedAfterPhase;
+    stats.AdmissionOffset = AdmissionOffset;
+    stats.AfterOffset = AfterOffset;
 
     // Leave room for fresh inventories and all after samples. Recent costs adapt
     // the batch size; a slow individual call can still overrun either deadline.
@@ -360,11 +425,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         auto& pending = Entries.at(candidate->ProcessId);
         const uint64_t begin = now();
         stats.MaxServicedWaitMs = (std::max)(stats.MaxServicedWaitMs, Elapsed(pending.SinceMs, begin));
-        // Advance failed attempts as well. A failing prefix cannot monopolize the
-        // next scan. Selection without an actual attempt does not advance it.
-        Order.splice(Order.end(), Order, pending.Position);
         pending.SinceMs = begin;
-        pending.NewPriority = false;
         stats.RetryAttempted += candidate->Visit.RetryEligible ? 1 : 0;
         auto& q = candidate->Qualification;
         q.Attempted = true;
@@ -373,6 +434,14 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         candidate->Visit.BeforeStartedMs = begin;
         q.Before = source.ReadLifetime(candidate->ProcessId, beforeDeadline);
         q.BudgetExceeded = now() >= beforeDeadline;
+        stats.BeforeOnTime += q.BudgetExceeded ? 0 : 1;
+        // A late suffix must get another opportunity. If the very first
+        // call stalls, rotate it so a slow PID cannot block the queue.
+        if (!q.BudgetExceeded || stats.Attempted == 1)
+        {
+            Order.splice(Order.end(), Order, pending.Position);
+            pending.NewPriority = false;
+        }
         slowestLifetimeMs = (std::max)(slowestLifetimeMs, Elapsed(begin, now()));
     }
     stats.Deferred = stats.Candidates - stats.Attempted;
@@ -444,7 +513,6 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         }
     }
     LifetimeCostMs = RecentCost(LifetimeCostMs, slowestLifetimeMs);
-    MissedAfterPhase = stats.Attempted != 0 && stats.AfterAttempted == 0;
     const bool batchSourceChanged = sourceChanged();
     if (batchSourceChanged)
     {
@@ -492,6 +560,14 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
             stats.MaxPendingBoundaryWaitMs = (std::max)(stats.MaxPendingBoundaryWaitMs,
                 Elapsed(entry.second.BoundarySinceMs, stats.FinishedMs));
         }
+    }
+    if (batchSourceChanged || !clockValid)
+    {
+        ResetService();
+    }
+    else
+    {
+        AdvanceService(stats);
     }
     if (!batchSourceChanged)
     {
