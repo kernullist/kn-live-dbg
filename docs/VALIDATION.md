@@ -13917,6 +13917,44 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Signed image comparison on 2026-12-23
+
+On Windows x64 with Python 3.12, the [comparison command](COMMAND_REFERENCE.md#compare-a-saved-instruction-with-a-signed-image)
+found the same 16 bytes in two saved blocks and in a separately cached
+kernel image at the saved WHEA stack top. No base relocation touched those
+16 bytes. Both that image and the installed kernel passed embedded signature
+verification with the same leaf certificate. Only the cached image matched
+all four recorded build fields. The installed image differed in timestamp
+and checksum. The tool stopped before comparing its bytes.
+
+The test certificate digest came from a separate local Windows image.
+File digests were calculated for this check. These controls establish
+agreement with a specified image under local trust conditions. No
+pre-incident approval record or independent evidence of the loaded
+file's identity was available. The stop stack does not identify the
+instruction that initiated the failure.
+
+[Ten comparison tests](../tools/test-crash-image.py) passed using an
+installed signed AMD64 kernel with a DIR64 field in `.text`, its SHA-256
+catalog and the observed leaf pins for each signature. For this test only,
+provide `--exe`, `--image`, `--catalog`, `--signer-sha256` and
+`--catalog-signer-sha256`. Run the script with `python -E -s -B -X utf8`.
+The tests use generated dumps and read the test files' digests locally.
+
+- An independent PE read formed expected bytes for a complete field
+  and for both partial overlaps. One window crossed two saved blocks.
+  Embedded and catalog signatures both qualified. A one-byte edit
+  produced a difference with no causal attribution.
+- Wrong pins, mismatched build fields, an incomplete window, invalid
+  inputs and hard-linked aliases did not produce equality. Duplicate
+  options that initially selected the last value now fail with exit 2.
+  In-memory layout controls covered unsupported and overlapping fixups,
+  import and certificate aliases, absent relocations and writable code.
+- The ten [window tests](../tools/test-crash-window.py) with SDK KD,
+  3,112 command self-checks and 162 public-content tests passed.
+  [Image comparison limits](ARCHITECTURE.md#comparing-saved-code-with-a-signed-image)
+  still apply. This run loaded no project driver.
+
 ## Saved instruction windows on 2026-12-23
 
 On one private AMD64 small dump the [WHEA driver report](COMMAND_REFERENCE.md#compare-driver-names-with-opaque-whea-sections)

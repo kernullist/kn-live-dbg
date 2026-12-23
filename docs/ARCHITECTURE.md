@@ -15255,6 +15255,42 @@ bytes and undecodable fields remain explicit. Verifying the crash on a
 particular host or attributing it to a device or driver requires evidence
 independent of the dump.
 
+### Comparing saved code with a signed image
+
+The [offline comparison](COMMAND_REFERENCE.md#compare-a-saved-instruction-with-a-signed-image)
+on development main asks whether a specific set of saved bytes agrees with
+one reference file. The operator supplies all paths and SHA-256 pins. The
+tool never chooses a file using a name from the dump.
+
+1. Hold distinct regular files on local fixed volumes, including their parent
+   directories. Check the reader, dump, image and optional catalog digests.
+   Windows must accept the embedded signature or the explicitly supplied
+   catalog membership and signature. The leaf certificate must match the
+   caller's DER digest. The trust check requests chain revocation checking
+   with cached URL retrieval only. [Windows trust flags](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/ns-wintrust-wintrust_data)
+2. Start the pinned reader with the open dump as standard input. Capture the
+   process image path check, exit status and report digest. Require a clean
+   session end, the expected report version and a complete [saved window](#saved-bytes-at-the-reported-instruction-pointer).
+   Reread the directory and all covering slices from the same file. Verify
+   both window hashes, the slice records and the selected module range.
+3. In the supported AMD64 small dump layout the 144-byte module entry
+   supplies the name offset, load base, image size, checksum and timestamp
+   at offsets `0`, `0x38`, `0x48`, `0x80` and `0x88`. Require a single
+   matching range, the ASCII export name from the PE, equal image size
+   and matching nonzero checksum and timestamp. These are build checks.
+   They cannot authenticate the resident module.
+4. Read up to 16 bytes by relative virtual address in a single executable,
+   non-writable section backed by file data. Exclude the declared import
+   address table. Add the base delta to each overlapping 64-bit field
+   before slicing it. [PE base relocations](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
+   Skip padding entries. Unsupported types, overlapping fixups and missing
+   relocation data for a moved image leave the result unresolved.
+5. Recheck the digests and report the saved, file and adjusted window
+   hashes with the affected relocation offsets. Neither outcome proves
+   what ran. Loader changes beyond these fixups, hotpatches, instrumentation
+   and earlier writes need independent evidence. The [validation record](VALIDATION.md#signed-image-comparison-on-2026-12-23)
+   distinguishes generated positive controls from a saved incident.
+
 ### Saved bytes at the reported instruction pointer
 
 On development main, four [saved dump reports](COMMAND_REFERENCE.md#locate-the-reported-instruction-in-a-saved-kernel-dump)

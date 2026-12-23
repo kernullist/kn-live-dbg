@@ -2214,6 +2214,26 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {v["rule"] for v in AUDIT.inspect("capture.txt", clip)})
         self.assertFalse(AUDIT.inspect("ordinary.json", b'{"exception":"timeout","frames":[1],"returned":2}'))
 
+    def test_signed_crash_reference_fragments(self):
+        keys = (
+            "crash_reader_binding", "crash_reader_exit", "crash_report_sha256", "crash_window_status",
+            "crash_input_pins", "crash_reference_signature", "crash_module_location", "crash_reference_mode",
+            "crash_image_base", "crash_ip_rva", "window_slices", "recorded_build", "reference_build_fields",
+            "crash_build_agreement", "crash_image_comparison", "reference_window_offset", "compared_ip_bytes",
+            "reference_original_sha256", "reference_normalized_sha256", "window_dir64_rvas", "raw_window_equal",
+            "normalized_window_equal", "loaded_image_identity_verified",
+        )
+        rows = [{key: None} for key in keys]
+        rows += [dict(reader="a", dump="b", image="c"), dict(leaf="k", image_size=1, checksum=2, timestamp=3)]
+        rows += [dict(schema="kn.crash_image.v1"), dict(candidate="saved_window_matches_signed_reference")]
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                for blob in (json.dumps(row), "log\\n"+json.dumps({"fragment": [row]})[:-2], json.dumps(row)[:-1]):
+                    with self.subTest(row=row, encoding=encoding):
+                        rules = {v["rule"] for v in AUDIT.inspect("log.txt", blob.encode(encoding))}
+                        self.assertIn("private-evidence-bundle", rules)
+        self.assertFalse(AUDIT.inspect("ordinary.json", b'{"image_size":1,"checksum":2,"timestamp":3}'))
+
     def test_saved_fault_site_and_fragments(self):
         rows = (dict(instruction_window={}), dict(instruction_window_role="exception_ip"), dict(window_ip_evidence=None),
                 dict(window_requested_bytes=16), dict(window_covered_bytes=8), dict(window_full_copies=0),

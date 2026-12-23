@@ -39,7 +39,14 @@ EXCEPTION_CONTEXT_FIELDS = ("exception_context", "exception_context_flags", "exc
                             "exception_limit_reached", "exception_matches_saved", "exception_matches_selected",
                             "consistent_frame_prefix", "exception_frames", "reconstructed_control_matches",
                             "previous_return_matches", "stack_pointer_advanced", "saved_frame_indices", "frame_location")
-FAULT_SITE_FIELDS = ("instruction_window", "instruction_window_role", "window_ip_evidence", "window_requested_bytes",
+FAULT_SITE_FIELDS = ("crash_reader_binding", "crash_reader_exit", "crash_report_sha256", "crash_window_status",
+                     "crash_input_pins", "crash_reference_signature", "crash_module_location", "crash_reference_mode",
+                     "crash_image_base", "crash_ip_rva", "window_slices", "recorded_build", "reference_build_fields",
+                     "crash_build_agreement", "crash_image_comparison", "reference_window_offset",
+                     "compared_ip_bytes", "reference_original_sha256", "reference_normalized_sha256",
+                     "window_dir64_rvas", "raw_window_equal", "normalized_window_equal",
+                     "loaded_image_identity_verified",
+                     "instruction_window", "instruction_window_role", "window_ip_evidence", "window_requested_bytes",
                      "window_covered_bytes", "window_full_copies", "window_table_offset", "window_block_count",
                      "instruction_slices", "window_block_index", "window_file_offset", "window_slice_start",
                      "window_slice_size", "window_slice_sha256", "saved_window_sha256", "window_interface_hr",
@@ -1288,7 +1295,7 @@ WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
 TRACE_CPU_FIELDS = ("trace_processors", "trace_cpuid", "cpuid_check_passed", "cpuid_evidence",
                     "cpu_masks_before", "cpu_masks_after", "leaf_1_ecx", "leaf_7_ebx", "leaf_14_ecx",
                     "leaf_80000001_ecx", "leaf_8000001b_eax")
-DUMP_EVIDENCE_SCHEMAS = (*REBOOT_REPORT_SCHEMAS, "kn.dump_read.v2", "kn.dump_initialization.v1", "kn.dump_capability_probe.v1", "kn.crash_capability_probe.v1")
+DUMP_EVIDENCE_SCHEMAS = (*REBOOT_REPORT_SCHEMAS, "kn.crash_image.v1", "kn.dump_read.v2", "kn.dump_initialization.v1", "kn.dump_capability_probe.v1", "kn.crash_capability_probe.v1")
 ETL_COMPARISON_MARKERS = (*ETL_COMPARISON_SCHEMAS, '"retained_sha256"', '"before_sha256"', '"supported_descriptors"',
                           '"verdict"', '"process_state"', '"started_ns"', '"unresolved_opcode_names"', '"admission_id"',
                           '"admission_sha256"', '"planned_slots"', '"distinct_source_hashes"', '"agreement_per_planned"', '"acquisition"', '"prefix_sha256"', '"observed_sha256"',
@@ -1320,7 +1327,7 @@ DUMP_EVIDENCE_MARKERS = (*DUMP_EVIDENCE_SCHEMAS, *(f'"{field}"' for field in REB
                          "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
                          '"filetime_100ns"', '"property_count"', '"system_time_utc"',
                          *(f'"{field}"' for field in FAULT_SITE_FIELDS), '"entry_stride"', '"lookup_hr"',
-                         '"base"', "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction",
+                         '"reader"', '"leaf"', '"base"', "saved_window_matches_signed_reference", "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction",
                          *(f'"{field}"' for field in EXCEPTION_CONTEXT_FIELDS), "exception_context_at_reported_instruction",
                          '"candidate_levels"', '"seek_win32_status"', '"first_file_sequence"', "saved_dump_probe", "saved_crash_probe",
                          '"expected_header_sha256"', '"range_evidence"', '"range_state"', '"span_sha256"', '"physical_read_sequence"', '"translation_reason"')
@@ -1545,6 +1552,7 @@ DUMP_EVIDENCE_FIELDS = tuple(frozenset(fields) for fields in (
     ("filetime_100ns", "property_count", "payload_sha256"),
     ("provider", "channel", "event_record_id", "system_time_utc"),
     *((field,) for field in FAULT_SITE_FIELDS),
+    ("reader", "dump", "image"), ("leaf", "image_size", "checksum", "timestamp"),
     *((field,) for field in EXCEPTION_CONTEXT_FIELDS),
     ("table_offset", "declared_entries", "entry_stride"),
     ("lookup_hr", "parameters_hr"), ("index", "base", "size", "name"),
@@ -2910,7 +2918,7 @@ def detached_evidence_object(text, offset, decoder, field_sets, schemas) -> bool
                                                 "wer_reports_describe_dump_stop", "storage_reset_between_saved_starts", "driver_name_in_opaque_section",
                                                 "whea_driver_range_in_returned_frames", "whea_driver_range_in_saved_stack_words",
                                                 "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
-                                                "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction", "exception_context_at_reported_instruction",
+                                                "saved_window_matches_signed_reference", "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction", "exception_context_at_reported_instruction",
                                                 "allocation_live_at_age_in_each_steady_round"):
                 return True
             if key == "schema" and value in schemas:

@@ -11853,6 +11853,46 @@ The optional [saved bytes](ARCHITECTURE.md#saved-bytes-at-the-reported-instructi
 use the reported exception IP only after its context and top frame agree.
 Keep dumps, receipts and both stack projections local.
 
+### Compare a saved instruction with a signed image
+
+From the root of development main on Windows x64, use Python 3.12 and a
+current Release build of KnLiveDbg. Set `$reader`, `$dumpPath` and `$image`
+to private local file paths. Supply the corresponding SHA-256 strings
+`$readerPin`, `$dumpPin` and `$imagePin` from a trusted record.
+`$leafPin` is the approved SHA-256 of the signing certificate's DER bytes.
+Obtain it independently of the file under review. Avoid redirecting either
+output stream onto an input. The shell can truncate the file before startup.
+
+```powershell
+$comparison = @(
+    '--mode', 'top', '--exe', $reader, '--exe-sha256', $readerPin,
+    '--dump', $dumpPath, '--dump-sha256', $dumpPin,
+    '--image', $image, '--image-sha256', $imagePin,
+    '--signer-sha256', $leafPin
+)
+$json = & python -E -s -B -X utf8 tools/compare-crash-image.py @comparison
+$exit = $LASTEXITCODE
+if ($exit -notin 0, 1 -or -not $json) { throw 'Comparison failed' }
+$result = $json | ConvertFrom-Json
+$result.status
+$result.reason
+$result.crash_build_agreement
+$result.crash_image_comparison
+```
+
+Use `top` for the saved WHEA driver stop stack, `fault` for the reported
+fault site or `exception` for the reconstructed exception location.
+The tool runs the corresponding [offline diagnosis](#locate-the-reported-instruction-in-a-saved-kernel-dump).
+For catalog verification append `--catalog` and `--catalog-sha256` with their
+values and use the catalog signer's certificate pin. Omit both for an
+embedded signature. There is no fallback between the two.
+
+Exit 0 means the [adjusted window](ARCHITECTURE.md#comparing-saved-code-with-a-signed-image)
+matches. Exit 1 distinguishes `reference_window_differs` from `unresolved`.
+For the latter check `reason` and the first missing prerequisite. Exit 2
+indicates a usage or output error. Keep the JSON, paths, digests and
+diagnostic files private. A match cannot establish the cause of a crash.
+
 ### Locate the reported instruction in a saved kernel dump
 
 For an AMD64 dump, add `--fault-site` immediately after the SHA-256
