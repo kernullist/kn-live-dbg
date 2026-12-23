@@ -3007,6 +3007,33 @@ distinguish reading agreement, independent verdict accuracy and the
 intersection of both. A correct value establishes agreement with the
 selected retained measurement only.
 
+### Comparing access to follow-up evidence
+
+The [four-reviewer workflow](BENCHMARK_CORPUS.md#compare-review-groups-with-and-without-measurements)
+uses one v4 assignment containing two isolated pairs. The evaluator
+reconstructs both pairs from the same archive and execution package. It
+checks the four distinct reviewer keys, the four sessions and two isolation
+nonces, matching first-pass displays for each role, the selected arm,
+the review mode and the rubric commitment. Both pairs use the digest of
+the entire assignment in their packets and signatures. Reversing the
+groups after collection changes that digest.
+
+The packet leaves the group label on the evaluator host. A review host
+can sign a second pass in either format. At replay the standard pair
+must supply v1 investigations. The observed pair must supply v2, which
+bind the measurements reconstructed from the archive. Missing checkpoints
+are explicit and produce a partial report. Verification errors reject
+the comparison.
+
+The [contrast report](VALIDATION.md#review-material-contrast-on-2026-12-23)
+retains each pair's results, matches the same role across groups and
+computes the difference in advice gaps on common questions. A question
+can contribute to a same-role comparison even when the other role lacks
+a final choice. It cannot then contribute to the four-person gap.
+Distinct keys establish separate signing identities. Reviewer recruitment,
+assignment, packet delivery and the timing of disclosure require independent
+oversight.
+
 ### Choosing an observation for an inconclusive claim
 
 The optional `plan` member of the v1 investigation report uses

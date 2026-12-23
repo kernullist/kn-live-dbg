@@ -1488,6 +1488,49 @@ retained hashes. It covers only the disposable objects in that
 operation. It does not attest to the parent or model worker and
 cannot prove a timeout from the absence of a decrement.
 
+## Review material contrast on 2026-12-23
+
+The [paired review suite](../tools/test-claim-review-pair.py) exercised a
+[four-person assignment](BENCHMARK_CORPUS.md#compare-review-groups-with-and-without-measurements)
+on Windows x64 with scripted responses to six registered questions.
+The two unaided packets had identical first-pass displays. The two
+assisted packets also matched. Each reviewer had a distinct key and
+session. All four packets committed to the same assignment and signed
+grading rubric.
+
+The controlled clock gave the following combined first-pass and follow-up
+totals. The observed unaided reviewer reported the correct measurement
+but made a wrong decision on the first question.
+
+| Common questions | Standard unaided | Standard assisted | Observed unaided | Observed assisted | Difference between advice gaps |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Six final choices per reviewer | 310 ns | 420 ns | 930 ns | 1240 ns | 200 ns |
+| Five questions correct for all four | 200 ns | 400 ns | 600 ns | 800 ns | 0 ns |
+
+Removing the observed unaided follow-up checkpoint left five four-person
+comparisons and all six registered questions. The same-role assisted
+comparison stayed unchanged. With all checkpoints absent the totals and
+differences were null.
+
+An initial counterexample entered an abstention, skipped the second
+question and quit at the third. The new comparison first counted three
+timed prompts as completed reviews. After the correction one first-pass
+interval and one final abstention remained. No pair of A/B answers
+qualified. An independent calculation checked 1,728 combinations of
+review states, choices and reference labels in the same-role summary.
+
+The evaluator rejected reused identities, duplicated sessions and
+nonces, differing modes or views, swapped groups, exchanged follow-ups
+and a signed investigation without the assigned observations. The
+standard pair could not obtain observation packets through this workflow.
+The [command examples](BENCHMARK_CORPUS.md#compare-review-groups-with-and-without-measurements)
+ran with real signed files and scripted answers. Replaying the same
+two-person fixtures with the parent at `51fb0d01` and the current code
+produced equal v6 and v7 comparison results.
+
+The clock values test arithmetic. These runs provide no estimates of
+reviewer speed, independence or benefit from the model.
+
 ## Follow-up observation checks on 2026-12-23
 
 The [paired review tests](../tools/test-claim-review-pair.py) exercised

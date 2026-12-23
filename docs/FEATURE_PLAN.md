@@ -305,10 +305,12 @@ separates presentation and verification costs from response time.
 records attempts, failures, revised decisions and time spent after the
 first review. Optional [observation checks](BENCHMARK_CORPUS.md#check-readings-against-retained-observations)
 compare the reviewers' typed measurements with retained parent probes,
-terminal I/O results or participant records. The study must distinguish
-reviews with this additional evidence from reviews using only the original
-display. An independent study with retained evidence is still needed
-to measure expert time savings and decision quality.
+terminal I/O results or participant records. The [four-person assignment](BENCHMARK_CORPUS.md#compare-review-groups-with-and-without-measurements)
+separates access to those measurements from access to recorded advice.
+[Automated checks](VALIDATION.md#review-material-contrast-on-2026-12-23)
+verify the comparison on shared questions. An independent study with
+retained evidence is still needed to measure expert time savings and
+decision quality.
 
 For Gate 4, P16 can replay a registered Windows event corpus and check every
 allocated event in its EVTX files for overlap between development and heldout

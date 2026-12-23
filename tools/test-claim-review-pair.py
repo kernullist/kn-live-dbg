@@ -612,6 +612,183 @@ raise SystemExit(app["model"].main(app["work"].FAMILY, app["execute"]))
                     "paired_times", "paired_setup_times", "paired_response_times")]
                 self.assertEqual(int(total), int(setup) + int(response))
 
+    def assign_contrast(self, grading=()):
+        self.contrast_keys = {}
+        self.assignment = self.root / "pairs" / "assignment.knclaims"
+        self.contrast_args = ["assign-contrast", *self.base, "--view", "arm-2", "--review-mode", "scripted",
+                              *grading, "--out", self.assignment.parent]
+        for group in ("standard", "observed"):
+            for role in ROLES:
+                name = group + "-" + role
+                path = self.root / (name + ".pem")
+                key = EXEC["generate"](path)
+                self.contrast_keys[name] = path
+                self.contrast_args.extend(["--" + name + "-reviewer-sha256", sha(key.public_key().public_bytes_raw())])
+        result, err = self.call(*self.contrast_args)
+        self.assertEqual(err, b"")
+        self.assertEqual(result["schema"], "kn.claim_review_assigned.v4")
+        self.assertEqual(result["review_assignment_sha256"], pin(self.assignment))
+        self.assertEqual(self.assignment.read_bytes(), encoded(result["assignment"]))
+        self.assertTrue(inspect("renamed.txt", self.assignment.read_bytes()))
+        self.assertEqual(result["assignment"]["schema"], "kn.claim_review_assignment.v4")
+        self.contrast_plan = result["assignment"]
+        self.bound = ["--assignment", self.assignment, pin(self.assignment)]
+        self.contrast_flags = ["contrast", *self.base, *self.bound, *grading]
+        for name in self.contrast_keys:
+            path = self.assignment.parent / (name + ".knclaims")
+            self.assertEqual(result["review_packets"][name], pin(path))
+            packet = json.loads(path.read_bytes())
+            self.assertEqual(packet["review_assignment_sha256"], pin(self.assignment))
+            self.assertNotIn(b"review_isolation_nonce", path.read_bytes())
+            self.assertNotIn(b"followup_rubric_sha256", path.read_bytes())
+        for role in ROLES:
+            packets = [self.assignment.parent / (group + "-" + role + ".knclaims")
+                       for group in ("standard", "observed")]
+            a, b = [json.loads(p.read_bytes()) for p in packets]
+            self.assertEqual(a["review_displays"], b["review_displays"])
+            self.assertNotEqual(a["review_session"], b["review_session"])
+
+    def contrast_options(self, group, role):
+        name = group + "-" + role
+        slot = self.contrast_plan[group][role]
+        path = self.assignment.parent / (name + ".knclaims")
+        return ["--packet", path, pin(path), "--reviewer-sha256", slot["reviewer_sha256"],
+                "--review-session", slot["review_session"], "--view", slot["view"],
+                "--review-mode", slot["review_mode"], "--signing-key", self.contrast_keys[name],
+                "--out", self.root / name]
+
+    def test_contrast_results(self):
+        self.prepare_decision()
+        grade, seal = self.seal_decision()
+        self.assign_contrast(grade)
+        reviews, actions = {}, {}
+        for index, (name, unit) in enumerate(zip(self.contrast_keys, (10, 20, 30, 40)), 1):
+            group, role = name.split("-")
+            options = self.contrast_options(group, role)
+            answers = (b"A N\n" if index == 2 else b"B F\n") + b"A N\nA N\nB N\nB N\nB N\n"
+            self.call("respond", *options, text=answers, script=CLOCK.replace("UNIT", str(unit)))
+            review = reviews[name] = self.root / name / "review-06.knclaims"
+            selector = [*self.base, *self.bound, *options[3:-4], "--receipt", review, "--receipt-sha256", pin(review)]
+            replay, _ = self.call("replay", *selector)
+            self.assertEqual(replay["review_assignment_sha256"], pin(self.assignment))
+            follow = ["investigate", *change(options, "out", self.root / (name + "-work")),
+                      "--receipt", review, "--receipt-sha256", pin(review)]
+            out = self.root / (name + "-measures")
+            if group == "observed":
+                report, _ = self.call("observations", *selector, "--out", out)
+                self.assertEqual(report["requested"], 1)
+                measurement = out / "observations.knclaims"
+                follow.extend(["--observations", measurement, pin(measurement)])
+                answer = b"B 0 private\n" if role == "unaided" else b"A 0 private\n"
+            else:
+                self.call("observations", *selector, "--out", out, code=2)
+                self.assertFalse(out.exists())
+                answer = b"A private\n" if index == 1 else b""
+            self.call(*follow, text=answer, script=CLOCK.replace("UNIT", str(unit * 10)))
+            record = actions[name] = self.root / (name + "-work") / ("investigation-%02d.knclaims" % bool(answer))
+            self.contrast_flags.extend(["--" + name + "-receipt", review, pin(review),
+                                        "--" + name + "-investigation", record, pin(record)])
+
+        result, err = self.call(*self.contrast_flags)
+        self.assertEqual(err, b"")
+        self.assertEqual(result["schema"], "kn.claim_review_contrast.v1")
+        self.assertEqual(result["registered"], 6)
+        self.assertTrue(result["complete"])
+        self.assertNotIn(b'"observation_value"', encoded(result))
+        self.assertNotIn(b'"investigation_note"', encoded(result))
+        for group, version in (("standard", 6), ("observed", 7)):
+            report = result["review_conditions"][group]
+            self.assertEqual(report["followup_attestation"], seal["followup_attestation"])
+            self.assertEqual(report["schema"], f"kn.claim_review_comparison.v{version}")
+            self.assertEqual(report["review_assignment_sha256"], pin(self.assignment))
+        left = result["material_by_role"]["unaided"]
+        self.assertEqual(left["known_final_pairs"], dict(pairs=6, both_correct=5, standard_only_correct=1,
+                                                        observed_only_correct=0, neither_correct=0))
+        self.assertEqual(left["attempt_times"], dict(pairs=1, standard_ns="100", observed_ns="300",
+                                                     observed_minus_standard_ns="200"))
+        self.assertEqual(left["correct_final_times"]["observed_minus_standard_ns"], "400")
+        right = result["material_by_role"]["assisted"]
+        self.assertEqual(right["both_requested_over_registered"]["numerator"], 0)
+        self.assertIsNone(right["attempt_times"]["standard_ns"])
+        self.assertEqual(right["final_times"]["observed_minus_standard_ns"], "820")
+        four = result["four_reviewer_times"]
+        self.assertEqual(four["final"]["cases"], 6)
+        self.assertEqual(four["final"]["observed_minus_standard_gap_ns"], "200")
+        self.assertEqual(four["all_correct"]["cases"], 5)
+        self.assertEqual(four["all_correct"]["observed_minus_standard_gap_ns"], "0")
+
+        # The second pass must use the assigned material even with an authentic reviewer signature.
+        name = "observed-unaided"
+        opts = change(self.contrast_options(*name.split("-")), "out", self.root / "wrong")
+        self.call("investigate", *opts, "--receipt", reviews[name], "--receipt-sha256", pin(reviews[name]),
+                  text=b"A private\n")
+        i = self.contrast_flags.index("--" + name + "-investigation")
+        path = self.root / "wrong" / "investigation-01.knclaims"
+        for bad in (path, actions["observed-assisted"], actions["standard-unaided"]):
+            self.call(*self.contrast_flags[:i+1], bad, pin(bad), *self.contrast_flags[i+3:], code=2)
+        missing = [*self.contrast_flags[:i], "--missing-" + name + "-investigation", *self.contrast_flags[i+3:]]
+        partial, _ = self.call(*missing, code=1)
+        self.assertEqual(partial["registered"], 6)
+        self.assertEqual(partial["four_reviewer_times"]["final"]["cases"], 5)
+        self.assertEqual(partial["material_by_role"]["unaided"]["both_final_over_registered"]["numerator"], 5)
+        self.assertIsNone(partial["material_by_role"]["unaided"]["attempt_times"]["observed_ns"])
+        self.assertEqual(partial["material_by_role"]["assisted"], right)
+        self.call(*self.contrast_flags[:i], *self.contrast_flags[i+3:], code=2)
+        # Skipping or quitting has timing data but supplies no completed first review.
+        opts = change(self.contrast_options("observed", "assisted"), "out", self.root / "partial")
+        self.call("respond", *opts, text=b"C N\nS\nQ\n", code=1)
+        stopped = self.root / "partial" / "review-03.knclaims"
+        start = self.contrast_flags.index("--observed-assisted-receipt")
+        partial, _ = self.call(*self.contrast_flags[:start], "--observed-assisted-receipt", stopped, pin(stopped),
+                               "--missing-observed-assisted-investigation", code=1)
+        scores = partial["material_by_role"]["assisted"]
+        self.assertEqual(scores["first_times"]["pairs"], 1)
+        self.assertEqual(scores["final_times"]["pairs"], 1)
+        self.assertEqual(scores["known_final_pairs"]["pairs"], 0)
+        self.assertEqual(scores["final_abstentions"], dict(standard=0, observed=1))
+        self.assertEqual(partial["four_reviewer_times"]["final"]["cases"], 1)
+        self.assertIsNone(partial["four_reviewer_times"]["all_correct"]["observed_minus_standard_gap_ns"])
+
+        # Even with an accepted new roster digest, swapping the groups invalidates all four first receipts.
+        exchanged = dict(self.contrast_plan, standard=self.contrast_plan["observed"],
+                         observed=self.contrast_plan["standard"])
+        self.assignment.write_bytes(encoded(exchanged))
+        self.call(*self.contrast_flags[:self.contrast_flags.index("--assignment")+2], pin(self.assignment),
+                  *self.contrast_flags[self.contrast_flags.index("--assignment")+3:], code=2)
+
+    def test_contrast_assignment(self):
+        self.assign_contrast()
+        args = list(self.contrast_flags)
+        for name in self.contrast_keys:
+            args.extend(["--missing-" + name, "--missing-" + name + "-investigation"])
+        empty, _ = self.call(*args, code=1)
+        self.assertEqual(empty["registered"], 6)
+        self.assertIsNone(empty["four_reviewer_times"]["final"]["observed_minus_standard_gap_ns"])
+        for scores in empty["material_by_role"].values():
+            self.assertEqual(scores["both_final_over_registered"]["denominator"], 6)
+            self.assertIsNone(scores["final_times"]["standard_ns"])
+        self.call(*args, "--missing-standard-assisted", code=2)
+        self.call(*change(change(self.contrast_args, "out", self.root / "shared"),
+                          "observed-assisted-reviewer-sha256",
+                          self.contrast_plan["standard"]["unaided"]["reviewer_sha256"]), code=2)
+        self.assertFalse((self.root / "shared").exists())
+        for field in ("reviewer_sha256", "review_session", "review_isolation_nonce", "review_mode", "view"):
+            with self.subTest(field=field):
+                changed = copy.deepcopy(self.contrast_plan)
+                observed, standard = changed["observed"], changed["standard"]
+                if field == "review_isolation_nonce":
+                    observed[field] = standard[field]
+                elif field == "review_mode":
+                    for role in ROLES:
+                        observed[role][field] = "console"
+                elif field == "view":
+                    observed["assisted"][field] = "arm-1"
+                else:
+                    observed["assisted"][field] = standard["unaided"][field]
+                self.assignment.write_bytes(encoded(changed))
+                self.call(*args[:args.index("--assignment")+2], pin(self.assignment),
+                          *args[args.index("--assignment")+3:], code=2)
+
     def issue_observations(self, role, review, code=0):
         out = self.root / (role + "-observations")
         command = ["observations", *self.participant(role), "--receipt", review, "--receipt-sha256", pin(review),

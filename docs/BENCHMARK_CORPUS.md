@@ -1828,6 +1828,114 @@ where both reviewers met both requirements. See the [Windows controls](VALIDATIO
 A matching reading does not validate the prose in a note or prove that
 a reviewer made a new acquisition.
 
+### Compare review groups with and without measurements
+
+Use `assign-contrast` to commit to two [isolated pairs](#isolate-the-review-hosts)
+before distributing the first question. Use the same reference archive,
+execution package, review mode and assisted arm for everyone. Use four
+separate reviewer keys. Select the reviewers and record the allocation
+method independently. The tool does not randomize or verify their identities.
+
+| Group | Unaided first pass | Assisted first pass | Follow-up material |
+| --- | --- | --- | --- |
+| `standard` | Evidence | Evidence and recorded choices | Original display |
+| `observed` | Same evidence | Same evidence and choices | Original display and the requested retained measurements |
+
+On the evaluator host, set the four public key digests below. Reuse
+`@trust`, `@evidence`, `@signed`, `@screen`, `$reviewMode` and the optional
+`@grading` arguments from the isolated workflow. Use an empty array for
+`$grading` if there is no rubric. Set `$assistedView` to the registered
+`arm-1` or `arm-2`. Keep this output private.
+
+```powershell
+$tool = 'tools/review-claim-evidence.py'
+$directory = Join-Path $work 'contrast-assignment'
+$reviewers = @(
+    '--standard-unaided-reviewer-sha256', $standardUnaidedPin
+    '--standard-assisted-reviewer-sha256', $standardAssistedPin
+    '--observed-unaided-reviewer-sha256', $observedUnaidedPin
+    '--observed-assisted-reviewer-sha256', $observedAssistedPin
+)
+$issued = & $python -I -B $tool assign-contrast @trust @evidence @signed @screen @reviewers @grading --review-mode $reviewMode --view $assistedView --out $directory | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $issued.schema -cne 'kn.claim_review_assigned.v4') { throw 'No contrast assignment' }
+$assignmentFile = Join-Path $directory 'assignment.knclaims'
+$assignmentPin = $issued.review_assignment_sha256
+$bound = @('--assignment', $assignmentFile, $assignmentPin)
+```
+
+Retain the assignment digest separately before distribution. For each
+`$group` and `$role`, look up the session, key digest, view and mode in
+`$issued.assignment.$group.$role`. Send that person only the contents of
+`"$group-$role.knclaims"` under a neutral filename. Confirm its digest from
+`$issued.review_packets."$group-$role"` independently. A partial export
+without a verified assignment must be discarded. Collect all four signed
+`respond` checkpoints before releasing measurements to anyone. The evaluator
+is responsible for sequencing distribution across reviewers.
+
+- Both standard reviewers use [the original follow-up procedure](#record-the-results-of-follow-up-work).
+- For each observed reviewer, run [the observation procedure](#check-readings-against-retained-observations)
+  with this assignment. Their `investigate` command requires the issued
+  observations for a valid comparison. The evaluator enforces the condition
+  at replay. Even a session with zero requests can sign checkpoint 00.
+- Record the path and separately accepted digest of each checkpoint in
+  two-element arrays. For example, `$standardUnaidedFirst` contains the path
+  and digest of the standard unaided first pass. Use the same four prefixes
+  for the follow-ups. Replace a missing flag **and its two values** with
+  `--missing-standard-unaided` for a missing first pass or
+  `--missing-standard-unaided-investigation` for missing follow-up work,
+  changing the group and role as needed. A missing first pass requires both
+  declarations for that reviewer.
+
+```powershell
+$checkpoints = @(
+    '--standard-unaided-receipt'
+    $standardUnaidedFirst
+    '--standard-unaided-investigation'
+    $standardUnaidedNext
+    '--standard-assisted-receipt'
+    $standardAssistedFirst
+    '--standard-assisted-investigation'
+    $standardAssistedNext
+    '--observed-unaided-receipt'
+    $observedUnaidedFirst
+    '--observed-unaided-investigation'
+    $observedUnaidedNext
+    '--observed-assisted-receipt'
+    $observedAssistedFirst
+    '--observed-assisted-investigation'
+    $observedAssistedNext
+)
+$contrast = & $python -I -B $tool contrast @trust @evidence @signed @screen @bound @grading @checkpoints | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $contrast.schema -cne 'kn.claim_review_contrast.v1') { throw 'Contrast unavailable' }
+$contrast.complete
+$contrast.material_by_role
+$contrast.four_reviewer_times
+```
+
+Exit 1 preserves incomplete evidence. Exit 2 rejects invalid inputs.
+`review_conditions` keeps the standard v6 and observed v7 results separate.
+The group describes assigned access. A reviewer can decline further work,
+receive an unavailable measurement or supply an incorrect reading. Inspect
+`observation_checks` before interpreting the results.
+
+`material_by_role` matches questions across groups for the same role.
+It reports first-pass time for two completed reviews and attempt time
+for two attempted follow-ups, including failures. Final times add each
+reviewer's first pass and completed follow-up, including an explicit
+no-action decision. Final abstentions count among these timed pairs.
+`known_final_pairs` requires two A/B choices and a known reference.
+The counts over registered cases keep unanswered questions.
+
+`four_reviewer_times` uses common questions with four final choices, then
+the subset with four correct decisions. On each subset, subtract the
+unaided total from the assisted total within each group. Subtract the
+standard gap from the observed gap. Times are signed differences of totals
+in nanoseconds. A negative value means the observed gap was smaller.
+Empty subsets have null totals and differences. These are descriptive
+[matched comparisons](VALIDATION.md#review-material-contrast-on-2026-12-23).
+They do not isolate the effect of advice or additional measurements from
+reviewer differences, selection of follow-ups or prior access to evidence.
+
 ## Replay an owned Windows acquisition
 
 Use Python 3.11 or later on Windows to collect the two workloads. Build the

@@ -9516,6 +9516,14 @@ The reviewer passes the issued file and approved digest to
 and both sets of checkpoints. The comparison reports agreement with
 the retained measurements separately from verdict accuracy.
 
+For [two groups with different follow-up material](BENCHMARK_CORPUS.md#compare-review-groups-with-and-without-measurements),
+use `assign-contrast` with four reviewer key digests. Run `respond` for
+each person and issue `observations` only for the observed pair. Run
+`investigate` for all four, adding `--observations` for the observed pair.
+Use `contrast` with the v4 assignment and all eight checkpoint declarations.
+The evaluator keeps missing work in the registered counts. A checkpoint
+from the wrong condition fails verification.
+
 ## Session and memory
 
 Current main starts with the native mutation gate off. Use `write on` explicitly

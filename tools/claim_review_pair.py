@@ -29,6 +29,11 @@ def create(report, registration, args, rubric=None):
 
 def issue(report, registration, args, rubric=None):
     """Freeze both displays before either reviewer can sign an assigned answer."""
+    raw = encoded(roster(report, registration, args, rubric))
+    return raw, load(raw, report, registration)
+
+
+def roster(report, registration, args, rubric):
     slots = []
     for role in ROLES:
         key = getattr(args, role + "_reviewer_sha256")
@@ -47,13 +52,15 @@ def issue(report, registration, args, rubric=None):
         # Keep a random secret on the evaluator even if the reviewers later
         # exchange their two session IDs. The assignment commits to labels.
         assignment.update(schema=ISOLATED_ASSIGNMENT, review_isolation_nonce=secrets.token_hex(32))
-    raw = encoded(assignment)
-    # Apply the same role and scope checks as an independent reader.
-    return raw, load(raw, report, registration)
+    return assignment
 
 
 def load(raw, report, registration):
-    value = proof.decode(raw, LIMIT)
+    return bind(proof.decode(raw, LIMIT), sha(raw), report, registration)
+
+
+def bind(value, assignment_pin, report, registration):
+    """Require a canonical pair and bind both packets to the entire approved assignment."""
     isolated = value["schema"] == ISOLATED_ASSIGNMENT
     modes = ("console", "scripted", work.READBACK) if isolated else ("console", "scripted")
     studies = {}
@@ -83,9 +90,9 @@ def load(raw, report, registration):
         nonce = digest(value["review_isolation_nonce"])
         check(nonce not in sessions and nonce not in keys, "invalid isolation nonce")
         expected.update(schema=ISOLATED_ASSIGNMENT, review_isolation_nonce=nonce)
-    check(encoded(expected) == raw, "assignment differs from adjudicated evidence")
+    check(encoded(expected) == encoded(value), "assignment differs from adjudicated evidence")
     for study in studies.values():
-        study.bind_assignment(sha(raw), rubric_pin, rubrics.context(report))
+        study.bind_assignment(assignment_pin, rubric_pin, rubrics.context(report))
         if isolated:
             packet.attach(study)
     return studies
