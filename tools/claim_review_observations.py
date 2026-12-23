@@ -12,6 +12,7 @@ from owned_module_benchmark import check, decimal, encoded, fields, uint
 
 
 PACKET = work.FAMILY + "_observations.v1"
+JOINT_PACKET = work.FAMILY + "_observations.v2"
 ISSUED = work.FAMILY + "_observations_issued.v1"
 RECEIPT = work.FAMILY + "_investigation.v2"
 REPORT = work.FAMILY + "_investigation_report.v2"
@@ -49,13 +50,16 @@ def project(question, sources):
     return None
 
 
-def build(binding, requested, sources):
+def build(binding, requested, sources, *, review_set=None):
     rows = []
     for index in requested:
         question = sources.questions[index-1]
         check(question["case"] == index, "wrong observation order")
         rows.append(dict(case=index, review_measurement=project(question, sources)))
-    return encoded(dict(schema=PACKET, binding=binding, review_observations=rows))
+    data = dict(schema=PACKET, binding=binding, review_observations=rows)
+    if review_set is not None:
+        data.update(schema=JOINT_PACKET, review_set_sha256=review_set)
+    return encoded(data)
 
 
 def screen(value):
@@ -94,11 +98,16 @@ def screen(value):
             str(sum(r[0] == "D" for r in rounds)))
 
 
-def read(raw, binding, requested):
+def read(raw, binding, requested, *, review_set=None):
     data = proof.decode(raw, LIMIT)
-    fields(data, "schema binding review_observations", "observation packet")
+    names = "schema binding review_observations"
+    if review_set is not None:
+        names += " review_set_sha256"
+        check(review_set != "0"*64 and data["review_set_sha256"] == review_set, "different first-pass set")
+    fields(data, names, "observation packet")
     rows = data["review_observations"]
-    check(data["schema"] == PACKET and encoded(data["binding"]) == encoded(binding)
+    expected = JOINT_PACKET if review_set is not None else PACKET
+    check(data["schema"] == expected and encoded(data["binding"]) == encoded(binding)
           and type(rows) is list and len(rows) == len(requested), "different first pass")
     result = {}
     for i, row in zip(requested, rows, strict=True):

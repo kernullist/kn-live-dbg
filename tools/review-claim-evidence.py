@@ -59,6 +59,7 @@ def arguments():
         ("replay", (*reviewer, "receipt", "receipt-sha256")),
         ("assign", ("unaided-reviewer-sha256", "assisted-reviewer-sha256", "out")),
         ("assign-contrast", ("out",)),
+        ("release-observations", ("out",)),
         ("contrast", ()),
         ("compare", ()),
     ):
@@ -76,25 +77,30 @@ def arguments():
             sub.add_argument("--" + flag, required=True, action="append", help=OPTIONS[flag])
         if action == "seal-followups":
             continue
-        if action in ("assign", "assign-contrast", "compare", "contrast"):
+        if action in ("assign", "assign-contrast", "compare", "contrast", "release-observations"):
             sub.add_argument("--evaluator-sha256", action="append", help=OPTIONS["evaluator-sha256"])
             sub.add_argument("--followup-rubric", nargs=2, action="append", metavar=("PATH", "SHA256"),
                              help="private acceptable next steps and separately retained digest, required at both stages if used")
         if action == "investigate":
             sub.add_argument("--observations", nargs=2, action="append", metavar=("PATH", "SHA256"),
                              help="additional measurements and approved digest for this first-pass checkpoint")
+            sub.add_argument("--review-set-sha256", action="append",
+                             help="approved digest of all four first passes for joint observations")
         if action == "assign":
             sub.add_argument("--isolated", action="append_const", const=True,
                              help="issue separate packets for review without the reference archive")
         if action == "assign-contrast":
+            sub.add_argument("--joint-release", action="append_const", const=True,
+                             help="require all four completed first passes before releasing observations")
             for group in contrast.GROUPS:
                 for role in pair.ROLES:
                     name = role + "-reviewer-sha256"
                     sub.add_argument("--" + group + "-" + name, required=True, action="append", help=OPTIONS[name])
         if action not in ("assign", "assign-contrast", "respond", "investigate"):
-            sub.add_argument("--assignment", nargs=2, action="append", required=action in ("compare", "contrast", "observations"),
+            required = action in ("compare", "contrast", "observations", "release-observations")
+            sub.add_argument("--assignment", nargs=2, action="append", required=required,
                              metavar=("PATH", "SHA256"), help="private assignment and independently retained digest")
-        if action in ("compare", "contrast"):
+        if action in ("compare", "contrast", "release-observations"):
             if action == "compare":
                 sub.add_argument("--check-observations", action="append_const", const=True,
                                  help="rebuild the observation packets and check both reviewers' signed readings")
@@ -104,6 +110,8 @@ def arguments():
                 group = sub.add_mutually_exclusive_group(required=True)
                 group.add_argument("--" + role + "-receipt", nargs=2, action="append", metavar=("PATH", "SHA256"),
                                    help="signed checkpoint and independently retained digest")
+                if action == "release-observations":
+                    continue
                 group.add_argument("--missing-" + role, action="append_const", const=True,
                                    help="explicitly declare no checkpoint for this assigned reviewer")
                 followup = sub.add_mutually_exclusive_group(required=action == "contrast")
@@ -135,7 +143,7 @@ def arguments():
         check(selected[0] == selected[1], "declare both follow-up checkpoints")
         args.investigations = all(selected)
         check(not args.check_observations or args.investigations, "expected follow-up checkpoints")
-    if args.action in ("assign", "assign-contrast", "compare", "contrast") and args.evaluator_sha256 is not None:
+    if getattr(args, "evaluator_sha256", None) is not None and args.action != "seal-followups":
         check(args.followup_rubric, "an evaluator pin requires a signed rubric")
     if getattr(args, "review_mode", None) == work.READBACK:
         if args.action == "assign":
@@ -250,7 +258,8 @@ def execute(stack):
             if args.action == "investigate":
                 review = read(args.receipt, args.receipt_sha256, work.LIMIT)
                 supplement = read(*args.observations, observations.LIMIT) if args.observations else None
-                session = investigation.Session(session, review, supplement=supplement)
+                session = investigation.Session(session, review, supplement=supplement,
+                                                review_set=args.review_set_sha256)
             result = capture(inputs, session, args)
         except ImportError:
             raise ValueError("signature support unavailable") from None
@@ -289,19 +298,20 @@ def execute(stack):
             limit = rubrics.SEALED_LIMIT if args.evaluator_sha256 else rubrics.LEGACY_LIMIT
             rubric = read(*args.followup_rubric, limit)
         if args.action == "assign-contrast":
-            raw, groups = contrast.issue(report, registration, args, rubric)
+            raw, assignment = contrast.issue(report, registration, args, rubric)
             root, policy = destination(inputs, args.out)
             pins = {}
-            for group, studies in groups.items():
+            for group, studies in assignment.groups.items():
                 for role, study in studies.items():
                     name = group + "-" + role
                     cohort.publish_file(inputs, root / (name + ".knclaims"), policy, study.packet)
                     pins[name] = sha(study.packet)
-            result = dict(schema=contrast.ASSIGNED, complete=report["complete"], review_packets=pins,
+            schema = contrast.JOINT_ASSIGNED if assignment.joint_release else contrast.ASSIGNED
+            result = dict(schema=schema, complete=report["complete"], review_packets=pins,
                           review_assignment_sha256=sha(raw), assignment=proof.decode(raw, contrast.LIMIT))
             cohort.publish_file(inputs, root / "assignment.knclaims", policy, raw)
-        elif args.action == "contrast":
-            groups = contrast.load(read(*args.assignment, contrast.LIMIT), report, registration)
+        elif args.action in ("contrast", "release-observations"):
+            assignment = contrast.load(read(*args.assignment, contrast.LIMIT), report, registration)
 
             def checkpoints(kind, limit):
                 values = {}
@@ -312,9 +322,15 @@ def execute(stack):
                         values[group][role] = read(*source, limit) if source else None
                 return values
 
-            result = contrast.compare(groups, checkpoints("receipt", work.LIMIT),
-                                      checkpoints("investigation", investigation.LIMIT),
-                                      rubric, args.evaluator_sha256, sources)
+            first = checkpoints("receipt", work.LIMIT)
+            if args.action == "release-observations":
+                result, packets = contrast.release(assignment, first, rubric, args.evaluator_sha256, sources)
+                root, policy = destination(inputs, args.out)
+                for role, raw in packets.items():
+                    cohort.publish_file(inputs, root / (role + "-observations.knclaims"), policy, raw)
+            else:
+                result = contrast.compare(assignment, first, checkpoints("investigation", investigation.LIMIT),
+                                          rubric, args.evaluator_sha256, sources)
         elif args.action == "assign":
             raw, studies = pair.issue(report, registration, args, rubric)
             root, policy = destination(inputs, args.out)

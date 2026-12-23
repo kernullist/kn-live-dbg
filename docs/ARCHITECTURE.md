@@ -3034,6 +3034,32 @@ Distinct keys establish separate signing identities. Reviewer recruitment,
 assignment, packet delivery and the timing of disclosure require independent
 oversight.
 
+### Joint release of retained measurements
+
+A [v5 assignment](BENCHMARK_CORPUS.md#verify-four-first-passes-before-releasing-measurements)
+requires both pairs to finish the first pass. The evaluator verifies all
+four checkpoints against the original assignment, reconstructed displays
+and assigned keys. It checks the rubric when one was committed. Each
+review must contain a decision and a next step for every registered case.
+Availability of an independent reference is scored separately.
+
+The evaluator computes `review_set_sha256` over the canonical encoding
+of a `kn.claim_review_first_pass_set.v1` record with the assignment
+digest and a `first_checkpoints` map. The four keys are the group and role
+joined by a hyphen. Each value is the digest of that person's entire
+signed first pass. Both v2 observation packets carry the common digest.
+Neither packet includes the map. The reviewer checks the separately
+accepted set and packet digests before presentation. The existing v2
+investigation signature covers the entire packet through its digest.
+
+The evaluator reconstructs the set and both packets when checking
+observed follow-ups. A [v2 contrast result](VALIDATION.md#joint-observation-release-on-2026-12-23)
+separates the set digest from the roles with verified follow-up checkpoints.
+The set can be computed before any packet leaves the evaluator. A verified
+role can have a partial or empty checkpoint. This proves which files the
+signature covered. Actual disclosure time and access outside the study
+remain unobserved.
+
 ### Choosing an observation for an inconclusive claim
 
 The optional `plan` member of the v1 investigation report uses

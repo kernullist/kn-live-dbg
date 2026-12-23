@@ -1870,7 +1870,9 @@ Retain the assignment digest separately before distribution. For each
 `$issued.review_packets."$group-$role"` independently. A partial export
 without a verified assignment must be discarded. Collect all four signed
 `respond` checkpoints before releasing measurements to anyone. The evaluator
-is responsible for sequencing distribution across reviewers.
+is responsible for sequencing distribution across reviewers. For a check
+that requires the full set of signed first passes, use the
+[joint release procedure](#verify-four-first-passes-before-releasing-measurements).
 
 - Both standard reviewers use [the original follow-up procedure](#record-the-results-of-follow-up-work).
 - For each observed reviewer, run [the observation procedure](#check-readings-against-retained-observations)
@@ -1935,6 +1937,96 @@ Empty subsets have null totals and differences. These are descriptive
 [matched comparisons](VALIDATION.md#review-material-contrast-on-2026-12-23).
 They do not isolate the effect of advice or additional measurements from
 reviewer differences, selection of follow-ups or prior access to evidence.
+
+### Verify four first passes before releasing measurements
+
+Use this option when all four initial reviews must be complete before
+the evaluator prepares any measurements. It changes the assignment, so
+choose it before distributing the packets. Keep the same four reviewers,
+arm, mode, trust and grading inputs as in the [two-group example](#compare-review-groups-with-and-without-measurements).
+Use a fresh directory. The evaluator holds the assignment and all four
+first-pass files.
+
+```powershell
+$directory = Join-Path $work 'joint-assignment'
+$issued = & $python -I -B $tool assign-contrast --joint-release @trust @evidence @signed @screen @reviewers @grading --review-mode $reviewMode --view $assistedView --out $directory | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $issued.schema -cne 'kn.claim_review_assigned.v5') { throw 'No joint assignment' }
+$assignmentFile = Join-Path $directory 'assignment.knclaims'
+$assignmentPin = $issued.review_assignment_sha256
+$bound = @('--assignment', $assignmentFile, $assignmentPin)
+```
+
+Record the approved assignment digest separately and distribute only
+each person's first-pass packet. Run `respond` as before. Collect the
+four signed checkpoints and confirm their digests independently. Set
+each `First` variable below to its path and digest as a two-element
+array. The evaluator runs one command for both observed reviewers.
+
+```powershell
+$first = @(
+    '--standard-unaided-receipt'
+    $standardUnaidedFirst
+    '--standard-assisted-receipt'
+    $standardAssistedFirst
+    '--observed-unaided-receipt'
+    $observedUnaidedFirst
+    '--observed-assisted-receipt'
+    $observedAssistedFirst
+)
+$releaseDir = Join-Path $work 'joint-observations'
+$release = & $python -I -B $tool release-observations @trust @evidence @signed @screen @bound @grading @first --out $releaseDir | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $release.schema -cne 'kn.claim_review_observation_release.v1' -or $release.review_assignment_sha256 -cne $assignmentPin) { throw 'No verified release' }
+$release.complete
+$release.review_set_sha256
+$release.observation_packets
+```
+
+A first pass needs a decision on every registered question. An explicit
+abstention with a next step counts. A missing, unavailable, skipped,
+stopped or unfinished response prevents release. The single-reviewer
+`observations` command refuses this assignment. If export fails, discard
+the whole output directory even if one packet was written. Exit 1 can
+report gaps in the independent references or unavailable measurements
+after the four first passes have passed verification.
+
+Keep the release result on the evaluator host. Give the observed unaided
+reviewer only `unaided-observations.knclaims` and the observed assisted
+reviewer only `assisted-observations.knclaims`. Confirm both the shared
+`$reviewSetPin` from `review_set_sha256` and the individual `$measurePin`
+from `observation_packets.$role.review_observations_sha256` through a
+trusted channel. Set `$measureFile` to the received packet. Use the
+same [reviewer variables](#check-readings-against-retained-observations)
+as before.
+
+```powershell
+$followDir = Join-Path $work 'joint-follow-up'
+$follow = & $python -I -B $tool investigate --packet $packetFile $packetPin @scope --receipt $reviewFile --receipt-sha256 $reviewPin --observations $measureFile $measurePin --review-set-sha256 $reviewSetPin --signing-key $reviewKey --out $followDir | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $follow.review_observations_sha256 -cne $measurePin) { throw 'No joint follow-up' }
+$follow.investigation_sha256
+```
+
+The standard pair follows the original procedure. Even when there are
+no requested actions, retain the signed checkpoint 00. On the evaluator
+host use the [eight checkpoint declarations](#compare-review-groups-with-and-without-measurements)
+in `$checkpoints`, including explicit missing declarations. For a study
+that issued measurements, check the retained release digest against the
+one rebuilt from the first-pass files.
+
+```powershell
+$contrast = & $python -I -B $tool contrast @trust @evidence @signed @screen @bound @grading @checkpoints | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $contrast.schema -cne 'kn.claim_review_contrast.v2') { throw 'Joint comparison unavailable' }
+if ($contrast.review_set_sha256 -cne $release.review_set_sha256) { throw 'Different first-pass set' }
+$contrast.complete
+$contrast.verified_observation_roles
+```
+
+The evaluator can still run `contrast` before release. In that case omit
+the comparison with `$release`. The set digest is null until every first
+review is complete. A digest alone cannot prove delivery. The role list
+counts only supplied signed checkpoints that matched reconstructed
+packets, including partial second passes. Supplying an observed follow-up
+without all four matching first passes is a verification error. See the
+[Windows checks](VALIDATION.md#joint-observation-release-on-2026-12-23).
 
 ## Replay an owned Windows acquisition
 

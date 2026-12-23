@@ -1,6 +1,7 @@
 """Compare independent review pairs with and without retained follow-up measurements."""
 
 from types import SimpleNamespace
+from typing import NamedTuple
 
 import claim_cohort as cohort
 import claim_execution as proof
@@ -14,11 +15,21 @@ GROUPS = ("standard", "observed")
 ASSIGNMENT = work.FAMILY + "_assignment.v4"
 ASSIGNED = work.FAMILY + "_assigned.v4"
 REPORT = work.FAMILY + "_contrast.v1"
+JOINT_ASSIGNMENT = work.FAMILY + "_assignment.v5"
+JOINT_ASSIGNED = work.FAMILY + "_assigned.v5"
+JOINT_REPORT = work.FAMILY + "_contrast.v2"
+RELEASE = work.FAMILY + "_observation_release.v1"
+SET = work.FAMILY + "_first_pass_set.v1"
 LIMIT = 2 * pair.LIMIT + 256
 
 
+class Assignment(NamedTuple):
+    groups: dict
+    joint_release: bool
+
+
 def issue(report, registration, args, rubric):
-    roster = dict(schema=ASSIGNMENT)
+    roster = dict(schema=JOINT_ASSIGNMENT if args.joint_release else ASSIGNMENT)
     for group in GROUPS:
         options = SimpleNamespace(view=args.view, review_mode=args.review_mode, isolated=True,
                                   evaluator_sha256=args.evaluator_sha256)
@@ -33,7 +44,7 @@ def issue(report, registration, args, rubric):
 def load(raw, report, registration):
     value = proof.decode(raw, LIMIT)
     fields(value, "schema standard observed", "contrast assignment")
-    check(value["schema"] == ASSIGNMENT, "expected a four-person assignment")
+    check(value["schema"] in (ASSIGNMENT, JOINT_ASSIGNMENT), "expected a four-person assignment")
     groups = {}
     keys = set()
     nonces = set()
@@ -55,14 +66,15 @@ def load(raw, report, registration):
         check(a.rubric_pin == b.rubric_pin and a.displays == b.displays and
               all(a.binding[k] == b.binding[k] for k in ("view", "review_mode", "review_displays_sha256")),
               "different review conditions")
-    return groups
+    return Assignment(groups, value["schema"] == JOINT_ASSIGNMENT)
 
 
 def select(raw, report, registration, args):
-    if proof.decode(raw, LIMIT)["schema"] != ASSIGNMENT:
+    if proof.decode(raw, LIMIT)["schema"] not in (ASSIGNMENT, JOINT_ASSIGNMENT):
         return pair.select(pair.load(raw, report, registration), args)
-    groups = load(raw, report, registration)
-    for group, studies in groups.items():
+    assignment = load(raw, report, registration)
+    check(args.action != "observations" or not assignment.joint_release, "all four checkpoints required")
+    for group, studies in assignment.groups.items():
         if any(study.binding["reviewer_sha256"] == args.reviewer_sha256 for study in studies.values()):
             check(args.action != "observations" or group == "observed", "no assigned supplement")
             return pair.select(studies, args)
@@ -102,13 +114,52 @@ def compare_role(rows, role):
                 correct_final_times=intervals(both, role, "investigation_combined_ns"))
 
 
-def compare(groups, first, follow, rubric, evaluator, sources):
-    results = {}
-    for group, studies in groups.items():
-        result = pair.compare(studies, first[group], rubric, evaluator=evaluator)
-        investigation.compare(result, studies, first[group], follow[group],
-                              sources=sources if group == "observed" else None)
-        results[group] = result
+def first_pass(assignment, first, rubric, evaluator):
+    """Validate all four signatures and both rubrics before deriving a common commitment."""
+    results = {g: pair.compare(studies, first[g], rubric, evaluator=evaluator)
+               for g, studies in assignment.groups.items()}
+    if not assignment.joint_release:
+        return results, None
+    pins = {}
+    for group, result in results.items():
+        for role, review in result["reviews"].items():
+            if review is None or not review["review_complete"]:
+                return results, None
+            pins[group + "-" + role] = review["review_receipt_sha256"]
+    # Only the digest goes into each packet. Never expose the other
+    # reviewers' keys, answers or individual checkpoint digests there.
+    roster = results["standard"]["review_assignment_sha256"]
+    return results, sha(encoded(dict(schema=SET, review_assignment_sha256=roster, first_checkpoints=pins)))
+
+
+def release(assignment, first, rubric, evaluator, sources):
+    check(assignment.joint_release, "expected a joint assignment")
+    results, pin = first_pass(assignment, first, rubric, evaluator)
+    check(pin is not None, "incomplete first pass")
+    result = dict(schema=RELEASE, review_assignment_sha256=results["observed"]["review_assignment_sha256"],
+                  review_set_sha256=pin, complete=results["observed"]["adjudication_complete"],
+                  observation_packets={})
+    packets = {}
+    for role, study in assignment.groups["observed"].items():
+        session = investigation.Session(study, first["observed"][role], sources=sources, review_set=pin)
+        available = sum(expected is not None for _, expected in session.screens.values())
+        requested = len(session.screens)
+        result["complete"] = result["complete"] and available == requested
+        packets[role] = session.observation_packet
+        result["observation_packets"][role] = dict(review_observations_sha256=sha(packets[role]),
+                                                   requested=requested, available=available)
+    return result, packets
+
+
+def compare(assignment, first, follow, rubric, evaluator, sources):
+    results, pin = first_pass(assignment, first, rubric, evaluator)
+    observed = [r for r in pair.ROLES if follow["observed"][r] is not None]
+    if assignment.joint_release:
+        check(pin is not None or not observed, "cannot verify the first-pass set")
+    for group, studies in assignment.groups.items():
+        investigation.compare(results[group], studies, first[group], follow[group],
+                              sources=sources if group == "observed" else None,
+                              review_set=pin if group == "observed" else None)
     rows = []
     for a, b in zip(*(results[g]["questions"] for g in GROUPS), strict=True):
         check(all(a[k] == b[k] for k in a if k not in pair.ROLES), "different question")
@@ -127,7 +178,10 @@ def compare(groups, first, follow, rubric, evaluator, sources):
         difference = str(int(observed) - int(standard)) if subset else None
         return dict(cases=len(subset), **values, observed_minus_standard_gap_ns=difference)
 
-    return dict(schema=REPORT, review_assignment_sha256=results["standard"]["review_assignment_sha256"],
-                complete=all(r["complete"] for r in results.values()), registered=len(rows),
-                review_conditions=results, material_by_role={r: compare_role(rows, r) for r in pair.ROLES},
-                four_reviewer_times=dict(final=gaps(final), all_correct=gaps(correct)))
+    summary = dict(schema=REPORT, review_assignment_sha256=results["standard"]["review_assignment_sha256"],
+                   complete=all(r["complete"] for r in results.values()), registered=len(rows),
+                   review_conditions=results, material_by_role={r: compare_role(rows, r) for r in pair.ROLES},
+                   four_reviewer_times=dict(final=gaps(final), all_correct=gaps(correct)))
+    if assignment.joint_release:
+        summary.update(schema=JOINT_REPORT, review_set_sha256=pin, verified_observation_roles=observed)
+    return summary

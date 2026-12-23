@@ -308,7 +308,10 @@ compare the reviewers' typed measurements with retained parent probes,
 terminal I/O results or participant records. The [four-person assignment](BENCHMARK_CORPUS.md#compare-review-groups-with-and-without-measurements)
 separates access to those measurements from access to recorded advice.
 [Automated checks](VALIDATION.md#review-material-contrast-on-2026-12-23)
-verify the comparison on shared questions. An independent study with
+verify the comparison on shared questions. A [joint release](BENCHMARK_CORPUS.md#verify-four-first-passes-before-releasing-measurements)
+checks all four initial reviews before issuing the additional measurements.
+[Replay tests](VALIDATION.md#joint-observation-release-on-2026-12-23) also
+cover replacement of another reviewer's checkpoint. An independent study with
 retained evidence is still needed to measure expert time savings and
 decision quality.
 

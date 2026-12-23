@@ -9524,6 +9524,14 @@ Use `contrast` with the v4 assignment and all eight checkpoint declarations.
 The evaluator keeps missing work in the registered counts. A checkpoint
 from the wrong condition fails verification.
 
+When all four first passes must be complete, use
+[`assign-contrast --joint-release`](BENCHMARK_CORPUS.md#verify-four-first-passes-before-releasing-measurements).
+This v5 assignment requires `release-observations` with the four signed
+first passes. The observed pair adds `--review-set-sha256` to
+`investigate --observations`. The standard pair follows the original
+procedure. The evaluator's `contrast` command verifies the shared set
+again and reports the observed roles with matching signed checkpoints.
+
 ## Session and memory
 
 Current main starts with the native mutation gate off. Use `write on` explicitly

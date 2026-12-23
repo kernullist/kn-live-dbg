@@ -612,7 +612,7 @@ raise SystemExit(app["model"].main(app["work"].FAMILY, app["execute"]))
                     "paired_times", "paired_setup_times", "paired_response_times")]
                 self.assertEqual(int(total), int(setup) + int(response))
 
-    def assign_contrast(self, grading=()):
+    def assign_contrast(self, grading=(), *, joint=False):
         self.contrast_keys = {}
         self.assignment = self.root / "pairs" / "assignment.knclaims"
         self.contrast_args = ["assign-contrast", *self.base, "--view", "arm-2", "--review-mode", "scripted",
@@ -624,13 +624,16 @@ raise SystemExit(app["model"].main(app["work"].FAMILY, app["execute"]))
                 key = EXEC["generate"](path)
                 self.contrast_keys[name] = path
                 self.contrast_args.extend(["--" + name + "-reviewer-sha256", sha(key.public_key().public_bytes_raw())])
+        if joint:
+            self.contrast_args.append("--joint-release")
         result, err = self.call(*self.contrast_args)
         self.assertEqual(err, b"")
-        self.assertEqual(result["schema"], "kn.claim_review_assigned.v4")
+        self.assertEqual(result["schema"], "kn.claim_review_assigned.v5" if joint else "kn.claim_review_assigned.v4")
         self.assertEqual(result["review_assignment_sha256"], pin(self.assignment))
         self.assertEqual(self.assignment.read_bytes(), encoded(result["assignment"]))
         self.assertTrue(inspect("renamed.txt", self.assignment.read_bytes()))
-        self.assertEqual(result["assignment"]["schema"], "kn.claim_review_assignment.v4")
+        self.assertEqual(result["assignment"]["schema"],
+                         "kn.claim_review_assignment.v5" if joint else "kn.claim_review_assignment.v4")
         self.contrast_plan = result["assignment"]
         self.bound = ["--assignment", self.assignment, pin(self.assignment)]
         self.contrast_flags = ["contrast", *self.base, *self.bound, *grading]
@@ -656,6 +659,143 @@ raise SystemExit(app["model"].main(app["work"].FAMILY, app["execute"]))
                 "--review-session", slot["review_session"], "--view", slot["view"],
                 "--review-mode", slot["review_mode"], "--signing-key", self.contrast_keys[name],
                 "--out", self.root / name]
+
+    def test_joint_release(self):
+        self.prepare_decision()
+        grading, _ = self.seal_decision()
+        self.assign_contrast(grading, joint=True)
+        first = {}
+        base = ["release-observations", *self.base, *self.bound, *grading]
+
+        def receipts(files):
+            return [item for name, path in files.items() for item in ("--" + name + "-receipt", path, pin(path))]
+
+        def reject(options):
+            folder = self.root / "unissued"
+            self.call(*options, "--out", folder, code=2)
+            self.assertFalse(folder.exists())
+
+        plain = b"A N\nA N\nA N\nB N\nB N\nB N\n"
+        for name in self.contrast_keys:
+            options = self.contrast_options(*name.split("-"))
+            body = b"A F\n" + plain[4:] if name == "observed-unaided" else plain
+            self.call("respond", *options, text=body, script=CLOCK.replace("UNIT", "10"))
+            path = first[name] = self.root / name / "review-06.knclaims"
+            if name == "observed-unaided":
+                selector = [*self.base, *self.bound, *options[3:-4], "--receipt", path, "--receipt-sha256", pin(path)]
+                self.call("replay", *selector)
+                reject(["observations", *selector])
+                reject([*base, *receipts(first)])
+
+        # Even the fourth reviewer's valid prefix cannot release the first observer's measurements.
+        partial = dict(first)
+        partial["observed-assisted"] = first["observed-assisted"].with_name("review-05.knclaims")
+        reject([*base, *receipts(partial)])
+        reject([*base, *receipts(first), "--missing-observed-assisted"])
+        reject([*change(base, "evaluator-sha256", "1"*64), *receipts(first)])
+        wrong = dict(first)
+        wrong["standard-unaided"], wrong["standard-assisted"] = first["standard-assisted"], first["standard-unaided"]
+        reject([*base, *receipts(wrong)])
+        stopped = self.root / "skipped"
+        options = change(self.contrast_options("standard", "unaided"), "out", stopped)
+        self.call("respond", *options, text=plain[:20]+b"S\n", code=1)
+        skipped = dict(first)
+        skipped["standard-unaided"] = stopped / "review-06.knclaims"
+        reject([*base, *receipts(skipped)])
+        absent = ["--missing-" + name + "-investigation" for name in first]
+        summary, _ = self.call(*self.contrast_flags, *receipts(skipped), *absent, code=1)
+        self.assertIsNone(summary["review_set_sha256"])
+        self.assertEqual(summary["verified_observation_roles"], [])
+        self.assertEqual(summary["registered"], 6)
+
+        folder = self.root / "release"
+        released, err = self.call(*base, *receipts(first), "--out", folder)
+        self.assertEqual(err, b"")
+        self.assertEqual(released["schema"], "kn.claim_review_observation_release.v1")
+        expected = sha(encoded(dict(schema="kn.claim_review_first_pass_set.v1",
+                                    review_assignment_sha256=pin(self.assignment),
+                                    first_checkpoints={name: pin(path) for name, path in first.items()})))
+        self.assertEqual(released["review_set_sha256"], expected)
+        self.assertEqual({f.name for f in folder.iterdir()}, {role+"-observations.knclaims" for role in ROLES})
+        waiting, _ = self.call(*self.contrast_flags, *receipts(first), *absent, code=1)
+        self.assertEqual(waiting["review_set_sha256"], expected)
+        self.assertEqual(waiting["verified_observation_roles"], [])
+
+        def follow(name, output):
+            opts = change(self.contrast_options(*name.split("-")), "out", self.root / output)
+            return ["investigate", *opts, "--receipt", first[name], "--receipt-sha256", pin(first[name])]
+
+        records = {}
+        for name in first:
+            group, role = name.split("-")
+            command = follow(name, name+"-work")
+            count = int(name == "observed-unaided")
+            if group == "observed":
+                supplement = folder / (role + "-observations.knclaims")
+                metadata = released["observation_packets"][role]
+                self.assertEqual(metadata, dict(review_observations_sha256=pin(supplement),
+                                                requested=count, available=count))
+                raw = supplement.read_bytes()
+                self.assertTrue(inspect("renamed.txt", raw))
+                self.assertEqual(json.loads(raw)["schema"], "kn.claim_review_observations.v2")
+                self.assertEqual(json.loads(raw)["review_set_sha256"], expected)
+                for other, path in first.items():
+                    if other != name:
+                        self.assertNotIn(pin(path).encode(), raw)
+                        self.assertNotIn(self.contrast_plan[other.split("-")[0]][other.split("-")[1]]
+                                         ["reviewer_sha256"].encode(), raw)
+                command.extend(["--observations", supplement, pin(supplement)])
+                self.call(*command, code=2)
+                self.call(*command, "--review-set-sha256", "1"*64, code=2)
+                self.assertFalse((self.root / (name+"-work")).exists())
+                command.extend(["--review-set-sha256", expected])
+            self.call(*command, text=b"A 0 observed\n" if count else b"")
+            records[name] = self.root / (name+"-work") / ("investigation-%02d.knclaims" % count)
+
+        def actions(files):
+            flags = []
+            for name in first:
+                if name not in files:
+                    flags.append("--missing-" + name + "-investigation")
+                else:
+                    flags.extend(["--"+name+"-investigation", files[name], pin(files[name])])
+            return flags
+
+        result, _ = self.call(*self.contrast_flags, *receipts(first), *actions(records))
+        self.assertEqual(result["schema"], "kn.claim_review_contrast.v2")
+        self.assertEqual(result["review_set_sha256"], expected)
+        self.assertEqual(result["verified_observation_roles"], list(ROLES))
+        self.assertEqual(result["four_reviewer_times"]["all_correct"]["cases"], 6)
+        # Keep only one signed follow-up. Replacing an unrelated first receipt
+        # must still fail even when every supplied signature is valid.
+        one = actions({"observed-unaided": records["observed-unaided"]})
+        reduced, _ = self.call(*self.contrast_flags, *receipts(first), *one, code=1)
+        self.assertEqual(reduced["verified_observation_roles"], ["unaided"])
+        self.call(*self.contrast_flags, *receipts(skipped), *one, code=2)
+        replacement = self.root / "alternate"
+        options = change(self.contrast_options("standard", "assisted"), "out", replacement)
+        self.call("respond", *options, text=plain, script=CLOCK.replace("UNIT", "11"))
+        alternate = dict(first)
+        alternate["standard-assisted"] = replacement / "review-06.knclaims"
+        alone, _ = self.call(*self.contrast_flags, *receipts(alternate), *absent, code=1)
+        self.assertNotEqual(alone["review_set_sha256"], expected)
+        self.call(*self.contrast_flags, *receipts(alternate), *one, code=2)
+        # A locally re-approved replacement must not override the evaluator's reconstruction.
+        packet = json.loads((folder / "unaided-observations.knclaims").read_bytes())
+        packet["review_set_sha256"] = "2"*64
+        changed = self.root / "replacement.knclaims"
+        changed.write_bytes(encoded(packet))
+        self.call(*follow("observed-unaided", "changed"), "--observations", changed, pin(changed),
+                  "--review-set-sha256", "2"*64, text=b"A 0 reported\n")
+        wrong = actions({"observed-unaided": self.root / "changed" / "investigation-01.knclaims"})
+        self.call(*self.contrast_flags, *receipts(first), *wrong, code=2)
+        packet.pop("review_set_sha256")
+        packet["schema"] = "kn.claim_review_observations.v1"
+        changed.write_bytes(encoded(packet))
+        self.call(*follow("observed-unaided", "legacy"), "--observations", changed, pin(changed),
+                  text=b"A 0 reported\n")
+        legacy = actions({"observed-unaided": self.root / "legacy" / "investigation-01.knclaims"})
+        self.call(*self.contrast_flags, *receipts(first), *legacy, code=2)
 
     def test_contrast_results(self):
         self.prepare_decision()

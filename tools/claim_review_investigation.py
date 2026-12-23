@@ -48,7 +48,7 @@ class Session:
     """Derive the second pass solely from the original packet and a verified first pass."""
     receipt_schema = RECEIPT
 
-    def __init__(self, session, review, *, supplement=None, sources=None):
+    def __init__(self, session, review, *, supplement=None, sources=None, review_set=None):
         check(session.receipt_schema in (packet.RECEIPT, packet.READBACK_RECEIPT), "expected isolated review")
         events, _ = work.checked_events(review, session.receipt_schema, session.receipt_binding, session.displays)
         self.receipt_binding = dict(session.receipt_binding, review_receipt_sha256=sha(review))
@@ -57,9 +57,10 @@ class Session:
         self.line_limit = LINE_LIMIT
         if sources is not None:
             check(supplement is None, "unexpected external observations")
-            supplement = observations.build(self.receipt_binding, requested, sources)
+            supplement = observations.build(self.receipt_binding, requested, sources, review_set=review_set)
+        check(review_set is None or supplement is not None, "missing joint observations")
         if supplement is not None:
-            self.screens = observations.read(supplement, self.receipt_binding, requested)
+            self.screens = observations.read(supplement, self.receipt_binding, requested, review_set=review_set)
             self.observation_packet = supplement
             self.receipt_schema = observations.RECEIPT
             self.receipt_binding["review_observations_sha256"] = sha(supplement)
@@ -189,7 +190,7 @@ def outcomes(rows, role):
                                        correct_both=both, correct_neither=len(matched)-before-after+both))
 
 
-def compare(result, studies, receipts, records, *, sources=None):
+def compare(result, studies, receipts, records, *, sources=None, review_set=None):
     """Extend a verified pair. Missing follow-up evidence never removes a registered question."""
     rows = result["questions"]
     readback = result["review_mode"] == work.READBACK
@@ -202,7 +203,7 @@ def compare(result, studies, receipts, records, *, sources=None):
         events = report = None
         session = None
         if receipts[role] is not None and (raw is not None or sources is not None):
-            session = Session(study, receipts[role], sources=sources)
+            session = Session(study, receipts[role], sources=sources, review_set=review_set)
         if raw is not None:
             check(session is not None, "missing first pass")
             report, events = session.verify(raw)

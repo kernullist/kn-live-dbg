@@ -1488,6 +1488,55 @@ retained hashes. It covers only the disposable objects in that
 operation. It does not attest to the parent or model worker and
 cannot prove a timeout from the absence of a decrement.
 
+## Joint observation release on 2026-12-23
+
+The [joint release test](../tools/test-claim-review-pair.py) used four
+distinct reviewers, a signed evaluator rubric and six scripted questions
+per reviewer on Windows x64. With [the v5 assignment](BENCHMARK_CORPUS.md#verify-four-first-passes-before-releasing-measurements)
+the evaluator refused single-reviewer issuance. It also rejected three
+files, a signed five-question prefix in the fourth slot, a signed skip
+on the last question, the wrong evaluator and exchanged reviewers. These
+cases produced no release directory.
+
+After four complete reviews the evaluator issued two packets. One had a
+single requested measurement. The other had no requests. Both contained
+the same set digest. An independent calculation used the assignment digest
+and all four named signed checkpoint digests. Each packet excluded the
+other three reviewers' key and file digests.
+
+| Replay input | Result |
+| --- | --- |
+| Incomplete first review, no follow-ups | Six registered questions, null set digest, no verified observation roles |
+| Complete first reviews, no follow-ups | Set digest present, no verified observation roles |
+| One observed follow-up | Partial comparison with one verified role |
+| All follow-ups including checkpoint 00 | Both observed roles verified, six correct decisions per reviewer |
+| Same answers from the standard assisted reviewer with different signed times | The new first passes verified on their own. The original observed unaided follow-up failed even with the other three follow-ups omitted. |
+
+The reviewer rejected a missing or different set digest before creating
+an output directory. A changed packet and matching new local digests
+reached signing. The evaluator rejected both that response and a response
+signed over an individual v1 packet. The reconstructed packet must match
+the one covered by the signature.
+
+In a separate in-memory check each of four slots held a signed complete
+response, a signed prefix or no response. Of 81 combinations, only the
+one with four complete responses yielded a set digest. Synthetic records
+with 64 questions per reviewer, 64 directional rounds per question and
+512 non-BMP characters per note produced a 24,907-byte measurement
+packet and a 406,165-byte observed follow-up. All 64 questions matched.
+Removing the underlying directional observations kept the same first-pass
+set but changed the measurement packets. Verification rejected the old
+follow-ups.
+
+A separate run used eight hidden console sessions with automated input.
+Both observed roles verified, all four reviewers agreed with the reference
+on six questions, and setup plus response time equalled the signed
+follow-up interval for each participant. The PowerShell examples ran
+with scripted input. A comparison using the existing v4 workflow gave
+the same result as the parent at `27e3732c`. These checks establish
+relationships among recorded files. They cannot date the actual
+disclosure or exclude prior access through other channels.
+
 ## Review material contrast on 2026-12-23
 
 The [paired review suite](../tools/test-claim-review-pair.py) exercised a
