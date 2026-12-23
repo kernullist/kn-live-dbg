@@ -2214,6 +2214,36 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {v["rule"] for v in AUDIT.inspect("capture.txt", clip)})
         self.assertFalse(AUDIT.inspect("ordinary.json", b'{"exception":"timeout","frames":[1],"returned":2}'))
 
+    def test_recorded_stack_fragments(self):
+        fields = ("debugger_log_comparisons", "debugger_log_assessment", "primary_unwind_status",
+                  "debugger_input_role", "debugger_provenance_verified", "debugger_kind", "debugger_version",
+                  "debugger_stack_command", "debugger_registers_checked", "debugger_row_receipts",
+                  "debugger_row_offset", "debugger_row_bytes", "debugger_row_sha256",
+                  "debugger_vs_projection", "debugger_vs_reader", "debugger_expected_rows",
+                  "debugger_matching_rows", "debugger_matching_transitions", "debugger_checked_rows",
+                  "debugger_row_index", "debugger_sp_equal", "debugger_return_equal",
+                  "debugger_next_sp_equal", "debugger_uncompared_rows", "debugger_log_0",
+                  "debugger_log_1", "debugger_log_2", "debugger_log_3")
+        rows = [{field: None} for field in fields]
+        rows.extend((dict(candidate="recorded_stack_matches_calculation"), dict(schema="kn.crash_image.v4")))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                for blob in (json.dumps(row), "log\n"+json.dumps({"fragment": [row]})[:-2], json.dumps(row)[:-1]):
+                    with self.subTest(row=row, encoding=encoding):
+                        rules = {v["rule"] for v in AUDIT.inspect("log.txt", blob.encode(encoding))}
+                        self.assertIn("private-evidence-bundle", rules)
+
+    def test_raw_debugger_stack_fragments(self):
+        address = "a"*8+"`"+"0"*8
+        for line in (" # Child-SP   RetAddr   Call Site", "Bugcheck code "+"D"*8, "rip="+address,
+                     "rsp="+address.replace("`", ""), "0a "+address+" "+address+"   text",
+                     "Arguments "+address+" "+address, "00 "+"1"*16+" "+"2"*16):
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(line=line, encoding=encoding):
+                    found = AUDIT.inspect("copy.txt", ("prefix\r\n"+line).encode(encoding))
+                    self.assertIn("private-debugger-stack", {v["rule"] for v in found})
+        self.assertFalse(AUDIT.inspect("copy.txt", b"Columns named Child-SP and RetAddr"))
+
     def test_machine_transition_fragments(self):
         fields = ("unwind_machine_frame", "unwind_machine_boundary", "machine_error_code_present",
                   "machine_frame_offset", "machine_frame_bytes", "machine_frame_sha256",

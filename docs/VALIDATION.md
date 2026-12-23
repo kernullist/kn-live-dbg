@@ -13917,6 +13917,43 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Recorded debugger stacks on 2026-12-24
+
+On development main, the [eight tests](../tools/test-crash-debugger-log.py)
+ran once per signed kernel build, 10.0.28000.3501 and 10.0.28000.3779,
+on one Windows x64 installation with SDK KD 10.0.26100.6584. Set
+`$kd` to the trusted x64 SDK debugger path. Use the local reader,
+embedded-signed kernel and approved certificate digest from the
+[image comparison](COMMAND_REFERENCE.md#compare-a-saved-instruction-with-a-signed-image).
+
+```powershell
+python -E -s -B -X utf8 tools/test-crash-debugger-log.py --exe $reader --kd $kd --image $image --signer-sha256 $leafPin
+```
+
+- For each of `top`, `fault` and `exception`, KD read generated dumps
+  with the kernel available and with an empty image directory. In these
+  controls the first table agreed with the calculated stack through the
+  zero return. The other agreed with the project reader. Both results
+  kept the original conflict. The two runs also used different display
+  formats. They do not isolate a single cause of disagreement.
+- The module boundary control passed with explicit registers. Missing
+  registers or a short table prevented that success. Changes to a return
+  address and to the next stack pointer produced separate mismatches.
+  The stack switch checks used constructed rows for both address
+  directions, independent of KD support for the transition.
+- Duplicate stop arguments, contradictory registers, extra or reordered
+  rows, wrong contexts and incorrect pins failed their checks. Changing
+  a function label alone left the result unchanged.
+- In one private replay the [comparison](COMMAND_REFERENCE.md#compare-recorded-debugger-stacks)
+  checked 19 rows and 18 transitions against the calculated stack in one
+  log, and 10 rows and 9 transitions against the reader in another.
+  Both paths first differed on the second return value. Reversing the
+  log and image inputs preserved the results by file. The registers
+  were missing in both logs. A log from a different stop and one without
+  the required initial stop command were unavailable. The original
+  conflict remained. The comparison did not identify the cause of the
+  stop or authenticate the transcripts.
+
 ## Machine frames on 2026-12-24
 
 On development main the [register tests](../tools/test-crash-registers.py)

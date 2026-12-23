@@ -11853,6 +11853,69 @@ The optional [saved bytes](ARCHITECTURE.md#saved-bytes-at-the-reported-instructi
 use the reported exception IP only after its context and top frame agree.
 Keep dumps, receipts and both stack projections local.
 
+### Compare recorded debugger stacks
+
+On development main, keep the dump, raw logs and resulting JSON private.
+Prepare `$comparison` and `$walk` as in the
+[multiple image example](#follow-returns-through-several-signed-images).
+Supply one to four distinct local SDK logs with `--debugger-log`, each
+followed by its previously recorded SHA-256. Here `$firstLog` and
+`$secondLog` are the two paths. The tool reads the files offline.
+It never runs a command from a transcript.
+
+```powershell
+$logs = @(
+    '--debugger-log', $firstLog, $firstLogPin,
+    '--debugger-log', $secondLog, $secondLogPin
+)
+$json = & python -E -s -B -X utf8 tools/compare-crash-image.py @comparison @walk @logs
+$exit = $LASTEXITCODE
+if ($exit -notin 0, 1 -or -not $json) { throw 'Log comparison failed' }
+$result = $json | ConvertFrom-Json
+$result | Format-List status,reason,primary_unwind_status
+foreach ($log in $result.debugger_log_comparisons) {
+    $log | Format-List debugger_input_role,status,reason,debugger_registers_checked
+    if ($log.status -eq 'compared') {
+        $rows = foreach ($path in 'debugger_vs_projection', 'debugger_vs_reader') {
+            $match = $log.$path
+            [pscustomobject]@{
+                Path = $path
+                Status = $match.status
+                Rows = $match.debugger_matching_rows
+                Transitions = $match.debugger_matching_transitions
+                Unchecked = $match.debugger_uncompared_rows
+            }
+        }
+        $rows | Format-Table
+    }
+}
+$result.debugger_log_assessment | Format-List support,contrary,missing
+```
+
+Use unedited English AMD64 KD or CDB console output with one initial
+command string. The simplest form for `top` and `fault` is
+`.bugcheck; r rip; r rsp; k 21; q`. For `exception` insert `.cxr`
+with the full saved context address immediately before the register
+commands. Use the third stop argument for 0x3B and the fourth for
+0x7E or 0x1000007E. The stack count is hexadecimal. The
+[accepted formats](ARCHITECTURE.md#comparing-pinned-debugger-transcripts)
+also cover specific older logs. A copied stack table alone is insufficient.
+
+Read `Rows` as matching stack positions and return values. A transition
+also requires the following stack pointer. `Unchecked` counts log rows
+beyond the last comparison, including those after a conflict. A terminal
+zero adds one matching row and no transition. Each path stops at its own
+first difference. See the [two-log example](VALIDATION.md#recorded-debugger-stacks-on-2026-12-24).
+
+With logs the report uses `kn.crash_image.v4`. An input failure can
+stop the comparison before any table is available. Exit 0 requires the
+original `unwind_prefix_agrees` and support from every requested log
+including explicit register checks. Missing evidence or disagreement
+can turn that outcome into `unresolved` with
+`debugger_log_requirements_unmet`. An existing `unwind_conflict`
+remains a conflict. Exit 1 needs inspection. Exit 2 indicates a command
+or output error.
+
 ### Follow returns through several signed images
 
 From the root of development main, prepare `$comparison` as in

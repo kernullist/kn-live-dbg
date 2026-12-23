@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 
+from crash_debugger_log import LOG_LIMIT, assess_logs, compare_logs
 from crash_image_reference import ReferenceImage, Unavailable, require
 from crash_unwind import unwind
 from etl_reader_process import WindowsFiles, file_hash, own_reader_lifetime
@@ -322,6 +323,12 @@ def compare(args, report, stack):
             check.update(kind="catalog", catalog_sha256=catalog[1])
         policies.append((key, catalog[0] if catalog else None, check))
 
+    log_roles = []
+    for i, (path, log_pin) in enumerate(args.debugger_log):
+        role = f"debugger_log_{i}"
+        paths[role], pins[role], limits[role] = path, log_pin, LOG_LIMIT
+        log_roles.append(role)
+
     report["crash_input_pins"] = pins
     held, identities = {}, {}
     total = 0
@@ -332,7 +339,7 @@ def compare(args, report, stack):
             # Several Windows drivers can belong to one catalog.
             require(role.endswith("catalog") and identities[key].endswith("catalog"), "aliased_inputs")
         identities[key] = role
-        if role not in ("reader", "dump"):
+        if role not in ("reader", "dump") and role not in log_roles:
             total += item[2]
             require(not args.unwind_modules or total <= 256 << 20, "reference_set_limit")
         require(file_hash(item[0]) == pins[role], role + "_pin_mismatch")
@@ -365,6 +372,11 @@ def compare(args, report, stack):
                        modules=modules, window=lambda *a: code_window(dump, location, *a))
         if args.unwind_modules and args.mode == "top":
             comparison = driver_returns(dump, location, doc["whea_driver"], proof, modules)
+        if log_roles:
+            logs = [(role, read_at(held[role][0], 0, held[role][2])) for role in log_roles]
+            require(all(sha(data) == pins[role] for role, data in logs), "debugger_log_changed")
+            comparisons = compare_logs(lambda start, size: read_at(dump, start, size), doc, args.mode,
+                                       location, proof, logs)
     require(all(file_hash(item[0]) == pins[k] for k, item in held.items()), "input_changed")
     report["crash_image_comparison"] = dict(reference_window_offset=offset, compared_ip_bytes=len(saved),
                                            reference_original_sha256=sha(raw), reference_normalized_sha256=sha(expected),
@@ -381,12 +393,16 @@ def compare(args, report, stack):
         report["status"] = "unwind_conflict"
     elif proof["unwind_stop"] == "different_loaded_module" and steps and proof["reader_agreement_prefix"] == len(steps):
         report["status"] = "unwind_prefix_agrees"
-        return 0
     else:
         report["status"] = "unresolved"
         report["reason"] = ("incomplete_reader_trace" if proof["unwind_stop"] == "different_loaded_module"
                             else proof["unwind_stop"])
-    return 1
+    if log_roles:
+        report["primary_unwind_status"] = report["status"]
+        report["debugger_log_comparisons"] = comparisons
+        if not assess_logs(report) and report["status"] == "unwind_prefix_agrees":
+            report.update(status="unresolved", reason="debugger_log_requirements_unmet")
+    return int(report["status"] != "unwind_prefix_agrees")
 
 
 def pin(value):
@@ -463,13 +479,15 @@ def main(argv):
     if not outputs_safe(argv):
         return 2
     parser = Parser(description=__doc__, allow_abbrev=False)
-    repeatable = ("--caller-image", "--caller-catalog-image")
+    repeatable = ("--caller-image", "--caller-catalog-image", "--debugger-log")
     keys = [word.partition("=")[0] for word in argv if word.startswith("--") and word not in repeatable]
     if len(keys) != len(set(keys)):
         parser.error("duplicate option")
     walk = parser.add_mutually_exclusive_group()
     walk.add_argument("--unwind", action="store_true", help="compare returns up to a module boundary")
     walk.add_argument("--unwind-modules", action="store_true", help="follow verified images and unwind chains")
+    parser.add_argument("--debugger-log", nargs=2, action="append", default=[], metavar=("LOG", "SHA256"),
+                        help="compare a pinned SDK k or kv transcript with both stack paths (up to four)")
     parser.add_argument("--caller-image", nargs=3, action="append", default=[], metavar=("PE", "SHA256", "SIGNER"))
     parser.add_argument("--caller-catalog-image", nargs=5, action="append", default=[],
                         metavar=("PE", "SHA256", "SIGNER", "CAT", "CAT_SHA256"))
@@ -491,7 +509,16 @@ def main(argv):
                 item[4] = pin(item[4])
         except ValueError:
             parser.error("invalid caller pin")
-    version = 3 if args.unwind_modules else 2 if args.unwind else 1
+    if len(args.debugger_log) > 4 or (args.debugger_log and not args.unwind_modules):
+        parser.error("debugger logs require the module walk")
+    try:
+        for item in args.debugger_log:
+            item[1] = pin(item[1])
+    except ValueError:
+        parser.error("invalid debugger log pin")
+    if len({item[1] for item in args.debugger_log}) != len(args.debugger_log):
+        parser.error("duplicate debugger log")
+    version = 4 if args.debugger_log else 3 if args.unwind_modules else 2 if args.unwind else 1
     report = dict(schema=f"kn.crash_image.v{version}", status="unresolved", crash_reference_mode=args.mode,
                   source_authenticated=False, loaded_image_identity_verified=False, instruction_execution_verified=False, attributed_cause=None)
     with ExitStack() as stack:

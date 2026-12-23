@@ -48,6 +48,15 @@ FAULT_SITE_FIELDS = ("crash_reader_binding", "crash_reader_exit", "crash_report_
                      "loaded_image_identity_verified",
                      "unwind_references", "unwind_input_role", "unwind_parents", "unwind_directories",
                      "unwind_code_windows", "unwind_code_status", "unwind_code_assessment",
+                     "debugger_log_comparisons", "debugger_log_assessment", "primary_unwind_status",
+                     "debugger_input_role", "debugger_provenance_verified", "debugger_kind", "debugger_version",
+                     "debugger_stack_command", "debugger_registers_checked", "debugger_row_receipts",
+                     "debugger_row_offset", "debugger_row_bytes", "debugger_row_sha256",
+                     "debugger_vs_projection", "debugger_vs_reader", "debugger_expected_rows",
+                     "debugger_matching_rows", "debugger_matching_transitions", "debugger_checked_rows",
+                     "debugger_row_index", "debugger_sp_equal", "debugger_return_equal",
+                     "debugger_next_sp_equal", "debugger_uncompared_rows", "debugger_log_0",
+                     "debugger_log_1", "debugger_log_2", "debugger_log_3",
                      "unwind_machine_frame", "unwind_machine_boundary", "machine_error_code_present",
                      "machine_frame_offset", "machine_frame_bytes", "machine_frame_sha256",
                      "machine_rsp_offset", "machine_rsp_sha256", "machine_resume_offset",
@@ -240,6 +249,12 @@ def path_rule(name: str) -> str | None:
     # On POSIX a backslash can also be part of the actual filename in a Git tree.
     basenames = {parts[-1], Path(name).name.lower()}
     return next((rule for rule, pattern in PRIVATE_FILE_RULES if any(pattern.search(s) for s in basenames)), None)
+
+
+DEBUGGER_STACK_TEXT = re.compile(
+    r"(?im)^[ \t]*(?:# +Child-SP +RetAddr\b|Bugcheck code +[a-f0-9]{8}\b|"
+    r"(?:rip|rsp)=[a-f0-9]{8}`?[a-f0-9]{8}\b|"
+    r"(?:Arguments|[a-f0-9]{2})(?: +[a-f0-9]{8}`?[a-f0-9]{8}){2}\b)")
 
 
 def text_views(data: bytes) -> list[str]:
@@ -1324,7 +1339,7 @@ WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
 TRACE_CPU_FIELDS = ("trace_processors", "trace_cpuid", "cpuid_check_passed", "cpuid_evidence",
                     "cpu_masks_before", "cpu_masks_after", "leaf_1_ecx", "leaf_7_ebx", "leaf_14_ecx",
                     "leaf_80000001_ecx", "leaf_8000001b_eax")
-DUMP_EVIDENCE_SCHEMAS = (*REBOOT_REPORT_SCHEMAS, "kn.crash_image.v1", "kn.crash_image.v2", "kn.crash_image.v3", "kn.dump_read.v2", "kn.dump_initialization.v1", "kn.dump_capability_probe.v1", "kn.crash_capability_probe.v1")
+DUMP_EVIDENCE_SCHEMAS = (*REBOOT_REPORT_SCHEMAS, "kn.crash_image.v1", "kn.crash_image.v2", "kn.crash_image.v3", "kn.crash_image.v4", "kn.dump_read.v2", "kn.dump_initialization.v1", "kn.dump_capability_probe.v1", "kn.crash_capability_probe.v1")
 ETL_COMPARISON_MARKERS = (*ETL_COMPARISON_SCHEMAS, '"retained_sha256"', '"before_sha256"', '"supported_descriptors"',
                           '"verdict"', '"process_state"', '"started_ns"', '"unresolved_opcode_names"', '"admission_id"',
                           '"admission_sha256"', '"planned_slots"', '"distinct_source_hashes"', '"agreement_per_planned"', '"acquisition"', '"prefix_sha256"', '"observed_sha256"',
@@ -1356,7 +1371,7 @@ DUMP_EVIDENCE_MARKERS = (*DUMP_EVIDENCE_SCHEMAS, *(f'"{field}"' for field in REB
                          "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
                          '"filetime_100ns"', '"property_count"', '"system_time_utc"',
                          *(f'"{field}"' for field in FAULT_SITE_FIELDS), '"entry_stride"', '"lookup_hr"',
-                         '"reader"', '"leaf"', '"base"', "whea_driver_range_in_referenced_returns", "projected_code_matches_saved_bytes", "calculated_stack_transitions_match_reader", "calculated_return_positions_match_reader", "saved_window_matches_signed_reference", "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction",
+                         '"reader"', '"leaf"', '"base"', "whea_driver_range_in_referenced_returns", "projected_code_matches_saved_bytes", "recorded_stack_matches_calculation", "calculated_stack_transitions_match_reader", "calculated_return_positions_match_reader", "saved_window_matches_signed_reference", "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction",
                          *(f'"{field}"' for field in EXCEPTION_CONTEXT_FIELDS), "exception_context_at_reported_instruction",
                          '"candidate_levels"', '"seek_win32_status"', '"first_file_sequence"', "saved_dump_probe", "saved_crash_probe",
                          '"expected_header_sha256"', '"range_evidence"', '"range_state"', '"span_sha256"', '"physical_read_sequence"', '"translation_reason"')
@@ -2947,7 +2962,7 @@ def detached_evidence_object(text, offset, decoder, field_sets, schemas) -> bool
                                                 "wer_reports_describe_dump_stop", "storage_reset_between_saved_starts", "driver_name_in_opaque_section",
                                                 "whea_driver_range_in_returned_frames", "whea_driver_range_in_saved_stack_words",
                                                 "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
-                                                "whea_driver_range_in_referenced_returns", "projected_code_matches_saved_bytes", "calculated_stack_transitions_match_reader", "calculated_return_positions_match_reader", "saved_window_matches_signed_reference", "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction", "exception_context_at_reported_instruction",
+                                                "whea_driver_range_in_referenced_returns", "projected_code_matches_saved_bytes", "recorded_stack_matches_calculation", "calculated_stack_transitions_match_reader", "calculated_return_positions_match_reader", "saved_window_matches_signed_reference", "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction", "exception_context_at_reported_instruction",
                                                 "allocation_live_at_age_in_each_steady_round"):
                 return True
             if key == "schema" and value in schemas:
@@ -3088,15 +3103,19 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
         for encoding, lane, bom in (("utf-16-le", 1, b"\xff\xfe"), ("utf-16-be", 0, b"\xfe\xff")):
             prefix = data[lane:128:2]
             if (len(prefix) >= 8 and prefix.count(0) * 4 >= len(prefix) * 3 and
-                    any(tag.encode(encoding) in data for tag in (*CLR_WINDOW_TAGS, "kn.etl_clr_windows.v", "kn.paired_idle_plan.",
+                    (DEBUGGER_STACK_TEXT.search(data.decode(encoding, errors="replace")) or
+                     any(tag.encode(encoding) in data for tag in (*CLR_WINDOW_TAGS, "kn.etl_clr_windows.v", "kn.paired_idle_plan.",
                                                                   "kn.mcp_query_reservation.v1", '"timeline.query"',
                                                                   EVENT_XML_NAMESPACE, *CRASH_SCHEMAS, *PENDING_TRACE_MARKERS, "kn.etl_profile.v", "kn.etl_switches.v",
                                                                   "kn.wait_", "ey", "ew", "Files Processed:", *IO_TIMING_MARKERS, *STORE_REPORT_MARKERS, *STORE_RETENTION_MARKERS, *DISCLOSURE_MARKERS, *ETL_COMPARISON_MARKERS, *ETL_ROW_MARKERS, *DUMP_EVIDENCE_MARKERS, *WAIT_PLAN_MARKERS, *RETAINED_MARKERS, '"snapshot_sha256"', '"target_created"', '"begin_qpc"',
                                                                  "KNDBG_GAME_MANIFEST", "game_reported_registry_slot_v1", "v8-version,", "code-creation,", "tick,0x", "code-move,", "code-delete,", "code-source-info,", "code-disassemble,", "Provider", "Data", "ReportId", "AttachedFiles", "StorePath", "param1", "param2", "param3", '"system_time_utc"', '"requested_record_id"', '"virtual"', '"captured_sha256"', '"type_guid"',
-                                                                  '"notify_type"', '"matches_stop_status"', '"physical_address_mask"'))):
+                                                                  '"notify_type"', '"matches_stop_status"', '"physical_address_mask"')))):
                 view = bom + data
                 break
     for text in text_views(view):
+        stack_match = DEBUGGER_STACK_TEXT.search(text)
+        if stack_match:
+            add("private-debugger-stack", text.count("\n", 0, stack_match.start())+1)
         # The resource carries JSON inside a JSON string. A captured query can
         # also contain the ID before the first response has arrived.
         if not binary or view is not data:

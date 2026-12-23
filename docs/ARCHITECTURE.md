@@ -15296,6 +15296,49 @@ retains the source file offset and digest for a register used in a
 calculation. See the [independent checks](VALIDATION.md#frame-registers-on-2026-12-24)
 for differences between debugger runs.
 
+### Comparing pinned debugger transcripts
+
+The [offline comparison](COMMAND_REFERENCE.md#compare-recorded-debugger-stacks)
+checks two paths independently. The first comes from saved bytes and
+[signed images](#following-returns-across-signed-images). The second is
+the trace returned by the isolated project reader. A log cannot select
+the next image, change the saved stack or supply a missing frame.
+
+The [parser](../tools/crash_debugger_log.py) accepts at most four
+distinct pinned files of 4 MiB each. A file must end in a newline,
+contain at most 65,536 lines of at most 16,384 bytes each and use
+ASCII-compatible text. It requires one AMD64 mini kernel dump session.
+It checks the kernel base, the session time with its numeric UTC offset,
+uptime to milliseconds, the [stop code and four arguments](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/-bugcheck--display-bug-check-data-)
+and the starting stack pointer against the selected dump. A repeated
+time from `.time` must agree. The exception path checks the selected
+context address, the context display and both explicit registers.
+Older header-based logs can lack the two register commands. Their
+starting instruction remains unconfirmed. A `top` log may include
+`!errrec` with the address from the second stop argument.
+
+Only a single numbered [k or kv table](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/k--kb--kc--kd--kp--kp--kv--display-stack-backtrace-)
+with a requested count from 1 through 128 is eligible. The initial
+command may finish with a module list or a bounded sequence starting
+with `!analyze -v`. Only the first table supplies positions. Each row
+retains its byte offset, length including the line ending and SHA-256.
+The comparison ignores labels and arguments printed next to frames.
+
+For each calculated position, reread the saved slot and check its hash.
+At a [stack switch](#resuming-an-interrupted-amd64-stack), check the
+saved pointer against the destination block. Compare the current stack
+pointer and return value before the next stack pointer. A mismatch ends
+alignment for that path. `prefix_agrees` covers all available nonzero
+transitions. `agrees_through_zero` requires both sequences to end at the
+same zero slot. A short record leaves the rest untested.
+
+`debugger_log_assessment` points to support, disagreements and gaps for
+the calculated path. The reader comparison remains separate. A file
+hash protects the selected bytes during comparison. It cannot establish
+how the file was produced, which image files the debugger used or
+whether a reported instruction ran. These results do not attribute a
+crash to a driver.
+
 ### Resuming an interrupted AMD64 stack
 
 The [module walk](#following-returns-across-signed-images) distinguishes
