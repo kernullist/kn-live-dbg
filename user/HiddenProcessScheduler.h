@@ -39,6 +39,10 @@ public:
         const std::vector<HiddenProcessRecord*>& candidates,
         HiddenProcessScanResult& result, uint64_t budgetMs = 5000);
 
+    // Finish after the last caller returns. A second finish has no batch.
+    HiddenProcessSessionEnd FinishSession(uint64_t cutoffMs);
+    void ResetSession();
+
 private:
     // A timing and ordering reference. It cannot supply either boundary or
     // a decision for a future scan. A zero object denotes no prior success.
@@ -67,6 +71,7 @@ private:
 
     std::vector<HiddenProcessRecord*> Select(const std::map<uint32_t, HiddenProcessRecord*>& current,
         uint32_t limit, bool after) const;
+    void ClearSessionLocked();
     void ResetService();
     void AdvanceService(const HiddenProcessScheduling& stats);
     static void MeasureVisit(HiddenProcessRecord& record, const HiddenProcessComparison& comparison,
@@ -77,6 +82,7 @@ private:
     std::mutex Mutex;
     uint64_t SourceEpoch = 0;
     uint64_t Batch = 0;
+    bool PreviousReturned = false;
     bool PreviousClockValid = false;
     bool PreviousInventoryComplete = false;
     uint64_t PreviousFinishMs = 0;
@@ -99,3 +105,5 @@ std::wstring BuildHiddenProcessSchedulingFixture(bool partial = false);
 std::wstring BuildHiddenProcessVisitFixture();
 std::wstring BuildHiddenProcessServiceFixture();
 std::wstring BuildHiddenProcessTurnoverFixture();
+std::wstring BuildHiddenProcessSessionFixture();
+bool SeedHiddenProcessSessionFixture(HiddenProcessScheduler& scheduler);

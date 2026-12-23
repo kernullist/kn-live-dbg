@@ -33977,6 +33977,61 @@ evidence, and connection handles close before output. Native raw error domains
 and operation-wide deadlines were outside this checkpoint; selected operation
 budgets are covered above. Signing trust remains unvalidated.
 
+## Process candidates at KMON shutdown on 2026-12-24
+
+Previously KMON reset other temporal state but left the candidate
+scheduler intact. The same device epoch could carry ordering, timestamps
+and retry state across a stop and restart. The previous executable
+reported counts during each batch and had no final queue report.
+The [development implementation](ARCHITECTURE.md#process-candidates-at-kmon-shutdown)
+now ends that history when the worker returns.
+
+The [independent reader](../tools/test-hidden-process-report.py)
+reconstructed the final PID sets, attempts, successful second-read times
+and all six age bins from controlled workloads. The cutoff was 2,500 ms
+after the final batch in the larger series. In the short series it was
+1,000, 2,000 or 3,000 ms later according to the configured service width.
+These are synthetic clocks. Each row counts only the final batch of
+each series. Unattempted candidates are a subset of the first waits.
+
+| Series | Candidates | Waiting for first | Unattempted | Missed since success | Last batch successes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Five larger workloads | 3,589 | 185 | 108 | 3,263 | 141 |
+| 27 short-window workloads | 468 | 36 | 18 | 414 | 18 |
+
+In the larger workloads, the longest first wait to cutoff was 987,500 ms.
+The longest interval after a missed revisit was 482,521 ms. A separate
+11-case control exercised empty and repeated finishes, a partial inventory,
+exact histogram edges, a maximum unsigned tick, clock conflicts before and
+after a scan, a source change and an allocation exception. A restart after
+a short deadline yielded the same call order and JSON as a fresh scheduler.
+The six previous JSON modes agreed with the prior executable after removing
+only the new terminal objects. The checks rejected two older workloads
+without those objects and 18 corrupted results.
+
+MSVC x64 Release and checked iterators passed 226 policy and 1,456
+scheduler controls and the JSON tests. Default AddressSanitizer stopped
+during Windows interceptor setup. A supplemental run allowing interception
+failures reported two warnings per process without further diagnostics.
+This leaves interceptor coverage uncertain.
+
+The offline x64 controller build recompiled 15 affected units and verified
+191 reused objects. The linked lifecycle check let a worker complete two
+fixture batches after observing stop. The [terminal event](COMMAND_REFERENCE.md#process-candidates-at-kmon-shutdown)
+appeared once in the ring. The event test reopened the closed JSONL log,
+compared it with the saved ring and checked the aggregate against the
+reference encoder. Initially the check required an unchanged ring size after a second stop.
+That check failed because every final drain adds a pipeline status row.
+The revised check requires that extra row, the same single queue event
+with unchanged sequence and evidence, and an unchanged closed log.
+The lifecycle check also interrupted submission with an allocation
+exception and verified that the next stop could not replay it.
+The [record event analyzer](../tools/analyze-record-events.py) also
+verified all 12 existing workloads with complete receipts. After the
+review changes, three translation units were rebuilt again.
+No driver was loaded. These tests do not establish live process lifetime,
+host latency, retention under pressure or recovery after an abrupt shutdown.
+
 ## Process candidate turnover on 2026-12-24
 
 On development main, the [scheduler](ARCHITECTURE.md#process-candidate-turnover)

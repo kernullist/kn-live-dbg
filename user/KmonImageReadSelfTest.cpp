@@ -4023,6 +4023,43 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             const auto fresh = run.Recent(0, false);
             require(fresh.size() == 1 && fresh.front().Sequence == count + 1, "reuse-after-block-clear");
         }
+        // Reopen both representations after shutdown. A second Stop cannot
+        // append the old queue or reopen the closed log.
+        {
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            run.Options.LogDirectory = (root / L"candidate-end").wstring();
+            run.NextPipelineStatusMs = UINT64_MAX;
+            {
+                std::lock_guard<std::mutex> guard(run.LogMutex);
+                require(run.EnsureLogOpenLocked(), "end-open-log");
+            }
+            const std::filesystem::path file(run.LogActivePath);
+            run.WatchPids.insert(71);
+            require(SeedHiddenProcessSessionFixture(run.HiddenScheduler), "end-queue");
+            require(run.Stop(nullptr) && run.LogHandle == INVALID_HANDLE_VALUE, "end-close");
+            const auto saved = root / L"candidate-end.jsonl";
+            std::wstring error;
+            const auto bytes = read(file);
+            require(run.SaveTo(saved.wstring(), &error) && read(saved) == bytes, "end-save");
+            const auto rows = run.Recent(0, false);
+            const auto isEnd = [](const KmonEvent& item) { return item.Kind == L"coverage.process_session_end"; };
+            const auto it = std::find_if(rows.begin(), rows.end(), isEnd);
+            require(it != rows.end() && std::count_if(rows.begin(), rows.end(), isEnd) == 1, "end-one");
+            uint64_t oldUs = 0, newUs = 0;
+            std::string line;
+            require(KmonCompareEventFormat(*it, true, &oldUs, &newUs, &line) &&
+                line.find("\\\"open_histories\\\":{\\\"count\\\":1,") != std::string::npos &&
+                bytes.find(line) != std::string::npos, "end-line");
+            require(run.Stop(nullptr) && run.LogHandle == INVALID_HANDLE_VALUE &&
+                read(file) == bytes, "end-closed-log-unchanged");
+            const auto repeated = run.Recent(0, false);
+            require(repeated.size() == rows.size() + 1 && repeated.back().Kind == L"coverage.pipeline" &&
+                repeated.back().Evidence.at(L"final_drain") == L"true", "end-repeat-pipeline");
+            const auto retained = std::find_if(repeated.begin(), repeated.end(), isEnd);
+            require(retained != repeated.end() && std::count_if(repeated.begin(), repeated.end(), isEnd) == 1 &&
+                retained->Sequence == it->Sequence && retained->Evidence == it->Evidence, "end-same-receipt");
+        }
         const auto trial = [&](const std::wstring& name, size_t count)
         {
             const bool stopped = name == L"stop_open" || name == L"stop_closed";

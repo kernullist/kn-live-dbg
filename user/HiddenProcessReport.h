@@ -1,6 +1,7 @@
 #pragma once
 
 #include "HiddenProcessPolicy.h"
+#include <array>
 #include <vector>
 
 enum class HiddenProcessVisitState
@@ -75,6 +76,35 @@ struct HiddenProcessTurnover
     uint32_t Left() const { return LeftWaiting + LeftOpen + LeftSuccessful; }
 };
 
+// A right-censored queue interval ends at the worker join, without
+// an additional observation of the PID or a claim about its lifetime.
+struct HiddenProcessTailGroup
+{
+    static constexpr std::array<uint64_t, 5> UpperMs{0, 999, 4999, 29999, 59999};
+    std::array<uint32_t, UpperMs.size() + 1> Buckets{};
+    uint32_t Count = 0;
+    uint64_t MaxMs = 0;
+
+    void Add(uint64_t ageMs);
+};
+
+struct HiddenProcessSessionEnd
+{
+    const wchar_t* Status = L"not_run";
+    uint64_t Batch = 0;
+    uint64_t Epoch = 0;
+    uint64_t FinishedMs = 0;
+    uint64_t CutoffMs = 0;
+    bool Returned = false;
+    bool InventoryComplete = false;
+    bool Timed = false;
+    uint32_t Candidates = 0;
+    uint32_t Unattempted = 0;
+    HiddenProcessTailGroup Waiting;
+    HiddenProcessTailGroup Open;
+    HiddenProcessTailGroup Successful;
+};
+
 struct HiddenProcessScheduling
 {
     HiddenProcessTurnover Turnover;
@@ -140,6 +170,7 @@ struct HiddenProcessScanResult
 };
 
 void AddHiddenProcessDecision(HiddenProcessScanResult& result, HiddenProcessRecord record);
+std::wstring BuildHiddenProcessSessionEndJson(const HiddenProcessSessionEnd& tail);
 std::wstring BuildHiddenProcessTurnoverJson(const HiddenProcessScheduling& scheduling);
 std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result);
 std::wstring BuildHiddenProcessEventJson(const HiddenProcessScanResult& batch, const HiddenProcessRecord& record);

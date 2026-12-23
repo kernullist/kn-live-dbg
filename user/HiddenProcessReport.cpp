@@ -127,6 +127,51 @@ namespace
     }
 }
 
+std::wstring BuildHiddenProcessSessionEndJson(const HiddenProcessSessionEnd& tail)
+{
+    std::wostringstream json;
+    json.exceptions(std::ios::failbit | std::ios::badbit);
+    const auto writeBins = [&](const auto& bins)
+    {
+        json << L"[";
+        for (size_t i = 0; i < bins.size(); ++i)
+        {
+            json << (i ? L"," : L"") << bins[i];
+        }
+        json << L"]";
+    };
+    const auto writeGroup = [&](const HiddenProcessTailGroup& group)
+    {
+        if (!tail.Timed)
+        {
+            json << L"null";
+            return;
+        }
+        json << L"{\"count\":" << group.Count << L",\"max_ms\":" << Measured(group.Count != 0, group.MaxMs)
+            << L",\"bins\":";
+        writeBins(group.Buckets);
+        json << L"}";
+    };
+    json << L"{\"scope\":\"last_candidate_queue\",\"status\":\"" << tail.Status << L"\""
+        << L",\"batch\":" << tail.Batch << L",\"source_epoch\":" << Measured(tail.Epoch != 0, tail.Epoch)
+        << L",\"finished_ms\":" << Measured(tail.Returned, tail.FinishedMs)
+        << L",\"cutoff_ms\":" << tail.CutoffMs
+        << L",\"inventory_complete\":" << (!tail.Returned ? L"null" :
+            tail.InventoryComplete ? L"true" : L"false")
+        << L",\"candidates\":" << Measured(tail.Returned, tail.Candidates)
+        << L",\"unattempted\":" << Measured(tail.Timed, tail.Unattempted)
+        << L",\"bin_upper_ms\":";
+    writeBins(HiddenProcessTailGroup::UpperMs);
+    json << L",\"waiting_for_first\":";
+    writeGroup(tail.Waiting);
+    json << L",\"open_histories\":";
+    writeGroup(tail.Open);
+    json << L",\"last_successful\":";
+    writeGroup(tail.Successful);
+    json << L"}";
+    return json.str();
+}
+
 std::wstring BuildHiddenProcessTurnoverJson(const HiddenProcessScheduling& s)
 {
     const auto& t = s.Turnover;

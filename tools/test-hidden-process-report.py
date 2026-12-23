@@ -230,6 +230,67 @@ def check_turnover_examples(reports):
     print("turnover JSON oracle passed for 16 batches including empty sets and discontinuities")
 
 
+def check_end(row, status, batch, epoch, finish, cutoff, candidates, *,
+              complete=True, unattempted=0, waiting=(), opened=(), successful=()):
+    timed = status in ("measured", "incomplete_inventory")
+
+    def group(ages):
+        if not timed:
+            return None
+        # Reconstruct disjoint bins from cumulative lower bounds.
+        at_least = [sum(value >= bound for value in ages) for bound in (0, 1, 1000, 5000, 30000, 60000)]
+        return {"count": len(ages), "max_ms": max(ages, default=None),
+                "bins": [a - b for a, b in zip(at_least, at_least[1:] + [0])]}
+
+    if timed:
+        assert candidates == len(waiting) + len(opened) + len(successful)
+        assert 0 <= unattempted <= len(waiting)
+    expected = {
+        "scope": "last_candidate_queue", "status": status, "batch": batch,
+        "source_epoch": epoch, "finished_ms": finish, "cutoff_ms": cutoff,
+        "inventory_complete": complete if finish is not None else None,
+        "candidates": candidates, "unattempted": unattempted if timed else None,
+        "bin_upper_ms": [0, 999, 4999, 29999, 59999],
+        "waiting_for_first": group(waiting), "open_histories": group(opened),
+        "last_successful": group(successful),
+    }
+    # Compare JSON scalar types too. In Python, False and zero compare equal.
+    assert json.dumps(row, sort_keys=True) == json.dumps(expected, sort_keys=True), (row, expected)
+
+
+def check_end_examples(rows):
+    assert len(rows) == 11
+    check_end(rows[0], "not_run", 0, None, None, 0, None)
+    # PID 102 joined at 100. PID 100 last succeeded at 114, PID 101 at 131.
+    check_end(rows[1], "measured", 2, 1, 132, 1114, 3, waiting=[1014], opened=[1000], successful=[983])
+    check_end(rows[2], "not_run", 0, None, None, 1114, None)
+    check_end(rows[3], "incomplete_inventory", 1, 1, 132, 132, 3,
+              complete=False, waiting=[0, 0, 0], unattempted=3)
+    check_end(rows[4], "measured", 1, 1, 132, 132, 0)
+    check_end(rows[5], "clock_conflict", 1, 1, 144, 143, 1)
+    check_end(rows[6], "source_changed", 1, None, 155, 155, 1)
+    check_end(rows[7], "interrupted", 2, None, None, 178, None)
+    maximum = (1 << 64) - 1
+    check_end(rows[8], "measured", 1, 2, 0, maximum, 1, unattempted=1, waiting=[maximum])
+    check_end(rows[9], "measured", 10, 2, 60000, 60000, 10, unattempted=10,
+              waiting=[0, 1, 999, 1000, 4999, 5000, 29999, 30000, 59999, 60000])
+    check_end(rows[10], "clock_conflict", 2, 2, 0, 200, 10)
+    print("session-end JSON oracle passed for 11 terminal states and all age boundaries")
+
+
+def check_series_end(series, stable, current, success, last, start, finish, delay):
+    # These controls keep the same stable PIDs throughout. Fresh PIDs
+    # occur in exactly one batch. Use call lists for attempts, including late returns.
+    attempted = {pid for sample in series["rounds"] for pid in sample["before"]}
+    waiting = current - last.keys()
+    cutoff = finish + delay
+    check_end(series["end"], "measured", len(series["rounds"]), 1, finish, cutoff, len(current),
+              unattempted=len(waiting - attempted),
+              waiting=[cutoff - (5100 if pid in stable else start) for pid in waiting],
+              opened=[cutoff - last[pid] for pid in (current & last.keys()) - set(success)],
+              successful=[cutoff - last[pid] for pid in success])
+
+
 def check_visit_series(series, period=5):
     size, arrivals, rounds = series["size"], series["arrivals"], series["rounds"]
     assert len(rounds) == 3 * ((size + 31) // 32)
@@ -307,6 +368,7 @@ def check_visit_series(series, period=5):
         for j, count in enumerate((len(success), len(revisits), len(ages))):
             totals[j] += count
         previous.update(success)
+    check_series_end(series, stable, current, success, previous, start, start + 5000, 2500)
     assert first_seen.keys() == stable - {100}
     assert retry_calls > 0 and fresh_calls == (4 * len(rounds) if arrivals else 0)
     print(f"{len(first_seen)}/{len(stable)} continuing candidates succeeded by batch "
@@ -340,6 +402,7 @@ def check_short_series(series):
     admissions = boundaries = withheld = delay = 0
     successes_at = []
     due_at = {}
+    last_success = {}
     last_churn = None
     start = 5100
     for i, sample in enumerate(rounds):
@@ -389,6 +452,11 @@ def check_short_series(series):
         assert s["finished_ms"] == finish
         check_churn(s, i, start, current, last_churn)
         last_churn = current, before, success, start, finish
+        for distance, pid in enumerate(reversed(after)):
+            if pid in success:
+                last_success[pid] = finish - distance * cost
+        if i == len(rounds) - 1:
+            check_series_end(series, stable, current, success, last_success, start, finish, width * 1000)
         start = finish + 5000
         assert s["timed_successes"] == len(success)
         assert s["retry_eligible"] == len(due)
@@ -530,6 +598,8 @@ def main():
     assert ever_visited == set(range(100, 357))
     print("hidden-process scheduling JSON oracle passed: all 257 candidates, 3 fresh batches")
     check_boundary_rounds(args.exe.resolve())
+    check_end_examples(json.loads(subprocess.check_output(
+        [str(args.exe.resolve()), "--session-json"], timeout=30)))
     check_turnover_examples(json.loads(subprocess.check_output(
         [str(args.exe.resolve()), "--turnover-json"], timeout=30)))
     check_visits(args.exe.resolve())

@@ -780,7 +780,9 @@ P06·P07의 이미지 로드 보관 경로는 원본 JSONL에서 선택한 행, 
 
 초기 SLO는 특정 host와 고정 부하군에서만 정한다. 예를 들어 “승인된 부하 W에서 첫 페이지 캡처의 P99가 목표 L 이하”처럼 workload·분모·제외 조건을 명시한다. 값을 먼저 정해 보고에서 실패 범위를 제거하는 방식으로 목표를 맞추지 않는다.
 
-개발 브랜치에서는 [연속된 검사 회차의 후보 목록](ARCHITECTURE.md#process-candidate-turnover)을 비교한다. 직전 회차에서 최초 성공을 기다리던 PID, 성공 뒤 다시 확인하지 못한 PID, 직전 회차에 성공한 PID가 이번 목록에서 빠지면 각각 한 번씩 센다. [집계](COMMAND_REFERENCE.md#process-candidate-turnover)에는 이번 검사 시작까지의 경과 시간과 양쪽 목록의 완전성을 기록한다. 목록에서 빠진 원인이나 실제 종료 시각은 알 수 없다. [모의 대조](VALIDATION.md#process-candidate-turnover-on-2026-12-24)는 목록이 비어도 직전 대기를 확인할 수 있는지 검증한다. 마지막 회차에 남은 대기와 조사 전에 사라진 대상은 별도로 다뤄야 한다.
+개발 브랜치에서는 [연속된 검사 회차의 후보 목록](ARCHITECTURE.md#process-candidate-turnover)을 비교한다. 직전 회차에서 최초 성공을 기다리던 PID, 성공 뒤 다시 확인하지 못한 PID, 직전 회차에 성공한 PID가 이번 목록에서 빠지면 각각 한 번씩 센다. [집계](COMMAND_REFERENCE.md#process-candidate-turnover)에는 이번 검사 시작까지의 경과 시간과 양쪽 목록의 완전성을 기록한다. 목록에서 빠진 원인이나 실제 종료 시각은 알 수 없다. [모의 대조](VALIDATION.md#process-candidate-turnover-on-2026-12-24)는 목록이 비어도 직전 대기를 확인할 수 있는지 검증한다. 이 비교만으로는 마지막 회차에 남은 대기와 조사 전에 사라진 대상을 알 수 없다.
+
+KMON은 분석 작업자가 끝난 시각을 기준으로 [마지막 후보 목록](ARCHITECTURE.md#process-candidates-at-kmon-shutdown)을 집계한다. 최초 확인 대기는 이번 대기가 시작된 시각부터, 이전에 성공한 후보는 마지막 성공 시각부터 잰다. [종료 기록](COMMAND_REFERENCE.md#process-candidates-at-kmon-shutdown)에는 최장 간격과 구간별 건수가 남는다. 이 간격은 관측을 끝낸 시점에서 잘리며 PID가 계속 살아 있었다는 근거로 쓸 수 없다. [모의 검증](VALIDATION.md#process-candidates-at-kmon-shutdown-on-2026-12-24)에서는 같은 장치 연결로 다시 시작해도 이전 회차의 대기가 섞이지 않는지 확인한다.
 
 [자체 프로세스 모듈의 반복 측정](BENCHMARK_CORPUS.md#measure-gaps-between-module-observations)에서는 수집 전에 세대별 최장 미관측 시간의 한도를 등록할 수 있다. 준비부터 첫 조사 대상 편입까지, 편입부터 첫 관측까지, 성공한 관측 사이의 간격을 나눈다. 종료 전에 관측하지 못한 대상은 측정 구간 전체를 분모에 남긴다. 측정 종료 뒤에도 살아 있는 대상은 마지막 구간이 잘렸음을 표시한다. 등록한 실행을 모두 검증하지 못하면 한도 충족 판정을 보류하고, 이미 확인한 초과는 유지한다.
 

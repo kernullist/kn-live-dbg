@@ -9213,6 +9213,7 @@ void KernelMonitor::ResetTemporalDetections()
 {
     // Start holds StateMutex and WatchMutex before publishing a new worker.
     DiscoveryScheduling.Reset();
+    HiddenScheduler.ResetSession();
     ResetUserInventory();
     ResetUserDeep();
     DriverTamperBaselines.clear();
@@ -9275,6 +9276,35 @@ bool KmonWindowsModulePathLooksInbox(const std::wstring& path)
         KmonRootedPathStartsWith(normalized, L"\\windows\\winsxs\\");
 }
 
+// Report submission must not interrupt shutdown cleanup on memory pressure.
+// A normal return from RecordEvent does not guarantee a log write.
+template<typename Submit>
+static bool TrySubmitHiddenProcessEnd(const HiddenProcessSessionEnd& tail, Submit&& submit)
+{
+    if (!tail.Batch)
+    {
+        return true;
+    }
+    try
+    {
+        KmonEvent event;
+        event.Kind = L"coverage.process_session_end";
+        event.Task = tail.Status;
+        event.Summary = L"Last cross-view candidate queue at worker shutdown";
+        event.Evidence[L"session_end_json"] = BuildHiddenProcessSessionEndJson(tail);
+        submit(std::move(event));
+        return true;
+    }
+    catch (const std::bad_alloc&)
+    {
+        return false;
+    }
+    catch (const std::ios_base::failure&)
+    {
+        return false;
+    }
+}
+
 bool KernelMonitor::Stop(std::wstring* error, bool finalShutdown)
 {
     std::lock_guard<std::recursive_mutex> lifecycleLock(LifecycleMutex);
@@ -9310,6 +9340,7 @@ bool KernelMonitor::Stop(std::wstring* error, bool finalShutdown)
     {
         worker.join();
     }
+    const auto hiddenEnd = HiddenScheduler.FinishSession(GetTickCount64());
     CancelUserInventory(); // The worker no longer owns an open snapshot or a pending batch.
     CancelUserDeep();
     ImageReferences->Join();
@@ -9455,6 +9486,13 @@ bool KernelMonitor::Stop(std::wstring* error, bool finalShutdown)
         CaptureWriter.join();
     }
     DrainPipelineEvents(true);
+
+    // Keep the queue's cutoff separate from the time spent draining unrelated
+    // work. Submit the aggregate while a previously opened log is still valid.
+    if (!TrySubmitHiddenProcessEnd(hiddenEnd, [this](KmonEvent&& event) { RecordEvent(std::move(event)); }))
+    {
+        std::fputs("[kmon] final process coverage submission interrupted\n", stderr);
+    }
 
     UserRuntimeTracker.Stop();
     std::wstring cleanupError;
@@ -21621,6 +21659,7 @@ void KernelMonitor::RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent>
         event.Kind == L"io.request_observation" || event.Kind == L"io.claim_assessment" || event.Kind == L"observation.game_object" ||
         (event.Kind == L"coverage.layout" && (event.Task == L"complete" || event.Task == L"initial_observation")) ||
         event.Kind == L"coverage.page_candidates" || event.Kind == L"coverage.process_candidates" ||
+        event.Kind == L"coverage.process_session_end" ||
         event.Kind == L"coverage.image_permissions" ||
         ((event.Kind == L"coverage.channel" || event.Kind == L"coverage.user_references" || event.Kind == L"coverage.user_pages") &&
             event.Evidence[L"source_status"] != L"failed") ||
@@ -25212,6 +25251,25 @@ bool KernelMonitorLifecycleSelfTest()
 
     do
     {
+        // Simulate pressure after formatting. No exception may escape to
+        // the destructor and another stop must not retry a partial submission.
+        if (!SeedHiddenProcessSessionFixture(monitor.HiddenScheduler))
+        {
+            break;
+        }
+        size_t submissions = 0;
+        const auto fail = [&](KmonEvent&&)
+        {
+            ++submissions;
+            throw std::bad_alloc();
+        };
+        if (TrySubmitHiddenProcessEnd(monitor.HiddenScheduler.FinishSession(42), fail) ||
+            !TrySubmitHiddenProcessEnd(monitor.HiddenScheduler.FinishSession(43), fail) ||
+            submissions != 1)
+        {
+            break;
+        }
+
         monitor.Device = &closedDevice;
         monitor.IotraceActive = true;
         std::wstring error;
@@ -25238,6 +25296,7 @@ bool KernelMonitorLifecycleSelfTest()
         std::promise<void> releaseWorker;
         auto observed = workerObservedStop.get_future();
         auto released = releaseWorker.get_future();
+        bool lastScan = false;
         bool dependenciesRetained = false;
         monitor.Worker = std::thread([&]()
         {
@@ -25251,6 +25310,7 @@ bool KernelMonitorLifecycleSelfTest()
             }
             workerObservedStop.set_value();
             released.wait();
+            lastScan = SeedHiddenProcessSessionFixture(monitor.HiddenScheduler);
         });
         auto stop = std::async(std::launch::async, [&]()
         {
@@ -25277,6 +25337,33 @@ bool KernelMonitorLifecycleSelfTest()
         const bool started = start.get();
         if (!startWaited || !stopped || started || !dependenciesRetained ||
             monitor.Worker.joinable() || monitor.Device != nullptr)
+        {
+            break;
+        }
+        const auto rows = monitor.Recent(0, false);
+        const auto isEnd = [](const KmonEvent& row) { return row.Kind == L"coverage.process_session_end"; };
+        const auto end = std::find_if(rows.begin(), rows.end(), isEnd);
+        if (!lastScan || end == rows.end() || std::count_if(rows.begin(), rows.end(), isEnd) != 1 ||
+            end->Task != L"measured" || end->ProcessId || end->Evidence.at(L"display_suppressed") != L"true" ||
+            end->Evidence.at(L"session_end_json").find(L"\"batch\":2,") == std::wstring::npos ||
+            end->Evidence.at(L"session_end_json").find(L"\"candidates\":3,") == std::wstring::npos)
+        {
+            break;
+        }
+        if (!monitor.Stop(nullptr))
+        {
+            break;
+        }
+        const auto repeated = monitor.Recent(0, false);
+        if (repeated.size() != rows.size() + 1 || repeated.back().Kind != L"coverage.pipeline" ||
+            repeated.back().Evidence.at(L"final_drain") != L"true" ||
+            std::count_if(repeated.begin(), repeated.end(), isEnd) != 1 ||
+            !SeedHiddenProcessSessionFixture(monitor.HiddenScheduler))
+        {
+            break;
+        }
+        monitor.ResetTemporalDetections();
+        if (monitor.HiddenScheduler.FinishSession(GetTickCount64()).Batch)
         {
             break;
         }

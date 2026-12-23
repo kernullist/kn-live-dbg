@@ -24,6 +24,81 @@ namespace
     }
 }
 
+void HiddenProcessTailGroup::Add(uint64_t ageMs)
+{
+    size_t bucket = 0;
+    while (bucket < UpperMs.size() && ageMs > UpperMs[bucket])
+    {
+        ++bucket;
+    }
+    ++Buckets[bucket];
+    ++Count;
+    MaxMs = (std::max)(MaxMs, ageMs);
+}
+
+void HiddenProcessScheduler::ClearSessionLocked()
+{
+    Entries.clear();
+    Order.clear();
+    BoundaryOrder.clear();
+    ResetService();
+    Batch = SourceEpoch = PreviousFinishMs = 0;
+    PreviousReturned = PreviousClockValid = PreviousInventoryComplete = false;
+    LifetimeCostMs = 1;
+    InventoryCostMs = 2000;
+}
+
+void HiddenProcessScheduler::ResetSession()
+{
+    std::lock_guard<std::mutex> lock(Mutex);
+    ClearSessionLocked();
+}
+
+HiddenProcessSessionEnd HiddenProcessScheduler::FinishSession(uint64_t cutoffMs)
+{
+    std::lock_guard<std::mutex> lock(Mutex);
+    HiddenProcessSessionEnd tail;
+    tail.Batch = Batch;
+    tail.CutoffMs = cutoffMs;
+    tail.Returned = PreviousReturned;
+    if (PreviousReturned)
+    {
+        tail.Epoch = SourceEpoch;
+        tail.InventoryComplete = PreviousInventoryComplete;
+        tail.FinishedMs = PreviousFinishMs;
+        tail.Candidates = static_cast<uint32_t>(Entries.size());
+        tail.Timed = SourceEpoch && PreviousClockValid && cutoffMs >= PreviousFinishMs;
+        tail.Status = !SourceEpoch ? L"source_changed" :
+            !tail.Timed ? L"clock_conflict" :
+            !PreviousInventoryComplete ? L"incomplete_inventory" : L"measured";
+    }
+    else if (Batch)
+    {
+        // An exception can leave a mixture of old and new entries.
+        tail.Status = L"interrupted";
+    }
+
+    if (tail.Timed)
+    {
+        for (const auto& entry : Entries)
+        {
+            const auto& pending = entry.second;
+            if (pending.WaitingForFirst)
+            {
+                tail.Waiting.Add(cutoffMs - pending.FirstSinceMs);
+                tail.Unattempted += pending.FirstAttempted ? 0 : 1;
+            }
+            else
+            {
+                auto& group = pending.Success.MissedBatches ? tail.Open : tail.Successful;
+                group.Add(cutoffMs - pending.Success.FinishedMs);
+            }
+        }
+    }
+    ClearSessionLocked();
+    return tail;
+}
+
 void HiddenProcessScheduler::ResetService()
 {
     AdmissionOffset = AfterOffset = RecoveryDelay = 0;
@@ -304,6 +379,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     // timing reference available to the next call.
     const uint64_t priorEpoch = SourceEpoch;
     SourceEpoch = 0;
+    PreviousReturned = false;
     auto& stats = result.Scheduling;
     stats = {};
     stats.Batch = ++Batch;
@@ -617,6 +693,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         !PreviousClockValid ? L"prior_clock_conflict" :
         !PreviousInventoryComplete || !result.InventoryComplete ? L"incomplete_inventory" : L"compared";
     stats.Turnover = change;
+    PreviousReturned = true;
     PreviousClockValid = clockValid;
     PreviousInventoryComplete = result.InventoryComplete;
     if (!batchSourceChanged)

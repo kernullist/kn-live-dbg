@@ -34,6 +34,11 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << BuildHiddenProcessVisitFixture() << L"\n";
         return 0;
     }
+    if (argc == 2 && std::wstring(argv[1]) == L"--session-json")
+    {
+        std::wcout << BuildHiddenProcessSessionFixture() << L"\n";
+        return 0;
+    }
     if (argc == 2 && std::wstring(argv[1]) == L"--turnover-json")
     {
         std::wcout << BuildHiddenProcessTurnoverFixture() << L"\n";

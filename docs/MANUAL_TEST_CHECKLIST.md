@@ -51,6 +51,16 @@ with the call lists. Verify that an empty scan still allows a KMON
 aggregate with no process identity. Never add parent totals from
 individual process events.
 
+Check [shutdown accounting](COMMAND_REFERENCE.md#process-candidates-at-kmon-shutdown)
+with `--session-json` on the standalone fixture. Rebuild terminal ages from
+the two call lists in each workload. Compare all six bins, including exact
+edges, empty groups, zero duration and the maximum unsigned tick. Test an
+interrupted call, replacement and a regressing clock. Check a fresh and a
+reused scheduler with identical inputs after stop. The
+[linked controls](VALIDATION.md#process-candidates-at-kmon-shutdown-on-2026-12-24)
+in `--self-test all` and `--self-test record-events` exercise a final
+worker batch, repeated stop, the event ring and reopening the written log.
+
 In an authorized native lab, additionally repeat `!hiddenproc` and KMON scans
 against an owned candidate source. Verify attempted/deferred counts, maximum
 pending queue age, no stale before/after generations, source close/reopen and

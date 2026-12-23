@@ -3643,6 +3643,44 @@ the per-record loop, including when that loop is empty. The
 exercise this path offline. Ring retention and log delivery still have
 their ordinary limits.
 
+### Process candidates at KMON shutdown
+
+A monitor session has its own scheduling history even when the device
+connection stays open across restarts. On development main, starting
+a new session resets the queue alongside the other temporal state.
+Stopping joins the analysis worker before taking a monotonic cutoff.
+This lets the last scan commit or invalidate its observations. The
+scheduler locks its queue, counts each remaining PID once and clears
+both service orders, retry and lifetime history, batch numbering,
+phase offsets and learned costs. A second stop finds no batch to report.
+The independent interactive `!hiddenproc` scheduler keeps its own history.
+
+The [final aggregate](COMMAND_REFERENCE.md#process-candidates-at-kmon-shutdown)
+covers the last qualification call. It describes the queue even if later
+discovery failed before qualification. Each age is the time from the
+start of the current first wait or the end of a successful second read
+to the cutoff. The last successful batch can have an unobserved suffix
+too. These intervals are right-censored. No later observation confirms
+the PID's presence, identity or exit. A delay between the final scan
+and stop therefore increases the age even if the device disconnected.
+
+The final pass reads the existing entries once. Each group has a fixed
+set of counters and a maximum. A failed call can leave a partially pruned
+queue, so an exception withholds even the candidate count. An invalid
+clock or a connection change during the call withholds timed groups.
+Partial discovery keeps its counts with an incomplete status.
+
+KMON posts one aggregate after draining pipeline events and before
+closing the log. Measuring at the join keeps later drain time out of
+the distribution. Posting uses the ordinary event ring and any log
+that remains open. If formatting or submission runs out of memory,
+shutdown reports the interruption to standard error and continues
+cleanup. A second stop still produces its usual pipeline status. It
+does not resubmit a possibly published event. No new qualification
+call is issued to compute the final queue.
+[Offline checks](VALIDATION.md#process-candidates-at-kmon-shutdown-on-2026-12-24)
+exercise the ring, the file writer and same-connection reuse.
+
 ## Native execution evidence levels
 
 The selected native user-evidence adapters now emit `kn.execution_evidence.v1`.
@@ -7479,7 +7517,9 @@ yield between descriptors/thunks so a long walk can service waiting work.
 TI and live-event collection limit each source read to available analysis queue
 space. Full queues retain the upstream cursor; actual source overwrite remains
 loss. Shutdown joins the collectors, freezes source tails, and drains through
-those boundaries within the event-processing budget. A TI generation change
+those boundaries within the event-processing budget. The
+[final process queue](#process-candidates-at-kmon-shutdown) is measured
+at the worker join. A TI generation change
 cannot satisfy the frozen tail. Unprocessed source spans remain visible in
 `shutdown_events_unanalyzed`. See the [verification contracts](KMON_DETECTION_VERIFICATION.md)
 for budgets, counters and limits; a drained queue does not mean complete image

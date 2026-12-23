@@ -9996,6 +9996,45 @@ is suppressed on live display. Per-record `cross_view_json` repeats the
 parent batch's totals. Summing those copies would double count.
 See [membership and timing](ARCHITECTURE.md#process-candidate-turnover).
 
+<a id="process-candidates-at-kmon-shutdown"></a>
+
+**Process candidates at KMON shutdown**
+
+On development main, look for `coverage.process_session_end` after
+`!kmon stop` in the retained events or session log. KMON submits one
+aggregate if the scheduler received at least one batch, including an
+empty batch. Repeating stop adds no second aggregate. Live display is
+suppressed. Read the JSON string in `evidence.session_end_json`.
+
+The scope is `last_candidate_queue`. The session-local `batch` ordinal
+includes an interrupted attempt. `source_epoch` identifies the last
+accepted connection. `finished_ms` is the last returned batch's final
+clock reading. `cutoff_ms` is sampled after the worker joins. Both
+are monotonic clock readings in milliseconds. The event timestamp can
+be later. The queue holds `candidates` PID hints at the last batch.
+
+| Group | Start of the interval to the cutoff |
+| --- | --- |
+| `waiting_for_first` | Beginning of the current wait for a first success |
+| `open_histories` | Last success before one or more missed batches |
+| `last_successful` | Successful second read in the last batch |
+
+For `measured` and `incomplete_inventory`, the three `count` values sum
+to `candidates`. `unattempted` counts a subset of the first group.
+An empty group has `max_ms=null`. Each group has six disjoint `bins`
+with inclusive upper bounds in `bin_upper_ms` and a final overflow bin.
+The intervals in ms are 0, 1–999, 1,000–4,999, 5,000–29,999,
+30,000–59,999 and 60,000 or more. These boundaries describe a
+distribution. They set no deadline.
+
+Check `inventory_complete` before interpreting counts.
+`clock_conflict` or `source_changed` leaves the groups and
+`unattempted` null. `interrupted` also withholds the last batch size
+and clock reading. Missing events cannot establish a zero count.
+These [intervals](ARCHITECTURE.md#process-candidates-at-kmon-shutdown)
+do not establish a process lifetime. Keep the final queue separate from
+[departures](#process-candidate-turnover) and repeated per-record totals.
+
 CI/VBS structured output is `kn-live-dbg.vbs.v2`. Unavailable values are `null`;
 HVCI flags and CI debugger mode have distinct meanings. The removed v1 fields
 `hvciEnforced` and `hvciDebugMode` must not be inferred from renamed booleans.

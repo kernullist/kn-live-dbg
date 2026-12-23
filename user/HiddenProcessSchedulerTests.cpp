@@ -132,6 +132,38 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
     };
     {
         HiddenProcessScheduler scheduler;
+        check(SeedHiddenProcessSessionFixture(scheduler), "seed the final queue");
+        const auto tail = scheduler.FinishSession(5000);
+        check(tail.Timed && tail.Batch == 2 && tail.Candidates == 3 && !tail.Unattempted &&
+            tail.Waiting.Count == 1 && tail.Open.Count == 1 && tail.Successful.Count == 1 &&
+            tail.Waiting.MaxMs == 5000 && tail.Open.MaxMs == 5000 && tail.Successful.MaxMs == 5000,
+            "shutdown partitions pending, missed and last successful observations");
+        check(!scheduler.FinishSession(6000).Batch, "a repeated stop never repeats the final queue");
+        check(SeedHiddenProcessSessionFixture(scheduler), "same connection restart forgets all prior successes");
+        scheduler.ResetSession();
+        check(!scheduler.FinishSession(7000).Batch, "start reset leaves no prior tail");
+    }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        source.ComparisonCost = 4839;
+        auto values = Candidates(257);
+        Run(scheduler, source, values);
+        const auto tail = scheduler.FinishSession(source.Now + 250);
+        check(tail.Timed && tail.Candidates == 257 && tail.Successful.Count == 32 &&
+            tail.Waiting.Count == 225 && tail.Unattempted == 129 && tail.Waiting.MaxMs == 5250 &&
+            tail.Successful.MaxMs == 282, "the final partial queue keeps its unattempted subset and read times");
+        Source restarted;
+        HiddenProcessScheduler clean;
+        const auto fresh = Run(clean, restarted, values);
+        Source resumed;
+        const auto again = Run(scheduler, resumed, values);
+        check(resumed.Before == restarted.Before && resumed.After == restarted.After &&
+            BuildHiddenProcessJson(again) == BuildHiddenProcessJson(fresh),
+            "restart restores budgets, service order, batch ordinal and timing");
+    }
+    {
+        HiddenProcessScheduler scheduler;
         Source source;
         auto values = Candidates(256);
         // Each batch admits 128, but only 32 after calls fit before the deadline.
@@ -918,7 +950,8 @@ namespace
             auto result = Run(scheduler, source, values);
             WriteServiceRound(json, round, source, result);
         }
-        json << L"]}";
+        json << L"],\"end\":" << BuildHiddenProcessSessionEndJson(scheduler.FinishSession(source.Now + 2500))
+            << L"}";
     }
 }
 
@@ -1018,7 +1051,8 @@ std::wstring BuildHiddenProcessServiceFixture()
                     const auto result = Run(scheduler, source, values, budget);
                     WriteServiceRound(json, i, source, result);
                 }
-                json << L"]}";
+                json << L"],\"end\":" << BuildHiddenProcessSessionEndJson(
+                    scheduler.FinishSession(source.Now + width * 1000)) << L"}";
             }
         }
     }
@@ -1066,6 +1100,91 @@ std::wstring BuildHiddenProcessTurnoverFixture()
     emit(1);
     source.OnCompare = [&]() { source.Now = 0; };
     emit(1, 102);
+    json << L"]";
+    return json.str();
+}
+
+bool SeedHiddenProcessSessionFixture(HiddenProcessScheduler& scheduler)
+{
+    Source source;
+    source.Now = source.Pause = source.Cost = source.ComparisonCost = 0;
+    auto values = Candidates(3);
+    source.Failed = {102};
+    const auto first = Run(scheduler, source, values);
+    source.Failed.insert(100);
+    const auto last = Run(scheduler, source, values);
+    return first.Scheduling.Batch == 1 && !first.Scheduling.Turnover.Compared &&
+        !first.Scheduling.SuccessRevisits && first.Scheduling.TimedSuccesses == 2 &&
+        last.Scheduling.OpenHistories == 1 && last.Scheduling.WaitingForFirst == 1 &&
+        last.Scheduling.SuccessRevisits == 1;
+}
+
+std::wstring BuildHiddenProcessSessionFixture()
+{
+    HiddenProcessScheduler scheduler;
+    Source source;
+    source.Pause = 0;
+    std::wostringstream json;
+    json << L"[";
+    bool first = true;
+    const auto finish = [&](uint64_t cutoff)
+    {
+        json << (first ? L"" : L",") << BuildHiddenProcessSessionEndJson(scheduler.FinishSession(cutoff));
+        first = false;
+    };
+
+    finish(0);
+    auto values = Candidates(3);
+    source.Failed = {102};
+    Run(scheduler, source, values);
+    source.Failed.insert(100);
+    Run(scheduler, source, values);
+    finish(1114);
+    finish(1114);
+
+    source.Failed.clear();
+    Run(scheduler, source, values, 0, false);
+    finish(source.Now);
+    values.clear();
+    Run(scheduler, source, values);
+    finish(source.Now);
+    values = Candidates(1);
+    Run(scheduler, source, values);
+    finish(source.Now - 1);
+    source.OnCompare = [&]() { ++source.Connection; };
+    Run(scheduler, source, values);
+    finish(source.Now);
+    source.OnCompare = {};
+    Run(scheduler, source, values);
+    source.OnCompare = [] { throw std::bad_alloc(); };
+    try
+    {
+        Run(scheduler, source, values);
+    }
+    catch (const std::bad_alloc&)
+    {
+    }
+    finish(source.Now);
+    source.OnCompare = {};
+    source.Now = 0;
+    Run(scheduler, source, values, 0);
+    finish(UINT64_MAX);
+
+    // Stagger admissions while no candidate gets service. Hit every
+    // inclusive upper bound and the first millisecond of the next bin.
+    values.clear();
+    for (uint64_t age : {60000u, 59999u, 30000u, 29999u, 5000u, 4999u, 1000u, 999u, 1u, 0u})
+    {
+        source.Now = 60000 - age;
+        values = Candidates(static_cast<uint32_t>(values.size()) + 1);
+        Run(scheduler, source, values, 0);
+    }
+    finish(60000);
+    source.Now = 100;
+    Run(scheduler, source, values, 0);
+    source.Now = 0;
+    Run(scheduler, source, values, 0);
+    finish(200);
     json << L"]";
     return json.str();
 }
