@@ -86,8 +86,9 @@ def read_trial(root, row, receipt, seen, limit, page_times=None):
     return dict(ranked, p99_queue_parts_us=parts)
 
 
-def compare_slots(slots):
+def compare_slots(slots, *, recheck=False):
     """Keep intact adjacent pairs. Compare same-side repeats only inside a complete quartet."""
+    keys = METRICS + (P["RECHECK_METRICS"] if recheck else ())
     pairs, blocks = [], []
     for start in range(0, len(slots), 4):
         group = slots[start:start + 4]
@@ -97,7 +98,7 @@ def compare_slots(slots):
         for base, current in ((a, b), (d, c)):
             if base["outcome"] != "observed" or current["outcome"] != "observed":
                 continue
-            changes = {k: current[k] - base[k] for k in METRICS}
+            changes = {k: current[k] - base[k] for k in keys}
             portions = {k: current["p99_phase_us"][k] - base["p99_phase_us"][k] for k in PHASES}
             queue = {k: current["p99_queue_parts_us"][k] - base["p99_queue_parts_us"][k] for k in B["QUEUE"]}
             check(sum(portions.values()) == changes["read_to_close_p99_us"], "inconsistent page deltas")
@@ -107,7 +108,7 @@ def compare_slots(slots):
         if any(r["outcome"] != "observed" for r in group):
             continue
         metrics = {}
-        for key in METRICS:
+        for key in keys:
             left, right = (a[key], d[key]), (b[key], c[key])
             position = ("lower" if max(right) < min(left) else
                         "higher" if min(right) > max(left) else "overlap")
@@ -122,13 +123,14 @@ def middle(values):
 
 
 def summarize(series):
+    keys = METRICS + (P["RECHECK_METRICS"] if "recheck_exercised" in series[0] else ())
     pairs = [p for s in series for p in s["repeat_pairs"]]
     blocks = [b for s in series for b in s["abba_blocks"]]
     groups = {}
     for order in ("all", *SIDES):
         subset = [p for p in pairs if order == "all" or p["first"] == order]
         metrics = {}
-        for key in METRICS:
+        for key in keys:
             differences = [p["candidate_minus_baseline"][key] for p in subset]
             metrics[key] = dict(lower=sum(d < 0 for d in differences), equal=differences.count(0),
                                 higher=sum(d > 0 for d in differences), median_delta=middle(differences))
@@ -139,7 +141,7 @@ def summarize(series):
                              p99_phase_delta_sum_us=totals("p99_phase_delta_us", PHASES),
                              p99_queue_delta_sum_us=totals("p99_queue_delta_us", B["QUEUE"]))
     spans = {}
-    for key in METRICS:
+    for key in keys:
         rows = [b["within_arm_span"][key] for b in blocks]
         spans[key] = dict(median_span={side: middle([r[side] for r in rows]) for side in SIDES},
                           candidate_ranges={name: sum(r["candidate_range"] == name for r in rows)
@@ -151,11 +153,19 @@ def summarize(series):
 def read_series(root, plan, attempts, seen, page_times=None):
     evaluated = P["evaluate"](root, plan, attempts)
     slots = []
+    recheck = "recheck_exercised" in evaluated
     for row, attempt in zip(evaluated["idle_load_results"], attempts, strict=True):
         check(row["outcome"] != "duplicate", "recording reused inside a comparison")
         slot = {k: row[k] for k in ("slot", "side", "outcome")}
         if row["outcome"] == "observed":
             slot.update({key: row["pressure_totals"][key] for key in METRICS})
+            if recheck:
+                # Derive the designated request from its own clocks, not the
+                # three-wave sums. Pair deltas are checked against the controller.
+                middle = row["reference_recheck"][1]
+                slot.update(recheck_poll_lookup_us=middle["lookup_us"],
+                            recheck_poll_compare_us=middle["compare_us"],
+                            recheck_poll_elapsed_us=middle["apply_to_compare_end_us"])
             if "worker_delivery_enabled" in evaluated:
                 slot["preparation_queue_us"] = {k: row["pressure_totals"][k] for k in P["WORKER_METRICS"]}
             if "writer_runtime_enabled" in evaluated:
@@ -165,12 +175,12 @@ def read_series(root, plan, attempts, seen, page_times=None):
             slot.update(read_trial(root, row, attempt["receipt_sha256"], seen,
                                    plan["idle_load_limits"]["read_to_close_us"], page_times))
             for key in ("page_volume_space", "request_fairness", "writer_runtime_observations",
-                        "worker_delivery_observations", "worker_activity_observations"):
+                        "worker_delivery_observations", "worker_activity_observations", "reference_recheck"):
                 if key in row:
                     slot[key] = row[key]
             slot["exceeded"] = row["exceeded"]
         slots.append(slot)
-    pairs, blocks = compare_slots(slots)
+    pairs, blocks = compare_slots(slots, recheck=recheck)
     reference = evaluated["pressure_pairs"]
     for pair, source in zip(pairs, reference, strict=True):
         check(pair["pair"] == source["pair"] and pair["first"] == source["first"] and
@@ -180,6 +190,9 @@ def read_series(root, plan, attempts, seen, page_times=None):
              for side, arm in evaluated["pressure_arms"].items()}
     result = dict(complete=evaluated["complete"], verdict=evaluated["verdict"], repeat_slots=slots,
                   unmeasured_metrics=empty, repeat_pairs=pairs, abba_blocks=blocks)
+    if recheck:
+        result.update(recheck_exercised=evaluated["recheck_exercised"],
+                      recheck_deferred_pairs=evaluated["recheck_deferred_pairs"])
     if "capture_request_count" in evaluated:
         result["capture_request_count"] = evaluated["capture_request_count"]
         result["request_coverage"] = {side: arm["request_coverage"] for side, arm in evaluated["pressure_arms"].items()}
@@ -303,7 +316,7 @@ def analyze(inputs, development=(), *, roster_sha256=None):
         series.append(result)
     complete = all(s["complete"] for s in series)
     verdict = "exceeded" if any(s["verdict"] == "exceeded" for s in series) else (
-        "within_limits" if complete else "inconclusive")
+        "within_limits" if complete and all(s["verdict"] == "within_limits" for s in series) else "inconclusive")
     check_readers(contract)
     report = dict(schema="kn.pressure_repeats.v1", reader_sha256=READER_PIN, backlog_reader_sha256=BACKLOG_PIN,
                   pressure_builds=contract["pressure_builds"], command=contract["command"],

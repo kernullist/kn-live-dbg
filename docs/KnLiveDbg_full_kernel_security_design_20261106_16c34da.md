@@ -2081,6 +2081,8 @@ P09·P16의 [큐 등록 전 검증](VALIDATION.md#reference-admission-on-2026-12
 
 P09·P16에서 [기록을 남기는 이미지 비교](ARCHITECTURE.md#when-a-routed-comparison-rechecks-the-file)는 파일 내용 준비를 먼저 요청한다. 같은 대상과 참조 파일의 확인 기한이 지났더라도 작업자가 결과를 내기 전에는 분석 스레드가 파일을 다시 열지 않는다. 이때 확인 시각과 대상 읽기 실적도 갱신하지 않는다. [준비 중 파일을 교체하는 시험](VALIDATION.md#routed-reference-recheck-on-2026-12-23)은 이전 결과를 폐기하고 새 회차의 파일을 다시 확인한 뒤에만 첫 읽기를 허용한다. 메타데이터만 요청한 호출은 기존 순서를 유지한다.
 
+P09·P16의 [참조 파일 재확인 순서 비교](BENCHMARK_CORPUS.md#compare-when-the-caller-rechecks-a-reference-file)는 같은 실행 파일로 두 순서를 번갈아 측정한다. 초기 준비 이후 세 요청 중 두 번째 요청에서만 두 방식 모두 첫 조회 시점에 내용 준비를 시작한다. 첫 조회 시간과 메타데이터 적용부터 비교가 끝날 때까지의 시간을 함께 본다. 온전한 쌍에서 두 번째 요청의 파일 열기를 실제로 미룬 기록이 하나도 없으면 판단을 보류한다. 기존 여섯 한도 중 하나라도 넘으면 초과로 판정한다. [사전 등록한 두 시리즈](VALIDATION.md#reference-rechecks-under-pressure-on-2026-12-23)에서 32쌍 중 28쌍이 두 번째 요청의 열기를 미뤘다. 두 시리즈에서 비교 완료 시간 차이의 중앙값은 부호가 달랐고, 64회 중 15회가 한도를 넘었다. 성능 목표는 아직 충족하지 못했다.
+
 **소유 커널 fixture 통합:** loader·callback·IRP·device·cleanup을 정확히 알고 있는 대상에서 관측과 실제 상태를 비교한다. 수집기와 oracle이 동일 parser·동일 source만 공유하지 않도록 한다.
 
 **실 host workload:** 게임·정상 overlay·JIT·보안제품·sleep/resume·driver update·대형 프로세스 환경에서 관측 지연·호환성·오탐·자원 사용을 측정한다.

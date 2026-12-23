@@ -118,7 +118,7 @@ BENCHMARK_RECORD_SCHEMAS = frozenset(ETL_COMPARISON_SCHEMAS) | frozenset(
 BENCHMARK_RECORD_START = re.compile(
     r'(?m)^[ \t]*\{\s*"schema"\s*:\s*"(?:' +
     "|".join(re.escape(schema) for schema in sorted(BENCHMARK_RECORD_SCHEMAS)) + r')"\s*(?:[,}]|$)')
-PAIRED_IDLE_PLAN_SCHEMAS = tuple(f"kn.paired_idle_plan.v{i}" for i in range(1, 19))
+PAIRED_IDLE_PLAN_SCHEMAS = tuple(f"kn.paired_idle_plan.v{i}" for i in range(1, 20))
 PAIRED_IDLE_PLAN_MEMBER = re.compile(
     r'[{,]\s*("schema")\s*:\s*"(?:' +
     "|".join(map(re.escape, PAIRED_IDLE_PLAN_SCHEMAS)) + r')"\s*(?:[,}]|$)')
@@ -1947,6 +1947,11 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"expired_at_entry"', '"return_lag_us"', '"post_turn_blocked_us"', '"post_turn_outside_us"',
                     '"wait_breakdown"', '"entry_delay_us"', '"wait_overrun_us"',
                     '"image_content_handoff_json"', '"content_handoff"', '"worker_handoff"', '"routed_recheck"',
+                    '"reference_recheck"', '"recheck_exercised"', '"recheck_deferred_pairs"', '"recheck_elapsed_us"',
+                    '"recheck_lookup_us"', '"recheck_compare_us"', '"recheck_prequeued"',
+                    '"recheck_poll_lookup_us"', '"recheck_poll_compare_us"', '"recheck_poll_elapsed_us"',
+                    '"recheck_deferred"', '"cached_open"', '"apply_to_compare_end_us"',
+                    '"lookup_begin_us"', '"lookup_end_us"', '"cached_open_us"', '"open_begin_us"', '"compared_us"',
                     '"content_origins"', '"drain_to_request_us"', '"metadata_in_drain"',
                     '"end_to_ordinary_poll_us"', '"ordinary_poll_gap_us"', '"read_to_ordinary_poll_us"',
                     '"in_extra_turn"', '"extra_pops"', '"extra_images"', '"extra_peers"',
@@ -2649,6 +2654,11 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("expired_at_entry",), ("return_lag_us",), ("post_turn_blocked_us",), ("post_turn_outside_us",),
     ("wait_breakdown",), ("entry_delay_us",), ("wait_overrun_us",),
     ("image_content_handoff_json",), ("content_handoff",), ("worker_handoff",), ("routed_recheck",),
+    ("reference_recheck",), ("recheck_exercised",), ("recheck_deferred_pairs",), ("recheck_elapsed_us",),
+    ("recheck_lookup_us",), ("recheck_compare_us",), ("recheck_prequeued",),
+    ("recheck_poll_lookup_us",), ("recheck_poll_compare_us",), ("recheck_poll_elapsed_us",),
+    ("recheck_deferred",), ("cached_open",), ("apply_to_compare_end_us",),
+    ("lookup_begin_us",), ("lookup_end_us",), ("cached_open_us",), ("open_begin_us",), ("compared_us",),
     ("content_origins",), ("drain_to_request_us",), ("metadata_in_drain",),
     ("end_to_ordinary_poll_us",), ("ordinary_poll_gap_us",), ("read_to_ordinary_poll_us",),
     ("in_extra_turn",), ("extra_pops",), ("extra_images",), ("extra_peers",),
@@ -3164,6 +3174,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                     "kn.pressure_wakes_test.v2", "kn.pressure_wakes.v2",
                     "kn.pressure_wakes_test.v3", "kn.pressure_wakes.v3",
                     "kn.pressure_wakes_test.v4", "kn.pressure_wakes.v4",
+                    "kn.routed_pressure_test.v1", "kn.routed_pressure_analysis.v1",
                     "kn.page_pacing_test.v1", "kn.page_pacing.v1",
                     "kn.page_pacing_test.v2", "kn.page_pacing.v2",
                     "kn.page_pacing_test.v3", "kn.page_pacing.v3",

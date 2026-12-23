@@ -2881,6 +2881,15 @@ readers preserve the available readings for each observed run.
 The [two comparisons](VALIDATION.md#page-volume-observations-on-2026-12-20)
 show the conditions at the start and end of each workload.
 
+On current `main`, the modes `--self-test idle-load pressure-recheck-direct`
+and `--self-test idle-load pressure-recheck-routed` record when the first
+poll with metadata opens the cached reference file. Use the same executable
+on both sides of a [paired recheck study](BENCHMARK_CORPUS.md#compare-when-the-caller-rechecks-a-reference-file).
+The middle request starts content preparation in that poll. A pending
+routed lookup defers the open until the later comparison. The
+[registered results](VALIDATION.md#reference-rechecks-under-pressure-on-2026-12-23)
+cover both the first lookup and the time to finish comparing.
+
 For a [registered pressure comparison](BENCHMARK_CORPUS.md#register-a-pressure-comparison)
 on current main, supply `--register-series DIRECTORY PLAN_SHA256`
 once per evaluation series before acquisition. Save the roster

@@ -2254,6 +2254,61 @@ authenticate the machine or establish when a local plan was created.
 See [how wait time is partitioned](ARCHITECTURE.md#paired-pressure-accounting)
 and the [paired results](VALIDATION.md#paired-pressure-on-2026-12-17).
 
+### Compare when the caller rechecks a reference file
+
+Use one executable for both arms. In the [paired procedure](#compare-two-idle-load-builds),
+select a fresh directory and replace the build and registration lines with the
+following commands. Keep the same six limits and the same snapshot procedure.
+For a [registered comparison](#register-a-pressure-comparison), register all
+plans before starting any of the runs.
+
+```powershell
+$dir = Join-Path $private 'recheck-16'
+$builds = @('--baseline', $candidate, '--candidate', $candidate)
+$registration = python -I -B $tool create --directory $dir @builds --pairs 16 @limits --recheck
+```
+
+The baseline uses `pressure-recheck-direct`. At the first poll with
+metadata it checks the cached file identity before requesting any missing
+content. The candidate uses `pressure-recheck-routed`. It requests missing
+content first and defers the file check if the result is pending. Neither
+lookup reads the target. Both arms still run the normal comparison after
+content delivery. The mixed trial keeps the initial preparation separate.
+Its first and third scheduled requests permit early submission from the
+diagnostic drain. Only the second scheduled request reserves submission for
+the poll in both arms.
+
+Replay a private recording with `python -I -B tools/analyze-analysis-load.py
+--input $recording`. Use `python -I -B tools/test-idle-load.py --input
+$directRecording $routedRecording` to check both arms against the raw clocks.
+Keep the three controls (pages, capacity and stop during a page) in their
+original positions around the mixed trial. The reader rejects missing
+diagnostic admissions, missing dispatch records, and additional sampling
+from other workloads. Free space readings remain optional.
+
+Each `kn.routed_pressure_test.v1` recording preserves three first lookups.
+Check `reference_recheck` for advance submission, actual deferral and
+time spent opening the file. A deferred open has no duration. The elapsed
+interval from metadata installation through the end of comparison includes
+waiting and subsequent work. Compare it alongside the lookup time. A shorter
+first lookup alone does not establish a faster comparison.
+
+Use `recheck_poll_lookup_us`, `recheck_poll_compare_us` and
+`recheck_poll_elapsed_us` for the second request alone. The corresponding
+fields without `poll_` sum all three scheduled requests. A faster first
+or last request can hide a slower second one in the sums. Repeated studies
+report the second request by pair order and compare the two observations
+of each arm within complete blocks. These statistics include every intact
+pair, including those where the worker finished during the lookup.
+
+`recheck_deferred_pairs` lists intact pairs where the candidate deferred
+the second request. `complete` describes measurement coverage. Even a
+complete series stays inconclusive without one such pair, and a measured
+limit violation still takes precedence. Repeated comparisons retain that
+decision for each series. Do not treat the scheduled request as an estimate
+of how often this situation occurs in production. See the
+[registered results by series and order](VALIDATION.md#reference-rechecks-under-pressure-on-2026-12-23).
+
 ### Compare producer progress with consumer cycles
 
 Use the [cycle comparison](#compare-the-cost-of-cycle-sampling) on

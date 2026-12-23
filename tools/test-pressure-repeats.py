@@ -79,6 +79,23 @@ class Components(unittest.TestCase):
         self.assertEqual(result["by_pair_order"]["baseline"]["signed_changes"]["run_wait_us"]["median_delta"], 8)
         self.assertEqual(result["by_pair_order"]["candidate"]["signed_changes"][key]["median_delta"], -1)
 
+    def test_middle_request_deltas_keep_order_and_empty_groups(self):
+        for values in ([4, 1, 9, 7], [4, 1, None, 7], [None] * 4):
+            rows = group(values)
+            for r, v in zip(rows, values, strict=True):
+                if v is not None:
+                    r.update(recheck_poll_lookup_us=v, recheck_poll_compare_us=10,
+                             recheck_poll_elapsed_us=v + 10)
+            pairs, blocks = M["compare_slots"](rows, recheck=True)
+            data = dict(repeat_slots=rows, repeat_pairs=pairs, abba_blocks=blocks, recheck_exercised=bool(pairs))
+            result = M["summarize"]([data])
+            by_order = result["by_pair_order"]
+            key = "recheck_poll_elapsed_us"
+            self.assertEqual(by_order["baseline"]["signed_changes"][key]["median_delta"], -3 if pairs else None)
+            self.assertEqual(by_order["candidate"]["signed_changes"][key]["median_delta"], 2 if blocks else None)
+            self.assertEqual(result["within_arm_span"][key]["median_span"]["candidate"], 8 if blocks else None)
+            self.assertEqual(set(P["RECHECK_METRICS"]) - by_order["all"]["signed_changes"].keys(), set())
+
     def test_touching_ranges_overlap_even_when_one_pair_improves(self):
         counts = M["summarize"]([series(group([6, 6, 5, 9]))])
         self.assertEqual(counts["within_arm_span"]["read_to_close_p99_us"]["candidate_ranges"]["overlap"], 1)
@@ -242,6 +259,33 @@ class FrozenInputs(unittest.TestCase):
         self.assertEqual((rejected.returncode, rejected.stderr), (1, b""))
         self.assertEqual(path.read_bytes(), original)
 
+    def test_registered_recheck_without_recordings_keeps_unknowns(self):
+        schema = P["RECHECK_PLAN"]
+        options = dict(schema=schema, pressure_builds=dict.fromkeys(P["SIDES"], "a" * 64),
+                       command=P["commands"](schema), receipt_schema=P["RECHECK_RECEIPT"])
+        pending = [self.pending(k, **options) for k in "12"]
+        roster = M["register"](pending)["pressure_roster_sha256"]
+        result = M["analyze"]([self.freeze(p) for p in pending], roster_sha256=roster)
+        self.assertEqual(result["verdict"], "inconclusive")
+        for entry in result["repeat_series"]:
+            self.assertFalse(entry["complete"])
+            self.assertFalse(entry["recheck_exercised"])
+            self.assertEqual(entry["recheck_deferred_pairs"], [])
+        for key in P["RECHECK_METRICS"]:
+            metric = result["repeat_summary"]["by_pair_order"]["all"]["signed_changes"][key]
+            self.assertEqual(metric, dict(lower=0, equal=0, higher=0, median_delta=None))
+
+    def test_complete_series_without_observed_deferral_stays_inconclusive(self):
+        inputs = [self.empty("1"), self.empty("2")]
+        readers = M["analyze"].__globals__
+        for first, expected in (("within_limits", "inconclusive"), ("exceeded", "exceeded")):
+            fixtures = iter(dict(complete=True, verdict=v, repeat_slots=group([1, 2, 3, 4]),
+                                 repeat_pairs=[], abba_blocks=[]) for v in (first, "inconclusive"))
+            with patch.dict(readers, read_series=lambda *args: next(fixtures)):
+                result = M["analyze"](inputs)
+            self.assertTrue(result["complete"])
+            self.assertEqual(result["verdict"], expected)
+
     def test_empty_series_preserve_unknowns(self):
         result = cli([self.empty("1"), self.empty("2")], 2)
         self.assertFalse(result["complete"])
@@ -398,21 +442,31 @@ class FrozenInputs(unittest.TestCase):
 
         # Verify the per-run rank independently by sorting longest first.
         expected = []
+        recheck = inputs[0][1]["schema"] == P["RECHECK_PLAN"]
+        exposed = []
         full = True
         for block in data:
+            if recheck:
+                exposed.append([])
             values, waited = [], set()
             for i, raw in enumerate(block, 1):
-                pages = [p for p in json.loads(raw)["runs"][1]["jobs"] if p["schema"] == "kn.page_io.v1"]
+                mixed = json.loads(raw)["runs"][1]
+                if recheck and i in (2, 3) and mixed["preparation_waves"][2]["reference_recheck"]["cached_open"] is None:
+                    exposed[-1].append(i - 1)
+                pages = [p for p in mixed["jobs"] if p["schema"] == "kn.page_io.v1"]
                 if any(p["reporting"]["consumer_wait"] for p in pages):
                     waited.add(P["side_at"](i))
                 elapsed = [(int(p["close_end_us"]) - int(p["read_start_us"]), j) for j, p in enumerate(pages, 1)]
                 values.append(sorted(elapsed, reverse=True)[10])
             expected.append(values)
             full &= len(waited) == 2
-        report = cli(copies(), 0 if full else 2)
+        acceptable = full and all(exposed)
+        report = cli(copies(), 0 if acceptable else 2)
         self.assertEqual(report["idle_load_limits"], self.limits)
         tight_counts = []
-        self.assertEqual(report["verdict"], "within_limits" if full else "inconclusive")
+        self.assertEqual(report["verdict"], "within_limits" if acceptable else "inconclusive")
+        if recheck:
+            self.assertEqual([s["recheck_deferred_pairs"] for s in report["repeat_series"]], exposed)
         self.assertEqual(report["complete"], full)
         self.assertEqual(report["repeat_summary"]["intact_blocks"], 2)
         self.assertEqual(report["reader_sha256"], hashlib.sha256(TOOL.read_bytes()).hexdigest())
@@ -421,6 +475,15 @@ class FrozenInputs(unittest.TestCase):
             self.assertEqual([(r["read_to_close_p99_us"], r["writer_page"]) for r in s["repeat_slots"]], values)
             for row, raw in zip(s["repeat_slots"], block, strict=True):
                 self.assertEqual(sum(row["p99_queue_parts_us"].values()), row["p99_phase_us"]["queue"])
+                if recheck:
+                    wave = json.loads(raw)["runs"][1]["preparation_waves"][2]
+                    lookup = wave["reference_recheck"]
+                    self.assertEqual(row["recheck_poll_lookup_us"],
+                                     int(lookup["lookup_end_us"]) - int(lookup["lookup_begin_us"]))
+                    self.assertEqual(row["recheck_poll_compare_us"],
+                                     int(wave["compare_end_us"]) - int(wave["compare_start_us"]))
+                    self.assertEqual(row["recheck_poll_elapsed_us"],
+                                     int(wave["compare_end_us"]) - int(wave["metadata_apply"]["apply_end_us"]))
                 writing_depth = inputs[0][1]["schema"] == "kn.paired_idle_plan.v14"
                 writing_window = inputs[0][1]["schema"] == "kn.paired_idle_plan.v15"
                 runtime = inputs[0][1]["schema"] == "kn.paired_idle_plan.v16"

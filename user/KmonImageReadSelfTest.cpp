@@ -3176,6 +3176,12 @@ struct PreparationWave
     ImageReferencePreparation::MetadataApplication Application;
     uint64_t EligibleUs = 0, CompareStartUs = 0, CompareEndUs = 0;
     bool HandoffNoBudget = false;
+    // One lookup in the first poll with metadata, before the normal slot check.
+    struct Recheck
+    {
+        uint64_t Begin = 0, End = 0, Open = 0, Opened = 0, Compared = 0, Closed = 0;
+        bool Prequeued = false;
+    } Lookup;
     // Only scheduled waves in the owned phase study have an admission.
     uint64_t AdmissionPoll = 0, PeerBeginUs = 0, PeerEndUs = 0, SubmitBeginUs = 0, SubmitEndUs = 0;
     struct Slot { uint64_t Begin, End; bool Available; };
@@ -3229,7 +3235,17 @@ struct PreparationWave
                 L",\"peer_push_begin_us\":" + n(PeerBeginUs) + L",\"peer_push_end_us\":" + n(PeerEndUs) +
                 L",\"metadata_submit_begin_us\":" + n(SubmitBeginUs) + L",\"metadata_submit_end_us\":" + n(SubmitEndUs) + L"}";
         }
-        return L"{\"wave\":" + n(wave) + budget + application + admission +
+        std::wstring lookup;
+        if (Lookup.Begin)
+        {
+            const auto& r = Lookup;
+            const auto check = r.Open ? L"{\"open_begin_us\":" + n(r.Open) + L",\"open_end_us\":" + n(r.Opened) +
+                L",\"compared_us\":" + n(r.Compared) + L",\"closed_us\":" + n(r.Closed) + L"}" : std::wstring(L"null");
+            lookup = L",\"reference_recheck\":{\"lookup_begin_us\":" + n(r.Begin) +
+                L",\"lookup_end_us\":" + n(r.End) + L",\"prequeued\":" + (r.Prequeued ? L"true" : L"false") +
+                L",\"cached_open\":" + check + L"}";
+        }
+        return L"{\"wave\":" + n(wave) + budget + application + admission + lookup +
             L",\"slot_checks\":[" + slots + L"],\"metadata\":" + trace(Metadata) +
             L",\"content\":" + trace(Content) + L",\"eligible_us\":" + (EligibleUs ? n(EligibleUs) : L"null") +
             L",\"compare_start_us\":" + n(CompareStartUs) + L",\"compare_end_us\":" + n(CompareEndUs) + L"}";
@@ -4202,7 +4218,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool states = resume || sampledEarly || imageMode == L"pressure-state";
     const bool sampleDispatch = states || counters;
     const bool cycles = sampleDispatch || imageMode == L"pressure-cycles";
-    const bool pressure = early || cycles || midpoint || imageMode == L"pressure";
+    const bool routedRecheck = imageMode == L"pressure-recheck-routed";
+    const bool recheck = routedRecheck || imageMode == L"pressure-recheck-direct";
+    const bool pressure = recheck || early || cycles || midpoint || imageMode == L"pressure";
     const bool handoff = pressure || imageMode == L"handoff";
     const bool idleLoad = handoff || imageMode == L"timer" || imageMode == L"signal";
     const bool preparationLoad = idleLoad || imageMode == L"blocking" || imageMode == L"overlap";
@@ -4458,6 +4476,10 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     }
                     trace.Content = run.ImageContents->LastDeliveryForTest();
                     const auto& work = waveWork(wave);
+                    if (recheck && wave)
+                    {
+                        require(trace.Lookup.Begin && work.LastReferenceCheckMs, "missing-recheck-before-read");
+                    }
                     require(work.Loaded && work.RetentionEpisode && work.RetentionEpisode == work.PreparationSuccessEpisode &&
                         work.RetentionEpisode == work.ContentSuccessEpisode && trace.Metadata.Episode == work.RetentionEpisode &&
                         trace.Content.Episode == work.RetentionEpisode && work.LastPreparationId == trace.Metadata.Id &&
@@ -4578,6 +4600,46 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                             require(work.Loaded || work.PreparationId, "load-metadata-progress");
                             if (work.Loaded)
                             {
+                                // The two flanking waves can finish in the diagnostic
+                                // handoff before this caller first sees the metadata.
+                                if (recheck && !timings.at(wave).Lookup.Begin)
+                                {
+                                    auto& lookup = timings.at(wave).Lookup;
+                                    const auto subject = waveIdentity(wave);
+                                    const auto reads = source.Calls.size();
+                                    const auto episode = work.RetentionEpisode;
+                                    const auto prior = work.ContentPreparationId;
+                                    require(!work.LastReferenceCheckMs && !work.PreparationId && wave &&
+                                        (wave != 2 || !prior), "first-recheck");
+                                    KernelMonitor::ImageVerificationWork* found = nullptr;
+                                    KernelMonitor::ReferenceAdmissionTiming timing;
+                                    using Use = KernelMonitor::ImageReferenceUse;
+                                    const auto use = routedRecheck ? Use::RoutedComparison : Use::Direct;
+                                    lookup.Prequeued = prior != 0;
+                                    lookup.Begin = ObservationPublicationNowUs();
+                                    const auto availableWork = run.FindImageWork(reference.native(), Base, subject,
+                                        nullptr, &found, false, &timing, use);
+                                    lookup.End = ObservationPublicationNowUs();
+                                    require(found == &work && work.Loaded && work.RetentionEpisode == episode &&
+                                        reads == source.Calls.size() && !timing.SubmitUs &&
+                                        (!prior || work.ContentPreparationId == prior) &&
+                                        (routedRecheck ? work.ContentPreparationId != 0 : work.ContentPreparationId == prior),
+                                        "recheck-same-request");
+                                    if (availableWork)
+                                    {
+                                        require(availableWork == found && work.LastReferenceCheckMs && timing.OpenBeginUs &&
+                                            timing.Opened && timing.Closed &&
+                                            timing.Comparison == executable_image::DiskIdentityResult::Same,
+                                            "recheck-same-file");
+                                        lookup.Open = timing.OpenBeginUs; lookup.Opened = timing.OpenEndUs;
+                                        lookup.Compared = timing.ComparedUs; lookup.Closed = timing.ClosedUs;
+                                    }
+                                    else
+                                    {
+                                        require(routedRecheck && !work.LastReferenceCheckMs && !timing.OpenBeginUs,
+                                            "defer-pending-recheck");
+                                    }
+                                }
                                 if (!work.ContentPreparationId) { run.QueueImageReferenceContent(work); }
                                 require(work.ContentPreparationId && run.ImageContents->Contains(work.ContentPreparationId),
                                     "load-content-progress");
@@ -4653,8 +4715,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                                         "no-read-at-metadata-admission");
                                     work = &waveWork(wave);
                                     require(work->ContentForMetadata == wave + 1, "routed-metadata-request");
-                                    // In both controls defer content to the original polling path.
-                                    if (!handoff) { work->ContentForMetadata = 0; }
+                                    // The middle recheck wave starts content in the caller
+                                    // for both orders. Do not pause or delay the worker.
+                                    if (!handoff || (recheck && wave == 2)) { work->ContentForMetadata = 0; }
                                 }
                                 else { run.FindImageWork(reference.native(), Base, waveIdentity(wave), nullptr, &work); }
                                 require(work && work->PreparationId == wave + 1, "load-metadata-submit");
@@ -5370,6 +5433,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
         counters ? L"\"schema\":\"kn.pressure_wakes_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :
         unlock ? L"\"schema\":\"kn.pressure_wakes_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
         wakes ? L"\"schema\":\"kn.pressure_wakes_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
+        recheck ? L"\"schema\":\"kn.routed_pressure_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         idleLoad ? L"\"schema\":\"kn.idle_load_test.v11\",\"mode\":" + mcpjson::Quote(imageMode) :
         preparationLoad ? L"\"schema\":\"kn.preparation_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         analysisLoad ? L"\"schema\":\"kn.analysis_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :

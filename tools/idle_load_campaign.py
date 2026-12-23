@@ -116,7 +116,8 @@ def outcome_path(directory, slot):
 
 def capture(path, exe, expected, *, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
             hold_early=False, shallow=False, multiple=False, short_after=None, short_window=False, writer_runtime=False,
-            worker_delivery=False, worker_activity=False):
+            worker_delivery=False, worker_activity=False, recheck=None):
+    check(recheck in (None, "direct", "routed"), "unknown reference recheck order")
     check(short_after is None or short_after == "writing" or (type(short_after) is int and short_after in (0, 384)),
           "unknown arrival boundary")
     check(not worker_activity or worker_delivery, "worker counters require the delivery timeline")
@@ -127,7 +128,7 @@ def capture(path, exe, expected, *, midpoint=False, cycles=False, states=False, 
     check(not short_window or (short_after == "writing" and not shallow),
           "a shorter window requires submission during writing at normal depth")
     check(sum((midpoint, cycles, states, early, sampled_early, hold_early, shallow and short_after != "writing", multiple,
-               short_after is not None)) <= 1,
+               short_after is not None, recheck is not None)) <= 1,
           "select one pressure variant")
     # The caller supplies a trusted, private executable. Never take a path
     # or command line from a receipt or a saved plan.
@@ -136,7 +137,9 @@ def capture(path, exe, expected, *, midpoint=False, cycles=False, states=False, 
         if binary(exe) != expected:
             return "binary_mismatch", None
         with path.open("xb") as target:
-            mode = ("pressure-short-writing-workers" if worker_activity else
+            mode = ("pressure-recheck-direct" if recheck == "direct" else
+                    "pressure-recheck-routed" if recheck == "routed" else
+                    "pressure-short-writing-workers" if worker_activity else
                     "pressure-short-writing-notify" if worker_delivery else
                     "pressure-short-writing-runtime" if writer_runtime else
                     "pressure-short-writing-100ms" if short_window else
@@ -281,6 +284,13 @@ def recording_identity(data):
     # The receipt digest still covers every byte. Changing only the storage
     # context or submission bounds cannot make a second observation.
     runs = data["runs"]
+    if data.get("schema") == "kn.routed_pressure_test.v1":
+        # The same underlying pressure work cannot fill two slots by
+        # changing the order label or the lookup-only instrumentation.
+        waves = [{k: v for k, v in w.items() if k != "reference_recheck"}
+                 for w in runs[1]["preparation_waves"]]
+        runs = [runs[0], dict(runs[1], preparation_waves=waves), *runs[2:]]
+        data = dict(data, schema="kn.idle_load_test.v11", mode="pressure", runs=runs)
     annotations = {"page_volume_space", "capture_request_profile"}
     if annotations.intersection(runs[1]):
         mixed = {k: v for k, v in runs[1].items() if k not in annotations}

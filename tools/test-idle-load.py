@@ -17,7 +17,8 @@ ARRIVALS = {"pressure-short-ready": 0, "pressure-short-late": 384, "pressure-sho
                "pressure-short-writing-workers": "writing"}
 EARLY_MODES = ("pressure-early", "pressure-early-state", "pressure-held-state", "pressure-pages-192",
                "pressure-requests-4", *ARRIVALS)
-PRESSURE_MODES = ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state", *EARLY_MODES)
+RECHECK_MODES = ("pressure-recheck-direct", "pressure-recheck-routed")
+PRESSURE_MODES = ("pressure", "pressure-midpoint", "pressure-cycles", "pressure-state", *EARLY_MODES, *RECHECK_MODES)
 
 
 def reject(oracle, operation, why):
@@ -1533,7 +1534,7 @@ def native_shutdown(oracle, data, report):
 def native_admissions(oracle, data, report):
     t = data["runs"][1]
     waits, turns = t["idle_windows"], t["analysis_turns"]
-    if data["schema"] == "kn.idle_load_test.v11" and data["mode"] in PRESSURE_MODES:
+    if data["schema"] in ("kn.idle_load_test.v11", "kn.routed_pressure_test.v1") and data["mode"] in PRESSURE_MODES:
         origin = report["shutdown_origin"]
         oracle.check(sum(origin["shutdown_origin_totals"].values()) == report["shutdown_pops"],
                      "all diagnostic events left for cleanup")
@@ -1962,11 +1963,45 @@ def request_controls(oracle, data, report):
         (t["reopened"][0], "sha256", t["reopened"][1]["sha256"])])
 
 
+def native_rechecks(oracle, data, report):
+    recheck = data["mode"] in RECHECK_MODES
+    oracle.check(("reference_recheck" in report) == recheck, "only recheck arms have a first lookup")
+    if not recheck:
+        return
+    trial = data["runs"][1]
+    waves = trial["preparation_waves"]
+    oracle.check("reference_recheck" not in waves[0] and len(waves) == 4, "bootstrap stays separate")
+    for i, (wave, row) in enumerate(zip(waves[1:], report["reference_recheck"], strict=True), 1):
+        lookup = wave["reference_recheck"]
+        opened = lookup["cached_open"]
+        prior = report["idle_timing"]["content_handoff"]["content_origins"][i - 1] == "drain"
+        oracle.check(row == dict(wave=i, prequeued=prior, deferred=opened is None,
+                                 lookup_us=int(lookup["lookup_end_us"]) - int(lookup["lookup_begin_us"]),
+                                 cached_open_us=None if opened is None else
+                                 int(opened["open_end_us"]) - int(opened["open_begin_us"]),
+                                 compare_us=int(wave["compare_end_us"]) - int(wave["compare_start_us"]),
+                                 apply_to_compare_end_us=int(wave["compare_end_us"]) -
+                                 int(wave["metadata_apply"]["apply_end_us"])), "raw clocks and submission origin")
+    middle = waves[2]
+    lookup = middle["reference_recheck"]
+    queued = int(middle["content"]["queued_us"])
+    a, b = int(lookup["lookup_begin_us"]), int(lookup["lookup_end_us"])
+    direct = data["mode"] == "pressure-recheck-direct"
+    oracle.check(lookup["prequeued"] is False and
+                 (b <= queued and lookup["cached_open"] is not None if direct else a <= queued <= b),
+                 "middle request binds submission to lookup order")
+    mutations(oracle, lambda: M["analyze"](data), [
+        (data, "schema", "kn.idle_load_test.v11"), (data, "mode", "pressure"),
+        (lookup, "prequeued", True), (lookup, "lookup_begin_us", "0"),
+        (lookup, "lookup_end_us", "0"), (lookup, "cached_open", {})])
+
+
 def native(oracle, path):
     raw = path.read_bytes()
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=M["GAP"]["LOAD"]["unique_object"])
     t = data["runs"][1]
     report = M["analyze"](data)
+    native_rechecks(oracle, data, report)
     delivery_controls(oracle, data, report)
     activity_receipt_controls(oracle, data, report)
     writer_runtime_controls(oracle, data, report)
@@ -2228,7 +2263,8 @@ def native(oracle, path):
                 mutations(oracle, lambda: M["analyze"](data), [
                     (c["writer_check"], "crossings", "5000"), (c["writer_check"], "depth", "513"),
                     (c["writer_check"], "raised_us", "0"), (c["writer_check"], "checked_us", "0")])
-    version = int(data["schema"].split(".v")[-1])
+    # The separate recheck schema carries the complete v11 idle ledgers.
+    version = 11 if data["schema"] == "kn.routed_pressure_test.v1" else int(data["schema"].split(".v")[-1])
     oracle.check(("metadata_application" in report) == (version >= 11), "versioned metadata observations")
     if version >= 11:
         rows = report["metadata_application"]["applications"]

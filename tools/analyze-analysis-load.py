@@ -175,6 +175,8 @@ SHORT_AFTER = {"pressure-short-ready": 0, "pressure-short-late": 384, "pressure-
                "pressure-short-writing-192": "writing", "pressure-short-writing-100ms": "writing",
                "pressure-short-writing-runtime": "writing", "pressure-short-writing-notify": "writing",
                "pressure-short-writing-workers": "writing"}
+RECHECK_MODES = ("pressure-recheck-direct", "pressure-recheck-routed")
+POLL_ONLY_WAVE = 2
 IDLE_MODES = ("timer", "signal", "handoff", "pressure", "pressure-early", "pressure-midpoint", "pressure-cycles", "pressure-state",
               "pressure-early-state", "pressure-held-state", "pressure-pages-192", "pressure-requests-4", *SHORT_AFTER)
 TRACE_KEYS = ("queued_us", "started_us", "finished_us", "ready_us", "taken_us")
@@ -236,7 +238,78 @@ def offer(oracle, wave, checks, eligible, admit, ready, start, polls, images, sw
     return len(checks) - 1, last - u(checks[0]["begin_us"])
 
 
-def metadata_application(oracle, t, mode):
+def recheck_trials(oracle, runs):
+    # The recheck recording has a fixed observer set. The ordinary pressure
+    # reader also supports older trials and unrelated sampling experiments.
+    names = ("pages", "mixed", "capacity", "stop_in_page")
+    common = {"name", "jobs", "sweeps", "reopened", "status", "segments", "replayed",
+              "stop_before_us", "stop_after_us", "pop_handoff_schema", "classification_schema",
+              "drain_summary", "drain_batches", "consumer_activities", "pipeline_status_events"}
+    mixed = {"analysis_report", "analysis_turns", "peer_ingested", "peer_dropped", "preparation_waves",
+             "metadata_preparation", "content_preparation", "wait_handoff_schema", "idle_windows",
+             "last_record_dispatch", "diagnostic_admissions", "idle_report", "content_handoff", "shutdown_queue"}
+    oracle.check(type(runs) is list and len(runs) == len(names), "expected four recheck trials")
+    for name, run in zip(names, runs, strict=True):
+        expected = common | mixed if name == "mixed" else common
+        # Volume readings are optional context and never an extra observation.
+        if name == "mixed" and "page_volume_space" in run:
+            expected.add("page_volume_space")
+        oracle.check(set(run) == expected and run["name"] == name, "wrong recheck trial or observer set")
+    oracle.check(runs[1]["idle_report"]["schema"] == "kn.analysis_idle.v4" and
+                 runs[1]["drain_summary"]["schema"] == "kn.diagnostic_drain.v3",
+                 "recheck needs the ordinary return and diagnostic ledgers")
+
+
+def recheck_trace(oracle, trial, mode):
+    """Extract the first caller lookup. The ordinary replay checks both workers and all four waves."""
+    check = oracle.check
+    direct = mode == "pressure-recheck-direct"
+    waves = trial["preparation_waves"]
+    check(len(waves) == 4 and "reference_recheck" not in waves[0], "unexpected recheck population")
+    polls = [(u(a["begin_us"]), u(a["end_us"])) for a in trial["consumer_activities"] if a["task"] == "poll"]
+    samples = []
+    for i, wave in enumerate(waves[1:], 1):
+        lookup = wave["reference_recheck"]
+        check(type(lookup) is dict and set(lookup) == {"lookup_begin_us", "lookup_end_us", "prequeued", "cached_open"},
+              "invalid reference recheck")
+        a, b = u(lookup["lookup_begin_us"]), u(lookup["lookup_end_us"])
+        app, content = wave["metadata_apply"], wave["content"]
+        installed = u(app["apply_end_us"])
+        queued, ready = u(content["queued_us"]), u(content["ready_us"])
+        first = u(wave["slot_checks"][0]["begin_us"])
+        start, end = u(wave["compare_start_us"]), u(wave["compare_end_us"])
+        check(installed <= a <= b <= first <= start <= end and ready <= first, "lookup outside preparation")
+        # A worker may finish in the middle of the lookup. Use the actual
+        # branch and only reject a clock order that makes that branch impossible.
+        check(any(x <= a <= b <= y for x, y in polls) and not any(installed < y < a for _, y in polls),
+              "lookup outside the first metadata poll")
+        prior = app["slot_open"] is True and not wave["handoff_no_budget"]
+        check(lookup["prequeued"] is prior, "prequeued flag disagrees with metadata handoff")
+        if i == POLL_ONLY_WAVE:
+            check(app["slot_open"] is None and not prior, "middle wave must use caller submission")
+        if prior:
+            check(queued <= installed, "handoff must precede lookup")
+        elif direct:
+            check(any(x <= a <= b <= queued <= y for x, y in polls), "direct request must follow lookup")
+        else:
+            check(a <= queued <= b, "routed request must be inside lookup")
+        opened = lookup["cached_open"]
+        if opened is None:
+            check(not direct and ready >= a, "only pending routed content can defer the check")
+            open_us = None
+        else:
+            clocks = "open_begin_us open_end_us compared_us closed_us"
+            check(type(opened) is dict and set(opened) == set(clocks.split()), "invalid cached file check")
+            lo, hi, matched, closed = (u(opened[k]) for k in clocks.split())
+            check(a <= lo <= hi <= matched <= closed <= b and (direct or ready <= lo),
+                  "impossible cached file check")
+            open_us = hi - lo
+        samples.append(dict(wave=i, prequeued=prior, deferred=opened is None, lookup_us=b - a,
+                            cached_open_us=open_us, compare_us=end - start, apply_to_compare_end_us=end - installed))
+    return samples
+
+
+def metadata_application(oracle, t, mode, *, recheck=False):
     # All four images use serial metadata and content pools. Queue capacity
     # and worker signals are independent of the consumer's idle notices.
     check = oracle.check
@@ -271,7 +344,7 @@ def metadata_application(oracle, t, mode):
             spans = [bootstrap] if not i else polls
             check(not drains and any(x <= taken <= end <= queued <= y for x, y in spans),
                   "a synchronous content request follows application in the same caller")
-        attempted = owner == "drain" and mode in ("handoff", "pressure")
+        attempted = owner == "drain" and mode in ("handoff", "pressure") and not (recheck and i == POLL_ONLY_WAVE)
         outcome = "ordinary"
         if attempted:
             slot = u(a["slot_checked_us"])
@@ -373,10 +446,10 @@ def preparation(oracle, t, mode, deferred=False, application=False):
     return rows
 
 
-def content_handoff(oracle, trial, mode, polls):
+def content_handoff(oracle, trial, mode, polls, *, recheck=False):
     """Locate each pickup and submission on the single consumer's clock."""
     check = oracle.check
-    enabled = mode in ("handoff", "pressure")
+    candidates = 0
     report = trial["content_handoff"]
     fields = ("candidates", "queued", "busy", "no_slot", "not_due", "no_budget", "refused", "faults")
     check(set(report) == {"schema", *fields} and report["schema"] == "kn.image_content_handoff.v1",
@@ -401,6 +474,8 @@ def content_handoff(oracle, trial, mode, polls):
         early = exhausted = False
         if drains:
             pickups += 1
+            enabled = mode in ("handoff", "pressure") and not (recheck and i == POLL_ONLY_WAVE)
+            candidates += int(enabled)
             a, b, batch = drains[0]
             early = queued <= b
             if early:
@@ -430,7 +505,7 @@ def content_handoff(oracle, trial, mode, polls):
                 check(first_poll and first_poll[0] <= queued <= first_poll[1],
                       "a deferred request must use the very next poll")
         origins.append("drain" if early else "later_poll" if drains else "same_poll")
-    check(counts["candidates"] == (pickups if enabled else 0) and counts["queued"] == submitted and
+    check(counts["candidates"] == candidates and counts["queued"] == submitted and
           counts["no_budget"] <= spent and counts["no_slot"] <= full,
           "handoff disposition agrees with diagnostic times, recording slots and drain budget")
     return dict(**counts, metadata_in_drain=pickups, content_origins=origins,
@@ -1268,7 +1343,7 @@ def check_selection_depth(oracle, ticks, arrived, start, finish):
                  "selection depth conflicts with locked insertion clocks")
 
 
-def replay(oracle, t, mode, ready_ticks=None, idle_mode=None, short_after=None, *, writer_first=False):
+def replay(oracle, t, mode, ready_ticks=None, idle_mode=None, short_after=None, *, writer_first=False, recheck=False):
     turns, batches = t["analysis_turns"], t["drain_batches"]
     pages = [j for j in t["jobs"] if j["schema"] == "kn.page_io.v1"]
     images = [j for j in t["jobs"] if j.get("family") == "image_reads"]
@@ -1320,7 +1395,7 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None, short_after=None, 
         if "page_pressure" in t["idle_report"]:
             timing["writer_wakeups"] = writer_wakeups(oracle, t, idle_mode, polls)
         if "content_handoff" in t:
-            timing["content_handoff"] = content_handoff(oracle, t, idle_mode, polls)
+            timing["content_handoff"] = content_handoff(oracle, t, idle_mode, polls, recheck=recheck)
     for ordinal, turn in enumerate(turns):
         extra = ordinal in offered
         while ops[index + 1][0] == "sleep":
@@ -2614,6 +2689,15 @@ def analyze(data, *, require_dispatch=False, start_fill=None, writer_first=False
     if writer_first and start_fill not in (16, 128):
         raise ValueError("wrong launch workload")
     oracle = SCHED["Oracle"]()
+    recheck = data["schema"] == "kn.routed_pressure_test.v1"
+    oracle.check(recheck == (data["mode"] in RECHECK_MODES), "recheck requires its own recording schema")
+    if recheck:
+        runs = data["runs"]
+        recheck_trials(oracle, runs)
+        samples = recheck_trace(oracle, runs[1], data["mode"])
+        waves = [{k: v for k, v in wave.items() if k != "reference_recheck"}
+                 for wave in runs[1]["preparation_waves"]]
+        data = dict(data, runs=[runs[0], dict(runs[1], preparation_waves=waves), *runs[2:]])
     held = data["mode"] == "pressure-held-state"
     sampled_early = held or data["mode"] == "pressure-early-state"
     require_dispatch = sampled_early or require_dispatch
@@ -2633,8 +2717,8 @@ def analyze(data, *, require_dispatch=False, start_fill=None, writer_first=False
     midpoint = data["mode"] == "pressure-midpoint"
     states = sampled_early or data["mode"] == "pressure-state"
     cycles = states or data["mode"] == "pressure-cycles"
-    mode = "pressure" if early or midpoint or cycles else data["mode"]
-    application = data["schema"] == "kn.idle_load_test.v11"
+    mode = "pressure" if recheck or early or midpoint or cycles else data["mode"]
+    application = recheck or data["schema"] == "kn.idle_load_test.v11"
     timed = application or data["schema"] == "kn.idle_load_test.v10"
     published = timed or data["schema"] == "kn.idle_load_test.v9"
     tracked = published or data["schema"] == "kn.idle_load_test.v8"
@@ -2770,7 +2854,9 @@ def analyze(data, *, require_dispatch=False, start_fill=None, writer_first=False
         rows = preparation(oracle, trial, mode, deferred, application)
         extra = {"bootstrap": rows[0], "preparation_waves": rows[1:]}
         if application:
-            extra["metadata_application"] = metadata_application(oracle, trial, mode)
+            extra["metadata_application"] = metadata_application(oracle, trial, mode, recheck=recheck)
+        if recheck:
+            extra["reference_recheck"] = samples
         ready_ticks = [u(w["eligible_us"]) for w in trial["preparation_waves"][1:]]
     if idle and ("first_budget_check" in mixed["normal"]) != timed:
         raise ValueError("first budget checks must match the idle workload version")
@@ -2791,7 +2877,8 @@ def analyze(data, *, require_dispatch=False, start_fill=None, writer_first=False
         extra.update(record_preparation=detail, wait_during_record=mixed["wait_during_record"])
     if requests > 1:
         extra["request_fairness"] = capture_request_fairness(trial, requests, short_after, page_limit=page_limit)
-    result = replay(oracle, trial, rotation, ready_ticks, mode if idle else None, short_after, writer_first=writer_first)
+    result = replay(oracle, trial, rotation, ready_ticks, mode if idle else None, short_after,
+                    writer_first=writer_first, recheck=recheck)
     if "last_record_dispatch" in trial:
         extra["last_record_dispatch"] = last_record_dispatch(oracle, trial)
     if deferred:
@@ -2916,18 +3003,18 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--input", type=Path, help="private native analysis-load, preparation-load or idle-load recording")
     source.add_argument("--exe", type=Path, help="run an owned KnLiveDbg executable")
-    parser.add_argument("--mode", choices=("rotation", "peers", *LOAD_MODES, *IDLE_MODES), help="required with --exe")
+    parser.add_argument("--mode", choices=("rotation", "peers", *LOAD_MODES, *IDLE_MODES, *RECHECK_MODES), help="required with --exe")
     parser.add_argument("--writer-waits", action="store_true",
                         help="include per-page queue relief and consumer deadline overlaps for idle-load v4 or later")
     args = parser.parse_args()
     if bool(args.exe) != bool(args.mode):
         parser.error("specify --mode only and always with --exe")
-    if args.exe and args.writer_waits and args.mode not in IDLE_MODES:
+    if args.exe and args.writer_waits and args.mode not in (*IDLE_MODES, *RECHECK_MODES):
         parser.error("--writer-waits requires an idle-load mode")
     if args.exe:
         exe = args.exe.resolve(strict=True)
         binary = hashlib.sha256(exe.read_bytes()).hexdigest()
-        case = "idle-load" if args.mode in IDLE_MODES else "preparation-load" if args.mode in LOAD_MODES else "analysis-load"
+        case = "idle-load" if args.mode in (*IDLE_MODES, *RECHECK_MODES) else "preparation-load" if args.mode in LOAD_MODES else "analysis-load"
         raw = subprocess.check_output([str(exe), "--self-test", case, args.mode], timeout=300)
         report = read(raw, include_writer_waits=args.writer_waits)
         if report["mode"] != args.mode or hashlib.sha256(exe.read_bytes()).hexdigest() != binary:

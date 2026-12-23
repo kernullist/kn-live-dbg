@@ -79,7 +79,158 @@ class VolumeSpace(unittest.TestCase):
         self.assertEqual(candidate["after"]["caller_available_bytes"], dict(minimum=0, maximum=0))
 
 
+class Recheck(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.load = runpy.run_path(str(TOOL.with_name("analyze-analysis-load.py")))
+
+    def trace(self, trial, side):
+        return self.load["recheck_trace"](self.load["SCHED"]["Oracle"](), trial, "pressure-recheck-" +
+                                          ("direct" if side == "baseline" else "routed"))
+
+    @staticmethod
+    def trial(direct=False):
+        waves, polls = [{}], []
+        for i in range(1, 4):
+            t = i * 100
+            polls.append(dict(task="poll", begin_us=str(t), end_us=str(t + 30)))
+            opened = dict(open_begin_us=str(t + 13), open_end_us=str(t + 14),
+                          compared_us=str(t + 15), closed_us=str(t + 16))
+            lookup = dict(lookup_begin_us=str(t + 10), lookup_end_us=str(t + 20),
+                          prequeued=i == 3, cached_open=opened if direct or i == 3 else None)
+            waves.append(dict(reference_recheck=lookup, handoff_no_budget=False,
+                              metadata_apply=dict(apply_end_us=str(t + 5), slot_open=True if i == 3 else None),
+                              content=dict(queued_us=str(t + (4 if i == 3 else 22 if direct else 12)),
+                                           ready_us=str(t + (7 if i == 3 else 27))),
+                              slot_checks=[dict(begin_us=str(t + 29))], compare_start_us=str(t + 35),
+                              compare_end_us=str(t + 50)))
+        return dict(preparation_waves=waves, consumer_activities=polls)
+
+    def test_recheck_rejects_other_observers_and_missing_diagnostics(self):
+        common = ("jobs sweeps reopened status segments replayed stop_before_us stop_after_us pop_handoff_schema "
+                  "classification_schema drain_summary drain_batches consumer_activities pipeline_status_events")
+        runs = [dict(dict.fromkeys(common.split()), name=name)
+                for name in ("pages", "mixed", "capacity", "stop_in_page")]
+        mixed = runs[1]
+        mixed.update(dict.fromkeys(("analysis_report analysis_turns peer_ingested peer_dropped preparation_waves "
+                                    "metadata_preparation content_preparation wait_handoff_schema idle_windows "
+                                    "last_record_dispatch diagnostic_admissions content_handoff shutdown_queue").split()))
+        mixed.update(idle_report=dict(schema="kn.analysis_idle.v4"), drain_summary=dict(schema="kn.diagnostic_drain.v3"))
+
+        def check():
+            self.load["recheck_trials"](self.load["SCHED"]["Oracle"](), runs)
+
+        check()
+        mixed["page_volume_space"] = {}
+        check()
+        for trial in runs:
+            for key in ("consumer_dispatch_profile", "consumer_counter_waits", "page_pacing", "stop_stores"):
+                with self.subTest(trial=trial["name"], key=key), patch.dict(trial, {key: {}}):
+                    with self.assertRaises(AssertionError):
+                        check()
+        for key in ("diagnostic_admissions", "last_record_dispatch", "wait_handoff_schema", "content_handoff"):
+            with self.subTest(missing=key), patch.dict(mixed):
+                del mixed[key]
+                with self.assertRaises(AssertionError):
+                    check()
+        for key in ("drain_summary", "idle_report"):
+            with patch.dict(mixed[key], schema="older"), self.assertRaises(AssertionError):
+                check()
+
+    def test_lookup_on_both_sides_of_delivery(self):
+        for direct, side in ((False, "candidate"), (True, "baseline")):
+            trial = self.trial(direct)
+            samples = self.trace(trial, side)
+            self.assertEqual([s["deferred"] for s in samples], [not direct, not direct, False])
+            self.assertEqual([s["lookup_us"] for s in samples], [10] * 3)
+            self.assertEqual([s["apply_to_compare_end_us"] for s in samples], [45] * 3)
+            self.assertEqual(samples[2]["cached_open_us"], 1)
+            record = dict(schema="kn.routed_pressure_test.v1", mode="pressure-recheck-routed", runs=[{}, trial, {}, {}])
+            identity = C["recording_identity"](record)
+            self.assertEqual(identity, C["recording_identity"](dict(record, mode="pressure-recheck-direct")))
+            self.assertIn("reference_recheck", trial["preparation_waves"][1])
+        trial = self.trial()
+        trial["preparation_waves"][1]["content"]["ready_us"] = "114"
+        self.assertTrue(self.trace(trial, "candidate")[0]["deferred"])
+
+    def test_other_lookups_cannot_mask_a_slower_middle_request(self):
+        rows = [row(1), row(2)]
+        baseline = self.trace(self.trial(True), "baseline")
+        candidate = self.trace(self.trial(), "candidate")
+        for s, duration in zip(candidate, [2, 14, 2], strict=True):
+            s["lookup_us"] = duration
+        candidate[1].update(compare_us=12, apply_to_compare_end_us=55)
+        for r, samples in zip(rows, (baseline, candidate), strict=True):
+            r["pressure_totals"] = M["recheck_totals"](samples)
+        delta = M["compare"](rows)["pressure_pairs"][0]["candidate_minus_baseline"]
+        self.assertEqual(delta["recheck_lookup_us"], -12)
+        self.assertEqual([delta[k] for k in M["RECHECK_METRICS"]], [4, -3, 10])
+        candidate[1]["prequeued"] = True
+        with self.assertRaises(ValueError):
+            M["recheck_totals"](candidate)
+
+    def test_reject_clock_and_branch_conflicts(self):
+        for key, changes in (
+            ("reference_recheck", dict(prequeued=0)), ("reference_recheck", dict(extra="1")),
+            ("reference_recheck", dict(lookup_begin_us="104")), ("reference_recheck", dict(lookup_end_us="131")),
+            ("reference_recheck", dict(prequeued=True)), ("content", dict(queued_us="125")),
+            ("content", dict(ready_us="134")), ("content", dict(queued_us="108")),
+        ):
+            trial = self.trial()
+            trial["preparation_waves"][1][key].update(changes)
+            with self.subTest(changes=changes), self.assertRaises(AssertionError):
+                self.trace(trial, "candidate")
+        for side in ("baseline", "candidate"):
+            for edit in ("bootstrap", "missing", "late", "closed", "before_open", "prior_poll", "middle_handoff",
+                         "installed_in_previous_poll"):
+                trial = self.trial(side == "baseline")
+                waves = trial["preparation_waves"]
+                prior = waves[3]["reference_recheck"]
+                if edit == "bootstrap":
+                    waves[0]["reference_recheck"] = prior
+                elif edit == "missing":
+                    waves.pop()
+                elif edit == "late":
+                    prior["cached_open"] = None
+                elif edit == "closed":
+                    prior["cached_open"]["closed_us"] = "321"
+                elif edit == "before_open":
+                    prior["cached_open"]["open_end_us"] = "312"
+                elif edit == "middle_handoff":
+                    waves[2]["metadata_apply"]["slot_open"] = True
+                    waves[2]["reference_recheck"]["prequeued"] = True
+                    waves[2]["content"]["queued_us"] = "202"
+                else:
+                    when = "100" if edit == "installed_in_previous_poll" else "106"
+                    trial["consumer_activities"][0]["begin_us"] = "110"
+                    trial["consumer_activities"].insert(0, dict(task="poll", begin_us=when, end_us="109"))
+                with self.subTest(side=side, edit=edit), self.assertRaises(AssertionError):
+                    self.trace(trial, side)
+
+
 class Comparison(unittest.TestCase):
+    def test_recheck_needs_a_middle_wave_in_an_intact_pair(self):
+        rows = [row(i) for i in range(1, 5)]
+        for r in rows:
+            r["reference_recheck"] = [
+                dict(wave=i, prequeued=False, deferred=r["side"] == "candidate" and i != 2)
+                for i in range(1, 4)]
+
+        def evaluate(verdict, exposed, complete=True):
+            report = M["aggregate"](rows, LIMITS, recheck=True)
+            self.assertEqual(report["verdict"], verdict)
+            self.assertEqual(report["complete"], complete)
+            self.assertEqual(report["recheck_deferred_pairs"], exposed)
+            self.assertIs(report["recheck_exercised"], bool(exposed))
+
+        evaluate("inconclusive", [])
+        rows[2]["reference_recheck"][1]["deferred"] = True
+        evaluate("within_limits", [2])
+        rows[3] = dict(slot=4, pair=2, side="baseline", outcome="missing")
+        evaluate("inconclusive", [], False)
+        rows[2]["idle_measurements"]["poll_gap_us"] = [16]
+        evaluate("exceeded", [], False)
+
     def test_signed_differences_and_boundaries(self):
         rows = [row(1), row(2, (10,)), row(3, (5, 5)), row(4, ()), row(5), row(6), row(7, ()), row(8, ())]
         result = M["aggregate"](rows, LIMITS)
@@ -160,15 +311,15 @@ class Campaign(unittest.TestCase):
     def register(self, limits=LIMITS, pairs=2, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
                  observer_timing=False, hold_early=False, observer_cost=False, page_depth=False, capture_requests=False,
                  short_arrival=False, during_write=False, during_write_depth=False, during_write_window=False,
-                 during_write_runtime=False, during_write_notify=False, during_write_workers=False):
+                 during_write_runtime=False, during_write_notify=False, during_write_workers=False, recheck=False):
         variant = (midpoint or cycles or states or early or sampled_early or hold_early or observer_cost or
                    page_depth or capture_requests or short_arrival or during_write or during_write_depth or during_write_window or
-                   during_write_runtime or during_write_notify or during_write_workers)
+                   during_write_runtime or during_write_notify or during_write_workers or recheck)
         paths = dict.fromkeys(self.paths, self.paths["baseline"]) if variant else self.paths
         self.digest = M["create"](self.root, paths, pairs, limits, midpoint, cycles, states, early, sampled_early,
                                   observer_timing, hold_early, observer_cost, page_depth, capture_requests, short_arrival,
                                   during_write, during_write_depth, during_write_window, during_write_runtime,
-                                  during_write_notify, during_write_workers)
+                                  during_write_notify, during_write_workers, recheck)
         self.plan = M["validate_plan"](C["document"](self.root / C["PLAN"], self.digest))
         self.args = ["--plan-sha256", self.digest]
 
@@ -420,6 +571,38 @@ class Campaign(unittest.TestCase):
 
     def test_notify_toggles_only_worker_measurement_and_preserves_refusals(self):
         self.check_observer("notify", "worker_delivery", 17)
+
+    def test_recheck_plan_requires_one_build_and_fixed_order(self):
+        paths = dict.fromkeys(self.paths, self.paths["baseline"])
+        for options in (dict(midpoint=True), dict(during_write_workers=True), dict(early=True), dict(page_depth=True)):
+            with self.assertRaises(ValueError):
+                M["create"](self.root, paths, 2, LIMITS, recheck=True, **options)
+        with self.assertRaises(ValueError):
+            M["create"](self.root, self.paths, 2, LIMITS, recheck=True)
+        self.register(recheck=True)
+        direct, routed = "pressure-recheck-direct", "pressure-recheck-routed"
+        self.assertEqual(self.plan["schema"], "kn.paired_idle_plan.v19")
+        self.assertEqual(self.plan["receipt_schema"], "kn.routed_pressure_test.v1")
+        self.assertEqual(self.plan["command"], dict(baseline=[*C["COMMAND"][:-1], direct],
+                                                   candidate=[*C["COMMAND"][:-1], routed]))
+        for change in (dict(receipt_schema="kn.idle_load_test.v11"), dict(schema=M["WORKERS_PLAN"]),
+                       dict(command=dict.fromkeys(paths, [*C["COMMAND"][:-1], routed]))):
+            with self.assertRaises(ValueError):
+                M["validate_plan"](dict(self.plan, **change))
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1)) as run:
+            for options in (dict(recheck="other"), dict(recheck="direct", cycles=True)):
+                with self.assertRaises(ValueError):
+                    C["capture"](self.root / "unused", paths["baseline"], self.plan["pressure_builds"]["baseline"],
+                                 **options)
+            self.assertEqual(M["acquire"](self.root, self.plan, self.digest, paths), 0)
+        self.assertEqual([call.args[0][-1] for call in run.call_args_list], [direct, routed, routed, direct])
+        snap = C["snapshot"](self.root, self.plan, self.digest)
+        attempts = C["read_snapshot"](self.root, self.plan, self.digest, snap)
+        report = M["evaluate"](self.root, self.plan, attempts)
+        self.assertEqual(report["verdict"], "inconclusive")
+        self.assertFalse(report["recheck_exercised"])
+        for arm in report["pressure_arms"].values():
+            self.assertEqual(arm["reference_recheck"]["observed"], 0)
 
     def test_workers_toggles_counters_over_the_same_trace(self):
         self.check_observer("workers", "worker_activity", 18)
@@ -915,6 +1098,8 @@ class Campaign(unittest.TestCase):
         source, digest, snapshot = SAVED
         plan = M["validate_plan"](C["document"](source / C["PLAN"], digest))
         rows = C["read_snapshot"](source, plan, digest, snapshot)
+        recheck = plan["schema"] == M["RECHECK_PLAN"]
+        exposed = []
         # Retain a whole prefix of ABBA blocks, including both legs of every
         # pair. A side may have a wait only when it runs second.
         waiting = set()
@@ -923,7 +1108,12 @@ class Campaign(unittest.TestCase):
             self.assertEqual(row["outcome"], "recorded")
             raw = C["read_bytes"](C["raw_path"](source, count), C["MAX_BYTES"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(), row["receipt_sha256"])
-            jobs = json.loads(raw)["runs"][1]["jobs"]
+            mixed = json.loads(raw)["runs"][1]
+            if recheck and count % 4 in (2, 3):
+                lookup = mixed["preparation_waves"][2]["reference_recheck"]
+                if lookup["cached_open"] is None:
+                    exposed.append((count + 1) // 2)
+            jobs = mixed["jobs"]
             if any(p["reporting"]["consumer_wait"] for p in jobs if p["schema"] == "kn.page_io.v1"):
                 waiting.add("baseline" if count % 4 in (0, 1) else "candidate")
             if count % 4 == 0 and len(waiting) == 2:
@@ -955,14 +1145,18 @@ class Campaign(unittest.TestCase):
                       short_arrival=arrival and not writing, during_write=writing and not both_writing,
                       during_write_depth=writing_depth, during_write_window=writing_window,
                       during_write_runtime=runtime, during_write_notify=delivery and not activity,
-                      during_write_workers=activity)
+                      during_write_workers=activity, recheck=plan["schema"] == M["RECHECK_PLAN"])
         for slot in range(1, count + 1):
             raw = C["read_bytes"](C["raw_path"](source, slot), C["MAX_BYTES"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(), rows[slot - 1]["receipt_sha256"])
             self.attempt(slot, raw)
         opts = self.freeze()
-        passing = self.call("evaluate", *opts)
+        acceptable = not recheck or bool(exposed)
+        passing = self.call("evaluate", *opts, code=0 if acceptable else 2)
         self.assertTrue(passing["complete"])
+        if recheck:
+            self.assertEqual(passing["recheck_deferred_pairs"], exposed)
+            self.assertIs(passing["recheck_exercised"], bool(exposed))
         self.assertEqual("observer_timing_required" in passing, timed)
         self.assertEqual("observer_timing_required_by_side" in passing, cost)
         if cost:
@@ -1098,7 +1292,7 @@ class Campaign(unittest.TestCase):
                              sampled_early or states or sampled_candidate or cycles and row["side"] == "candidate")
             self.assertEqual("state_queries" in row.get("consumer_cycle_observations", {}),
                              sampled_early or sampled_candidate or states and row["side"] == "candidate")
-        self.assertEqual(passing["verdict"], "within_limits")
+        self.assertEqual(passing["verdict"], "within_limits" if acceptable else "inconclusive")
         self.assertEqual(passing["overall"]["pairs"], count // 2)
         for arm in passing["pressure_arms"].values():
             self.assertEqual(arm["idle_load_metrics"]["read_to_close_us"]["samples"], 1024 * (count // 2))
@@ -1117,7 +1311,7 @@ class Campaign(unittest.TestCase):
         result = self.call("evaluate", *opts[:-1], C["sha"](path.read_bytes()), code=2)
         self.assertEqual([r["outcome"] for r in result["idle_load_results"]],
                          ["observed", "invalid" if midpoint or cycles or states or early or sampled_early or fixed_early
-                          else "duplicate", "invalid", "digest_mismatch"]
+                          or plan["schema"] == M["RECHECK_PLAN"] else "duplicate", "invalid", "digest_mismatch"]
                          + ["observed"] * (count - 4))
         self.assertEqual(result["verdict"], "inconclusive")
         self.assertEqual(result["overall"]["pairs"], count // 2 - 2)

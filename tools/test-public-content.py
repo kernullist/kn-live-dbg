@@ -1678,6 +1678,7 @@ class PublicContentTests(unittest.TestCase):
                     "kn.pressure_wakes_test.v2", "kn.pressure_wakes.v2",
                     "kn.pressure_wakes_test.v3", "kn.pressure_wakes.v3",
                     "kn.pressure_wakes_test.v4", "kn.pressure_wakes.v4",
+                    "kn.routed_pressure_test.v1", "kn.routed_pressure_analysis.v1",
                     "kn.page_pacing_test.v1", "kn.page_pacing.v1",
                     "kn.page_pacing_test.v2", "kn.page_pacing.v2",
                     "kn.page_pacing_test.v3", "kn.page_pacing.v3",
@@ -1985,7 +1986,7 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("counts.json", b'{"planned":64,"recorded":64}'))
 
     def test_paired_idle_plan_fragments(self):
-        for version in (1, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16):
+        for version in range(1, 20):
             schema = "kn.paired_idle_plan.v" + str(version)
             row = {"other": 1, "schema": schema}
             for body in (json.dumps({"data": [row]}), json.dumps([row]),
@@ -3435,6 +3436,12 @@ class PublicContentTests(unittest.TestCase):
                     dict(post_turn_blocked_us=1), dict(post_turn_outside_us=1), dict(wait_breakdown=1),
                     dict(entry_delay_us=1), dict(wait_overrun_us=1),
                     dict(image_content_handoff_json=1), dict(content_handoff=1), dict(worker_handoff=1), dict(routed_recheck=1),
+                    dict(reference_recheck=1), dict(recheck_exercised=True), dict(recheck_deferred_pairs=[]), dict(recheck_elapsed_us=1),
+                    dict(recheck_lookup_us=1), dict(recheck_compare_us=1), dict(recheck_prequeued=1),
+                    dict(recheck_poll_lookup_us=1), dict(recheck_poll_compare_us=1), dict(recheck_poll_elapsed_us=1),
+                    dict(recheck_deferred=1), dict(cached_open=None), dict(apply_to_compare_end_us=1),
+                    dict(lookup_begin_us=1), dict(lookup_end_us=2), dict(cached_open_us=None),
+                    dict(open_begin_us=1), dict(compared_us=2),
                     dict(content_origins=1), dict(drain_to_request_us=1), dict(metadata_in_drain=1),
                     dict(end_to_ordinary_poll_us=1), dict(ordinary_poll_gap_us=1), dict(read_to_ordinary_poll_us=1),
                     dict(in_extra_turn=1), dict(extra_pops=1), dict(extra_images=1), dict(extra_peers=1),

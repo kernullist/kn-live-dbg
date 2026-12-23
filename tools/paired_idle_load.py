@@ -30,6 +30,10 @@ WRITING_WINDOW_PLAN = C["WRITING_WINDOW_PLAN"]
 WRITER_RUNTIME_PLAN = C["WRITER_RUNTIME_PLAN"]
 NOTIFY_PLAN = C["NOTIFY_PLAN"]
 WORKERS_PLAN = C["WORKERS_PLAN"]
+RECHECK_PLAN = "kn.paired_idle_plan.v19"
+RECHECK_RECEIPT = "kn.routed_pressure_test.v1"
+RECHECK_ORDER = dict(baseline="direct", candidate="routed")
+RECHECK_METRICS = ("recheck_poll_lookup_us", "recheck_poll_compare_us", "recheck_poll_elapsed_us")
 DELIVERY_PLANS = (NOTIFY_PLAN, WORKERS_PLAN)
 BOTH_DURING_WRITE = (WRITING_DEPTH_PLAN, WRITING_WINDOW_PLAN, WRITER_RUNTIME_PLAN, *DELIVERY_PLANS)
 WORKER_METRICS = ("initial_metadata_queue_us", "initial_content_queue_us",
@@ -53,7 +57,8 @@ VARIANTS = {TIMING_PLAN: "pressure-midpoint", CYCLE_PLAN: "pressure-cycles",
             REQUEST_PLAN: "pressure-requests-4", ARRIVAL_PLAN: "pressure-short-late",
             WRITING_PLAN: "pressure-short-writing", WRITING_DEPTH_PLAN: "pressure-short-writing-192",
             WRITING_WINDOW_PLAN: "pressure-short-writing-100ms", WRITER_RUNTIME_PLAN: "pressure-short-writing-runtime",
-            NOTIFY_PLAN: "pressure-short-writing-notify", WORKERS_PLAN: "pressure-short-writing-workers"}
+            NOTIFY_PLAN: "pressure-short-writing-notify", WORKERS_PLAN: "pressure-short-writing-workers",
+            RECHECK_PLAN: "pressure-recheck-routed"}
 METRICS = (*C["METRICS"], "run_wait_us", "read_to_close_us")
 REPLAY_FILES = (
     "analyze-analysis-load.py", "analyze-analysis-idle.py", "analyze-consumer-gaps.py",
@@ -65,6 +70,8 @@ REPLAY_FILES = (
 
 def mode_for(schema, side):
     if side == "baseline":
+        if schema == RECHECK_PLAN:
+            return "pressure-recheck-direct"
         if schema == WORKERS_PLAN:
             return VARIANTS[NOTIFY_PLAN]
         if schema in BOTH_DURING_WRITE:
@@ -99,11 +106,15 @@ def builds(paths):
     return {side: C["binary"](paths[side]) for side in SIDES}
 
 
+def receipt_schema(schema):
+    return RECHECK_RECEIPT if schema == RECHECK_PLAN else "kn.idle_load_test.v11"
+
+
 def validate_plan(plan):
     fields(plan, "schema campaign_id pressure_builds controller command receipt_schema timeout_seconds "
                  "pair_order attempts idle_load_limits", "paired pressure plan")
     attempts = uint(plan["attempts"], C["MAX_ATTEMPTS"])
-    check(plan["receipt_schema"] == "kn.idle_load_test.v11"
+    check(plan["receipt_schema"] == receipt_schema(plan["schema"])
           and plan["command"] == commands(plan["schema"])
           and uint(plan["timeout_seconds"]) == C["TIMEOUT"]
           and plan["pair_order"] == "ABBA" and attempts >= 4 and attempts % 4 == 0,
@@ -124,13 +135,14 @@ def validate_plan(plan):
 def create(root, paths, pairs, limits, midpoint=False, cycles=False, states=False, early=False, sampled_early=False,
            observer_timing=False, hold_early=False, observer_cost=False, page_depth=False, capture_requests=False,
            short_arrival=False, during_write=False, during_write_depth=False, during_write_window=False,
-           during_write_runtime=False, during_write_notify=False, during_write_workers=False):
+           during_write_runtime=False, during_write_notify=False, during_write_workers=False, recheck=False):
     check(sum((midpoint, cycles, states, early, sampled_early, hold_early, observer_cost, page_depth,
                capture_requests, short_arrival, during_write, during_write_depth, during_write_window,
-               during_write_runtime, during_write_notify, during_write_workers)) <= 1,
+               during_write_runtime, during_write_notify, during_write_workers, recheck)) <= 1,
           "select one pressure variant")
     check(not observer_timing or sampled_early, "--observer-timing requires --sampled-early")
-    schema = (WORKERS_PLAN if during_write_workers else NOTIFY_PLAN if during_write_notify else
+    schema = (RECHECK_PLAN if recheck else
+              WORKERS_PLAN if during_write_workers else NOTIFY_PLAN if during_write_notify else
               WRITER_RUNTIME_PLAN if during_write_runtime else
               WRITING_WINDOW_PLAN if during_write_window else WRITING_DEPTH_PLAN if during_write_depth else
               WRITING_PLAN if during_write else
@@ -144,7 +156,7 @@ def create(root, paths, pairs, limits, midpoint=False, cycles=False, states=Fals
     plan = validate_plan(dict(schema=schema, campaign_id=uuid.uuid4().hex,
                               pressure_builds=builds(paths), controller=controller(),
                               command=commands(schema),
-                              receipt_schema="kn.idle_load_test.v11", timeout_seconds=C["TIMEOUT"],
+                              receipt_schema=receipt_schema(schema), timeout_seconds=C["TIMEOUT"],
                               pair_order="ABBA", attempts=2 * uint(pairs), idle_load_limits=limits))
     root.mkdir()
     return C["publish"](root / C["PLAN"], plan)
@@ -168,6 +180,8 @@ def acquire(root, plan, digest, paths):
         options = dict(midpoint=mode == "pressure-midpoint", cycles=mode == "pressure-cycles",
                        states=mode == "pressure-state", early=mode == "pressure-early",
                        sampled_early=mode == "pressure-early-state", hold_early=mode == "pressure-held-state")
+        if plan["schema"] == RECHECK_PLAN:
+            options["recheck"] = RECHECK_ORDER[side]
         if mode in ("pressure-pages-192", "pressure-short-writing-192"):
             options["shallow"] = True
         if mode == "pressure-requests-4":
@@ -228,6 +242,22 @@ def wait_parts(pages, removals, episodes):
     return totals
 
 
+def recheck_totals(samples):
+    # Waves one and three may already have content. Keep the caller-only
+    # wave separate even when all three lookups happened to defer.
+    check([s["wave"] for s in samples] == [1, 2, 3] and not samples[1]["prequeued"],
+          "expected one caller-only middle request")
+    middle = samples[1]
+    return dict(recheck_deferred=sum(s["deferred"] for s in samples),
+                recheck_prequeued=sum(s["prequeued"] for s in samples),
+                recheck_lookup_us=sum(s["lookup_us"] for s in samples),
+                recheck_compare_us=sum(s["compare_us"] for s in samples),
+                recheck_elapsed_us=sum(s["apply_to_compare_end_us"] for s in samples),
+                recheck_poll_lookup_us=middle["lookup_us"],
+                recheck_poll_compare_us=middle["compare_us"],
+                recheck_poll_elapsed_us=middle["apply_to_compare_end_us"])
+
+
 def replay(load, raw, plan, side):
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=load["GAP"]["LOAD"]["unique_object"])
     mode = mode_for(plan["schema"], side)
@@ -285,6 +315,10 @@ def replay(load, raw, plan, side):
                                             "writer_runtime_observations", "worker_delivery_observations",
                                             "worker_activity_observations")
               if key in report}
+    if plan["schema"] == RECHECK_PLAN:
+        rechecks = report["reference_recheck"]
+        detail["reference_recheck"] = rechecks
+        parts.update(recheck_totals(rechecks))
     if plan["schema"] in (REQUEST_PLAN, *SHORT_PLANS):
         fairness = (report["request_fairness"] if plan["schema"] in SHORT_PLANS or side == "candidate" else
                     load["capture_request_fairness"](trial, REQUEST_COUNTS[side]))
@@ -346,7 +380,7 @@ def compare(rows):
                 by_first={side: group([r for r in pairs if r["first"] == side]) for side in SIDES})
 
 
-def aggregate(rows, limits):
+def aggregate(rows, limits, *, recheck=False):
     for row in rows:
         if row["outcome"] == "observed":
             row["exceeded"] = [k for k in METRICS if any(v > limits[k] for v in row["idle_measurements"][k])]
@@ -373,8 +407,24 @@ def aggregate(rows, limits):
         "within_limits" if complete else "inconclusive")
     # Individual page samples stay in the hash-bound raw files.
     results = [{k: v for k, v in row.items() if k != "idle_measurements"} for row in rows]
-    return dict(schema="kn.paired_idle_evaluation.v1", complete=complete, verdict=verdict,
-                pressure_arms=arms, idle_load_results=results, **comparisons)
+    report = dict(schema="kn.paired_idle_evaluation.v1", complete=complete, verdict=verdict,
+                  pressure_arms=arms, idle_load_results=results, **comparisons)
+    if recheck:
+        for side, arm in report["pressure_arms"].items():
+            samples = [s for r in rows if r["side"] == side for s in r.get("reference_recheck", [])]
+            arm["reference_recheck"] = dict(order=RECHECK_ORDER[side], observed=len(samples),
+                                            prequeued=sum(s["prequeued"] for s in samples),
+                                            deferred=sum(s["deferred"] for s in samples))
+        # Count only the designated wave in intact pairs. A handoff in
+        # another wave or a missing peer cannot demonstrate this comparison.
+        intact = {p["pair"] for p in report["pressure_pairs"]}
+        exposed = [r["pair"] for r in rows if r["side"] == "candidate" and r["pair"] in intact
+                   and any(s["wave"] == 2 and s["deferred"] for s in r["reference_recheck"])]
+        report["recheck_deferred_pairs"] = exposed
+        report["recheck_exercised"] = bool(exposed)
+        if not exposed and report["verdict"] == "within_limits":
+            report["verdict"] = "inconclusive"
+    return report
 
 
 def evaluate(root, plan, attempts):
@@ -411,7 +461,7 @@ def evaluate(root, plan, attempts):
         row.update(outcome="observed", pressure_totals=totals, idle_measurements=values,
                    max_writer_wait_us=max(values["writer_wait_us"], default=None),
                    max_read_to_close_us=max(values["read_to_close_us"]))
-    report = aggregate(rows, plan["idle_load_limits"])
+    report = aggregate(rows, plan["idle_load_limits"], recheck=plan["schema"] == RECHECK_PLAN)
     if plan["schema"] in (COST_PLAN, DEPTH_PLAN, REQUEST_PLAN, *SHORT_PLANS):
         report["diagnostic_fill_depth"] = dict(baseline=128, candidate=128)
         report["diagnostic_not_before_ms"] = dict(baseline=0, candidate=0)
@@ -499,6 +549,8 @@ def main():
                                  help="submit 64 pages at the first full queue or after observing 128 saved pages")
             variant.add_argument("--during-write-depth", action="store_true",
                                  help="compare 384 and 192 pages with short submission after 128 saved pages")
+            variant.add_argument("--recheck", action="store_true",
+                                 help="compare direct and routed reference checks at the first poll with metadata")
             variant.add_argument("--during-write-workers", action="store_true",
                                  help="compare both workers' CPU and cycle counters against delivery tracing alone")
             variant.add_argument("--during-write-notify", action="store_true",
@@ -530,7 +582,7 @@ def main():
                         opt.midpoint, opt.cycles, opt.states, opt.early, opt.sampled_early, opt.observer_timing,
                         opt.hold_early, opt.observer_cost, opt.page_depth, opt.capture_requests, opt.short_arrival,
                         opt.during_write, opt.during_write_depth, opt.during_write_window, opt.during_write_runtime,
-                        opt.during_write_notify, opt.during_write_workers)
+                        opt.during_write_notify, opt.during_write_workers, opt.recheck)
         print(json.dumps(dict(plan_sha256=digest)))
         return 0
     digest = opt.plan_sha256

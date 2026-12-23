@@ -3242,7 +3242,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             slot = result["slot"]
             item = dict(slot=slot, pair=result["pair"], side=side, outcome=result["outcome"])
             for key in ("consumer_cycle_observations", "page_volume_space", "request_fairness",
-                        "writer_runtime_observations", "worker_delivery_observations", "worker_activity_observations"):
+                        "writer_runtime_observations", "worker_delivery_observations",
+                        "worker_activity_observations", "reference_recheck"):
                 if key in result:
                     item[key] = result[key]
             slots.append(item)
@@ -3425,6 +3426,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
     timing = {key: report[key] for key in ("capture_queue_limit", "capture_request_count", "short_after_pages",
                                            "short_after_publications", "idle_window_ms", "writer_runtime_enabled",
                                            "worker_delivery_enabled", "worker_activity_enabled",
+                                           "recheck_exercised", "recheck_deferred_pairs",
                                            "diagnostic_fill_depth",
                                            "fill_not_before_ms", "diagnostic_not_before_ms",
                                           "consumer_sampling_ms", "consumer_state_sampling_ms",

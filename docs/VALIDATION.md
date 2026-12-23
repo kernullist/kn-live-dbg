@@ -1701,6 +1701,97 @@ These controls used automated answers on one host. They do not measure
 expert performance, establish who held a key, provide a trusted clock
 or show the outcome of any real follow-up investigation.
 
+## Reference rechecks under pressure on 2026-12-23
+
+**Fifteen of 64 evaluation runs exceeded at least one registered limit.**
+The first lookup was shorter in 26 of 32 pairs. The interval from applying
+metadata to finishing the comparison was shorter in 20 pairs. Its median
+difference changed sign between the two series.
+
+### Workload and coverage
+
+The [two modes](BENCHMARK_CORPUS.md#compare-when-the-caller-rechecks-a-reference-file)
+used one fresh x64 executable on a single Windows 11 virtual machine.
+MSVC compiled one source file at a time with `/O2` and `/MT`. This build
+omitted whole-program optimization and PDB generation. The interrupted
+Release build supplied no measurements. The workload used owned files,
+a synthetic target reader and no driver.
+
+We excluded four development runs and [registered both plans](BENCHMARK_CORPUS.md#register-a-pressure-comparison)
+before evaluation. Each series used eight blocks in direct, routed, routed,
+direct order. Each run retained the pages, mixed, capacity and stop during
+a page trials in that order. The mixed trial measured 1,024 pages and three
+scheduled requests after initial preparation. An independent replay checked
+all 68 recording hashes, the page clocks, the second lookup and comparison
+intervals, and the six limits against the raw events. Both evaluation series
+were complete and returned `exceeded` (exit code 2).
+
+Only the second request reserved submission for the first poll in both
+modes. The routed lookup deferred opening the file in 14 of 16 pairs in
+each series. In the other four pairs the worker finished in time for the
+lookup to open it. All 32 pairs count below. This schedule cannot estimate
+how often a live workload would defer the open.
+
+### Differences within pairs
+
+Each entry gives the number of pairs with a lower routed value and the
+median of the paired differences in microseconds (routed minus direct).
+The first three columns of measurements refer to the second request.
+Elapsed time starts at the end of metadata application and includes waiting
+and the later comparison. The last column compares the per-run 99th
+percentile from page read start to close completion.
+
+| Group | Pairs | First lookup | Later comparison | Elapsed | Page P99 |
+|---|---:|---:|---:|---:|---:|
+| A | 16 | 11 / −86 | 8 / +14.5 | 8 / +19,309.5 | 10 / −70,936 |
+| B | 16 | 15 / −230.5 | 8 / +36 | 12 / −31,886.5 | 13 / −87,950.5 |
+| Direct first | 16 | 12 / −99.5 | 7 / +278 | 10 / −18,799.5 | 10 / −25,159.5 |
+| Routed first | 16 | 14 / −175 | 9 / −65.5 | 10 / −29,222.5 | 13 / −138,550 |
+| All | 32 | 26 / −108 | 16 / +19.5 | 20 / −18,799.5 | 23 / −85,580 |
+
+Within series A the results differed by order. The median elapsed difference was
++91,777.5 µs with direct first and −57,305 µs with routed first. In series
+B those differences were −115,114 µs and −7,493 µs. The data leave the
+cause of that variation open.
+
+### Runs over the registered limits
+
+The [six limits](#registered-pressure-comparison-on-2026-12-20) remained
+fixed. Each row covers 16 runs. A run can exceed several limits and counts
+once in the first numeric column.
+
+| Series and mode | Any | Poll gap > 1 s | Page to image read > 2 s | Single writer wait > 250 ms | Shutdown removals > 256 | Total writer wait > 250 ms | Read to close > 2 s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A direct | 8 | 1 | 0 | 0 | 1 | 0 | 7 |
+| A routed | 6 | 0 | 0 | 0 | 1 | 1 | 4 |
+| B direct | 1 | 0 | 0 | 0 | 1 | 0 | 0 |
+| B routed | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+All 1,916 pages over the read-to-close limit occurred in A. The direct
+runs accounted for 1,591 pages and the routed runs for 325. The longest
+intervals were 2,848,260 µs and 2,362,579 µs respectively. The only
+violation in B was a direct run with 257 shutdown removals.
+
+### Where the late pages waited
+
+For every late page, the interval from enqueue to dispatch exceeded the
+rest of that page's read-to-close time combined. In 1,910 cases the queue
+interval alone exceeded two seconds. The remaining six pages crossed the
+deadline after dispatch.
+
+We [merged concurrent waits](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages)
+within each run, counting only time after the read-start deadline and
+before dispatch. The sum across runs was 8,564,534 µs. Earlier page flushes
+overlapped 5,677,990 µs (66.3%) of that time. An independent calculation
+using the raw deadlines, dispatch times and flush intervals matched the
+backlog reader in all 11 affected runs. A flush interval can include time
+when the writer was off CPU. The overlap alone cannot identify the cause
+of the delay.
+
+The registered performance limits remain unmet. Repeating the study with
+default Release settings and separating writer scheduling delays from I/O
+latency remain open.
+
 ## Routed reference recheck on 2026-12-23
 
 On current `main` the [image preparation test](../tools/test-image-reference-preparation.py)

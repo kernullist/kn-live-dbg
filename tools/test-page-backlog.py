@@ -3325,17 +3325,28 @@ class Campaign(unittest.TestCase):
             root = Path(folder)
             pin = C["publish"](root / C["PLAN"], plan)
             waiting = set()
+            recheck = plan["schema"] == M["PAIRED"]["RECHECK_PLAN"]
+            exposed = []
             for i, attempt in enumerate(attempts[:4], 1):
                 raw = C["raw_path"](source, i).read_bytes()
                 self.assertEqual(hashlib.sha256(raw).hexdigest(), attempt["receipt_sha256"])
-                jobs = json.loads(raw)["runs"][1]["jobs"]
+                trial = json.loads(raw)["runs"][1]
+                if recheck and i in (2, 3) and trial["preparation_waves"][2]["reference_recheck"]["cached_open"] is None:
+                    exposed.append(i - 1)
+                jobs = trial["jobs"]
                 if any(j["reporting"]["consumer_wait"] for j in jobs if "reporting" in j):
                     waiting.add("baseline" if i in (1, 4) else "candidate")
                 C["raw_path"](root, i).write_bytes(raw)
                 C["publish"](C["outcome_path"](root, i), dict(attempt, plan_sha256=pin))
             saved = C["snapshot"](root, plan, pin)
             expect_complete = len(waiting) == 2
-            result = self.call(root, pin, saved, "--page", "1024", code=0 if expect_complete else 2)
+            acceptable = expect_complete and (not recheck or bool(exposed))
+            result = self.call(root, pin, saved, "--page", "1024", code=0 if acceptable else 2)
+            if recheck:
+                self.assertEqual(result["recheck_deferred_pairs"], exposed)
+                self.assertIs(result["recheck_exercised"], bool(exposed))
+                for slot in result["page_backlog_slots"]:
+                    self.assertEqual([w["wave"] for w in slot["reference_recheck"]], [1, 2, 3])
             self.assertEqual("fill_not_before_ms" in result, plan["schema"] == "kn.paired_idle_plan.v2")
             held = plan["schema"] == "kn.paired_idle_plan.v8"
             observer_cost = plan["schema"] == "kn.paired_idle_plan.v9"
@@ -3417,7 +3428,7 @@ class Campaign(unittest.TestCase):
                 if observer_cost:
                     self.assertEqual(row["dispatch_totals"] is not None, row["side"] == "candidate")
             self.assertEqual(result["complete"], expect_complete)
-            self.assertEqual(result["verdict"], "within_limits" if expect_complete else "inconclusive")
+            self.assertEqual(result["verdict"], "within_limits" if acceptable else "inconclusive")
             for arm in result["page_backlog_arms"].values():
                 self.assertEqual(arm["all_pages"]["pages"], 2048)
                 self.assertEqual(arm["late_pages"]["pages"], 0)
@@ -4071,7 +4082,7 @@ class Campaign(unittest.TestCase):
                         call.pop("notice_handoff", None)
                 return True
 
-            ordinary_control = not states and not page_depth and not multiple
+            ordinary_control = not states and not page_depth and not multiple and not recheck
             if ordinary_control and all(result["page_backlog_slots"][i]["analysis_wait_lag"] for i in (0, 3)):
                 with tempfile.TemporaryDirectory(prefix="kn-backlog-") as second:
                     other = Path(second)
@@ -4110,6 +4121,7 @@ class Campaign(unittest.TestCase):
                         self.assertEqual(partial["verdict"], "inconclusive")
                         bad = partial["page_backlog_slots"][broken - 1]
                         self.assertEqual(bad["outcome"], "invalid")
+                        self.assertNotIn("reference_recheck", bad)
                         self.assertNotIn("diagnostic_residence", bad)
                         self.assertNotIn("diagnostic_budgets", bad)
                         self.assertNotIn("pop_lock_peaks", bad)
@@ -4127,6 +4139,11 @@ class Campaign(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, message):
                         M["analyze"](other, pin, other_pin)
                     self.call(other, pin, other_pin, code=1)
+
+            if recheck:
+                reject_copy(remove_handoffs)
+                reject_copy(lambda t: t.pop("diagnostic_admissions", None))
+                reject_copy(lambda t: t["preparation_waves"][2].pop("reference_recheck"))
 
             if any(item["writer_files"]["measured_journals"] for item in result["page_backlog_slots"][:4]):
                 def remove_steps(trial):
@@ -4202,6 +4219,9 @@ class Campaign(unittest.TestCase):
                     reject_copy(lambda t: t.pop("idle_window_ms", None))
                 reject_copy(remove_handoffs)
                 reject_copy(lambda t: t.pop("diagnostic_admissions", None))
+            elif recheck:
+                # The paired replay must already have excluded this slot.
+                reject_copy(misplaced)
             elif observer_cost:
                 reject_copy(misplaced)
                 reject_copy(lambda t: t.pop("consumer_dispatch_profile", None))
