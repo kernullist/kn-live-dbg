@@ -15296,6 +15296,39 @@ Both sources are part of one unauthenticated file. A match cannot
 establish a field's meaning, driver execution, who reported the error or
 which device failed. [Validation and limitations](VALIDATION.md#driver-names-in-saved-whea-records)
 
+#### WHEA driver names and returned frames
+
+The [name comparison](COMMAND_REFERENCE.md#compare-driver-names-with-opaque-whea-sections)
+and the [storage reset window](COMMAND_REFERENCE.md#compare-a-storage-reset-with-a-saved-restart)
+also report how much of the returned stack can be compared. The reader
+collects up to 32 frame instruction pointers and their module lookups
+before it checks the loaded inventory. For the top component hypothesis,
+these two modes now require a confirmed range in addition to the usual
+context checks. An unavailable inventory leaves the hypothesis unresolved.
+
+After a successful text comparison, each row in
+`whea_driver.driver_frame_comparison.driver_frame_rows` refers to one
+zero-based entry in `dbgeng.frames`. A frame needs exactly one containing
+loaded range. Its index, base and size must agree with the lookup for
+that instruction pointer. The range includes its first byte and excludes
+the byte immediately after its end. The reader uses the loaded index to
+link all matching entries in `driver_text_matches`. It counts a frame
+once even if a name occurs several times.
+
+A confirmed frame with no matching name has an empty index list. A frame
+outside the inventory or with a missing or conflicting lookup has a null
+list. A missing stack has null rows. Zero returned frames have empty
+rows. If the underlying text comparison failed, the entire frame
+comparison is null.
+
+The range hypothesis reports an observed overlap even if other frames
+are missing. A negative result requires at least one text hit and one
+frame, all returned ranges confirmed and no frame limit hit. Otherwise a
+lack of overlap leaves the hypothesis unresolved. These fields describe
+the frames the debugger returned. Unwind quality, execution, identity
+of the reporting driver and the cause remain separate questions.
+[Validation](VALIDATION.md#whea-driver-ranges-and-stack-coverage-on-2026-12-23)
+
 ### Storage resets between saved starts
 
 The [storage reset comparison](COMMAND_REFERENCE.md#compare-a-storage-reset-with-a-saved-restart)

@@ -55,7 +55,7 @@ namespace
         bool initialStop = false;
         bool atLimit = false;
         bool topInModule = false;
-        crash_site::Matches topLookup;
+        std::array<crash_site::Matches, MaxFrames> frameLookups{};
         std::optional<bool> topMatches;
         std::optional<uint64_t> selectedIp, selectedSp;
         std::vector<uint64_t> frameIps, frameSps;
@@ -120,7 +120,7 @@ namespace
             e.frameIps.push_back(f.InstructionOffset);
             e.frameSps.push_back(f.StackOffset);
             bool contained = false;
-            auto module = Module(symbols, f.InstructionOffset, contained, nullptr, i == 0 ? &e.topLookup : nullptr);
+            auto module = Module(symbols, f.InstructionOffset, contained, nullptr, &e.frameLookups[i]);
             if (i == 0)
             {
                 e.topInModule = contained;
@@ -293,8 +293,8 @@ namespace
             listed = true;
             if (e.topInModule)
             {
-                out.topConfirmed = e.topLookup.count == 1 &&
-                    top.Confirms(e.topLookup.index, e.topLookup.base, e.topLookup.size);
+                const auto& lookup = e.frameLookups.front();
+                out.topConfirmed = lookup.count == 1 && top.Confirms(lookup.index, lookup.base, lookup.size);
             }
         }
 
@@ -336,6 +336,12 @@ namespace
         WheaRecord record;
         const wchar_t* status = L"stop_tuple_unavailable";
         std::wstring directory = L"null", matches;
+        std::optional<bool> topConfirmed;
+        std::vector<ULONG> matchIndices;
+        std::wstring frameComparison = L"null";
+        const wchar_t* frameState = L"unresolved";
+        size_t overlaps = 0;
+        bool allFramesConfirmed = false;
         size_t compared = 0, candidates = 0, hits = 0;
         bool complete = false, hasNvmeName = false;
 
@@ -353,12 +359,10 @@ namespace
                 stem.find_first_not_of(L"abcdefghijklmnopqrstuvwxyz0123456789_-") == std::wstring::npos;
         }
 
-        bool Index(HANDLE file, IDebugSymbols3& symbols, Engine& e)
+        bool Index(HANDLE file, IDebugSymbols3& symbols, const FaultSite& inventory, const ReportedModules& loaded)
         {
-            FaultSite inventory;
-            auto& raw = inventory.directory.emplace();
-            raw.Read(file, fileBytes);
-            const ReportedModules loaded(symbols, e, inventory);
+            const auto& raw = *inventory.directory;
+            topConfirmed = inventory.topConfirmed;
             directory = L"{" + loaded.Fields(inventory).substr(1) + L"}";
             if (!loaded.listed) { status = L"incomplete_module_list"; return false; }
 
@@ -435,6 +439,7 @@ namespace
             if (hits == Limit) { status = L"match_limit_exceeded"; return false; }
             const auto& image = it->second.front();
             if (key == L"stornvme") { hasNvmeName = true; }
+            matchIndices.push_back(image.index);
             if (hits++) { matches += L","; }
             matches += L"{\"opaque_section_index\":" + std::to_wstring(section.index) +
                 L",\"section_byte_offset\":" + std::to_wstring(at) +
@@ -479,6 +484,52 @@ namespace
             return true;
         }
 
+        // Count a returned frame once, even when several section strings name the same image.
+        // DbgEng's module label is not a key. Require agreement with the disjoint saved ranges.
+        void CompareFrames(const Engine& e, const ReportedModules& loaded)
+        {
+            std::wstring rows;
+            size_t confirmed = 0;
+            for (size_t i = 0; i < e.frameIps.size(); ++i)
+            {
+                crash_site::Matches saved;
+                for (ULONG j = 0; j < loaded.loaded; ++j)
+                {
+                    const auto& m = loaded.all[j];
+                    saved.Observe(j, m.Base, m.Size, e.frameIps[i]);
+                }
+                const auto& lookup = e.frameLookups[i];
+                const bool agreed = lookup.count == 1 && saved.Confirms(lookup.index, lookup.base, lookup.size);
+                const auto range = agreed ? L"confirmed" : !saved.count ? L"outside_inventory" :
+                    !lookup.count ? L"lookup_unavailable" : L"lookup_conflict";
+                std::wstring indices;
+                if (agreed)
+                {
+                    ++confirmed;
+                    for (size_t k = 0; k < matchIndices.size(); ++k)
+                    {
+                        if (matchIndices[k] != saved.index) { continue; }
+                        if (!indices.empty()) { indices += L","; }
+                        indices += std::to_wstring(k);
+                    }
+                    if (!indices.empty()) { ++overlaps; }
+                }
+                if (i) { rows += L","; }
+                rows += L"{\"frame_index\":" + std::to_wstring(i) + L",\"frame_range_status\":" + Quote(range) +
+                    L",\"driver_text_indices\":" + (agreed ? L"[" + indices + L"]" : L"null") + L"}";
+            }
+            const bool available = e.frames != L"null";
+            const auto statusText = !available ? L"stack_unavailable" : e.frameIps.empty() ? L"no_frames" :
+                e.atLimit || confirmed != e.frameIps.size() ? L"partial" : L"compared";
+            allFramesConfirmed = !e.frameIps.empty() && !e.atLimit && confirmed == e.frameIps.size();
+            if (overlaps) { frameState = L"same_range_observed"; }
+            else if (hits && allFramesConfirmed) { frameState = L"no_overlap_in_returned_frames"; }
+            frameComparison = L"{\"status\":" + Quote(statusText) +
+                L",\"confirmed_frame_count\":" + std::to_wstring(confirmed) +
+                L",\"overlap_frame_count\":" + std::to_wstring(overlaps) +
+                L",\"driver_frame_rows\":" + (available ? L"[" + rows + L"]" : L"null") + L"}";
+        }
+
         void Read(IDebugClient4& client, IDebugSymbols3& symbols, Engine& e, HANDLE file,
             const SavedCrashStop& stop, ULONG qualifier)
         {
@@ -496,7 +547,11 @@ namespace
             if (!payload.driverFlag) { status = L"driver_flag_missing"; return; }
             if (!payload.qualified) { status = L"other_record_qualifiers"; return; }
             if (payload.opaque.empty()) { status = L"no_opaque_sections"; return; }
-            if (!Index(file, symbols, e) || !Compare(payload)) { return; }
+            FaultSite inventory;
+            inventory.directory.emplace().Read(file, fileBytes);
+            const ReportedModules loaded(symbols, e, inventory);
+            if (!Index(file, symbols, inventory, loaded) || !Compare(payload)) { return; }
+            CompareFrames(e, loaded);
             complete = true;
             status = L"compared";
         }
@@ -509,7 +564,22 @@ namespace
                 L",\"opaque_sections_compared\":" + std::to_wstring(compared) +
                 L",\"match_limit\":" + std::to_wstring(Limit) +
                 L",\"driver_text_matches\":" + (complete ? L"[" + matches + L"]" : L"null") +
+                L",\"driver_frame_comparison\":" + frameComparison +
                 L",\"section_format_decoded\":false,\"reporting_driver_verified\":false}";
+        }
+
+        std::wstring FrameHypothesis() const
+        {
+            const std::wstring evidence = L"[\"/whea_driver/driver_text_matches\",\"/whea_driver/module_inventory\","
+                L"\"/dbgeng/frames\",\"/whea_driver/driver_frame_comparison\"]";
+            return L"{\"candidate\":\"whea_driver_range_in_returned_frames\",\"state\":" + Quote(frameState) +
+                L",\"support\":" + (overlaps ? evidence : L"[]") +
+                L",\"contrary\":" + (allFramesConfirmed && hits && !overlaps ? evidence : L"[]") +
+                L",\"missing\":[" + (!complete ? Quote(L"/whea_driver/status") + L"," :
+                    !hits ? Quote(L"/whea_driver/driver_text_matches") + L"," : std::wstring()) +
+                (complete && !allFramesConfirmed ? Quote(L"/whea_driver/driver_frame_comparison/status") + L"," : L"") +
+                L"\"/assessment/unwind_quality\",\"/whea_driver/reporting_driver_verified\"],"
+                L"\"next\":\"check_stack_coverage_with_matching_images_and_symbols\"}";
         }
 
         std::wstring Hypothesis() const
@@ -787,7 +857,6 @@ namespace
                 const bool state = e.Call(L"execution_status", control->GetExecutionStatus(&status));
                 if (state) { e.execution = std::to_wstring(status); }
                 e.initialStop = event && state && status == DEBUG_STATUS_BREAK;
-                if (driver && e.stop) { driver->Read(*client.Get(), *symbols.Get(), e, file, headerStop, qualifier); }
                 if (record && e.stop)
                 {
                     if (!(*e.stop == headerStop)) { record->status = L"conflicting_stop_data"; }
@@ -829,6 +898,8 @@ namespace
                     }
                     ReadStack(*control.Get(), *symbols.Get(), headerContext, e);
                 }
+                // The inventory must check the same per-IP lookups that the report publishes.
+                if (driver && e.stop) { driver->Read(*client.Get(), *symbols.Get(), e, file, headerStop, qualifier); }
                 if (fault && fault->exception)
                 {
                     ReadExceptionSite(*client.Get(), *symbols.Get(), e, headerStop, ordinaryDump, headerContext, hasContext, *fault);
@@ -1302,8 +1373,10 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
         L",\"header_context_matches_stack_top\":" + (e.topMatches ? Bool(*e.topMatches) : L"null") +
         L",\"unwind_quality\":\"unverified\",\"host_crash_verified\":false,\"attributed_cause\":null,\"hypotheses\":[";
     const bool whea = match && stop.code == 0x124;
+    const auto topConfirmed = options.driver ? driver.topConfirmed : fault.topConfirmed;
+    const bool checkInventory = options.fault || options.driver;
     const bool located = match && stop.code && e.sameContext.value_or(true) && e.topInModule && e.topMatches.value_or(false) &&
-        (!options.fault || fault.topConfirmed == true);
+        (!checkInventory || topConfirmed == true);
     report += L"{\"candidate\":\"whea_reported_condition\",\"state\":" +
         Quote(whea ? (stopEvidence ? L"supported_by_stop_tuple" : L"code_recorded_only") :
             (match && stop.code ? L"different_stop_code" : L"unresolved")) +
@@ -1312,7 +1385,7 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
         L",\"next\":" + Quote(options.whea && record.status == L"linked" ? L"inspect_the_linked_whea_sections" :
             L"inspect_the_corresponding_whea_error_record") + L"},";
     if (options.fault) { report += fault.Hypothesis() + L","; }
-    if (options.driver) { report += driver.Hypothesis() + L","; }
+    if (options.driver) { report += driver.Hypothesis() + L"," + driver.FrameHypothesis() + L","; }
     if (options.whea) { report += record.Hypothesis() + L","; }
     if (options.wheaEvent || wheaWindow) { report += event.Hypothesis() + L","; }
     if (storage) { report += storage->hypothesis + L","; }
@@ -1320,16 +1393,17 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
     if (wheaWindow) { report += wheaWindow->hypothesis + L","; }
     if (reboot) { report += reboot->Hypothesis(timeline ? &*timeline : nullptr, boots ? &*boots : nullptr) + L","; }
     if (history) { report += history->Hypothesis() + L","; }
-    const std::wstring topPointer = options.exception ? L"/exception_context/details/top_range_confirmed" :
+    const std::wstring topPointer = options.driver ? L"/whea_driver/module_inventory/top_range_confirmed" :
+        options.exception ? L"/exception_context/details/top_range_confirmed" :
         L"/fault_site/details/top_range_confirmed";
     report += L"{\"candidate\":\"component_present_at_stop\",\"state\":" +
         Quote(located ? L"mapped_frame_observed" : L"unresolved") +
-        L",\"support\":" + (!located ? L"[]" : options.fault ?
+        L",\"support\":" + (!located ? L"[]" : checkInventory ?
             L"[\"/header/control_context\",\"/dbgeng/frames/0\"," + Quote(topPointer) + L"]" :
             L"[\"/header/control_context\",\"/dbgeng/frames/0\"]") +
         L",\"contrary\":" + (e.sameContext && !*e.sameContext ? L"[\"/header/control_context\",\"/dbgeng/selected_context\"]" :
             e.topMatches == false ? L"[\"/header/control_context\",\"/dbgeng/frames/0\"]" :
-            fault.topConfirmed == false ? L"[\"/dbgeng/frames/0\"," + Quote(topPointer) + L"]" : L"[]") +
+            topConfirmed == false ? L"[\"/dbgeng/frames/0\"," + Quote(topPointer) + L"]" : L"[]") +
         L",\"next\":\"verify_unwind_and_inspect_the_fault_context\"},";
     report += L"{\"candidate\":\"earlier_corruption\",\"state\":\"unresolved\",\"support\":[],\"contrary\":[],"
         L"\"next\":\"compare_prior_object_and_allocation_history\"}]}}";

@@ -1602,6 +1602,8 @@ memory leak는 snapshot 간 단순 tag 증가만으로 확정하지 않는다. w
 
 AMD64 소형 덤프에서 장치 드라이버가 보고한 `0x124` 오류의 [섹션 바이트와 드라이버 이름을 대조](COMMAND_REFERENCE.md#compare-driver-names-with-opaque-whea-sections)한다. 헤더와 디버거가 같은 중지 코드와 인수를 가리킬 때 두 번째 인수의 레코드만 읽는다. SDK가 정의한 속성이 커널 소형 덤프 표시뿐이면 추가로 확인되지 않은 비트도 결과에 남긴다. 이 경우 기존 중지 판정과 이벤트 대조 기준은 그대로 유지한다. 덤프 원본과 디버거의 모듈 범위가 일치하고 서로 겹치지 않을 때만 형식을 모르는 섹션에서 이름을 찾는다. 일치한 바이트와 모듈 이름의 원본 위치를 남기고, 보고 주체와 장애 원인은 별도 근거로 확인한다. [검증 기록](VALIDATION.md#driver-names-in-saved-whea-records)에 실제 덤프와 생성한 대조군의 범위를 구분했다.
 
+[스택과 드라이버 이름의 대조](ARCHITECTURE.md#whea-driver-names-and-returned-frames)에서는 DbgEng가 반환한 프레임의 명령 주소를 먼저 읽는다. 덤프의 모듈 표와 대조한 목록에서 해당 주소를 포함하는 범위가 하나이고 개별 조회의 인덱스·시작 주소·크기가 모두 같아야 이름이 일치한 항목과 연결한다. 한 이름이 여러 번 나와도 프레임 수는 한 번만 센다. 비교할 이름이나 프레임이 없거나, 범위를 확인하지 못한 프레임이 있거나, 32개 상한에 도달하면 일치 건수가 0이어도 판정을 보류한다. 범위 일치만으로 실제 실행, 오류 보고 주체, 장애 원인을 확정하지 않는다. [검증 기록](VALIDATION.md#whea-driver-ranges-and-stack-coverage-on-2026-12-23)
+
 [저장장치 재설정 경고](COMMAND_REFERENCE.md#compare-a-storage-reset-with-a-saved-restart)는 System 로그에서 지정한 `stornvme` 이벤트 129 한 건을 대상으로 한다. 같은 컴퓨터 이름의 연속된 기록에서 두 차례의 부팅 시작을 찾고, 경고의 레코드 순번과 시각이 각각 어느 구간에 속하는지 확인한다. 두 결과가 다르거나 그 사이에 종료 또는 시계 조정 기록이 있으면 구간 판정을 보류한다.
 
 재부팅 기록과 덤프의 중지 코드 및 인수 일치 여부, 오류 레코드 안의 드라이버 이름 일치 여부를 별도로 기록한다. 덤프 속성을 모두 해석할 수 없으면 경고와 장애 사이의 시간 차이를 제시하지 않는다. 포트 번호와 이름만으로 같은 장치인지, 어떤 요청이 장애를 유발했는지 판단할 수 없다. [판정 조건](ARCHITECTURE.md#storage-resets-between-saved-starts)과 [검증 범위](VALIDATION.md#storage-reset-comparison-on-2026-12-23)를 함께 기록한다.

@@ -11961,6 +11961,11 @@ $check = $report.whea_driver
 if ($null -ne $check) {
     $check | Select-Object status, unknown_attribute_bits, eligible_driver_count, opaque_sections_compared
     $check.driver_text_matches | Format-Table image_leaf, opaque_section_index, section_byte_offset, text_bytes, encoding
+    $frames = $check.driver_frame_comparison
+    if ($null -ne $frames) {
+        $frames | Select-Object status, confirmed_frame_count, overlap_frame_count
+        $frames.driver_frame_rows | Format-Table frame_index, frame_range_status, driver_text_indices
+    }
 }
 ```
 
@@ -11969,7 +11974,14 @@ Exit 1 means the input or comparison was unresolved. Check the outer
 status first. An admitted input can have matching stop data and still
 lack a usable record or module list. An unresolved comparison returns
 null for matches. A name in a section only establishes a text match.
-Confirm the reporting path with an independent stack and device logs.
+Check [stack coverage](ARCHITECTURE.md#whea-driver-names-and-returned-frames)
+separately. Exit 0 can accompany a partial or unavailable stack. Each
+confirmed row links to zero-based positions in `driver_text_matches`.
+A null list means that frame could not be compared. With `partial`
+coverage, zero overlaps cannot exclude a driver. Even `compared` covers
+only the returned frames. Check the unwind with matching symbols and
+images, then compare independent device logs. Older reports can omit
+`driver_frame_comparison`.
 
 The ordinary [record query](#read-the-whea-record-from-a-saved-bugcheck)
 continues to withhold reads for unrecognized attributes. This separate

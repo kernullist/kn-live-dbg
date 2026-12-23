@@ -2153,7 +2153,9 @@ class PublicContentTests(unittest.TestCase):
                 dict(driver_text_matches=[]), dict(driver_stem_text="Example"), dict(opaque_section_index=0),
                 dict(opaque_sections_compared=1), dict(triage_name_offset=0), dict(eligible_driver_count=1),
                 dict(section_format_decoded=False), dict(reporting_driver_verified=False),
-                dict(candidate="driver_name_in_opaque_section"))
+                dict(driver_frame_comparison={}), dict(driver_frame_rows=[]), dict(confirmed_frame_count=1),
+                dict(overlap_frame_count=0), dict(frame_range_status="confirmed"), dict(driver_text_indices=[0]),
+                dict(candidate="whea_driver_range_in_returned_frames"), dict(candidate="driver_name_in_opaque_section"))
         for row in rows:
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
                 clip = ("log\n" + json.dumps({"result": [row]})[:-2]).encode(encoding)

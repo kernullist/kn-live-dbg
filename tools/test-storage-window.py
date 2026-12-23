@@ -132,6 +132,9 @@ class StorageWindow(unittest.TestCase):
         x = doc["storage_window"]
         self.assertIs(x["recorded_tuple_equal"], True)
         self.assertIs(x["storage_provider_in_driver_text"], True)
+        comparison = doc["whea_driver"]["driver_frame_comparison"]
+        self.assertEqual(comparison["driver_frame_rows"][0]["driver_text_indices"], [0])
+        self.assertEqual(comparison["overlap_frame_count"], 1)
         self.assertIsNone(doc["reboot_event"]["same_stop_tuple"])
         self.assertEqual(doc["reboot_timeline"]["status"], "dump_stop_unqualified")
         self.assertIsNone(doc["boot_window"]["previous_start_in_estimated_boot"])

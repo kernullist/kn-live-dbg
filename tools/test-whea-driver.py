@@ -58,6 +58,11 @@ class DriverText(unittest.TestCase):
         self.assertFalse(x["section_format_decoded"] or x["reporting_driver_verified"])
         hits = x["driver_text_matches"]
         self.assertEqual(isinstance(hits, list), ok)
+        self.assertEqual(isinstance(x["driver_frame_comparison"], dict), ok)
+        if not ok:
+            row, = [h for h in assessment["hypotheses"] if h["candidate"] == "whea_driver_range_in_returned_frames"]
+            self.assertEqual((row["state"], row["support"], row["contrary"]), ("unresolved", [], []))
+            self.assertIn("/whea_driver/status", row["missing"])
         h, = [row for row in assessment["hypotheses"] if row["candidate"] == "driver_name_in_opaque_section"]
         self.assertEqual(h["state"], ("same_text_observed" if hits else "no_match_in_scope") if ok else "unresolved")
         self.assertEqual(bool(h["support"]), bool(hits))
@@ -107,6 +112,86 @@ class DriverText(unittest.TestCase):
             self.assertEqual(m["image_leaf"], leaf)
             base, _, span = struct.unpack_from("<QQI", binary, m["triage_entry_offset"] + 0x38)
             self.assertEqual((m["base"], m["size"]), (hex(base), span))
+
+    def test_frame_ranges_and_missing_coverage(self):
+        # Derive expected membership from the saved directory, independently of DbgEng names and order.
+        binary = driver([(opaque, wide * 2, 1)], attrs=0x1008)
+        base, _, size = struct.unpack_from("<QQI", binary, 0x6090 + 0x38)
+        kernel, = struct.unpack_from("<Q", binary, 0x6000 + 0x38)
+        ip = kernel + 0x1000
+        end = base + size
+        for first, rest, confirmed, overlaps, limited in (
+                (base, [end - 1], 2, 2, False),
+                (ip, [base + 32], 2, 1, False),
+                (ip, [ip + 32], 2, 0, False),
+                (end, [ip], 1, 0, False),
+                (ip, [end], 1, 0, False),
+                (base + 32, [end], 1, 1, False),
+                (ip, [ip + i * 16 for i in range(1, 35)], 32, 0, True)):
+            with self.subTest(first=hex(first), second=hex(rest[0]), limited=limited):
+                data = binary.copy()
+                struct.pack_into("<Q", data, 0x348 + 0xf8, first)
+                self.assertLess(len(rest) * 8, W["DELTA"])
+                struct.pack_into(f"<{len(rest)}Q", data, 0x8000, *rest)
+                doc = self.run_dump(data)
+                x, stack = doc["whea_driver"], doc["dbgeng"]
+                self.assertEqual(x["unknown_attribute_bits"], "0x1000")
+                self.assertEqual(len(x["driver_text_matches"]), 2)
+                self.assertIs(x["module_inventory"]["top_range_confirmed"], None if first == end else True)
+                frames = stack["frames"]
+                self.assertIs(stack["frame_limit_reached"], limited)
+                self.assertEqual([int(f["ip"], 16) for f in frames], [first, *rest][:32])
+                result = x["driver_frame_comparison"]
+                partial = limited or confirmed < len(frames)
+                self.assertEqual(result["status"], "partial" if partial else "compared")
+                self.assertEqual((result["confirmed_frame_count"], result["overlap_frame_count"]),
+                                 (confirmed, overlaps))
+                rows = result["driver_frame_rows"]
+                self.assertEqual(len(rows), len(frames))
+                for i, (row, frame) in enumerate(zip(rows, frames)):
+                    self.assertEqual(row["frame_index"], i)
+                    addr = int(frame["ip"], 16)
+                    if addr == end:
+                        self.assertEqual(row["frame_range_status"], "outside_inventory")
+                        self.assertIsNone(row["driver_text_indices"])
+                        continue
+                    self.assertEqual(row["frame_range_status"], "confirmed")
+                    expected = [0, 1] if base <= addr < end else []
+                    self.assertEqual(row["driver_text_indices"], expected)
+                    for k in expected:
+                        hit = x["driver_text_matches"][k]
+                        m = frame["module"]["range"]
+                        self.assertEqual((m["index"], m["base"], m["size"]),
+                                         (hit["loaded_index"], hex(base), size))
+                a = doc["assessment"]
+                self.assertIsNone(a["attributed_cause"])
+                self.assertEqual(a["unwind_quality"], "unverified")
+                hypotheses = {h["candidate"]: h for h in a["hypotheses"]}
+                component = hypotheses["component_present_at_stop"]
+                self.assertEqual(component["state"], "unresolved" if first == end else "mapped_frame_observed")
+                if first != end:
+                    self.assertIn("/whea_driver/module_inventory/top_range_confirmed", component["support"])
+                h = hypotheses["whea_driver_range_in_returned_frames"]
+                self.assertEqual(h["state"], "same_range_observed" if overlaps else
+                                 "unresolved" if partial else "no_overlap_in_returned_frames")
+                self.assertEqual(bool(h["support"]), bool(overlaps))
+                self.assertEqual(bool(h["contrary"]), not partial and not overlaps)
+                self.assertEqual("/whea_driver/driver_frame_comparison/status" in h["missing"], partial)
+                for ptr in h["support"] + h["contrary"] + h["missing"]:
+                    at = doc
+                    for key in ptr[1:].split("/"):
+                        at = at[key]
+                    self.assertIsNotNone(at)
+
+    def test_empty_text_cannot_refute_a_frame_match(self):
+        doc = self.run_dump(driver([(opaque, b"OTHER", 1)]))
+        x = doc["whea_driver"]
+        self.assertEqual(x["driver_text_matches"], [])
+        self.assertEqual(x["driver_frame_comparison"]["status"], "compared")
+        h, = [item for item in doc["assessment"]["hypotheses"]
+              if item["candidate"] == "whea_driver_range_in_returned_frames"]
+        self.assertEqual((h["state"], h["support"], h["contrary"]), ("unresolved", [], []))
+        self.assertIn("/whea_driver/driver_text_matches", h["missing"])
 
     def test_unknown_flags_remain_visible_and_do_not_upgrade_other_modes(self):
         binary = driver(attrs=0x1008)

@@ -54,6 +54,8 @@ REBOOT_EVIDENCE_FIELDS = ("dump_sha256", "crash_probe_status", "crash_input_reva
                           "raid_port_number",
                           "storage_xml_filetime", "storage_typed_filetime", "storage_xml_sha256", "storage_binary_sha256",
                           "whea_driver", "driver_comparison_scope", "whea_driver_record", "driver_text_matches", "driver_stem_text",
+                          "driver_frame_comparison", "driver_frame_rows", "confirmed_frame_count", "overlap_frame_count",
+                          "frame_range_status", "driver_text_indices",
                           "opaque_section_index", "opaque_sections_compared", "triage_name_offset",
                           "section_format_decoded", "reporting_driver_verified", "eligible_driver_count",
                           "whea_window", "whea_record_window", "whea_timestamp_window", "whea_publication_order",
@@ -1302,7 +1304,7 @@ ETL_COMPARISON_FIELDS = tuple(frozenset(fields) for fields in (
     ("case_id", "sample_family", "partition", "independence_group"), ("supplied_source_partition", "case_id", "acquisition"),
 ))
 DUMP_EVIDENCE_MARKERS = (*DUMP_EVIDENCE_SCHEMAS, *(f'"{field}"' for field in REBOOT_EVIDENCE_FIELDS), "same_recorded_bugcheck_report",
-                         "wer_reports_describe_dump_stop", "storage_reset_between_saved_starts", "driver_name_in_opaque_section", "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
+                         "wer_reports_describe_dump_stop", "storage_reset_between_saved_starts", "driver_name_in_opaque_section", "whea_driver_range_in_returned_frames", "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
                          '"filetime_100ns"', '"property_count"', '"system_time_utc"',
                          *(f'"{field}"' for field in FAULT_SITE_FIELDS), '"entry_stride"', '"lookup_hr"',
                          '"base"', "saved_context_at_reported_instruction",
@@ -2892,7 +2894,7 @@ def detached_evidence_object(text, offset, decoder, field_sets, schemas) -> bool
             if key == "candidate" and value in ("low_available_memory_around_faults",
                                                 "outside_request_present_throughout_selected_disk_time",
                                                 "another_request_at_every_selected_disk_initiation",
-                                                "wer_reports_describe_dump_stop", "storage_reset_between_saved_starts", "driver_name_in_opaque_section", "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
+                                                "wer_reports_describe_dump_stop", "storage_reset_between_saved_starts", "driver_name_in_opaque_section", "whea_driver_range_in_returned_frames", "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
                                                 "saved_context_at_reported_instruction", "exception_context_at_reported_instruction",
                                                 "allocation_live_at_age_in_each_steady_round"):
                 return True

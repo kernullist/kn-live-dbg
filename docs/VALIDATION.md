@@ -13917,6 +13917,33 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## WHEA driver ranges and stack coverage on 2026-12-23
+
+The x64 development controller [compared returned frames](COMMAND_REFERENCE.md#compare-driver-names-with-opaque-whea-sections)
+with driver names from an AMD64 small dump. The previous version checked
+the inventory before reading the stack. It returned null for top range
+confirmation on a generated dump with a unique matching first frame.
+The same test now returns true. The fixture reads the module base and
+size from the saved bytes and checks both ends of the range, repeated
+names, an overlap below the first frame, missing coverage, no text hits
+and a stack capped at 32 frames. A separate storage window test checks
+that an overlap cannot qualify a stop with unknown attributes.
+
+On one private dump, the debugger without symbols returned ten frames.
+A separate read of the raw module table placed only two of their
+instruction pointers inside loaded images. Neither matched a name from
+the record. The [comparison](ARCHITECTURE.md#whea-driver-names-and-returned-frames)
+reported partial coverage and left the hypothesis unresolved. The saved
+SDK debugger log with matching symbols contained both named modules.
+The caller addresses in that log agreed with the raw module table. The
+two readings share a dump and cannot establish causation.
+
+Validation used a serial MSVC x64 optimized controller build with reused
+unchanged objects. Tests exercised path and inherited input and checked
+private output fragments. No live driver was loaded. This exercise did
+not validate unwind metadata or establish how much of the original call
+chain either debugger recovered.
+
 ## Windows error reports and a kernel dump on 2026-12-23
 
 The [dump comparison](COMMAND_REFERENCE.md#compare-a-kernel-dump-with-windows-error-reports)
