@@ -14,8 +14,8 @@ inline std::optional<bool> CompareSavedCrashContext(uint64_t savedIp, uint64_t s
     return std::nullopt;
 }
 
-// Restricted launch admits only an exact stdin-only grammar. No filenames
-// from this operation are available to the dump reader or event parsers.
+// Restricted launch admits a dump on stdin and separately pinned inherited
+// event handles. It does not accept caller-supplied filenames.
 int RunRestrictedCrashDump(const std::vector<std::wstring>& args, const std::wstring& binaryVersion, bool capability);
 int RunCrashCapabilityProbe(const std::vector<std::wstring>& args, const std::wstring& binaryVersion);
 int RunCrashDumpDiagnosis(const std::vector<std::wstring>& args);

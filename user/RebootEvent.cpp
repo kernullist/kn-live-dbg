@@ -25,15 +25,9 @@ namespace
     constexpr uint64_t MaxLogBytes = 256ull << 20;
     constexpr DWORD MaxRenderedBytes = 256u << 10;
 
-    const wchar_t* OpenEventArchive(etl_profile::SavedEtlInput& archive, const std::wstring& name, const std::wstring& pin,
-        std::wstring& digest, uint64_t& bytes, std::optional<DWORD>* error)
+    const wchar_t* CheckArchive(const etl_profile::SavedEtlInput& archive, const std::wstring& pin,
+        std::wstring& digest, uint64_t& bytes)
     {
-        DWORD code = 0;
-        if (!archive.Open(name, MaxLogBytes, error ? &code : nullptr))
-        {
-            if (error && code) { *error = code; }
-            return L"event_source_unavailable";
-        }
         digest = archive.File.Sha256;
         bytes = archive.File.Bytes();
         if (digest != pin) { return L"event_digest_mismatch"; }
@@ -43,6 +37,23 @@ namespace
             used != signature.size() || std::memcmp(signature.data(), "ElfFile", signature.size()) != 0)
         { return L"unsupported_event_archive"; }
         return nullptr;
+    }
+
+    const wchar_t* OpenEventArchive(etl_profile::SavedEtlInput& archive, const std::wstring& name, const std::wstring& pin,
+        std::wstring& digest, uint64_t& bytes, std::optional<DWORD>* error, bool admitted = false)
+    {
+        if (admitted)
+        {
+            if (!name.empty() || archive.PinnedVolumePath().empty()) { return L"event_source_unavailable"; }
+            return CheckArchive(archive, pin, digest, bytes);
+        }
+        DWORD code = 0;
+        if (!archive.Open(name, MaxLogBytes, error ? &code : nullptr))
+        {
+            if (error && code) { *error = code; }
+            return L"event_source_unavailable";
+        }
+        return CheckArchive(archive, pin, digest, bytes);
     }
 
     std::wstring RecordIdQuery(uint64_t first, uint64_t last, bool quotedId = false)
@@ -911,15 +922,26 @@ bool ParseEventRecordId(const std::wstring& decimal, uint64_t& result)
     return value != 0;
 }
 
-WheaArchive ReadWheaArchive(const std::wstring& name, const std::wstring& pin, uint64_t recordId)
+const wchar_t* OpenResidentEventArchive(etl_profile::SavedEtlInput& archive, HANDLE source, const std::wstring& pin)
+{
+    if (!archive.File.OpenResidentLocalHandle(source, MaxLogBytes)) { return L"event_source_unavailable"; }
+    std::wstring digest;
+    uint64_t bytes = 0;
+    if (auto failure = CheckArchive(archive, pin, digest, bytes)) { return failure; }
+    return archive.PinResidentArchive() ? nullptr : L"event_source_unavailable";
+}
+
+WheaArchive ReadWheaArchive(const std::wstring& name, const std::wstring& pin, uint64_t recordId,
+    etl_profile::SavedEtlInput* admitted)
 {
     WheaArchive result;
     result.recordId = recordId;
-    etl_profile::SavedEtlInput archive;
-    if (auto failure = OpenEventArchive(archive, name, pin, result.digest, result.bytes, &result.error))
+    etl_profile::SavedEtlInput local;
+    auto& archive = admitted ? *admitted : local;
+    if (auto failure = OpenEventArchive(archive, name, pin, result.digest, result.bytes, &result.error, admitted != nullptr))
     { result.failure = failure; return result; }
     result.failure = ReadWheaRecord(archive.PinnedVolumePath(), result);
-    if (!archive.Revalidated())
+    if (!admitted && !archive.Revalidated())
     {
         result = WheaArchive{};
         result.recordId = recordId;
@@ -956,14 +978,16 @@ WerArchive ReadWerArchive(const std::wstring& name, const std::wstring& pin, Wer
 }
 
 RebootEventComparison CompareSavedRebootEvent(const std::wstring& name, const std::wstring& pin,
-    uint64_t recordId, const SavedCrashStop* qualifiedDumpStop, bool readTime, RebootClockHistory* history, WheaArchive* whea)
+    uint64_t recordId, const SavedCrashStop* qualifiedDumpStop, bool readTime, RebootClockHistory* history, WheaArchive* whea,
+    etl_profile::SavedEtlInput* admitted)
 {
     RebootEventComparison result;
     result.recordId = recordId;
     result.dumpQualified = qualifiedDumpStop != nullptr;
-    etl_profile::SavedEtlInput archive;
+    etl_profile::SavedEtlInput local;
+    auto& archive = admitted ? *admitted : local;
     const auto failure = OpenEventArchive(archive, name, pin, result.logDigest, result.logBytes,
-        history ? &result.win32Error : nullptr);
+        history ? &result.win32Error : nullptr, admitted != nullptr);
     const auto hardwareId = whea ? whea->recordId : 0;
     if (whea)
     {
@@ -985,7 +1009,7 @@ RebootEventComparison CompareSavedRebootEvent(const std::wstring& name, const st
         row.recordId = id;
         row.status = L"incomplete_record_history";
     }
-    if (!archive.Revalidated())
+    if (!admitted && !archive.Revalidated())
     {
         RebootEventComparison changed;
         changed.recordId = recordId;

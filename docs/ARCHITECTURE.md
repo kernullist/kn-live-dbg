@@ -15046,10 +15046,10 @@ local access time. Verifying a digest later requires the original saved file.
 ### Inherited kernel dump input
 
 The [restricted offline launch](COMMAND_REFERENCE.md#diagnose-a-kernel-dump-in-restricted-offline-mode)
-admits one literal `-`, a full SHA-256 and, for diagnosis only, at
-most one single-dump option. It rejects named sources and event
-comparisons before invoking a reader. A failed handle check never
-falls back to the file named `-` in the working directory.
+admits one literal `-` and a full SHA-256. Diagnosis also supports
+[inherited event files](#inherited-event-files). It rejects named sources
+before invoking a reader. A failed handle check never falls back to the
+file named `-` in the working directory.
 
 Trace and dump readers share `ReopenResidentReadFile`. It checks the
 inherited handle's read, attribute and synchronization rights, local
@@ -15068,6 +15068,32 @@ It rejects a disk destination that aliases the input, including a hard
 link. This assumes a trusted parent. The checks cannot undo shell
 truncation or constrain a process that forwards the result.
 [Validation](VALIDATION.md#restricted-kernel-dump-input-on-2026-12-23)
+
+### Inherited event files
+
+The [offline diagnosis](COMMAND_REFERENCE.md#compare-inherited-events-with-a-kernel-dump)
+checks the grammar before opening files. Each optional handle must be
+inheritable, separate from the standard handles and eligible for a
+resident read. The controller compares file IDs across the dump and
+event inputs and checks the output against each input. It rejects
+hard links between those roles. The parent controls the original handle
+selection. The inheritance flag alone cannot authenticate that parent.
+
+The controller checks the declared event digests before entering DbgEng.
+It reads XML through the independent handle. The Windows event log API
+needs a path for EVTX. After checking the file header, the reader
+derives a volume GUID path from the lease, holds every ancestor against
+writes and deletion, and checks that the path identifies the same file.
+One archive can supply both records for a boot window. Separate WHEA
+and restart selections must refer to distinct files.
+
+The controller retains the event files and any directory handles through
+publication. It checks residency, file identities, archive paths and
+hashes again after comparison. A failed final check discards all
+comparisons. An admission failure omits the observed digests. Once
+admitted, the existing per-schema rules still distinguish a readable
+dump from a completed event comparison.
+[Validation](VALIDATION.md#inherited-event-files-on-2026-12-23)
 
 ### Typed crash dump diagnosis
 

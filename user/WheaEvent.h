@@ -7,6 +7,9 @@
 #include <vector>
 
 struct WheaRecord;
+class SchemaArtifact;
+namespace etl_profile { class SavedEtlInput; }
+inline constexpr size_t MaxWheaXmlBytes = 8u << 20;
 
 struct WheaEventComparison
 {
@@ -19,7 +22,8 @@ struct WheaEventComparison
 };
 
 // Compare a separately pinned Event Viewer XML export with the completed dump record.
-WheaEventComparison CompareSavedWheaEvent(const std::wstring& path, const std::wstring& pin, const WheaRecord& dump);
+WheaEventComparison CompareSavedWheaEvent(const std::wstring& path, const std::wstring& pin, const WheaRecord& dump,
+    SchemaArtifact* admitted = nullptr);
 
 // Both projections come from one event handle, while the archive lease is held.
 struct WheaArchive
@@ -32,5 +36,6 @@ struct WheaArchive
     std::vector<uint8_t> xml, payload;
 };
 
-WheaArchive ReadWheaArchive(const std::wstring& path, const std::wstring& pin, uint64_t recordId);
+WheaArchive ReadWheaArchive(const std::wstring& path, const std::wstring& pin, uint64_t recordId,
+    etl_profile::SavedEtlInput* admitted = nullptr);
 WheaEventComparison CompareWheaArchive(const WheaArchive& archive, const WheaRecord& dump);

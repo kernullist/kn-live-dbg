@@ -13,7 +13,8 @@ Use `--mode <mode> --help` for that mode's operation list. All four accept
 `--capabilities` for the compiled inventory across all launch paths.
 
 Offline mode also accepts [one kernel dump from standard input](#diagnose-a-kernel-dump-in-restricted-offline-mode).
-The gate rejects named dump files and extra event inputs.
+For diagnosis the parent can also pass [saved event files by handle](#compare-inherited-events-with-a-kernel-dump).
+The gate rejects named dump and event files.
 
 The offline and observe modes can query one saved `kn.execution_trace.v1` file or a native
 `kn.etl_profile.v1` through `v12` CPU profile page. Redirect a
@@ -11680,7 +11681,7 @@ KnLiveDbg.exe --mode offline --crash-diagnose - --sha256 %DUMP_PIN% < "saved-ker
 Use the [probe](#check-a-saved-kernel-stop-and-first-stack-frame)
 to check the initial stop and first frame. Use the [diagnosis](#diagnose-a-saved-kernel-dump)
 to inspect the saved stop fields and individual stack frames.
-The diagnosis accepts one optional flag after the digest.
+For the dump alone, choose at most one flag after the digest.
 
 | Flag | Evidence |
 | --- | --- |
@@ -11693,9 +11694,71 @@ Use `-` literally. A pipe, an alternate data stream, an open writer
 or a handle without read access makes the source unavailable. Both
 commands retain their normal JSON and comparison results. An input
 failure returns 1. An unusable output returns 3 for the probe or 2
-for diagnosis. Rejected operations return 5, including named files,
-event inputs and these commands under other modes. Keep reports private.
+for diagnosis. Rejected operations return 5, including named inputs
+and these commands under other modes. Keep reports private.
 [Input and output checks](ARCHITECTURE.md#inherited-kernel-dump-input)
+
+### Compare inherited events with a kernel dump
+
+On development main, a trusted Windows parent can pass up to two extra
+files to `--mode offline --crash-diagnose - --sha256 <digest>`. Supply
+each handle as a positive decimal integer with no leading zeros. Use
+separate resident files on fixed local volumes. The probe accepts the
+dump alone. The controller never treats a handle argument as a path.
+
+| Selection after the dump digest | Source and interpretation |
+| --- | --- |
+| `--whea --event-xml-handle H --event-sha256 HEX` | [WHEA XML export](#compare-a-saved-whea-event-with-the-dump), up to 8 MiB |
+| `--whea --event-log-handle H --event-sha256 HEX --event-record-id N` | [WHEA event in EVTX](#compare-a-whea-record-in-a-saved-system-log), up to 256 MiB |
+| `--reboot-log-handle H --log-sha256 HEX --record-id N` | [Restart in EVTX](#compare-a-reboot-event-with-a-saved-dump), up to 256 MiB |
+
+The restart selection can stand alone or follow `--fault-site`,
+`--exception-context`, `--whea` or either WHEA event selection.
+It accepts the same time, clock history and boot window options as
+the named command. For a WHEA record and a restart in **one** archive,
+use `--whea` and a restart selection with `--compare-time
+--clock-history-from FIRST --boot-window --whea-record-id N`.
+For the [storage comparison](#compare-a-storage-reset-with-a-saved-restart), use the restart selection alone
+with the same time and window options followed by `--storage-record-id N`.
+`--whea-driver` remains a dump-only command.
+
+This single-threaded Python example runs on Windows with `KnLiveDbg.exe`
+on `PATH`. Set `DUMP_PIN` and `LOG_PIN` to the approved whole-file SHA-256
+values and `RESTART_ID` to the decimal record number of a saved restart.
+Use a handle list and restore the original inheritance flag after launch.
+Keep the report local.
+
+```python
+import json, msvcrt, os, subprocess
+
+with open("saved-kernel.dmp", "rb") as dump, open("system.evtx", "rb") as log:
+    handle = msvcrt.get_osfhandle(log.fileno())
+    startup = subprocess.STARTUPINFO()
+    startup.lpAttributeList = {"handle_list": [handle]}
+    old = os.get_handle_inheritable(handle)
+    try:
+        os.set_handle_inheritable(handle, True)
+        result = subprocess.run([
+            "KnLiveDbg.exe", "--mode", "offline", "--crash-diagnose", "-",
+            "--sha256", os.environ["DUMP_PIN"], "--reboot-log-handle", str(handle),
+            "--log-sha256", os.environ["LOG_PIN"], "--record-id", os.environ["RESTART_ID"],
+        ], stdin=dump, capture_output=True, startupinfo=startup, close_fds=True, timeout=90)
+    finally:
+        os.set_handle_inheritable(handle, old)
+if result.returncode not in (0, 1):
+    raise SystemExit(result.returncode)
+report = json.loads(result.stdout)
+print(report["status"], report.get("reboot_event", {}).get("status"))
+raise SystemExit(result.returncode)
+```
+
+A malformed selection or a handle that was not passed to the process
+returns 5. A failed event admission returns 1 with a top-level reason
+and no observed digest or debugger result. An unsafe diagnosis output
+returns 2 without a report. Once admitted, the named command's schema,
+comparison fields and exit rules apply. Check each requested comparison.
+A matching stop tuple alone cannot establish that the log and dump
+came from the same boot. See the [file checks](ARCHITECTURE.md#inherited-event-files).
 
 ### Diagnose a saved kernel dump
 

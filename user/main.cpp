@@ -55791,7 +55791,10 @@ static int WriteLaunchDecision(const std::wstring& mode, const wchar_t* reason, 
         if (mode == L"offline")
         {
             allowed += L",\"--capabilities --probe-crash - --sha256 <digest>\","
-                L"\"--crash-diagnose - --sha256 <digest> [--fault-site | --exception-context | --whea | --whea-driver]\"";
+                L"\"--crash-diagnose - --sha256 <digest> [--fault-site | --exception-context | --whea | --whea-driver]\""
+                L",\"--crash-diagnose - --sha256 <digest> --whea --event-xml-handle <handle> --event-sha256 <digest>\""
+                L",\"--crash-diagnose - --sha256 <digest> --whea --event-log-handle <handle> --event-sha256 <digest> --event-record-id <id>\""
+                L",\"--crash-diagnose - --sha256 <digest> [--fault-site | --exception-context | --whea] --reboot-log-handle <handle> --log-sha256 <digest> --record-id <id> [--compare-time [--clock-history-from <first> [--boot-window [--whea-record-id <id> | --storage-record-id <id>]]]]\"";
         }
         if (mode == L"observe") { allowed += L",\"--capabilities --probe --allow-residency\""; }
         allowed += L"]";
@@ -56016,6 +56019,10 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"    trace - /v8 <sha256> [/limit N] [/cursor token] (redirect a V8 profiler log to stdin)\n";
         std::wcout << L"    offline also accepts --capabilities --probe-crash - --sha256 <digest> (redirect a local kernel dump to stdin)\n";
         std::wcout << L"    offline also accepts --crash-diagnose - --sha256 <digest> [--fault-site | --exception-context | --whea | --whea-driver]\n";
+        std::wcout << L"    offline also accepts --crash-diagnose - --sha256 <digest> --whea --event-xml-handle <handle> --event-sha256 <digest>\n";
+        std::wcout << L"    offline also accepts --crash-diagnose - --sha256 <digest> --whea --event-log-handle <handle> --event-sha256 <digest> --event-record-id <id>\n";
+        std::wcout << L"    offline also accepts --crash-diagnose - --sha256 <digest> [--fault-site | --exception-context | --whea] --reboot-log-handle <handle> --log-sha256 <digest> --record-id <id> [--compare-time [--clock-history-from <first> [--boot-window [--whea-record-id <id> | --storage-record-id <id>]]]]\n";
+        std::wcout << L"    Inherit separate local files by decimal handle. A WHEA event and a separate reboot selection may be combined.\n";
         std::wcout << L"    observe also accepts --capabilities --probe --allow-residency (self only, 32 bytes)\n";
         std::wcout << L"  KnLiveDbg.exe --capabilities           print compiled source contracts as JSON; no target probe\n";
         std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::OwnedRead) << L"   probe an owned read and existing device; no driver load\n";

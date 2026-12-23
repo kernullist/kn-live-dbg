@@ -23,7 +23,6 @@ namespace
     using Microsoft::WRL::ComPtr;
     using mcpjson::Quote;
     using View = std::wstring_view;
-    constexpr size_t MaxXmlBytes = 8u << 20;
     constexpr size_t MaxPayload = 1u << 20;
     constexpr View EventNamespace = L"http://schemas.microsoft.com/win/2004/08/events/event";
     constexpr wchar_t WheaProvider[] = L"{c26c4f3c-3f66-4e99-8f8a-39405cfed220}";
@@ -1197,7 +1196,7 @@ WheaEventComparison CompareWheaArchive(const WheaArchive& archive, const WheaRec
     Event event;
     event.archive = &archive;
     if (archive.failure) { event.status = archive.failure; }
-    else if (archive.xml.empty() || archive.xml.size() > MaxXmlBytes || archive.digest.empty() ||
+    else if (archive.xml.empty() || archive.xml.size() > MaxWheaXmlBytes || archive.digest.empty() ||
         archive.propertyCount < 2 || archive.payload.empty()) { event.status = L"event_properties_unavailable"; }
     else
     {
@@ -1209,13 +1208,16 @@ WheaEventComparison CompareWheaArchive(const WheaArchive& archive, const WheaRec
     return event.Result(dump);
 }
 
-WheaEventComparison CompareSavedWheaEvent(const std::wstring& name, const std::wstring& pin, const WheaRecord& dump)
+WheaEventComparison CompareSavedWheaEvent(const std::wstring& name, const std::wstring& pin, const WheaRecord& dump,
+    SchemaArtifact* admitted)
 {
     std::filesystem::path path;
     symbol_artifacts::Directories parents;
-    SchemaArtifact file;
+    SchemaArtifact local;
+    auto& file = admitted ? *admitted : local;
     Event event;
-    if (!symbol_artifacts::LocalRoot(name, &path) || !parents.Pin(path.parent_path(), false) || !file.Open(path.wstring(), MaxXmlBytes))
+    if (admitted ? (!name.empty() || !file.Bytes() || file.Bytes() > MaxWheaXmlBytes) :
+        (!symbol_artifacts::LocalRoot(name, &path) || !parents.Pin(path.parent_path(), false) || !file.Open(path.wstring(), MaxWheaXmlBytes)))
     { event.status = L"event_source_unavailable"; return event.Result(dump); }
     event.xmlDigest = file.Sha256;
     event.xmlBytes = file.Bytes();
@@ -1225,7 +1227,8 @@ WheaEventComparison CompareSavedWheaEvent(const std::wstring& name, const std::w
     if (bytes.empty() || !approved_file::ReadAt(file.Handle(), 0, bytes.data(), static_cast<DWORD>(bytes.size()), &used) ||
         used != bytes.size()) { event.status = L"event_source_unreadable"; return event.Result(dump); }
     if (Parse(bytes.data(), static_cast<UINT>(bytes.size()), event)) { event.Compare(dump); }
-    if (!file.Unchanged())
+    // The restricted caller holds and revalidates all inputs together before publishing.
+    if (!admitted && !file.Unchanged())
     {
         Event changed;
         changed.status = L"event_source_changed_or_unreadable";

@@ -176,6 +176,8 @@ def main():
                       if (c["domain"], c["operation"], c["backend"]) == ("session", "restricted_launch", "local_cli"))
         assert launch["availability"] == "not_probed" and launch["consistency"] == "one_shot"
         assert "offline_inherited_pinned_crash_dump" in launch["requirements"]
+        assert "offline_inherited_pinned_crash_events" in launch["requirements"]
+        assert "offline_crash_two_distinct_event_files_max" in launch["limits"]
         assert "offline_crash_single_dump_no_named_inputs" in launch["limits"]
         assert "collect_only_approved_inherited_wait_samples" in launch["limits"]
         assert "lab_only_confirmed_inherited_wait" in launch["limits"]
@@ -202,7 +204,10 @@ def main():
                 expected = allowed + ([" ".join(probe_args)] if mode == "observe" else [])
                 if mode == "offline":
                     expected += ["--capabilities --probe-crash - --sha256 <digest>",
-                                 "--crash-diagnose - --sha256 <digest> [--fault-site | --exception-context | --whea | --whea-driver]"]
+                                 "--crash-diagnose - --sha256 <digest> [--fault-site | --exception-context | --whea | --whea-driver]",
+                                 "--crash-diagnose - --sha256 <digest> --whea --event-xml-handle <handle> --event-sha256 <digest>",
+                                 "--crash-diagnose - --sha256 <digest> --whea --event-log-handle <handle> --event-sha256 <digest> --event-record-id <id>",
+                                 "--crash-diagnose - --sha256 <digest> [--fault-site | --exception-context | --whea] --reboot-log-handle <handle> --log-sha256 <digest> --record-id <id> [--compare-time [--clock-history-from <first> [--boot-window [--whea-record-id <id> | --storage-record-id <id>]]]]"]
                 if mode == "lab":
                     expected = ["--help", "--capabilities", "--wait-objects any|all <timeout-ms> --allow-capture --allow-consume "
                                 "--max-satisfied <count> (--inherited-event|--inherited-semaphore <handle>)..."]

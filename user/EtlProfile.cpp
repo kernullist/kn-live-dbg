@@ -753,6 +753,28 @@ namespace
         }
     };
 
+    bool PinVolumeSource(HANDLE raw, symbol_artifacts::Directories& parents, SchemaArtifact& source,
+        std::wstring& volumePath, DWORD directoryShare, DWORD* apiError)
+    {
+        const auto failed = [&] { if (apiError) { *apiError = GetLastError(); } return false; };
+        // Resolve the actual volume even when the supplied drive is substituted.
+        std::vector<wchar_t> buffer(32768);
+        const auto length = GetFinalPathNameByHandleW(raw, buffer.data(), static_cast<DWORD>(buffer.size()), VOLUME_NAME_GUID);
+        if (!length) { return failed(); }
+        if (length >= buffer.size()) { return false; }
+        volumePath.assign(buffer.data(), length);
+        if (volumePath.rfind(L"\\\\?\\Volume{", 0) != 0) { return false; }
+        const auto root = volumePath.find(L"}\\");
+        if (root == std::wstring::npos) { return false; }
+        // Pin every actual ancestor and recheck the leaf's identity. Path-based
+        // decoders also exclude directory writes throughout their Windows API calls.
+        for (auto end = volumePath.find(L'\\', root + 2); end != std::wstring::npos; end = volumePath.find(L'\\', end + 1))
+        {
+            if (!parents.HoldExisting(volumePath.substr(0, end), directoryShare, apiError)) { return false; }
+        }
+        return source.PathNamesFile(volumePath);
+    }
+
     bool OpenSource(const std::filesystem::path& path, symbol_artifacts::Directories& parents,
         SchemaArtifact& source, std::wstring& volumePath, uint64_t maximum = MaxBytes,
         std::optional<uint64_t>* memberBytes = nullptr, DWORD* apiError = nullptr, DWORD directoryShare = FILE_SHARE_READ)
@@ -777,22 +799,7 @@ namespace
             if (actual != maximum) { return false; }
         }
         if (!source.OpenHandle(raw, maximum) || !source.PathNamesFile()) { return false; }
-        // Resolve the actual volume even when the supplied drive is substituted.
-        std::vector<wchar_t> buffer(32768);
-        const auto length = GetFinalPathNameByHandleW(raw, buffer.data(), static_cast<DWORD>(buffer.size()), VOLUME_NAME_GUID);
-        if (!length) { return failed(); }
-        if (length >= buffer.size()) { return false; }
-        volumePath.assign(buffer.data(), length);
-        if (volumePath.rfind(L"\\\\?\\Volume{", 0) != 0) { return false; }
-        const auto root = volumePath.find(L"}\\");
-        if (root == std::wstring::npos) { return false; }
-        // Pin every actual ancestor and recheck the leaf's identity. Path-based
-        // decoders also exclude directory writes throughout their Windows API calls.
-        for (auto end = volumePath.find(L'\\', root + 2); end != std::wstring::npos; end = volumePath.find(L'\\', end + 1))
-        {
-            if (!parents.HoldExisting(volumePath.substr(0, end), directoryShare, apiError)) { return false; }
-        }
-        return source.PathNamesFile(volumePath);
+        return PinVolumeSource(raw, parents, source, volumePath, directoryShare, apiError);
     }
 
     bool OpenTraceSource(const std::wstring& name, symbol_artifacts::Directories& parents, SchemaArtifact& source,
@@ -2157,6 +2164,12 @@ bool etl_profile::SavedEtlInput::OpenForHandleReads(const std::wstring& name, ui
 bool etl_profile::SavedEtlInput::OpenMember(const std::wstring& name, uint64_t expectedBytes, std::optional<uint64_t>& observedBytes, DWORD& apiError)
 {
     return OpenTraceSource(name, Parents, File, VolumePath, expectedBytes, &observedBytes, &apiError);
+}
+
+bool etl_profile::SavedEtlInput::PinResidentArchive()
+{
+    return VolumePath.empty() && File.Path.empty() && !File.Sha256.empty() &&
+        PinVolumeSource(File.Handle(), Parents, File, VolumePath, FILE_SHARE_READ, nullptr);
 }
 
 bool etl_profile::SavedEtlInput::Revalidated()

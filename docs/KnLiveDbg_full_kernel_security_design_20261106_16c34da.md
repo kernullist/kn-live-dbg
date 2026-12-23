@@ -1861,7 +1861,9 @@ typed tool에는 실제 source·target·scope ID와 제한된 parameter만 전�
 
 개발 버전의 `--mode offline`, `--mode observe`, `--mode collect`, `--mode lab`은 거부된 명령의 인자에 어떤 파일이 있는지 추측하지 않는다. 거부 사유와 구문 오류는 로컬 콘솔이나 파이프로만 전달한다. 정상 보고서를 파일로 보낼 때는 고정 로컬 볼륨의 기본 데이터 스트림인지, 입력 파일과 실제로 다른 파일인지 확인한다. 별도 실행하는 `--offline ai`는 비어 있는 단일 링크 파일만 허용하며 추론 후 출력 직전에 다시 검사한다. 셸이 실행 전에 덮어쓴 내용의 복구와 다른 프로세스의 재전송 차단은 이 검사 범위에 포함되지 않는다. [제한 모드 사용법](COMMAND_REFERENCE.md#restricted-one-shot-launches) [출력 검증](VALIDATION.md#restricted-launch-and-inference-output)
 
-개발 버전의 [제한된 오프라인 덤프 진단](COMMAND_REFERENCE.md#diagnose-a-kernel-dump-in-restricted-offline-mode)은 표준 입력으로 상속한 고정 로컬 볼륨의 일반 파일 한 개와 전체 파일 해시를 받는다. 파일 경로를 인자로 받지 않고 별도 이벤트 로그와 결합하지 않는다. 중지 정보와 첫 프레임 대조, 기본 진단, 오류 명령·예외 스택·WHEA 레코드·드라이버 이름 분석을 지원한다. [파일 판독 절차](ARCHITECTURE.md#inherited-kernel-dump-input)는 부모의 파일 위치를 보존하고 원본과 출력이 같은 파일이면 쓰기를 거부한다. [검증 범위](VALIDATION.md#restricted-kernel-dump-input-on-2026-12-23)
+개발 버전의 [제한된 오프라인 덤프 진단](COMMAND_REFERENCE.md#diagnose-a-kernel-dump-in-restricted-offline-mode)은 표준 입력으로 상속한 고정 로컬 볼륨의 일반 파일 한 개와 전체 파일 해시를 받는다. 입력 파일 경로는 인자로 받지 않는다. 중지 정보와 첫 프레임 대조, 기본 진단, 오류 명령·예외 스택·WHEA 레코드·드라이버 이름 분석을 지원한다. [파일 판독 절차](ARCHITECTURE.md#inherited-kernel-dump-input)는 부모의 파일 위치를 보존하고 원본과 출력이 같은 파일이면 쓰기를 거부한다. [검증 범위](VALIDATION.md#restricted-kernel-dump-input-on-2026-12-23)
+
+개발 버전의 [오프라인 이벤트 대조](COMMAND_REFERENCE.md#compare-inherited-events-with-a-kernel-dump)는 WHEA XML 또는 EVTX 한 개와 재부팅 EVTX 한 개를 추가로 받는다. 부모가 넘긴 핸들마다 전체 파일 해시와 실제 파일 식별 정보를 확인한다. 하나의 EVTX에서 WHEA 또는 저장장치 경고와 재부팅 기록을 대조할 때는 같은 파일을 한 번만 지정한다. [판독과 출력 조건](ARCHITECTURE.md#inherited-event-files) 및 [검증 범위](VALIDATION.md#inherited-event-files-on-2026-12-23)를 참조한다.
 
 개발 버전의 `--mode collect`는 부모가 상속한 이벤트·세마포어의 상태 표본 수집만 허용한다. 호출자는 `--allow-capture`와 `--max-observations`로 수집 및 관측 시도 횟수를 승인한다. 수집기는 모든 선택 핸들의 종류와 조회 전용 권한을 먼저 확인한다. 선택 슬롯 수와 표본 수의 곱이 예산을 넘으면 요청 전체를 거부한다. 커널 콜백·ETW 수집 권한은 별도 과제로 남아 있다. [상속 예제와 제한](COMMAND_REFERENCE.md#collect-approved-event-and-semaphore-samples)
 

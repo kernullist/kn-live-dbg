@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+namespace etl_profile { class SavedEtlInput; }
+
 struct SavedCrashStop
 {
     ULONG code = 0;
@@ -137,9 +139,11 @@ bool ParseEventRecordId(const std::wstring& decimal, uint64_t& result);
 void DecodeRebootEvent(const BYTE* xml, UINT byteCount, RebootEventComparison& comparison, std::wstring* computer = nullptr);
 const wchar_t* DecodeRebootClockChange(const BYTE* xml, UINT byteCount, RebootClockChange& change);
 const wchar_t* DecodeRebootBootStart(const BYTE* xml, UINT byteCount, RebootBootStart& start);
+// The controller retains this lease through the last input and output checks.
+const wchar_t* OpenResidentEventArchive(etl_profile::SavedEtlInput& archive, HANDLE source, const std::wstring& pin);
 RebootEventComparison CompareSavedRebootEvent(const std::wstring& path, const std::wstring& pin,
     uint64_t recordId, const SavedCrashStop* qualifiedDumpStop, bool readTime = false, RebootClockHistory* history = nullptr,
-    WheaArchive* whea = nullptr);
+    WheaArchive* whea = nullptr, etl_profile::SavedEtlInput* admitted = nullptr);
 RebootTimeline CompareRebootTime(const SavedCrashClock& dump, const RebootEventComparison& event);
 RebootBootAssessment CompareRebootBootWindow(const RebootClockHistory& history, const RebootTimeline& timeline,
     const RebootEventComparison& event);

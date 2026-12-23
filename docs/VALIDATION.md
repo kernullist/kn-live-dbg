@@ -13917,6 +13917,52 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Inherited event files on 2026-12-23
+
+The [offline controller](COMMAND_REFERENCE.md#compare-inherited-events-with-a-kernel-dump)
+read a private AMD64 small dump and a separate System archive. The
+report agreed with the preceding and current named-file readers. The
+restart record matched the five stop fields read directly from the
+dump. The storage warning fell between the two saved starts. Unknown
+dump attributes left its order relative to the crash unresolved.
+The comparison established neither device identity nor cause.
+
+The previous restricted launcher rejected five new requests. Six
+synthetic named-file reports from that controller matched both input
+routes on the new build. The Python example passed with the explicit
+handle list. The [event file checks](ARCHITECTURE.md#inherited-event-files)
+retained the parent's file positions and rejected a shared input or
+output identity. Tests also covered missing inheritance, renamed
+files, alternate streams, metadata-only access, an open writer, a
+silent pipe, an offline attribute and wrong pins. Admission failures
+omitted the observed hashes and debugger results.
+
+The first build blamed an event file when standard input was a pipe.
+The regression test reproduced that difference against a dump-only
+request. The corrected controller checks the dump first. It reports
+`source_unavailable` in both cases and rejects a wrong dump hash before
+reading an invalid event archive. Tests covered both a failed EVTX
+query and a successful retry after replacing the contents.
+
+The Windows x64 serial MSVC build recompiled 17 affected units, reused
+189 objects after hash checks and rebuilt the diagnosis unit after the
+fix. All 11 cases in `tools/test-offline-events.py` and 109 related
+tests passed on the corrected executable. The run also passed two
+history checks, 3,112 command checks, 362 restricted launch checks
+and 169 output checks. The WER comparison found 46 matching and 41
+contrary Application records. The capability, probe matrix, CPU trace
+and help checks passed. The compiled support matrix remained current.
+
+Three saved ETL probe results matched the preceding controller,
+including one partial result. In a trace of 1,093,447 events, Windows
+`tracerpt` and the readers agreed on 17 hard faults, 241 disk events,
+4,676 CPU samples and 62,025 context switches.
+
+An existing C4456 warning in `EtlProfile.cpp` remained. This run did
+not exercise the default MSBuild Release configuration, live drivers,
+remote filesystems, cloud storage recall or hostile parent processes.
+A parent-supplied digest checks bytes only.
+
 ## Restricted kernel dump input on 2026-12-23
 
 The [offline commands](COMMAND_REFERENCE.md#diagnose-a-kernel-dump-in-restricted-offline-mode)
