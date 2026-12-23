@@ -11494,6 +11494,15 @@ Only the private test records individual steady clock readings. Each
 queue keeps a single last transfer for this check. No per-image history
 accumulates in the collector.
 
+The [console reference fixture](VALIDATION.md#console-reference-timing-on-2026-12-23)
+uses a single consumer after a reset. It matches both ticket and retention
+episode before computing intervals. For a pending ticket the inspector
+holds the queue lock and reads only the fields written at submission and
+dispatch. The worker writes its finish time outside that lock. The inspector
+reads that field only for a published result. It never waits for completion,
+takes a result, expires entries or wakes a worker. A timeout records the state seen at
+inspection, which may have advanced since the deadline.
+
 The two preparation modes have one producer of routine image records.
 The fixture checks for a free routine slot before offering the next
 comparison. A worker that has already removed a record from its queue

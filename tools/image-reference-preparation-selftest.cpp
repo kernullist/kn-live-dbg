@@ -294,12 +294,25 @@ int wmain(int argc, wchar_t** argv)
                 if (i == 7) { check(engine.Submit(Work(100, 0x100000)).Status == Engine::Admission::SubjectLimit, "inflight counts toward subject quota"); }
             }
             check(Wait([&] { return running.load() == 2; }), "observed actual workers before shutdown");
+            unsigned started = 0, queued = 0;
+            for (uint64_t id = 1; id <= 64; ++id)
+            {
+                const auto t = engine.InspectDeliveryForTest(id);
+                if (t.Id == id && t.Episode == id * 4096 && t.QueuedUs && !t.FinishedUs && !t.ReadyUs && !t.TakenUs)
+                {
+                    if (!t.StartedUs) { ++queued; }
+                    else if (t.StartedUs >= t.QueuedUs) { ++started; }
+                }
+            }
+            check(started == 2 && queued == 62 && !engine.InspectDeliveryForTest(65).Id,
+                "held workers expose only synchronized timestamps for their own tickets");
             check(engine.Submit(Work(999, 0x1000)).Status == Engine::Admission::GlobalLimit, "global includes queued and running");
             auto invalid = Work(999, 0x2000); invalid.FirstSeen = UINT64_MAX;
             check(engine.Submit(invalid).Status == Engine::Admission::Invalid, "future discovery rejected");
             invalid.FirstSeen = 0; invalid.Path.push_back(L'\0'); invalid.Path += L"different-file.exe";
             check(engine.Submit(invalid).Status == Engine::Admission::Invalid, "Win32 NUL truncation cannot change the requested path scope");
             engine.RequestStop(); engine.Join();
+            check(!engine.InspectDeliveryForTest(1).Id, "cancelled entry cannot supply a prior interval");
             capacity = engine.Json();
             check(Text(capacity, L"resident") == L"0" && Text(capacity, L"cancelled_queued") == L"62" &&
                 engine.Submit(Work(999, 0x3000)).Status == Engine::Admission::Stopping, "join closes every admitted owner and rejects restart");
@@ -311,10 +324,21 @@ int wmain(int argc, wchar_t** argv)
             for (unsigned i = 0; i < 10; ++i) { check(engine.Submit(Work(200 + i, 0x1000 + i * 4096)).Status == Engine::Admission::Queued, "result-bound input"); }
             check(Wait([&] { return Text(engine.Json(), L"ready") == L"4"; }), "four completion slots reached");
             check(Text(engine.Json(), L"running") == L"0" && Text(engine.Json(), L"queued") == L"6", "ready backlog stops new parser work");
+            unsigned published = 0;
+            for (uint64_t id = 1; id <= 10; ++id)
+            {
+                const auto t = engine.InspectDeliveryForTest(id);
+                if (t.Id == id && t.StartedUs && t.StartedUs <= t.FinishedUs &&
+                    t.FinishedUs <= t.ReadyUs && !t.TakenUs) { ++published; }
+            }
+            check(published == 4 && !engine.LastDeliveryForTest().Id, "inspection leaves all ready slots occupied");
             auto first = engine.Take();
             check(first != nullptr && Wait([&] { return Text(engine.Json(), L"ready") == L"4"; }), "consumption releases exactly one completion slot");
             if (!first) { throw std::runtime_error("missing result"); }
             const auto transfer = engine.LastDeliveryForTest();
+            check(engine.InspectDeliveryForTest(first->Id).TakenUs == transfer.TakenUs &&
+                !engine.InspectDeliveryForTest(11).Id && !engine.InspectDeliveryForTest(0).Id,
+                "last transfer only matches its ticket");
             check(transfer.Id == first->Id && transfer.Episode == first->Work.Episode &&
                 transfer.QueuedUs <= transfer.StartedUs && transfer.StartedUs <= transfer.FinishedUs &&
                 transfer.FinishedUs <= transfer.ReadyUs && transfer.ReadyUs <= transfer.TakenUs &&

@@ -2075,6 +2075,8 @@ P12를 먼저 크게 만들기보다 P03의 한 실제 사건을 완결하는 �
 
 [콘솔 분류 회귀 시험](VALIDATION.md#kmon-console-fixture-isolation-on-2026-12-23)은 실행별 폴더에서 회전 로그를 만들고 이전 실행의 파일 목록과 내용을 대조한다. 참조 파일을 다시 읽는 시험은 복사본 확인, 최초 준비, 한 바이트 추가, 재준비를 구분한다. 입력 준비 시간도 전체 시험 시간에 포함한다. 시험 중 처음 실패한 구간과 예외 발생 여부, 소유 폴더의 정리 결과를 따로 기록한다.
 
+[참조 파일 준비 시간](VALIDATION.md#console-reference-timing-on-2026-12-23)은 최초 조회와 변경 후 재조회를 분리한다. 요청 번호와 보존 회차가 일치할 때만 [큐와 작업자 구간](ARCHITECTURE.md#delivery-clocks)을 연결한다. 10초 대기가 만료되면 확인 당시의 상태와 측정이 끝난 구간만 기록한다. 완료 시각이 없는 구간은 미측정으로 남기고 실패한 실행도 집계에 포함한다.
+
 **소유 커널 fixture 통합:** loader·callback·IRP·device·cleanup을 정확히 알고 있는 대상에서 관측과 실제 상태를 비교한다. 수집기와 oracle이 동일 parser·동일 source만 공유하지 않도록 한다.
 
 **실 host workload:** 게임·정상 overlay·JIT·보안제품·sleep/resume·driver update·대형 프로세스 환경에서 관측 지연·호환성·오탐·자원 사용을 측정한다.

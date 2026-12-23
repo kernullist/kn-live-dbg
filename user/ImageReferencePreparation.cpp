@@ -677,6 +677,20 @@ ImageReferencePreparation::Delivery ImageReferencePreparation::LastDeliveryForTe
     std::lock_guard<std::mutex> lock(s.Mutex);
     return s.LastTaken;
 }
+ImageReferencePreparation::Delivery ImageReferencePreparation::InspectDeliveryForTest(uint64_t id) const
+{
+    const auto& s = *Data;
+    std::lock_guard<std::mutex> lock(s.Mutex);
+    if (id && s.LastTaken.Id == id) { return s.LastTaken; }
+    const auto found = s.Entries.find(id);
+    if (found == s.Entries.end()) { return {}; }
+    const auto& entry = *found->second;
+    const auto& t = entry.Output->Transit;
+    if (entry.Ready) { return t; }
+    // The worker writes FinishedUs outside Mutex. Only the first four
+    // fields are synchronized until Ready publishes the completed result.
+    return {t.Id, t.Episode, t.QueuedUs, t.StartedUs};
+}
 bool ImageReferencePreparation::Contains(uint64_t id)
 {
     auto& s = *Data; std::lock_guard<std::mutex> lock(s.Mutex);

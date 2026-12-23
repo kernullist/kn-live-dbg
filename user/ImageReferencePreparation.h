@@ -68,6 +68,7 @@ public:
     std::unique_ptr<Result> Take(uint64_t id = 0);
     // Bounded, single-consumer fixture only. No paths or retained content.
     Delivery LastDeliveryForTest() const;
+    Delivery InspectDeliveryForTest(uint64_t id) const;
     bool EnableWorkerDeliveryForTest(bool activity = false);
     std::wstring FinishWorkerActivityForTest();
     std::wstring WorkerDeliveryForTest() const;

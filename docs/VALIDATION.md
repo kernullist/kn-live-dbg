@@ -1609,6 +1609,81 @@ These controls used automated answers on one host. They do not measure
 expert performance, establish who held a key, provide a trusted clock
 or show the outcome of any real follow-up investigation.
 
+## Console reference timing on 2026-12-23
+
+The [console isolation test](../tools/test-console-fixture-isolation.py)
+starts a fresh process and a private temporary directory for every trial.
+Run it from the repository root with the matching Release fixture target
+beside the controller.
+
+```powershell
+python tools/test-console-fixture-isolation.py --exe x64/Release/KnLiveDbg.exe --runs 3
+```
+
+Each successful trial requires exactly one `initial` lookup followed by one
+`reload` after the append. Both must reach `outcome=loaded state=taken`.
+The tool checks the two prior rotations, classification, console summary,
+cleanup and exit status on every run. It reports all failed trials and exits
+unsuccessfully if any failed. Preserve both output streams.
+
+- Initial `setup_us` covers creating the copy, reading both files for the
+  hash check and resetting the preparation queues. Reload setup covers the
+  append and invalidating the check time. Setup is outside the lookup.
+- `lookup_us` runs from entry to return or exception handling. For a completed
+  lookup, `before_queue_us`, the four [delivery intervals](ARCHITECTURE.md#delivery-clocks)
+  and `after_take_us` sum to that total. The last interval includes result
+  application and the final polling sleep.
+- `wait_us` overlaps the lookup. It begins when the helper receives a pending
+  ticket and ends at the same point as the lookup. Only the polling loop
+  checks the ten-second deadline. A long elapsed time alone cannot establish
+  a timeout.
+- `state` describes the matching ticket at inspection. `sample_lag_us` bounds
+  the delay from the lookup endpoint through that inspection. A worker can
+  advance in this interval. A `started` ticket may still be working or may
+  be waiting to publish. A missing interval is `-1` and a measured interval
+  can be zero. No path or absolute clock reading is emitted.
+
+The same Windows x64 Release controller ran six times. The first three
+trials ended before the diagnostic build started. In the next two trials
+the build's linker was running both before launch and after return. The
+build finished during the last trial. Its precise linker exit time was
+unavailable, so that trial is separate. Process overlap gives no measure
+of CPU utilization.
+
+| Condition | Trials | Timeouts / lookups | Initial setup (ms) | Initial lookup (ms) | Reload lookup (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before build | 3 | 0 / 6 | 434.187–1703.639 | 64.282–141.262 | 365.467–946.820 |
+| Linker active throughout | 2 | 0 / 4 | 1777.275–1845.268 | 190.130–270.550 | 411.767–1255.890 |
+| Build finished during trial | 1 | 0 / 2 | 1487.475 | 27.898 | 586.463 |
+
+All six trials passed classification, cleanup and both prior-log checks.
+The longest initial lookup spent 227.831 ms in the queue and 1.749 ms on
+the worker. The longest reload spent 1228.956 ms before queue admission,
+0.042 ms queued, 2.844 ms on the worker, 0.000 ms publishing, 8.048 ms
+ready and 16.000 ms after collection. Its polling wait was 26.907 ms.
+This small sequential sample cannot establish a timeout rate or attribute
+the delay to the filesystem, scheduling or the build. The [earlier
+timeout](VALIDATION.md#kmon-console-fixture-isolation-on-2026-12-23)
+still has no ticket-level timing.
+
+In Debug and Release the native harness held both workers and observed
+two started tickets and 62 queued tickets. Inspection left four published
+results available to take in a separate check. All 223 native checks,
+165 independent checks and 11 dispatch snapshots passed per configuration.
+The timing parser accepted a zero-length publication interval and rejected
+13 malformed records, including reversed lookup labels, missing intervals
+and a sum that differed by one microsecond.
+
+A separate uncommitted control held the second metadata worker invocation
+for the copied executable for 12 seconds after dispatch. The first lookup
+succeeded. The reload reported `outcome=timeout state=started` after a
+10005.890 ms polling wait. Its queue interval was 0.128 ms. The worker,
+publication, ready-to-take and after-take intervals all remained `-1`.
+The console reported `failed_phase=reference_reload exception=1` and
+`owned_fixture_cleanup=passed`, with 580 passes, one failure and exit 1.
+This control is excluded from the six trials above. The Release controller
+also passed 3112 command checks. No driver was started.
+
 ## KMON console fixture isolation on 2026-12-23
 
 On Windows x64 the controller at `901414d` passed 580 console checks and

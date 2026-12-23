@@ -3227,6 +3227,30 @@ static bool SessionLogGlobSelfTest(const std::wstring& root)
     return found.size() == 2 && found[0] == first && found[1] == second;
 }
 
+// Only elapsed intervals leave this fixture. A missing boundary is distinct
+// from two events in the same microsecond. Never attribute a prior ticket.
+static void ReportReferenceWait(const char* lookup, const char* outcome,
+    const ImageReferencePreparation& engine, const KmonImageTestAccess::ReferenceWait& wait,
+    uint64_t setup, uint64_t begin, uint64_t end)
+{
+    auto t = engine.InspectDeliveryForTest(wait.Id);
+    const auto sampled = ObservationPublicationNowUs();
+    if (!wait.Id || t.Id != wait.Id || t.Episode != wait.Episode) { t = {}; }
+    const auto elapsed = [](uint64_t a, uint64_t b) -> long long
+    {
+        return a && b >= a ? static_cast<long long>(b - a) : -1;
+    };
+    const char* state = t.TakenUs ? "taken" : t.ReadyUs ? "ready" :
+        t.StartedUs ? "started" : t.QueuedUs ? "queued" : "unknown";
+    std::fprintf(stderr, "[kmon.pipeline] reference=%s outcome=%s state=%s setup_us=%lld lookup_us=%lld "
+        "wait_us=%lld before_queue_us=%lld queue_us=%lld worker_us=%lld publish_us=%lld "
+        "ready_to_take_us=%lld after_take_us=%lld sample_lag_us=%lld\n",
+        lookup, outcome, state, elapsed(setup, begin), elapsed(begin, end), elapsed(wait.BeginUs, end),
+        elapsed(begin, t.QueuedUs), elapsed(t.QueuedUs, t.StartedUs), elapsed(t.StartedUs, t.FinishedUs),
+        elapsed(t.FinishedUs, t.ReadyUs), elapsed(t.ReadyUs, t.TakenUs), elapsed(t.TakenUs, end),
+        elapsed(end, sampled));
+}
+
 bool KmonPipelineSelfTest()
 {
     {
@@ -4779,6 +4803,7 @@ bool KmonPipelineSelfTest()
             }
             ok = ok && finalStats && classifiedShutdown == 513;
             if (ok) { phase = "reference_fixture"; }
+            const auto initialSetup = ObservationPublicationNowUs();
             wchar_t executable[32768] = {};
             const DWORD pathLength = GetModuleFileNameW(nullptr, executable, 32768);
             if (pathLength == 0 || pathLength >= 32768 || !CopyFileW(executable, referencePath.c_str(), TRUE))
@@ -4799,7 +4824,29 @@ bool KmonPipelineSelfTest()
             monitor.StopRequested.store(false);
             monitor.ImageReferences->Reset();
             monitor.ImageContents->Reset();
-            auto work = KmonImageTestAccess::Find(monitor, referencePath, 0x140000000ull, identity);
+            const auto findReference = [&](const char* lookup, uint64_t setup)
+            {
+                KmonImageTestAccess::ReferenceWait wait;
+                const auto begin = ObservationPublicationNowUs();
+                const auto report = [&](const char* outcome)
+                {
+                    ReportReferenceWait(lookup, outcome, *monitor.ImageReferences, wait,
+                        setup, begin, ObservationPublicationNowUs());
+                };
+                try
+                {
+                    auto result = KmonImageTestAccess::Find(monitor, referencePath, 0x140000000ull,
+                        identity, nullptr, true, &wait);
+                    report(result ? "loaded" : "unavailable");
+                    return result;
+                }
+                catch (...)
+                {
+                    report(wait.TimedOut ? "timeout" : "exception");
+                    throw;
+                }
+            };
+            auto work = findReference("initial", initialSetup);
             if (work == nullptr || !work->Reference.HasFileIdentity || work->LastPreparationId == 0 ||
                 work->PreparationSuccessEpisode != work->RetentionEpisode)
             {
@@ -4814,6 +4861,7 @@ bool KmonPipelineSelfTest()
             const auto originalTicket = work->LastPreparationId;
             const auto originalEpisode = work->RetentionEpisode;
             if (ok) { phase = "reference_append"; }
+            const auto appendSetup = ObservationPublicationNowUs();
             work->ManifestChecked = true;
             HANDLE append = CreateFileW(referencePath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ,
                 nullptr, OPEN_EXISTING, 0, nullptr);
@@ -4827,7 +4875,7 @@ bool KmonPipelineSelfTest()
             }
             if (ok) { phase = "reference_reload"; }
             work->LastReferenceCheckMs = 0;
-            work = KmonImageTestAccess::Find(monitor, referencePath, 0x140000000ull, identity);
+            work = findReference("reload", appendSetup);
             ok = ok && work != nullptr && !work->ManifestChecked && work->Reference.HasFileIdentity &&
                 fileBytes(work->Reference.FileIdentity) == originalBytes + 1 &&
                 work->LastPreparationId != 0 && work->LastPreparationId != originalTicket &&
