@@ -11889,6 +11889,15 @@ $positions | Where-Object { $_.unwind_frame_register } |
     Format-Table unwind_frame_register,unwind_frame_source,unwind_frame_saved_by,unwind_frame_base_offset,unwind_slot_offset
 $positions | Where-Object { $_.unwind_adjustment_basis -in 'v2_pop_return','v3_epilog_descriptors' } |
     Format-Table unwind_adjustment_basis,unwind_epilog_remaining,unwind_epilog_pending_registers,unwind_slot_offset
+$machineRows = @($trace.unwind_steps) + @($trace.unwind_machine_boundary)
+foreach ($row in $machineRows) {
+    if ($row.unwind_machine_frame) {
+        $row | Format-List unwind_stack_block_index,unwind_slot_offset,reader_transition_agrees
+        $row.unwind_machine_frame |
+            Format-List machine_frame_offset,machine_frame_bytes,machine_error_code_present,machine_rsp_offset,machine_resume_block_index,machine_resume_offset
+    }
+}
+$trace.unwind_stack_blocks | Format-Table unwind_stack_block_index,stack_file_offset,stack_byte_count
 $difference = $trace.reader_divergence
 if ($difference) {
     $step = $trace.unwind_steps[$difference.unwind_step_index]
@@ -11951,7 +11960,25 @@ look for the current context or an earlier source. Compare the
 [checked positions](VALIDATION.md#epilog-registers-on-2026-12-24)
 before interpreting a difference.
 
-At the first conflict, `reader_divergence` gives the zero-based step
+For an [interrupted stack](ARCHITECTURE.md#resuming-an-interrupted-amd64-stack),
+`unwind_slot_offset` identifies saved RIP. The `unwind_caller_*` fields
+locate the interrupted instruction. `machine_rsp_offset` identifies
+the word holding the next stack pointer. `machine_resume_offset` is
+its position in the destination block. A missing block index refers
+to the original saved stack. For another block, match
+`machine_resume_block_index` or the following row's
+`unwind_stack_block_index` to `unwind_stack_blocks` by index.
+Add the matching `stack_file_offset` to a block-relative position
+to locate the bytes in the dump.
+
+A complete frame that cannot supply a transition may appear under
+`unwind_machine_boundary`. Inspect `unwind_stop` before using it.
+A machine transition never contributes a WHEA driver return. On a
+reader conflict, `reader_next_sp_matches_machine` compares the saved
+stack pointer directly. See [validation](VALIDATION.md#machine-frames-on-2026-12-24)
+for the supported forms and evidence limits.
+
+For an ordinary call, `reader_divergence` gives the zero-based step
 and compares the saved word immediately before the reader's next stack
 pointer with both reader addresses. `different_saved_slot` means this
 word matches both, at a different position from the calculated return.
@@ -11974,8 +12001,8 @@ therefore stop the walk with `unconfirmed_epilog_bytes`.
 
 At `zero_return_slot` the tool found eight saved zero bytes at the
 calculated position. Inspect `unwind_terminal_slot` separately from
-`unwind_steps`. The offsets are relative to the start of the saved
-stack. This stop yields exit 1. An earlier conflict still takes
+`unwind_steps`. The offsets are relative to the start of the active
+stack block. This stop yields exit 1. An earlier conflict still takes
 precedence over `unresolved`. A missing word never counts as zero.
 
 Inspect `unwind_code_assessment` separately. A window marked `partial`

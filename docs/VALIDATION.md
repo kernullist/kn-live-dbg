@@ -13917,9 +13917,54 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Machine frames on 2026-12-24
+
+On development main the [register tests](../tools/test-crash-registers.py)
+use the [earlier command arguments](#frame-registers-on-2026-12-24) and
+select the additional metadata in `MACHINE_CASES`. The 26 tests ran with
+signed kernel images 10.0.28000.3501 and 10.0.28000.3779 on one Windows
+x64 installation. The new calculations apply to
+[`--unwind-modules`](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images).
+
+- At 543 positions across nine fixed [controls](../tools/test-crash-epilog.py),
+  both Windows unwind APIs produced the expected instruction and stack
+  pointers. The extended API also identified whether a machine frame
+  was used. The entry control covered 31 positions and the other eight
+  covered 64 each. The controls used inert buffers. They did not raise
+  interrupts or execute code from the images.
+- For each build, a separate system DbgEng 10.0.28000.1251
+  `GetStackTrace` run used the matching image and an empty local symbol
+  directory. Twelve generated cases resumed in the initial stack.
+  Another 24 resumed in a block 64 KiB above or below the initial stack
+  pointer. In all 36 cases the interrupted instruction, restored stack
+  pointer, next return and following stack pointer matched the expected
+  values and [calculated positions](ARCHITECTURE.md#resuming-an-interrupted-amd64-stack).
+  A 37th case at the entry stub used the ordinary next word. The
+  project reader with image mapping disabled still disagreed on the
+  36 active machine cases. Each retained the conflict and exit 1.
+- Before the change, a plain entry, an entry stub and two frame-based
+  examples stopped at `machine_frame` without a transition. Controls
+  now also cover a register saved in one stack and used in another,
+  a cycle between two blocks, a truncated record, privilege changes,
+  ambiguous ranges, an image alias, and exclusion of WHEA and exception
+  bytes. An interrupt into a named driver alone supplied no WHEA
+  return match.
+- A separate metadata survey sampled one location per runtime function
+  at the declared prolog length, advanced to at least byte one and
+  capped at the last byte. In each image, 612 previously stopped at
+  `machine_frame`. Of those, 78 now selected a machine frame without
+  an error word, 34 selected one with it, 497 used ordinary positions
+  and three stopped at `unsupported_machine_type`. These are decoder
+  decisions at selected offsets, not observed interrupt counts.
+
+The earlier private dump kept its 18 calculated transitions, 11 driver
+range matches and reader conflict. It did not exercise this path.
+A real interrupt capture, other canonical frame types and transitions
+between privilege levels still need separate evidence.
+
 ## Epilog registers on 2026-12-24
 
-The [register suite](../tools/test-crash-registers.py) now has 18 tests.
+The [register suite](../tools/test-crash-registers.py) had 18 tests at this stage.
 It uses the [earlier arguments](#frame-registers-on-2026-12-24) and
 checks the two selected epilogs against the expected instruction bytes.
 It passed with signed AMD64 kernel images 10.0.28000.3501 and

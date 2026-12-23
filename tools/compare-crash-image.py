@@ -216,7 +216,8 @@ def driver_returns(dump, location, driver, proof, modules):
     """Compare only calculated callers. The text and reader trace never select a slot."""
     result = dict(status="unavailable", reporting_driver_verified=False, driver_execution_verified=False)
     try:
-        require(proof["unwind_steps"], "no_projected_returns")
+        require(any("unwind_machine_frame" not in step for step in proof["unwind_steps"]),
+                "no_projected_returns")
         hits = driver["driver_text_matches"]
         require(driver["status"] == "compared" and isinstance(hits, list) and len(hits) <= 64,
                 "driver_comparison_unavailable")
@@ -228,6 +229,8 @@ def driver_returns(dump, location, driver, proof, modules):
         checked = [check_driver_text(dump, directory, record, data, h) for h in hits]
         rows = []
         for i, step in enumerate(proof["unwind_steps"]):
+            if "unwind_machine_frame" in step:
+                continue  # The interrupted instruction is not a call return.
             entry = step["unwind_caller_entry"]
             indices = [k for k, h in enumerate(checked) if h["triage_entry_offset"] == entry]
             rows.append(dict(unwind_step_index=i, driver_text_indices=indices, caller_image_supplied=entry in modules))
@@ -401,6 +404,10 @@ def assess(report):
         proof = report["reference_unwind"]
         evidence = dict(candidate="calculated_return_positions_match_reader", support=[], contrary=[], missing=[],
                         next="Check the same positions against an independent symbolized trace and caller image.")
+        if any("unwind_machine_frame" in row for row in proof["unwind_steps"]):
+            evidence["candidate"] = "calculated_stack_transitions_match_reader"
+        if "unwind_machine_boundary" in proof:
+            evidence["missing"].append("/reference_unwind/unwind_machine_boundary")
         for index, row in enumerate(proof["unwind_steps"]):
             match = row["reader_transition_agrees"]
             bucket = "missing" if match is None else "support" if match else "contrary"

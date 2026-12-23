@@ -48,6 +48,11 @@ FAULT_SITE_FIELDS = ("crash_reader_binding", "crash_reader_exit", "crash_report_
                      "loaded_image_identity_verified",
                      "unwind_references", "unwind_input_role", "unwind_parents", "unwind_directories",
                      "unwind_code_windows", "unwind_code_status", "unwind_code_assessment",
+                     "unwind_machine_frame", "unwind_machine_boundary", "machine_error_code_present",
+                     "machine_frame_offset", "machine_frame_bytes", "machine_frame_sha256",
+                     "machine_rsp_offset", "machine_rsp_sha256", "machine_resume_offset",
+                     "machine_resume_block_index", "unwind_stack_blocks", "unwind_stack_block_index",
+                     "reader_next_sp_matches_machine",
                      "unwind_frame_register", "unwind_frame_displacement", "unwind_frame_source",
                      "unwind_frame_file_offset", "unwind_frame_sha256", "unwind_frame_base_offset",
                      "unwind_fixed_adjustment", "unwind_frame_saved_by",
@@ -1351,7 +1356,7 @@ DUMP_EVIDENCE_MARKERS = (*DUMP_EVIDENCE_SCHEMAS, *(f'"{field}"' for field in REB
                          "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
                          '"filetime_100ns"', '"property_count"', '"system_time_utc"',
                          *(f'"{field}"' for field in FAULT_SITE_FIELDS), '"entry_stride"', '"lookup_hr"',
-                         '"reader"', '"leaf"', '"base"', "whea_driver_range_in_referenced_returns", "projected_code_matches_saved_bytes", "calculated_return_positions_match_reader", "saved_window_matches_signed_reference", "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction",
+                         '"reader"', '"leaf"', '"base"', "whea_driver_range_in_referenced_returns", "projected_code_matches_saved_bytes", "calculated_stack_transitions_match_reader", "calculated_return_positions_match_reader", "saved_window_matches_signed_reference", "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction",
                          *(f'"{field}"' for field in EXCEPTION_CONTEXT_FIELDS), "exception_context_at_reported_instruction",
                          '"candidate_levels"', '"seek_win32_status"', '"first_file_sequence"', "saved_dump_probe", "saved_crash_probe",
                          '"expected_header_sha256"', '"range_evidence"', '"range_state"', '"span_sha256"', '"physical_read_sequence"', '"translation_reason"')
@@ -2942,7 +2947,7 @@ def detached_evidence_object(text, offset, decoder, field_sets, schemas) -> bool
                                                 "wer_reports_describe_dump_stop", "storage_reset_between_saved_starts", "driver_name_in_opaque_section",
                                                 "whea_driver_range_in_returned_frames", "whea_driver_range_in_saved_stack_words",
                                                 "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
-                                                "whea_driver_range_in_referenced_returns", "projected_code_matches_saved_bytes", "calculated_return_positions_match_reader", "saved_window_matches_signed_reference", "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction", "exception_context_at_reported_instruction",
+                                                "whea_driver_range_in_referenced_returns", "projected_code_matches_saved_bytes", "calculated_stack_transitions_match_reader", "calculated_return_positions_match_reader", "saved_window_matches_signed_reference", "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction", "exception_context_at_reported_instruction",
                                                 "allocation_live_at_age_in_each_steady_round"):
                 return True
             if key == "schema" and value in schemas:

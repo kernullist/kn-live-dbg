@@ -15289,11 +15289,59 @@ the saved register only after the setup instruction has taken effect.
 A frame can stop the walk if the source is unavailable or the declared
 setup is inconsistent. The [epilog calculation](#caller-registers-during-an-amd64-epilog)
 can carry a register through a matched return sequence.
-V1 bodies, machine frames and stack switches
-remain outside this calculation. The [report](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
+[Machine frames](#resuming-an-interrupted-amd64-stack)
+can also restore a saved stack pointer. V1 bodies remain outside this
+calculation. The [report](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
 retains the source file offset and digest for a register used in a
 calculation. See the [independent checks](VALIDATION.md#frame-registers-on-2026-12-24)
 for differences between debugger runs.
+
+### Resuming an interrupted AMD64 stack
+
+The [module walk](#following-returns-across-signed-images) distinguishes
+a call return from a hardware or OS entry. At an active machine frame
+the interrupted instruction pointer is saved on the stack. Its address
+does not establish a call edge. The [calculator](../tools/crash_unwind.py)
+uses the saved stack pointer for the next position.
+
+1. In conventional metadata, accept a terminal
+   [`UWOP_PUSH_MACHFRAME`](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64?view=msvc-170)
+   of form 0 or 1. In the
+   [V3 preview format](https://learn.microsoft.com/en-us/cpp/build/x64-unwind-information-v3?view=msvc-170)
+   use the same two forms of `WOD_PUSH_CANONICAL_FRAME` checked by the
+   [Windows controls](VALIDATION.md#machine-frames-on-2026-12-24).
+   The conventional offset marks completion. V3 requires the instruction
+   pointer to have passed the operation start. A synthetic entry can
+   share an offset with a stack adjustment, including a group at offset
+   zero. At the final byte of a one-operation entry stub the operation
+   starting there is still pending.
+2. Account for earlier register saves, the fixed allocation and the
+   optional eight-byte error word. Read the complete 40 or 48 bytes
+   including the error word when present. Check the saved code and
+   stack selector privilege bits, a nonzero code selector index, flag
+   bit 1 and kernel addresses. The saved stack pointer is 24 bytes
+   after the saved instruction pointer. Require aligned access and
+   disjoint exception and WHEA evidence. No register save can borrow
+   the machine frame or assume caller home slots above it.
+3. In the current block, require a forward position beyond the complete
+   frame. For a stack switch, require one separately captured block
+   with at least one available word. Its virtual extent must avoid
+   image ranges and all other blocks. Its file bytes must be distinct
+   from the directory, the initial stack and all other blocks. Limit
+   each block to 64 KiB and retain its directory index, file offset,
+   length and digest. Reject a return to a previously left block.
+   The existing 32-step limit still bounds the entire walk.
+4. Compare the reader's next stack pointer to the saved value.
+   Subtracting eight from that pointer cannot identify the interrupted
+   instruction. Exclude this transition from
+   [driver return counts](#driver-names-and-calculated-returns).
+   The [report](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
+   retains a fully captured frame at a failed transition separately
+   from completed steps. A partial frame cannot supply a step.
+
+The checks do not authenticate the interrupt, validate the descriptor
+tables or establish device responsibility. Privilege changes, unknown
+frame types, machine epilogs and missing stack bytes stop the calculation.
 
 ### Caller registers during an AMD64 epilog
 
@@ -15378,9 +15426,10 @@ prolog again could select a different word.
   effect is still pending. A transfer back to a parent fragment or a
   V3 epilog in a secondary record stops the calculation. Missing code
   leaves a metadata projection with no confirmation of those bytes.
-- For a zero-length V3 prolog with operations, accept only a direct
-  unflagged record with one small allocation at offset zero and no
-  other payload. Count the allocation only past the entry point.
+- For a zero-length V3 prolog with operations, outside the
+  [machine entry cases](#resuming-an-interrupted-amd64-stack), accept
+  only a direct unflagged record with one small allocation at offset zero
+  and no other payload. Count the allocation only past the entry point.
   [Windows controls](VALIDATION.md#fixed-stack-boundaries-on-2026-12-24)
   exercise this narrow case.
 

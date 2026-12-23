@@ -2,6 +2,7 @@
 from bisect import bisect_right
 from collections import Counter
 import struct
+from typing import NamedTuple
 
 from crash_image_reference import Unavailable, require
 from owned_module_benchmark import sha
@@ -65,6 +66,8 @@ class RegisterPlan:
         self.active = False
         self.chained_frame = None
         self.epilog = None
+        # None means an ordinary return. Otherwise this is the size of the error word before RIP.
+        self.machine = None
 
     def add(self, action, completed):
         if action[0] == "frame":
@@ -72,9 +75,13 @@ class RegisterPlan:
             self.frame = action[1:]
             self.active = completed
         if completed:
+            require(self.machine is None, "invalid_machine_order")
+            if action[0] == "machine":
+                self.machine = action[2]
             self.actions.append(action)
 
     def select_epilog(self, actions, completed, *, version):
+        require(self.machine is None and all(kind != "machine" for kind, _, _ in actions), "machine_epilog")
         destinations = [reg for kind, reg, _ in expand_pairs(self.actions)
                         if kind in ("push", "pair_word", "save") and reg in NONVOLATILE]
         require(len(destinations) == len(set(destinations)), "duplicate_epilog_register")
@@ -103,7 +110,10 @@ class RegisterPlan:
         base = int.from_bytes(word, "little")-displacement
         require(not base % 8 and sp <= base <= top+length-8, "invalid_frame_base")
         fixed = row["unwind_stack_adjustment"]
-        require(offset != stack_offset+base-top+fixed, "frame_source_is_return")
+        slot = stack_offset+base-top+fixed
+        require(offset != slot, "frame_source_is_return")
+        if self.machine is not None:
+            require(offset+8 <= slot-self.machine or offset >= slot+40, "frame_source_is_machine")
         row.update(unwind_frame_register=NONVOLATILE[reg], unwind_frame_displacement=displacement,
                    unwind_frame_source=origin, unwind_frame_file_offset=offset, unwind_frame_sha256=sha(word),
                    unwind_frame_base_offset=base-top, unwind_fixed_adjustment=fixed,
@@ -121,8 +131,12 @@ class RegisterPlan:
         cursor = base
         # Count every touched eight-byte interval, including unaligned far saves.
         saves, occupied = {}, Counter()
+        # An interrupt has no caller home slots. No part of its frame is a register spill.
+        first = slot if self.machine is None else slot-self.machine
+        last = slot+8 if self.machine is None else slot+40
+        limit = slot+32 if self.machine is None else first-8
         for reg, (_, at, _, _) in list(registers.items()):
-            if at == stack_offset+slot:
+            if at < stack_offset+last and stack_offset+first < at+8:
                 del registers[reg]
         if self.frame:
             reg = self.frame[0]
@@ -134,7 +148,7 @@ class RegisterPlan:
         for kind, reg, arg in expand_pairs(actions):
             if kind == "frame":
                 continue
-            if kind == "alloc":
+            if kind in ("alloc", "machine"):
                 cursor += arg
                 continue
             if kind in ("push", "pair_word"):
@@ -155,7 +169,7 @@ class RegisterPlan:
                 continue
             pos, kind = locations[0]
             # A callee may also save into the four eight-byte home slots above the return.
-            if (pos % 8 or not base <= pos <= min(slot+32, len(data)-8) or pos == slot or
+            if (pos % 8 or not base <= pos <= min(limit, len(data)-8) or pos == slot or
                     occupied[pos//8] != 1 or any(top+pos < end and start < top+pos+8 for start, end in excluded)):
                 continue
             origin = kind
@@ -211,16 +225,19 @@ def conventional(payload, count, version, prolog, span, pc, *, chained=False, in
         if chained:
             require(op in (4, 5, 8, 9), "secondary_stack_change")
         if op == 10:
-            raise Unavailable("machine_frame")
+            require(plan is not None, "machine_frame")
+            require(i == count and info in (0, 1), "invalid_machine_frame")
         # A save and the fixed adjustment it describes can have the same
         # completion offset. A second adjustment there would double-count it.
-        require((0 if chained else 1) <= after < previous or
+        require((0 if chained or op == 10 else 1) <= after < previous or
                 (after == previous and ops and ops[-1][1] == 0), "invalid_code_order")
         previous = after
         extra = 0
         if op == 0:
             require(info != 4, "stack_pointer_push")
             delta = 8
+        elif op == 10:
+            delta = 8*info  # Distance to RIP, not to the interrupted stack pointer.
         elif op == 1:
             require(info <= 1, "invalid_allocation")
             extra = 1+info
@@ -245,6 +262,8 @@ def conventional(payload, count, version, prolog, span, pc, *, chained=False, in
             if op == 3:
                 # OpInfo is reserved. The register and scaled offset come from the header.
                 action = ("frame", frame & 15, frame & 0xf0)
+            elif op == 10:
+                action = ("machine", None, delta)
             elif op == 0:
                 action = ("push", info, 8)
             elif op in (4, 5, 8, 9):
@@ -337,7 +356,11 @@ def version_three(payload, counts, large, prolog, span, pc, *, boundary=None, pl
             delta = take(4) if tag == 1 else take(2)*8
             require(delta and delta % 8 == 0, "invalid_allocation")
         elif tag == 3:
-            raise Unavailable("machine_frame")
+            require(plan is not None, "machine_frame")
+            form = take(1)
+            require(form in (0, 1), "unsupported_machine_type")
+            delta = form*8
+            action = ("machine", None, delta)
         elif tag & 7 == 4:
             require(tag >> 3 != 4, "stack_pointer_push")
             action = ("push", tag >> 3, 8)
@@ -370,26 +393,40 @@ def version_three(payload, counts, large, prolog, span, pc, *, boundary=None, pl
         return delta, action or ("alloc", None, delta)
 
     ops = []
-    for ip in starts:
+    machine = False
+    for i, ip in enumerate(starts):
         delta, action = operation()
+        if action[0] == "machine":
+            require(i == len(starts)-1, "invalid_machine_order")
+            machine = True
         if plan is not None:
             if action[0] == "frame":
                 require(not any(n for _, n in ops), "invalid_frame_setup")
             plan.add(action, ip < pc)
         ops.append((ip < pc, delta))
     if starts and not prolog:
-        # Only the observed one-slot fixed allocation has a Windows control.
-        require(boundary is not None and not large and counts == 1 and len(payload) == 2 and
-                starts == [0] and payload[1] & 15 == 8, "unsupported_zero_length_prolog")
-        boundary.update(unwind_adjustment_basis="v3_zero_prolog_small_allocation")
+        require(boundary is not None and not large and not any(starts), "unsupported_zero_length_prolog")
+        if machine:
+            # Several synthetic operations can describe one entry, all at offset zero.
+            if counts == 1:
+                require(len(payload) == 4 and not payload[-1], "unsupported_zero_length_prolog")
+            boundary.update(unwind_adjustment_basis="v3_zero_prolog_machine")
+        else:
+            require(counts == 1 and len(payload) == 2 and payload[1] & 15 == 8, "unsupported_zero_length_prolog")
+            boundary.update(unwind_adjustment_basis="v3_zero_prolog_small_allocation")
     else:
-        require(all(ip < prolog and (i == 0 or starts[i-1] > ip or
-                                    (starts[i-1] == ip and ops[i-1][1] == 0))
-                    for i, ip in enumerate(starts)), "invalid_v3_code_order")
+        for i, ip in enumerate(starts):
+            final_machine = machine and i == len(starts)-1
+            # A synthetic machine operation can share the first push's offset,
+            # or be the single operation at the final byte of an entry stub.
+            stub = final_machine and i == 0 and ip == prolog == span-1
+            tied = i and starts[i-1] == ip and (ops[i-1][1] == 0 or final_machine)
+            require((ip < prolog or stub) and (not i or starts[i-1] > ip or tied), "invalid_v3_code_order")
     for start, last, first, offsets in epilogs:
         cursor = pool+first
         decoded = [operation() for _ in offsets]
         if start <= pc <= last:
+            require(not machine, "machine_epilog")
             effects = [delta for delta, _ in decoded]
             require(sum(effects) == sum(delta for _, delta in ops), "inconsistent_epilog_adjustment")
             # An operation whose instruction starts exactly at PC is still pending.
@@ -504,8 +541,8 @@ class Functions:
         pc = end-begin if rva is None else rva-begin
         if version == 3:
             direct = boundary if rva is not None and not secondary else None
-            if flags and not prolog and not flags & 8:
-                direct = None
+            if flags and not prolog and not flags & 8 and (frame & 31) <= 1:
+                direct = None  # Flagged zero-length entries need the grouped machine description.
             prolog, ops = version_three(payload, frame, flags & 8, prolog, end-begin, pc,
                                         boundary=direct, plan=plan)
             require(not secondary or plan is None or plan.frame is None, "secondary_frame_setup")
@@ -513,7 +550,8 @@ class Functions:
             prolog, ops = conventional(payload, count, version, prolog, end-begin, pc,
                                        chained=secondary, inherited=rva is None, boundary=boundary,
                                        plan=plan, frame=frame)
-        require(not secondary or all(delta == 0 for _, delta in ops), "secondary_stack_change")
+        require(not secondary or (all(delta == 0 for _, delta in ops) and
+                                  (plan is None or plan.machine is None)), "secondary_stack_change")
         if chains:
             require(offset+length <= self.offset or self.offset+len(self.data) <= offset,
                     "unwind_directory_overlap")
@@ -615,7 +653,7 @@ def reader_step(frames, index, prefix, ip, sp, caller, next_sp):
     return fields == tuple(map(hex, (ip, sp, caller, caller, next_sp)))
 
 
-def reader_divergence(frames, index, ip, sp, slot, caller, top, data, excluded):
+def reader_divergence(frames, index, ip, sp, slot, caller, top, data, excluded, *, machine_rsp=None):
     """Compare the conventional slot before the reader's next SP, without following it."""
     current, following = frames[index:index+2]
     result = dict(unwind_step_index=index, reader_slot_status="unavailable")
@@ -623,8 +661,12 @@ def reader_divergence(frames, index, ip, sp, slot, caller, top, data, excluded):
         result["reader_slot_status"] = "different_start"
         return result
     result.update(reader_return_matches_caller=current["return"] == hex(caller),
-                  reader_next_ip_matches_caller=following["ip"] == hex(caller),
-                  reader_next_sp_matches_slot=following["sp"] == hex(slot+8))
+                  reader_next_ip_matches_caller=following["ip"] == hex(caller))
+    if machine_rsp is not None:
+        result.update(reader_slot_status="machine_frame",
+                      reader_next_sp_matches_machine=following["sp"] == hex(machine_rsp))
+        return result
+    result["reader_next_sp_matches_slot"] = following["sp"] == hex(slot+8)
     try:
         next_sp = int(following["sp"], 16)
     except (TypeError, ValueError):
@@ -648,6 +690,71 @@ def reader_divergence(frames, index, ip, sp, slot, caller, top, data, excluded):
     return result
 
 
+class StackBlock(NamedTuple):
+    top: int
+    data: bytes
+    offset: int
+    index: int | None
+
+
+def switched_stack(read, location, ranges, proof, resume):
+    """Use an independently captured block only if its memory and file ranges are unique."""
+    directory, count = location["window_table_offset"], location["window_block_count"]
+    blocks = list(struct.iter_unpack("<QII", read(directory, 16*count)))
+    hits = [i for i, (start, _, size) in enumerate(blocks) if start <= resume < start+size]
+    require(hits, "machine_stack_not_saved")
+    require(len(hits) == 1, "ambiguous_machine_stack")
+    index = hits[0]
+    require(all(item["unwind_stack_block_index"] != index for item in proof.get("unwind_stack_blocks", [])),
+            "repeated_machine_stack")
+    address, offset, length = blocks[index]
+    end, = struct.unpack("<I", read(0x2008, 4))
+    require(8 <= length <= 65536 and 0xffff800000000000 <= address <= (1 << 64)-length and
+            not address % 8 and resume+8 <= address+length and
+            directory+16*count <= offset <= end-length, "invalid_machine_stack")
+    require(all(address+length <= start or stop <= address for start, stop, _ in ranges), "machine_stack_in_image")
+    for i, (start, pos, size) in enumerate(blocks):
+        if i == index:
+            continue
+        require((start+size <= address or address+length <= start) and
+                (pos+size <= offset or offset+length <= pos), "ambiguous_machine_stack")
+    data = read(offset, length)
+    require(len(data) == length, "truncated_machine_stack")
+    proof.setdefault("unwind_stack_blocks", []).append(
+        dict(unwind_stack_block_index=index, stack_file_offset=offset, stack_byte_count=length,
+             stack_block_sha256=sha(data)))
+    return StackBlock(address, data, offset, index)
+
+
+def machine_transition(block, sp, slot, error_bytes, excluded, read, location, ranges, proof, row):
+    """A suspended RIP and its saved RSP form one transition, not a normal return."""
+    top, data, _, _ = block
+    start, end = slot-error_bytes, slot+40
+    require(sp <= start and end <= top+len(data), "truncated_machine_frame")
+    require(all(end <= lo or sp >= hi for lo, hi in excluded), "overlaps_saved_record")
+    raw = data[start-top:end-top]
+    ip, cs, flags, resume, ss = struct.unpack_from("<5Q", raw, error_bytes)
+    frame = dict(machine_frame_offset=start-top, machine_frame_bytes=len(raw), machine_frame_sha256=sha(raw),
+                 machine_error_code_present=bool(error_bytes), machine_rsp_offset=slot-top+24,
+                 machine_rsp_sha256=sha(raw[-16:-8]))
+    row["unwind_machine_frame"] = frame
+    # Preserve the checked extent on a stop, but never publish the saved addresses.
+    proof["unwind_machine_boundary"] = row
+    require(cs & 3 == 0 and ss & 3 == 0, "machine_privilege_transition")
+    require(cs & 0xfff8 and flags & 2 and ip >= 0xffff800000000000, "invalid_machine_control")
+    require(resume >= 0xffff800000000000 and not resume % 8, "invalid_machine_rsp")
+    if top <= resume < top+len(data):
+        require(end <= resume <= top+len(data)-8, "invalid_machine_rsp")
+        following = block
+    else:
+        following = switched_stack(read, location, ranges, proof, resume)
+    require(all(resume+8 <= lo or resume >= hi for lo, hi in excluded), "overlaps_saved_record")
+    frame["machine_resume_offset"] = resume-following.top
+    if following.index is not None:
+        frame["machine_resume_block_index"] = following.index
+    return resume, following
+
+
 def project(image, read, doc, mode, location, proof, modules, window):
     """Follow calculated positions independently of the reader's next frame."""
     top, data, sp, frames, excluded, ranges, registers = stack_source(read, doc, mode, location, proof)
@@ -660,7 +767,9 @@ def project(image, read, doc, mode, location, proof, modules, window):
     else:
         modules = {entry: image}
     tables = {}
+    block = StackBlock(top, data, proof["stack_file_offset"], None)
     for index in range(32):
+        top, data, stack_offset, block_index = block
         if entry not in tables:
             functions = Functions(modules[entry])
             tables[entry] = functions
@@ -679,7 +788,9 @@ def project(image, read, doc, mode, location, proof, modules, window):
         row = tables[entry].position(rva, chains=multi, boundaries=multi, plan=plan)
         if multi:
             row["triage_entry_offset"] = entry
-            plan.apply(row, registers, sp, top, len(data), proof["stack_file_offset"])
+            if block_index is not None:
+                row["unwind_stack_block_index"] = block_index
+            plan.apply(row, registers, sp, top, len(data), stack_offset)
             if row.get("unwind_adjustment_basis") == "v2_pop_return":
                 length = row["runtime_begin_rva"]+row["unwind_epilog_last"]-rva+1
                 require(code["unwind_code_status"] == "matched" and code["window_covered_bytes"] >= length
@@ -689,9 +800,14 @@ def project(image, read, doc, mode, location, proof, modules, window):
         require(all(slot+8 <= start or sp >= end for start, end in excluded), "overlaps_saved_record")
         value = data[slot-top:slot-top+8]
         caller = int.from_bytes(value, "little")
-        if multi and caller == 0:
-            row.update(unwind_stack_offset=sp-top, unwind_slot_offset=slot-top,
-                       unwind_slot_sha256=sha(value), unwind_slot_zero=True)
+        row.update(unwind_stack_offset=sp-top, unwind_slot_offset=slot-top, unwind_slot_sha256=sha(value))
+        machine = plan is not None and plan.machine is not None
+        next_sp, following = slot+8, block
+        if machine:
+            next_sp, following = machine_transition(block, sp, slot, plan.machine, excluded, read, location,
+                                                   ranges, proof, row)
+        elif multi and caller == 0:
+            row["unwind_slot_zero"] = True
             proof["unwind_terminal_slot"] = row
             return "zero_return_slot"
         require(caller >= 0xffff800000000000, "unmapped_return")
@@ -700,12 +816,14 @@ def project(image, read, doc, mode, location, proof, modules, window):
         begin, offset = match
         if offset in modules:
             modules[offset].extent(caller-begin, 1, code=True)
-        same = reader_step(frames, index, proof["reader_agreement_prefix"], base+rva, sp, caller, slot+8)
-        row.update(unwind_stack_offset=sp-top, unwind_slot_offset=slot-top, unwind_slot_sha256=sha(value),
-                   unwind_caller_entry=offset, unwind_caller_rva=caller-begin, reader_transition_agrees=same)
+        same = reader_step(frames, index, proof["reader_agreement_prefix"], base+rva, sp, caller, next_sp)
+        row.update(unwind_caller_entry=offset, unwind_caller_rva=caller-begin, reader_transition_agrees=same)
+        if machine:
+            del proof["unwind_machine_boundary"]
         if multi and same is False:
             proof["reader_divergence"] = reader_divergence(frames, index, base+rva, sp, slot, caller,
-                                                            top, data, excluded)
+                                                            top, data, excluded,
+                                                            machine_rsp=next_sp if machine else None)
         proof["unwind_steps"].append(row)
         if same is True:
             proof["reader_agreement_prefix"] += 1
@@ -714,8 +832,8 @@ def project(image, read, doc, mode, location, proof, modules, window):
                 return "unvisited_caller_reference"
             return "different_loaded_module"
         if multi:
-            plan.restore(row, registers, index, top, data, proof["stack_file_offset"], excluded)
-        entry, base, rva, sp = offset, begin, caller-begin, slot+8
+            plan.restore(row, registers, index, top, data, stack_offset, excluded)
+        entry, base, rva, sp, block = offset, begin, caller-begin, next_sp, following
     return "frame_limit"
 
 

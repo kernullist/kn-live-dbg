@@ -43,9 +43,23 @@ FPE = bytes([3, 10, 8, 35, 8, 4, 0, 24, 0xf6, 0xff, 0, 0, 9, 0, 4, 8, 0, 0x15, 0
 PAIR_CONTROLS = (PAIR, PUSH2, REVERSE, PENDING, PENDING2, FPE)
 
 
+TRAP_V2 = bytes.fromhex("02000100000a")
+TRAP_ERROR_V2 = bytes.fromhex("02000100001a")
+TRAP_V3 = bytes.fromhex("0300020100030000")
+TRAP_ERROR_V3 = bytes.fromhex("0300020100030100")
+TRAP_ENTRY = bytes.fromhex("031e02011e030000")
+TRAP_ALLOC_V2 = bytes.fromhex("020402000432000a")
+TRAP_ALLOC_V3 = bytes.fromhex("03040302000048030000")
+TRAP_LATE = bytes.fromhex("03080302040408030000")
+TRAP_GROUP = bytes.fromhex("03000302000038030100")
+MACHINE_CONTROLS = (TRAP_V2, TRAP_ERROR_V2, TRAP_V3, TRAP_ERROR_V3, TRAP_ENTRY,
+                    TRAP_ALLOC_V2, TRAP_ALLOC_V3, TRAP_LATE, TRAP_GROUP)
+
+
 def native(metadata, pc, *, extended):
     """Only hardcoded controls enter ntdll. No dump, PE or caller-supplied memory enters these calls."""
-    if (type(metadata) is not bytes or metadata not in (V2, V3, *ALLOCATIONS, *FRAME_CONTROLS, *PAIR_CONTROLS) or
+    controls = (V2, V3, *ALLOCATIONS, *FRAME_CONTROLS, *PAIR_CONTROLS, *MACHINE_CONTROLS)
+    if (type(metadata) is not bytes or metadata not in controls or
             not 0 <= pc < 64 or c.sizeof(c.c_void_p) != 8):
         raise ValueError("unsupported Windows test control")
     dword, qword, ptr = c.c_uint32, c.c_uint64, c.c_void_p
@@ -72,6 +86,10 @@ def native(metadata, pc, *, extended):
     if metadata in PAIR_CONTROLS:
         for reg in (5, 6, 13):
             qword.from_address(ctx+120+8*reg).value = start+48
+    if metadata in MACHINE_CONTROLS:
+        # Distinct in-buffer values for every candidate instruction and stack pointer.
+        for at in range(0, 128, 8):
+            qword.from_address(start+at).value = start+256+at
     handler, frame = ptr(), qword()
     if extended:
         fn = ntdll.RtlVirtualUnwind2
@@ -81,7 +99,7 @@ def native(metadata, pc, *, extended):
         low, high = qword(c.addressof(stack)), qword(c.addressof(stack)+len(stack))
         status = fn(0, base, ip, base+128, ctx, c.byref(machine), c.byref(handler), c.byref(frame),
                     None, c.byref(low), c.byref(high), c.byref(routine), 0)
-        if status or machine.value or routine.value:
+        if status or (machine.value and metadata not in MACHINE_CONTROLS) or routine.value:
             raise ValueError("unexpected extended control result")
     else:
         fn = ntdll.RtlVirtualUnwind
@@ -91,6 +109,8 @@ def native(metadata, pc, *, extended):
             raise ValueError("unexpected handler")
     adjustment = qword.from_address(ctx+152).value-start-8
     restored = qword.from_address(ctx+248).value
+    if metadata in MACHINE_CONTROLS:
+        return restored-start-256, adjustment+8, machine.value if extended else None
     if adjustment != (restored-base-4096)*8:
         raise ValueError("the Windows stack and return value disagree")
     if metadata in PAIR_CONTROLS:

@@ -2214,6 +2214,21 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {v["rule"] for v in AUDIT.inspect("capture.txt", clip)})
         self.assertFalse(AUDIT.inspect("ordinary.json", b'{"exception":"timeout","frames":[1],"returned":2}'))
 
+    def test_machine_transition_fragments(self):
+        fields = ("unwind_machine_frame", "unwind_machine_boundary", "machine_error_code_present",
+                  "machine_frame_offset", "machine_frame_bytes", "machine_frame_sha256",
+                  "machine_rsp_offset", "machine_rsp_sha256", "machine_resume_offset",
+                  "machine_resume_block_index", "unwind_stack_blocks", "unwind_stack_block_index",
+                  "reader_next_sp_matches_machine")
+        rows = [{field: None} for field in fields]
+        rows.append(dict(candidate="calculated_stack_transitions_match_reader"))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                for blob in (json.dumps(row), "log\n"+json.dumps({"fragment": [row]})[:-2], json.dumps(row)[:-1]):
+                    with self.subTest(row=row, encoding=encoding):
+                        rules = {v["rule"] for v in AUDIT.inspect("log.txt", blob.encode(encoding))}
+                        self.assertIn("private-evidence-bundle", rules)
+
     def test_frame_register_fragments(self):
         fields = ("unwind_frame_register", "unwind_frame_displacement", "unwind_frame_source",
                   "unwind_frame_file_offset", "unwind_frame_sha256", "unwind_frame_base_offset",

@@ -141,6 +141,54 @@ class RegisterControls(unittest.TestCase):
             plan.restore(row, regs, 0, 0, bytes(range(32)), 0x5000, [])
             self.assertEqual(regs[5], (bytes(range(8, 16)), 0x5008, "epilog_save", 0) if pc == 56 else current)
 
+    def test_windows_machine_frames(self):
+        # (first active PC, RIP offset, error word). The native stack embeds
+        # distinct in-buffer pointers at each candidate position.
+        cases = {"TRAP_V2": (0, 0, False), "TRAP_ERROR_V2": (0, 8, True),
+                 "TRAP_V3": (1, 0, False), "TRAP_ERROR_V3": (1, 8, True),
+                 "TRAP_ALLOC_V2": (0, 32, False), "TRAP_ALLOC_V3": (1, 40, False),
+                 "TRAP_ENTRY": (31, 0, False), "TRAP_LATE": (5, 8, False), "TRAP_GROUP": (1, 40, True)}
+        for name, (active, rip, error) in cases.items():
+            meta = EDGE[name]
+            span = 31 if name == "TRAP_ENTRY" else 64
+            for pc in range(span):
+                with self.subTest(name=name, pc=pc):
+                    plan = RegisterPlan()
+                    if meta[0] == 3:
+                        _, ops = version_three(meta[4:], meta[3], False, meta[1], span, pc, boundary={}, plan=plan)
+                    else:
+                        ops = parsed(meta, pc, plan)
+                    expected = rip if pc >= active and (name != "TRAP_ALLOC_V2" or pc >= 4) else 0
+                    self.assertEqual(sum(n for done, n in ops if done), expected)
+                    self.assertEqual(plan.machine, 8*error if pc >= active else None)
+                    resume = 256+expected+24 if pc >= active else 8
+                    for extended in (False, True):
+                        actual = EDGE["native"](meta, pc, extended=extended)
+                        self.assertEqual(actual, (expected, resume, int(pc >= active) if extended else None))
+
+    def test_invalid_machine_plans(self):
+        for meta, reason in (
+            ("02000100002a", "invalid_machine_frame"),
+            ("02040200040a0122", "invalid_machine_frame"),
+            ("0300020100030200", "unsupported_machine_type"),
+            ("0300020100032000", "unsupported_machine_type"),
+            ("03040302020003000800", "invalid_machine_order"),
+        ):
+            with self.subTest(meta=meta), self.assertRaisesRegex(Unavailable, reason):
+                parsed(bytes.fromhex(meta), 20, RegisterPlan())
+        plan = RegisterPlan()
+        plan.add(("machine", None, 0), True)
+        with self.assertRaisesRegex(Unavailable, "machine_epilog"):
+            plan.select_epilog([], 0, version=2)
+        plan = RegisterPlan()
+        for action in (("frame", 5, 0), ("save", 13, 48), ("alloc", None, 16), ("machine", None, 8)):
+            plan.add(action, True)
+        regs = {5: (struct.pack("<Q", 0), 0x5030, "save", 1)}
+        with self.assertRaisesRegex(Unavailable, "frame_source_is_machine"):
+            plan.apply(dict(unwind_stack_adjustment=24), regs, 0, 0, 128, 0x5000)
+        plan.restore(dict(unwind_stack_offset=0, unwind_slot_offset=24), regs, 2, 0, bytes(128), 0x5000, [])
+        self.assertEqual(regs, {})
+
     def test_invalid_frame_descriptors(self):
         for meta, reason in (
             ([2, 8, 2, 4, 8, 3, 4, 0x42], "invalid_frame_register"),
@@ -298,8 +346,73 @@ def two_frames(version, at, *, invalid_context=False):
     return b, stack, sp, first, second
 
 
+MACHINE_CASES = {
+    # Metadata, PC offset, stack bytes up to the machine frame, error word, frame pointer.
+    "late": ("031a0705120b0a06060085022b002c080300", 32, 360, False, True),
+    "zero_error": ("1b000302000038030100", 6, 32, True, False),
+    "zero_frame": ("1b001465000000000020ecff09001200030b12004aff00e9ff0085022a00342c030100052e1b00021d000300",
+                   12, 352, True, True),
+    "zero_shared": ("03001024000000002094ff08001200030b120085022b002c030100052e1b00021c000301",
+                    12, 352, True, True),
+    "plain": ("0300020100030000", 16, 0, False, False),
+    "error": ("0300020100030100", 16, 0, True, False),
+    "entry": ("031e02011e030000", 30, 0, False, False),
+    "allocation": ("03040302000048030000", 4, 40, False, False),
+    "pushes": ("03050605040302000014040c44030000", 8, 32, False, False),
+    "v2": ("021408850216000614530c012b0005500402000a", 24, 360, False, True),
+    "v2_error": ("0210078502160006105308012b000150001a", 24, 352, True, True),
+    "v3": ("031407050c050400000085022b002c080300", 24, 360, False, True),
+    "v3_error": ("03100604080100000085022b002c0301", 24, 352, True, True),
+}
+
+
+def machine_sites(image):
+    wanted = {bytes.fromhex(case[0]): name for name, case in MACHINE_CASES.items()}
+    rva, length = image.directories[3]
+    pos, _ = image.extent(rva, length)
+    result = {}
+    for lo, hi, info in struct.iter_unpack("<III", image.data[pos:pos+length]):
+        pos, _ = image.extent(info, 4)
+        size = 4+image.data[pos+2]*2
+        name = wanted.get(image.data[pos:pos+size])
+        if name is not None and lo+MACHINE_CASES[name][1] < hi:
+            result.setdefault(name, lo+MACHINE_CASES[name][1])
+    if set(MACHINE_CASES) != set(result):
+        raise ValueError("missing machine frame controls")
+    return result
+
+
+def interrupt(name, *, mode="fault", gap=64):
+    _, _, delta, error, frame = MACHINE_CASES[name]
+    b, stack, ctx, sp = fixture(MACHINES[name], mode)
+    if frame:
+        struct.pack_into("<Q", b, ctx+0xa0, sp+32+128)
+        delta += 32
+    pos = delta+8*error
+    resume = pos+40+gap
+    caller = BASE+RVAS["push_v2"]
+    if error:
+        struct.pack_into("<Q", b, stack+delta, OTHER)
+    struct.pack_into("<5Q", b, stack+pos, caller, 0x10, 0x202, sp+resume, 0x18)
+    struct.pack_into("<Q", b, stack+resume+88, OTHER+128)
+    return b, stack, sp, pos, resume
+
+
+def switched(name, *, mode="fault", back=False, start=24):
+    b, stack, sp, pos, resume = interrupt(name, mode=mode)
+    target = sp+(-0x10000 if back else 0x10000)
+    struct.pack_into("<Q", b, stack+pos+24, target)
+    struct.pack_into("<Q", b, stack+resume+88, 0)
+    p = bytearray(256)
+    struct.pack_into("<Q", p, start+88, OTHER+128)
+    loc = struct.unpack_from("<QII", b, WINDOW["TABLE"])
+    ip, off, size = loc
+    WINDOW["blocks"]([(ip, off, b[off:off+size]), (target-start, 0xb000, p)], b)
+    return b, stack, sp, pos, target
+
+
 class SavedFrames(unittest.TestCase):
-    def check(self, data, mode="fault", reason="zero_return_slot", *, conflict=False, legacy=False):
+    def check(self, data, mode="fault", reason="zero_return_slot", *, conflict=False, legacy=False, report=False):
         with tempfile.TemporaryDirectory(prefix="kn-registers-") as tmp:
             p = Path(tmp)/"input.dmp"
             p.write_bytes(data)
@@ -321,7 +434,143 @@ class SavedFrames(unittest.TestCase):
         self.assertFalse(u["unwind_verified"])
         self.assertEqual(u["unwind_stop"], reason)
         self.assertEqual("unwind_terminal_slot" in u, reason == "zero_return_slot")
-        return u
+        return d if report else u
+
+    def test_machine_frames(self):
+        for name, (_, _, _, error, uses_fp) in MACHINE_CASES.items():
+            with self.subTest(name=name):
+                b, stack, sp, pos, resume = interrupt(name)
+                if name == "entry":
+                    # At the last byte of the stub the synthetic operation has not run.
+                    u = self.check(b)
+                    step, = u["unwind_steps"]
+                    self.assertNotIn("unwind_machine_frame", step)
+                    self.assertEqual(u["unwind_terminal_slot"]["unwind_stack_offset"], 8)
+                    continue
+                d = self.check(b, reason="different_loaded_module", conflict=True, report=True)
+                self.assertEqual(d["assessment"]["candidate"], "calculated_stack_transitions_match_reader")
+                u = d["reference_unwind"]
+                step, following = u["unwind_steps"]
+                self.assertNotIn("unwind_machine_boundary", u)
+                self.assertEqual(step["unwind_slot_offset"], pos)
+                self.assertEqual(step["unwind_caller_rva"], RVAS["push_v2"])
+                self.assertEqual("unwind_frame_register" in step, uses_fp)
+                lo = pos-8*error
+                frame = step["unwind_machine_frame"]
+                self.assertEqual(frame, dict(machine_frame_offset=lo, machine_frame_bytes=40+8*error,
+                                             machine_frame_sha256=digest(b[stack+lo:stack+pos+40]),
+                                             machine_error_code_present=error, machine_rsp_offset=pos+24,
+                                             machine_rsp_sha256=digest(b[stack+pos+24:stack+pos+32]),
+                                             machine_resume_offset=resume))
+                self.assertEqual(following["unwind_stack_offset"], resume)
+                self.assertEqual(following["unwind_slot_offset"], resume+88)
+                self.assertNotIn(hex(sp+resume), json.dumps(d))
+                self.assertEqual(u["reader_divergence"]["reader_slot_status"], "machine_frame")
+                self.assertFalse(u["reader_divergence"]["reader_next_sp_matches_machine"])
+                self.assertNotIn("reader_slot_offset", u["reader_divergence"])
+        self.check(interrupt("plain")[0], reason="machine_frame", legacy=True)
+
+    def test_switched_stacks(self):
+        for mode in ("fault", "exception", "top"):
+            for back in (False, True):
+                with self.subTest(mode=mode, back=back):
+                    b, _, _, _, target = switched("plain", back=back, mode=mode)
+                    d = self.check(b, mode, "different_loaded_module", conflict=True, report=True)
+                    u = d["reference_unwind"]
+                    step, following = u["unwind_steps"]
+                    block, = u["unwind_stack_blocks"]
+                    self.assertEqual(block, dict(unwind_stack_block_index=1, stack_file_offset=0xb000,
+                                                 stack_byte_count=256, stack_block_sha256=digest(b[0xb000:0xb100])))
+                    frame = step["unwind_machine_frame"]
+                    self.assertEqual(frame["machine_resume_block_index"], 1)
+                    self.assertEqual(frame["machine_resume_offset"], 24)
+                    self.assertEqual(following["unwind_stack_block_index"], 1)
+                    self.assertEqual(following["unwind_slot_offset"], 112)
+                    self.assertEqual(following["unwind_slot_sha256"], digest(b[0xb070:0xb078]))
+                    self.assertNotIn(hex(target), json.dumps(d))
+                    if mode == "top":
+                        w = d["whea_return_comparison"]
+                        self.assertEqual([r["unwind_step_index"] for r in w["projected_return_rows"]], [1])
+                        self.assertEqual((w["referenced_driver_returns"], w["range_only_driver_returns"]), (0, 1))
+                        self.assertEqual(d["whea_return_assessment"]["state"], "unresolved")
+
+    def test_machine_state_guards(self):
+        for field, value, reason in (
+            (0, 0, "invalid_machine_control"), (8, 0x33, "machine_privilege_transition"),
+            (32, 0x2b, "machine_privilege_transition"), (16, 0, "invalid_machine_control"),
+            (24, 32, "invalid_machine_rsp"), (24, 45, "invalid_machine_rsp"),
+            (24, 0x3000, "machine_stack_not_saved"),
+        ):
+            with self.subTest(field=field, value=value):
+                b, stack, sp, _, _ = interrupt("plain")
+                struct.pack_into("<Q", b, stack+field, sp+value if field == 24 else value)
+                d = self.check(b, reason=reason, report=True)
+                u = d["reference_unwind"]
+                self.assertEqual(u["unwind_steps"], [])
+                self.assertIn("/reference_unwind/unwind_machine_boundary", d["assessment"]["missing"])
+                frame = u["unwind_machine_boundary"]["unwind_machine_frame"]
+                self.assertEqual(frame["machine_frame_sha256"], digest(b[stack:stack+40]))
+                self.assertNotIn("machine_resume_offset", frame)
+        b = interrupt("plain")[0]
+        struct.pack_into("<I", b, 0x202c, 32)
+        self.assertNotIn("unwind_machine_boundary", self.check(b, reason="truncated_machine_frame"))
+
+    def test_machine_stack_guards(self):
+        b, _, _, _, target = switched("plain")
+        table = WINDOW["TABLE"]
+        struct.pack_into("<I", b, 0x207c, 3)
+        struct.pack_into("<QII", b, table+32, target+8, 0xc000, 48)
+        self.check(b, reason="ambiguous_machine_stack")
+        b, stack, _, _, _ = switched("plain")
+        struct.pack_into("<Q", b, stack+24, BASE+0x5000)
+        struct.pack_into("<Q", b, table+16, BASE+0x5000-24)
+        self.check(b, reason="machine_stack_in_image")
+        b, stack, _, _, target = switched("plain")
+        struct.pack_into("<Q", b, stack, BASE+MACHINES["plain"])
+        struct.pack_into("<5Q", b, 0xb018, BASE+MACHINES["plain"], 0x10, 0x202, target, 0x18)
+        u = self.check(b, reason="invalid_machine_rsp", conflict=True)
+        self.assertEqual(len(u["unwind_steps"]), 1)
+        self.assertEqual(u["unwind_machine_boundary"]["unwind_stack_block_index"], 1)
+
+        # Two separate saved stacks lead back to the first one.
+        other = target+0x20000
+        pc = BASE+MACHINES["plain"]
+        struct.pack_into("<5Q", b, 0xb018, pc, 0x10, 0x202, other, 0x18)
+        struct.pack_into("<I", b, 0x207c, 3)
+        struct.pack_into("<QII", b, table+32, other-24, 0xc000, 256)
+        struct.pack_into("<5Q", b, 0xc018, pc, 0x10, 0x202, target, 0x18)
+        u = self.check(b, reason="repeated_machine_stack", conflict=True)
+        self.assertEqual(len(u["unwind_steps"]), 2)
+        self.assertEqual(u["unwind_machine_boundary"]["unwind_stack_block_index"], 2)
+
+    def test_machine_frame_register_across_blocks(self):
+        for name in ("v2", "v3_error"):
+            b, stack, _, pos, target = switched(name)
+            saved = stack+pos-16
+            struct.pack_into("<Q", b, saved, target+32)
+            struct.pack_into("<Q", b, stack+pos, BASE+RVAS["rbp_v2"])
+            struct.pack_into("<Q", b, 0xb000+24+32+40, OTHER+64)
+            u = self.check(b, reason="different_loaded_module", conflict=True)
+            first, second = u["unwind_steps"]
+            self.assertNotIn("unwind_stack_block_index", first)
+            self.assertEqual(second["unwind_stack_block_index"], 1)
+            self.assertEqual(second["unwind_frame_file_offset"], saved)
+            self.assertEqual(second["unwind_frame_sha256"], digest(b[saved:saved+8]))
+            self.assertEqual(second["unwind_frame_saved_by"], 0)
+            self.assertEqual(second["unwind_slot_offset"], 96)
+
+    def test_machine_record_boundaries(self):
+        for mode, pointer in (("top", 0x48), ("exception", 0x50)):
+            b, stack, _, _, _ = interrupt("plain", mode=mode)
+            b[stack+24:stack+32] = b[pointer:pointer+8]
+            u = self.check(b, mode, "overlaps_saved_record")
+            self.assertEqual(u["unwind_steps"], [])
+        # An interruption inside a driver with a matching name is not a call return.
+        b, stack, _, _, _ = interrupt("plain", mode="top")
+        struct.pack_into("<Q", b, stack, OTHER+128)
+        d = self.check(b, "top", "different_loaded_module", conflict=True, report=True)
+        self.assertEqual(d["whea_return_comparison"]["reason"], "no_projected_returns")
+        self.assertEqual(d["whea_return_assessment"]["support"], [])
 
     def test_two_returns_through_epilogs(self):
         for name, pcs, pops in (
@@ -452,4 +701,5 @@ if __name__ == "__main__":
     IMAGE = ReferenceImage(KERNEL)
     RVAS = controls(IMAGE)
     SITES = return_sites()
+    MACHINES = machine_sites(IMAGE)
     unittest.main(argv=[sys.argv[0]], verbosity=2)
