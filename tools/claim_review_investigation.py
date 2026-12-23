@@ -2,6 +2,7 @@
 from collections import Counter
 
 import claim_cohort as cohort
+import claim_review_observations as observations
 import claim_review_packet as packet
 import claim_review_pair as pair
 import claim_review_work as work
@@ -23,10 +24,11 @@ def valid_note(note):
     return type(note) is str and 1 <= len(note) <= NOTE_LIMIT and note.isprintable() and bool(note.strip())
 
 
-def response(line):
+def response(line, *, observed=False):
     if not line:
         return "eof", None, None
-    if len(line) < LINE_LIMIT and line.endswith(b"\n"):
+    limit = LINE_LIMIT + (observations.VALUE_LIMIT + 1 if observed else 0)
+    if len(line) < limit and line.endswith(b"\n"):
         try:
             answer = line[:-1].removesuffix(b"\r").decode("utf-8")
         except UnicodeDecodeError:
@@ -34,10 +36,11 @@ def response(line):
         code, space, note = answer.partition(" ")
         if not space and code.isascii() and code.upper() in ("S", "Q"):
             return ("skipped" if code.upper() == "S" else "quit"), None, None
-        if code.isascii() and code.upper() in ("A", "B", "C", "U") and valid_note(note):
-            if code.upper() == "U":
-                return "failed", None, note
-            return "reassessed", code.upper(), note
+        if code.isascii() and code.upper() == "U" and valid_note(note):
+            return "failed", None, note
+        if code.isascii() and code.upper() in ("A", "B", "C"):
+            if valid_note(note.partition(" ")[2] if observed else note):
+                return "reassessed", code.upper(), note
     return "invalid_input", None, None
 
 
@@ -45,24 +48,51 @@ class Session:
     """Derive the second pass solely from the original packet and a verified first pass."""
     receipt_schema = RECEIPT
 
-    def __init__(self, session, review):
+    def __init__(self, session, review, *, supplement=None, sources=None):
         check(session.receipt_schema in (packet.RECEIPT, packet.READBACK_RECEIPT), "expected isolated review")
         events, _ = work.checked_events(review, session.receipt_schema, session.receipt_binding, session.displays)
         self.receipt_binding = dict(session.receipt_binding, review_receipt_sha256=sha(review))
+        requested = [i for i, event in events.items() if event["review_followup"] not in (None, "none")]
+        self.screens = None
+        self.line_limit = LINE_LIMIT
+        if sources is not None:
+            check(supplement is None, "unexpected external observations")
+            supplement = observations.build(self.receipt_binding, requested, sources)
+        if supplement is not None:
+            self.screens = observations.read(supplement, self.receipt_binding, requested)
+            self.observation_packet = supplement
+            self.receipt_schema = observations.RECEIPT
+            self.receipt_binding["review_observations_sha256"] = sha(supplement)
+            self.line_limit += observations.VALUE_LIMIT + 1
         self.displays = {}
-        for i, event in events.items():
-            action = event["review_followup"]
-            if action in (None, "none"):
-                continue
-            prompt = (f"Prior answer {event['review_choice']}. Follow up now ({action}).\n"
-                      "Enter A/B/C or U for failed attempt, space and private observation or reason.\n"
-                      "Use S to skip or Q to end. Only enter information approved for retention.\n> ")
+        for i in requested:
+            event = events[i]
+            prompt = f"Prior answer {event['review_choice']}. Follow up now ({event['review_followup']}).\n"
+            if self.screens is None:
+                prompt += "Enter A/B/C or U for failed attempt, space and private observation or reason.\n"
+            else:
+                prompt += self.screens[i][0] + "\nA/B/C value note, ? for unknown value, or U reason on failure.\n"
+            prompt += "Use S to skip or Q to end. Only enter information approved for retention.\n> "
             question = session.displays[i].removesuffix(work.INSTRUCTIONS.encode("ascii"))
             self.displays[i] = question + prompt.encode("ascii")
 
+    def answer(self, index, line):
+        state, choice, note = response(line, observed=self.screens is not None)
+        answer = {}
+        if self.screens is not None:
+            value = None
+            if state == "reassessed":
+                value, _, note = note.partition(" ")
+                if not observations.valid(value, self.screens[index][1]):
+                    state, choice, note, value = "invalid_input", None, None, None
+            answer["observation_value"] = value
+        return state, dict(answer, investigation_choice=choice, investigation_note=note)
+
     def verify(self, raw):
-        events, total = work.checkpoint(raw, RECEIPT, self.receipt_binding, self.displays, LIMIT,
-                                        "investigation_choice investigation_note")
+        keys = "investigation_choice investigation_note"
+        if self.screens is not None:
+            keys += " observation_value"
+        events, total = work.checkpoint(raw, self.receipt_schema, self.receipt_binding, self.displays, LIMIT, keys)
         states = Counter()
         for event in events.values():
             state, choice, note = event["state"], event["investigation_choice"], event["investigation_note"]
@@ -73,12 +103,19 @@ class Session:
             else:
                 check((state == "skipped" or state in work.STOP) and choice is None and note is None,
                       "invalid investigation event")
+            if self.screens is not None:
+                value = event["observation_value"]
+                expected = self.screens[event["case"]][1]
+                check(observations.valid(value, expected) if state == "reassessed" else value is None,
+                      "invalid observation value")
             states[state] += 1
         requested = len(self.displays)
         states["pending"] = requested - len(events)
         result = dict(schema=REPORT, **self.receipt_binding, investigation_sha256=sha(raw),
                       requested=requested, timed=len(events), states=dict(states),
                       investigation_elapsed_ns=str(total), complete=states["reassessed"] == requested)
+        if self.screens is not None:
+            result.update(schema=observations.REPORT)
         if self.receipt_binding["review_mode"] == work.READBACK:
             times = work.split_time(events.values())
             result.update(investigation_setup_ns=times["review_setup_ns"],
@@ -152,7 +189,7 @@ def outcomes(rows, role):
                                        correct_both=both, correct_neither=len(matched)-before-after+both))
 
 
-def compare(result, studies, receipts, records):
+def compare(result, studies, receipts, records, *, sources=None):
     """Extend a verified pair. Missing follow-up evidence never removes a registered question."""
     rows = result["questions"]
     readback = result["review_mode"] == work.READBACK
@@ -163,13 +200,21 @@ def compare(result, studies, receipts, records):
         check(study.receipt_schema in (packet.RECEIPT, packet.READBACK_RECEIPT), "expected isolated assignment")
         raw = records[role]
         events = report = None
+        session = None
+        if receipts[role] is not None and (raw is not None or sources is not None):
+            session = Session(study, receipts[role], sources=sources)
         if raw is not None:
-            check(receipts[role] is not None, "missing first pass")
-            report, events = Session(study, receipts[role]).verify(raw)
+            check(session is not None, "missing first pass")
+            report, events = session.verify(raw)
         for row in rows:
             row[role].update(observation(row[role], events, row["case"], readback))
         summaries[role] = dict(checkpoint=report, **outcomes(rows, role))
         complete = complete and report is not None and report["complete"]
+        if sources is not None:
+            screens = session.screens if session else {}
+            checks = observations.grade(rows, role, screens, events)
+            summaries[role]["observation_checks"] = checks
+            complete = complete and checks["complete"]
 
     attempted = [q for q in rows if all(q[r]["investigation_state"] in ATTEMPTS for r in pair.ROLES)]
     assessed = [q for q in attempted if all(q[r]["investigation_state"] == "reassessed" for r in pair.ROLES)]
@@ -189,5 +234,11 @@ def compare(result, studies, receipts, records):
     if readback:
         summaries.update(paired_setup_times=times("investigation_setup_ns"),
                          paired_response_times=times("investigation_response_ns"))
-    result.update(schema=COMPARISON, review_pair_complete=result["complete"],
+    if sources is not None:
+        matched = [q for q in assessed if all(q[r]["observation_check"] == "matched" for r in pair.ROLES)]
+        accurate = [q for q in matched if all(correct(q, r, "investigation_choice") for r in pair.ROLES)]
+        summaries["paired_observations"] = dict(matched=len(matched), matched_and_correct=len(accurate),
+                                                paired_times=pair.intervals(accurate, "investigation_elapsed_ns"))
+    result.update(schema=observations.COMPARISON if sources is not None else COMPARISON,
+                  review_pair_complete=result["complete"],
                   complete=result["complete"] and complete, investigation_outcomes=summaries)

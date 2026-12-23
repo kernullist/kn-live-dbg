@@ -297,7 +297,11 @@ sign answers without receiving reference labels or scores. Optional
 separates presentation and verification costs from response time.
 [Follow-up review](BENCHMARK_CORPUS.md#record-the-results-of-follow-up-work)
 records attempts, failures, revised decisions and time spent after the
-first review. An independent study with retained evidence is still needed
+first review. Optional [observation checks](BENCHMARK_CORPUS.md#check-readings-against-retained-observations)
+compare the reviewers' typed measurements with retained parent probes,
+terminal I/O results or participant records. The study must distinguish
+reviews with this additional evidence from reviews using only the original
+display. An independent study with retained evidence is still needed
 to measure expert time savings and decision quality.
 
 For Gate 4, P16 can replay a registered Windows event corpus and check every

@@ -131,6 +131,12 @@ def reference(case, row, wait, io, studies):
 
 
 def review(raw, args):
+    report, plan_raw, originals, _ = review_with_sources(raw, args)
+    return report, plan_raw, originals
+
+
+def review_with_sources(raw, args):
+    """Keep private measurements outside the canonical report and its challenge."""
     plan_raw, plan, originals, wait, io, studies = unpack(raw, args)
     cases = plan["cases"]
     sources = source_roster(originals, cases, wait, io, studies)
@@ -164,7 +170,8 @@ def review(raw, args):
                                                      len(questions)),
                   submitted_conflicts=sum(q["submitted_conflict"] is True for q in questions),
                   native_conflicts=sum(q["native_conflict"] is True for q in questions))
-    return report, plan_raw, originals
+    measurements = SimpleNamespace(questions=questions, wait=wait, io=io, studies=studies)
+    return report, plan_raw, originals, measurements
 
 
 def paired(matrix):

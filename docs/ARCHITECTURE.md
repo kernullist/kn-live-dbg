@@ -2981,6 +2981,32 @@ first answer retains its verdict and time. A missing, failed or unfinished
 attempt leaves the final verdict and combined time unknown. A completed
 second pass can still include abstentions. See the [validation cases](VALIDATION.md#follow-up-work-and-reassessment-on-2026-12-23).
 
+### Replaying supplementary measurements
+
+The [observation workflow](BENCHMARK_CORPUS.md#check-readings-against-retained-observations)
+uses the original reference archive and one verified first-pass
+checkpoint. Replay retains the parent probe sequences, two-channel
+terminal results and participant observations in memory. These private
+records stay outside the frozen report and its challenge. The evaluator
+projects only the selected slot, request generation or observed path
+directions for questions where the reviewer requested more work.
+A missing source has no numeric substitute.
+
+A measurement packet binds the signed first-pass digest to the original
+reviewer scope, session, assignment and display packet. Its display
+vocabulary is limited to checked integers, fixed symbols and fixed text.
+The reviewer signs a v2 investigation checkpoint covering the measurement
+packet digest, typed values, notes and intervals. Evaluator replay
+regenerates the packet independently. The earlier v1 investigation
+format remains available for studies without additional measurements.
+
+A v7 comparison requires v2 for each supplied follow-up checkpoint.
+A disagreement with a retained value is a scored observation. Invalid
+signatures or bindings stop the comparison. The [observation tests](VALIDATION.md#follow-up-observation-checks-on-2026-12-23)
+distinguish reading agreement, independent verdict accuracy and the
+intersection of both. A correct value establishes agreement with the
+selected retained measurement only.
+
 ### Choosing an observation for an inconclusive claim
 
 The optional `plan` member of the v1 investigation report uses

@@ -1488,6 +1488,51 @@ retained hashes. It covers only the disposable objects in that
 operation. It does not attest to the parent or model worker and
 cannot prove a timeout from the absence of a decrement.
 
+## Follow-up observation checks on 2026-12-23
+
+The [paired review tests](../tools/test-claim-review-pair.py) exercised
+[measurement replay](BENCHMARK_CORPUS.md#check-readings-against-retained-observations)
+on Windows x64. Both reviewers signed the first pass before receiving
+measurements for their six requested actions. The evaluator then compared
+the signed readings after deleting the two issued measurement files
+from the disposable test directory. It rebuilt both packets from the
+retained archive.
+
+| Original | Check |
+| --- | --- |
+| Parent probes | The first slot returned a timeout. The second returned two successes and a timeout. The corresponding counts were 0 and 2. |
+| Directory I/O | Two claims about generation 1 received the same status and Information values. Generation 2 had a separate cancelled result. Each block matched its own completion packet. |
+| Cooperating participants | The reviewer counted forward direct observations from the retained rounds. A reverse direction alone could not supply a forward observation. |
+
+The unaided script entered a correct value with a wrong verdict and
+a wrong value with a correct verdict on different questions. The
+assisted script matched all six values and verdicts. Five pairs matched
+both readings and five pairs had two correct verdicts. Only four pairs
+met both requirements and contributed to the joint timing result.
+A separate hidden console run checked the two parent probe counts on
+both sides and verified the split timing totals.
+
+Swapping reviewers or first checkpoints, changing the expected digest,
+supplying out-of-order cases or adding an unexpected field failed the
+reviewer checks. A structurally valid replacement with a new local
+digest reached signing. Evaluator replay rejected it because the
+regenerated packet differed. A valid signature also failed for malformed
+values. Neither comparison mode accepted the other investigation format.
+
+When the original lacked a second terminal observer, the measurement
+was unavailable. The comparison kept one requested action and three
+registered questions. The rate over available measurements was null.
+A missing checkpoint for a question with an available observation
+retained that opportunity in the denominator.
+
+An in-memory boundary control used 64 signed reassessments with 512
+non-BMP characters per note and the maximum unsigned 64-bit Information
+value. The 407,624-byte checkpoint verified. A longer line failed.
+These are automated checks of selected retained fields. They cannot
+verify arbitrary note text, the reviewer's identity or the quality of a
+new investigation. The extra evidence can influence decisions, so the
+timings belong to a separate study condition.
+
 ## Follow-up work and reassessment on 2026-12-23
 
 On Windows x64 the [paired fixture](../tools/test-claim-review-pair.py)

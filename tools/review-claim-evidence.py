@@ -11,6 +11,7 @@ import claim_cohort as cohort
 import claim_execution as proof
 import claim_references as references
 import claim_review_investigation as investigation
+import claim_review_observations as observations
 import claim_review_packet as packet
 import claim_review_pair as pair
 import claim_review_rubric as rubrics
@@ -53,6 +54,7 @@ def arguments():
         ("capture", (*reviewer, "signing-key", "out")),
         ("respond", (*reviewer, "signing-key", "out")),
         ("investigate", (*reviewer, "receipt", "receipt-sha256", "signing-key", "out")),
+        ("observations", (*reviewer, "receipt", "receipt-sha256", "out")),
         ("replay", (*reviewer, "receipt", "receipt-sha256")),
         ("assign", ("unaided-reviewer-sha256", "assisted-reviewer-sha256", "out")),
         ("compare", ()),
@@ -75,13 +77,18 @@ def arguments():
             sub.add_argument("--evaluator-sha256", action="append", help=OPTIONS["evaluator-sha256"])
             sub.add_argument("--followup-rubric", nargs=2, action="append", metavar=("PATH", "SHA256"),
                              help="private acceptable next steps and separately retained digest, required at both stages if used")
+        if action == "investigate":
+            sub.add_argument("--observations", nargs=2, action="append", metavar=("PATH", "SHA256"),
+                             help="additional measurements and approved digest for this first-pass checkpoint")
         if action == "assign":
             sub.add_argument("--isolated", action="append_const", const=True,
                              help="issue separate packets for review without the reference archive")
         if action not in ("assign", "respond", "investigate"):
-            sub.add_argument("--assignment", nargs=2, action="append", required=action == "compare",
+            sub.add_argument("--assignment", nargs=2, action="append", required=action in ("compare", "observations"),
                              metavar=("PATH", "SHA256"), help="private assignment and independently retained digest")
         if action == "compare":
+            sub.add_argument("--check-observations", action="append_const", const=True,
+                             help="rebuild the observation packets and check both reviewers' signed readings")
             for role in pair.ROLES:
                 group = sub.add_mutually_exclusive_group(required=True)
                 group.add_argument("--" + role + "-receipt", nargs=2, action="append", metavar=("PATH", "SHA256"),
@@ -109,7 +116,7 @@ def arguments():
         if name.endswith("_sha256") or name in ("challenge", "review_session"):
             digest(value)
         if name in ("packet", "assignment", "unaided_receipt", "assisted_receipt", "followup_rubric",
-                    "followup_draft", "unaided_investigation", "assisted_investigation"):
+                    "followup_draft", "unaided_investigation", "assisted_investigation", "observations"):
             digest(value[1])
         setattr(args, name, value)
     if args.action == "compare":
@@ -117,6 +124,7 @@ def arguments():
                     for r in pair.ROLES]
         check(selected[0] == selected[1], "declare both follow-up checkpoints")
         args.investigations = all(selected)
+        check(not args.check_observations or args.investigations, "expected follow-up checkpoints")
     if args.action in ("assign", "compare") and args.evaluator_sha256 is not None:
         check(args.followup_rubric, "an evaluator pin requires a signed rubric")
     if getattr(args, "review_mode", None) == work.READBACK:
@@ -124,9 +132,9 @@ def arguments():
             check(args.isolated, "screen readback requires isolation")
         elif args.action == "replay":
             check(args.assignment, "screen readback requires an assignment")
-    if args.action in ("capture", "replay"):
+    if args.action in ("capture", "replay", "observations"):
         check(args.controller_sha256 != args.reviewer_sha256, "review requires a separate key")
-    if args.action in ("capture", "replay", "respond", "investigate"):
+    if args.action in ("capture", "replay", "respond", "observations", "investigate"):
         check(args.review_session != "0"*64, "missing review nonce")
     return args
 
@@ -171,8 +179,7 @@ def capture(inputs, study, args):
     events = []
     second = isinstance(study, investigation.Session)
     stem = "investigation" if second else "review"
-    limit = investigation.LINE_LIMIT if second else 9
-    parse = investigation.response if second else work.response
+    limit = study.line_limit if second else 9
 
     def publish():
         data = encoded(proof.signed(key, study.receipt_schema, dict(binding=study.receipt_binding, events=events)))
@@ -197,12 +204,17 @@ def capture(inputs, study, args):
             ready = time.perf_counter_ns() - origin
         try:
             line = terminal.answer(limit) if terminal is not None else sys.stdin.buffer.readline(limit)
-            state, choice, detail = parse(line)
+            if second:
+                state, answer = study.answer(i, line)
+            else:
+                state, choice, detail = work.response(line)
         except KeyboardInterrupt:
             state, choice, detail = "interrupted", None, None
+            if second:
+                _, answer = study.answer(i, b"")
         end = time.perf_counter_ns() - origin
-        answer = (dict(investigation_choice=choice, investigation_note=detail) if second else
-                  dict(review_choice=choice, review_followup=detail))
+        if not second:
+            answer = dict(review_choice=choice, review_followup=detail)
         events.append(dict(case=i, state=state, **answer, review_started_ns=str(begin), review_finished_ns=str(end)))
         if terminal is not None:
             events[-1]["review_ready_ns"] = str(ready)
@@ -227,7 +239,8 @@ def execute(stack):
         try:
             if args.action == "investigate":
                 review = read(args.receipt, args.receipt_sha256, work.LIMIT)
-                session = investigation.Session(session, review)
+                supplement = read(*args.observations, observations.LIMIT) if args.observations else None
+                session = investigation.Session(session, review, supplement=supplement)
             result = capture(inputs, session, args)
         except ImportError:
             raise ValueError("signature support unavailable") from None
@@ -240,7 +253,7 @@ def execute(stack):
     # The evaluator never needs a trial package, split or reviewer checkpoint.
     scope = SimpleNamespace(action="adjudicate", plan_sha256=args.plan_sha256,
                             controller_sha256=args.controller_sha256)
-    report, _, originals = references.review(archive, scope)
+    report, _, originals, sources = references.review_with_sources(archive, scope)
     check(report["challenge"] == args.challenge, "different frozen references")
     try:
         if args.action == "seal-followups":
@@ -291,14 +304,25 @@ def execute(stack):
                 for role in pair.ROLES:
                     source = getattr(args, role + "_investigation")
                     records[role] = read(*source, investigation.LIMIT) if source else None
-                investigation.compare(result, studies, receipts, records)
+                investigation.compare(result, studies, receipts, records,
+                                      sources=sources if args.check_observations else None)
         else:
             if args.assignment:
                 studies = pair.load(read(*args.assignment, pair.LIMIT), report, registration)
                 study = pair.select(studies, args)
             else:
                 study = work.Study(report, registration, args)
-            if args.action == "capture":
+            if args.action == "observations":
+                review = read(args.receipt, args.receipt_sha256, work.LIMIT)
+                follow = investigation.Session(study, review, sources=sources)
+                available = sum(expected is not None for _, expected in follow.screens.values())
+                requested = len(follow.screens)
+                result = dict(schema=observations.ISSUED, **follow.receipt_binding,
+                              requested=requested, available=available,
+                              complete=available == requested and study.replay(review)["complete"])
+                root, policy = destination(inputs, args.out)
+                cohort.publish_file(inputs, root / "observations.knclaims", policy, follow.observation_packet)
+            elif args.action == "capture":
                 check(study.receipt_schema not in (packet.RECEIPT, packet.READBACK_RECEIPT),
                       "use the isolated reviewer packet")
                 result = capture(inputs, study, args)

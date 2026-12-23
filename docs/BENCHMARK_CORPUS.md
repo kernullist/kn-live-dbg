@@ -1745,6 +1745,89 @@ remain null. [Windows controls](VALIDATION.md#follow-up-work-and-reassessment-on
 use scripted answers and hidden consoles. A signature cannot establish
 that a reported observation was true or that a person performed the work.
 
+### Check readings against retained observations
+
+Use this option when the study permits additional measurements **after**
+the [isolated first pass](#isolate-the-review-hosts). It changes the
+evidence available to the reviewer. Keep these sessions separate from
+[note-only follow-up](#record-the-results-of-follow-up-work). Freeze the
+first-pass checkpoint and its digest before releasing the measurements.
+
+On the evaluator host, use the original `$trust`, `$evidence`, `$signed`,
+`$screen` and `$bound` arguments. For each role reconstruct `$scope`
+from the assigned reviewer key digest, session, mode and view. Set
+`$reviewFile` and `$reviewPin` to that role's first checkpoint and approved
+digest. Use a different output directory for each role.
+
+```powershell
+$measureDir = Join-Path $work ("observations-" + $role)
+$measure = & $python -I -B $tool observations @trust @evidence @signed @screen @bound @scope --receipt $reviewFile --receipt-sha256 $reviewPin --out $measureDir | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $measure.review_receipt_sha256 -cne $reviewPin) { throw 'Measurements unavailable' }
+$measure | Format-List requested, available, complete, review_observations_sha256
+```
+
+The evaluator reconstructs the approved displays and checks the first
+signature. Only signed requests for additional work receive entries.
+Exit 1 can still publish a packet for a partial first pass or missing
+measurements. Keep those limitations in the study. Inspect the packet
+before transferring it. Send only that role's `observations.knclaims`
+and confirm its digest independently. The packet contains measurements
+that may inform the verdict. It omits reference labels, scoring rules,
+file names and process or thread identifiers.
+
+On the reviewer host, retain the original packet and first checkpoint.
+Set `$measureFile` and `$measurePin` to the new packet and approved
+digest. Enter the verdict, one space, the requested value, one space
+and a private note. For example, `A 0 probe timed out` records zero
+successful probes. The signature covers separate fields for the note and value.
+
+```powershell
+$followDir = Join-Path $work 'measured-follow-up'
+$follow = & $python -I -B $tool investigate --packet $packetFile $packetPin @scope --receipt $reviewFile --receipt-sha256 $reviewPin --observations $measureFile $measurePin --signing-key $reviewKey --out $followDir | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $follow.review_observations_sha256 -cne $measurePin) { throw 'Measurement review unavailable' }
+$follow | Format-List requested, timed, states, investigation_sha256
+```
+
+| Retained observation | Value to enter |
+| --- | --- |
+| Parent probes of the selected wait object | Count zero results. For `[0, 0, 258]` enter `2`. The count describes the probe calls. A manual event can stay signaled across both calls. |
+| Directory request generation | Enter the common block and completion packet status as eight lowercase hex digits, then a colon and decimal Information, for example `00000000:32`. Information on cancellation need not be a byte count. |
+| Cooperating mutex participants | Each round shows forward and reverse observations. Count rounds whose first letter is `D` for a confirmed direct path. `R` means root only without a call. A question mark indicates a gap. Never infer overlap from the count. |
+
+Use decimal counts without leading zeros. Use `?` for a missing or
+unreadable value, for example `C ? no second channel`. A missing
+measurement accepts only `?`. Use `U reason` for a failed attempt, `S`
+to skip or `Q` to stop. The reviewer summary reports completion of input.
+The evaluator checks the readings.
+
+On the evaluator host, use the same first-pass files and the chosen
+second-pass checkpoints in `$nextLeft` and `$nextRight` as in the
+[follow-up comparison](#record-the-results-of-follow-up-work). Add
+`--check-observations` for the whole pair.
+
+```powershell
+$checked = & $python -I -B $tool compare @trust @evidence @signed @screen @bound @left @right @grading @nextLeft @nextRight --check-observations | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $checked.schema -cne 'kn.claim_review_comparison.v7') { throw 'Observation comparison unavailable' }
+$checked.investigation_outcomes.unaided.observation_checks
+$checked.investigation_outcomes.assisted.observation_checks
+$checked.investigation_outcomes.paired_observations
+```
+
+The evaluator regenerates the measurement packets from the frozen archive.
+A substituted packet or first checkpoint fails verification. A valid
+but incorrect reading counts as a mismatch. An unavailable measurement,
+omission or unfinished request leaves the comparison incomplete. The
+original first-pass score and the follow-up verdict score remain separate.
+
+`matched_over_available` includes missed opportunities where the
+measurement exists. `matched_over_requested` also includes unavailable
+measurements. `matched_and_correct_over_registered` requires both a
+matching value and a correct reassessment and keeps every registered
+question in the denominator. Paired observation times use only questions
+where both reviewers met both requirements. See the [Windows controls](VALIDATION.md#follow-up-observation-checks-on-2026-12-23).
+A matching reading does not validate the prose in a note or prove that
+a reviewer made a new acquisition.
+
 ## Replay an owned Windows acquisition
 
 Use Python 3.11 or later on Windows to collect the two workloads. Build the

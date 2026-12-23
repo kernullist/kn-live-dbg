@@ -9507,6 +9507,15 @@ with `--unaided-investigation` and `--assisted-investigation`. Explicitly
 declare any missing side. The signed follow-up file contains private
 observations and failure reasons.
 
+For a study that releases additional measurements after the initial
+review, use [observation checks](BENCHMARK_CORPUS.md#check-readings-against-retained-observations).
+The evaluator runs `observations` for each signed first-pass checkpoint.
+The reviewer passes the issued file and approved digest to
+`investigate --observations PATH SHA256`. The evaluator runs
+`compare --check-observations` with the original adjudication inputs
+and both sets of checkpoints. The comparison reports agreement with
+the retained measurements separately from verdict accuracy.
+
 ## Session and memory
 
 Current main starts with the native mutation gate off. Use `write on` explicitly
