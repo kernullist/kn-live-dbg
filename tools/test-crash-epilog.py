@@ -27,9 +27,17 @@ ZERO_PROLOG = ALLOCATIONS[4]
 SUFFIX = bytes.fromhex("41 5c 5b c3")
 
 
+FRAME_V2 = bytes([2, 10, 4, 0x15, 10, 0x53, 7, 0x22, 3, 0x30, 2, 0x50])
+FRAME_V3 = bytes([3, 10, 5, 4, 7, 3, 2, 0, 0, 0x15, 0x28, 0x1c, 0x2c, 0])
+SAVE_V2 = bytes([2, 9, 3, 0, 9, 0x54, 2, 0, 4, 0x42])
+SAVE_V3 = bytes([3, 9, 3, 2, 4, 0, 0x2e, 2, 0, 0x48])
+FRAME_CONTROLS = (FRAME_V2, FRAME_V3, SAVE_V2, SAVE_V3)
+
+
 def native(metadata, pc, *, extended):
     """Only hardcoded controls enter ntdll. No dump, PE or caller-supplied memory enters these calls."""
-    if metadata not in (V2, V3, *ALLOCATIONS) or not 0 <= pc < 64 or c.sizeof(c.c_void_p) != 8:
+    if (type(metadata) is not bytes or metadata not in (V2, V3, *ALLOCATIONS, *FRAME_CONTROLS) or
+            not 0 <= pc < 64 or c.sizeof(c.c_void_p) != 8):
         raise ValueError("unsupported Windows test control")
     dword, qword, ptr = c.c_uint32, c.c_uint64, c.c_void_p
     ntdll = c.WinDLL("ntdll.dll", winmode=0x800)
@@ -50,6 +58,8 @@ def native(metadata, pc, *, extended):
     dword.from_address(ctx+48).value = 0x100003
     qword.from_address(ctx+152).value = start
     qword.from_address(ctx+248).value = ip
+    if metadata in FRAME_CONTROLS:
+        qword.from_address(ctx+160).value = start+48
     handler, frame = ptr(), qword()
     if extended:
         fn = ntdll.RtlVirtualUnwind2
@@ -71,6 +81,9 @@ def native(metadata, pc, *, extended):
     restored = qword.from_address(ctx+248).value
     if adjustment != (restored-base-4096)*8:
         raise ValueError("the Windows stack and return value disagree")
+    if metadata in FRAME_CONTROLS:
+        rbp = qword.from_address(ctx+160).value
+        return adjustment, None if rbp == start+48 else (rbp-base-4096)*8
     return adjustment
 
 

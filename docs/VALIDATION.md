@@ -13917,6 +13917,54 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Frame registers on 2026-12-24
+
+The [module comparison](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
+on Windows x64 recovered return positions in generated AMD64 small
+dumps with register-based frames. The [12 tests](../tools/test-crash-registers.py)
+take `--exe`, `--image` and `--signer-sha256`. They use the seven
+specific unwind records selected by `controls` in a signed test kernel.
+A build without those controls cannot reproduce the suite as written.
+
+- Fixed buffers exercised [RtlVirtualUnwind](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtlvirtualunwind)
+  and [RtlVirtualUnwind2](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtlvirtualunwind2)
+  at 20 positions in four records. Both APIs agreed on the return and
+  on where the caller's RBP was saved. A 32-byte gap changed a 40-byte
+  adjustment to 72 after frame setup. No dump or PE supplied the buffers
+  for these calls.
+- Generated dumps exercised all three starting contexts, RBP, R13 and
+  R15, and recovery after a push or a save in a home slot. Invalid
+  frame bases, missing integer state and excluded exception data stopped
+  the calculation. Initially, a paired push or an unaligned save that
+  overlapped another save could leave an ambiguous value available.
+  The corrected code invalidated it in all three reproduced cases.
+- A separate typed `GetStackTrace` check used the system DbgEng
+  10.0.28000.1251, a local directory containing the verified kernel
+  image and an empty symbol directory. Distinct values in the stack
+  distinguished possible return positions. The calculated returns and
+  next stack pointers matched in 12 direct cases across three V2 and
+  three V3 functions with gaps of zero and 32 bytes. Three additional
+  cases restored the caller's RBP before computing its return. Their
+  second positions were 168, 136 and 120 bytes into the saved stack.
+- In a separate SDK KD 10.0.26100.6584 run all six direct V2 cases
+  agreed. At a 32-byte gap the three V3 functions produced no next
+  frame in KD. To control for the interface, the same `GetStackTrace`
+  harness then loaded the SDK's DbgEng instead of the system copy.
+  With identical input generation, engine options and local image
+  selection, SDK DbgEng matched the six V2 cases but yielded no next
+  frame in all six V3 cases. This isolates a difference between the
+  two engine environments. It does not identify the internal cause.
+  The normal project reader still disallows image mapping and retains
+  its own result.
+
+The [frame register calculation](ARCHITECTURE.md#recovering-amd64-frame-registers)
+did not change the earlier private dump's 18 steps, driver matches or
+reader conflict. That dump does not exercise the new register path.
+Four single-image runs and one module run matched the prior reports
+after excluding only signature timestamps. The 15 module, nine epilog,
+22 image, ten SDK window and 167 public-content tests passed. The
+command suite passed 3,112 checks across 261 commands.
+
 ## Driver returns and image availability on 2026-12-24
 
 The [comparison command](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)

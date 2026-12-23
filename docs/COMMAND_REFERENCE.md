@@ -11884,6 +11884,9 @@ if ($trace.unwind_terminal_slot) {
     $trace.unwind_terminal_slot |
         Format-List unwind_stack_offset,unwind_stack_adjustment,unwind_slot_offset,unwind_slot_zero,unwind_adjustment_basis
 }
+$positions = @($trace.unwind_steps) + @($trace.unwind_terminal_slot)
+$positions | Where-Object { $_.unwind_frame_register } |
+    Format-Table unwind_frame_register,unwind_frame_source,unwind_frame_saved_by,unwind_frame_base_offset,unwind_slot_offset
 $difference = $trace.reader_divergence
 if ($difference) {
     $step = $trace.unwind_steps[$difference.unwind_step_index]
@@ -11921,6 +11924,19 @@ an unresolved comparison or a different starting window. A reader
 conflict can coexist with a later stop. Check `unwind_stop` even if
 the top-level status is `unwind_conflict`. Exit 2 covers invocation or
 output errors.
+
+For a [frame register](ARCHITECTURE.md#recovering-amd64-frame-registers),
+`unwind_frame_source` identifies the header context, exception context,
+push or saved register. `unwind_frame_saved_by` is the zero-based
+earlier step that supplied the stack word when applicable. The file
+offset and digest identify its eight bytes. Add `unwind_fixed_adjustment`
+to `unwind_frame_base_offset` to obtain `unwind_slot_offset`.
+`unwind_stack_adjustment` measures the total distance from the current
+stack pointer, including any gap before the fixed frame. A missing
+register or invalid base can stop the calculation with
+`frame_register_unavailable` or `invalid_frame_base`. Check the
+[validation limits](VALIDATION.md#frame-registers-on-2026-12-24)
+before interpreting agreement.
 
 At the first conflict, `reader_divergence` gives the zero-based step
 and compares the saved word immediately before the reader's next stack

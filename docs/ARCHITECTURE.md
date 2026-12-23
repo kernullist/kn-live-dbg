@@ -15255,6 +15255,47 @@ bytes and undecodable fields remain explicit. Verifying the crash on a
 particular host or attributing it to a device or driver requires evidence
 independent of the dump.
 
+### Recovering AMD64 frame registers
+
+On development main, the [module walk](#following-returns-across-signed-images)
+can use a saved nonvolatile integer register when a function establishes
+a frame pointer. Dynamic allocations can move the current stack pointer
+below the fixed frame. The [calculator](../tools/crash_unwind.py) uses
+the saved register only after the setup instruction has taken effect.
+
+1. Start with the AMD64 integer group if the context flags include it.
+   Use the dump header for `fault` and `top`. For `exception` use only
+   the checked exception context inside the saved stack. No value comes
+   from the reader's proposed caller.
+2. For a completed `UWOP_SET_FPREG` use the register and offset in the
+   [conventional header](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64?view=msvc-170).
+   For `WOD_SET_FPREG` use the operand in the
+   [V3 descriptor](https://learn.microsoft.com/en-us/cpp/build/x64-unwind-information-v3?view=msvc-170).
+   Conventional offsets mark instruction completion. V3 offsets mark
+   instruction starts. Subtract the encoded offset times 16 from the
+   register. Require an aligned base at or above the current stack
+   pointer, within the saved stack. Add the fixed stack adjustment to
+   that base. The interval through the return word must avoid excluded
+   error and context records.
+3. For the next caller, track the eight
+   [nonvolatile integer registers](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention?view=msvc-170)
+   other than the stack pointer. Recover pushes in unwind order and
+   register saves relative to the fixed frame base. Accept words inside
+   the frame or its four [home slots](https://learn.microsoft.com/en-us/cpp/build/stack-usage?view=msvc-170),
+   subject to the same capture and exclusion checks. Reject an ambiguous
+   save, a partially overlapping save or an alias of the return word.
+   An unusable save invalidates the previous register value.
+
+A frame can stop the walk if the source is unavailable or the declared
+setup is inconsistent. Paired pushes only contribute their stack size.
+The two affected register values become unavailable. An epilog clears
+registers for subsequent frames. A V3 epilog requiring a frame pointer
+stops the calculation. V1 bodies, machine frames and stack switches
+remain outside this calculation. The [report](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
+retains the source file offset and digest for a register used in a
+calculation. See the [independent checks](VALIDATION.md#frame-registers-on-2026-12-24)
+for differences between debugger runs.
+
 ### Driver names and calculated returns
 
 On development main the [module walk](#following-returns-across-signed-images)

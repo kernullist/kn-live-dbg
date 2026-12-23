@@ -2214,6 +2214,18 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {v["rule"] for v in AUDIT.inspect("capture.txt", clip)})
         self.assertFalse(AUDIT.inspect("ordinary.json", b'{"exception":"timeout","frames":[1],"returned":2}'))
 
+    def test_frame_register_fragments(self):
+        fields = ("unwind_frame_register", "unwind_frame_displacement", "unwind_frame_source",
+                  "unwind_frame_file_offset", "unwind_frame_sha256", "unwind_frame_base_offset",
+                  "unwind_fixed_adjustment", "unwind_frame_saved_by")
+        for field in fields:
+            row = {field: None}
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                for blob in (json.dumps(row), "log\\n"+json.dumps({"fragment": [row]})[:-2], json.dumps(row)[:-1]):
+                    with self.subTest(field=field, encoding=encoding):
+                        rules = {v["rule"] for v in AUDIT.inspect("log.txt", blob.encode(encoding))}
+                        self.assertIn("private-evidence-bundle", rules)
+
     def test_driver_return_fragments(self):
         fields = ("reader_divergence", "unwind_step_index", "reader_slot_status",
                   "reader_return_matches_caller", "reader_next_ip_matches_caller",

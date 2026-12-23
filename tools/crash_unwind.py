@@ -1,13 +1,122 @@
-"""Bounded fixed-stack AMD64 return positions in separately verified images."""
+"""Bounded AMD64 return positions in separately verified images."""
 from bisect import bisect_right
+from collections import Counter
 import struct
 
 from crash_image_reference import Unavailable, require
 from owned_module_benchmark import sha
 
 
-def conventional(payload, count, version, prolog, span, pc, *, chained=False, inherited=False, boundary=None):
+NONVOLATILE = {3: "rbx", 5: "rbp", 6: "rsi", 7: "rdi", 12: "r12", 13: "r13", 14: "r14", 15: "r15"}
+
+
+def context_registers(context, file_offset, origin):
+    """Keep raw words internal. Only a register actually used for a frame leaves a digest."""
+    flags, = struct.unpack_from("<I", context, 0x30)
+    if flags & 0x100003 != 0x100003:
+        return {}
+    sources = {}
+    for reg in NONVOLATILE:
+        at = 0x78+8*reg
+        sources[reg] = (context[at:at+8], file_offset+at, origin, None)
+    return sources
+
+
+class RegisterPlan:
+    """Actions in unwind order, specific to one PC and its verified parent records."""
+    def __init__(self):
+        self.actions = []
+        self.frame = None
+        self.active = False
+        self.chained_frame = None
+
+    def add(self, action, completed):
+        if action[0] == "frame":
+            require(self.frame is None and action[1] in NONVOLATILE, "invalid_frame_register")
+            self.frame = action[1:]
+            self.active = completed
+        if completed:
+            self.actions.append(action)
+
+    def apply(self, row, registers, sp, top, length, stack_offset):
+        if self.chained_frame is not None:
+            require(self.chained_frame == (self.frame or ()), "inconsistent_frame_register")
+        if "unwind_epilog_start" in row:
+            require(not self.frame or row["unwind_version"] == 2, "frame_dependent_epilog")
+            return
+        if not self.active:
+            return
+        reg, displacement = self.frame
+        require(reg in registers, "frame_register_unavailable")
+        word, offset, origin, source_step = registers[reg]
+        base = int.from_bytes(word, "little")-displacement
+        require(not base % 8 and sp <= base <= top+length-8, "invalid_frame_base")
+        fixed = row["unwind_stack_adjustment"]
+        require(offset != stack_offset+base-top+fixed, "frame_source_is_return")
+        row.update(unwind_frame_register=NONVOLATILE[reg], unwind_frame_displacement=displacement,
+                   unwind_frame_source=origin, unwind_frame_file_offset=offset, unwind_frame_sha256=sha(word),
+                   unwind_frame_base_offset=base-top, unwind_fixed_adjustment=fixed,
+                   unwind_stack_adjustment=base-sp+fixed)
+        if source_step is not None:
+            row["unwind_frame_saved_by"] = source_step
+
+    def restore(self, row, registers, index, top, data, stack_offset, excluded):
+        """A missing, ambiguous or excluded save must never reuse an older value."""
+        if "unwind_epilog_start" in row:
+            registers.clear()
+            return
+        base = row.get("unwind_frame_base_offset", row["unwind_stack_offset"])
+        slot = row["unwind_slot_offset"]
+        cursor = base
+        # Count every touched eight-byte interval, including unaligned far saves.
+        saves, occupied, paired = {}, Counter(), set()
+        for reg, (_, at, _, _) in list(registers.items()):
+            if at == stack_offset+slot:
+                del registers[reg]
+        if self.active:
+            registers.pop(self.frame[0], None)
+        for kind, reg, arg in self.actions:
+            if kind == "frame":
+                continue
+            if kind == "alloc":
+                cursor += arg
+                continue
+            if kind == "push":
+                pos = cursor
+                cursor += 8
+            elif kind == "pair":
+                # A pair changes the stack even when individual recovery isn't supported.
+                registers.pop(reg, None)
+                registers.pop(arg, None)
+                paired.update((reg, arg))
+                occupied.update((cursor//8, cursor//8+1))
+                cursor += 16
+                continue
+            elif kind == "xmm":
+                occupied.update(range((base+arg)//8, (base+arg+15)//8+1))
+                continue
+            else:
+                pos = base+arg
+            occupied.update(range(pos//8, (pos+7)//8+1))
+            if reg in NONVOLATILE:
+                registers.pop(reg, None)
+                saves.setdefault(reg, []).append((pos, kind))
+        require(cursor == slot, "inconsistent_register_plan")
+        for reg, locations in saves.items():
+            if reg in paired or len(locations) != 1:
+                continue
+            pos, kind = locations[0]
+            # A callee may also save into the four eight-byte home slots above the return.
+            if (pos % 8 or not base <= pos <= min(slot+32, len(data)-8) or pos == slot or
+                    occupied[pos//8] != 1 or any(top+pos < end and start < top+pos+8 for start, end in excluded)):
+                continue
+            registers[reg] = (data[pos:pos+8], stack_offset+pos, kind, index)
+
+
+def conventional(payload, count, version, prolog, span, pc, *, chained=False, inherited=False,
+                 boundary=None, plan=None, frame=0):
     """V1/V2 code offsets point just past each completed instruction."""
+    require(not frame or plan is not None, "frame_register_required")
     slots = list(struct.iter_unpack("<BB", payload[:count*2]))
     i = 0
     if version == 2 and count and slots[0][1] & 15 == 6:
@@ -35,6 +144,13 @@ def conventional(payload, count, version, prolog, span, pc, *, chained=False, in
         # V1 needs instruction decoding to rule out an epilog.
         raise Unavailable("version_one_body")
 
+    setup = False
+    if frame:
+        require((frame & 15) in NONVOLATILE, "invalid_frame_register")
+    if chained and plan is not None:
+        descriptor = (frame & 15, frame & 0xf0) if frame else ()
+        require(plan.chained_frame in (None, descriptor), "inconsistent_frame_register")
+        plan.chained_frame = descriptor
     ops, descriptions = [], []
     previous = prolog+1
     while i < count:
@@ -64,16 +180,33 @@ def conventional(payload, count, version, prolog, span, pc, *, chained=False, in
             extra = 1+(op & 1)
             delta = 0
         elif op == 3:
-            raise Unavailable("frame_register_required")
+            require(plan is not None and frame, "frame_register_required")
+            require(not setup and not any(n for _, n in ops), "invalid_frame_setup")
+            setup = True
+            delta = 0
         else:
             raise Unavailable("unsupported_unwind_code")
         require(i+extra <= count, "truncated_unwind_operand")
         if delta is None:
             delta = int.from_bytes(payload[i*2:(i+extra)*2], "little") * (1 if info else 8)
             require(delta and delta % 8 == 0, "invalid_allocation")
+        if plan is not None:
+            if op == 3:
+                # OpInfo is reserved. The register and scaled offset come from the header.
+                action = ("frame", frame & 15, frame & 0xf0)
+            elif op == 0:
+                action = ("push", info, 8)
+            elif op in (4, 5, 8, 9):
+                value = int.from_bytes(payload[i*2:(i+extra)*2], "little")
+                scale = 1 if op & 1 else 8 if op == 4 else 16
+                action = ("save" if op < 8 else "xmm", info, value*scale)
+            else:
+                action = ("alloc", None, delta)
+            plan.add(action, after <= pc)
         i += extra
         ops.append((after <= pc, delta))
         descriptions.append((op, info))
+    require(not frame or chained or setup, "missing_frame_setup")
     if not chained and boundary is not None and "unwind_epilog_start" in boundary:
         # In V2 the stack allocation has already been released. The primary
         # record supplies the mirrored pop sequence, even for a separate fragment.
@@ -90,7 +223,7 @@ def conventional(payload, count, version, prolog, span, pc, *, chained=False, in
     return prolog, ops
 
 
-def version_three(payload, counts, large, prolog, span, pc, *, boundary=None):
+def version_three(payload, counts, large, prolog, span, pc, *, boundary=None, plan=None):
     """V3 uses instruction starts, packed descriptors and a shared operation pool."""
     cursor = 0
 
@@ -142,27 +275,40 @@ def version_three(payload, counts, large, prolog, span, pc, *, boundary=None):
     def operation():
         begin = cursor
         tag = take(1)
+        action = None
         if tag == 0:
-            raise Unavailable("frame_register_required")
-        if tag in (1, 2):
+            require(plan is not None, "frame_register_required")
+            descriptor = take(1)
+            require((descriptor & 15) in NONVOLATILE, "invalid_frame_register")
+            action = ("frame", descriptor & 15, descriptor & 0xf0)
+            delta = 0
+        elif tag in (1, 2):
             delta = take(4) if tag == 1 else take(2)*8
             require(delta and delta % 8 == 0, "invalid_allocation")
         elif tag == 3:
             raise Unavailable("machine_frame")
         elif tag & 7 == 4:
             require(tag >> 3 != 4, "stack_pointer_push")
+            action = ("push", tag >> 3, 8)
             delta = 8
         elif tag & 7 == 7:
             require(tag >> 3 not in (3, 4, 31), "invalid_v3_register_pair")
+            action = ("pair", tag >> 3, (tag >> 3)+1)
             delta = 16
         elif tag & 7 in (5, 6) or tag & 15 in (9, 10):
-            take(4 if tag & 1 else 2)
+            value = take(4 if tag & 1 else 2)
+            if tag & 7 in (5, 6):
+                action = ("save", tag >> 3, value if tag & 1 else 8*value)
+            else:
+                action = ("xmm", tag >> 4, value if tag & 1 else 16*value)
             delta = 0
         elif tag & 15 == 8:
             delta = (1+(tag >> 4))*8
         elif tag & 63 == 32:
             regs = take(1)
-            require(4 not in ((tag >> 6) + ((regs & 7) << 2), regs >> 3), "invalid_v3_register_pair")
+            pair = (tag >> 6) + ((regs & 7) << 2), regs >> 3
+            require(4 not in pair, "invalid_v3_register_pair")
+            action = ("pair", *pair)
             delta = 16
         else:
             raise Unavailable("unsupported_v3_operation")
@@ -170,9 +316,16 @@ def version_three(payload, counts, large, prolog, span, pc, *, boundary=None):
             require(occupied.isdisjoint(range(begin, cursor)), "overlapping_v3_operations")
             boundaries.add(begin)
             occupied.update(range(begin, cursor))
-        return delta
+        return delta, action or ("alloc", None, delta)
 
-    ops = [(ip < pc, operation()) for ip in starts]
+    ops = []
+    for ip in starts:
+        delta, action = operation()
+        if plan is not None:
+            if action[0] == "frame":
+                require(not any(n for _, n in ops), "invalid_frame_setup")
+            plan.add(action, ip < pc)
+        ops.append((ip < pc, delta))
     if starts and not prolog:
         # Only the observed one-slot fixed allocation has a Windows control.
         require(boundary is not None and not large and counts == 1 and len(payload) == 2 and
@@ -184,8 +337,10 @@ def version_three(payload, counts, large, prolog, span, pc, *, boundary=None):
                     for i, ip in enumerate(starts)), "invalid_v3_code_order")
     for start, last, first, offsets in epilogs:
         cursor = pool+first
-        effects = [operation() for _ in offsets]
+        decoded = [operation() for _ in offsets]
         if start <= pc <= last:
+            require(all(action[0] != "frame" for _, action in decoded), "frame_dependent_epilog")
+            effects = [delta for delta, _ in decoded]
             require(sum(effects) == sum(delta for _, delta in ops), "inconsistent_epilog_adjustment")
             # An operation whose instruction starts exactly at PC is still pending.
             remaining = [n for off, n in zip(offsets, effects) if start+off >= pc]
@@ -237,11 +392,11 @@ class Functions:
             self.begins.append(begin)
             end = limit
 
-    def position(self, rva, *, chains=False, boundaries=False):
+    def position(self, rva, *, chains=False, boundaries=False, plan=None):
         index = bisect_right(self.begins, rva)-1
         require(index >= 0, "no_runtime_function")
         boundary = {} if boundaries else None
-        first, parent = self._record(index, rva, chains, boundary)
+        first, parent = self._record(index, rva, chains, boundary, plan)
         seen = {index}
         records = [first]
         while parent is not None:
@@ -251,7 +406,7 @@ class Functions:
                     "unconfirmed_unwind_parent")
             require(index not in seen, "cyclic_unwind_chain")
             seen.add(index)
-            record, parent = self._record(index, None, True, boundary)
+            record, parent = self._record(index, None, True, boundary, plan)
             records.append(record)
         spans = sorted((r["unwind_record_offset"], r["unwind_record_length"]) for r in records)
         require(all(start+length <= nxt for (start, length), (nxt, _) in zip(spans, spans[1:])),
@@ -269,7 +424,7 @@ class Functions:
             first.update(boundary)
         return first
 
-    def _record(self, index, rva, chains, boundary):
+    def _record(self, index, rva, chains, boundary, plan):
         begin, end, info = struct.unpack_from("<III", self.data, index*12)
         require(rva is None or begin <= rva < end, "no_runtime_function")
         self.image.extent(begin, end-begin, code=True)
@@ -297,11 +452,13 @@ class Functions:
             direct = boundary if rva is not None and not secondary else None
             if flags and not prolog and not flags & 8:
                 direct = None
-            prolog, ops = version_three(payload, frame, flags & 8, prolog, end-begin, pc, boundary=direct)
+            prolog, ops = version_three(payload, frame, flags & 8, prolog, end-begin, pc,
+                                        boundary=direct, plan=plan)
+            require(not secondary or plan is None or plan.frame is None, "secondary_frame_setup")
         else:
-            require(not frame, "frame_register_required")
             prolog, ops = conventional(payload, count, version, prolog, end-begin, pc,
-                                       chained=secondary, inherited=rva is None, boundary=boundary)
+                                       chained=secondary, inherited=rva is None, boundary=boundary,
+                                       plan=plan, frame=frame)
         require(not secondary or all(delta == 0 for _, delta in ops), "secondary_stack_change")
         if chains:
             require(offset+length <= self.offset or self.offset+len(self.data) <= offset,
@@ -351,6 +508,7 @@ def stack_source(read, doc, mode, location, proof):
     proof.update(stack_file_offset=stack, stack_byte_count=length, stack_block_sha256=sha(stack_data))
     excluded = []
     sp = top
+    registers = {}
     if mode == "exception":
         details = doc["exception_context"]["details"]
         frames = details["exception_frames"]
@@ -370,9 +528,11 @@ def stack_source(read, doc, mode, location, proof):
                 require(size == 1232 and struct.unpack_from("<Q", stack_data, pos+0x98)[0] == sp and
                         hex(struct.unpack_from("<Q", stack_data, pos+0xf8)[0]) == control["ip"],
                         "exception_context_conflict")
+                registers = context_registers(stack_data[pos:pos+size], stack+pos, "exception_context")
         require(details["context_record_read"] and frames and frames[0]["reconstructed_control_matches"] is True,
                 "exception_context_missing")
     else:
+        registers = context_registers(header[0x348:0x448], 0x348, "header_context")
         control = saved
         frames = doc["dbgeng"]["frames"]
         selected = doc["dbgeng"]["selected_context"]
@@ -387,7 +547,7 @@ def stack_source(read, doc, mode, location, proof):
     ip = location["crash_image_base"]+location["crash_ip_rva"]
     require(frames and control["ip"] == frames[0]["ip"] == hex(ip) and frames[0]["sp"] == hex(sp) and
             not sp % 8 and top <= sp <= top+length-8, "unconfirmed_starting_frame")
-    return top, stack_data, sp, frames, excluded, ranges
+    return top, stack_data, sp, frames, excluded, ranges, registers
 
 
 def reader_step(frames, index, prefix, ip, sp, caller, next_sp):
@@ -436,7 +596,7 @@ def reader_divergence(frames, index, ip, sp, slot, caller, top, data, excluded):
 
 def project(image, read, doc, mode, location, proof, modules, window):
     """Follow calculated positions independently of the reader's next frame."""
-    top, data, sp, frames, excluded, ranges = stack_source(read, doc, mode, location, proof)
+    top, data, sp, frames, excluded, ranges, registers = stack_source(read, doc, mode, location, proof)
     base = location["crash_image_base"]
     entry = location["triage_entry_offset"]
     rva = location["crash_ip_rva"]
@@ -461,9 +621,11 @@ def project(image, read, doc, mode, location, proof, modules, window):
             proof["unwind_code_windows"].append(dict(triage_entry_offset=entry, **code))
             require(code["unwind_code_status"] != "conflicting_copies", "inconsistent_saved_slices")
             require(code["unwind_code_status"] != "different", "projected_code_difference")
-        row = tables[entry].position(rva, chains=multi, boundaries=multi)
+        plan = RegisterPlan() if multi else None
+        row = tables[entry].position(rva, chains=multi, boundaries=multi, plan=plan)
         if multi:
             row["triage_entry_offset"] = entry
+            plan.apply(row, registers, sp, top, len(data), proof["stack_file_offset"])
             if row.get("unwind_adjustment_basis") == "v2_pop_return":
                 length = row["runtime_begin_rva"]+row["unwind_epilog_last"]-rva+1
                 require(code["unwind_code_status"] == "matched" and code["window_covered_bytes"] >= length
@@ -497,6 +659,8 @@ def project(image, read, doc, mode, location, proof, modules, window):
             if len(tables) < len(modules):
                 return "unvisited_caller_reference"
             return "different_loaded_module"
+        if multi:
+            plan.restore(row, registers, index, top, data, proof["stack_file_offset"], excluded)
         entry, base, rva, sp = offset, begin, caller-begin, slot+8
     return "frame_limit"
 
