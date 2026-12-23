@@ -11712,6 +11712,9 @@ dump alone. The controller never treats a handle argument as a path.
 | `--whea --event-log-handle H --event-sha256 HEX --event-record-id N` | [WHEA event in EVTX](#compare-a-whea-record-in-a-saved-system-log), up to 256 MiB |
 | `--reboot-log-handle H --log-sha256 HEX --record-id N` | [Restart in EVTX](#compare-a-reboot-event-with-a-saved-dump), up to 256 MiB |
 
+To compare both WER channels with the dump, use the [WER pair](#compare-a-kernel-dump-with-windows-error-reports)
+instead of the selections in the table.
+
 The restart selection can stand alone or follow `--fault-site`,
 `--exception-context`, `--whea` or either WHEA event selection.
 It accepts the same time, clock history and boot window options as
@@ -12231,6 +12234,72 @@ can occur even when the dump precedes Event 41 and all five stop fields
 match. A second spanning a boundary leaves placement open. Inspect
 `previous_start`, `receiving_start` and the two clock-change counts when
 the comparison is unresolved. [Boot window evidence](ARCHITECTURE.md#saved-boot-windows)
+
+### Compare a kernel dump with Windows error reports
+
+On development main, use an AMD64 kernel dump and the two saved
+[Windows Error Reporting records](#compare-windows-error-reporting-records-across-saved-logs).
+Use PowerShell with `Get-FileHash` available. Set the paths and decimal
+record IDs in the environment variables below. Select each report by
+its own record number. Repeated Application
+reports can share the same report ID. Omit the last option to compare
+only the dump and the two reports. Hashing a file identifies the bytes
+read by the example. It cannot establish where those bytes came from.
+
+```powershell
+$dump = Get-Item -LiteralPath $env:KN_KERNEL_DUMP -ErrorAction Stop
+$systemLog = Get-Item -LiteralPath $env:KN_SYSTEM_EVTX -ErrorAction Stop
+$applicationLog = Get-Item -LiteralPath $env:KN_APPLICATION_EVTX -ErrorAction Stop
+$dumpPin = (Get-FileHash -LiteralPath $dump.FullName -Algorithm SHA256).Hash
+$systemPin = (Get-FileHash -LiteralPath $systemLog.FullName -Algorithm SHA256).Hash
+$appPin = (Get-FileHash -LiteralPath $applicationLog.FullName -Algorithm SHA256).Hash
+$json = & KnLiveDbg.exe --crash-diagnose $dump.FullName --sha256 $dumpPin `
+    --wer-system-log $systemLog.FullName --system-sha256 $systemPin --system-record $env:KN_SYSTEM_WER_RECORD `
+    --application-log $applicationLog.FullName --application-sha256 $appPin --application-record $env:KN_APPLICATION_WER_RECORD `
+    --restart-record $env:KN_RESTART_RECORD
+$code = $LASTEXITCODE
+if ($code -notin 0, 1) { throw 'Check the inputs and output destination.' }
+$report = $json | ConvertFrom-Json
+$report.status
+$report.wer_evidence.status
+$report.wer_evidence.wer_system_vs_header
+$report.wer_evidence.wer_application_vs_header
+$report.wer_evidence.wer_restart_vs_header
+```
+
+For [restricted offline input](#compare-inherited-events-with-a-kernel-dump)
+pass the dump on standard input and the two EVTX files in the parent's
+handle list. Use this argument order after `--mode offline`.
+
+```text
+--crash-diagnose - --sha256 <digest> --wer-system-log-handle <handle> --system-sha256 <digest> --system-record <id> --application-log-handle <handle> --application-sha256 <digest> --application-record <id> [--restart-record <id>]
+```
+
+This is a separate diagnosis mode. It cannot be combined with WHEA,
+fault-site or reboot-log options. The optional restart record belongs
+to the same System archive as its WER report. Both EVTX files must be
+distinct, with different hashes. Keep the output private.
+
+Check `wer_evidence.status` even when `status` is `matched_stop_data`.
+The top-level status compares the dump header with the debugger.
+Each `wer_*_vs_header` object compares the stop code and the four
+parameters in order. A missing comparison is null. The archive fields
+retain decimal strings and the dump fields retain hexadecimal strings.
+
+| Comparison result | Meaning |
+| --- | --- |
+| `matching_recorded_fields` | Both reports agree with one another and with the qualified dump stop. Any requested restart is corroborated. |
+| `conflicting_recorded_fields` | At least one observed comparison contradicts the proposed match. Inspect the cited fields. |
+| `report_pair_unresolved` | The report pair could not be confirmed. |
+| `restart_interval_unresolved` | The requested restart comparison lacks a complete, consistent interval. |
+| `dump_stop_unqualified` | The dump could not qualify its stop information. Raw field comparisons can still be available. |
+
+Exit 0 requires `matching_recorded_fields`. Exit 1 covers disagreement,
+incomplete evidence or a failed input check. A failed admission has only
+a top-level reason. Exit 2 covers named syntax or output errors. A blocked
+restricted selection returns 5. These comparisons cannot establish that
+Windows wrote this particular file, identify a physical host or attribute
+the crash. [Evidence rules](ARCHITECTURE.md#matching-dump-fields-to-windows-error-reports)
 
 ### Compare Windows Error Reporting records across saved logs
 

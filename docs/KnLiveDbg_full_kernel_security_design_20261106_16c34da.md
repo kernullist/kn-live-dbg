@@ -1610,6 +1610,8 @@ AMD64 소형 덤프에서 장치 드라이버가 보고한 `0x124` 오류의 [�
 
 [같은 System 로그에서 WHEA 기록 시점과 부팅 구간을 대조](COMMAND_REFERENCE.md#place-a-whea-event-between-saved-boot-markers)할 때는 WHEA와 Kernel-Power 41을 한 파일에서 선택하고, 지정한 레코드 범위 전체의 연속성과 컴퓨터 이름을 확인한다. 마지막 두 운영체제 시작 기록을 기준으로 레코드 번호와 기록 시각이 가리키는 구간을 각각 제시한다. 둘이 다르면 판정을 보류한다. 오류 데이터 전체와 중지 코드 및 인수 네 개가 일치하고 이전 부팅의 시작 시각과 가동 시간 추정이 맞아야 덤프와의 시간 차이를 계산한다. 덤프 시각의 초 단위 정밀도를 반영해 차이의 최솟값과 최댓값을 100ns 단위로 보고한다. 재부팅 뒤에 같은 오류가 기록될 수도 있으므로 실제 고장 시각과 원인은 미확정으로 남긴다. [재부팅 전후에 같은 오류를 기록한 검증 사례](VALIDATION.md#whea-publication-across-a-saved-restart)
 
+개발 버전은 [덤프와 Windows 오류 보고서](COMMAND_REFERENCE.md#compare-a-kernel-dump-with-windows-error-reports)를 함께 읽는다. System과 Application 로그에서 각각 한 건을 선택해 보고서 ID와 컴퓨터 이름, 중지 정보를 대조한다. 각 기록의 중지 코드와 인수 네 개를 덤프 헤더와 개별 비교하고, 선택한 재부팅 기록이 있으면 System 로그 구간의 연속성도 확인한다. 덤프 속성이나 디버거의 정지 상태를 확인할 수 없을 때는 값이 같아도 판정을 보류한다. 같은 보고서 ID의 반복 기록을 여러 장애로 세지 않는다. [판정 절차](ARCHITECTURE.md#matching-dump-fields-to-windows-error-reports)와 [검증 범위](VALIDATION.md#windows-error-reports-and-a-kernel-dump-on-2026-12-23)를 구분한다.
+
 ### 17.5. 진단과 탐지의 공동 보고
 
 보고서는 “원인 후보”, “지지 사실”, “반증”, “미관측 범위”, “다음에 필요한 관측”을 갖는다. 보안 사건과 정상 장애가 같은 kernel primitive를 사용하더라도, 악성 의도를 전제하지 않고 동일한 증거에서 서로 다른 가설을 비교한다.

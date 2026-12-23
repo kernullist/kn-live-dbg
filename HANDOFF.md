@@ -1,10 +1,23 @@
 # KnLiveDbg 구현 인수인계
 
-2026-12-23 KST · `main` · P14/P04/P13/P16 · 오프라인 덤프와 이벤트 파일 대조
+2026-12-23 KST · `main` · P13/P14/P16 · 커널 덤프와 Windows 오류 보고서 대조
+
+**개발 버전에서 덤프 헤더와 Windows 오류 보고서 두 건의 중지 코드와 인수 네 개를 필드별로 대조한다.** 실제 덤프에서 값이 일치했으나 해석하지 못한 속성이 남아 `dump_stop_unqualified`로 판정했다. 다른 장애의 기록을 선택했을 때는 충돌을 보고했다.
+
+## 완료한 덤프와 Windows 오류 보고서 대조
+
+- [명령 예제](docs/COMMAND_REFERENCE.md#compare-a-kernel-dump-with-windows-error-reports)에 System과 Application EVTX를 각각 지정하는 방법을 추가했다. 제한된 오프라인 모드에서는 덤프를 표준 입력으로 받고 EVTX 두 개를 별도 핸들로 받는다.
+- [판정 절차](docs/ARCHITECTURE.md#matching-dump-fields-to-windows-error-reports)는 두 보고서의 일치 여부와 각 기록의 덤프 대조 결과를 구분한다. 재부팅 기록을 지정하면 해당 System 구간의 연속성도 확인한다. 반복 보고를 별도 장애로 합산하지 않는다.
+- [검증 기록](docs/VALIDATION.md#windows-error-reports-and-a-kernel-dump-on-2026-12-23)에 실제 덤프와 합성 대조군의 차이를 남겼다. 새 보고서와 일부 필드만 남은 텍스트도 공개 전 검사에서 차단한다.
+
+## 남은 오류 보고서 대조 과제
+
+- 출처와 수집 절차를 독립적으로 검증할 수 있는 덤프와 로그로 다른 Windows 빌드 및 덤프 형식의 판정을 확인해야 한다. 보고서의 값만으로 동일 물리 호스트나 부팅 회차, 원본 덤프 파일을 식별할 수 없다.
+- 장치 경고와 장애 원인의 연관성은 아래의 호스트 기록과 장치 식별 정보를 추가로 대조해야 한다.
+
+## 앞서 완료한 오프라인 이벤트 대조
 
 **개발 버전에서 덤프 한 개와 이벤트 파일을 최대 두 개까지 경로 인자 없이 대조할 수 있다.** 실제 소형 덤프와 System 로그의 중지 코드 및 인수 네 개가 일치했다. 덤프 속성 일부가 미확인 상태여서 저장장치 경고와 장애의 선후 관계는 미확정이다.
-
-## 완료한 오프라인 이벤트 대조
 
 - [실행 예제](docs/COMMAND_REFERENCE.md#compare-inherited-events-with-a-kernel-dump)에 부모가 덤프를 표준 입력으로, 이벤트 파일을 핸들 목록으로 넘기는 방법을 기록했다. WHEA XML 또는 EVTX, 재부팅 EVTX를 각각 지정할 수 있다. 한 EVTX에서 WHEA 또는 저장장치 기록과 재부팅을 대조할 때는 부팅 구간 옵션을 사용한다.
 - [판독 절차](docs/ARCHITECTURE.md#inherited-event-files)에서 입력마다 별도 해시를 확인한다. 입력끼리 또는 출력과 같은 파일이면 거부한다. 디버거를 실행하기 전에 덤프를 먼저 검증하고 이벤트 파일을 확인한다. 결과를 내기 전 파일의 식별 정보와 내용을 다시 확인한다.

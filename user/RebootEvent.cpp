@@ -950,6 +950,33 @@ WheaArchive ReadWheaArchive(const std::wstring& name, const std::wstring& pin, u
     return result;
 }
 
+const wchar_t* OpenNamedWerArchive(etl_profile::SavedEtlInput& archive, const std::wstring& name, const std::wstring& pin)
+{
+    std::wstring digest;
+    uint64_t bytes = 0;
+    return OpenEventArchive(archive, name, pin, digest, bytes, nullptr);
+}
+
+WerArchive ReadAdmittedWerArchive(const etl_profile::SavedEtlInput& archive, WerRecordKind kind,
+    uint64_t reportId, uint64_t restartId)
+{
+    WerArchive result;
+    result.report.id = reportId;
+    if (restartId) { result.interval.emplace().restart.id = restartId; }
+    result.digest = archive.File.Sha256;
+    result.bytes = archive.File.Bytes();
+    if (result.digest.empty() || archive.PinnedVolumePath().empty()) { return result; }
+    const auto& path = archive.PinnedVolumePath();
+    ReadWerRecord(path, kind, result.report);
+    if (result.interval)
+    {
+        ReadWerRecord(path, WerRecordKind::Restart, result.interval->restart);
+        ReadWerInterval(path, result.report, *result.interval);
+    }
+    result.status = L"pinned_archive_read";
+    return result;
+}
+
 WerArchive ReadWerArchive(const std::wstring& name, const std::wstring& pin, WerRecordKind kind, uint64_t reportId, uint64_t restartId)
 {
     WerArchive result;
@@ -958,13 +985,7 @@ WerArchive ReadWerArchive(const std::wstring& name, const std::wstring& pin, Wer
     etl_profile::SavedEtlInput archive;
     if (auto failure = OpenEventArchive(archive, name, pin, result.digest, result.bytes, &result.error))
     { result.status = failure; return result; }
-    const auto& path = archive.PinnedVolumePath();
-    ReadWerRecord(path, kind, result.report);
-    if (result.interval)
-    {
-        ReadWerRecord(path, WerRecordKind::Restart, result.interval->restart);
-        ReadWerInterval(path, result.report, *result.interval);
-    }
+    result = ReadAdmittedWerArchive(archive, kind, reportId, restartId);
     if (!archive.Revalidated())
     {
         result = WerArchive{};
@@ -973,7 +994,6 @@ WerArchive ReadWerArchive(const std::wstring& name, const std::wstring& pin, Wer
         result.status = L"event_source_changed_or_unreadable";
         return result;
     }
-    result.status = L"pinned_archive_read";
     return result;
 }
 

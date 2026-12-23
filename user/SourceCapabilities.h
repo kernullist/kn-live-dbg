@@ -24,7 +24,7 @@ inline const std::vector<SourceCapability>& SourceCapabilities()
     static const std::vector<SourceCapability> capabilities =
     {
         {L"session", L"restricted_launch", L"local_cli", L"implemented", L"one_shot",
-            L"leading_mode_selector;closed_operation_list;inherited_local_trace_file;offline_inherited_pinned_crash_dump;offline_inherited_pinned_crash_events;self_probe_requires_residency_consent",
+            L"leading_mode_selector;closed_operation_list;inherited_local_trace_file;offline_inherited_pinned_crash_dump;offline_inherited_pinned_crash_events;offline_inherited_wer_pair;self_probe_requires_residency_consent",
             L"offline_observe_collect_lab;offline_crash_single_dump_no_named_inputs;offline_crash_two_distinct_event_files_max;collect_only_approved_inherited_wait_samples;lab_only_confirmed_inherited_wait;no_controller_device_or_transport;other_processes_and_legacy_launch_outside_scope"},
         {L"session", L"mutation_gate", L"native", L"implemented", L"per_handle",
             L"default_write_denied_driver_flag;explicit_write_enable;confirmed_session_status",

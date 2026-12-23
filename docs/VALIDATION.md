@@ -13917,6 +13917,48 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Windows error reports and a kernel dump on 2026-12-23
+
+The [dump comparison](COMMAND_REFERENCE.md#compare-a-kernel-dump-with-windows-error-reports)
+read a private AMD64 kernel small dump and separate System and Application
+EVTX exports. The five header fields agreed with the native Windows event
+properties for the restart and the selected WER reports. Two Application
+records with the same report ID produced the same comparison. The
+System interval was continuous. Unknown dump attributes kept the
+verdict at `dump_stop_unqualified`. A separate Application record
+with a different ID and stop tuple produced `conflicting_recorded_fields`.
+This checks recorded values. It cannot establish file provenance,
+boot identity or the cause of the crash.
+
+The [evidence rules](ARCHITECTURE.md#matching-dump-fields-to-windows-error-reports)
+were also exercised with a synthetic dump populated from the stop
+fields of retained reports. This is a constructed positive control.
+The seven cases in `tools/test-wer-crash.py` checked the two input
+routes, each of the five field mismatches, repeated and absent reports,
+a gap in the System interval, a zero stop code, live and offline flags,
+wrong hashes, duplicate inputs and redirected output aliases.
+The previous controller rejected the new forms. Its standalone WER
+output matched the candidate byte for byte on the private comparisons.
+
+The documented example passed on Windows PowerShell 5.1 with its
+default module path. The first run inherited a module path on which
+`Get-FileHash` was unavailable. Only the child environment was changed.
+Before updating the public content check, 66 complete or clipped
+samples went undetected. The updated rule blocked all 66, including
+UTF-8 and UTF-16 fragments.
+
+The serial Windows x64 MSVC build recompiled eight units and reused
+198 objects after checking their hashes. In addition to the seven cases,
+120 related tests, two history checks, 3,112 command checks and 161
+public content tests passed. The standalone WER suite identified
+46 matching and 41 contrary Application records in a separate retained
+sample. The restricted launch, output, source capability, probe catalog,
+ETL, full dump and CPU trace checks passed. The support matrix agreed
+with the executable.
+An existing C4456 warning in `EtlProfile.cpp` remained. The default
+MSBuild Release build, live drivers, remote debuggers and other
+Windows versions were outside this run.
+
 ## Inherited event files on 2026-12-23
 
 The [offline controller](COMMAND_REFERENCE.md#compare-inherited-events-with-a-kernel-dump)

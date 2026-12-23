@@ -2115,6 +2115,21 @@ class PublicContentTests(unittest.TestCase):
                         self.assertIn("private-evidence-bundle", {hit["rule"] for hit in hits})
         self.assertFalse(AUDIT.inspect("example.json", b'{"before":1,"after":2,"mixed":0,"first_sample":10}'))
 
+    def test_saved_wer_dump_and_fragments(self):
+        rows = [dict(schema="kn.crash_diagnosis.v13"), dict(schema="kn.wer_dump_comparison.v1"),
+                dict(candidate="wer_reports_describe_dump_stop")]
+        for key in ("wer_evidence", "wer_header_code_match", "wer_header_parameter_matches",
+                    "wer_header_tuple_match", "wer_dump_stop_qualified", "wer_system_vs_header",
+                    "wer_application_vs_header", "wer_restart_vs_header"):
+            rows.append({key: None})
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                for text in (json.dumps(row), "log\n" + json.dumps({"result": [row]}, indent=2)[:-5]):
+                    with self.subTest(row=row, encoding=encoding):
+                        hits = AUDIT.inspect("capture.txt", text.encode(encoding))
+                        self.assertIn("private-evidence-bundle", {hit["rule"] for hit in hits})
+        self.assertFalse(AUDIT.inspect("example.json", b'{"matches":[true,false],"same_version":false}'))
+
     def test_saved_storage_window_and_fragments(self):
         rows = [dict(schema="kn.crash_diagnosis.v12"), dict(schema="kn.storage_reset_window.v1"),
                 dict(candidate="storage_reset_between_saved_starts")]

@@ -72,4 +72,17 @@ inline WerReportPair CompareWerReportPair(const WerArchive& system, const WerArc
 void DecodeWerReport(const BYTE* xml, UINT byteCount, WerRecordKind kind, WerRecord& record);
 WerArchive ReadWerArchive(const std::wstring& name, const std::wstring& pin, WerRecordKind kind,
     uint64_t reportId, uint64_t restartId = 0);
+// The caller holds both admitted archive leases through final revalidation.
+const wchar_t* OpenNamedWerArchive(etl_profile::SavedEtlInput& archive, const std::wstring& name, const std::wstring& pin);
+WerArchive ReadAdmittedWerArchive(const etl_profile::SavedEtlInput& archive, WerRecordKind kind,
+    uint64_t reportId, uint64_t restartId = 0);
+
+struct WerDumpComparison
+{
+    std::wstring report, hypothesis;
+    bool matched = false;
+};
+
+WerDumpComparison CompareWerDump(const WerArchive& systemLog, const WerArchive& application,
+    const SavedCrashStop& header, bool qualified);
 int RunWerReports(const std::vector<std::wstring>& args);

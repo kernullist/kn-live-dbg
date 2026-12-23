@@ -28,7 +28,8 @@ REBOOT_REPORT_SCHEMAS = ("kn.crash_diagnosis.v4", "kn.reboot_timeline.v1", "kn.c
                          "kn.reboot_clock_history.v1", "kn.crash_diagnosis.v6", "kn.reboot_boot_window.v1", "kn.wer_report_comparison.v1",
                          "kn.crash_diagnosis.v7", "kn.crash_diagnosis.v8", "kn.crash_diagnosis.v9",
                          "kn.whea_event_comparison.v2", "kn.crash_diagnosis.v10", "kn.whea_boot_window.v1",
-                         "kn.crash_diagnosis.v11", "kn.crash_diagnosis.v12", "kn.storage_reset_window.v1")
+                         "kn.crash_diagnosis.v11", "kn.crash_diagnosis.v12", "kn.storage_reset_window.v1",
+                         "kn.crash_diagnosis.v13", "kn.wer_dump_comparison.v1")
 EXCEPTION_CONTEXT_FIELDS = ("exception_context", "exception_context_flags", "exception_record_read",
                             "context_record_read", "exception_control", "exception_record", "first_matches_exception",
                             "exception_data_hr", "exception_control_hr", "context_stack_hr", "exception_read_offset",
@@ -64,6 +65,9 @@ REBOOT_EVIDENCE_FIELDS = ("dump_sha256", "crash_probe_status", "crash_input_reva
                        "clock_delta_100ns", "boot_start_record_id", "boot_start_xml_filetime", "boot_start_typed_filetime",
                        "contiguous_from_record_id", "last_read_record_id", "last_shutdown_marker_id", "earlier_restart_record_id",
                        "previous_start_in_estimated_boot", "wer_record_id", "wer_event_filetime", "wer_report_guid", "wer_bugcheck_code",
+                       "wer_evidence", "wer_header_code_match", "wer_header_parameter_matches",
+                       "wer_header_tuple_match", "wer_dump_stop_qualified", "wer_system_vs_header",
+                       "wer_application_vs_header", "wer_restart_vs_header",
                        "wer_bugcheck_parameters", "wer_log_sha256", "same_wer_report_id", "wer_intervening_record", "restart_report_corroborated")
 CRASH_SCHEMAS = (*REBOOT_REPORT_SCHEMAS, "kn.crash_diagnosis.v1", "kn.crash_diagnosis.v2", "kn.crash_diagnosis.v3",
                  "kn.whea_event_comparison.v1", "kn.reboot_event_comparison.v1")
@@ -1298,7 +1302,7 @@ ETL_COMPARISON_FIELDS = tuple(frozenset(fields) for fields in (
     ("case_id", "sample_family", "partition", "independence_group"), ("supplied_source_partition", "case_id", "acquisition"),
 ))
 DUMP_EVIDENCE_MARKERS = (*DUMP_EVIDENCE_SCHEMAS, *(f'"{field}"' for field in REBOOT_EVIDENCE_FIELDS), "same_recorded_bugcheck_report",
-                         "storage_reset_between_saved_starts", "driver_name_in_opaque_section", "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
+                         "wer_reports_describe_dump_stop", "storage_reset_between_saved_starts", "driver_name_in_opaque_section", "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
                          '"filetime_100ns"', '"property_count"', '"system_time_utc"',
                          *(f'"{field}"' for field in FAULT_SITE_FIELDS), '"entry_stride"', '"lookup_hr"',
                          '"base"', "saved_context_at_reported_instruction",
@@ -2888,7 +2892,7 @@ def detached_evidence_object(text, offset, decoder, field_sets, schemas) -> bool
             if key == "candidate" and value in ("low_available_memory_around_faults",
                                                 "outside_request_present_throughout_selected_disk_time",
                                                 "another_request_at_every_selected_disk_initiation",
-                                                "storage_reset_between_saved_starts", "driver_name_in_opaque_section", "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
+                                                "wer_reports_describe_dump_stop", "storage_reset_between_saved_starts", "driver_name_in_opaque_section", "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
                                                 "saved_context_at_reported_instruction", "exception_context_at_reported_instruction",
                                                 "allocation_live_at_age_in_each_steady_round"):
                 return True

@@ -6,6 +6,7 @@
 
 #include <iostream>
 #include <string_view>
+#include <utility>
 
 namespace
 {
@@ -41,6 +42,20 @@ namespace
     {
         return L"{\"wer_log_sha256\":" + OptionalText(log.digest) + L",\"bytes\":" + Quote(std::to_wstring(log.bytes)) +
             L",\"status\":" + Quote(log.status) + L",\"win32_error\":" + Error(log.error) + L",\"report\":" + RecordJson(log.report) + L"}";
+    }
+
+    std::wstring HeaderMatch(const SavedCrashStop& header, const WerRecord& row)
+    {
+        if (!header.code || !row.stop) { return L"null"; }
+        std::wstring parameters;
+        for (size_t i = 0; i < header.args.size(); ++i)
+        {
+            if (i) { parameters += L","; }
+            parameters += Agreement(header.args[i] == row.stop->args[i]);
+        }
+        return std::wstring(L"{\"wer_header_code_match\":") + Agreement(header.code == row.stop->code) +
+            L",\"wer_header_parameter_matches\":[" + parameters + L"],\"wer_header_tuple_match\":" +
+            Agreement(header == *row.stop) + L"}";
     }
 
     struct Evidence
@@ -85,10 +100,16 @@ namespace
         }
     };
 
-    int Compare(const std::vector<std::wstring>& args, const Options& options)
+    struct ReportFields
     {
-        const auto sys = ReadWerArchive(args[0], options.systemPin, WerRecordKind::SystemReport, options.systemRecord, options.restart);
-        const auto app = ReadWerArchive(args[6], options.applicationPin, WerRecordKind::ApplicationReport, options.applicationRecord);
+        WerReportPair pair;
+        bool restartMatch;
+        Evidence evidence;
+        std::wstring fields;
+    };
+
+    ReportFields Describe(const WerArchive& sys, const WerArchive& app)
+    {
         const auto pair = CompareWerReportPair(sys, app);
         Evidence evidence;
         evidence.Cite(pair.sameGuid, {L"/report_pair/same_wer_report_id", L"/system_log/report/wer_report_guid", L"/application_log/report/wer_report_guid"});
@@ -122,18 +143,85 @@ namespace
                 L",\"same_recorded_computer\":" + Agreement(restartMachine) + L",\"same_reported_stop\":" + Agreement(restartStop) +
                 L",\"restart_report_corroborated\":" + (restartMatch ? L"true" : L"false") + L",\"win32_error\":" + Error(span.error) + L"}";
         }
+        std::wstring fields = L"\"system_log\":" + ArchiveJson(sys) +
+            L",\"application_log\":" + ArchiveJson(app) + L",\"report_pair\":{\"status\":" + Quote(pair.status) +
+            L",\"same_wer_report_id\":" + Agreement(pair.sameGuid) + L",\"same_reported_stop\":" + Agreement(pair.sameStop) +
+            L",\"same_recorded_computer\":" + Agreement(pair.sameComputer) + L"},\"restart_interval\":" + spanJson;
+        return {pair, restartMatch, std::move(evidence), std::move(fields)};
+    }
+
+    int Compare(const std::vector<std::wstring>& args, const Options& options)
+    {
+        const auto sys = ReadWerArchive(args[0], options.systemPin, WerRecordKind::SystemReport, options.systemRecord, options.restart);
+        const auto app = ReadWerArchive(args[6], options.applicationPin, WerRecordKind::ApplicationReport, options.applicationRecord);
+        auto [pair, restartMatch, evidence, fields] = Describe(sys, app);
         const auto next = !evidence.contrary.empty() ? L"compare_the_original_records_for_conflicting_fields" :
             !pair.matches ? L"verify_selected_log_pins_and_records" :
             options.restart && !restartMatch ? L"inspect_the_selected_system_interval" : L"obtain_independently_collected_incident_dump";
         evidence.Cite({}, {L"/source_authenticated", L"/same_host_boot_verified", L"/dump_content_verified"});
-        const auto json = L"{\"schema\":\"kn.wer_report_comparison.v1\",\"system_log\":" + ArchiveJson(sys) +
-            L",\"application_log\":" + ArchiveJson(app) + L",\"report_pair\":{\"status\":" + Quote(pair.status) +
-            L",\"same_wer_report_id\":" + Agreement(pair.sameGuid) + L",\"same_reported_stop\":" + Agreement(pair.sameStop) +
-            L",\"same_recorded_computer\":" + Agreement(pair.sameComputer) + L"},\"restart_interval\":" + spanJson +
+        const auto json = L"{\"schema\":\"kn.wer_report_comparison.v1\"," + fields +
             L",\"assessment\":" + evidence.Json(next) +
             L",\"source_authenticated\":false,\"same_host_boot_verified\":false,\"dump_content_verified\":false,\"attributed_cause\":null}";
         return WriteCapabilityJson(json) ? (pair.matches && (!options.restart || restartMatch) ? 0 : 1) : 2;
     }
+}
+
+WerDumpComparison CompareWerDump(const WerArchive& sys, const WerArchive& app, const SavedCrashStop& header, bool qualified)
+{
+    const auto data = Describe(sys, app);
+    const auto& pair = data.pair;
+    Evidence e;
+    e.Cite(pair.sameGuid, {L"/wer_evidence/report_pair/same_wer_report_id"});
+    e.Cite(pair.sameComputer, {L"/wer_evidence/report_pair/same_recorded_computer"});
+    e.Cite(pair.sameStop, {L"/wer_evidence/report_pair/same_reported_stop"});
+    const auto agrees = [&](const WerRecord& row) -> std::optional<bool> {
+        if (!header.code || !row.stop) { return {}; }
+        return header == *row.stop;
+    };
+    e.Cite(agrees(sys.report), {L"/wer_evidence/wer_system_vs_header", L"/wer_evidence/system_log/report"});
+    e.Cite(agrees(app.report), {L"/wer_evidence/wer_application_vs_header", L"/wer_evidence/application_log/report"});
+    if (sys.interval)
+    {
+        e.Cite(agrees(sys.interval->restart), {L"/wer_evidence/wer_restart_vs_header", L"/wer_evidence/restart_interval/restart"});
+        e.Cite(sys.interval->restart.SameComputer(sys.report), {L"/wer_evidence/restart_interval/same_recorded_computer"});
+        e.Cite(sys.interval->restart.SameStop(sys.report), {L"/wer_evidence/restart_interval/same_reported_stop"});
+        const std::wstring_view span(sys.interval->status);
+        std::optional<bool> ordered;
+        if (span == L"continuous_saved_system_records") { ordered = true; }
+        if (span == L"record_order_conflict" || span == L"recorded_clock_order_conflict") { ordered = false; }
+        e.Cite(ordered, {L"/wer_evidence/restart_interval/coverage"});
+    }
+    if (!pair.matches && e.contrary.empty()) { e.Cite({}, {L"/wer_evidence/report_pair/status"}); }
+    if (!qualified) { e.Cite({}, {L"/wer_evidence/wer_dump_stop_qualified"}); }
+    const auto pins = {L"/dump_sha256", L"/header/bugcheck", L"/wer_evidence/system_log/wer_log_sha256",
+        L"/wer_evidence/application_log/wer_log_sha256"};
+    if (!e.support.empty()) { e.Cite(true, pins); }
+    if (!e.contrary.empty()) { e.Cite(false, pins); }
+    if (qualified) { e.Cite(true, {L"/dbgeng/bugcheck", L"/dbgeng/initial_stop"}); }
+
+    const bool conflict = !e.contrary.empty();
+    const bool matched = !conflict && qualified && pair.matches && (!sys.interval || data.restartMatch) && e.missing.empty();
+    const auto status = conflict ? L"conflicting_recorded_fields" : !pair.matches ? L"report_pair_unresolved" :
+        sys.interval && !data.restartMatch ? L"restart_interval_unresolved" :
+        !qualified ? L"dump_stop_unqualified" : matched ? L"matching_recorded_fields" : L"comparison_incomplete";
+    const auto next = conflict ? L"inspect_the_conflicting_record_and_header_fields" :
+        !pair.matches ? L"verify_selected_log_pins_and_records" :
+        sys.interval && !data.restartMatch ? L"inspect_the_selected_system_interval" :
+        !qualified ? L"verify_dump_attributes_and_debugger_stop" : L"verify_host_and_boot_provenance";
+    e.Cite({}, {L"/source_authenticated", L"/assessment/host_crash_verified", L"/wer_evidence/same_host_boot_verified"});
+    WerDumpComparison result;
+    result.matched = matched;
+    result.report = L"{\"schema\":\"kn.wer_dump_comparison.v1\",\"status\":" + Quote(status) + L"," + data.fields +
+        L",\"wer_dump_stop_qualified\":" + Agreement(qualified) +
+        L",\"wer_system_vs_header\":" + HeaderMatch(header, sys.report) +
+        L",\"wer_application_vs_header\":" + HeaderMatch(header, app.report) +
+        L",\"wer_restart_vs_header\":" + (sys.interval ? HeaderMatch(header, sys.interval->restart) : L"null") +
+        L",\"same_host_boot_verified\":false,\"attributed_cause\":null}";
+    result.hypothesis = L"{\"candidate\":\"wer_reports_describe_dump_stop\",\"state\":" +
+        Quote(matched ? L"supported_by_recorded_fields" : conflict ? L"conflicting_recorded_fields" : L"unresolved") +
+        L",\"support\":" + Evidence::Pointers(e.support) + L",\"contrary\":" + Evidence::Pointers(e.contrary) +
+        L",\"missing\":" + Evidence::Pointers(e.missing) + L",\"next\":" + Quote(next) + L"}";
+    return result;
 }
 
 int RunWerReports(const std::vector<std::wstring>& args)

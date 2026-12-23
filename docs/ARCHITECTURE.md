@@ -15084,7 +15084,9 @@ It reads XML through the independent handle. The Windows event log API
 needs a path for EVTX. After checking the file header, the reader
 derives a volume GUID path from the lease, holds every ancestor against
 writes and deletion, and checks that the path identifies the same file.
-One archive can supply both records for a boot window. Separate WHEA
+For [a WER pair](#matching-dump-fields-to-windows-error-reports), the
+System archive can also supply a restart record. One archive can supply
+both records for a boot window. Separate WHEA
 and restart selections must refer to distinct files.
 
 The controller retains the event files and any directory handles through
@@ -15495,6 +15497,32 @@ retains supporting and contrary observations together. Missing startup
 events, sleep and clock behavior outside the captured records remain possible.
 Linking the files to the same host and boot requires independent acquisition
 provenance.
+
+### Matching dump fields to Windows error reports
+
+The [dump diagnosis](COMMAND_REFERENCE.md#compare-a-kernel-dump-with-windows-error-reports)
+uses the [cross-channel reader](#cross-channel-windows-error-reports)
+with two distinct, separately pinned EVTX files. Named and inherited
+inputs share the same report logic. Both archive handles and their
+directory leases stay open until the report is written. File identities,
+contents and volume paths are checked again after the comparisons.
+Admission failures withhold observed digests. A failed final check
+discards the comparisons.
+
+Each selected record is compared directly with the saved stop code and
+each of the four 64-bit arguments. A missing or zero dump code leaves
+these comparisons unavailable. The verdict also requires a kernel dump,
+an initial debugger stop, matching debugger and header fields, ordinary
+dump attributes and a confirmed debugger session end. Raw matches with
+unknown attributes remain visible. They cannot qualify the dump.
+
+The assessment cites supporting, conflicting and missing observations
+separately. A recorded contradiction takes precedence over incomplete
+evidence. An optional restart must match through the same continuous
+System interval as in the two-log reader. Equality of stop fields
+cannot authenticate an incident, a host, a boot or a cause. Multiple
+Application records with one report ID do not count as separate crashes.
+[Validation](VALIDATION.md#windows-error-reports-and-a-kernel-dump-on-2026-12-23)
 
 ### Cross-channel Windows error reports
 

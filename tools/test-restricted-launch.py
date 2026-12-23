@@ -177,6 +177,7 @@ def main():
         assert launch["availability"] == "not_probed" and launch["consistency"] == "one_shot"
         assert "offline_inherited_pinned_crash_dump" in launch["requirements"]
         assert "offline_inherited_pinned_crash_events" in launch["requirements"]
+        assert "offline_inherited_wer_pair" in launch["requirements"]
         assert "offline_crash_two_distinct_event_files_max" in launch["limits"]
         assert "offline_crash_single_dump_no_named_inputs" in launch["limits"]
         assert "collect_only_approved_inherited_wait_samples" in launch["limits"]
@@ -207,7 +208,8 @@ def main():
                                  "--crash-diagnose - --sha256 <digest> [--fault-site | --exception-context | --whea | --whea-driver]",
                                  "--crash-diagnose - --sha256 <digest> --whea --event-xml-handle <handle> --event-sha256 <digest>",
                                  "--crash-diagnose - --sha256 <digest> --whea --event-log-handle <handle> --event-sha256 <digest> --event-record-id <id>",
-                                 "--crash-diagnose - --sha256 <digest> [--fault-site | --exception-context | --whea] --reboot-log-handle <handle> --log-sha256 <digest> --record-id <id> [--compare-time [--clock-history-from <first> [--boot-window [--whea-record-id <id> | --storage-record-id <id>]]]]"]
+                                 "--crash-diagnose - --sha256 <digest> [--fault-site | --exception-context | --whea] --reboot-log-handle <handle> --log-sha256 <digest> --record-id <id> [--compare-time [--clock-history-from <first> [--boot-window [--whea-record-id <id> | --storage-record-id <id>]]]]",
+                                 "--crash-diagnose - --sha256 <digest> --wer-system-log-handle <handle> --system-sha256 <digest> --system-record <id> --application-log-handle <handle> --application-sha256 <digest> --application-record <id> [--restart-record <id>]"]
                 if mode == "lab":
                     expected = ["--help", "--capabilities", "--wait-objects any|all <timeout-ms> --allow-capture --allow-consume "
                                 "--max-satisfied <count> (--inherited-event|--inherited-semaphore <handle>)..."]
