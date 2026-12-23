@@ -3449,6 +3449,7 @@ class PublicContentTests(unittest.TestCase):
                     dict(post_turn_blocked_us=1), dict(post_turn_outside_us=1), dict(wait_breakdown=1),
                     dict(entry_delay_us=1), dict(wait_overrun_us=1),
                     dict(image_content_handoff_json=1), dict(content_handoff=1), dict(worker_handoff=1), dict(routed_recheck=1),
+                    dict(idle_writer=dict(notifications=5, timeouts=0)),
                     dict(observer_query_failures=dict(state=1)), dict(overdue_observed_flushes=1),
                     dict(flush_io_queries={}), dict(overdue_io_queries={}),
                     dict(writer_flush_observer=1), dict(writer_enter_us=1), dict(writer_leave_us=1),

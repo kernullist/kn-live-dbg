@@ -253,7 +253,7 @@ bool KmonImageReadIntegrationSelfTest()
         }
         check(monitor.CapturedImageReadSets.Push(retained), "writer-receives-original-queued-json");
         retained.Retention.reset(); // Only the requeued item owns the queue reservation.
-        monitor.WriterStopping.store(true);
+        monitor.RequestWriterStop();
         monitor.CaptureWriterLoop();
         const auto path = root / L"image-reads" / (L"reads-" + retained.CollectionId + L"-" + std::to_wstring(retained.Id) + L".knreads");
         std::wstring persisted;
@@ -339,7 +339,7 @@ bool KmonImageReadIntegrationSelfTest()
                 "private-store-actual-image-comparison");
             check(DeleteFileW(ownedReference.c_str()) != FALSE, "private-original-source-removed-before-persistence");
             owned.Bytes.clear();
-            secure.WriterStopping.store(true); secure.CaptureWriterLoop();
+            secure.RequestWriterStop(); secure.CaptureWriterLoop();
             const auto collection = folder / L"collections" / std::to_wstring(secure.EvidenceCollectionEpoch.load());
             const auto recovery = RecoverEvidenceJournal(collection.wstring());
             check(secure.ImageReadsWritten.load() == 1 && secure.ImageReadsFailed.load() == 0 && recovery.Closed && recovery.SweepPaths.size() == 1,
@@ -384,7 +384,7 @@ bool KmonImageReadIntegrationSelfTest()
             bounded.ImageRetention.Consume(ImageRetentionClass::Routine, ImageRetentionStream::Recipe, 32ull * 1024 * 1024 - recipeBytes);
             const auto id = bounded.QueueImageReadSet(slice.TargetReads, identity, L"synthetic", Base,
                 &retained.Reference, retained.SliceJson, &slice.Slice);
-            bounded.WriterStopping.store(true); bounded.CaptureWriterLoop();
+            bounded.RequestWriterStop(); bounded.CaptureWriterLoop();
             const auto file = destination / L"image-reads" / (L"reads-" + std::to_wstring(bounded.EvidenceCollectionEpoch.load()) +
                 L"-" + std::to_wstring(id) + L".knslice");
             const auto replay = ReplayImageRecipe(file.wstring(), false, nullptr);
@@ -465,7 +465,7 @@ bool KmonImageReadIntegrationSelfTest()
         clean.Options.LogDirectory = (root / L"clean").wstring();
         check(KmonImageTestAccess::Scan(clean, reference.wstring(), Base, identity, {}, 16, &routing) == CodeOwnership::OwnedVerified &&
             clean.ImageReadsQueued.load() == 1 && clean.ImageSlicesQueued.load() == 1, "clean-sweep-retains-original-matching-range-recipe");
-        clean.WriterStopping.store(true); clean.CaptureWriterLoop();
+        clean.RequestWriterStop(); clean.CaptureWriterLoop();
         const auto cleanBudget = InspectEvidenceStore(clean.Options.LogDirectory, true);
         check(cleanBudget.Budget.Observed && cleanBudget.Collections.size() == 1 &&
             cleanBudget.Collections.front().Retention.Priority == CollectionPriority::Routine &&
@@ -501,8 +501,8 @@ bool KmonImageReadIntegrationSelfTest()
             check(first == CodeOwnership::OwnedUnverified && second == CodeOwnership::OwnedVerified &&
                 multiple.ImageReadsQueued.load() == 2 && DeleteFileW(twoPath.c_str()), "multi-slice-originals-retained-before-reference-removal");
             secondary.Bytes.clear();
-            multiple.WriterStopping.store(true); multiple.CaptureWriterLoop();
-            partialSweep.WriterStopping.store(true); partialSweep.CaptureWriterLoop();
+            multiple.RequestWriterStop(); multiple.CaptureWriterLoop();
+            partialSweep.RequestWriterStop(); partialSweep.CaptureWriterLoop();
             const auto partialReplay = ReplayImageRecipe((root / L"partial-sweep" / L"image-sweeps" /
                 (L"sweep-" + partialId + L".knsweep")).wstring(), false, nullptr);
             check(partialReplay.Status == L"replayed" && Raw(partialReplay.CurrentResult, L"tail_unknown") == L"true" &&
@@ -581,7 +581,7 @@ bool KmonImageReadIntegrationSelfTest()
             trace.SecondaryReads = set;
             trace.SecondaryReads.UnrecordedParserCalls = 1; // Raw evidence remains useful even when replay is denied.
             const auto id = incomplete.QueueImageReadSet(set, identity, L"synthetic", Base, &retained.Reference, L"", &trace);
-            incomplete.WriterStopping.store(true); incomplete.CaptureWriterLoop();
+            incomplete.RequestWriterStop(); incomplete.CaptureWriterLoop();
             std::wstring archive;
             const auto file = root / L"incomplete-secondary" / L"image-reads" /
                 (L"reads-" + std::to_wstring(incomplete.EvidenceCollectionEpoch.load()) + L"-" + std::to_wstring(id) + L".knreads");
@@ -598,7 +598,7 @@ bool KmonImageReadIntegrationSelfTest()
             std::filesystem::create_directories(folder);
             check(Write(folder / L"collections", {0x78}), "owned-journal-directory-blocker");
             blockedJournal.QueueImageReadSet(set, identity, L"synthetic", Base);
-            blockedJournal.WriterStopping.store(true); blockedJournal.CaptureWriterLoop();
+            blockedJournal.RequestWriterStop(); blockedJournal.CaptureWriterLoop();
             check(blockedJournal.ImageReadsWritten.load() == 1 && blockedJournal.ImageReadsFailed.load() == 0 &&
                 blockedJournal.ImageReadsLedgerFailed.load() == 0 && blockedJournal.ImageJournalReadsCommitted.load() == 0 &&
                 blockedJournal.ImageJournalReadsFailed.load() == 1 && !blockedJournal.ImageJournalClosed.load() &&
@@ -615,7 +615,7 @@ bool KmonImageReadIntegrationSelfTest()
                 auto& blocked = *blockedOwner;
                 blocked.Options.LogDirectory = folder.wstring();
                 blocked.QueueImageReadSet(set, identity, L"synthetic", Base);
-                blocked.WriterStopping.store(true); blocked.CaptureWriterLoop();
+                blocked.RequestWriterStop(); blocked.CaptureWriterLoop();
                 check(blocked.ImageReadsWritten.load() == 0 && blocked.ImageReadsFailed.load() == 1 &&
                     blocked.ImageReadsLedgerFailed.load() == 1 && blocked.ImageStoreAdmissionFailed.load() == 2 &&
                     blocked.ImageStoreLease == nullptr && !std::filesystem::exists(folder / L"image-reads"),
@@ -628,7 +628,7 @@ bool KmonImageReadIntegrationSelfTest()
             auto& resumed = *resumedOwner;
             resumed.Options.LogDirectory = folder.wstring();
             resumed.QueueImageReadSet(set, identity, L"synthetic", Base);
-            resumed.WriterStopping.store(true); resumed.CaptureWriterLoop();
+            resumed.RequestWriterStop(); resumed.CaptureWriterLoop();
             const auto inventory = InspectEvidenceStore(folder.wstring());
             check(inventory.Status == L"verified" && inventory.ClosedCollections == 1 && inventory.UnattributedFiles == 0 &&
                 resumed.ImageStoreAdmissionFailed.load() == 0 && resumed.ImageStoreLease == nullptr,
@@ -651,7 +651,7 @@ bool KmonImageReadIntegrationSelfTest()
                 std::filesystem::create_directories(blockedSlicePath.parent_path());
                 check(Write(blockedSlicePath, {0x7B, 0x7D}), "create-owned-slice-collision");
             }
-            blocked.WriterStopping.store(true); blocked.CaptureWriterLoop();
+            blocked.RequestWriterStop(); blocked.CaptureWriterLoop();
             check(blocked.ImageReadsWritten.load() == 1 && blocked.ImageSlicesQueued.load() == 1 &&
                 blocked.ImageSlicesWritten.load() == 0 && blocked.ImageSlicesFailed.load() == 1 &&
                 (mode == 1 ? ContentHash::File(blockedSlicePath.wstring()) == ContentHash::Bytes({0x7B, 0x7D}) : !std::filesystem::exists(blockedSlicePath)),
@@ -674,7 +674,7 @@ bool KmonImageReadIntegrationSelfTest()
             "verified-comparison-can-lose-recording-under-pressure");
         check(pressure.ImageSweepsStarted.load() == 1 && pressure.ImageSweepTerminalsObserved.load() == 1 &&
             pressure.ImageReadsDropped.load() == 8, "entirely-dropped-sweep-remains-in-session-denominators");
-        pressure.WriterStopping.store(true); pressure.CaptureWriterLoop();
+        pressure.RequestWriterStop(); pressure.CaptureWriterLoop();
         check(pressure.ImageRetention.RoutineSlotAvailable(), "routine-capacity-released-by-writer");
         check(pressure.ImageReadsWritten.load() == 2 && pressure.ImageReadsFailed.load() == 0 &&
             pressure.CapturedImageReadSets.Size() == 0, "shutdown-drains-full-image-read-queue");
@@ -707,7 +707,7 @@ bool KmonImageReadIntegrationSelfTest()
             check(KmonImageTestAccess::Scan(priority, reference.wstring(), Base, identity, {}, 16, &routing) == CodeOwnership::OwnedModified &&
                 priority.ImageReadsQueued.load() == 5 && priority.ImageReadsDropped.load() == 0,
                 "routine-and-gap-queue-pressure-cannot-consume-first-difference-reserve");
-            priority.WriterStopping.store(true); priority.CaptureWriterLoop();
+            priority.RequestWriterStop(); priority.CaptureWriterLoop();
             std::wstring finalLedger;
             check(ReadAnalystSnapshot((folder / L"image-reads" / (L"session-" + std::to_wstring(priority.EvidenceCollectionEpoch.load()) +
                 L".knreadledger")).wstring(), &finalLedger, nullptr), "priority-final-ledger-persisted-outside-data-budgets");
@@ -755,7 +755,7 @@ bool KmonImageReadIntegrationSelfTest()
                 }
                 repeated.PersistImageReadSet(item);
             }
-            repeated.WriterStopping.store(true); repeated.CaptureWriterLoop();
+            repeated.RequestWriterStop(); repeated.CaptureWriterLoop();
             check(repeated.ImageReadsWritten.load() == 5 && repeated.ImageReadsFailed.load() == 1 &&
                 repeated.ImageJournalReadsCommitted.load() == 6 && repeated.ImageRetention.ReferenceHeld() == 0,
                 "partial-journal-batch-does-not-spend-first-difference-priority");
@@ -784,7 +784,7 @@ bool KmonImageReadIntegrationSelfTest()
             }
             if (mode == 2) { capture = {}; capture.CaptureStatus = L"retention_unavailable"; }
             const auto id = missing.QueueImageReadSet(set, identity, L"synthetic", Base, &capture);
-            missing.WriterStopping.store(true); missing.CaptureWriterLoop();
+            missing.RequestWriterStop(); missing.CaptureWriterLoop();
             std::wstring archive;
             const auto file = folder / L"image-reads" / (L"reads-" + std::to_wstring(missing.EvidenceCollectionEpoch.load()) +
                 L"-" + std::to_wstring(id) + L".knreads");
@@ -816,7 +816,7 @@ bool KmonImageReadIntegrationSelfTest()
                 check(Write(collision, {0x51}), "create-owned-output-collision");
                 rejected.CapturedImageReadSets.Push(std::move(item));
             }
-            rejected.WriterStopping.store(true); rejected.CaptureWriterLoop();
+            rejected.RequestWriterStop(); rejected.CaptureWriterLoop();
             check(rejected.ImageReadsWritten.load() == 0 && rejected.ImageReadsFailed.load() == 1 &&
                 rejected.CapturedImageReadSets.Size() == 0 && rejected.ImageReadsLedgerFailed.load() == (mode == 1 ? 1u : 0u),
                 "byte-budget-filesystem-and-collision-failures-are-counted");
@@ -1676,7 +1676,7 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
             require(threw && !run.ServicingAnalysis && !run.TakeDiagnosticRetry(threshold),
                 "throw-discards-earlier-entry");
             exhaust();
-            run.WriterStopping.store(true);
+            run.RequestWriterStop();
             require(!run.TakeDiagnosticRetry(threshold), "stopping-writer-suppresses-entry");
             run.WriterStopping.store(false);
             exhaust();
@@ -2240,7 +2240,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
     std::wstring normal = L"null", stopped = L"null", receipts, pageRuns, initialPages = L"null", initialIo;
     std::wstring collection = L"null", failedCollection = L"null", openCollection = L"null", emptyCollection = L"null";
     std::wstring closedWithFailure = L"null", noFilesCollection = L"null";
-    std::wstring auxiliaryCollection = L"null";
+    std::wstring auxiliaryCollection = L"null", idleWriter = L"null";
     bool recoveredClosed = false;
     std::wstring artifactRuns, sweepRuns, openArtifacts = L"null";
     try
@@ -2319,7 +2319,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
         openCollection = monitor.PublicationTimings.CollectionJson(std::to_wstring(monitor.EvidenceCollectionEpoch.load()), GetTickCount64());
         check(openCollection.find(L"\"publication_outcome\":\"incomplete\"") != std::wstring::npos &&
             openCollection.find(L"\"writer_end_ms\":null") != std::wstring::npos, "finished-jobs-are-not-a-closed-collection");
-        monitor.WriterStopping.store(true); monitor.CaptureWriter.join();
+        monitor.RequestWriterStop(); monitor.CaptureWriter.join();
         check(completed && monitor.CaptureWriterDone.load(), "writer-completion-observed-before-stop");
         // Reopen primary files and the exact journal member after the writer
         // drops its leases. No path is taken from serialized test output.
@@ -2540,7 +2540,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
             {
                 run.CaptureStopping.store(true);
                 if (run.CaptureWorker.joinable()) { run.CaptureWorker.join(); }
-                run.WriterStopping.store(true);
+                run.RequestWriterStop();
                 if (run.CaptureWriter.joinable()) { run.CaptureWriter.join(); }
                 throw;
             }
@@ -2552,7 +2552,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
             {
                 // Simulate a competing reservation after admission, before dispatch.
                 if (budget) { run.CapturedBytes = 256ull * 1024 * 1024; }
-                run.WriterStopping.store(true);
+                run.RequestWriterStop();
                 run.CaptureWriterLoop();
                 finished = run.PublicationTimings.Snapshot(KmonPublicationFamily::Page, true).Attempts == count;
             }
@@ -2561,7 +2561,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
                 if (!concurrent) { run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run); }
                 finished = waitUntil([&]
                 { return run.PublicationTimings.Snapshot(KmonPublicationFamily::Page).Attempts == count; });
-                run.WriterStopping.store(true);
+                run.RequestWriterStop();
                 run.CaptureWriter.join();
             }
             check(queued && finished && run.CaptureWriterDone.load() && run.CapturedPages.Size() == 0,
@@ -2643,7 +2643,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
             "raw-image-queued-before-journal-failure");
         failed.CapturedBytes = 256ull * 1024 * 1024;
         check(failed.QueueCapturedBytes(L"owned_budget_failure", Base, context, {0x31}) != 0, "queue-page-before-budget-failure");
-        failed.WriterStopping.store(true);
+        failed.RequestWriterStop();
         check(!failed.PublicationDrainComplete(), "stale-empty-dispatch-snapshot-cannot-discard-final-enqueue");
         failed.CaptureWriterLoop();
         artifacts(L"blocked_journal", failed, 1);
@@ -2663,7 +2663,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
         auto& empty = *emptyOwner;
         empty.Options.LogDirectory = (root / L"empty").wstring();
         std::filesystem::create_directories(empty.Options.LogDirectory);
-        empty.WriterStopping.store(true); empty.CaptureWriterLoop();
+        empty.RequestWriterStop(); empty.CaptureWriterLoop();
         emptyCollection = empty.PublicationTimings.CollectionJson(std::to_wstring(empty.EvidenceCollectionEpoch.load()), GetTickCount64());
         check(empty.ImageJournalClosed.load() && emptyCollection.find(L"\"publication_outcome\":\"empty\"") != std::wstring::npos &&
             emptyCollection.find(L"\"acquisition_to_successful_close_ms\":null") != std::wstring::npos,
@@ -2675,7 +2675,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
         std::filesystem::create_directories(gap.Options.LogDirectory);
         gap.CapturedBytes = 256ull * 1024 * 1024;
         check(gap.QueueCapturedBytes(L"owned_closed_gap", Base, context, {0x31}) != 0, "admit-job-before-failed-write-and-successful-close");
-        gap.WriterStopping.store(true); gap.CaptureWriterLoop();
+        gap.RequestWriterStop(); gap.CaptureWriterLoop();
         closedWithFailure = gap.PublicationTimings.CollectionJson(std::to_wstring(gap.EvidenceCollectionEpoch.load()), GetTickCount64());
         const auto gapRecovered = RecoverEvidenceJournal((std::filesystem::path(gap.Options.LogDirectory) / L"collections" /
             std::to_wstring(gap.EvidenceCollectionEpoch.load())).wstring(), false);
@@ -2688,7 +2688,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
         blocked.Options.LogDirectory = (root / L"blocked-directory").wstring();
         check(Write(blocked.Options.LogDirectory, {0x78}) && blocked.QueueCapturedBytes(L"owned_failed", Base, context, {0x31}) != 0,
             "owned-file-blocks-all-publication-directories");
-        blocked.WriterStopping.store(true); blocked.CaptureWriterLoop();
+        blocked.RequestWriterStop(); blocked.CaptureWriterLoop();
         noFilesCollection = blocked.PublicationTimings.CollectionJson(std::to_wstring(blocked.EvidenceCollectionEpoch.load()), GetTickCount64());
         check(!blocked.ImageJournalClosed.load() && noFilesCollection.find(L"\"publication_outcome\":\"failed\"") != std::wstring::npos,
             "no-preserved-publication-is-a-failed-collection");
@@ -2706,7 +2706,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
         { std::filesystem::create_directories(auxiliaryStore / L"image-reads" / (L"reads-" + item.CollectionId + L"-" + std::to_wstring(item.Id) + L".knreads")); });
         std::filesystem::create_directories(auxiliaryStore / L"image-reads" /
             (L"session-" + std::to_wstring(auxiliary.EvidenceCollectionEpoch.load()) + L".knreadledger"));
-        auxiliary.WriterStopping.store(true); auxiliary.CaptureWriterLoop();
+        auxiliary.RequestWriterStop(); auxiliary.CaptureWriterLoop();
         auxiliaryCollection = auxiliary.PublicationTimings.CollectionJson(std::to_wstring(auxiliary.EvidenceCollectionEpoch.load()), GetTickCount64());
         check(auxiliary.ImageReferenceBlobsCreated.load() == 1 && auxiliary.ImageReadsWritten.load() == 0 &&
             auxiliary.ImageJournalReadsCommitted.load() == 0 && !auxiliary.ImageJournalClosed.load() &&
@@ -2742,7 +2742,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
                 gapInput ? nullptr : &trace, nullptr, nullptr, 0, {started, GetTickCount64(), true}, inputReads) != 0,
                 "admit-control-with-raw-inputs");
         }
-        controls.WriterStopping.store(true);
+        controls.RequestWriterStop();
         controls.CaptureWriterLoop();
         artifacts(L"controls", controls, 5);
         std::ifstream priorFile(prior, std::ios::binary);
@@ -2772,7 +2772,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
             if (!Write(sourcePath, fileBytes)) { throw std::runtime_error("sweep fixture"); }
             const auto stop = [&]
             {
-                trial.WriterStopping.store(true);
+                trial.RequestWriterStop();
                 if (trial.CaptureWriter.joinable()) { trial.CaptureWriter.join(); }
             };
             size_t bundles = 0, pagesQueued = 0;
@@ -2817,7 +2817,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
                     }
                     if (drain)
                     {
-                        trial.WriterStopping.store(true);
+                        trial.RequestWriterStop();
                         trial.CaptureWriterLoop();
                         break;
                     }
@@ -2931,6 +2931,70 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
         sweepTrial(L"incomplete", true, 1);
         sweepTrial(L"page_inline", false, 1);
         sweepTrial(L"page_interleaved", true, 1);
+        // Exercise the real queues separately. A long test-only timeout makes
+        // a missed notice observable even on a busy host. Never use a delay
+        // as evidence that the writer registered or completed a job.
+        {
+            const auto idleOwner = std::make_unique<KernelMonitor>();
+            auto& idle = *idleOwner;
+            const auto idleStore = root / L"idle";
+            if (!InitializeEvidencePrivateStore(idleStore.wstring(), false).Initialized)
+            { throw std::runtime_error("writer-idle-store"); }
+            idle.Options.LogDirectory = idleStore.wstring();
+            auto& timings = idle.PublicationTimings;
+            const auto waitForIdle = [&](uint64_t notifications)
+            {
+                const auto until = GetTickCount64() + 10000;
+                do
+                {
+                    const auto s = timings.WriterWaits();
+                    if (s.TimedOut || s.BeforeWait || s.Notified > notifications) { break; }
+                    if (s.Waiting && s.Notified == notifications) { return; }
+                    std::this_thread::yield();
+                } while (GetTickCount64() < until);
+                throw std::runtime_error("writer-idle-registration");
+            };
+            idle.CaptureWriter = std::thread([&] { idle.RunCaptureWriter(true, std::chrono::seconds(30)); });
+            try
+            {
+                waitForIdle(0);
+                const auto token = timings.WriterToken();
+                check(!idle.QueueCapturedBytes(L"empty", Base, context, {}) && token == timings.WriterToken(),
+                    "rejected-page-keeps-writer-asleep");
+                check(idle.QueueCapturedBytes(L"idle", Base, context, {0x33, 0x57}) != 0, "wake-page-writer");
+                waitForIdle(1);
+                check(idle.QueueEvidenceBundle(bundle) != 0, "wake-evidence-writer");
+                waitForIdle(2);
+                check(idle.QueueImageReadSet(router.Snapshot(), synthetic, L"historical", Base) != 0, "wake-image-writer");
+                waitForIdle(3);
+                check(idle.QueueIrpCapture(artifact), "wake-serialized-claim-writer");
+                waitForIdle(4);
+            }
+            catch (...)
+            {
+                idle.RequestWriterStop();
+                idle.CaptureWriter.join();
+                throw;
+            }
+            idle.RequestWriterStop();
+            idle.CaptureWriter.join();
+            const auto s = timings.WriterWaits();
+            check(!s.Waiting && s.Notified == 5 && !s.BeforeWait && !s.TimedOut &&
+                idle.CaptureWriterDone.load() && idle.PublicationDrainComplete(), "stop-woke-drained-writer");
+            for (size_t i = 0; i < KmonPublicationFamilies; ++i)
+            {
+                const auto family = static_cast<KmonPublicationFamily>(i);
+                const auto jobs = timings.Snapshot(family);
+                check(jobs.Attempts == 1 && jobs.Complete == 1 && !timings.Snapshot(family, true).Attempts,
+                    "one-normal-publication-per-idle-wakeup");
+            }
+            std::ifstream file(std::filesystem::path(idle.CapturedFiles.at(0)), std::ios::binary);
+            check(idle.CapturedFiles.size() == 1 && file.get() == 0x33 && file.get() == 0x57 &&
+                file.get() == std::char_traits<char>::eof() && file.eof(), "idle-writer-page-reopened");
+            idleWriter = L"{\"notifications\":" + std::to_wstring(s.Notified) +
+                L",\"before_wait\":" + std::to_wstring(s.BeforeWait) + L",\"timeouts\":" + std::to_wstring(s.TimedOut) +
+                L",\"publications\":" + timings.Json(idle.PublicationPending(GetTickCount64()), GetTickCount64()) + L"}";
+        }
     }
     catch (const std::exception&) { check(false, "owned-publication-fixture-exception"); }
     std::error_code ec;
@@ -2949,6 +3013,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
             L",\"artifact_runs\":[" + artifactRuns + L"],\"open_artifacts\":" + openArtifacts +
             L",\"initial_pages\":" + initialPages + L",\"initial_io\":[" + initialIo + L"],\"page_runs\":[" + pageRuns + L"]" +
             L",\"auxiliary_collection\":" + auxiliaryCollection +
+            L",\"idle_writer\":" + idleWriter +
             L",\"recovered_closed\":" + (recoveredClosed ? L"true" : L"false") + L"}";
     }
     std::fprintf(stderr, "[publication.writer] checks=%u failed=%u\n", checks, failures);
@@ -4910,7 +4975,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         run.CapturedImageReadSets.Size() == 1 && run.ImageJournalSweepsCommitted.load() == 0,
                         "unpublished-sweep-and-later-image");
                     stopBefore = ObservationPublicationNowUs();
-                    run.WriterStopping.store(true);
+                    run.RequestWriterStop();
                     stopAfter = ObservationPublicationNowUs();
                     require(!run.PublicationDrainComplete(), "held-work-invalidates-drain");
                 }
@@ -4976,7 +5041,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     if (run.CaptureWorker.joinable()) { caller.Measure(L"worker_join", [&] { run.CaptureWorker.join(); }); }
                     if (idle) { captureJoined = snapshot(); }
                     if (wakes && idle) { writerStopBegin = ObservationPublicationNowUs(); }
-                    run.WriterStopping.store(true);
+                    run.RequestWriterStop();
                     if (wakes && idle) { writerStopEnd = ObservationPublicationNowUs(); }
                 }
                 caller.Measure(L"writer_join", [&] { run.CaptureWriter.join(); });
@@ -4992,7 +5057,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 run.CaptureStopDeadlineMs.store(1);
                 run.CaptureStopping.store(true);
                 if (run.CaptureWorker.joinable()) { run.CaptureWorker.join(); }
-                run.WriterStopping.store(true);
+                run.RequestWriterStop();
                 if (run.CaptureWriter.joinable()) { run.CaptureWriter.join(); }
                 throw;
             }
@@ -5564,7 +5629,7 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
                     !stopping, "page-receipt-deadline");
                 // Drain at most 512 items before the separate closure events.
                 run.DrainPipelineEvents(false, UINT64_MAX, false, &drainTrace);
-                run.WriterStopping.store(true);
+                run.RequestWriterStop();
                 caller.Measure(L"writer_join", [&] { run.CaptureWriter.join(); });
                 require(!run.PipelineEvents.WaitingForSpace() && !run.PublicationTimings.PageWait(),
                     "no-page-wait-after-join");
@@ -5575,7 +5640,7 @@ bool KmonPageReportingSelfTest(std::wstring* diagnostics)
                 run.CaptureStopDeadlineMs.store(1);
                 run.CaptureStopping.store(true);
                 if (run.CaptureWorker.joinable()) { run.CaptureWorker.join(); }
-                run.WriterStopping.store(true);
+                run.RequestWriterStop();
                 if (run.CaptureWriter.joinable()) { run.CaptureWriter.join(); }
                 throw;
             }

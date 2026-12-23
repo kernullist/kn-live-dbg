@@ -9194,7 +9194,7 @@ bool KernelMonitor::Start(
         {
             CaptureWorker.join();
         }
-        WriterStopping.store(true);
+        RequestWriterStop();
         if (CaptureWriter.joinable())
         {
             CaptureWriter.join();
@@ -9444,7 +9444,7 @@ bool KernelMonitor::Stop(std::wstring* error, bool finalShutdown)
         }
         CaptureWorker.join();
     }
-    WriterStopping.store(true);
+    RequestWriterStop();
     if (CaptureWriter.joinable())
     {
         while (!CaptureWriterDone.load())

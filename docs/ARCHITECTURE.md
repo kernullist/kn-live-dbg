@@ -12470,6 +12470,35 @@ their existing slot, memory and file budgets. FIFO order inside each class is
 preserved. A snapshot sees each queue separately; it is not an atomic inventory
 of concurrent admission, dispatch and completion.
 
+### Waking the idle publication writer
+
+On development main the writer samples a per-monitor counter before
+inspecting any of the four queues. A successful admission advances the
+counter under the existing publication lock after the item enters its
+queue. An empty or rejected request leaves the counter alone. Producers
+notify the condition variable only while a writer is waiting. No producer
+holds a queue lock to deliver this notification.
+
+If the picker finds no job, the writer first checks whether publication
+has drained. If work may still arrive it compares the counter with its
+earlier value under the publication lock. A change before registration
+causes a fresh selection immediately. Otherwise the writer releases the
+lock as it waits for a change, with the previous 10 ms interval as a
+fallback. Several admissions can cause a single retry. A wake gives no
+family priority and consumes no dispatch or loan.
+
+The stop path sets the writer stop flag and advances the same counter.
+The writer still checks the pending sweep and takes a fresh inventory
+after producer shutdown before closing the collection. A counter change
+alone cannot authorize closure. The wait retains the current collection's
+counters and condition variable until return. Reset advances the counter
+and installs fresh state under the lock. An old wait cannot contribute
+a notification to the new counters.
+
+This removes a fixed sleep when an idle writer receives work or a stop
+request. It does not interrupt a file operation, preempt a job or change
+the diagnostic queue's backpressure rules. See the [Windows checks](VALIDATION.md#idle-publication-writer-on-2026-12-23).
+
 ### When the writer reads queue timestamps
 
 On an ordinary turn the writer reads each queue's size under its lock.

@@ -1701,6 +1701,47 @@ These controls used automated answers on one host. They do not measure
 expert performance, establish who held a key, provide a trusted clock
 or show the outcome of any real follow-up investigation.
 
+## Idle publication writer on 2026-12-23
+
+**All four admissions woke the waiting writer. A fifth wake closed the
+drained collection.** The [scheduler test](../tools/test-publication-scheduling.py) waited
+for the writer to register under its lock before submitting each job.
+It first rejected an empty page without advancing the counter. A valid
+page, an evidence bundle, an image read and an IRP capture each completed
+once during normal processing. The test reopened the page and checked
+both bytes and the end of the file. The writer recorded zero early
+retries, timeouts and shutdown attempts for those four jobs.
+
+The [standalone test](../tools/kmon-publication-wake-selftest.cpp) passed
+32 rounds covering both sides of registration, simultaneous producers,
+separate monitors, stop, reset and timeout. A private control advanced
+the counter but suppressed the notification. It failed the registered
+wait check after 10.1 seconds. With notifications restored all 32 rounds
+passed again. The time bound matters because a predicate can observe a
+changed counter at the timeout even when no signal reached the writer.
+
+A separate in-memory check placed an admission between an empty selection
+and the wait. It timed just the previous 10 ms sleep from `f2fabcde`
+and the [new wait](ARCHITECTURE.md#waking-the-idle-publication-writer)
+in eight blocks. Each block used ABBA then BAAB, with A denoting the
+sleep. Each arm ran 32 times. Median elapsed times were 15.5181 ms for A
+and 0.1 µs for B. All 32 calls in B skipped the wait. Some measurements
+were below the clock's resolution. In a separate 32 trials after observed
+registration the median from the start of admission to return on the
+waiting thread was 2.9 µs with a three-second test fallback. The checks
+exclude queue selection, file I/O and shutdown. They cannot predict
+end-to-end latency or resolve the [earlier overruns](#writer-observations-on-2026-12-23).
+
+The Windows x64 build used serial MSVC compilation of 11 affected
+translation units and 195 verified unchanged objects, `/O2`, `/MT`,
+no whole-program optimization and no PDB. The native writer checks
+passed 356 cases and the independent scheduling checks passed 1,892.
+The standalone scheduling checks passed 1,779 cases and their independent
+checks passed 4,444. The offline pipeline, delay accounting, command,
+page reporting and publication load checks also passed. These fixtures
+used owned data and loaded no project driver. The full Release pressure
+comparison remains open.
+
 ## Writer observations on 2026-12-23
 
 **The pilot found the writer ready in seven views and waiting in two.** In all nine

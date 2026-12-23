@@ -1623,6 +1623,16 @@ file/journal outcomes. Per-job `coverage.publication` receipts link those clocks
 to the original job ID. Unknown historical acquisition times stay unknown. See
 [publication scheduling](ARCHITECTURE.md#publication-scheduling-and-completion-timing).
 
+On development main its `idle_writer` control waits for registration
+before each of four admissions and again before stop. A rejected empty
+page preserves the current wait. The control uses a 30-second fallback
+to expose missed notifications and checks the actual wake counts.
+The [normal writer](ARCHITECTURE.md#waking-the-idle-publication-writer)
+uses a 10 ms fallback. Run
+`python -I -B tools/test-publication-scheduling.py --exe PATH_TO_EXE`
+with the matching executable to verify the new control and the existing
+completion, recovery and shutdown cases.
+
 The same test also reads 32 distinct pages of its own memory with the writer
 started first, then repeats with the writer started after memory release.
 It reopens each successful file and compares its bytes. Two-page controls

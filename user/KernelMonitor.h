@@ -503,7 +503,8 @@ private:
     void CaptureLoop();
     void CaptureLoopWithThrottle(CaptureThrottle throttle, KmonOwnedPagePacing* pacing = nullptr);
     void CaptureWriterLoop();
-    void RunCaptureWriter(bool interleave);
+    void RunCaptureWriter(bool interleave, std::chrono::milliseconds idleRetry = std::chrono::milliseconds(10));
+    void RequestWriterStop() { PublicationTimings.StopWriter(WriterStopping); }
     void DrainPipelineEvents(bool finalDrain = false, uint64_t budgetMs = UINT64_MAX, bool includeRegions = true,
         KmonDiagnosticTrace* trace = nullptr, KmonAnalysisWork::Poll* poll = nullptr);
     void DrainCapturedRegions(size_t maxCount, uint64_t budgetMs);

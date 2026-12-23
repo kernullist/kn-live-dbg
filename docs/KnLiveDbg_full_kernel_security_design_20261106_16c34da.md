@@ -2085,6 +2085,8 @@ P09·P16의 [참조 파일 재확인 순서 비교](BENCHMARK_CORPUS.md#compare-
 
 P09·P16의 [페이지 플러시 관찰](ARCHITECTURE.md#writer-observations-inside-a-page-flush)은 쓰기 스레드의 상태와 입출력 보류 여부를 별도로 기록한다. 한 플러시 안에 두 입출력 조회와 그 사이의 상태 조회가 모두 들어와야 같은 표본으로 집계한다. [개발 시험](VALIDATION.md#writer-observations-on-2026-12-23)에서 실행 준비 상태와 입출력 보류가 함께 관찰됐다. [별도 실행](VALIDATION.md#an-overdue-queue-during-the-command-example)에서 기한을 넘긴 페이지가 큐에서 기다리는 동안 플러시 9건에서 표본 11개를 얻었다. 모두 대기 상태였고 전후에 입출력이 보류 중이었다. 보류 여부만으로 장치 처리 시간이나 대기 원인을 판정하지 않는다.
 
+P09·P16의 [유휴 기록기 대기](ARCHITECTURE.md#waking-the-idle-publication-writer)는 네 큐를 확인하기 직전의 카운터를 기억한다. 작업 등록에 성공하거나 기록기 종료를 요청하면 카운터를 갱신한다. 큐가 비어 있어도 대기를 시작하기 전에 카운터가 바뀌었다면 곧바로 다시 확인한다. 대기 중에는 알림을 보내고 기존 10ms 재확인 주기를 유지한다. 작업 선택 순서, 파일별 플러시와 종료 전 큐 확인은 그대로 유지한다. [검증 범위](VALIDATION.md#idle-publication-writer-on-2026-12-23)는 시험용 큐와 직접 생성한 파일로 한정한다.
+
 **소유 커널 fixture 통합:** loader·callback·IRP·device·cleanup을 정확히 알고 있는 대상에서 관측과 실제 상태를 비교한다. 수집기와 oracle이 동일 parser·동일 source만 공유하지 않도록 한다.
 
 **실 host workload:** 게임·정상 overlay·JIT·보안제품·sleep/resume·driver update·대형 프로세스 환경에서 관측 지연·호환성·오탐·자원 사용을 측정한다.

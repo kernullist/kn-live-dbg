@@ -4,7 +4,11 @@
 #include "KmonPagePublication.h"
 #include "KmonArtifactPublication.h"
 #include "KmonSweepPublication.h"
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 
 enum class KmonPublicationFamily : size_t { Image, Evidence, Irp, Page, None };
 constexpr size_t KmonPublicationFamilies = 4;
@@ -134,8 +138,10 @@ public:
     };
     void Reset()
     {
+        auto fresh = std::make_shared<Data>();
         std::lock_guard<std::mutex> lock(Mutex);
-        State = std::make_unique<Data>();
+        SignalWriterLocked();
+        State = std::move(fresh);
     }
     void StartCollection(uint64_t now)
     {
@@ -150,7 +156,48 @@ public:
         auto& count = admitted ? State->Admitted[static_cast<size_t>(family)] : State->Rejected[static_cast<size_t>(family)];
         ++count;
         if (State->Collection.EndKnown) { ++State->Collection.ProtocolErrors; }
+        if (admitted) { SignalWriterLocked(); }
     }
+
+    // The sole writer takes this token BEFORE inspecting the four queues.
+    // The token is only a reason to repeat selection, never proof of work
+    // or of a drained collection. Busy turns take no extra monitor lock.
+    uint64_t WriterToken() const noexcept { return WriterEpoch.load(std::memory_order_acquire); }
+
+    void StopWriter(std::atomic<bool>& stopping)
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        stopping.store(true);
+        SignalWriterLocked();
+    }
+
+    struct IdleCounts
+    {
+        uint64_t BeforeWait = 0, Notified = 0, TimedOut = 0;
+        bool Waiting = false;
+    };
+
+    IdleCounts WriterWaits() const
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        return State->Idle;
+    }
+
+    void WaitForWriterChange(uint64_t token, std::chrono::milliseconds retry)
+    {
+        std::unique_lock<std::mutex> lock(Mutex);
+        const auto changed = [&] { return WriterToken() != token; };
+        if (changed()) { ++State->Idle.BeforeWait; return; }
+        // Pin this collection's condition variable and counters until the
+        // wait returns. Reset cannot redirect a completion to fresh counters.
+        const auto prior = State;
+        prior->Idle.Waiting = true;
+        const bool notified = prior->WriterChanged.wait_for(lock, retry, changed);
+        prior->Idle.Waiting = false;
+        if (notified) { ++prior->Idle.Notified; }
+        else { ++prior->Idle.TimedOut; }
+    }
+
     void Begin(KmonPublicationFamily family, const KmonPublicationStamp& stamp, uint64_t now, bool shutdown, uint64_t loans)
     {
         std::lock_guard<std::mutex> lock(Mutex);
@@ -534,9 +581,20 @@ private:
     struct Data : SnapshotData
     {
         KmonPageFlushHistory PageHistory;
+        IdleCounts Idle;
+        std::condition_variable WriterChanged;
     };
+
+    // All increments are serialized by Mutex. Keep the token monotonic
+    // across a reset of the per-collection counters.
+    void SignalWriterLocked() noexcept
+    {
+        WriterEpoch.store(WriterEpoch.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+        if (State->Idle.Waiting) { State->WriterChanged.notify_one(); }
+    }
+    std::atomic<uint64_t> WriterEpoch{0};
     mutable std::mutex Mutex;
-    std::unique_ptr<Data> State = std::make_unique<Data>();
+    std::shared_ptr<Data> State = std::make_shared<Data>();
 };
 static_assert(sizeof(KmonPublicationTimings) <= 128, "Publication histogram storage must remain on the heap");
 

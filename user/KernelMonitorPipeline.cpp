@@ -2250,7 +2250,7 @@ void KernelMonitor::CaptureWriterLoop()
     RunCaptureWriter(true);
 }
 
-void KernelMonitor::RunCaptureWriter(bool interleave)
+void KernelMonitor::RunCaptureWriter(bool interleave, std::chrono::milliseconds idleRetry)
 {
     CaptureWriterDone.store(false);
     KmonPublicationPicker picker;
@@ -2259,11 +2259,12 @@ void KernelMonitor::RunCaptureWriter(bool interleave)
     };
     for (;;)
     {
+        const auto token = PublicationTimings.WriterToken();
         const auto selected = picker.Pick(pendingForPick());
         if (selected == KmonPublicationFamily::None)
         {
             if (PublicationDrainComplete()) { break; }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            PublicationTimings.WaitForWriterChange(token, idleRetry);
             continue;
         }
         const auto persist = [&](KmonPublicationFamily family, auto& item, auto publish, auto id, const ObservationIdentity& identity,
@@ -2963,7 +2964,7 @@ bool KmonIrpPublicationIntegrationSelfTest(const std::wstring& capturePath, std:
                     monitor.IrpRetention.Remaining(lane, IrpRetentionStream::Reference));
             }
             if (!check(monitor.QueueIrpCapture(artifact))) { continue; }
-            monitor.WriterStopping.store(true); monitor.CaptureWriterLoop();
+            monitor.RequestWriterStop(); monitor.CaptureWriterLoop();
             check(monitor.CapturedIrps.Size() == 0 && monitor.IrpRetention.MemoryHeld() == 0 &&
                 monitor.IrpCapturesWritten.load() == 1 && monitor.IrpCapturesFailed.load() == 0 &&
                 monitor.IrpClaimsWritten.load() == (mode == 0 ? 1u : 0u) && monitor.IrpClaimsUnavailable.load() == (mode == 0 ? 0u : 1u));
@@ -3465,7 +3466,7 @@ bool KmonPipelineSelfTest()
                 irp.Options.LogDirectory = privateRoot;
                 const auto id = std::to_wstring(irp.EvidenceCollectionEpoch.load());
                 const bool queued = irp.QueueIrpCapture(artifact) && irp.QueueIrpCapture(artifact);
-                irp.WriterStopping.store(true);
+                irp.RequestWriterStop();
                 irp.CaptureWriterLoop();
                 const auto path = std::filesystem::path(privateRoot) / (L"irp-" + id + L"-" + artifact->Sha256 + L".knirp");
                 const auto ledger = std::filesystem::path(privateRoot) / (L"irp-session-" + id + L".knirpledger");
@@ -3503,7 +3504,7 @@ bool KmonPipelineSelfTest()
                 second->Bytes.assign(secondFixture.begin(), secondFixture.end()); second->Sha256 = ContentHash::Bytes(second->Bytes);
                 second->Retention.StateKeys = {std::wstring(64, L'b')};
                 joinedOk = joinedOk && joined.QueueIrpCapture(artifact) && joined.QueueIrpCapture(second);
-                joined.WriterStopping.store(true); joined.CaptureWriterLoop();
+                joined.RequestWriterStop(); joined.CaptureWriterLoop();
                 const auto joinedRecovery = RecoverEvidenceJournal((std::filesystem::path(joinedRoot) / L"collections" / joinedId).wstring());
                 joinedOk = joinedOk && joined.IrpJournalCapturesCommitted.load() == 2 && joined.IrpJournalLedgerCommitted.load() &&
                     joinedRecovery.Closed && joinedRecovery.CommittedSegments == 5 && joinedRecovery.UniquePaths == 6 &&
@@ -3519,7 +3520,7 @@ bool KmonPipelineSelfTest()
                 const std::wstring collisionJson = L"{\"schema\":\"kn.irp_capture_session.v1\",\"owned_collision\":true}";
                 collisionOk = collisionOk && SaveObservationJson(collisionPath.wstring(), collisionJson, nullptr) && interrupted.QueueIrpCapture(artifact);
                 const auto collisionHash = ContentHash::File(collisionPath.wstring());
-                interrupted.WriterStopping.store(true); interrupted.CaptureWriterLoop();
+                interrupted.RequestWriterStop(); interrupted.CaptureWriterLoop();
                 const auto incomplete = RecoverEvidenceJournal((std::filesystem::path(interruptedRoot) / L"collections" / interruptedId).wstring());
                 collisionOk = collisionOk && interrupted.IrpJournalCapturesCommitted.load() == 1 && interrupted.IrpCaptureLedgerFailed.load() == 1 &&
                     interrupted.IrpJournalLedgerFailed.load() == 1 && !interrupted.ImageJournalClosed.load() && !incomplete.Closed &&
@@ -3550,7 +3551,7 @@ bool KmonPipelineSelfTest()
                 auto& denied = *deniedOwner;
                 denied.Options.LogDirectory = unique; // Existing directory without private policy.
                 denied.QueueIrpCapture(artifact);
-                denied.WriterStopping.store(true);
+                denied.RequestWriterStop();
                 denied.CaptureWriterLoop();
                 const bool privateOnly = denied.IrpCapturesWritten.load() == 0 && denied.IrpCapturesFailed.load() == 1 &&
                     denied.IrpCaptureBytes.load() == 0 && denied.CapturedIrps.Size() == 0 && denied.IrpCaptureLedgerFailed.load() == 1 &&
@@ -3561,7 +3562,7 @@ bool KmonPipelineSelfTest()
                 auto& missing = *missingOwner;
                 missing.Options.LogDirectory = missingRoot;
                 bool missingOk = InitializeEvidencePrivateStore(missingRoot, false).Initialized && !missing.QueueIrpCapture({});
-                missing.WriterStopping.store(true); missing.CaptureWriterLoop();
+                missing.RequestWriterStop(); missing.CaptureWriterLoop();
                 const auto missingId = std::to_wstring(missing.EvidenceCollectionEpoch.load());
                 std::wstring missingJson;
                 missingOk = missingOk && missing.IrpCapturesUnavailable.load() == 1 && missing.IrpCapturesQueued.load() == 0 &&
@@ -3611,7 +3612,7 @@ bool KmonPipelineSelfTest()
                     persist(5, {}, anotherReference, IrpClass::ObservationGap, true) &&
                     persist(6, second->Retention, anotherReference, IrpClass::FirstState, true) &&
                     persist(7, second->Retention, anotherReference, IrpClass::Routine, false);
-                quota.WriterStopping.store(true); quota.CaptureWriterLoop();
+                quota.RequestWriterStop(); quota.CaptureWriterLoop();
                 std::wstring quotaJson;
                 const auto quotaRecovery = RecoverEvidenceJournal((std::filesystem::path(quotaRoot) / L"collections" / quotaId).wstring());
                 quotaOk = quotaOk && quota.IrpCapturesQueued.load() == 7 && quota.IrpCapturesWritten.load() == 5 && quota.IrpCapturesFailed.load() == 2 &&
@@ -4251,7 +4252,7 @@ bool KmonPipelineSelfTest()
             monitor.CaptureStopping.store(true);
             monitor.CaptureWorker.join();
             monitor.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &monitor);
-            monitor.WriterStopping.store(true);
+            monitor.RequestWriterStop();
             monitor.CaptureWriter.join();
             const auto captures = monitor.SessionCapturePaths();
             ok = captures.size() == 1 && ContentHash::File(captures[0]) == ContentHash::Bytes(expected) &&
@@ -4314,7 +4315,7 @@ bool KmonPipelineSelfTest()
                 exhausted.Options.LogDirectory = std::wstring(unique) + L"\\budget";
                 exhausted.EvidenceBytes.store(128ull * 1024 * 1024);
                 exhausted.QueueEvidenceBundle(recovered);
-                exhausted.WriterStopping.store(true);
+                exhausted.RequestWriterStop();
                 exhausted.CaptureWriterLoop();
                 ok = ok && exhausted.EvidenceWritten.load() == 0 && exhausted.EvidenceFailed.load() == 1 &&
                     exhausted.CapturedEvidenceBundles.Size() == 0;
@@ -4325,7 +4326,7 @@ bool KmonPipelineSelfTest()
                 noReceipt->EvidenceEventTimeReceiptBytes.store(EvidenceReceiptBudget);
                 const auto id = noReceipt->QueueEvidenceBundle(recovered);
                 const auto retryId = noReceipt->QueueEvidenceBundle(recovered, {}, firstArrival, firstClocks, firstMapping);
-                noReceipt->WriterStopping.store(true);
+                noReceipt->RequestWriterStop();
                 noReceipt->CaptureWriterLoop();
                 const auto cases = std::filesystem::path(noReceipt->Options.LogDirectory) / L"cases";
                 const auto collection = std::to_wstring(noReceipt->EvidenceCollectionEpoch.load());

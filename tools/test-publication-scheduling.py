@@ -620,10 +620,29 @@ def product_sweeps(oracle, data):
         sweep_stats(oracle, summary, rows, phase)
 
 
+def idle_writer(oracle, control):
+    oracle.check(type(control) is dict and set(control) ==
+                 {"notifications", "before_wait", "timeouts", "publications"}, "missing idle writer exercise")
+    for name, expected in (("notifications", 5), ("before_wait", 0), ("timeouts", 0)):
+        oracle.check(type(control[name]) is int and control[name] == expected, "four admissions and a final stop")
+    report = control["publications"]
+    rows = contract(oracle, report)
+    families = {"image_reads", "evidence_bundle", "irp_capture", "captured_page"}
+    oracle.check(len(report["families"]) == 4 and set(rows) == families, "one idle turn for each family")
+    for family, row in rows.items():
+        normal, closed = row["normal"], row["shutdown"]
+        oracle.check(row["admitted"] == "1" and row["rejected"] == ("1" if family == "captured_page" else "0"),
+                     "the empty page was rejected before waking the writer")
+        oracle.check(normal["attempts"] == normal["complete"] == normal["file_publications"] == "1" and
+                     normal["invalid_clocks"] == normal["failed"] == normal["partial"] == closed["attempts"] == "0",
+                     "one successful normal publication preceded each return to idle")
+
+
 def product(oracle, exe):
     data = run_json(exe, "--self-test", "publication-scheduler")
     oracle.check(data["schema"] == "kn.publication_writer_test.v1" and data["passed"] and not data["driver_loaded"],
                  "owned writer fixture succeeds without driver")
+    idle_writer(oracle, data.get("idle_writer"))
     normal = contract(oracle, data["normal"])
     failed = contract(oracle, data["shutdown"])
     for family, row in normal.items():
