@@ -13917,6 +13917,45 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Fixed stack boundaries on 2026-12-24
+
+The [module comparison](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
+reached the same 18 returns as the [earlier run](#returns-across-signed-images-on-2026-12-24).
+At the next position the verified image describes one small allocation
+with prolog length zero. The resulting 40-byte adjustment selected eight
+saved zero bytes. The symbolized CDB log also showed zero there. The
+tool recorded `zero_return_slot` and kept the original `unwind_conflict`
+and exit 1. The stack steps and code windows matched the previous
+revision exactly. Only the first of 19 positions had saved code.
+A zero value cannot explain the earlier disagreement or identify the
+cause of the crash.
+
+[Nine tests](../tools/test-crash-epilog.py) passed on Windows x64 build
+28000. Supply `--exe`, `--image` and `--signer-sha256` as for the
+[image tests](../tools/test-crash-image.py). The signed AMD64 test
+kernel needs the V2 allocation and both V3 controls selected in the
+script. The test calls [RtlVirtualUnwind](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtlvirtualunwind)
+and [RtlVirtualUnwind2](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtlvirtualunwind2)
+only on fixed test buffers. The comparison tool calls neither function.
+
+- Both Windows calls agreed on all 16 small V3 allocations at entry
+  and at two later offsets. They also agreed across two epilogs that
+  shared an operation list. A malformed descriptor placing a restore
+  at the final transfer initially contributed eight bytes. The corrected
+  calculator stops there and also rejects inconsistent totals.
+- For a V2 control with two pops, both calls gave 40 bytes in the body.
+  At the two pops and return the first gave 16, 8 and 0 bytes. The
+  second gave 40 at each position. The reason remains open. The
+  [V2 calculation](ARCHITECTURE.md#return-positions-in-fixed-amd64-epilogs)
+  requires matching code and metadata. A missing later window stopped
+  the generated walk. Supplying it allowed the second return.
+- Four single-image runs on matching and different kernel builds
+  retained the previous V1 and V2 reports apart from signature times.
+  Ten module, 22 image, ten SDK window and 165 public-content tests
+  passed. The command suite passed 3,112 checks across 261 commands.
+  The public-content guard rejected 66 complete and truncated private
+  samples across three encodings.
+
 ## Returns across signed images on 2026-12-24
 
 The [module walk](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
@@ -13933,7 +13972,8 @@ locally installed files. There was no pre-incident approval record.
   agreed with an existing symbolized SDK CDB log checked afterward.
 - The reader without symbols agreed on the first transition and diverged
   on the second. The result remained `unwind_conflict` with exit 1.
-  The final position had an unsupported zero-length V3 prolog.
+  This earlier calculation stopped at a zero-length V3 prolog.
+  The [boundary check](#fixed-stack-boundaries-on-2026-12-24) revisits that position.
   Only the initial code window was saved. The other 18 positions
   had no code coverage. These observations cannot establish execution,
   explain the discrepancy or attribute the crash.

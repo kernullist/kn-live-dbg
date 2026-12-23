@@ -6,7 +6,7 @@ from crash_image_reference import Unavailable, require
 from owned_module_benchmark import sha
 
 
-def conventional(payload, count, version, prolog, span, pc, *, chained=False, inherited=False):
+def conventional(payload, count, version, prolog, span, pc, *, chained=False, inherited=False, boundary=None):
     """V1/V2 code offsets point just past each completed instruction."""
     slots = list(struct.iter_unpack("<BB", payload[:count*2]))
     i = 0
@@ -27,13 +27,15 @@ def conventional(payload, count, version, prolog, span, pc, *, chained=False, in
         for distance in distances:
             require(previous+width <= distance <= span-prolog, "invalid_epilog_extent")
             start = span-distance
-            require(not start <= pc < start+width, "inside_epilog")
+            if start <= pc < start+width:
+                require(boundary is not None, "inside_epilog")
+                boundary.update(unwind_epilog_start=start, unwind_epilog_last=start+width-1)
             previous = distance
     elif version == 1 and pc >= prolog and not inherited:
         # V1 needs instruction decoding to rule out an epilog.
         raise Unavailable("version_one_body")
 
-    ops = []
+    ops, descriptions = [], []
     previous = prolog+1
     while i < count:
         after, tag = slots[i]
@@ -71,10 +73,24 @@ def conventional(payload, count, version, prolog, span, pc, *, chained=False, in
             require(delta and delta % 8 == 0, "invalid_allocation")
         i += extra
         ops.append((after <= pc, delta))
+        descriptions.append((op, info))
+    if not chained and boundary is not None and "unwind_epilog_start" in boundary:
+        # In V2 the stack allocation has already been released. The primary
+        # record supplies the mirrored pop sequence, even for a separate fragment.
+        first = next((k for k, (op, _) in enumerate(descriptions) if op == 0), len(descriptions))
+        tail = descriptions[first:]
+        registers = []
+        for j, (op, info) in enumerate(tail):
+            if op == 2 and not info and j == len(tail)-1:
+                registers.append(1)  # Optional flags cleanup via a one-byte pop.
+            else:
+                require(op == 0 and info in (3, 5, 6, 7, 12, 13, 14, 15), "unsupported_epilog_restore")
+                registers.append(info)
+        boundary["_pop_registers"] = registers
     return prolog, ops
 
 
-def version_three(payload, counts, large, prolog, span, pc):
+def version_three(payload, counts, large, prolog, span, pc, *, boundary=None):
     """V3 uses instruction starts, packed descriptors and a shared operation pool."""
     cursor = 0
 
@@ -105,13 +121,17 @@ def version_three(payload, counts, large, prolog, span, pc):
             offsets = [take(width) for _ in range(count)]
             require(all(a < b for a, b in zip(offsets, offsets[1:])) and offsets[-1] <= last,
                     "invalid_v3_epilog_positions")
-            inherited = flags, count, first, last
+            inherited = flags, count, first, last, offsets
         else:
             require(inherited and flags == inherited[0], "missing_v3_epilog_parent")
-            _, count, first, last = inherited
+            _, count, first, last, offsets = inherited
         require(prolog <= start <= start+last < span, "invalid_v3_epilog_extent")
-        require(not start <= pc <= start+last, "inside_epilog")
-        epilogs.append((start, start+last, first, count))
+        if start <= pc <= start+last:
+            require(boundary is not None, "inside_epilog")
+            require(not flags & 1, "epilog_parent_transfer")
+            # The fixed restores must precede the final control transfer.
+            require(offsets[-1] < last, "epilog_restore_at_transfer")
+        epilogs.append((start, start+last, first, offsets))
     epilogs.sort()
     require(all(a[1] < b[0] for a, b in zip(epilogs, epilogs[1:])), "overlapping_v3_epilogs")
 
@@ -153,15 +173,52 @@ def version_three(payload, counts, large, prolog, span, pc):
         return delta
 
     ops = [(ip < pc, operation()) for ip in starts]
-    require(not starts or prolog, "unsupported_zero_length_prolog")
-    require(all(ip < prolog and (i == 0 or starts[i-1] > ip or
-                                (starts[i-1] == ip and ops[i-1][1] == 0))
-                for i, ip in enumerate(starts)), "invalid_v3_code_order")
-    for _, _, first, count in epilogs:
+    if starts and not prolog:
+        # Only the observed one-slot fixed allocation has a Windows control.
+        require(boundary is not None and not large and counts == 1 and len(payload) == 2 and
+                starts == [0] and payload[1] & 15 == 8, "unsupported_zero_length_prolog")
+        boundary.update(unwind_adjustment_basis="v3_zero_prolog_small_allocation")
+    else:
+        require(all(ip < prolog and (i == 0 or starts[i-1] > ip or
+                                    (starts[i-1] == ip and ops[i-1][1] == 0))
+                    for i, ip in enumerate(starts)), "invalid_v3_code_order")
+    for start, last, first, offsets in epilogs:
         cursor = pool+first
-        for _ in range(count):
-            operation()
+        effects = [operation() for _ in offsets]
+        if start <= pc <= last:
+            require(sum(effects) == sum(delta for _, delta in ops), "inconsistent_epilog_adjustment")
+            # An operation whose instruction starts exactly at PC is still pending.
+            remaining = [n for off, n in zip(offsets, effects) if start+off >= pc]
+            boundary.update(unwind_adjustment_basis="v3_epilog_descriptors",
+                            unwind_epilog_start=start, unwind_epilog_last=last,
+                            unwind_epilog_operations=len(offsets), unwind_epilog_remaining=len(remaining),
+                            unwind_stack_adjustment=sum(remaining))
     return prolog, ops
+
+
+def v2_return_suffix(image, begin, pc, boundary):
+    """Match a canonical V2 pop sequence and near return against file-backed code."""
+    start, last = boundary["unwind_epilog_start"], boundary["unwind_epilog_last"]
+    registers = boundary.pop("_pop_registers", None)
+    require(registers is not None, "missing_epilog_primary")
+    size = last-start+1
+    offset, _ = image.extent(begin+start, size, code=True)
+    data = image.data[offset:offset+size]
+    position = 0
+    boundaries = []
+    for reg in registers:
+        boundaries.append(position)
+        if reg >= 8:
+            require(data[position:position+1] == b"\x41", "epilog_instruction_conflict")
+            position += 1
+        require(data[position:position+1] == bytes([0x58+(reg & 7)]), "epilog_instruction_conflict")
+        position += 1
+    require(position == size-1 and data[-1] == 0xc3, "unsupported_epilog_transfer")
+    require(pc-start in boundaries or pc == last, "not_epilog_instruction_start")
+    remaining = sum(start+n >= pc for n in boundaries)
+    boundary.update(unwind_adjustment_basis="v2_pop_return", unwind_epilog_operations=len(registers),
+                    unwind_epilog_remaining=remaining, unwind_stack_adjustment=8*remaining,
+                    unwind_epilog_file_offset=offset, unwind_epilog_code_sha256=sha(data))
 
 
 class Functions:
@@ -180,12 +237,11 @@ class Functions:
             self.begins.append(begin)
             end = limit
 
-    def position(self, rva, *, chains=False):
+    def position(self, rva, *, chains=False, boundaries=False):
         index = bisect_right(self.begins, rva)-1
         require(index >= 0, "no_runtime_function")
-        first, parent = self._record(index, rva, chains)
-        if parent is None:
-            return first
+        boundary = {} if boundaries else None
+        first, parent = self._record(index, rva, chains, boundary)
         seen = {index}
         records = [first]
         while parent is not None:
@@ -195,17 +251,25 @@ class Functions:
                     "unconfirmed_unwind_parent")
             require(index not in seen, "cyclic_unwind_chain")
             seen.add(index)
-            record, parent = self._record(index, None, True)
+            record, parent = self._record(index, None, True, boundary)
             records.append(record)
         spans = sorted((r["unwind_record_offset"], r["unwind_record_length"]) for r in records)
         require(all(start+length <= nxt for (start, length), (nxt, _) in zip(spans, spans[1:])),
                 "overlapping_unwind_records")
         # Secondary entries only describe saves. The primary allocation applies once.
-        first["unwind_parents"] = records[1:]
-        first["unwind_stack_adjustment"] = records[-1]["unwind_stack_adjustment"]
+        if len(records) > 1:
+            first["unwind_parents"] = records[1:]
+            first["unwind_stack_adjustment"] = records[-1]["unwind_stack_adjustment"]
+        if boundary:
+            if "unwind_epilog_start" in boundary:
+                if first["unwind_version"] == 2:
+                    begin = first["runtime_begin_rva"]
+                    v2_return_suffix(self.image, begin, rva-begin, boundary)
+                first["unwind_body_stack_bytes"] = first["unwind_stack_adjustment"]
+            first.update(boundary)
         return first
 
-    def _record(self, index, rva, chains):
+    def _record(self, index, rva, chains, boundary):
         begin, end, info = struct.unpack_from("<III", self.data, index*12)
         require(rva is None or begin <= rva < end, "no_runtime_function")
         self.image.extent(begin, end-begin, code=True)
@@ -230,11 +294,14 @@ class Functions:
         # A parent describes an already completed prolog, not another live instruction.
         pc = end-begin if rva is None else rva-begin
         if version == 3:
-            prolog, ops = version_three(payload, frame, flags & 8, prolog, end-begin, pc)
+            direct = boundary if rva is not None and not secondary else None
+            if flags and not prolog and not flags & 8:
+                direct = None
+            prolog, ops = version_three(payload, frame, flags & 8, prolog, end-begin, pc, boundary=direct)
         else:
             require(not frame, "frame_register_required")
             prolog, ops = conventional(payload, count, version, prolog, end-begin, pc,
-                                       chained=secondary, inherited=rva is None)
+                                       chained=secondary, inherited=rva is None, boundary=boundary)
         require(not secondary or all(delta == 0 for _, delta in ops), "secondary_stack_change")
         if chains:
             require(offset+length <= self.offset or self.offset+len(self.data) <= offset,
@@ -361,14 +428,23 @@ def project(image, read, doc, mode, location, proof, modules, window):
             proof["unwind_code_windows"].append(dict(triage_entry_offset=entry, **code))
             require(code["unwind_code_status"] != "conflicting_copies", "inconsistent_saved_slices")
             require(code["unwind_code_status"] != "different", "projected_code_difference")
-        row = tables[entry].position(rva, chains=multi)
+        row = tables[entry].position(rva, chains=multi, boundaries=multi)
         if multi:
             row["triage_entry_offset"] = entry
+            if row.get("unwind_adjustment_basis") == "v2_pop_return":
+                length = row["runtime_begin_rva"]+row["unwind_epilog_last"]-rva+1
+                require(code["unwind_code_status"] == "matched" and code["window_covered_bytes"] >= length
+                        and not code["window_dir64_rvas"], "unconfirmed_epilog_bytes")
         slot = sp+row["unwind_stack_adjustment"]
         require(slot <= top+len(data)-8, "return_outside_saved_stack")
         require(all(slot+8 <= start or sp >= end for start, end in excluded), "overlaps_saved_record")
         value = data[slot-top:slot-top+8]
         caller = int.from_bytes(value, "little")
+        if multi and caller == 0:
+            row.update(unwind_stack_offset=sp-top, unwind_slot_offset=slot-top,
+                       unwind_slot_sha256=sha(value), unwind_slot_zero=True)
+            proof["unwind_terminal_slot"] = row
+            return "zero_return_slot"
         require(caller >= 0xffff800000000000, "unmapped_return")
         match = next(((begin, offset) for begin, end, offset in ranges if begin <= caller < end), None)
         require(match, "unmapped_return")

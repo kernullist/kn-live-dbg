@@ -11880,6 +11880,10 @@ $trace.reader_agreement_prefix
 $trace.unwind_steps |
     Format-Table triage_entry_offset,unwind_slot_offset,unwind_caller_entry,reader_transition_agrees
 $trace.unwind_code_windows | Group-Object unwind_code_status | Format-Table Name,Count
+if ($trace.unwind_terminal_slot) {
+    $trace.unwind_terminal_slot |
+        Format-List unwind_stack_offset,unwind_stack_adjustment,unwind_slot_offset,unwind_slot_zero,unwind_adjustment_basis
+}
 ```
 
 Use `--unwind-modules` on its own to follow linked unwind records in a
@@ -11897,6 +11901,18 @@ an unresolved comparison or a different starting window. A reader
 conflict can coexist with a later stop. Check `unwind_stop` even if
 the top-level status is `unwind_conflict`. Exit 2 covers invocation or
 output errors.
+
+For [fixed epilogs](ARCHITECTURE.md#return-positions-in-fixed-amd64-epilogs),
+compare `unwind_body_stack_bytes` with `unwind_stack_adjustment`.
+The latter counts only the remaining stack change. A V2 pop sequence
+needs a matched saved code window. A missing or partial window can
+therefore stop the walk with `unconfirmed_epilog_bytes`.
+
+At `zero_return_slot` the tool found eight saved zero bytes at the
+calculated position. Inspect `unwind_terminal_slot` separately from
+`unwind_steps`. The offsets are relative to the start of the saved
+stack. This stop yields exit 1. An earlier conflict still takes
+precedence over `unresolved`. A missing word never counts as zero.
 
 Inspect `unwind_code_assessment` separately. A window marked `partial`
 or `not_saved` leaves code agreement open even if the return positions

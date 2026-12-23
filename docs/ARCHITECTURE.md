@@ -15255,6 +15255,41 @@ bytes and undecodable fields remain explicit. Verifying the crash on a
 particular host or attributing it to a device or driver requires evidence
 independent of the dump.
 
+### Return positions in fixed AMD64 epilogs
+
+The [module walk](#following-returns-across-signed-images) calculates
+the remaining stack change at the current instruction. A fixed epilog
+can have already released part or all of the stack. Counting the entire
+prolog again could select a different word.
+
+- For V2, the [calculator](../tools/crash_unwind.py) matches the primary
+  record's pushes to a narrow sequence of register pops and a near
+  return (`C3`) in the reference image. An optional final `pop rcx` can
+  consume a trailing eight-byte flags slot. The current instruction must
+  start on a pop or the return. Every remaining pop contributes eight
+  bytes. This follows the pop ordering in the [.NET AMD64 unwinder](https://github.com/dotnet/runtime/blob/main/src/coreclr/unwinder/amd64/unwinder.cpp).
+  Require a fully matched saved window covering the remaining bytes
+  and no relocated field in that window. Unsupported transfers, missing
+  bytes or inconsistent instructions stop this calculation.
+- For V3, use the [preview descriptor format](https://learn.microsoft.com/en-us/cpp/build/x64-unwind-information-v3?view=msvc-170).
+  Read the operation pool and instruction offsets, including shared
+  descriptors. Restores must precede the final transfer and account
+  for the entire fixed adjustment. At the start of an instruction its
+  effect is still pending. A transfer back to a parent fragment or a
+  V3 epilog in a secondary record stops the calculation. Missing code
+  leaves a metadata projection with no confirmation of those bytes.
+- For a zero-length V3 prolog with operations, accept only a direct
+  unflagged record with one small allocation at offset zero and no
+  other payload. Count the allocation only past the entry point.
+  [Windows controls](VALIDATION.md#fixed-stack-boundaries-on-2026-12-24)
+  exercise this narrow case.
+
+In an epilog the report retains both the full body adjustment and the
+remaining adjustment. The prolog operation counts still describe the
+prolog. Separate epilog counts describe the remaining work. A complete
+zero word at the computed position has its own offset and digest. It
+cannot supply a caller or establish that the entire stack is known.
+
 ### Following returns across signed images
 
 On development main the [module walk](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
@@ -15289,7 +15324,7 @@ flags, missing parents and chains exceeding 16 records stop the walk.
 At every attempted position, compare up to 16 bytes with the signed
 reference after base relocation when the dump contains any part of the
 window. Consistent partial coverage and absent bytes permit a metadata
-calculation. Only a fully covered match counts as code agreement.
+calculation except for the [V2 pop sequence](#return-positions-in-fixed-amd64-epilogs). Only a fully covered match counts as code agreement.
 Conflicting saved copies or a difference from the reference stop the
 walk before another slot is used. A code window can therefore exist
 without a corresponding return step. The [validation results](VALIDATION.md#returns-across-signed-images-on-2026-12-24)

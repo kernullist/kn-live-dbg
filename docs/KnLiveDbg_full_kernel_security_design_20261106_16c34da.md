@@ -1588,6 +1588,8 @@ AMD64 중지 코드 0x3B, 0x7E, 0x1000007E에서는 덤프를 열 때 선택된 
 
 저장한 AMD64 덤프에서 중지 코드 0xA, 0xD1, 0x50의 오류 명령 위치와 참조한 메모리 주소를 각각 확인한다. 헤더와 DbgEng의 중지 코드 및 인수 네 개가 모두 같고 초기 중지 상태와 덤프 속성을 확인한 경우에만 해석한다. 로드된 모듈 목록에서 해당 주소를 포함하는 범위가 하나이고 주소별 조회와 인덱스·시작 주소·크기가 일치해야 모듈을 표시한다. 저장된 명령 포인터, 디버거가 선택한 명령 포인터, 각 스택 프레임과의 일치 여부를 분리한다. 명령어 바이트, 할당 이력과 최초 손상 주체는 별도 증거가 필요하다. [오류 명령 비교](COMMAND_REFERENCE.md#locate-the-reported-instruction-in-a-saved-kernel-dump) · [검증 범위](VALIDATION.md#reported-instructions-in-generated-kernel-dumps)
 
+[에필로그의 반환 위치](ARCHITECTURE.md#return-positions-in-fixed-amd64-epilogs)는 스택을 얼마나 더 복원해야 하는지에 따라 달라진다. V2는 서명된 이미지의 레지스터 복원 순서와 현재 위치부터 반환 명령까지 저장된 코드를 확인한다. V3는 명령 시작 위치로 남은 연산을 계산한다. 프롤로그 길이가 0이고 연산이 있으면 오프셋 0에 작은 고정 할당 하나만 있는 플래그 없는 직접 레코드로 한정한다. 계산한 위치의 8바이트가 모두 0이면 [별도 종료 기록](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)에 위치와 해시를 남긴다. 호출자를 추가하거나 앞선 불일치를 지우지 않는다. 저장된 바이트가 부족하면 값을 추정하지 않는다.
+
 [여러 이미지의 반환 경로 대조](ARCHITECTURE.md#following-returns-across-signed-images)는 운영자가 지정한 이미지마다 서명과 빌드 정보를 대조한다. 덤프의 이름으로 파일을 자동으로 열지 않는다. 연결된 언와인드 레코드는 상위 함수의 시작과 끝, 메타데이터 주소가 같은 이미지의 함수 표와 일치할 때만 사용한다. 중복 조정과 순환을 차단한다. 각 위치에서 덤프에 남은 바이트의 범위를 확인한다. 일부만 저장됐거나 기록이 없으면 코드 일치 여부를 보류한다. 저장본끼리 충돌하거나 참조 이미지와 다르면 그 위치에서 계산을 멈춘다. [명령 및 판정 범위](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
 
 [저장된 반환 위치 계산](ARCHITECTURE.md#calculating-saved-return-positions)은 시작 위치의 바이트가 일치할 때 서명된 이미지의 예외 디렉터리와 덤프의 스택을 읽는다. 중지 당시의 명령·스택 포인터와 예외 컨텍스트를 구분하고 해당 위치까지 적용할 고정 스택 조정량을 계산한다. 판독기의 반환 주소를 계산에 사용하지 않는다. 매 단계의 반환값과 다음 스택 포인터를 판독기와 대조하고 처음부터 연속으로 일치하는 구간을 기록한다. 다른 모듈에 도달하거나 메타데이터를 해석할 수 없으면 계산을 멈춘다. 일치 여부만으로 실제 실행 경로나 최초 손상 주체는 확정할 수 없다. [명령과 종료 코드](COMMAND_REFERENCE.md#check-return-positions-against-an-image)

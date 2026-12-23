@@ -2214,6 +2214,19 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {v["rule"] for v in AUDIT.inspect("capture.txt", clip)})
         self.assertFalse(AUDIT.inspect("ordinary.json", b'{"exception":"timeout","frames":[1],"returned":2}'))
 
+    def test_return_boundary_fragments(self):
+        fields = ("unwind_epilog_start", "unwind_epilog_last", "unwind_epilog_operations",
+                  "unwind_epilog_remaining", "unwind_adjustment_basis", "unwind_epilog_file_offset",
+                  "unwind_epilog_code_sha256", "unwind_body_stack_bytes", "unwind_slot_zero",
+                  "unwind_terminal_slot")
+        for field in fields:
+            row = {field: None}
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                for blob in (json.dumps(row), "log\\n"+json.dumps({"fragment": [row]})[:-2], json.dumps(row)[:-1]):
+                    with self.subTest(field=field, encoding=encoding):
+                        rules = {v["rule"] for v in AUDIT.inspect("log.txt", blob.encode(encoding))}
+                        self.assertIn("private-evidence-bundle", rules)
+
     def test_signed_module_walk_fragments(self):
         fields = ("unwind_references", "unwind_input_role", "unwind_parents", "unwind_directories",
                   "unwind_code_windows", "unwind_code_status", "unwind_code_assessment")

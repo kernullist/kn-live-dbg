@@ -310,6 +310,8 @@ def assess(report):
             match = row["reader_transition_agrees"]
             bucket = "missing" if match is None else "support" if match else "contrary"
             evidence[bucket].append(f"/reference_unwind/unwind_steps/{index}")
+        if "unwind_terminal_slot" in proof:
+            evidence["missing"].append("/reference_unwind/unwind_terminal_slot")
         if proof["unwind_stop"] != "different_loaded_module":
             evidence["missing"].append("/reference_unwind/unwind_stop")
         report["assessment"] = evidence
