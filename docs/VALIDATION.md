@@ -13917,6 +13917,59 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Debugger image sets on 2026-12-24
+
+On development main, run the [debugger tests](../tools/test-crash-debugger-log.py)
+with the [recorded stack arguments](#recorded-debugger-stacks-on-2026-12-24).
+All 14 tests passed on signed kernel builds 10.0.28000.3501 and
+10.0.28000.3779 using AMD64 SDK KD 10.0.26100.6584 on one Windows host.
+
+- Generated controls covered matching stacks with different image
+  mappings and different stacks in all three starting modes. An altered
+  return beyond the calculated prefix blocked success. A nonzero last
+  return left the comparison incomplete. Repeating one mapping set did
+  not establish stability across a change.
+- Checks rejected different requested depths, engine versions and stack
+  formats as matched pairs. They rejected repeated module selectors,
+  displaced mapping lines, altered module identities, contradictory
+  register values and timestamp warnings without a matching module.
+  The tests used KD log files because redirected console output lost
+  part of the final stack pointer in an exception control.
+- For the existing v1 through v4 reports, the selected private replays
+  matched the preceding commit after excluding signature check times.
+
+### One saved dump with eight image sets
+
+The [comparison](COMMAND_REFERENCE.md#compare-stacks-across-reported-image-sets)
+used the same dump, three signed references and an empty local symbol
+directory. Each run started a fresh KD process with the same command.
+Only the files placed in the debugger image directory varied by set.
+The checks covered all eight subsets of the kernel and two driver
+images in forward and reverse order. The 16 saved logs included 158
+stack rows and 48 module listings. The same settings reproduced each
+sequence of stack pointers and return values in both orders.
+
+| Images provided to KD | Number of sets | Rows per run | Transitions matching calculation | Transitions matching reader |
+| --- | ---: | ---: | ---: | ---: |
+| Kernel withheld, any driver subset | 4 | 10 | 1 | 9 |
+| Kernel present, first driver withheld, second optional | 2 | 5 | 4 | 1 |
+| Kernel and first driver only | 1 | 10 | 7 | 1 |
+| All three | 1 | 19 | 18 | 1 |
+
+The first driver is the first one reached by the calculation. All 28
+distinct pairs were checked in both orders. Seven pairs matched through
+zero. The first differing row had equal stack pointers and different
+return values in the other 21 pairs. Counting from one, 16 pairs first
+differed on row two, four on row five and one on row eight. Among the
+12 pairs with one mapping change, seven differed and five matched.
+
+These counts describe repeated readings of one dump. Each log bound
+the initial and final registers to the saved context. Changes in mapped
+files sometimes coincided with changes in symbol state for other
+modules. The [pair assessment](ARCHITECTURE.md#comparing-debugger-image-sets)
+left the original reader conflict unresolved. This experiment does not
+identify a faulting device, authenticate a log or cover a second host.
+
 ## Recorded debugger stacks on 2026-12-24
 
 On development main, the [eight tests](../tools/test-crash-debugger-log.py)

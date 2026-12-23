@@ -3,20 +3,17 @@ from datetime import datetime, timedelta
 import re
 import struct
 
+from crash_debugger_images import (WORD, image_pairs, image_targets, module_commands, module_receipts,
+                                  number, table_warning)
 from crash_image_reference import Unavailable, require
 from owned_module_benchmark import sha
 
 
 LOG_LIMIT = 4 << 20
-WORD = rb"[a-fA-F0-9]{8}`?[a-fA-F0-9]{8}"
 ROW = re.compile(rb"([a-fA-F0-9]{2}) +("+WORD+rb") +("+WORD+rb") +(\S.*)")
 CLOCK = re.compile(rb"Debug session time: ([A-Za-z]{3}) ([A-Za-z]{3}) +(\d{1,2}) +"
                    rb"(\d{1,2}):(\d\d):(\d\d)\.(\d{3}) (\d{4}) \(UTC ([+-]) (\d{1,2}):(\d\d)\)")
 UPTIME = re.compile(rb"System Uptime: (\d{1,7}) days? +(\d{1,2}):([0-5]\d):([0-5]\d)\.(\d{3})")
-
-
-def number(word):
-    return int(word.replace(b"`", b""), 16)
 
 
 def clock_matches(timestamp, uptime, ticks, elapsed):
@@ -42,11 +39,18 @@ def clock_matches(timestamp, uptime, ticks, elapsed):
         return False
 
 
-def commands(line, mode, code, args):
+def commands(line, mode, code, args, targets):
     """Accept a single, fixed initial selection. Other debugger contexts cannot supply the table."""
-    match = re.fullmatch(rb"(?:[0-9a-f]+: )?kd> (kd|cdb): Reading initial command '([^']+)'", line)
-    require(match, "unsupported_debugger_command")
-    parts = [item.strip().lower() for item in match[2].split(b";")]
+    if targets is not None:
+        # SDK -logo output records the prompt and command but omits the debugger executable name.
+        match = re.fullmatch(rb"(?:[0-9a-f]+: )?kd> ([^']+)", line)
+        require(match, "unsupported_debugger_command")
+        kind, command = "sdk_log", match[1]
+    else:
+        match = re.fullmatch(rb"(?:[0-9a-f]+: )?kd> (kd|cdb): Reading initial command '([^']+)'", line)
+        require(match, "unsupported_debugger_command")
+        kind, command = match[1].decode("ascii"), match[2]
+    parts = [item.strip().lower() for item in command.split(b";")]
     require(3 <= len(parts) <= 16 and parts[0] == b".bugcheck" and parts[-1] == b"q",
             "unsupported_debugger_command")
     i = 1
@@ -67,13 +71,17 @@ def commands(line, mode, code, args):
     stack = re.fullmatch(rb"(kv?) ([0-9a-f]{1,2})", parts[i])
     require(stack and 0 < int(stack[2], 16) <= 128, "unsupported_debugger_stack_command")
     tail = parts[i+1:-1]
-    require(tail in ([], [b"lm t n"]) or (tail and tail[0] == b"!analyze -v" and
-            all(p in (b"!blackboxpnp", b"!blackboxntfs") or re.fullmatch(rb"lmvm [a-z0-9_]+", p)
-                for p in tail[1:])), "unsupported_debugger_command")
-    return match[1].decode("ascii"), timed, explicit, stack[1] == b"kv", int(stack[2], 16), tail
+    if targets is not None:
+        require(explicit and not timed and i == (4 if mode == "exception" else 3), "debugger_module_commands")
+        tail = module_commands(tail, targets)
+    else:
+        require(tail in ([], [b"lm t n"]) or (tail and tail[0] == b"!analyze -v" and
+                all(p in (b"!blackboxpnp", b"!blackboxntfs") or re.fullmatch(rb"lmvm [a-z0-9_]+", p)
+                    for p in tail[1:])), "unsupported_debugger_command")
+    return kind, timed, explicit, stack[1] == b"kv", int(stack[2], 16), tail
 
 
-def parse(data, header, kernel, mode, ip, sp):
+def parse(data, header, kernel, mode, ip, sp, *, targets=None):
     require(0 < len(data) <= LOG_LIMIT and data.endswith(b"\n") and data.count(b"\n") <= 65536 and
             not re.search(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]|\r(?!\n)", data), "invalid_debugger_log")
     raw = data.splitlines(keepends=True)
@@ -97,10 +105,12 @@ def parse(data, header, kernel, mode, ip, sp):
     require(unique(b"Arguments ") == stop+1, "debugger_stop_mismatch")
     heading = unique(b"# Child-SP")
     end = unique(b"quit:")
+    if targets is not None:
+        require(unique(b"Opened log file ") == 0 and lines[end] == b"quit:", "invalid_debugger_order")
     require(version < mini < base < prompt < stop and stop+1 < heading < end, "invalid_debugger_order")
     code, = struct.unpack_from("<I", header, 0x38)
     args = struct.unpack_from("<4Q", header, 0x40)
-    tool, timed, explicit, verbose, limit, tail = commands(lines[prompt], mode, code, args)
+    tool, timed, explicit, verbose, limit, tail = commands(lines[prompt], mode, code, args, targets)
     address = re.fullmatch(rb"Kernel base = 0x("+WORD+rb") PsLoadedModuleList = 0x"+WORD, lines[base])
     require(address and number(address[1]) == kernel, "debugger_kernel_mismatch")
     ticks, = struct.unpack_from("<Q", header, 0xfa8)
@@ -134,10 +144,15 @@ def parse(data, header, kernel, mode, ip, sp):
             "debugger_context_mismatch")
     title = b"# Child-SP RetAddr "+(b": Args to Child : " if verbose else b"")+b"Call Site"
     require(b" ".join(lines[heading].split()) == title, "unsupported_debugger_table")
-    rows, receipts = [], []
+    rows, receipts, warnings = [], [], []
     pos = sum(map(len, raw[:heading+1]))
     i = heading+1
     while i < end:
+        if targets is not None and lines[i].startswith(b"*** WARNING:"):
+            table_warning(lines[i], raw[i], pos, len(rows), targets, warnings)
+            pos += len(raw[i])
+            i += 1
+            require(i < end and ROW.fullmatch(lines[i]), "invalid_debugger_table_notice")
         row = ROW.fullmatch(lines[i])
         if not row:
             break
@@ -153,7 +168,9 @@ def parse(data, header, kernel, mode, ip, sp):
         pos += len(raw[i])
         i += 1
     require(rows and rows[0][0] == sp, "debugger_stack_origin_mismatch")
-    if not tail:
+    if targets is not None:
+        modules = module_receipts(raw, lines, i, end, pos, tail, targets, (ip, sp), mode)
+    elif not tail:
         require(i == end, "incomplete_debugger_table")
     elif tail[0] == b"lm t n":
         require(b" ".join(lines[i].split()) == b"start end module name", "incomplete_debugger_table")
@@ -163,6 +180,10 @@ def parse(data, header, kernel, mode, ip, sp):
     info = dict(debugger_kind=tool, debugger_version=banner[1].decode("ascii"),
                 debugger_stack_command="kv" if verbose else "k", debugger_registers_checked=explicit,
                 debugger_row_receipts=receipts)
+    if targets is not None:
+        unresolved = {m["triage_entry_offset"] for m in modules if m["debugger_symbol_state"] == "none"}
+        require(all(w["triage_entry_offset"] in unresolved for w in warnings), "debugger_table_notice_mismatch")
+        info.update(debugger_module_receipts=modules, debugger_stack_limit=limit, debugger_table_warnings=warnings)
     return rows, info
 
 
@@ -230,7 +251,7 @@ def compare_rows(rows, expected):
                 debugger_uncompared_rows=len(rows)-len(checked))
 
 
-def compare_logs(read, doc, mode, location, proof, logs):
+def compare_logs(read, doc, mode, location, proof, logs, *, modules=None):
     """The log supplies observations only. It cannot choose a caller, image or stack position."""
     header = read(0, 0x2080)
     table, = struct.unpack_from("<I", header, 0x2030)
@@ -246,20 +267,23 @@ def compare_logs(read, doc, mode, location, proof, logs):
         next_sp = frames[i+1]["sp"] if i+1 < len(frames) else None
         fields = frame["sp"], frame["return"], next_sp
         observed.append(tuple(int(value, 16) if value is not None else None for value in fields))
-    output = []
-    for role, data in logs:
+    targets = image_targets(read, modules) if modules is not None else None
+    output, tables = [], {}
+    for index, (role, data) in enumerate(logs):
         item = dict(debugger_input_role=role, status="unavailable", debugger_provenance_verified=False)
         output.append(item)
         try:
-            rows, info = parse(data, header, kernel, mode, ip, sp)
+            rows, info = parse(data, header, kernel, mode, ip, sp, targets=targets)
             require(proof.get("unwind_code_windows") and ip == location["crash_image_base"]+location["crash_ip_rva"],
                     "debugger_start_unavailable")
             projected = projected_positions(read, header, location, proof)
             item.update(info, status="compared", debugger_vs_projection=compare_rows(rows, projected),
                         debugger_vs_reader=compare_rows(rows, observed))
+            if targets is not None:
+                tables[index] = rows
         except Unavailable as exc:
             item["reason"] = str(exc)
-    return output
+    return output, image_pairs(output, tables) if targets is not None else None
 
 
 def assess_logs(report):

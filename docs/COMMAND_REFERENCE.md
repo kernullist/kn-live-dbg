@@ -11853,6 +11853,67 @@ The optional [saved bytes](ARCHITECTURE.md#saved-bytes-at-the-reported-instructi
 use the reported exception IP only after its context and top frame agree.
 Keep dumps, receipts and both stack projections local.
 
+### Compare stacks across reported image sets
+
+Use this development main option to find the first numeric difference
+between debugger tables for the same dump. It also shows where the
+debugger reported a mapped file and where the symbol state changed.
+It reads existing logs offline. Keep all inputs and output private.
+
+Use `$comparison` and `$walk` from the
+[multiple image example](#follow-returns-through-several-signed-images).
+Supply two to four distinct English AMD64 SDK logs. Set `$firstLog` and
+`$secondLog` to their paths and use the SHA-256 values saved at capture.
+
+```powershell
+$logs = @(
+    '--debugger-log', $firstLog, $firstLogPin,
+    '--debugger-log', $secondLog, $secondLogPin
+)
+$json = & python -E -s -B -X utf8 tools/compare-crash-image.py @comparison @walk --compare-debugger-images @logs
+$exit = $LASTEXITCODE
+if ($exit -notin 0, 1 -or -not $json) { throw 'Image study failed' }
+$result = $json | ConvertFrom-Json
+$result | Format-List status,reason,primary_unwind_status
+foreach ($log in $result.debugger_log_comparisons) {
+    $log | Format-List debugger_input_role,status,reason,debugger_version,debugger_stack_limit
+    $log.debugger_module_receipts |
+        Format-Table triage_entry_offset,debugger_mapping_reported,debugger_symbol_state
+    $log.debugger_table_warnings | Format-Table triage_entry_offset,debugger_row_index
+}
+$result.debugger_image_pairs |
+    Format-List debugger_log_indices,status,reason,debugger_matching_rows,debugger_differing_row,debugger_sp_equal,debugger_return_equal,debugger_mapping_changes,debugger_symbol_changes
+$result.debugger_image_assessment | Format-List support,contrary,missing
+```
+
+For a controlled recording, use a new private [KD log file](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/kd-command-line-options)
+with `-logo` for every run. Preserve each file unchanged. Record the
+debugger binary, dump, image hashes and search paths separately. Keep
+the debugger and symbol path fixed and change one image at a time.
+Redirected console output can lose the end of a register line.
+
+Use one initial command sequence. Start with `.bugcheck`, then the
+[exception context selection](#compare-recorded-debugger-stacks) only
+in `exception` mode. Request `r rip`, `r rsp` and one numbered `k` or
+`kv` table with a hexadecimal count. Follow it with one
+[verbose module listing](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/lm--list-loaded-modules-)
+per signed reference using `lmv a` and its full 16-digit loaded base
+from the dump. Use the same order even for images withheld from KD.
+Finish with `r rip`, `r rsp` and `q`. Separate commands with semicolons.
+
+The `kn.crash_image.v5` report numbers logs and rows from zero.
+`debugger_mapping_changes` and `debugger_symbol_changes` contain dump
+module entry offsets. Look up each offset in `crash_module_location`
+or `unwind_references`. A missing mapping line leaves file use unknown.
+See [comparison rules](ARCHITECTURE.md#comparing-debugger-image-sets)
+and [validation](VALIDATION.md#debugger-image-sets-on-2026-12-24).
+
+Exit 0 requires the [existing stack checks](#compare-recorded-debugger-stacks),
+a change in reported mappings and agreement through the terminal zero
+for every pair. Review exit 1, including the primary result, both
+assessments and any log failures. An earlier input failure can leave
+the pairs absent. Exit 2 indicates a command or output error.
+
 ### Compare recorded debugger stacks
 
 On development main, keep the dump, raw logs and resulting JSON private.

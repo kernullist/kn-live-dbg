@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 
+from crash_debugger_images import assess_images
 from crash_debugger_log import LOG_LIMIT, assess_logs, compare_logs
 from crash_image_reference import ReferenceImage, Unavailable, require
 from crash_unwind import unwind
@@ -375,8 +376,9 @@ def compare(args, report, stack):
         if log_roles:
             logs = [(role, read_at(held[role][0], 0, held[role][2])) for role in log_roles]
             require(all(sha(data) == pins[role] for role, data in logs), "debugger_log_changed")
-            comparisons = compare_logs(lambda start, size: read_at(dump, start, size), doc, args.mode,
-                                       location, proof, logs)
+            comparisons, pairs = compare_logs(lambda start, size: read_at(dump, start, size), doc, args.mode,
+                                              location, proof, logs,
+                                              modules=modules if args.compare_debugger_images else None)
     require(all(file_hash(item[0]) == pins[k] for k, item in held.items()), "input_changed")
     report["crash_image_comparison"] = dict(reference_window_offset=offset, compared_ip_bytes=len(saved),
                                            reference_original_sha256=sha(raw), reference_normalized_sha256=sha(expected),
@@ -400,8 +402,11 @@ def compare(args, report, stack):
     if log_roles:
         report["primary_unwind_status"] = report["status"]
         report["debugger_log_comparisons"] = comparisons
-        if not assess_logs(report) and report["status"] == "unwind_prefix_agrees":
-            report.update(status="unresolved", reason="debugger_log_requirements_unmet")
+        logs_ok = assess_logs(report)
+        images_ok = pairs is None or assess_images(report, pairs)
+        if report["status"] == "unwind_prefix_agrees" and not (logs_ok and images_ok):
+            report.update(status="unresolved", reason="debugger_log_requirements_unmet" if not logs_ok
+                          else "debugger_image_requirements_unmet")
     return int(report["status"] != "unwind_prefix_agrees")
 
 
@@ -486,6 +491,8 @@ def main(argv):
     walk = parser.add_mutually_exclusive_group()
     walk.add_argument("--unwind", action="store_true", help="compare returns up to a module boundary")
     walk.add_argument("--unwind-modules", action="store_true", help="follow verified images and unwind chains")
+    parser.add_argument("--compare-debugger-images", action="store_true",
+                        help="compare 2-4 pinned stacks with repeated registers and lmv a for every signed image")
     parser.add_argument("--debugger-log", nargs=2, action="append", default=[], metavar=("LOG", "SHA256"),
                         help="compare a pinned SDK k or kv transcript with both stack paths (up to four)")
     parser.add_argument("--caller-image", nargs=3, action="append", default=[], metavar=("PE", "SHA256", "SIGNER"))
@@ -518,7 +525,10 @@ def main(argv):
         parser.error("invalid debugger log pin")
     if len({item[1] for item in args.debugger_log}) != len(args.debugger_log):
         parser.error("duplicate debugger log")
-    version = 4 if args.debugger_log else 3 if args.unwind_modules else 2 if args.unwind else 1
+    if args.compare_debugger_images and len(args.debugger_log) < 2:
+        parser.error("image comparison requires two or more debugger logs")
+    version = 5 if args.compare_debugger_images else 4 if args.debugger_log else (
+        3 if args.unwind_modules else 2 if args.unwind else 1)
     report = dict(schema=f"kn.crash_image.v{version}", status="unresolved", crash_reference_mode=args.mode,
                   source_authenticated=False, loaded_image_identity_verified=False, instruction_execution_verified=False, attributed_cause=None)
     with ExitStack() as stack:

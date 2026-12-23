@@ -2215,7 +2215,12 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("ordinary.json", b'{"exception":"timeout","frames":[1],"returned":2}'))
 
     def test_recorded_stack_fragments(self):
-        fields = ("debugger_log_comparisons", "debugger_log_assessment", "primary_unwind_status",
+        fields = ("debugger_module_receipts", "debugger_stack_limit", "debugger_mapping_reported",
+                  "debugger_symbol_state", "debugger_module_offset", "debugger_module_bytes", "debugger_module_sha256",
+                  "debugger_table_warnings", "debugger_warning_offset", "debugger_warning_bytes", "debugger_warning_sha256",
+                  "debugger_image_pairs", "debugger_image_assessment", "debugger_log_indices",
+                  "debugger_mapping_changes", "debugger_symbol_changes", "debugger_differing_row",
+                  "debugger_log_comparisons", "debugger_log_assessment", "primary_unwind_status",
                   "debugger_input_role", "debugger_provenance_verified", "debugger_kind", "debugger_version",
                   "debugger_stack_command", "debugger_registers_checked", "debugger_row_receipts",
                   "debugger_row_offset", "debugger_row_bytes", "debugger_row_sha256",
@@ -2225,13 +2230,37 @@ class PublicContentTests(unittest.TestCase):
                   "debugger_next_sp_equal", "debugger_uncompared_rows", "debugger_log_0",
                   "debugger_log_1", "debugger_log_2", "debugger_log_3")
         rows = [{field: None} for field in fields]
-        rows.extend((dict(candidate="recorded_stack_matches_calculation"), dict(schema="kn.crash_image.v4")))
+        rows.extend((dict(candidate="recorded_stack_matches_calculation"), dict(schema="kn.crash_image.v4"),
+                     dict(candidate="recorded_stack_stable_across_image_sets"), dict(schema="kn.crash_image.v5")))
         for row in rows:
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
                 for blob in (json.dumps(row), "log\n"+json.dumps({"fragment": [row]})[:-2], json.dumps(row)[:-1]):
                     with self.subTest(row=row, encoding=encoding):
                         rules = {v["rule"] for v in AUDIT.inspect("log.txt", blob.encode(encoding))}
                         self.assertIn("private-evidence-bundle", rules)
+
+    def test_debugger_module_lines(self):
+        word = "12345678"+chr(96)+"abcd5678"
+        for line in ("Mapped memory image file: D:/samples/example.sys", "Loaded symbol image file: example.sys",
+                     "Opened log file 'D:/private/session.txt'", "Image path: example.sys", "Image name: example.sys",
+                     "kd> .bugcheck; r rip; r rsp; k 21; lmv a "+word+"; r rip; r rsp; q",
+                     "0: kd> .bugcheck; .cxr "+word+"; r rip; r rsp; k 21; q",
+                     "*** WARNING: Unable to verify timestamp for example.sys", "lmv a "+word,
+                     word+" "+word+"  demo (deferred)", word+" "+word+" demo T (no symbols)"):
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(line=line, encoding=encoding):
+                    found = AUDIT.inspect("fragment.txt", ("   "+line).encode(encoding))
+                    self.assertIn("private-debugger-stack", {v["rule"] for v in found})
+        self.assertFalse(AUDIT.inspect("fragment.txt", b"Compare lmv a with a module base."))
+
+    def test_debugger_templates_in_binaries(self):
+        for encoding in ("ascii", "utf-16-le"):
+            for template in ("     Image Name: %s", "Opened log file '%s'", "*** WARNING: Unable to verify timestamp for %s"):
+                for value in ("%s", "%s.txt", "example.sys", "%s/real"):
+                    with self.subTest(template=template, encoding=encoding, value=value):
+                        blob = b"\x01\x00\x00"+(template % value).encode(encoding)+b"\0\0"
+                        rules = {v["rule"] for v in AUDIT.inspect("fixture.bin", blob)}
+                        self.assertEqual("private-debugger-stack" in rules, value != "%s")
 
     def test_raw_debugger_stack_fragments(self):
         address = "a"*8+"`"+"0"*8

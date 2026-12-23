@@ -15296,6 +15296,46 @@ retains the source file offset and digest for a register used in a
 calculation. See the [independent checks](VALIDATION.md#frame-registers-on-2026-12-24)
 for differences between debugger runs.
 
+### Comparing debugger image sets
+
+[Image comparisons](COMMAND_REFERENCE.md#compare-stacks-across-reported-image-sets)
+apply the [transcript checks](#comparing-pinned-debugger-transcripts)
+to two to four SDK log files. The file prompt omits the executable name.
+The parser reports `sdk_log` and the engine version printed in the
+banner. It requires explicit register reads on both sides of the stack
+and module listings. In exception mode, each final read must still
+refer to the selected context. The existing console format stays
+available without the new option.
+
+The [module parser](../tools/crash_debugger_images.py) binds every
+requested base to a distinct dump table entry already matched to a
+signed reference. It checks both ends of the range, the name, timestamp
+field, checksum and size. The kernel listing can use the alternate
+`ntkrnlmp.exe` name. A reported mapping must have the expected file
+name. Its path does not establish that the debugger used the approved
+bytes. A deferred symbol load can coexist with a reported mapping.
+
+Each listing and each accepted timestamp warning between stack rows
+has a file offset, byte count and SHA-256. Such a warning must name
+one reference with no symbols and precede the next numbered row.
+Unrecognized interruptions stop the comparison for that log. An absent
+log result remains visible in every affected pair.
+
+Compare all pairs with the same version, stack command, requested
+depth and module order. For each pair, compare stack pointers and
+return values directly, including positions beyond the calculated
+prefix. Stop at the first difference. A common prefix ending in a
+nonzero return leaves the rest unknown. Matching tables through zero
+support stability across changed mapping sets. Repeating only the
+same mapping set leaves that question open. A conflict remains visible
+even when the reported mapping sets match.
+
+The pair assessment records observations separately from the signed
+image calculation and project reader comparison. It cannot overturn
+their conflict. Neither symbol resolution nor file availability alone
+identifies a cause. The [controlled replay](VALIDATION.md#debugger-image-sets-on-2026-12-24)
+records these limits for a single dump.
+
 ### Comparing pinned debugger transcripts
 
 The [offline comparison](COMMAND_REFERENCE.md#compare-recorded-debugger-stacks)

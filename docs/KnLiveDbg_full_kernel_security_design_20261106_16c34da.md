@@ -1588,6 +1588,8 @@ AMD64 중지 코드 0x3B, 0x7E, 0x1000007E에서는 덤프를 열 때 선택된 
 
 저장한 AMD64 덤프에서 중지 코드 0xA, 0xD1, 0x50의 오류 명령 위치와 참조한 메모리 주소를 각각 확인한다. 헤더와 DbgEng의 중지 코드 및 인수 네 개가 모두 같고 초기 중지 상태와 덤프 속성을 확인한 경우에만 해석한다. 로드된 모듈 목록에서 해당 주소를 포함하는 범위가 하나이고 주소별 조회와 인덱스·시작 주소·크기가 일치해야 모듈을 표시한다. 저장된 명령 포인터, 디버거가 선택한 명령 포인터, 각 스택 프레임과의 일치 여부를 분리한다. 명령어 바이트, 할당 이력과 최초 손상 주체는 별도 증거가 필요하다. [오류 명령 비교](COMMAND_REFERENCE.md#locate-the-reported-instruction-in-a-saved-kernel-dump) · [검증 범위](VALIDATION.md#reported-instructions-in-generated-kernel-dumps)
 
+[이미지 제공 조건별 스택 대조](ARCHITECTURE.md#comparing-debugger-image-sets)는 같은 덤프의 시작 레지스터와 모듈 조회 후의 레지스터가 일치하는지 확인한다. [로그 비교 명령](COMMAND_REFERENCE.md#compare-stacks-across-reported-image-sets)은 두 기록에서 스택 포인터나 반환 위치가 처음 달라지는 행과 이미지 매핑 및 심벌 상태의 변화를 구분한다. [여덟 조합의 반복 검증](VALIDATION.md#debugger-image-sets-on-2026-12-24)은 계산 결과와 기존 판독기의 불일치를 덮어쓰지 않는다. 로그에 매핑이 표시돼도 해당 파일의 바이트가 실제로 사용됐는지는 별도 증거가 필요하다.
+
 [디버거 로그 대조](ARCHITECTURE.md#comparing-pinned-debugger-transcripts)는 저장한 로그의 중지 인수와 시각, 시작 스택 포인터가 덤프와 맞는지 확인한다. [비교 결과](COMMAND_REFERENCE.md#compare-recorded-debugger-stacks)는 서명된 이미지로 계산한 위치와 기존 판독기가 반환한 위치를 각각 대조한다. 어느 한쪽과 일치해도 다른 쪽의 불일치나 확인하지 못한 시작 레지스터를 그대로 남긴다. [생성 덤프와 보존 기록의 검증 범위](VALIDATION.md#recorded-debugger-stacks-on-2026-12-24)를 구분한다.
 
 [AMD64 인터럽트 프레임 복원](ARCHITECTURE.md#resuming-an-interrupted-amd64-stack)은 오류 코드 유무에 따라 40바이트 또는 48바이트를 확인한다. 중단된 명령의 주소와 이전 스택 포인터를 따로 읽는다. 같은 스택에서는 해당 프레임을 지나야 하며 다른 스택으로 이동할 때는 덤프에 저장된 블록이 하나로 특정돼야 한다. 이미 떠난 블록으로 돌아가거나 이미지 및 다른 블록과 겹치는 범위는 거부한다. 중단된 명령은 WHEA의 드라이버 반환 위치로 집계하지 않는다. [판독 결과](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)에는 완료한 전이와 중단 지점, 블록별 위치와 해시를 구분해 남긴다. [대조 시험](VALIDATION.md#machine-frames-on-2026-12-24)은 생성 덤프와 두 커널 빌드에 한정한다.
