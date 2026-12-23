@@ -2214,6 +2214,24 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {v["rule"] for v in AUDIT.inspect("capture.txt", clip)})
         self.assertFalse(AUDIT.inspect("ordinary.json", b'{"exception":"timeout","frames":[1],"returned":2}'))
 
+    def test_driver_return_fragments(self):
+        fields = ("reader_divergence", "unwind_step_index", "reader_slot_status",
+                  "reader_return_matches_caller", "reader_next_ip_matches_caller",
+                  "reader_next_sp_matches_slot", "reader_slot_offset", "reader_slot_sha256",
+                  "reader_slot_matches_return", "reader_slot_matches_next_ip", "whea_return_comparison",
+                  "whea_return_assessment", "driver_record_slices", "driver_record_sha256",
+                  "driver_text_sha256", "projected_return_rows", "caller_image_supplied",
+                  "referenced_driver_returns", "range_only_driver_returns", "reader_driver_frame_status",
+                  "reader_driver_frame_overlaps")
+        rows = [{k: None} for k in fields]
+        rows.append(dict(candidate="whea_driver_range_in_referenced_returns"))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                for blob in (json.dumps(row), "log\\n"+json.dumps({"fragment": [row]})[:-2], json.dumps(row)[:-1]):
+                    with self.subTest(row=row, encoding=encoding):
+                        rules = {v["rule"] for v in AUDIT.inspect("log.txt", blob.encode(encoding))}
+                        self.assertIn("private-evidence-bundle", rules)
+
     def test_return_boundary_fragments(self):
         fields = ("unwind_epilog_start", "unwind_epilog_last", "unwind_epilog_operations",
                   "unwind_epilog_remaining", "unwind_adjustment_basis", "unwind_epilog_file_offset",

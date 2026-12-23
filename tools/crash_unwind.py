@@ -401,6 +401,39 @@ def reader_step(frames, index, prefix, ip, sp, caller, next_sp):
     return fields == tuple(map(hex, (ip, sp, caller, caller, next_sp)))
 
 
+def reader_divergence(frames, index, ip, sp, slot, caller, top, data, excluded):
+    """Compare the conventional slot before the reader's next SP, without following it."""
+    current, following = frames[index:index+2]
+    result = dict(unwind_step_index=index, reader_slot_status="unavailable")
+    if (current["ip"], current["sp"]) != (hex(ip), hex(sp)):
+        result["reader_slot_status"] = "different_start"
+        return result
+    result.update(reader_return_matches_caller=current["return"] == hex(caller),
+                  reader_next_ip_matches_caller=following["ip"] == hex(caller),
+                  reader_next_sp_matches_slot=following["sp"] == hex(slot+8))
+    try:
+        next_sp = int(following["sp"], 16)
+    except (TypeError, ValueError):
+        return result
+    if next_sp % 8 or not sp+8 <= next_sp <= top+len(data):
+        result["reader_slot_status"] = "invalid_stack_position"
+        return result
+    if any(sp < end and start < next_sp for start, end in excluded):
+        result["reader_slot_status"] = "overlaps_saved_record"
+        return result
+    pos = next_sp-top-8
+    value = data[pos:pos+8]
+    address = hex(int.from_bytes(value, "little"))
+    result.update(reader_slot_offset=pos, reader_slot_sha256=sha(value),
+                  reader_slot_matches_return=address == current["return"],
+                  reader_slot_matches_next_ip=address == following["ip"])
+    if address != current["return"] or address != following["ip"]:
+        result["reader_slot_status"] = "word_conflict"
+    else:
+        result["reader_slot_status"] = "different_saved_slot"
+    return result
+
+
 def project(image, read, doc, mode, location, proof, modules, window):
     """Follow calculated positions independently of the reader's next frame."""
     top, data, sp, frames, excluded, ranges = stack_source(read, doc, mode, location, proof)
@@ -454,6 +487,9 @@ def project(image, read, doc, mode, location, proof, modules, window):
         same = reader_step(frames, index, proof["reader_agreement_prefix"], base+rva, sp, caller, slot+8)
         row.update(unwind_stack_offset=sp-top, unwind_slot_offset=slot-top, unwind_slot_sha256=sha(value),
                    unwind_caller_entry=offset, unwind_caller_rva=caller-begin, reader_transition_agrees=same)
+        if multi and same is False:
+            proof["reader_divergence"] = reader_divergence(frames, index, base+rva, sp, slot, caller,
+                                                            top, data, excluded)
         proof["unwind_steps"].append(row)
         if same is True:
             proof["reader_agreement_prefix"] += 1

@@ -153,6 +153,97 @@ def saved_window(dump, doc, mode):
                 recorded_build=dict(leaf=leaf, image_size=size, checksum=checksum, timestamp=stamp)), bytes(values)
 
 
+def saved_driver_record(dump, location, record, proof):
+    """Bind the reader's stop-linked record to saved stack or block bytes."""
+    start, = struct.unpack("<Q", read_at(dump, 0x48, 8))
+    top, = struct.unpack("<Q", read_at(dump, 0x2048, 8))
+    size = record["captured_bytes"]
+    require(record["status"] == "linked" and 128 <= size <= 65536 and start+size <= 1 << 64,
+            "unconfirmed_error_record")
+    if top <= start and start+size <= top+proof["stack_byte_count"]:
+        offset = proof["stack_file_offset"]+start-top
+        data = read_at(dump, offset, size)
+        slices = [dict(window_file_offset=offset, window_slice_start=0, window_slice_size=size,
+                       window_slice_sha256=sha(data))]
+    else:
+        values, slices, conflict = saved_slices(dump, location["window_table_offset"],
+                                                 location["window_block_count"], start, size)
+        require(not conflict and None not in values, "unconfirmed_record_slices")
+        data = bytes(values)
+    count, = struct.unpack_from("<H", data, 10)
+    require(sha(data) == record["captured_sha256"] and data[:4] == b"CPER" and
+            struct.unpack_from("<I", data, 20)[0] == size and struct.unpack_from("<I", data, 104)[0] & 8 and
+            count == len(record["sections"]) and 128+72*count <= size, "error_record_conflict")
+    return data, slices
+
+
+def check_driver_text(dump, directory, record, data, hit):
+    """Check the reported section bounds, original string and disjoint inventory entry."""
+    table, count, names, size, entries = directory
+    at = hit["triage_entry_offset"]-table
+    require(0 <= at < count*144 and at % 144 == 0, "driver_entry_conflict")
+    name, = struct.unpack_from("<I", entries, at)
+    base, _, length = struct.unpack_from("<QQI", entries, at+56)
+    leaf = module_leaf(dump, entries, at, names, size)
+    stem = hit["driver_stem_text"]
+    require(name == hit["triage_name_offset"] and (hex(base), length) == (hit["base"], hit["size"]) and
+            leaf == hit["image_leaf"].lower() == stem.lower()+".sys" and stem.isascii() and
+            4 <= len(stem) <= 64 and all(c.isalnum() or c in "_-" for c in stem), "driver_entry_conflict")
+    index = hit["opaque_section_index"]
+    require(0 <= index < len(record["sections"]), "driver_section_conflict")
+    section = record["sections"][index]
+    start, size = struct.unpack_from("<II", data, 128+72*index)
+    require(128+72*len(record["sections"]) <= start <= len(data)-size and section["decode"] == "opaque" and
+            (start, size) == (section["offset"], section["length"]), "driver_section_conflict")
+    body = data[start:start+size]
+    pos, n = hit["section_byte_offset"], hit["text_bytes"]
+    require(type(n) is int and 4 <= n <= 128 and type(pos) is int and 0 <= pos <= size-n and
+            sha(body) == section["sha256"] and hit["record_byte_offset"] == start+pos,
+            "driver_section_conflict")
+    if hit["encoding"] == "ascii_prefix":
+        valid = pos == 0 and body[:n] == stem.encode("ascii") and (n == size or body[n] < 32)
+    else:
+        valid = (hit["encoding"] == "utf16le_zero_terminated" and pos % 2 == 0 and
+                 (not pos or not 32 <= int.from_bytes(body[pos-2:pos], "little") <= 126) and
+                 body[pos:pos+n] == stem.encode("utf-16-le") and body[pos+n:pos+n+2] == b"\0\0")
+    require(valid, "driver_text_conflict")
+    return dict(triage_entry_offset=table+at, triage_name_offset=name, image_leaf=leaf,
+                opaque_section_index=index, section_byte_offset=pos, record_byte_offset=start+pos,
+                text_bytes=n, encoding=hit["encoding"], driver_text_sha256=sha(body[pos:pos+n]))
+
+
+def driver_returns(dump, location, driver, proof, modules):
+    """Compare only calculated callers. The text and reader trace never select a slot."""
+    result = dict(status="unavailable", reporting_driver_verified=False, driver_execution_verified=False)
+    try:
+        require(proof["unwind_steps"], "no_projected_returns")
+        hits = driver["driver_text_matches"]
+        require(driver["status"] == "compared" and isinstance(hits, list) and len(hits) <= 64,
+                "driver_comparison_unavailable")
+        require(hits, "no_driver_text")
+        record = driver["whea_driver_record"]
+        data, slices = saved_driver_record(dump, location, record, proof)
+        table, count, names, size = struct.unpack("<4I", read_at(dump, 0x2030, 16))
+        directory = table, count, names, size, read_at(dump, table, count*144)
+        checked = [check_driver_text(dump, directory, record, data, h) for h in hits]
+        rows = []
+        for i, step in enumerate(proof["unwind_steps"]):
+            entry = step["unwind_caller_entry"]
+            indices = [k for k, h in enumerate(checked) if h["triage_entry_offset"] == entry]
+            rows.append(dict(unwind_step_index=i, driver_text_indices=indices, caller_image_supplied=entry in modules))
+        referenced = sum(1 for r in rows if r["driver_text_indices"] and r["caller_image_supplied"])
+        range_only = sum(1 for r in rows if r["driver_text_indices"] and not r["caller_image_supplied"])
+        frames = driver["driver_frame_comparison"]
+        result.update(status="compared", driver_record_slices=slices, driver_record_sha256=sha(data),
+                      driver_text_matches=checked, projected_return_rows=rows,
+                      referenced_driver_returns=referenced, range_only_driver_returns=range_only,
+                      reader_driver_frame_status=frames["status"],
+                      reader_driver_frame_overlaps=frames["overlap_frame_count"])
+    except Unavailable as exc:
+        result["reason"] = str(exc)
+    return result
+
+
 def checked_image(item, pin, catalog, policy, receipt):
     signature = verify_image(lambda *_: item, pin, catalog, policy)
     receipt["crash_reference_signature"] = signature
@@ -269,6 +360,8 @@ def compare(args, report, stack):
         modules = bind_modules(dump, location, pe, callers) if args.unwind_modules else None
         proof = unwind(pe, lambda start, size: read_at(dump, start, size), doc, args.mode, location,
                        modules=modules, window=lambda *a: code_window(dump, location, *a))
+        if args.unwind_modules and args.mode == "top":
+            comparison = driver_returns(dump, location, doc["whea_driver"], proof, modules)
     require(all(file_hash(item[0]) == pins[k] for k, item in held.items()), "input_changed")
     report["crash_image_comparison"] = dict(reference_window_offset=offset, compared_ip_bytes=len(saved),
                                            reference_original_sha256=sha(raw), reference_normalized_sha256=sha(expected),
@@ -278,6 +371,8 @@ def compare(args, report, stack):
     if proof is None:
         return int(saved != expected)
     report["reference_unwind"] = proof
+    if args.unwind_modules and args.mode == "top":
+        report["whea_return_comparison"] = comparison
     steps = proof["unwind_steps"]
     if any(row["reader_transition_agrees"] is False for row in steps):
         report["status"] = "unwind_conflict"
@@ -310,11 +405,31 @@ def assess(report):
             match = row["reader_transition_agrees"]
             bucket = "missing" if match is None else "support" if match else "contrary"
             evidence[bucket].append(f"/reference_unwind/unwind_steps/{index}")
+        if "reader_divergence" in proof:
+            evidence["contrary"].append("/reference_unwind/reader_divergence")
         if "unwind_terminal_slot" in proof:
             evidence["missing"].append("/reference_unwind/unwind_terminal_slot")
         if proof["unwind_stop"] != "different_loaded_module":
             evidence["missing"].append("/reference_unwind/unwind_stop")
         report["assessment"] = evidence
+        if "whea_return_comparison" in report:
+            comparison = report["whea_return_comparison"]
+            root = "/whea_return_comparison"
+            links = dict(candidate="whea_driver_range_in_referenced_returns", support=[], contrary=[], missing=[],
+                         next="Check missing images, saved code and independent device records.")
+            if comparison["status"] != "compared":
+                links["missing"].append(root+"/reason")
+            else:
+                for i, row in enumerate(comparison["projected_return_rows"]):
+                    path = root+f"/projected_return_rows/{i}"
+                    if not row["caller_image_supplied"]:
+                        links["missing"].append(path)
+                    elif row["driver_text_indices"]:
+                        links["support"].append(path)
+            links["state"] = "same_range_observed" if links["support"] else "unresolved"
+            if not links["support"]:
+                links["missing"].append("/reference_unwind/unwind_stop")
+            report["whea_return_assessment"] = links
         if "unwind_code_windows" in proof:
             code = dict(candidate="projected_code_matches_saved_bytes", support=[], contrary=[], missing=[],
                         next="Obtain missing code bytes and verify live image identity separately.")

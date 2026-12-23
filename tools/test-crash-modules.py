@@ -1,5 +1,6 @@
 """Check signed cross-module projections with local test images and generated dump bytes."""
 import argparse
+import io
 from pathlib import Path
 import json
 import os
@@ -11,7 +12,7 @@ import tempfile
 import unittest
 
 from crash_image_reference import ReferenceImage, Unavailable
-from crash_unwind import Functions
+from crash_unwind import Functions, reader_divergence
 
 
 HERE = Path(__file__).resolve().parent
@@ -64,6 +65,32 @@ def fixture(slices="full", *, cross=True):
 
 
 
+def whea_fixture(*, separate=False, missing=False):
+    driver = WINDOW["DRIVER"]
+    stem = "UnrelatedDevice" if missing else CONFIG.driver.stem
+    wide = stem.upper().encode("utf-16-le")+b"\0\0"
+    section = driver["opaque"]
+    b = driver["driver"]([(section, stem.encode()+b"\0", 1), (section, wide*2, 1)])
+    original = fixture()
+    for start, end in ((0x440, 0x448), (0x1038, 0x103c), (0x2030, 0x2040), (0x2078, 0x2080),
+                       (0x6000, 0x7100), (0x9000, 0xa210)):
+        b[start:end] = original[start:end]
+    b[0x8000:0x8018] = original[0x5000:0x5018]
+    if separate:
+        # Two nonadjacent file slices of the same virtual record, outside the stack.
+        n = struct.unpack_from("<I", b, 0x202c)[0]-driver["W"]["DELTA"]
+        struct.pack_into("<I", b, 0x202c, 0x80)
+        addr = driver["W"]["ADDRESS"]
+        start = 0x8000+driver["W"]["DELTA"]
+        struct.pack_into("<I", b, 0x207c, 5)
+        for i, (offset, end) in enumerate(((0, 137), (137, n))):
+            dest = 0xb000+i*0x400
+            b[dest:dest+end-offset] = b[start+offset:start+end]
+            struct.pack_into("<QII", b, 0x9030+i*16, addr+offset, dest, end-offset)
+        b[start:start+n] = bytes(n)
+    return b
+
+
 def chain_image(depth=2):
     """File-backed parser control in memory only. Its contents are never submitted for signature validation."""
     data = bytearray(DRIVER)
@@ -86,6 +113,31 @@ def chain_image(depth=2):
 
 
 class ChainedRecords(unittest.TestCase):
+    def test_reader_slot_bounds(self):
+        sp = 0x10000
+        saved = struct.pack("<QQQ", SECOND, BASE, EXTERNAL)
+
+        def compare(next_sp, *, excluded=(), ip=SECOND, ret=SECOND):
+            frames = [{"ip": hex(BASE), "sp": hex(sp), "return": hex(ret)},
+                      {"ip": hex(ip), "sp": next_sp}]
+            return reader_divergence(frames, 0, BASE, sp, sp+16, EXTERNAL, sp, saved, excluded)
+
+        for offset in (0, -8, 9, 32):
+            r = compare(hex(sp+offset))
+            self.assertEqual(r["reader_slot_status"], "invalid_stack_position")
+            self.assertNotIn("reader_slot_sha256", r)
+        r = compare(hex(sp+16), excluded=[(sp+1, sp+2)])
+        self.assertEqual(r["reader_slot_status"], "overlaps_saved_record")
+        self.assertNotIn("reader_slot_offset", r)
+        for ip, ret in ((SECOND, BASE), (BASE, SECOND), (BASE, BASE)):
+            r = compare(hex(sp+8), ip=ip, ret=ret)
+            self.assertEqual(r["reader_slot_status"], "word_conflict")
+            self.assertEqual(r["reader_slot_matches_next_ip"], ip == SECOND)
+            self.assertEqual(r["reader_slot_matches_return"], ret == SECOND)
+        r = compare(hex(sp+8), excluded=[(sp+8, sp+16)])
+        self.assertEqual(r["reader_slot_status"], "different_saved_slot")
+        self.assertEqual(r["reader_slot_sha256"], digest(saved[:8]))
+
     def test_parent_once_and_limits(self):
         for depth in (2, 3, 16):
             data, disk, pos, ip = chain_image(depth)
@@ -193,11 +245,105 @@ class Modules(unittest.TestCase):
         self.assertNotIn(str(self.dump), proc.stdout.decode())
         self.assertFalse(d["instruction_execution_verified"] or d["loaded_image_identity_verified"])
         self.assertIsNone(d["attributed_cause"])
-        for obj in (d["assessment"], d.get("unwind_code_assessment", {})):
+        for obj in (d["assessment"], d.get("unwind_code_assessment", {}), d.get("whea_return_assessment", {})):
             for group in ("support", "contrary", "missing"):
                 for pointer in obj.get(group, []):
                     self.assertIsNotNone(WINDOW["follow"](d, pointer))
         return d
+
+    def top_command(self, data, *, caller=True):
+        args = self.command(data)
+        args[args.index("fault")] = "top"
+        return args if caller else args[:args.index("--caller-image")]
+
+    def test_whea_driver_returns(self):
+        for separate in (False, True):
+            with self.subTest(separate=separate):
+                b = whea_fixture(separate=separate)
+                d = self.check(self.top_command(b))
+                w = d["whea_return_comparison"]
+                self.assertEqual(w["status"], "compared")
+                self.assertFalse(w["driver_execution_verified"] or w["reporting_driver_verified"])
+                self.assertEqual(len(w["driver_record_slices"]), 2 if separate else 1)
+                pieces = []
+                for p in w["driver_record_slices"]:
+                    pos = p["window_file_offset"]
+                    part = b[pos:pos+p["window_slice_size"]]
+                    self.assertEqual(digest(part), p["window_slice_sha256"])
+                    pieces.append(part)
+                record = b"".join(pieces)
+                self.assertEqual(digest(record), w["driver_record_sha256"])
+                self.assertEqual(len(w["driver_text_matches"]), 3)
+                for hit in w["driver_text_matches"]:
+                    pos = hit["record_byte_offset"]
+                    text = record[pos:pos+hit["text_bytes"]]
+                    self.assertEqual(digest(text), hit["driver_text_sha256"])
+                    self.assertEqual(hit["triage_entry_offset"], ENTRY)
+                self.assertEqual([r["driver_text_indices"] for r in w["projected_return_rows"]], [[0, 1, 2], [], []])
+                self.assertEqual(w["referenced_driver_returns"], 1)
+                self.assertEqual(w["range_only_driver_returns"], 0)
+                self.assertEqual(w["reader_driver_frame_overlaps"], 1)
+                self.assertEqual(d["whea_return_assessment"]["support"], ["/whea_return_comparison/projected_return_rows/0"])
+                self.assertEqual(d["whea_return_assessment"]["state"], "same_range_observed")
+                self.assertNotIn("reader_divergence", d["reference_unwind"])
+
+    def test_whea_range_without_reference(self):
+        d = self.check(self.top_command(whea_fixture(), caller=False))
+        w = d["whea_return_comparison"]
+        self.assertEqual(w["referenced_driver_returns"], 0)
+        self.assertEqual(w["range_only_driver_returns"], 1)
+        self.assertEqual(w["projected_return_rows"][0]["driver_text_indices"], [0, 1, 2])
+        self.assertFalse(w["projected_return_rows"][0]["caller_image_supplied"])
+        self.assertEqual(d["whea_return_assessment"]["support"], [])
+        self.assertEqual(d["whea_return_assessment"]["state"], "unresolved")
+
+    def test_whea_no_name(self):
+        d = self.check(self.top_command(whea_fixture(missing=True)))
+        w = d["whea_return_comparison"]
+        self.assertEqual(w["reason"], "no_driver_text")
+        self.assertNotIn("projected_return_rows", w)
+        self.assertEqual(d["whea_return_assessment"]["state"], "unresolved")
+        self.assertFalse(d["whea_return_assessment"]["support"] or d["whea_return_assessment"]["contrary"])
+
+    def test_whea_rejects_changed_evidence(self):
+        compare = runpy.run_path(str(HERE/"compare-crash-image.py"))
+        b = whea_fixture(separate=True)
+        d = self.check(self.top_command(b))
+        with self.dump.open("rb") as f:
+            cmd = [CONFIG.exe, "--mode", "offline", "--crash-diagnose", "-", "--sha256", digest(b), "--whea-driver"]
+            original = subprocess.run(cmd, stdin=f, check=True, capture_output=True, timeout=60)
+        driver = json.loads(original.stdout)["whea_driver"]
+        proof, location = d["reference_unwind"], d["crash_module_location"]
+
+        def recheck(binary, source):
+            return compare["driver_returns"](io.BytesIO(binary), location, source, proof, {ENTRY, 0x6000})
+
+        self.assertEqual(recheck(b, driver), d["whea_return_comparison"])
+        for kind, expected in (("gap", "unconfirmed_record_slices"), ("collision", "unconfirmed_record_slices"),
+                               ("byte", "error_record_conflict"), ("name", "driver_entry_conflict"),
+                               ("section", "driver_section_conflict"), ("negative", "driver_section_conflict"),
+                               ("encoding", "driver_text_conflict")):
+            with self.subTest(kind=kind):
+                altered = bytearray(b)
+                source = json.loads(original.stdout)["whea_driver"]
+                if kind == "gap":
+                    struct.pack_into("<I", altered, 0x903c, 136)
+                elif kind == "collision":
+                    altered[0xb000+137] = altered[0xb400] ^ 1
+                    struct.pack_into("<I", altered, 0x903c, 138)
+                elif kind == "byte":
+                    altered[0xb400+60] ^= 1
+                elif kind == "name":
+                    altered[0x70c4] ^= 1
+                elif kind == "negative":
+                    source["driver_text_matches"][0]["text_bytes"] = -1
+                elif kind == "section":
+                    source["driver_text_matches"][1]["opaque_section_index"] = 0
+                else:
+                    source["driver_text_matches"][0]["encoding"] = "utf16le_zero_terminated"
+                result = recheck(altered, source)
+                self.assertEqual(result["reason"], expected)
+                self.assertNotIn("projected_return_rows", result)
 
     def test_signed_driver_chain(self):
         lo, adjustment, parent = linked_function()
@@ -215,6 +361,15 @@ class Modules(unittest.TestCase):
         self.assertTrue(first["reader_transition_agrees"])
         self.assertFalse(second["reader_transition_agrees"])
         self.assertEqual(second["unwind_slot_offset"], 8+adjustment)
+        self.assertNotIn("whea_return_comparison", d)
+        conflict = u["reader_divergence"]
+        self.assertEqual(conflict["unwind_step_index"], 1)
+        self.assertEqual(conflict["reader_slot_status"], "different_saved_slot")
+        self.assertEqual(conflict["reader_slot_offset"], 8)
+        self.assertEqual(conflict["reader_slot_sha256"], digest(b[0x5008:0x5010]))
+        self.assertTrue(conflict["reader_slot_matches_return"] and conflict["reader_slot_matches_next_ip"])
+        self.assertFalse(conflict["reader_next_sp_matches_slot"])
+        self.assertIn("/reference_unwind/reader_divergence", d["assessment"]["contrary"])
         self.assertEqual(second["unwind_parents"][0]["unwind_record_offset"], parent)
 
     def test_cross_and_reenter(self):

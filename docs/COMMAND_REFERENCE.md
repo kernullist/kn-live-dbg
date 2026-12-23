@@ -11884,6 +11884,26 @@ if ($trace.unwind_terminal_slot) {
     $trace.unwind_terminal_slot |
         Format-List unwind_stack_offset,unwind_stack_adjustment,unwind_slot_offset,unwind_slot_zero,unwind_adjustment_basis
 }
+$difference = $trace.reader_divergence
+if ($difference) {
+    $step = $trace.unwind_steps[$difference.unwind_step_index]
+    $step.unwind_slot_offset
+    $difference | Format-List reader_slot_status,reader_slot_offset,reader_slot_matches_return,reader_slot_matches_next_ip
+}
+$drivers = $result.whea_return_comparison
+if ($drivers) {
+    $drivers | Format-List status,reason,referenced_driver_returns,range_only_driver_returns,reader_driver_frame_overlaps
+    $result.whea_return_assessment.state
+    foreach ($row in $drivers.projected_return_rows) {
+        foreach ($index in $row.driver_text_indices) {
+            [pscustomobject]@{
+                Step = $row.unwind_step_index
+                Leaf = $drivers.driver_text_matches[$index].image_leaf
+                Supplied = $row.caller_image_supplied
+            }
+        }
+    }
+}
 ```
 
 Use `--unwind-modules` on its own to follow linked unwind records in a
@@ -11901,6 +11921,21 @@ an unresolved comparison or a different starting window. A reader
 conflict can coexist with a later stop. Check `unwind_stop` even if
 the top-level status is `unwind_conflict`. Exit 2 covers invocation or
 output errors.
+
+At the first conflict, `reader_divergence` gives the zero-based step
+and compares the saved word immediately before the reader's next stack
+pointer with both reader addresses. `different_saved_slot` means this
+word matches both, at a different position from the calculated return.
+`word_conflict` means at least one value differs. An excluded record
+or invalid stack position cannot supply a word.
+
+With `--mode top`, inspect [driver returns](ARCHITECTURE.md#driver-names-and-calculated-returns)
+even on exit 1. The example prints one line per text occurrence.
+Use `referenced_driver_returns` for the count of distinct return
+positions with a supplied caller image. `range_only_driver_returns`
+counts matches without one. The assessment stays `unresolved` when
+there is no supported match. Neither the comparison nor the separate
+reader frame count changes the walk, status or exit code.
 
 For [fixed epilogs](ARCHITECTURE.md#return-positions-in-fixed-amd64-epilogs),
 compare `unwind_body_stack_bytes` with `unwind_stack_adjustment`.

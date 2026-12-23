@@ -13917,6 +13917,57 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Driver returns and image availability on 2026-12-24
+
+The [comparison command](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
+revisited the same private AMD64 small dump as the
+[fixed stack tests](#fixed-stack-boundaries-on-2026-12-24).
+At the second transition, the reader's return and next instruction
+both matched the word eight bytes into the saved stack. The signed
+image calculation selected the word at offset 224. The two words
+differed. The original conflict and exit 1 remained visible.
+
+The [driver comparison](ARCHITECTURE.md#driver-names-and-calculated-returns)
+found 11 of 18 calculated returns in the two ranges named by opaque
+record text. The distribution was seven and four. All 11 agreed with
+the caller modules in a previously symbolized CDB log. Dropping one
+driver image left three or zero supported returns, depending on the
+image. Each shortened calculation had one additional range match
+without a supplied image. The reader's original ten frames had
+partial coverage and no confirmed overlap.
+
+For an independent check, SDK KD opened the same dump in fresh
+processes with an empty local symbol path. The executable search
+directory held a subset of the three verified images. The mapped
+image paths were checked for each run. No separate PDBs were supplied.
+The eight subsets ran in both orders with identical stack pointers
+and returns for each repeat.
+
+| Available images | Subsets | KD frames | Initial rows matching CDB |
+| --- | ---: | ---: | ---: |
+| No kernel, any driver subset | 4 | 10 | 1 |
+| Kernel, with or without the second driver, first driver absent | 2 | 5 | 4 |
+| Kernel and first driver | 1 | 10 | 7 |
+| Kernel and both drivers | 1 | 19 | 19 |
+
+Here the first driver is the first one reached from the kernel.
+Each row comparison requires both the stack pointer and the return,
+including the final zero. With no images, every pair matched the
+project reader. This reproduces a dependence on available images
+for this input. The experiment cannot establish debugger internals,
+the identity of resident code or the source of the device failure.
+
+The [module suite](../tools/test-crash-modules.py) passed 15 tests,
+including repeated names, split records, a missing slice, contradictory
+copies, changed text evidence and missing references. A negative
+text length initially matched a prefix through Python slice indexing.
+The corrected check rejected the same input. Nine boundary, 22 image,
+ten SDK window and 166 public-content tests passed. The command
+suite passed 3,112 checks across 261 commands. The guard rejected
+102 complete or truncated private samples across three encodings.
+Four V1 and V2 runs and the previous V3 evidence matched the prior
+revision apart from signature times and the documented additions.
+
 ## Fixed stack boundaries on 2026-12-24
 
 The [module comparison](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)

@@ -15255,6 +15255,38 @@ bytes and undecodable fields remain explicit. Verifying the crash on a
 particular host or attributing it to a device or driver requires evidence
 independent of the dump.
 
+### Driver names and calculated returns
+
+On development main the [module walk](#following-returns-across-signed-images)
+compares each calculated return with the next reader frame while the
+two paths still share a starting point. At the first confirmed difference,
+the [calculator](../tools/crash_unwind.py) checks the eight bytes just
+before the reader's next stack pointer. The position must be aligned,
+inside the saved stack and at or above the current stack pointer. The interval
+cannot cross an excluded error or context record. A digest ties the word
+to its location. The comparison distinguishes a different saved slot
+from a word that disagrees with the reader's return or next instruction.
+It cannot reveal how the debugger chose a value.
+
+In `top` mode, after the calculation, the [comparison tool](../tools/compare-crash-image.py)
+connects [WHEA name matches](#whea-driver-names-and-returned-frames)
+to the module entry for each calculated caller. It reads the stop-linked
+record again from the saved stack or from up to 32 covering slices in
+the dump block table. The record must fit in 64 KiB. The tool checks its
+digest, the opaque section bounds and digest, the original text bytes,
+and the saved module name and extent. A gap, conflicting copy or invalid
+match leaves the driver comparison unavailable.
+
+Each row refers to a return step and all matching text occurrences.
+Repeated names count once per position. A return into a range without
+a supplied image has its own count. Only a caller with a verified
+reference and a file-backed executable position contributes support.
+The resulting [report](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
+preserves the reader's original frame coverage and reports missing
+code separately. A name match cannot identify the component that
+reported the error or establish execution, device identity or cause.
+See the [controlled image comparison](VALIDATION.md#driver-returns-and-image-availability-on-2026-12-24).
+
 ### Return positions in fixed AMD64 epilogs
 
 The [module walk](#following-returns-across-signed-images) calculates
