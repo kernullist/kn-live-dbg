@@ -2214,6 +2214,18 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {v["rule"] for v in AUDIT.inspect("capture.txt", clip)})
         self.assertFalse(AUDIT.inspect("ordinary.json", b'{"exception":"timeout","frames":[1],"returned":2}'))
 
+    def test_signed_module_walk_fragments(self):
+        fields = ("unwind_references", "unwind_input_role", "unwind_parents", "unwind_directories",
+                  "unwind_code_windows", "unwind_code_status", "unwind_code_assessment")
+        rows = [{k: None} for k in fields]
+        rows += [dict(schema="kn.crash_image.v3"), dict(candidate="projected_code_matches_saved_bytes")]
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                for blob in (json.dumps(row), "log\\n"+json.dumps({"fragment": [row]})[:-2], json.dumps(row)[:-1]):
+                    with self.subTest(row=row, encoding=encoding):
+                        rules = {v["rule"] for v in AUDIT.inspect("log.txt", blob.encode(encoding))}
+                        self.assertIn("private-evidence-bundle", rules)
+
     def test_derived_stack_position_fragments(self):
         keys = (
             "reference_unwind", "runtime_directory_offset", "runtime_directory_sha256", "runtime_function_count",

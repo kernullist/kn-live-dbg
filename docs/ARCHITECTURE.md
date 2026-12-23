@@ -15255,6 +15255,46 @@ bytes and undecodable fields remain explicit. Verifying the crash on a
 particular host or attributing it to a device or driver requires evidence
 independent of the dump.
 
+### Following returns across signed images
+
+On development main the [module walk](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
+extends the [single image calculation](#calculating-saved-return-positions).
+It uses one dump, one reader and up to eight operator-supplied images.
+Each PE requires its own file and certificate pins. Catalog verification
+also requires a catalog path and digest. Several entries may use the same
+catalog. Images, the reader and the dump must be distinct files. All input
+handles stay open until the final digest checks. The combined PE and
+catalog budget is 256 MiB, counting each supplied occurrence.
+
+The [comparison command](../tools/compare-crash-image.py) verifies all
+signatures before starting the reader. The initial instruction selects a
+single recorded module. Each additional image must match exactly one
+other table entry by export name, image size, checksum and timestamp.
+The tool never opens a path supplied by the dump. A frame records the
+table offset for its own image and the range containing its return.
+This lets a path cross into a second image and later reenter the first
+one without using the reader's suggested continuation.
+
+For a chained function, the aligned end of the unwind codes or V3 payload
+contains a runtime function entry. Chaining can describe separated code
+and delayed register saves. [Microsoft x64 exception handling](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64?view=msvc-170#chained-unwind-info-structures)
+The [calculator](../tools/crash_unwind.py) requires the entire three-field
+entry to match the same image's sorted function table. A secondary
+record may save registers but cannot add another stack adjustment.
+The primary's completed allocation contributes once. Parent records
+retain their entry offsets and hashes without inventing a current
+instruction pointer. Cycles, overlapping record storage, incompatible
+flags, missing parents and chains exceeding 16 records stop the walk.
+
+At every attempted position, compare up to 16 bytes with the signed
+reference after base relocation when the dump contains any part of the
+window. Consistent partial coverage and absent bytes permit a metadata
+calculation. Only a fully covered match counts as code agreement.
+Conflicting saved copies or a difference from the reference stop the
+walk before another slot is used. A code window can therefore exist
+without a corresponding return step. The [validation results](VALIDATION.md#returns-across-signed-images-on-2026-12-24)
+keep reader agreement, saved code coverage and symbolized checks separate.
+
 ### Calculating saved return positions
 
 On development main, [`--unwind`](COMMAND_REFERENCE.md#check-return-positions-against-an-image)

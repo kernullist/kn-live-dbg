@@ -13917,6 +13917,47 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Returns across signed images on 2026-12-24
+
+The [module walk](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
+on Windows x64 followed 18 consecutive transitions in one private AMD64
+small dump. The inputs were the original saved control context, a kernel
+image and two storage driver images. All three passed embedded signature
+and recorded build checks. Certificate pins were observed on separate
+locally installed files. There was no pre-incident approval record.
+
+- The calculation used the preceding computed return and stack position
+  at each step. A secondary record resolved to one primary table entry
+  and a 376-byte stack adjustment. The path crossed both drivers and
+  returned to the kernel. All 18 return values and next stack pointers
+  agreed with an existing symbolized SDK CDB log checked afterward.
+- The reader without symbols agreed on the first transition and diverged
+  on the second. The result remained `unwind_conflict` with exit 1.
+  The final position had an unsupported zero-length V3 prolog.
+  Only the initial code window was saved. The other 18 positions
+  had no code coverage. These observations cannot establish execution,
+  explain the discrepancy or attribute the crash.
+- Reversing the two driver arguments preserved the full projection.
+  Omitting one stopped calculation after seven or four transitions,
+  depending on which image was missing. The four previous results for
+  the original and different kernel builds in V1 and V2 remained
+  identical after excluding only signature check timestamps.
+
+[Ten module tests](../tools/test-crash-modules.py) passed under Python 3.12.
+Supply `--exe`, `--image`, `--signer-sha256`, `--driver`,
+`--driver-signer-sha256`, `--catalog` and `--catalog-signer-sha256`.
+Use the driver's catalog here. The local test kernel and driver need
+a V2 small allocation and explicit epilog in `.text`. The driver also
+needs a chained save group. Generated dumps exercised reentry, split,
+partial, conflicting and absent code, incorrect pins, aliasing and
+ambiguous module identity. In-memory parser controls exercised aligned
+parent records, cycles and the 16-record limit.
+
+The 22 [image tests](../tools/test-crash-image.py), ten [window tests](../tools/test-crash-window.py)
+with SDK KD, 3,112 command checks and 164 public-content tests also
+passed. No project driver was loaded. [Scope and limits](ARCHITECTURE.md#following-returns-across-signed-images)
+apply to every comparison.
+
 ## Saved return positions on 2026-12-24
 
 On Windows x64, the [return position command](COMMAND_REFERENCE.md#check-return-positions-against-an-image)

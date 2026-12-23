@@ -1,4 +1,4 @@
-"""Bounded fixed-stack AMD64 return positions in a separately verified image."""
+"""Bounded fixed-stack AMD64 return positions in separately verified images."""
 from bisect import bisect_right
 import struct
 
@@ -6,7 +6,7 @@ from crash_image_reference import Unavailable, require
 from owned_module_benchmark import sha
 
 
-def conventional(payload, count, version, prolog, span, pc):
+def conventional(payload, count, version, prolog, span, pc, *, chained=False, inherited=False):
     """V1/V2 code offsets point just past each completed instruction."""
     slots = list(struct.iter_unpack("<BB", payload[:count*2]))
     i = 0
@@ -29,7 +29,7 @@ def conventional(payload, count, version, prolog, span, pc):
             start = span-distance
             require(not start <= pc < start+width, "inside_epilog")
             previous = distance
-    elif version == 1 and pc >= prolog:
+    elif version == 1 and pc >= prolog and not inherited:
         # V1 needs instruction decoding to rule out an epilog.
         raise Unavailable("version_one_body")
 
@@ -39,11 +39,13 @@ def conventional(payload, count, version, prolog, span, pc):
         after, tag = slots[i]
         i += 1
         op, info = tag & 15, tag >> 4
+        if chained:
+            require(op in (4, 5, 8, 9), "secondary_stack_change")
         if op == 10:
             raise Unavailable("machine_frame")
         # A save and the fixed adjustment it describes can have the same
         # completion offset. A second adjustment there would double-count it.
-        require(0 < after < previous or
+        require((0 if chained else 1) <= after < previous or
                 (after == previous and ops and ops[-1][1] == 0), "invalid_code_order")
         previous = after
         extra = 0
@@ -178,40 +180,72 @@ class Functions:
             self.begins.append(begin)
             end = limit
 
-    def position(self, rva):
+    def position(self, rva, *, chains=False):
         index = bisect_right(self.begins, rva)-1
         require(index >= 0, "no_runtime_function")
+        first, parent = self._record(index, rva, chains)
+        if parent is None:
+            return first
+        seen = {index}
+        records = [first]
+        while parent is not None:
+            require(len(records) < 16, "unwind_chain_limit")
+            index = bisect_right(self.begins, parent[0])-1
+            require(index >= 0 and struct.unpack_from("<III", self.data, 12*index) == parent,
+                    "unconfirmed_unwind_parent")
+            require(index not in seen, "cyclic_unwind_chain")
+            seen.add(index)
+            record, parent = self._record(index, None, True)
+            records.append(record)
+        spans = sorted((r["unwind_record_offset"], r["unwind_record_length"]) for r in records)
+        require(all(start+length <= nxt for (start, length), (nxt, _) in zip(spans, spans[1:])),
+                "overlapping_unwind_records")
+        # Secondary entries only describe saves. The primary allocation applies once.
+        first["unwind_parents"] = records[1:]
+        first["unwind_stack_adjustment"] = records[-1]["unwind_stack_adjustment"]
+        return first
+
+    def _record(self, index, rva, chains):
         begin, end, info = struct.unpack_from("<III", self.data, index*12)
-        require(begin <= rva < end, "no_runtime_function")
+        require(rva is None or begin <= rva < end, "no_runtime_function")
         self.image.extent(begin, end-begin, code=True)
         offset, available = self.image.extent(info, 4)
         data = self.image.data
         tag, prolog, count, frame = data[offset:offset+4]
         flags, version = tag >> 3, tag & 7
         require(version in (1, 2, 3), "unsupported_unwind_version")
-        require(not flags & 4, "chained_unwind")
-        require(flags & ~(11 if version == 3 else 3) == 0, "unsupported_unwind_flags")
+        secondary = bool(flags & 4)
+        require(chains or not secondary, "chained_unwind")
+        require(not (secondary and flags & 3) and flags & ~(15 if version == 3 else 7) == 0,
+                "unsupported_unwind_flags")
         length = 4 + count*2
-        if flags & 3:
-            length = (length+3)//4*4 + 4
+        if secondary or flags & 3:
+            length = (length+3)//4*4 + (12 if secondary else 4)
         require(length <= available and prolog <= end-begin, "invalid_unwind_extent")
         if flags & 3:
             handler, = struct.unpack_from("<I", data, offset+length-4)
             self.image.extent(handler, 1, code=True)
         payload = data[offset+4:offset+4+count*2]
-        pc = rva-begin
+        parent = struct.unpack_from("<III", data, offset+length-12) if secondary else None
+        # A parent describes an already completed prolog, not another live instruction.
+        pc = end-begin if rva is None else rva-begin
         if version == 3:
             prolog, ops = version_three(payload, frame, flags & 8, prolog, end-begin, pc)
         else:
             require(not frame, "frame_register_required")
-            prolog, ops = conventional(payload, count, version, prolog, end-begin, pc)
+            prolog, ops = conventional(payload, count, version, prolog, end-begin, pc,
+                                       chained=secondary, inherited=rva is None)
+        require(not secondary or all(delta == 0 for _, delta in ops), "secondary_stack_change")
+        if chains:
+            require(offset+length <= self.offset or self.offset+len(self.data) <= offset,
+                    "unwind_directory_overlap")
         return dict(unwind_ip_rva=rva, runtime_entry_offset=self.offset+12*index,
                     runtime_begin_rva=begin, runtime_end_rva=end, unwind_record_rva=info,
                     unwind_record_offset=offset, unwind_record_length=length,
                     unwind_record_sha256=sha(data[offset:offset+length]), unwind_version=version,
                     unwind_prolog_bytes=prolog, unwind_inside_prolog=pc < prolog, unwind_operations=len(ops),
                     applied_unwind_operations=sum(active for active, _ in ops),
-                    unwind_stack_adjustment=sum(delta for active, delta in ops if active))
+                    unwind_stack_adjustment=sum(delta for active, delta in ops if active)), parent
 
 
 def stack_source(read, doc, mode, location, proof):
@@ -300,16 +334,36 @@ def reader_step(frames, index, prefix, ip, sp, caller, next_sp):
     return fields == tuple(map(hex, (ip, sp, caller, caller, next_sp)))
 
 
-def project(image, read, doc, mode, location, proof):
+def project(image, read, doc, mode, location, proof, modules, window):
     """Follow calculated positions independently of the reader's next frame."""
     top, data, sp, frames, excluded, ranges = stack_source(read, doc, mode, location, proof)
-    functions = Functions(image)
-    proof.update(runtime_directory_offset=functions.offset, runtime_directory_sha256=sha(functions.data),
-                 runtime_function_count=len(functions.begins))
     base = location["crash_image_base"]
+    entry = location["triage_entry_offset"]
     rva = location["crash_ip_rva"]
+    multi = modules is not None
+    if multi:
+        proof.update(unwind_directories=[], unwind_code_windows=[])
+    else:
+        modules = {entry: image}
+    tables = {}
     for index in range(32):
-        row = functions.position(rva)
+        if entry not in tables:
+            functions = Functions(modules[entry])
+            tables[entry] = functions
+            directory = dict(runtime_directory_offset=functions.offset, runtime_directory_sha256=sha(functions.data),
+                             runtime_function_count=len(functions.begins))
+            if multi:
+                proof["unwind_directories"].append(dict(triage_entry_offset=entry, **directory))
+            else:
+                proof.update(directory)
+        if multi:
+            code = window(modules[entry], base, rva)
+            proof["unwind_code_windows"].append(dict(triage_entry_offset=entry, **code))
+            require(code["unwind_code_status"] != "conflicting_copies", "inconsistent_saved_slices")
+            require(code["unwind_code_status"] != "different", "projected_code_difference")
+        row = tables[entry].position(rva, chains=multi)
+        if multi:
+            row["triage_entry_offset"] = entry
         slot = sp+row["unwind_stack_adjustment"]
         require(slot <= top+len(data)-8, "return_outside_saved_stack")
         require(all(slot+8 <= start or sp >= end for start, end in excluded), "overlaps_saved_record")
@@ -319,24 +373,26 @@ def project(image, read, doc, mode, location, proof):
         match = next(((begin, offset) for begin, end, offset in ranges if begin <= caller < end), None)
         require(match, "unmapped_return")
         begin, offset = match
-        if begin == base:
-            image.extent(caller-base, 1, code=True)
+        if offset in modules:
+            modules[offset].extent(caller-begin, 1, code=True)
         same = reader_step(frames, index, proof["reader_agreement_prefix"], base+rva, sp, caller, slot+8)
         row.update(unwind_stack_offset=sp-top, unwind_slot_offset=slot-top, unwind_slot_sha256=sha(value),
                    unwind_caller_entry=offset, unwind_caller_rva=caller-begin, reader_transition_agrees=same)
         proof["unwind_steps"].append(row)
         if same is True:
             proof["reader_agreement_prefix"] += 1
-        if begin != base:
+        if offset not in modules:
+            if len(tables) < len(modules):
+                return "unvisited_caller_reference"
             return "different_loaded_module"
-        rva, sp = caller-base, slot+8
+        entry, base, rva, sp = offset, begin, caller-begin, slot+8
     return "frame_limit"
 
 
-def unwind(image, read, doc, mode, location):
+def unwind(image, read, doc, mode, location, *, modules=None, window=None):
     proof = dict(unwind_steps=[], reader_agreement_prefix=0, unwind_verified=False)
     try:
-        stop = project(image, read, doc, mode, location, proof)
+        stop = project(image, read, doc, mode, location, proof, modules, window)
     except Unavailable as exc:
         stop = str(exc)
     proof["unwind_stop"] = stop

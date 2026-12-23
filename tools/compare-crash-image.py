@@ -1,4 +1,4 @@
-"""Compare a saved kernel IP window with one pinned, signer-verified AMD64 reference image."""
+"""Compare saved kernel code and return positions with pinned, signer-verified AMD64 images."""
 import argparse
 from contextlib import ExitStack
 import json
@@ -63,6 +63,37 @@ def diagnosis(files, program, controller, dump, pin, mode, report):
     return doc
 
 
+def module_leaf(dump, entries, at, names, names_length):
+    pointer, = struct.unpack_from("<I", entries, at)
+    require(names <= pointer <= names+names_length-4 and not pointer % 2, "invalid_module_name")
+    chars, = struct.unpack("<I", read_at(dump, pointer, 4))
+    require(0 < chars <= 1024 and pointer+4+2*chars <= names+names_length, "invalid_module_name")
+    name = read_at(dump, pointer+4, chars*2).decode("utf-16-le")
+    leaf = name.replace("\\", "/").rsplit("/", 1)[-1]
+    require("\0" not in name and leaf.isascii() and leaf, "invalid_module_name")
+    return leaf.lower()
+
+
+def saved_slices(dump, directory, blocks, ip, length):
+    end, = struct.unpack("<I", read_at(dump, 0x2008, 4))
+    raw = read_at(dump, directory, 16*blocks)
+    values, offsets, conflict = [None]*length, [], False
+    for index, (address, offset, n) in enumerate(struct.iter_unpack("<QII", raw)):
+        lo, hi = max(ip, address), min(ip+length, address+n)
+        if lo >= hi:
+            continue
+        require(offset >= directory+len(raw) and offset+n <= end and len(offsets) < 32, "invalid_saved_slice")
+        pos = offset+lo-address
+        data = read_at(dump, pos, hi-lo)
+        offsets.append(dict(window_block_index=index, window_file_offset=pos, window_slice_start=lo-ip,
+                            window_slice_size=hi-lo, window_slice_sha256=sha(data)))
+        for i, value in enumerate(data, lo-ip):
+            if values[i] not in (None, value):
+                conflict = True
+            values[i] = value
+    return values, offsets, conflict
+
+
 def saved_window(dump, doc, mode):
     """Re-read the module entry and the complete block set rather than trusting rendered offsets."""
     header = read_at(dump, 0, 0x2080)
@@ -101,13 +132,7 @@ def saved_window(dump, doc, mode):
     require(len(matches) == 1, "ambiguous_saved_module")
     at, base, size = matches[0]
     require(extent["base"] == hex(base) and extent["size"] == size, "saved_extent_conflict")
-    pointer, = struct.unpack_from("<I", entries, at)
-    require(names <= pointer <= names+names_length-4 and not pointer % 2, "invalid_module_name")
-    chars, = struct.unpack("<I", read_at(dump, pointer, 4))
-    require(0 < chars <= 1024 and pointer+4+2*chars <= names+names_length, "invalid_module_name")
-    name = read_at(dump, pointer+4, chars*2).decode("utf-16-le")
-    leaf = name.replace("\\", "/").rsplit("/", 1)[-1]
-    require("\0" not in name and leaf.isascii() and leaf, "invalid_module_name")
+    leaf = module_leaf(dump, entries, at, names, names_length)
     checksum, = struct.unpack_from("<I", entries, at+0x80)
     stamp, = struct.unpack_from("<I", entries, at+0x88)
     require(checksum and stamp, "missing_build_fields")
@@ -116,20 +141,8 @@ def saved_window(dump, doc, mode):
     length = min(16, base+size-ip)
     directory, blocks = struct.unpack_from("<II", header, 0x2078)
     require(0 < blocks <= 1024 and names+names_length <= directory <= end-16*blocks, "invalid_saved_blocks")
-    raw = read_at(dump, directory, 16*blocks)
-    values, offsets = [None]*length, []
-    for index, (address, offset, n) in enumerate(struct.iter_unpack("<QII", raw)):
-        lo, hi = max(ip, address), min(ip+length, address+n)
-        if lo >= hi:
-            continue
-        require(offset >= directory+len(raw) and offset+n <= end and len(offsets) < 32, "invalid_saved_slice")
-        pos = offset+lo-address
-        data = read_at(dump, pos, hi-lo)
-        offsets.append(dict(window_block_index=index, window_file_offset=pos, window_slice_start=lo-ip,
-                            window_slice_size=hi-lo, window_slice_sha256=sha(data)))
-        for i, value in enumerate(data, lo-ip):
-            require(values[i] in (None, value), "inconsistent_saved_slices")
-            values[i] = value
+    values, offsets, conflict = saved_slices(dump, directory, blocks, ip, length)
+    require(not conflict, "inconsistent_saved_slices")
     require(window["window_table_offset"] == directory and window["window_block_count"] == blocks and
             None not in values and offsets == window["instruction_slices"] and
             length == window["window_requested_bytes"] == window["window_bytes_read"] and
@@ -137,7 +150,60 @@ def saved_window(dump, doc, mode):
             "saved_window_conflict")
     return dict(triage_entry_offset=table+at, crash_image_base=base, crash_ip_rva=ip-base,
                 window_table_offset=directory, window_block_count=blocks, window_slices=offsets,
-                recorded_build=dict(leaf=leaf.lower(), image_size=size, checksum=checksum, timestamp=stamp)), bytes(values)
+                recorded_build=dict(leaf=leaf, image_size=size, checksum=checksum, timestamp=stamp)), bytes(values)
+
+
+def checked_image(item, pin, catalog, policy, receipt):
+    signature = verify_image(lambda *_: item, pin, catalog, policy)
+    receipt["crash_reference_signature"] = signature
+    require(signature["status"] == "verified", "unverified_reference")
+    content = read_at(item[0], 0, item[2])
+    require(sha(content) == pin, "image_changed")
+    return ReferenceImage(content)
+
+
+def build_fields(pe):
+    return dict(leaf=pe.leaf, image_size=pe.size, checksum=pe.checksum, timestamp=pe.stamp)
+
+
+def bind_modules(dump, location, pe, callers):
+    table, count, names, names_length = struct.unpack("<4I", read_at(dump, 0x2030, 16))
+    entries = read_at(dump, table, count*144)
+    images = {location["triage_entry_offset"]: pe}
+    for image, receipt in callers:
+        matches = []
+        require(image.checksum and image.stamp, "missing_caller_build")
+        for at in range(0, len(entries), 144):
+            size, = struct.unpack_from("<I", entries, at+0x48)
+            checksum, = struct.unpack_from("<I", entries, at+0x80)
+            stamp, = struct.unpack_from("<I", entries, at+0x88)
+            if (size, checksum, stamp) != (image.size, image.checksum, image.stamp):
+                continue
+            if module_leaf(dump, entries, at, names, names_length) == image.leaf:
+                matches.append(table+at)
+        require(matches, "different_caller_build")
+        require(len(matches) == 1 and matches[0] not in images, "ambiguous_caller_build")
+        receipt["triage_entry_offset"] = matches[0]
+        images[matches[0]] = image
+    return images
+
+
+def code_window(dump, location, image, base, rva):
+    length = min(16, image.size-rva)
+    values, parts, conflict = saved_slices(dump, location["window_table_offset"], location["window_block_count"],
+                                           base+rva, length)
+    covered = sum(v is not None for v in values)
+    record = dict(unwind_ip_rva=rva, window_requested_bytes=length, window_covered_bytes=covered,
+                  window_slices=parts, unwind_code_status="not_saved")
+    if conflict:
+        record["unwind_code_status"] = "conflicting_copies"
+    elif covered:
+        offset, _, expected, touched = image.normalized(base, rva, length)
+        same = all(v is None or expected[i] == v for i, v in enumerate(values))
+        record.update(reference_window_offset=offset, reference_normalized_sha256=sha(expected),
+                      window_dir64_rvas=touched, unwind_code_status=(
+                          "different" if not same else "matched" if covered == length else "partial"))
+    return record
 
 
 def compare(args, report, stack):
@@ -150,37 +216,59 @@ def compare(args, report, stack):
     if args.catalog is not None:
         paths["catalog"], pins["catalog"] = args.catalog, args.catalog_sha256
         policy.update(kind="catalog", catalog_sha256=args.catalog_sha256)
+    policies = []
+    for i, item in enumerate(args.caller_image + args.caller_catalog_image):
+        key = f"caller_{i}"
+        path, image_pin, signer, *catalog = item
+        paths[key], pins[key], limits[key] = path, image_pin, limits["image"]
+        check = dict(kind="embedded", revocation="cached_chain", signer_certificate_sha256=signer)
+        if catalog:
+            name = key+"_catalog"
+            paths[name], pins[name], limits[name] = catalog[0], catalog[1], CATALOG_LIMIT
+            check.update(kind="catalog", catalog_sha256=catalog[1])
+        policies.append((key, catalog[0] if catalog else None, check))
+
     report["crash_input_pins"] = pins
-    held = {}
-    identities = set()
+    held, identities = {}, {}
+    total = 0
     for role, path in paths.items():
         item = pinned_file(stack, files, path, limits[role])
         key = files.file_key(item[0])
-        require(key not in identities, "aliased_inputs")
-        identities.add(key)
+        if key in identities:
+            # Several Windows drivers can belong to one catalog.
+            require(role.endswith("catalog") and identities[key].endswith("catalog"), "aliased_inputs")
+        identities[key] = role
+        if role not in ("reader", "dump"):
+            total += item[2]
+            require(not args.unwind_modules or total <= 256 << 20, "reference_set_limit")
         require(file_hash(item[0]) == pins[role], role + "_pin_mismatch")
         held[role] = item
 
-    image, _, size = held["image"]
-    signature = verify_image(lambda *_: held["image"], pins["image"], args.catalog, policy)
-    report["crash_reference_signature"] = signature
-    require(signature["status"] == "verified", "unverified_reference")
-    content = read_at(image, 0, size)
-    require(sha(content) == pins["image"], "image_changed")
-    pe = ReferenceImage(content)
+    pe = checked_image(held["image"], pins["image"], args.catalog, policy, report)
+    callers = []
+    if args.unwind_modules:
+        report["unwind_references"] = []
+    for key, catalog, check in policies:
+        receipt = dict(unwind_input_role=key)
+        report["unwind_references"].append(receipt)
+        image = checked_image(held[key], pins[key], catalog, check, receipt)
+        receipt["reference_build_fields"] = build_fields(image)
+        callers.append((image, receipt))
     dump = held["dump"][0]
     doc = diagnosis(files, paths["reader"], held["reader"][0], dump, pins["dump"], args.mode, report)
     location, saved = saved_window(dump, doc, args.mode)
     report["crash_module_location"] = location
-    reference = dict(leaf=pe.leaf, image_size=pe.size, checksum=pe.checksum, timestamp=pe.stamp)
+    reference = build_fields(pe)
     report["reference_build_fields"] = reference
     fields = {key: value == location["recorded_build"][key] for key, value in reference.items()}
     report["crash_build_agreement"] = fields
     require(all(fields.values()), "different_reference_build")
     offset, raw, expected, touched = pe.normalized(location["crash_image_base"], location["crash_ip_rva"], len(saved))
     proof = None
-    if args.unwind and saved == expected:
-        proof = unwind(pe, lambda start, size: read_at(dump, start, size), doc, args.mode, location)
+    if (args.unwind or args.unwind_modules) and saved == expected:
+        modules = bind_modules(dump, location, pe, callers) if args.unwind_modules else None
+        proof = unwind(pe, lambda start, size: read_at(dump, start, size), doc, args.mode, location,
+                       modules=modules, window=lambda *a: code_window(dump, location, *a))
     require(all(file_hash(item[0]) == pins[k] for k, item in held.items()), "input_changed")
     report["crash_image_comparison"] = dict(reference_window_offset=offset, compared_ip_bytes=len(saved),
                                            reference_original_sha256=sha(raw), reference_normalized_sha256=sha(expected),
@@ -225,6 +313,15 @@ def assess(report):
         if proof["unwind_stop"] != "different_loaded_module":
             evidence["missing"].append("/reference_unwind/unwind_stop")
         report["assessment"] = evidence
+        if "unwind_code_windows" in proof:
+            code = dict(candidate="projected_code_matches_saved_bytes", support=[], contrary=[], missing=[],
+                        next="Obtain missing code bytes and verify live image identity separately.")
+            for index, window in enumerate(proof["unwind_code_windows"]):
+                status = window["unwind_code_status"]
+                bucket = {"matched": "support", "different": "contrary",
+                          "conflicting_copies": "contrary"}.get(status, "missing")
+                code[bucket].append(f"/reference_unwind/unwind_code_windows/{index}")
+            report["unwind_code_assessment"] = code
         return
     equal = report["status"] == "reference_window_equal"
     differs = report["status"] == "reference_window_differs"
@@ -242,11 +339,16 @@ def main(argv):
     if not outputs_safe(argv):
         return 2
     parser = Parser(description=__doc__, allow_abbrev=False)
-    keys = [word.partition("=")[0] for word in argv if word.startswith("--")]
+    repeatable = ("--caller-image", "--caller-catalog-image")
+    keys = [word.partition("=")[0] for word in argv if word.startswith("--") and word not in repeatable]
     if len(keys) != len(set(keys)):
         parser.error("duplicate option")
-    parser.add_argument("--unwind", action="store_true",
-                        help="compare fixed-stack return positions with the reader up to a module boundary")
+    walk = parser.add_mutually_exclusive_group()
+    walk.add_argument("--unwind", action="store_true", help="compare returns up to a module boundary")
+    walk.add_argument("--unwind-modules", action="store_true", help="follow verified images and unwind chains")
+    parser.add_argument("--caller-image", nargs=3, action="append", default=[], metavar=("PE", "SHA256", "SIGNER"))
+    parser.add_argument("--caller-catalog-image", nargs=5, action="append", default=[],
+                        metavar=("PE", "SHA256", "SIGNER", "CAT", "CAT_SHA256"))
     parser.add_argument("--mode", choices=tuple(MODES), required=True)
     for role in ("exe", "dump", "image", "catalog"):
         parser.add_argument("--"+role, required=role != "catalog")
@@ -255,7 +357,18 @@ def main(argv):
     args = parser.parse_args(argv)
     if (args.catalog is None) != (args.catalog_sha256 is None):
         parser.error("supply a catalog and its SHA-256 together")
-    report = dict(schema="kn.crash_image.v2" if args.unwind else "kn.crash_image.v1", status="unresolved", crash_reference_mode=args.mode,
+    callers = args.caller_image + args.caller_catalog_image
+    if len(callers) > 7 or (callers and not args.unwind_modules):
+        parser.error("caller references require the module walk")
+    for item in callers:
+        try:
+            item[1], item[2] = pin(item[1]), pin(item[2])
+            if len(item) == 5:
+                item[4] = pin(item[4])
+        except ValueError:
+            parser.error("invalid caller pin")
+    version = 3 if args.unwind_modules else 2 if args.unwind else 1
+    report = dict(schema=f"kn.crash_image.v{version}", status="unresolved", crash_reference_mode=args.mode,
                   source_authenticated=False, loaded_image_identity_verified=False, instruction_execution_verified=False, attributed_cause=None)
     with ExitStack() as stack:
         try:

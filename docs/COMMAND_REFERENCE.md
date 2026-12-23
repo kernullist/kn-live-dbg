@@ -11853,6 +11853,56 @@ The optional [saved bytes](ARCHITECTURE.md#saved-bytes-at-the-reported-instructi
 use the reported exception IP only after its context and top frame agree.
 Keep dumps, receipts and both stack projections local.
 
+### Follow returns through several signed images
+
+From the root of development main, prepare `$comparison` as in
+[the signed image example](#compare-a-saved-instruction-with-a-signed-image).
+Use the image containing the starting instruction as `$image`. For this
+example, `$firstPath` and `$secondPath` are additional local PE paths.
+Set each `Pin` to the approved file SHA-256 and each `Signer` to the
+independently approved certificate SHA-256 for that file.
+
+```powershell
+$walk = @(
+    '--unwind-modules',
+    '--caller-image', $firstPath, $firstPin, $firstSigner,
+    '--caller-image', $secondPath, $secondPin, $secondSigner
+)
+$json = & python -E -s -B -X utf8 tools/compare-crash-image.py @comparison @walk
+$exit = $LASTEXITCODE
+if ($exit -notin 0, 1 -or -not $json) { throw 'Module comparison failed' }
+$result = $json | ConvertFrom-Json
+$result.status
+$result.reason
+$trace = $result.reference_unwind
+$trace.unwind_stop
+$trace.reader_agreement_prefix
+$trace.unwind_steps |
+    Format-Table triage_entry_offset,unwind_slot_offset,unwind_caller_entry,reader_transition_agrees
+$trace.unwind_code_windows | Group-Object unwind_code_status | Format-Table Name,Count
+```
+
+Use `--unwind-modules` on its own to follow linked unwind records in a
+single image. Add up to seven caller images in any order. Each
+`--caller-image` takes the image path, file digest and embedded signer
+digest. For a catalog member, use `--caller-catalog-image` with the image
+path, file digest, catalog signer digest, catalog path and catalog digest,
+in that order. The [single-image option](#check-return-positions-against-an-image)
+is mutually exclusive with this mode.
+
+The private `kn.crash_image.v3` report uses exit 0 for reader agreement
+through a return into a recorded module outside the supplied set. All
+supplied images must have been reached. Exit 1 covers a conflict,
+an unresolved comparison or a different starting window. A reader
+conflict can coexist with a later stop. Check `unwind_stop` even if
+the top-level status is `unwind_conflict`. Exit 2 covers invocation or
+output errors.
+
+Inspect `unwind_code_assessment` separately. A window marked `partial`
+or `not_saved` leaves code agreement open even if the return positions
+agree. Keep reports and all input paths private. See
+[the limits of this calculation](ARCHITECTURE.md#following-returns-across-signed-images).
+
 ### Check return positions against an image
 
 Prepare the `$comparison` arguments in [the signed image example](#compare-a-saved-instruction-with-a-signed-image).

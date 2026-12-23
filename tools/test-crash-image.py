@@ -226,27 +226,27 @@ class Compare(unittest.TestCase):
                 ReferenceImage(data).normalized(BASE, RVA, 16)
 
 
-def fixed_function():
+def fixed_function(data, opt):
     """Select a V2 .text function with just one small allocation and an explicit epilog."""
-    table = OPT + struct.unpack_from("<H", PE, OPT-4)[0]
+    table = opt + struct.unpack_from("<H", data, opt-4)[0]
     sections = {}
-    for i in range(struct.unpack_from("<H", PE, OPT-18)[0]):
+    for i in range(struct.unpack_from("<H", data, opt-18)[0]):
         pos = table+40*i
-        sections[PE[pos:pos+8].rstrip(b"\0")] = struct.unpack_from("<IIII", PE, pos+8)
+        sections[data[pos:pos+8].rstrip(b"\0")] = struct.unpack_from("<IIII", data, pos+8)
 
     def file_at(rva):
         return next(pos+rva-start for vs, start, raw, pos in sections.values()
                     if start <= rva < start+min(vs, raw))
 
-    rva, size = struct.unpack_from("<II", PE, OPT+112+3*8)
+    rva, size = struct.unpack_from("<II", data, opt+112+3*8)
     directory = file_at(rva)
     vs, start, raw, pos = sections[b".text"]
     for entry in range(directory, directory+size, 12):
-        lo, end, info = struct.unpack_from("<III", PE, entry)
+        lo, end, info = struct.unpack_from("<III", data, entry)
         if not start <= lo < end <= start+min(vs, raw):
             continue
         record = file_at(info)
-        v, prolog, count, fp, width, tag, dist, tag2, after, alloc = PE[record:record+10]
+        v, prolog, count, fp, width, tag, dist, tag2, after, alloc = data[record:record+10]
         if (v == 2 and count == 3 and not fp and prolog == after and 0 < prolog < 16 and
                 tag == 6 and tag2 == 6 and width <= dist < end-lo-prolog and
                 end-lo >= prolog+48 and alloc & 15 == 2 and alloc >> 4 >= 3):
@@ -466,7 +466,7 @@ if __name__ == "__main__":
     CONFIG = parser.parse_args()
     PE = CONFIG.image.read_bytes()
     OPT, RVA, POS, MOVED, RELOC = sample(PE)
-    FIXED = fixed_function()
+    FIXED = fixed_function(PE, OPT)
     READER_HASH = digest(CONFIG.exe.read_bytes())
     IMAGE_HASH = digest(PE)
     CATALOG_HASH = digest(CONFIG.catalog.read_bytes())
