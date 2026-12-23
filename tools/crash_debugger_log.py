@@ -81,7 +81,7 @@ def commands(line, mode, code, args, targets):
     return kind, timed, explicit, stack[1] == b"kv", int(stack[2], 16), tail
 
 
-def parse(data, header, kernel, mode, ip, sp, *, targets=None):
+def parse(data, header, kernel, mode, ip, sp, *, targets=None, pdbs=None):
     require(0 < len(data) <= LOG_LIMIT and data.endswith(b"\n") and data.count(b"\n") <= 65536 and
             not re.search(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]|\r(?!\n)", data), "invalid_debugger_log")
     raw = data.splitlines(keepends=True)
@@ -169,7 +169,7 @@ def parse(data, header, kernel, mode, ip, sp, *, targets=None):
         i += 1
     require(rows and rows[0][0] == sp, "debugger_stack_origin_mismatch")
     if targets is not None:
-        modules = module_receipts(raw, lines, i, end, pos, tail, targets, (ip, sp), mode)
+        modules = module_receipts(raw, lines, i, end, pos, tail, targets, (ip, sp), mode, pdbs)
     elif not tail:
         require(i == end, "incomplete_debugger_table")
     elif tail[0] == b"lm t n":
@@ -181,7 +181,8 @@ def parse(data, header, kernel, mode, ip, sp, *, targets=None):
                 debugger_stack_command="kv" if verbose else "k", debugger_registers_checked=explicit,
                 debugger_row_receipts=receipts)
     if targets is not None:
-        unresolved = {m["triage_entry_offset"] for m in modules if m["debugger_symbol_state"] == "none"}
+        unresolved = {m["triage_entry_offset"] for m in modules
+                      if m["debugger_symbol_state"] == "none" or m.get("debugger_timestamp_flag")}
         require(all(w["triage_entry_offset"] in unresolved for w in warnings), "debugger_table_notice_mismatch")
         info.update(debugger_module_receipts=modules, debugger_stack_limit=limit, debugger_table_warnings=warnings)
     return rows, info
@@ -251,7 +252,7 @@ def compare_rows(rows, expected):
                 debugger_uncompared_rows=len(rows)-len(checked))
 
 
-def compare_logs(read, doc, mode, location, proof, logs, *, modules=None):
+def compare_logs(read, doc, mode, location, proof, logs, *, modules=None, pdbs=None):
     """The log supplies observations only. It cannot choose a caller, image or stack position."""
     header = read(0, 0x2080)
     table, = struct.unpack_from("<I", header, 0x2030)
@@ -273,7 +274,7 @@ def compare_logs(read, doc, mode, location, proof, logs, *, modules=None):
         item = dict(debugger_input_role=role, status="unavailable", debugger_provenance_verified=False)
         output.append(item)
         try:
-            rows, info = parse(data, header, kernel, mode, ip, sp, targets=targets)
+            rows, info = parse(data, header, kernel, mode, ip, sp, targets=targets, pdbs=pdbs)
             require(proof.get("unwind_code_windows") and ip == location["crash_image_base"]+location["crash_ip_rva"],
                     "debugger_start_unavailable")
             projected = projected_positions(read, header, location, proof)

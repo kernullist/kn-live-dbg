@@ -13917,6 +13917,61 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Debugger PDB controls on 2026-12-24
+
+On development main, the [PDB tests](../tools/test-crash-debugger-pdb.py)
+ran with SDK KD 10.0.26100.6584, signed AMD64 kernel build
+10.0.28000.3501 and its approved local public PDB. Use the
+[debugger test inputs](#recorded-debugger-stacks-on-2026-12-24)
+with the matching PDB and its SHA-256.
+
+```powershell
+python -E -s -B -X utf8 tools/test-crash-debugger-pdb.py --exe $reader --kd $kd --image $image --signer-sha256 $leafPin --pdb $pdb --pdb-sha256 $pdbPin
+```
+
+Ten tests covered stream ownership, missing headers, age differences,
+ambiguous identities, mismatched paths and a changed return beyond the
+calculated prefix. SDK controls used generated dumps. The 14 earlier
+log tests passed on both 10.0.28000.3501 and 10.0.28000.3779. For the
+selected existing v1 through v5 replays, only signature check times
+were excluded when comparing outputs to the preceding commit.
+
+### One dump with independently varied images and PDBs
+
+The [comparison](COMMAND_REFERENCE.md#compare-pdb-changes-at-fixed-image-mappings)
+used one saved dump on one Windows x64 installation. Three signed
+images and their three PDBs gave 64 possible input sets. System DbgHelp
+independently matched all three PDBs. Each set ran in a fresh KD
+process in forward and reverse order. Both orders produced identical
+stack pointer and return sequences per set. The 128 logs contained
+1,524 stack rows. Input hashes, module listings, registers and numeric
+row comparisons were checked against the saved bytes and transcripts.
+
+For each input, 32 pairs differed only in whether that file was
+provided. The 192 distinct pairs below were checked in both orders.
+The first driver is the first storage driver reached by the calculation.
+
+| File varied | Pairs with a stack difference | First differing row, counting from one |
+| --- | ---: | --- |
+| Kernel image | 32 | 2 |
+| First driver image | 8 | 5 |
+| Second driver image | 6 | 8 |
+| Kernel PDB | 0 | None |
+| First driver PDB | 8 | 5 |
+| Second driver PDB | 6 | 8 |
+
+Of 96 PDB changes, 44 changed the reported PDB set and 52 repeated
+the same observed settings. Of the 44, 30 matched through zero and 14
+differed. Every difference involved an absent driver image. Among
+the 96 image changes, 50 held the reported symbol states fixed and
+matched through zero. All 46 remaining pairs also changed symbol
+states and had different returns.
+
+These are comparisons of the same stop. The [control groups](ARCHITECTURE.md#pdb-identity-and-debugger-stack-comparisons)
+describe what the debugger reported. They do not prove which bytes it
+used. The primary conflict persisted. These measurements do not cover
+a second host, another debugger build or a real interrupt transition.
+
 ## Debugger image sets on 2026-12-24
 
 On development main, run the [debugger tests](../tools/test-crash-debugger-log.py)

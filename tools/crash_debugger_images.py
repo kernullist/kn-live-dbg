@@ -4,12 +4,14 @@ from itertools import combinations
 import re
 import struct
 
+from crash_debugger_pdb import check_symbol_path
 from crash_image_reference import require
 from owned_module_benchmark import sha
 
 
 WORD = rb"[a-fA-F0-9]{8}`?[a-fA-F0-9]{8}"
 MODULE = re.compile(rb"("+WORD+rb") +("+WORD+rb") +(\S+) +(T +)?\((no symbols|deferred|export symbols)\)(?: +(\S+))?")
+PDB_MODULE = re.compile(rb"("+WORD+rb") +("+WORD+rb") +(\S+) +(T +)?\((pdb symbols)\) +(\S.*)")
 HEX = rb"[a-fA-F0-9]{8}"
 DETAIL = re.compile(rb"(?:File version|Product version|File flags|File OS|File type|File date|Translations|"
                     rb"CompanyName|ProductName|InternalName|OriginalFilename|ProductVersion|FileVersion|"
@@ -40,20 +42,29 @@ def module_commands(tail, targets):
     return selected
 
 
-def module_observation(lines, base, image):
+def module_observation(lines, base, image, entry, pdbs):
     """Only report what the SDK printed. A path string cannot authenticate a mapped file."""
     require(8 <= len(lines) <= 64 and b" ".join(lines[0].split()) == b"start end module name",
             "invalid_debugger_module")
     row = MODULE.fullmatch(lines[1])
+    if not row and pdbs is not None:
+        row = PDB_MODULE.fullmatch(lines[1])
     require(row and number(row[1]) == base and number(row[2]) == base+image.size,
             "debugger_module_range_mismatch")
     leaf = image.leaf.encode("ascii")
     kernel = leaf == b"ntoskrnl.exe"
     expected = b"nt" if kernel else leaf.rsplit(b".", 1)[0]
     require(row[3].lower() == expected, "debugger_module_name_mismatch")
-    state = {b"no symbols": "none", b"deferred": "deferred", b"export symbols": "exports"}[row[5]]
-    require(bool(row[4]) == (state == "none") and bool(row[6]) == (state == "exports"),
-            "unsupported_debugger_symbols")
+    state = {b"no symbols": "none", b"deferred": "deferred", b"export symbols": "exports",
+             b"pdb symbols": "pdb"}[row[5]]
+    observed = dict(debugger_symbol_state=state)
+    if pdbs is not None:
+        observed["debugger_timestamp_flag"] = bool(row[4])
+    if state == "pdb":
+        observed["debugger_pdb_role"] = check_symbol_path(row[6], pdbs.get(entry))
+    else:
+        require(bool(row[4]) == (state == "none") and bool(row[6]) == (state == "exports"),
+                "unsupported_debugger_symbols")
 
     rest = deque(lines[2:])
 
@@ -70,12 +81,14 @@ def module_observation(lines, base, image):
     image_path = take(b"Image path:").lower()
     name = take(b"Image name:").lower()
     require((name == leaf or (kernel and name == b"ntkrnlmp.exe")) and image_path == name and
-            (loaded is None or loaded == name) and (not row[6] or row[6].lower() == name),
+            (loaded is None or loaded == name) and (state != "exports" or row[6].lower() == name),
             "debugger_module_name_mismatch")
     if mapped:
         require(re.fullmatch(rb"[A-Za-z]:\\[^\r\n:]+", path) and path.rsplit(b"\\", 1)[-1].lower() == name,
                 "debugger_mapping_mismatch")
     require(mapped or state != "exports", "debugger_mapping_mismatch")
+    if state == "pdb":
+        require(bool(row[4]) == (not mapped), "debugger_pdb_timestamp_flag")
     require(rest and b" ".join(rest.popleft().split()) == b"Browse all global symbols functions data",
             "invalid_debugger_module")
     repro = bool(rest) and rest[0] == b"Image was built with /Brepro flag."
@@ -97,7 +110,8 @@ def module_observation(lines, base, image):
     marker = b"Information from resource tables:"
     require(trailing.count(marker) == 1 and all(line == marker or DETAIL.fullmatch(line) for line in trailing),
             "invalid_debugger_module")
-    return state, mapped
+    observed["debugger_mapping_reported"] = mapped
+    return observed
 
 
 def table_warning(line, raw, offset, index, targets, warnings):
@@ -110,7 +124,7 @@ def table_warning(line, raw, offset, index, targets, warnings):
                          debugger_warning_offset=offset, debugger_warning_bytes=len(raw), debugger_warning_sha256=sha(raw)))
 
 
-def module_receipts(raw, lines, begin, end, offset, selected, targets, registers, mode):
+def module_receipts(raw, lines, begin, end, offset, selected, targets, registers, mode, pdbs):
     """The final register reads close the listing and must still describe the original context."""
     stride = 2 if mode == "exception" else 1
     stop = end-2*stride
@@ -124,7 +138,8 @@ def module_receipts(raw, lines, begin, end, offset, selected, targets, registers
     outside = (b"mapped memory image file:", b"loaded symbol image file:", b"image name:", b"image path:",
                b"checksum:", b"imagesize:", b"timestamp:", b"browse full module list")
     require(not any(line.lower().startswith(outside) or b" ".join(line.split()) == b"start end module name" or
-                    MODULE.fullmatch(line) for line in lines[:begin]), "ambiguous_debugger_modules")
+                    MODULE.fullmatch(line) or (pdbs is not None and PDB_MODULE.fullmatch(line))
+                    for line in lines[:begin]), "ambiguous_debugger_modules")
     require(all(not line or re.fullmatch(rb"NatVis script unloaded from '[^']+\.natvis'", line)
                 for line in lines[end+1:]), "ambiguous_debugger_modules")
     headers = [i for i in range(begin+1, stop) if b" ".join(lines[i].split()) == b"start end module name"]
@@ -133,11 +148,10 @@ def module_receipts(raw, lines, begin, end, offset, selected, targets, registers
     for start, following, address in zip(headers, headers[1:]+[stop], selected):
         limit = following-int(following < stop and lines[following-1] == b"Browse full module list")
         entry, image = targets[address]
-        state, mapped = module_observation(lines[start:limit], address, image)
+        observed = module_observation(lines[start:limit], address, image, entry, pdbs)
         offset += sum(map(len, raw[begin:start]))
         data = b"".join(raw[start:limit])
-        receipts.append(dict(triage_entry_offset=entry, debugger_mapping_reported=mapped,
-                             debugger_symbol_state=state, debugger_module_offset=offset,
+        receipts.append(dict(triage_entry_offset=entry, **observed, debugger_module_offset=offset,
                              debugger_module_bytes=len(data), debugger_module_sha256=sha(data)))
         offset += len(data)
         begin = limit

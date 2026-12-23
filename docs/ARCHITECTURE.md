@@ -15296,6 +15296,54 @@ retains the source file offset and digest for a register used in a
 calculation. See the [independent checks](VALIDATION.md#frame-registers-on-2026-12-24)
 for differences between debugger runs.
 
+### PDB identity and debugger stack comparisons
+
+The [PDB option](COMMAND_REFERENCE.md#compare-pdb-changes-at-fixed-image-mappings)
+extends the [SDK image comparison](#comparing-debugger-image-sets).
+The [offline reader](../tools/crash_debugger_pdb.py) uses held files
+and checks their hashes before and after comparison. It parses the
+[MSF directory](https://llvm.org/docs/PDB/MsfFile.html) and two fixed
+headers. It does not start a debugger, load symbol providers, fetch
+files or resolve names.
+
+The reader follows the [native PDB checks](../user/PdbBuildIdentity.h)
+for page ownership, free pages and reserved positions. It accepts
+512, 1024, 2048 or 4096 byte pages and at most 65,536 streams. Stream
+zero can describe an old directory. All current stream pages must be
+accounted for even when the reader uses only their headers.
+
+The signed reference must have one unambiguous file-backed CodeView
+record. Its GUID must match the [Info header](https://llvm.org/docs/PDB/PdbStream.html).
+The [DBI header](https://llvm.org/docs/PDB/DbiStream.html) must identify
+AMD64 and match the RSDS link age. The Info age may be higher, as in
+the [ETL identity check](../user/EtlKernelIdentity.cpp). Two references
+matching one identity leave the binding unresolved. The report gives
+offsets and hashes for all three records without copying the symbol
+path or GUID.
+
+For a PDB listing, check the last three components of its recorded path
+against the signed record and the matched PDB. Keep the SDK timestamp
+flag and the mapping observation separate. The supported PDB format
+has the flag when the mapping line is absent. Neither a search path
+nor an available file proves a debugger loaded that file. A log
+without a matching reference cannot vote for agreement.
+
+| Pair control | Interpretation |
+| --- | --- |
+| `fixed_mappings` | Same reported mappings, different sets of reported PDBs |
+| `fixed_symbols` | Different mappings with unchanged symbol states across every selected module |
+| `mixed` | Both mappings and symbol states changed |
+| `other_symbols` | Symbol states changed with the same mappings and reported PDBs |
+| `repeat` | Both sets of observations stayed the same |
+
+Only the first two controls contribute to their respective stability
+assessments. Every pair retains its numeric comparison, including
+mixed settings and repeated observations. A missing comparison stays
+visible. An unavailable or unused PDB prevents success. No observation
+changes a primary conflict into agreement. The [single-dump study](VALIDATION.md#debugger-pdb-controls-on-2026-12-24)
+illustrates why a different stack in a replay cannot establish the
+cause of a stop.
+
 ### Comparing debugger image sets
 
 [Image comparisons](COMMAND_REFERENCE.md#compare-stacks-across-reported-image-sets)

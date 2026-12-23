@@ -11853,6 +11853,65 @@ The optional [saved bytes](ARCHITECTURE.md#saved-bytes-at-the-reported-instructi
 use the reported exception IP only after its context and top frame agree.
 Keep dumps, receipts and both stack projections local.
 
+### Compare PDB changes at fixed image mappings
+
+On development main, use the [SDK image study](#compare-stacks-across-reported-image-sets)
+to record the same dump with the same images, changing one PDB at a
+time. Keep the original logs and all comparison results private.
+
+For each PDB, use a local symbol directory ending in the PDB file name
+and its symbol store key. The key consists of the 32 hexadecimal GUID
+digits followed by the hexadecimal link age. The file inside that
+directory must have the same PDB name. Include the directory in the
+debugger symbol search path for the run with that PDB. Keep the other
+run free of that file. Use `-logo` and the same module commands in
+both runs. The comparison never opens a path from a transcript.
+
+Set `$comparison` and `$walk` as in the [signed module example](#follow-returns-through-several-signed-images).
+Use the two log paths and their saved hashes. Set `$pdb` to the local
+PDB and `$pdbPin` to its previously approved SHA-256. Repeat
+`--debugger-pdb` for other PDBs reported by these logs. Supply at most
+one per signed image. Each PDB is limited to 128 MiB and shares the
+256 MiB budget for reference files.
+
+```powershell
+$symbols = @(
+    '--compare-debugger-images',
+    '--debugger-log', $firstLog, $firstLogPin,
+    '--debugger-log', $secondLog, $secondLogPin,
+    '--debugger-pdb', $pdb, $pdbPin
+)
+$json = & python -E -s -B -X utf8 tools/compare-crash-image.py @comparison @walk @symbols
+$exit = $LASTEXITCODE
+if ($exit -notin 0, 1 -or -not $json) { throw 'Symbol comparison failed' }
+$result = $json | ConvertFrom-Json
+$result | Format-List status,reason,primary_unwind_status,debugger_pdb_use_verified
+$result.debugger_pdb_references |
+    Format-Table debugger_pdb_role,status,reason,triage_entry_offset,debugger_info_age,debugger_link_age,debugger_pdb_observed
+foreach ($log in $result.debugger_log_comparisons) {
+    $log | Format-List debugger_input_role,status,reason
+    $log.debugger_module_receipts |
+        Format-Table triage_entry_offset,debugger_mapping_reported,debugger_symbol_state,debugger_timestamp_flag,debugger_pdb_role
+}
+$result.debugger_image_pairs |
+    Format-List debugger_log_indices,debugger_control,status,reason,debugger_pdb_changes,debugger_mapping_changes,debugger_differing_row
+$result.debugger_pdb_assessment | Format-List support,contrary,missing
+```
+
+The `kn.crash_image.v6` report separates a matched input from a PDB
+reported in a complete log. `debugger_pdb_observed` tracks the latter.
+A timestamp warning remains visible even when a PDB is reported.
+A matching path and build cannot authenticate the file used during
+capture. For each pair, read the [control and row comparison](ARCHITECTURE.md#pdb-identity-and-debugger-stack-comparisons)
+together. Log and row indices start at zero.
+
+Exit 0 requires a primary prefix agreement, supporting logs, at least
+one PDB change at fixed reported mappings, every supplied PDB observed
+and agreement through zero in every pair. A change of image mapping
+is optional in this mode. Inspect exit 1 for disagreements, missing
+inputs or an incomplete comparison. Exit 2 indicates a command or
+output error. See the [controlled measurements](VALIDATION.md#debugger-pdb-controls-on-2026-12-24).
+
 ### Compare stacks across reported image sets
 
 Use this development main option to find the first numeric difference

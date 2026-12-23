@@ -2215,7 +2215,13 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("ordinary.json", b'{"exception":"timeout","frames":[1],"returned":2}'))
 
     def test_recorded_stack_fragments(self):
-        fields = ("debugger_module_receipts", "debugger_stack_limit", "debugger_mapping_reported",
+        fields = ("debugger_pdb_references", "debugger_pdb_role", "debugger_pdb_use_verified", "debugger_pdb_observed",
+                  "debugger_info_age", "debugger_link_age", "debugger_info_offset", "debugger_dbi_offset",
+                  "debugger_info_sha256", "debugger_dbi_sha256", "debugger_rsds_offset", "debugger_rsds_bytes",
+                  "debugger_rsds_sha256", "debugger_timestamp_flag", "debugger_pdb_changes", "debugger_control",
+                  "debugger_pdb_assessment", "debugger_pdb_0", "debugger_pdb_1", "debugger_pdb_2", "debugger_pdb_3",
+                  "debugger_pdb_4", "debugger_pdb_5", "debugger_pdb_6", "debugger_pdb_7",
+                  "debugger_module_receipts", "debugger_stack_limit", "debugger_mapping_reported",
                   "debugger_symbol_state", "debugger_module_offset", "debugger_module_bytes", "debugger_module_sha256",
                   "debugger_table_warnings", "debugger_warning_offset", "debugger_warning_bytes", "debugger_warning_sha256",
                   "debugger_image_pairs", "debugger_image_assessment", "debugger_log_indices",
@@ -2231,7 +2237,8 @@ class PublicContentTests(unittest.TestCase):
                   "debugger_log_1", "debugger_log_2", "debugger_log_3")
         rows = [{field: None} for field in fields]
         rows.extend((dict(candidate="recorded_stack_matches_calculation"), dict(schema="kn.crash_image.v4"),
-                     dict(candidate="recorded_stack_stable_across_image_sets"), dict(schema="kn.crash_image.v5")))
+                     dict(candidate="recorded_stack_stable_across_image_sets"), dict(schema="kn.crash_image.v5"),
+                     dict(candidate="recorded_stack_stable_across_pdb_sets"), dict(schema="kn.crash_image.v6")))
         for row in rows:
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
                 for blob in (json.dumps(row), "log\n"+json.dumps({"fragment": [row]})[:-2], json.dumps(row)[:-1]):
@@ -2252,6 +2259,17 @@ class PublicContentTests(unittest.TestCase):
                     found = AUDIT.inspect("fragment.txt", ("   "+line).encode(encoding))
                     self.assertIn("private-debugger-stack", {v["rule"] for v in found})
         self.assertFalse(AUDIT.inspect("fragment.txt", b"Compare lmv a with a module base."))
+
+    def test_debugger_symbol_fragments(self):
+        word = "a"*16
+        path = "D:\\symbol cache\\demo.pdb\\"+"1"*33+"\\demo.pdb"
+        for line in (word+" "+word+" demo T (pdb symbols) "+path, word+" "+word+" demo (pdb symbols)",
+                     path, path.replace("\\", "/"), path.split("cache\\")[1]):
+            for enc in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(line=line, encoding=enc):
+                    rules = {v["rule"] for v in AUDIT.inspect("log.txt", line.encode(enc))}
+                    self.assertIn("private-debugger-stack", rules)
+        self.assertFalse(AUDIT.inspect("log.txt", b"debug symbols in example.pdb"))
 
     def test_debugger_templates_in_binaries(self):
         for encoding in ("ascii", "utf-16-le"):
