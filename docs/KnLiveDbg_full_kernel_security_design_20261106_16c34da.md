@@ -2083,6 +2083,8 @@ P09·P16에서 [기록을 남기는 이미지 비교](ARCHITECTURE.md#when-a-rou
 
 P09·P16의 [참조 파일 재확인 순서 비교](BENCHMARK_CORPUS.md#compare-when-the-caller-rechecks-a-reference-file)는 같은 실행 파일로 두 순서를 번갈아 측정한다. 초기 준비 이후 세 요청 중 두 번째 요청에서만 두 방식 모두 첫 조회 시점에 내용 준비를 시작한다. 첫 조회 시간과 메타데이터 적용부터 비교가 끝날 때까지의 시간을 함께 본다. 온전한 쌍에서 두 번째 요청의 파일 열기를 실제로 미룬 기록이 하나도 없으면 판단을 보류한다. 기존 여섯 한도 중 하나라도 넘으면 초과로 판정한다. [사전 등록한 두 시리즈](VALIDATION.md#reference-rechecks-under-pressure-on-2026-12-23)에서 32쌍 중 28쌍이 두 번째 요청의 열기를 미뤘다. 두 시리즈에서 비교 완료 시간 차이의 중앙값은 부호가 달랐고, 64회 중 15회가 한도를 넘었다. 성능 목표는 아직 충족하지 못했다.
 
+P09·P16의 [페이지 플러시 관찰](ARCHITECTURE.md#writer-observations-inside-a-page-flush)은 쓰기 스레드의 상태와 입출력 보류 여부를 별도로 기록한다. 한 플러시 안에 두 입출력 조회와 그 사이의 상태 조회가 모두 들어와야 같은 표본으로 집계한다. [개발 시험](VALIDATION.md#writer-observations-on-2026-12-23)에서 실행 준비 상태와 입출력 보류가 함께 관찰됐다. [별도 실행](VALIDATION.md#an-overdue-queue-during-the-command-example)에서 기한을 넘긴 페이지가 큐에서 기다리는 동안 플러시 9건에서 표본 11개를 얻었다. 모두 대기 상태였고 전후에 입출력이 보류 중이었다. 보류 여부만으로 장치 처리 시간이나 대기 원인을 판정하지 않는다.
+
 **소유 커널 fixture 통합:** loader·callback·IRP·device·cleanup을 정확히 알고 있는 대상에서 관측과 실제 상태를 비교한다. 수집기와 oracle이 동일 parser·동일 source만 공유하지 않도록 한다.
 
 **실 host workload:** 게임·정상 overlay·JIT·보안제품·sleep/resume·driver update·대형 프로세스 환경에서 관측 지연·호환성·오탐·자원 사용을 측정한다.

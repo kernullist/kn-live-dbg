@@ -10388,6 +10388,43 @@ the condition wait, lock acquisition and the predicate. Its
 `release_to_run_us` and `release_to_wait_enter_us` fields are
 overlapping prefixes, each zero when the boundary preceded release.
 
+#### Writer observations inside a page flush
+
+The [owned flush observer](../user/KmonOwnedFlushObserver.h) runs only
+in the mixed trial of `pressure-recheck-writer` on development main.
+It keeps the [routed order](#when-a-routed-comparison-rechecks-the-file)
+and the original synchronous page write, flush and close. The writer
+duplicates a query handle to itself and constructs the state probe on
+its own thread. It stops and joins the observer before closing the handle
+and leaving the thread, including when the writer action throws. If setup
+fails, the writer still drains the bounded queue and the fixture fails
+after join. No driver is involved.
+
+A view has three separately timed calls. The observer asks whether the
+writer has [pending I/O](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadiopendingflag),
+samples the [thread state](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-thread)
+and asks about pending I/O again. The state probe clears its transient
+system buffer. It retains only the owned writer's state or an error.
+A failed query records a status and a null value. The observer requests
+a 5 ms pause between views and stops at 2,048 views or writer exit.
+A view already in progress may finish after the writer action returns.
+
+The [offline reader](../tools/analyze-flush-observer.py) validates the
+underlying routed workload, the writer lifetime and the order of all
+three calls. Both endpoints of a view must fall strictly inside the same
+page flush to contribute to its state counts. A tie at either boundary
+leaves the view unassigned. Each individual I/O query can still count
+inside its own flush. The overdue subset requires the entire interval
+to fall inside the union of [overdue queue waits](BENCHMARK_CORPUS.md#compare-concurrent-waits-of-overdue-pages).
+The blocked page may differ from the page being flushed.
+
+The two I/O results can differ. Even identical results cannot establish
+continuity, identify a specific request or prove that it caused a wait.
+A ready writer can have pending I/O. Count these observations together
+and keep the elapsed flush time separate. The observer adds work and
+can change scheduling. [The pilot](VALIDATION.md#writer-observations-on-2026-12-23)
+reports how many views fit inside one flush.
+
 #### Writer CPU time during capture
 
 The [writer comparison](BENCHMARK_CORPUS.md#compare-writer-cpu-time-during-capture)

@@ -1,5 +1,6 @@
 // Windows x64. This executable observes only threads which it owns.
 #include "../user/KmonOwnedThreadState.h"
+#include "../user/KmonOwnedFlushObserver.h"
 #include "../user/KmonOwnedDispatch.h"
 #include <cstdio>
 #include <future>
@@ -219,10 +220,37 @@ struct KmonOwnedDispatchTest
     }
 };
 
+static bool FlushObserverLifetime()
+{
+    // Exercise both exits from the writer after an observer was launched.
+    // Complete can only be set after join and successful handle close.
+    struct Interrupted {};
+    for (const bool interrupt : {false, true})
+    {
+        auto observer = std::make_unique<KmonOwnedFlushObserver>();
+        if (observer->Complete()) { return false; }
+        unsigned calls = 0;
+        bool caught = false;
+        try
+        {
+            observer->Run([&]
+            {
+                ++calls;
+                if (interrupt) { throw Interrupted{}; }
+            });
+        }
+        catch (const Interrupted&) { caught = true; }
+        if (calls != 1 || caught != interrupt || !observer->Complete()) { return false; }
+    }
+    std::puts("writer observer returned and unwound after join");
+    return true;
+}
+
 int main()
 {
     if (!KmonOwnedThreadStateTest::Records()) { return 1; }
     std::puts("record bounds, self identity, failure and buffer clearing passed");
     if (!KmonOwnedThreadStateTest::Live()) { return 2; }
-    return KmonOwnedDispatchTest::Live() ? 0 : 3;
+    if (!KmonOwnedDispatchTest::Live()) { return 3; }
+    return FlushObserverLifetime() ? 0 : 4;
 }

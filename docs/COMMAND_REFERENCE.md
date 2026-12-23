@@ -2890,6 +2890,12 @@ routed lookup defers the open until the later comparison. The
 [registered results](VALIDATION.md#reference-rechecks-under-pressure-on-2026-12-23)
 cover both the first lookup and the time to finish comparing.
 
+Use `--self-test idle-load pressure-recheck-writer` on current `main`
+to [sample the owned writer](BENCHMARK_CORPUS.md#observe-the-writer-during-a-page-flush).
+Replay its private output with `python -I -B tools/analyze-flush-observer.py
+--input RECORDING`. Exit code 2 with a report indicates partial or absent
+coverage. See the [observed counts](VALIDATION.md#writer-observations-on-2026-12-23).
+
 For a [registered pressure comparison](BENCHMARK_CORPUS.md#register-a-pressure-comparison)
 on current main, supply `--register-series DIRECTORY PLAN_SHA256`
 once per evaluation series before acquisition. Save the roster

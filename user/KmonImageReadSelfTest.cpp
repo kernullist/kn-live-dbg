@@ -2,6 +2,7 @@
 #include "KmonImageTestSupport.h"
 #include "KmonWriterRuntime.h"
 #include "KmonOwnedThreadState.h"
+#include "KmonOwnedFlushObserver.h"
 #include "KmonOwnedDispatch.h"
 #include "KmonOwnedPriority.h"
 #include "KmonOwnedPagePacing.h"
@@ -4218,7 +4219,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool states = resume || sampledEarly || imageMode == L"pressure-state";
     const bool sampleDispatch = states || counters;
     const bool cycles = sampleDispatch || imageMode == L"pressure-cycles";
-    const bool routedRecheck = imageMode == L"pressure-recheck-routed";
+    const bool observeFlush = imageMode == L"pressure-recheck-writer";
+    const bool routedRecheck = observeFlush || imageMode == L"pressure-recheck-routed";
     const bool recheck = routedRecheck || imageMode == L"pressure-recheck-direct";
     const bool pressure = recheck || early || cycles || midpoint || imageMode == L"pressure";
     const bool handoff = pressure || imageMode == L"handoff";
@@ -4334,6 +4336,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             KmonOwnedDispatch dispatch(mixed && pressure, sampleDispatch);
             LastRecordDispatch dispatchProbe(dispatch);
             auto writerTrace = mixed && runtime ? std::make_unique<KmonWriterRuntime>() : nullptr;
+            auto flushObserver = mixed && observeFlush ? std::make_unique<KmonOwnedFlushObserver>() : nullptr;
             std::unique_ptr<KmonOwnedPagePacing> pacing;
             if (mixed && compareHolds)
             {
@@ -4922,6 +4925,13 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                                 pacing->RunWriter([&] { run.CaptureWriterLoop(); });
                             });
                         }
+                        else if (flushObserver)
+                        {
+                            run.CaptureWriter = std::thread([&]
+                            {
+                                flushObserver->Run([&] { run.CaptureWriterLoop(); });
+                            });
+                        }
                         else if (writerTrace)
                         {
                             run.CaptureWriter = std::thread([&]
@@ -5134,6 +5144,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         studyJson += L",\"worker_delivery_profile\":{\"schema\":\"kn.preparation_worker_delivery.v1\","
                             L"\"clock_domain\":\"collector_steady_us\",\"metadata\":" + metadata +
                             L",\"content\":" + content + L"}";
+                    }
+                    if (flushObserver)
+                    {
+                        require(flushObserver->Complete(), "joined-flush-observer");
+                        studyJson += L",\"writer_flush_observer\":" + flushObserver->Json();
                     }
                     if (writerTrace)
                     {
@@ -5433,6 +5448,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
         counters ? L"\"schema\":\"kn.pressure_wakes_test.v3\",\"mode\":" + mcpjson::Quote(imageMode) :
         unlock ? L"\"schema\":\"kn.pressure_wakes_test.v2\",\"mode\":" + mcpjson::Quote(imageMode) :
         wakes ? L"\"schema\":\"kn.pressure_wakes_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
+        observeFlush ? L"\"schema\":\"kn.flush_observer_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         recheck ? L"\"schema\":\"kn.routed_pressure_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         idleLoad ? L"\"schema\":\"kn.idle_load_test.v11\",\"mode\":" + mcpjson::Quote(imageMode) :
         preparationLoad ? L"\"schema\":\"kn.preparation_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :

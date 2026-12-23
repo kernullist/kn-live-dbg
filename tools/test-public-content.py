@@ -1679,6 +1679,7 @@ class PublicContentTests(unittest.TestCase):
                     "kn.pressure_wakes_test.v3", "kn.pressure_wakes.v3",
                     "kn.pressure_wakes_test.v4", "kn.pressure_wakes.v4",
                     "kn.routed_pressure_test.v1", "kn.routed_pressure_analysis.v1",
+                    "kn.flush_observer_test.v1", "kn.flush_observer_analysis.v1", "kn.writer_flush_samples.v1",
                     "kn.page_pacing_test.v1", "kn.page_pacing.v1",
                     "kn.page_pacing_test.v2", "kn.page_pacing.v2",
                     "kn.page_pacing_test.v3", "kn.page_pacing.v3",
@@ -1984,6 +1985,18 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("controller.py", source))
         self.assertFalse(AUDIT.inspect("guide.md", b"Save the snapshot_sha256 after recovery."))
         self.assertFalse(AUDIT.inspect("counts.json", b'{"planned":64,"recorded":64}'))
+
+    def test_detached_flush_observations(self):
+        for row in (dict(state="ready", pending_io="both_pending", samples=1),
+                    dict(pending=2, clear=1, unavailable=0)):
+            for body in (json.dumps(row), "log\n" + json.dumps(dict(results=[row]))[:-2],
+                         "partial " + json.dumps(row, indent=2).rstrip("}\n")):
+                for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                    with self.subTest(row=row, encoding=encoding):
+                        rules = {f["rule"] for f in AUDIT.inspect("copy.txt", body.encode(encoding))}
+                        self.assertIn("private-evidence-bundle", rules)
+        for control in (dict(state="running", samples=2), dict(pending=1, clear=0), dict(unavailable=1)):
+            self.assertFalse(AUDIT.inspect("control.json", json.dumps(control).encode()))
 
     def test_paired_idle_plan_fragments(self):
         for version in range(1, 20):
@@ -3436,6 +3449,15 @@ class PublicContentTests(unittest.TestCase):
                     dict(post_turn_blocked_us=1), dict(post_turn_outside_us=1), dict(wait_breakdown=1),
                     dict(entry_delay_us=1), dict(wait_overrun_us=1),
                     dict(image_content_handoff_json=1), dict(content_handoff=1), dict(worker_handoff=1), dict(routed_recheck=1),
+                    dict(observer_query_failures=dict(state=1)), dict(overdue_observed_flushes=1),
+                    dict(flush_io_queries={}), dict(overdue_io_queries={}),
+                    dict(writer_flush_observer=1), dict(writer_enter_us=1), dict(writer_leave_us=1),
+                    dict(observer_joined_us=1), dict(before_io=1), dict(after_io=1), dict(io_win32=1),
+                    dict(io_pending=1), dict(state_begin_us=1), dict(state_end_us=1), dict(state_win32=1),
+                    dict(writer_state=1), dict(flush_views=1), dict(observed_flushes=1),
+                    dict(unassigned_views=1), dict(usable_flush_views=1), dict(overdue_flush_views=1),
+                    dict(flush_state_counts=1), dict(overdue_state_counts=1), dict(late_queue_union_us=1),
+                    dict(late_queue_flush_us=1),
                     dict(reference_recheck=1), dict(recheck_exercised=True), dict(recheck_deferred_pairs=[]), dict(recheck_elapsed_us=1),
                     dict(recheck_lookup_us=1), dict(recheck_compare_us=1), dict(recheck_prequeued=1),
                     dict(recheck_poll_lookup_us=1), dict(recheck_poll_compare_us=1), dict(recheck_poll_elapsed_us=1),

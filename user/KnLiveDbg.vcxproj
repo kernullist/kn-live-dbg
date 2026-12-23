@@ -459,6 +459,7 @@
     <ClInclude Include="KmonPublicationScheduling.h" />
     <ClInclude Include="KmonAnalysisIdle.h" />
     <ClInclude Include="KmonOwnedThreadState.h" />
+    <ClInclude Include="KmonOwnedFlushObserver.h" />
     <ClInclude Include="KmonOwnedDispatch.h" />
     <ClInclude Include="KmonOwnedPriority.h" />
     <ClInclude Include="KmonOwnedPagePacing.h" />

@@ -1701,6 +1701,71 @@ These controls used automated answers on one host. They do not measure
 expert performance, establish who held a key, provide a trusted clock
 or show the outcome of any real follow-up investigation.
 
+## Writer observations on 2026-12-23
+
+**The pilot found the writer ready in seven views and waiting in two.** In all nine
+views its I/O queries returned pending both before and after the state
+query. Ready and pending can coexist. The earlier [registered runs](#reference-rechecks-under-pressure-on-2026-12-23)
+did not record these states, so the cause of their delays remains open.
+
+The [pilot](BENCHMARK_CORPUS.md#observe-the-writer-during-a-page-flush)
+used one x64 executable on a Windows 11 virtual machine, with serial
+MSVC compilation of the two changed source files, 204 verified unchanged
+objects, `/O2`, `/MT`, no whole-program optimization and no PDB. No driver
+was loaded by the fixture. Both arms used the routed order. The first
+two blocks ran control, observed, observed, control. The next four
+reversed that order. We kept all 24 recordings outside the registered
+evaluation.
+
+| Group | Controls | Observed runs | Views | Views inside one flush | Individual I/O calls inside a flush | Late pages in controls | Late pages in observed runs |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| First two blocks | 4 | 4 | 175 | 2 | 96 | 0 | 0 |
+| Next four blocks | 8 | 8 | 292 | 7 | 202 | 124 | 0 |
+
+All 298 individually assigned I/O queries returned pending. There were
+934 queries in total. Only nine of 467 full views fell strictly inside
+one page flush. They covered nine distinct flushes in three runs. All
+seven ready views came from one run. The other nine observed runs returned
+`unobserved`. No query failed and no run reached the cap. The state call
+alone took a median of 2.6 to 4.6 ms per observed run in the first group,
+while median flush time was 0.42 to 0.46 ms. This selects for long flushes.
+
+All 124 late pages in the pilot belonged to the sixth run of the second group, a
+control with no observer. No state sample covers an overdue wait in this
+study. This evidence cannot establish device service time, explain the
+earlier overruns or establish a performance improvement.
+
+### An overdue queue during the command example
+
+We separately ran the [documented command](BENCHMARK_CORPUS.md#observe-the-writer-during-a-page-flush)
+with the same binary during an offline regression test. This unregistered
+run falls outside the 24 pilot runs. Of 1,024 pages, 102 took over two
+seconds from read start to close. The longest took 2,232,230 µs.
+One hundred were still queued after the deadline. Their merged overdue
+waits occupied 379,176 µs. Earlier flushes overlapped 340,726 µs (89.9%).
+A separate sweep over all deadline, dispatch and flush boundaries agreed
+with both totals.
+
+| Observation | Inside one flush | Also inside an overdue queue wait |
+|---|---:|---:|
+| Complete views | 95 | 11 |
+| Distinct flushes with those views | 88 | 9 |
+| Individual pending I/O queries | 237 | 30 |
+
+The observer made 151 attempts. All 95 assigned views showed the writer
+waiting with pending I/O before and after the state call. This includes
+the 11 views during an overdue wait. No ready state was captured in those
+11 views. Gaps between samples remain unknown. The queries do not identify
+the outstanding requests or show how long the device was servicing them.
+
+[Independent enumeration](../tools/test-flush-observer.py) checked the
+assignment of views and individual calls in all 13 observed recordings. The
+[Windows control](../tools/kmon-owned-thread-state-selftest.cpp) checked
+join and handle close on normal return and exception. Additional controls
+covered failures, duplicate clocks, ties, calls crossing two flushes and
+the sample cap. The public content checks include detached state and
+I/O summaries.
+
 ## Reference rechecks under pressure on 2026-12-23
 
 **Fifteen of 64 evaluation runs exceeded at least one registered limit.**

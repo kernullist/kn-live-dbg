@@ -2309,6 +2309,49 @@ decision for each series. Do not treat the scheduled request as an estimate
 of how often this situation occurs in production. See the
 [registered results by series and order](VALIDATION.md#reference-rechecks-under-pressure-on-2026-12-23).
 
+### Observe the writer during a page flush
+
+On development main use the [writer observer](ARCHITECTURE.md#writer-observations-inside-a-page-flush)
+with a trusted x64 executable. Use a fresh private directory. From the
+repository root the following PowerShell example captures one recording
+without changing the encoding of the native output.
+
+```powershell
+$exe = (Resolve-Path -LiteralPath $candidate).Path
+$recording = Join-Path $private 'writer.raw.kncampaign'
+$errors = Join-Path $private 'writer.stderr'
+if ((Test-Path -LiteralPath $recording) -or (Test-Path -LiteralPath $errors)) { throw 'Select fresh paths' }
+$p = Start-Process -FilePath $exe -ArgumentList '--self-test','idle-load','pressure-recheck-writer' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $recording -RedirectStandardError $errors
+if ($p.ExitCode) { throw 'Writer fixture failed' }
+$json = python -I -B tools/analyze-flush-observer.py --input $recording
+$code = $LASTEXITCODE
+if ($code -notin 0, 2 -or !$json) { throw 'Replay failed' }
+$report = $json | ConvertFrom-Json
+if ($report.receipt_sha256 -cne (Get-FileHash -LiteralPath $recording).Hash.ToLowerInvariant()) { throw 'Recording changed' }
+$report | Format-List observation_status, sample_count, usable_flush_views, unassigned_views, late_pages
+$report.flush_state_counts | Format-Table
+$report.flush_io_queries | Format-List
+$report.overdue_state_counts | Format-Table
+python -I -B tools/test-flush-observer.py --input $recording
+if ($LASTEXITCODE) { throw 'Observation checks failed' }
+```
+
+Keep the recording, reports and stderr private. The reader returns 0
+for `sampled` with at least one complete view and no query failures or
+sample cap. It returns 2 with JSON for `partial` (a cap or failed query
+alongside a usable view) or `unobserved` (no usable view). Invalid input
+returns 1 without a report. These outcomes describe coverage only.
+
+Check the individual I/O query counts even when no full view fits.
+They include both queries from a full view. Do not add the two counts
+to the number of views. The overdue subset uses the existing two-second
+read-start deadline. `overdue_flush_views` counts qualifying views and
+`overdue_observed_flushes` counts the distinct flushes containing them.
+See the [separate example run](VALIDATION.md#an-overdue-queue-during-the-command-example). Empty results can mean there were no late pages.
+For an uninstrumented control, run `pressure-recheck-routed` with the
+same binary and use the [ordinary recheck reader](#compare-when-the-caller-rechecks-a-reference-file).
+Keep these diagnostic runs separate from registered evaluations.
+
 ### Compare producer progress with consumer cycles
 
 Use the [cycle comparison](#compare-the-cost-of-cycle-sampling) on
