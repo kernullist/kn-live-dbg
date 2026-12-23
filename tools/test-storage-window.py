@@ -135,6 +135,9 @@ class StorageWindow(unittest.TestCase):
         comparison = doc["whea_driver"]["driver_frame_comparison"]
         self.assertEqual(comparison["driver_frame_rows"][0]["driver_text_indices"], [0])
         self.assertEqual(comparison["overlap_frame_count"], 1)
+        words = doc["whea_driver"]["driver_stack_words"]
+        self.assertEqual((words["status"], words["matching_stack_words"]), ("compared", 0))
+        self.assertEqual((words["matching_return_slots"], words["driver_return_word_hits"]), (1, 0))
         self.assertIsNone(doc["reboot_event"]["same_stop_tuple"])
         self.assertEqual(doc["reboot_timeline"]["status"], "dump_stop_unqualified")
         self.assertIsNone(doc["boot_window"]["previous_start_in_estimated_boot"])

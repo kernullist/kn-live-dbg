@@ -2155,6 +2155,14 @@ class PublicContentTests(unittest.TestCase):
                 dict(section_format_decoded=False), dict(reporting_driver_verified=False),
                 dict(driver_frame_comparison={}), dict(driver_frame_rows=[]), dict(confirmed_frame_count=1),
                 dict(overlap_frame_count=0), dict(frame_range_status="confirmed"), dict(driver_text_indices=[0]),
+                dict(driver_stack_words={}), dict(stack_byte_limit=1), dict(stack_hit_limit=1),
+                dict(stack_file_offset=1), dict(stack_byte_count=1), dict(stack_block_sha256="test"),
+                dict(stack_tail_bytes=2), dict(excluded_record_words=0), dict(compared_stack_words=0),
+                dict(matching_stack_words=1), dict(driver_stack_hits=[]), dict(stack_word_offset=0),
+                dict(return_frame_indices=[]), dict(return_slot_checks=[]), dict(return_frame_index=1),
+                dict(return_slot_status="word_matches_return"), dict(compared_return_slots=1),
+                dict(matching_return_slots=1), dict(driver_return_word_hits=1), dict(omitted_stack_hits=1),
+                dict(driver_execution_verified=False), dict(candidate="whea_driver_range_in_saved_stack_words"),
                 dict(candidate="whea_driver_range_in_returned_frames"), dict(candidate="driver_name_in_opaque_section"))
         for row in rows:
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):

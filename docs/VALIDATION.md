@@ -13917,6 +13917,35 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Saved stack words and return slots on 2026-12-23
+
+The [driver comparison](COMMAND_REFERENCE.md#compare-driver-names-with-opaque-whea-sections)
+read one private AMD64 kernel small dump. A separate Python reader used
+the raw stack extent and module directory. It matched all 38 offsets
+among 807 words, 19 in each of two driver ranges. Without symbols the
+debugger reported ten frames. Only one of nine caller ranges could be
+confirmed. Its return slot agreed with the stored word in the kernel
+range. No driver word linked to this walk.
+
+In the saved SDK debugger log with symbols, each of 18 caller stack
+pointers led to a stored word matching the preceding return address.
+Eleven of the 38 offsets coincided with these slots, seven in one driver
+and four in the other. The other 27 values have no established role.
+Both readings use the same dump. This exercise checks
+[byte and slot agreement](ARCHITECTURE.md#saved-stack-words-and-return-slots)
+without validating unwind metadata, execution or cause.
+
+The serial optimized x64 development build reused unchanged objects.
+`tools/test-whea-driver.py` checks repeated names, aligned and unaligned
+copies, range ends, unmapped callers, overlap with the record and name
+table, stack origin, missing control context, trailing bytes, the 64 KiB
+boundary and the 128-row cap. The storage window test keeps a stop with
+unknown attributes unqualified. The offline test compares named and
+inherited input. A separate MSVC x64 build of
+`tools/whea-driver-stack-selftest.cpp` with `/W4 /WX` checked 15 caller
+relationships and 16,640 record intersections at the upper address
+boundary. No live driver was loaded.
+
 ## WHEA driver ranges and stack coverage on 2026-12-23
 
 The x64 development controller [compared returned frames](COMMAND_REFERENCE.md#compare-driver-names-with-opaque-whea-sections)

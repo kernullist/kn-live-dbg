@@ -2,6 +2,7 @@
 #include "CrashExceptionContext.h"
 #include "CrashFaultSite.h"
 #include "WheaRecord.h"
+#include "WheaDriverStack.h"
 #include "WheaEvent.h"
 #include "WerReports.h"
 #include "RebootEvent.h"
@@ -58,7 +59,7 @@ namespace
         std::array<crash_site::Matches, MaxFrames> frameLookups{};
         std::optional<bool> topMatches;
         std::optional<uint64_t> selectedIp, selectedSp;
-        std::vector<uint64_t> frameIps, frameSps;
+        std::vector<uint64_t> frameIps, frameSps, frameReturns;
 
         bool Call(const wchar_t* name, HRESULT hr)
         {
@@ -119,6 +120,7 @@ namespace
             const auto& f = frames[i];
             e.frameIps.push_back(f.InstructionOffset);
             e.frameSps.push_back(f.StackOffset);
+            e.frameReturns.push_back(f.ReturnOffset);
             bool contained = false;
             auto module = Module(symbols, f.InstructionOffset, contained, nullptr, &e.frameLookups[i]);
             if (i == 0)
@@ -147,10 +149,11 @@ namespace
         std::vector<Extent> entries;
         DWORD nameStart = 0, nameLength = 0, endOffset = 0;
         std::vector<DWORD> nameOffsets;
+        WheaDriverStack::Layout stack;
 
         void Read(HANDLE file, uint64_t bytes)
         {
-            std::array<DWORD, 16> fields{};
+            std::array<DWORD, 20> fields{};
             DWORD got = 0;
             if (!approved_file::ReadAt(file, 0x2000, fields.data(), sizeof(fields), &got) || got != sizeof(fields))
             { return; }
@@ -158,6 +161,9 @@ namespace
             endOffset = end;
             nameStart = fields[14];
             nameLength = fields[15];
+            stack.offset = fields[10];
+            stack.length = fields[11];
+            std::memcpy(&stack.top, fields.data() + 18, sizeof(stack.top));
             offset = fields[12];
             count = fields[13];
             if (size > bytes || end > size || size-end < 4 || offset < 0x2050 || offset > end ||
@@ -338,6 +344,8 @@ namespace
         std::wstring directory = L"null", matches;
         std::optional<bool> topConfirmed;
         std::vector<ULONG> matchIndices;
+        WheaDriverStack stackWords;
+        std::optional<uint64_t> headerSp;
         std::wstring frameComparison = L"null";
         const wchar_t* frameState = L"unresolved";
         size_t overlaps = 0;
@@ -486,7 +494,8 @@ namespace
 
         // Count a returned frame once, even when several section strings name the same image.
         // DbgEng's module label is not a key. Require agreement with the disjoint saved ranges.
-        void CompareFrames(const Engine& e, const ReportedModules& loaded)
+        void CompareFrames(const Engine& e, const ReportedModules& loaded,
+            WheaDriverStack::Trace& trace)
         {
             std::wstring rows;
             size_t confirmed = 0;
@@ -502,6 +511,11 @@ namespace
                 const bool agreed = lookup.count == 1 && saved.Confirms(lookup.index, lookup.base, lookup.size);
                 const auto range = agreed ? L"confirmed" : !saved.count ? L"outside_inventory" :
                     !lookup.count ? L"lookup_unavailable" : L"lookup_conflict";
+                if (i)
+                {
+                    trace.callers.push_back({i, e.frameSps[i - 1], e.frameSps[i], e.frameReturns[i - 1],
+                        e.frameIps[i], agreed});
+                }
                 std::wstring indices;
                 if (agreed)
                 {
@@ -519,6 +533,8 @@ namespace
                     L",\"driver_text_indices\":" + (agreed ? L"[" + indices + L"]" : L"null") + L"}";
             }
             const bool available = e.frames != L"null";
+            trace.available = available;
+            trace.topAgrees = e.topMatches == true && e.sameContext != false;
             const auto statusText = !available ? L"stack_unavailable" : e.frameIps.empty() ? L"no_frames" :
                 e.atLimit || confirmed != e.frameIps.size() ? L"partial" : L"compared";
             allFramesConfirmed = !e.frameIps.empty() && !e.atLimit && confirmed == e.frameIps.size();
@@ -551,7 +567,17 @@ namespace
             inventory.directory.emplace().Read(file, fileBytes);
             const ReportedModules loaded(symbols, e, inventory);
             if (!Index(file, symbols, inventory, loaded) || !Compare(payload)) { return; }
-            CompareFrames(e, loaded);
+            WheaDriverStack::Trace trace;
+            CompareFrames(e, loaded, trace);
+            std::vector<WheaDriverStack::Range> ranges;
+            for (const auto index : matchIndices)
+            {
+                const auto& m = loaded.all[index];
+                ranges.push_back({m.Base, m.Size});
+            }
+            const auto& raw = *inventory.directory;
+            stackWords.Compare(file, raw.stack, raw.endOffset, raw.offset, raw.nameStart + raw.nameLength,
+                headerSp, stop.args[1], payload.bytes.size(), ranges, trace);
             complete = true;
             status = L"compared";
         }
@@ -565,6 +591,7 @@ namespace
                 L",\"match_limit\":" + std::to_wstring(Limit) +
                 L",\"driver_text_matches\":" + (complete ? L"[" + matches + L"]" : L"null") +
                 L",\"driver_frame_comparison\":" + frameComparison +
+                L",\"driver_stack_words\":" + stackWords.Json() +
                 L",\"section_format_decoded\":false,\"reporting_driver_verified\":false}";
         }
 
@@ -1281,6 +1308,7 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
     driver.attributes = h.Attributes.Attributes;
     driver.dumpType = h.DumpType;
     driver.fileBytes = source.Bytes();
+    if (hasContext) { driver.headerSp = context.Rsp; }
     FaultSite fault;
     fault.exception = options.exception;
     if (options.fault && h.DumpType == DUMP_TYPE_TRIAGE && ordinaryDump &&
@@ -1385,7 +1413,10 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
         L",\"next\":" + Quote(options.whea && record.status == L"linked" ? L"inspect_the_linked_whea_sections" :
             L"inspect_the_corresponding_whea_error_record") + L"},";
     if (options.fault) { report += fault.Hypothesis() + L","; }
-    if (options.driver) { report += driver.Hypothesis() + L"," + driver.FrameHypothesis() + L","; }
+    if (options.driver)
+    {
+        report += driver.Hypothesis() + L"," + driver.FrameHypothesis() + L"," + driver.stackWords.Hypothesis() + L",";
+    }
     if (options.whea) { report += record.Hypothesis() + L","; }
     if (options.wheaEvent || wheaWindow) { report += event.Hypothesis() + L","; }
     if (storage) { report += storage->hypothesis + L","; }

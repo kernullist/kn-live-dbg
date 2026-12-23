@@ -60,6 +60,8 @@ class DriverText(unittest.TestCase):
         self.assertEqual(isinstance(hits, list), ok)
         self.assertEqual(isinstance(x["driver_frame_comparison"], dict), ok)
         if not ok:
+            self.assertEqual(x["driver_stack_words"]["status"], "text_comparison_unavailable")
+            self.assertNotIn("driver_stack_hits", x["driver_stack_words"])
             row, = [h for h in assessment["hypotheses"] if h["candidate"] == "whea_driver_range_in_returned_frames"]
             self.assertEqual((row["state"], row["support"], row["contrary"]), ("unresolved", [], []))
             self.assertIn("/whea_driver/status", row["missing"])
@@ -192,6 +194,118 @@ class DriverText(unittest.TestCase):
               if item["candidate"] == "whea_driver_range_in_returned_frames"]
         self.assertEqual((h["state"], h["support"], h["contrary"]), ("unresolved", [], []))
         self.assertIn("/whea_driver/driver_text_matches", h["missing"])
+
+    def stack_words(self, binary, status="compared"):
+        doc = self.run_dump(binary)
+        x = doc["whea_driver"]
+        self.assertEqual(x["status"], "compared")
+        words = x["driver_stack_words"]
+        self.assertEqual(words["status"], status)
+        self.assertFalse(words["unwind_verified"] or words["driver_execution_verified"])
+        self.assertIsNone(doc["assessment"]["attributed_cause"])
+        h, = [r for r in doc["assessment"]["hypotheses"]
+              if r["candidate"] == "whea_driver_range_in_saved_stack_words"]
+        if status == "compared":
+            offset, size = struct.unpack_from("<II", binary, 0x2028)
+            self.assertEqual((words["stack_file_offset"], words["stack_byte_count"]), (offset, size))
+            self.assertEqual(words["stack_block_sha256"], sha(binary[offset:offset + size]))
+            self.assertEqual(words["stack_tail_bytes"], size % 8)
+            self.assertEqual(words["excluded_record_words"] + words["compared_stack_words"], size // 8)
+            self.assertEqual(len(words["driver_stack_hits"]) + words["omitted_stack_hits"],
+                             words["matching_stack_words"])
+            hit = bool(words["matching_stack_words"])
+            self.assertEqual(h["state"], "range_in_stored_words" if hit else "no_match_in_compared_words")
+            self.assertEqual((bool(h["support"]), bool(h["contrary"])), (hit, not hit))
+        else:
+            self.assertNotIn("driver_stack_hits", words)
+            self.assertNotIn("stack_block_sha256", words)
+            self.assertEqual((h["state"], h["support"], h["contrary"]), ("unresolved", [], []))
+        for ptr in h["support"] + h["contrary"] + h["missing"]:
+            at = doc
+            for key in ptr[1:].split("/"):
+                at = at[key]
+            self.assertIsNotNone(at)
+        return words
+
+    def test_stack_words_are_not_unwound_frames(self):
+        binary = driver([(opaque, wide * 2, 1)], attrs=0x1008)
+        base, _, size = struct.unpack_from("<QQI", binary, 0x6090 + 0x38)
+        word = base + 0x350
+        # One returned caller, two range boundaries, two misses and an identical word beyond the trace.
+        struct.pack_into("<7Q", binary, 0x8000, word, 0, base, base + size - 1, base + size, base - 1, word)
+        struct.pack_into("<Q", binary, 0x8051, word)  # not aligned to the start
+        x = self.stack_words(binary)
+        self.assertEqual(x["compared_stack_words"], W["DELTA"] // 8)
+        self.assertEqual((x["matching_stack_words"], x["driver_return_word_hits"]), (4, 1))
+        self.assertEqual(x["driver_stack_hits"], [
+            dict(stack_word_offset=pos, driver_text_indices=[0, 1], return_frame_indices=[1] if not pos else [])
+            for pos in (0, 16, 24, 48)])
+        self.assertEqual(x["return_slot_checks"], [
+            dict(return_frame_index=1, return_slot_status="word_matches_return", stack_word_offset=0)])
+        self.assertEqual((x["compared_return_slots"], x["matching_return_slots"]), (1, 1))
+        self.assertNotIn(hex(word), json.dumps(x))
+
+    def test_stack_excludes_record_and_partial_words(self):
+        # Place a real in-range word inside the opaque record and a second one in the final partial slot.
+        base = W["TRIAGE"]["DRIVER"]
+        body = b"\x01\x01" + wide
+        raw = record([(opaque, body + bytes(24), 1)], flags=8)
+        start, = struct.unpack_from("<I", raw, 128)
+        pos = (start + len(body) + 7) & ~7
+        struct.pack_into("<Q", raw, pos, base)
+        binary = small_dump(raw, source=16, attrs=8)
+        tail = (W["DELTA"] + len(raw) + 7) & ~7
+        struct.pack_into("<Q", binary, 0x8000 + tail, base)
+        for extra in (7, 8):
+            struct.pack_into("<I", binary, 0x202c, tail + extra)
+            x = self.stack_words(binary)
+            self.assertEqual(x["excluded_record_words"], (len(raw) + 7) // 8)
+            self.assertEqual(x["matching_stack_words"], int(extra == 8))
+            self.assertEqual(x["driver_return_word_hits"], 0)
+            if extra == 8:
+                self.assertEqual(x["driver_stack_hits"][0]["stack_word_offset"], tail)
+
+    def test_stack_unmapped_caller_hides_no_words(self):
+        binary = driver()
+        base = W["TRIAGE"]["DRIVER"]
+        struct.pack_into("<3Q", binary, 0x8000, base + 0x4000, 0, base + 1)
+        x = self.stack_words(binary)
+        self.assertEqual(x["return_slot_checks"], [
+            dict(return_frame_index=1, return_slot_status="caller_range_unconfirmed", stack_word_offset=None)])
+        self.assertEqual((x["compared_return_slots"], x["matching_return_slots"]), (0, 0))
+        self.assertEqual((x["matching_stack_words"], x["driver_return_word_hits"]), (1, 0))
+
+    def test_stack_layout_and_capture_limits(self):
+        binary = driver()
+        struct.pack_into("<I", binary, 0x348 + 0x30, 0)
+        self.stack_words(binary, "stack_context_unavailable")
+        binary = driver()
+        struct.pack_into("<Q", binary, 0x2048, W["SP"] - 8)
+        struct.pack_into("<Q", binary, 0x48, W["ADDRESS"] - 8)
+        self.stack_words(binary, "stack_origin_conflict")
+        binary = driver()
+        size, = struct.unpack_from("<I", binary, 0x202c)
+        binary[0x70c0:0x70c0+size] = binary[0x8000:0x8000+size]
+        struct.pack_into("<I", binary, 0x2028, 0x70c0)  # overlaps counted-name table
+        self.stack_words(binary, "invalid_stack_extent")
+        binary = driver()
+        struct.pack_into("<I", binary, 0x202c, 65536)
+        self.assertEqual(self.stack_words(binary)["stack_byte_limit"], 65536)
+        struct.pack_into("<I", binary, 0x202c, 65537)
+        self.stack_words(binary, "stack_byte_limit")
+        self.stack_words(driver([(opaque, b"OTHER", 1)]), "no_driver_text")
+
+    def test_stack_row_limit_preserves_counts(self):
+        binary = driver()
+        struct.pack_into("<I", binary, 0x202c, 8192)
+        for count in (128, 130):
+            struct.pack_into(f"<{count}Q", binary, 0x8500, *([W["TRIAGE"]["DRIVER"]] * count))
+            x = self.stack_words(binary)
+            self.assertEqual(x["stack_hit_limit"], 128)
+            self.assertEqual(x["matching_stack_words"], count)
+            self.assertEqual(x["omitted_stack_hits"], count - 128)
+            self.assertEqual([row["stack_word_offset"] for row in x["driver_stack_hits"]],
+                             list(range(0x500, 0x900, 8)))
 
     def test_unknown_flags_remain_visible_and_do_not_upgrade_other_modes(self):
         binary = driver(attrs=0x1008)

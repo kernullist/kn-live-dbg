@@ -15329,6 +15329,46 @@ the frames the debugger returned. Unwind quality, execution, identity
 of the reporting driver and the cause remain separate questions.
 [Validation](VALIDATION.md#whea-driver-ranges-and-stack-coverage-on-2026-12-23)
 
+#### Saved stack words and return slots
+
+Both [WHEA driver comparisons](#whea-driver-names-and-returned-frames)
+can inspect the declared stack in the pinned small dump after the name
+comparison finds at least one driver. The reader checks that the aligned
+kernel stack origin equals the saved control context's SP and that the
+extent fits before the triage trailer, outside the header and the region
+from the module directory through the counted names. It accepts 8 bytes
+through 64 KiB. It checks the entire read and records its offset, byte
+count and SHA-256. Missing context, an inconsistent origin or an invalid
+extent leaves the stack comparison unresolved without discarding the
+independent result of comparing names.
+
+The reader walks the block in eight-byte steps from its declared origin.
+It counts incomplete tail bytes separately and skips every complete word
+that intersects the error record at stop parameter two. Each remaining
+value is compared with the disjoint loaded ranges that matched the
+record text. The report gives the byte offset within the block and all
+matching text indices for each hit. Repeated text counts once per word.
+The first 128 hits are listed in order. Counts cover the full block,
+including any omitted hits. No stored value is followed as a pointer.
+
+For every returned caller, the reader tests a conventional AMD64 return
+slot eight bytes below its stack pointer. The top frame must agree with
+the saved controls and the selected context must have no known conflict.
+The caller's range must be confirmed, its IP must equal the previous
+return address and both stack pointers must be aligned and advance
+within the saved block. The slot must also avoid the error record.
+The check records a reason when it cannot compare, or reports agreement
+or conflict with the saved word. Matching slots count caller transitions.
+`driver_return_word_hits` counts distinct words that match both a
+driver range and at least one of those transitions.
+
+These comparisons use one unauthenticated source. A value can be data,
+a stale address or a return. Stack switches and other frame conventions
+can disagree with the slot rule. The checks cannot establish execution,
+verify the unwind or identify the cause. See the
+[example](COMMAND_REFERENCE.md#compare-driver-names-with-opaque-whea-sections)
+and [validation](VALIDATION.md#saved-stack-words-and-return-slots-on-2026-12-23).
+
 ### Storage resets between saved starts
 
 The [storage reset comparison](COMMAND_REFERENCE.md#compare-a-storage-reset-with-a-saved-restart)

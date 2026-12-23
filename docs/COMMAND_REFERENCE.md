@@ -11966,6 +11966,12 @@ if ($null -ne $check) {
         $frames | Select-Object status, confirmed_frame_count, overlap_frame_count
         $frames.driver_frame_rows | Format-Table frame_index, frame_range_status, driver_text_indices
     }
+    $words = $check.driver_stack_words
+    if ($null -ne $words) {
+        $words | Select-Object status, compared_stack_words, matching_stack_words, driver_return_word_hits, omitted_stack_hits
+        $words.return_slot_checks | Format-Table return_frame_index, return_slot_status, stack_word_offset
+        $words.driver_stack_hits | Format-Table stack_word_offset, driver_text_indices, return_frame_indices
+    }
 }
 ```
 
@@ -11981,7 +11987,16 @@ A null list means that frame could not be compared. With `partial`
 coverage, zero overlaps cannot exclude a driver. Even `compared` covers
 only the returned frames. Check the unwind with matching symbols and
 images, then compare independent device logs. Older reports can omit
-`driver_frame_comparison`.
+`driver_frame_comparison` and `driver_stack_words`.
+
+The [saved stack comparison](ARCHITECTURE.md#saved-stack-words-and-return-slots)
+reports the number of eight-byte values within the named driver ranges.
+Each hit gives its byte offset from the start of the stored stack, the
+matching text indices and any agreeing caller indices in `dbgeng.frames`.
+An empty caller list means no checked return slot linked that word to a
+frame. Look at `return_slot_checks` for skipped comparisons. A range hit
+alone cannot put a driver on the call stack. Exit 0 can accompany an
+unavailable stack comparison. Keep the report with the private dump.
 
 The ordinary [record query](#read-the-whea-record-from-a-saved-bugcheck)
 continues to withhold reads for unrecognized attributes. This separate
