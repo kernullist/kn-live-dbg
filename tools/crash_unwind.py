@@ -22,6 +22,41 @@ def context_registers(context, file_offset, origin):
     return sources
 
 
+def expand_pairs(actions):
+    """The second operand is at the lower stack address for both V3 pair encodings."""
+    for kind, reg, arg in actions:
+        if kind == "pair":
+            yield "pair_word", arg, 8
+            yield "pair_word", reg, 8
+        else:
+            yield kind, reg, arg
+
+
+def restore_layout(actions):
+    """Compare register locations without assuming equal operation counts or grouping."""
+    delta = 0
+    locations = []
+    for kind, reg, arg in expand_pairs(actions):
+        if kind == "alloc":
+            delta += arg
+        elif kind in ("push", "pair_word"):
+            locations.append(("push", reg, delta))
+            delta += 8
+        else:
+            # Displacement-based saves must still refer to the same fixed frame.
+            require(delta == 0, "unsupported_epilog_restore_order")
+            locations.append((kind, reg, arg))
+    # Check the whole record before dropping completed operations. A pop or
+    # displacement save must not become unambiguous just because its peer ran.
+    intervals = [(delta, delta+8)]
+    for kind, reg, pos in locations:
+        if kind != "frame":
+            intervals.append((pos, pos+(16 if kind == "xmm" else 8)))
+    intervals.sort()
+    require(all(a[1] <= b[0] for a, b in zip(intervals, intervals[1:])), "overlapping_epilog_saves")
+    return sorted(locations)
+
+
 class RegisterPlan:
     """Actions in unwind order, specific to one PC and its verified parent records."""
     def __init__(self):
@@ -29,6 +64,7 @@ class RegisterPlan:
         self.frame = None
         self.active = False
         self.chained_frame = None
+        self.epilog = None
 
     def add(self, action, completed):
         if action[0] == "frame":
@@ -38,12 +74,27 @@ class RegisterPlan:
         if completed:
             self.actions.append(action)
 
+    def select_epilog(self, actions, completed, *, version):
+        destinations = [reg for kind, reg, _ in expand_pairs(self.actions)
+                        if kind in ("push", "pair_word", "save") and reg in NONVOLATILE]
+        require(len(destinations) == len(set(destinations)), "duplicate_epilog_register")
+        layout = restore_layout(self.actions)
+        if version == 3:
+            require(not self.frame or actions[0][0] == "frame", "unsupported_epilog_restore_order")
+            require(layout == restore_layout(actions), "inconsistent_epilog_restores")
+        # Keep instruction granularity until after slicing. A pair completes atomically.
+        self.epilog = actions[completed:]
+        self.active = any(kind == "frame" for kind, _, _ in self.epilog)
+
     def apply(self, row, registers, sp, top, length, stack_offset):
         if self.chained_frame is not None:
             require(self.chained_frame == (self.frame or ()), "inconsistent_frame_register")
         if "unwind_epilog_start" in row:
-            require(not self.frame or row["unwind_version"] == 2, "frame_dependent_epilog")
-            return
+            require(self.epilog is not None, "frame_dependent_epilog")
+            row["unwind_epilog_pending_registers"] = [
+                NONVOLATILE[reg] for kind, reg, _ in expand_pairs(self.epilog)
+                if kind in ("push", "pair_word", "save") and reg in NONVOLATILE
+            ]
         if not self.active:
             return
         reg, displacement = self.frame
@@ -62,36 +113,33 @@ class RegisterPlan:
 
     def restore(self, row, registers, index, top, data, stack_offset, excluded):
         """A missing, ambiguous or excluded save must never reuse an older value."""
-        if "unwind_epilog_start" in row:
+        if "unwind_epilog_start" in row and self.epilog is None:
             registers.clear()
             return
         base = row.get("unwind_frame_base_offset", row["unwind_stack_offset"])
         slot = row["unwind_slot_offset"]
         cursor = base
         # Count every touched eight-byte interval, including unaligned far saves.
-        saves, occupied, paired = {}, Counter(), set()
+        saves, occupied = {}, Counter()
         for reg, (_, at, _, _) in list(registers.items()):
             if at == stack_offset+slot:
                 del registers[reg]
-        if self.active:
-            registers.pop(self.frame[0], None)
-        for kind, reg, arg in self.actions:
+        if self.frame:
+            reg = self.frame[0]
+            saved = any(k in ("push", "pair_word", "save") and r == reg
+                        for k, r, _ in expand_pairs(self.actions))
+            if self.active or (self.epilog is not None and not saved):
+                registers.pop(reg, None)
+        actions = self.actions if self.epilog is None else self.epilog
+        for kind, reg, arg in expand_pairs(actions):
             if kind == "frame":
                 continue
             if kind == "alloc":
                 cursor += arg
                 continue
-            if kind == "push":
+            if kind in ("push", "pair_word"):
                 pos = cursor
                 cursor += 8
-            elif kind == "pair":
-                # A pair changes the stack even when individual recovery isn't supported.
-                registers.pop(reg, None)
-                registers.pop(arg, None)
-                paired.update((reg, arg))
-                occupied.update((cursor//8, cursor//8+1))
-                cursor += 16
-                continue
             elif kind == "xmm":
                 occupied.update(range((base+arg)//8, (base+arg+15)//8+1))
                 continue
@@ -103,14 +151,17 @@ class RegisterPlan:
                 saves.setdefault(reg, []).append((pos, kind))
         require(cursor == slot, "inconsistent_register_plan")
         for reg, locations in saves.items():
-            if reg in paired or len(locations) != 1:
+            if len(locations) != 1:
                 continue
             pos, kind = locations[0]
             # A callee may also save into the four eight-byte home slots above the return.
             if (pos % 8 or not base <= pos <= min(slot+32, len(data)-8) or pos == slot or
                     occupied[pos//8] != 1 or any(top+pos < end and start < top+pos+8 for start, end in excluded)):
                 continue
-            registers[reg] = (data[pos:pos+8], stack_offset+pos, kind, index)
+            origin = kind
+            if self.epilog is not None:
+                origin = "epilog_pop" if kind == "push" else "epilog_"+kind
+            registers[reg] = (data[pos:pos+8], stack_offset+pos, origin, index)
 
 
 def conventional(payload, count, version, prolog, span, pc, *, chained=False, inherited=False,
@@ -307,7 +358,7 @@ def version_three(payload, counts, large, prolog, span, pc, *, boundary=None, pl
         elif tag & 63 == 32:
             regs = take(1)
             pair = (tag >> 6) + ((regs & 7) << 2), regs >> 3
-            require(4 not in pair, "invalid_v3_register_pair")
+            require(4 not in pair and (plan is None or pair[0] != pair[1]), "invalid_v3_register_pair")
             action = ("pair", *pair)
             delta = 16
         else:
@@ -339,11 +390,12 @@ def version_three(payload, counts, large, prolog, span, pc, *, boundary=None, pl
         cursor = pool+first
         decoded = [operation() for _ in offsets]
         if start <= pc <= last:
-            require(all(action[0] != "frame" for _, action in decoded), "frame_dependent_epilog")
             effects = [delta for delta, _ in decoded]
             require(sum(effects) == sum(delta for _, delta in ops), "inconsistent_epilog_adjustment")
             # An operation whose instruction starts exactly at PC is still pending.
             remaining = [n for off, n in zip(offsets, effects) if start+off >= pc]
+            if plan is not None:
+                plan.select_epilog([action for _, action in decoded], len(offsets)-len(remaining), version=3)
             boundary.update(unwind_adjustment_basis="v3_epilog_descriptors",
                             unwind_epilog_start=start, unwind_epilog_last=last,
                             unwind_epilog_operations=len(offsets), unwind_epilog_remaining=len(remaining),
@@ -351,7 +403,7 @@ def version_three(payload, counts, large, prolog, span, pc, *, boundary=None, pl
     return prolog, ops
 
 
-def v2_return_suffix(image, begin, pc, boundary):
+def v2_return_suffix(image, begin, pc, boundary, *, plan=None):
     """Match a canonical V2 pop sequence and near return against file-backed code."""
     start, last = boundary["unwind_epilog_start"], boundary["unwind_epilog_last"]
     registers = boundary.pop("_pop_registers", None)
@@ -371,6 +423,8 @@ def v2_return_suffix(image, begin, pc, boundary):
     require(position == size-1 and data[-1] == 0xc3, "unsupported_epilog_transfer")
     require(pc-start in boundaries or pc == last, "not_epilog_instruction_start")
     remaining = sum(start+n >= pc for n in boundaries)
+    if plan is not None:
+        plan.select_epilog([("push", reg, 8) for reg in registers], len(registers)-remaining, version=2)
     boundary.update(unwind_adjustment_basis="v2_pop_return", unwind_epilog_operations=len(registers),
                     unwind_epilog_remaining=remaining, unwind_stack_adjustment=8*remaining,
                     unwind_epilog_file_offset=offset, unwind_epilog_code_sha256=sha(data))
@@ -419,7 +473,7 @@ class Functions:
             if "unwind_epilog_start" in boundary:
                 if first["unwind_version"] == 2:
                     begin = first["runtime_begin_rva"]
-                    v2_return_suffix(self.image, begin, rva-begin, boundary)
+                    v2_return_suffix(self.image, begin, rva-begin, boundary, plan=plan)
                 first["unwind_body_stack_bytes"] = first["unwind_stack_adjustment"]
             first.update(boundary)
         return first

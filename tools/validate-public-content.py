@@ -59,6 +59,7 @@ FAULT_SITE_FIELDS = ("crash_reader_binding", "crash_reader_exit", "crash_report_
                      "driver_text_sha256", "projected_return_rows", "caller_image_supplied",
                      "referenced_driver_returns", "range_only_driver_returns", "reader_driver_frame_status",
                      "reader_driver_frame_overlaps",
+                     "unwind_epilog_pending_registers",
                      "unwind_epilog_start", "unwind_epilog_last", "unwind_epilog_operations",
                      "unwind_epilog_remaining", "unwind_adjustment_basis", "unwind_epilog_file_offset",
                      "unwind_epilog_code_sha256", "unwind_body_stack_bytes", "unwind_slot_zero",

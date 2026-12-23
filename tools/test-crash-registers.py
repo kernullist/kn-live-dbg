@@ -50,6 +50,97 @@ class RegisterControls(unittest.TestCase):
                     slot = regs[5][1]-0x5000 if regs[5][3] == 0 else None
                     self.assertEqual((row["unwind_stack_adjustment"], slot), expected)
 
+    def test_windows_pairs_and_partial_restores(self):
+        # Expected RBP, RSI and R13 sources relative to RSP. None means retain the input.
+        untouched = (0, (None, None, None))
+        cases = {
+            "PAIR": {0: untouched, 1: (16, (8, 0, None)), 32: (16, (8, 0, None))},
+            "PUSH2": {0: untouched, 1: (16, (8, None, 0)), 32: (16, (8, None, 0))},
+            "REVERSE": {0: untouched, 1: (16, (0, None, 8)), 32: (16, (0, None, 8))},
+            "PENDING": {32: (40, (32, 24, None)), 56: (40, (32, 24, None)), 57: (16, (8, 0, None)),
+                        60: (16, (8, 0, None)), 61: untouched, 63: untouched},
+            "PENDING2": {32: (40, (32, None, 24)), 56: (40, (32, None, 24)), 57: (16, (8, None, 0)),
+                         60: (16, (8, None, 0)), 61: untouched, 63: untouched},
+            "FPE": {32: (64, (56, None, None)), 54: (64, (56, None, None)), 55: (32, (24, None, None)),
+                    58: (32, (24, None, None)), 59: (8, (0, None, None)), 62: (8, (0, None, None)),
+                    63: untouched},
+        }
+        for name, checks in cases.items():
+            meta = EDGE[name]
+            for pc, expected in checks.items():
+                with self.subTest(control=name, pc=pc):
+                    for extended in (False, True):
+                        self.assertEqual(EDGE["native"](meta, pc, extended=extended), expected)
+                    plan, boundary = RegisterPlan(), {}
+                    _, ops = version_three(meta[4:], meta[3], False, meta[1], 64, pc, boundary=boundary, plan=plan)
+                    row = dict(unwind_stack_offset=0, unwind_stack_adjustment=sum(n for active, n in ops if active))
+                    row.update(boundary)
+                    regs = {r: (struct.pack("<Q", 0x10030), 0x348+0x78+8*r, "header_context", None)
+                            for r in (5, 6, 13)}
+                    original = regs.copy()
+                    plan.apply(row, regs, 0x10000, 0x10000, 128, 0x5000)
+                    self.assertEqual(row["unwind_stack_adjustment"], expected[0])
+                    row["unwind_slot_offset"] = expected[0]
+                    data = bytes(range(128))
+                    plan.restore(row, regs, 0, 0x10000, data, 0x5000, [])
+                    for reg, at in zip((5, 6, 13), expected[1]):
+                        if at is None:
+                            self.assertEqual(regs[reg], original[reg])
+                        else:
+                            origin = "push" if name == "FPE" else "pair_word"
+                            if boundary:
+                                origin = "epilog_pop" if name == "FPE" else "epilog_pair_word"
+                            self.assertEqual(regs[reg], (data[at:at+8], 0x5000+at, origin, 0))
+
+    def test_inconsistent_epilog_layout(self):
+        for bad_pair in (0x29, 0x21):
+            meta = bytearray(EDGE["PUSH2"])
+            meta[6] = bad_pair
+            with self.assertRaisesRegex(Unavailable, "invalid_v3_register_pair"):
+                parsed(meta, 32, RegisterPlan())
+        # The alternate epilog has the same total adjustment and a different register pair.
+        meta = bytearray(EDGE["PENDING"])
+        meta[2], meta[9] = 7, 2
+        meta.extend([0x28, 0x37])
+        with self.assertRaisesRegex(Unavailable, "inconsistent_epilog_restores"):
+            version_three(meta[4:], meta[3], False, meta[1], 64, 60, boundary={}, plan=RegisterPlan())
+        for actions, reason in (
+            ([("push", 5, 8), ("push", 5, 8)], "duplicate_epilog_register"),
+            ([("xmm", 7, 0), ("save", 5, 8), ("alloc", None, 24)], "overlapping_epilog_saves"),
+            ([("alloc", None, 16), ("save", 5, 0)], "unsupported_epilog_restore_order"),
+        ):
+            plan = RegisterPlan()
+            for action in actions:
+                plan.add(action, True)
+            with self.assertRaisesRegex(Unavailable, reason):
+                plan.select_epilog(actions, 1, version=3)
+
+    def test_v2_save_cannot_alias_a_pending_pop(self):
+        class Image:
+            data = bytes.fromhex("41 5d c3")
+
+            def extent(self, start, size, *, code):
+                return 0, len(self.data)
+
+        # A prior save of RBP and the pending R13 pop refer to the same word.
+        plan, boundary = RegisterPlan(), {}
+        conventional(bytes([3, 22, 0, 6, 8, 0x54, 0, 0, 4, 0xd0]), 5, 2, 8, 64, 61,
+                     boundary=boundary, plan=plan)
+        with self.assertRaisesRegex(Unavailable, "overlapping_epilog_saves"):
+            EDGE["v2_return_suffix"](Image(), 0, 61, boundary, plan=plan)
+
+    def test_v3_displacement_save_before_and_after_restore(self):
+        meta = bytes([3, 10, 7, 34, 4, 0, 16, 0xf8, 0xff, 0, 0, 7, 0, 4, 0x2e, 1, 0, 0x28])
+        for pc in (56, 57):
+            plan, row = RegisterPlan(), dict(unwind_stack_offset=0)
+            version_three(meta[4:], meta[3], False, meta[1], 64, pc, boundary=row, plan=plan)
+            current = (bytes(8), 0x3e8, "header_context", None)
+            regs = {5: current}
+            plan.apply(row, regs, 0, 0, 32, 0x5000)
+            row["unwind_slot_offset"] = row["unwind_stack_adjustment"]
+            plan.restore(row, regs, 0, 0, bytes(range(32)), 0x5000, [])
+            self.assertEqual(regs[5], (bytes(range(8, 16)), 0x5008, "epilog_save", 0) if pc == 56 else current)
+
     def test_invalid_frame_descriptors(self):
         for meta, reason in (
             ([2, 8, 2, 4, 8, 3, 4, 0x42], "invalid_frame_register"),
@@ -165,6 +256,48 @@ def fixture(rva, mode="fault"):
     return WINDOW["blocks"]([(ip, 0xa000, KERNEL[pos:pos+16])], b), stack, ctx, sp
 
 
+def return_sites():
+    """Find the starts of the explicit epilogs of the signed frame controls."""
+    directory, size = IMAGE.directories[3]
+    disk, _ = IMAGE.extent(directory, size)
+    result = {}
+    for lo, hi, rva in struct.iter_unpack("<III", KERNEL[disk:disk+size]):
+        if lo <= RVAS["r13"] < hi:
+            header, _ = IMAGE.extent(rva, 8)
+            result["v2"] = hi-KERNEL[header+6]
+        if lo <= RVAS["rbp_v3"] < hi:
+            header, _ = IMAGE.extent(rva, 12)
+            result["v3"] = hi+struct.unpack_from("<h", KERNEL, header+10)[0]
+    for name, code in (("v2", "41 5f 41 5e 41 5c 5f 5e 5b 5d 41 5d c3"),
+                       ("v3", "48 8b e5 48 83 c4 30 5f 5e 5d c3")):
+        expected = bytes.fromhex(code)
+        start, _ = IMAGE.extent(result[name], len(expected), code=True)
+        if KERNEL[start:start+len(expected)] != expected:
+            raise ValueError("unexpected frame control epilog")
+    return result
+
+
+def two_frames(version, at, *, invalid_context=False):
+    # At each boundary supply only the remaining allocation/pops in the first frame.
+    rva = SITES[version]+at
+    b, stack, ctx, sp = fixture(rva)
+    first = ({"v2": {0: 64, 9: 16, 10: 8, 12: 0},
+              "v3": {0: 104, 3: 72, 7: 24, 8: 16, 9: 8, 10: 0}})[version][at]
+    second = first+8+32+40
+    # Set up the caller's RBP either in its still-pending saved word or in the live context.
+    rbp = sp+first+8+32
+    distance = 16 if version == "v2" else 8
+    if first >= distance:
+        struct.pack_into("<Q", b, stack+first-distance, rbp)
+        current = sp+32 if version == "v3" and at == 0 else sp+1024
+    else:
+        current = rbp
+    struct.pack_into("<Q", b, ctx+0xa0, 0 if invalid_context else current)
+    struct.pack_into("<Q", b, stack+first, BASE+RVAS["rbp_v2"])
+    struct.pack_into("<Q", b, stack+second, OTHER+second)
+    return b, stack, sp, first, second
+
+
 class SavedFrames(unittest.TestCase):
     def check(self, data, mode="fault", reason="zero_return_slot", *, conflict=False, legacy=False):
         with tempfile.TemporaryDirectory(prefix="kn-registers-") as tmp:
@@ -189,6 +322,42 @@ class SavedFrames(unittest.TestCase):
         self.assertEqual(u["unwind_stop"], reason)
         self.assertEqual("unwind_terminal_slot" in u, reason == "zero_return_slot")
         return u
+
+    def test_two_returns_through_epilogs(self):
+        for name, pcs, pops in (
+            ("v2", (0, 9, 10, 12), ["r15", "r14", "r12", "rdi", "rsi", "rbx", "rbp", "r13"]),
+            ("v3", (0, 3, 7, 8, 9, 10), ["rdi", "rsi", "rbp"]),
+        ):
+            for pc in pcs:
+                with self.subTest(version=name, pc=pc):
+                    b, stack, _, first, second = two_frames(name, pc)
+                    u = self.check(b, reason="different_loaded_module", conflict=first != 0)
+                    row, caller = u["unwind_steps"]
+                    self.assertEqual((row["unwind_slot_offset"], caller["unwind_slot_offset"]), (first, second))
+                    pending = pops[-(first//8):] if first else []
+                    self.assertEqual(row["unwind_epilog_pending_registers"], pending)
+                    self.assertEqual(row.get("unwind_frame_base_offset"), 32 if name == "v3" and pc == 0 else None)
+                    if "rbp" in pending:
+                        source = stack+first-(16 if name == "v2" else 8)
+                        self.assertEqual(caller["unwind_frame_source"], "epilog_pop")
+                        self.assertEqual(caller["unwind_frame_saved_by"], 0)
+                    else:
+                        source = 0x3e8
+                        self.assertEqual(caller["unwind_frame_source"], "header_context")
+                        self.assertNotIn("unwind_frame_saved_by", caller)
+                    self.assertEqual(caller["unwind_frame_file_offset"], source)
+                    self.assertEqual(caller["unwind_frame_sha256"], digest(b[source:source+8]))
+
+    def test_epilog_cannot_replay_a_completed_restore(self):
+        for name, pc, reason, steps in (
+            ("v2", 9, "different_loaded_module", 2), ("v2", 10, "invalid_frame_base", 1),
+            ("v3", 0, "invalid_frame_base", 0), ("v3", 3, "different_loaded_module", 2),
+            ("v3", 10, "invalid_frame_base", 1),
+        ):
+            with self.subTest(version=name, pc=pc):
+                b, _, _, first, _ = two_frames(name, pc, invalid_context=True)
+                u = self.check(b, reason=reason, conflict=first != 0 and steps != 0)
+                self.assertEqual(len(u["unwind_steps"]), steps)
 
     def test_origins_and_versions(self):
         for key, fixed in (("rbp_v2", 40), ("rbp_v3", 72)):
@@ -282,4 +451,5 @@ if __name__ == "__main__":
     OPT = struct.unpack_from("<I", KERNEL, 60)[0]+24
     IMAGE = ReferenceImage(KERNEL)
     RVAS = controls(IMAGE)
+    SITES = return_sites()
     unittest.main(argv=[sys.argv[0]], verbosity=2)

@@ -11887,6 +11887,8 @@ if ($trace.unwind_terminal_slot) {
 $positions = @($trace.unwind_steps) + @($trace.unwind_terminal_slot)
 $positions | Where-Object { $_.unwind_frame_register } |
     Format-Table unwind_frame_register,unwind_frame_source,unwind_frame_saved_by,unwind_frame_base_offset,unwind_slot_offset
+$positions | Where-Object { $_.unwind_adjustment_basis -in 'v2_pop_return','v3_epilog_descriptors' } |
+    Format-Table unwind_adjustment_basis,unwind_epilog_remaining,unwind_epilog_pending_registers,unwind_slot_offset
 $difference = $trace.reader_divergence
 if ($difference) {
     $step = $trace.unwind_steps[$difference.unwind_step_index]
@@ -11937,6 +11939,17 @@ register or invalid base can stop the calculation with
 `frame_register_unavailable` or `invalid_frame_base`. Check the
 [validation limits](VALIDATION.md#frame-registers-on-2026-12-24)
 before interpreting agreement.
+
+During a [supported epilog](ARCHITECTURE.md#caller-registers-during-an-amd64-epilog),
+`unwind_epilog_pending_registers` names the remaining tracked integer
+restores in order. An empty list can still have a stack adjustment
+pending. A pair counts as one operation and may supply two registers.
+On the caller row, `pair_word` identifies a paired push in the body.
+`epilog_pop`, `epilog_pair_word` and `epilog_save` identify a word
+recovered from an outstanding restore. If the restore has already run,
+look for the current context or an earlier source. Compare the
+[checked positions](VALIDATION.md#epilog-registers-on-2026-12-24)
+before interpreting a difference.
 
 At the first conflict, `reader_divergence` gives the zero-based step
 and compares the saved word immediately before the reader's next stack

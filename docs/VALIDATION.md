@@ -13917,11 +13917,48 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Epilog registers on 2026-12-24
+
+The [register suite](../tools/test-crash-registers.py) now has 18 tests.
+It uses the [earlier arguments](#frame-registers-on-2026-12-24) and
+checks the two selected epilogs against the expected instruction bytes.
+It passed with signed AMD64 kernel images 10.0.28000.3501 and
+10.0.28000.3779 on the same Windows host.
+
+- Both Windows unwind APIs agreed with the expected return position
+  and RBP, RSI and R13 sources at 28 positions across six fixed
+  [controls](../tools/test-crash-epilog.py). The two operand orders
+  for a nonconsecutive pair gave different saved words. A completed
+  pair left the current registers intact. These are synthetic metadata
+  tests. They do not exercise paired instructions on a processor.
+- A separate system DbgEng 10.0.28000.1251 `GetStackTrace` run used
+  the corresponding kernel image and an empty symbol directory. For
+  each build, four V2 and six V3 generated dumps gave the same two
+  returns and next stack pointers as the [calculator](ARCHITECTURE.md#caller-registers-during-an-amd64-epilog).
+  In the V3 case, the first return was 104 bytes above the stack
+  pointer at frame setup, 72 immediately after setup and zero bytes
+  away at the return instruction. The second return was another 80
+  bytes above the first in all ten cases.
+- Before the change the V2 case lost the caller's RBP and the V3
+  case stopped at the frame-dependent epilog. During review a V2
+  save and pop at the same address could still supply R13. Checking
+  the complete layout rejected the overlap. Other controls covered
+  a different register pair with the same total adjustment, duplicate
+  destinations, a displacement save and invalid current frame values.
+
+The [module comparison](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
+kept the incomplete or conflicting reader result in the generated cases.
+In the earlier private dump, the 18 calculated transitions, 11 driver
+matches and reader conflict stayed unchanged. That dump provides no
+independent positive example of a paired restore. The two builds share
+the selected instruction sequences. Different encodings, parent
+transfers and stack switches still need independent evidence.
+
 ## Frame registers on 2026-12-24
 
 The [module comparison](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
 on Windows x64 recovered return positions in generated AMD64 small
-dumps with register-based frames. The [12 tests](../tools/test-crash-registers.py)
+dumps with register-based frames. The [original 12 tests](../tools/test-crash-registers.py)
 take `--exe`, `--image` and `--signer-sha256`. They use the seven
 specific unwind records selected by `controls` in a signed test kernel.
 A build without those controls cannot reproduce the suite as written.

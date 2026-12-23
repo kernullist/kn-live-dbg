@@ -2244,6 +2244,15 @@ class PublicContentTests(unittest.TestCase):
                         rules = {v["rule"] for v in AUDIT.inspect("log.txt", blob.encode(encoding))}
                         self.assertIn("private-evidence-bundle", rules)
 
+    def test_epilog_pending_register_fragments(self):
+        field = "unwind_epilog_pending_registers"
+        row = {field: ["rbp", "r13"]}
+        for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+            for blob in (json.dumps(row), "log\n"+json.dumps({"fragment": [row]})[:-2], json.dumps(row)[:-1]):
+                with self.subTest(encoding=encoding, blob=blob):
+                    rules = {v["rule"] for v in AUDIT.inspect("log.txt", blob.encode(encoding))}
+                    self.assertIn("private-evidence-bundle", rules)
+
     def test_return_boundary_fragments(self):
         fields = ("unwind_epilog_start", "unwind_epilog_last", "unwind_epilog_operations",
                   "unwind_epilog_remaining", "unwind_adjustment_basis", "unwind_epilog_file_offset",

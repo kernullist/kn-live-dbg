@@ -15287,14 +15287,41 @@ the saved register only after the setup instruction has taken effect.
    An unusable save invalidates the previous register value.
 
 A frame can stop the walk if the source is unavailable or the declared
-setup is inconsistent. Paired pushes only contribute their stack size.
-The two affected register values become unavailable. An epilog clears
-registers for subsequent frames. A V3 epilog requiring a frame pointer
-stops the calculation. V1 bodies, machine frames and stack switches
+setup is inconsistent. The [epilog calculation](#caller-registers-during-an-amd64-epilog)
+can carry a register through a matched return sequence.
+V1 bodies, machine frames and stack switches
 remain outside this calculation. The [report](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
 retains the source file offset and digest for a register used in a
 calculation. See the [independent checks](VALIDATION.md#frame-registers-on-2026-12-24)
 for differences between debugger runs.
+
+### Caller registers during an AMD64 epilog
+
+The [module walk](#following-returns-across-signed-images) first checks
+the complete save layout. It rejects duplicate destinations among the
+tracked registers and overlaps between saved intervals or with the
+return word. For V3 it compares both the total adjustment and the
+locations of the restored registers with the prolog. A matching byte
+count alone would allow a different register to supply the next frame.
+
+- For the two [V3 pair encodings](https://learn.microsoft.com/en-us/cpp/build/x64-unwind-information-v3?view=msvc-170),
+  the second operand occupies the lower eight bytes in the
+  [Windows controls](VALIDATION.md#epilog-registers-on-2026-12-24).
+  The calculator selects complete instructions before considering the
+  two words separately. The normal bounds and exclusion checks apply
+  to each word.
+- For the [V2 suffix](#return-positions-in-fixed-amd64-epilogs), recover
+  only the pops at and after the current instruction. For V3, use the
+  remaining operations in the selected descriptor. A pending frame
+  setup must be first in the full epilog. After it executes, the
+  current stack pointer supplies the base. A displacement restore
+  after a change in stack depth is unsupported.
+- Keep the current source of an already restored register. A pending
+  restore replaces it or invalidates it if the saved word cannot be
+  used. A frame register without a corresponding save cannot be carried
+  into the caller. The [report](COMMAND_REFERENCE.md#follow-returns-through-several-signed-images)
+  lists pending integer registers in recovery order. It keeps the
+  reader's disagreement or missing evidence visible.
 
 ### Driver names and calculated returns
 

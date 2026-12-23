@@ -34,9 +34,18 @@ SAVE_V3 = bytes([3, 9, 3, 2, 4, 0, 0x2e, 2, 0, 0x48])
 FRAME_CONTROLS = (FRAME_V2, FRAME_V3, SAVE_V2, SAVE_V3)
 
 
+PAIR = bytes([3, 5, 1, 1, 0, 0x2f])
+PUSH2 = bytes([3, 5, 2, 1, 0, 0x60, 0x69, 0])
+REVERSE = bytes([3, 5, 2, 1, 0, 0x60, 0x2b, 0])
+PENDING = bytes([3, 10, 6, 34, 4, 0, 16, 0xf8, 0xff, 0, 0, 7, 0, 4, 0x28, 0x2f])
+PENDING2 = bytes([3, 10, 7, 34, 4, 0, 16, 0xf8, 0xff, 0, 0, 7, 0, 4, 0x28, 0x60, 0x69, 0])
+FPE = bytes([3, 10, 8, 35, 8, 4, 0, 24, 0xf6, 0xff, 0, 0, 9, 0, 4, 8, 0, 0x15, 0x28, 0x2c])
+PAIR_CONTROLS = (PAIR, PUSH2, REVERSE, PENDING, PENDING2, FPE)
+
+
 def native(metadata, pc, *, extended):
     """Only hardcoded controls enter ntdll. No dump, PE or caller-supplied memory enters these calls."""
-    if (type(metadata) is not bytes or metadata not in (V2, V3, *ALLOCATIONS, *FRAME_CONTROLS) or
+    if (type(metadata) is not bytes or metadata not in (V2, V3, *ALLOCATIONS, *FRAME_CONTROLS, *PAIR_CONTROLS) or
             not 0 <= pc < 64 or c.sizeof(c.c_void_p) != 8):
         raise ValueError("unsupported Windows test control")
     dword, qword, ptr = c.c_uint32, c.c_uint64, c.c_void_p
@@ -60,6 +69,9 @@ def native(metadata, pc, *, extended):
     qword.from_address(ctx+248).value = ip
     if metadata in FRAME_CONTROLS:
         qword.from_address(ctx+160).value = start+48
+    if metadata in PAIR_CONTROLS:
+        for reg in (5, 6, 13):
+            qword.from_address(ctx+120+8*reg).value = start+48
     handler, frame = ptr(), qword()
     if extended:
         fn = ntdll.RtlVirtualUnwind2
@@ -81,6 +93,9 @@ def native(metadata, pc, *, extended):
     restored = qword.from_address(ctx+248).value
     if adjustment != (restored-base-4096)*8:
         raise ValueError("the Windows stack and return value disagree")
+    if metadata in PAIR_CONTROLS:
+        regs = (qword.from_address(ctx+120+8*reg).value for reg in (5, 6, 13))
+        return adjustment, tuple(None if word == start+48 else (word-base-4096)*8 for word in regs)
     if metadata in FRAME_CONTROLS:
         rbp = qword.from_address(ctx+160).value
         return adjustment, None if rbp == start+48 else (rbp-base-4096)*8
