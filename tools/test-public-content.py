@@ -2115,6 +2115,23 @@ class PublicContentTests(unittest.TestCase):
                         self.assertIn("private-evidence-bundle", {hit["rule"] for hit in hits})
         self.assertFalse(AUDIT.inspect("example.json", b'{"before":1,"after":2,"mixed":0,"first_sample":10}'))
 
+    def test_saved_storage_window_and_fragments(self):
+        rows = [dict(schema="kn.crash_diagnosis.v12"), dict(schema="kn.storage_reset_window.v1"),
+                dict(candidate="storage_reset_between_saved_starts")]
+        for key in ("storage_window", "storage_record_id", "storage_record_status", "storage_win32_error",
+                    "storage_event", "storage_record_window", "storage_timestamp_window", "recorded_tuple_equal",
+                    "storage_provider_in_driver_text", "stored_dump_second", "storage_publication_order",
+                    "storage_minus_dump_100ns", "same_device_verified", "same_host_boot_verified", "reset_cause_verified",
+                    "raid_port_number",
+                    "storage_xml_filetime", "storage_typed_filetime", "storage_xml_sha256", "storage_binary_sha256"):
+            rows.append({key: None})
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                clip = ("log\\n" + json.dumps({"result": [row]})[:-2]).encode(encoding)
+                with self.subTest(row=row, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {v["rule"] for v in AUDIT.inspect("capture.txt", clip)})
+        self.assertFalse(AUDIT.inspect("example.json", b'{"storage":{"port":1,"received":true}}'))
+
     def test_whea_driver_comparison_and_fragments(self):
         rows = (dict(schema="kn.crash_diagnosis.v11"), dict(whea_driver={}), dict(whea_driver_record={}),
                 dict(driver_comparison_scope="stored_bytes_only"),

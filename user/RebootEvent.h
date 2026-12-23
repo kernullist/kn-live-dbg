@@ -28,6 +28,8 @@ struct RebootTimeline
     Order order = Order::Unknown;
     std::wstring report;
     std::optional<Bounds> dumpSecond, estimatedBoot;
+    // File-clock agreement alone does not qualify a dump as an ordinary stop.
+    std::optional<Bounds> recordedSecond;
 };
 
 struct RebootClockChange
@@ -57,6 +59,16 @@ struct RebootBootWindow
     void ObserveRecord(uint64_t id, bool inScope);
 };
 
+struct StorageResetEvent
+{
+    uint64_t recordId = 0;
+    const wchar_t* status = L"record_unavailable";
+    std::optional<DWORD> error;
+    std::optional<uint64_t> xmlTime, typedTime;
+    std::optional<unsigned> port;
+    std::wstring payloadDigest, xmlDigest;
+};
+
 struct RebootClockHistory
 {
     static constexpr uint64_t MaxRecordIds = 8192;
@@ -71,6 +83,7 @@ struct RebootClockHistory
     std::vector<RebootClockChange> changes;
     bool complete = false;
     std::optional<RebootBootWindow> boots;
+    std::optional<StorageResetEvent> storage;
     std::wstring Json() const;
     std::wstring Hypothesis() const;
 };
@@ -86,6 +99,12 @@ struct WheaArchive;
 struct WheaEventComparison;
 
 struct WheaBootAssessment
+{
+    std::wstring report, hypothesis;
+    bool complete = false;
+};
+
+struct StorageWindowAssessment
 {
     std::wstring report, hypothesis;
     bool complete = false;
@@ -109,6 +128,11 @@ struct RebootEventComparison
 };
 
 // The saved System event parser accepts one Windows-rendered XML document.
+const wchar_t* DecodeStorageReset(const BYTE* xml, UINT byteCount, StorageResetEvent& row,
+    const std::wstring& computer, const std::wstring& port, const std::vector<uint8_t>& binary);
+StorageWindowAssessment CompareStorageWindow(const RebootClockHistory& history, const RebootTimeline& timeline,
+    const RebootBootAssessment& boots, const RebootEventComparison& restart, const SavedCrashStop* recorded,
+    std::optional<bool> driverName, uint64_t selected);
 bool ParseEventRecordId(const std::wstring& decimal, uint64_t& result);
 void DecodeRebootEvent(const BYTE* xml, UINT byteCount, RebootEventComparison& comparison, std::wstring* computer = nullptr);
 const wchar_t* DecodeRebootClockChange(const BYTE* xml, UINT byteCount, RebootClockChange& change);

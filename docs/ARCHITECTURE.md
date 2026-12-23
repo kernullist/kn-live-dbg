@@ -15211,6 +15211,39 @@ Both sources are part of one unauthenticated file. A match cannot
 establish a field's meaning, driver execution, who reported the error or
 which device failed. [Validation and limitations](VALIDATION.md#driver-names-in-saved-whea-records)
 
+### Storage resets between saved starts
+
+The [storage reset comparison](COMMAND_REFERENCE.md#compare-a-storage-reset-with-a-saved-restart)
+reads one specified record during the [saved boot scan](#saved-boot-windows).
+The entire requested range must be consecutive, classified and from the
+same System channel and computer name. The selected record must precede
+the restart record. This comparison supports one observed classic
+`stornvme` template for [Event 129](https://learn.microsoft.com/troubleshoot/windows-server/backup-and-storage/windows-server-mpio-troubleshooting).
+It requires version 0, level 3, qualifiers 32772 and no provider GUID.
+
+The typed Windows properties and XML must agree on the source, record
+ID, template, creation time, unnamed `\Device\RaidPortN` string and
+64 binary bytes. The decimal port number must fit in 32 bits and use
+canonical spelling. The report stores this number, the two times and
+SHA-256 hashes of the rendered XML and binary data. The binary payload
+remains opaque.
+
+Record order and creation time independently place the warning relative
+to the two latest OS starts. A gap, clock step, intervening shutdown,
+ambiguous boot markers or conflicting placements leaves the archive
+hypothesis unresolved. A warning in the receiving startup counts against
+the hypothesis that it appeared between the two starts.
+
+The comparison separately records equality of the stop code and four
+parameters, and whether the [driver text matches](#whea-driver-name-comparison)
+include `stornvme`. A matching name cannot identify the device. Even
+when the dump header and debugger agree on a stored second, computing
+the time difference requires an ordinary matching stop, a completed name
+comparison, the whole dump second in the previous window and a compatible
+uptime estimate. The interval subtracts both ends of that second from
+the warning timestamp. It measures publication relative to the recorded
+second. Request latency, common host and boot, and cause remain unknown.
+
 ### Saved WHEA event comparison
 
 An optional second fixed-drive input holds the XML of one Windows System

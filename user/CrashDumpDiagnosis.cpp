@@ -332,7 +332,7 @@ namespace
         const wchar_t* status = L"stop_tuple_unavailable";
         std::wstring directory = L"null", matches;
         size_t compared = 0, candidates = 0, hits = 0;
-        bool complete = false;
+        bool complete = false, hasNvmeName = false;
 
         DriverObservation() { record.status = L"not_attempted"; }
 
@@ -429,6 +429,7 @@ namespace
             if (it->second.size() != 1) { status = L"ambiguous_driver_name"; return false; }
             if (hits == Limit) { status = L"match_limit_exceeded"; return false; }
             const auto& image = it->second.front();
+            if (key == L"stornvme") { hasNvmeName = true; }
             if (hits++) { matches += L","; }
             matches += L"{\"opaque_section_index\":" + std::to_wstring(section.index) +
                 L",\"section_byte_offset\":" + std::to_wstring(at) +
@@ -822,6 +823,7 @@ namespace
     {
         bool fault = false, exception = false, whea = false, wheaEvent = false, compareTime = false, bootWindow = false;
         bool driver = false;
+        uint64_t storageId = 0;
         size_t rebootArg = 0;
         uint64_t recordId = 0, firstClockRecord = 0, wheaRecordId = 0, windowWheaId = 0;
     };
@@ -875,6 +877,12 @@ namespace
         if (args[i++] != L"--boot-window") { return false; }
         options.bootWindow = true;
         if (i == args.size()) { return true; }
+        if (!options.whea && !options.fault && args.size() - i == 2 && args[i] == L"--storage-record-id")
+        {
+            options.driver = true;
+            return ParseEventRecordId(args[i + 1], options.storageId) &&
+                options.storageId >= options.firstClockRecord && options.storageId < options.recordId;
+        }
         return options.whea && !options.wheaEvent && args.size() - i == 2 && args[i] == L"--whea-record-id" &&
             ParseEventRecordId(args[i + 1], options.windowWheaId) && options.windowWheaId >= options.firstClockRecord &&
             options.windowWheaId < options.recordId;
@@ -889,7 +897,7 @@ std::wstring SavedCrashStop::Json() const
 
 static int Diagnose(const std::vector<std::wstring>& args, const Options& options)
 {
-    const unsigned version = options.driver ? 11 : options.windowWheaId ? 10 : options.wheaRecordId ? 9 : options.exception ? 8 :
+    const unsigned version = options.storageId ? 12 : options.driver ? 11 : options.windowWheaId ? 10 : options.wheaRecordId ? 9 : options.exception ? 8 :
         options.fault ? 7 : options.bootWindow ? 6 : options.firstClockRecord ? 5 :
         options.compareTime ? 4 : options.rebootArg ? 3 : options.whea ? 2 : 1;
     const auto expected = LowerDigest(args[2]);
@@ -942,11 +950,13 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
     std::optional<RebootClockHistory> history;
     std::optional<RebootBootAssessment> boots;
     std::optional<WheaBootAssessment> wheaWindow;
+    std::optional<StorageWindowAssessment> storage;
     if (options.rebootArg)
     {
         const auto i = options.rebootArg;
         if (options.firstClockRecord) { history = RebootClockHistory{options.firstClockRecord, options.recordId}; }
         if (options.bootWindow) { history->boots.emplace(); }
+        if (options.storageId) { history->storage.emplace().recordId = options.storageId; }
         WheaArchive hardware;
         hardware.recordId = options.windowWheaId;
         reboot = CompareSavedRebootEvent(args[i + 1], LowerDigest(args[i + 3]), options.recordId,
@@ -954,6 +964,12 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
             options.windowWheaId ? &hardware : nullptr);
         if (options.compareTime) { timeline = CompareRebootTime(clock, *reboot); }
         if (options.bootWindow) { boots = CompareRebootBootWindow(*history, *timeline, *reboot); }
+        if (options.storageId)
+        {
+            storage = CompareStorageWindow(*history, *timeline, *boots, *reboot,
+                match && e.initialStop ? &stop : nullptr,
+                driver.complete ? std::optional<bool>(driver.hasNvmeName) : std::nullopt, options.storageId);
+        }
         if (options.windowWheaId)
         {
             event = CompareWheaArchive(hardware, record);
@@ -981,6 +997,7 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
     if (timeline) { report += L",\"reboot_timeline\":" + timeline->report; }
     if (history) { report += L",\"clock_history\":" + history->Json(); }
     if (boots) { report += L",\"boot_window\":" + boots->report; }
+    if (storage) { report += L",\"storage_window\":" + storage->report; }
     if (wheaWindow) { report += L",\"whea_window\":" + wheaWindow->report; }
     report += L",\"assessment\":{\"header_context_matches_selected\":" +
         std::wstring(e.sameContext ? Bool(*e.sameContext) : L"null") +
@@ -1000,6 +1017,7 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
     if (options.driver) { report += driver.Hypothesis() + L","; }
     if (options.whea) { report += record.Hypothesis() + L","; }
     if (options.wheaEvent || wheaWindow) { report += event.Hypothesis() + L","; }
+    if (storage) { report += storage->hypothesis + L","; }
     if (wheaWindow) { report += wheaWindow->hypothesis + L","; }
     if (reboot) { report += reboot->Hypothesis(timeline ? &*timeline : nullptr, boots ? &*boots : nullptr) + L","; }
     if (history) { report += history->Hypothesis() + L","; }
@@ -1017,7 +1035,7 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
     report += L"{\"candidate\":\"earlier_corruption\",\"state\":\"unresolved\",\"support\":[],\"contrary\":[],"
         L"\"next\":\"compare_prior_object_and_allocation_history\"}]}}";
     const bool complete = match && (!options.driver || driver.complete) && (!options.fault || fault.complete) && (!options.wheaRecordId || event.samePayload.has_value()) &&
-        (!wheaWindow || wheaWindow->complete);
+        (!wheaWindow || wheaWindow->complete) && (!storage || storage->complete);
     return WriteCapabilityJson(report) ? (complete ? 0 : 1) : 2;
 }
 
@@ -1033,7 +1051,8 @@ int RunCrashDumpDiagnosis(const std::vector<std::wstring>& args)
             return WriteWithDistinctInput(STD_ERROR_HANDLE, args.empty() ? L"" : args.front(), [] {
                 std::wcerr << L"usage: KnLiveDbg.exe --crash-diagnose <local-kernel-dump> --sha256 <digest> "
                     L"[--fault-site | --exception-context | --whea-driver | --whea [--event-xml <file> --event-sha256 <digest> | --event-log <local.evtx> --event-sha256 <digest> --event-record-id <decimal>]] "
-                    L"[--reboot-log <local.evtx> --log-sha256 <digest> --record-id <decimal> [--compare-time [--clock-history-from <first-record-id> [--boot-window [--whea-record-id <decimal>]]]]]\n"
+                    L"[--reboot-log <local.evtx> --log-sha256 <digest> --record-id <decimal> [--compare-time [--clock-history-from <first-record-id> [--boot-window [--whea-record-id <decimal> | --storage-record-id <decimal>]]]]]\n"
+                    L"  --storage-record-id requires --boot-window without other analysis modes.\n"
                     L"  --whea-driver accepts no other options and compares saved bytes only.\n"
                     L"  --whea-record-id requires --whea and one reboot log without a separate event input.\n";
                 return 2;

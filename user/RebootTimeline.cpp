@@ -42,14 +42,18 @@ RebootTimeline CompareRebootTime(const SavedCrashClock& dump, const RebootEventC
     const auto agrees = eventUsable && event.xmlFileTime ? std::optional<bool>(*event.xmlFileTime == *event.typedFileTime) : std::nullopt;
     std::wstring delta = L"null", boot = L"null";
     const wchar_t* status;
+    if (wall.value_or(false))
+    {
+        const auto start = UnixEpoch + static_cast<int64_t>(*dump.debuggerUnixSeconds) * TicksPerSecond;
+        result.recordedSecond = RebootTimeline::Bounds{start, start + TicksPerSecond - 1};
+    }
     if (!event.dumpQualified) { status = L"dump_stop_unqualified"; }
     else if (!wall) { status = L"dump_time_unavailable"; }
     else if (!*wall) { status = L"dump_time_conflict"; }
     else
     {
-        const auto start = UnixEpoch + static_cast<int64_t>(*dump.debuggerUnixSeconds) * TicksPerSecond;
-        const auto end = start + TicksPerSecond - 1;
-        result.dumpSecond = RebootTimeline::Bounds{start, end};
+        result.dumpSecond = result.recordedSecond;
+        const auto start = result.dumpSecond->first, end = result.dumpSecond->last;
         if (uptime.value_or(false))
         {
             const auto duration = static_cast<int64_t>(*dump.debuggerUptimeSeconds) * TicksPerSecond;
@@ -305,5 +309,92 @@ WheaBootAssessment CompareWheaBootWindow(const RebootClockHistory& history, cons
         L",\"missing\":" + (placed ? L"[]" : L"[\"/whea_window/status\"]") +
         L",\"next\":" + Quote(placed ? L"verify_error_occurrence_and_dump_origin_separately" :
             L"inspect_archive_coverage_and_clock_changes") + L"}";
+    return result;
+}
+
+StorageWindowAssessment CompareStorageWindow(const RebootClockHistory& history, const RebootTimeline& timeline,
+    const RebootBootAssessment& boots, const RebootEventComparison& restart, const SavedCrashStop* recorded,
+    std::optional<bool> driverName, uint64_t selected)
+{
+    StorageWindowAssessment result;
+    const StorageResetEvent empty;
+    const auto& row = history.storage ? *history.storage : empty;
+    const wchar_t* sequence = L"unresolved";
+    const wchar_t* timestamp = L"unresolved";
+    const wchar_t* order = L"unresolved";
+    std::optional<bool> previous;
+    std::wstring delta = L"null";
+    // A byte-for-byte stop tuple agreement does not override dump qualification.
+    const auto same = recorded && restart.eventStop && restart.eventStop->code ?
+        std::optional<bool>(*recorded == *restart.eventStop) : std::nullopt;
+    const bool observed = history.complete && selected == row.recordId && std::wstring_view(row.status) == L"observed" &&
+        !row.error && row.port && row.typedTime && *row.typedTime && *row.typedTime <= INT64_MAX &&
+        row.typedTime == row.xmlTime && !row.payloadDigest.empty() && !row.xmlDigest.empty();
+    const auto assess = [&]() -> const wchar_t* {
+        if (!history.complete || !RebootClockHistory::ValidWindow(history.first, history.last) ||
+            history.last != restart.recordId || history.recordsRead != history.last - history.first + 1 ||
+            history.scopedRecords != history.recordsRead || history.unclassified || restart.logDigest.empty() ||
+            selected < history.first || selected >= history.last) { return L"saved_window_incomplete"; }
+        if (!observed) { return L"storage_event_unavailable"; }
+        if (!boots.observed || !history.boots || !history.boots->previousStart || !history.boots->receivingStart ||
+            !restart.typedFileTime || restart.xmlFileTime != restart.typedFileTime)
+        { return L"boot_window_unavailable"; }
+        const auto& first = *history.boots->previousStart;
+        const auto& next = *history.boots->receivingStart;
+        if (!first.Qualified() || !next.Qualified() || selected <= first.recordId || selected == next.recordId)
+        { return L"storage_record_outside_boot_pair"; }
+        const bool beforeStart = selected < next.recordId;
+        sequence = beforeStart ? L"previous" : L"receiving";
+        if (*row.typedTime < *first.typedTime || *row.typedTime > *restart.typedFileTime)
+        { return L"storage_timestamp_outside_boot_pair"; }
+        const bool earlier = *row.typedTime < *next.typedTime;
+        timestamp = earlier ? L"previous" : L"receiving";
+        if (earlier != beforeStart) { return L"storage_sequence_time_conflict"; }
+        if (history.boots->lastShutdown > first.recordId) { return L"shutdown_marker_observed"; }
+        previous = earlier;
+        if (!same) { return L"restart_tuple_unavailable"; }
+        if (!*same) { return L"restart_tuple_conflict"; }
+        if (!driverName) { return L"driver_text_unavailable"; }
+        if (!restart.dumpQualified || restart.sameStop != true) { return L"dump_stop_unqualified"; }
+        if (!timeline.dumpSecond || boots.insidePrevious != true) { return L"dump_placement_unresolved"; }
+        if (!boots.previousStartInEstimate) { return L"dump_uptime_unavailable"; }
+        if (!*boots.previousStartInEstimate) { return L"dump_uptime_conflict"; }
+        const auto t = static_cast<int64_t>(*row.typedTime);
+        const auto& bounds = *timeline.dumpSecond;
+        order = t < bounds.first ? L"before_dump_second" :
+            t > bounds.last ? L"after_dump_second" : L"within_dump_second";
+        delta = Bounds(t - bounds.last, t - bounds.first);
+        result.complete = true;
+        return L"compared";
+    };
+    const auto status = assess();
+    const auto& second = timeline.recordedSecond;
+    std::wstring event = L"null";
+    if (observed)
+    {
+        event = L"{\"provider\":\"stornvme\",\"event_id\":129,\"version\":0,\"qualifiers\":32772,\"level\":3,"
+            L"\"raid_port_number\":" + std::to_wstring(*row.port) + L",\"storage_xml_filetime\":" + DecimalString(row.xmlTime) +
+            L",\"storage_typed_filetime\":" + DecimalString(row.typedTime) +
+            L",\"storage_xml_sha256\":" + Quote(row.xmlDigest) + L",\"storage_binary_sha256\":" + Quote(row.payloadDigest) + L"}";
+    }
+    result.report = L"{\"schema\":\"kn.storage_reset_window.v1\",\"status\":" + Quote(status) +
+        L",\"storage_record_id\":" + Quote(std::to_wstring(selected)) + L",\"storage_record_status\":" + Quote(row.status) +
+        L",\"storage_win32_error\":" + (row.error ? std::to_wstring(*row.error) : L"null") +
+        L",\"storage_event\":" + event + L",\"storage_record_window\":" + Quote(sequence) +
+        L",\"storage_timestamp_window\":" + Quote(timestamp) + L",\"recorded_tuple_equal\":" + Agreement(same) +
+        L",\"storage_provider_in_driver_text\":" + Agreement(observed ? driverName : std::nullopt) +
+        L",\"stored_dump_second\":" + (second ? Bounds(second->first, second->last) : L"null") +
+        L",\"storage_publication_order\":" + Quote(order) + L",\"storage_minus_dump_100ns\":" + delta +
+        L",\"same_device_verified\":false,\"same_host_boot_verified\":false,\"reset_cause_verified\":false}";
+    // This hypothesis describes the event archive alone. Keep the cross-file
+    // comparison separate even when the driver label and stop tuple agree.
+    const std::wstring paths = L"[\"/reboot_event/log_sha256\",\"/storage_window/storage_record_id\","
+        L"\"/storage_window/storage_event\",\"/clock_history/saved_window_complete\",\"/boot_window/previous_start\","
+        L"\"/boot_window/receiving_start\",\"/storage_window/storage_record_window\",\"/storage_window/storage_timestamp_window\"]";
+    result.hypothesis = L"{\"candidate\":\"storage_reset_between_saved_starts\",\"state\":" +
+        Quote(!previous ? L"unresolved" : *previous ? L"between_saved_starts" : L"during_receiving_startup") +
+        L",\"support\":" + (previous == true ? paths : L"[]") + L",\"contrary\":" + (previous == false ? paths : L"[]") +
+        L",\"missing\":" + (previous ? L"[]" : L"[\"/storage_window/status\"]") +
+        L",\"next\":\"check_device_identity_and_compare_host_storage_logs\"}";
     return result;
 }

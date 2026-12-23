@@ -7,6 +7,34 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Storage reset comparison on 2026-12-23
+
+The Windows x64 development controller [compared one storage warning](COMMAND_REFERENCE.md#compare-a-storage-reset-with-a-saved-restart)
+with a private kernel small dump and 127 consecutive System records.
+A separate `wevtutil` XML read confirmed the record sequence, computer
+name agreement, two OS starts, selected port, warning time and hash of
+the 64 bytes. The stop code and four parameters in the restart event
+matched the raw dump header. Both record order and time put the warning
+between the two starts. The saved error record contained the provider
+name. Unknown dump attributes left the stop unqualified, so the command
+withheld the time difference and order relative to the dump. The previous
+controller returned identical v6 and v11 reports on these inputs.
+
+`tools/test-storage-window.py` passed nine tests using synthetic inputs.
+The cases include warnings on opposite sides of a boot, a warning in the
+dump second, clock and shutdown markers, a missing or duplicated record,
+the maximum record ID, unsupported data, conflicting stop and uptime
+fields, digest failure and output aliases. An isolated build that omitted
+only the record order versus time check incorrectly returned success for
+one conflict. The same test passed on the reviewed build.
+
+The run also passed 82 related tests, the clock history and boot window
+checks, 3,112 command checks and 159 public content tests. The serial
+x64 build compiled eight units and linked 198 verified existing objects.
+This run covered one actual storage template and one actual restart.
+It did not load a driver, reproduce the crash or test a default Release
+build. Device identity, host storage behavior and the cause remain open.
+
 ## Driver names in saved WHEA records
 
 On 2026-12-23 KST the Windows x64 development controller completed

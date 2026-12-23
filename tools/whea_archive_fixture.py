@@ -29,7 +29,13 @@ def boot_records():
     return _fixture(True)
 
 
-def _fixture(window):
+def storage_records(*, seconds=0, port=r"\Device\RaidPort1", provider="stornvme", qualifier=32772,
+                    body=bytes(range(64)), step=False, shutdown=False, computer=None):
+    """A classic System warning on each side of the receiving OS start."""
+    return _fixture(True, (seconds, port, provider, qualifier, body, step, shutdown, computer))
+
+
+def _fixture(window, storage=None):
     payload = sample()
     chunk = bytearray(512)
     names, buckets = {}, {}
@@ -87,7 +93,10 @@ def _fixture(window):
         patch(start + 3, "I", len(chunk) - start - 7)
 
     def system():
-        element("Provider", [("Name", field(14, 1)), ("Guid", field(15, 15))])
+        attrs = [("Name", field(14, 1))]
+        if not classic:
+            attrs.append(("Guid", field(15, 15)))
+        element("Provider", attrs)
         element("EventID", [("Qualifiers", field(4, 6))], field(3, 6), 3)
         for name, slot, kind in (("Version", 11, 4), ("Level", 0, 4), ("Task", 2, 6),
                                  ("Opcode", 1, 4), ("Keywords", 5, 21)):
@@ -97,7 +106,7 @@ def _fixture(window):
         element("Correlation", [("ActivityID", field(7, 15)), ("RelatedActivityID", field(13, 15))])
         element("Execution", [("ProcessID", field(8, 8)), ("ThreadID", field(9, 8))])
         element("Channel", value=field(16, 1), dependency=16)
-        element("Computer", value=text("KnLiveDbg-Owned-Fixture"))
+        element("Computer", value=text(computer if classic and computer else "KnLiveDbg-Owned-Fixture"))
         element("Security", [("UserID", field(12, 19))])
 
     def event():
@@ -105,6 +114,10 @@ def _fixture(window):
         chunk.extend(field(17, 33))
 
     def body():
+        if classic:
+            element("Data", value=pack("BHB", 13, 0, 1))
+            element("Binary", value=pack("BHB", 13, 1, 14))
+            return
         for i, (name, kind, _) in enumerate(data):
             element("Data", [("Name", text(name))], pack("BHB", 13, i, kind))
 
@@ -158,7 +171,18 @@ def _fixture(window):
                 (30, general, 12, 0, start(30)),
                 (32, whea, 1, 0, error),
                 (40, power, 41, 3, restart(0x124, (5, WHEA["ADDRESS"], 0, 0)))]
+    if storage:
+        warning_time, port, source, qualifier, payload_bytes, step, shutdown, computer = storage
+        warning = [(None, 1, wide(port)), (None, 14, payload_bytes)]
+        if step:
+            unchanged[0] = ("NewTime", 17, pack("Q", FILETIME - 79 * SECOND))
+        if shutdown:
+            rows[2] = (-80, general, 13, 0, unchanged)
+        rows[3] = (warning_time, (source, None), 129, 0, warning)
+        rows[5] = (32, (source, None), 129, 0, warning)
+        rows[6] = (40, power, 41, 3, restart(0x124, (16, WHEA["ADDRESS"], 0, 0)))
     for index, (seconds, provider, event_id, version, data) in enumerate(rows):
+        classic = provider[1] is None
         ticks = FILETIME + seconds * SECOND
         number = RECORD_ID + index - len(rows) // 2
         pos = len(chunk)
@@ -167,7 +191,11 @@ def _fixture(window):
         metadata = [(4, b"\x02"), (4, b"\0"), (6, bytes(2)), (6, pack("H", event_id)), (0, b""),
                     (21, bytes(8)), (17, pack("Q", ticks)), (0, b""), (8, pack("I", 12)),
                     (8, pack("I", 34)), (10, pack("Q", number)), (4, bytes([version])), (0, b""), (0, b""),
-                    (1, wide(provider[0])), (15, UUID(provider[1]).bytes_le), (1, wide("System")), (33, b"")]
+                    (1, wide(provider[0])), (0, b"") if classic else (15, UUID(provider[1]).bytes_le),
+                    (1, wide("System")), (33, b"")]
+        if classic:
+            metadata[0] = (4, bytes([3]))
+            metadata[4] = (6, pack("H", qualifier))
         length_slot = len(chunk) + 4 * len(metadata)
         fields(metadata)
         nested = len(chunk)
@@ -190,6 +218,6 @@ def _fixture(window):
     struct.pack_into("<8sQQQIHHHH", header, 0, b"ElfFile\0", 0, 0, count + 1, 128, 2, 3, 4096, 1)
     struct.pack_into("<I", header, 124, crc32(header[:120]))
     raw = bytes(header + chunk + bytes(65536 - len(chunk)))
-    if hashlib.sha256(raw).hexdigest() != (WINDOW_SHA256 if window else FIXTURE_SHA256):
+    if not storage and hashlib.sha256(raw).hexdigest() != (WINDOW_SHA256 if window else FIXTURE_SHA256):
         raise ValueError("unexpected WHEA fixture bytes")
     return raw

@@ -11841,6 +11841,45 @@ continues to withhold reads for unrecognized attributes. This separate
 [byte comparison](ARCHITECTURE.md#whea-driver-name-comparison) preserves
 the unknown bits and cannot qualify a stop or select a cause.
 
+### Compare a storage reset with a saved restart
+
+On development main, use `--storage-record-id` after `--boot-window`
+to place one `stornvme` warning in a saved System log. Supply the record
+number of Event 129, the record number of the later Kernel-Power Event 41
+and the first ID of a continuous range covering both OS starts. Replace
+the example IDs with those in your archive. The range can include up to
+8,192 IDs. Use a saved AMD64 kernel small dump and keep the report private.
+
+```powershell
+$dump = Get-Item -LiteralPath '.\saved-kernel.dmp'
+$log = Get-Item -LiteralPath '.\system.evtx'
+$dumpPin = (Get-FileHash -LiteralPath $dump.FullName -Algorithm SHA256).Hash
+$logPin = (Get-FileHash -LiteralPath $log.FullName -Algorithm SHA256).Hash
+$first, $warningId, $restart = 214524, 214527, 214530
+$json = & KnLiveDbg.exe --crash-diagnose $dump.FullName --sha256 $dumpPin `
+    --reboot-log $log.FullName --log-sha256 $logPin --record-id $restart `
+    --compare-time --clock-history-from $first --boot-window --storage-record-id $warningId
+$code = $LASTEXITCODE
+if ($code -eq 2) { throw 'Could not read the diagnosis output.' }
+$report = $json | ConvertFrom-Json
+if ($null -eq $report.storage_window) { throw $report.status }
+$report.storage_window | Select-Object status, storage_record_window, storage_timestamp_window,
+    recorded_tuple_equal, storage_provider_in_driver_text, storage_publication_order, storage_minus_dump_100ns
+```
+
+The command includes the [driver name comparison](#compare-driver-names-with-opaque-whea-sections)
+for `0x124` with first parameter `0x10`. Omit all other analysis modes,
+including `--whea-driver`. The `storage_window` object in
+`kn.crash_diagnosis.v12` reports record order and timestamp placement
+separately. Two `previous` values place the warning between the saved
+starts. Check `status` before using the signed interval in 100 ns units.
+
+Exit 0 means the comparison finished. A completed name comparison can
+return false. Exit 1 leaves part of the comparison unresolved. For
+example, `dump_stop_unqualified` can coexist with matching stop data
+and driver text. Exit 2 indicates a usage or output error.
+[Evidence and limits](ARCHITECTURE.md#storage-resets-between-saved-starts)
+
 ### Compare a saved WHEA event with the dump
 
 Use the XML view of **one** System event exported independently of the dump.

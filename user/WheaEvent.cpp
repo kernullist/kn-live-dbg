@@ -81,7 +81,7 @@ namespace
         StopCode, Parameter1, Parameter2, Parameter3, Parameter4, OldTime, NewTime, StartTime, Computer, ReportGuid, EventName,
         OsMajor, OsMinor, OsBuild, OsRevision, PolicyNameLength, PolicyName, PolicyIdLength, PolicyId,
         PolicyType, PolicyGuid, PolicyStatus, PolicyOptions, PolicyHashSize, PolicyHash, PolicyOptionsV2,
-        WhqlSettings, WhqlExemption, Correlation, NamedProperty, Count };
+        WhqlSettings, WhqlExemption, Correlation, NamedProperty, Port, StorageLevel, Count };
 
     constexpr View PolicyNames[] = {L"PolicyNameLength", L"PolicyNameBuffer", L"PolicyIdLength", L"PolicyIdBuffer",
         L"TypeOfPolicy", L"PolicyGUID", L"Status", L"Options", L"PolicyHashSize", L"PolicyHash", L"OptionsV2"};
@@ -106,7 +106,7 @@ namespace
 
     struct Event
     {
-        enum class Kind { Whea, Reboot, Clock, BootStart, BootRevision, CiPolicy, Whql, CiSigning, SystemManifest, WerSystem, WerApplication };
+        enum class Kind { Whea, Reboot, Storage, Clock, BootStart, BootRevision, CiPolicy, Whql, CiSigning, SystemManifest, WerSystem, WerApplication };
         Kind kind = Kind::Whea;
         bool readComputer = false;
         Group group = Group::Other;
@@ -116,6 +116,7 @@ namespace
         std::array<std::wstring, Count> text;
         std::vector<std::pair<std::wstring, std::wstring>> namedData;
         size_t manifestPropertyLimit = 3;
+        std::wstring qualifiers;
         std::wstring providerGuid, xmlDigest, payloadDigest, metadata = L"null";
         const WheaArchive* archive = nullptr;
         unsigned propertyIndex = 0;
@@ -136,7 +137,7 @@ namespace
             if (depth == 1)
             {
                 group = Group::Other;
-                if (kind == Kind::SystemManifest && (!namespaced || (name != L"System" && name != L"EventData" && name != L"RenderingInfo")))
+                if ((kind == Kind::SystemManifest || kind == Kind::Storage) && (!namespaced || (name != L"System" && name != L"EventData" && name != L"RenderingInfo")))
                 { return Reject(L"unsupported_event_document"); }
                 if (namespaced && name == L"System")
                 {
@@ -160,6 +161,15 @@ namespace
             if (depth > 2) { return field == None || Reject(L"nested_event_value"); }
             field = None;
             const bool strictData = archive || kind == Kind::CiPolicy || kind == Kind::Whql || kind == Kind::CiSigning || kind == Kind::SystemManifest;
+            if (kind == Kind::Storage && group == Group::Data)
+            {
+                if (!namespaced || (name != L"Data" && name != L"Binary")) { return Reject(L"unsupported_event_template"); }
+                if (name == L"Binary")
+                {
+                    if (!seen[Port]) { return Reject(L"event_property_order_mismatch"); }
+                    field = Raw;
+                }
+            }
             if (strictData && group == Group::Data && (!namespaced || name != L"Data"))
             { return Reject(L"unsupported_event_template"); }
             if (!namespaced) { return true; }
@@ -167,7 +177,13 @@ namespace
             {
                 if (name == L"Provider") { field = Provider; }
                 else if (name == L"TimeCreated") { field = Time; }
-                else if (name == L"EventID") { field = Id; }
+                else if (name == L"EventID")
+                {
+                    field = Id;
+                    if (kind == Kind::Storage && !Attribute(reader, L"Qualifiers", qualifiers))
+                    { return Reject(L"event_qualifiers_unavailable"); }
+                }
+                else if (kind == Kind::Storage && name == L"Level") { field = StorageLevel; }
                 else if (name == L"Version") { field = Version; }
                 else if (name == L"EventRecordID") { field = RecordId; }
                 else if (name == L"Channel") { field = Channel; }
@@ -178,6 +194,11 @@ namespace
             {
                 std::wstring key;
                 const bool named = Attribute(reader, L"Name", key);
+                if (kind == Kind::Storage)
+                {
+                    if (named || seen[Raw]) { return Reject(L"unsupported_event_template"); }
+                    field = Port;
+                }
                 if (archive)
                 {
                     ++propertyIndex;
@@ -253,8 +274,13 @@ namespace
             if (field == None) { return true; }
             if (seen[field]) { return Reject(L"ambiguous_event_fields"); }
             seen[field] = true;
-            if (field == Provider && (!Attribute(reader, L"Name", text[Provider]) || !Attribute(reader, L"Guid", providerGuid)))
-            { return Reject(L"provider_identity_unavailable"); }
+            if (field == Provider)
+            {
+                if (!Attribute(reader, L"Name", text[Provider])) { return Reject(L"provider_identity_unavailable"); }
+                // The supported classic storage provider has no manifest GUID.
+                if (kind == Kind::Storage ? reader.MoveToAttributeByName(L"Guid", L"") != S_FALSE :
+                    !Attribute(reader, L"Guid", providerGuid)) { return Reject(L"provider_identity_unavailable"); }
+            }
             if (field == Time && !Attribute(reader, L"SystemTime", text[Time])) { return Reject(L"event_metadata_incomplete"); }
             if (field == Correlation && !Attribute(reader, L"ActivityID", text[Correlation])) { return Reject(L"activity_id_unavailable"); }
             if (reader.IsEmptyElement()) { field = None; }
@@ -431,6 +457,34 @@ namespace
         { return event.Reject(L"xml_reader_unavailable"); }
         return event.Read(*reader.Get());
     }
+}
+
+const wchar_t* DecodeStorageReset(const BYTE* xml, UINT byteCount, StorageResetEvent& row,
+    const std::wstring& computer, const std::wstring& port, const std::vector<uint8_t>& binary)
+{
+    Event event;
+    event.kind = Event::Kind::Storage;
+    event.readComputer = true;
+    if (!Parse(xml, byteCount, event)) { return event.status; }
+    if (event.text[Provider] != L"stornvme" || event.text[Channel] != L"System" || computer.empty() ||
+        event.text[Computer] != computer) { return L"different_event_source"; }
+    if (event.text[Id] != L"129" || event.qualifiers != L"32772" || event.text[StorageLevel] != L"3" ||
+        event.text[Version] != L"0" || event.text[RecordId] != std::to_wstring(row.recordId))
+    { return L"storage_metadata_mismatch"; }
+    if (!UtcTimestamp(event.text[Time], row.xmlTime) || !row.xmlTime || !*row.xmlTime ||
+        row.xmlTime != row.typedTime || *row.xmlTime > INT64_MAX) { return L"storage_time_mismatch"; }
+    if (!event.seen[Raw] || event.high >= 0 || event.payloadError || event.payload != binary ||
+        binary.size() != 64 || event.text[Port] != port) { return L"storage_fields_mismatch"; }
+    constexpr View prefix = L"\\Device\\RaidPort";
+    if (port.compare(0, prefix.size(), prefix) != 0) { return L"unsupported_port_name"; }
+    const auto number = Decimal(View(port).substr(prefix.size()), UINT32_MAX);
+    if (!number || port != std::wstring(prefix) + std::to_wstring(*number)) { return L"unsupported_port_name"; }
+    row.payloadDigest = ContentHash::Bytes(binary);
+    ContentHash hash;
+    if (row.payloadDigest.empty() || !hash.Add(xml, byteCount) || (row.xmlDigest = hash.Finish()).empty())
+    { return L"storage_hash_unavailable"; }
+    row.port = static_cast<unsigned>(*number);
+    return L"observed";
 }
 
 void DecodeRebootEvent(const BYTE* xml, UINT byteCount, RebootEventComparison& result, std::wstring* computer)

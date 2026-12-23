@@ -425,6 +425,47 @@ namespace
         else if (!anchor) { boots.earlierRestart = boots.lastRead; }
     }
 
+    const wchar_t* ReadStorageReset(EVT_HANDLE event, const std::vector<EVT_VARIANT>& meta,
+        const std::wstring& computer, StorageResetEvent& row)
+    {
+        if (EventString(meta[EvtSystemProviderName]) != L"stornvme" || meta[EvtSystemProviderGuid].Type != EvtVarTypeNull ||
+            meta[EvtSystemEventID].Type != EvtVarTypeUInt16 || meta[EvtSystemEventID].UInt16Val != 129)
+        { return L"different_event_source"; }
+        if (meta[EvtSystemVersion].Type != EvtVarTypeByte || meta[EvtSystemVersion].ByteVal ||
+            meta[EvtSystemLevel].Type != EvtVarTypeByte || meta[EvtSystemLevel].ByteVal != 3 ||
+            meta[EvtSystemQualifiers].Type != EvtVarTypeUInt16 || meta[EvtSystemQualifiers].UInt16Val != 32772 ||
+            meta[EvtSystemTimeCreated].Type != EvtVarTypeFileTime)
+        { return L"unsupported_storage_template"; }
+        row.typedTime = meta[EvtSystemTimeCreated].FileTimeVal;
+
+        EventHandle body(EvtCreateRenderContext(0, nullptr, EvtRenderContextUser), EvtClose);
+        if (!body) { row.error = GetLastError(); return L"event_render_failed"; }
+        std::vector<EVT_VARIANT> fields(2);
+        DWORD used = 0;
+        if (!RenderValues(body.get(), event, fields, row.error, 2, MaxRenderedBytes, &used))
+        { return L"event_properties_unavailable"; }
+        const auto offset = [&](const void* p) {
+            return reinterpret_cast<uintptr_t>(p) - reinterpret_cast<uintptr_t>(fields.data());
+        };
+        if (fields[0].Type != EvtVarTypeString || !fields[0].StringVal ||
+            fields[1].Type != EvtVarTypeBinary || !fields[1].BinaryVal || fields[1].Count != 64)
+        { return L"unsupported_storage_fields"; }
+        const auto name = offset(fields[0].StringVal), raw = offset(fields[1].BinaryVal);
+        if (name < 2 * sizeof(EVT_VARIANT) || (name & 1) || name >= used ||
+            raw < 2 * sizeof(EVT_VARIANT) || raw > used || fields[1].Count > used - raw)
+        { return L"event_properties_invalid"; }
+        const auto begin = fields[0].StringVal;
+        const auto end = begin + (used - name) / sizeof(wchar_t);
+        const auto nul = std::find(begin, end, L'\0');
+        if (nul == end || nul - begin > 64 || (name < raw + fields[1].Count && raw < offset(nul + 1)))
+        { return L"event_properties_invalid"; }
+        std::vector<wchar_t> xml;
+        if (auto issue = RenderXml(event, xml, row.error)) { return issue; }
+        return DecodeStorageReset(reinterpret_cast<const BYTE*>(xml.data()),
+            static_cast<UINT>((xml.size() - 1) * sizeof(wchar_t)), row, computer, std::wstring(begin, nul),
+            std::vector<uint8_t>(fields[1].BinaryVal, fields[1].BinaryVal + fields[1].Count));
+    }
+
     void ReadHistory(const std::wstring& path, EVT_HANDLE anchor, RebootClockHistory& h, std::optional<unsigned> endpointVersion)
     {
         if (!RebootClockHistory::ValidWindow(h.first, h.last)) { h.status = L"invalid_record_window"; return; }
@@ -487,6 +528,11 @@ namespace
             const bool scoped = EventString(values[EvtSystemChannel]) == L"System" && EventString(values[EvtSystemComputer]) == computer;
             const bool classified = eventId.Type == EvtVarTypeUInt16 && !provider.empty();
             if (h.boots) { h.boots->ObserveRecord(previous, scoped && classified); }
+            if (h.storage && previous == h.storage->recordId)
+            {
+                h.storage->status = scoped && classified ? ReadStorageReset(event.get(), values, computer, *h.storage) :
+                    L"outside_restart_scope";
+            }
             if (!scoped) { continue; }
             ++h.scopedRecords;
             if (!classified) { ++h.unclassified; continue; }
@@ -931,6 +977,14 @@ RebootEventComparison CompareSavedRebootEvent(const std::wstring& name, const st
     }
     if (failure) { result.status = failure; return result; }
     ReadRecord(archive.PinnedVolumePath(), result, readTime, history);
+    if (history && history->storage && !history->complete)
+    {
+        // An incomplete or out-of-order walk cannot establish a unique selection.
+        const auto id = history->storage->recordId;
+        auto& row = history->storage.emplace();
+        row.recordId = id;
+        row.status = L"incomplete_record_history";
+    }
     if (!archive.Revalidated())
     {
         RebootEventComparison changed;

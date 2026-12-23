@@ -1602,6 +1602,10 @@ memory leak는 snapshot 간 단순 tag 증가만으로 확정하지 않는다. w
 
 AMD64 소형 덤프에서 장치 드라이버가 보고한 `0x124` 오류의 [섹션 바이트와 드라이버 이름을 대조](COMMAND_REFERENCE.md#compare-driver-names-with-opaque-whea-sections)한다. 헤더와 디버거가 같은 중지 코드와 인수를 가리킬 때 두 번째 인수의 레코드만 읽는다. SDK가 정의한 속성이 커널 소형 덤프 표시뿐이면 추가로 확인되지 않은 비트도 결과에 남긴다. 이 경우 기존 중지 판정과 이벤트 대조 기준은 그대로 유지한다. 덤프 원본과 디버거의 모듈 범위가 일치하고 서로 겹치지 않을 때만 형식을 모르는 섹션에서 이름을 찾는다. 일치한 바이트와 모듈 이름의 원본 위치를 남기고, 보고 주체와 장애 원인은 별도 근거로 확인한다. [검증 기록](VALIDATION.md#driver-names-in-saved-whea-records)에 실제 덤프와 생성한 대조군의 범위를 구분했다.
 
+[저장장치 재설정 경고](COMMAND_REFERENCE.md#compare-a-storage-reset-with-a-saved-restart)는 System 로그에서 지정한 `stornvme` 이벤트 129 한 건을 대상으로 한다. 같은 컴퓨터 이름의 연속된 기록에서 두 차례의 부팅 시작을 찾고, 경고의 레코드 순번과 시각이 각각 어느 구간에 속하는지 확인한다. 두 결과가 다르거나 그 사이에 종료 또는 시계 조정 기록이 있으면 구간 판정을 보류한다.
+
+재부팅 기록과 덤프의 중지 코드 및 인수 일치 여부, 오류 레코드 안의 드라이버 이름 일치 여부를 별도로 기록한다. 덤프 속성을 모두 해석할 수 없으면 경고와 장애 사이의 시간 차이를 제시하지 않는다. 포트 번호와 이름만으로 같은 장치인지, 어떤 요청이 장애를 유발했는지 판단할 수 없다. [판정 조건](ARCHITECTURE.md#storage-resets-between-saved-starts)과 [검증 범위](VALIDATION.md#storage-reset-comparison-on-2026-12-23)를 함께 기록한다.
+
 저장한 System EVTX에서 [WHEA 이벤트 한 건을 선택](COMMAND_REFERENCE.md#compare-a-whea-record-in-a-saved-system-log)할 때는 원본 파일의 SHA-256과 이벤트 레코드 번호를 함께 고정한다. 같은 번호가 여러 번 나오면 판정을 보류한다. Windows가 반환한 속성과 XML에서 공급자, 이벤트 ID와 버전, 레코드 번호, 100ns 단위 시각, 오류 데이터 길이와 전체 바이트가 일치해야 한다. 이때만 덤프의 0x124 중지 인수가 가리킨 오류 기록과 비교한다. 한 바이트만 달라도 차이를 보고한다. 내용이 같아도 같은 호스트와 부팅 회차에서 발생했는지, 어떤 부품이 원인인지는 별도 증거로 확인해야 한다. [검증 범위](VALIDATION.md#whea-comparison-from-a-saved-system-log)
 
 [같은 System 로그에서 WHEA 기록 시점과 부팅 구간을 대조](COMMAND_REFERENCE.md#place-a-whea-event-between-saved-boot-markers)할 때는 WHEA와 Kernel-Power 41을 한 파일에서 선택하고, 지정한 레코드 범위 전체의 연속성과 컴퓨터 이름을 확인한다. 마지막 두 운영체제 시작 기록을 기준으로 레코드 번호와 기록 시각이 가리키는 구간을 각각 제시한다. 둘이 다르면 판정을 보류한다. 오류 데이터 전체와 중지 코드 및 인수 네 개가 일치하고 이전 부팅의 시작 시각과 가동 시간 추정이 맞아야 덤프와의 시간 차이를 계산한다. 덤프 시각의 초 단위 정밀도를 반영해 차이의 최솟값과 최댓값을 100ns 단위로 보고한다. 재부팅 뒤에 같은 오류가 기록될 수도 있으므로 실제 고장 시각과 원인은 미확정으로 남긴다. [재부팅 전후에 같은 오류를 기록한 검증 사례](VALIDATION.md#whea-publication-across-a-saved-restart)
