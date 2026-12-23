@@ -16,6 +16,8 @@
 #include <array>
 #include <cstring>
 #include <iostream>
+#include <map>
+#include <cwchar>
 #include <optional>
 #include <utility>
 
@@ -25,6 +27,7 @@ namespace
     using mcpjson::Quote;
     constexpr uint64_t MaxDumpBytes = 16ull << 30;
     constexpr ULONG MaxFrames = 32;
+    constexpr ULONG KnownDumpBits = 0x3ffu;
     std::wstring Prefix(unsigned version)
     {
         return L"{\"schema\":\"kn.crash_diagnosis.v" + std::to_wstring(version) + L"\",\"status\":";
@@ -137,6 +140,8 @@ namespace
         const wchar_t* status = L"unrecognized_directory";
         DWORD offset = 0, count = 0;
         std::vector<Extent> entries;
+        DWORD nameStart = 0, nameLength = 0, endOffset = 0;
+        std::vector<DWORD> nameOffsets;
 
         void Read(HANDLE file, uint64_t bytes)
         {
@@ -145,6 +150,9 @@ namespace
             if (!approved_file::ReadAt(file, 0x2000, fields.data(), sizeof(fields), &got) || got != sizeof(fields))
             { return; }
             const DWORD size = fields[1], end = fields[2];
+            endOffset = end;
+            nameStart = fields[14];
+            nameLength = fields[15];
             offset = fields[12];
             count = fields[13];
             if (size > bytes || end > size || size-end < 4 || offset < 0x2050 || offset > end ||
@@ -162,6 +170,9 @@ namespace
                 uint32_t span = 0;
                 std::memcpy(&base, entry + 0x38, sizeof(base));
                 std::memcpy(&span, entry + 0x48, sizeof(span));
+                DWORD name = 0;
+                std::memcpy(&name, entry, sizeof(name));
+                nameOffsets.push_back(name);
                 entries.emplace_back(base, span);
             }
             status = L"debugger_ranges_unavailable";
@@ -298,6 +309,215 @@ namespace
                 L",\"top_range_confirmed\":" + (out.topConfirmed ? Bool(*out.topConfirmed) : L"null") +
                 L",\"unloaded_count\":" + (counted ? std::to_wstring(unloaded) : L"null") +
                 L",\"loaded_limit\":" + std::to_wstring(crash_site::MaxLoaded) + L",\"loaded_list_complete\":" + Bool(listed);
+        }
+    };
+
+    // Exclusive saved-byte comparison. A name inside an opaque body is not a
+    // decoded driver field, an execution observation or a cause of the stop.
+    struct DriverObservation
+    {
+        static constexpr size_t Limit = 64;
+        struct Image
+        {
+            ULONG index;
+            DWORD entry, name;
+            uint64_t base;
+            DWORD size;
+            std::wstring leaf;
+        };
+        std::map<std::wstring, std::vector<Image>> byStem;
+        ULONG attributes = 0, dumpType = 0;
+        uint64_t fileBytes = 0;
+        WheaRecord record;
+        const wchar_t* status = L"stop_tuple_unavailable";
+        std::wstring directory = L"null", matches;
+        size_t compared = 0, candidates = 0, hits = 0;
+        bool complete = false;
+
+        DriverObservation() { record.status = L"not_attempted"; }
+
+        static std::wstring Lower(std::wstring value)
+        {
+            for (auto& c : value) { if (c >= L'A' && c <= L'Z') { c = static_cast<wchar_t>(c + 32); } }
+            return value;
+        }
+
+        static bool Eligible(const std::wstring& stem)
+        {
+            return stem.size() >= 4 && stem.size() <= 64 &&
+                stem.find_first_not_of(L"abcdefghijklmnopqrstuvwxyz0123456789_-") == std::wstring::npos;
+        }
+
+        bool Index(HANDLE file, IDebugSymbols3& symbols, Engine& e)
+        {
+            FaultSite inventory;
+            auto& raw = inventory.directory.emplace();
+            raw.Read(file, fileBytes);
+            const ReportedModules loaded(symbols, e, inventory);
+            directory = L"{" + loaded.Fields(inventory).substr(1) + L"}";
+            if (!loaded.listed) { status = L"incomplete_module_list"; return false; }
+
+            status = L"invalid_name_table";
+            if (raw.nameStart < raw.offset + raw.count * TriageDirectory::Stride ||
+                raw.nameStart > raw.endOffset || raw.nameLength > raw.endOffset - raw.nameStart ||
+                !raw.nameLength || raw.nameLength > (4u << 20)) { return false; }
+            std::vector<uint8_t> table(raw.nameLength);
+            DWORD got = 0;
+            if (!approved_file::ReadAt(file, raw.nameStart, table.data(), raw.nameLength, &got) ||
+                got != raw.nameLength) { return false; }
+
+            using Extent = TriageDirectory::Extent;
+            std::map<Extent, ULONG> indices;
+            for (ULONG i = 0; i < loaded.loaded; ++i)
+            {
+                const auto& m = loaded.all[i];
+                if (!indices.emplace(Extent{m.Base, m.Size}, i).second)
+                { status = L"ambiguous_module_range"; return false; }
+            }
+            // Identical inventories can contain the same ambiguous address.
+            // Compare distances so an extent ending at UINT64_MAX cannot wrap.
+            Extent prior{};
+            for (const auto& indexed : indices)
+            {
+                const auto& range = indexed.first;
+                if (range.first - prior.first < prior.second)
+                { status = L"ambiguous_module_range"; return false; }
+                prior = range;
+            }
+            for (DWORD i = 0; i < raw.count; ++i)
+            {
+                const auto pos = raw.nameOffsets[i];
+                if (pos < raw.nameStart || pos - raw.nameStart > raw.nameLength) { return false; }
+                const auto at = pos - raw.nameStart;
+                const auto available = raw.nameLength - at;
+                DWORD chars = 0;
+                if ((at & 1) || available < sizeof(chars)) { return false; }
+                std::memcpy(&chars, table.data() + at, sizeof(chars));
+                if (!chars || chars > 1024 || chars > (available - sizeof(chars)) / sizeof(wchar_t)) { return false; }
+                std::wstring path(chars, L'\0');
+                std::memcpy(path.data(), table.data() + at + sizeof(chars), chars * sizeof(wchar_t));
+                if (path.find(L'\0') != std::wstring::npos) { return false; }
+                const auto leaf = path.substr(path.find_last_of(L"\\/") + 1);
+                const auto key = Lower(leaf);
+                if (key.size() <= 4 || key.compare(key.size() - 4, 4, L".sys") != 0) { continue; }
+                const auto stem = key.substr(0, key.size() - 4);
+                if (!Eligible(stem)) { continue; }
+                const auto& range = raw.entries[i];
+                const auto index = indices.at(range);
+                wchar_t name[1025]{};
+                ULONG used = 0;
+                const auto hr = symbols.GetModuleNameStringWide(DEBUG_MODNAME_IMAGE, index, range.first,
+                    name, static_cast<ULONG>(std::size(name)), &used);
+                if (hr != S_OK || !used || used > std::size(name) || name[used - 1] || std::wcslen(name) != used - 1)
+                { status = L"image_name_unavailable"; return false; }
+                const std::wstring reported(name);
+                if (Lower(reported.substr(reported.find_last_of(L"\\/") + 1)) != key)
+                { status = L"image_name_mismatch"; return false; }
+                byStem[stem].push_back({index, raw.offset + i * TriageDirectory::Stride, pos, range.first, range.second, leaf});
+                ++candidates;
+            }
+            if (!candidates) { status = L"no_eligible_driver_names"; return false; }
+            return true;
+        }
+
+        bool Match(const WheaDriverPayload::Section& section, size_t at, size_t width, const std::wstring& text)
+        {
+            const auto key = Lower(text);
+            if (!Eligible(key)) { return true; }
+            const auto it = byStem.find(key);
+            if (it == byStem.end()) { return true; }
+            if (it->second.size() != 1) { status = L"ambiguous_driver_name"; return false; }
+            if (hits == Limit) { status = L"match_limit_exceeded"; return false; }
+            const auto& image = it->second.front();
+            if (hits++) { matches += L","; }
+            matches += L"{\"opaque_section_index\":" + std::to_wstring(section.index) +
+                L",\"section_byte_offset\":" + std::to_wstring(at) +
+                L",\"record_byte_offset\":" + std::to_wstring(section.offset + at) +
+                L",\"text_bytes\":" + std::to_wstring(text.size() * width) +
+                L",\"encoding\":" + Quote(width == 1 ? L"ascii_prefix" : L"utf16le_zero_terminated") +
+                L",\"driver_stem_text\":" + Quote(text) + L",\"image_leaf\":" + Quote(image.leaf) +
+                L",\"triage_entry_offset\":" + std::to_wstring(image.entry) +
+                L",\"triage_name_offset\":" + std::to_wstring(image.name) +
+                L",\"loaded_index\":" + std::to_wstring(image.index) +
+                L",\"base\":" + Hex(image.base) + L",\"size\":" + std::to_wstring(image.size) + L"}";
+            return true;
+        }
+
+        bool Compare(const WheaDriverPayload& payload)
+        {
+            for (const auto& s : payload.opaque)
+            {
+                const auto* bytes = payload.bytes.data() + s.offset;
+                // Whole printable ASCII prefix only. Never cut a token down to a matching substring.
+                size_t n = 0;
+                while (n < s.length && bytes[n] >= 32 && bytes[n] <= 126) { ++n; }
+                if (n >= 4 && n <= 64 && (n == s.length || bytes[n] < 32) &&
+                    !Match(s, 0, 1, std::wstring(bytes, bytes + n))) { return false; }
+                // Maximal runs of printable ASCII code units, aligned to the section.
+                // Only a complete zero code unit can terminate a candidate.
+                size_t start = 0;
+                for (size_t i = 0; i + 1 < s.length; i += 2)
+                {
+                    const unsigned c = bytes[i] | (unsigned(bytes[i + 1]) << 8);
+                    if (c >= 32 && c <= 126) { continue; }
+                    if (!c && i - start >= 8 && i - start <= 128)
+                    {
+                        std::wstring text;
+                        for (size_t j = start; j < i; j += 2) { text.push_back(bytes[j]); }
+                        if (!Match(s, start, 2, text)) { return false; }
+                    }
+                    start = i + 2;
+                }
+                ++compared;
+            }
+            return true;
+        }
+
+        void Read(IDebugClient4& client, IDebugSymbols3& symbols, Engine& e, HANDLE file,
+            const SavedCrashStop& stop, ULONG qualifier)
+        {
+            if (!(*e.stop == stop)) { status = L"conflicting_stop_data"; return; }
+            if (!e.initialStop) { status = L"initial_stop_unavailable"; return; }
+            if (stop.code != 0x124 || stop.args[0] != 0x10) { status = L"different_stop_source"; return; }
+            if (dumpType != DUMP_TYPE_TRIAGE || qualifier != DEBUG_KERNEL_SMALL_DUMP)
+            { status = L"unsupported_dump_type"; return; }
+            // The SDK reserves the high bits. Only inspect bytes if the defined
+            // bits indicate kernel triage alone, or an ordinary zero attribute word.
+            if (attributes && (attributes & KnownDumpBits) != 0x8u) { status = L"unsupported_dump_attributes"; return; }
+            WheaDriverPayload payload;
+            InspectStopWheaRecord(client, stop.args[0], stop.args[1], stop.args[2], stop.args[3], record, &payload);
+            if (record.status != L"linked") { status = L"record_unavailable"; return; }
+            if (!payload.driverFlag) { status = L"driver_flag_missing"; return; }
+            if (!payload.qualified) { status = L"other_record_qualifiers"; return; }
+            if (payload.opaque.empty()) { status = L"no_opaque_sections"; return; }
+            if (!Index(file, symbols, e) || !Compare(payload)) { return; }
+            complete = true;
+            status = L"compared";
+        }
+
+        std::wstring Json() const
+        {
+            return L"{\"status\":" + Quote(status) + L",\"unknown_attribute_bits\":" + Hex(attributes & ~KnownDumpBits) +
+                L",\"driver_comparison_scope\":\"stored_bytes_only\",\"whea_driver_record\":" + record.Json() + L",\"module_inventory\":" + directory +
+                L",\"eligible_driver_count\":" + (complete ? std::to_wstring(candidates) : L"null") +
+                L",\"opaque_sections_compared\":" + std::to_wstring(compared) +
+                L",\"match_limit\":" + std::to_wstring(Limit) +
+                L",\"driver_text_matches\":" + (complete ? L"[" + matches + L"]" : L"null") +
+                L",\"section_format_decoded\":false,\"reporting_driver_verified\":false}";
+        }
+
+        std::wstring Hypothesis() const
+        {
+            const auto state = !complete ? L"unresolved" : hits ? L"same_text_observed" : L"no_match_in_scope";
+            return L"{\"candidate\":\"driver_name_in_opaque_section\",\"state\":" + Quote(state) +
+                L",\"support\":" + (complete && hits ?
+                    L"[\"/whea_driver/driver_text_matches\",\"/whea_driver/whea_driver_record/sections\","
+                    L"\"/whea_driver/module_inventory\",\"/header/bugcheck\",\"/dbgeng/bugcheck\"]" : L"[]") +
+                L",\"contrary\":" + (complete && !hits ? L"[\"/whea_driver/driver_text_matches\"]" : L"[]") +
+                L",\"missing\":[" + (complete ? std::wstring() : Quote(L"/whea_driver/status") + L",") +
+                (attributes & ~KnownDumpBits ? Quote(L"/whea_driver/unknown_attribute_bits") + L"," : L"") +
+                L"\"/whea_driver/section_format_decoded\",\"/whea_driver/reporting_driver_verified\"],"
+                L"\"next\":\"compare_the_reporting_path_with_independent_device_and_host_logs\"}";
         }
     };
 
@@ -472,7 +692,7 @@ namespace
 
     void Inspect(HANDLE file, const CONTEXT& headerContext, bool hasContext, Engine& e,
         const SavedCrashStop& headerStop, bool ordinaryDump, WheaRecord* record, SavedCrashClock* clock,
-        ULONG headerBuild, FaultSite* fault)
+        ULONG headerBuild, FaultSite* fault, DriverObservation* driver)
     {
         const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         e.Call(L"com_initialize", initialized);
@@ -525,6 +745,7 @@ namespace
                 const bool state = e.Call(L"execution_status", control->GetExecutionStatus(&status));
                 if (state) { e.execution = std::to_wstring(status); }
                 e.initialStop = event && state && status == DEBUG_STATUS_BREAK;
+                if (driver && e.stop) { driver->Read(*client.Get(), *symbols.Get(), e, file, headerStop, qualifier); }
                 if (record && e.stop)
                 {
                     if (!(*e.stop == headerStop)) { record->status = L"conflicting_stop_data"; }
@@ -600,6 +821,7 @@ namespace
     struct Options
     {
         bool fault = false, exception = false, whea = false, wheaEvent = false, compareTime = false, bootWindow = false;
+        bool driver = false;
         size_t rebootArg = 0;
         uint64_t recordId = 0, firstClockRecord = 0, wheaRecordId = 0, windowWheaId = 0;
     };
@@ -608,6 +830,11 @@ namespace
     {
         if (args.size() < 3 || args[1] != L"--sha256" || !IsDigest(args[2])) { return false; }
         size_t i = 3;
+        if (i < args.size() && args[i] == L"--whea-driver")
+        {
+            options.driver = true;
+            return args.size() == i + 1;
+        }
         if (i < args.size() && (args[i] == L"--fault-site" || args[i] == L"--exception-context"))
         {
             options.fault = true;
@@ -662,7 +889,7 @@ std::wstring SavedCrashStop::Json() const
 
 static int Diagnose(const std::vector<std::wstring>& args, const Options& options)
 {
-    const unsigned version = options.windowWheaId ? 10 : options.wheaRecordId ? 9 : options.exception ? 8 :
+    const unsigned version = options.driver ? 11 : options.windowWheaId ? 10 : options.wheaRecordId ? 9 : options.exception ? 8 :
         options.fault ? 7 : options.bootWindow ? 6 : options.firstClockRecord ? 5 :
         options.compareTime ? 4 : options.rebootArg ? 3 : options.whea ? 2 : 1;
     const auto expected = LowerDigest(args[2]);
@@ -686,10 +913,14 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
     static_assert(sizeof(context) <= sizeof(h.ContextRecord));
     std::memcpy(&context, h.ContextRecord, sizeof(context));
     const bool hasContext = (context.ContextFlags & 0x00ff0001u) == CONTEXT_CONTROL && context.Rip && context.Rsp;
-    const bool knownAttributes = (h.Attributes.Attributes & ~0x3ffu) == 0;
+    const bool knownAttributes = (h.Attributes.Attributes & ~KnownDumpBits) == 0;
     Engine e;
     const bool ordinaryDump = knownAttributes && !h.Attributes.LiveDumpGeneratedDump && !h.Attributes.DumpIsGeneratedOffline;
     WheaRecord record;
+    DriverObservation driver;
+    driver.attributes = h.Attributes.Attributes;
+    driver.dumpType = h.DumpType;
+    driver.fileBytes = source.Bytes();
     FaultSite fault;
     fault.exception = options.exception;
     if (options.fault && h.DumpType == DUMP_TYPE_TRIAGE && ordinaryDump &&
@@ -699,7 +930,8 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
     }
     SavedCrashClock clock{h.SystemTime.QuadPart, h.SystemUpTime.QuadPart};
     Inspect(source.Handle(), context, hasContext, e, stop, ordinaryDump, options.whea ? &record : nullptr,
-        options.compareTime ? &clock : nullptr, h.MinorVersion, options.fault ? &fault : nullptr);
+        options.compareTime ? &clock : nullptr, h.MinorVersion, options.fault ? &fault : nullptr,
+        options.driver ? &driver : nullptr);
     auto event = options.wheaRecordId ?
         CompareWheaArchive(ReadWheaArchive(args[5], LowerDigest(args[7]), options.wheaRecordId), record) :
         options.wheaEvent ? CompareSavedWheaEvent(args[5], LowerDigest(args[7]), record) : WheaEventComparison{};
@@ -742,6 +974,7 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
         (e.stop ? e.stop->Json() : L"null") + L",\"selected_context\":" + e.selected +
         L",\"frames\":" + e.frames + L",\"frame_limit_reached\":" + Bool(e.atLimit) + L"}";
     if (options.fault) { report += (options.exception ? L",\"exception_context\":" : L",\"fault_site\":") + fault.Json(); }
+    if (options.driver) { report += L",\"whea_driver\":" + driver.Json(); }
     if (options.whea) { report += L",\"whea_record\":" + record.Json(); }
     if (options.wheaEvent || wheaWindow) { report += L",\"whea_event\":" + event.report; }
     if (reboot) { report += L",\"reboot_event\":" + reboot->Json(); }
@@ -764,6 +997,7 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
         L",\"next\":" + Quote(options.whea && record.status == L"linked" ? L"inspect_the_linked_whea_sections" :
             L"inspect_the_corresponding_whea_error_record") + L"},";
     if (options.fault) { report += fault.Hypothesis() + L","; }
+    if (options.driver) { report += driver.Hypothesis() + L","; }
     if (options.whea) { report += record.Hypothesis() + L","; }
     if (options.wheaEvent || wheaWindow) { report += event.Hypothesis() + L","; }
     if (wheaWindow) { report += wheaWindow->hypothesis + L","; }
@@ -782,7 +1016,7 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
         L",\"next\":\"verify_unwind_and_inspect_the_fault_context\"},";
     report += L"{\"candidate\":\"earlier_corruption\",\"state\":\"unresolved\",\"support\":[],\"contrary\":[],"
         L"\"next\":\"compare_prior_object_and_allocation_history\"}]}}";
-    const bool complete = match && (!options.fault || fault.complete) && (!options.wheaRecordId || event.samePayload.has_value()) &&
+    const bool complete = match && (!options.driver || driver.complete) && (!options.fault || fault.complete) && (!options.wheaRecordId || event.samePayload.has_value()) &&
         (!wheaWindow || wheaWindow->complete);
     return WriteCapabilityJson(report) ? (complete ? 0 : 1) : 2;
 }
@@ -798,8 +1032,9 @@ int RunCrashDumpDiagnosis(const std::vector<std::wstring>& args)
         auto usage = [&] {
             return WriteWithDistinctInput(STD_ERROR_HANDLE, args.empty() ? L"" : args.front(), [] {
                 std::wcerr << L"usage: KnLiveDbg.exe --crash-diagnose <local-kernel-dump> --sha256 <digest> "
-                    L"[--fault-site | --exception-context | --whea [--event-xml <file> --event-sha256 <digest> | --event-log <local.evtx> --event-sha256 <digest> --event-record-id <decimal>]] "
+                    L"[--fault-site | --exception-context | --whea-driver | --whea [--event-xml <file> --event-sha256 <digest> | --event-log <local.evtx> --event-sha256 <digest> --event-record-id <decimal>]] "
                     L"[--reboot-log <local.evtx> --log-sha256 <digest> --record-id <decimal> [--compare-time [--clock-history-from <first-record-id> [--boot-window [--whea-record-id <decimal>]]]]]\n"
+                    L"  --whea-driver accepts no other options and compares saved bytes only.\n"
                     L"  --whea-record-id requires --whea and one reboot log without a separate event input.\n";
                 return 2;
             });

@@ -7,6 +7,41 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Driver names in saved WHEA records
+
+On 2026-12-23 KST the Windows x64 development controller completed
+[byte comparisons](COMMAND_REFERENCE.md#compare-driver-names-with-opaque-whea-sections)
+on two private small dumps. Both contained duplicate copies of the error
+record. The Windows SDK debugger read the record at the address in the
+second stop parameter. Its bytes reproduced the controller's digest in
+each case. A separate reader rechecked the section hashes, matched text,
+offsets, original directory entries and counted names. The debugger's
+module list agreed on the corresponding names and bases. The default and
+`--whea` reports for both files matched the preceding executable's parsed
+JSON. The ordinary queries still withheld record reads for unknown flags.
+
+The [ten driver comparison tests](../tools/test-whea-driver.py) use
+generated inputs. Two different records on either side of the selected
+record could neither add nor suppress a match. A one-byte overlap in the
+loaded ranges initially passed. It now withholds the list, while adjacent
+ranges still work. The tests also cover duplicate names, damaged name
+tables, short reads, a false driver flag, conflicting qualifications,
+partial tokens and the 64-match boundary. A blocked read now reports
+`not_attempted` separately from the reason for skipping it.
+
+Another 61 checks covered the saved crash, exception, fault-site,
+record, XML, archive and boot-window routes. The command self-test
+passed 3,112 checks. The documented PowerShell example ran on an owned
+dump. All 158 public-content tests passed, including checks for detached
+fragments of the new output.
+
+Four translation units were compiled serially with MSVC x64 and linked
+with 202 verified unchanged objects using `/O2` and `/MT` without
+whole-program optimization or a PDB. These observations cover small
+dumps and selected text representations. The [comparison](ARCHITECTURE.md#whea-driver-name-comparison)
+does not authenticate a record, decode a vendor payload, verify a stack
+unwind or identify a root cause. No project driver was loaded.
+
 ## WHEA publication across a saved restart
 
 On 2026-12-13 KST, the current main x64 Release controller read

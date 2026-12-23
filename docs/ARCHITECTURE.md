@@ -15170,6 +15170,47 @@ bytes and undecodable fields remain explicit. Verifying the crash on a
 particular host or attributing it to a device or driver requires evidence
 independent of the dump.
 
+### WHEA driver name comparison
+
+The [driver comparison](COMMAND_REFERENCE.md#compare-driver-names-with-opaque-whea-sections)
+operates on the saved file only. It requires matching AMD64 small-dump
+types, an initial debugger break and matching stop tuples from the header
+and debugger. The stop must be `0x124` with source `0x10`. The attribute
+word must be zero or have only the kernel triage flag among the ten bits
+defined by the SDK. The report preserves all remaining bits. Unknown
+attributes still prevent ordinary stop qualification. The mode cannot be
+combined with event, reboot or other analysis options.
+
+The reader follows the second parameter once through the
+[bounded CPER reader](#stop-linked-whea-records). It never searches the
+dump for signatures or follows addresses in section bodies. Comparison
+requires a complete fatal record marked as driver reported with no
+other record qualifiers. Only sections with unrecognized types enter
+the text comparison. Recognized types, including the opaque x86/x64
+processor section, stay outside it.
+
+The raw directory and debugger must agree on all loaded ranges, up to
+4,096. Ranges may touch but must be disjoint. The name table must fit
+between the module directory and the triage trailer and occupy at most
+4 MiB. A counted name has 1 to 1,024 UTF-16 units without embedded zeros.
+The leaf of each eligible `.sys` image must agree with the debugger image
+name after ASCII case folding. An eligible stem has 4 to 64 ASCII
+letters, digits, underscores or hyphens.
+
+The reader compares two forms of text with the complete stem. It checks
+a printable ASCII prefix ending at a control byte or the section end,
+and maximal runs of printable ASCII code units in UTF-16LE aligned to
+the section and terminated by a full zero unit. Matching ignores ASCII
+case. Each row carries the section index, byte offsets within the section
+and record, encoded length excluding the terminator, module range and
+file offsets of the directory entry and counted name. A duplicate matching
+stem or a 65th hit withholds the entire list. Empty results cover only
+these encodings and eligible names.
+
+Both sources are part of one unauthenticated file. A match cannot
+establish a field's meaning, driver execution, who reported the error or
+which device failed. [Validation and limitations](VALIDATION.md#driver-names-in-saved-whea-records)
+
 ### Saved WHEA event comparison
 
 An optional second fixed-drive input holds the XML of one Windows System

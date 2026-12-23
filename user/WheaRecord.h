@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <optional>
+#include <vector>
 
 // Evidence from the one CPER named by a matched saved AMD64 stop tuple.
 struct WheaRecord
@@ -20,5 +21,16 @@ struct WheaRecord
     std::wstring Hypothesis() const;
 };
 
+// Only the opt-in comparison keeps the bytes of the already validated CPER.
+// Offsets refer to this buffer, never to additional target addresses.
+struct WheaDriverPayload
+{
+    struct Section { size_t index, offset, length; };
+    std::vector<uint8_t> bytes;
+    std::vector<Section> opaque;
+    bool driverFlag = false;
+    bool qualified = false;
+};
+
 void InspectStopWheaRecord(IDebugClient4& client, uint64_t sourceType, uint64_t address,
-    uint64_t statusHigh, uint64_t statusLow, WheaRecord& result);
+    uint64_t statusHigh, uint64_t statusLow, WheaRecord& result, WheaDriverPayload* driver = nullptr);

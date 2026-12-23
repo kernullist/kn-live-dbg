@@ -203,7 +203,7 @@ namespace
     }
 
     std::wstring SectionJson(const Descriptor& d, const uint8_t* bytes, const std::wstring& sha,
-        McaComparison& compare, bool& incomplete)
+        McaComparison& compare, bool& incomplete, bool& unknown)
     {
         const wchar_t* type = L"unknown";
         std::wstring fields = L"null";
@@ -229,6 +229,7 @@ namespace
         {
             decode = L"opaque";
             if (IsEqualGUID(d.SectionType, XPF_PROCESSOR_ERROR_SECTION_GUID)) { type = L"x86_x64_processor"; }
+            else { unknown = true; }
         }
         incomplete = fields == L"null" && std::wcscmp(decode, L"opaque") != 0;
         if (incomplete && std::wcscmp(decode, L"selected_fields") == 0) { decode = L"body_too_short"; }
@@ -253,7 +254,7 @@ namespace
         }
     }
 
-    void ParseSections(const Header& h, const std::vector<uint8_t>& data, uint64_t sourceType, WheaRecord& r)
+    void ParseSections(const Header& h, const std::vector<uint8_t>& data, uint64_t sourceType, WheaRecord& r, WheaDriverPayload* driver)
     {
         const size_t tableEnd = sizeof(Header) + h.SectionCount * sizeof(Descriptor);
         std::vector<Descriptor> desc(h.SectionCount);
@@ -283,8 +284,12 @@ namespace
             const auto* bytes = data.data() + d.SectionOffset;
             std::wstring sha;
             if (!Digest(bytes, d.SectionLength, sha)) { r.status = L"digest_unavailable"; return; }
-            bool incompleteHere = false;
-            Append(sections, SectionJson(d, bytes, sha, compare, incompleteHere));
+            bool incompleteHere = false, unknown = false;
+            Append(sections, SectionJson(d, bytes, sha, compare, incompleteHere, unknown));
+            if (driver && unknown)
+            {
+                driver->opaque.push_back({static_cast<size_t>(&d - desc.data()), d.SectionOffset, d.SectionLength});
+            }
             incomplete |= incompleteHere;
             const auto rank = SeverityRank(d.SectionSeverity);
             highestSeverity = (std::max)(highestSeverity, rank);
@@ -319,11 +324,18 @@ namespace
             L"inconsistent_section_severity", r.contrary);
         if (headerSeverity >= 0 && h.Severity != WheaErrSevFatal)
         { Append(r.contrary, Quote(L"/whea_record/header/severity")); }
+        if (driver)
+        {
+            driver->driverFlag = h.Flags.DeviceDriver != 0;
+            // The device-driver qualifier itself is expected. Do not conflate a
+            // previous, simulated, recovered or otherwise qualified record with it.
+            driver->qualified = index == 1 && driver->driverFlag && h.Severity == WheaErrSevFatal;
+        }
         if (!r.issues.empty()) { r.fatalState = L"qualified_record"; }
         else { r.fatalState = h.Severity == WheaErrSevFatal ? L"supported_by_record" : L"different_record_severity"; }
     }
 
-    void ReadRecord(SavedRecord& reader, uint64_t sourceType, WheaRecord& r)
+    void ReadRecord(SavedRecord& reader, uint64_t sourceType, WheaRecord& r, WheaDriverPayload* driver)
     {
         if (!reader.ReadTo(sizeof(Header))) { return; }
         Header h{};
@@ -335,13 +347,14 @@ namespace
         if (!h.SectionCount || h.Length < sizeof(Header) + h.SectionCount * sizeof(Descriptor))
         { r.status = L"invalid_header_extent"; return; }
         if (h.Length > MaxLength || h.SectionCount > MaxSections) { r.status = L"record_budget_exceeded"; return; }
-        if (reader.ReadTo(h.Length)) { ParseSections(h, reader.Data, sourceType, r); }
+        if (reader.ReadTo(h.Length)) { ParseSections(h, reader.Data, sourceType, r, driver); }
     }
 }
 
 void InspectStopWheaRecord(IDebugClient4& client, uint64_t sourceType, uint64_t address,
-    uint64_t statusHigh, uint64_t statusLow, WheaRecord& result)
+    uint64_t statusHigh, uint64_t statusLow, WheaRecord& result, WheaDriverPayload* driver)
 {
+    if (driver) { *driver = {}; }
     if (sourceType > 0x10 || (sourceType >= 9 && sourceType <= 0xb))
     { result.status = L"unsupported_amd64_error_source"; return; }
     if (sourceType == 0 && statusHigh <= UINT32_MAX && statusLow <= UINT32_MAX)
@@ -351,7 +364,7 @@ void InspectStopWheaRecord(IDebugClient4& client, uint64_t sourceType, uint64_t 
     ComPtr<IDebugDataSpaces> spaces;
     if (FAILED(client.QueryInterface(IID_PPV_ARGS(spaces.GetAddressOf())))) { result.status = L"data_spaces_unavailable"; return; }
     SavedRecord reader(*spaces.Get(), address, result);
-    ReadRecord(reader, sourceType, result);
+    ReadRecord(reader, sourceType, result, driver);
     result.captured = reader.Data.size();
     if (result.captured && !Digest(reader.Data.data(), result.captured, result.digest))
     {
@@ -361,6 +374,11 @@ void InspectStopWheaRecord(IDebugClient4& client, uint64_t sourceType, uint64_t 
         result.issues.clear();
         result.contrary.clear();
         result.missing.clear();
+    }
+    if (driver)
+    {
+        if (result.status == L"linked") { driver->bytes = std::move(reader.Data); }
+        else { *driver = {}; }
     }
 }
 

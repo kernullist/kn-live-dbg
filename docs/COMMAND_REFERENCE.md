@@ -11807,6 +11807,40 @@ inapplicable data. `qualifiers` and the hypothesis's `contrary` and
 ones. Hardware identifiers, addresses and the report belong with the
 original private dump. [WHEA evidence boundaries](ARCHITECTURE.md#stop-linked-whea-records)
 
+### Compare driver names with opaque WHEA sections
+
+On development main, use `--whea-driver` alone after the dump path and
+SHA-256 to compare names in a saved AMD64 kernel small dump. This mode
+requires a matching `0x124` stop with first parameter `0x10`. It produces
+`kn.crash_diagnosis.v11`. Keep the output private.
+
+```powershell
+$dump = Get-Item -LiteralPath '.\saved-kernel.dmp'
+$pin = (Get-FileHash -LiteralPath $dump.FullName -Algorithm SHA256).Hash
+$json = & KnLiveDbg.exe --crash-diagnose $dump.FullName --sha256 $pin --whea-driver
+$code = $LASTEXITCODE
+if ($code -eq 2) { throw 'Could not read the diagnosis output.' }
+$report = $json | ConvertFrom-Json
+$report.status
+$check = $report.whea_driver
+if ($null -ne $check) {
+    $check | Select-Object status, unknown_attribute_bits, eligible_driver_count, opaque_sections_compared
+    $check.driver_text_matches | Format-Table image_leaf, opaque_section_index, section_byte_offset, text_bytes, encoding
+}
+```
+
+Exit 0 means the comparison finished, including when the list is empty.
+Exit 1 means the input or comparison was unresolved. Check the outer
+status first. An admitted input can have matching stop data and still
+lack a usable record or module list. An unresolved comparison returns
+null for matches. A name in a section only establishes a text match.
+Confirm the reporting path with an independent stack and device logs.
+
+The ordinary [record query](#read-the-whea-record-from-a-saved-bugcheck)
+continues to withhold reads for unrecognized attributes. This separate
+[byte comparison](ARCHITECTURE.md#whea-driver-name-comparison) preserves
+the unknown bits and cannot qualify a stop or select a cause.
+
 ### Compare a saved WHEA event with the dump
 
 Use the XML view of **one** System event exported independently of the dump.

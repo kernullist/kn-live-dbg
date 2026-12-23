@@ -2115,6 +2115,20 @@ class PublicContentTests(unittest.TestCase):
                         self.assertIn("private-evidence-bundle", {hit["rule"] for hit in hits})
         self.assertFalse(AUDIT.inspect("example.json", b'{"before":1,"after":2,"mixed":0,"first_sample":10}'))
 
+    def test_whea_driver_comparison_and_fragments(self):
+        rows = (dict(schema="kn.crash_diagnosis.v11"), dict(whea_driver={}), dict(whea_driver_record={}),
+                dict(driver_comparison_scope="stored_bytes_only"),
+                dict(driver_text_matches=[]), dict(driver_stem_text="Example"), dict(opaque_section_index=0),
+                dict(opaque_sections_compared=1), dict(triage_name_offset=0), dict(eligible_driver_count=1),
+                dict(section_format_decoded=False), dict(reporting_driver_verified=False),
+                dict(candidate="driver_name_in_opaque_section"))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                clip = ("log\n" + json.dumps({"result": [row]})[:-2]).encode(encoding)
+                with self.subTest(row=row, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {v["rule"] for v in AUDIT.inspect("capture.txt", clip)})
+        self.assertFalse(AUDIT.inspect("ordinary.json", b'{"driver":"demo","matches":[],"encoding":"ascii"}'))
+
     def test_saved_whea_window_and_fragments(self):
         rows = (dict(schema="kn.crash_diagnosis.v10"), dict(schema="kn.whea_boot_window.v1"),
                 dict(whea_window={}), dict(whea_record_window="previous"), dict(whea_timestamp_window="receiving"),
