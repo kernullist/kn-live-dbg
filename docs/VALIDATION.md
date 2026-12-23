@@ -13917,6 +13917,52 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Saved return positions on 2026-12-24
+
+On Windows x64, the [return position command](COMMAND_REFERENCE.md#check-return-positions-against-an-image)
+used the same private small dump, local reference images and test
+certificate pin as the [image check](#signed-image-comparison-on-2026-12-23).
+The first four computed returns and next stack pointers agreed with an
+existing symbolized SDK CDB trace. One V3 prolog and three V2 bodies
+led to the first return into another recorded module. Only the first
+transition agreed with the reader run without symbols. The second differed
+and the next two were left unpaired. The result was `unwind_conflict` and
+exit 1 even though the initial 16 bytes matched. These readings use the
+same dump. The comparison cannot establish which instructions executed.
+
+The installed image stopped at the build check. Without `--unwind` both
+inputs reproduced the preceding command's JSON after excluding only
+the signature check start and end times.
+
+- Python 3.12 ran all 22 [image and unwind tests](../tools/test-crash-image.py)
+  with the files and pin arguments described below. The signed test
+  image also needs a V2 function with a small allocation and an explicit
+  epilog in `.text`. The generated dumps exercised all three starting
+  modes, both exception record layouts, a matching transition, a divergent
+  reader, missing inputs, saved record overlap and the frame cap.
+- In-memory controls checked V1 prolog slots, V2 epilog ranges and
+  truncation, V3 instruction boundaries, extended offsets, inherited
+  epilogs, malformed tables and unsupported frames. No modified test
+  image was used as signed input.
+- The ten [instruction window tests](../tools/test-crash-window.py) with SDK KD,
+  3,112 command self-checks and 163 public-content tests passed.
+  The checker rejected detached unwind evidence and accepted an unrelated
+  progress record after the generic operation count was renamed.
+
+An additional offline pass sampled the first, middle and last byte
+of each runtime entry in the two kernels. The first pass rejected
+records where a register save shared the allocation's completion
+offset. The calculator now allows co-located saves and rejects
+duplicate adjustments. The repeat pass calculated adjustments at
+88,186 of 124,470 sampled positions in the archived image and
+88,536 of 124,623 in the installed image. Counts include repeated
+positions for short entries. These are parser coverage counts.
+No reference stack was available for these arbitrary positions.
+
+The [supported range](ARCHITECTURE.md#calculating-saved-return-positions)
+excludes general register recovery, code comparison in subsequent frames
+and verification across module boundaries. No project driver was loaded.
+
 ## Signed image comparison on 2026-12-23
 
 On Windows x64 with Python 3.12, the [comparison command](COMMAND_REFERENCE.md#compare-a-saved-instruction-with-a-signed-image)

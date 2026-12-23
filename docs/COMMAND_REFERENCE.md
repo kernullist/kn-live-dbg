@@ -11853,6 +11853,38 @@ The optional [saved bytes](ARCHITECTURE.md#saved-bytes-at-the-reported-instructi
 use the reported exception IP only after its context and top frame agree.
 Keep dumps, receipts and both stack projections local.
 
+### Check return positions against an image
+
+Prepare the `$comparison` arguments in [the signed image example](#compare-a-saved-instruction-with-a-signed-image).
+Use the same private local files and separately approved pins.
+Add `--unwind` once to request `kn.crash_image.v2` on development main.
+Without it the byte comparison retains its first report version.
+
+```powershell
+$json = & python -E -s -B -X utf8 tools/compare-crash-image.py @comparison --unwind
+$exit = $LASTEXITCODE
+if ($exit -notin 0, 1 -or -not $json) { throw 'Return position check failed' }
+$result = $json | ConvertFrom-Json
+$result.status
+$result.reason
+$result.reference_unwind.unwind_stop
+$result.reference_unwind.reader_agreement_prefix
+$result.reference_unwind.unwind_steps |
+    Select-Object unwind_version,unwind_stack_offset,unwind_stack_adjustment,unwind_slot_offset,reader_transition_agrees
+```
+
+Exit 0 (`unwind_prefix_agrees`) requires at least one transition, agreement
+through the first return into a different loaded range and no missing
+comparison in that prefix. Exit 1 distinguishes a saved window difference,
+an unresolved prerequisite and `unwind_conflict`. For a conflict, compare
+the first disputed slot with an independent symbolized stack. A null
+transition can indicate that the paths have already diverged. Exit 2
+indicates an option or output error. Keep the complete report private.
+
+The [calculation](ARCHITECTURE.md#calculating-saved-return-positions)
+uses one image and a bounded stack. A matching prefix cannot establish
+the complete execution path or identify the cause.
+
 ### Compare a saved instruction with a signed image
 
 From the root of development main on Windows x64, use Python 3.12 and a

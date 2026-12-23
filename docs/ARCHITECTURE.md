@@ -15255,6 +15255,55 @@ bytes and undecodable fields remain explicit. Verifying the crash on a
 particular host or attributing it to a device or driver requires evidence
 independent of the dump.
 
+### Calculating saved return positions
+
+On development main, [`--unwind`](COMMAND_REFERENCE.md#check-return-positions-against-an-image)
+requires a successful [signed image comparison](#comparing-saved-code-with-a-signed-image).
+It tests how many consecutive reader transitions agree with a second
+calculation from that image's exception directory and the saved stack.
+
+The starting instruction and stack pointer must match the first reader
+frame. The saved header supplies both for `top` and `fault`. A fault
+reported at a different instruction cannot borrow this stack. Selected
+registers must agree when available. For `exception` the tool rereads
+the context from the saved stack, checks its digest and uses the saved
+exception IP and SP. It excludes exception records and the linked WHEA
+record from the stack spans traversed in the relevant modes.
+
+[The calculator](../tools/crash_unwind.py) checks the size, order and
+disjoint ranges of the runtime function table. Each lookup uses a
+half-open range. Missing entries leave the frame unresolved. The tool
+keeps the directory digest, entry position, record extent and digest,
+operation counts and byte adjustment. It applies only operations
+preceding the current instruction. Multiple saves at a common completion
+offset can accompany one stack adjustment. Repeated adjustments at
+that offset leave the calculation unresolved.
+
+| Format | Interpretation for fixed stack positions |
+| --- | --- |
+| V1 | Use completed prolog operations. Stop in the body because ruling out an epilog would require instruction decoding. [AMD64 unwind codes](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64?view=msvc-170) |
+| V2 | Read the leading epilog descriptors, including padding and offsets from the end. Exclude epilogs before interpreting the prolog codes. [AMD64 unwinder](https://github.com/dotnet/runtime/blob/main/src/coreclr/unwinder/amd64/unwinder.cpp) |
+| V3 | Use instruction starts, including extended offsets, and check packed operations and inherited epilog descriptors. This format is a preview. [Microsoft V3 specification](https://learn.microsoft.com/en-us/cpp/build/x64-unwind-information-v3) |
+
+For each supported position, add the fixed adjustment to the current
+SP. Read one eight-byte value there and advance to the next slot.
+Require the value to fall in a single recorded kernel module range.
+For a return within the image, require executable backing and look up
+the next record. For a different module record the boundary and stop.
+The next module's code has no signature or byte comparison in this run.
+Only the starting window was compared with bytes in the dump.
+
+The projected positions never use the reader's return values as inputs.
+At each step compare current IP and SP, the reader's return, and the
+next IP and SP. Stop counting agreement at the first difference or
+missing transition. Later positions can still be calculated independently
+and carry a null comparison. The analysis is bounded to 32 transitions
+and 64 KiB of saved stack. Chained records, register-dependent frames,
+machine frames, epilogs and stack switches remain outside this check.
+No code or handlers from the reference are executed. Even a matching
+prefix leaves actual execution, unwind correctness and cause unverified.
+See the [saved example](VALIDATION.md#saved-return-positions-on-2026-12-24).
+
 ### Comparing saved code with a signed image
 
 The [offline comparison](COMMAND_REFERENCE.md#compare-a-saved-instruction-with-a-signed-image)

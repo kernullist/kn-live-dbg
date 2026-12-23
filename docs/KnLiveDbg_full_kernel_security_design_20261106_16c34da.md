@@ -1588,6 +1588,8 @@ AMD64 중지 코드 0x3B, 0x7E, 0x1000007E에서는 덤프를 열 때 선택된 
 
 저장한 AMD64 덤프에서 중지 코드 0xA, 0xD1, 0x50의 오류 명령 위치와 참조한 메모리 주소를 각각 확인한다. 헤더와 DbgEng의 중지 코드 및 인수 네 개가 모두 같고 초기 중지 상태와 덤프 속성을 확인한 경우에만 해석한다. 로드된 모듈 목록에서 해당 주소를 포함하는 범위가 하나이고 주소별 조회와 인덱스·시작 주소·크기가 일치해야 모듈을 표시한다. 저장된 명령 포인터, 디버거가 선택한 명령 포인터, 각 스택 프레임과의 일치 여부를 분리한다. 명령어 바이트, 할당 이력과 최초 손상 주체는 별도 증거가 필요하다. [오류 명령 비교](COMMAND_REFERENCE.md#locate-the-reported-instruction-in-a-saved-kernel-dump) · [검증 범위](VALIDATION.md#reported-instructions-in-generated-kernel-dumps)
 
+[저장된 반환 위치 계산](ARCHITECTURE.md#calculating-saved-return-positions)은 시작 위치의 바이트가 일치할 때 서명된 이미지의 예외 디렉터리와 덤프의 스택을 읽는다. 중지 당시의 명령·스택 포인터와 예외 컨텍스트를 구분하고 해당 위치까지 적용할 고정 스택 조정량을 계산한다. 판독기의 반환 주소를 계산에 사용하지 않는다. 매 단계의 반환값과 다음 스택 포인터를 판독기와 대조하고 처음부터 연속으로 일치하는 구간을 기록한다. 다른 모듈에 도달하거나 메타데이터를 해석할 수 없으면 계산을 멈춘다. 일치 여부만으로 실제 실행 경로나 최초 손상 주체는 확정할 수 없다. [명령과 종료 코드](COMMAND_REFERENCE.md#check-return-positions-against-an-image)
+
 [서명된 이미지 대조](ARCHITECTURE.md#comparing-saved-code-with-a-signed-image)는 덤프에서 확인된 명령 위치와 별도로 지정한 참조 파일의 같은 위치를 비교한다. 이미지와 서명 인증서의 해시를 각각 확인한 뒤 모듈 이름, 크기, 체크섬과 타임스탬프를 대조한다. 빌드가 다르거나 해당 구간을 파일에서 온전히 읽을 수 없으면 판정을 보류한다. AMD64 기본 재배치에 따른 차이를 반영하고 대조 전후의 해시를 기록한다. 일치 여부만으로 실제 로드된 파일의 출처나 실행 경로, 손상 원인을 단정할 수 없다. [사용 방법](COMMAND_REFERENCE.md#compare-a-saved-instruction-with-a-signed-image)
 
 [명령 포인터 위치의 저장 바이트](ARCHITECTURE.md#saved-bytes-at-the-reported-instruction-pointer)는 오류 인수, 예외 기록, WHEA 중지 스택 중 어느 위치를 선택했는지 구분한다. 지원하는 AMD64 소형 덤프에서 확인한 모듈 끝까지 최대 16바이트를 대조한다. 해당 범위를 덮는 모든 조각의 파일 위치와 해시를 보존한다. 중복된 위치의 값이 충돌하거나 일부가 없으면 디버거 대조를 보류한다. 전 구간이 일치해도 원본 이미지와의 동일성, 실행 여부, 최초 장애 원인은 별도 근거로 확인해야 한다. [시험 범위](VALIDATION.md#saved-instruction-windows-on-2026-12-23)

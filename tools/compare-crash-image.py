@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 from crash_image_reference import ReferenceImage, Unavailable, require
+from crash_unwind import unwind
 from etl_reader_process import WindowsFiles, file_hash, own_reader_lifetime
 from owned_module_benchmark import encoded, sha
 from retained_corpus import OutputCollision
@@ -161,9 +162,9 @@ def compare(args, report, stack):
         held[role] = item
 
     image, _, size = held["image"]
-    proof = verify_image(lambda *_: held["image"], pins["image"], args.catalog, policy)
-    report["crash_reference_signature"] = proof
-    require(proof["status"] == "verified", "unverified_reference")
+    signature = verify_image(lambda *_: held["image"], pins["image"], args.catalog, policy)
+    report["crash_reference_signature"] = signature
+    require(signature["status"] == "verified", "unverified_reference")
     content = read_at(image, 0, size)
     require(sha(content) == pins["image"], "image_changed")
     pe = ReferenceImage(content)
@@ -177,13 +178,29 @@ def compare(args, report, stack):
     report["crash_build_agreement"] = fields
     require(all(fields.values()), "different_reference_build")
     offset, raw, expected, touched = pe.normalized(location["crash_image_base"], location["crash_ip_rva"], len(saved))
+    proof = None
+    if args.unwind and saved == expected:
+        proof = unwind(pe, lambda start, size: read_at(dump, start, size), doc, args.mode, location)
     require(all(file_hash(item[0]) == pins[k] for k, item in held.items()), "input_changed")
     report["crash_image_comparison"] = dict(reference_window_offset=offset, compared_ip_bytes=len(saved),
                                            reference_original_sha256=sha(raw), reference_normalized_sha256=sha(expected),
                                            saved_window_sha256=sha(saved), window_dir64_rvas=touched,
                                            raw_window_equal=raw == saved, normalized_window_equal=expected == saved)
     report["status"] = "reference_window_equal" if saved == expected else "reference_window_differs"
-    return int(saved != expected)
+    if proof is None:
+        return int(saved != expected)
+    report["reference_unwind"] = proof
+    steps = proof["unwind_steps"]
+    if any(row["reader_transition_agrees"] is False for row in steps):
+        report["status"] = "unwind_conflict"
+    elif proof["unwind_stop"] == "different_loaded_module" and steps and proof["reader_agreement_prefix"] == len(steps):
+        report["status"] = "unwind_prefix_agrees"
+        return 0
+    else:
+        report["status"] = "unresolved"
+        report["reason"] = ("incomplete_reader_trace" if proof["unwind_stop"] == "different_loaded_module"
+                            else proof["unwind_stop"])
+    return 1
 
 
 def pin(value):
@@ -197,6 +214,18 @@ class Parser(argparse.ArgumentParser):
 
 
 def assess(report):
+    if "reference_unwind" in report:
+        proof = report["reference_unwind"]
+        evidence = dict(candidate="calculated_return_positions_match_reader", support=[], contrary=[], missing=[],
+                        next="Check the same positions against an independent symbolized trace and caller image.")
+        for index, row in enumerate(proof["unwind_steps"]):
+            match = row["reader_transition_agrees"]
+            bucket = "missing" if match is None else "support" if match else "contrary"
+            evidence[bucket].append(f"/reference_unwind/unwind_steps/{index}")
+        if proof["unwind_stop"] != "different_loaded_module":
+            evidence["missing"].append("/reference_unwind/unwind_stop")
+        report["assessment"] = evidence
+        return
     equal = report["status"] == "reference_window_equal"
     differs = report["status"] == "reference_window_differs"
     compared = ["/crash_reference_signature/status", "/crash_build_agreement",
@@ -216,6 +245,8 @@ def main(argv):
     keys = [word.partition("=")[0] for word in argv if word.startswith("--")]
     if len(keys) != len(set(keys)):
         parser.error("duplicate option")
+    parser.add_argument("--unwind", action="store_true",
+                        help="compare fixed-stack return positions with the reader up to a module boundary")
     parser.add_argument("--mode", choices=tuple(MODES), required=True)
     for role in ("exe", "dump", "image", "catalog"):
         parser.add_argument("--"+role, required=role != "catalog")
@@ -224,7 +255,7 @@ def main(argv):
     args = parser.parse_args(argv)
     if (args.catalog is None) != (args.catalog_sha256 is None):
         parser.error("supply a catalog and its SHA-256 together")
-    report = dict(schema="kn.crash_image.v1", status="unresolved", crash_reference_mode=args.mode,
+    report = dict(schema="kn.crash_image.v2" if args.unwind else "kn.crash_image.v1", status="unresolved", crash_reference_mode=args.mode,
                   source_authenticated=False, loaded_image_identity_verified=False, instruction_execution_verified=False, attributed_cause=None)
     with ExitStack() as stack:
         try:

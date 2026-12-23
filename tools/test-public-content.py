@@ -2214,6 +2214,28 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {v["rule"] for v in AUDIT.inspect("capture.txt", clip)})
         self.assertFalse(AUDIT.inspect("ordinary.json", b'{"exception":"timeout","frames":[1],"returned":2}'))
 
+    def test_derived_stack_position_fragments(self):
+        keys = (
+            "reference_unwind", "runtime_directory_offset", "runtime_directory_sha256", "runtime_function_count",
+            "unwind_steps", "unwind_stop", "unwind_ip_rva", "runtime_entry_offset", "runtime_begin_rva",
+            "runtime_end_rva", "unwind_record_rva", "unwind_record_offset", "unwind_record_length",
+            "unwind_record_sha256", "unwind_version", "unwind_prolog_bytes", "unwind_inside_prolog", "unwind_operations",
+            "applied_unwind_operations", "unwind_stack_adjustment", "unwind_stack_offset", "unwind_slot_offset",
+            "unwind_slot_sha256", "unwind_caller_entry", "unwind_caller_rva", "reader_transition_agrees",
+            "reader_agreement_prefix", "selected_control_available",
+        )
+        rows = [{key: None} for key in keys]
+        rows += [dict(schema="kn.crash_image.v2"), dict(candidate="calculated_return_positions_match_reader")]
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                for blob in (json.dumps(row), "log\\n"+json.dumps({"fragment": [row]})[:-2], json.dumps(row)[:-1]):
+                    with self.subTest(row=row, encoding=encoding):
+                        rules = {v["rule"] for v in AUDIT.inspect("log.txt", blob.encode(encoding))}
+                        self.assertIn("private-evidence-bundle", rules)
+
+        progress = b'{"completed_operations":10,"pending_operations":2}'
+        self.assertFalse(AUDIT.inspect("progress.json", progress))
+
     def test_signed_crash_reference_fragments(self):
         keys = (
             "crash_reader_binding", "crash_reader_exit", "crash_report_sha256", "crash_window_status",
