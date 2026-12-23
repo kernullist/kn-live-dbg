@@ -13917,6 +13917,42 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Paired WHEA dumps on 2026-12-24
+
+On development main, Python 3.12 and the existing x64 development
+reader ran the [two-dump example](COMMAND_REFERENCE.md#compare-signed-return-positions-across-two-whea-dumps)
+offline. No driver was loaded. The [module suite](../tools/test-crash-modules.py)
+passed 22 tests, including seven pair tests. Positive controls relocated
+a driver and split the saved record across blocks. Other controls covered
+a changed return followed by a common frame, unsigned boundaries, short
+paths, a changed code byte, failed input pins, duplicate inputs, output
+aliases and incomplete name evidence. Isolated decision checks varied
+image digests, transition kinds, offsets and terminal reader values.
+The [image](../tools/test-crash-image.py), [log](../tools/test-crash-debugger-log.py)
+and [PDB](../tools/test-crash-debugger-pdb.py) suites passed 22, 14 and
+10 tests respectively.
+
+### Saved stacks from one environment
+
+Three small dumps shared the same three signed reference images. The
+three unordered pairs gave identical comparisons in both directions.
+Each had one matching starting position and 18 matching call returns.
+For 11 returns the corresponding module name was present in both error
+records. Only the first of 19 code windows in each dump was saved.
+Removing both caller references stopped the comparison of one pair
+after three returns. Restoring one reference extended that prefix to six.
+Both input orders stopped at the first unreferenced position.
+
+A separate check decoded the module tables, stack slots and relative
+positions directly from the files. For two dumps, all 19 stack pointers
+and corresponding return values including the final zero agreed with
+the recorded SDK debugger output. The symbol-free reader agreed with
+the first transition and disagreed at the second in each of the three
+dumps. All six paired runs preserved `unwind_conflict` and exit 1.
+Repeated runs and shared dumps do not add independent observations.
+These results leave the missing code, actual device requests, any common
+cause and behavior on other hosts unverified.
+
 ## Debugger PDB controls on 2026-12-24
 
 On development main, the [PDB tests](../tools/test-crash-debugger-pdb.py)

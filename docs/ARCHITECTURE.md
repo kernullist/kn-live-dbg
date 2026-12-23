@@ -15296,6 +15296,40 @@ retains the source file offset and digest for a register used in a
 calculation. See the [independent checks](VALIDATION.md#frame-registers-on-2026-12-24)
 for differences between debugger runs.
 
+### Paired WHEA return positions
+
+The [two-dump command](COMMAND_REFERENCE.md#compare-signed-return-positions-across-two-whea-dumps)
+runs the same v3 module walk separately for each input. It accepts two
+different dump digests and a single reader and signed reference set.
+Both readers run sequentially with the existing per-run limits. The
+controller holds the inputs through publication and rechecks the hashes
+of both completed comparisons after the second run. A failed side keeps
+its diagnostic and cannot supply positions. The assessment pointers in
+each nested v3 report use that report as their root.
+
+[Position comparison](../tools/crash_paired_paths.py) resolves module
+entries inside each dump. A position matches when its type, signed image
+digest and relative virtual address agree. The types distinguish the
+initial instruction, a call return and an interrupted instruction. Only
+call returns contribute to the return counts. WHEA text contributes a
+separate observation about an already matched return. It cannot choose
+frames or establish that the named module was responsible for a failure.
+
+The paired projection keeps the first differing or unavailable position
+and stops there. It never resumes at a later match. Equal addresses in
+an unsigned range cannot extend the prefix. Two matching zero slots
+bound a comparison, even when more stack data may have existed. Reader
+conflicts take priority in the overall status. Missing reader coverage,
+a nonterminal walk or a path with no matching call returns precludes
+success. After agreement on all transitions, each reader must show a
+final return of zero at the corresponding frame with no subsequent row.
+The v3 reports retain their own zero-slot stopping reasons.
+
+A positive comparison describes the calculated positions and the
+readers' agreement within those bounds. Source authenticity, unsaved
+code, runtime identity, actual execution and common cause remain open.
+See [the paired replay controls](VALIDATION.md#paired-whea-dumps-on-2026-12-24).
+
 ### PDB identity and debugger stack comparisons
 
 The [PDB option](COMMAND_REFERENCE.md#compare-pdb-changes-at-fixed-image-mappings)

@@ -2215,7 +2215,10 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("ordinary.json", b'{"exception":"timeout","frames":[1],"returned":2}'))
 
     def test_recorded_stack_fragments(self):
-        fields = ("debugger_pdb_references", "debugger_pdb_role", "debugger_pdb_use_verified", "debugger_pdb_observed",
+        fields = ("paired_crash_reports", "paired_reader_terminals", "paired_projection", "paired_crash_positions", "paired_matching_positions",
+                  "paired_matching_returns", "paired_named_returns", "paired_unknown_names", "paired_stop",
+                  "paired_kinds", "paired_image_roles", "paired_rvas", "paired_name_hits",
+                  "debugger_pdb_references", "debugger_pdb_role", "debugger_pdb_use_verified", "debugger_pdb_observed",
                   "debugger_info_age", "debugger_link_age", "debugger_info_offset", "debugger_dbi_offset",
                   "debugger_info_sha256", "debugger_dbi_sha256", "debugger_rsds_offset", "debugger_rsds_bytes",
                   "debugger_rsds_sha256", "debugger_timestamp_flag", "debugger_pdb_changes", "debugger_control",
@@ -2238,7 +2241,8 @@ class PublicContentTests(unittest.TestCase):
         rows = [{field: None} for field in fields]
         rows.extend((dict(candidate="recorded_stack_matches_calculation"), dict(schema="kn.crash_image.v4"),
                      dict(candidate="recorded_stack_stable_across_image_sets"), dict(schema="kn.crash_image.v5"),
-                     dict(candidate="recorded_stack_stable_across_pdb_sets"), dict(schema="kn.crash_image.v6")))
+                     dict(candidate="recorded_stack_stable_across_pdb_sets"), dict(schema="kn.crash_image.v6"),
+                     dict(candidate="same_signed_positions_to_zero_slots"), dict(schema="kn.crash_image.v7")))
         for row in rows:
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
                 for blob in (json.dumps(row), "log\n"+json.dumps({"fragment": [row]})[:-2], json.dumps(row)[:-1]):

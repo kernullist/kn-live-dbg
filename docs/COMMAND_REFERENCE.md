@@ -11853,6 +11853,44 @@ The optional [saved bytes](ARCHITECTURE.md#saved-bytes-at-the-reported-instructi
 use the reported exception IP only after its context and top frame agree.
 Keep dumps, receipts and both stack projections local.
 
+### Compare signed return positions across two WHEA dumps
+
+Use the [signed module example](#follow-returns-through-several-signed-images)
+on development main with `--mode top`. Set `$comparison` and `$walk` for
+the first dump. Use the same reader and approved images for both dumps.
+Set `$peerPath` to the second local dump and `$peerPin` to its independently
+recorded SHA-256. Keep both dumps, reports and output streams private.
+
+```powershell
+$json = & python -E -s -B -X utf8 tools/compare-crash-image.py @comparison @walk --peer-dump $peerPath $peerPin
+$exit = $LASTEXITCODE
+if ($exit -notin 0, 1 -or -not $json) { throw 'Paired comparison failed' }
+$pair = $json | ConvertFrom-Json
+$pair.status
+$pair.reason
+$pair.paired_crash_reports | Format-Table status,reason,crash_window_status
+$pair.paired_reader_terminals
+$pair.paired_projection |
+    Format-List paired_stop,paired_matching_positions,paired_matching_returns,paired_named_returns,paired_unknown_names
+```
+
+The [pair report](ARCHITECTURE.md#paired-whea-return-positions) uses
+`kn.crash_image.v7`. Read the two v3 reports in input order, including
+each reader disagreement and code window. Inspect the last row of
+`paired_crash_positions` for the first missing or different position
+when the comparison stops early. A matching prefix can survive a reader
+conflict. `paired_named_returns` counts matched returns where both records
+contain the corresponding module name. `paired_unknown_names` counts
+matched returns missing at least one name comparison.
+
+Exit 0 requires matching projections through two zero slots, at least one
+matched return and reader agreement including both final returns. Exit 1
+retains differences and unresolved evidence. Exit 2 includes duplicate
+dump pins, malformed options, use outside a top module walk, debugger
+log options and unsafe output. Run [log comparisons](#compare-recorded-debugger-stacks)
+separately for each dump. Even exit 0 cannot identify an I/O request,
+prove two separate incidents or assign a cause.
+
 ### Compare PDB changes at fixed image mappings
 
 On development main, use the [SDK image study](#compare-stacks-across-reported-image-sets)

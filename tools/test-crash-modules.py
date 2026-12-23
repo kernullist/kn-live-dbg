@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 from crash_image_reference import ReferenceImage, Unavailable
+from crash_paired_paths import compare_paths, reader_terminal
 from crash_unwind import Functions, reader_divergence
 
 
@@ -255,6 +256,157 @@ class Modules(unittest.TestCase):
         args = self.command(data)
         args[args.index("fault")] = "top"
         return args if caller else args[:args.index("--caller-image")]
+
+    def pair_command(self, left, right, *, caller=True):
+        other = self.dump.with_name("second \u03b2.dmp")
+        other.write_bytes(right)
+        return self.top_command(left, caller=caller)+["--peer-dump", other, digest(right)]
+
+    def paired(self, left, right, status, *, caller=True, wrong_pin=False):
+        cmd = self.pair_command(left, right, caller=caller)
+        if wrong_pin:
+            cmd[-1] = ZERO
+        proc = subprocess.run(cmd, capture_output=True, timeout=210)
+        self.assertEqual(proc.stderr, b"")
+        doc = json.loads(proc.stdout)
+        self.assertEqual(doc["schema"], "kn.crash_image.v7")
+        self.assertEqual(doc["status"], status, doc.get("reason"))
+        self.assertEqual(proc.returncode, int(status != "projected_paths_agree"))
+        self.assertFalse(doc["instruction_execution_verified"] or doc["loaded_image_identity_verified"]
+                         or doc["source_authenticated"])
+        self.assertIsNone(doc["attributed_cause"])
+        children = doc["paired_crash_reports"]
+        self.assertEqual(len(children), 2)
+        for child, path, data in zip(children, (self.dump, cmd[-2]), (left, right)):
+            self.assertEqual(child["schema"], "kn.crash_image.v3")
+            self.assertNotIn(path.name, proc.stdout.decode("utf-8"))
+            self.assertEqual(path.read_bytes(), data)
+        for result in [doc, *children]:
+            for key in ("support", "contrary", "missing"):
+                for pointer in result["assessment"][key]:
+                    self.assertIsNotNone(WINDOW["follow"](result, pointer))
+        return doc["paired_projection"], children
+
+    @staticmethod
+    def terminal(**kwargs):
+        b = whea_fixture(**kwargs)
+        struct.pack_into("<Q", b, 0x8010, 0)
+        return b
+
+    def test_pair_relocated_module(self):
+        left, right = self.terminal(), self.terminal(separate=True)
+        for off in (ENTRY+56, ENTRY+64, 0x8000, 0x9010, 0x9020):
+            struct.pack_into("<Q", right, off, struct.unpack_from("<Q", right, off)[0]+0x30000000)
+        results = []
+        for a, b in ((left, right), (right, left)):
+            path, children = self.paired(a, b, "projected_paths_agree")
+            self.assertEqual([d["reason"] for d in children], ["zero_return_slot"]*2)
+            self.assertEqual([d["crash_input_pins"]["dump"] for d in children], [digest(a), digest(b)])
+            self.assertEqual(path["paired_stop"], "matched_to_zero_slots")
+            self.assertEqual(path["paired_matching_positions"], 3)
+            self.assertEqual(path["paired_matching_returns"], 2)
+            self.assertEqual(path["paired_named_returns"], 1)
+            self.assertEqual(path["paired_unknown_names"], 0)
+            rows = path["paired_crash_positions"]
+            self.assertEqual([r["paired_rvas"] for r in rows], [[START]*2, [CALLER]*2, [START]*2])
+            self.assertEqual(rows[1]["paired_image_roles"], ["caller_0"]*2)
+            results.append(path)
+        self.assertEqual(results[0], results[1])
+
+    def test_pair_identity_and_terminal_controls(self):
+        _, runs = self.paired(self.terminal(), self.terminal(separate=True), "projected_paths_agree")
+        proof = runs[0]["reference_unwind"]
+        frames = [{}, {}, {"return": "0x0"}]
+        self.assertEqual(reader_terminal(proof, frames), "agrees")
+        self.assertEqual(reader_terminal(proof, frames+[{}]), "conflict")
+        self.assertEqual(reader_terminal(proof, frames[:2]), "unavailable")
+        for value, state, status in (("0x100", "conflict", "unwind_conflict"), (None, "unavailable", "unresolved")):
+            frames[2]["return"] = value
+            terminal = reader_terminal(proof, frames)
+            self.assertEqual(terminal, state)
+            doc = dict(status="unresolved", paired_crash_reports=runs, paired_reader_terminals=["agrees", terminal])
+            self.assertEqual(compare_paths(doc), 1)
+            self.assertEqual(doc["status"], status)
+        for change in ("image", "kind", "rva", "reader"):
+            with self.subTest(change=change):
+                pair = json.loads(json.dumps(runs))
+                step = pair[1]["reference_unwind"]["unwind_steps"][0]
+                if change == "image":
+                    pair[1]["crash_input_pins"]["caller_0"] = ZERO
+                elif change == "kind":
+                    step["unwind_machine_frame"] = {}
+                elif change == "rva":
+                    step["unwind_caller_rva"] += 1
+                else:
+                    pair[1]["status"] = "unwind_conflict"
+                doc = dict(status="unresolved", paired_crash_reports=pair, paired_reader_terminals=["agrees"]*2)
+                self.assertEqual(compare_paths(doc), 1)
+                self.assertEqual(doc["status"], "unwind_conflict" if change == "reader" else "projected_paths_differ")
+                self.assertEqual(doc["paired_projection"]["paired_matching_positions"], 3 if change == "reader" else 1)
+
+    def test_pair_changed_return_no_rejoin(self):
+        right = self.terminal(separate=True)
+        struct.pack_into("<Q", right, 0x8000, BASE+START)
+        path, children = self.paired(self.terminal(), right, "projected_paths_differ")
+        self.assertEqual(path["paired_stop"], "different_position")
+        self.assertEqual([len(d["reference_unwind"]["unwind_steps"]) for d in children], [2, 2])
+        self.assertEqual(path["paired_matching_positions"], 1)
+        self.assertEqual(path["paired_matching_returns"], 0)
+        self.assertEqual(len(path["paired_crash_positions"]), 2)
+
+    def test_pair_unreferenced_and_shorter(self):
+        a, b = whea_fixture(), whea_fixture(separate=True)
+        for caller, n in ((True, 3), (False, 1)):
+            path, children = self.paired(a, b, "unresolved", caller=caller)
+            self.assertEqual(path["paired_matching_positions"], n)
+            self.assertEqual(path["paired_stop"], "missing_reference")
+            self.assertEqual([d["status"] for d in children], ["unwind_prefix_agrees"]*2)
+        struct.pack_into("<Q", b, 0x8008, 0)
+        path, _ = self.paired(self.terminal(), b, "unresolved")
+        self.assertEqual(path["paired_stop"], "missing_position")
+        self.assertEqual(path["paired_matching_returns"], 1)
+
+    def test_pair_empty_and_missing_text(self):
+        a, b = self.terminal(), self.terminal(missing=True)
+        path, _ = self.paired(a, b, "projected_paths_agree")
+        self.assertEqual(path["paired_unknown_names"], 2)
+        self.assertEqual(path["paired_named_returns"], 0)
+        for item in (a, b):
+            struct.pack_into("<Q", item, 0x8000, 0)
+        path, _ = self.paired(a, b, "unresolved")
+        self.assertEqual(path["paired_stop"], "no_matching_returns")
+
+    def test_pair_preserves_local_failures(self):
+        a, b = self.terminal(), self.terminal(separate=True)
+        path, children = self.paired(a, b, "unresolved", wrong_pin=True)
+        self.assertEqual(children[1]["reason"], "dump_pin_mismatch")
+        self.assertNotIn("crash_reader_exit", children[1])
+        self.assertEqual(path["paired_matching_positions"], 0)
+        a[0xa100] ^= 1
+        path, children = self.paired(a, b, "unresolved")
+        self.assertEqual(children[0]["reason"], "projected_code_difference")
+        self.assertEqual(children[1]["reason"], "zero_return_slot")
+        self.assertEqual(path["paired_stop"], "missing_position")
+
+    def test_pair_rejects_alias_and_invalid_options(self):
+        left, right = self.terminal(), self.terminal(separate=True)
+        cmd = self.pair_command(left, right)
+        before = cmd[:-3]
+        for bad in (cmd[:-1]+["bad-pin"], cmd[:-1]+[digest(left).upper()], cmd+cmd[-3:],
+                    cmd+["--debugger-log", cmd[-2], cmd[-1]], [w for w in cmd if w != "--unwind-modules"],
+                    ["fault" if w == "top" else w for w in cmd]):
+            proc = subprocess.run(bad, capture_output=True, timeout=15)
+            self.assertEqual((proc.returncode, proc.stdout), (2, b""))
+            self.assertNotIn(b"bad-pin", proc.stderr)
+        alias = self.dump.with_suffix(".link")
+        os.link(cmd[-2], alias)
+        with alias.open("ab", buffering=0) as sink:
+            for stream in ("stdout", "stderr"):
+                opts = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                opts[stream] = sink
+                self.assertEqual(subprocess.run(cmd, timeout=15, **opts).returncode, 2)
+        self.assertEqual(alias.read_bytes(), right)
+        self.check(before, "zero_return_slot")
 
     def test_whea_driver_returns(self):
         for separate in (False, True):

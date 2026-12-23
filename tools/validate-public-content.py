@@ -40,6 +40,9 @@ EXCEPTION_CONTEXT_FIELDS = ("exception_context", "exception_context_flags", "exc
                             "consistent_frame_prefix", "exception_frames", "reconstructed_control_matches",
                             "previous_return_matches", "stack_pointer_advanced", "saved_frame_indices", "frame_location")
 FAULT_SITE_FIELDS = ("crash_reader_binding", "crash_reader_exit", "crash_report_sha256", "crash_window_status",
+                     "paired_crash_reports", "paired_reader_terminals", "paired_projection", "paired_crash_positions", "paired_matching_positions",
+                     "paired_matching_returns", "paired_named_returns", "paired_unknown_names", "paired_stop",
+                     "paired_kinds", "paired_image_roles", "paired_rvas", "paired_name_hits",
                      "crash_input_pins", "crash_reference_signature", "crash_module_location", "crash_reference_mode",
                      "crash_image_base", "crash_ip_rva", "window_slices", "recorded_build", "reference_build_fields",
                      "crash_build_agreement", "crash_image_comparison", "reference_window_offset",
@@ -1356,7 +1359,7 @@ WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
 TRACE_CPU_FIELDS = ("trace_processors", "trace_cpuid", "cpuid_check_passed", "cpuid_evidence",
                     "cpu_masks_before", "cpu_masks_after", "leaf_1_ecx", "leaf_7_ebx", "leaf_14_ecx",
                     "leaf_80000001_ecx", "leaf_8000001b_eax")
-DUMP_EVIDENCE_SCHEMAS = (*REBOOT_REPORT_SCHEMAS, "kn.crash_image.v1", "kn.crash_image.v2", "kn.crash_image.v3", "kn.crash_image.v4", "kn.crash_image.v5", "kn.crash_image.v6", "kn.dump_read.v2", "kn.dump_initialization.v1", "kn.dump_capability_probe.v1", "kn.crash_capability_probe.v1")
+DUMP_EVIDENCE_SCHEMAS = (*REBOOT_REPORT_SCHEMAS, "kn.crash_image.v1", "kn.crash_image.v2", "kn.crash_image.v3", "kn.crash_image.v4", "kn.crash_image.v5", "kn.crash_image.v6", "kn.crash_image.v7", "kn.dump_read.v2", "kn.dump_initialization.v1", "kn.dump_capability_probe.v1", "kn.crash_capability_probe.v1")
 ETL_COMPARISON_MARKERS = (*ETL_COMPARISON_SCHEMAS, '"retained_sha256"', '"before_sha256"', '"supported_descriptors"',
                           '"verdict"', '"process_state"', '"started_ns"', '"unresolved_opcode_names"', '"admission_id"',
                           '"admission_sha256"', '"planned_slots"', '"distinct_source_hashes"', '"agreement_per_planned"', '"acquisition"', '"prefix_sha256"', '"observed_sha256"',
@@ -1388,7 +1391,7 @@ DUMP_EVIDENCE_MARKERS = (*DUMP_EVIDENCE_SCHEMAS, *(f'"{field}"' for field in REB
                          "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
                          '"filetime_100ns"', '"property_count"', '"system_time_utc"',
                          *(f'"{field}"' for field in FAULT_SITE_FIELDS), '"entry_stride"', '"lookup_hr"',
-                         '"reader"', '"leaf"', '"base"', "whea_driver_range_in_referenced_returns", "projected_code_matches_saved_bytes", "recorded_stack_matches_calculation", "recorded_stack_stable_across_image_sets", "recorded_stack_stable_across_pdb_sets", "calculated_stack_transitions_match_reader", "calculated_return_positions_match_reader", "saved_window_matches_signed_reference", "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction",
+                         '"reader"', '"leaf"', '"base"', "whea_driver_range_in_referenced_returns", "projected_code_matches_saved_bytes", "recorded_stack_matches_calculation", "recorded_stack_stable_across_image_sets", "recorded_stack_stable_across_pdb_sets", "same_signed_positions_to_zero_slots", "calculated_stack_transitions_match_reader", "calculated_return_positions_match_reader", "saved_window_matches_signed_reference", "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction",
                          *(f'"{field}"' for field in EXCEPTION_CONTEXT_FIELDS), "exception_context_at_reported_instruction",
                          '"candidate_levels"', '"seek_win32_status"', '"first_file_sequence"', "saved_dump_probe", "saved_crash_probe",
                          '"expected_header_sha256"', '"range_evidence"', '"range_state"', '"span_sha256"', '"physical_read_sequence"', '"translation_reason"')
@@ -2979,7 +2982,7 @@ def detached_evidence_object(text, offset, decoder, field_sets, schemas) -> bool
                                                 "wer_reports_describe_dump_stop", "storage_reset_between_saved_starts", "driver_name_in_opaque_section",
                                                 "whea_driver_range_in_returned_frames", "whea_driver_range_in_saved_stack_words",
                                                 "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
-                                                "whea_driver_range_in_referenced_returns", "projected_code_matches_saved_bytes", "recorded_stack_matches_calculation", "recorded_stack_stable_across_image_sets", "recorded_stack_stable_across_pdb_sets", "calculated_stack_transitions_match_reader", "calculated_return_positions_match_reader", "saved_window_matches_signed_reference", "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction", "exception_context_at_reported_instruction",
+                                                "whea_driver_range_in_referenced_returns", "projected_code_matches_saved_bytes", "recorded_stack_matches_calculation", "recorded_stack_stable_across_image_sets", "recorded_stack_stable_across_pdb_sets", "same_signed_positions_to_zero_slots", "calculated_stack_transitions_match_reader", "calculated_return_positions_match_reader", "saved_window_matches_signed_reference", "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction", "exception_context_at_reported_instruction",
                                                 "allocation_live_at_age_in_each_steady_round"):
                 return True
             if key == "schema" and value in schemas:

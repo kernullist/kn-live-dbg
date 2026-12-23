@@ -12,6 +12,7 @@ from crash_debugger_images import assess_images
 from crash_debugger_log import LOG_LIMIT, assess_logs, compare_logs
 from crash_debugger_pdb import PDB_LIMIT, assess_symbols, bind_pdbs
 from crash_image_reference import ReferenceImage, Unavailable, require
+from crash_paired_paths import compare_paths, reader_terminal
 from crash_unwind import unwind
 from etl_reader_process import WindowsFiles, file_hash, own_reader_lifetime
 from owned_module_benchmark import encoded, sha
@@ -303,7 +304,7 @@ def code_window(dump, location, image, base, rva):
     return record
 
 
-def compare(args, report, stack):
+def compare(args, report, stack, paired=None):
     files = WindowsFiles()
     pins = dict(reader=args.exe_sha256, dump=args.dump_sha256, image=args.image_sha256)
     paths = dict(reader=local_path(args.exe), dump=args.dump, image=args.image)
@@ -390,6 +391,9 @@ def compare(args, report, stack):
                                               modules=modules if args.compare_debugger_images else None,
                                               pdbs=pdbs)
     require(all(file_hash(item[0]) == pins[k] for k, item in held.items()), "input_changed")
+    if paired is not None:
+        paired["streams"].extend((item[0], pins[k]) for k, item in held.items())
+        paired["terminal"] = reader_terminal(proof, doc["dbgeng"]["frames"])
     report["crash_image_comparison"] = dict(reference_window_offset=offset, compared_ip_bytes=len(saved),
                                            reference_original_sha256=sha(raw), reference_normalized_sha256=sha(expected),
                                            saved_window_sha256=sha(saved), window_dir64_rvas=touched,
@@ -493,6 +497,41 @@ def assess(report):
              "Resolve the missing comparison prerequisite before comparing code.")
 
 
+INPUT_ERRORS = (OSError, KeyError, TypeError, ValueError, AttributeError, IndexError, struct.error, RecursionError)
+
+
+def new_report(mode, version):
+    return dict(schema=f"kn.crash_image.v{version}", status="unresolved", crash_reference_mode=mode,
+                source_authenticated=False, loaded_image_identity_verified=False,
+                instruction_execution_verified=False, attributed_cause=None)
+
+
+def compare_pair(args, report, stack):
+    retained = []
+    runs = report["paired_crash_reports"] = []
+    terminals = report["paired_reader_terminals"] = []
+    for path, digest_value in ((args.dump, args.dump_sha256), args.peer_dump):
+        child = new_report(args.mode, 3)
+        runs.append(child)
+        side = argparse.Namespace(**vars(args))
+        side.dump, side.dump_sha256 = path, digest_value
+        paired = dict(streams=retained, terminal="unavailable")
+        try:
+            compare(side, child, stack, paired)
+        except OutputCollision:
+            raise
+        except Unavailable as exc:
+            child["reason"] = str(exc)
+        except INPUT_ERRORS:
+            child["reason"] = "invalid_or_unavailable_input"
+        terminals.append(paired["terminal"])
+        assess(child)
+    # All handles remain pinned until the paired result is written. Recheck both
+    # inputs after the second read, including the first reader and reference set.
+    require(all(file_hash(stream) == expected for stream, expected in retained), "input_changed")
+    return compare_paths(report)
+
+
 def main(argv):
     if not outputs_safe(argv):
         return 2
@@ -504,6 +543,8 @@ def main(argv):
     walk = parser.add_mutually_exclusive_group()
     walk.add_argument("--unwind", action="store_true", help="compare returns up to a module boundary")
     walk.add_argument("--unwind-modules", action="store_true", help="follow verified images and unwind chains")
+    parser.add_argument("--peer-dump", nargs=2, metavar=("DUMP", "SHA256"),
+                        help="compare two WHEA projections by signed image and RVA (top, --unwind-modules, no logs)")
     parser.add_argument("--compare-debugger-images", action="store_true",
                         help="compare 2-4 pinned stacks with repeated registers and lmv a for every signed image")
     parser.add_argument("--debugger-pdb", nargs=2, action="append", default=[], metavar=("PDB", "SHA256"),
@@ -554,19 +595,32 @@ def main(argv):
     version = 3 if args.unwind_modules else 2 if args.unwind else 1
     if args.debugger_log:
         version = 6 if args.debugger_pdb else 5 if args.compare_debugger_images else 4
-    report = dict(schema=f"kn.crash_image.v{version}", status="unresolved", crash_reference_mode=args.mode,
-                  source_authenticated=False, loaded_image_identity_verified=False, instruction_execution_verified=False, attributed_cause=None)
+    if args.peer_dump:
+        if args.mode != "top" or not args.unwind_modules or args.debugger_log:
+            parser.error("paired dumps require top and a module walk without debugger logs")
+        try:
+            args.peer_dump[1] = pin(args.peer_dump[1])
+        except ValueError:
+            parser.error("invalid peer pin")
+        if args.peer_dump[1] == args.dump_sha256:
+            parser.error("identical dumps")
+        version = 7
+    report = new_report(args.mode, version)
     with ExitStack() as stack:
         try:
             own_reader_lifetime()
-            result = compare(args, report, stack)
+            result = compare_pair(args, report, stack) if args.peer_dump else compare(args, report, stack)
         except OutputCollision:
             return 2
         except Unavailable as exc:
             report["reason"], result = str(exc), 1
-        except (OSError, KeyError, TypeError, ValueError, AttributeError, IndexError, struct.error, RecursionError):
+        except INPUT_ERRORS:
             report["reason"], result = "invalid_or_unavailable_input", 1
-        assess(report)
+        if not args.peer_dump:
+            assess(report)
+        elif "assessment" not in report:
+            report["assessment"] = dict(candidate="same_signed_positions_to_zero_slots", support=[], contrary=[],
+                                        missing=["/reason"], next="Recheck both sets of pinned inputs.")
         return (write_result(encoded(report)) or result) if outputs_safe(argv) else 2
 
 

@@ -1588,6 +1588,8 @@ AMD64 중지 코드 0x3B, 0x7E, 0x1000007E에서는 덤프를 열 때 선택된 
 
 저장한 AMD64 덤프에서 중지 코드 0xA, 0xD1, 0x50의 오류 명령 위치와 참조한 메모리 주소를 각각 확인한다. 헤더와 DbgEng의 중지 코드 및 인수 네 개가 모두 같고 초기 중지 상태와 덤프 속성을 확인한 경우에만 해석한다. 로드된 모듈 목록에서 해당 주소를 포함하는 범위가 하나이고 주소별 조회와 인덱스·시작 주소·크기가 일치해야 모듈을 표시한다. 저장된 명령 포인터, 디버거가 선택한 명령 포인터, 각 스택 프레임과의 일치 여부를 분리한다. 명령어 바이트, 할당 이력과 최초 손상 주체는 별도 증거가 필요하다. [오류 명령 비교](COMMAND_REFERENCE.md#locate-the-reported-instruction-in-a-saved-kernel-dump) · [검증 범위](VALIDATION.md#reported-instructions-in-generated-kernel-dumps)
 
+[덤프 두 건의 비교](ARCHITECTURE.md#paired-whea-return-positions)에서는 각 덤프의 모듈 표를 따로 읽는다. 중지 위치와 호출의 반환 위치, 인터럽트로 중단된 위치를 구분하고 서명된 참조 이미지의 해시와 이미지 기준 상대 주소를 대조한다. [비교 명령](COMMAND_REFERENCE.md#compare-signed-return-positions-across-two-whea-dumps)은 다른 위치나 근거가 부족한 위치에서 멈춘다. [세 덤프의 재생 결과](VALIDATION.md#paired-whea-dumps-on-2026-12-24)처럼 계산한 위치가 모두 같아도 판독 결과끼리 충돌할 수 있다. 같은 입출력 요청이었는지, 지연이 어디서 시작됐는지, 어느 작업이 원인인지는 별도로 확인해야 한다.
+
 [PDB 대조](ARCHITECTURE.md#pdb-identity-and-debugger-stack-comparisons)는 서명된 이미지와 PDB의 GUID, 링크 시점의 버전 값, 디버거에 표시된 심벌 경로의 식별자를 확인한다. [로그 비교](COMMAND_REFERENCE.md#compare-pdb-changes-at-fixed-image-mappings)에서는 표시된 이미지 매핑이 같고 PDB가 달라진 경우와 심벌 상태가 같고 매핑이 달라진 경우를 구분한다. [64개 조합의 대조 시험](VALIDATION.md#debugger-pdb-controls-on-2026-12-24)은 PDB를 제공해도 디버거의 표시가 바뀌지 않은 경우를 별도로 집계한다. 스택 차이만으로 원인이나 파일 사용 여부를 확정하지 않는다.
 
 [이미지 제공 조건별 스택 대조](ARCHITECTURE.md#comparing-debugger-image-sets)는 같은 덤프의 시작 레지스터와 모듈 조회 후의 레지스터가 일치하는지 확인한다. [로그 비교 명령](COMMAND_REFERENCE.md#compare-stacks-across-reported-image-sets)은 두 기록에서 스택 포인터나 반환 위치가 처음 달라지는 행과 이미지 매핑 및 심벌 상태의 변화를 구분한다. [여덟 조합의 반복 검증](VALIDATION.md#debugger-image-sets-on-2026-12-24)은 계산 결과와 기존 판독기의 불일치를 덮어쓰지 않는다. 로그에 매핑이 표시돼도 해당 파일의 바이트가 실제로 사용됐는지는 별도 증거가 필요하다.
