@@ -37,6 +37,8 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     {
         Entries.clear();
         Order.clear();
+        BoundaryOrder.clear();
+        MissedAfterPhase = false;
         SourceEpoch = stats.SourceEpoch;
         LifetimeCostMs = 1;
         InventoryCostMs = 2000;
@@ -55,6 +57,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         if (current.count(it->first) == 0)
         {
             Order.erase(it->second.Position);
+            BoundaryOrder.erase(it->second.BoundaryPosition);
             it = Entries.erase(it);
         }
         else
@@ -71,10 +74,16 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
             Order.push_back(item.first);
             try
             {
-                Entries.emplace(item.first, Pending{std::prev(Order.end()), stats.StartedMs, priority});
+                BoundaryOrder.push_back(item.first);
+                Entries.emplace(item.first, Pending{std::prev(Order.end()), std::prev(BoundaryOrder.end()),
+                    stats.StartedMs, stats.StartedMs, priority});
             }
             catch (...)
             {
+                if (BoundaryOrder.size() == Order.size())
+                {
+                    BoundaryOrder.pop_back();
+                }
                 Order.pop_back();
                 throw;
             }
@@ -100,7 +109,14 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         // At least three in four slots serve the oldest pending candidates.
         // With a one-item batch the old cohort always receives service.
         auto chosen = Order.end();
-        if (slot % 4 == 3)
+        // If whole after phases are lost on alternating scans, a fixed-size
+        // batch could otherwise repeatedly miss the same cohort. Re-admit its
+        // oldest boundary using one optional slot, with a fresh first read.
+        if (slot == 3 && MissedAfterPhase && selectedPids.count(BoundaryOrder.front()) == 0)
+        {
+            chosen = Entries.at(BoundaryOrder.front()).Position;
+        }
+        else if (slot % 4 == 3)
         {
             while (priority != Order.end() &&
                 (!Entries.at(*priority).NewPriority || selectedPids.count(*priority) != 0))
@@ -131,8 +147,8 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
 
     const auto sourceChanged = [&]() { return stats.SourceEpoch == 0 || source.Epoch() != stats.SourceEpoch; };
     uint64_t slowestLifetimeMs = 0;
-    std::vector<HiddenProcessRecord*> attempted;
-    attempted.reserve(selected.size());
+    std::vector<HiddenProcessRecord*> afterOrder;
+    afterOrder.reserve(selected.size());
     for (auto* candidate : selected)
     {
         if (source.Cancelled() || sourceChanged() || source.NowMs() >= beforeDeadline)
@@ -150,14 +166,26 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         auto& q = candidate->Qualification;
         q.Attempted = true;
         q.BudgetExceeded = false;
-        attempted.push_back(candidate);
+        ++stats.Attempted;
         q.Before = source.ReadLifetime(candidate->ProcessId, beforeDeadline);
         q.BudgetExceeded = source.NowMs() >= beforeDeadline;
         slowestLifetimeMs = (std::max)(slowestLifetimeMs, Elapsed(begin, source.NowMs()));
     }
-    stats.Attempted = static_cast<uint32_t>(attempted.size());
     stats.Deferred = stats.Candidates - stats.Attempted;
-    if (!attempted.empty() && !source.Cancelled() && !sourceChanged() && source.NowMs() < deadline)
+    if (stats.Attempted && !source.Cancelled() && !sourceChanged() && source.NowMs() < deadline)
+    {
+        // Service after reads independently of the admission order. The only
+        // possible late before sample is the final one. It cannot qualify.
+        for (uint32_t pid : BoundaryOrder)
+        {
+            auto* candidate = current.at(pid);
+            if (candidate->Qualification.Attempted && !candidate->Qualification.BudgetExceeded)
+            {
+                afterOrder.push_back(candidate);
+            }
+        }
+    }
+    if (!afterOrder.empty() && !source.Cancelled() && !sourceChanged() && source.NowMs() < deadline)
     {
         const uint64_t begin = source.NowMs();
         const auto comparison = source.Compare(deadline);
@@ -165,7 +193,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         result.ComparisonStartedMs = comparison.StartedMs;
         result.ComparisonFinishedMs = comparison.FinishedMs;
         result.Warnings.insert(result.Warnings.end(), comparison.Warnings.begin(), comparison.Warnings.end());
-        for (auto* candidate : attempted)
+        for (auto* candidate : afterOrder)
         {
             auto& q = candidate->Qualification;
             if (source.Cancelled() || sourceChanged() || source.NowMs() >= deadline)
@@ -187,26 +215,50 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
             q.Views.Spi = comparison.Spi.count(candidate->ProcessId) != 0;
             q.Views.Toolhelp = comparison.Toolhelp.count(candidate->ProcessId) != 0;
             const uint64_t sampleBegin = source.NowMs();
+            q.AfterAttempted = true;
+            ++stats.AfterAttempted;
             q.After = source.ReadLifetime(candidate->ProcessId, deadline);
-            slowestLifetimeMs = (std::max)(slowestLifetimeMs, Elapsed(sampleBegin, source.NowMs()));
-            q.BudgetExceeded = q.BudgetExceeded || source.NowMs() >= deadline;
+            const uint64_t end = source.NowMs();
+            slowestLifetimeMs = (std::max)(slowestLifetimeMs, Elapsed(sampleBegin, end));
+            q.BudgetExceeded = end >= deadline;
             q.Cancelled = source.Cancelled();
             q.SourceChanged = sourceChanged();
-            if (!q.BudgetExceeded && !q.Cancelled && !q.SourceChanged)
+            auto& pending = Entries.at(candidate->ProcessId);
+            q.BoundaryComplete = !q.BudgetExceeded && !q.Cancelled && !q.SourceChanged;
+            if (q.BoundaryComplete)
             {
+                // Count calls that returned on time, including unreadable identities.
                 ++stats.CompletedBoundaries;
+                stats.MaxCompletedBoundaryWaitMs = (std::max)(stats.MaxCompletedBoundaryWaitMs,
+                    Elapsed(pending.BoundarySinceMs, end));
+                pending.BoundarySinceMs = end;
+            }
+            // Keep a cut-off tail ahead of the finished prefix. If even the
+            // first call overruns, let others try first next time without
+            // giving the stalled PID any completion or resetting its age.
+            if (q.BoundaryComplete || stats.AfterAttempted == 1)
+            {
+                BoundaryOrder.splice(BoundaryOrder.end(), BoundaryOrder, pending.BoundaryPosition);
             }
         }
     }
     LifetimeCostMs = RecentCost(LifetimeCostMs, slowestLifetimeMs);
+    MissedAfterPhase = stats.Attempted != 0 && stats.AfterAttempted == 0;
     const bool batchSourceChanged = sourceChanged();
+    if (batchSourceChanged)
+    {
+        stats.CompletedBoundaries = 0;
+        stats.MaxCompletedBoundaryWaitMs = 0;
+        SourceEpoch = 0;
+    }
     for (auto* candidate : candidates)
     {
         auto& q = candidate->Qualification;
         // A connection change invalidates the whole batch. Cancellation only
         // marks unfinished boundaries; already finished observations survive.
         q.SourceChanged = q.SourceChanged || batchSourceChanged;
-        if (!q.After.IdentityValid)
+        q.BoundaryComplete = q.BoundaryComplete && !q.SourceChanged;
+        if (!q.BoundaryComplete)
         {
             q.Cancelled = q.Cancelled || source.Cancelled();
             q.BudgetExceeded = q.BudgetExceeded || source.NowMs() >= deadline;
@@ -216,5 +268,10 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     for (const auto& entry : Entries)
     {
         stats.MaxPendingWaitMs = (std::max)(stats.MaxPendingWaitMs, Elapsed(entry.second.SinceMs, stats.FinishedMs));
+        if (!batchSourceChanged)
+        {
+            stats.MaxPendingBoundaryWaitMs = (std::max)(stats.MaxPendingBoundaryWaitMs,
+                Elapsed(entry.second.BoundarySinceMs, stats.FinishedMs));
+        }
     }
 }

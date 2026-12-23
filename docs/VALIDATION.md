@@ -33977,6 +33977,57 @@ evidence, and connection handles close before output. Native raw error domains
 and operation-wide deadlines were outside this checkpoint; selected operation
 budgets are covered above. Signing trust remains unvalidated.
 
+## Hidden-process boundary service on 2026-12-24
+
+The [production scheduler](../user/HiddenProcessScheduler.cpp) ran on
+development main with a deterministic clock and an owned source.
+No driver was loaded. The [same test](../user/HiddenProcessSchedulerTests.cpp)
+failed against the previous implementation and passed after the change.
+
+| Fixed 256 candidates over eight scans | Previous order | Separate after order |
+| --- | ---: | ---: |
+| First calls per scan | 128 | 128 |
+| Second calls per scan | 33 | 33 |
+| Timely pairs per scan | 32 | 32 |
+| Distinct candidates with timely pairs | 64 | 256 |
+| Candidates still unverified in each scan | 224 | 224 |
+
+Each read cost one simulated millisecond. The inventory comparison
+took 4,839 ms of the 5,000 ms budget. The 33rd after call reached the
+deadline. Per-scan counts stayed constant while the set of candidates
+reached over eight scans changed.
+
+The longer controls kept 257 candidates for 27 scans and 1,025 for
+99 scans. Each size ran once with a fixed population and once with 64
+new arrivals per scan replacing the previous arrivals. A persistent
+candidate always failed its identity read. Every continuing candidate
+finished both calls on time at least twice. The tests checked gaps
+including the initial and final waits against limits of 18 and 66
+scans respectively. Those limits apply only to these workloads.
+
+Other controls alternated whole lost comparisons with productive
+scans, expired the first after call and changed the connection during
+the after phase. A later cancellation preserved a prior failed
+identity read. The [Python oracle](../tools/test-hidden-process-report.py)
+checked eight additional JSON reports against independently specified
+call sets, timestamps, PID generations, source invalidation and
+dispositions. The original seven dispositions and three 257-candidate
+scans also passed.
+
+The [validation harness](../tools/validate-hidden-process.ps1) passed
+226 policy and 1,406 scheduler checks on Windows x64. The standard
+build and a separate MSVC build with checked iterators
+(`/MDd /D_ITERATOR_DEBUG_LEVEL=2`) passed these checks and the JSON
+oracle. The oracle rejects a Python run with assertions disabled.
+The default ASan runtime stopped during Windows interception before
+the tests. With `ASAN_WIN_CONTINUE_ON_INTERCEPTION_FAILURE=1` limited to
+the test process tree, all checks and the oracle ran with two warnings
+per invocation. Coverage of those two interceptions remains unverified.
+
+These tests exercise the scheduling and reporting paths. They do not establish
+native source availability, successful lifetime revisit intervals,
+a host latency guarantee or completeness of process discovery.
+
 ## Hidden-process scheduling checkpoint: 2026-11-06
 
 P01 of the [integration design](FEATURE_PLAN.md#full-kernel-integration-design-2026-11-06)

@@ -19981,6 +19981,9 @@ static void HandleHiddenProcCommand(
                    << L" ignored=" << result.IgnoredCount
                    << L" attempted=" << result.Scheduling.Attempted
                    << L" deferred=" << result.Scheduling.Deferred
+                   << L" after_attempted=" << result.Scheduling.AfterAttempted
+                   << L" completed_boundaries=" << result.Scheduling.CompletedBoundaries
+                   << L" max_pending_boundary_ms=" << result.Scheduling.MaxPendingBoundaryWaitMs
                    << L" max_pending_ms=" << result.Scheduling.MaxPendingWaitMs
                    << L" coverage=" << (result.CoverageComplete ? L"complete" : L"incomplete") << L"\n";
     } while (false);

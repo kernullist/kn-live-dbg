@@ -81,6 +81,8 @@ struct HiddenProcessMembership
 struct HiddenProcessQualification
 {
     bool Attempted = false;
+    bool AfterAttempted = false;
+    bool BoundaryComplete = false;
     bool KernelComplete = false;
     bool SpiComplete = false;
     bool ToolhelpComplete = false;

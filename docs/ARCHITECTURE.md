@@ -3456,6 +3456,32 @@ raw EPROCESS capture is explicitly outside the qualification window and does not
 extend its lifetime guarantee.
 No state establishes deliberate hiding, execution, a writer or an actor.
 
+### Hidden-process boundary service
+
+The admission queue alone does not bound the wait for an after read.
+If each scan admits half of a fixed set and time permits an after read
+for only the first quarter of each batch, most candidates can be
+admitted repeatedly without finishing a comparison.
+
+On development main, [the scheduler](../user/HiddenProcessScheduler.cpp)
+also keeps a queue for finishing both reads. Only candidates with a
+timely first call in this batch enter its after phase. Timely pairs
+move to the back even when the source could not read an identity.
+An interrupted tail stays in front of those finished pairs. When even
+the first after call runs out of time or is cancelled, that candidate
+yields its place without resetting its wait. If the previous batch
+attempted first reads and made no after call, the fourth selection
+slot can bring the oldest outstanding boundary into this batch for a
+fresh first read. The three reserved FIFO slots are unchanged.
+
+Both queues discard departed PIDs and reset on connection changes.
+Neither carries process evidence into the next scan. A source change
+invalidates the batch's completed pairs and boundary waits. A later
+cancellation preserves the disposition of an earlier completed pair,
+including an unreadable identity. The [partial-batch controls](VALIDATION.md#hidden-process-boundary-service-on-2026-12-24)
+exercise these cases. Repeated loss of service or failure of a source
+can still prevent a valid observation.
+
 ## Native execution evidence levels
 
 The selected native user-evidence adapters now emit `kn.execution_evidence.v1`.

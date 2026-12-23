@@ -1,5 +1,6 @@
 #include "HiddenProcessScheduler.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 #include <sstream>
@@ -117,6 +118,150 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
             std::fprintf(stderr, "hidden-process scheduler: %s (%u)\n", name, count);
         }
     };
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(256);
+        // Each batch admits 128, but only 32 after calls fit before the deadline.
+        // Looking at the first pass alone would report two full rotations in four scans.
+        source.ComparisonCost = 4839;
+        std::set<uint32_t> finished;
+        for (uint32_t round = 0; round < 8; ++round)
+        {
+            auto result = Run(scheduler, source, values);
+            check(result.Scheduling.Attempted == 128 && result.Scheduling.CompletedBoundaries == 32 &&
+                result.UnverifiedCount == 224 && source.After.size() == 33, "partial comparison denominators");
+            for (const auto& record : result.Records)
+            {
+                if (record.Suspicious)
+                {
+                    finished.insert(record.ProcessId);
+                }
+            }
+        }
+        check(finished.size() == 256, "all candidates get a timely second read with a sustained short tail");
+        if (finished.size() != 256)
+        {
+            std::fprintf(stderr, "timely second reads covered %zu of 256 candidates\n", finished.size());
+        }
+    }
+    for (uint32_t size : {257u, 1025u})
+    {
+        for (uint32_t arrivals : {0u, 64u})
+        {
+            HiddenProcessScheduler scheduler;
+            Source source;
+            source.ComparisonCost = 4839;
+            const uint32_t stable = size - arrivals;
+            auto values = Candidates(stable);
+            for (auto& record : values)
+            {
+                record.InSystemProcessInfo = true;
+            }
+            source.Failed.insert(100);
+            std::vector<uint32_t> last(stable, 0);
+            uint32_t longest = 0;
+            uint32_t fewest = UINT32_MAX;
+            std::vector<uint32_t> visits(stable, 0);
+            const uint32_t rounds = 3 * ((size + 31) / 32);
+            bool valid = true;
+            for (uint32_t round = 1; round <= rounds; ++round)
+            {
+                values.resize(stable);
+                auto fresh = Candidates(arrivals, 10000 + round * 100);
+                values.insert(values.end(), fresh.begin(), fresh.end());
+                source.Generation += 100000;
+                const auto result = Run(scheduler, source, values);
+                const auto& s = result.Scheduling;
+                valid = valid && s.Candidates == size && s.Attempted == 128 && s.AfterAttempted == 33 &&
+                    s.CompletedBoundaries == 32 && result.UnverifiedCount + result.SuspiciousCount == size;
+                uint32_t completed = 0;
+                for (const auto& record : result.Records)
+                {
+                    const auto& q = record.Qualification;
+                    if (!q.BoundaryComplete)
+                    {
+                        valid = valid && record.Unverified && !q.After.IdentityValid;
+                        continue;
+                    }
+                    ++completed;
+                    valid = valid && q.AfterAttempted && q.Attempted && !q.Cancelled && !q.BudgetExceeded &&
+                        (record.ProcessId == 100 ? record.Unverified && !q.After.IdentityValid :
+                            record.Suspicious && q.Before.CreateTime == source.Generation + record.ProcessId &&
+                            q.Before.CreateTime == q.After.CreateTime);
+                    if (record.ProcessId < 10000)
+                    {
+                        const uint32_t i = record.ProcessId - 100;
+                        longest = (std::max)(longest, round - last.at(i));
+                        last.at(i) = round;
+                        ++visits.at(i);
+                    }
+                }
+                valid = valid && completed == s.CompletedBoundaries;
+            }
+            for (uint32_t i = 0; i < stable; ++i)
+            {
+                fewest = (std::min)(fewest, visits[i]);
+                longest = (std::max)(longest, rounds - last[i]);
+            }
+            check(valid, "partial batches preserve fresh generations and failed reads");
+            check(fewest >= 2 && longest <= 2 * ((size + 31) / 32),
+                "sustained partial batches bound repeat boundary waits for continuing candidates");
+        }
+    }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(8);
+        source.Cost = 0;
+        std::set<uint32_t> finished;
+        for (uint32_t round = 0; round < 16; ++round)
+        {
+            source.ComparisonCost = round % 2 == 0 ? 16 : 8;
+            const auto result = Run(scheduler, source, values, 16);
+            check(result.Scheduling.Attempted == 4 &&
+                result.Scheduling.CompletedBoundaries == (round % 2 == 0 ? 0u : 4u),
+                "whole lost comparisons have no boundary credit");
+            finished.insert(source.After.begin(), source.After.end());
+        }
+        check(finished.size() == values.size(), "alternating lost inventories cannot isolate a cohort");
+    }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(128);
+        source.ComparisonCost = 4871;
+        auto first = Run(scheduler, source, values);
+        check(first.Scheduling.CompletedBoundaries == 0 && first.Scheduling.AfterAttempted == 1 &&
+            first.Scheduling.MaxCompletedBoundaryWaitMs == 0 && first.Scheduling.MaxPendingBoundaryWaitMs == 5000,
+            "overrun does not count as completion or reset age");
+        source.ComparisonCost = 4870;
+        auto next = Run(scheduler, source, values);
+        check(source.After.front() == 101 && next.Scheduling.CompletedBoundaries == 1 &&
+            next.Scheduling.MaxCompletedBoundaryWaitMs == 14999 && next.Scheduling.MaxPendingBoundaryWaitMs == 15000,
+            "overrun of the first after call cannot monopolize the next batch");
+        ++source.Connection;
+        const auto fresh = Run(scheduler, source, values);
+        check(source.After.front() == 100 && fresh.Scheduling.MaxCompletedBoundaryWaitMs == 4999,
+            "connection change resets boundary age and order");
+    }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(4);
+        source.Failed.insert(100);
+        source.OnRead = [&](uint32_t pid, bool after) { if (after && pid == 101) source.Stop = true; };
+        const auto cancelled = Run(scheduler, source, values);
+        check(cancelled.Scheduling.AfterAttempted == 2 && cancelled.Scheduling.CompletedBoundaries == 1 &&
+            cancelled.Records.front().Decision.Reason == std::wstring(L"identity_unavailable") &&
+            !cancelled.Records.front().Qualification.Cancelled, "late cancellation preserves earlier read failure");
+        source.OnRead = [&](uint32_t pid, bool after) { if (after && pid == 102) ++source.Connection; };
+        const auto replaced = Run(scheduler, source, values);
+        check(replaced.Scheduling.AfterAttempted == 2 && replaced.Scheduling.CompletedBoundaries == 0 &&
+            replaced.Scheduling.MaxCompletedBoundaryWaitMs == 0 && replaced.UnverifiedCount == 4 &&
+            !replaced.Records[1].Qualification.BoundaryComplete,
+            "replacement during after calls invalidates even a timely prefix");
+    }
     // Exercise the production orchestrator, not a model of its selection rule.
     for (uint32_t size : {257u, 1025u})
     {
@@ -276,15 +421,33 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
     return passed;
 }
 
-std::wstring BuildHiddenProcessSchedulingFixture()
+std::wstring BuildHiddenProcessSchedulingFixture(bool partial)
 {
     HiddenProcessScheduler scheduler;
     Source source;
-    auto values = Candidates(257);
+    auto values = Candidates(partial ? 8u : 257u);
+    if (partial)
+    {
+        source.Failed.insert(100);
+    }
     std::wostringstream json;
     json << L"[";
-    for (uint32_t round = 0; round < 3; ++round)
+    const uint32_t rounds = partial ? 8u : 3u;
+    for (uint32_t round = 0; round < rounds; ++round)
     {
+        if (partial)
+        {
+            source.Generation += 100000;
+            source.ComparisonCost = round == 4 ? 6000 : 4989;
+            if (round == 6)
+            {
+                ++source.Connection;
+            }
+            if (round == 7)
+            {
+                source.OnRead = [&](uint32_t pid, bool after) { if (after && pid == 103) ++source.Connection; };
+            }
+        }
         if (round != 0)
         {
             json << L",";

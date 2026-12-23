@@ -5,7 +5,55 @@ import subprocess
 from pathlib import Path
 
 
+def check_boundary_rounds(exe):
+    run = subprocess.run([str(exe), "--boundary-json"], check=True, capture_output=True, text=True, timeout=45)
+    reports = json.loads(run.stdout)
+    expected = [(100, 101, 102), (102, 103, 104), (104, 105, 106), (106, 107, 100),
+                (), (100, 101, 102), (100, 101, 102), (102, 103)]
+    assert len(reports) == len(expected)
+    since = {}
+    for index, (report, calls) in enumerate(zip(reports, expected)):
+        s = report["scheduling"]
+        assert s["policy"] == "fair-fresh-batch-v1" and s["after_policy"] == "oldest-boundary-v1"
+        assert s["success_revisit_measured"] is False
+        assert s["candidates"] == s["attempted"] == len(report["records"]) == 8 and s["deferred"] == 0
+        assert s["source_epoch"] == (1 if index < 6 else 2)
+        assert report["coverage_complete"] is False
+        if index in (0, 6):
+            since = dict.fromkeys(range(100, 108), s["started_ms"])
+        completed = calls[:2] if index != 7 else ()
+        assert s["completed_boundaries"] == len(completed) and s["after_attempted"] == len(calls)
+        waits = []
+        for offset, pid in enumerate(completed, 1):
+            end = report["comparison_finished_ms"] + offset
+            waits.append(end - since[pid])
+            since[pid] = end
+        assert s["max_completed_boundary_wait_ms"] == max(waits, default=0)
+        pending = s["finished_ms"] - min(since.values())
+        assert s["max_pending_boundary_wait_ms"] == (0 if index == 7 else pending)
+        assert [r["pid"] for r in report["records"]] == list(since)
+        for r in report["records"]:
+            pid, q = r["pid"], r["qualification"]
+            assert q["attempted"] and q["after_attempted"] == (pid in calls)
+            assert q["boundary_complete"] == (pid in completed)
+            assert q["source_changed"] == (index == 7)
+            if index == 7:
+                assert r["reason"] == "source_changed"
+            elif pid not in completed:
+                assert r["reason"] == "qualification_budget" and not q["after"]["identity_valid"]
+            elif pid == 100:
+                assert r["reason"] == "identity_unavailable" and not q["budget_exceeded"]
+            else:
+                assert q["before"]["create_time"] == q["after"]["create_time"] == hex(100000 * (index + 2) + pid)
+            assert r["suspicious"] == (pid in completed and pid != 100)
+            assert r["unverified"] != r["suspicious"]
+        assert report["unverified"] == 8 - report["suspicious"] == sum(r["unverified"] for r in report["records"])
+    print("hidden-process boundary JSON oracle passed: 8 batches, short deadlines, failures and source changes")
+
+
 def main():
+    if not __debug__:
+        raise RuntimeError("The JSON checks require Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
     args = parser.parse_args()
@@ -26,6 +74,11 @@ def main():
     assert data["warnings"] == ['synthetic "warning"\nwith newline']
     records = data["records"]
     assert len(records) == 7
+    s = data["scheduling"]
+    assert s["candidates"] == s["selected"] == s["attempted"] == s["after_attempted"] == 7
+    assert s["deferred"] == 0 and s["completed_boundaries"] == 6
+    assert all(r["qualification"]["after_attempted"] for r in records)
+    assert [r["qualification"]["boundary_complete"] for r in records] == [True]*6 + [False]
     assert [r["state"] for r in records] == [
         "cross_view_discrepancy", "unverified", "unverified", "terminating",
         "reconciled", "auxiliary", "unverified"]
@@ -92,6 +145,7 @@ def main():
         ever_visited |= visited
     assert ever_visited == set(range(100, 357))
     print("hidden-process scheduling JSON oracle passed: all 257 candidates, 3 fresh batches")
+    check_boundary_rounds(args.exe.resolve())
 
 
 if __name__ == "__main__":

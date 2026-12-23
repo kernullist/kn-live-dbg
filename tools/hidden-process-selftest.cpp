@@ -24,12 +24,20 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << BuildHiddenProcessSchedulingFixture() << L"\n";
         return 0;
     }
+    if (argc == 2 && std::wstring(argv[1]) == L"--boundary-json")
+    {
+        std::wcout << BuildHiddenProcessSchedulingFixture(true) << L"\n";
+        return 0;
+    }
     if (argc != 2 || std::wstring(argv[1]) != L"--json")
     {
         return 2;
     }
     HiddenProcessScanResult result;
     result.InventoryComplete = true;
+    auto& scheduling = result.Scheduling;
+    scheduling.SourceEpoch = 1;
+    scheduling.BatchLimit = 128;
     result.CoverageComplete = true;
     result.Warnings.push_back(L"synthetic \"warning\"\nwith newline");
     for (uint32_t i = 0; i < 7; ++i)
@@ -40,6 +48,8 @@ int wmain(int argc, wchar_t** argv)
         record.InCidTable = true;
         auto& q = record.Qualification;
         q.Attempted = true;
+        q.AfterAttempted = true;
+        q.BoundaryComplete = i != 6;
         q.KernelComplete = true;
         q.SpiComplete = true;
         q.ToolhelpComplete = true;
@@ -81,6 +91,14 @@ int wmain(int argc, wchar_t** argv)
         {
             q.BudgetExceeded = true;
             q.After.IdentityValid = false;
+        }
+        ++scheduling.Candidates;
+        ++scheduling.Selected;
+        ++scheduling.Attempted;
+        ++scheduling.AfterAttempted;
+        if (q.BoundaryComplete)
+        {
+            ++scheduling.CompletedBoundaries;
         }
         AddHiddenProcessDecision(result, std::move(record));
     }

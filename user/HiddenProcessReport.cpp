@@ -118,6 +118,9 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result)
         << L",\"candidates\":" << s.Candidates << L",\"batch_limit\":" << s.BatchLimit
         << L",\"selected\":" << s.Selected << L",\"attempted\":" << s.Attempted
         << L",\"deferred\":" << s.Deferred << L",\"completed_boundaries\":" << s.CompletedBoundaries
+        << L",\"after_policy\":\"oldest-boundary-v1\",\"after_attempted\":" << s.AfterAttempted
+        << L",\"max_completed_boundary_wait_ms\":" << s.MaxCompletedBoundaryWaitMs
+        << L",\"max_pending_boundary_wait_ms\":" << s.MaxPendingBoundaryWaitMs
         << L",\"max_serviced_wait_ms\":" << s.MaxServicedWaitMs
         << L",\"max_pending_wait_ms\":" << s.MaxPendingWaitMs
         << L",\"wait_scope\":\"discovered_pid_scheduling_hint\",\"success_revisit_measured\":false}";
@@ -165,6 +168,8 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result)
         json << L",\"state\":\"" << HiddenProcessDispositionName(record.Decision.Disposition) << L"\"";
         json << L",\"reason\":\"" << record.Decision.Reason << L"\"";
         json << L",\"qualification\":{\"attempted\":" << (q.Attempted ? L"true" : L"false")
+            << L",\"after_attempted\":" << (q.AfterAttempted ? L"true" : L"false")
+            << L",\"boundary_complete\":" << (q.BoundaryComplete ? L"true" : L"false")
             << L",\"budget_exceeded\":" << (q.BudgetExceeded ? L"true" : L"false")
             << L",\"cancelled\":" << (q.Cancelled ? L"true" : L"false")
             << L",\"source_changed\":" << (q.SourceChanged ? L"true" : L"false")

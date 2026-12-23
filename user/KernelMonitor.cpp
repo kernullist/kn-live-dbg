@@ -10433,6 +10433,9 @@ void KernelMonitor::ScanHiddenProcesses()
         notes += L"; qualification_attempted=" + std::to_wstring(result.Scheduling.Attempted) +
             L"/" + std::to_wstring(result.Scheduling.Candidates) +
             L" deferred=" + std::to_wstring(result.Scheduling.Deferred) +
+            L" after_attempted=" + std::to_wstring(result.Scheduling.AfterAttempted) +
+            L" completed_boundaries=" + std::to_wstring(result.Scheduling.CompletedBoundaries) +
+            L" max_pending_boundary_ms=" + std::to_wstring(result.Scheduling.MaxPendingBoundaryWaitMs) +
             L" max_pending_ms=" + std::to_wstring(result.Scheduling.MaxPendingWaitMs);
         EmitUnique(
             L"process.hidden",

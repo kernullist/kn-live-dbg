@@ -43,7 +43,9 @@ private:
     struct Pending
     {
         std::list<uint32_t>::iterator Position;
+        std::list<uint32_t>::iterator BoundaryPosition;
         uint64_t SinceMs = 0;
+        uint64_t BoundarySinceMs = 0;
         bool NewPriority = false;
     };
 
@@ -52,10 +54,12 @@ private:
     std::mutex Mutex;
     uint64_t SourceEpoch = 0;
     std::list<uint32_t> Order;
+    std::list<uint32_t> BoundaryOrder;
+    bool MissedAfterPhase = false;
     std::map<uint32_t, Pending> Entries;
     uint64_t LifetimeCostMs = 1;
     uint64_t InventoryCostMs = 2000;
 };
 
 bool HiddenProcessSchedulerSelfTest(uint32_t* checks = nullptr);
-std::wstring BuildHiddenProcessSchedulingFixture();
+std::wstring BuildHiddenProcessSchedulingFixture(bool partial = false);

@@ -7,10 +7,15 @@ Preserve failed runs, partial coverage and cleanup errors.
 
 ## Hidden-process fairness
 
-Run `tools/validate-hidden-process.ps1 -Sanitize` for the production batch
+Run `tools/validate-hidden-process.ps1` and repeat with `-Sanitize` for
+the production batch
 orchestrator's fixed 257/1,025 candidates, priority churn, failed prefix,
 cost/deadline, cancellation, connection change and fresh-lifetime controls.
-Its Python oracle independently checks JSON scope and three-batch progress.
+Its Python oracle independently checks JSON scope, three-batch progress
+and eight [partial comparisons](VALIDATION.md#hidden-process-boundary-service-on-2026-12-24).
+Check the PID set completing both calls, the two wait maxima and every
+unverified disposition. A steady per-scan total can hide repeated service
+of a single subset.
 After building, `--self-test all` includes the linked scheduler controls.
 
 In an authorized native lab, additionally repeat `!hiddenproc` and KMON scans

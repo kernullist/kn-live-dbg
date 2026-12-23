@@ -33,11 +33,14 @@ struct HiddenProcessScheduling
     uint64_t FinishedMs = 0;
     uint64_t MaxServicedWaitMs = 0;
     uint64_t MaxPendingWaitMs = 0;
+    uint64_t MaxCompletedBoundaryWaitMs = 0;
+    uint64_t MaxPendingBoundaryWaitMs = 0;
     uint32_t Candidates = 0;
     uint32_t BatchLimit = 0;
     uint32_t Selected = 0;
     uint32_t Attempted = 0;
     uint32_t Deferred = 0;
+    uint32_t AfterAttempted = 0;
     uint32_t CompletedBoundaries = 0;
 };
 

@@ -9827,6 +9827,30 @@ which does not measure successful revisits. Remaining candidates stay unverified
 zero suspicious records with incomplete coverage is not a clean bill of health.
 The report contains private process evidence and must not be committed.
 
+<a id="hidden-process-comparison-coverage"></a>
+
+**Hidden-process comparison coverage**
+
+On development main, look for `scheduling.after_policy` set to
+`oldest-boundary-v1`. Older reports omit it. The candidate count minus
+`completed_boundaries` includes deferred candidates and attempts that
+did not finish both calls on time within the same connection.
+
+| JSON field under `scheduling` | Scope |
+| --- | --- |
+| `attempted`, `after_attempted` | Candidates that entered the first and second read respectively. A call may fail or overrun. |
+| `completed_boundaries` | Both calls finished on time before cancellation and the source stayed unchanged. The identity can still be unreadable. |
+| `max_completed_boundary_wait_ms` | Longest interval ending at such a completion in this batch, measured since admission to the queue or the previous completion. |
+| `max_pending_boundary_wait_ms` | Longest open interval for a current candidate at scan finish, including ones without a second read. |
+
+Use `qualification.after_attempted`, `qualification.boundary_complete`
+and the record's `reason` together. A zero maximum can mean no completion
+or an invalidated batch. Check the counts and `source_changed` first.
+These intervals track scheduling by PID across [fresh batches](ARCHITECTURE.md#hidden-process-boundary-service).
+They do not establish a process lifetime or a successful revisit.
+The console summary and incomplete-coverage KMON warning include
+`after_attempted`, `completed_boundaries` and `max_pending_boundary_ms`.
+
 CI/VBS structured output is `kn-live-dbg.vbs.v2`. Unavailable values are `null`;
 HVCI flags and CI debugger mode have distinct meanings. The removed v1 fields
 `hvciEnforced` and `hvciDebugMode` must not be inferred from renamed booleans.
