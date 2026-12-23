@@ -1,4 +1,5 @@
 #include "ReferenceArtifact.h"
+#include "ResidentRead.h"
 #include "ContentHash.h"
 #include <algorithm>
 #include <cstddef>
@@ -186,10 +187,9 @@ bool ReferenceArtifact::OpenHandle(HANDLE file, std::wstring* error, size_t maxi
     return OpenHandleImpl(file, error, maximumBytes, nullptr);
 }
 
-bool ReferenceArtifact::OpenResidentLocalHandle(HANDLE file, std::wstring* error, size_t maximumBytes)
+HANDLE ReopenResidentReadFile(HANDLE file)
 {
-    if (error != nullptr) { *error = L"standard input must be a resident regular file on a fixed local volume within the byte limit"; }
-    if (File != INVALID_HANDLE_VALUE || !ResidentLocalDiskFile(file)) { return false; }
+    if (!ResidentLocalDiskFile(file)) { SetLastError(ERROR_FILE_INVALID); return INVALID_HANDLE_VALUE; }
     // Empty relative name reopens the supplied object with its own cursor.
     // The Win32 ReOpenFile flag set does not support no-recall.
     const auto open = NativeFileFunction<decltype(&NtOpenFile)>("NtOpenFile");
@@ -198,11 +198,31 @@ bool ReferenceArtifact::OpenResidentLocalHandle(HANDLE file, std::wstring* error
     InitializeObjectAttributes(&attributes, &empty, 0, file, nullptr);
     IO_STATUS_BLOCK result{};
     HANDLE lease = nullptr;
-    if (!open || open(&lease, ResidentFileAccess, &attributes, &result, FILE_SHARE_READ,
+    if (!open) { SetLastError(ERROR_PROC_NOT_FOUND); return INVALID_HANDLE_VALUE; }
+    const auto status = open(&lease, ResidentFileAccess, &attributes, &result, FILE_SHARE_READ,
         FILE_OPEN_NO_RECALL | FILE_OPEN_REPARSE_POINT | FILE_NON_DIRECTORY_FILE |
-        FILE_SYNCHRONOUS_IO_NONALERT | FILE_SEQUENTIAL_ONLY) != 0) { return false; }
-    File = lease;
-    return ResidentLocalDiskFile(File) && Initialize(error, maximumBytes);
+        FILE_SYNCHRONOUS_IO_NONALERT | FILE_SEQUENTIAL_ONLY);
+    if (status != 0)
+    {
+        const auto convert = NativeFileFunction<ULONG (WINAPI*)(NTSTATUS)>("RtlNtStatusToDosError");
+        SetLastError(convert ? convert(status) : ERROR_OPEN_FAILED);
+        return INVALID_HANDLE_VALUE;
+    }
+    if (!ResidentLocalDiskFile(lease))
+    {
+        CloseHandle(lease);
+        SetLastError(ERROR_FILE_INVALID);
+        return INVALID_HANDLE_VALUE;
+    }
+    return lease;
+}
+
+bool ReferenceArtifact::OpenResidentLocalHandle(HANDLE file, std::wstring* error, size_t maximumBytes)
+{
+    if (error != nullptr) { *error = L"standard input must be a resident regular file on a fixed local volume within the byte limit"; }
+    if (File != INVALID_HANDLE_VALUE) { return false; }
+    File = ReopenResidentReadFile(file);
+    return File != INVALID_HANDLE_VALUE && Initialize(error, maximumBytes);
 }
 
 bool ReferenceArtifact::OpenHandleCancelable(HANDLE file, std::wstring* error, const std::atomic<bool>& stop, size_t maximumBytes)

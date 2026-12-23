@@ -12,6 +12,9 @@ or `--mode lab` first. Each invocation runs one operation and exits before contr
 Use `--mode <mode> --help` for that mode's operation list. All four accept
 `--capabilities` for the compiled inventory across all launch paths.
 
+Offline mode also accepts [one kernel dump from standard input](#diagnose-a-kernel-dump-in-restricted-offline-mode).
+The gate rejects named dump files and extra event inputs.
+
 The offline and observe modes can query one saved `kn.execution_trace.v1` file or a native
 `kn.etl_profile.v1` through `v12` CPU profile page. Redirect a
 readable regular file on a fixed local volume to standard input. For example,
@@ -11660,6 +11663,39 @@ Raw/PE dumps capture selected bytes. Complete physical and OS live dumps have
 different acquisition paths and are not atomic paused-machine snapshots.
 `dump-kernel /strict` rejects unreadable physical ranges instead of accepting
 zero-filled gaps. Inspect the dump metadata and warnings before analysis.
+
+### Diagnose a kernel dump in restricted offline mode
+
+On development main, redirect a resident AMD64 kernel dump to standard
+input in `cmd.exe`. Put the 64 hexadecimal digits of the approved
+whole-file SHA-256 in `DUMP_PIN` and the controller on `PATH`.
+These examples read the file from the beginning, even if the inherited
+file position is elsewhere.
+
+```bat
+KnLiveDbg.exe --mode offline --capabilities --probe-crash - --sha256 %DUMP_PIN% < "saved-kernel.dmp"
+KnLiveDbg.exe --mode offline --crash-diagnose - --sha256 %DUMP_PIN% < "saved-kernel.dmp"
+```
+
+Use the [probe](#check-a-saved-kernel-stop-and-first-stack-frame)
+to check the initial stop and first frame. Use the [diagnosis](#diagnose-a-saved-kernel-dump)
+to inspect the saved stop fields and individual stack frames.
+The diagnosis accepts one optional flag after the digest.
+
+| Flag | Evidence |
+| --- | --- |
+| `--fault-site` | [Reported instruction and referenced address](#locate-the-reported-instruction-in-a-saved-kernel-dump) |
+| `--exception-context` | [Saved and reconstructed stacks](#compare-a-saved-stack-with-the-exception-context) |
+| `--whea` | [Stop-linked error record](#read-the-whea-record-from-a-saved-bugcheck) |
+| `--whea-driver` | [Driver names in opaque sections](#compare-driver-names-with-opaque-whea-sections) |
+
+Use `-` literally. A pipe, an alternate data stream, an open writer
+or a handle without read access makes the source unavailable. Both
+commands retain their normal JSON and comparison results. An input
+failure returns 1. An unusable output returns 3 for the probe or 2
+for diagnosis. Rejected operations return 5, including named files,
+event inputs and these commands under other modes. Keep reports private.
+[Input and output checks](ARCHITECTURE.md#inherited-kernel-dump-input)
 
 ### Diagnose a saved kernel dump
 

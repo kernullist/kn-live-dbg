@@ -6,6 +6,7 @@
 #include "RebootEvent.h"
 #include "SourceCapabilities.h"
 #include "ArtifactOutput.h"
+#include "ReferenceArtifact.h"
 
 #include <DbgEng.h>
 #include <DbgHelp.h>
@@ -693,7 +694,15 @@ namespace
             L",\"matching_frame_indices\":" + (hits.empty() ? L"null" : hits) + L"}";
     }
 
-    void Inspect(HANDLE file, const CONTEXT& headerContext, bool hasContext, Engine& e,
+    enum class DumpOrigin { Named, ResidentStdin };
+
+    bool ReportAllowed(DumpOrigin origin)
+    {
+        return origin == DumpOrigin::Named ||
+            IsLocalReportOutput(GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_INPUT_HANDLE));
+    }
+
+    void Inspect(DumpOrigin origin, HANDLE file, const CONTEXT& headerContext, bool hasContext, Engine& e,
         const SavedCrashStop& headerStop, bool ordinaryDump, WheaRecord* record, SavedCrashClock* clock,
         ULONG headerBuild, FaultSite* fault, DriverObservation* driver)
     {
@@ -724,7 +733,8 @@ namespace
             !e.Call(L"image_path", symbols->SetImagePathWide(local.c_str()))) { return; }
         // DbgEng closes its input during teardown. Give it a dedicated open of the
         // same object; the original file and its digest remain available for the final check.
-        HANDLE input = approved_file::Open(file, approved_file::Access::Reopen);
+        HANDLE input = origin == DumpOrigin::ResidentStdin ? ReopenResidentReadFile(file) :
+            approved_file::Open(file, approved_file::Access::Reopen);
         if (input == INVALID_HANDLE_VALUE) { e.Call(L"reopen_input", HRESULT_FROM_WIN32(GetLastError())); return; }
         e.Call(L"reopen_input", S_OK);
         // Once handed off, even a rejected input may have been closed by the engine.
@@ -806,8 +816,9 @@ namespace
         e.sessionEnded = e.Call(L"end_session", client->EndSession(DEBUG_END_PASSIVE));
     }
 
-    int Failure(unsigned version, const wchar_t* status)
+    int Failure(DumpOrigin origin, unsigned version, const wchar_t* status)
     {
+        if (!ReportAllowed(origin)) { return 2; }
         return WriteCapabilityJson(Prefix(version) + Quote(status) + L",\"attributed_cause\":null}") ? 1 : 2;
     }
 
@@ -823,7 +834,7 @@ namespace
         return digest;
     }
 
-    // Both callers keep the same pinned file and directory handles through publication.
+    // Keep the admitted file (and any pinned parent directories) through publication.
     struct CrashInput
     {
         symbol_artifacts::Directories parents;
@@ -833,11 +844,24 @@ namespace
         SavedCrashStop stop{};
         bool opened = false, hasContext = false, knownAttributes = false, ordinary = false;
 
-        const wchar_t* Open(const std::wstring& name, const std::wstring& expected)
+        bool Unchanged(DumpOrigin origin)
         {
-            std::filesystem::path path;
-            if (!symbol_artifacts::LocalRoot(name, &path) || !parents.Pin(path.parent_path(), false) ||
-                !source.Open(path.wstring(), MaxDumpBytes)) { return L"source_unavailable"; }
+            return (origin == DumpOrigin::Named || IsResidentLocalReadFile(source.Handle())) && source.Unchanged();
+        }
+
+        const wchar_t* Open(DumpOrigin origin, const std::wstring& name, const std::wstring& expected)
+        {
+            if (origin == DumpOrigin::ResidentStdin)
+            {
+                if (name != L"-" || !source.OpenResidentLocalHandle(GetStdHandle(STD_INPUT_HANDLE), MaxDumpBytes))
+                { return L"source_unavailable"; }
+            }
+            else
+            {
+                std::filesystem::path path;
+                if (!symbol_artifacts::LocalRoot(name, &path) || !parents.Pin(path.parent_path(), false) ||
+                    !source.Open(path.wstring(), MaxDumpBytes)) { return L"source_unavailable"; }
+            }
             opened = true;
             if (source.Sha256 != expected) { return L"digest_mismatch"; }
             DWORD got = 0;
@@ -872,17 +896,17 @@ namespace
             return capability_probes::For(domain, operation, backend) == &capability_probes::SavedCrash;
         }
 
-        const wchar_t* Check(const std::wstring& path, const std::wstring& digest)
+        const wchar_t* Check(DumpOrigin origin, const std::wstring& path, const std::wstring& digest)
         {
-            if (const auto issue = input.Open(path, digest))
+            if (const auto issue = input.Open(origin, path, digest))
             {
                 if (input.opened && input.source.Sha256 == digest) { layout = false; }
                 return issue;
             }
             layout = true;
-            Inspect(input.source.Handle(), input.context, input.hasContext, engine, input.stop,
+            Inspect(origin, input.source.Handle(), input.context, input.hasContext, engine, input.stop,
                 input.ordinary, nullptr, nullptr, input.header.MinorVersion, nullptr, nullptr);
-            unchanged = input.source.Unchanged();
+            unchanged = input.Unchanged(origin);
             if (!*unchanged) { layout.reset(); return L"source_changed_or_unreadable"; }
 
             const auto& e = engine;
@@ -1026,18 +1050,19 @@ std::wstring SavedCrashStop::Json() const
         L"," + Hex(args[2]) + L"," + Hex(args[3]) + L"]}";
 }
 
-static int Diagnose(const std::vector<std::wstring>& args, const Options& options)
+static int Diagnose(const std::vector<std::wstring>& args, const Options& options, DumpOrigin origin)
 {
+    if (origin == DumpOrigin::ResidentStdin && (options.wheaEvent || options.rebootArg)) { return ERROR_ACCESS_DENIED; }
     const unsigned version = options.storageId ? 12 : options.driver ? 11 : options.windowWheaId ? 10 : options.wheaRecordId ? 9 : options.exception ? 8 :
         options.fault ? 7 : options.bootWindow ? 6 : options.firstClockRecord ? 5 :
         options.compareTime ? 4 : options.rebootArg ? 3 : options.whea ? 2 : 1;
     const auto expected = LowerDigest(args[2]);
     CrashInput input;
-    if (const auto issue = input.Open(args[0], expected))
+    if (const auto issue = input.Open(origin, args[0], expected))
     {
-        if (!input.opened)
-        { return WriteWithDistinctInput(STD_OUTPUT_HANDLE, args[0], [&] { return Failure(version, issue); }); }
-        return Failure(version, issue);
+        if (origin == DumpOrigin::Named && !input.opened)
+        { return WriteWithDistinctInput(STD_OUTPUT_HANDLE, args[0], [&] { return Failure(origin, version, issue); }); }
+        return Failure(origin, version, issue);
     }
     auto& source = input.source;
     const auto& h = input.header;
@@ -1059,7 +1084,7 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
         fault.directory.emplace().Read(source.Handle(), source.Bytes());
     }
     SavedCrashClock clock{h.SystemTime.QuadPart, h.SystemUpTime.QuadPart};
-    Inspect(source.Handle(), context, hasContext, e, stop, ordinaryDump, options.whea ? &record : nullptr,
+    Inspect(origin, source.Handle(), context, hasContext, e, stop, ordinaryDump, options.whea ? &record : nullptr,
         options.compareTime ? &clock : nullptr, h.MinorVersion, options.fault ? &fault : nullptr,
         options.driver ? &driver : nullptr);
     auto event = options.wheaRecordId ?
@@ -1098,7 +1123,7 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
             wheaWindow = CompareWheaBootWindow(*history, *timeline, *boots, *reboot, hardware, event);
         }
     }
-    if (!source.Unchanged()) { return Failure(version, L"source_changed_or_unreadable"); }
+    if (!input.Unchanged(origin)) { return Failure(origin, version, L"source_changed_or_unreadable"); }
     const auto status = !e.stop ? L"header_only" : !match ? L"conflicting_stop_data" : L"matched_stop_data";
     std::wstring report = Prefix(version) + Quote(status) + L",\"dump_sha256\":" + Quote(source.Sha256) +
         L",\"bytes\":" + std::to_wstring(source.Bytes()) + L",\"source_authenticated\":false,\"header\":{\"machine\":" + Hex(h.MachineImageType) + L",\"type\":" + std::to_wstring(h.DumpType) +
@@ -1158,7 +1183,30 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
         L"\"next\":\"compare_prior_object_and_allocation_history\"}]}}";
     const bool complete = match && (!options.driver || driver.complete) && (!options.fault || fault.complete) && (!options.wheaRecordId || event.samePayload.has_value()) &&
         (!wheaWindow || wheaWindow->complete) && (!storage || storage->complete);
-    return WriteCapabilityJson(report) ? (complete ? 0 : 1) : 2;
+    return ReportAllowed(origin) && WriteCapabilityJson(report) ? (complete ? 0 : 1) : 2;
+}
+
+static int ProbeCrash(DumpOrigin origin, const std::wstring& path, const std::wstring& digest, const std::wstring& binaryVersion)
+{
+    SavedCrashProbe probe;
+    probe.status = probe.Check(origin, path, LowerDigest(digest));
+    const auto report = RenderSourceCapabilities(binaryVersion, nullptr, &probe);
+    if (!ReportAllowed(origin) || !WriteCapabilityJson(report)) { return origin == DumpOrigin::Named ? 2 : 3; }
+    return std::wstring_view(probe.status) == L"compared" ? 0 : 1;
+}
+
+int RunRestrictedCrashDump(const std::vector<std::wstring>& args, const std::wstring& binaryVersion, bool capability)
+{
+    // Admit only the single-file grammar before touching any input or output.
+    if (args.size() < 3 || args.size() > 4 || args[0] != L"-" || args[1] != L"--sha256" || !IsDigest(args[2]))
+    { return ERROR_ACCESS_DENIED; }
+    if (args.size() == 4 && (capability || (args[3] != L"--fault-site" && args[3] != L"--exception-context" &&
+        args[3] != L"--whea" && args[3] != L"--whea-driver"))) { return ERROR_ACCESS_DENIED; }
+    Options options;
+    if (!ReadOptions(args, options)) { return ERROR_ACCESS_DENIED; }
+    constexpr auto origin = DumpOrigin::ResidentStdin;
+    if (!ReportAllowed(origin)) { return capability ? 3 : 2; }
+    return capability ? ProbeCrash(origin, args[0], args[2], binaryVersion) : Diagnose(args, options, origin);
 }
 
 int RunCrashCapabilityProbe(const std::vector<std::wstring>& args, const std::wstring& binaryVersion)
@@ -1173,10 +1221,7 @@ int RunCrashCapabilityProbe(const std::vector<std::wstring>& args, const std::ws
         return 2;
     }
     return WriteWithDistinctInput(STD_OUTPUT_HANDLE, args[1], [&] {
-        SavedCrashProbe probe;
-        probe.status = probe.Check(args[1], LowerDigest(args[3]));
-        if (!WriteCapabilityJson(RenderSourceCapabilities(binaryVersion, nullptr, &probe))) { return 2; }
-        return std::wstring_view(probe.status) == L"compared" ? 0 : 1;
+        return ProbeCrash(DumpOrigin::Named, args[1], args[3], binaryVersion);
     });
 }
 
@@ -1212,5 +1257,5 @@ int RunCrashDumpDiagnosis(const std::vector<std::wstring>& args)
         if (options.wheaEvent && !eventInput.Hold(sink, args[5])) { return 2; }
         if (options.rebootArg && !logInput.Hold(sink, args[options.rebootArg + 1])) { return 2; }
     }
-    return Diagnose(args, options);
+    return Diagnose(args, options, DumpOrigin::Named);
 }

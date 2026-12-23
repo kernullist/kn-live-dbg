@@ -20,6 +20,15 @@ def run(*args, stdout=subprocess.PIPE, stderr=subprocess.PIPE):
     return subprocess.run([EXE, *args], stdout=stdout, stderr=stderr, timeout=40)
 
 
+def dump_without_initial_break():
+    data = TRIAGE()[:8192] + bytes(4096)
+    struct.pack_into("<Q", data, 0x10, 4096)
+    struct.pack_into("<I4xQQQ", data, 0x88, 1, 1, 1, 1)
+    struct.pack_into("<I", data, 0xf98, 1)
+    struct.pack_into("<Q", data, 0xfa0, len(data))
+    return data
+
+
 def rows(doc):
     return {(r["domain"], r["operation"], r["backend"]): r for r in doc["capabilities"]}
 
@@ -132,11 +141,7 @@ class CrashProbe(unittest.TestCase):
         self.assertIsNone(p["crash_sample"]["header_context_matches_stack_top"])
 
     def test_readable_tuple_without_initial_break(self):
-        data = TRIAGE()[:8192] + bytes(4096)
-        struct.pack_into("<Q", data, 0x10, 4096)
-        struct.pack_into("<I4xQQQ", data, 0x88, 1, 1, 1, 1)
-        struct.pack_into("<I", data, 0xf98, 1)
-        struct.pack_into("<Q", data, 0xfa0, len(data))
+        data = dump_without_initial_break()
         self.path.write_bytes(data)
         p, _ = self.probe("initial_stop_unavailable", "partial", "passed passed failed not_probed")
         self.assertNotEqual(p["debugger_calls"]["wait_event"], "0x0")

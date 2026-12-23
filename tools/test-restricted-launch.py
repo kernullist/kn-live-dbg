@@ -175,6 +175,8 @@ def main():
         launch = next(c for c in legacy_caps["capabilities"]
                       if (c["domain"], c["operation"], c["backend"]) == ("session", "restricted_launch", "local_cli"))
         assert launch["availability"] == "not_probed" and launch["consistency"] == "one_shot"
+        assert "offline_inherited_pinned_crash_dump" in launch["requirements"]
+        assert "offline_crash_single_dump_no_named_inputs" in launch["limits"]
         assert "collect_only_approved_inherited_wait_samples" in launch["limits"]
         assert "lab_only_confirmed_inherited_wait" in launch["limits"]
         legacy_page = call(["--offline", "!kmon", "trace", str(trace), "/limit", "2"])
@@ -198,6 +200,9 @@ def main():
                 prefix = ["--mode", mode]
                 menu = call([*prefix, "--help"])
                 expected = allowed + ([" ".join(probe_args)] if mode == "observe" else [])
+                if mode == "offline":
+                    expected += ["--capabilities --probe-crash - --sha256 <digest>",
+                                 "--crash-diagnose - --sha256 <digest> [--fault-site | --exception-context | --whea | --whea-driver]"]
                 if mode == "lab":
                     expected = ["--help", "--capabilities", "--wait-objects any|all <timeout-ms> --allow-capture --allow-consume "
                                 "--max-satisfied <count> (--inherited-event|--inherited-semaphore <handle>)..."]

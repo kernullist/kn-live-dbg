@@ -2,6 +2,7 @@
 
 #include "ContentHash.h"
 #include "ApprovedFileRead.h"
+#include "ResidentRead.h"
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -48,6 +49,15 @@ public:
         }
         File = approved_file::Open(file, access);
         return Initialize(maximum);
+    }
+
+    // The inherited handle has no trusted pathname. The resident lease
+    // already verified the fixed volume and unnamed data stream.
+    bool OpenResidentLocalHandle(HANDLE file, uint64_t maximum)
+    {
+        if (File != INVALID_HANDLE_VALUE) { return false; }
+        File = ReopenResidentReadFile(file);
+        return Initialize(maximum, true);
     }
 
     bool Unchanged()
@@ -103,7 +113,7 @@ public:
     std::wstring Sha256;
 
 private:
-    bool Initialize(uint64_t maximum)
+    bool Initialize(uint64_t maximum, bool residentHandle = false)
     {
         FILE_ATTRIBUTE_TAG_INFO attributes{};
         LARGE_INTEGER size{};
@@ -114,6 +124,11 @@ private:
             !GetFileInformationByHandleEx(File, FileIdInfo, &Identity, sizeof(Identity)))
         {
             return false;
+        }
+        if (residentHandle)
+        {
+            Size = static_cast<uint64_t>(size.QuadPart);
+            return Hash(&Sha256);
         }
         std::vector<wchar_t> finalPath(32768);
         const auto length = GetFinalPathNameByHandleW(File, finalPath.data(), static_cast<DWORD>(finalPath.size()), 0);

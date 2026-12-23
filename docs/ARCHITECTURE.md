@@ -15043,6 +15043,32 @@ no extra reads to populate the log. The depth decision distinguishes a usable
 context, a unique list match, disagreement and ambiguity. Collector ticks measure
 local access time. Verifying a digest later requires the original saved file.
 
+### Inherited kernel dump input
+
+The [restricted offline launch](COMMAND_REFERENCE.md#diagnose-a-kernel-dump-in-restricted-offline-mode)
+admits one literal `-`, a full SHA-256 and, for diagnosis only, at
+most one single-dump option. It rejects named sources and event
+comparisons before invoking a reader. A failed handle check never
+falls back to the file named `-` in the working directory.
+
+Trace and dump readers share `ReopenResidentReadFile`. It checks the
+inherited handle's read, attribute and synchronization rights, local
+device, fixed volume, unnamed stream and residency. It reopens the same
+object with no recall, read sharing only and an independent cursor.
+The reopened handle must pass the same checks. The dump reader streams
+the hash using 64 KiB blocks, up to 16 GiB and a 30-second budget per
+pass. The lease has no caller-supplied path. The debugger gets another
+read handle with the same checks and a separate cursor.
+
+The [typed debugger session](#typed-crash-dump-diagnosis) uses the
+same engine restrictions and report schemas as the named-file reader.
+It checks residency, identity and hash again before accepting results.
+The controller checks the local output before reading and at publication.
+It rejects a disk destination that aliases the input, including a hard
+link. This assumes a trusted parent. The checks cannot undo shell
+truncation or constrain a process that forwards the result.
+[Validation](VALIDATION.md#restricted-kernel-dump-input-on-2026-12-23)
+
 ### Typed crash dump diagnosis
 
 The offline crash command takes an AMD64 Windows kernel dump and a caller

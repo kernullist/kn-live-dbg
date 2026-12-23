@@ -55788,6 +55788,11 @@ static int WriteLaunchDecision(const std::wstring& mode, const wchar_t* reason, 
     if (mode == L"offline" || mode == L"observe")
     {
         allowed = L"[\"--help\",\"--capabilities\",\"trace -\"";
+        if (mode == L"offline")
+        {
+            allowed += L",\"--capabilities --probe-crash - --sha256 <digest>\","
+                L"\"--crash-diagnose - --sha256 <digest> [--fault-site | --exception-context | --whea | --whea-driver]\"";
+        }
         if (mode == L"observe") { allowed += L",\"--capabilities --probe --allow-residency\""; }
         allowed += L"]";
     }
@@ -55851,6 +55856,18 @@ static std::optional<int> RunRestrictedLaunch(int argc, wchar_t** argv)
         const auto authority = mode == L"lab" ? WaitObjectAuthority::Lab : WaitObjectAuthority::Collect;
         const int code = RunRestrictedWaitObjectCapture(std::vector<std::wstring>(argv + 4, argv + argc), authority, reason);
         return code == ERROR_ACCESS_DENIED ? reject(mode, reason, code) : code;
+    }
+    if (mode == L"offline")
+    {
+        const bool capability = operation == L"--capabilities" && argc >= 5 &&
+            ToLower(argv[4]) == capability_probes::SavedCrash.Selector;
+        const int first = capability ? 5 : 4;
+        if ((capability || operation == L"--crash-diagnose") && argc > first && std::wstring_view(argv[first]) == L"-")
+        {
+            const int code = RunRestrictedCrashDump(std::vector<std::wstring>(argv + first, argv + argc),
+                mcpjson::Utf8ToWide(KN_LIVE_DBG_VERSION_TEXT), capability);
+            return code == ERROR_ACCESS_DENIED ? reject(mode, L"operation_outside_mode", code) : code;
+        }
     }
     if (operation == L"trace" && argc >= 5 && std::wstring(argv[4]) == L"-")
     {
@@ -55997,6 +56014,8 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"    Unnamed lab objects only. Review wait_offer on a dedicated local pipe. Reply approve <challenge> followed by LF on a second pipe within 5000 ms.\n";
         std::wcout << L"    --capabilities | trace - [/limit N] [/cursor token] (redirect a local trace file to stdin)\n";
         std::wcout << L"    trace - /v8 <sha256> [/limit N] [/cursor token] (redirect a V8 profiler log to stdin)\n";
+        std::wcout << L"    offline also accepts --capabilities --probe-crash - --sha256 <digest> (redirect a local kernel dump to stdin)\n";
+        std::wcout << L"    offline also accepts --crash-diagnose - --sha256 <digest> [--fault-site | --exception-context | --whea | --whea-driver]\n";
         std::wcout << L"    observe also accepts --capabilities --probe --allow-residency (self only, 32 bytes)\n";
         std::wcout << L"  KnLiveDbg.exe --capabilities           print compiled source contracts as JSON; no target probe\n";
         std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::OwnedRead) << L"   probe an owned read and existing device; no driver load\n";

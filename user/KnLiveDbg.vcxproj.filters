@@ -642,6 +642,9 @@
     <ClInclude Include="HvPostureScanner.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="ResidentRead.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="CrashDumpDiagnosis.h">
       <Filter>Header Files</Filter>
     </ClInclude>

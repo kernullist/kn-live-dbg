@@ -27,6 +27,47 @@ namespace
         HANDLE Value = nullptr;
         ~Handle() { if (Value != nullptr && Value != INVALID_HANDLE_VALUE) { CloseHandle(Value); } }
     };
+    void CheckResidentRead(const std::filesystem::path& image, const SchemaArtifact& original)
+    {
+        const auto copy = image.parent_path() / L"resident-input.exe";
+        const bool copied = original.Bytes() > 19 && CopyFileW(image.c_str(), copy.c_str(), TRUE);
+        Check(copied, "owned resident copy");
+        if (!copied) { return; }
+        constexpr auto share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        Handle source{CreateFileW(copy.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, 0, nullptr)};
+        LARGE_INTEGER start{}, zero{}, cursor{};
+        start.QuadPart = 19;
+        Check(SetFilePointerEx(source.Value, start, nullptr, FILE_BEGIN) != FALSE, "independent source cursor");
+        {
+            SchemaArtifact limited;
+            Check(!limited.OpenResidentLocalHandle(source.Value, original.Bytes() - 1) &&
+                limited.Sha256.empty(), "size above cap refused before hashing");
+        }
+        {
+            SchemaArtifact read;
+            Check(read.OpenResidentLocalHandle(source.Value, original.Bytes()) && read.Path.empty() &&
+                read.Sha256 == original.Sha256 && read.Bytes() == original.Bytes(), "resident hash at exact cap without a path");
+            DWORD flags = 0;
+            Check(GetHandleInformation(read.Handle(), &flags) && !(flags & HANDLE_FLAG_INHERIT),
+                "resident lease is not inheritable");
+            Handle second{ReopenResidentReadFile(read.Handle())};
+            char bytes[2]{};
+            DWORD count = 0;
+            Check(second.Value != INVALID_HANDLE_VALUE && ReadFile(second.Value, bytes, 2, &count, nullptr) &&
+                count == 2 && std::memcmp(bytes, "MZ", 2) == 0, "second read lease starts at zero");
+            Check(!WriteFile(second.Value, "x", 1, &count, nullptr) && count == 0, "second handle is read-only");
+            Handle writer{CreateFileW(copy.c_str(), GENERIC_WRITE, share, nullptr, OPEN_EXISTING, 0, nullptr)};
+            Check(writer.Value == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION,
+                "leases exclude a competing writer");
+            Check(read.Unchanged() && SetFilePointerEx(source.Value, zero, &cursor, FILE_CURRENT) &&
+                cursor.QuadPart == start.QuadPart, "revalidation preserves original cursor");
+        }
+        Handle writer{CreateFileW(copy.c_str(), GENERIC_WRITE, share, nullptr, OPEN_EXISTING, 0, nullptr)};
+        Check(writer.Value != INVALID_HANDLE_VALUE, "writer admitted after all leases close");
+        SchemaArtifact blocked;
+        Check(!blocked.OpenResidentLocalHandle(source.Value, original.Bytes()), "active writer prevents admission");
+    }
+
     struct Profile
     {
         std::wstring Name; PSID Sid = nullptr;
@@ -191,6 +232,7 @@ int wmain(int argc, wchar_t** argv)
     const auto image = root / L"fixture.exe";
     SchemaArtifact original;
     Check(original.Open(image.wstring(), 512ull * 1024 * 1024), "parent fixture lease");
+    CheckResidentRead(image, original);
     Profile profile; Check(profile.Create(), "owned temporary AppContainer profile");
     if (!profile.Sid || original.Handle() == INVALID_HANDLE_VALUE) { return 3; }
     Check(GrantOwnedRuntime(root / L"clang_rt.asan_dynamic-x86_64.dll", profile.Sid), "copied runtime executable access only");
@@ -198,6 +240,11 @@ int wmain(int argc, wchar_t** argv)
     Handle async{CreateFileW(image.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr)};
     Handle completions{async.Value == INVALID_HANDLE_VALUE ? nullptr : CreateIoCompletionPort(async.Value, nullptr, 0x173, 1)};
     Check(completions.Value != nullptr, "owned completion port associated with inherited file object");
+    {
+        SchemaArtifact resident;
+        Check(resident.OpenResidentLocalHandle(async.Value, original.Bytes()) && resident.Unchanged() &&
+            resident.Sha256 == original.Sha256, "resident reopen of an asynchronous input");
+    }
     if (completions.Value != nullptr)
     {
         Handle completed{CreateEventW(nullptr, TRUE, FALSE, nullptr)};

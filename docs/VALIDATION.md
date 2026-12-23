@@ -13917,6 +13917,45 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Restricted kernel dump input on 2026-12-23
+
+The [offline commands](COMMAND_REFERENCE.md#diagnose-a-kernel-dump-in-restricted-offline-mode)
+read one private AMD64 small dump through standard input. The basic
+and driver-name diagnoses and the probe result agreed with the previous
+controller's named-file results. A byte read confirmed the stop code and
+four arguments. The debugger returned ten frames. Unknown dump attribute
+bits still limited the probe to `partial`. No cause was assigned.
+
+On five synthetic dumps, the previous offline command rejected all five
+diagnosis forms with exit code 5. Its named-file diagnoses matched both
+new input routes. Both documented redirections also passed in `cmd.exe`.
+The nine cases in `tools/test-offline-crash.py` cover those forms, a
+readable stop tuple without a debugger break, wrong hashes, a replaced
+filename, a silent pipe, restricted handles and output collisions.
+A loopback listener configured in the environment received no connection
+during the two synthetic reads. That check covers only that endpoint.
+
+The [resident file checks](ARCHITECTURE.md#inherited-kernel-dump-input)
+passed 27 parent checks and 10 checks in each of two AppContainer
+children through `tools/validate-approved-file.ps1`. The parent verified
+the size boundary, independent file positions, a second read-only handle,
+exclusion of writers and successful write access after closure. The
+AppContainer checks exercise only the existing approved-file paths.
+
+The Windows x64 serial MSVC build recompiled 51 units and reused 155
+objects after checking their hashes. The run also passed 100 crash,
+WHEA and restart tests, two history checks, 3,112 command checks and
+160 public content tests. The restricted launch suite checked
+362 CLI results and 169 output cases. The capability suites checked
+83 contracts, 261 command routes, six probe contracts and 66 synthetic
+full dump launches. The CPU trace suite, support matrix and help checks
+passed. The build retained warnings C4456 in `EtlProfile.cpp` and C4244
+in `IoLifecycleCapture.cpp`, both outside the changed sources.
+
+The run did not cover the default MSBuild Release configuration, a
+live kernel session, a physical network volume, cloud recall or sustained
+load. The results do not establish crash provenance or cause.
+
 ## Saved crash capability on 2026-12-23
 
 The [controller probe](COMMAND_REFERENCE.md#check-a-saved-kernel-stop-and-first-stack-frame)
