@@ -3,10 +3,30 @@
 #include "HiddenProcessPolicy.h"
 #include <vector>
 
+enum class HiddenProcessVisitState
+{
+    NotMeasured,
+    WithoutSuccess,
+    Open,
+    First,
+    Revisit
+};
+
+struct HiddenProcessVisit
+{
+    HiddenProcessVisitState State = HiddenProcessVisitState::NotMeasured;
+    uint64_t BeforeStartedMs = 0;
+    uint64_t AfterFinishedMs = 0;
+    uint64_t PreviousSuccessMs = 0;
+    uint64_t MissedBatches = 0;
+    bool PriorInvalidated = false;
+};
+
 struct HiddenProcessRecord
 {
     uint32_t ProcessId = 0;
     uint64_t Eprocess = 0;
+    uint64_t DiscoveryCreateTime = 0;
     std::wstring ImageName;
     bool InKernelList = false;
     bool InSystemProcessInfo = false;
@@ -24,6 +44,12 @@ struct HiddenProcessRecord
     std::wstring Notes;
     HiddenProcessQualification Qualification;
     HiddenProcessDecision Decision;
+    HiddenProcessVisit Visit;
+
+    HiddenProcessMembership Discovery() const
+    {
+        return {InKernelList, InSystemProcessInfo, InToolhelp, InCidTable, InHandleOwners};
+    }
 };
 
 struct HiddenProcessScheduling
@@ -42,6 +68,13 @@ struct HiddenProcessScheduling
     uint32_t Deferred = 0;
     uint32_t AfterAttempted = 0;
     uint32_t CompletedBoundaries = 0;
+    const wchar_t* RevisitStatus = L"not_run";
+    uint32_t TimedSuccesses = 0;
+    uint32_t SuccessRevisits = 0;
+    uint32_t OpenHistories = 0;
+    uint64_t MaxRevisitMs = 0;
+    uint64_t MaxBetweenWindowsMs = 0;
+    uint64_t MaxOpenAgeMs = 0;
 };
 
 struct HiddenProcessScanResult
@@ -65,7 +98,9 @@ struct HiddenProcessScanResult
     uint64_t ComparisonStartedMs = 0;
     uint64_t ComparisonFinishedMs = 0;
     HiddenProcessScheduling Scheduling;
+    bool SingleRecord = false;
 };
 
 void AddHiddenProcessDecision(HiddenProcessScanResult& result, HiddenProcessRecord record);
 std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result);
+std::wstring BuildHiddenProcessEventJson(const HiddenProcessScanResult& batch, const HiddenProcessRecord& record);

@@ -33977,6 +33977,62 @@ evidence, and connection handles close before output. Native raw error domains
 and operation-wide deadlines were outside this checkpoint; selected operation
 budgets are covered above. Signing trust remains unvalidated.
 
+## Hidden-process success revisits on 2026-12-24
+
+On development main, the third scan of the 257-candidate fixture had
+127 repeated active keys. The previous report always returned false
+for `success_revisit_measured`. The new report gives zero, zero and 127
+revisits in the three scans. An [independent reader](../tools/test-hidden-process-report.py)
+checks the [timing fields](COMMAND_REFERENCE.md#hidden-process-success-revisits)
+against synthetic call order and costs.
+
+### Controlled qualification intervals
+
+Each batch starts 10,000 ms after the previous start. The fixture spends
+128 ms on first reads, 4,839 ms on comparison and 33 ms on second reads.
+The final call reaches the deadline, leaving 32 timely pairs. One
+persistent identity always fails. Every fifth batch, starting with the
+second, additional persistent identities fail. Where replacements are
+shown, 64 candidates are new in each batch.
+
+| Candidates | Replacements | Batches | Timed successes | Revisits | Open counts summed | Longest revisit ms | Longest gap between windows ms | Oldest open ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 257 | 0 | 27 | 834 | 578 | 5,093 | 160,002 | 155,072 | 150,026 |
+| 257 | 64 | 27 | 835 | 643 | 3,833 | 120,006 | 115,137 | 110,031 |
+| 1,025 | 0 | 99 | 3,073 | 2,049 | 81,286 | 649,979 | 645,011 | 640,011 |
+| 1,025 | 64 | 99 | 3,072 | 2,138 | 75,744 | 399,969 | 395,094 | 730,002 |
+
+Summing open counts includes a still-pending key once per batch.
+Candidates without any known success are excluded from those counts.
+In the last run the oldest open interval exceeded every completed
+revisit. Removing departed candidates also removes their history.
+The difference between runs cannot establish a latency benefit from
+churn or an upper bound on future waits.
+
+Ten two-candidate examples compare full reports with KMON's one-record
+serializer. They include two failed reads followed by a 15,042 ms
+revisit, a new creation time, zero budget, connection replacement and
+a clock regression. Separate controls cover contradictory partial data,
+exit and transition flags, cancellation, zero ticks and a throwing
+source. An independent check rejected ten one-unit changes to counts,
+maxima and record fields.
+
+### Build and scope
+
+The [standalone checks](../tools/validate-hidden-process.ps1) passed
+226 policy and 1,425 scheduler controls plus the JSON checks with x64
+MSVC in Release and with checked iterators. Python with assertions
+disabled was rejected. Default AddressSanitizer stopped during Windows
+interceptor setup. An optional run allowing interception failures passed
+the controls and JSON checks with two warnings per process. Coverage
+of those interceptors remains unknown.
+
+The x64 user-mode build recompiled 15 affected units, verified 191 reused
+objects and ran the linked offline self-tests. No driver was loaded.
+The measurements use a controlled clock and synthetic identities.
+Live scheduling, delivery and retention of KMON events, deployed source
+behavior, observation between samples and long-run latency remain open.
+
 ## Hidden-process boundary service on 2026-12-24
 
 The [production scheduler](../user/HiddenProcessScheduler.cpp) ran on

@@ -40,6 +40,16 @@ public:
         HiddenProcessScanResult& result, uint64_t budgetMs = 5000);
 
 private:
+    // Only a timing reference. This key cannot supply either boundary or
+    // a decision for a future scan. A zero object denotes no prior success.
+    struct SuccessHistory
+    {
+        uint64_t Object = 0;
+        uint64_t Created = 0;
+        uint64_t FinishedMs = 0;
+        uint64_t MissedBatches = 0;
+    };
+
     struct Pending
     {
         std::list<uint32_t>::iterator Position;
@@ -47,12 +57,17 @@ private:
         uint64_t SinceMs = 0;
         uint64_t BoundarySinceMs = 0;
         bool NewPriority = false;
+        SuccessHistory Success{};
     };
+
+    static void MeasureVisit(HiddenProcessRecord& record, const HiddenProcessComparison& comparison,
+        SuccessHistory& previous, HiddenProcessScheduling& stats);
 
     // Queue membership is only a scheduling hint, never a process identity or a
     // lifetime sample. Memory is bounded by the current discovery candidate set.
     std::mutex Mutex;
     uint64_t SourceEpoch = 0;
+    uint64_t PreviousFinishMs = 0;
     std::list<uint32_t> Order;
     std::list<uint32_t> BoundaryOrder;
     bool MissedAfterPhase = false;
@@ -63,3 +78,4 @@ private:
 
 bool HiddenProcessSchedulerSelfTest(uint32_t* checks = nullptr);
 std::wstring BuildHiddenProcessSchedulingFixture(bool partial = false);
+std::wstring BuildHiddenProcessVisitFixture();

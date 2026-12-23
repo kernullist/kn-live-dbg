@@ -759,6 +759,8 @@ P06·P07의 이미지 로드 보관 경로는 원본 JSONL에서 선택한 행, 
 
 대상별로 `first_seen`, `last_success`, `last_attempt`, `pending_since`, `expiry_risk`, `remaining_work`, `failure_class`를 저장한다. 반복 실패를 성공한 재방문처럼 계산하지 않는다. 새로운 observation이 왔다고 오래 기다린 pending의 최초 대기 시각을 계속 뒤로 미루지 않는다.
 
+2026-12-24 개발 브랜치에서 프로세스 교차 검사의 [성공 간격](ARCHITECTURE.md#hidden-process-success-revisits)을 따로 측정한다. 같은 연결에서 PID·객체·생성 시각이 일치한 활성 표본을 다시 확인하면 직전 성공의 끝에서 이번 관측의 시작과 끝까지를 각각 잰다. 실패나 보류가 이어지면 이전 성공 이후의 경과 시간을 [별도 항목](COMMAND_REFERENCE.md#hidden-process-success-revisits)에 남긴다. 이전 수명이 계속 유지됐다고 추정하지 않는다. [모의 시험](VALIDATION.md#hidden-process-success-revisits-on-2026-12-24)은 마지막 성공이 있는 후보에 한정해 이 간격을 검증했다. 장치별 측정과 우선순위 반영은 남아 있다.
+
 우선순위는 다음 요인을 함께 사용한다.
 
 - 휘발성: 짧은 이벤트·신규 mapping·callback 변경의 최초 read.

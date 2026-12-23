@@ -6,13 +6,7 @@
 
 void AddHiddenProcessDecision(HiddenProcessScanResult& result, HiddenProcessRecord record)
 {
-    HiddenProcessMembership discovery;
-    discovery.Kernel = record.InKernelList;
-    discovery.Spi = record.InSystemProcessInfo;
-    discovery.Toolhelp = record.InToolhelp;
-    discovery.Cid = record.InCidTable;
-    discovery.Handles = record.InHandleOwners;
-    record.Decision = QualifyHiddenProcess(record.ProcessId, discovery, record.Qualification);
+    record.Decision = QualifyHiddenProcess(record.ProcessId, record.Discovery(), record.Qualification);
     const auto disposition = record.Decision.Disposition;
     if (disposition == HiddenProcessDisposition::None)
     {
@@ -43,6 +37,46 @@ void AddHiddenProcessDecision(HiddenProcessScanResult& result, HiddenProcessReco
 
 namespace
 {
+    const wchar_t* VisitName(HiddenProcessVisitState state)
+    {
+        switch (state)
+        {
+        case HiddenProcessVisitState::WithoutSuccess: return L"without_success";
+        case HiddenProcessVisitState::Open: return L"open_history";
+        case HiddenProcessVisitState::First: return L"first_success";
+        case HiddenProcessVisitState::Revisit: return L"revisit";
+        default: return L"not_measured";
+        }
+    }
+
+    std::wstring Measured(bool available, uint64_t value)
+    {
+        return available ? std::to_wstring(value) : L"null";
+    }
+
+    std::wstring Interval(bool available, uint64_t begin, uint64_t end)
+    {
+        return available && begin <= end ? std::to_wstring(end - begin) : L"null";
+    }
+
+    void WriteVisit(std::wostream& json, const HiddenProcessRecord& record, uint64_t finish)
+    {
+        const auto& v = record.Visit;
+        const auto& q = record.Qualification;
+        const bool measured = v.State != HiddenProcessVisitState::NotMeasured;
+        const bool repeated = v.State == HiddenProcessVisitState::Revisit;
+        const bool open = v.State == HiddenProcessVisitState::Open;
+        json << L"{\"state\":\"" << VisitName(v.State) << L"\""
+            << L",\"before_started_ms\":" << Measured(measured && q.Attempted, v.BeforeStartedMs)
+            << L",\"after_finished_ms\":" << Measured(measured && q.AfterAttempted, v.AfterFinishedMs)
+            << L",\"prior_invalidated\":" << (v.PriorInvalidated ? L"true" : L"false")
+            << L",\"previous_success_ms\":" << Measured(open || repeated, v.PreviousSuccessMs)
+            << L",\"missed_batches\":" << Measured(open || repeated, v.MissedBatches)
+            << L",\"revisit_ms\":" << Interval(repeated, v.PreviousSuccessMs, v.AfterFinishedMs)
+            << L",\"between_windows_ms\":" << Interval(repeated, v.PreviousSuccessMs, v.BeforeStartedMs)
+            << L",\"open_age_ms\":" << Interval(open, v.PreviousSuccessMs, finish) << L"}";
+    }
+
     void WriteLifetime(std::wostream& json, const HiddenProcessLifetime& value)
     {
         json << L"{\"pid\":" << value.Pid
@@ -123,7 +157,16 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result)
         << L",\"max_pending_boundary_wait_ms\":" << s.MaxPendingBoundaryWaitMs
         << L",\"max_serviced_wait_ms\":" << s.MaxServicedWaitMs
         << L",\"max_pending_wait_ms\":" << s.MaxPendingWaitMs
-        << L",\"wait_scope\":\"discovered_pid_scheduling_hint\",\"success_revisit_measured\":false}";
+        << L",\"wait_scope\":\"discovered_pid_scheduling_hint\""
+        << L",\"scope\":\"" << (result.SingleRecord ? L"parent_batch" : L"reported_batch") << L"\""
+        << L",\"revisit_policy\":\"sampled-active-v1\",\"revisit_status\":\"" << s.RevisitStatus << L"\""
+        << L",\"timed_successes\":" << s.TimedSuccesses
+        << L",\"success_revisits\":" << s.SuccessRevisits
+        << L",\"open_histories\":" << s.OpenHistories
+        << L",\"max_revisit_ms\":" << Measured(s.SuccessRevisits != 0, s.MaxRevisitMs)
+        << L",\"max_between_windows_ms\":" << Measured(s.SuccessRevisits != 0, s.MaxBetweenWindowsMs)
+        << L",\"max_open_age_ms\":" << Measured(s.OpenHistories != 0, s.MaxOpenAgeMs)
+        << L",\"success_revisit_measured\":" << (s.SuccessRevisits ? L"true" : L"false") << L"}";
     json << L",\"warnings\":[";
     bool first = true;
     for (const auto& warning : result.Warnings)
@@ -150,6 +193,17 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result)
         json << L",\"eprocess\":\"0x" << std::hex << publishedObject << std::dec << L"\"";
         json << L",\"eprocess_scope\":\"" << (record.Decision.StableLifetime ? L"qualification" : L"discovery") << L"\"";
         json << L",\"discovery_eprocess\":\"0x" << std::hex << record.Eprocess << std::dec << L"\"";
+        json << L",\"discovery_create_time\":";
+        if (record.DiscoveryCreateTime)
+        {
+            json << L"\"0x" << std::hex << record.DiscoveryCreateTime << std::dec << L"\"";
+        }
+        else
+        {
+            json << L"null";
+        }
+        json << L",\"qualification_visit\":";
+        WriteVisit(json, record, s.FinishedMs);
         json << L",\"image\":\"" << mcpjson::Escape(record.ImageName) << L"\"";
         json << L",\"image_scope\":\"discovery_pid_hint\"";
         json << L",\"kernel\":" << (record.InKernelList ? L"true" : L"false");
@@ -191,4 +245,17 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result)
     }
     json << L"]}";
     return json.str();
+}
+
+std::wstring BuildHiddenProcessEventJson(const HiddenProcessScanResult& batch, const HiddenProcessRecord& record)
+{
+    HiddenProcessScanResult scoped;
+    scoped.SingleRecord = true;
+    scoped.Scheduling = batch.Scheduling;
+    scoped.InventoryComplete = batch.InventoryComplete;
+    scoped.CoverageComplete = batch.InventoryComplete;
+    scoped.ComparisonStartedMs = batch.ComparisonStartedMs;
+    scoped.ComparisonFinishedMs = batch.ComparisonFinishedMs;
+    AddHiddenProcessDecision(scoped, record);
+    return BuildHiddenProcessJson(scoped);
 }

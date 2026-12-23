@@ -19854,7 +19854,8 @@ static void PrintHiddenProcHelp()
     std::wcout << L"candidates, reserving fresh comparison time within a cooperative 5-second budget.\n";
     std::wcout << L"Repeated scans resume pending work; source replacement resets scheduling hints.\n";
     std::wcout << L"Failed attempts rotate too; queue wait is not a successful revisit measurement.\n";
-    std::wcout << L"In-flight calls are not interrupted.\n";
+    std::wcout << L"JSON reports timed active revisits for matching sampled lifetimes. Open history\n";
+    std::wcout << L"does not confirm the current PID owner. In-flight calls are not interrupted.\n";
     std::wcout << L"A sampled discrepancy does not establish deliberate hiding or actor identity.\n";
     std::wcout << L"\n";
     std::wcout << L"options:\n";
@@ -19983,6 +19984,11 @@ static void HandleHiddenProcCommand(
                    << L" deferred=" << result.Scheduling.Deferred
                    << L" after_attempted=" << result.Scheduling.AfterAttempted
                    << L" completed_boundaries=" << result.Scheduling.CompletedBoundaries
+                   << L" timed_successes=" << result.Scheduling.TimedSuccesses
+                   << L" success_revisits=" << result.Scheduling.SuccessRevisits
+                   << L" open_histories=" << result.Scheduling.OpenHistories
+                   << L" max_revisit_ms=" << (result.Scheduling.SuccessRevisits ?
+                       std::to_wstring(result.Scheduling.MaxRevisitMs) : L"n/a")
                    << L" max_pending_boundary_ms=" << result.Scheduling.MaxPendingBoundaryWaitMs
                    << L" max_pending_ms=" << result.Scheduling.MaxPendingWaitMs
                    << L" coverage=" << (result.CoverageComplete ? L"complete" : L"incomplete") << L"\n";

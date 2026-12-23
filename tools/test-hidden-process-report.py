@@ -16,6 +16,9 @@ def check_boundary_rounds(exe):
         s = report["scheduling"]
         assert s["policy"] == "fair-fresh-batch-v1" and s["after_policy"] == "oldest-boundary-v1"
         assert s["success_revisit_measured"] is False
+        assert s["revisit_status"] == ("source_changed" if index == 7 else "measured")
+        if index == 7:
+            check_visit_totals(s, 0, [], [], [])
         assert s["candidates"] == s["attempted"] == len(report["records"]) == 8 and s["deferred"] == 0
         assert s["source_epoch"] == (1 if index < 6 else 2)
         assert report["coverage_complete"] is False
@@ -49,6 +52,117 @@ def check_boundary_rounds(exe):
             assert r["unverified"] != r["suspicious"]
         assert report["unverified"] == 8 - report["suspicious"] == sum(r["unverified"] for r in report["records"])
     print("hidden-process boundary JSON oracle passed: 8 batches, short deadlines, failures and source changes")
+
+
+def check_visit_totals(s, successes, revisits, gaps, ages):
+    assert s["revisit_policy"] == "sampled-active-v1"
+    assert s["timed_successes"] == successes
+    assert s["success_revisits"] == len(revisits) == len(gaps)
+    assert s["success_revisit_measured"] is bool(revisits)
+    assert s["open_histories"] == len(ages)
+    assert s["max_revisit_ms"] == max(revisits, default=None)
+    assert s["max_between_windows_ms"] == max(gaps, default=None)
+    assert s["max_open_age_ms"] == max(ages, default=None)
+
+
+def check_visit_examples(examples):
+    assert len(examples) == 10
+    previous = {}
+    for i, example in enumerate(examples):
+        batch, event = example["batch"], example["event"]
+        s = batch["scheduling"]
+        assert s["scope"] == "reported_batch" and s["candidates"] == 2
+        assert event["records"] == batch["records"][:1]
+        assert event["scheduling"] == dict(s, scope="parent_batch")
+        assert s["source_epoch"] == (1 if i < 6 else 2)
+        assert s["revisit_status"] == ("clock_conflict" if i == 8 else "measured")
+        start = [5100, 10114, 15128, 20142, 25156, 30170, 35170, 40184, 5000, 10014][i]
+        end = start + (0 if i == 5 else 14)
+        assert (s["started_ms"], s["finished_ms"]) == (start, end)
+        if i in (4, 6, 8):  # New lifetime, new source, regressing clock.
+            previous.clear()
+        revisits, gaps, ages = [], [], []
+        successes = 0
+        assert [r["pid"] for r in batch["records"]] == [100, 101]
+        for offset, row in enumerate(batch["records"]):
+            before = start + offset if i not in (5, 8) else None
+            after = before + 13 if before is not None else None
+            prior, last = previous.get(offset, (None, None))
+            success = after is not None and not (offset == 0 and i in (1, 2))
+            elapsed = gap = age = missed = None
+            if success:
+                state = "first_success"
+                successes += 1
+                if prior is not None:
+                    state = "revisit"
+                    elapsed, gap, missed = after - prior, before - prior, i - last - 1
+                    revisits.append(elapsed)
+                    gaps.append(gap)
+                previous[offset] = after, i
+            elif prior is not None:
+                state = "open_history"
+                age, missed = end - prior, i - last
+                ages.append(age)
+            else:
+                state = "not_measured"
+            assert row["discovery_create_time"] is None
+            assert row["qualification_visit"] == {
+                "state": state, "before_started_ms": before, "after_finished_ms": after,
+                "prior_invalidated": i == 4, "previous_success_ms": prior, "missed_batches": missed,
+                "revisit_ms": elapsed, "between_windows_ms": gap, "open_age_ms": age,
+            }, (i, offset, row["qualification_visit"])
+        check_visit_totals(s, successes, revisits, gaps, ages)
+
+
+def check_visit_series(series):
+    size, arrivals, rounds = series["size"], series["arrivals"], series["rounds"]
+    assert len(rounds) == 3 * ((size + 31) // 32)
+    stable = set(range(100, 100 + size - arrivals))
+    previous = {}
+    totals = [0, 0, 0]
+    maxima = [0, 0, 0]
+    for i, run in enumerate(rounds):
+        current = stable.union(range(10000 + i * 100, 10000 + i * 100 + arrivals))
+        previous = {pid: at for pid, at in previous.items() if pid in current}
+        before, after, event = run["before"], run["after"], run["sample"]
+        assert len(before) == len(set(before)) == 128 and set(before) <= current
+        assert len(after) == len(set(after)) == 33 and set(after) <= set(before)
+        s = event["scheduling"]
+        assert s["scope"] == "parent_batch" and s["revisit_status"] == "measured"
+        assert (s["candidates"], s["attempted"], s["after_attempted"]) == (size, 128, 33)
+        assert s["completed_boundaries"] == 32
+        assert [r["pid"] for r in event["records"]] == [100]
+        assert event["records"][0]["qualification_visit"]["state"] == "without_success"
+
+        # Reconstruct the fixture clock from acquisition order. The last
+        # second read ends exactly at the deadline and cannot count.
+        start = 5100 + i * 10000
+        assert (s["started_ms"], s["finished_ms"]) == (start, start + 5000)
+        failed = {100}
+        if i % 5 == 1:
+            failed.update(range(105, 100 + size - arrivals, 7))
+        success = {pid: start + 128 + 4839 + n for n, pid in enumerate(after[:-1], 1) if pid not in failed}
+        repeated = previous.keys() & success.keys()
+        revisits = [success[pid] - previous[pid] for pid in repeated]
+        gaps = [start + before.index(pid) - previous[pid] for pid in repeated]
+        ages = [start + 5000 - previous[pid] for pid in previous.keys() - success.keys()]
+        check_visit_totals(s, len(success), revisits, gaps, ages)
+        for j, values in enumerate((revisits, gaps, ages)):
+            maxima[j] = max(maxima[j], max(values, default=0))
+        for j, count in enumerate((len(success), len(revisits), len(ages))):
+            totals[j] += count
+        previous.update(success)
+    print(f"visit oracle passed for {size}/{arrivals} in {len(rounds)} batches, "
+          f"success/revisit/open counts {totals}, revisit/gap/open maxima in ms {maxima}")
+
+
+def check_visits(exe):
+    data = json.loads(subprocess.check_output([str(exe), "--revisit-json"], timeout=120))
+    check_visit_examples(data["examples"])
+    assert [(s["size"], s["arrivals"]) for s in data["series"]] == [
+        (257, 0), (257, 64), (1025, 0), (1025, 64)]
+    for series in data["series"]:
+        check_visit_series(series)
 
 
 def main():
@@ -121,7 +235,9 @@ def main():
         assert scheduling["deferred"] == report["unverified"] == 129
         assert scheduling["attempted"] + scheduling["deferred"] == scheduling["candidates"]
         assert scheduling["source_epoch"] == 1
-        assert scheduling["success_revisit_measured"] is False
+        assert scheduling["success_revisit_measured"] is (index == 2)
+        assert scheduling["success_revisits"] == (127 if index == 2 else 0)
+        assert scheduling["timed_successes"] == 128
         assert scheduling["wait_scope"] == "discovered_pid_scheduling_hint"
         assert scheduling["started_ms"] <= report["comparison_started_ms"]
         assert report["comparison_finished_ms"] <= scheduling["finished_ms"]
@@ -146,6 +262,7 @@ def main():
     assert ever_visited == set(range(100, 357))
     print("hidden-process scheduling JSON oracle passed: all 257 candidates, 3 fresh batches")
     check_boundary_rounds(args.exe.resolve())
+    check_visits(args.exe.resolve())
 
 
 if __name__ == "__main__":

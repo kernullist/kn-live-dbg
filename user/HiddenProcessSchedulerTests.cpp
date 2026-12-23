@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <functional>
+#include <new>
 #include <sstream>
 
 namespace
@@ -36,6 +37,10 @@ namespace
             value.ActiveThreads = 3;
             value.HasAuxiliary = true;
             value.HasStateFlags = true;
+            if (OnSample)
+            {
+                OnSample(value, after);
+            }
             return value;
         }
         HiddenProcessComparison Compare(uint64_t deadline) override
@@ -50,6 +55,10 @@ namespace
             }
             result.Kernel.Complete = result.SpiComplete = result.ToolhelpComplete = Now < deadline && !Stop;
             result.FinishedMs = Now;
+            if (OnInventory)
+            {
+                OnInventory(result);
+            }
             return result;
         }
         void Begin()
@@ -58,12 +67,13 @@ namespace
             After.clear();
             Compared = false;
             Stop = false;
-            Now += 5000;
+            Now += Pause;
         }
         uint64_t Now = 100;
         uint64_t Connection = 1;
         uint64_t Generation = 100000;
         uint64_t Cost = 1;
+        uint64_t Pause = 5000;
         uint64_t ComparisonCost = 10;
         bool Stop = false;
         bool Compared = false;
@@ -72,6 +82,8 @@ namespace
         std::vector<uint32_t> After;
         std::function<void(uint32_t, bool)> OnRead;
         std::function<void()> OnCompare;
+        std::function<void(HiddenProcessLifetime&, bool)> OnSample;
+        std::function<void(HiddenProcessComparison&)> OnInventory;
     };
 
     std::vector<HiddenProcessRecord> Candidates(uint32_t count, uint32_t first = 100)
@@ -414,6 +426,161 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
         check(empty.Scheduling.Candidates == 0 && empty.Scheduling.MaxPendingWaitMs == 0,
             "departed candidates release queue state");
     }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(2);
+        auto first = Run(scheduler, source, values);
+        check(first.Scheduling.TimedSuccesses == 2 && !first.Scheduling.SuccessRevisits,
+            "only current active qualifications establish a timing reference");
+        source.Failed.insert(100);
+        auto incomplete = Run(scheduler, source, values);
+        check(incomplete.Scheduling.CompletedBoundaries == 2 && incomplete.Scheduling.TimedSuccesses == 1 &&
+            incomplete.Scheduling.OpenHistories == 1 && incomplete.Scheduling.SuccessRevisits == 1 &&
+            incomplete.Records[0].Visit.State == HiddenProcessVisitState::Open,
+            "timely identity failure cannot advance a visit");
+        auto deferred = Run(scheduler, source, values, 0);
+        check(deferred.Scheduling.TimedSuccesses == 0 && deferred.Scheduling.OpenHistories == 2 &&
+            deferred.Records[0].Visit.MissedBatches == 2 && deferred.Records[1].Visit.MissedBatches == 1,
+            "a deferred scan preserves prior successes without refreshing them");
+        source.Failed.clear();
+        auto resumed = Run(scheduler, source, values);
+        check(resumed.Scheduling.SuccessRevisits == 2 &&
+            resumed.Records[0].Visit.PreviousSuccessMs == first.Records[0].Visit.AfterFinishedMs &&
+            resumed.Scheduling.MaxRevisitMs == 15028 && resumed.Scheduling.MaxBetweenWindowsMs == 15015,
+            "recovery uses the last success rather than last attempt");
+        values[0].DiscoveryCreateTime = 42;
+        auto crossed = Run(scheduler, source, values);
+        check(crossed.Scheduling.SuccessRevisits == 1 && crossed.Records[0].Visit.PriorInvalidated &&
+            crossed.Records[0].Visit.State == HiddenProcessVisitState::First,
+            "an intervening discovery generation breaks linkage even when qualification returns to the old key");
+        values[0].DiscoveryCreateTime = 0;
+        values.pop_back();
+        Run(scheduler, source, values);
+        values = Candidates(2);
+        auto reappeared = Run(scheduler, source, values);
+        check(reappeared.Scheduling.SuccessRevisits == 1 &&
+            reappeared.Records[1].Visit.State == HiddenProcessVisitState::First,
+            "removal discards a departed candidate's timing history");
+        ++source.Connection;
+        check(Run(scheduler, source, values).Scheduling.SuccessRevisits == 0, "session change isolates timing");
+        source.OnRead = [&](uint32_t pid, bool after) { if (after && pid == 101) ++source.Connection; };
+        auto changed = Run(scheduler, source, values);
+        check(!changed.Scheduling.TimedSuccesses && !changed.Scheduling.OpenHistories &&
+            changed.Records[0].Visit.State == HiddenProcessVisitState::NotMeasured,
+            "mid-batch source replacement discards the whole window");
+    }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        source.Now = 0;
+        source.Cost = source.ComparisonCost = source.Pause = 0;
+        auto values = Candidates(1);
+        Run(scheduler, source, values);
+        auto repeated = Run(scheduler, source, values);
+        check(repeated.Scheduling.SuccessRevisits == 1 && repeated.Scheduling.MaxRevisitMs == 0,
+            "a zero tick and a zero interval are valid");
+        source.Now = 1000;
+        Run(scheduler, source, values);
+        source.Now = 900;
+        auto reversed = Run(scheduler, source, values);
+        check(reversed.SuspiciousCount == 1 && !reversed.Scheduling.TimedSuccesses &&
+            reversed.Records[0].Visit.State == HiddenProcessVisitState::NotMeasured,
+            "backwards scan clock cannot join successes or change the disposition");
+        check(!Run(scheduler, source, values).Scheduling.SuccessRevisits, "new reference after clock conflict");
+        source.OnInventory = [](HiddenProcessComparison& c) { ++c.StartedMs; };
+        auto malformed = Run(scheduler, source, values);
+        check(!malformed.Scheduling.TimedSuccesses && !malformed.Scheduling.OpenHistories &&
+            std::wstring(malformed.Scheduling.RevisitStatus) == L"clock_conflict",
+            "inventory clock must fit and be ordered inside this batch");
+    }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(6);
+        Run(scheduler, source, values);
+        source.OnSample = [](HiddenProcessLifetime& sample, bool after)
+        {
+            switch (sample.Pid)
+            {
+            case 100: ++sample.Eprocess; break;
+            case 101: if (after) ++sample.CreateTime; break;
+            case 102: sample.ExitTime = 1; break;
+            case 103: sample.StateTransition = true; break;
+            case 104: sample.HasStateFlags = false; break;
+            case 105: sample.Auxiliary = true; break;
+            }
+        };
+        source.OnInventory = [](HiddenProcessComparison& c)
+        {
+            for (const uint32_t pid : {103u, 104u, 105u})
+            {
+                c.Kernel.Entries.emplace(pid, HiddenProcessKernelEntry{
+                    0xffff800000000000ull + uint64_t{pid} * 4096, 100000 + pid, true});
+                if (pid != 105)
+                {
+                    c.Spi.insert(pid);
+                }
+            }
+        };
+        auto result = Run(scheduler, source, values);
+        check(result.Scheduling.TimedSuccesses == 2 && result.Scheduling.SuccessRevisits == 1 &&
+            result.ReconciledCount == 2 && result.IgnoredAuxiliaryCount == 1 && result.IgnoredTerminatingCount == 1,
+            "reconciliation alone cannot qualify activity and an auxiliary visit can qualify");
+        check(result.Records[0].Visit.State == HiddenProcessVisitState::First &&
+            result.Records[1].Visit.PriorInvalidated && result.Records[2].Visit.PriorInvalidated &&
+            result.Records[3].Visit.PriorInvalidated && result.Records[4].Visit.State == HiddenProcessVisitState::Open &&
+            result.Records[5].Visit.State == HiddenProcessVisitState::Revisit,
+            "object change, reuse, termination, transition and missing state have separate outcomes");
+        source.OnSample = {};
+        source.OnInventory = {};
+        auto next = Run(scheduler, source, values);
+        check(next.Scheduling.SuccessRevisits == 2 && next.Records[4].Visit.MissedBatches == 1,
+            "a contradictory intermediate scan prevents stale key resurrection");
+        source.OnInventory = [](HiddenProcessComparison& c)
+        {
+            c.Kernel.Entries.emplace(100, HiddenProcessKernelEntry{123, 1, true});
+            c.SpiComplete = false;
+        };
+        auto partial = Run(scheduler, source, values);
+        check(partial.Scheduling.OpenHistories == 5 && !partial.Scheduling.TimedSuccesses &&
+            partial.Records[0].Visit.PriorInvalidated,
+            "a partial comparison can contradict but cannot confirm a lifetime");
+    }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(2);
+        Run(scheduler, source, values);
+        source.OnRead = [&](uint32_t pid, bool after) { if (after && pid == 101) source.Stop = true; };
+        auto partial = Run(scheduler, source, values);
+        check(partial.Scheduling.SuccessRevisits == 1 && partial.Scheduling.OpenHistories == 1 &&
+            partial.Records[1].Visit.MissedBatches == 1, "cancelled suffix leaves the earlier qualified visit intact");
+        source.OnRead = {};
+        source.OnCompare = [] { throw std::bad_alloc(); };
+        bool threw = false;
+        try
+        {
+            Run(scheduler, source, values);
+        }
+        catch (const std::bad_alloc&)
+        {
+            threw = true;
+        }
+        source.OnCompare = {};
+        auto retry = Run(scheduler, source, values);
+        check(threw && !retry.Scheduling.SuccessRevisits && retry.Scheduling.TimedSuccesses == 2,
+            "an interrupted batch cannot contribute old timing state to a retry");
+        source.OnInventory = [](HiddenProcessComparison& c)
+        {
+            c.Kernel.Entries.emplace(101, HiddenProcessKernelEntry{123, 1, true});
+        };
+        source.Cost = 0;
+        source.ComparisonCost = 1;
+        auto deferred = Run(scheduler, source, values, 4);
+        check(deferred.Scheduling.Attempted == 1 && !deferred.Records[1].Qualification.Attempted &&
+            deferred.Records[1].Visit.PriorInvalidated, "a fresh kernel entry can contradict a deferred PID");
+    }
     if (checks != nullptr)
     {
         *checks = count;
@@ -456,5 +623,100 @@ std::wstring BuildHiddenProcessSchedulingFixture(bool partial)
         json << BuildHiddenProcessJson(result);
     }
     json << L"]";
+    return json.str();
+}
+
+namespace
+{
+    // Emit acquisition order separately from reported counts and intervals.
+    void WriteVisitSeries(std::wostream& json, uint32_t size, uint32_t arrivals)
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        source.ComparisonCost = 4839;
+        const uint32_t stable = size - arrivals;
+        auto values = Candidates(stable);
+        for (auto& record : values)
+        {
+            record.InSystemProcessInfo = true;
+        }
+        const auto writePids = [&](const std::vector<uint32_t>& pids)
+        {
+            json << L"[";
+            for (size_t i = 0; i < pids.size(); ++i)
+            {
+                json << (i ? L"," : L"") << pids[i];
+            }
+            json << L"]";
+        };
+        json << L"{\"size\":" << size << L",\"arrivals\":" << arrivals << L",\"rounds\":[";
+        for (uint32_t round = 0; round < 3 * ((size + 31) / 32); ++round)
+        {
+            source.Failed = {100};
+            if (round % 5 == 1)
+            {
+                for (uint32_t pid = 105; pid < 100 + stable; pid += 7)
+                {
+                    source.Failed.insert(pid);
+                }
+            }
+            values.resize(stable);
+            auto fresh = Candidates(arrivals, 10000 + round * 100);
+            values.insert(values.end(), fresh.begin(), fresh.end());
+            auto result = Run(scheduler, source, values);
+            json << (round ? L"," : L"") << L"{\"before\":";
+            writePids(source.Before);
+            json << L",\"after\":";
+            writePids(source.After);
+            // Exercise the production summary writer without emitting hundreds
+            // of thousands of synthetic process records.
+            json << L",\"sample\":" << BuildHiddenProcessEventJson(result, result.Records.front()) << L"}";
+        }
+        json << L"]}";
+    }
+}
+
+std::wstring BuildHiddenProcessVisitFixture()
+{
+    HiddenProcessScheduler scheduler;
+    Source source;
+    auto values = Candidates(2);
+    std::wostringstream json;
+    json << L"{\"examples\":[";
+    for (uint32_t i = 0; i < 10; ++i)
+    {
+        source.Failed.clear();
+        if (i == 1 || i == 2)
+        {
+            source.Failed.insert(100);
+        }
+        if (i == 4)
+        {
+            ++source.Generation;
+        }
+        if (i == 6)
+        {
+            ++source.Connection;
+        }
+        if (i == 8)
+        {
+            source.Now = 0;
+        }
+        const auto result = Run(scheduler, source, values, i == 5 ? 0 : 5000);
+        json << (i ? L"," : L"") << L"{\"batch\":" << BuildHiddenProcessJson(result)
+            << L",\"event\":" << BuildHiddenProcessEventJson(result, result.Records.front()) << L"}";
+    }
+    json << L"],\"series\":[";
+    for (uint32_t size : {257u, 1025u})
+    {
+        if (size != 257)
+        {
+            json << L",";
+        }
+        WriteVisitSeries(json, size, 0);
+        json << L",";
+        WriteVisitSeries(json, size, 64);
+    }
+    json << L"]}";
     return json.str();
 }

@@ -9851,6 +9851,48 @@ They do not establish a process lifetime or a successful revisit.
 The console summary and incomplete-coverage KMON warning include
 `after_attempted`, `completed_boundaries` and `max_pending_boundary_ms`.
 
+<a id="hidden-process-success-revisits"></a>
+
+**Hidden-process success revisits**
+
+Look for `scheduling.revisit_policy` set to `sampled-active-v1` on
+development main. Repeat scans in the same scheduler session.
+`revisit_status` is `measured` when timing is usable, even if no
+candidate repeated. A missing run, changed source or inconsistent clock
+gives `not_run`, `source_changed` or `clock_conflict` respectively.
+Earlier reports lack this policy.
+
+| Batch count | Interpretation | Maximum in milliseconds |
+| --- | --- | --- |
+| `timed_successes` | First and repeated [active observations](ARCHITECTURE.md#hidden-process-success-revisits) | None |
+| `success_revisits` | Successes matching a retained lifetime key | `max_revisit_ms` between successful ends and `max_between_windows_ms` from previous end to current start |
+| `open_histories` | Prior successes still pending at batch finish | `max_open_age_ms` since those successes |
+
+Each maximum is independent and is `null` for an empty set. A measured
+zero is possible. `success_revisit_measured` means at least one revisit.
+The console and KMON incomplete-coverage warning include the three
+counts. The console also prints `max_revisit_ms` or `n/a`.
+
+Check `scheduling.scope` before using totals. The CLI reports a
+`reported_batch`. A KMON `cross_view_json` event carries one record and
+its own disposition counts, with `parent_batch` scheduling for the full
+scan. Several events can share those totals. Do not sum them across
+events or infer scan frequency from deduplicated output.
+
+Each record includes `discovery_create_time` as hex or `null` and a
+`qualification_visit` object. Its `state` can be `first_success`,
+`revisit`, `open_history`, `without_success` or `not_measured`.
+`before_started_ms` and `after_finished_ms` time the calls when attempted
+on a usable clock. A failed call can still have a timestamp.
+
+For a revisit, subtract `previous_success_ms` from the current end for
+`revisit_ms` and from the current start for `between_windows_ms`.
+For open history, subtract it from `scheduling.finished_ms` for
+`open_age_ms`. The latter describes the last known success and cannot
+identify the current PID owner. `missed_batches` includes the current batch
+only while open. Unavailable values are `null`. A contradiction that
+retires the prior key sets `prior_invalidated` on that record.
+
 CI/VBS structured output is `kn-live-dbg.vbs.v2`. Unavailable values are `null`;
 HVCI flags and CI debugger mode have distinct meanings. The removed v1 fields
 `hvciEnforced` and `hvciDebugMode` must not be inferred from renamed booleans.

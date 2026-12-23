@@ -3428,7 +3428,8 @@ instances, bound to the device connection epoch. Pending candidates rotate after
 each actual attempt, including failures; unattempted selections keep their place.
 At least three of four selection slots serve the oldest queue entries; new
 API-unlisted candidates may use the fourth. Departed candidates are pruned.
-The queue stores PID scheduling hints, never lifetime samples or identity proof.
+The queues use PID scheduling hints. A separate timing record tracks
+[successful visits](#hidden-process-success-revisits).
 Every batch starts with fresh before/after state and fresh inventories.
 
 Recent inventory/lifetime costs reduce the batch size and reserve time for the
@@ -3438,8 +3439,9 @@ the qualification budget. Cancellation and source replacement leave unfinished
 candidates unverified; a source replacement invalidates all claims in that batch.
 The additive `scheduling` report retains candidates, selected/attempted/deferred
 counts, completed boundary attempts and maximum served/pending queue waits.
-These are queue service metrics, not successful lifetime revisit measurements or
-an achieved latency SLO. Excess candidates stay in the result. The
+These metrics describe queue service. Successful visits have separate
+timing and neither measure guarantees latency. Excess candidates stay
+in the result. The
 additive `lifetime-cross-view-v2` policy in `kn-live-dbg.hidden-process.v1` separates
 discovery membership from qualification views, before/after samples and failure
 reasons. Unknown lifecycle values are null inside qualification; legacy scalar
@@ -3481,6 +3483,40 @@ cancellation preserves the disposition of an earlier completed pair,
 including an unreadable identity. The [partial-batch controls](VALIDATION.md#hidden-process-boundary-service-on-2026-12-24)
 exercise these cases. Repeated loss of service or failure of a source
 can still prevent a valid observation.
+
+### Hidden-process success revisits
+
+On development main, one scheduler can measure the time between two
+successful observations of an active candidate. A timely pair of calls
+is necessary. The [current policy](../user/HiddenProcessPolicy.cpp) must
+also find a stable lifetime and classify it as a discrepancy, reconciled
+or auxiliary. Both samples must have readable state flags without a
+transition. Reconciliation alone can occur without these flags.
+
+The [scheduler](../user/HiddenProcessScheduler.cpp) keeps one timing
+record per candidate with a prior success. It contains the object,
+creation time, end tick and missed batch count. PID and connection epoch
+scope the lookup. The timing record has no role in deciding the next
+sample's identity, disposition or place in either queue.
+
+- After a missed read, deferment or cancellation, the previous success
+  can stay open. A later match spans the intervening misses. A candidate
+  that has never succeeded has no interval to age.
+- Even partial evidence can break the link. Check discovery, the current
+  kernel comparison when present and the two reads for contradictions,
+  including a different object or creation time. Exit, zero active
+  threads or a state transition in a read also retire the prior success.
+- Departure from the candidate set and connection replacement discard
+  history. A mid-batch source change invalidates the batch. A regressing
+  clock or out-of-order comparison times suppress visit timing and clear
+  the timing references. An interrupted call that throws cannot publish
+  its partial history to the next call.
+
+The [JSON intervals](COMMAND_REFERENCE.md#hidden-process-success-revisits)
+use local monotonic ticks. Matching endpoints leave the time between
+samples unobserved. They cannot establish continuous membership or rule
+out reuse between reads. The [controlled runs](VALIDATION.md#hidden-process-success-revisits-on-2026-12-24)
+show why the longest completed interval can understate the oldest open one.
 
 ## Native execution evidence levels
 

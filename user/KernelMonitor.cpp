@@ -10435,6 +10435,9 @@ void KernelMonitor::ScanHiddenProcesses()
             L" deferred=" + std::to_wstring(result.Scheduling.Deferred) +
             L" after_attempted=" + std::to_wstring(result.Scheduling.AfterAttempted) +
             L" completed_boundaries=" + std::to_wstring(result.Scheduling.CompletedBoundaries) +
+            L" timed_successes=" + std::to_wstring(result.Scheduling.TimedSuccesses) +
+            L" success_revisits=" + std::to_wstring(result.Scheduling.SuccessRevisits) +
+            L" open_histories=" + std::to_wstring(result.Scheduling.OpenHistories) +
             L" max_pending_boundary_ms=" + std::to_wstring(result.Scheduling.MaxPendingBoundaryWaitMs) +
             L" max_pending_ms=" + std::to_wstring(result.Scheduling.MaxPendingWaitMs);
         EmitUnique(
@@ -10515,13 +10518,7 @@ void KernelMonitor::ScanHiddenProcesses()
         event.Evidence[L"qualified_create_time"] = std::to_wstring(created);
         event.Evidence[L"api_dependency"] = L"shared_process_list";
         event.Evidence[L"consistency"] = L"live_non_atomic";
-        HiddenProcessScanResult scoped;
-        scoped.InventoryComplete = result.InventoryComplete;
-        scoped.CoverageComplete = result.InventoryComplete;
-        scoped.ComparisonStartedMs = result.ComparisonStartedMs;
-        scoped.ComparisonFinishedMs = result.ComparisonFinishedMs;
-        AddHiddenProcessDecision(scoped, record);
-        event.Evidence[L"cross_view_json"] = BuildHiddenProcessJson(scoped);
+        event.Evidence[L"cross_view_json"] = BuildHiddenProcessEventJson(result, record);
         event.Evidence[L"notes"] = record.Notes;
         event.Evidence[L"followup"] = L"!hiddenproc; !vad " + std::to_wstring(record.ProcessId);
         // This subsequent raw capture is outside the qualification window.

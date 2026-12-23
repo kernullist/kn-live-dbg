@@ -16,6 +16,14 @@ and eight [partial comparisons](VALIDATION.md#hidden-process-boundary-service-on
 Check the PID set completing both calls, the two wait maxima and every
 unverified disposition. A steady per-scan total can hide repeated service
 of a single subset.
+
+For [successful revisits](COMMAND_REFERENCE.md#hidden-process-success-revisits),
+check all four [controlled runs](VALIDATION.md#hidden-process-success-revisits-on-2026-12-24).
+Recompute intervals from the acquisition order. Keep failed reads and
+deferred work open only with a prior success and no contradiction.
+Check that a new lifetime starts fresh and a clock conflict suppresses
+timing. Match each KMON example to one CLI row and its full batch totals.
+Record candidates still awaiting their first success separately.
 After building, `--self-test all` includes the linked scheduler controls.
 
 In an authorized native lab, additionally repeat `!hiddenproc` and KMON scans

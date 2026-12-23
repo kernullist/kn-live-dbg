@@ -653,17 +653,6 @@ namespace
             }
         }
     }
-
-    HiddenProcessMembership DiscoveryMembership(const HiddenProcessRecord& record)
-    {
-        HiddenProcessMembership result;
-        result.Kernel = record.InKernelList;
-        result.Spi = record.InSystemProcessInfo;
-        result.Toolhelp = record.InToolhelp;
-        result.Cid = record.InCidTable;
-        result.Handles = record.InHandleOwners;
-        return result;
-    }
 }
 
 HiddenProcessScanner::HiddenProcessScanner(DeviceClient& device, SymbolEngine& symbols,
@@ -751,6 +740,7 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
             view.ProcessId = item.first;
             view.InKernelList = true;
             view.Eprocess = item.second.Eprocess;
+            view.DiscoveryCreateTime = item.second.HasCreateTime ? item.second.CreateTime : 0;
         }
 
         HandleTableScanner handles(device_, symbols_);
@@ -808,7 +798,7 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
         {
             auto& view = item.second;
             result->CidTableCount += view.InCidTable ? 1 : 0;
-            if (IsHiddenProcessCandidate(view.ProcessId, DiscoveryMembership(view)))
+            if (IsHiddenProcessCandidate(view.ProcessId, view.Discovery()))
             {
                 candidates.push_back(&view);
             }

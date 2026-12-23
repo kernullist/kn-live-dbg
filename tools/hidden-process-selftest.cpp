@@ -29,6 +29,11 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << BuildHiddenProcessSchedulingFixture(true) << L"\n";
         return 0;
     }
+    if (argc == 2 && std::wstring(argv[1]) == L"--revisit-json")
+    {
+        std::wcout << BuildHiddenProcessVisitFixture() << L"\n";
+        return 0;
+    }
     if (argc != 2 || std::wstring(argv[1]) != L"--json")
     {
         return 2;
