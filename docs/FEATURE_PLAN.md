@@ -286,7 +286,11 @@ missing evidence and replay. A [paired review](BENCHMARK_CORPUS.md#compare-two-a
 binds two distinct reviewers' keys to one comparison and matches verdict
 times on the same questions. An evaluator can [register acceptable next
 steps](BENCHMARK_CORPUS.md#grade-follow-up-choices) before capture and
-measure agreement separately from verdict accuracy. [Role-specific
+measure agreement separately from verdict accuracy. The optional
+[signed record](BENCHMARK_CORPUS.md#sign-follow-up-decisions-before-assignment)
+preserves each reason and both the declared decision time and local
+recording time. Assignment and comparison check the evaluator's key
+against the controller and both reviewers. [Role-specific
 packets](BENCHMARK_CORPUS.md#isolate-the-review-hosts) let reviewers
 sign answers without receiving reference labels or scores. Optional
 [console readback](BENCHMARK_CORPUS.md#verify-the-console-before-timing-a-response)

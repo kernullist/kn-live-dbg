@@ -6,8 +6,9 @@ from types import SimpleNamespace
 import claim_cohort as cohort
 import claim_execution as proof
 import claim_review_packet as packet
+import claim_review_rubric as rubrics
 import claim_review_work as work
-from owned_module_benchmark import check, encoded, fields, sha, uint
+from owned_module_benchmark import check, encoded, sha
 from saved_etl_comparison import digest
 
 
@@ -15,36 +16,10 @@ ASSIGNMENT = work.FAMILY + "_assignment.v1"
 COMPARISON = work.FAMILY + "_comparison.v1"
 ROLES = ("unaided", "assisted")
 LIMIT = 4096
-RUBRIC_LIMIT = 32 << 10
-RUBRIC = work.FAMILY + "_followups.v1"
 GRADED_ASSIGNMENT = work.FAMILY + "_assignment.v2"
 GRADED_COMPARISON = work.FAMILY + "_comparison.v2"
 ISOLATED_ASSIGNMENT = work.FAMILY + "_assignment.v3"
 ISOLATED_COMPARISON = work.FAMILY + "_comparison.v3"
-
-
-def followups(raw, archive, count):
-    """Read one private, ordered set of acceptable actions per frozen question."""
-    check(0 < len(raw) <= RUBRIC_LIMIT, "invalid rubric size")
-    data = cohort.decode(raw)
-    fields(data, "schema archive_sha256 followup_nonce questions", "follow-up rubric")
-    check(data["schema"] == RUBRIC and digest(data["archive_sha256"]) == archive,
-          "different reference archive")
-    # The assignment exposes a digest. Salt the small set of possible answers.
-    check(digest(data["followup_nonce"]) != "0"*64, "missing private nonce")
-    rows = data["questions"]
-    check(type(rows) is list and len(rows) == count, "different rubric length")
-    allowed = []
-    for index, row in enumerate(rows, 1):
-        fields(row, "case acceptable_followups", "follow-up question")
-        check(uint(row["case"]) == index, "out of order follow-up question")
-        actions = row["acceptable_followups"]
-        if actions is not None:
-            check(type(actions) is list and 1 <= len(actions) <= len(work.FOLLOWUP)
-                  and all(a in work.FOLLOWUP.values() for a in actions) and len(set(actions)) == len(actions),
-                  "invalid follow-up options")
-        allowed.append(actions)
-    return allowed
 
 
 def create(report, registration, args, rubric=None):
@@ -62,8 +37,11 @@ def issue(report, registration, args, rubric=None):
                                 review_session=secrets.token_hex(32))
         slots.append(work.Study(report, registration, scope).binding)
     assignment = dict(schema=ASSIGNMENT, unaided=slots[0], assisted=slots[1])
+    evaluator = getattr(args, "evaluator_sha256", None)
+    check(evaluator is None or rubric is not None, "missing signed rubric")
     if rubric is not None:
-        followups(rubric, report["archive_sha256"], len(report["questions"]))
+        rubrics.read(rubric, rubrics.context(report), len(report["questions"]), evaluator,
+                     [slot["reviewer_sha256"] for slot in slots])
         assignment.update(schema=GRADED_ASSIGNMENT, followup_rubric_sha256=sha(rubric))
     if getattr(args, "isolated", False):
         # Keep a random secret on the evaluator even if the reviewers later
@@ -107,7 +85,7 @@ def load(raw, report, registration):
         expected.update(schema=ISOLATED_ASSIGNMENT, review_isolation_nonce=nonce)
     check(encoded(expected) == raw, "assignment differs from adjudicated evidence")
     for study in studies.values():
-        study.bind_assignment(sha(raw), rubric_pin)
+        study.bind_assignment(sha(raw), rubric_pin, rubrics.context(report))
         if isolated:
             packet.attach(study)
     return studies
@@ -170,7 +148,7 @@ def followup_agreement(rows, allowed, readback=False):
     return scores
 
 
-def compare(studies, receipts, rubric=None):
+def compare(studies, receipts, rubric=None, *, evaluator=None):
     # A missing checkpoint must be declared. Never treat a failed verification as absence.
     reports = {role: studies[role].replay(receipts[role]) if receipts[role] is not None else None for role in ROLES}
     baseline, assisted = studies["unaided"], studies["assisted"]
@@ -222,8 +200,11 @@ def compare(studies, receipts, rubric=None):
                                             neither_correct=len(known) - len(both) - sum(outcomes.values())),
                   paired_review_times=times("review_elapsed_ns"),
                   questions=rows)
+    check(evaluator is None or rubric is not None, "missing signed rubric")
+    attestation = None
     if rubric is not None:
-        allowed = followups(rubric, baseline.binding["archive_sha256"], n)
+        reviewers = [studies[r].binding["reviewer_sha256"] for r in ROLES]
+        allowed, attestation = rubrics.read(rubric, baseline.rubric_scope, n, evaluator, reviewers)
         result.update(schema=GRADED_COMPARISON, followup_rubric_sha256=pin,
                       followup_agreement=followup_agreement(rows, allowed, readback))
     if readback:
@@ -231,4 +212,6 @@ def compare(studies, receipts, rubric=None):
                       paired_response_times=times("review_response_ns"))
     elif baseline.receipt_schema == packet.RECEIPT:
         result["schema"] = ISOLATED_COMPARISON
+    if attestation is not None:
+        result.update(schema=work.FAMILY + "_comparison.v5", followup_attestation=attestation)
     return result

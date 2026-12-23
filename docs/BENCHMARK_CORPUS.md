@@ -1583,6 +1583,89 @@ and for questions without a rule. An empty denominator has a null rate.
 Agreement with the evaluator cannot establish whether an investigation
 would have succeeded.
 
+### Sign follow-up decisions before assignment
+
+Use this option to retain who signed the criteria, when the evaluator
+says they chose them and why each case permits its listed actions. Start
+from the [frozen references](#freeze-references-for-a-mixed-cohort) and the `$trust`
+and `$evidence` arrays used to replay `references.knclaims`. The evaluator
+needs no trial package or reviewer answers. Independently approve the
+SHA-256 of the evaluator's raw Ed25519 public key as `$evaluatorPin`.
+Keep the private PEM file `$evaluatorKey` on the evaluator host. Use
+different keys for the controller, evaluator and each reviewer.
+
+For the six synthetic rows in `$questions` above, this example replaces
+the unsigned file and its `$grading` arguments. For a study, choose the
+actions from the evidence and write a reason for every row, including
+each deferral. Record the actual decision time in UTC to whole seconds.
+The example assumes the decision is made when the draft is created.
+
+```powershell
+$reasons = @(
+    'The observation answers the question. Rechecking the same facts is also acceptable.'
+    'Check the competing explanation against an independent source.'
+    'The observation window ends before the relevant event.'
+    'The retained observation resolves this question.'
+    'The available evidence does not identify a preferred next step.'
+    'Confirm the order of the two recorded observations.'
+)
+$rows = foreach ($q in $questions) {
+    [ordered]@{
+        case = $q.case
+        acceptable_followups = $q.acceptable_followups
+        followup_rationale = $reasons[$q.case - 1]
+    }
+}
+$draft = [ordered]@{
+    schema = 'kn.claim_review_followup_draft.v1'
+    archive_sha256 = $referencePin
+    challenge = $challenge
+    followup_decided_utc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+    questions = @($rows)
+}
+$draftPath = Join-Path $work 'decision.knclaims'
+$bytes = [Text.Encoding]::UTF8.GetBytes(($draft | ConvertTo-Json -Depth 6 -Compress))
+$file = [IO.File]::Open($draftPath, 'CreateNew', 'Write', 'None')
+try { $file.Write($bytes, 0, $bytes.Length) } finally { $file.Dispose() }
+(Get-FileHash -LiteralPath $draftPath).Hash.ToLowerInvariant()
+```
+
+Review the exact draft and keep its approved digest separately as
+`$draftPin`. A draft may contain up to 128 KiB of UTF-8. Each reason must
+contain 1 to 512 printable characters with at least one non-space
+character. Use one line per reason.
+
+```powershell
+$tool = 'tools/review-claim-evidence.py'
+$sealDir = Join-Path $work 'signed-followups'
+$signer = @('--evaluator-sha256', $evaluatorPin)
+$record = & $python -I -B $tool seal-followups @trust @evidence @signer --signing-key $evaluatorKey --followup-draft $draftPath $draftPin --out $sealDir | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or !$record.followup_rubric_sha256) { throw 'No signed decisions' }
+if ($record.followup_attestation.followup_draft_sha256 -cne $draftPin) { throw 'Draft changed' }
+$record.reference_complete
+$record.followup_attestation
+$record.followup_rubric_sha256
+```
+
+Exit 1 retains a record for incomplete references. Keep those limitations
+in the report. Exit 2 means the command could not verify or publish the
+record. After checking the output, retain its approved digest as
+`$rubricPin` and use the following arguments for both `assign` and
+`compare` on the evaluator host.
+
+```powershell
+$rubricFile = Join-Path $sealDir 'followups.knclaims'
+$grading = @('--followup-rubric', $rubricFile, $rubricPin, '--evaluator-sha256', $evaluatorPin)
+```
+
+Keep the draft, signed file, grading arguments and comparison private.
+Use [isolated packets](#isolate-the-review-hosts) for the reviewers.
+Comparison v5 reports the key digest, draft digest and both times in
+`followup_attestation`. Inspect the retained draft for the reasons.
+The signature covers the local recording time and the decision time
+declared by the evaluator. Neither is an independent timestamp. See
+[validation limits](VALIDATION.md#signed-follow-up-decisions-on-2026-12-23).
+
 ## Replay an owned Windows acquisition
 
 Use Python 3.11 or later on Windows to collect the two workloads. Build the

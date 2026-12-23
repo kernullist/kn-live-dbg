@@ -1488,6 +1488,44 @@ retained hashes. It covers only the disposable objects in that
 operation. It does not attest to the parent or model worker and
 cannot prove a timeout from the absence of a decrement.
 
+## Signed follow-up decisions on 2026-12-23
+
+The [paired review tests](../tools/test-claim-review-pair.py) used six
+synthetic questions and separate Ed25519 keys for the controller,
+evaluator and two reviewers. The evaluator signed an ordered draft with
+one rationale per question, including one decision to defer. Both
+isolated reviewers answered without the evaluator key, draft or signed
+criteria on the review path. Their packets, displays, summaries and final
+checkpoints omitted the private criteria, reasons and evaluator key digest.
+
+In scripted review, two of the five questions with grading criteria
+had acceptable actions from both reviewers. Three had neither. The
+deferred question remained outside that denominator. Replaying the same
+inputs reproduced the comparison. The hidden console run retained
+separate setup and response times and two pairs of acceptable actions
+with both signed and unsigned criteria.
+
+| Control | Observed result |
+| --- | --- |
+| Seal a draft for three questions with incomplete references | Published the signed record with exit 1 and retained the incomplete status. |
+| Use 128 KiB of draft bytes, then one byte more | The first size passed. The larger draft produced no signed file. |
+| Leave a deferred case unexplained, use a duplicate JSON key or change the frozen challenge | Rejected before publication. |
+| Reuse either reviewer key for grading or change a signed field without a valid signature | No assignment was published. |
+| Sign a different plan or archive, omit a reason, or record the decision after the seal | An otherwise valid evaluator signature could not authorize assignment. |
+| Supply a fresh seal for the same draft, change the evaluator digest or roll the comparison clock back before the seal | Comparison failed even with both reviewers explicitly missing. |
+| Replay the original seal with two missing reviewers | Retained the attestation and reported zero pairs with exit 1. |
+
+The [PowerShell procedure](BENCHMARK_CORPUS.md#sign-follow-up-decisions-before-assignment)
+ran on Windows x64 with the repository's Release controller and offline
+probe. The controller's own key and matching public digest could not
+seal the draft. The separate evaluator's record reached assignment and
+comparison. The publication tests cover the new schemas and isolated
+private fields in renamed inputs.
+
+These controls used automated answers on one host. They do not measure
+expert performance, establish who held a key, provide a trusted clock
+or show the outcome of any real follow-up investigation.
+
 ## KMON console fixture isolation on 2026-12-23
 
 On Windows x64 the controller at `901414d` passed 580 console checks and

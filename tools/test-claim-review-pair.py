@@ -1,6 +1,7 @@
 """Check assigned claim reviews against owned observations and separately signed responses."""
 
 import argparse
+import base64
 import copy
 import json
 from pathlib import Path
@@ -213,6 +214,177 @@ class Pair(unittest.TestCase):
                 "--view", slot["view"], "--review-mode", slot["review_mode"],
                 "--signing-key", self.secret if role == "unaided" else self.other, "--out", self.root / role]
 
+    def prepare_decision(self, allowed=None):
+        self.evaluator_secret = self.root / "evaluator.pem"
+        self.evaluator = EXEC["generate"](self.evaluator_secret)
+        self.evaluator_pin = sha(self.evaluator.public_key().public_bytes_raw())
+        frozen = []
+        for flag in ("--controller-sha256", "--plan-sha256", "--archive", "--archive-sha256", "--challenge"):
+            frozen.extend([flag, self.base[self.base.index(flag)+1]])
+        self.seal_args = [*frozen, "--evaluator-sha256", self.evaluator_pin, "--signing-key", self.evaluator_secret]
+        self.draft_path = self.root / "판단.knclaims"
+        self.decision = self.rubric(allowed)
+        del self.decision["followup_nonce"]
+        self.decision.update(schema="kn.claim_review_followup_draft.v1", challenge=frozen[-1],
+                             followup_decided_utc="2026-01-02T03:04:05Z")
+        for q in self.decision["questions"]:
+            q["followup_rationale"] = "private-evaluator-note 근거 %s" % q["case"]
+        self.draft_path.write_bytes(encoded(self.decision))
+        self.assertTrue(inspect("renamed.txt", self.draft_path.read_bytes()))
+
+    def seal_decision(self, name="sealed", code=0):
+        output = self.root / name
+        args = [*self.seal_args, "--followup-draft", self.draft_path, pin(self.draft_path), "--out", output]
+        result, err = self.call("seal-followups", *args, code=code)
+        self.assertEqual(err, b"")
+        path = output / "followups.knclaims"
+        raw = path.read_bytes()
+        self.assertTrue(inspect("renamed.txt", raw))
+        self.assertEqual(result["schema"], "kn.claim_review_followup_recorded.v1")
+        self.assertEqual(result["followup_rubric_sha256"], pin(path))
+        self.assertEqual(result["registered"], len(self.decision["questions"]))
+        self.assertEqual(result["reference_complete"], code == 0)
+        seal = json.loads(raw)
+        self.assertEqual(seal["schema"], "kn.claim_review_followup_seal.v1")
+        body = seal["body"]
+        self.assertEqual(base64.b64decode(body["followup_draft_base64"]), self.draft_path.read_bytes())
+        self.assertEqual(result["followup_attestation"], dict(evaluator_sha256=self.evaluator_pin,
+                         followup_draft_sha256=pin(self.draft_path), followup_sealed_utc=body["followup_sealed_utc"],
+                         followup_decided_utc=self.decision["followup_decided_utc"]))
+        self.assertNotIn(b"private-evaluator-note", encoded(result))
+        return ["--followup-rubric", path, pin(path), "--evaluator-sha256", self.evaluator_pin], result
+
+    def test_signed_followup_isolation(self):
+        self.prepare_decision()
+        grade, recorded = self.seal_decision()
+        other, _ = self.seal_decision("second")
+        self.assertNotEqual(grade[2], other[2])
+        self.flags.extend(grade)
+        self.issue()
+        self.assertEqual(self.plan["followup_rubric_sha256"], grade[2])
+        # Neither the evaluator key nor any answer file needs to be on a review host.
+        private = grade[1].read_bytes()
+        for path in (self.evaluator_secret, self.draft_path, grade[1], other[1]):
+            path.unlink()
+        receipts = []
+        for role in ROLES:
+            opts = self.isolated_options(role)
+            self.call("respond", *opts, *grade[3:], code=2)
+            summary, display = self.call("respond", *opts, text=WORK["ANSWERS"])
+            receipt = self.root / role / "review-06.knclaims"
+            receipts.append(receipt)
+            visible = self.packets[role].read_bytes() + encoded(summary) + display + receipt.read_bytes()
+            for value in (*recorded["followup_attestation"].values(), grade[2], "followup_rationale",
+                          "private-evaluator-note", "acceptable_followups", "followup_draft_base64",
+                          json.loads(private)["body"]["followup_draft_base64"]):
+                self.assertNotIn(value.encode(), visible)
+        grade[1].write_bytes(private)
+        self.bound.extend(grade)
+        result = self.compare(*receipts)
+        self.assertEqual(self.compare(*receipts), result)
+        self.assertEqual(result["schema"], "kn.claim_review_comparison.v5")
+        self.assertEqual(result["followup_attestation"], recorded["followup_attestation"])
+        self.assertEqual(result["followup_rubric_sha256"], grade[2])
+        scores = result["followup_agreement"]
+        self.assertEqual((scores["known"], scores["unknown"]), (5, 1))
+        self.assertEqual(scores["paired"], dict(pairs=5, both=2, unaided_only=0, assisted_only=0, neither=3))
+        self.assertNotIn(b"private-evaluator-note", encoded(result))
+        self.assertNotIn(b"followup_draft_base64", encoded(result))
+
+    def test_signed_followup_replay_requirements(self):
+        self.prepare_decision()
+        grade, recorded = self.seal_decision()
+        other, _ = self.seal_decision("second")
+        self.flags.extend(grade)
+        self.assign()
+        bound = self.bound
+        for opts in ([], grade[:3], grade[3:], [*grade[:-1], "f"*64], other, self.write_rubric(self.rubric())):
+            with self.subTest(options=len(opts)):
+                self.bound = [*bound, *opts]
+                self.compare(None, None, 2)
+        self.bound = [*bound, *grade]
+        # Replay must check the recorded time even when the file digest still matches.
+        earlier = """
+import runpy, sys
+sys.argv = sys.argv[1:]
+app = runpy.run_path(sys.argv[0])
+app["rubrics"].utc_now = lambda: "2026-01-02T03:04:04Z"
+raise SystemExit(app["model"].main(app["work"].FAMILY, app["execute"]))
+"""
+        self.call("compare", *self.base, *self.bound, "--missing-unaided", "--missing-assisted",
+                  script=earlier, code=2)
+        result = self.compare(None, None, 1)
+        self.assertEqual(result["followup_attestation"], recorded["followup_attestation"])
+        self.assertEqual(result["followup_agreement"]["paired"]["pairs"], 0)
+
+    def test_signed_followup_invalid_drafts(self):
+        self.prepare_decision()
+        out = self.root / "invalid"
+
+        def reject(raw, args=None, digest=None):
+            self.draft_path.write_bytes(raw)
+            self.call("seal-followups", *(args or self.seal_args), "--followup-draft", self.draft_path,
+                      digest or pin(self.draft_path), "--out", out, code=2)
+            self.assertFalse(out.exists())
+
+        raw = self.draft_path.read_bytes()
+        for field, value in (("challenge", "f"*64), ("archive_sha256", "e"*64),
+                             ("questions", self.decision["questions"][:-1]), ("extra", 1)):
+            reject(encoded({**self.decision, field: value}))
+        for value in ("2026-02-29T00:00:00Z", "2026-01-02 03:04:05Z", "9999-01-01T00:00:00Z", None):
+            reject(encoded(dict(self.decision, followup_decided_utc=value)))
+        for reason in ("", "  ", "\n", "a\u200bb", "a"*513, None):
+            data = copy.deepcopy(self.decision)
+            data["questions"][4]["followup_rationale"] = reason  # Even an unknown needs its basis.
+            reject(encoded(data))
+        reject(b'{"challenge":"x",' + raw[1:])
+        reject(raw, digest="e"*64)
+        reject(raw.ljust((128 << 10)+1))
+        reject(raw, change(self.seal_args, "evaluator-sha256", "d"*64))
+        reject(raw, change(self.seal_args, "challenge", "c"*64))
+        reject(raw, [*self.seal_args, "--evaluator-sha256", self.evaluator_pin])
+        reject(raw, [*self.seal_args, "--package", "extra"])
+        self.draft_path.write_bytes(raw.ljust(128 << 10))
+        grade, _ = self.seal_decision()
+        self.call("seal-followups", *self.seal_args, "--followup-draft", self.draft_path, pin(self.draft_path),
+                  "--out", grade[1].parent, code=2)
+        self.assertEqual(pin(grade[1]), grade[2])
+
+    def test_signed_followup_invalid_seals(self):
+        self.prepare_decision()
+        grade, _ = self.seal_decision()
+        original = json.loads(grade[1].read_bytes())
+        flags = self.flags
+
+        def reject(opts, base=flags):
+            self.flags = [*base, *opts]
+            self.assign(2)
+            self.assertFalse(self.assignment.parent.exists())
+
+        for role in ROLES:
+            reject(grade, change(flags, role + "-reviewer-sha256", self.evaluator_pin))
+        reject(grade[:3])
+        reject(grade[3:])
+        reject([*grade[:-1], self.seal_args[1]])
+        reject([*self.write_rubric(self.rubric()), *grade[3:]])
+        damaged = dict(original, signature="0"*128)
+        reject([*self.write_rubric(damaged), *grade[3:]])
+        # Even if signed by the accepted evaluator, a different scope, time or draft is invalid.
+        modified = copy.deepcopy(self.decision)
+        modified["questions"][0].pop("followup_rationale")
+        for field, value in (("challenge", "1"*64), ("controller_sha256", "2"*64), ("plan_sha256", "3"*64),
+                             ("archive_sha256", "4"*64), ("followup_nonce", "0"*64),
+                             ("followup_sealed_utc", "2026-01-02T03:04:04Z"),
+                             ("followup_sealed_utc", "9999-01-01T00:00:00Z"),
+                             ("followup_draft_base64", base64.b64encode(encoded(modified)).decode("ascii"))):
+            with self.subTest(field=field):
+                changed = copy.deepcopy(original)
+                changed["body"][field] = value
+                EXEC["sign"](self.evaluator, changed)
+                reject([*self.write_rubric(changed), *grade[3:]])
+        self.flags = [*flags, *grade]
+        self.assign()
+
     def test_isolated_review(self):
         options = self.write_rubric(self.rubric())
         self.flags.extend(options)
@@ -270,8 +442,19 @@ app['cohort'].read_file = only_packet
         self.assertEqual(paired["followup_agreement"]["known"], 5)
 
     def test_console_readback(self):
+        result = self.readback_pair(self.write_rubric(self.rubric()))
+        self.assertEqual(result["schema"], "kn.claim_review_comparison.v4")
+        self.assertNotIn("followup_attestation", result)
+
+    def test_signed_followup_readback(self):
+        self.prepare_decision()
+        grade, recorded = self.seal_decision()
+        result = self.readback_pair(grade)
+        self.assertEqual(result["schema"], "kn.claim_review_comparison.v5")
+        self.assertEqual(result["followup_attestation"], recorded["followup_attestation"])
+
+    def readback_pair(self, rubric):
         self.flags = change(self.flags, "review-mode", "console-readback")
-        rubric = self.write_rubric(self.rubric())
         self.flags.extend(rubric)
         self.issue()
         receipts = []
@@ -311,7 +494,6 @@ app['cohort'].read_file = only_packet
                                   result["review_elapsed_ns"]), (str(setup), str(response), str(setup+response)))
         self.bound.extend(rubric)
         result = self.compare(*receipts)
-        self.assertEqual(result["schema"], "kn.claim_review_comparison.v4")
         for bucket in ("reviewed", "with_advice", "both_correct", "both_correct_with_advice"):
             total, setup, response = (result[name][bucket] for name in (
                 "paired_review_times", "paired_setup_times", "paired_response_times"))
@@ -322,6 +504,7 @@ app['cohort'].read_file = only_packet
         missing = self.compare(receipts[0], None, 1)
         self.assertIsNone(missing["questions"][0]["assisted"]["review_response_ns"])
         self.assertIsNone(missing["paired_setup_times"]["reviewed"]["assisted_ns"])
+        return result
 
     def test_console_readback_failures(self):
         self.flags = change(self.flags, "review-mode", "console-readback")
@@ -762,6 +945,8 @@ raise SystemExit(app['model'].main(app['work'].FAMILY, app['execute']))
         (r.out / (sha(r.journal) + ".source")).write_bytes(r.journal)
         r.join(code=1, registration=1, trials=[])
         self.base = r.check[1:]
+        self.prepare_decision([None, ["more_observations"], None])
+        self.seal_decision(code=1)
         self.assign(2)  # No second arm in this registration.
         self.flags = change(self.flags, "view", "arm-1")
         self.assign(1)

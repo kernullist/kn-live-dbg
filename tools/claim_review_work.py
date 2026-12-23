@@ -128,10 +128,11 @@ class Study:
     receipt_schema = RECEIPT
     report_schema = FAMILY + "_report.v1"
 
-    def bind_assignment(self, pin, rubric_pin=None):
+    def bind_assignment(self, pin, rubric_pin, rubric_scope):
         # The assignment digest already covers the rubric commitment.
         # Keep the answer file off the review host and out of its receipts.
         self.rubric_pin = rubric_pin
+        self.rubric_scope = rubric_scope
         self.binding["review_assignment_sha256"] = pin
         self.receipt_schema = FAMILY + "_receipt.v2"
         self.report_schema = FAMILY + "_report.v2"

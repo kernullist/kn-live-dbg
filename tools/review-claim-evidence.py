@@ -1,4 +1,4 @@
-"""Capture, replay or compare private timed evidence reviews on Windows."""
+"""Record evaluator decisions and run private timed evidence reviews on Windows."""
 import os
 from pathlib import Path
 import stat
@@ -12,6 +12,7 @@ import claim_execution as proof
 import claim_references as references
 import claim_review_packet as packet
 import claim_review_pair as pair
+import claim_review_rubric as rubrics
 import claim_review_work as work
 import reviewed_claim_model as model
 from owned_module_benchmark import check, encoded, sha
@@ -32,8 +33,9 @@ OPTIONS = {
     "unaided-reviewer-sha256": "accepted public key digest for evidence alone",
     "assisted-reviewer-sha256": "accepted public key digest for evidence with recorded advice",
     "review-session": "fresh verifier nonce, 32 random bytes in lowercase hexadecimal",
-    "signing-key": "private Ed25519 review key in PEM format",
-    "out": "new private directory for an assignment or cumulative checkpoints",
+    "evaluator-sha256": "independent digest of the evaluator's raw Ed25519 public key",
+    "signing-key": "private Ed25519 evaluator or reviewer key in PEM format",
+    "out": "new private directory for a sealed rubric, assignment or cumulative checkpoints",
     "receipt": "one cumulative checkpoint file from capture",
     "receipt-sha256": "independently retained digest of that checkpoint",
 }
@@ -42,10 +44,11 @@ OPTIONS = {
 def arguments():
     parser = model.Parser(description=__doc__, allow_abbrev=False)
     actions = parser.add_subparsers(dest="action", required=True)
-    common = ("controller-sha256", "plan-sha256", "challenge", "registration-sha256", "package",
-              "package-sha256", "archive", "archive-sha256")
+    frozen = ("controller-sha256", "plan-sha256", "challenge", "archive", "archive-sha256")
+    common = (*frozen, "registration-sha256", "package", "package-sha256")
     reviewer = ("reviewer-sha256", "review-session")
     for action, flags in (
+        ("seal-followups", (*frozen, "evaluator-sha256", "signing-key", "out")),
         ("capture", (*reviewer, "signing-key", "out")),
         ("respond", (*reviewer, "signing-key", "out")),
         ("replay", (*reviewer, "receipt", "receipt-sha256")),
@@ -56,12 +59,18 @@ def arguments():
         if action == "respond":
             sub.add_argument("--packet", nargs=2, action="append", required=True, metavar=("PATH", "SHA256"),
                              help="assigned screens and independently accepted packet digest")
+        elif action == "seal-followups":
+            sub.add_argument("--followup-draft", nargs=2, action="append", required=True,
+                             metavar=("PATH", "SHA256"), help="private explanations and approved draft digest")
         else:
             proof.add_split_options(sub)
             flags = (*common, *flags)
         for flag in flags:
             sub.add_argument("--" + flag, required=True, action="append", help=OPTIONS[flag])
+        if action == "seal-followups":
+            continue
         if action in ("assign", "compare"):
+            sub.add_argument("--evaluator-sha256", action="append", help=OPTIONS["evaluator-sha256"])
             sub.add_argument("--followup-rubric", nargs=2, action="append", metavar=("PATH", "SHA256"),
                              help="private acceptable next steps and separately retained digest, required at both stages if used")
         if action == "assign":
@@ -92,9 +101,11 @@ def arguments():
         value = values[0]
         if name.endswith("_sha256") or name in ("challenge", "review_session"):
             digest(value)
-        if name in ("packet", "assignment", "unaided_receipt", "assisted_receipt", "followup_rubric"):
+        if name in ("packet", "assignment", "unaided_receipt", "assisted_receipt", "followup_rubric", "followup_draft"):
             digest(value[1])
         setattr(args, name, value)
+    if args.action in ("assign", "compare") and args.evaluator_sha256 is not None:
+        check(args.followup_rubric, "an evaluator pin requires a signed rubric")
     if getattr(args, "review_mode", None) == work.READBACK:
         if args.action == "assign":
             check(args.isolated, "screen readback requires isolation")
@@ -198,19 +209,38 @@ def execute(stack):
             raise ValueError("signature support unavailable") from None
         return result, int(not result["complete"])
 
-    proof.read_split(inputs, args)
+    if args.action != "seal-followups":
+        proof.read_split(inputs, args)
     archive = read(args.archive, args.archive_sha256, references.ARCHIVE_LIMIT)
-    # Both actions adjudicate against a signed snapshot. Standalone
-    # reference replay uses a separate nonce and has no execution.
+    # Rebuild the reference challenge before accepting an evaluator decision.
+    # The evaluator never needs a trial package, split or reviewer checkpoint.
     scope = SimpleNamespace(action="adjudicate", plan_sha256=args.plan_sha256,
                             controller_sha256=args.controller_sha256)
     report, _, originals = references.review(archive, scope)
     check(report["challenge"] == args.challenge, "different frozen references")
-    package = read(args.package, args.package_sha256, proof.PACKAGE_LIMIT)
     try:
+        if args.action == "seal-followups":
+            from file_read_scope import signing_key
+
+            draft = read(*args.followup_draft, rubrics.DRAFT_LIMIT)
+            stream, _ = inputs.open(local_path(args.signing_key), 8192)
+            count = len(report["questions"])
+            raw, attestation = rubrics.seal(draft, rubrics.context(report), count,
+                                            args.evaluator_sha256, signing_key(stream))
+            root, policy = destination(inputs, args.out)
+            cohort.publish_file(inputs, root / "followups.knclaims", policy, raw)
+            result = dict(schema=work.FAMILY + "_followup_recorded.v1", archive_sha256=sha(archive),
+                          followup_rubric_sha256=sha(raw), followup_attestation=attestation,
+                          registered=count, reference_complete=report["reference_complete"])
+            return result, int(not result["reference_complete"])
+
+        package = read(args.package, args.package_sha256, proof.PACKAGE_LIMIT)
         registration, execution, _ = proof.replay_with_originals(package, args, allow_repeat=True)
         references.adjudicate(report, originals, registration, execution)
-        rubric = read(*args.followup_rubric, pair.RUBRIC_LIMIT) if getattr(args, "followup_rubric", None) else None
+        rubric = None
+        if getattr(args, "followup_rubric", None):
+            limit = rubrics.SEALED_LIMIT if args.evaluator_sha256 else rubrics.LEGACY_LIMIT
+            rubric = read(*args.followup_rubric, limit)
         if args.action == "assign":
             raw, studies = pair.issue(report, registration, args, rubric)
             root, policy = destination(inputs, args.out)
@@ -231,7 +261,7 @@ def execute(stack):
             for role in pair.ROLES:
                 source = getattr(args, role + "_receipt")
                 receipts[role] = read(*source, work.LIMIT) if source else None
-            result = pair.compare(studies, receipts, rubric)
+            result = pair.compare(studies, receipts, rubric, evaluator=args.evaluator_sha256)
         else:
             if args.assignment:
                 studies = pair.load(read(*args.assignment, pair.LIMIT), report, registration)

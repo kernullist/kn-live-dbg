@@ -2891,6 +2891,29 @@ nonce to make guessing small answer sets from the digest impractical.
 The verifier checks its encoding but cannot prove randomness, secrecy,
 independent authorship or when the labels were chosen.
 
+An evaluator can [sign the reasons for each choice](BENCHMARK_CORPUS.md#sign-follow-up-decisions-before-assignment).
+The evaluator replays the reference archive before signing. The signed
+record binds the exact UTF-8 draft, a fresh nonce, the plan, controller,
+archive and challenge to the evaluator's key. The challenge covers the
+archive and the replayed reference decisions. Signing accepts no trial
+package or reviewer responses.
+
+Both assignment and comparison verify the signature against a separately
+approved key digest. They reject reuse of the controller or either
+reviewer's key, an invalid reason, or a decision time later than the
+recording time. The recording time must also be no later than the local
+verification clock. These checks establish the order of the recorded
+values. They cannot establish the identity of the person at the keyboard
+or when that person first saw the evidence.
+
+Assignment v2 or v3 commits to the complete signed file through the
+existing rubric digest. The reviewer signs the assignment digest. A new
+signature with a fresh nonce requires a new assignment, even for the same
+draft. Comparison v5 adds the evaluator and draft digests and both UTC
+values. It retains the timing fields of the selected review mode.
+The reasons stay in the evaluator's private records. Earlier unsigned
+rubrics keep their existing comparison formats.
+
 ### Isolated review packets
 
 The [isolated workflow](BENCHMARK_CORPUS.md#isolate-the-review-hosts)
