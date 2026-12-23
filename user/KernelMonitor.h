@@ -1008,6 +1008,13 @@ private:
         std::map<std::pair<uint32_t, uint32_t>, std::wstring> ObjectReports;
         std::map<uint32_t, uint64_t> ReportedHashes;
         uint64_t PermissionCursor = 0;
+
+        bool MatchesRequest(const std::wstring& path, uint64_t base, const ObservationIdentity& identity) const
+        {
+            return Path == path && Base == base && Identity.SameCanonicalKey(identity) &&
+                Identity.Eprocess == identity.Eprocess && Identity.SessionKnown == identity.SessionKnown &&
+                (!identity.SessionKnown || Identity.SessionId == identity.SessionId);
+        }
     };
     void RecordGameObjectPass(const std::wstring& path, const ObservationIdentity& identity,
         ImageVerificationWork& image, const std::vector<GameObjectObservation>& observations);
@@ -1018,10 +1025,11 @@ private:
         executable_image::DiskIdentityResult Comparison = executable_image::DiskIdentityResult::Unavailable;
         bool Opened = false, Closed = false;
     };
+    enum class ImageReferenceUse { Direct, RoutedComparison };
     ImageVerificationWork* FindImageWork(const std::wstring& path, uint64_t base,
         const ObservationIdentity& identity, bool* referenceUnavailable = nullptr,
         ImageVerificationWork** admitted = nullptr, bool discovery = true,
-        ReferenceAdmissionTiming* timing = nullptr);
+        ReferenceAdmissionTiming* timing = nullptr, ImageReferenceUse use = ImageReferenceUse::Direct);
     std::wstring ImageSchedulingJson(uint64_t now) const;
     struct ImageContentHandoff
     {

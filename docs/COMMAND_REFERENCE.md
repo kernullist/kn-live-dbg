@@ -1681,6 +1681,11 @@ The [content preparation stage](ARCHITECTURE.md#asynchronous-image-reference-con
 retains the existing final file/content/target checks and closes source handles
 before immutable evidence reaches publication.
 
+The `routed_recheck` field in current `main` reports the content queue
+for a [file replacement during preparation](VALIDATION.md#routed-reference-recheck-on-2026-12-23).
+The first ready lease is discarded before a target read. Only the second
+lease contributes a delivery sample. This field is private test output.
+
 Current-main KMON image comparisons preserve original read attempts for clean,
 changed and inconclusive slices in private `image-reads/*.knreads` files. Finding/image
 coverage fields `read_operation_id` and `read_set_queued_id` link to publication

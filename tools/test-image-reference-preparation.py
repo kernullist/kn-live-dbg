@@ -160,8 +160,14 @@ def product(check, exe):
     check(done["normal"]["prepared"] == "3" and done["normal"]["failed"] == "2" and done["stale_completions"] == "1", "failure and stale episode remain separate")
     check(data["before_stop"]["queued"] == "6" and data["before_stop"]["running"] == "2" and
           data["stopped"]["resident"] == "0" and data["stopped"]["shutdown"]["cancelled"] == "2", "actual Stop joins and accounts for all owners")
-    for name in ("content_pending", "content_completed", "content_before_stop", "content_stopped"):
+    check("routed_recheck" in data, "missing routed reference recheck fixture")
+    for name in ("content_pending", "content_completed", "routed_recheck", "content_before_stop", "content_stopped"):
         contract(check, data[name], content=True)
+    replaced = data["routed_recheck"]
+    check(replaced["admitted"] == replaced["normal"]["prepared"] == "2" and
+          replaced["abandoned"] == replaced["discarded_ready"] == replaced["applied"] == "1" and
+          replaced["resident"] == replaced["stale_completions"] == replaced["expired_ready"] == "0",
+          "one ready lease discarded on replacement, only the new episode consumed")
     check(data["content_pending"]["running"] == data["content_pending"]["ready"] == "1", "content ready beside held worker")
     c = data["content_completed"]
     check(c["normal"]["prepared"] == c["normal"]["retained_snapshots"] == "2" and c["normal"]["failed"] == "1" and
@@ -170,7 +176,7 @@ def product(check, exe):
           data["content_stopped"]["resident"] == "0" and data["content_stopped"]["shutdown"]["cancelled"] == "2",
           "actual content Stop joins all in-flight owners")
     transfers(check, data, {"pending": (0, 0), "completed": (3, 2), "before_stop": (0, 0), "stopped": (0, 0),
-                            "content_pending": (0, 0), "content_completed": (2, 1),
+                            "content_pending": (0, 0), "content_completed": (2, 1), "routed_recheck": (1, 0),
                             "content_before_stop": (0, 0), "content_stopped": (0, 0)})
     invalid = subprocess.run([str(exe.resolve()), "--self-test", "image-preparation", "extra"], capture_output=True, timeout=30)
     check(invalid.returncode == 2 and not invalid.stdout.strip(), "strict public CLI grammar")

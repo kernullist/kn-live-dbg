@@ -3434,7 +3434,7 @@ class PublicContentTests(unittest.TestCase):
                     dict(checks_before=1), dict(expired_at_entry=1), dict(return_lag_us=1),
                     dict(post_turn_blocked_us=1), dict(post_turn_outside_us=1), dict(wait_breakdown=1),
                     dict(entry_delay_us=1), dict(wait_overrun_us=1),
-                    dict(image_content_handoff_json=1), dict(content_handoff=1), dict(worker_handoff=1),
+                    dict(image_content_handoff_json=1), dict(content_handoff=1), dict(worker_handoff=1), dict(routed_recheck=1),
                     dict(content_origins=1), dict(drain_to_request_us=1), dict(metadata_in_drain=1),
                     dict(end_to_ordinary_poll_us=1), dict(ordinary_poll_gap_us=1), dict(read_to_ordinary_poll_us=1),
                     dict(in_extra_turn=1), dict(extra_pops=1), dict(extra_images=1), dict(extra_peers=1),

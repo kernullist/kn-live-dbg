@@ -1701,6 +1701,69 @@ These controls used automated answers on one host. They do not measure
 expert performance, establish who held a key, provide a trusted clock
 or show the outcome of any real follow-up investigation.
 
+## Routed reference recheck on 2026-12-23
+
+On current `main` the [image preparation test](../tools/test-image-reference-preparation.py)
+uses the same lookup and comparison functions as the collector. Run the
+following from the repository root with a matching x64 Release controller
+and test target. The fixture uses owned files, a synthetic target reader
+and no driver. Keep the JSON and any stderr private.
+
+```powershell
+python tools/test-image-reference-preparation.py --exe x64/Release/KnLiveDbg.exe
+python tools/test-image-scheduling.py --exe x64/Release/KnLiveDbg.exe
+```
+
+### The file changes before the worker opens it
+
+The [recorded comparison](ARCHITECTURE.md#when-a-routed-comparison-rechecks-the-file)
+has metadata for a temporary executable. The test opens that file
+exclusively and holds the content worker before its native load. It waits
+for worker entry, then asks for the same image again. Both calls must
+return unverified. The second call must keep the original ticket and
+episode. The identity clock remains unset, with no target attempt, no
+source calls and no queued reads.
+
+The fixture then closes its exclusive handle, appends one byte to the
+file and releases the worker. It waits for the exact content result.
+The next comparison must discard that ready result, invalidate the
+metadata and request a new episode before any target read. The original
+first-seen time survives. Once the new metadata and lease have been
+checked, the target read succeeds and exactly one read set is queued.
+A separate unchanged file checks that a due recheck still runs while
+the first worker is held.
+
+### Results and controls
+
+The x64 Release fixture passed 100 checks. Its private `routed_recheck`
+queue report showed two admissions and two successful file preparations.
+One ready result was abandoned and discarded. The other was collected
+and applied. There was one delivery sample, no expired ready result,
+no stale application and no resident ticket left. The
+[queue checks](../tools/test-image-reference-preparation.py) passed
+150 assertions. Seven separate replay controls rejected the missing
+record and changes to the admission, abandonment, discard, application,
+stale completion and expiry counts.
+
+To test the ordering independently, keep the new controller tests and
+rebuild the lookup implementation from the parent revision in a separate
+output folder. Adapt only the additional unused argument of the private
+lookup. The old order must fail both the unchanged-file clock check and
+content admission under exclusive access. The unmodified parent binary
+alone cannot exercise the new test.
+
+The [image scheduling test](../tools/test-image-scheduling.py) passed
+968 checks. Analysis scheduling passed 30 checks. Four [analysis idle
+recordings](COMMAND_REFERENCE.md#check-analysis-idle-wakeups) passed
+1,984 replay checks and 470 controls. The [console fixture](VALIDATION.md#reference-admission-on-2026-12-23)
+still observed a changed identity after the append.
+
+These tests establish ordering under controlled worker gates. They do
+not measure a production latency improvement. Content preparation may
+be discarded if the file changes, and the final synchronous check may
+still stall. Alias resolution, metadata-only lookups and the existing
+performance limits are unchanged.
+
 ## Reference admission on 2026-12-23
 
 Run the [console isolation test](../tools/test-console-fixture-isolation.py)

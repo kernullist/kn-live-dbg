@@ -13566,6 +13566,28 @@ handles before queueing immutable original evidence for publication. Source
 leases are never stored in the long-lived image cache. Unrecorded comparisons
 retain their existing behavior; they did not request whole-file retention.
 
+### When a routed comparison rechecks the file
+
+A recorded comparison needs both metadata and a content lease. When a
+cached identity check is due, the analysis thread now requests content
+before reopening the file. This order applies only to an exact path,
+base, process key, process object and session match in the current
+metadata episode. The sweep must be due, the retry delay over, both
+page and time allowances nonzero and shutdown unrequested. Direct
+metadata lookups keep the [ordinary open](#file-identity-before-queue-admission).
+
+A refused request or a ticket without a ready result ends this turn as
+pending. The caller receives no usable metadata, makes no target read
+and leaves the last identity check time unchanged. Rediscovery can use
+the same pending ticket. Once a result is ready the caller runs the
+due identity check before taking it. Readiness alone never authorizes
+a read. A different or unavailable file invalidates the episode and
+abandons the old content request. Replacing the file while the worker
+is parked exercises [both episodes](VALIDATION.md#routed-reference-recheck-on-2026-12-23).
+Ready results can expire between the readiness test and collection.
+The normal collection path still verifies ticket ownership and compares
+the pinned file before a target read.
+
 Ready results expire after a cooperative 5,000 ms retention period.
 [Content workers](#content-worker-expiry-checks) schedule checks against
 the earliest expiry. Admission and consumer checks also reclaim expired

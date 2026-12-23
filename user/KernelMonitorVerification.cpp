@@ -313,11 +313,8 @@ void KernelMonitor::ApplyImageReferenceResults(uint64_t drainStartUs, uint64_t d
         }
         const auto found = ImageWork.find(result->Work.Key);
         const bool current = found != ImageWork.end() && found->second.RetentionEpisode == result->Work.Episode &&
-            found->second.PreparationId == result->Id && found->second.Base == result->Work.Base &&
-            found->second.Path == result->Work.Path && found->second.Identity.SameCanonicalKey(result->Work.Identity) &&
-            found->second.Identity.Eprocess == result->Work.Identity.Eprocess &&
-            found->second.Identity.SessionKnown == result->Work.Identity.SessionKnown &&
-            (!found->second.Identity.SessionKnown || found->second.Identity.SessionId == result->Work.Identity.SessionId);
+            found->second.PreparationId == result->Id &&
+            found->second.MatchesRequest(result->Work.Path, result->Work.Base, result->Work.Identity);
         if (MetadataProbe) { MetadataProbe->Matched = ObservationPublicationNowUs(); }
         ImageReferences->Disposition(*result, current && !StopRequested.load());
         if (MetadataProbe) { MetadataProbe->Disposition = ObservationPublicationNowUs(); }
@@ -383,7 +380,7 @@ void KernelMonitor::QueueImageReferenceContent(ImageVerificationWork& work, bool
 
 KernelMonitor::ImageVerificationWork* KernelMonitor::FindImageWork(const std::wstring& path,
     uint64_t base, const ObservationIdentity& identity, bool* referenceUnavailable, ImageVerificationWork** admitted,
-    bool discovery, ReferenceAdmissionTiming* timing)
+    bool discovery, ReferenceAdmissionTiming* timing, ImageReferenceUse use)
 {
     if (timing) { *timing = {}; }
     if (admitted != nullptr) { *admitted = nullptr; }
@@ -491,6 +488,20 @@ KernelMonitor::ImageVerificationWork* KernelMonitor::FindImageWork(const std::ws
     if (discovery || !work.Scheduling.Seen) { work.Scheduling.Discover(now); work.LastUsedMs = now; }
     if (work.Loaded && (work.LastReferenceCheckMs == 0 || now - work.LastReferenceCheckMs >= 1000))
     {
+        // A routed turn cannot read the target without a content result. Let
+        // the worker open the file first. Pending work neither refreshes the
+        // identity clock nor returns cached metadata to the caller.
+        if (use == ImageReferenceUse::RoutedComparison && !StopRequested.load() &&
+            now >= work.NextSweepDueMs && now >= work.ContentRetryAfterMs &&
+            !work.PreparationId && work.PreparationSuccessEpisode == work.RetentionEpisode &&
+            work.MatchesRequest(path, base, identity))
+        {
+            QueueImageReferenceContent(work);
+            if (!work.ContentPreparationId || !ImageContents->IsReady(work.ContentPreparationId))
+            {
+                return nullptr;
+            }
+        }
         work.LastReferenceCheckMs = now;
         if (timing) { timing->OpenBeginUs = ObservationPublicationNowUs(); }
         HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -581,17 +592,16 @@ CodeOwnership KernelMonitor::ScanExecutableImage(const std::wstring& path, uint6
             Stats.Turn(Started, ended, Timing, Outcome, Shutdown);
         }
     } turnTiming{ImageTimings, admitted, before, timing, outcome, attempted, traversed, gapFree, turnStarted, StopRequested.load()};
-    auto work = FindImageWork(path, base, identity, nullptr, &admitted, discovery);
+    const auto use = routing && pageBudget && budgetMs ?
+        ImageReferenceUse::RoutedComparison : ImageReferenceUse::Direct;
+    auto work = FindImageWork(path, base, identity, nullptr, &admitted, discovery, nullptr, use);
     if (work == nullptr)
     {
         // Only a routed comparison requests a retained file. Bind the
         // request to this exact pending metadata ticket. An alias or a
         // changed optional identity can still use the ordinary path.
-        if (routing && pageBudget && budgetMs && admitted && admitted->PreparationId &&
-            admitted->Path == path && admitted->Base == base && admitted->Identity.SameCanonicalKey(identity) &&
-            admitted->Identity.Eprocess == identity.Eprocess &&
-            admitted->Identity.SessionKnown == identity.SessionKnown &&
-            (!identity.SessionKnown || admitted->Identity.SessionId == identity.SessionId) && !StopRequested.load())
+        if (use == ImageReferenceUse::RoutedComparison && admitted && admitted->PreparationId &&
+            admitted->MatchesRequest(path, base, identity) && !StopRequested.load())
         {
             admitted->ContentForMetadata = admitted->PreparationId;
         }
@@ -608,11 +618,8 @@ CodeOwnership KernelMonitor::ScanExecutableImage(const std::wstring& path, uint6
         auto prepared = work->ContentPreparationId != 0 ? ImageContents->Take(work->ContentPreparationId) : nullptr;
         if (!prepared)
         { outcome = KmonImageAttemptOutcome::ReferencePending; return CodeOwnership::OwnedUnverified; }
-        const bool current = prepared->Work.Episode == work->RetentionEpisode && prepared->Work.Base == work->Base &&
-            prepared->Work.Path == work->Path && prepared->Work.Identity.SameCanonicalKey(work->Identity) &&
-            prepared->Work.Identity.Eprocess == work->Identity.Eprocess &&
-            prepared->Work.Identity.SessionKnown == work->Identity.SessionKnown &&
-            (!work->Identity.SessionKnown || prepared->Work.Identity.SessionId == work->Identity.SessionId);
+        const bool current = prepared->Work.Episode == work->RetentionEpisode &&
+            work->MatchesRequest(prepared->Work.Path, prepared->Work.Base, prepared->Work.Identity);
         const bool cancelled = StopRequested.load();
         ImageContents->Disposition(*prepared, current && !cancelled);
         work->ContentPreparationId = 0;

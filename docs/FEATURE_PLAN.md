@@ -97,6 +97,12 @@ separate synchronous file operations from request submission and require
 an observed metadata difference after the append. Production workload
 acceptance remains open.
 
+For recorded comparisons P09 defers a due synchronous open until
+[the content worker publishes a result](ARCHITECTURE.md#when-a-routed-comparison-rechecks-the-file).
+The [P16 replacement test](VALIDATION.md#routed-reference-recheck-on-2026-12-23)
+checks the pending return, invalidation and first read of the new episode.
+The cost of the final recheck still counts against the turn.
+
 P15 and P16 distinguish [provider output](AI_ASSISTED_WORKFLOWS.md#reading-provider-output)
 from console status lines. [Loopback checks](VALIDATION.md#ai-console-display-on-2026-12-22)
 cover command previews, evidence replay, model completion tokens and the

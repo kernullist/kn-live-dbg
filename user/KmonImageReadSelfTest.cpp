@@ -891,6 +891,7 @@ bool KmonImagePreparationIntegrationSelfTest(std::wstring* diagnostics)
     const std::filesystem::path root = std::filesystem::absolute(unique);
     std::wstring pending, beforeStop, stopped, completed;
     std::wstring contentPending, contentCompleted, contentBeforeStop, contentStopped, handoff, workerHandoff;
+    std::wstring routedRecheck;
     try
     {
         Source source(L"synthetic:reference-preparation");
@@ -1030,7 +1031,8 @@ bool KmonImagePreparationIntegrationSelfTest(std::wstring* diagnostics)
         // Scan call, clearing the ticket before IsReady can observe it. Hold
         // each native load until admission and the pending return are observed.
         check(content.ScanExecutableImage(fastPath, Base, fastIdentity, {}, 1, &routing) == CodeOwnership::OwnedUnverified &&
-            wait([&] { return fastContentEntered.load() == 1; }) && contentFast->ContentPreparationId != 0,
+            wait([&] { return fastContentEntered.load() == 1; }) && contentFast->ContentPreparationId != 0 &&
+            !contentFast->LastReferenceCheckMs,
             "fast-content-admission-observed-before-native-load-release");
         fastContentReleased.store(1);
         check(wait([&] { return content.ImageContents->IsReady(contentFast->ContentPreparationId); }), "other-content-subject-prepares-beside-held-worker");
@@ -1047,7 +1049,8 @@ bool KmonImagePreparationIntegrationSelfTest(std::wstring* diagnostics)
         // actual prepared comparison must still make its minimum page progress.
         const auto expiredOrigin = GetTickCount64() - KmonImageTurnBudgetMs - 1;
         check(content.ScanExecutableImage(fastPath, Base, fastIdentity, {}, 1, &routing, false, 1, expiredOrigin) == CodeOwnership::OwnedVerified &&
-            !contentRelease.load() && !source.Calls.empty(), "prepared-content-enables-actual-observation-beside-held-worker");
+            contentFast->LastReferenceCheckMs && !contentRelease.load() && !source.Calls.empty(),
+            "ready-content-rechecked-before-actual-observation-beside-held-worker");
         check(content.ImageTimings.Snapshot().BorrowedFirstPage == borrowedBefore + 1 &&
             content.ImageTimings.Snapshot().OverBudget == overrunBefore + 1,
             "expired-caller-allowance-preserves-minimum-progress-and-original-turn-clock");
@@ -1117,10 +1120,63 @@ bool KmonImagePreparationIntegrationSelfTest(std::wstring* diagnostics)
             Text(contentStopped, L"cancelled_queued") == L"6" && Text(Raw(contentStopped, L"shutdown"), L"cancelled") == L"2",
             "content-stop-leaves-no-owners-tickets-or-late-restart");
 
+        using Prep = ImageReferencePreparation;
+        {
+            // Deny a synchronous open while the content worker is parked.
+            // Replace the file before allowing the worker to read it. The
+            // ready lease must not qualify the previous metadata episode.
+            Source target(L"synthetic:routed-recheck");
+            auto bytes = Fixture(&target.Bytes);
+            const auto copy = (root / L"recheck.exe").wstring();
+            if (!Write(copy, bytes)) { throw std::runtime_error("recheck file"); }
+            ObservationReadRouting route;
+            route.Primary = &target; route.TargetId = L"synthetic:routed-recheck";
+            route.AddressSpaceId = L"synthetic:routed-recheck:user";
+            std::atomic<bool> parked{false}, resume{false};
+            const auto run = std::make_unique<KernelMonitor>();
+            run->ImageContents = std::make_unique<Prep>(Prep::Kind::Content,
+                [&](const auto& request, const auto& cancel, auto& value, auto& error)
+                {
+                    parked.store(true);
+                    while (!resume.load() && !cancel.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+                    return Prep::LoadContent(request, cancel, value, error);
+                });
+            auto* cached = KmonImageTestAccess::Find(*run, copy, Base, identity);
+            if (!cached) { throw std::runtime_error("initial recheck metadata"); }
+            const auto episode = cached->RetentionEpisode;
+            const auto first = cached->Scheduling.FirstSeen;
+            const auto scan = [&] { return run->ScanExecutableImage(copy, Base, identity, {}, 1, &route); };
+            const auto handle = CreateFileW(copy.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (handle == INVALID_HANDLE_VALUE) { throw std::runtime_error("exclusive copy"); }
+            std::unique_ptr<void, decltype(&CloseHandle)> exclusive(handle, &CloseHandle);
+            if (!check(scan() == CodeOwnership::OwnedUnverified && cached->ContentPreparationId &&
+                wait([&] { return parked.load(); }), "routed-admission-without-synchronous-open"))
+            { throw std::runtime_error("content not parked"); }
+            const auto ticket = cached->ContentPreparationId;
+            check(scan() == CodeOwnership::OwnedUnverified && cached->ContentPreparationId == ticket &&
+                !cached->LastReferenceCheckMs && cached->RetentionEpisode == episode && cached->Loaded &&
+                !cached->Scheduling.Attempted && target.Calls.empty() && !run->ImageReadsQueued.load(),
+                "pending-rediscovery-cannot-refresh-metadata-or-read-target");
+            exclusive.reset();
+            bytes.push_back(0);
+            if (!Write(copy, bytes)) { throw std::runtime_error("replace before content"); }
+            resume.store(true);
+            if (!wait([&] { return run->ImageContents->IsReady(ticket); }))
+            { throw std::runtime_error("recheck content not ready"); }
+            check(scan() == CodeOwnership::OwnedUnverified && !cached->Loaded && !cached->ContentPreparationId &&
+                cached->PreparationId && cached->RetentionEpisode != episode && cached->PreparationSuccessEpisode == episode &&
+                cached->Scheduling.FirstSeen == first && !cached->Scheduling.Attempted && !cached->ContentSuccessMs &&
+                target.Calls.empty() && !run->ImageReadsQueued.load(), "changed-lease-discarded-before-any-target-read");
+            check(KmonImageTestAccess::Scan(*run, copy, Base, identity, {}, 1, &route) == CodeOwnership::OwnedVerified &&
+                cached->PreparationSuccessEpisode == cached->RetentionEpisode && cached->ContentSuccessEpisode == cached->RetentionEpisode &&
+                cached->LastReferenceCheckMs && !target.Calls.empty() && run->ImageReadsQueued.load() == 1,
+                "only-fresh-metadata-and-rechecked-content-admit-the-first-read");
+            routedRecheck = run->ImageContents->Json();
+        }
+
         // Only an explicitly routed comparison may ask a later diagnostic
         // drain to overlap file I/O. Observe worker entry before racing other
         // submissions, and keep its cancellation gate alive through teardown.
-        using Prep = ImageReferencePreparation;
         const auto path = (root / L"handoff.exe").wstring();
         Source local(L"synthetic:handoff");
         auto owned = Fixture(&local.Bytes);
@@ -1345,6 +1401,7 @@ bool KmonImagePreparationIntegrationSelfTest(std::wstring* diagnostics)
             L",\"before_stop\":" + (beforeStop.empty() ? L"null" : beforeStop) + L",\"stopped\":" + (stopped.empty() ? L"null" : stopped) +
             L",\"content_pending\":" + (contentPending.empty() ? L"null" : contentPending) +
             L",\"content_completed\":" + (contentCompleted.empty() ? L"null" : contentCompleted) +
+            L",\"routed_recheck\":" + (routedRecheck.empty() ? L"null" : routedRecheck) +
             L",\"content_before_stop\":" + (contentBeforeStop.empty() ? L"null" : contentBeforeStop) +
             L",\"handoff\":" + (handoff.empty() ? L"null" : handoff) +
             L",\"worker_handoff\":" + (workerHandoff.empty() ? L"null" : workerHandoff) +

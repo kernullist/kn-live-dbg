@@ -2079,6 +2079,8 @@ P12를 먼저 크게 만들기보다 P03의 한 실제 사건을 완결하는 �
 
 P09·P16의 [큐 등록 전 검증](VALIDATION.md#reference-admission-on-2026-12-23)은 파일 열기, 정보 대조, 닫기와 요청 등록 시간을 구분한다. 저장한 파일 정보와 실제로 비교해 차이를 확인해야 변경 시험을 통과한다. 파일을 열지 못하거나 정보를 읽지 못해도 기존 정보를 무효화하고 다시 준비할 수 있다. 이때 재준비 성공만으로는 [변경을 확인한 근거](ARCHITECTURE.md#file-identity-before-queue-admission)가 부족하다.
 
+P09·P16에서 [기록을 남기는 이미지 비교](ARCHITECTURE.md#when-a-routed-comparison-rechecks-the-file)는 파일 내용 준비를 먼저 요청한다. 같은 대상과 참조 파일의 확인 기한이 지났더라도 작업자가 결과를 내기 전에는 분석 스레드가 파일을 다시 열지 않는다. 이때 확인 시각과 대상 읽기 실적도 갱신하지 않는다. [준비 중 파일을 교체하는 시험](VALIDATION.md#routed-reference-recheck-on-2026-12-23)은 이전 결과를 폐기하고 새 회차의 파일을 다시 확인한 뒤에만 첫 읽기를 허용한다. 메타데이터만 요청한 호출은 기존 순서를 유지한다.
+
 **소유 커널 fixture 통합:** loader·callback·IRP·device·cleanup을 정확히 알고 있는 대상에서 관측과 실제 상태를 비교한다. 수집기와 oracle이 동일 parser·동일 source만 공유하지 않도록 한다.
 
 **실 host workload:** 게임·정상 overlay·JIT·보안제품·sleep/resume·driver update·대형 프로세스 환경에서 관측 지연·호환성·오탐·자원 사용을 측정한다.
