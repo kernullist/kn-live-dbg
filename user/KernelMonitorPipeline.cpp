@@ -3207,6 +3207,26 @@ bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics)
     return failures == 0;
 }
 
+// Use a child of this invocation's fixture. A shared TEMP directory can
+// contain matching rotations from another run, including our exact filenames.
+static bool SessionLogGlobSelfTest(const std::wstring& root)
+{
+    const auto directory = root + L"\\session-glob";
+    if (!CreateDirectoryW(directory.c_str(), nullptr)) { return false; }
+    const auto first = directory + L"\\kmon-events.4242.0.jsonl";
+    const auto second = directory + L"\\kmon-events.4242.1.jsonl";
+    for (const auto& path : { first, second, directory + L"\\kmon-events.7777.0.jsonl",
+        directory + L"\\unrelated.jsonl", directory + L"\\kmon-events.4242.0.txt" })
+    {
+        const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE || !CloseHandle(file)) { return false; }
+    }
+    auto found = KmonFindFilesWithPattern(directory, L"kmon-events.4242.", L".jsonl");
+    std::sort(found.begin(), found.end());
+    return found.size() == 2 && found[0] == first && found[1] == second;
+}
+
 bool KmonPipelineSelfTest()
 {
     {
@@ -3369,12 +3389,12 @@ bool KmonPipelineSelfTest()
     bool ok = false;
     wchar_t temporary[MAX_PATH] = {};
     wchar_t unique[MAX_PATH] = {};
-    if (GetTempPathW(MAX_PATH, temporary) == 0 || GetTempFileNameW(temporary, L"knp", 0, unique) == 0)
+    const DWORD tempLength = GetTempPathW(MAX_PATH, temporary);
+    if (tempLength == 0 || tempLength >= MAX_PATH || GetTempFileNameW(temporary, L"knp", 0, unique) == 0)
     {
         return false;
     }
-    DeleteFileW(unique);
-    if (!CreateDirectoryW(unique, nullptr))
+    if (!DeleteFileW(unique) || !CreateDirectoryW(unique, nullptr))
     {
         return false;
     }
@@ -3384,6 +3404,8 @@ bool KmonPipelineSelfTest()
     monitor.StartTickMs.store(GetTickCount64());
     void* allocation = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     const std::wstring referencePath = std::wstring(unique) + L"\\reference.exe";
+    const char* phase = "allocation";
+    bool fixtureException = false;
     try
     {
         do
@@ -3392,6 +3414,9 @@ bool KmonPipelineSelfTest()
             {
                 break;
             }
+            phase = "session_log_glob";
+            if (!SessionLogGlobSelfTest(unique)) { break; }
+            phase = "publication";
             {
                 // Exercise the actual writer and final ledger independently
                 // of a loaded driver. Plaintext is explicit for this owned test.
@@ -3576,6 +3601,7 @@ bool KmonPipelineSelfTest()
                 { std::fprintf(stderr, "FAIL IRP publication/journal/ledger/pressure/drain/missing/quotas: %u %u %u %u %u %u %u %u\n",
                     publication, joinedOk, collisionOk, bounded, weighted, privateOnly, missingOk, quotaOk); break; }
             }
+            phase = "page_setup";
             std::vector<uint8_t> expected(4096, 0x53);
             for (size_t i = 128; i < expected.size(); ++i) { expected[i] = static_cast<uint8_t>(i); }
             std::memcpy(allocation, expected.data(), expected.size());
@@ -3584,6 +3610,7 @@ bool KmonPipelineSelfTest()
             {
                 break;
             }
+            phase = "layout_admission";
             monitor.CaptureWorker = std::thread(&KernelMonitor::CaptureLoop, &monitor);
             const auto identity = ObserveProcessIdentity(GetCurrentProcessId());
             {
@@ -3639,6 +3666,7 @@ bool KmonPipelineSelfTest()
                 monitor.LayoutCandidates.Reset();
                 if (!admission) { break; }
             }
+            phase = "image_reference";
             const uint64_t selfBase = reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
             wchar_t selfPath[32768]{};
             GetModuleFileNameW(nullptr, selfPath, 32768);
@@ -3666,6 +3694,7 @@ bool KmonPipelineSelfTest()
             if (KmonImageTestAccess::Find(monitor, missingReference, 0, identity, &referenceUnavailable) != nullptr ||
                 referenceUnavailable) { break; }
             monitor.ImageWork.clear();
+            phase = "image_rescan";
             // Eviction must retain the normal 30-second rescan deadline, not
             // turn a completed image into permanently competing "initial" work.
             auto completed = KmonImageTestAccess::Find(monitor, selfPath, selfBase, identity);
@@ -3738,6 +3767,7 @@ bool KmonPipelineSelfTest()
             if (monitor.ImageRescanDelays.size() != 4096) { break; }
             monitor.ImageRescanDelays.clear();
             monitor.ImageWork.clear();
+            phase = "image_admission";
             // A late discovered watched mapping must still enter a cache
             // filled with unfinished background traversals. No tail is evicted.
             bool admissionWatched = false;
@@ -3789,6 +3819,7 @@ bool KmonPipelineSelfTest()
             monitor.ImageWork.clear();
             monitor.WatchPids.clear();
             if (monitor.ImageWorkAdmissionLimit(0, &admissionWatched) != KernelMonitor::ImageWorkCapacity) { break; }
+            phase = "image_fairness";
             // A DLL-rich process must not consume every watched image turn.
             for (uint32_t index = 0; index < 20; ++index)
             {
@@ -4006,6 +4037,7 @@ bool KmonPipelineSelfTest()
             monitor.ImageSweepProcessCursors[0] = {}; monitor.ImageSweepProcessCursors[1] = {}; monitor.ImageSweepTurns = 0;
             monitor.ImageSweepGroupTurns = {}; monitor.ImageSweepClassTurns = {};
             if (!fair) { break; }
+            phase = "capture_identity";
             const uint64_t code = reinterpret_cast<uint64_t>(&KmonPipelineSelfTest);
             // Allocation membership can extend beyond the reported module size;
             // it establishes neither matching code bytes nor a trusted image.
@@ -4048,6 +4080,7 @@ bool KmonPipelineSelfTest()
             {
                 break;
             }
+            phase = "page_capture";
             if (!monitor.QueueCapture(L"selftest_rx", reinterpret_cast<uint64_t>(allocation), 4096,
                 identity, ObservationFileTime(), nullptr, 42))
             {
@@ -4062,6 +4095,7 @@ bool KmonPipelineSelfTest()
             {
                 break;
             }
+            phase = "evidence_capture";
             // The source disappears while persistence is deliberately paused.
             // The writer must consume preserved bytes rather than reread it.
             EvidenceBundle ownedEvidence;
@@ -4163,6 +4197,7 @@ bool KmonPipelineSelfTest()
             auto laterClocks = IssueEventClocks(laterEvidence.Receipt, deliverySource, timedRecord.Timestamp, laterQueue, laterVerifier);
             const auto laterEvidenceId = monitor.QueueEvidenceBundle(std::move(laterEvidence), {}, std::move(laterArrival), std::move(laterClocks));
             if (laterEvidenceId == 0) { break; }
+            phase = "reference_order";
             // Observe two actual owned slots in capture order, then deliver
             // their observations in reverse. Await the clock condition itself;
             // elapsed sleeping is not evidence that the ticks are distinct.
@@ -4181,6 +4216,7 @@ bool KmonPipelineSelfTest()
             if (reverseArrival.Observe(laterOwnedReference, GetTickCount64()) == 0 ||
                 reverseArrival.Observe(earlierOwnedReference, GetTickCount64()) == 0 ||
                 reverseArrival.Cases(GetTickCount64()).size() != 2) { break; }
+            phase = "capture_write";
             VirtualFree(allocation, 0, MEM_RELEASE);
             allocation = nullptr;
             monitor.CaptureStopping.store(true);
@@ -4191,6 +4227,9 @@ bool KmonPipelineSelfTest()
             const auto captures = monitor.SessionCapturePaths();
             ok = captures.size() == 1 && ContentHash::File(captures[0]) == ContentHash::Bytes(expected) &&
                 monitor.CaptureFailed.load() == 0 && monitor.CaptureFirstMaxMs.load() < 3000;
+            // From here on the checks accumulate in ok. Keep the first failed
+            // phase even if further checks run before the fixture is released.
+            if (ok) { phase = "receipt_replay"; }
             EvidenceBundle recovered;
             std::wstring recoveryError;
             const auto evidencePath = std::wstring(unique) + L"\\cases\\case-" +
@@ -4235,6 +4274,7 @@ bool KmonPipelineSelfTest()
             }
             if (ok)
             {
+                phase = "receipt_limits";
                 const auto pressureOwner = std::make_unique<KernelMonitor>();
                 auto& pressure = *pressureOwner;
                 for (size_t i = 0; i < 65; ++i) { pressure.QueueEvidenceBundle(recovered); }
@@ -4293,6 +4333,7 @@ bool KmonPipelineSelfTest()
                     noReceipt->EvidenceEventTimeReceiptBytes.load() == EvidenceReceiptBudget;
                 if (!ok) { std::fprintf(stderr, "[kmon.pipeline] receipt budget replay=%u issued=%u\n", reported, retryReported); }
             }
+            if (ok) { phase = "capture_retry"; }
             monitor.CaptureStopping.store(false);
             monitor.CandidateCaptures.at(42).LastAttemptMs = 0;
             ok = ok && !monitor.QueueCapture(L"selftest_rx", 0x10000, 4096,
@@ -4313,6 +4354,7 @@ bool KmonPipelineSelfTest()
             KernelMonitor::CaptureRequest retry;
             ok = ok && monitor.PriorityCaptures.Pop(&retry) && retry.MappingGeneration == 43;
             monitor.CapturedKeys.erase(retry.Key);
+            if (ok) { phase = "capture_roots"; }
             // The same virtual address in two roots must remain distinct.
             for (const uint64_t root : {0x1000ull, 0x2000ull})
             {
@@ -4347,6 +4389,7 @@ bool KmonPipelineSelfTest()
             monitor.Options.LogDirectory = unique;
             DeleteFileW(blockedPath.c_str());
             ok = ok && queued != 0 && monitor.CapturedBytes == savedBudget && monitor.CaptureFailed.load() == 2;
+            if (ok) { phase = "capture_traversal"; }
             // A failed middle page must not hide the readable tail, including
             // when stop is requested after admission. Guard protection must
             // survive; no kernel fallback is allowed for a known guard page.
@@ -4430,6 +4473,7 @@ bool KmonPipelineSelfTest()
                 else { ok = false; }
                 VirtualFree(memory, 0, MEM_RELEASE);
             }
+            if (ok) { phase = "layout_shutdown"; }
             // Backpressure must preserve unread source events, including when
             // shutdown starts with a full analysis queue. Real source eviction
             // must still be reported instead of disguised as successful drain.
@@ -4476,6 +4520,7 @@ bool KmonPipelineSelfTest()
                 if (!drained) { std::fprintf(stderr, "FAIL retained layout notice shutdown\n"); }
                 ok = drained && ok;
             }
+            if (ok) { phase = "source_shutdown"; }
             for (const size_t sourceCapacity : {4096u, 1024u})
             {
                 TimelineStore upstream(sourceCapacity);
@@ -4686,6 +4731,7 @@ bool KmonPipelineSelfTest()
                 ok = preserved && ok;
                 for (const auto& path : pressure.SessionLogPaths()) { DeleteFileW(path.c_str()); }
             }
+            if (ok) { phase = "final_drain"; }
             // More than one normal analysis batch must survive final shutdown.
             monitor.WatchPids.insert(GetCurrentProcessId());
             for (uint64_t i = 0; i < 513; ++i)
@@ -4732,37 +4778,62 @@ bool KmonPipelineSelfTest()
                     classifiedShutdown, static_cast<unsigned long long>(monitor.ShutdownEventsUnanalyzed));
             }
             ok = ok && finalStats && classifiedShutdown == 513;
+            if (ok) { phase = "reference_fixture"; }
             wchar_t executable[32768] = {};
-            GetModuleFileNameW(nullptr, executable, 32768);
-            if (!CopyFileW(executable, referencePath.c_str(), TRUE))
+            const DWORD pathLength = GetModuleFileNameW(nullptr, executable, 32768);
+            if (pathLength == 0 || pathLength >= 32768 || !CopyFileW(executable, referencePath.c_str(), TRUE))
             {
                 ok = false;
                 break;
             }
-            // New controlled preparation phase after the shutdown assertions.
+            // Establish that the new copy is readable and byte-identical before
+            // starting the bounded asynchronous metadata check. This fixture
+            // tests invalidation after an append, not first-open latency.
+            const auto originalHash = ContentHash::File(executable);
+            if (originalHash.empty() || ContentHash::File(referencePath) != originalHash)
+            {
+                ok = false;
+                break;
+            }
+            if (ok) { phase = "reference_initial"; }
             monitor.StopRequested.store(false);
             monitor.ImageReferences->Reset();
             monitor.ImageContents->Reset();
             auto work = KmonImageTestAccess::Find(monitor, referencePath, 0x140000000ull, identity);
-            if (work == nullptr)
+            if (work == nullptr || !work->Reference.HasFileIdentity || work->LastPreparationId == 0 ||
+                work->PreparationSuccessEpisode != work->RetentionEpisode)
             {
                 ok = false;
                 break;
             }
+            const auto fileBytes = [](const BY_HANDLE_FILE_INFORMATION& info)
+            {
+                return (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+            };
+            const auto originalBytes = fileBytes(work->Reference.FileIdentity);
+            const auto originalTicket = work->LastPreparationId;
+            const auto originalEpisode = work->RetentionEpisode;
+            if (ok) { phase = "reference_append"; }
             work->ManifestChecked = true;
             HANDLE append = CreateFileW(referencePath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ,
                 nullptr, OPEN_EXISTING, 0, nullptr);
             DWORD written = 0;
             const uint8_t value = 0;
             const bool appended = append != INVALID_HANDLE_VALUE && WriteFile(append, &value, 1, &written, nullptr) && written == 1;
-            if (append != INVALID_HANDLE_VALUE)
+            if (append == INVALID_HANDLE_VALUE || !CloseHandle(append) || !appended)
             {
-                CloseHandle(append);
+                ok = false;
+                break;
             }
+            if (ok) { phase = "reference_reload"; }
             work->LastReferenceCheckMs = 0;
             work = KmonImageTestAccess::Find(monitor, referencePath, 0x140000000ull, identity);
-            ok = ok && appended && work != nullptr && !work->ManifestChecked;
+            ok = ok && work != nullptr && !work->ManifestChecked && work->Reference.HasFileIdentity &&
+                fileBytes(work->Reference.FileIdentity) == originalBytes + 1 &&
+                work->LastPreparationId != 0 && work->LastPreparationId != originalTicket &&
+                work->RetentionEpisode != originalEpisode && work->PreparationSuccessEpisode == work->RetentionEpisode;
 
+            if (ok) { phase = "layout_image"; }
             // A queued image name must still describe the live allocation.
             monitor.StopRequested.store(false);
             ProcessLayoutCandidate candidate;
@@ -4808,6 +4879,7 @@ bool KmonPipelineSelfTest()
             }
             ok = imageChecked && ok;
 
+            if (ok) { phase = "layout_mapping"; }
             // A passive COW mapping exercises the actual catalog projection.
             HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, 4096, nullptr);
             const std::unique_ptr<void, decltype(&CloseHandle)> sectionOwner(section, &CloseHandle);
@@ -4838,6 +4910,7 @@ bool KmonPipelineSelfTest()
                 std::fprintf(stderr, "FAIL layout copy-on-write catalog metadata\n");
             }
             ok = cowReady && cowRecorded && ok;
+            if (ok) { phase = "classification"; }
             // Classification is applied at the publication boundary, including
             // events with an older or overconfident producer-supplied category.
             KmonEvent normal;
@@ -4910,7 +4983,12 @@ bool KmonPipelineSelfTest()
     }
     catch (...)
     {
+        fixtureException = true;
         ok = false;
+    }
+    if (!ok)
+    {
+        std::fprintf(stderr, "[kmon.pipeline] failed_phase=%s exception=%u\n", phase, fixtureException ? 1u : 0u);
     }
     monitor.Stop(nullptr);
     if (allocation != nullptr)

@@ -26487,52 +26487,6 @@ bool KernelMonitorSelfTest()
                 break;
             }
         }
-        {
-            // Session-log glob: rotation names carry the pid, foreign pids
-            // and non-matching suffixes must not leak into the exit summary.
-            wchar_t tempDir[MAX_PATH] = {};
-            if (GetTempPathW(MAX_PATH, tempDir) == 0)
-            {
-                break;
-            }
-            const std::wstring base = std::wstring(tempDir) + L"knlivedbg-glob-selftest";
-            CreateDirectoryW(base.c_str(), nullptr);
-            const std::wstring matchA = base + L"\\kmon-events.4242.0.jsonl";
-            const std::wstring matchB = base + L"\\kmon-events.4242.1.jsonl";
-            const std::wstring foreignPid = base + L"\\kmon-events.7777.0.jsonl";
-            const std::wstring unrelated = base + L"\\unrelated.jsonl";
-            const std::wstring badSuffix = base + L"\\kmon-events.4242.0.txt";
-            const wchar_t* create[] = { matchA.c_str(), matchB.c_str(), foreignPid.c_str(), unrelated.c_str(), badSuffix.c_str() };
-            for (const wchar_t* path : create)
-            {
-                HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-                if (file != INVALID_HANDLE_VALUE)
-                {
-                    CloseHandle(file);
-                }
-            }
-            std::vector<std::wstring> found = KmonFindFilesWithPattern(
-                base,
-                L"kmon-events.4242.",
-                L".jsonl");
-            bool globOk = found.size() == 2;
-            for (const std::wstring& path : found)
-            {
-                if (path == foreignPid || path == unrelated || path == badSuffix)
-                {
-                    globOk = false;
-                }
-            }
-            for (const wchar_t* path : create)
-            {
-                DeleteFileW(path);
-            }
-            RemoveDirectoryW(base.c_str());
-            if (!globOk)
-            {
-                break;
-            }
-        }
         if (!KmonLooksLikeKnownRuntimePath(
                 L"c:\\program files (x86)\\steam\\gameoverlayrenderer64.dll") ||
             !KmonLooksLikeKnownRuntimePath(

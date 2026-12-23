@@ -1488,6 +1488,77 @@ retained hashes. It covers only the disposable objects in that
 operation. It does not attest to the parent or model worker and
 cannot prove a timeout from the absence of a decrement.
 
+## KMON console fixture isolation on 2026-12-23
+
+On Windows x64 the controller at `901414d` passed 580 console checks and
+failed `kmon-classification` during a concurrent build. The pipeline reported
+`owned_fixture_cleanup=passed`. That line covers removal of the owned pipeline
+tree. It does not establish that the checks inside it passed.
+
+The [isolation test](../tools/test-console-fixture-isolation.py) starts the
+real console suite with private `TEMP` and `TMP` paths. Run it from the
+repository root with a matching controller and fixture target in the same
+output directory.
+
+```powershell
+python tools/test-console-fixture-isolation.py --exe x64/Release/KnLiveDbg.exe
+```
+
+- The test leaves rotations 0 and 77 in the former shared directory.
+  The parent changed the directory entries and failed classification.
+  In a separate failing run the entries remained intact. The directory
+  collision accounts for one reproducible failure. Historical logs lack
+  the information needed to attribute the others.
+- The current test creates its five inputs under the pipeline's private
+  directory and requires exactly the two intended paths in either enumeration
+  order. An isolated negative build added a third matching rotation inside
+  that directory. It reported `failed_phase=session_log_glob exception=0`,
+  passed cleanup and returned 1 with 580 passes and one failure.
+- A separate diagnostic build during compilation caught the ten-second
+  metadata preparation timeout in the copied-image test. That probe grouped
+  the initial and post-append lookups together. It could not identify which
+  lookup timed out or whether scheduling, I/O or result collection caused it.
+  The current diagnostics distinguish setup, initial preparation, append and
+  reload. They identify the first failed phase inside the owned block and
+  whether the block caught an exception, without printing paths or exception
+  text.
+
+The test now reads the complete copy and compares its SHA-256 with the running
+controller before the first asynchronous lookup. After a one-byte append it
+requires a new preparation ticket and retention episode, the new size, a
+successful preparation in the current episode and an invalidated manifest
+check. The ten-second wait and the production path are unchanged. The full
+copy check is setup work and must count toward total test duration.
+
+During linking, a private probe recorded the first metadata worker interval
+from start to finish. Three runs before the copy check measured 1.310 to
+3.743 seconds. Three later runs with the check measured 1.718 to 2.114
+milliseconds. All six console runs passed 581 checks. These intervals exclude
+the earlier read and hashing, queueing and result collection. The two groups
+ran sequentially under varying load. They cannot establish an end-to-end
+speedup or a bound on future waits.
+
+A second negative build appended two bytes. The console reported
+`failed_phase=reference_reload exception=0`, passed cleanup and exited 1
+with 580 passes and one failure. The unmodified candidate passed all 581
+checks and preserved the two previously present files during a separate
+isolation run. The Python harness checks identities, modification times,
+contents, the classification result, the console count, cleanup and exit code.
+A replay of captured output accepted the successful run and rejected 12
+controls covering file changes and inconsistent results.
+
+The diagnostic builds and the first candidate used x64 Release with
+whole-program optimization disabled. Both negative builds and the timing
+probes were private test variants. The final x64 Release build with
+whole-program optimization passed all 581 console checks and the isolation
+test separately. All 562 build inputs matched the working tree. The existing
+C4744 warnings about `KmonHuntIndex::NextQueryEpoch` remain.
+
+A separate helper can leave its PID marker outside the pipeline tree. The
+isolation harness owns and removes its temporary parent. These checks cover
+user-mode fixtures on one host. The frequency and cause of delays under
+sustained load remain open.
+
 ## Console review timing on 2026-12-23
 
 The [paired review fixture](../tools/test-claim-review-pair.py) exercised
