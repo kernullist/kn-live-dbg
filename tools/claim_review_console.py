@@ -85,9 +85,9 @@ class Console:
         check(bytes(after) == bytes(final), "console changed during readback")
         self.check_pending_input()
 
-    def answer(self):
+    def answer(self, limit=9):
         # No buffered Python reader or read-ahead across question boundaries.
-        chars = ct.create_unicode_buffer(9)
+        chars = ct.create_unicode_buffer(limit)
         read = wt.DWORD()
         require(self.kernel.ReadConsoleW(self.input, chars, len(chars), ct.byref(read), None))
-        return chars[:read.value].encode("utf-8", "replace")
+        return chars[:read.value].encode("utf-8", "surrogatepass")

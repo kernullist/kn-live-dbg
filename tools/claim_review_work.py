@@ -51,9 +51,9 @@ def presentation(case, original, index, advice):
     return text, citations
 
 
-def checked_events(raw, schema, binding, displays):
-    """Verify one cumulative checkpoint before summarizing or scoring it."""
-    body = proof.verify(proof.decode(raw, LIMIT), schema, binding["reviewer_sha256"])
+def checkpoint(raw, schema, binding, displays, limit, answer_fields):
+    """Verify the signed scope, ordered prefix and intervals shared by both passes."""
+    body = proof.verify(proof.decode(raw, limit), schema, binding["reviewer_sha256"])
     fields(body, "binding events", "review")
     check(encoded(body["binding"]) == encoded(binding), "different review")
     events = body["events"]
@@ -62,7 +62,7 @@ def checked_events(raw, schema, binding, displays):
     terminal = False
     by_case = {}
     timed = binding["review_mode"] == READBACK
-    names = "case state review_choice review_followup review_started_ns review_finished_ns"
+    names = "case state review_started_ns review_finished_ns " + answer_fields
     for i, event in zip(displays, events):
         fields(event, names + (" review_ready_ns" if timed else ""), "answer")
         check(not terminal and uint(event["case"]) == i, "out of order review")
@@ -72,13 +72,19 @@ def checked_events(raw, schema, binding, displays):
             check(begin <= decimal(event["review_ready_ns"]) <= end, "invalid presentation time")
         last = end
         total += end-begin
+        terminal = event["state"] in STOP
+        by_case[i] = event
+    return by_case, total
+
+
+def checked_events(raw, schema, binding, displays):
+    by_case, total = checkpoint(raw, schema, binding, displays, LIMIT, "review_choice review_followup")
+    for event in by_case.values():
         state, choice, follow = event["state"], event["review_choice"], event["review_followup"]
         if state == "reviewed":
             check(choice in ("A", "B", "C") and follow in FOLLOWUP.values(), "invalid review decision")
         else:
-            terminal = state in STOP
-            check((terminal or state == "skipped") and choice is None and follow is None, "invalid nondecision")
-        by_case[i] = event
+            check((state in STOP or state == "skipped") and choice is None and follow is None, "invalid nondecision")
     return by_case, total
 
 

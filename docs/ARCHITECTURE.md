@@ -2955,6 +2955,32 @@ The host and clock remain trusted. A successful check describes the
 console buffer at readback and cannot attest to physical display or
 human attention.
 
+### Review outcomes after follow-up work
+
+A [second pass](BENCHMARK_CORPUS.md#record-the-results-of-follow-up-work)
+starts with an isolated reviewer packet and one signed response checkpoint.
+The reader verifies the checkpoint against the packet and derives an
+ordered subset of questions where that reviewer requested more work.
+The reviewer sees the same evidence and, if assigned, the original model
+choices. The display also shows the earlier answer and selected action.
+The new signature covers the original packet binding and the exact
+response digest, so changing the first pass invalidates the second.
+
+Both passes share the ordered event, stop and timing checks. Each
+reassessment includes an observation. A failed attempt includes a reason
+and has no verdict. The private checkpoint retains the note, while the
+evaluator comparison reports only its UTF-8 digest. The evaluator repeats
+verification after reconstructing the displays and first-pass results.
+An unknown reference cannot earn correctness credit or change the count
+of known transitions.
+
+The v6 comparison keeps the original review scores and any rubric
+attestation. It measures follow-up intervals separately and computes
+combined time question by question. An explicit decision to stop at the
+first answer retains its verdict and time. A missing, failed or unfinished
+attempt leaves the final verdict and combined time unknown. A completed
+second pass can still include abstentions. See the [validation cases](VALIDATION.md#follow-up-work-and-reassessment-on-2026-12-23).
+
 ### Choosing an observation for an inconclusive claim
 
 The optional `plan` member of the v1 investigation report uses

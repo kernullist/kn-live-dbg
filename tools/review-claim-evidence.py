@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claim_cohort as cohort
 import claim_execution as proof
 import claim_references as references
+import claim_review_investigation as investigation
 import claim_review_packet as packet
 import claim_review_pair as pair
 import claim_review_rubric as rubrics
@@ -51,12 +52,13 @@ def arguments():
         ("seal-followups", (*frozen, "evaluator-sha256", "signing-key", "out")),
         ("capture", (*reviewer, "signing-key", "out")),
         ("respond", (*reviewer, "signing-key", "out")),
+        ("investigate", (*reviewer, "receipt", "receipt-sha256", "signing-key", "out")),
         ("replay", (*reviewer, "receipt", "receipt-sha256")),
         ("assign", ("unaided-reviewer-sha256", "assisted-reviewer-sha256", "out")),
         ("compare", ()),
     ):
         sub = actions.add_parser(action, allow_abbrev=False)
-        if action == "respond":
+        if action in ("respond", "investigate"):
             sub.add_argument("--packet", nargs=2, action="append", required=True, metavar=("PATH", "SHA256"),
                              help="assigned screens and independently accepted packet digest")
         elif action == "seal-followups":
@@ -76,7 +78,7 @@ def arguments():
         if action == "assign":
             sub.add_argument("--isolated", action="append_const", const=True,
                              help="issue separate packets for review without the reference archive")
-        if action not in ("assign", "respond"):
+        if action not in ("assign", "respond", "investigate"):
             sub.add_argument("--assignment", nargs=2, action="append", required=action == "compare",
                              metavar=("PATH", "SHA256"), help="private assignment and independently retained digest")
         if action == "compare":
@@ -86,6 +88,11 @@ def arguments():
                                    help="signed checkpoint and independently retained digest")
                 group.add_argument("--missing-" + role, action="append_const", const=True,
                                    help="explicitly declare no checkpoint for this assigned reviewer")
+                followup = sub.add_mutually_exclusive_group()
+                followup.add_argument("--" + role + "-investigation", nargs=2, action="append",
+                                      metavar=("PATH", "SHA256"), help="signed follow-up checkpoint and retained digest")
+                followup.add_argument("--missing-" + role + "-investigation", action="append_const", const=True,
+                                      help="declare missing follow-up work for this role")
         else:
             views = ("arm-1", "arm-2") if action == "assign" else ("unaided", "arm-1", "arm-2")
             sub.add_argument("--view", choices=views, required=True, action="append",
@@ -101,9 +108,15 @@ def arguments():
         value = values[0]
         if name.endswith("_sha256") or name in ("challenge", "review_session"):
             digest(value)
-        if name in ("packet", "assignment", "unaided_receipt", "assisted_receipt", "followup_rubric", "followup_draft"):
+        if name in ("packet", "assignment", "unaided_receipt", "assisted_receipt", "followup_rubric",
+                    "followup_draft", "unaided_investigation", "assisted_investigation"):
             digest(value[1])
         setattr(args, name, value)
+    if args.action == "compare":
+        selected = [bool(getattr(args, r + "_investigation") or getattr(args, "missing_" + r + "_investigation"))
+                    for r in pair.ROLES]
+        check(selected[0] == selected[1], "declare both follow-up checkpoints")
+        args.investigations = all(selected)
     if args.action in ("assign", "compare") and args.evaluator_sha256 is not None:
         check(args.followup_rubric, "an evaluator pin requires a signed rubric")
     if getattr(args, "review_mode", None) == work.READBACK:
@@ -113,7 +126,7 @@ def arguments():
             check(args.assignment, "screen readback requires an assignment")
     if args.action in ("capture", "replay"):
         check(args.controller_sha256 != args.reviewer_sha256, "review requires a separate key")
-    if args.action in ("capture", "replay", "respond"):
+    if args.action in ("capture", "replay", "respond", "investigate"):
         check(args.review_session != "0"*64, "missing review nonce")
     return args
 
@@ -156,13 +169,20 @@ def capture(inputs, study, args):
     check(sha(key.public_key().public_bytes_raw()) == args.reviewer_sha256, "wrong reviewer")
     root, policy = destination(inputs, args.out)
     events = []
+    second = isinstance(study, investigation.Session)
+    stem = "investigation" if second else "review"
+    limit = investigation.LINE_LIMIT if second else 9
+    parse = investigation.response if second else work.response
 
     def publish():
         data = encoded(proof.signed(key, study.receipt_schema, dict(binding=study.receipt_binding, events=events)))
         report = study.replay(data)
-        name = f"review-{len(events):02d}.knclaims"
+        name = f"{stem}-{len(events):02d}.knclaims"
         cohort.publish_file(inputs, root / name, policy, data)
-        marker = dict(schema=work.FAMILY + "_checkpoint.v1", file=name, review_receipt_sha256=sha(data))
+        if second:
+            marker = dict(schema=investigation.MARKER, file=name, investigation_sha256=sha(data))
+        else:
+            marker = dict(schema=work.FAMILY + "_checkpoint.v1", file=name, review_receipt_sha256=sha(data))
         show((b"\n" if events else b"") + encoded(marker))
         return report
 
@@ -176,13 +196,14 @@ def capture(inputs, study, args):
             terminal.present(text, show)
             ready = time.perf_counter_ns() - origin
         try:
-            line = terminal.answer() if terminal is not None else sys.stdin.buffer.readline(9)
-            state, choice, follow = work.response(line)
+            line = terminal.answer(limit) if terminal is not None else sys.stdin.buffer.readline(limit)
+            state, choice, detail = parse(line)
         except KeyboardInterrupt:
-            state, choice, follow = "interrupted", None, None
+            state, choice, detail = "interrupted", None, None
         end = time.perf_counter_ns() - origin
-        events.append(dict(case=i, state=state, review_choice=choice, review_followup=follow,
-                           review_started_ns=str(begin), review_finished_ns=str(end)))
+        answer = (dict(investigation_choice=choice, investigation_note=detail) if second else
+                  dict(review_choice=choice, review_followup=detail))
+        events.append(dict(case=i, state=state, **answer, review_started_ns=str(begin), review_finished_ns=str(end)))
         if terminal is not None:
             events[-1]["review_ready_ns"] = str(ready)
         report = publish()
@@ -200,10 +221,13 @@ def execute(stack):
         check(sha(raw) == pin, "different review input")
         return raw
 
-    if args.action == "respond":
+    if args.action in ("respond", "investigate"):
         session = packet.Session(read(*args.packet, packet.LIMIT))
         session.check_scope(args)
         try:
+            if args.action == "investigate":
+                review = read(args.receipt, args.receipt_sha256, work.LIMIT)
+                session = investigation.Session(session, review)
             result = capture(inputs, session, args)
         except ImportError:
             raise ValueError("signature support unavailable") from None
@@ -262,6 +286,12 @@ def execute(stack):
                 source = getattr(args, role + "_receipt")
                 receipts[role] = read(*source, work.LIMIT) if source else None
             result = pair.compare(studies, receipts, rubric, evaluator=args.evaluator_sha256)
+            if args.investigations:
+                records = {}
+                for role in pair.ROLES:
+                    source = getattr(args, role + "_investigation")
+                    records[role] = read(*source, investigation.LIMIT) if source else None
+                investigation.compare(result, studies, receipts, records)
         else:
             if args.assignment:
                 studies = pair.load(read(*args.assignment, pair.LIMIT), report, registration)

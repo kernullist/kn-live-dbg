@@ -9499,6 +9499,14 @@ console session and `scripted` for piped controls. The `replay` action
 requires a retained checkpoint and its independently recorded digest.
 Keep both output streams private.
 
+After an [isolated review](BENCHMARK_CORPUS.md#isolate-the-review-hosts),
+use `investigate` with the same reviewer scope and packet, the first
+checkpoint and its digest. The evaluator can [compare follow-up
+results](BENCHMARK_CORPUS.md#record-the-results-of-follow-up-work)
+with `--unaided-investigation` and `--assisted-investigation`. Explicitly
+declare any missing side. The signed follow-up file contains private
+observations and failure reasons.
+
 ## Session and memory
 
 Current main starts with the native mutation gate off. Use `write on` explicitly

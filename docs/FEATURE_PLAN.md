@@ -295,8 +295,10 @@ packets](BENCHMARK_CORPUS.md#isolate-the-review-hosts) let reviewers
 sign answers without receiving reference labels or scores. Optional
 [console readback](BENCHMARK_CORPUS.md#verify-the-console-before-timing-a-response)
 separates presentation and verification costs from response time.
-An independent study is still needed to measure time savings, decision quality and the outcome
-of actually following the recommendations.
+[Follow-up review](BENCHMARK_CORPUS.md#record-the-results-of-follow-up-work)
+records attempts, failures, revised decisions and time spent after the
+first review. An independent study with retained evidence is still needed
+to measure expert time savings and decision quality.
 
 For Gate 4, P16 can replay a registered Windows event corpus and check every
 allocated event in its EVTX files for overlap between development and heldout

@@ -1488,6 +1488,44 @@ retained hashes. It covers only the disposable objects in that
 operation. It does not attest to the parent or model worker and
 cannot prove a timeout from the absence of a decrement.
 
+## Follow-up work and reassessment on 2026-12-23
+
+On Windows x64 the [paired fixture](../tools/test-claim-review-pair.py)
+ran the [second pass](BENCHMARK_CORPUS.md#record-the-results-of-follow-up-work)
+on owned questions with scripted input and private hidden consoles.
+The evaluator used the original review checkpoints and the independent
+reference answers. The comparison exposed digests of the observation
+notes and retained the original assessment scores.
+
+Both reviewers requested follow-up on questions 2, 3 and 4 of six.
+The unaided reviewer gained one correct answer, lost one and reported
+a failed attempt. The assisted reviewer gained three. The failure stayed
+in the known requested denominator, giving the unaided reviewer one
+correct reassessment out of three. A different fixture with an unknown
+reference gave no correctness credit and kept all three registered
+questions in the final denominator.
+
+| Control | Observed result |
+| --- | --- |
+| Compare the same three attempts | All three counted toward attempted time, two toward paired reassessment time and one toward two correct reassessments. |
+| Request one additional check on the unaided side only | No paired follow-up duration. With the controlled clock, the six final decisions took 2,200 ns and 1,050 ns including first-pass intervals. The assisted minus unaided difference was −1,150 ns. |
+| Replay checkpoints before the first action and after each of an abstention, skip and quit | Pending actions had no interval. Missing records remained distinct from skipped work and explicit no-action decisions. |
+| Substitute a shorter first-pass checkpoint, another role or an altered note | Verification failed. A new signature also failed for inconsistent timing, an out-of-order question, a verdict on failure or an event after quit. |
+| Feed empty, overlong, malformed UTF-8 or control-character input | The terminal event retained no note. |
+| Replay 64 synthetic actions with 512 non-BMP characters per observation | A separate in-memory check verified all 64 entries in a 404,200-byte signed checkpoint under the 512 KiB limit. |
+
+The first hidden console test returned an empty line for a lower-case
+observation. Its input helper used lower-case character values as virtual
+key codes. A direct console control reproduced the empty line. Setting
+the letter key code to its upper-case value while preserving the typed
+character returned all three original lines. The repeated test checked
+the exact notes in both signed checkpoints and verified that presentation
+and response intervals sum to the total for each paired subset.
+
+The inputs describe synthetic outcomes. The test does not establish
+that a person investigated a question, authenticate the underlying
+observations or measure the effect of assistance on expert performance.
+
 ## Signed follow-up decisions on 2026-12-23
 
 The [paired review tests](../tools/test-claim-review-pair.py) used six

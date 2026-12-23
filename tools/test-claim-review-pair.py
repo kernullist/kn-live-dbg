@@ -61,7 +61,8 @@ class Key(ct.Structure):
 
 def submit(line):
     private_console()
-    records = (Key * len(line))(*(Key(1, 1, 1, ord(c), 0, c, 0) for c in line))
+    # Letter virtual keys are uppercase. Lowercase codes can invoke console editing keys.
+    records = (Key * len(line))(*(Key(1, 1, 1, ord(c.upper()), 0, c, 0) for c in line))
     size = wt.DWORD()
     if not kernel.WriteConsoleInputW(handle, records, len(line), ct.byref(size)) or size.value != len(line):
         raise RuntimeError("test input failed")
@@ -87,11 +88,11 @@ else:
                 return super().present(text, early)
             return super().present(text, show)
 
-        def answer(self):
+        def answer(self, limit=9):
             # Only submit after the actual readback and queue check.
             value = "A N" if scenario in ("changed", "queued") else scenario.split(",")[self.count-1]
             submit(value + "\r")
-            return super().answer()
+            return super().answer(limit)
 
     console.Console = OwnedConsole
 raise SystemExit(app["model"].main(app["work"].FAMILY, app["execute"]))
@@ -384,6 +385,232 @@ raise SystemExit(app["model"].main(app["work"].FAMILY, app["execute"]))
                 reject([*self.write_rubric(changed), *grade[3:]])
         self.flags = [*flags, *grade]
         self.assign()
+
+    def investigation_args(self, role, receipt, folder):
+        opts = change(self.isolated_options(role), "out", self.root / folder)
+        return ["investigate", *opts, "--receipt", receipt, "--receipt-sha256", pin(receipt)]
+
+    def investigation_pair(self, left, right):
+        args = []
+        for role, path in zip(ROLES, (left, right)):
+            if path is None:
+                args.append("--missing-" + role + "-investigation")
+            else:
+                args.extend(["--" + role + "-investigation", path, pin(path)])
+        return args
+
+    def test_investigation_outcomes(self):
+        self.prepare_decision()
+        grade, recorded = self.seal_decision()
+        self.flags.extend(grade)
+        self.issue()
+        self.bound.extend(grade)
+        answers = (b"A N\nB F\nA M\nB R\nS\nC N\n", b"A N\nC F\nB M\nA R\nB N\nB N\n")
+        notes = ("A 근거 재확인\nB private-note-2\nU unavailable source\n", "A one\nA two\nB three\n")
+        reviews, investigations = [], []
+        for i, role in enumerate(ROLES):
+            code = int(i == 0)
+            self.call("respond", *self.isolated_options(role), text=answers[i], code=code)
+            receipt = self.root / role / "review-06.knclaims"
+            reviews.append(receipt)
+            output = role + "-follow"
+            args = self.investigation_args(role, receipt, output)
+            report, screens = self.call(*args, text=notes[i].encode(), code=code,
+                                        script=CLOCK.replace("UNIT", "50" if i else "100"))
+            self.assertEqual(report["schema"], "kn.claim_review_investigation_report.v1")
+            self.assertEqual(report["requested"], 3)
+            self.assertEqual(report["review_receipt_sha256"], pin(receipt))
+            self.assertEqual(report["investigation_elapsed_ns"], "300" if i else "600")
+            self.assertEqual(screens.count(b"Follow up now"), 3)
+            self.assertEqual(screens.count(b"Recorded choices"), 3 if i else 0)
+            path = self.root / output / "investigation-03.knclaims"
+            self.assertEqual(report["investigation_sha256"], pin(path))
+            self.assertTrue(inspect("renamed.txt", path.read_bytes()))
+            events = json.loads(path.read_bytes())["body"]["events"]
+            self.assertEqual([e["case"] for e in events], [2, 3, 4])
+            self.assertEqual([e["investigation_note"] for e in events], [s[2:] for s in notes[i].splitlines()])
+            for marker in (b"private-note-2", b"unavailable source", b"followup_match",
+                           b"private-evaluator-note", self.evaluator_pin.encode(), grade[2].encode()):
+                self.assertNotIn(marker, screens + encoded(report))
+            investigations.append(path)
+
+        legacy = self.compare(*reviews, 1)
+        self.assertEqual(legacy["schema"], "kn.claim_review_comparison.v5")
+        self.assertNotIn("investigation_outcomes", legacy)
+        self.bound.extend(self.investigation_pair(*investigations))
+        result = self.compare(*reviews, 1)
+        self.assertEqual(result, self.compare(*reviews, 1))
+        self.assertEqual(result["schema"], "kn.claim_review_comparison.v6")
+        self.assertEqual(result["followup_attestation"], recorded["followup_attestation"])
+        self.assertEqual(result["followup_agreement"], legacy["followup_agreement"])
+        self.assertNotIn(b"private-note-2", encoded(result))
+        self.assertNotIn(b"unavailable source", encoded(result))
+        self.assertFalse(result["review_pair_complete"])
+        scores = result["investigation_outcomes"]
+        self.assertFalse(scores["complete"])
+        self.assertEqual(scores["unaided"]["known_transitions"], dict(pairs=2, gained=1, lost=1,
+                                                                       correct_both=0, correct_neither=0))
+        self.assertEqual(scores["assisted"]["known_transitions"]["gained"], 3)
+        self.assertEqual(scores["unaided"]["correct_over_known_requested"],
+                         dict(numerator=1, denominator=3, value=1/3))
+        self.assertEqual(scores["unaided"]["correct_over_registered"]["denominator"], 6)
+        self.assertEqual(scores["unaided"]["attempted_ns"], "600")
+        self.assertEqual(scores["unaided"]["states"], dict(no_action=2, no_review=1, reassessed=2, failed=1))
+        self.assertEqual(result["questions"][1]["unaided"]["investigation_note_sha256"], sha("근거 재확인".encode()))
+        self.assertEqual(scores["paired_times"]["attempted"]["pairs"], 3)
+        self.assertEqual(scores["paired_times"]["reassessed"]["assisted_minus_unaided_ns"], "-150")
+        self.assertEqual(scores["paired_times"]["both_correct"]["pairs"], 1)
+        self.assertEqual(scores["paired_combined_times"]["final"]["pairs"], 4)
+        self.assertEqual(scores["paired_combined_times"]["both_correct"]["pairs"], 2)
+        self.assertEqual(scores["unaided"]["final_correct_over_registered"]["numerator"], 2)
+        self.assertIsNone(result["questions"][3]["unaided"]["investigation_final_choice"])
+
+    def test_investigation_one_sided_work(self):
+        self.issue()
+        reviews, records = [], []
+        for role in ROLES:
+            one = role == "unaided"
+            script = CLOCK.replace("UNIT", "100" if one else "50")
+            answers = (b"B R\n" if one else b"A N\n") + b"A N\n"*2 + b"B N\n"*3
+            self.call("respond", *self.isolated_options(role), text=answers, script=script)
+            receipt = self.root / role / "review-06.knclaims"
+            reviews.append(receipt)
+            folder = role + "-follow"
+            self.call(*self.investigation_args(role, receipt, folder), text=b"A revised\n" if one else b"",
+                      script=script)
+            records.append(self.root / folder / ("investigation-%02d.knclaims" % int(one)))
+        self.bound.extend(self.investigation_pair(*records))
+        result = self.compare(*reviews)
+        scores = result["investigation_outcomes"]
+        self.assertEqual(scores["paired_times"]["attempted"]["pairs"], 0)
+        combined = dict(pairs=6, unaided_ns="2200", assisted_ns="1050", assisted_minus_unaided_ns="-1150")
+        self.assertEqual(scores["paired_combined_times"], dict(final=combined, both_correct=combined))
+        self.assertEqual(result["paired_known_answers"]["both_correct"], 5)
+        self.assertEqual(scores["assisted"]["states"], dict(no_action=6))
+        self.assertIsNone(result["questions"][0]["assisted"]["investigation_elapsed_ns"])
+        self.assertEqual(result["questions"][0]["assisted"]["investigation_combined_ns"], "50")
+
+    def test_investigation_checkpoints(self):
+        self.issue()
+        role = "unaided"
+        self.call("respond", *self.isolated_options(role), text=WORK["ANSWERS"])
+        receipt = self.root / role / "review-06.knclaims"
+        args = self.investigation_args(role, receipt, "follow")
+        report, _ = self.call(*args, text=b"C no finding\nS\nQ\n", code=1)
+        self.assertEqual(report["states"], dict(reassessed=1, skipped=1, quit=1, pending=0))
+        self.call(*args, code=2)
+        bound = self.bound
+        for count in range(4):
+            path = self.root / "follow" / ("investigation-%02d.knclaims" % count)
+            self.bound = [*bound, *self.investigation_pair(path, None)]
+            result = self.compare(receipt, None, 1)
+            scores = result["investigation_outcomes"]
+            self.assertIsNone(scores["paired_times"]["attempted"]["unaided_ns"])
+            self.assertEqual(scores[role]["checkpoint"]["states"]["pending"], 3-count)
+            self.assertIsNone(scores["assisted"]["checkpoint"])
+            self.assertIsNone(scores["assisted"]["attempted_over_requested"]["value"])
+            if count:
+                self.assertEqual(result["questions"][1][role]["investigation_choice"], "C")
+                self.assertEqual(scores[role]["known_transitions"]["lost"], 1)
+        self.bound = [*bound, *self.investigation_pair(None, None)]
+        result = self.compare(receipt, None, 1)
+        self.assertEqual(result["investigation_outcomes"][role]["states"]["missing_receipt"], 3)
+        self.assertIsNone(result["questions"][1][role]["investigation_elapsed_ns"])
+        for i, line in enumerate((b"", b"A \n", b"Q unexpected\n", b"A \xff\n", b"U a\tb\n",
+                                  b"A "+b"x"*513+b"\n", b"A "+b"z"*4096)):
+            bad = self.root / ("bad%d" % i)
+            report, _ = self.call(*change(args, "out", bad), text=line, code=1)
+            self.assertEqual(report["states"]["invalid_input" if line else "eof"], 1)
+            first = json.loads((bad / "investigation-01.knclaims").read_bytes())["body"]["events"][0]
+            self.assertIsNone(first["investigation_note"])
+        # A signed decision to do nothing creates no artificial timed event.
+        self.call("respond", *self.isolated_options("assisted"), text=b"A N\n"*6)
+        second = self.root / "assisted" / "review-06.knclaims"
+        empty, display = self.call(*self.investigation_args("assisted", second, "empty"))
+        self.assertEqual((empty["requested"], empty["timed"]), (0, 0))
+        self.assertNotIn(b"Follow up now", display)
+        self.bound = [*bound, *self.investigation_pair(None, self.root / "empty" / "investigation-00.knclaims")]
+        result = self.compare(receipt, second, 1)
+        self.assertTrue(result["review_pair_complete"])
+        self.assertFalse(result["complete"])
+
+    def test_investigation_binding(self):
+        self.issue()
+        self.call("respond", *self.isolated_options("unaided"), text=WORK["ANSWERS"])
+        receipt = self.root / "unaided" / "review-06.knclaims"
+        prefix = receipt.parent / "review-05.knclaims"
+        args = self.investigation_args("unaided", receipt, "follow")
+        self.call(*change(args, "receipt-sha256", "f"*64), code=2)
+        self.call(*change(args, "signing-key", self.other), code=2)
+        self.call(*self.investigation_args("assisted", receipt, "unexpected"), code=2)
+        self.assertFalse((self.root / "follow").exists())
+        self.assertFalse((self.root / "unexpected").exists())
+        self.call(*args, text=b"A observed\nB observed\nC uncertain\n", script=CLOCK.replace("UNIT", "1"))
+        path = self.root / "follow" / "investigation-03.knclaims"
+        bound = self.bound
+        options = self.investigation_pair(path, None)
+        for flags in (options[:-1], options*2, self.investigation_pair(None, path),
+                      [options[0], path, "0"*64, options[3]], self.investigation_pair(receipt, None)):
+            self.bound = [*bound, *flags]
+            self.compare(receipt, None, 2)
+        self.bound = [*bound, *options]
+        self.compare(None, None, 2)
+        self.compare(prefix, None, 2)
+        original = json.loads(path.read_bytes())
+        self.compare(receipt, None, 1)
+        for mutate in (lambda e: e[0].update(case=1), lambda e: e.reverse(),
+                       lambda e: e[0].update(investigation_note="   "),
+                       lambda e: e[0].update(investigation_note="a"*513),
+                       lambda e: e[0].update(investigation_choice="D"),
+                       lambda e: e[0].update(state="failed"),
+                       lambda e: e[0].update(review_ready_ns="1001"),
+                       lambda e: e[0].update(review_finished_ns="999"),
+                       lambda e: e[1].update(review_started_ns="1000"),
+                       lambda e: e[0].update(state="quit", investigation_note=None, investigation_choice=None)):
+            data = copy.deepcopy(original)
+            mutate(data["body"]["events"])
+            EXEC["sign"](self.key, data)
+            path.write_bytes(encoded(data))
+            self.bound = [*bound, *self.investigation_pair(path, None)]
+            self.compare(receipt, None, 2)
+        original["body"]["events"][0]["investigation_note"] = "changed"
+        path.write_bytes(encoded(original))
+        self.bound = [*bound, *self.investigation_pair(path, None)]
+        self.compare(receipt, None, 2)
+
+    def test_investigation_readback(self):
+        self.flags = change(self.flags, "review-mode", "console-readback")
+        self.issue()
+        reviews, records = [], []
+        for role in ROLES:
+            first = hidden_console("A N,A F,A M,B R,B N,B N", ["respond", *self.isolated_options(role)])
+            self.assertEqual(first.returncode, 0)
+            receipt = self.root / role / "review-06.knclaims"
+            reviews.append(receipt)
+            args = self.investigation_args(role, receipt, role + "-actions")
+            self.call(*args, text=b"A note\n", code=2)
+            second = hidden_console("A observed event,B rechecked facts,C inconclusive", args)
+            self.assertEqual(second.returncode, 0, (second.stdout[:80], second.stderr[-100:]))
+            record = self.root / (role + "-actions") / "investigation-03.knclaims"
+            self.assertEqual(json.loads(second.stdout)["investigation_sha256"], pin(record))
+            events = json.loads(record.read_bytes())["body"]["events"]
+            self.assertEqual([e["investigation_note"] for e in events],
+                             ["observed event", "rechecked facts", "inconclusive"])
+            records.append(record)
+        self.bound.extend(self.investigation_pair(*records))
+        result = self.compare(*reviews)
+        self.assertTrue(result["complete"])
+        summaries = result["investigation_outcomes"]
+        self.assertTrue(summaries["complete"])
+        self.assertEqual(summaries["paired_times"]["both_correct"]["pairs"], 1)
+        for role in ROLES:
+            data = summaries[role]["checkpoint"]
+            self.assertEqual(int(data["investigation_elapsed_ns"]),
+                             int(data["investigation_setup_ns"]) + int(data["investigation_response_ns"]))
+            for bucket in ("attempted", "reassessed", "both_correct"):
+                total, setup, response = [summaries[key][bucket][role + "_ns"] for key in (
+                    "paired_times", "paired_setup_times", "paired_response_times")]
+                self.assertEqual(int(total), int(setup) + int(response))
 
     def test_isolated_review(self):
         options = self.write_rubric(self.rubric())
@@ -992,6 +1219,15 @@ raise SystemExit(app['model'].main(app['work'].FAMILY, app['execute']))
         self.assertEqual((report["registered"], report["eligible"], report["timed"]), (3, 1, 1))
         result = self.compare(self.root / "unaided" / "review-01.knclaims", None, 1)
         self.assertEqual(result["followup_agreement"]["unaided"]["over_registered"]["numerator"], 1)
+        review = self.root / "unaided" / "review-01.knclaims"
+        self.call(*self.investigation_args("unaided", review, "follow"), text=b"A observed\n")
+        action = self.root / "follow" / "investigation-01.knclaims"
+        self.bound.extend(self.investigation_pair(action, None))
+        result = self.compare(review, None, 1)
+        score = result["investigation_outcomes"]["unaided"]
+        self.assertIsNone(score["correct_over_known_requested"]["value"])
+        self.assertEqual(score["final_correct_over_registered"], dict(numerator=0, denominator=3, value=0))
+        self.assertEqual(score["states"], dict(no_review=2, reassessed=1))
 
 
 if __name__ == "__main__":

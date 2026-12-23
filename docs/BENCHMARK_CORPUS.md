@@ -1666,6 +1666,85 @@ The signature covers the local recording time and the decision time
 declared by the evaluator. Neither is an independent timestamp. See
 [validation limits](VALIDATION.md#signed-follow-up-decisions-on-2026-12-23).
 
+### Record the results of follow-up work
+
+Use `investigate` after [isolated review](#isolate-the-review-hosts) to
+measure what happens when a reviewer follows through on a recommendation.
+Retain the approved first-pass checkpoint as `$reviewFile` with its
+separately recorded digest `$reviewPin`. Use the same packet, scope,
+reviewer key and review mode. Use a new private directory on the reviewer
+host. No reference answers, model execution or evaluator key are needed.
+
+```powershell
+$followDir = Join-Path $work 'follow-through'
+$follow = & $python -I -B $tool investigate --packet $packetFile $packetPin @scope --receipt $reviewFile --receipt-sha256 $reviewPin --signing-key $reviewKey --out $followDir | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $follow.review_receipt_sha256 -cne $reviewPin) { throw 'Follow-up unavailable' }
+$follow | Format-List requested, timed, states, investigation_elapsed_ns, investigation_sha256
+```
+
+For each selected action, the reviewer sees the original question, prior
+answer and requested work. The timer covers the prompt, investigation
+and input. Perform the work in the approved study environment. The
+command records the reviewer's account and never runs a proposed action.
+
+| Input | Meaning |
+| --- | --- |
+| `A retained event confirms the order` | Reassessed as supported. |
+| `B records show the reverse order` | Reassessed as refuted. |
+| `C observations remain inconclusive` | Reassessed with an explicit abstention. |
+| `U source unavailable` | Attempt failed. Give a reason without a verdict. |
+| `S` or `Q` | Skip this question or end the session. |
+
+Use one space after the letter and a single line of 1 to 512 printable
+characters, including a non-space character. Enter only material approved
+for retention. The text may be visible on the console and is stored in
+the private signed file. Keep the underlying evidence separately. Record
+a study-local evidence identifier in the note if available. An invalid
+line ends the session without retaining its text.
+
+The reviewer writes `investigation-00.knclaims` before the first prompt
+and a numbered cumulative checkpoint after each response. A decision of
+`none` requires no second prompt. Even a session with no requested actions
+has a signed initial checkpoint. Keep the chosen file and digest for each
+role. A first-pass prefix only supplies the choices already signed at
+that point. A later first-pass checkpoint needs a new follow-up session.
+
+On the evaluator host, start with the [original comparison arguments](#compare-the-retained-checkpoints).
+Supply both follow-up records or explicitly declare any missing side.
+Do not replace an invalid record with a missing declaration.
+
+```powershell
+$nextLeft = @('--unaided-investigation', $unaidedFollowFile, $unaidedFollowPin)
+$nextRight = @('--assisted-investigation', $assistedFollowFile, $assistedFollowPin)
+$result = & $python -I -B $tool compare @trust @evidence @signed @screen @bound @left @right @grading @nextLeft @nextRight | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or $result.schema -cne 'kn.claim_review_comparison.v6') { throw 'Follow-up comparison unavailable' }
+$result.investigation_outcomes
+```
+
+For a missing side use `$nextLeft = @('--missing-unaided-investigation')`
+or `$nextRight = @('--missing-assisted-investigation')`. Omit both sets of
+follow-up arguments to reproduce the original first-pass comparison.
+Exit 0 with follow-up arguments requires complete first-pass reviews,
+adjudication and both follow-up checkpoints with all requested actions
+reassessed. Exit 1 preserves partial results. Exit 2 rejects unverified
+inputs. The comparison is private and includes note digests in place of
+the text.
+
+| Field under `investigation_outcomes` | Interpretation |
+| --- | --- |
+| Each role's `states` | Includes no review, no action, missing checkpoint, pending, failed and reassessed questions. |
+| `attempted_over_requested` and `attempted_ns` | Include failed attempts. Missing, skipped and stopped work receives no credit. The checkpoint also reports time for all recorded prompts. |
+| `known_transitions` | Changes in correctness on reassessed questions with independent answers. An abstention earns no credit. |
+| `correct_over_known_requested` | Correct reassessments over all requested actions with known answers, including failed and missing work. |
+| `final_correct_over_registered` | Correct final answers over every registered question. Only an explicit no-action decision carries the original answer forward. |
+| `paired_times` | Follow-up time on shared attempts, shared reassessments and two correct reassessments. Readback mode also reports setup and response intervals. |
+| `paired_combined_times` | Sum the original and follow-up intervals on the same questions with two final choices, then on those with two correct final answers. This includes cases where only one reviewer needed further work. |
+
+These durations exclude the gap between passes. Missing paired intervals
+remain null. [Windows controls](VALIDATION.md#follow-up-work-and-reassessment-on-2026-12-23)
+use scripted answers and hidden consoles. A signature cannot establish
+that a reported observation was true or that a person performed the work.
+
 ## Replay an owned Windows acquisition
 
 Use Python 3.11 or later on Windows to collect the two workloads. Build the
