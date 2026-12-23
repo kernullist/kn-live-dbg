@@ -15255,6 +15255,49 @@ bytes and undecodable fields remain explicit. Verifying the crash on a
 particular host or attributing it to a device or driver requires evidence
 independent of the dump.
 
+### Saved bytes at the reported instruction pointer
+
+On development main, four [saved dump reports](COMMAND_REFERENCE.md#locate-the-reported-instruction-in-a-saved-kernel-dump)
+can include `instruction_window`. The role and the evidence pointer
+identify the source of the address.
+
+| Role | Address selection |
+| --- | --- |
+| `reported_fault_ip` | The stop parameter identifying the instruction must have a confirmed loaded range. An unknown access kind still leaves the fault assessment incomplete. |
+| `exception_ip` | The exception records must qualify and the reconstructed top must agree with the exception context at the located instruction. |
+| `saved_stack_top` | After the WHEA driver name comparison, the saved IP and SP must match the debugger's top frame, its range must be confirmed and the selected context must have no known conflict. This also applies to storage windows. |
+
+The supported layout is the AMD64 small dump checked against the raw
+module directory and debugger inventory. The reader takes at most 16
+bytes starting at the selected IP and stops at the end of its module.
+It rejects overlap with another loaded range or the declared stack.
+The tested layout has the block table offset and count at offsets
+0x78 and 0x7c relative to the triage header. Each 16-byte entry describes
+a virtual start, file offset and length. The reader requires a bounded
+table after the names, stack and debugger data, with no separate legacy
+data page. Block storage must follow the table and fit before the
+trailer. Shared file extents are rejected even if the bytes would agree.
+
+The reader checks at most 1,024 entries and 32 intersecting slices.
+Exceeding either limit leaves the result unresolved. Each slice records
+the entry index, file offset, offset within the window, length and
+SHA-256. Adjacent pieces can supply a complete window. Virtual overlaps
+must agree on every shared byte. Coverage counts unique positions. Full
+copies count individual entries spanning the whole request. A gap or a
+conflict prevents a debugger read for this comparison.
+
+Only a complete consistent window is compared with a single
+[DbgEng ReadVirtual](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dbgeng/nf-dbgeng-idebugdataspaces-readvirtual)
+call under the existing local dump policy. Even a successful call can
+return fewer bytes than requested. The comparison requires an exact
+count, successful status and equal bytes. A missing or short read leaves
+the saved digest visible. Only fully read buffers receive digests.
+
+Both readers use one unauthenticated dump. Agreement cannot establish
+the original code identity, instruction boundaries, execution or cause.
+The report retains hashes and offsets and omits the actual bytes.
+[Validation and limitations](VALIDATION.md#saved-instruction-windows-on-2026-12-23)
+
 ### WHEA driver name comparison
 
 The [driver comparison](COMMAND_REFERENCE.md#compare-driver-names-with-opaque-whea-sections)

@@ -127,7 +127,13 @@ class StorageWindow(unittest.TestCase):
         self.assertEqual(x["storage_minus_dump_100ns"], dict(minimum="-8765432", maximum="1234567"))
 
     def test_unqualified_flags_preserve_observations_only(self):
-        self.dump.write_bytes(dump(attrs=0x1008))
+        binary = dump(attrs=0x1008)
+        ip, = struct.unpack_from("<Q", binary, 0x348 + 0xf8)
+        struct.pack_into("<I", binary, 0x1038, 0xdff)
+        struct.pack_into("<II", binary, 0x2078, 0x9000, 1)
+        struct.pack_into("<QII", binary, 0x9000, ip, 0xa000, 16)
+        binary[0xa000:0xa010] = bytes(range(16))
+        self.dump.write_bytes(binary)
         doc = self.check_window("dump_stop_unqualified", "between_saved_starts")
         x = doc["storage_window"]
         self.assertIs(x["recorded_tuple_equal"], True)
@@ -135,6 +141,9 @@ class StorageWindow(unittest.TestCase):
         comparison = doc["whea_driver"]["driver_frame_comparison"]
         self.assertEqual(comparison["driver_frame_rows"][0]["driver_text_indices"], [0])
         self.assertEqual(comparison["overlap_frame_count"], 1)
+        window = doc["instruction_window"]
+        self.assertEqual((window["status"], window["instruction_window_role"]), ("matched", "saved_stack_top"))
+        self.assertEqual(window["saved_window_sha256"], hashlib.sha256(bytes(range(16))).hexdigest())
         words = doc["whea_driver"]["driver_stack_words"]
         self.assertEqual((words["status"], words["matching_stack_words"]), ("compared", 0))
         self.assertEqual((words["matching_return_slots"], words["driver_return_word_hits"]), (1, 0))

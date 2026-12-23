@@ -39,7 +39,12 @@ EXCEPTION_CONTEXT_FIELDS = ("exception_context", "exception_context_flags", "exc
                             "exception_limit_reached", "exception_matches_saved", "exception_matches_selected",
                             "consistent_frame_prefix", "exception_frames", "reconstructed_control_matches",
                             "previous_return_matches", "stack_pointer_advanced", "saved_frame_indices", "frame_location")
-FAULT_SITE_FIELDS = ("fault_site", "matching_loaded_ranges", "stop_parameter", "module_query", "operation_parameter",
+FAULT_SITE_FIELDS = ("instruction_window", "instruction_window_role", "window_ip_evidence", "window_requested_bytes",
+                     "window_covered_bytes", "window_full_copies", "window_table_offset", "window_block_count",
+                     "instruction_slices", "window_block_index", "window_file_offset", "window_slice_start",
+                     "window_slice_size", "window_slice_sha256", "saved_window_sha256", "window_interface_hr",
+                     "window_read_hr", "window_bytes_read", "debugger_window_sha256", "instruction_execution_verified",
+                     "fault_site", "matching_loaded_ranges", "stop_parameter", "module_query", "operation_parameter",
                      "stop_irql", "page_fault_type", "matches_saved_ip", "matches_selected_ip", "matching_frame_indices",
                      "same_loaded_range", "loaded_list_complete", "code_bytes_verified", "triage_entry_offset",
                      "triage_directory", "top_range_confirmed")
@@ -1315,7 +1320,7 @@ DUMP_EVIDENCE_MARKERS = (*DUMP_EVIDENCE_SCHEMAS, *(f'"{field}"' for field in REB
                          "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
                          '"filetime_100ns"', '"property_count"', '"system_time_utc"',
                          *(f'"{field}"' for field in FAULT_SITE_FIELDS), '"entry_stride"', '"lookup_hr"',
-                         '"base"', "saved_context_at_reported_instruction",
+                         '"base"', "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction",
                          *(f'"{field}"' for field in EXCEPTION_CONTEXT_FIELDS), "exception_context_at_reported_instruction",
                          '"candidate_levels"', '"seek_win32_status"', '"first_file_sequence"', "saved_dump_probe", "saved_crash_probe",
                          '"expected_header_sha256"', '"range_evidence"', '"range_state"', '"span_sha256"', '"physical_read_sequence"', '"translation_reason"')
@@ -2905,7 +2910,7 @@ def detached_evidence_object(text, offset, decoder, field_sets, schemas) -> bool
                                                 "wer_reports_describe_dump_stop", "storage_reset_between_saved_starts", "driver_name_in_opaque_section",
                                                 "whea_driver_range_in_returned_frames", "whea_driver_range_in_saved_stack_words",
                                                 "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
-                                                "saved_context_at_reported_instruction", "exception_context_at_reported_instruction",
+                                                "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction", "exception_context_at_reported_instruction",
                                                 "allocation_live_at_age_in_each_steady_round"):
                 return True
             if key == "schema" and value in schemas:

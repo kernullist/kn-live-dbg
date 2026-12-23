@@ -654,6 +654,9 @@
     <ClInclude Include="CrashFaultSite.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="CrashInstructionWindow.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="WerReports.h">
       <Filter>Header Files</Filter>
     </ClInclude>

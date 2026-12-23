@@ -13917,6 +13917,34 @@ Positive PT and IBS results and multiple processor groups used controlled
 inputs. Hardware activation, VBS policy compatibility, trace collection,
 execution and writes remain unverified.
 
+## Saved instruction windows on 2026-12-23
+
+On one private AMD64 small dump the [WHEA driver report](COMMAND_REFERENCE.md#compare-driver-names-with-opaque-whea-sections)
+compared the 16 bytes at the saved top of stack. Two of 45 entries
+covered the whole window. A separate Python read of the raw table and
+both file extents agreed with the SDK KD output for `db @rip L10`.
+Path and inherited input produced identical results. Removing the new
+window and its hypothesis left the preceding build's report unchanged.
+Both readings used the same dump. No authenticated image comparison or
+execution check was performed.
+
+`tools/test-crash-window.py` checks [fault-site diagnosis](COMMAND_REFERENCE.md#locate-the-reported-instruction-in-a-saved-kernel-dump),
+the exception context and the WHEA top on generated dumps. The SDK
+debugger read the expected bytes across two out-of-order entries. With
+the block table retained but the fixture's `MiniDumpFields` cleared, the
+saved bytes remained readable by file offset and the debugger comparison
+stayed unresolved. Other controls cover contradictory copies, gaps,
+module and stack overlaps, a one-byte module tail, aliased file storage,
+the 1,024-entry and 32-slice limits and the first excess in each case.
+A successful comparison with an unrecognized operation preserved the
+fault failure. A storage report with unknown attributes still withheld
+stop qualification.
+
+The development controller was built serially with MSVC x64 optimization
+and reused unchanged objects. No live driver was loaded. The tested
+[small-dump layout](ARCHITECTURE.md#saved-bytes-at-the-reported-instruction-pointer)
+does not establish coverage of other layouts or Windows builds.
+
 ## Saved stack words and return slots on 2026-12-23
 
 The [driver comparison](COMMAND_REFERENCE.md#compare-driver-names-with-opaque-whea-sections)

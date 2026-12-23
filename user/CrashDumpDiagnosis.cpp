@@ -1,6 +1,7 @@
 #include "CrashDumpDiagnosis.h"
 #include "CrashExceptionContext.h"
 #include "CrashFaultSite.h"
+#include "CrashInstructionWindow.h"
 #include "WheaRecord.h"
 #include "WheaDriverStack.h"
 #include "WheaEvent.h"
@@ -60,6 +61,7 @@ namespace
         std::optional<bool> topMatches;
         std::optional<uint64_t> selectedIp, selectedSp;
         std::vector<uint64_t> frameIps, frameSps, frameReturns;
+        CrashInstructionWindow window;
 
         bool Call(const wchar_t* name, HRESULT hr)
         {
@@ -142,7 +144,8 @@ namespace
     // DbgEng may coalesce repeated bases or omit entries before GetNumberModules.
     struct TriageDirectory
     {
-        using Extent = std::pair<uint64_t, uint32_t>;
+        using Extent = CrashInstructionWindow::Extent;
+        CrashInstructionWindow::Header fields{};
         static constexpr DWORD Stride = 0x90;
         const wchar_t* status = L"unrecognized_directory";
         DWORD offset = 0, count = 0;
@@ -153,7 +156,6 @@ namespace
 
         void Read(HANDLE file, uint64_t bytes)
         {
-            std::array<DWORD, 20> fields{};
             DWORD got = 0;
             if (!approved_file::ReadAt(file, 0x2000, fields.data(), sizeof(fields), &got) || got != sizeof(fields))
             { return; }
@@ -221,6 +223,8 @@ namespace
         std::optional<TriageDirectory> directory;
         bool exception = false;
         std::optional<bool> topConfirmed;
+        crash_site::Matches instructionRange{};
+        uint64_t instructionIp = 0;
         const wchar_t* status = L"stop_data_unavailable";
         bool complete = false;
         std::wstring details = L"null";
@@ -578,6 +582,11 @@ namespace
             const auto& raw = *inventory.directory;
             stackWords.Compare(file, raw.stack, raw.endOffset, raw.offset, raw.nameStart + raw.nameLength,
                 headerSp, stop.args[1], payload.bytes.size(), ranges, trace);
+            if (trace.topAgrees && topConfirmed == true && !e.frameIps.empty())
+            {
+                e.window.Read(client, file, raw.fields, raw.entries, e.frameIps.front(), e.frameLookups.front(),
+                    L"/header/control_context/ip");
+            }
             complete = true;
             status = L"compared";
         }
@@ -687,6 +696,11 @@ namespace
                 L",\"frame_location\":" + range + L",\"unwind_verified\":false}";
         }
         out.complete = trace.firstAgrees == true && instruction.located;
+        if (out.complete)
+        {
+            out.instructionIp = instruction.address;
+            out.instructionRange = instruction.matches;
+        }
         out.status = trace.firstAgrees != true ? trace.status :
             !modules.listed ? L"incomplete_module_list" : !instruction.located ? L"instruction_unresolved" : L"located";
         out.details = L"{\"instruction\":" + location + modules.Fields(out) + L"," + trace.Fields() +
@@ -736,6 +750,11 @@ namespace
 
         const ReportedModules modules(symbols, e, out);
         const auto siteJson = modules.Locate(symbols, out, instruction);
+        if (instruction.located)
+        {
+            out.instructionIp = instruction.address;
+            out.instructionRange = instruction.matches;
+        }
         const auto refJson = modules.Locate(symbols, out, reference);
         const auto ip = instruction.address;
         const auto agrees = [ip](std::optional<uint64_t> other) {
@@ -935,6 +954,13 @@ namespace
                 {
                     ReadFaultSite(*control.Get(), *symbols.Get(), e, headerStop, ordinaryDump, headerBuild,
                         hasContext ? std::optional<uint64_t>(headerContext.Rip) : std::nullopt, *fault);
+                }
+                if (fault && fault->directory && fault->instructionIp && qualifier == DEBUG_KERNEL_SMALL_DUMP)
+                {
+                    const auto& raw = *fault->directory;
+                    e.window.Read(*client.Get(), file, raw.fields, raw.entries, fault->instructionIp, fault->instructionRange,
+                        fault->exception ? L"/exception_context/details/instruction/address" :
+                            L"/fault_site/details/instruction/address");
                 }
             }
         }
@@ -1387,6 +1413,11 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
         L",\"frames\":" + e.frames + L",\"frame_limit_reached\":" + Bool(e.atLimit) + L"}";
     if (options.fault) { report += (options.exception ? L",\"exception_context\":" : L",\"fault_site\":") + fault.Json(); }
     if (options.driver) { report += L",\"whea_driver\":" + driver.Json(); }
+    if (options.fault || options.driver)
+    {
+        const auto role = options.driver ? L"saved_stack_top" : options.exception ? L"exception_ip" : L"reported_fault_ip";
+        report += L",\"instruction_window\":" + e.window.Json(role);
+    }
     if (options.whea) { report += L",\"whea_record\":" + record.Json(); }
     if (options.wheaEvent || wheaWindow) { report += L",\"whea_event\":" + event.report; }
     if (reboot) { report += L",\"reboot_event\":" + reboot->Json(); }
@@ -1417,6 +1448,7 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
     {
         report += driver.Hypothesis() + L"," + driver.FrameHypothesis() + L"," + driver.stackWords.Hypothesis() + L",";
     }
+    if (options.fault || options.driver) { report += e.window.Hypothesis() + L","; }
     if (options.whea) { report += record.Hypothesis() + L","; }
     if (options.wheaEvent || wheaWindow) { report += event.Hypothesis() + L","; }
     if (storage) { report += storage->hypothesis + L","; }

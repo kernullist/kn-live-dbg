@@ -11849,6 +11849,8 @@ usage or output error. Choose one of `--exception-context`, `--fault-site`
 and `--whea` per invocation. Optional [reboot evidence](#compare-a-reboot-event-with-a-saved-dump)
 follows that selection and has its own status. See the
 [frame comparison rules](ARCHITECTURE.md#stop-linked-exception-contexts).
+The optional [saved bytes](ARCHITECTURE.md#saved-bytes-at-the-reported-instruction-pointer)
+use the reported exception IP only after its context and top frame agree.
 Keep dumps, receipts and both stack projections local.
 
 ### Locate the reported instruction in a saved kernel dump
@@ -11865,17 +11867,29 @@ $code = $LASTEXITCODE
 if ($code -eq 2) { throw 'Diagnosis failed' }
 $report = $json | ConvertFrom-Json
 $report.status
-$report.fault_site | Select-Object status, complete
+$report.fault_site | Format-List status, complete
 $site = $report.fault_site.details
 if ($null -ne $site) {
-    $site | Select-Object access_kind, matches_saved_ip, matches_selected_ip, matching_frame_indices
-    $site.instruction, $site.reference | Select-Object stop_parameter, range_state, module_offset
+    $site | Format-List access_kind, matches_saved_ip, matches_selected_ip, matching_frame_indices
+    $site.instruction, $site.reference | Format-List stop_parameter, range_state, module_offset
 }
-$report.assessment.hypotheses | Select-Object candidate, state
+$window = $report.instruction_window
+if ($null -ne $window) {
+    $window | Format-List instruction_window_role, status, window_requested_bytes, window_covered_bytes, window_bytes_read
+    $window.instruction_slices | Format-Table window_block_index, window_file_offset, window_slice_start, window_slice_size
+}
+$report.assessment.hypotheses | Format-Table candidate, state
 ```
 
-Read the two statuses separately. The outer status reports agreement
-on the stop tuple. The inner status describes the location comparison.
+The outer status reports agreement on the stop tuple. The fault-site
+status describes the location comparison. Read the optional
+[byte comparison](ARCHITECTURE.md#saved-bytes-at-the-reported-instruction-pointer)
+separately. `matched` means the saved blocks and the debugger supplied
+identical bytes at the reported IP. Check `window_requested_bytes` for
+clipping at the module end. A missing block or a short debugger read
+leaves the byte comparison unresolved. `conflicting_saved_bytes` means
+the dump contains disagreeing copies. These results do not change the
+location exit code. Older versions can omit `instruction_window`.
 Parameter numbers start at one. The instruction column identifies the
 reported instruction address. The reference column identifies the memory
 address involved in the access.
@@ -11996,7 +12010,10 @@ matching text indices and any agreeing caller indices in `dbgeng.frames`.
 An empty caller list means no checked return slot linked that word to a
 frame. Look at `return_slot_checks` for skipped comparisons. A range hit
 alone cannot put a driver on the call stack. Exit 0 can accompany an
-unavailable stack comparison. Keep the report with the private dump.
+unavailable stack comparison. In this mode and in a storage window,
+[the instruction window](ARCHITECTURE.md#saved-bytes-at-the-reported-instruction-pointer)
+uses the saved top of the stack. It cannot identify the instruction
+that caused a device failure. Keep the report with the private dump.
 
 The ordinary [record query](#read-the-whea-record-from-a-saved-bugcheck)
 continues to withhold reads for unrecognized attributes. This separate

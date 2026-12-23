@@ -587,6 +587,7 @@
     <ClInclude Include="CrashDumpDiagnosis.h" />
     <ClInclude Include="CrashExceptionContext.h" />
     <ClInclude Include="CrashFaultSite.h" />
+    <ClInclude Include="CrashInstructionWindow.h" />
     <ClInclude Include="RebootEvent.h" />
     <ClInclude Include="WerReports.h" />
     <ClInclude Include="ArtifactOutput.h" />

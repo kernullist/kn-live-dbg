@@ -2215,7 +2215,15 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("ordinary.json", b'{"exception":"timeout","frames":[1],"returned":2}'))
 
     def test_saved_fault_site_and_fragments(self):
-        rows = (dict(schema="kn.crash_diagnosis.v7"), dict(fault_site={}), dict(stop_parameter=4, address="0x1"),
+        rows = (dict(instruction_window={}), dict(instruction_window_role="exception_ip"), dict(window_ip_evidence=None),
+                dict(window_requested_bytes=16), dict(window_covered_bytes=8), dict(window_full_copies=0),
+                dict(window_table_offset=1), dict(window_block_count=1), dict(instruction_slices=[]),
+                dict(window_block_index=1), dict(window_file_offset=0), dict(window_slice_start=0),
+                dict(window_slice_size=1), dict(window_slice_sha256="sample"), dict(saved_window_sha256="sample"),
+                dict(window_interface_hr="0x0"), dict(window_read_hr="0x0"), dict(window_bytes_read=1),
+                dict(debugger_window_sha256="sample"), dict(instruction_execution_verified=False),
+                dict(candidate="reported_ip_bytes_in_saved_blocks"),
+                dict(schema="kn.crash_diagnosis.v7"), dict(fault_site={}), dict(stop_parameter=4, address="0x1"),
                 dict(matching_loaded_ranges=2), dict(module_query={}, module_offset="0x1"),
                 dict(operation_parameter=3), dict(stop_irql="0x2"), dict(page_fault_type="0x0"),
                 dict(matches_saved_ip=False), dict(matches_selected_ip=None), dict(matching_frame_indices=[1]),

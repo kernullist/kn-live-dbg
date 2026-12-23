@@ -1588,6 +1588,8 @@ AMD64 중지 코드 0x3B, 0x7E, 0x1000007E에서는 덤프를 열 때 선택된 
 
 저장한 AMD64 덤프에서 중지 코드 0xA, 0xD1, 0x50의 오류 명령 위치와 참조한 메모리 주소를 각각 확인한다. 헤더와 DbgEng의 중지 코드 및 인수 네 개가 모두 같고 초기 중지 상태와 덤프 속성을 확인한 경우에만 해석한다. 로드된 모듈 목록에서 해당 주소를 포함하는 범위가 하나이고 주소별 조회와 인덱스·시작 주소·크기가 일치해야 모듈을 표시한다. 저장된 명령 포인터, 디버거가 선택한 명령 포인터, 각 스택 프레임과의 일치 여부를 분리한다. 명령어 바이트, 할당 이력과 최초 손상 주체는 별도 증거가 필요하다. [오류 명령 비교](COMMAND_REFERENCE.md#locate-the-reported-instruction-in-a-saved-kernel-dump) · [검증 범위](VALIDATION.md#reported-instructions-in-generated-kernel-dumps)
 
+[명령 포인터 위치의 저장 바이트](ARCHITECTURE.md#saved-bytes-at-the-reported-instruction-pointer)는 오류 인수, 예외 기록, WHEA 중지 스택 중 어느 위치를 선택했는지 구분한다. 지원하는 AMD64 소형 덤프에서 확인한 모듈 끝까지 최대 16바이트를 대조한다. 해당 범위를 덮는 모든 조각의 파일 위치와 해시를 보존한다. 중복된 위치의 값이 충돌하거나 일부가 없으면 디버거 대조를 보류한다. 전 구간이 일치해도 원본 이미지와의 동일성, 실행 여부, 최초 장애 원인은 별도 근거로 확인해야 한다. [시험 범위](VALIDATION.md#saved-instruction-windows-on-2026-12-23)
+
 지원하는 작은 덤프에서는 원본 모듈 표의 시작 주소와 크기를 항목 수까지 포함해 디버거 목록과 대조한다. 중복된 시작 주소의 항목이 합쳐지거나 크기가 0인 항목이 빠져 목록이 달라지면 오류 명령과 참조 주소의 모듈 판정을 보류한다. 스택 맨 위 프레임의 모듈 후보도 같은 검사를 통과해야 한다. 다른 덤프 형식에서는 디버거의 모듈 목록만 사용한다.
 
 memory leak는 snapshot 간 단순 tag 증가만으로 확정하지 않는다. workload, allocation lifetime, 정상 cache/warmup, free 상태를 비교하고 충분한 기간과 동일 부하가 확보됐을 때 후보를 좁힌다. WHEA/hardware 오류는 악성코드 탐지와 별도 원인 가설로 보존한다.
