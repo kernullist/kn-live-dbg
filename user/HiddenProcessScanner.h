@@ -6,6 +6,7 @@
 #include "HiddenProcessScheduler.h"
 
 #include <atomic>
+#include <optional>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -20,7 +21,8 @@ public:
     bool Scan(
         HiddenProcessScanResult* result,
         const std::vector<uint32_t>& extraCandidatePids,
-        std::wstring* error, HiddenProcessHints* hints = nullptr);
+        std::wstring* error, HiddenProcessHints* hints = nullptr,
+        std::optional<uint64_t> due = {}, std::optional<uint64_t> dispatched = {});
 
 private:
     DeviceClient& device_;

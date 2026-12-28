@@ -1,6 +1,7 @@
 #include "HiddenProcessScanner.h"
 
 #include "HandleTableScanner.h"
+#include "ProcessHandleQuery.h"
 #include "HiddenProcessInventory.h"
 #include "NativeObservationSource.h"
 #include "UserModeHunter.h"
@@ -227,7 +228,15 @@ namespace
 
         uint64_t NowMs() const override { return GetTickCount64(); }
         uint64_t Epoch() const override { return Device.ObservationEpoch(); }
-        bool Cancelled() const override { return Cancellation != nullptr && Cancellation->load(); }
+        bool Cancelled() const override
+        {
+            return (Cancellation && Cancellation->load()) ||
+                (Log.Budget.Reason && std::wcscmp(Log.Budget.Reason, L"cancelled") == 0);
+        }
+        bool BudgetExhausted() const override
+        {
+            return Log.Budget.Check() != nullptr && !Cancelled();
+        }
 
         HiddenProcessLifetime ReadLifetime(uint32_t pid, uint64_t deadline) override
         {
@@ -252,7 +261,7 @@ namespace
             UserInventory toolhelp;
             std::wstring warning;
             WindowsInventoryApi api;
-            const auto stop = [&]() { return Reader.StopReason(); };
+            const auto stop = [&]() { return Reader.ScanStop(); };
             result.SpiComplete = CollectSystemProcessInformation(api, Log, ProcessReadPhase::Comparison,
                 stop, spi, warning);
             if (!result.SpiComplete && !warning.empty())
@@ -356,7 +365,8 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result, std::wstring* e
 }
 
 bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
-    const std::vector<uint32_t>& extraCandidatePids, std::wstring* error, HiddenProcessHints* hints)
+    const std::vector<uint32_t>& extraCandidatePids, std::wstring* error, HiddenProcessHints* hints,
+    std::optional<uint64_t> due, std::optional<uint64_t> dispatched)
 {
     if (result == nullptr)
     {
@@ -369,6 +379,20 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
     *result = HiddenProcessScanResult{};
     try
     {
+        const auto epoch = device_.ObservationEpoch();
+        NativeObservationSource native(device_);
+        auto reads = std::make_shared<HiddenProcessReadLog>(native.Capabilities(), epoch, true);
+        result->ReadLog = reads;
+        const auto addressSpace = native.Capabilities().AddressSpace;
+        reads->Budget.Begin([]() { return GetTickCount64(); }, cancelled_, due, dispatched);
+        if (reads->Budget.Check())
+        {
+            reads->Budget.Finish();
+            scheduler_.NoteMiss(HiddenProcessHintScan::NoInventory);
+            result->InventoryComplete = result->CoverageComplete = false;
+            result->Warnings.push_back(std::wstring(L"process scan not started: ") + reads->Budget.Reason);
+            return true;
+        }
         HiddenProcessLayout layout;
         layout.Pid = ResolveProcessField(symbols_, L"UniqueProcessId");
         layout.CreateTime = ResolveProcessField(symbols_, L"CreateTime");
@@ -389,12 +413,7 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
                 symbols_.FindField(L"nt!_EPROCESS", L"Pcb.DirectoryTableBase", &dtb, nullptr) ||
                 symbols_.FindField(L"nt!_EPROCESS", L"DirectoryTableBase", &dtb, nullptr)) &&
             !dtb.IsBitField && dtb.Length == 8 && dtb.Offset > 0 && dtb.Offset <= 0x4000;
-        const auto epoch = device_.ObservationEpoch();
-        NativeObservationSource native(device_);
-        auto reads = std::make_shared<HiddenProcessReadLog>(native.Capabilities(), epoch, true);
-        result->ReadLog = reads;
         DeviceProcessReader reader(device_, hasDtb ? dtb.Offset : 0, cancelled_, native, *reads);
-        const auto addressSpace = native.Capabilities().AddressSpace;
         if (!layout.CreateTime.Available || !layout.ExitTime.Available ||
             !layout.ActiveThreads.Available || !layout.Auxiliary.Available || !hasDtb ||
             !layout.ProcessExiting.Available || !layout.ProcessDelete.Available || !layout.ProcessRundown.Available)
@@ -407,7 +426,7 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
         UserInventory toolhelp;
         std::wstring warning;
         WindowsInventoryApi api;
-        const auto stop = [&]() { return reader.StopReason(); };
+        const auto stop = [&]() { return reader.ScanStop(); };
         const bool spiOk = CollectSystemProcessInformation(api, *reads, ProcessReadPhase::Discovery,
             stop, spi, warning);
         if (!spiOk)
@@ -449,7 +468,8 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
         const bool handlesOk = CollectSupplement(*reads, ProcessInventoryKind::HandleOwners, inventoryStop, [&]()
         {
             reader.Enter(ProcessReadPhase::HandleOwners);
-            const bool ok = handles.Scan(handleOptions, &handleResult, &warning, reader);
+            ProcessHandleQuery trace{reads->Inventories.back(), reads->Budget, inventoryStop};
+            const bool ok = handles.Scan(handleOptions, &handleResult, &warning, reader, &trace);
             return SupplementResult{ok, handleResult.CoverageComplete && !handleResult.Truncated,
                 handleResult.OwnerPids.size()};
         });
@@ -501,6 +521,7 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
         reader.Enter(ProcessReadPhase::Hint);
         for (uint32_t pid : extraCandidatePids)
         {
+            if (reader.Stopped()) { break; }
             if (pid <= 4) { continue; }
             uint64_t object = 0;
             const bool resolved = hints ? hints->Resolve(reader, pid, &object, GetTickCount64()) :
@@ -528,15 +549,39 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
         }
 
         result->InventoryComplete = kernel.Complete && spiOk && toolhelpOk && cidComplete &&
-            handlesOk && !reads->Refused;
+            handlesOk && !reads->Refused && !reads->Budget.Check();
         result->CoverageComplete = result->InventoryComplete;
         // Discovery is only a PID-based hint. Bind fresh observations to a
         // sampled lifetime before drawing any absence conclusion.
         DeviceQualificationSource source(device_, reader, *reads, addressSpace, layout, cancelled_);
-        scheduler_.Qualify(source, candidates, *result);
+        const auto remaining = reads->Budget.QualificationMs();
+        if (remaining)
+        {
+            scheduler_.Qualify(source, candidates, *result, remaining);
+        }
+        else
+        {
+            // An aborted discovery must not evict the preceding candidate set.
+            scheduler_.NoteMiss(HiddenProcessHintScan::NoInventory);
+            result->InventoryComplete = result->CoverageComplete = false;
+            result->Scheduling.Candidates = static_cast<uint32_t>(candidates.size());
+            result->Scheduling.Deferred = result->Scheduling.Candidates;
+            const bool cancelled = source.Cancelled();
+            for (auto* candidate : candidates)
+            {
+                candidate->Qualification.Cancelled = cancelled;
+                candidate->Qualification.BudgetExceeded = !cancelled;
+            }
+        }
         for (auto* candidate : candidates)
         {
             AddHiddenProcessDecision(*result, std::move(*candidate));
+        }
+        reads->Budget.Finish();
+        if (reads->Budget.Reason)
+        {
+            result->CoverageComplete = false;
+            result->Warnings.push_back(std::wstring(L"process scan stopped: ") + reads->Budget.Reason);
         }
         if (reads->Refused)
         {

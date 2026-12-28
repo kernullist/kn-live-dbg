@@ -769,7 +769,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     std::vector<HiddenProcessRecord*> afterOrder;
     for (auto* candidate : selected)
     {
-        if (source.Cancelled() || sourceChanged() || now() >= beforeDeadline)
+        if (source.Cancelled() || source.BudgetExhausted() || sourceChanged() || now() >= beforeDeadline)
         {
             break;
         }
@@ -784,7 +784,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         ++stats.Attempted;
         candidate->Visit.BeforeStartedMs = begin;
         q.Before = source.ReadLifetime(candidate->ProcessId, beforeDeadline);
-        q.BudgetExceeded = now() >= beforeDeadline;
+        q.BudgetExceeded = now() >= beforeDeadline || source.BudgetExhausted();
         stats.BeforeOnTime += q.BudgetExceeded ? 0 : 1;
         // A late suffix must get another opportunity. If the very first
         // call stalls, rotate it so a slow PID cannot block the queue.
@@ -796,7 +796,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         slowestLifetimeMs = (std::max)(slowestLifetimeMs, Elapsed(begin, now()));
     }
     stats.Deferred = stats.Candidates - stats.Attempted;
-    if (stats.Attempted && !source.Cancelled() && !sourceChanged() && now() < deadline)
+    if (stats.Attempted && !source.Cancelled() && !source.BudgetExhausted() && !sourceChanged() && now() < deadline)
     {
         // Service after reads independently of the admission order. The only
         // possible late before sample is the final one. It cannot qualify.
@@ -804,7 +804,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     }
     uint64_t comparisonMs = 0;
     HiddenProcessComparison comparison;
-    if (!afterOrder.empty() && !source.Cancelled() && !sourceChanged() && now() < deadline)
+    if (!afterOrder.empty() && !source.Cancelled() && !source.BudgetExhausted() && !sourceChanged() && now() < deadline)
     {
         const uint64_t begin = now();
         comparison = source.Compare(deadline);
@@ -818,9 +818,9 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         for (auto* candidate : afterOrder)
         {
             auto& q = candidate->Qualification;
-            if (source.Cancelled() || sourceChanged() || now() >= deadline)
+            if (source.Cancelled() || source.BudgetExhausted() || sourceChanged() || now() >= deadline)
             {
-                q.BudgetExceeded = q.BudgetExceeded || now() >= deadline;
+                q.BudgetExceeded = q.BudgetExceeded || now() >= deadline || source.BudgetExhausted();
                 q.Cancelled = source.Cancelled();
                 q.SourceChanged = sourceChanged();
                 continue;
@@ -843,7 +843,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
             const uint64_t end = now();
             candidate->Visit.AfterFinishedMs = end;
             slowestLifetimeMs = (std::max)(slowestLifetimeMs, Elapsed(sampleBegin, end));
-            q.BudgetExceeded = end >= deadline;
+            q.BudgetExceeded = end >= deadline || source.BudgetExhausted();
             q.Cancelled = source.Cancelled();
             q.SourceChanged = sourceChanged();
             auto& pending = Entries.at(candidate->ProcessId);
@@ -882,7 +882,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         if (!q.BoundaryComplete)
         {
             q.Cancelled = q.Cancelled || source.Cancelled();
-            q.BudgetExceeded = q.BudgetExceeded || now() >= deadline;
+            q.BudgetExceeded = q.BudgetExceeded || now() >= deadline || source.BudgetExhausted();
         }
     }
     stats.FinishedMs = now();
@@ -938,7 +938,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     // Treating an outage as a one-slot forecast can starve the same PID
     // on every periodic recovery.
     if (clockValid && !batchSourceChanged && comparisonMs > budgetMs / 2 &&
-        comparisonMs < budgetMs && !source.Cancelled())
+        comparisonMs < budgetMs && !source.Cancelled() && !source.BudgetExhausted())
     {
         // The cheaper of the last two calls bounds sustained cost. A single
         // spike cannot force a smaller batch. A cheap call immediately clears it.

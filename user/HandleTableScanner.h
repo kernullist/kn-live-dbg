@@ -81,6 +81,8 @@ struct HandleTableScanResult
     bool RelationshipBudgetExhausted = false;
 };
 
+struct ProcessHandleQuery;
+
 class HandleTableScanner
 {
 public:
@@ -88,7 +90,7 @@ public:
 
     bool Scan(const HandleTableScanOptions& options, HandleTableScanResult* result, std::wstring* error);
     bool Scan(const HandleTableScanOptions& options, HandleTableScanResult* result, std::wstring* error,
-        ProcessInventoryMemory memory);
+        ProcessInventoryMemory memory, ProcessHandleQuery* snapshot = nullptr);
 
 private:
     DeviceClient& device_;

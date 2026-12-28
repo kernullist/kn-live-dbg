@@ -268,6 +268,43 @@ std::wstring BuildHiddenProcessTurnoverJson(const HiddenProcessScheduling& s)
     return json.str();
 }
 
+std::wstring BuildProcessBudgetJson(const HiddenProcessReadLog& log)
+{
+    const auto& b = log.Budget;
+    static constexpr const wchar_t* names[] = {L"scalar", L"lookup", L"supplement", L"system", L"toolhelp", L"handles"};
+    static_assert(std::size(names) == static_cast<size_t>(ProcessScanWork::Count));
+    const auto duration = [&](uint64_t start, uint64_t end)
+    {
+        return Measured(b.ClockValid, b.ClockValid ? end - start : 0);
+    };
+    std::wostringstream json;
+    json.exceptions(std::ios::badbit | std::ios::failbit);
+    json << L"{\"schema\":\"kn.process_scan_budget.v1\",\"operation_id\":" << mcpjson::Quote(log.Operation)
+        << L",\"clock\":\"windows_tick_count_ms\",\"scheduled\":" << (b.Scheduled ? L"true" : L"false")
+        << L",\"clock_valid\":" << (b.ClockValid ? L"true" : L"false")
+        << L",\"finished\":" << (b.Finished ? L"true" : L"false")
+        << L",\"stopped\":" << mcpjson::Quote(b.Reason ? b.Reason : L"")
+        << L",\"due_ms\":\"" << b.Due << L"\",\"dispatched_ms\":\"" << b.Dispatched
+        << L"\",\"started_ms\":\"" << b.Started << L"\",\"ended_ms\":\"" << b.Last << L"\""
+        << L",\"queue_ms\":" << duration(b.Due, b.Dispatched)
+        << L",\"preparation_ms\":" << duration(b.Dispatched, b.Started)
+        << L",\"execution_ms\":" << duration(b.Started, b.Last)
+        << L",\"age_ms\":" << duration(b.Due, b.Last)
+        << L",\"parse_ms\":" << Measured(b.ClockValid, b.ParseMs)
+        << L",\"max_age_ms\":" << b.MaxAgeMs << L",\"max_parse_ms\":" << b.MaxParseMs
+        << L",\"max_calls\":" << b.MaxCalls << L",\"max_bytes\":" << b.MaxBytes
+        << L",\"total_calls\":" << b.Total.Calls << L",\"charged_bytes\":" << b.Total.Bytes
+        << L",\"cleanup_calls\":" << b.CleanupCalls << L",\"groups\":[";
+    for (size_t i = 0; i < b.ByWork.size(); ++i)
+    {
+        if (i) { json << L","; }
+        json << L"{\"kind\":\"" << names[i] << L"\",\"calls\":" << b.ByWork[i].Calls
+            << L",\"bytes\":" << b.ByWork[i].Bytes << L"}";
+    }
+    json << L"]}";
+    return json.str();
+}
+
 std::wstring BuildHiddenProcessInventoryJson(const HiddenProcessReadLog& log, bool details)
 {
     static constexpr const wchar_t* sources[] = {L"system_process_information", L"toolhelp", L"handle_owners", L"cid"};
@@ -300,7 +337,7 @@ std::wstring BuildHiddenProcessInventoryJson(const HiddenProcessReadLog& log, bo
         const size_t dataCalls = count - (closed ? 1 : 0);
         json << L"{\"id\":" << ++ordinal << L",\"source\":\"" << sources[static_cast<size_t>(row.Kind)]
             << L"\",\"phase\":\"" << (row.Phase == ProcessReadPhase::Comparison ? L"comparison" : L"discovery")
-            << L"\",\"scope\":\"" << (row.Kind == ProcessInventoryKind::Cid ||
+            << L"\",\"scope\":\"" << (row.HandleQuery ? L"handle_snapshot" : row.Kind == ProcessInventoryKind::Cid ||
                 row.Kind == ProcessInventoryKind::HandleOwners ? L"collector_only" : L"api_calls")
             << L"\",\"start_ms\":\"" << row.Start << L"\",\"end_ms\":\"" << row.End << L"\""
             << L",\"collector_succeeded\":" << flag(row.CollectorSucceeded)
@@ -314,10 +351,16 @@ std::wstring BuildHiddenProcessInventoryJson(const HiddenProcessReadLog& log, bo
         json << L",\"close\":";
         if (closed) { call(row.Calls.back()); }
         else { json << L"null"; }
+        if (row.HandleQuery)
+        {
+            json << L",\"snapshot_parsed\":" << flag(row.SnapshotParsed)
+                << L",\"snapshot_entries\":" << Measured(row.SnapshotParsed.value_or(false), row.SnapshotEntries)
+                << L",\"snapshot_reason\":" << mcpjson::Quote(row.SnapshotReason);
+        }
         json << L",\"calls\":";
-        // SPI retries can fail before a successful terminal query. They fit
+        // SPI and handle retries can precede a successful query. They fit
         // in the summary. Long Toolhelp walks keep the final call and close.
-        if (!details && row.Kind != ProcessInventoryKind::SystemInformation) { json << L"null"; }
+        if (!details && !row.HandleQuery && row.Kind != ProcessInventoryKind::SystemInformation) { json << L"null"; }
         else
         {
             json << L"[";
@@ -462,6 +505,10 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result, bool 
         if (!result.SingleRecord)
         {
             json << L",\"process_reads\":" << BuildHiddenProcessReadsJson(*result.ReadLog, readRanges);
+            if (result.ReadLog->Budget.Enabled)
+            {
+                json << L",\"process_budget\":" << BuildProcessBudgetJson(*result.ReadLog);
+            }
             if (!result.ReadLog->Supplement.Rows.empty())
             {
                 json << L",\"supplement_reads\":" << BuildProcessSupplementJson(*result.ReadLog, readRanges);

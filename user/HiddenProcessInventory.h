@@ -202,6 +202,15 @@ namespace process_inventory
         return !row.Stopped.empty();
     }
 
+    template<class Stop>
+    bool Admit(ProcessInventoryReceipt& row, ProcessScanBudget& budget, ProcessScanWork work, uint64_t bytes, Stop& stop)
+    {
+        if (Halted(row, stop)) { return false; }
+        if (budget.Charge(work, bytes)) { return true; }
+        row.Stopped = budget.Check();
+        return false;
+    }
+
     inline ProcessInventoryCall& Request(ProcessInventoryReceipt& row, ProcessInventoryStep step)
     {
         auto& call = row.Calls.emplace_back();
@@ -243,15 +252,20 @@ namespace process_inventory
 
     template<class Api, class Stop>
     bool CollectSystemProcessInformation(Api& api, HiddenProcessReadLog& log, ProcessReadPhase phase,
-        Stop stop, UserInventory& output, std::wstring& warning)
+        Stop stopped, UserInventory& output, std::wstring& warning)
     {
         output = {};
         warning.clear();
         UserInventory parsed;
         auto& row = Begin(log, phase, ProcessInventoryKind::SystemInformation);
+        const auto stop = [&]() -> const wchar_t*
+        {
+            if (const auto* reason = log.Budget.Check()) { return reason; }
+            return stopped();
+        };
         do
         {
-            if (Halted(row, stop)) { break; }
+            if (!Admit(row, log.Budget, ProcessScanWork::System, 0, stop)) { break; }
             auto& module = Request(row, ProcessInventoryStep::Module);
             FinishWin32(module, api.Module());
             if (!module.Succeeded)
@@ -260,7 +274,7 @@ namespace process_inventory
                 warning = L"SystemProcessInformation query was unavailable";
                 break;
             }
-            if (Halted(row, stop)) { break; }
+            if (!Admit(row, log.Budget, ProcessScanWork::System, 0, stop)) { break; }
             auto& proc = Request(row, ProcessInventoryStep::Procedure);
             FinishWin32(proc, api.Procedure());
             if (!proc.Succeeded)
@@ -273,6 +287,7 @@ namespace process_inventory
             uint32_t cap = 0x40000;
             while (!Halted(row, stop))
             {
+                if (!Admit(row, log.Budget, ProcessScanWork::System, cap, stop)) { break; }
                 std::vector<uint8_t> buffer(cap);
                 if (Halted(row, stop)) { break; }
                 ULONG needed = 0;
@@ -303,9 +318,12 @@ namespace process_inventory
                     warning = L"SystemProcessInformation returned an invalid buffer length";
                     break;
                 }
-                if (!ParseSystemProcessInformationBuffer(buffer.data(), needed, &parsed, &warning))
+                if (!log.Budget.ParseSnapshot([&]()
                 {
-                    row.Reason = L"invalid_snapshot";
+                    return ParseSystemProcessInformationBuffer(buffer.data(), needed, &parsed, &warning);
+                }))
+                {
+                    if (!Halted(row, stop)) { row.Reason = L"invalid_snapshot"; }
                     break;
                 }
                 row.Observed = parsed.Count;
@@ -323,13 +341,21 @@ namespace process_inventory
     }
     template<class Api, class Stop>
     bool CollectToolhelpProcesses(Api& api, HiddenProcessReadLog& log, ProcessReadPhase phase,
-        Stop stop, UserInventory& output, std::wstring& warning)
+        Stop stopped, UserInventory& output, std::wstring& warning)
     {
         output = {};
         warning.clear();
         UserInventory parsed;
         auto& row = Begin(log, phase, ProcessInventoryKind::Toolhelp);
-        if (Halted(row, stop)) { return Publish(row, stop, parsed, output, warning); }
+        const auto stop = [&]() -> const wchar_t*
+        {
+            if (const auto* reason = log.Budget.Check()) { return reason; }
+            return stopped();
+        };
+        if (!Admit(row, log.Budget, ProcessScanWork::Toolhelp, 0, stop))
+        {
+            return Publish(row, stop, parsed, output, warning);
+        }
         auto& create = Request(row, ProcessInventoryStep::Snapshot);
         const auto snap = api.Snapshot();
         FinishWin32(create, snap != INVALID_HANDLE_VALUE);
@@ -354,6 +380,7 @@ namespace process_inventory
         {
             PROCESSENTRY32W entry{};
             entry.dwSize = sizeof(entry);
+            if (!Admit(row, log.Budget, ProcessScanWork::Toolhelp, sizeof(entry), stop)) { break; }
             auto& call = Request(row, first ? ProcessInventoryStep::First : ProcessInventoryStep::Next);
             FinishWin32(call, api.Entry(snap, &entry, first));
             if (Halted(row, stop)) { break; }
@@ -398,6 +425,7 @@ namespace process_inventory
         // Even a cancelled walk releases its snapshot. The scope guard still
         // owns it if recording the closing call itself throws.
         auto& close = Request(row, ProcessInventoryStep::Close);
+        ++log.Budget.CleanupCalls;
         FinishWin32(close, api.Close(snap));
         owner.Value = INVALID_HANDLE_VALUE;
         if (!close.Succeeded && row.Reason.empty())

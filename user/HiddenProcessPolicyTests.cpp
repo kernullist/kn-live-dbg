@@ -1,5 +1,6 @@
 #include "HiddenProcessPolicy.h"
 #include "HiddenProcessInventory.h"
+#include "ProcessHandleQuery.h"
 #include "ProcessInventoryMemory.h"
 #include "HiddenProcessReport.h"
 
@@ -520,6 +521,195 @@ namespace
         }
     };
 
+    bool ExerciseHandleFailures(std::wstring* json)
+    {
+        using namespace process_inventory;
+        enum class Mode { Denied, Oversize, MissingLength, BadCount, Late, Cancel, Stalled };
+        for (const auto mode : {Mode::Denied, Mode::Oversize, Mode::MissingLength, Mode::BadCount,
+            Mode::Late, Mode::Cancel, Mode::Stalled})
+        {
+            if (mode == Mode::Stalled && !json) { continue; }
+            uint64_t now = 0;
+            std::atomic<bool> cancel{false};
+            SupplementSource source;
+            HiddenProcessReadLog log(source.Caps, 9, true);
+            log.Budget.Begin([&]() { return now; }, &cancel);
+            const auto stop = [&]() { return log.Budget.Check(); };
+            std::vector<NativeHandleEntry> entries(1);
+            unsigned attempts = 0;
+            const bool ok = CollectSupplement(log, ProcessInventoryKind::HandleOwners, stop, [&]()
+            {
+                ProcessHandleQuery trace{log.Inventories.back(), log.Budget, stop};
+                const bool read = trace.Read([&](void* data, ULONG capacity, ULONG* returned) -> LONG
+                {
+                    ++attempts;
+                    if (mode == Mode::Denied && attempts == 1) { return static_cast<LONG>(0xc0000022u); }
+                    if (mode == Mode::Oversize || mode == Mode::Stalled)
+                    {
+                        *returned = mode == Mode::Oversize ? 64u * 1024 * 1024 + 1 : 0;
+                        return static_cast<LONG>(0x80000005u);
+                    }
+                    if (mode == Mode::MissingLength)
+                    {
+                        if (attempts > 1) { return 0; }
+                        *returned = capacity + 1;
+                        return static_cast<LONG>(0xc0000023u);
+                    }
+                    *returned = sizeof(NativeHandleHeader);
+                    static_cast<NativeHandleHeader*>(data)->NumberOfHandles = mode == Mode::BadCount ? 1 : 0;
+                    if (mode == Mode::Late) { now = ProcessScanBudget::MaxAgeMs; }
+                    if (mode == Mode::Cancel) { cancel.store(true); }
+                    return 0;
+                }, entries, nullptr);
+                return SupplementResult{read, read, entries.size()};
+            });
+            log.Budget.Finish();
+            const auto& row = log.Inventories.back();
+            if (ok || !entries.empty() || row.Published || attempts != row.Calls.size() ||
+                attempts != (mode == Mode::Stalled ? 7u : mode == Mode::MissingLength ? 2u : 1u)) { return false; }
+            const auto& last = row.Calls.back();
+            if (mode == Mode::Denied && (last.Status != 0xc0000022u || row.SnapshotReason != L"query_failed")) { return false; }
+            if ((mode == Mode::Oversize || mode == Mode::Stalled) && row.SnapshotReason != L"size_limit") { return false; }
+            if (mode == Mode::MissingLength && (last.Reported || row.SnapshotReason != L"invalid_length")) { return false; }
+            if (mode == Mode::BadCount && (row.SnapshotParsed != false || row.SnapshotReason != L"invalid_snapshot")) { return false; }
+            if ((mode == Mode::Late || mode == Mode::Cancel) &&
+                (!last.Succeeded || row.SnapshotParsed || row.Stopped != (mode == Mode::Late ? L"deadline" : L"cancelled")))
+            {
+                return false;
+            }
+            if (json)
+            {
+                if (mode != Mode::Denied) { *json += L","; }
+                *json += L"{\"budget\":" + BuildProcessBudgetJson(log) +
+                    L",\"inventory\":" + BuildHiddenProcessInventoryJson(log, false) + L"}";
+            }
+        }
+        return true;
+    }
+
+    bool ExerciseProcessBudget(std::wstring* json)
+    {
+        using namespace process_inventory;
+        using Work = ProcessScanWork;
+        uint64_t now = 175;
+        const auto clock = [&]() { return now; };
+        SupplementSource source;
+        auto log = std::make_shared<HiddenProcessReadLog>(source.Caps, 9, true);
+        auto& budget = log->Budget;
+        budget.Begin(clock, nullptr, 100, 150);
+        SupplementReader reader(source, *log);
+        const auto stop = [&]() { return reader.ScanStop(); };
+        InventoryApiFixture api;
+        UserInventory inventory;
+        std::wstring warning;
+        reader.Enter(ProcessReadPhase::Discovery);
+        uint64_t object = 0;
+        if (!CollectSystemProcessInformation(api, *log, ProcessReadPhase::Discovery, stop, inventory, warning) ||
+            !CollectToolhelpProcesses(api, *log, ProcessReadPhase::Discovery, stop, inventory, warning) ||
+            !reader.Read(kObject, 8, &object) || reader.Resolve(100, &object)) { return false; }
+        reader.Enter(ProcessReadPhase::HandleOwners);
+        if (!CollectSupplement(*log, ProcessInventoryKind::HandleOwners, stop, [&]()
+        {
+            ProcessHandleQuery trace{log->Inventories.back(), budget, stop};
+            std::vector<NativeHandleEntry> entries;
+            std::vector<uint8_t> bytes;
+            const bool ok = trace.Resolve(ProcessInventoryStep::Module, [&]() { return api.Module(); }) &&
+                trace.Resolve(ProcessInventoryStep::Procedure, [&]() { return api.Procedure(); }) &&
+                trace.Read([](void* buffer, ULONG size, ULONG* returned) -> LONG
+                {
+                    if (size == 1024 * 1024)
+                    {
+                        *returned = size + 1;
+                        return static_cast<LONG>(0xc0000004u);
+                    }
+                    static_cast<NativeHandleHeader*>(buffer)->NumberOfHandles = 1;
+                    *returned = sizeof(NativeHandleHeader) + sizeof(NativeHandleEntry);
+                    return 0;
+                }, entries, &warning) && entries.size() == 1 && reader.ReadMemory(kObject, 8, &bytes, &warning);
+            return SupplementResult{ok, ok, entries.size()};
+        })) { return false; }
+        if (budget.Total.Calls != 14 || budget.Total.Bytes != 16 + 0x40000 + 3 * sizeof(PROCESSENTRY32W) + 3 * 1024 * 1024 ||
+            budget.CleanupCalls != 1 || budget.QualificationMs() != 5000) { return false; }
+        reader.Enter(ProcessReadPhase::Before, 100);
+        now = 10099;
+        if (budget.QualificationMs() != 1) { return false; }
+        ++now;
+        if (budget.QualificationMs() || reader.Read(kObject, 8, &object) || source.Calls != 2) { return false; }
+        budget.Finish();
+        ++now;
+        if (budget.Last != 10100 || budget.Charge(Work::Scalar, 1)) { return false; }
+        if (json)
+        {
+            HiddenProcessScanResult batch;
+            batch.ReadLog = log;
+            *json = L"{\"full\":" + BuildHiddenProcessJson(batch, true) +
+                L",\"summary\":" + BuildHiddenProcessJson(batch) +
+                L",\"event\":" + BuildHiddenProcessEventJson(batch, {}) + L",\"failures\":[";
+        }
+        if (!ExerciseHandleFailures(json)) { return false; }
+
+        ProcessScanBudget stale, backwards, parse;
+        stale.Begin(clock, nullptr, 100, now);
+        if (stale.Charge(Work::Lookup, 0) || stale.Total.Calls || !stale.Reason ||
+            std::wstring(stale.Reason) != L"deadline") { return false; }
+        backwards.Begin(clock, nullptr);
+        --now;
+        if (backwards.Charge(Work::Lookup, 0) || backwards.ClockValid) { return false; }
+        backwards.Finish();
+        parse.Begin(clock, nullptr);
+        if (!parse.ParseSnapshot([&]() { now += 999; return true; }) || parse.Check() ||
+            !parse.ParseSnapshot([&]() { ++now; return true; }) || !parse.Reason ||
+            std::wstring(parse.Reason) != L"parse_limit" || parse.Charge(Work::Handles, 1)) { return false; }
+
+        // Even an already parsed, valid result cannot be published past the shared parse limit.
+        ProcessInventoryReceipt pending;
+        pending.CollectorSucceeded = pending.CollectorComplete = true;
+        UserInventory ready;
+        ready.Count = 1;
+        ready.Images.emplace(100, L"private.exe");
+        auto parseStop = [&]() { return parse.Check(); };
+        inventory = {};
+        if (Publish(pending, parseStop, ready, inventory, warning) || pending.Published ||
+            pending.Stopped != L"parse_limit" || inventory.Count) { return false; }
+
+        ProcessInventoryReceipt unresolved;
+        ProcessScanBudget resolveBudget;
+        resolveBudget.Begin(clock, nullptr);
+        ProcessHandleQuery resolve{unresolved, resolveBudget, {}};
+        if (resolve.Resolve(ProcessInventoryStep::Procedure, []()
+            {
+                SetLastError(ERROR_PROC_NOT_FOUND);
+                return false;
+            }) || unresolved.Calls.size() != 1 || unresolved.Calls.front().Status != static_cast<uint32_t>(ERROR_PROC_NOT_FOUND) ||
+            unresolved.SnapshotReason != L"query_unavailable") { return false; }
+
+        HiddenProcessReadLog capped(source.Caps, 9, true);
+        auto& calls = capped.Budget;
+        calls.Begin(clock, nullptr);
+        for (uint64_t n = 1; n < calls.MaxCalls; ++n)
+        {
+            if (!calls.Charge(Work::Lookup, 0)) { return false; }
+        }
+        InventoryApiFixture limited;
+        if (CollectToolhelpProcesses(limited, capped, ProcessReadPhase::Comparison, [&]() { return calls.Check(); },
+            inventory, warning) || limited.Closed != 1 || limited.Entries || calls.CleanupCalls != 1 ||
+            calls.Total.Calls != calls.MaxCalls || !inventory.Images.empty() ||
+            capped.Inventories.back().Stopped != L"call_limit") { return false; }
+        calls.Finish();
+        HiddenProcessReadLog bytes(source.Caps, 9, true);
+        auto& capacity = bytes.Budget;
+        capacity.Begin(clock, nullptr);
+        if (!capacity.Charge(Work::Handles, capacity.MaxBytes - 8) || !capacity.Charge(Work::Scalar, 8) ||
+            capacity.Charge(Work::Supplement, 1) || capacity.Total.Bytes != capacity.MaxBytes ||
+            capacity.Total.Calls != 2 || !capacity.Reason || std::wstring(capacity.Reason) != L"byte_limit") { return false; }
+        capacity.Finish();
+        if (json)
+        {
+            *json += L"],\"calls\":" + BuildProcessBudgetJson(capped) + L",\"bytes\":" + BuildProcessBudgetJson(bytes) + L"}";
+        }
+        return true;
+    }
+
     bool ExerciseProcessReads(std::wstring* json)
     {
         using Mode = ScalarSource::Mode;
@@ -604,6 +794,12 @@ namespace
     }
 }
 
+std::wstring BuildProcessBudgetFixture()
+{
+    std::wstring json;
+    return ExerciseProcessBudget(&json) ? json : L"";
+}
+
 std::wstring BuildProcessSupplementFixture()
 {
     std::wstring json;
@@ -638,6 +834,7 @@ bool HiddenProcessPolicySelfTest(uint32_t* checks)
     check(ExerciseProcessReads(nullptr));
     check(ExerciseInventories(nullptr));
     check(ExerciseSupplementReads(nullptr));
+    check(ExerciseProcessBudget(nullptr));
     const auto base = ValidQualification();
     HiddenProcessMembership discovery;
     discovery.Cid = true;

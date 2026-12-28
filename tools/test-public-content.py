@@ -1702,7 +1702,7 @@ class PublicContentTests(unittest.TestCase):
                     "kn.image_content_handoff.v1",
                     "kn.preparation_delivery.v1", "kn.preparation_worker_signals.v1", "kn.preparation_dispatch.v1",
                     "kn.analysis_idle.v1", "kn.analysis_idle_test.v1", "kn.analysis_idle_report.v1", "kn.publication_picker_test.v1", "kn.publication_writer_test.v1", "kn.layout_collection_scheduling.v1", "kn.layout_verification_scheduling.v1", "kn.layout_scheduler_test.v1", "kn.layout_scheduling_fixture.v1", "kn.image_reference_preparation.v1", "kn.image_preparation_test.v1", "kn.image_preparation_core.v1",
-                       "kn.evidence_graph.v1", "kn-live-dbg.hidden-process.v1", "kn.process_reads.v1", "kn.process_inventory_reads.v1", "kn.process_supplement_reads.v1", "kn.execution_evidence.v1", "kn.irp_observation.v1",
+                       "kn.evidence_graph.v1", "kn-live-dbg.hidden-process.v1", "kn.process_reads.v1", "kn.process_inventory_reads.v1", "kn.process_supplement_reads.v1", "kn.process_scan_budget.v1", "kn.execution_evidence.v1", "kn.irp_observation.v1",
                        "kn.execution_trace.v1", "kn.execution_trace_query.v1", "kn.mcp_operation.v1",
                        "kn.benchmark_corpus.v1", "kn.benchmark_results.v1", "kn.benchmark_report.v1",
                        "kn.owned_module_benchmark.v1", "kn.owned_module_truth.v1", "kn.owned_module_evaluation.v1"):

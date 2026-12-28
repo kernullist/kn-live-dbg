@@ -9827,6 +9827,30 @@ which does not measure successful revisits. Remaining candidates stay unverified
 zero suspicious records with incomplete coverage is not a clean bill of health.
 The report contains private process evidence and must not be committed.
 
+<a id="process-scan-limits"></a>
+
+**How to check why a process scan stopped**
+
+On development main, find `process_budget` in the `hiddenproc.list`
+response or the private `!hiddenproc /json <path>` file. In KMON, parse
+`evidence.process_budget_json` on the `coverage.process_reads` event.
+Match its `operation_id` to `read_operation_id` on the candidate.
+A single candidate does not repeat the scan totals.
+
+* In `kn.process_scan_budget.v1`, `stopped` can be `deadline`,
+  `parse_limit`, `call_limit`, `byte_limit`, `cancelled` or
+  `clock_conflict`. An empty value only means the shared limits did
+  not stop work. Check `coverage_complete` and individual collectors.
+* With `clock_valid=true`, `age_ms` equals `queue_ms` plus
+  `preparation_ms` plus `execution_ms`. `parse_ms` counts time within
+  execution. Direct scans have `scheduled=false` and zero queue and
+  preparation times. Invalid durations are null. Keep Windows tick
+  values separate from the steady-clock inventory timestamps.
+* `total_calls` and `charged_bytes` sum the six groups of
+  [admitted work](ARCHITECTURE.md#process-scan-limits).
+  `cleanup_calls` counts explicit Toolhelp close attempts separately.
+  These counters cannot measure physical traffic or peak memory.
+
 <a id="process-inventory-memory-reads"></a>
 
 **How to check handle-owner and CID memory reads**
@@ -9879,6 +9903,11 @@ calls are outside this table. Check [memory reads](#process-inventory-memory-rea
 for the related transfers. An unstarted collector can
 have a null `collector_succeeded`. Check `stopped` and `reason`.
 
+* A handle-owner row with `scope=handle_snapshot` retains module and
+  procedure resolution and every native query even in the summary.
+  Check `snapshot_parsed`, `snapshot_entries` and `snapshot_reason`
+  separately from `published`. A null parse result means no parser ran.
+  A valid entry count measures handles, not distinct owner PIDs.
 * System process information records every query in `calls`, including
   retries. `capacity_bytes` is the allocated size and `reported_bytes`
   is the return-length field. An error can report a required size.

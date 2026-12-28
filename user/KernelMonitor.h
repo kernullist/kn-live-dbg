@@ -540,7 +540,7 @@ private:
         std::wstring* captureNote,
         uint64_t rootCr3 = 0,
         uint64_t rootCreateTime = 0);
-    void ScanHiddenProcesses();
+    void ScanHiddenProcesses(const KmonDiscoveryStep* step = nullptr);
     void ReportProcessHints(HiddenProcessHintScan scan);
     void ScanConcealedUserProcess(uint32_t pid, uint64_t eprocess, uint64_t createTime, const std::wstring& image);
     void ScanUserExecutionEvidence(

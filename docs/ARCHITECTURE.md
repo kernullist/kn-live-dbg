@@ -3460,6 +3460,47 @@ raw EPROCESS capture is explicitly outside the qualification window and does not
 extend its lifetime guarantee.
 No state establishes deliberate hiding, execution, a writer or an actor.
 
+### Process scan limits
+
+On development main, one [budget](../user/ProcessScanBudget.h) covers
+process discovery and candidate qualification. The scanner stops admitting
+work when it observes cancellation, a clock conflict or either time limit.
+Each new scan starts with fresh counters. The limits are engineering
+defaults for this path. They have no live latency guarantee.
+
+| Limit | What counts |
+| --- | --- |
+| 10,000 ms | Elapsed Windows tick time from the KMON cycle due time or the start of a direct scan. Waiting for dispatch and preparing the scan both use this time. |
+| 1,000 ms | Combined time inside the system process and handle snapshot parsers. A late result stays unpublished. |
+| 262,144 admissions | Scalar fields, PID lookups, supplementary memory reads, system process queries, Toolhelp and handle snapshot calls. |
+| 256 MiB requested | Full memory requests, every native query capacity and each Toolhelp entry buffer, including retries and failures. |
+
+A PID lookup or an API resolution consumes one admission with no byte
+charge. Reservations precede allocation and invocation. A stop between
+reservation and dispatch can leave a charge without an API call. Closing
+a Toolhelp snapshot remains mandatory after a stop, with a separate
+cleanup count. These totals exclude symbol resolution, module setup,
+allocator overhead, internal device work and report formatting.
+Windows ticks have limited resolution. A short parse can measure zero.
+
+The [scheduler](../user/HiddenProcessScheduler.cpp) uses at most five
+seconds of the remaining allowance. A scan stopped before qualification
+retains the previous candidate history. An interrupted boundary stays
+unverified. Earlier completed boundaries retain their results unless
+the source changes. An in-flight synchronous call or parser may finish
+late. The scanner checks again before publishing the list and marks
+incomplete coverage. A smaller [supplementary limit](#memory-reads-inside-process-inventories)
+can still stop the two supplementary collectors first.
+
+The [handle query](../user/ProcessHandleQuery.h) starts at 1 MiB and
+grows to at most 64 MiB in at most seven attempts. Only a length
+mismatch, short buffer or buffer overflow permits growth. Every attempt
+starts with fresh storage and zero return length. A native success still
+needs a valid length and a count that fits the returned span. Standalone
+handle scans use the same retry policy. The shared process budget and
+[scan report](COMMAND_REFERENCE.md#process-scan-limits) apply to the
+cross-view caller only.
+
 ### Memory reads inside process inventories
 
 During the cross-view scan the handle-owner and CID collectors receive
@@ -3520,7 +3561,8 @@ The scanner checks for a changed connection, cancellation or an expired
 comparison deadline before and after calls and before publishing the
 list. A call in progress can finish late. Partial handle-owner and CID
 lists can still supply positive discovery hints if the scan remains
-current. The inventory call records describe the outer collectors.
+current. The inventory call records describe the outer collectors and
+any native handle snapshot requests.
 [Memory read records](#memory-reads-inside-process-inventories) describe
 their kernel transfers. Neither establishes complete membership.
 The [report](COMMAND_REFERENCE.md#process-inventory-queries) keeps these

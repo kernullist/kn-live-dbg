@@ -603,7 +603,13 @@
     <ClInclude Include="HiddenProcessReport.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="ProcessHandleQuery.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="ProcessInventoryMemory.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ProcessScanBudget.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="HiddenProcessInventory.h">

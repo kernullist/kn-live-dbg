@@ -36732,3 +36732,46 @@ do not bound the whole scan's duration or memory use. Actual native
 responses, host latency and coverage under contention remain unverified.
 The preceding [AddressSanitizer investigation](#process-field-receipts-on-2026-12-28)
 remains open. These tests did not repeat that configuration.
+
+## Process scan limits on 2026-12-28
+
+On Windows x64 the [standalone tests](../tools/validate-hidden-process.ps1)
+passed 230 policy and 1,490 scheduler controls. A simulated scan used
+14 admissions and 3,409,592 bytes. The 50 ms queue wait, 25 ms preparation
+and 9,925 ms execution reached the 10,000 ms boundary. A further read
+never reached the source. The [report checks](../tools/test-hidden-process-report.py)
+matched all six groups, the separate close and the operation IDs.
+Fifteen independent changes to those reports failed validation.
+
+* Exhaustion during the before sample, comparison or after sample left
+  the boundary incomplete. A fresh scan succeeded in each case. A clock
+  regression prevented admission. A parsed list was withheld at the
+  cumulative 1,000 ms parser limit. Separate controls reached 262,144
+  admissions and 256 MiB of accounting charges. A Toolhelp snapshot
+  closed exactly once after the last admission.
+* In an isolated comparison, the previous handle query loop retried
+  access denied and accepted a subsequent success. It also accepted a
+  retry missing a return length. The [new query](../user/ProcessHandleQuery.h)
+  rejected both. A normal result, a valid resize and an impossible
+  entry count kept their expected outcomes. A repeated overflow without
+  a length stopped after seven queries and 127 MiB of requested capacity.
+  Successful calls followed by cancellation or expiry published no entries.
+* Optimized MSVC, checked iterators and Clang 23.1.7 with nonrecovering
+  UndefinedBehaviorSanitizer produced matching budget reports after
+  excluding real call timestamps. Ten existing report modes matched
+  their parent byte for byte. Three matched after normalizing fresh scan
+  IDs and clock samples. The publication check now rejects the standalone
+  budget marker and six representative reports. All 174 content tests passed.
+
+The incremental x64 controller build verified 573 source files and
+206 objects. The timeline, record-events and full self-tests passed.
+Twelve synthetic recording trials passed 27,210 analyzer checks. The
+KMON lifecycle control checked scheduled dispatch times and the retained
+summary. The optional cross-process copy-on-write case skipped because
+its companion executable was absent.
+
+No driver was loaded for this validation. The [limits](ARCHITECTURE.md#process-scan-limits)
+apply at admission and publication boundaries. The controls did not
+measure live driver traffic, real queue delays, peak memory or Windows
+snapshot latency. The earlier [AddressSanitizer investigation](#process-field-receipts-on-2026-12-28)
+remains open. These tests did not repeat that configuration.

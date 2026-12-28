@@ -32,6 +32,8 @@ namespace
         uint64_t NowMs() const override { return Now; }
         uint64_t Epoch() const override { return Connection; }
         bool Cancelled() const override { return Stop; }
+        bool BudgetExhausted() const override { return Exhausted; }
+        bool Exhausted = false;
         HiddenProcessLifetime ReadLifetime(uint32_t pid, uint64_t deadline) override
         {
             const bool after = Compared;
@@ -148,6 +150,27 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
             std::fprintf(stderr, "hidden-process scheduler: %s (%u)\n", name, count);
         }
     };
+    for (int stage = 0; stage < 3; ++stage)
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        source.OnRead = [&](uint32_t, bool after)
+        {
+            if (stage == (after ? 2 : 0)) { source.Exhausted = true; }
+        };
+        source.OnCompare = [&]() { if (stage == 1) { source.Exhausted = true; } };
+        auto values = Candidates(1);
+        const auto stopped = Run(scheduler, source, values);
+        const auto& q = values.front().Qualification;
+        check(source.Exhausted && !q.Cancelled && q.BudgetExceeded && !q.BoundaryComplete &&
+            !stopped.Scheduling.CompletedBoundaries && source.Compared == (stage != 0) &&
+            source.After.empty() == (stage != 2), "whole scan exhausted during qualification");
+        source.Exhausted = false;
+        source.OnRead = {};
+        source.OnCompare = {};
+        values = Candidates(1);
+        check(Run(scheduler, source, values).Scheduling.CompletedBoundaries == 1, "fresh scan resumes qualification");
+    }
     {
         HiddenProcessScheduler scheduler;
         Source source;

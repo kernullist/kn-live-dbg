@@ -20,6 +20,13 @@ int wmain(int argc, wchar_t** argv)
             << L"; scheduler controls: " << schedulerChecks << L"\n";
         return 0;
     }
+    if (argc == 2 && std::wstring(argv[1]) == L"--budget-json")
+    {
+        const auto json = BuildProcessBudgetFixture();
+        if (json.empty()) { return 1; }
+        std::wcout << json << L"\n";
+        return 0;
+    }
     if (argc == 2 && std::wstring(argv[1]) == L"--supplement-json")
     {
         const auto json = BuildProcessSupplementFixture();

@@ -2,6 +2,7 @@
 
 #include "HiddenProcessPolicy.h"
 #include "ObservationSource.h"
+#include "ProcessScanBudget.h"
 
 #include <array>
 #include <cstring>
@@ -58,7 +59,7 @@ struct ProcessReadReceipt
 };
 
 // Inventory calls share the scan ID but have no scalar address or byte view.
-// The two supplementary scanners expose only their outer return contracts.
+// Handle owners can also retain their native query and parser outcomes.
 enum class ProcessInventoryKind { SystemInformation, Toolhelp, HandleOwners, Cid };
 enum class ProcessInventoryStep { Module, Procedure, Query, Snapshot, First, Next, Close };
 
@@ -86,6 +87,10 @@ struct ProcessInventoryReceipt
     std::wstring Reason;
     std::wstring Stopped;
     std::vector<ProcessInventoryCall> Calls;
+    bool HandleQuery = false;
+    std::optional<bool> SnapshotParsed;
+    uint64_t SnapshotEntries = 0;
+    std::wstring SnapshotReason;
 
     bool Complete() const
     {
@@ -131,11 +136,12 @@ struct ProcessSupplementReads : ProcessReadSeries
     uint32_t ChargedCalls = 0;
     const wchar_t* Stopped = nullptr;
 
-    bool Admit(uint32_t bytes)
+    bool Admit(uint32_t bytes, ProcessScanBudget& scan)
     {
         if (Stopped) { return false; }
         if (ChargedCalls >= CallLimit) { Stopped = L"call_limit"; }
         else if (bytes > ByteLimit - ChargedBytes) { Stopped = L"byte_limit"; }
+        else if (!scan.Charge(ProcessScanWork::Supplement, bytes)) { Stopped = scan.Check(); }
         else
         {
             ++ChargedCalls;
@@ -154,6 +160,7 @@ struct HiddenProcessReadLog : ProcessReadSeries
     std::wstring Operation;
     std::vector<ProcessInventoryReceipt> Inventories;
     ProcessSupplementReads Supplement;
+    ProcessScanBudget Budget;
 
     HiddenProcessReadLog(const ObservationSourceCapabilities& caps, uint64_t epoch, bool allowResidency)
         : Source(caps), Epoch(epoch), AllowResidency(allowResidency)
@@ -163,6 +170,8 @@ struct HiddenProcessReadLog : ProcessReadSeries
     }
 };
 
+std::wstring BuildProcessBudgetJson(const HiddenProcessReadLog& log);
+std::wstring BuildProcessBudgetFixture();
 std::wstring BuildProcessSupplementJson(const HiddenProcessReadLog& log, bool ranges);
 std::wstring BuildProcessSupplementFixture();
 std::wstring BuildHiddenProcessInventoryFixture();
@@ -183,7 +192,13 @@ public:
         Pid = pid;
     }
 
-    bool Stopped() const final { return StopReason() != nullptr; }
+    const wchar_t* ScanStop() const
+    {
+        if (const auto* reason = Log.Budget.Check()) { return reason; }
+        return StopReason();
+    }
+
+    bool Stopped() const final { return ScanStop() != nullptr; }
 
     bool Read(uint64_t address, uint8_t bytes, uint64_t* value) final
     {
@@ -196,7 +211,7 @@ public:
 
     const wchar_t* SupplementStop() const
     {
-        if (const auto* reason = StopReason()) { return reason; }
+        if (const auto* reason = ScanStop()) { return reason; }
         return Log.Supplement.Stopped;
     }
 
@@ -240,7 +255,7 @@ private:
         row->Started = Now();
         ProcessReadOutcome out;
         if (supplement) { out.Origin = Phase; }
-        if (const auto* stop = StopReason()) { out.Rejection = stop; }
+        if (const auto* stop = ScanStop()) { out.Rejection = stop; }
         else if (supplement && Phase != ProcessReadPhase::HandleOwners && Phase != ProcessReadPhase::Cid)
         {
             out.Rejection = L"invalid_collector";
@@ -253,10 +268,10 @@ private:
         {
             out.Rejection = L"source_changed";
         }
-        else if (supplement && !budget.Admit(bytes))
+        else if (supplement ? !budget.Admit(bytes, Log.Budget) : !Log.Budget.Charge(ProcessScanWork::Scalar, bytes))
         {
             out.State = ObservationReadState::BudgetDeferred;
-            out.Rejection = budget.Stopped;
+            out.Rejection = supplement ? budget.Stopped : Log.Budget.Check();
         }
         else
         {
@@ -291,7 +306,7 @@ private:
             // Recheck the final shape before exposing any bytes to a parser.
             const bool valid = ValidSpans(*row, result);
             if (valid) { row->Spans = std::move(result.Spans); }
-            if (const auto* stopped = StopReason()) { out.Rejection = stopped; }
+            if (const auto* stopped = ScanStop()) { out.Rejection = stopped; }
             else if ((out.Epoch && out.Epoch != Log.Epoch) ||
                 !SameSource() || result.SourceId != Log.Source.SourceId) { out.Rejection = L"source_changed"; }
             else if (out.Cancelled) { out.Rejection = L"cancelled"; }
@@ -331,13 +346,18 @@ public:
         ProcessReadOutcome out;
         out.Lookup = true;
         uint64_t object = 0;
-        if (const auto* stop = StopReason()) { out.Rejection = stop; }
+        if (const auto* stop = ScanStop()) { out.Rejection = stop; }
         else if (!value) { out.Rejection = L"invalid_output"; }
         else if (!SameSource()) { out.Rejection = L"source_changed"; }
+        else if (!Log.Budget.Charge(ProcessScanWork::Lookup, 0))
+        {
+            out.State = ObservationReadState::BudgetDeferred;
+            out.Rejection = Log.Budget.Check();
+        }
         else
         {
             Lookup(pid, object, out);
-            if (const auto* stopped = StopReason()) { out.Rejection = stopped; }
+            if (const auto* stopped = ScanStop()) { out.Rejection = stopped; }
             else if (!SameSource()) { out.Rejection = L"source_changed"; }
             out.Accepted = out.Rejection.empty() && out.State == ObservationReadState::Complete && object;
         }

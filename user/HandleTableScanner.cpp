@@ -1,5 +1,5 @@
 #include "HandleTableScanner.h"
-#include "NativeHandleSnapshot.h"
+#include "ProcessHandleQuery.h"
 
 #include "LayoutResolver.h"
 #include "McpJson.h"
@@ -20,7 +20,6 @@ namespace
 {
     constexpr uint64_t kKernelSpaceMin = 0xffff800000000000ull;
     constexpr ULONG kSystemExtendedHandleInformation = 64;
-    constexpr uint32_t kMaxHandleBytes = 64u * 1024u * 1024u;
     constexpr uint32_t kMaxProcesses = 8192;
     constexpr ULONG kProcessVmRead = 0x0010;
     constexpr ULONG kProcessVmWrite = 0x0020;
@@ -1147,8 +1146,12 @@ bool HandleTableScanner::Scan(
     const HandleTableScanOptions& options,
     HandleTableScanResult* result,
     std::wstring* error,
-    ProcessInventoryMemory memory)
+    ProcessInventoryMemory memory, ProcessHandleQuery* snapshot)
 {
+    ProcessInventoryReceipt localReceipt;
+    ProcessScanBudget localBudget;
+    ProcessHandleQuery local{localReceipt, localBudget, {}};
+    auto& trace = snapshot ? *snapshot : local;
     bool ok = false;
 
     do
@@ -1172,24 +1175,24 @@ bool HandleTableScanner::Scan(
             }
             break;
         }
-        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-        if (ntdll == nullptr)
-        {
-            if (error != nullptr)
+        HMODULE ntdll = nullptr;
+        PfnNtQuerySystemInformation query = nullptr;
+        if (!trace.Resolve(ProcessInventoryStep::Module, [&]()
             {
-                *error = L"ntdll.dll is not loaded";
-            }
+                ntdll = GetModuleHandleW(L"ntdll.dll");
+                return ntdll != nullptr;
+            }))
+        {
+            if (error) { *error = trace.Row.Stopped.empty() ? L"ntdll.dll is not loaded" : trace.Row.Stopped; }
             break;
         }
-
-        auto query = reinterpret_cast<PfnNtQuerySystemInformation>(
-            GetProcAddress(ntdll, "NtQuerySystemInformation"));
-        if (query == nullptr)
-        {
-            if (error != nullptr)
+        if (!trace.Resolve(ProcessInventoryStep::Procedure, [&]()
             {
-                *error = L"NtQuerySystemInformation is unavailable";
-            }
+                query = reinterpret_cast<PfnNtQuerySystemInformation>(GetProcAddress(ntdll, "NtQuerySystemInformation"));
+                return query != nullptr;
+            }))
+        {
+            if (error) { *error = trace.Row.Stopped.empty() ? L"NtQuerySystemInformation is unavailable" : trace.Row.Stopped; }
             break;
         }
 
@@ -1223,54 +1226,12 @@ bool HandleTableScanner::Scan(
             }
         }
 
-        ULONG needed = 0;
-        size_t cap = 0x100000;
-        std::vector<uint8_t> buffer(cap);
-        NTSTATUS_LOCAL status = query(
-            kSystemExtendedHandleInformation,
-            buffer.data(),
-            static_cast<ULONG>(buffer.size()),
-            &needed);
-        while (status < 0 && cap < kMaxHandleBytes)
-        {
-            if (needed > cap && needed <= kMaxHandleBytes)
-            {
-                cap = static_cast<size_t>(needed) + 0x10000;
-            }
-            else
-            {
-                cap *= 2;
-            }
-            if (cap > kMaxHandleBytes)
-            {
-                cap = kMaxHandleBytes;
-            }
-            buffer.resize(cap);
-            status = query(
-                kSystemExtendedHandleInformation,
-                buffer.data(),
-                static_cast<ULONG>(buffer.size()),
-                &needed);
-        }
-
-        if (status < 0)
-        {
-            if (error != nullptr)
-            {
-                wchar_t message[64];
-                swprintf_s(message, L"NtQuerySystemInformation failed: 0x%08x", static_cast<unsigned int>(status));
-                *error = message;
-            }
-            break;
-        }
-
         std::vector<NativeHandleEntry> entries;
-        if (!ParseNativeHandleSnapshot(buffer.data(), buffer.size(), needed, &entries))
-        {
-            if (error != nullptr)
+        if (!trace.Read([&](void* data, ULONG size, ULONG* returned)
             {
-                *error = L"native handle snapshot is truncated or inconsistent";
-            }
+                return query(kSystemExtendedHandleInformation, data, size, returned);
+            }, entries, error))
+        {
             break;
         }
         const size_t useCount = entries.size();
@@ -1374,6 +1335,7 @@ bool HandleTableScanner::Scan(
         const size_t visitCount = options.ContinueHandles ? batch.Indices.size() : static_cast<size_t>(useCount);
         for (size_t visit = 0; visit < visitCount; ++visit)
         {
+            if (snapshot && (visit % 256 == 0) && trace.Halted()) { break; }
             const size_t index = options.ContinueHandles ? batch.Indices[visit] : visit;
             const NativeHandleEntry& entry = entries[index];
             const uint64_t typeFailuresBefore = result->ObjectTypeReadFailures;
@@ -1556,6 +1518,12 @@ bool HandleTableScanner::Scan(
             result->Records.push_back(record);
         }
 
+        if (trace.Halted())
+        {
+            result->CoverageComplete = false;
+            if (error) { *error = trace.Row.Stopped; }
+            break;
+        }
         result->OwnerPids.assign(owners.begin(), owners.end());
         result->RelationshipReadAttempts = relationshipBudget.Attempts;
         result->ObjectTypeCoverageComplete = typeLayout && result->ObjectTypeReadFailures == 0;

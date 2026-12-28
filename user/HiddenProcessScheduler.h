@@ -28,6 +28,7 @@ public:
     virtual uint64_t NowMs() const = 0;
     virtual uint64_t Epoch() const = 0;
     virtual bool Cancelled() const = 0;
+    virtual bool BudgetExhausted() const { return false; }
     virtual HiddenProcessLifetime ReadLifetime(uint32_t pid, uint64_t deadline) = 0;
     virtual HiddenProcessComparison Compare(uint64_t deadline) = 0;
 };

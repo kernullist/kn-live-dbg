@@ -9589,7 +9589,7 @@ KmonDiscoveryDispatch KernelMonitor::DispatchDiscovery(KmonDiscoveryStep step)
         else if (realDevice) { ClearEmittedKey(L"scan_failed:runtime_provider"); }
         break;
     }
-    case KmonDiscoveryPhase::Hidden: ScanHiddenProcesses(); break;
+    case KmonDiscoveryPhase::Hidden: ScanHiddenProcesses(&step); break;
     case KmonDiscoveryPhase::MapperRemnants: ScanMapperRemnants(); break;
     case KmonDiscoveryPhase::PoolImages: ScanPoolMappedImages(); break;
     case KmonDiscoveryPhase::UnbackedDrivers: ScanUnbackedDriverObjects(); break;
@@ -10382,6 +10382,10 @@ static KmonEvent KmonProcessReads(const HiddenProcessReadLog& log, uint64_t time
     event.Kind = L"coverage.process_reads";
     event.Summary = L"Cross-view scalar reads and PID lookups";
     event.Evidence[L"process_reads_json"] = BuildHiddenProcessReadsJson(log, false);
+    if (log.Budget.Enabled)
+    {
+        event.Evidence[L"process_budget_json"] = BuildProcessBudgetJson(log);
+    }
     if (!log.Supplement.Rows.empty())
     {
         event.Evidence[L"supplement_reads_json"] = BuildProcessSupplementJson(log, false);
@@ -10435,7 +10439,7 @@ void KernelMonitor::ReportProcessHints(HiddenProcessHintScan scan)
     }
 }
 
-void KernelMonitor::ScanHiddenProcesses()
+void KernelMonitor::ScanHiddenProcesses(const KmonDiscoveryStep* step)
 {
     DeviceClient* device = nullptr;
     SymbolEngine* symbols = nullptr;
@@ -10457,7 +10461,10 @@ void KernelMonitor::ScanHiddenProcesses()
         return;
     }
     ClearEmittedKey(L"scan_failed:hidden:device");
-    if (!EnsureLoadedKernelModules(symbols, true))
+    const auto preparation = GetTickCount64();
+    const bool stale = StopRequested.load() || (step && (step->Dispatched < step->CycleDue ||
+        preparation < step->Dispatched || preparation - step->CycleDue >= ProcessScanBudget::MaxAgeMs));
+    if (!stale && !EnsureLoadedKernelModules(symbols, true))
     {
         ReportProcessHints(HiddenProcessHintScan::NoInventory);
         EmitUnique(
@@ -10469,18 +10476,21 @@ void KernelMonitor::ScanHiddenProcesses()
             L"LoadKernelModules failed or empty");
         return;
     }
-    ClearEmittedKey(L"scan_failed:hidden:inventory");
+    if (!stale) { ClearEmittedKey(L"scan_failed:hidden:inventory"); }
 
     HiddenProcessScanner scanner(*device, *symbols, HiddenScheduler, &StopRequested);
     HiddenProcessScanResult result = {};
     std::wstring error;
     std::vector<uint32_t> extraPids;
+    if (!stale)
     {
         std::lock_guard<std::mutex> watchLock(WatchMutex);
         ProcessHints.AppendPids(extraPids, GetTickCount64());
         extraPids.insert(extraPids.end(), WatchPids.begin(), WatchPids.end());
     }
-    if (!scanner.Scan(&result, extraPids, &error, &ProcessHints))
+    if (!scanner.Scan(&result, extraPids, &error, &ProcessHints,
+        step ? std::optional<uint64_t>(step->CycleDue) : std::nullopt,
+        step ? std::optional<uint64_t>(step->Dispatched) : std::nullopt))
     {
         ReportProcessHints(HiddenProcessHintScan::Failed);
         EmitUnique(
@@ -25475,6 +25485,26 @@ bool KernelMonitorSelfTest()
             auto& inventory = log.Inventories.emplace_back();
             inventory.Kind = ProcessInventoryKind::Toolhelp;
             inventory.Stopped = L"deadline";
+            KmonDiscoveryScheduling timing;
+            std::array<KmonDiscoveryConfig, KmonDiscoveryGroups> config{};
+            config[static_cast<size_t>(KmonDiscoveryGroup::Hidden)] = {true, 5000};
+            timing.Request(KmonDiscoveryGroup::Hidden, 100);
+            uint64_t tick = 145;
+            timing.Run([&]() { return tick; }, [&]() { return config; }, [&](KmonDiscoveryStep step)
+            {
+                tick += 5;
+                log.Budget.Begin([&]() { return tick; }, nullptr, step.CycleDue, step.Dispatched);
+                log.Budget.Charge(ProcessScanWork::Scalar, 8);
+                log.Budget.Charge(ProcessScanWork::Supplement, 4096);
+                tick = 10100;
+                log.Budget.Finish();
+                return KmonDiscoveryDispatch::Returned;
+            }, []() {}, []() { return false; });
+            if (!log.Budget.Finished || log.Budget.Due != 100 || log.Budget.Dispatched != 145 ||
+                log.Budget.Started != 150 || !log.Budget.Reason || std::wstring(log.Budget.Reason) != L"deadline")
+            {
+                break;
+            }
             auto reads = KmonProcessReads(log, stamp);
             if (!KmonWatchUnconditional(reads)) { break; }
             owner->RecordEvent(std::move(reads));
@@ -25485,6 +25515,8 @@ bool KernelMonitorSelfTest()
                 summaries[0].Evidence.at(L"supplement_reads_json") != BuildProcessSupplementJson(log, false) ||
                 summaries[0].Evidence.at(L"supplement_reads_json").find(L"123456789") != std::wstring::npos ||
                 FormatKmonJsonLine(summaries[0]).find(L"kn.process_supplement_reads.v1") == std::wstring::npos ||
+                summaries[0].Evidence.at(L"process_budget_json") != BuildProcessBudgetJson(log) ||
+                FormatKmonJsonLine(summaries[0]).find(L"kn.process_scan_budget.v1") == std::wstring::npos ||
                 summaries[0].Evidence.at(L"inventory_queries_json") != BuildHiddenProcessInventoryJson(log, false) ||
                 FormatKmonJsonLine(summaries[0]).find(L"kn.process_inventory_reads.v1") == std::wstring::npos ||
                 FormatKmonJsonLine(summaries[0]).find(log.Operation) == std::wstring::npos ||

@@ -589,6 +589,97 @@ def check_windows(exe, option, interrupted):
           f"{totals[0]} batches, new/retry pairs {totals[1]}/{totals[2]}")
 
 
+def validate_budget(data):
+    mib = 1 << 20
+
+    def costs(row, stop, groups, closed=0, scheduled=False):
+        assert row["schema"] == "kn.process_scan_budget.v1"
+        assert row["clock"] == "windows_tick_count_ms" and row["clock_valid"] is True
+        assert row["scheduled"] is scheduled and row["finished"] is True and row["stopped"] == stop
+        ticks = [int(row[key + "_ms"]) for key in ("due", "dispatched", "started", "ended")]
+        assert ticks == sorted(ticks)
+        assert [row[key + "_ms"] for key in ("queue", "preparation", "execution")] == [
+            later - earlier for earlier, later in zip(ticks, ticks[1:])]
+        assert row["age_ms"] == ticks[-1] - ticks[0] == (10000 if stop == "deadline" else 0)
+        assert row["parse_ms"] == 0 and row["max_age_ms"] == 10000 and row["max_parse_ms"] == 1000
+        assert row["max_calls"] == 262144 and row["max_bytes"] == 256 * mib
+        assert row["cleanup_calls"] == closed
+        assert row["groups"] == [dict(kind=k, calls=n, bytes=b) for k in
+                                 ("scalar", "lookup", "supplement", "system", "toolhelp", "handles")
+                                 for n, b in [groups.get(k, (0, 0))]]
+        assert row["total_calls"] == sum(n for n, _ in groups.values()) <= row["max_calls"]
+        assert row["charged_bytes"] == sum(b for _, b in groups.values()) <= row["max_bytes"]
+
+    def handle(row, expected, parsed, reason, stop="", success=False):
+        assert row["scope"] == "handle_snapshot" and row["source"] == "handle_owners"
+        assert row["stopped"] == stop and row["snapshot_reason"] == reason
+        assert row["snapshot_parsed"] is parsed
+        assert row["snapshot_entries"] == (1 if parsed else None)
+        assert row["complete"] is success and row["published"] == int(success)
+        calls = row["calls"]
+        assert row["call_count"] == len(calls) and row["last_call"] == calls[-1]
+        assert row["close"] is None
+        if success:
+            assert [c["step"] for c in calls[:2]] == ["module", "procedure"]
+            assert all(c["succeeded"] is True and c["status_domain"] == "win32" and
+                       c["status"] is None for c in calls[:2])
+            calls = calls[2:]
+        assert len(calls) == len(expected)
+        for i, (call, (status, returned)) in enumerate(zip(calls, expected)):
+            assert call["step"] == "query" and call["status_domain"] == "ntstatus"
+            assert call["status"] == status and call["succeeded"] is (status == 0)
+            assert call["capacity_bytes"] == mib << i and call["reported_bytes"] == returned
+
+    full, summary, event = (data[name] for name in ("full", "summary", "event"))
+    op = full["read_operation_id"]
+    assert op and op == event["read_operation_id"] and "process_budget" not in event
+    assert full["process_budget"] == summary["process_budget"]
+    for report in (full, summary):
+        assert report["read_operation_id"] == op
+        for key in ("process_budget", "process_reads", "supplement_reads", "inventory_queries"):
+            assert report[key]["operation_id"] == op
+        assert report["process_reads"]["recorded"] == 3
+        assert any(r["rejection"] == "deadline" and not r["invoked"] and not r["accepted"]
+                   for r in report["process_reads"]["outcomes"])
+        row = report["process_budget"]
+        assert [row[key] for key in ("due_ms", "dispatched_ms", "started_ms", "ended_ms")] == [
+            "100", "150", "175", "10100"]
+        costs(row, "deadline", dict(scalar=(1, 8), lookup=(1, 0), supplement=(1, 8),
+                                    system=(3, mib // 4), toolhelp=(4, 3 * 568), handles=(4, 3 * mib)), 1, True)
+        spi, walk, owners = report["inventory_queries"]["collectors"]
+        assert spi["call_count"] == 3 and walk["call_count"] == 5 and walk["close"]["succeeded"] is True
+        handle(owners, [(0xc0000004, mib + 1), (0, 56)], True, "", success=True)
+    assert full["inventory_queries"]["collectors"][-1] == summary["inventory_queries"]["collectors"][-1]
+    assert "private.exe" not in json.dumps(data) and "18446603336221261824" not in json.dumps(summary)
+    cases = [
+        ([(0xc0000022, 0)], None, "query_failed", ""),
+        ([(0x80000005, 64 * mib + 1)], None, "size_limit", ""),
+        ([(0xc0000023, mib + 1), (0, 0)], False, "invalid_length", ""),
+        ([(0, 16)], False, "invalid_snapshot", ""),
+        ([(0, 16)], None, "", "deadline"),
+        ([(0, 16)], None, "", "cancelled"),
+        ([(0x80000005, 0)] * 7, None, "size_limit", ""),
+    ]
+    assert len(data["failures"]) == len(cases)
+    ids = {op}
+    for output, case in zip(data["failures"], cases):
+        row = output["budget"]
+        assert row["operation_id"] == output["inventory"]["operation_id"] and row["operation_id"] not in ids
+        ids.add(row["operation_id"])
+        collector, = output["inventory"]["collectors"]
+        handle(collector, *case)
+        n = len(case[0])
+        costs(row, case[-1], dict(handles=(n, ((1 << n) - 1) * mib)))
+    costs(data["calls"], "call_limit", dict(lookup=(262143, 0), toolhelp=(1, 0)), 1)
+    costs(data["bytes"], "byte_limit", dict(handles=(1, 256 * mib - 8), scalar=(1, 8)))
+
+
+def check_budget(exe):
+    run = subprocess.run([str(exe.resolve()), "--budget-json"], check=True,
+                         capture_output=True, text=True, timeout=45)
+    validate_budget(json.loads(run.stdout))
+
+
 def validate_supplement(data):
     full, summary, event = [data[k] for k in ("full", "summary", "event")]
     report = full["supplement_reads"]
@@ -823,6 +914,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
     args = parser.parse_args()
+    check_budget(args.exe)
     check_supplement(args.exe)
     check_inventory(args.exe)
     check_reads(args.exe)

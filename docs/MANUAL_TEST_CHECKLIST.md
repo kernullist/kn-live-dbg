@@ -41,6 +41,16 @@ stalls yields one turn without completing a pair. Check the two recovery
 periods, zero budget, cancellation and a complete change of candidates.
 After building, `--self-test all` includes the linked scheduler controls.
 
+Run `--budget-json` on the standalone hidden-process test executable.
+Match [the shared counters](COMMAND_REFERENCE.md#process-scan-limits)
+to 14 admissions, 3,409,592 requested bytes and one close. Verify the
+50 ms queue wait and 25 ms preparation leave 9,925 ms for execution.
+The extra scalar read at expiry has no invocation. Check that denial
+has one attempt and a retry without a length cannot reuse a prior
+length. The late and cancelled successes must publish no owners.
+Verify the seven failed attempts stop at 64 MiB. Run the report tests
+to check the shared call and byte limits and the candidate ID.
+
 Run `--supplement-json` on the standalone hidden-process test executable.
 Check the [two collectors](COMMAND_REFERENCE.md#process-inventory-memory-reads)
 against the same call and byte limits. Verify the first rejected request

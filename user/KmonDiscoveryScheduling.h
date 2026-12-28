@@ -51,7 +51,14 @@ inline constexpr bool KmonDiscoveryInventoryValid()
 }
 static_assert(KmonDiscoveryInventoryValid(), "Discovery group phases must be contiguous and nonoverlapping");
 struct KmonDiscoveryConfig { bool Enabled = false; uint64_t IntervalMs = 0; };
-struct KmonDiscoveryStep { KmonDiscoveryGroup Group; KmonDiscoveryPhase Phase; bool First; };
+struct KmonDiscoveryStep
+{
+    KmonDiscoveryGroup Group;
+    KmonDiscoveryPhase Phase;
+    bool First;
+    uint64_t CycleDue = 0;
+    uint64_t Dispatched = 0;
+};
 enum class KmonDiscoveryDispatch { Returned, Cancelled, Continued };
 
 // Analysis-thread owned. Reset only after joining that worker. A completed
@@ -169,7 +176,7 @@ public:
                     }
                 };
                 KmonDiscoveryDispatch result;
-                try { result = execute({static_cast<KmonDiscoveryGroup>(selected), static_cast<KmonDiscoveryPhase>(phase), firstPhase}); }
+                try { result = execute({static_cast<KmonDiscoveryGroup>(selected), static_cast<KmonDiscoveryPhase>(phase), firstPhase, g.CycleDue, now}); }
                 catch (...) { finish(true); throw; }
                 if (result != KmonDiscoveryDispatch::Returned)
                 {
