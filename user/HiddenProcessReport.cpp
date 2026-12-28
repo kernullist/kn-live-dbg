@@ -1,4 +1,6 @@
 #include "HiddenProcessReport.h"
+#include "HiddenProcessReads.h"
+#include "ObservationSourceJson.h"
 #include "McpJson.h"
 
 #include <sstream>
@@ -266,13 +268,108 @@ std::wstring BuildHiddenProcessTurnoverJson(const HiddenProcessScheduling& s)
     return json.str();
 }
 
-std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result)
+std::wstring BuildHiddenProcessReadsJson(const HiddenProcessReadLog& log, bool ranges)
+{
+    std::wostringstream json;
+    json.exceptions(std::ios::badbit | std::ios::failbit);
+    const auto flag = [](bool value) { return value ? L"true" : L"false"; };
+    const auto& space = log.Source.AddressSpace;
+    uint64_t accepted = 0, lookups = 0, invoked = 0;
+    for (const auto& entry : log.Outcomes)
+    {
+        if (entry.first.Accepted) { accepted += entry.second.Count; }
+        if (entry.first.Lookup) { lookups += entry.second.Count; }
+        if (entry.first.Invoked) { invoked += entry.second.Count; }
+    }
+    json << L"{\"schema\":\"kn.process_reads.v1\",\"scope\":\"scalar_fields_and_pid_lookups\""
+        << L",\"operation_id\":" << mcpjson::Quote(log.Operation)
+        << L",\"source_id\":" << mcpjson::Quote(log.Source.SourceId)
+        << L",\"allow_residency_changes\":" << flag(log.AllowResidency)
+        << L",\"consistency\":" << mcpjson::Quote(log.Source.Consistency)
+        << L",\"connection_epoch\":\"" << log.Epoch << L"\",\"clock\":\"collector_steady_clock_ms\""
+        << L",\"address_space\":{\"domain\":\"virtual\",\"virtual_bits\":" << unsigned(space.VirtualAddressBits)
+        << L",\"pointer_bytes\":" << unsigned(space.PointerBytes)
+        << L",\"physical_bits\":" << unsigned(space.PhysicalAddressBits)
+        << L",\"legacy_assumed\":" << flag(space.LegacyAssumed)
+        << L",\"user_maximum\":\"" << space.UserMaximum << L"\",\"kernel_minimum\":\"" << space.KernelMinimum
+        << L"\"},\"payload_exported\":false,\"recorded\":" << log.Rows.size()
+        << L",\"refused\":" << log.Refused << L",\"invoked\":" << invoked << L",\"accepted\":" << accepted
+        << L",\"lookups\":" << lookups << L",\"outcomes\":[";
+    uint64_t described = 0;
+    size_t groups = 0;
+    for (const auto& [out, group] : log.Outcomes)
+    {
+        // A repeated status is cheap even on a large list. Bound the
+        // summary independently of the number of distinct status codes.
+        if (!ranges && groups == 24) { break; }
+        if (groups++) { json << L","; }
+        described += group.Count;
+        json << L"{\"id\":" << group.Id << L",\"count\":" << group.Count
+            << L",\"kind\":\"" << (out.Lookup ? L"pid_lookup" : L"scalar") << L"\""
+            << L",\"invoked\":" << flag(out.Invoked) << L",\"accepted\":" << flag(out.Accepted)
+            << L",\"state\":" << mcpjson::Quote(ObservationReadStateName(out.State))
+            << L",\"rejection\":" << mcpjson::Quote(out.Rejection)
+            << L",\"status_domain\":" << mcpjson::Quote(out.Domain)
+            << L",\"status\":" << Measured(out.Domain != L"unavailable", out.Code)
+            << L",\"transferred_bytes\":" << Measured(out.Transferred.has_value(), out.Transferred.value_or(0))
+            << L",\"transport_win32\":" << Measured(out.Transport.has_value(), out.Transport.value_or(0))
+            << L",\"transport_succeeded\":" << (out.Transport ? flag(out.TransportSucceeded) : L"null")
+            << L",\"backend_copy_attempted\":" << (out.CopyAttempted ? flag(*out.CopyAttempted) : L"null")
+            << L",\"side_effects_possible\":" << flag(out.SideEffects)
+            << L",\"cancellation_observed\":" << flag(out.Cancelled)
+            << L",\"operation_deadline_exceeded\":" << flag(out.Late)
+            << L",\"identity_revalidated\":" << flag(out.Revalidated)
+            << L",\"native_read_kind\":" << Measured(out.Kind != 0, out.Kind)
+            << L",\"driver_abi\":" << Measured(out.Abi != 0, out.Abi)
+            << L",\"source_epoch\":\"" << out.Epoch << L"\",\"backend_contract\":" << mcpjson::Quote(out.Contract)
+            << L",\"validation_reason\":" << mcpjson::Quote(out.Validation) << L"}";
+    }
+    json << L"],\"undescribed\":" << log.Rows.size() - described << L",\"receipts\":";
+    if (!ranges) { json << L"null}"; return json.str(); }
+
+    // Only the explicit local JSON file carries ranges. Spans are
+    // consecutive from the requested address, in source order.
+    json << L"[";
+    uint32_t id = 0;
+    for (const auto& row : log.Rows)
+    {
+        static constexpr const wchar_t* phases[] = {L"discovery", L"hint", L"before", L"comparison", L"after"};
+        if (id) { json << L","; }
+        json << L"{\"id\":" << ++id << L",\"outcome\":" << row.Outcome
+            << L",\"phase\":\"" << phases[static_cast<size_t>(row.Phase)] << L"\",\"pid\":" << Measured(row.Pid != 0, row.Pid)
+            << L",\"address\":";
+        if (row.Requested) { json << L"\"" << row.Address << L"\""; }
+        else { json << L"null"; }
+        json << L",\"length\":" << unsigned(row.Requested) << L",\"start_ms\":\"" << row.Started
+            << L"\",\"end_ms\":\"" << row.Ended << L"\",\"spans\":[";
+        for (uint32_t i = 0; i < row.Spans; ++i)
+        {
+            if (i) { json << L","; }
+            json << L"{\"length\":" << unsigned(row.Lengths[i]) << L",\"state\":"
+                << mcpjson::Quote(ObservationReadStateName(row.States[i])) << L"}";
+        }
+        json << L"]}";
+    }
+    json << L"]}";
+    return json.str();
+}
+
+std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result, bool readRanges)
 {
     std::wstringstream json;
+    json.exceptions(std::ios::badbit | std::ios::failbit);
     json << L"{\"schema\":\"kn-live-dbg.hidden-process.v1\"";
     json << L",\"policy\":\"lifetime-cross-view-v2\",\"membership_scope\":\"discovery\"";
     json << L",\"consistency\":\"live_non_atomic\",\"api_dependency\":\"shared_process_list\"";
     json << L",\"claim_scope\":\"sampled_cross_view_discrepancy\",\"actor_attributed\":false";
+    if (result.ReadLog)
+    {
+        json << L",\"read_operation_id\":" << mcpjson::Quote(result.ReadLog->Operation);
+        if (!result.SingleRecord)
+        {
+            json << L",\"process_reads\":" << BuildHiddenProcessReadsJson(*result.ReadLog, readRanges);
+        }
+    }
     json << L",\"kernel_list\":" << result.KernelListCount;
     json << L",\"spi\":" << result.SystemProcessInfoCount;
     json << L",\"toolhelp\":" << result.ToolhelpCount;
@@ -416,6 +513,7 @@ std::wstring BuildHiddenProcessEventJson(const HiddenProcessScanResult& batch, c
 {
     HiddenProcessScanResult scoped;
     scoped.SingleRecord = true;
+    scoped.ReadLog = batch.ReadLog;
     scoped.Scheduling = batch.Scheduling;
     scoped.InventoryComplete = batch.InventoryComplete;
     scoped.CoverageComplete = batch.InventoryComplete;

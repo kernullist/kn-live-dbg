@@ -36599,3 +36599,53 @@ controlled. They do not establish a live service bound, behavior during
 arbitrary load changes or detection of candidates absent from every
 scan. The [reported estimates](COMMAND_REFERENCE.md#budget-for-paired-process-reads)
 can be checked against the actual completed and successful counts.
+
+## Process field receipts on 2026-12-28
+
+The [standalone test](../tools/validate-hidden-process.ps1) passed 227
+policy and 1,484 scheduler checks on Windows x64. A controlled observation
+source supplied one lifetime with an eight-way split scalar. The
+[JSON checks](../tools/test-hidden-process-report.py) joined 29 requests
+to their outcomes, including 6 lookups. Of the 29 requests, 25 reached
+the source or resolver and 13 supplied a value. A one-byte transfer
+preserved the seven-byte gap and its original status. A completed read
+with a contradictory count, failed transport or nonzero error could
+not replace the previous value. The controls also exercised changed
+sources, a late lookup, cancellation and refusal at the row limit.
+
+A separate summary of 27 distinct errors described 24 and accounted for
+the other three. The parent executable rejected the new option. The ten
+pre-existing fixture modes returned byte-identical JSON on both builds.
+A standalone schema marker initially passed the publication check. The
+revised check rejected the marker, both report forms, a candidate and the
+bounded summary. The public-content suite passed 174 tests.
+
+An incremental x64 controller build recompiled 16 translation units and
+verified 190 reused object hashes against the preceding build. It passed
+the timeline, record-events and full self-tests. The KMON lifecycle
+control sent a summary through the event store and JSON formatter,
+checked unconditional watch routing and verified display suppression.
+The optional cross-process copy-on-write case skipped because its
+companion executable was absent. The same four compiler warnings
+appeared as on the preceding build.
+
+The optimized MSVC build and the checked-iterator build produced the
+same read fixture after exclusion of steady-clock samples. The standalone suite
+and both Python checks also passed with Clang 23.1.7 UndefinedBehaviorSanitizer
+and recovery disabled.
+
+The optional Clang 23.1.7 AddressSanitizer run with the static C runtime
+remains inconclusive. A session test, a revisit test and one of three
+separate read checks exited with access violations. The two other read
+checks passed. The parent and candidate both failed on the twelfth
+standalone session attempt. Their write faults landed in the sanitizer's
+high shadow region at the same instruction as a previous independent
+container allocation control. A fresh build of that control without project
+code also exited with an access violation. The cause remains unresolved.
+These results do not establish memory safety.
+
+The test source owned its data. No driver was loaded for these checks.
+They do not establish the response of a live driver, performance on a
+large host, delivery after allocation failure or complete coverage of
+other collectors. The [receipt format](COMMAND_REFERENCE.md#process-field-read-receipts)
+omits payloads and cannot replay a scan.

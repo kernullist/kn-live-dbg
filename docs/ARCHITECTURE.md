@@ -3460,6 +3460,38 @@ raw EPROCESS capture is explicitly outside the qualification window and does not
 extend its lifetime guarantee.
 No state establishes deliberate hiding, execution, a writer or an actor.
 
+### Process field read receipts
+
+The live cross-view scanner creates one [read log](../user/HiddenProcessReads.h)
+per scan. A collector instance, device connection and local ordinal identify the
+operation. The source contract fixes the virtual address space and consistency
+for the scan. This identifier cannot establish a target boot, a stable process
+lifetime or an atomic view. PID, creation time and process object checks still
+govern the lifetime decision.
+
+Each scalar request reserves a slot before admission. The native source uses
+the existing residency consent and selects the negotiated read contract. A
+legacy response can supply a length without an NTSTATUS. The reader stores
+the result, including any validated segments, before releasing an exact value.
+An inconsistent transfer count, failed transport, source change, cancellation
+or expired deadline withholds the value even if the spans appear complete.
+PID resolution uses a separate receipt with an optional Win32 error. It has no
+field range. Layout checks that prevent a request from reaching the reader
+generate no synthetic read.
+
+A single scan is serial. Each row holds up to eight bytes in memory, eight span
+boundaries and an index into a table of outcomes. At 131,072 rows the reader
+refuses further requests before calling the source, counts refusals and reports
+incomplete coverage. This is a per-scan storage limit. It cannot interrupt an
+in-flight request. Collected bytes live only as long as the scan result. The
+[report](COMMAND_REFERENCE.md#process-field-read-receipts) can describe a
+failed transfer without exporting its payload. A failed scan or allocation
+does not guarantee delivery.
+
+Handle and CID enumeration, system process information and Toolhelp remain
+separate collectors. The receipt counts cannot establish their completeness
+or reconstruct a full process snapshot.
+
 ### Budget for paired process reads
 
 A first read cannot qualify a candidate if no time remains for its

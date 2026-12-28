@@ -9827,6 +9827,37 @@ which does not measure successful revisits. Remaining candidates stay unverified
 zero suspicious records with incomplete coverage is not a clean bill of health.
 The report contains private process evidence and must not be committed.
 
+<a id="process-field-read-receipts"></a>
+
+**How to trace a process field read**
+
+On development main, use the existing `!hiddenproc /json <path>` form with a
+private destination. The file can contain kernel addresses and process IDs.
+The scan's `read_operation_id` matches `process_reads.operation_id` in
+`kn.process_reads.v1`. A report without a read log omits these fields.
+
+* In the local file, follow each numbered `receipts` row to the `outcomes` entry
+  whose `id` matches `outcome`. The table order can differ from ID order.
+  Phases identify discovery, a creation hint, the first lifetime sample,
+  the comparison and the second sample. A null PID means no PID was assigned.
+* Scalar addresses are decimal strings. Consecutive span lengths start at that
+  address. Missing bytes have no payload. A lookup has a null address, length
+  zero and no spans. Start and end ticks use the collector's steady clock in
+  milliseconds, independent of the wall clock used for KMON events.
+* `invoked` counts calls to the observation source or PID resolver, including
+  source admission failures. Inspect `transport_win32`, `status_domain` and
+  `status` separately. A null status is unknown. Only `accepted` results reached
+  the parser. A late complete read can still have a rejection reason.
+  `refused` counts requests beyond the [scan limit](ARCHITECTURE.md#process-field-read-receipts)
+  and is separate from `recorded`.
+
+The structured `hiddenproc.list` response and KMON `coverage.process_reads`
+event omit request ranges. For KMON, parse the JSON string in
+`evidence.process_reads_json`. Each summary carries at most 24 outcome groups.
+`undescribed` counts rows in omitted groups. Totals cover all recorded rows.
+An individual candidate's `cross_view_json` carries only the operation ID for
+this join. No form exports the scalar payload. Keep summaries private too.
+
 <a id="budget-for-paired-process-reads"></a>
 
 **Budget for paired process reads**

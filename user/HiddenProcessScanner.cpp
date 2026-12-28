@@ -1,6 +1,8 @@
 #include "HiddenProcessScanner.h"
 
 #include "HandleTableScanner.h"
+#include "HiddenProcessReads.h"
+#include "NativeObservationSource.h"
 #include "UserModeHunter.h"
 
 #include <Windows.h>
@@ -486,53 +488,39 @@ namespace
     }
 
 
-    class DeviceProcessReader final : public HiddenProcessReader
+    class DeviceProcessReader final : public HiddenProcessObservedReader
     {
     public:
-        DeviceProcessReader(DeviceClient& device, uint32_t dtbOffset, const std::atomic<bool>* cancelled) :
-            Device(device), DtbOffset(dtbOffset), Epoch(device.ObservationEpoch()), Cancelled(cancelled)
-        {
-        }
-
-        bool Read(uint64_t address, uint8_t bytes, uint64_t* value) override
-        {
-            std::vector<uint8_t> data;
-            if (Stopped() || value == nullptr || bytes == 0 || bytes > 8 ||
-                !Device.ReadMemory(address, bytes, &data, nullptr) || data.size() != bytes || Stopped())
-            {
-                return false;
-            }
-            *value = 0;
-            memcpy(value, data.data(), bytes);
-            return true;
-        }
-
-        bool Resolve(uint32_t pid, uint64_t* eprocess) override
-        {
-            ProcessAddressContext context = {};
-            if (Stopped() || eprocess == nullptr || DtbOffset == 0 ||
-                !Device.ResolveProcess(pid, DtbOffset, 0, &context, nullptr) ||
-                context.ProcessId != pid || context.Eprocess == 0 || Stopped())
-            {
-                return false;
-            }
-            *eprocess = context.Eprocess;
-            return true;
-        }
-
-        bool Stopped() const override
-        {
-            return (Cancelled != nullptr && Cancelled->load()) || Epoch == 0 ||
-                Device.ObservationEpoch() != Epoch || (Deadline != 0 && GetTickCount64() >= Deadline);
-        }
+        DeviceProcessReader(DeviceClient& device, uint32_t dtbOffset, const std::atomic<bool>* cancelled,
+            IObservationSource& source, HiddenProcessReadLog& log) :
+            // This existing live scanner permits reads that can affect residency.
+            HiddenProcessObservedReader(source, log, cancelled),
+            Device(device), DtbOffset(dtbOffset), Epoch(log.Epoch), Cancellation(cancelled) {}
 
         uint64_t Deadline = 0;
 
     private:
+        const wchar_t* StopReason() const override
+        {
+            if (!Epoch || Device.ObservationEpoch() != Epoch) { return L"source_changed"; }
+            if (Cancellation && Cancellation->load()) { return L"cancelled"; }
+            if (Deadline && GetTickCount64() >= Deadline) { return L"deadline"; }
+            return nullptr;
+        }
+
+        void Lookup(uint32_t pid, uint64_t& object, ProcessReadOutcome& out) override
+        {
+            if (!DtbOffset) { out.Rejection = L"layout_unavailable"; return; }
+            ProcessAddressContext context = {};
+            DWORD status = ERROR_SUCCESS;
+            const bool ok = Device.ResolveProcess(pid, DtbOffset, 0, &context, nullptr, &status);
+            CompleteLookup(pid, ok, status, context.ProcessId, context.Eprocess, object, out);
+        }
+
         DeviceClient& Device;
         uint32_t DtbOffset;
         uint64_t Epoch;
-        const std::atomic<bool>* Cancelled;
+        const std::atomic<bool>* Cancellation;
     };
 
     class DeviceQualificationSource final : public HiddenProcessQualificationSource
@@ -552,12 +540,15 @@ namespace
         HiddenProcessLifetime ReadLifetime(uint32_t pid, uint64_t deadline) override
         {
             Reader.Deadline = deadline;
+            Reader.Enter(Compared ? ProcessReadPhase::After : ProcessReadPhase::Before, pid);
             return ReadHiddenProcessLifetime(Reader, Space, Layout, pid);
         }
 
         HiddenProcessComparison Compare(uint64_t deadline) override
         {
             Reader.Deadline = deadline;
+            Compared = true;
+            Reader.Enter(ProcessReadPhase::Comparison);
             HiddenProcessComparison result;
             result.StartedMs = NowMs();
             result.Kernel = ReadHiddenProcessKernelView(Reader, Space, Layout);
@@ -596,6 +587,7 @@ namespace
         DeviceProcessReader& Reader;
         const AddressSpaceDescriptor& Space;
         const HiddenProcessLayout& Layout;
+        bool Compared = false;
         const std::atomic<bool>* Cancellation;
     };
 
@@ -700,8 +692,12 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
                 symbols_.FindField(L"nt!_EPROCESS", L"Pcb.DirectoryTableBase", &dtb, nullptr) ||
                 symbols_.FindField(L"nt!_EPROCESS", L"DirectoryTableBase", &dtb, nullptr)) &&
             !dtb.IsBitField && dtb.Length == 8 && dtb.Offset > 0 && dtb.Offset <= 0x4000;
-        DeviceProcessReader reader(device_, hasDtb ? dtb.Offset : 0, cancelled_);
-        const auto addressSpace = device_.AddressSpace();
+        const auto epoch = device_.ObservationEpoch();
+        NativeObservationSource native(device_);
+        auto reads = std::make_shared<HiddenProcessReadLog>(native.Capabilities(), epoch, true);
+        result->ReadLog = reads;
+        DeviceProcessReader reader(device_, hasDtb ? dtb.Offset : 0, cancelled_, native, *reads);
+        const auto addressSpace = native.Capabilities().AddressSpace;
         if (!layout.CreateTime.Available || !layout.ExitTime.Available ||
             !layout.ActiveThreads.Available || !layout.Auxiliary.Available || !hasDtb ||
             !layout.ProcessExiting.Available || !layout.ProcessDelete.Available || !layout.ProcessRundown.Available)
@@ -779,6 +775,7 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
             view.ProcessId = pid;
             view.InCidTable = true;
         }
+        reader.Enter(ProcessReadPhase::Hint);
         for (uint32_t pid : extraCandidatePids)
         {
             if (pid <= 4) { continue; }
@@ -808,7 +805,7 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
         }
 
         result->InventoryComplete = kernel.Complete && spiOk && toolhelpOk && cidComplete &&
-            handlesOk && handleResult.CoverageComplete && !handleResult.Truncated;
+            handlesOk && handleResult.CoverageComplete && !handleResult.Truncated && !reads->Refused;
         result->CoverageComplete = result->InventoryComplete;
         // Discovery is only a PID-based hint. Bind fresh observations to a
         // sampled lifetime before drawing any absence conclusion.
@@ -817,6 +814,11 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
         for (auto* candidate : candidates)
         {
             AddHiddenProcessDecision(*result, std::move(*candidate));
+        }
+        if (reads->Refused)
+        {
+            result->CoverageComplete = false;
+            result->Warnings.push_back(L"process read receipt limit reached; further requests were refused");
         }
         if (result->UnverifiedCount != 0)
         {

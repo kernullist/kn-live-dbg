@@ -416,6 +416,7 @@
     <ClInclude Include="HandleTableScanner.h" />
     <ClInclude Include="HiddenProcessScanner.h" />
     <ClInclude Include="HiddenProcessReport.h" />
+    <ClInclude Include="HiddenProcessReads.h" />
     <ClInclude Include="HiddenProcessPolicy.h" />
     <ClInclude Include="HiddenProcessScheduler.h" />
     <ClInclude Include="ExecutionEvidenceJson.h" />

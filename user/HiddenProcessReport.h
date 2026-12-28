@@ -3,6 +3,9 @@
 #include "HiddenProcessPolicy.h"
 #include <array>
 #include <vector>
+#include <memory>
+
+struct HiddenProcessReadLog;
 
 enum class HiddenProcessVisitState
 {
@@ -236,6 +239,7 @@ struct HiddenProcessScanResult
     uint64_t ComparisonStartedMs = 0;
     uint64_t ComparisonFinishedMs = 0;
     HiddenProcessScheduling Scheduling;
+    std::shared_ptr<const HiddenProcessReadLog> ReadLog;
     bool SingleRecord = false;
 };
 
@@ -244,5 +248,7 @@ std::wstring BuildHiddenProcessHintJson(const HiddenProcessHintSummary& summary)
 std::wstring BuildHiddenProcessGapsJson(const HiddenProcessSessionEnd& tail);
 std::wstring BuildHiddenProcessSessionEndJson(const HiddenProcessSessionEnd& tail);
 std::wstring BuildHiddenProcessTurnoverJson(const HiddenProcessScheduling& scheduling);
-std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result);
+std::wstring BuildHiddenProcessReadsFixture();
+std::wstring BuildHiddenProcessReadsJson(const HiddenProcessReadLog& log, bool ranges);
+std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result, bool readRanges = false);
 std::wstring BuildHiddenProcessEventJson(const HiddenProcessScanResult& batch, const HiddenProcessRecord& record);

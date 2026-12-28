@@ -158,6 +158,8 @@
 
 **수정 설계:** parser에 전달되는 byte view와 증거용 `ReadReceipt`를 분리한다. 성공·실패·fallback을 모두 같은 Operation ID 아래 기록하되, 서로 다른 소스의 바이트를 하나의 원자적 읽기로 합치지 않는다. `ReadExact`가 false여도 “어느 source에서 어느 범위가 왜 거절됐는가”는 남아야 한다. NTSTATUS·Win32·HRESULT는 각각 domain과 raw code를 보존한다.
 
+2026-12-28 개발 브랜치에서는 [프로세스 필드 읽기와 PID 조회](ARCHITECTURE.md#process-field-read-receipts)를 검사 회차별로 기록한다. 값이 완전해도 전송 길이나 상태가 모순되거나 기한을 넘기면 판정에 쓰지 않는다. 명시적으로 저장한 로컬 JSON에만 요청 범위와 구간을 남긴다. 원래 상태를 모르는 응답은 성공 코드로 바꾸지 않는다. [모의 검증](VALIDATION.md#process-field-receipts-on-2026-12-28)의 범위는 이 읽기 경로까지다. 핸들·CID 목록 수집, 실제 장치에서의 비용과 다른 수집기의 전환은 남아 있다.
+
 ### F04. 이미지 재검증은 구현됐지만 라이브 판정과 아직 별개다 — P0
 
 현재 recipe는 정확한 참조 PE, 정규화, 순서가 있는 읽기를 보존하고 원정책 replay와 `/current` 재분석을 구분한다. 이는 중요한 진전이다. 다만 공개 경로는 dump source의 AMD64 direct-mapping 단일 범위 1..4,096바이트이며, native monitor sweep의 자동 publication과 secondary-view recipe는 남은 작업이다. [R13] [R14] [R03]

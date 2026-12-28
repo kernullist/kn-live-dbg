@@ -1,4 +1,6 @@
 #include "HiddenProcessPolicy.h"
+#include "HiddenProcessReads.h"
+#include "HiddenProcessReport.h"
 
 #include <functional>
 #include <cstdio>
@@ -90,6 +92,147 @@ namespace
         bool ReplacedOnResolve = false;
     };
 
+    struct ScalarSource final : IObservationSource
+    {
+        enum class Mode { Normal, Partial, Error, Malformed, Short, BadTransport, Status, Late, Cancel, Epoch, Change };
+        Mode Next = Mode::Normal;
+        FixtureReader Fixture;
+        ObservationSourceCapabilities Caps;
+        uint32_t Calls = 0;
+        uint32_t Error = 5;
+
+        ScalarSource()
+        {
+            Caps.SourceId = L"owned-fixture";
+            Caps.Consistency = L"single_read";
+            Caps.MayChangeResidency = Caps.KernelOnly = true;
+        }
+        const ObservationSourceCapabilities& Capabilities() const override { return Caps; }
+
+        ObservationReadResult ReadSpans(const ObservationReadRequest& request) override
+        {
+            ++Calls;
+            ObservationReadResult result;
+            result.SourceEpoch = Next == Mode::Epoch ? 10 : 9;
+            result.BackendContract = L"fixture";
+            result.TransportAttempted = true;
+            if (Next == Mode::Error)
+            {
+                result.NativeStatusDomain = L"win32";
+                result.NativeStatus = result.TransportStatus = Error;
+                return result;
+            }
+            result.TransportSucceeded = Next != Mode::BadTransport;
+            result.BackendCopyAttemptKnown = result.BackendCopyAttempted = true;
+            result.NativeStatusDomain = L"ntstatus";
+            result.NativeStatus = Next == Mode::Partial || Next == Mode::Status ? 0x8000000du : 0;
+            result.TransferredBytesKnown = true;
+            result.TransferredBytes = Next == Mode::Partial ? 1 : request.Length - (Next == Mode::Short ? 1 : 0);
+            result.OperationDeadlineExceeded = Next == Mode::Late;
+            result.CancellationObserved = Next == Mode::Cancel;
+            uint64_t value = Fixture.Memory.at(request.Address);
+            const auto* data = reinterpret_cast<const uint8_t*>(&value);
+            for (uint32_t i = 0; i < request.Length; ++i)
+            {
+                if (i && Next == Mode::Partial)
+                {
+                    result.Spans.push_back({request.Address + i, request.Length - i, ObservationReadState::Failed, {}});
+                    break;
+                }
+                result.Spans.push_back({request.Address + i, 1, ObservationReadState::Complete, {data[i]}});
+            }
+            if (Next == Mode::Malformed) { ++result.Spans.back().Address; }
+            if (Next == Mode::Change) { ++Caps.MaximumReadBytes; }
+            return result;
+        }
+    };
+
+    struct LoggedReader final : HiddenProcessObservedReader
+    {
+        LoggedReader(ScalarSource& source, HiddenProcessReadLog& log)
+            : HiddenProcessObservedReader(source, log, nullptr) {}
+
+        const wchar_t* Stop = nullptr;
+        bool StopAfterLookup = false;
+        const wchar_t* StopReason() const override { return Stop; }
+        void Lookup(uint32_t pid, uint64_t& object, ProcessReadOutcome& out) override
+        {
+            if (pid == 101) { out.Rejection = L"layout_unavailable"; return; }
+            CompleteLookup(pid, pid != 102, 5, 100, kObject, object, out);
+            if (StopAfterLookup) { Stop = L"deadline"; }
+        }
+    };
+
+    bool ExerciseProcessReads(std::wstring* json)
+    {
+        using Mode = ScalarSource::Mode;
+        ScalarSource source;
+        auto log = std::make_shared<HiddenProcessReadLog>(source.Caps, 9, true);
+        LoggedReader reader(source, *log);
+        const auto field = kObject + 0x18;
+        uint64_t value = 0;
+        if (!reader.Read(field, 8, &value) || value != 123456 || log->Rows.front().Spans != 8) { return false; }
+        reader.Enter(ProcessReadPhase::Hint);
+        for (uint32_t pid : {101u, 102u, 103u})
+        {
+            if (reader.Resolve(pid, &value) || value != 123456) { return false; }
+        }
+        reader.Enter(ProcessReadPhase::Before, 100);
+        const auto sample = ReadHiddenProcessLifetime(reader, {}, TestLayout(), 100);
+        if (!sample.IdentityValid || sample.CreateTime != value || sample.ActiveThreads != 4) { return false; }
+        reader.Enter(ProcessReadPhase::Comparison);
+        for (auto mode : {Mode::Partial, Mode::Error, Mode::Malformed, Mode::Short, Mode::BadTransport,
+            Mode::Status, Mode::Late, Mode::Cancel, Mode::Epoch})
+        {
+            source.Next = mode;
+            if (reader.Read(field, 8, &value) || value != 123456) { return false; }
+        }
+        reader.Enter(ProcessReadPhase::After, 100);
+        source.Next = Mode::Change;
+        if (reader.Read(field, 8, &value) || value != 123456) { return false; }
+        const auto calls = source.Calls;
+        if (reader.Read(field, 8, &value) || reader.Resolve(100, &value) || reader.Read(field, 9, &value) ||
+            source.Calls != calls || value != 123456) { return false; }
+
+        HiddenProcessReadLog denied(source.Caps, 9, false);
+        LoggedReader blocked(source, denied);
+        if (blocked.Read(field, 8, &value) || source.Calls != calls || denied.Operation == log->Operation ||
+            denied.Outcomes.begin()->first.State != ObservationReadState::PolicyDenied) { return false; }
+
+        if (json)
+        {
+            HiddenProcessScanResult batch;
+            batch.ReadLog = log;
+            HiddenProcessRecord record;
+            record.ProcessId = 100;
+            *json = L"{\"full\":" + BuildHiddenProcessJson(batch, true) +
+                L",\"summary\":" + BuildHiddenProcessJson(batch) +
+                L",\"event\":" + BuildHiddenProcessEventJson(batch, record) +
+                L",\"denied\":" + BuildHiddenProcessReadsJson(denied, true);
+        }
+        HiddenProcessReadLog interrupted(source.Caps, 9, true);
+        LoggedReader stopping(source, interrupted);
+        stopping.StopAfterLookup = true;
+        if (stopping.Resolve(100, &value) || !interrupted.Outcomes.begin()->first.Late) { return false; }
+        stopping.Stop = L"cancelled";
+        if (stopping.Read(field, 8, &value) || !interrupted.Outcomes.begin()->first.Cancelled ||
+            source.Calls != calls || value != 123456) { return false; }
+
+        HiddenProcessReadLog many(source.Caps, 9, true);
+        LoggedReader limited(source, many);
+        source.Next = Mode::Error;
+        for (source.Error = 1; source.Error <= 27; ++source.Error)
+        {
+            if (limited.Read(field, 8, &value)) { return false; }
+        }
+        if (json) { *json += L",\"many\":" + BuildHiddenProcessReadsJson(many, false) + L"}"; }
+        // Exercise the actual cap without issuing a full scan.
+        many.Rows.resize(HiddenProcessReadLog::Limit - 1);
+        return !limited.Read(field, 8, &value) && !limited.Read(field, 8, &value) &&
+            !limited.Resolve(100, &value) && many.Refused == 2 && source.Calls == calls + 28 &&
+            many.Rows.size() == HiddenProcessReadLog::Limit && value == 123456;
+    }
+
     HiddenProcessQualification ValidQualification()
     {
         FixtureReader reader;
@@ -102,6 +245,12 @@ namespace
         q.After = q.Before;
         return q;
     }
+}
+
+std::wstring BuildHiddenProcessReadsFixture()
+{
+    std::wstring json;
+    return ExerciseProcessReads(&json) ? json : L"";
 }
 
 bool HiddenProcessPolicySelfTest(uint32_t* checks)
@@ -117,6 +266,7 @@ bool HiddenProcessPolicySelfTest(uint32_t* checks)
             std::fprintf(stderr, "hidden-process control failed: %u\n", count);
         }
     };
+    check(ExerciseProcessReads(nullptr));
     const auto base = ValidQualification();
     HiddenProcessMembership discovery;
     discovery.Cid = true;

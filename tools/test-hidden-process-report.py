@@ -589,12 +589,75 @@ def check_windows(exe, option, interrupted):
           f"{totals[0]} batches, new/retry pairs {totals[1]}/{totals[2]}")
 
 
+def check_reads(exe):
+    run = subprocess.run([str(exe.resolve()), "--reads-json"], check=True,
+                         capture_output=True, text=True, timeout=30)
+    fixture = json.loads(run.stdout)
+    full, summary, event = (fixture[k] for k in ("full", "summary", "event"))
+    data = full["process_reads"]
+    assert data["schema"] == "kn.process_reads.v1"
+    assert data["source_id"] == "owned-fixture" and data["connection_epoch"] == "9"
+    assert data["scope"] == "scalar_fields_and_pid_lookups" and data["allow_residency_changes"]
+    assert data["clock"] == "collector_steady_clock_ms" and data["consistency"] == "single_read"
+    assert data["address_space"]["domain"] == "virtual" and data["address_space"]["pointer_bytes"] == 8
+    assert not data["payload_exported"] and "bytes_hex" not in run.stdout and '"bytes":' not in run.stdout
+    assert all(report["read_operation_id"] == data["operation_id"] for report in (full, summary, event))
+    assert summary["process_reads"] == dict(data, receipts=None) and "process_reads" not in event
+    address = str(0xffff800000010018)
+    assert address not in json.dumps([summary, event]) and address not in json.dumps(fixture["many"])
+    rows = data["receipts"]
+    assert len(rows) == data["recorded"] == 29 and not data["refused"] and not data["undescribed"]
+    assert [row["id"] for row in rows] == list(range(1, 30))
+    groups = {group["id"]: group for group in data["outcomes"]}
+    assert len(groups) == len(data["outcomes"])
+    assert all(group["count"] == sum(row["outcome"] == key for row in rows) for key, group in groups.items())
+    out = {row["id"]: groups[row["outcome"]] for row in rows}
+    assert sum(o["invoked"] for o in out.values()) == data["invoked"] == 25
+    assert {key for key, o in out.items() if o["accepted"]} == {1, *range(5, 17)}
+    assert data["accepted"] == 13 and data["lookups"] == 6
+    previous = 0
+    for row in rows:
+        assert previous <= int(row["start_ms"]) <= int(row["end_ms"])
+        previous = int(row["end_ms"])
+        if out[row["id"]]["kind"] == "pid_lookup":
+            assert row["address"] is None and not row["length"] and not row["spans"]
+        if row["spans"]:
+            assert sum(span["length"] for span in row["spans"]) == row["length"]
+            assert all(set(span) == {"length", "state"} for span in row["spans"])
+    assert rows[0]["phase"] == "discovery" and rows[0]["pid"] is None and rows[0]["address"] == address
+    assert rows[0]["spans"] == [{"length": 1, "state": "complete"}] * 8
+    assert rows[1]["phase"] == "hint" and not out[2]["invoked"] and out[2]["rejection"] == "layout_unavailable"
+    assert out[3]["status_domain"] == "win32" and out[3]["status"] == 5 and out[3]["transport_win32"] is None
+    assert out[4]["state"] == "conflict" and out[4]["rejection"] == "lookup_identity"
+    assert all(r["phase"] == "before" and r["pid"] == 100 for r in rows[4:16])
+    assert out[5]["status"] is None and out[5]["status_domain"] == "unavailable"
+    assert rows[16]["phase"] == "comparison" and rows[16]["address"] == address
+    assert rows[16]["spans"] == [{"length": 1, "state": "complete"}, {"length": 7, "state": "read_failed"}]
+    assert out[17]["state"] == "partial" and out[17]["status_domain"] == "ntstatus"
+    assert out[17]["status"] == 0x8000000d and out[17]["transferred_bytes"] == 1
+    assert out[17]["transport_succeeded"] and out[17]["backend_copy_attempted"] and out[17]["side_effects_possible"]
+    assert out[18]["transport_win32"] == 5 and out[18]["transferred_bytes"] is None
+    assert out[19]["validation_reason"] == "malformed_source_spans" and not rows[18]["spans"]
+    assert all(out[n]["rejection"] == "inconsistent_completion" for n in (20, 21, 22))
+    assert out[23]["operation_deadline_exceeded"] and out[24]["cancellation_observed"]
+    assert out[25]["source_epoch"] == "10" and out[25]["rejection"] == "source_changed"
+    assert rows[25]["phase"] == "after" and not rows[25]["spans"] and out[26]["state"] == "identity_changed"
+    assert not out[27]["invoked"] and not out[28]["invoked"] and out[29]["rejection"] == "invalid_scalar"
+    denied = fixture["denied"]
+    assert not denied["allow_residency_changes"] and denied["operation_id"] != data["operation_id"]
+    assert denied["outcomes"][0]["state"] == "policy_denied" and not denied["outcomes"][0]["side_effects_possible"]
+    many = fixture["many"]
+    assert many["receipts"] is None and len(many["outcomes"]) == 24
+    assert many["recorded"] == 27 and many["undescribed"] == 3 and many["accepted"] == 0
+
+
 def main():
     if not __debug__:
         raise RuntimeError("The JSON checks require Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
     args = parser.parse_args()
+    check_reads(args.exe)
     run = subprocess.run([str(args.exe.resolve()), "--json"], check=True,
                          capture_output=True, text=True, timeout=30)
     data = json.loads(run.stdout)

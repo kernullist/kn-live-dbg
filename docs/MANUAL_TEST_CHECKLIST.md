@@ -41,6 +41,16 @@ stalls yields one turn without completing a pair. Check the two recovery
 periods, zero budget, cancellation and a complete change of candidates.
 After building, `--self-test all` includes the linked scheduler controls.
 
+Run the standalone hidden-process fixture with `--reads-json` and check
+[process read receipts](COMMAND_REFERENCE.md#process-field-read-receipts).
+Verify that the local report alone lists requests, that a partial field
+retains both spans and that a changed source cannot supply the next value.
+Check a denied read, a failed PID lookup, a null status and the 24-group
+summary limit. On an authorized test host, compare a saved scan with its own
+totals and a KMON candidate with the coverage event for the same operation.
+Do not join separate scans by PID or publish the file. Record negotiated
+driver support, latency and any refusals separately for each host.
+
 Check the [paired-read budget](COMMAND_REFERENCE.md#budget-for-paired-process-reads)
 on the batch and its single-record events. In the 4,839 ms comparison
 test, expect 128 admissions and 32 timely pairs twice, then 80 admissions

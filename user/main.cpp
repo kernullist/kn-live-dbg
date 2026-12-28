@@ -19932,7 +19932,7 @@ static void HandleHiddenProcCommand(
         if (!jsonPath.empty())
         {
             std::wstring writeError;
-            if (WriteUtf8TextFile(jsonPath, BuildHiddenProcessJson(result), &writeError))
+            if (WriteUtf8TextFile(jsonPath, BuildHiddenProcessJson(result, true), &writeError))
             {
                 std::wcout << L"!hiddenproc json=" << jsonPath << L"\n";
             }

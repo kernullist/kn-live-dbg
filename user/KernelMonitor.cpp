@@ -19,6 +19,7 @@
 #include "EtwScanner.h"
 #include "HalDispatchScanner.h"
 #include "HiddenProcessScanner.h"
+#include "HiddenProcessReads.h"
 #include "HandleTableScanner.h"
 #include "IdtScanner.h"
 #include "InputStackScanner.h"
@@ -10374,6 +10375,16 @@ void KernelMonitor::IngestLiveTimeline(size_t maxCount, uint64_t budgetMs)
     }
 }
 
+static KmonEvent KmonProcessReads(const HiddenProcessReadLog& log, uint64_t timestamp)
+{
+    KmonEvent event = {};
+    event.Timestamp = timestamp;
+    event.Kind = L"coverage.process_reads";
+    event.Summary = L"Cross-view scalar reads and PID lookups";
+    event.Evidence[L"process_reads_json"] = BuildHiddenProcessReadsJson(log, false);
+    return event;
+}
+
 // A departing PID has no current row. Report one aggregate even if this
 // scan is empty or the record-level events are suppressed as duplicates.
 static std::optional<KmonEvent> KmonCandidateTurnover(const HiddenProcessScheduling& stats, uint64_t timestamp)
@@ -10526,6 +10537,10 @@ void KernelMonitor::ScanHiddenProcesses()
     GetSystemTimeAsFileTime(&now);
     const uint64_t ts = (static_cast<uint64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
 
+    if (result.ReadLog)
+    {
+        RecordEvent(KmonProcessReads(*result.ReadLog, ts));
+    }
     if (auto change = KmonCandidateTurnover(result.Scheduling, ts))
     {
         RecordEvent(std::move(*change));
@@ -21674,6 +21689,7 @@ void KernelMonitor::RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent>
         (event.Kind == L"coverage.layout" && (event.Task == L"complete" || event.Task == L"initial_observation")) ||
         event.Kind == L"coverage.page_candidates" || event.Kind == L"coverage.process_candidates" ||
         event.Kind == L"coverage.process_session_end" || event.Kind == L"coverage.process_hints" ||
+        event.Kind == L"coverage.process_reads" ||
         event.Kind == L"coverage.image_permissions" ||
         ((event.Kind == L"coverage.channel" || event.Kind == L"coverage.user_references" || event.Kind == L"coverage.user_pages") &&
             event.Evidence[L"source_status"] != L"failed") ||
@@ -25431,6 +25447,25 @@ bool KernelMonitorSelfTest()
                 rows[0].Evidence.at(L"display_suppressed") != L"true" ||
                 rows[0].Evidence.at(L"turnover_json") == rows[1].Evidence.at(L"turnover_json") ||
                 FormatKmonJsonLine(rows[1]).find(L"\\\"left_waiting_for_first\\\":1") == std::wstring::npos)
+            {
+                break;
+            }
+            ObservationSourceCapabilities caps;
+            caps.SourceId = L"owned-fixture";
+            HiddenProcessReadLog log(caps, 1, true);
+            auto* receipt = log.Reserve(ProcessReadPhase::Before, 100);
+            receipt->Address = 123456789;
+            receipt->Requested = 8;
+            log.Finish(*receipt, {});
+            auto reads = KmonProcessReads(log, stamp);
+            if (!KmonWatchUnconditional(reads)) { break; }
+            owner->RecordEvent(std::move(reads));
+            const auto summaries = owner->Recent(1, false);
+            if (summaries.size() != 1 || summaries[0].Kind != L"coverage.process_reads" ||
+                summaries[0].Evidence.at(L"display_suppressed") != L"true" ||
+                summaries[0].Evidence.at(L"process_reads_json") != BuildHiddenProcessReadsJson(log, false) ||
+                FormatKmonJsonLine(summaries[0]).find(log.Operation) == std::wstring::npos ||
+                summaries[0].Evidence.at(L"process_reads_json").find(L"123456789") != std::wstring::npos)
             {
                 break;
             }
