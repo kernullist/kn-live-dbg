@@ -540,6 +540,7 @@ private:
         uint64_t rootCr3 = 0,
         uint64_t rootCreateTime = 0);
     void ScanHiddenProcesses();
+    void ReportProcessHints(HiddenProcessHintScan scan);
     void ScanConcealedUserProcess(uint32_t pid, uint64_t eprocess, uint64_t createTime, const std::wstring& image);
     void ScanUserExecutionEvidence(
         const ProcessTriageTarget& target,
@@ -1154,7 +1155,7 @@ private:
     std::unordered_map<uint32_t, uint64_t> LoggingEnabledPids;
     struct LoggingFailure { uint64_t Created = 0; bool Unconfirmed = false; };
     std::unordered_map<uint32_t, LoggingFailure> LoggingFailedPids;
-    std::map<uint32_t, uint64_t> RecentCreatePids;
+    HiddenProcessHints ProcessHints;
     std::unordered_set<uint32_t> EmittedUnnamedPids;
     std::unordered_set<std::wstring> EmittedMapperKeys;
     struct RecentDriverLoad

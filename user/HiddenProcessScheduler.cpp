@@ -24,6 +24,126 @@ namespace
     }
 }
 
+void HiddenProcessHints::Tick(uint64_t now)
+{
+    Totals.ClockValid = Totals.ClockValid && now >= Totals.AtMs;
+    Totals.AtMs = now;
+}
+
+void HiddenProcessHints::Count(HiddenProcessHintGroup& group, const Entry& entry, uint64_t now)
+{
+    ++group.Count;
+    group.WithExit += entry.ExitSeen ? 1 : 0;
+    group.MaxMs = (std::max)(group.MaxMs, Elapsed(entry.Latest, now));
+}
+
+void HiddenProcessHints::Create(uint32_t pid, uint64_t now)
+{
+    if (pid <= 4) { return; }
+    auto& entry = Recent[pid];
+    Tick(now);
+    ++Totals.Received;
+    if (Draining) { ++Totals.DrainReceived; }
+    if (entry.Pending)
+    {
+        Count(Totals.Replaced, entry, now);
+    }
+    else
+    {
+        entry.First = now;
+    }
+    entry.Latest = now;
+    entry.Pending = true;
+    entry.ExitSeen = false;
+    Changed = true;
+    if (Recent.size() > 512)
+    {
+        // Preserve the previous tie break: the first PID in map order.
+        const auto oldest = std::min_element(Recent.begin(), Recent.end(), [](const auto& a, const auto& b)
+        {
+            return a.second.Latest < b.second.Latest;
+        });
+        if (oldest->second.Pending) { Count(Totals.Evicted, oldest->second, now); }
+        Recent.erase(oldest);
+    }
+}
+
+void HiddenProcessHints::NoteExit(uint32_t pid)
+{
+    const auto it = Recent.find(pid);
+    if (it != Recent.end() && it->second.Pending) { it->second.ExitSeen = true; }
+}
+
+void HiddenProcessHints::AppendPids(std::vector<uint32_t>& pids, uint64_t now)
+{
+    Tick(now);
+    for (auto it = Recent.begin(); it != Recent.end();)
+    {
+        if (Elapsed(it->second.Latest, now) > 120000)
+        {
+            if (it->second.Pending)
+            {
+                Count(Totals.Expired, it->second, now);
+                Changed = true;
+            }
+            it = Recent.erase(it);
+            continue;
+        }
+        pids.push_back(it->first);
+        ++it;
+    }
+}
+
+bool HiddenProcessHints::Resolve(HiddenProcessReader& reader, uint32_t pid, uint64_t* object, uint64_t now)
+{
+    // Only a returned call consumes the latest notification. Keep the original
+    // lookup result and do not charge later scans or a duplicate watch entry.
+    const bool resolved = reader.Resolve(pid, object);
+    const auto it = Recent.find(pid);
+    if (it != Recent.end() && it->second.Pending)
+    {
+        Tick(now);
+        auto& entry = it->second;
+        Count(resolved ? Totals.Resolved : Totals.Unresolved, entry, now);
+        Totals.MaxFirstToLookupMs = (std::max)(Totals.MaxFirstToLookupMs, Elapsed(entry.First, now));
+        entry.Pending = false;
+        Changed = true;
+    }
+    return resolved;
+}
+
+HiddenProcessHintSummary HiddenProcessHints::Report(HiddenProcessHintScan scan, uint64_t now)
+{
+    Tick(now);
+    switch (scan)
+    {
+    case HiddenProcessHintScan::NoDevice: ++Totals.SkippedDevice; break;
+    case HiddenProcessHintScan::NoInventory: ++Totals.SkippedInventory; break;
+    case HiddenProcessHintScan::Failed: ++Totals.Failed; break;
+    case HiddenProcessHintScan::Incomplete: ++Totals.Incomplete; ++Totals.Returned; break;
+    case HiddenProcessHintScan::Complete: ++Totals.Returned; break;
+    case HiddenProcessHintScan::Shutdown: break;
+    }
+    auto result = Totals;
+    for (const auto& item : Recent)
+    {
+        if (item.second.Pending) { Count(result.Pending, item.second, now); }
+    }
+    const bool final = scan == HiddenProcessHintScan::Shutdown;
+    result.Phase = final ? L"shutdown" : L"scan";
+    result.Publish = result.Received && (Changed || result.Pending.Count || final);
+    Changed = false;
+    if (final) { Reset(); }
+    return result;
+}
+
+void HiddenProcessHints::Reset()
+{
+    Recent.clear();
+    Totals = {};
+    Draining = Changed = false;
+}
+
 void HiddenProcessTailGroup::Add(uint64_t ageMs)
 {
     size_t bucket = 0;

@@ -10035,6 +10035,45 @@ These [intervals](ARCHITECTURE.md#process-candidates-at-kmon-shutdown)
 do not establish a process lifetime. Keep the final queue separate from
 [departures](#process-candidate-turnover) and repeated per-record totals.
 
+<a id="kmon-process-creation-hints"></a>
+
+**KMON process creation hints**
+
+On development main, read `evidence.hints_json` on
+`coverage.process_hints` in retained events or the KMON log. Live
+display is suppressed. The scope is `ingested_create_hints`.
+Use one **cumulative** snapshot per session. Adding snapshots would
+count earlier receipts again. A scan emits a snapshot when receipts
+changed or some remain pending. A session with at least one eligible
+create also submits a final `shutdown` snapshot after the event drain.
+
+`received` counts accepted create notifications, including repeated
+PIDs. `drain_received` is the subset first ingested in the shutdown
+drain. The following six counts sum to `received`.
+
+| Group | Outcome and endpoint for `max_ms` |
+| --- | --- |
+| `resolved` | Start of the first extra lookup returning true |
+| `unresolved` | Start of the first extra lookup returning false, including unavailable information or cancellation |
+| `replaced` | Next create for the same PID before a lookup returned |
+| `evicted` | Removal for capacity while pending |
+| `expired` | Removal at scan preparation after the retention interval |
+| `pending` | Still awaiting a lookup at the snapshot tick `at_ms` |
+
+Each group reports `count`, the subset `with_exit_hint` and the longest
+elapsed time from ingestion. An exit is a same-PID notification received
+while pending. It does not prove that the original process exited.
+`max_first_to_lookup_ms` uses the earliest still-pending create across
+replacements. All times use controller monotonic milliseconds. Empty
+groups have null maxima. If `clock_valid` is false, all durations are null.
+
+`skipped_device`, `skipped_inventory`, `scans_failed` and `scans_returned`
+count cross-view scan invocations since session start, including those
+before the first create. `incomplete_returned` counts returned scans
+with incomplete discovery. These counters do not cover discovery turns
+that never invoked the scanner. Check [queue and timing rules](ARCHITECTURE.md#kmon-process-creation-hints)
+before comparing them with [candidate departures](#process-candidate-turnover).
+
 CI/VBS structured output is `kn-live-dbg.vbs.v2`. Unavailable values are `null`;
 HVCI flags and CI debugger mode have distinct meanings. The removed v1 fields
 `hvciEnforced` and `hvciDebugMode` must not be inferred from renamed booleans.

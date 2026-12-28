@@ -4036,6 +4036,27 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             }
             const std::filesystem::path file(run.LogActivePath);
             run.WatchPids.insert(71);
+            // The worker ingests two creates for the same PID around an exit.
+            // A later create arrives in the explicit shutdown drain.
+            const auto enqueueHint = [&](uint32_t pid, const wchar_t* action, const wchar_t* source)
+            {
+                TimelineEvent hint;
+                hint.Source = source;
+                hint.Action = action;
+                hint.ProcessId = pid;
+                hint.Entity = L"owned-process.exe";
+                require(run.CollectedLive.Push(std::move(hint)), "hint-enqueue");
+            };
+            enqueueHint(120, L"process-create", L"snapshot");
+            enqueueHint(4, L"process-create", L"kernel-live");
+            enqueueHint(121, L"process-create", L"kernel-live");
+            enqueueHint(121, L"process-exit", L"kernel-live");
+            enqueueHint(121, L"process-create", L"kernel-live");
+            run.IngestLiveTimeline();
+            run.ScanHiddenProcesses(); // No device. The hint must stay pending.
+            enqueueHint(121, L"process-exit", L"snapshot");
+            enqueueHint(122, L"process-create", L"kernel-live");
+            enqueueHint(122, L"process-exit", L"kernel-live");
             require(SeedHiddenProcessSessionFixture(run.HiddenScheduler), "end-queue");
             require(run.Stop(nullptr) && run.LogHandle == INVALID_HANDLE_VALUE, "end-close");
             const auto saved = root / L"candidate-end.jsonl";
@@ -4043,6 +4064,29 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             const auto bytes = read(file);
             require(run.SaveTo(saved.wstring(), &error) && read(saved) == bytes, "end-save");
             const auto rows = run.Recent(0, false);
+            size_t hintReports = 0;
+            for (const auto& row : rows)
+            {
+                if (row.Kind != L"coverage.process_hints") { continue; }
+                ++hintReports;
+                const auto& hints = row.Evidence.at(L"hints_json");
+                require(!row.ProcessId && row.Evidence.at(L"display_suppressed") == L"true" &&
+                    hints.find(L"\"skipped_device\":1,") != std::wstring::npos &&
+                    hints.find(L"\"replaced\":{\"count\":1,\"with_exit_hint\":1,") != std::wstring::npos,
+                    "hint-unfiltered");
+                if (hintReports == 1)
+                {
+                    require(row.Task == L"scan" && hints.find(L"\"received\":2,\"drain_received\":0,") != std::wstring::npos &&
+                        hints.find(L"\"pending\":{\"count\":1,\"with_exit_hint\":0,") != std::wstring::npos, "hint-skip");
+                }
+                else
+                {
+                    require(row.Task == L"shutdown" && hints.find(L"\"received\":3,\"drain_received\":1,") != std::wstring::npos &&
+                        hints.find(L"\"pending\":{\"count\":2,\"with_exit_hint\":1,") != std::wstring::npos, "hint-drain");
+                }
+            }
+            require(hintReports == 2 && bytes.find("\\\"drain_received\\\":1,") != std::string::npos,
+                "hint-saved");
             const auto isEnd = [](const KmonEvent& item) { return item.Kind == L"coverage.process_session_end"; };
             const auto it = std::find_if(rows.begin(), rows.end(), isEnd);
             require(it != rows.end() && std::count_if(rows.begin(), rows.end(), isEnd) == 1, "end-one");

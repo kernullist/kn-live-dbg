@@ -436,7 +436,7 @@ bool KmonWatchMaintenanceSelfTest(HANDLE exitedProcess, std::wstring& diagnostic
         {
             {
                 std::lock_guard<std::mutex> watchLock(monitor.WatchMutex);
-                seen = monitor.RecentCreatePids.count(pid) != 0;
+                seen = monitor.ProcessHints.Contains(pid);
                 if (seen) { monitor.WatchNamesLower.clear(); }
             }
             if (!seen) { std::this_thread::yield(); }

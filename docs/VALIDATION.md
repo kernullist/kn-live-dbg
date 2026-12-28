@@ -33977,6 +33977,63 @@ evidence, and connection handles close before output. Native raw error domains
 and operation-wide deadlines were outside this checkpoint; selected operation
 budgets are covered above. Signing trust remains unvalidated.
 
+## KMON process creation hints on 2026-12-24
+
+The prior controller kept recent PIDs for extra lookups but could lose
+a pending create on replacement, eviction or expiry without a count.
+On development main, [KMON](ARCHITECTURE.md#kmon-process-creation-hints)
+counts each accepted create once. The [independent reader](../tools/test-hidden-process-report.py)
+compared 12 cumulative reports against fixed expectations, including
+the ordered PIDs offered to the scanner.
+
+| Final controlled workload | Received | Resolved | Unresolved | Replaced | Evicted | Expired | Pending |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Scan interruptions and shutdown | 8 | 2 | 2 | 2 | 0 | 0 | 2 |
+| Capacity and retention limits | 516 | 2 | 2 | 1 | 2 | 509 | 0 |
+
+The first workload included two creates during the drain. It skipped
+a scan for lack of a device and another for lack of inventory. One scan
+failed after two lookup returns. Of the two scans that returned, one
+had incomplete discovery. Repeated exit hints counted once for a
+pending receipt. Replacement cleared that annotation.
+
+Under pressure the list retained 512 PIDs at the inclusive 120,000 ms
+boundary. One millisecond later 509 expired. Evicting an already
+serviced entry did not erase its result. Refreshing a pending entry
+extended retention but kept its earliest wait. That wait reached
+120,005 ms from ingestion to the start of the returning lookup.
+Regressing the synthetic clock suppressed durations. A lookup at
+tick zero produced a measured zero.
+
+MSVC x64 Release and checked iterators passed 226 policy and 1,462
+scheduler checks and the JSON comparisons. All seven prior JSON modes
+matched the prior executable byte for byte. The new comparison rejected
+384 altered results. Default AddressSanitizer stopped during Windows
+interceptor setup. A supplemental run allowing interception failures
+passed the controls and comparisons with two warnings per process.
+Interceptor coverage remains uncertain.
+
+The offline x64 controller build recompiled 15 affected units and
+verified 191 reused objects. The linked recording test ingested two
+creates, skipped the device lookup, then ingested a third create while
+draining. The final report counted one replacement and two pending
+receipts, one with an exit hint. The test reopened the log and checked
+the ring against the saved records. The [record event analyzer](../tools/analyze-record-events.py)
+confirmed complete receipts for all 12 workloads.
+
+On 2026-12-28 the same binary passed the full offline self-test after an
+earlier run ended without a final result. The watch maintenance test
+passed 27 cases with each of two query permission settings on disposable
+processes, including withdrawal during event handling. No driver was
+loaded for these checks.
+
+The [reported times](COMMAND_REFERENCE.md#kmon-process-creation-hints)
+start at ingestion. These tests cannot measure upstream loss, process
+lifetime, host latency, delivery during irregular load or durable log
+retention under pressure. A false lookup return can also mean
+cancellation or missing information. Same-PID exit hints alone cannot
+establish identity.
+
 ## Process candidates at KMON shutdown on 2026-12-24
 
 Previously KMON reset other temporal state but left the candidate

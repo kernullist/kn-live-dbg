@@ -105,6 +105,37 @@ struct HiddenProcessSessionEnd
     HiddenProcessTailGroup Successful;
 };
 
+struct HiddenProcessHintGroup
+{
+    uint64_t Count = 0;
+    uint64_t WithExit = 0;
+    uint64_t MaxMs = 0;
+};
+
+// Counts ingested create notifications, including repeated PIDs. An exit
+// notification has no authority to identify a generation or cancel a lookup.
+struct HiddenProcessHintSummary
+{
+    const wchar_t* Phase = L"scan";
+    bool Publish = false;
+    bool ClockValid = true;
+    uint64_t AtMs = 0;
+    uint64_t Received = 0;
+    uint64_t DrainReceived = 0;
+    uint64_t SkippedDevice = 0;
+    uint64_t SkippedInventory = 0;
+    uint64_t Failed = 0;
+    uint64_t Returned = 0;
+    uint64_t Incomplete = 0;
+    uint64_t MaxFirstToLookupMs = 0;
+    HiddenProcessHintGroup Resolved;
+    HiddenProcessHintGroup Unresolved;
+    HiddenProcessHintGroup Replaced;
+    HiddenProcessHintGroup Evicted;
+    HiddenProcessHintGroup Expired;
+    HiddenProcessHintGroup Pending;
+};
+
 struct HiddenProcessScheduling
 {
     HiddenProcessTurnover Turnover;
@@ -170,6 +201,7 @@ struct HiddenProcessScanResult
 };
 
 void AddHiddenProcessDecision(HiddenProcessScanResult& result, HiddenProcessRecord record);
+std::wstring BuildHiddenProcessHintJson(const HiddenProcessHintSummary& summary);
 std::wstring BuildHiddenProcessSessionEndJson(const HiddenProcessSessionEnd& tail);
 std::wstring BuildHiddenProcessTurnoverJson(const HiddenProcessScheduling& scheduling);
 std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result);

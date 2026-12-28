@@ -127,6 +127,33 @@ namespace
     }
 }
 
+std::wstring BuildHiddenProcessHintJson(const HiddenProcessHintSummary& s)
+{
+    std::wostringstream json;
+    json.exceptions(std::ios::failbit | std::ios::badbit);
+    json << L"{\"scope\":\"ingested_create_hints\",\"phase\":\"" << s.Phase
+        << L"\",\"at_ms\":" << s.AtMs << L",\"clock_valid\":" << (s.ClockValid ? L"true" : L"false")
+        << L",\"received\":" << s.Received << L",\"drain_received\":" << s.DrainReceived
+        << L",\"skipped_device\":" << s.SkippedDevice << L",\"skipped_inventory\":" << s.SkippedInventory
+        << L",\"scans_failed\":" << s.Failed << L",\"scans_returned\":" << s.Returned
+        << L",\"incomplete_returned\":" << s.Incomplete
+        << L",\"max_first_to_lookup_ms\":" << Measured(s.ClockValid && (s.Resolved.Count || s.Unresolved.Count),
+            s.MaxFirstToLookupMs);
+    const auto group = [&](const wchar_t* key, const HiddenProcessHintGroup& value)
+    {
+        json << L",\"" << key << L"\":{\"count\":" << value.Count << L",\"with_exit_hint\":" << value.WithExit
+            << L",\"max_ms\":" << Measured(s.ClockValid && value.Count, value.MaxMs) << L"}";
+    };
+    group(L"resolved", s.Resolved);
+    group(L"unresolved", s.Unresolved);
+    group(L"replaced", s.Replaced);
+    group(L"evicted", s.Evicted);
+    group(L"expired", s.Expired);
+    group(L"pending", s.Pending);
+    json << L"}";
+    return json.str();
+}
+
 std::wstring BuildHiddenProcessSessionEndJson(const HiddenProcessSessionEnd& tail)
 {
     std::wostringstream json;

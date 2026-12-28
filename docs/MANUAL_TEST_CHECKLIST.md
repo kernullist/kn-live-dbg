@@ -61,6 +61,15 @@ reused scheduler with identical inputs after stop. The
 in `--self-test all` and `--self-test record-events` exercise a final
 worker batch, repeated stop, the event ring and reopening the written log.
 
+Exercise the [creation hint accounting](COMMAND_REFERENCE.md#kmon-process-creation-hints)
+with the standalone `--hints-json` fixture. Keep a separate denominator
+for repeated notifications. Compare the ordered PID list at the 120,000 ms
+retention boundary and one millisecond later. Check replacement, eviction
+ties, duplicate watches, interrupted lookups and the clock rollback case.
+In the [linked controls](VALIDATION.md#kmon-process-creation-hints-on-2026-12-24),
+check a skipped scan and a create first ingested in the stop drain.
+Reopen the log and compare the final aggregate with the saved ring.
+
 In an authorized native lab, additionally repeat `!hiddenproc` and KMON scans
 against an owned candidate source. Verify attempted/deferred counts, maximum
 pending queue age, no stale before/after generations, source close/reopen and

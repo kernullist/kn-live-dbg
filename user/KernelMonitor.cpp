@@ -8947,7 +8947,6 @@ bool KernelMonitor::Start(
                 IotraceSeenCapNoted = false;
                 LoggingEnabledPids.clear();
                 LoggingFailedPids.clear();
-                RecentCreatePids.clear();
                 EmittedUnnamedPids.clear();
                 EmittedMapperKeys.clear();
                 RecentLoads.clear();
@@ -9214,6 +9213,7 @@ void KernelMonitor::ResetTemporalDetections()
     // Start holds StateMutex and WatchMutex before publishing a new worker.
     DiscoveryScheduling.Reset();
     HiddenScheduler.ResetSession();
+    ProcessHints.Reset();
     ResetUserInventory();
     ResetUserDeep();
     DriverTamperBaselines.clear();
@@ -9341,6 +9341,7 @@ bool KernelMonitor::Stop(std::wstring* error, bool finalShutdown)
         worker.join();
     }
     const auto hiddenEnd = HiddenScheduler.FinishSession(GetTickCount64());
+    ProcessHints.BeginDrain();
     CancelUserInventory(); // The worker no longer owns an open snapshot or a pending batch.
     CancelUserDeep();
     ImageReferences->Join();
@@ -9487,6 +9488,7 @@ bool KernelMonitor::Stop(std::wstring* error, bool finalShutdown)
     }
     DrainPipelineEvents(true);
 
+    ReportProcessHints(HiddenProcessHintScan::Shutdown);
     // Keep the queue's cutoff separate from the time spent draining unrelated
     // work. Submit the aggregate while a previously opened log is still valid.
     if (!TrySubmitHiddenProcessEnd(hiddenEnd, [this](KmonEvent&& event) { RecordEvent(std::move(event)); }))
@@ -10305,6 +10307,11 @@ void KernelMonitor::IngestLiveTimeline(size_t maxCount, uint64_t budgetMs)
         KmonEvent classified = {};
         if (!KmonClassifyLiveEvent(event, &classified))
         {
+            if (event.ProcessId > 4 && event.Action.size() == std::wstring_view(L"process-exit").size() &&
+                _wcsicmp(event.Action.c_str(), L"process-exit") == 0)
+            {
+                ProcessHints.NoteExit(event.ProcessId);
+            }
             continue;
         }
 
@@ -10328,22 +10335,7 @@ void KernelMonitor::IngestLiveTimeline(size_t maxCount, uint64_t budgetMs)
             {
                 std::lock_guard<std::mutex> watchLock(WatchMutex);
                 matchWatch();
-                if (classified.ProcessId > 4)
-                {
-                    RecentCreatePids[classified.ProcessId] = GetTickCount64();
-                    while (RecentCreatePids.size() > 512)
-                    {
-                        auto oldest = RecentCreatePids.begin();
-                        for (auto it = RecentCreatePids.begin(); it != RecentCreatePids.end(); ++it)
-                        {
-                            if (it->second < oldest->second)
-                            {
-                                oldest = it;
-                            }
-                        }
-                        RecentCreatePids.erase(oldest);
-                    }
-                }
+                ProcessHints.Create(classified.ProcessId, GetTickCount64());
             }
             if (nameWatch || childWatch)
             {
@@ -10396,6 +10388,29 @@ static std::optional<KmonEvent> KmonCandidateTurnover(const HiddenProcessSchedul
     return event;
 }
 
+void KernelMonitor::ReportProcessHints(HiddenProcessHintScan scan)
+{
+    const auto snapshot = ProcessHints.Report(scan, GetTickCount64());
+    if (!snapshot.Publish) { return; }
+    try
+    {
+        KmonEvent event;
+        event.Kind = L"coverage.process_hints";
+        event.Task = snapshot.Phase;
+        event.Summary = L"Create notifications before cross-view lookup";
+        event.Evidence[L"hints_json"] = BuildHiddenProcessHintJson(snapshot);
+        RecordEvent(std::move(event));
+    }
+    catch (const std::bad_alloc&)
+    {
+        std::fputs("[kmon] process hint submission interrupted\n", stderr);
+    }
+    catch (const std::ios_base::failure&)
+    {
+        std::fputs("[kmon] process hint formatting failed\n", stderr);
+    }
+}
+
 void KernelMonitor::ScanHiddenProcesses()
 {
     DeviceClient* device = nullptr;
@@ -10407,6 +10422,7 @@ void KernelMonitor::ScanHiddenProcesses()
     }
     if (device == nullptr || symbols == nullptr || !device->IsOpen())
     {
+        ReportProcessHints(HiddenProcessHintScan::NoDevice);
         EmitUnique(
             L"process.hidden",
             L"scan_failed:hidden:device",
@@ -10419,6 +10435,7 @@ void KernelMonitor::ScanHiddenProcesses()
     ClearEmittedKey(L"scan_failed:hidden:device");
     if (!EnsureLoadedKernelModules(symbols, true))
     {
+        ReportProcessHints(HiddenProcessHintScan::NoInventory);
         EmitUnique(
             L"process.hidden",
             L"scan_failed:hidden:inventory",
@@ -10436,21 +10453,12 @@ void KernelMonitor::ScanHiddenProcesses()
     std::vector<uint32_t> extraPids;
     {
         std::lock_guard<std::mutex> watchLock(WatchMutex);
-        const uint64_t nowMs = GetTickCount64();
-        for (auto it = RecentCreatePids.begin(); it != RecentCreatePids.end();)
-        {
-            if (nowMs - it->second > 120000)
-            {
-                it = RecentCreatePids.erase(it);
-                continue;
-            }
-            extraPids.push_back(it->first);
-            ++it;
-        }
+        ProcessHints.AppendPids(extraPids, GetTickCount64());
         extraPids.insert(extraPids.end(), WatchPids.begin(), WatchPids.end());
     }
-    if (!scanner.Scan(&result, extraPids, &error))
+    if (!scanner.Scan(&result, extraPids, &error, &ProcessHints))
     {
+        ReportProcessHints(HiddenProcessHintScan::Failed);
         EmitUnique(
             L"process.hidden",
             L"scan_failed:hidden",
@@ -10461,6 +10469,7 @@ void KernelMonitor::ScanHiddenProcesses()
         return;
     }
     HiddenScans.fetch_add(1);
+    ReportProcessHints(result.InventoryComplete ? HiddenProcessHintScan::Complete : HiddenProcessHintScan::Incomplete);
     ClearEmittedKey(L"scan_failed:hidden");
     if (result.CoverageComplete)
     {
@@ -21659,7 +21668,7 @@ void KernelMonitor::RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent>
         event.Kind == L"io.request_observation" || event.Kind == L"io.claim_assessment" || event.Kind == L"observation.game_object" ||
         (event.Kind == L"coverage.layout" && (event.Task == L"complete" || event.Task == L"initial_observation")) ||
         event.Kind == L"coverage.page_candidates" || event.Kind == L"coverage.process_candidates" ||
-        event.Kind == L"coverage.process_session_end" ||
+        event.Kind == L"coverage.process_session_end" || event.Kind == L"coverage.process_hints" ||
         event.Kind == L"coverage.image_permissions" ||
         ((event.Kind == L"coverage.channel" || event.Kind == L"coverage.user_references" || event.Kind == L"coverage.user_pages") &&
             event.Evidence[L"source_status"] != L"failed") ||

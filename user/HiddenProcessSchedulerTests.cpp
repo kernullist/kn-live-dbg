@@ -8,6 +8,23 @@
 
 namespace
 {
+    class HintReader final : public HiddenProcessReader
+    {
+    public:
+        bool Read(uint64_t, uint8_t, uint64_t*) override { return false; }
+        bool Stopped() const override { return false; }
+        bool Resolve(uint32_t pid, uint64_t* object) override
+        {
+            ++Calls;
+            if (Throw) { throw std::bad_alloc(); }
+            if (pid % 3 == 0) { return false; }
+            *object = pid;
+            return true;
+        }
+        bool Throw = false;
+        uint32_t Calls = 0;
+    };
+
     class Source final : public HiddenProcessQualificationSource
     {
     public:
@@ -130,6 +147,42 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
             std::fprintf(stderr, "hidden-process scheduler: %s (%u)\n", name, count);
         }
     };
+    {
+        HiddenProcessHints hints;
+        HintReader reader;
+        hints.Create(12, 10);
+        hints.Create(11, 20);
+        hints.NoteExit(11);
+        hints.Create(11, 22);
+        hints.NoteExit(12);
+        hints.NoteExit(12);
+        uint64_t object = 0;
+        check(hints.Resolve(reader, 11, &object, 24) && object == 11 &&
+            !hints.Resolve(reader, 12, &object, 25) && object == 11,
+            "a lookup returns the original reader status and object");
+        check(hints.Resolve(reader, 11, &object, 26) && hints.Resolve(reader, 13, &object, 26) &&
+            object == 13 && reader.Calls == 4, "duplicate and watch-only calls still reach the reader");
+        const auto scan = hints.Report(HiddenProcessHintScan::Complete, 27);
+        check(scan.Publish && scan.Received == 3 && scan.Replaced.WithExit == 1 &&
+            scan.Resolved.Count == 1 && !scan.Resolved.WithExit && scan.Unresolved.Count == 1 &&
+            scan.Unresolved.WithExit == 1 && !scan.Pending.Count, "one outcome per notification");
+        std::vector<uint32_t> offered;
+        hints.AppendPids(offered, 28);
+        check(offered == std::vector<uint32_t>({11, 12}) &&
+            !hints.Report(HiddenProcessHintScan::Complete, 29).Publish,
+            "first lookup preserves future discovery and suppresses an unchanged aggregate");
+        hints.Create(12, 30);
+        reader.Throw = true;
+        bool interrupted = false;
+        try { hints.Resolve(reader, 12, &object, 31); }
+        catch (const std::bad_alloc&) { interrupted = true; }
+        const auto failed = hints.Report(HiddenProcessHintScan::Failed, 32);
+        check(interrupted && failed.Pending.Count == 1 && !failed.Pending.WithExit && failed.Failed == 1,
+            "a throwing lookup leaves a fresh PID hint pending");
+        hints.Reset();
+        check(!hints.Contains(11) && !hints.Report(HiddenProcessHintScan::Shutdown, 33).Publish,
+            "restart drops history and unused hints");
+    }
     {
         HiddenProcessScheduler scheduler;
         check(SeedHiddenProcessSessionFixture(scheduler), "seed the final queue");
@@ -1185,6 +1238,91 @@ std::wstring BuildHiddenProcessSessionFixture()
     source.Now = 0;
     Run(scheduler, source, values, 0);
     finish(200);
+    json << L"]";
+    return json.str();
+}
+
+std::wstring BuildHiddenProcessHintFixture()
+{
+    HiddenProcessHints hints;
+    HintReader reader;
+    std::wostringstream json;
+    json << L"[";
+    bool first = true;
+    std::vector<uint32_t> offered;
+    const auto emit = [&](HiddenProcessHintScan scan, uint64_t now)
+    {
+        const auto result = hints.Report(scan, now);
+        json << (first ? L"" : L",") << L"{\"publish\":" << (result.Publish ? L"true" : L"false")
+            << L",\"summary\":" << BuildHiddenProcessHintJson(result) << L",\"offered\":[";
+        for (size_t i = 0; i < offered.size(); ++i)
+        {
+            json << (i ? L"," : L"") << offered[i];
+        }
+        json << L"]}";
+        first = false;
+        offered.clear();
+    };
+    hints.Create(4, 0);
+    hints.NoteExit(10);
+    hints.Create(10, 100);
+    hints.Create(12, 102);
+    hints.Create(14, 105);
+    hints.NoteExit(10);
+    hints.NoteExit(10);
+    hints.Create(10, 110);
+    emit(HiddenProcessHintScan::NoDevice, 111);
+    hints.NoteExit(12);
+    emit(HiddenProcessHintScan::NoInventory, 120);
+    hints.AppendPids(offered, 125);
+    uint64_t object = 0;
+    hints.Resolve(reader, 10, &object, 130);
+    hints.Resolve(reader, 12, &object, 133);
+    hints.Resolve(reader, 10, &object, 140);
+    emit(HiddenProcessHintScan::Failed, 150);
+    hints.NoteExit(10);
+    hints.Create(12, 151);
+    hints.AppendPids(offered, 155);
+    hints.Resolve(reader, 12, &object, 165);
+    hints.Resolve(reader, 14, &object, 170);
+    emit(HiddenProcessHintScan::Incomplete, 180);
+    emit(HiddenProcessHintScan::Complete, 190);
+    hints.Create(11, 200);
+    hints.NoteExit(11);
+    hints.BeginDrain();
+    hints.Create(11, 300);
+    hints.Create(17, 310);
+    hints.NoteExit(17);
+    emit(HiddenProcessHintScan::Shutdown, 400);
+    emit(HiddenProcessHintScan::Shutdown, 401);
+
+    // At capacity a tie can displace the incoming PID. A serviced entry
+    // still participates in the limit without becoming a second departure.
+    for (uint32_t pid = 100; pid < 612; ++pid) { hints.Create(pid, 1000); }
+    hints.Create(99, 1000);
+    hints.NoteExit(101);
+    hints.Resolve(reader, 100, &object, 1001);
+    hints.Create(612, 1002);
+    hints.Create(613, 1003);
+    hints.Create(111, 1100);
+    hints.NoteExit(110);
+    hints.AppendPids(offered, 121000);
+    emit(HiddenProcessHintScan::Failed, 121000);
+    hints.AppendPids(offered, 121001);
+    emit(HiddenProcessHintScan::Failed, 121001);
+    for (uint32_t pid : {111u, 612u, 613u})
+    {
+        hints.Resolve(reader, pid, &object, 121005);
+    }
+    emit(HiddenProcessHintScan::Shutdown, 121006);
+
+    hints.Create(100, 500);
+    hints.AppendPids(offered, 499);
+    hints.Resolve(reader, 100, &object, 501);
+    emit(HiddenProcessHintScan::Shutdown, 503);
+    hints.Create(100, 0);
+    hints.Resolve(reader, 100, &object, 0);
+    emit(HiddenProcessHintScan::Shutdown, 0);
     json << L"]";
     return json.str();
 }

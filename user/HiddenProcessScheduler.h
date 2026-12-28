@@ -32,6 +32,39 @@ public:
     virtual HiddenProcessComparison Compare(uint64_t deadline) = 0;
 };
 
+enum class HiddenProcessHintScan { NoDevice, NoInventory, Failed, Complete, Incomplete, Shutdown };
+
+// Single writer: the analysis worker, then the shutdown drain after join.
+// Never change the set offered to discovery based on a lookup or exit.
+class HiddenProcessHints
+{
+public:
+    void Create(uint32_t pid, uint64_t now);
+    void NoteExit(uint32_t pid);
+    void AppendPids(std::vector<uint32_t>& pids, uint64_t now);
+    bool Resolve(HiddenProcessReader& reader, uint32_t pid, uint64_t* object, uint64_t now);
+    bool Contains(uint32_t pid) const { return Recent.count(pid) != 0; }
+    void BeginDrain() { Draining = true; }
+    HiddenProcessHintSummary Report(HiddenProcessHintScan scan, uint64_t now);
+    void Reset();
+
+private:
+    struct Entry
+    {
+        uint64_t First = 0;
+        uint64_t Latest = 0;
+        bool Pending = false;
+        bool ExitSeen = false;
+    };
+
+    void Tick(uint64_t now);
+    static void Count(HiddenProcessHintGroup& group, const Entry& entry, uint64_t now);
+    std::map<uint32_t, Entry> Recent;
+    HiddenProcessHintSummary Totals;
+    bool Draining = false;
+    bool Changed = false;
+};
+
 class HiddenProcessScheduler
 {
 public:
@@ -106,4 +139,5 @@ std::wstring BuildHiddenProcessVisitFixture();
 std::wstring BuildHiddenProcessServiceFixture();
 std::wstring BuildHiddenProcessTurnoverFixture();
 std::wstring BuildHiddenProcessSessionFixture();
+std::wstring BuildHiddenProcessHintFixture();
 bool SeedHiddenProcessSessionFixture(HiddenProcessScheduler& scheduler);

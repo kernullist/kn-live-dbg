@@ -230,6 +230,57 @@ def check_turnover_examples(reports):
     print("turnover JSON oracle passed for 16 batches including empty sets and discontinuities")
 
 
+def check_create_hints(rows):
+    assert len(rows) == 12
+    names = ("resolved", "unresolved", "replaced", "evicted", "expired", "pending")
+
+    def check(i, now, received, *, publish=True, final=False, valid=True, drain=0,
+              offered=(), scans=(0, 0, 0, 0, 0), first=None, **groups):
+        assert set(groups) <= set(names)
+        summary = {
+            "scope": "ingested_create_hints", "phase": "shutdown" if final else "scan",
+            "at_ms": now, "clock_valid": valid, "received": received, "drain_received": drain,
+            "skipped_device": scans[0], "skipped_inventory": scans[1], "scans_failed": scans[2],
+            "scans_returned": scans[3], "incomplete_returned": scans[4],
+            "max_first_to_lookup_ms": first,
+        }
+        for name in names:
+            count, exits, age = groups.get(name, (0, 0, None))
+            assert exits <= count and (age is not None) == (valid and count > 0)
+            summary[name] = {"count": count, "with_exit_hint": exits, "max_ms": age}
+        assert sum(summary[name]["count"] for name in names) == received
+        expected = {"publish": publish, "summary": summary, "offered": list(offered)}
+        # Exact types distinguish a measured zero from false or a missing time.
+        assert json.dumps(rows[i], sort_keys=True) == json.dumps(expected, sort_keys=True), i
+
+    # The second create at 110 replaces PID 10's first one at 100.
+    # Two exits before that replacement belong to just one receipt.
+    check(0, 111, 4, scans=(1, 0, 0, 0, 0), replaced=(1, 1, 10), pending=(3, 0, 9))
+    check(1, 120, 4, scans=(1, 1, 0, 0, 0), replaced=(1, 1, 10), pending=(3, 1, 18))
+    check(2, 150, 4, scans=(1, 1, 1, 0, 0), offered=(10, 12, 14), first=31,
+          resolved=(1, 0, 20), unresolved=(1, 1, 31), replaced=(1, 1, 10), pending=(1, 0, 45))
+    done = dict(resolved=(2, 0, 65), unresolved=(2, 1, 31))
+    check(3, 180, 5, scans=(1, 1, 1, 1, 1), offered=(10, 12, 14), first=65, replaced=(1, 1, 10), **done)
+    check(4, 190, 5, scans=(1, 1, 1, 2, 1), publish=False, first=65, replaced=(1, 1, 10), **done)
+    check(5, 400, 8, scans=(1, 1, 1, 2, 1), final=True, drain=2, first=65,
+          replaced=(2, 2, 100), pending=(2, 1, 100), **done)
+    check(6, 401, 0, final=True, publish=False)
+
+    # PID 99 loses an equal-time tie. Evicting already-served 100 must
+    # not undo its return. The other displaced pending PID is 101.
+    losses = dict(replaced=(1, 0, 100), evicted=(2, 1, 3))
+    check(7, 121000, 516, offered=range(102, 614), scans=(0, 0, 1, 0, 0), first=1,
+          resolved=(1, 0, 1), pending=(512, 1, 120000), **losses)
+    check(8, 121001, 516, offered=(111, 612, 613), scans=(0, 0, 2, 0, 0), first=1,
+          resolved=(1, 0, 1), pending=(3, 0, 119999), expired=(509, 1, 120001), **losses)
+    # PID 111 was refreshed at 1100. Its earliest pending tick is still 1000.
+    check(9, 121006, 516, final=True, scans=(0, 0, 2, 0, 0), first=120005,
+          resolved=(2, 0, 120002), unresolved=(2, 0, 120003), expired=(509, 1, 120001), **losses)
+    check(10, 503, 1, offered=(100,), final=True, valid=False, resolved=(1, 0, None))
+    check(11, 0, 1, final=True, first=0, resolved=(1, 0, 0))
+    print("create-hint JSON oracle passed for 12 reports including overflow, expiry and shutdown")
+
+
 def check_end(row, status, batch, epoch, finish, cutoff, candidates, *,
               complete=True, unattempted=0, waiting=(), opened=(), successful=()):
     timed = status in ("measured", "incomplete_inventory")
@@ -598,6 +649,8 @@ def main():
     assert ever_visited == set(range(100, 357))
     print("hidden-process scheduling JSON oracle passed: all 257 candidates, 3 fresh batches")
     check_boundary_rounds(args.exe.resolve())
+    check_create_hints(json.loads(subprocess.check_output(
+        [str(args.exe.resolve()), "--hints-json"], timeout=30)))
     check_end_examples(json.loads(subprocess.check_output(
         [str(args.exe.resolve()), "--session-json"], timeout=30)))
     check_turnover_examples(json.loads(subprocess.check_output(

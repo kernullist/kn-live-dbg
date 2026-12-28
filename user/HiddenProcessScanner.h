@@ -20,7 +20,7 @@ public:
     bool Scan(
         HiddenProcessScanResult* result,
         const std::vector<uint32_t>& extraCandidatePids,
-        std::wstring* error);
+        std::wstring* error, HiddenProcessHints* hints = nullptr);
 
 private:
     DeviceClient& device_;

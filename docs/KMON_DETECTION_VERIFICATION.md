@@ -48,6 +48,9 @@ JIT, 로더 동작도 메모리 차이를 만들 수 있다. 구체적인 수정
 | `coverage.region` | 실행 영역 후보. PE 헤더, import stub, 쓰기 권한은 등록의 필수 조건이 아님 |
 | `coverage.image_cow` | 이미지 페이지의 COW 관측. 이 속성만으로 변조나 악성을 판정하지 않음 |
 | `coverage.image`, `coverage.kernel_pages` | 비교·실패·제외 범위, 순회 커서 및 완료 상태 |
+| `coverage.process_hints` | [처리된 생성 알림](COMMAND_REFERENCE.md#kmon-process-creation-hints)의 첫 PID 조회 결과와 조회 전 교체·퇴출·만료·대기 건수 |
+| `coverage.process_candidates` | [연속 두 회차의 후보](COMMAND_REFERENCE.md#process-candidate-turnover) 중 이번 목록에서 빠진 PID 수 |
+| `coverage.process_session_end` | [마지막 후보 목록](COMMAND_REFERENCE.md#process-candidates-at-kmon-shutdown)의 그룹별 대기 시간과 건수 |
 | `coverage.capture*`, `coverage.pipeline` | 캡처 예약·저장 결과, 첫 바이트 지연, 큐 초과 및 수집 손실 |
 | `coverage.channel`, `coverage.user_references` | firmware/hive/ETW 등록 및 프로세스 실행 참조의 관측 범위 |
 | `coverage.page_candidates`, `coverage.user_pages`, `coverage.image_permissions` | 전체 범위 예약·퇴출, 사용자 PTE 재개·실패, PE/PTE 권한 검사 커서 |
@@ -141,6 +144,11 @@ layout 후보의 이미지 비교는 방문당 최대 8페이지로 순회한다
 계속하며, 별도 이벤트 참조에는 1,024개 큐의 나머지 공간을 남긴다. 커서는 유저
 프로세스 세대와 모듈별로 분리하며 용량 퇴출도 기록한다. 이는 전체 경로 검사 완료나
 짧은 수명의 모든 참조를 관측했다는 뜻이 아니다.
+
+개발 브랜치의 `coverage.process_hints`는 세션 누계다. 여러 회차를 더하면 중복된다.
+`hints_json`의 `with_exit_hint`는 대기 중 같은 PID의 종료 알림이 처리됐다는 뜻이다.
+실제 프로세스 수명과 첫 조사 전에 사라진 전체 대상 수는 이 값만으로 알 수 없다.
+[검증 기록](VALIDATION.md#kmon-process-creation-hints-on-2026-12-24)은 알림 전달 이후의 범위만 다룬다.
 
 `coverage.pipeline`은 원본 연속성 손실, TI/라이브 분석 큐 손실·최대 점유,
 layout 병합 및 참조 접수·처리·만료를 구분한다. `execution_references_peak`와

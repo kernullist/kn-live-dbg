@@ -1036,6 +1036,8 @@ P09·P16의 [네 가지 읽기 상한 비교](ARCHITECTURE.md#comparing-four-rea
 
 따라서 Δ를 조금 줄이는 것만으로 순간 상태를 해결했다고 할 수 없다. 이벤트가 제공되는 행위는 event-triggered capture로, 지속되는 객체·코드는 fair polling으로, 여전히 부족한 고위험 사건은 선택적 실행 trace로 보강한다. 이벤트 손실과 trigger의 관측 범위를 별도 기록한다.
 
+개발 브랜치의 KMON은 [생성 알림을 처리한 뒤 첫 PID 조회까지](ARCHITECTURE.md#kmon-process-creation-hints)의 구간을 집계한다. 같은 PID의 새 알림이 앞선 알림을 교체해도 최초 대기 시각을 유지한다. [누적 기록](COMMAND_REFERENCE.md#kmon-process-creation-hints)은 조회 성공·미확인, 교체·용량 초과·보관 기한 만료, 남은 대기를 나눈다. 대기 중 같은 PID의 종료 알림을 처리한 건수와 종료 과정에서야 처리한 생성 알림 수도 표시한다. 이 순서만으로 같은 수명을 확인할 수 없다. [모의 검증](VALIDATION.md#kmon-process-creation-hints-on-2026-12-24)의 분모에는 KMON에 전달되기 전 유실된 알림이 들어가지 않는다.
+
 ### 13.5. sensor flooding과 정상 대형 부하
 
 소스·프로세스·규칙 계열별 quota를 두어 한 대상이 많은 후보를 만들어 전체 스케줄러를 점유하지 못하게 한다. 제한에 걸린 후보는 숨기지 말고 `admission_deferred`와 정확한 대상 범위를 기록한다. 같은 slot의 빠른 변화는 최신값으로 coalesce할 수 있지만, 최초/마지막값·변화 횟수·보존되지 않은 중간 상태를 구분한다.

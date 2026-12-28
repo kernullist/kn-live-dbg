@@ -3681,6 +3681,45 @@ call is issued to compute the final queue.
 [Offline checks](VALIDATION.md#process-candidates-at-kmon-shutdown-on-2026-12-24)
 exercise the ring, the file writer and same-connection reuse.
 
+### KMON process creation hints
+
+On development main, KMON tracks the first extra PID lookup prompted by
+each ingested creation hint. The analysis worker accepts `kernel-live`
+process creates with PID above 4, including those classified as
+`process.masquerade`. It counts them before watch filtering. A PID can
+be absent from every later candidate list and still have a recorded
+outcome. Notifications lost upstream cannot enter this denominator.
+
+The recent list keeps at most 512 PIDs. A new create replaces any
+pending receipt for that PID and refreshes the retention clock. The
+oldest pending time survives until a lookup returns or the entry leaves.
+Overflow drops the least recently refreshed entry, breaking ties by
+lowest PID. Preparing the extra PID list prunes entries older than
+120,000 ms. Exactly 120,000 ms still qualifies. A regressing clock
+invalidates durations and cannot make an entry expire by unsigned wrap.
+
+The scanner observes the existing reader call for the extra PID.
+A true or false return consumes the latest pending receipt once.
+The PID remains available for future scans until expiry or eviction.
+Repeated calls and watch-only PIDs therefore leave the receipt counts
+unchanged. If a call throws, its receipt remains pending. Earlier
+returns still count even if the scan later fails. Resolution is separate
+from candidate selection, paired reads and lifetime qualification.
+
+An ingested exit marks only the most recent pending create with the
+same PID. A second exit cannot increase that receipt's count. The mark
+neither cancels the lookup nor transfers to a new create. Arrival order
+and a shared PID cannot identify a lifetime. The source label alone
+also cannot establish the provenance of an event.
+
+After joining the worker, shutdown can ingest more timeline records.
+The [final hint report](COMMAND_REFERENCE.md#kmon-process-creation-hints)
+includes this drain. Its cutoff is later than the
+[qualification cutoff](#process-candidates-at-kmon-shutdown).
+The two populations and clock endpoints differ. The
+[controlled comparison](VALIDATION.md#kmon-process-creation-hints-on-2026-12-24)
+checks the two boundaries separately.
+
 ## Native execution evidence levels
 
 The selected native user-evidence adapters now emit `kn.execution_evidence.v1`.

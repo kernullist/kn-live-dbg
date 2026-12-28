@@ -667,7 +667,7 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result, std::wstring* e
 }
 
 bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
-    const std::vector<uint32_t>& extraCandidatePids, std::wstring* error)
+    const std::vector<uint32_t>& extraCandidatePids, std::wstring* error, HiddenProcessHints* hints)
 {
     if (result == nullptr)
     {
@@ -781,8 +781,11 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
         }
         for (uint32_t pid : extraCandidatePids)
         {
+            if (pid <= 4) { continue; }
             uint64_t object = 0;
-            if (pid > 4 && reader.Resolve(pid, &object))
+            const bool resolved = hints ? hints->Resolve(reader, pid, &object, GetTickCount64()) :
+                reader.Resolve(pid, &object);
+            if (resolved)
             {
                 auto& view = views[pid];
                 view.ProcessId = pid;
