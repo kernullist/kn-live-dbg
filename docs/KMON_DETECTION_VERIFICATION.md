@@ -150,6 +150,12 @@ layout 후보의 이미지 비교는 방문당 최대 8페이지로 순회한다
 실제 프로세스 수명과 첫 조사 전에 사라진 전체 대상 수는 이 값만으로 알 수 없다.
 [검증 기록](VALIDATION.md#kmon-process-creation-hints-on-2026-12-24)은 알림 전달 이후의 범위만 다룬다.
 
+개발 브랜치에서는 [종료 시점의 타임라인 집계](COMMAND_REFERENCE.md#kmon-collection-across-timeline-clears)를 먼저 확인한다.
+`live_source_assigned`는 `live_source_read`, `live_source_missing`, `live_source_deferred`의 합이다.
+`live_source_clears`는 타임라인을 비운 횟수다. 초기화 전에 모든 항목을 읽었다면 유실은 0건일 수 있다.
+이 집계는 모든 출처를 포함하므로 빠진 번호를 프로세스 생성 알림의 유실로 해석할 수 없다.
+[초기화 전후 검증](VALIDATION.md#kmon-collection-across-timeline-clears-on-2026-12-28)에서 이전 번호가 재사용된 사례를 확인한다.
+
 `coverage.pipeline`은 원본 연속성 손실, TI/라이브 분석 큐 손실·최대 점유,
 layout 병합 및 참조 접수·처리·만료를 구분한다. `execution_references_peak`와
 `execution_references_max_queue_wait_ms`는 참조 큐의 최대 점유와 처리·만료까지의

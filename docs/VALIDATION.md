@@ -33977,6 +33977,64 @@ evidence, and connection handles close before output. Native raw error domains
 and operation-wide deadlines were outside this checkpoint; selected operation
 budgets are covered above. Signing trust remains unvalidated.
 
+## KMON collection across timeline clears on 2026-12-28
+
+On the prior main branch, clearing a store containing IDs 1 and 2 and
+refilling it with different records at IDs 1 and 2 left the next ID at
+3. The collector's old test for a smaller or equal next ID did not
+recognize the clear. A query for rows after ID 2 returned nothing.
+The [live cursor test](../user/TimelineSelfTest.cpp) exercises that
+scalar query alongside the new [bounded read](ARCHITECTURE.md#kmon-collection-across-timeline-clears).
+The latter recovered the replacement row at ID 1 and counted one
+unread row assigned before the clear.
+
+An independent serial in the fixture's process IDs tracked order through
+128 uneven batches. Replaying the arrivals with a separate FIFO yielded
+7,506 assignments, 3,429 reads, 3,414 rows discarded by five clears
+and 663 rows still waiting at the end. Another case copied 17 of 257 rows,
+then cleared and refilled on a second thread. A concurrent read at the
+old fence had to return the original 240 rows or an empty page with
+the cursor at the cutoff. Reads strictly before and after that change
+checked both outcomes. The copied prefix remained intact.
+
+The [linked collector tests](../user/KernelMonitorPipeline.cpp) used a
+2,048-row queue. A full queue could not advance the source cursor.
+The reset case replaced all 3,000 rows with the same input after the
+queue filled. The 2,048 rows already copied remained available.
+
+| Source workload | Assigned | Read | Missing | Deferred at end |
+| --- | ---: | ---: | ---: | ---: |
+| Capacity 4,096 | 3,000 | 3,000 | 0 | 0 |
+| Capacity 1,024 | 3,000 | 1,024 | 1,976 | 0 |
+| Clear while full and refill | 6,000 | 5,048 | 952 | 0 |
+| Mixed sources and three clears | 10 | 6 | 4 | 0 |
+
+A separate control sampled the terminal report with two of three IDs
+still upstream. It exercised the reporting path without waiting for a
+real drain timeout. Clearing after the frozen cutoff moved those two
+IDs into missing on the next collection attempt. A repeated attempt
+counted no further loss. No replacement rows crossed that boundary.
+
+The [recording test](../user/KmonImageReadSelfTest.cpp) excluded three
+pre-arm rows and retained one non-kernel source in the six reads. Five
+rows reached live ingestion. Four were eligible process creates, two
+ingested during shutdown. It checked the [final evidence](COMMAND_REFERENCE.md#kmon-collection-across-timeline-clears)
+in the ring and reopened file and ruled out replay on a second stop.
+The [independent analyzer](../tools/analyze-record-events.py) also
+verified complete receipts for the 12 existing recording workloads.
+
+The isolated MSVC x64 controller build recompiled 19 translation units
+and verified 187 unchanged objects. Two units were rebuilt after review
+to remove local shadowing and extend the queue and concurrent controls.
+The final binary passed the full offline self-test. Five additional
+timeline runs kept all 90 prior checks in order and passed the six
+new ones. The pressure test verified its fixture cleanup.
+
+The tests used controlled inputs without loading the driver. The counts
+begin when the store assigns an ID. They cannot recover earlier losses,
+identify the sources of missing rows or establish delivery under host
+load, a hard shutdown deadline or retention after a crash.
+
 ## KMON process creation hints on 2026-12-24
 
 The prior controller kept recent PIDs for extra lookups but could lose

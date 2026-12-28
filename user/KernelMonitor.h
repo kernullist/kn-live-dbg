@@ -417,7 +417,7 @@ private:
     std::array<KmonDiscoveryConfig, KmonDiscoveryGroups> DiscoveryConfig() const;
     KmonDiscoveryScheduling DiscoveryScheduling;
     void CollectorLoop();
-    void CollectLivePage(TimelineStore* timeline, uint64_t throughEventId = UINT64_MAX);
+    void CollectLivePage(TimelineStore* timeline, const TimelineStore::LivePosition* through = nullptr);
     std::vector<TiEventRecord> CollectTiPage(TiSubscriber* ti, const TiSequenceSnapshot* fence = nullptr);
     void LayoutLoop();
     void DrainLayoutCandidates(bool finalDrain = false, const wchar_t* before = L"layout_drain", uint64_t budgetMs = UINT64_MAX);
@@ -506,7 +506,8 @@ private:
     void RunCaptureWriter(bool interleave, std::chrono::milliseconds idleRetry = std::chrono::milliseconds(10));
     void RequestWriterStop() { PublicationTimings.StopWriter(WriterStopping); }
     void DrainPipelineEvents(bool finalDrain = false, uint64_t budgetMs = UINT64_MAX, bool includeRegions = true,
-        KmonDiagnosticTrace* trace = nullptr, KmonAnalysisWork::Poll* poll = nullptr);
+        KmonDiagnosticTrace* trace = nullptr, KmonAnalysisWork::Poll* poll = nullptr,
+        const TimelineStore::LivePosition* liveFence = nullptr);
     void DrainCapturedRegions(size_t maxCount, uint64_t budgetMs);
     void RequestPipelineStop();
     void ResetPipeline();
@@ -1344,7 +1345,10 @@ private:
     uint64_t LastTiIngestTickMs = 0;
     std::atomic<uint64_t> MaxTiIngestGapMs{0};
     KmonRegionHistory RegionHistory;
-    uint64_t LiveCursorEventId = 0;
+    // The collector owns this cursor until join. Only Stop publishes the final counts.
+    TimelineStore::LivePosition LiveArm, LiveCursor;
+    uint64_t LiveSourceRead = 0;
+    uint64_t LiveSourceMissing = 0;
     uint64_t KpageRegionOffset = 0;
     OrphanKernelPageContinuation KpageContinuation;
     uint64_t PoolPeEntryOffset = 0;

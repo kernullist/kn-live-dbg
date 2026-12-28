@@ -16,6 +16,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <utility>
 
 namespace
@@ -2828,6 +2829,8 @@ void TimelineStore::Clear()
     Events.clear();
     EventKeysInOrder.clear();
     EventKeys.clear();
+    LiveBase += NextEventId - 1;
+    ++LiveGeneration;
     NextEventId = 1;
     TiObserverCursor = 0;
     LiveObserverCursor = 0;
@@ -3765,6 +3768,49 @@ std::vector<ObservationIdentity> TimelineStore::RetainedTargets(const std::wstri
         result.push_back({boot, subject, created});
     }
     return result;
+}
+
+TimelineStore::LivePosition TimelineStore::LiveTail() const
+{
+    std::lock_guard<std::mutex> lock(Mutex);
+    return {LiveGeneration, LiveBase, NextEventId - 1};
+}
+
+TimelineStore::LivePage TimelineStore::ReadLivePage(
+    LivePosition after, size_t limit, const LivePosition* through) const
+{
+    LivePage page{after, {}};
+    if (!limit || (through && after.At(*through))) { return page; }
+    std::lock_guard<std::mutex> lock(Mutex);
+    if (after.Generation > LiveGeneration ||
+        (after.Generation == LiveGeneration && (after.Base != LiveBase || after.EventId >= NextEventId)) ||
+        (through && (through->Generation > LiveGeneration || through->Generation < after.Generation ||
+            (through->Generation == after.Generation && through->EventId < after.EventId) ||
+            (through->Generation == LiveGeneration && (through->Base != LiveBase || through->EventId >= NextEventId)))))
+    {
+        throw std::invalid_argument("invalid timeline read window");
+    }
+    // A clear after the stop snapshot destroyed the entire unread suffix.
+    // Never fill it using recycled IDs from the replacement generation.
+    if (through && through->Generation != LiveGeneration)
+    {
+        page.Before = *through;
+        return page;
+    }
+
+    const uint64_t last = through ? through->EventId : NextEventId - 1;
+    const uint64_t consumed = after.Generation == LiveGeneration ? after.EventId : 0;
+    const uint64_t evicted = Events.empty() ? last : (std::min)(last, Events.front().EventId - 1);
+    page.Before = {LiveGeneration, LiveBase, (std::max)(consumed, evicted)};
+    // IDs are consecutive within a generation. Only front eviction and
+    // clear remove rows. Copy the bounded slice under the same lock.
+    if (page.Before.EventId < last)
+    {
+        const size_t start = static_cast<size_t>(page.Before.EventId + 1 - Events.front().EventId);
+        const size_t count = (std::min)(limit, static_cast<size_t>(last - page.Before.EventId));
+        page.Rows.assign(Events.cbegin() + start, Events.cbegin() + start + count);
+    }
+    return page;
 }
 
 std::vector<TimelineEvent> TimelineStore::RecentAfterEventId(uint64_t minExclusive, size_t maxCount) const

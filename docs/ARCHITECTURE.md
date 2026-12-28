@@ -3681,6 +3681,37 @@ call is issued to compute the final queue.
 [Offline checks](VALIDATION.md#process-candidates-at-kmon-shutdown-on-2026-12-24)
 exercise the ring, the file writer and same-connection reuse.
 
+### KMON collection across timeline clears
+
+On development main, a timeline position used by KMON consists of
+the clear generation, the total number of IDs assigned before that
+generation and the local event ID. The public timeline still restarts
+IDs at 1 on `!timeline clear` or `!timeline reset`. A comparison of
+local IDs alone could skip a new prefix if the timeline refilled before
+the next poll. Even equal IDs can denote different records.
+
+KMON starts at the current tail. The store copies a bounded slice and
+the position immediately before it under the same lock that protects
+insertion, front eviction and clear. A full analysis queue leaves the
+cursor unchanged. Otherwise the collector requests at most 512 rows,
+counts any gap to the returned position and advances once for each row
+it reaches. A failure handling one row cannot advance the cursor over
+the rest of the page. Rows already copied or queued can still be handled
+after a clear.
+
+After joining the collector and analysis worker, shutdown freezes the
+tail under the store lock. It can drain a replacement generation even
+if its last ID is less than the previous cursor. A further clear makes
+the unread part of the frozen range unavailable. No row from that later
+generation can fill a gap inside the range.
+
+The [source counts](COMMAND_REFERENCE.md#kmon-collection-across-timeline-clears)
+cover all timeline sources before filtering. The [creation hints](#kmon-process-creation-hints)
+count eligible notifications that reached analysis. A missing ID has no
+known source or action. These numbers cannot determine how many process
+creates were lost. The [controlled tests](VALIDATION.md#kmon-collection-across-timeline-clears-on-2026-12-28)
+exercise equal, larger and smaller refills and clearing after the cutoff.
+
 ### KMON process creation hints
 
 On development main, KMON tracks the first extra PID lookup prompted by

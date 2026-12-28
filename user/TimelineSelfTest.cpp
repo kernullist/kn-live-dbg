@@ -8,6 +8,7 @@
 
 #include "../shared/KnLiveDbgIoctl.h"
 
+#include <algorithm>
 #include <future>
 #include <iostream>
 #include <string>
@@ -257,6 +258,126 @@ namespace
             }
         }
         return found;
+    }
+
+    void CheckLiveCursor(SelfTestContext* context)
+    {
+        TimelineStore store(1024);
+        const auto first = MakeProcessEvent(101, L"first.exe");
+        const auto second = MakeProcessEvent(102, L"second.exe");
+        const auto third = MakeProcessEvent(103, L"third.exe");
+        store.IngestEvents({first, second});
+        const auto armed = store.LiveTail();
+        store.IngestEvents({third});
+        store.Clear();
+        store.IngestEvents({third, second});
+        // The old scalar predicate cannot distinguish the replacement rows.
+        const auto equal = store.LiveTail();
+        const auto zero = store.ReadLivePage(armed, 0);
+        const auto page = store.ReadLivePage(armed, 1);
+        Check(context, equal.EventId == armed.EventId && store.PeekNextEventId() > armed.EventId &&
+            store.RecentAfterEventId(armed.EventId, 10).empty() && zero.Before.At(armed) && zero.Rows.empty() &&
+            page.Before.Generation == 1 && page.Before.Assigned() == 3 && page.Rows.size() == 1 &&
+            page.Rows[0].EventId == 1 && page.Rows[0].ProcessId == 103,
+            L"live-equal-refill-keeps-first-row-and-counts-unread-prefix");
+
+        auto cursor = page.Before;
+        ++cursor.EventId;
+        store.IngestEvents({first});
+        const auto bounded = store.ReadLivePage(cursor, 10, &equal);
+        Check(context, bounded.Before.At(cursor) && bounded.Rows.size() == 1 &&
+            bounded.Rows[0].ProcessId == 102 && bounded.Rows[0].EventId == 2,
+            L"live-fence-excludes-later-appends");
+        store.Clear();
+        store.IngestEvents({first, second, third});
+        const auto stale = store.ReadLivePage(cursor, 10, &equal);
+        Check(context, stale.Rows.empty() && stale.Before.At(equal) &&
+            stale.Before.Assigned() - cursor.Assigned() == 1 && bounded.Rows.size() == 1 &&
+            bounded.Rows[0].ProcessId == 102, L"live-fence-excludes-recycled-ids-and-keeps-copied-rows");
+
+        store.Clear();
+        store.Clear();
+        const auto empty = store.ReadLivePage(equal, 1);
+        Check(context, empty.Rows.empty() && empty.Before.Generation == 4 && !empty.Before.EventId &&
+            empty.Before.Assigned() - equal.Assigned() == 4 && store.PeekNextEventId() == 1,
+            L"live-multiple-clears-count-assigned-rows-only");
+
+        // An external serial is independent of the store's recycled ID.
+        // Replay uneven reads, bounded retention, repeated clears and fences.
+        uint64_t serial = 0, consumed = 0, cleared = 0;
+        cursor = store.LiveTail();
+        const auto start = cursor;
+        bool matched = true;
+        for (uint32_t turn = 1; turn <= 128 && matched; ++turn)
+        {
+            if (turn % 23 == 0)
+            {
+                cleared = serial;
+                store.Clear();
+            }
+            std::vector<TimelineEvent> batch;
+            const uint32_t arrivals = 1 + (turn * 37) % 113;
+            for (uint32_t i = 0; i < arrivals; ++i)
+            {
+                batch.push_back(MakeProcessEvent(static_cast<uint32_t>(1000 + ++serial), L"fixture.exe"));
+            }
+            matched = store.IngestEvents(batch).Added == arrivals;
+            const auto fence = store.LiveTail();
+            const auto limit = 1u + (turn * 17) % 53;
+            const auto next = store.ReadLivePage(cursor, limit, &fence);
+            const auto oldest = (std::max)(cleared, serial > 1024 ? serial - 1024 : uint64_t{0});
+            consumed = (std::max)(consumed, oldest);
+            matched = matched && next.Before.Assigned() - start.Assigned() == consumed &&
+                next.Rows.size() == (std::min<uint64_t>)(limit, serial - consumed);
+            cursor = next.Before;
+            for (const auto& row : next.Rows)
+            {
+                ++consumed;
+                matched = matched && row.ProcessId == 1000 + consumed && row.EventId == consumed - cleared;
+                cursor.EventId = row.EventId;
+            }
+        }
+        Check(context, matched, L"live-bounded-read-order-matches-independent-arrival-serials");
+
+        // Hold the first page across a clear on another thread. A read
+        // racing that clear can see either side, never a mixed generation.
+        TimelineStore shared(1024);
+        std::vector<TimelineEvent> original, replacement;
+        for (uint32_t i = 0; i < 257; ++i)
+        {
+            original.push_back(MakeProcessEvent(2000 + i, L"original.exe"));
+            replacement.push_back(MakeProcessEvent(3000 + i, L"replacement.exe"));
+        }
+        shared.IngestEvents(original);
+        const auto stop = shared.LiveTail();
+        const auto prefix = shared.ReadLivePage({}, 17, &stop);
+        auto position = prefix.Before;
+        position.EventId = 17;
+        const auto verify = [](const TimelineStore::LivePage& slice, size_t count, uint32_t firstPid)
+        {
+            if (slice.Rows.size() != count) { return false; }
+            for (size_t i = 0; i < count; ++i)
+            {
+                if (slice.Rows[i].ProcessId != firstPid + i ||
+                    slice.Rows[i].EventId != slice.Before.EventId + 1 + i) { return false; }
+            }
+            return true;
+        };
+        const auto before = shared.ReadLivePage(position, 512, &stop);
+        auto writer = std::async(std::launch::async, [&] {
+            shared.Clear();
+            return shared.IngestEvents(replacement).Added;
+        });
+        const auto racing = shared.ReadLivePage(position, 512, &stop);
+        const auto added = writer.get();
+        const auto after = shared.ReadLivePage(position, 512, &stop);
+        const auto refill = shared.ReadLivePage(stop, 512);
+        Check(context, added == 257 && verify(prefix, 17, 2000) && verify(before, 240, 2017) &&
+            ((racing.Before.At(position) && verify(racing, 240, 2017)) ||
+                (racing.Before.At(stop) && racing.Rows.empty())) &&
+            after.Before.At(stop) && after.Rows.empty() && refill.Before.Generation == 1 &&
+            refill.Before.Assigned() == stop.Assigned() && verify(refill, 257, 3000),
+            L"live-clear-on-another-thread-keeps-frozen-page-consistent");
     }
 
     void CheckReviewedTimeline(SelfTestContext* context)
@@ -636,6 +757,7 @@ int RunTimelineSelfTest()
 {
     int exitCode = 1;
     SelfTestContext context = {};
+    CheckLiveCursor(&context);
     CheckReviewedTimeline(&context);
 
     do

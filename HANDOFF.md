@@ -1,5 +1,19 @@
 # KnLiveDbg 구현 인수인계
 
+2026-12-28 KST · `main` · Gate 0 · P01/P09/P16 · 타임라인 초기화 전후의 KMON 수집
+
+**타임라인을 비운 뒤 이전 이벤트 번호가 재사용돼도 새 기록을 처음부터 수집한다.** 종료 기준을 잡은 뒤 초기화가 일어나면 그때 사라진 항목을 새 세대의 기록으로 대체하지 않는다.
+
+## 완료한 타임라인 수집 과제
+
+- [수집 위치](docs/ARCHITECTURE.md#kmon-collection-across-timeline-clears)에 세대와 이전 발급 건수를 포함했다. 타임라인에서 사용자에게 보이는 번호는 기존과 같이 초기화 뒤 1부터 시작한다.
+- [종료 시점 집계](docs/COMMAND_REFERENCE.md#kmon-collection-across-timeline-clears)에 발급·읽음·유실·미처리 건수와 초기화 횟수를 추가했다. 이 집계는 모든 출처를 포함한다. 아래 생성 알림 집계는 분석 단계까지 도달한 알림만 다룬다.
+- [모의 검증](docs/VALIDATION.md#kmon-collection-across-timeline-clears-on-2026-12-28)에서 큐가 찬 채로 초기화한 경우 6,000건 중 5,048건을 읽고 952건의 유실을 확인했다. 다른 스레드의 초기화, 종료 기준 뒤의 교체, 파일 재열람과 반복 중지도 검사했다.
+
+## 남은 타임라인 수집 과제
+
+- 번호 발급 전의 유실, 사라진 항목의 출처와 종류, 장시간 부하에서의 분석 지연과 보존율은 별도 측정이 필요하다. 종료 시 미처리 집계는 제어된 상태에서 검증했다. 실제 종료 시간 초과와 복구, 아래 게이트별 미완료 과제가 남아 있다.
+
 2026-12-28 KST · `main` · Gate 0 · P01/P09/P16 · 생성 알림부터 첫 PID 조회까지
 
 **후보 목록에 한 번도 들어오지 못한 PID도 생성 알림을 받았다면 집계한다.** 세션별로 마지막 누계를 사용한다. 여러 회차의 누계를 합치면 먼저 받은 알림이 중복된다.
@@ -2955,7 +2969,7 @@ AI 계획에 덤프나 스냅샷이 있으면 읽기와 실행을 따로 승인�
 
 | 단계 | 구현하거나 확인한 범위 | 남은 검증과 통합 |
 | --- | --- | --- |
-| Gate 0 · P01, P04, P14, P16 | 후보 재방문 스케줄러, [257·1,025개 후보 대조](docs/VALIDATION.md#hidden-process-scheduling-checkpoint-2026-11-06), [두 번째 읽기 대기](docs/VALIDATION.md#hidden-process-boundary-service-on-2026-12-24), [성공 간격](docs/VALIDATION.md#hidden-process-success-revisits-on-2026-12-24), [재시도 대조](docs/VALIDATION.md#hidden-process-retry-scheduling-on-2026-12-24), [짧은 회차](docs/VALIDATION.md#short-process-qualification-windows-on-2026-12-24), [후보 이탈](docs/VALIDATION.md#process-candidate-turnover-on-2026-12-24), [종료 집계](docs/VALIDATION.md#process-candidates-at-kmon-shutdown-on-2026-12-24), [생성 알림](docs/VALIDATION.md#kmon-process-creation-hints-on-2026-12-24), 실행 시 기능 확인 | 장시간 부하에서 미관측 구간과 실패 분모 측정, 소스·권한·플랫폼별 검증 확대 |
+| Gate 0 · P01, P04, P14, P16 | 후보 재방문 스케줄러, [257·1,025개 후보 대조](docs/VALIDATION.md#hidden-process-scheduling-checkpoint-2026-11-06), [두 번째 읽기 대기](docs/VALIDATION.md#hidden-process-boundary-service-on-2026-12-24), [성공 간격](docs/VALIDATION.md#hidden-process-success-revisits-on-2026-12-24), [재시도 대조](docs/VALIDATION.md#hidden-process-retry-scheduling-on-2026-12-24), [짧은 회차](docs/VALIDATION.md#short-process-qualification-windows-on-2026-12-24), [후보 이탈](docs/VALIDATION.md#process-candidate-turnover-on-2026-12-24), [종료 집계](docs/VALIDATION.md#process-candidates-at-kmon-shutdown-on-2026-12-24), [생성 알림](docs/VALIDATION.md#kmon-process-creation-hints-on-2026-12-24), [타임라인 초기화](docs/VALIDATION.md#kmon-collection-across-timeline-clears-on-2026-12-28), 실행 시 기능 확인 | 장시간 부하에서 미관측 구간과 실패 분모 측정, 소스·권한·플랫폼별 검증 확대 |
 | Gate 1 · VS1 · P02, P03, P06 | 읽기 기록, 이미지 비교와 [원본 제거 후 재생](docs/VALIDATION.md#replaying-image-recipes-after-fixture-cleanup-on-2026-11-24), 저널 복구 | 실제 대상 수명과 참조 출처 검증, 중단·정상 로더 변화 대조, 저장소 전반의 보존 정책 검증 |
 | Gate 2 · VS2, VS3 · P05, P07, P08, P10, P13 | 타입 브로커, 시간 관계와 판정 정책, [객체 수명 대조](docs/VALIDATION.md#game-object-lifetime-validation-on-2026-11-22), 요청·대기 그래프 | 위 실험과 교차 소스 IRP 정체성, 다른 VM·시점·주소 재사용의 잘못된 연결 거부, 런타임별 타입·수명 근거 확대 |
 | Gate 3 · VS4 · P11, P12 | [서명된 실행과 별도 ETL 대조](docs/VALIDATION.md#arithmetic-replay-with-a-separate-etl), [같은 실행의 ETW와 EventPipe 대조](docs/VALIDATION.md#signed-arithmetic-observations-in-etw-and-eventpipe), [계산 전후의 코드 해시와 메모리 영역](docs/VALIDATION.md#code-observations-around-arithmetic-windows), [계산 구간과 CPU 표본 선택](docs/VALIDATION.md#arithmetic-windows-and-cpu-sample-selection), [두 CPU 표본의 CLR 수명 대조](docs/VALIDATION.md#comparing-two-sampled-clr-lifetimes), [CPU 표본의 CLR 수명과 주소 재사용](docs/VALIDATION.md#clr-lifetimes-at-a-sampled-address), [CPU 이동과 적재 시점](docs/VALIDATION.md#cpu-changes-before-a-sample), [CPU별 PT·IBS 기능](docs/VALIDATION.md#local-trace-cpu-checks), [자체 ETW 표식의 CPU·시각과 손실](docs/VALIDATION.md#private-etw-marker-placement), [기록 스레드 수명](docs/VALIDATION.md#etw-writer-lifetime-checks), [기록 스레드의 문맥·코드 32바이트](docs/VALIDATION.md#etw-writer-context-and-code-bytes), [프로세스 종료 후 표식 재생](docs/VALIDATION.md#replay-of-saved-etw-writer-contexts), [부모의 스레드 수명 관측](docs/VALIDATION.md#etw-writer-observations-from-the-parent-process), [관측기 실행 서명](docs/VALIDATION.md#signed-etw-observer-launches), [감독자의 기록 스레드 수명 검증](docs/VALIDATION.md#supervisor-observation-of-live-etw-writer-handles), [저장한 CPU 표본과 문맥 전환 대조](docs/VALIDATION.md#cpu-samples-between-context-switches), [표본의 프로세스 수명과 이미지 범위](docs/VALIDATION.md#process-and-image-records-for-saved-cpu-samples), [별도 수집기의 .NET 스레드 표본](docs/VALIDATION.md#managed-thread-samples-from-an-owned-process), [작업 구간 전후의 JIT 코드·매핑](docs/VALIDATION.md#managed-code-observations-around-samples), [.NET 수집기 실행과 대상 수명 서명](docs/VALIDATION.md#supervised-managed-sample-captures), [JIT 버전별 표본과 코드 대조](docs/VALIDATION.md#managed-jit-version-comparisons), [모듈 해제 뒤 주소 재사용](docs/VALIDATION.md#managed-module-unload-and-address-reuse), [동적 메서드별 해제와 ID·주소 재사용](docs/VALIDATION.md#individual-dynamic-method-unloads), 여러 PT 구간의 분기·복귀·손실과 [재개 전후 코드 버전](docs/TRACE_IMPORT.md#code-versions-across-intel-pt-disable-and-enable) 대조, [서명된 수집 목록](docs/TRACE_IMPORT.md#signed-intel-pt-series-inventory)과 순서·누락 검증 | 실제 수집기와 수집 순번의 독립 검증, 표본 시점의 주소 공간·코드 바이트 대조, 실행 중 코드 변경·손실·재매핑·시계 충돌 실측, 지원 장비에서 PT/VMI 검증 |

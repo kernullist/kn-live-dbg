@@ -10035,6 +10035,37 @@ These [intervals](ARCHITECTURE.md#process-candidates-at-kmon-shutdown)
 do not establish a process lifetime. Keep the final queue separate from
 [departures](#process-candidate-turnover) and repeated per-record totals.
 
+<a id="kmon-collection-across-timeline-clears"></a>
+
+**KMON collection across timeline clears**
+
+On development main, inspect the final `coverage.pipeline` row in a
+retained session or its log. When KMON has a timeline at shutdown,
+`evidence.final_drain` is `true` and the following evidence fields
+are decimal strings. Use one final snapshot. Missing fields in earlier
+builds, periodic updates or a later stop without a timeline mean the
+counts are unavailable.
+
+| Evidence field | Meaning from arm to the frozen stop position |
+| --- | --- |
+| `live_source_assigned` | New timeline IDs across all sources and generations |
+| `live_source_read` | Rows reached by the collector, including rows filtered out before analysis |
+| `live_source_missing` | IDs skipped because rows had already been evicted or cleared |
+| `live_source_deferred` | IDs still beyond the collector cursor at the drain deadline |
+| `live_source_clears` | Clears in the interval, including clears of an empty store |
+
+Add read, missing and deferred to recover assigned. A clear need not lose
+any rows. `source_continuity_lost` is broader and counts observed clears
+as well as skipped IDs and other collection failures. Do not add it to
+the three row counts. `live_analysis_dropped` refers to the downstream
+queue. A read need not result in a successful classification.
+
+For a deferred live range, `coverage.shutdown_event` labels the two
+local IDs with `source_generation_after` and `source_generation_through`.
+Use `deferred_source_events` across generations. Subtracting local IDs
+can give a negative value. See [cursor rules](ARCHITECTURE.md#kmon-collection-across-timeline-clears)
+before comparing with [process creation hints](#kmon-process-creation-hints).
+
 <a id="kmon-process-creation-hints"></a>
 
 **KMON process creation hints**

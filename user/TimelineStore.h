@@ -165,8 +165,31 @@ public:
     std::vector<TimelineEvent> AllEvents() const;
     // Chronological events with EventId > minExclusive. maxCount 0 = unlimited.
     std::vector<TimelineEvent> RecentAfterEventId(uint64_t minExclusive, size_t maxCount) const;
-    // Cheap cursor helper for live consumers. Clear() resets this to 1, so a
-    // stale minExclusive would otherwise skip every new event forever.
+    // Positions are local to this store. The public EventId starts at 1
+    // after Clear. Base counts all assigned IDs in earlier generations.
+    struct LivePosition
+    {
+        uint64_t Generation = 0;
+        uint64_t Base = 0;
+        uint64_t EventId = 0;
+
+        uint64_t Assigned() const { return Base + EventId; }
+        bool At(const LivePosition& other) const
+        {
+            return Generation == other.Generation && EventId == other.EventId;
+        }
+    };
+    struct LivePage
+    {
+        // Cursor just before the first retained row, or at the fence if
+        // the requested suffix is gone. Its advance counts missing IDs.
+        LivePosition Before;
+        std::vector<TimelineEvent> Rows;
+    };
+    LivePosition LiveTail() const;
+    LivePage ReadLivePage(LivePosition after, size_t limit, const LivePosition* through = nullptr) const;
+    // Current generation only. Neither this scalar nor a separate read
+    // of RecentAfterEventId can distinguish equal IDs after a clear.
     uint64_t PeekNextEventId() const;
     TimelineGraphResult BuildGraph(const TimelineGraphQueryOptions& options) const;
     TimelineGraphResult BuildGraph(const TimelineGraphQueryOptions& options, TimelineScanBudget* budget) const;
@@ -209,6 +232,8 @@ private:
     std::deque<RetainedKey> EventKeysInOrder;
     std::set<std::wstring> EventKeys;
     uint64_t NextEventId = 1;
+    uint64_t LiveGeneration = 0;
+    uint64_t LiveBase = 0;
     uint64_t TiObserverCursor = 0;
     uint64_t LiveObserverCursor = 0;
     uint64_t ProcessHandleCursor = 0;

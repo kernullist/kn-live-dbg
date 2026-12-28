@@ -4023,6 +4023,76 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             const auto fresh = run.Recent(0, false);
             require(fresh.size() == 1 && fresh.front().Sequence == count + 1, "reuse-after-block-clear");
         }
+        // Force both sides of the old scalar cursor bug. A refill past
+        // the old ID used to hide its prefix, and a shorter refill at Stop
+        // could leave the entire new generation unexamined.
+        {
+            TimelineStore source(1024);
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            run.Options.LogDirectory = (root / L"live-reset").wstring();
+            run.Timeline = &source;
+            uint64_t serial = 0;
+            const auto add = [&](uint32_t pid, const wchar_t* action = L"process-create",
+                                 const wchar_t* label = L"kernel-live")
+            {
+                TimelineEvent raw;
+                raw.Source = label;
+                raw.Action = action;
+                raw.ProcessId = pid;
+                raw.Entity = L"owned-process.exe";
+                raw.TimestampFileTime = ObservationFileTime() + ++serial;
+                require(source.IngestEvents({raw}).Added == 1, "live-reset-add");
+            };
+            add(100); add(101); add(102);
+            run.LiveCursor = source.LiveTail();
+            run.ResetPipeline();
+            run.NextPipelineStatusMs = UINT64_MAX;
+            run.WatchPids.insert(71);
+            {
+                std::lock_guard<std::mutex> guard(run.LogMutex);
+                require(run.EnsureLogOpenLocked(), "live-reset-open");
+            }
+            const std::filesystem::path file(run.LogActivePath);
+            add(103); add(104);
+            source.Clear();
+            add(201); add(202); add(201, L"process-exit"); add(203, L"process-create", L"snapshot");
+            run.CollectLivePage(&source);
+            require(run.CollectedLive.Size() == 3 && run.LiveCursor.EventId == 4, "live-reset-refill");
+            add(204); add(205);
+            source.Clear();
+            source.Clear();
+            add(206); add(207);
+            // Rows already copied out of the old generation must survive.
+            run.IngestLiveTimeline();
+            require(run.LiveIngested.load() == 3, "live-reset-queued");
+            require(run.Stop(nullptr) && run.LogHandle == INVALID_HANDLE_VALUE, "live-reset-close");
+            const auto rows = run.Recent(0, false);
+            const auto findOne = [&](const wchar_t* kind) -> const KmonEvent&
+            {
+                const auto match = [&](const KmonEvent& item) { return item.Kind == kind; };
+                require(std::count_if(rows.begin(), rows.end(), match) == 1, "live-reset-unique");
+                return *std::find_if(rows.begin(), rows.end(), match);
+            };
+            const auto& end = findOne(L"coverage.pipeline").Evidence;
+            require(end.at(L"final_drain") == L"true" && end.at(L"live_source_assigned") == L"10" &&
+                end.at(L"live_source_read") == L"6" && end.at(L"live_source_missing") == L"4" &&
+                end.at(L"live_source_deferred") == L"0" && end.at(L"live_source_clears") == L"3" &&
+                end.at(L"source_continuity_lost") == L"7" && end.at(L"shutdown_events_processed") == L"2" &&
+                run.LiveIngested.load() == 5, "live-reset-counts");
+            const auto& hints = findOne(L"coverage.process_hints").Evidence.at(L"hints_json");
+            require(hints.find(L"\"received\":4,\"drain_received\":2,") != std::wstring::npos &&
+                hints.find(L"\"pending\":{\"count\":4,\"with_exit_hint\":1,") != std::wstring::npos, "live-reset-hints");
+            const auto saved = root / L"live-reset.jsonl";
+            std::wstring error;
+            const auto bytes = read(file);
+            require(run.SaveTo(saved.wstring(), &error) && read(saved) == bytes &&
+                bytes.find("\"live_source_missing\":\"4\"") != std::string::npos, "live-reset-saved");
+            require(run.Stop(nullptr) && read(file) == bytes, "live-reset-repeat");
+            const auto repeated = run.Recent(0, false);
+            require(repeated.size() == rows.size() + 1 && repeated.back().Kind == L"coverage.pipeline" &&
+                !repeated.back().Evidence.count(L"live_source_assigned"), "live-reset-no-replay");
+        }
         // Reopen both representations after shutdown. A second Stop cannot
         // append the old queue or reopen the closed log.
         {

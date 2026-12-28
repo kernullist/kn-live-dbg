@@ -9000,7 +9000,6 @@ bool KernelMonitor::Start(
             TiHealthState.clear();
             LastTiIngestTickMs = 0;
             MaxTiIngestGapMs = 0;
-            LiveCursorEventId = 0;
             CredscanWindows.clear();
             {
                 std::lock_guard<std::mutex> capturesLock(CapturesMutex);
@@ -9008,13 +9007,7 @@ bool KernelMonitor::Start(
                 CapturedBytes = 0;
                 CapturedFiles.clear();
             }
-            {
-                const uint64_t nextLive = timeline->PeekNextEventId();
-                if (nextLive > 1)
-                {
-                    LiveCursorEventId = nextLive - 1;
-                }
-            }
+            LiveCursor = timeline->LiveTail();
             WatchedUserPidCursor = 0;
             ChannelScanCursor = 0;
             WfpCalloutCursor = 0;
@@ -9358,19 +9351,18 @@ bool KernelMonitor::Stop(std::wstring* error, bool finalShutdown)
 
     // Freeze the upstream tail now; backpressure can leave events there.
     // Do not chase events emitted by shutdown itself beyond this boundary.
-    const uint64_t nextLive = timeline == nullptr ? 0 : timeline->PeekNextEventId();
-    const uint64_t liveFence = nextLive == 0 ? 0 : nextLive - 1;
+    const auto liveFence = timeline ? timeline->LiveTail() : LiveCursor;
     const TiSequenceSnapshot tiFence = ti == nullptr ? TiSequenceSnapshot{} : ti->RecentAfterSequenceWithStatus(TiCursorSequence, 1);
     // No queue producer can append now. Classify the admitted/deferred events
     // through the normal identity-fenced paths before draining their work.
     const uint64_t layoutBefore = LayoutChecked.load() + LayoutRejected.load();
     const uint64_t referencesBefore = ExecutionReferenceProcessed;
     const uint64_t eventDrainStarted = GetTickCount64();
-    while ((CollectedTi.Size() != 0 || CollectedLive.Size() != 0 || LiveCursorEventId < liveFence ||
+    while ((CollectedTi.Size() != 0 || CollectedLive.Size() != 0 || !LiveCursor.At(liveFence) ||
         TiCursorSequence < tiFence.LatestAssignedSequence) &&
         GetTickCount64() - eventDrainStarted < 5000)
     {
-        CollectLivePage(timeline, liveFence);
+        CollectLivePage(timeline, &liveFence);
         for (auto& event : CollectTiPage(ti, &tiFence)) { CollectedTi.Push(std::move(event)); }
         const auto pending = CollectedTi.Size() + CollectedLive.Size();
         IngestLiveTimeline();
@@ -9395,15 +9387,17 @@ bool KernelMonitor::Stop(std::wstring* error, bool finalShutdown)
         backlog.Evidence[L"deferred_source_events"] = std::to_wstring(deferred);
         RecordEvent(std::move(backlog));
     }
-    if (LiveCursorEventId < liveFence)
+    if (LiveCursor.Assigned() != liveFence.Assigned())
     {
-        const uint64_t deferred = liveFence - LiveCursorEventId;
+        const uint64_t deferred = liveFence.Assigned() - LiveCursor.Assigned();
         ShutdownEventsUnanalyzed += deferred;
         KmonEvent backlog;
         backlog.Kind = L"coverage.shutdown_event";
         backlog.Summary = L"upstream live events remained unanalyzed at shutdown deadline";
-        backlog.Evidence[L"source_event_after"] = std::to_wstring(LiveCursorEventId);
-        backlog.Evidence[L"source_event_through"] = std::to_wstring(liveFence);
+        backlog.Evidence[L"source_event_after"] = std::to_wstring(LiveCursor.EventId);
+        backlog.Evidence[L"source_event_through"] = std::to_wstring(liveFence.EventId);
+        backlog.Evidence[L"source_generation_after"] = std::to_wstring(LiveCursor.Generation);
+        backlog.Evidence[L"source_generation_through"] = std::to_wstring(liveFence.Generation);
         backlog.Evidence[L"deferred_source_events"] = std::to_wstring(deferred);
         RecordEvent(std::move(backlog));
     }
@@ -9486,7 +9480,7 @@ bool KernelMonitor::Stop(std::wstring* error, bool finalShutdown)
         }
         CaptureWriter.join();
     }
-    DrainPipelineEvents(true);
+    DrainPipelineEvents(true, UINT64_MAX, true, nullptr, nullptr, timeline ? &liveFence : nullptr);
 
     ReportProcessHints(HiddenProcessHintScan::Shutdown);
     // Keep the queue's cutoff separate from the time spent draining unrelated

@@ -179,6 +179,9 @@ void KernelMonitor::ResetPipeline()
     }
     CollectedTi.Reset();
     CollectedLive.Reset();
+    LiveArm = LiveCursor;
+    LiveSourceRead = 0;
+    LiveSourceMissing = 0;
     PriorityCaptures.Reset();
     ContinuedCaptures.Reset();
     CaptureTimings.Reset();
@@ -464,30 +467,25 @@ void KernelMonitor::CollectorLoop()
     }
 }
 
-void KernelMonitor::CollectLivePage(TimelineStore* timeline, uint64_t throughEventId)
+void KernelMonitor::CollectLivePage(TimelineStore* timeline, const TimelineStore::LivePosition* through)
 {
     if (timeline == nullptr) { return; }
-    if (LiveCursorEventId != 0 && timeline->PeekNextEventId() <= LiveCursorEventId)
-    {
-        LiveCursorEventId = 0;
-        CollectionLost.fetch_add(1);
-    }
     const size_t room = (std::min<size_t>)(512, CollectedLive.Available());
-    if (room == 0 || LiveCursorEventId >= throughEventId) { return; }
-    // The collector is the sole producer (Stop takes over only after joining
-    // it). Leave excess events in the timeline instead of consuming/dropping
-    // them. RecentAfterEventId treats a zero limit as unlimited.
-    auto events = timeline->RecentAfterEventId(LiveCursorEventId, room);
-    for (auto& event : events)
+    if (room == 0 || (through && LiveCursor.At(*through))) { return; }
+    // One producer. Do not consume the unread suffix while the queue is
+    // full. Page metadata and rows must come from the same generation.
+    auto page = timeline->ReadLivePage(LiveCursor, room, through);
+    const uint64_t missing = page.Before.Assigned() - LiveCursor.Assigned();
+    const uint64_t clears = page.Before.Generation - LiveCursor.Generation;
+    LiveSourceMissing += missing;
+    if (missing || clears) { CollectionLost.fetch_add(missing + clears); }
+    LiveCursor = page.Before;
+    for (auto& event : page.Rows)
     {
-        const uint64_t next = (std::min)(event.EventId, throughEventId);
-        if (next > LiveCursorEventId)
-        {
-            const uint64_t missing = next - LiveCursorEventId - (event.EventId <= throughEventId ? 1 : 0);
-            if (missing != 0) { CollectionLost.fetch_add(missing); }
-        }
-        LiveCursorEventId = next;
-        if (event.EventId > throughEventId) { break; }
+        // Commit only the row reached. If classification throws, later
+        // rows remain eligible for the next collection.
+        LiveCursor.EventId = event.EventId;
+        ++LiveSourceRead;
         if (Lower(event.Source) != L"kernel-live") { continue; }
         KmonEvent classified;
         const bool known = KmonClassifyLiveEvent(event, &classified);
@@ -2431,7 +2429,7 @@ bool KernelMonitor::QueueDiagnostic(KmonEvent&& event, size_t* before)
 }
 
 void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool includeRegions,
-    KmonDiagnosticTrace* trace, KmonAnalysisWork::Poll* poll)
+    KmonDiagnosticTrace* trace, KmonAnalysisWork::Poll* poll, const TimelineStore::LivePosition* liveFence)
 {
     const auto entered = ObservationPublicationNowUs();
     if (poll) { poll->Handler(KmonAnalysisStage::Events, entered); }
@@ -2558,6 +2556,16 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         event.Evidence[L"collector_max_gap_ms"] = std::to_wstring(CollectorMaxGapMs.load());
         AddTiSessionLossEvidence(event);
         event.Evidence[L"source_continuity_lost"] = std::to_wstring(CollectionLost.load());
+        // Only Stop has joined the collector and worker and frozen the source.
+        // These are all timeline IDs, before filtering on kernel-live.
+        if (finalDrain && liveFence)
+        {
+            event.Evidence[L"live_source_assigned"] = std::to_wstring(liveFence->Assigned() - LiveArm.Assigned());
+            event.Evidence[L"live_source_read"] = std::to_wstring(LiveSourceRead);
+            event.Evidence[L"live_source_missing"] = std::to_wstring(LiveSourceMissing);
+            event.Evidence[L"live_source_deferred"] = std::to_wstring(liveFence->Assigned() - LiveCursor.Assigned());
+            event.Evidence[L"live_source_clears"] = std::to_wstring(liveFence->Generation - LiveArm.Generation);
+        }
         event.Evidence[L"ti_analysis_dropped"] = std::to_wstring(CollectedTi.Loss());
         event.Evidence[L"live_analysis_dropped"] = std::to_wstring(CollectedLive.Loss());
         event.Evidence[L"ti_analysis_peak"] = std::to_wstring(CollectedTi.Peak());
@@ -4551,8 +4559,52 @@ bool KmonPipelineSelfTest()
                 ok = drained && ok;
             }
             if (ok) { phase = "source_shutdown"; }
-            for (const size_t sourceCapacity : {4096u, 1024u})
             {
+                // Stop freezes the old suffix. Clear and refill after the
+                // snapshot must not substitute rows or inflate its loss.
+                TimelineStore fencedTimeline(1024);
+                const auto fencedOwner = std::make_unique<KernelMonitor>();
+                auto& run = *fencedOwner;
+                run.Options.LogDirectory = unique;
+                const auto add = [&](uint32_t pid)
+                {
+                    TimelineEvent row;
+                    row.Source = L"kernel-live";
+                    row.Action = L"selftest-unclassified";
+                    row.Entity = L"fixture-" + std::to_wstring(pid);
+                    row.ProcessId = pid;
+                    return fencedTimeline.IngestEvents({row}).Added == 1;
+                };
+                bool frozen = add(101);
+                run.CollectLivePage(&fencedTimeline);
+                frozen = frozen && add(102) && add(103);
+                const auto fence = fencedTimeline.LiveTail();
+                // Model the terminal status at an exhausted drain budget
+                // independently of how long this machine takes to run.
+                run.DrainPipelineEvents(true, UINT64_MAX, true, nullptr, nullptr, &fence);
+                const auto frozenReports = run.Recent(0, false);
+                const auto frozenSummary = std::find_if(frozenReports.begin(), frozenReports.end(),
+                    [](const KmonEvent& row) { return row.Kind == L"coverage.pipeline"; });
+                frozen = frozen && frozenSummary != frozenReports.end() &&
+                    frozenSummary->Evidence.at(L"live_source_assigned") == L"3" &&
+                    frozenSummary->Evidence.at(L"live_source_read") == L"1" &&
+                    frozenSummary->Evidence.at(L"live_source_missing") == L"0" &&
+                    frozenSummary->Evidence.at(L"live_source_deferred") == L"2";
+                fencedTimeline.Clear();
+                frozen = frozen && add(201) && add(202) && add(203) && add(204);
+                run.CollectLivePage(&fencedTimeline, &fence);
+                run.CollectLivePage(&fencedTimeline, &fence);
+                TimelineEvent kept;
+                frozen = frozen && run.LiveCursor.At(fence) && run.LiveSourceMissing == 2 &&
+                    run.LiveSourceRead == 1 && run.CollectionLost.load() == 2 &&
+                    run.CollectedLive.Pop(&kept) && kept.ProcessId == 101 && run.CollectedLive.Size() == 0;
+                if (!frozen) { std::fprintf(stderr, "FAIL live source reset past stop fence\n"); }
+                ok = frozen && ok;
+            }
+            struct LivePressureCase { size_t Capacity; bool ClearWhenFull; };
+            for (const auto liveCase : {LivePressureCase{4096, false}, LivePressureCase{1024, false}, LivePressureCase{4096, true}})
+            {
+                const size_t sourceCapacity = liveCase.Capacity;
                 TimelineStore upstream(sourceCapacity);
                 std::vector<TimelineEvent> rawEvents(3000);
                 for (size_t index = 0; index < rawEvents.size(); ++index)
@@ -4573,29 +4625,44 @@ bool KmonPipelineSelfTest()
                 {
                     for (size_t page = 0; page < 4; ++page) { pressure.CollectLivePage(&upstream); }
                     preserved = preserved && pressure.CollectedLive.Available() == 0 &&
-                        pressure.LiveCursorEventId == 2048;
+                        pressure.LiveCursor.EventId == 2048;
                     pressure.CollectLivePage(&upstream);
-                    preserved = preserved && pressure.LiveCursorEventId == 2048 &&
+                    preserved = preserved && pressure.LiveCursor.EventId == 2048 &&
                         pressure.CollectedLive.Loss() == 0 && pressure.CollectionLost.load() == 0;
+                    if (liveCase.ClearWhenFull)
+                    {
+                        upstream.Clear();
+                        const auto refill = upstream.IngestEvents(rawEvents);
+                        pressure.CollectLivePage(&upstream);
+                        preserved = preserved && refill.Added == 3000 && pressure.LiveCursor.Generation == 0 &&
+                            pressure.LiveCursor.EventId == 2048 && pressure.LiveSourceMissing == 0;
+                    }
                 }
                 else
                 {
                     // The first retained event lies one past the shutdown
                     // fence: the single evicted event must count as lost.
-                    pressure.LiveCursorEventId = 1975;
-                    pressure.CollectLivePage(&upstream, 1976);
-                    preserved = preserved && pressure.LiveCursorEventId == 1976 &&
+                    pressure.LiveCursor.EventId = 1975;
+                    const TimelineStore::LivePosition fence{0, 0, 1976};
+                    pressure.CollectLivePage(&upstream, &fence);
+                    preserved = preserved && pressure.LiveCursor.EventId == 1976 &&
                         pressure.CollectionLost.load() == 1 && pressure.CollectedLive.Size() == 0;
-                    pressure.LiveCursorEventId = 0;
+                    pressure.LiveCursor = {};
+                    pressure.LiveSourceMissing = 0;
                     pressure.CollectionLost.store(0);
                 }
                 pressure.Stop(nullptr);
-                const uint64_t retained = sourceCapacity == 4096 ? 3000 : 1024;
-                preserved = preserved && pressure.LiveCursorEventId == 3000 &&
+                // The full queue keeps 2048 copied rows through clear. Only
+                // the 952 still upstream were lost. All 3000 new rows fit.
+                const uint64_t retained = liveCase.ClearWhenFull ? 5048 : sourceCapacity == 4096 ? 3000 : 1024;
+                const uint64_t missing = liveCase.ClearWhenFull ? 952 : 3000 - retained;
+                preserved = preserved && pressure.LiveCursor.EventId == 3000 &&
+                    pressure.LiveSourceRead == retained && pressure.LiveSourceMissing == missing &&
                     pressure.LiveIngested.load() == retained && pressure.ShutdownEventsProcessed == retained &&
                     pressure.CollectedLive.Size() == 0 && pressure.CollectedLive.Loss() == 0 &&
-                    pressure.CollectionLost.load() == 3000 - retained && pressure.ShutdownEventsUnanalyzed == 0;
-                if (!preserved) { std::fprintf(stderr, "FAIL live source backpressure/shutdown capacity=%zu\n", sourceCapacity); }
+                    pressure.CollectionLost.load() == missing + (liveCase.ClearWhenFull ? 1 : 0) &&
+                    pressure.ShutdownEventsUnanalyzed == 0;
+                if (!preserved) { std::fprintf(stderr, "FAIL live source backpressure/shutdown capacity=%zu reset=%d\n", sourceCapacity, liveCase.ClearWhenFull); }
                 ok = preserved && ok;
                 for (const auto& path : pressure.SessionLogPaths()) { DeleteFileW(path.c_str()); }
             }

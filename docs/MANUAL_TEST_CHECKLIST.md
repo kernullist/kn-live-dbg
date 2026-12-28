@@ -61,6 +61,13 @@ reused scheduler with identical inputs after stop. The
 in `--self-test all` and `--self-test record-events` exercise a final
 worker batch, repeated stop, the event ring and reopening the written log.
 
+Run the offline controller with `--self-test timeline` for equal IDs after
+clear, short pages and the frozen tail. In `--self-test console`, check
+`kmon-lifecycle-regression` for full queues and eviction at the fence.
+In `--self-test record-events`, verify the [mixed-source reset case](VALIDATION.md#kmon-collection-across-timeline-clears-on-2026-12-28)
+and the reopened log. Confirm that the [source counts](COMMAND_REFERENCE.md#kmon-collection-across-timeline-clears)
+exclude pre-arm records and cannot be replayed by an empty second stop.
+
 Exercise the [creation hint accounting](COMMAND_REFERENCE.md#kmon-process-creation-hints)
 with the standalone `--hints-json` fixture. Keep a separate denominator
 for repeated notifications. Compare the ordered PID list at the 120,000 ms
