@@ -159,6 +159,11 @@ layout 후보의 이미지 비교는 방문당 최대 8페이지로 순회한다
 `balanced`가 참이어도 유실은 있을 수 있다. 거짓이면 상세 집계를 사용할 수 없다.
 [초기화 전후 검증](VALIDATION.md#kmon-collection-across-timeline-clears-on-2026-12-28)에서 이전 번호가 재사용된 사례를 확인한다.
 
+번호 발급 전의 상태는 [수집 기록](COMMAND_REFERENCE.md#kmon-timeline-admission)에서 확인한다.
+읽기 실패는 건수만 알 수 있다. 반환 뒤 저장하지 못한 행과 종료 시 아직 처리 중인 행은 따로 센다.
+드라이버의 누적 유실 증가량과 응답에서 빠진 순번은 한 사건을 함께 가리킬 수 있으므로 합산하지 않는다.
+비교할 수 없는 구간은 두 값이 모두 null이다. [모의 검증](VALIDATION.md#kmon-timeline-admission-on-2026-12-28)에서는 중간에 누계가 감소한 경우를 포함한다.
+
 `coverage.pipeline`은 원본 연속성 손실, TI/라이브 분석 큐 손실·최대 점유,
 layout 병합 및 참조 접수·처리·만료를 구분한다. `execution_references_peak`와
 `execution_references_max_queue_wait_ms`는 참조 큐의 최대 점유와 처리·만료까지의

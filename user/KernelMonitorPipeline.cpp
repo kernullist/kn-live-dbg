@@ -27,6 +27,83 @@
 
 namespace
 {
+    constexpr const wchar_t* LiveGroupNames[] = {
+        L"ring_create", L"ring_exit", L"ring_other",
+        L"label_create", L"label_exit", L"label_other", L"other_source"
+    };
+    static_assert(std::size(LiveGroupNames) == TimelineStore::LiveKindCount);
+
+    std::wstring DrainSampleJson(const TimelineStore::DrainSample& sample)
+    {
+        return L"{\"next\":" + std::to_wstring(sample.Next) +
+            L",\"remaining\":" + std::to_wstring(sample.Remaining) +
+            L",\"dropped\":" + std::to_wstring(sample.Dropped) +
+            L",\"rows\":" + std::to_wstring(sample.Rows) +
+            L",\"valid\":" + (sample.Valid ? L"true}" : L"false}");
+    }
+
+    std::wstring LiveAdmissionJson(const TimelineStore::LivePosition& arm, const TimelineStore::LivePosition& fence)
+    {
+        constexpr auto bad = L"{\"scope\":\"timeline_admission\",\"balanced\":false}";
+        const auto& a = arm.Admission;
+        const auto& b = fence.Admission;
+        if (b.Samples < a.Samples || b.Failures < a.Failures || b.Rows < a.Rows ||
+            b.Abandoned < a.Abandoned || b.Direct < a.Direct || b.Invalid < a.Invalid ||
+            b.Regressions < a.Regressions) { return bad; }
+        const auto samples = b.Samples - a.Samples, rows = b.Rows - a.Rows;
+        const auto abandoned = b.Abandoned - a.Abandoned, direct = b.Direct - a.Direct;
+        const auto invalid = b.Invalid - a.Invalid, regressions = b.Regressions - a.Regressions;
+        if (invalid > samples || regressions > samples - invalid ||
+            rows > UINT64_MAX - a.Pending || direct > UINT64_MAX - a.Pending - rows) { return bad; }
+        uint64_t left = a.Pending + rows + direct;
+        std::wstring duplicates = L"{";
+        for (size_t k = 0; k < std::size(LiveGroupNames); ++k)
+        {
+            if (b.Duplicates[k] < a.Duplicates[k] || fence.Counts[k] < arm.Counts[k]) { return bad; }
+            const auto duplicate = b.Duplicates[k] - a.Duplicates[k];
+            if (k <= TimelineStore::RingOther)
+            {
+                const auto assigned = fence.Counts[k] - arm.Counts[k];
+                if (duplicate > left || assigned > left - duplicate) { return bad; }
+                left -= duplicate + assigned;
+            }
+            if (k) { duplicates += L","; }
+            duplicates += L"\"";
+            duplicates += LiveGroupNames[k];
+            duplicates += L"\":" + std::to_wstring(duplicate);
+        }
+        if (abandoned > left || left - abandoned != b.Pending) { return bad; }
+        duplicates += L"}";
+
+        // A driver counter is global to a capture, not to a KMON run.
+        // Without a prior reading, the first drain is only a baseline.
+        const auto& begin = a.Samples ? a.Last : b.First;
+        const auto& end = b.Last;
+        std::wstring dropped = L"null", gaps = L"null";
+        if (samples && (a.Samples || samples > 1) && begin.Valid && end.Valid && !invalid && !regressions)
+        {
+            const auto omit = a.Samples ? 0 : begin.Rows;
+            const auto from = begin.Next - begin.Remaining, to = end.Next - end.Remaining;
+            if (omit > rows || to < from || to - from < rows - omit || end.Dropped < begin.Dropped) { return bad; }
+            dropped = std::to_wstring(end.Dropped - begin.Dropped);
+            gaps = std::to_wstring(to - from - (rows - omit));
+        }
+        return L"{\"scope\":\"timeline_admission\",\"balanced\":true,\"samples\":" + std::to_wstring(samples) +
+            L",\"failures\":" + std::to_wstring(b.Failures - a.Failures) +
+            L",\"rows\":" + std::to_wstring(rows) +
+            L",\"pending_begin\":" + std::to_wstring(a.Pending) +
+            L",\"pending_end\":" + std::to_wstring(b.Pending) +
+            L",\"abandoned\":" + std::to_wstring(abandoned) +
+            L",\"direct\":" + std::to_wstring(direct) +
+            L",\"duplicates\":" + duplicates +
+            L",\"invalid\":" + std::to_wstring(invalid) +
+            L",\"regressions\":" + std::to_wstring(regressions) +
+            L",\"baseline\":\"" + (!samples ? L"none" : a.Samples ? L"prior" : L"first") +
+            L"\",\"begin\":" + (samples ? DrainSampleJson(begin) : L"null") +
+            L",\"end\":" + (samples ? DrainSampleJson(end) : L"null") +
+            L",\"dropped_change\":" + dropped + L",\"sequence_gaps\":" + gaps + L"}";
+    }
+
     // Only requested by a private drain trace. Query both endpoints on
     // this consumer thread and preserve a failed reading as missing.
     std::optional<uint64_t> RecordThreadTicks() noexcept
@@ -474,14 +551,9 @@ std::wstring KernelMonitor::LiveSourceJson(const TimelineStore::LivePosition& fe
     // Only called after both owners have joined. Preserve the scalar
     // totals if a stage is inconsistent, without inventing a breakdown.
     constexpr auto invalid = L"{\"scope\":\"timeline_ids\",\"balanced\":false,\"groups\":null}";
-    constexpr const wchar_t* names[] = {
-        L"ring_create", L"ring_exit", L"ring_other",
-        L"label_create", L"label_exit", L"label_other", L"other_source"
-    };
-    static_assert(std::size(names) == TimelineStore::LiveKindCount);
     std::wstring json = L"{\"scope\":\"timeline_ids\",\"balanced\":true,\"groups\":{";
     uint64_t assignedTotal = 0, readTotal = 0, missingTotal = 0, ingestedTotal = 0;
-    for (size_t k = 0; k < std::size(names); ++k)
+    for (size_t k = 0; k < std::size(LiveGroupNames); ++k)
     {
         const auto start = LiveArm.Counts[k], current = LiveCursor.Counts[k], end = fence.Counts[k];
         const auto read = LiveFlow.Read[k], queued = LiveFlow.Queued[k], ingested = LiveFlow.Ingested[k];
@@ -501,7 +573,7 @@ std::wstring KernelMonitor::LiveSourceJson(const TimelineStore::LivePosition& fe
         ingestedTotal += ingested;
         if (k) { json += L","; }
         json += L"\"";
-        json += names[k];
+        json += LiveGroupNames[k];
         json += L"\":{\"assigned\":" + std::to_wstring(assigned) +
             L",\"read\":" + std::to_wstring(read) +
             L",\"missing\":" + std::to_wstring(missing) +
@@ -2621,6 +2693,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
             event.Evidence[L"live_source_deferred"] = std::to_wstring(liveFence->Assigned() - LiveCursor.Assigned());
             event.Evidence[L"live_source_clears"] = std::to_wstring(liveFence->Generation - LiveArm.Generation);
             event.Evidence[L"live_source_groups_json"] = LiveSourceJson(*liveFence);
+            event.Evidence[L"live_source_admission_json"] = LiveAdmissionJson(LiveArm, *liveFence);
         }
         event.Evidence[L"ti_analysis_dropped"] = std::to_wstring(CollectedTi.Loss());
         event.Evidence[L"live_analysis_dropped"] = std::to_wstring(CollectedLive.Loss());
@@ -4649,6 +4722,11 @@ bool KmonPipelineSelfTest()
                     frozenSummary->Evidence.at(L"live_source_groups_json").find(
                         L"\"label_other\":{\"assigned\":3,\"read\":1,\"missing\":0,\"deferred\":2,\"queued\":1,\"ingested\":0,")
                         != std::wstring::npos;
+                auto invalidAdmission = fence;
+                invalidAdmission.Admission.Pending = 1;
+                frozen = frozen && frozenSummary->Evidence.at(L"live_source_admission_json").find(
+                    L"\"baseline\":\"none\",\"begin\":null,\"end\":null") != std::wstring::npos &&
+                    LiveAdmissionJson(run.LiveArm, invalidAdmission).find(L"\"balanced\":false") != std::wstring::npos;
                 ++run.LiveFlow.Queued[TimelineStore::LabelOther];
                 frozen = frozen && run.LiveSourceJson(fence) == L"{\"scope\":\"timeline_ids\",\"balanced\":false,\"groups\":null}";
                 --run.LiveFlow.Queued[TimelineStore::LabelOther];

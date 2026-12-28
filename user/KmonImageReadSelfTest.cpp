@@ -4035,7 +4035,12 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             auto& run = *owner;
             run.Options.LogDirectory = (root / (mixedOrigins ? L"live-origins" : L"live-reset")).wstring();
             run.Timeline = &source;
-            uint64_t serial = 0;
+            uint64_t serial = 0, sequence = 0, drops = 5;
+            std::mutex io;
+            TimelineLiveStatus status{};
+            using Batch = TimelineStore::LiveDrain;
+            auto carry = std::make_unique<Batch>(source);
+            Batch pending(source);
             const auto add = [&](uint32_t pid, const wchar_t* action = L"process-create",
                                  const wchar_t* label = L"kernel-live")
             {
@@ -4048,6 +4053,7 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                 raw.Entity = L"owned-process.exe";
                 raw.TimestampFileTime = ObservationFileTime() + ++serial;
                 require(source.IngestEvents({raw}).Added == 1, "live-reset-add");
+                if (pid == 4) { require(!source.IngestEvents({raw}).Added, "live-duplicate-label"); }
             };
             const auto ring = [&](uint32_t pid, uint32_t type = KNDBG_TIMELINE_EVENT_PROCESS_CREATE)
             {
@@ -4055,14 +4061,34 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                 raw.Type = type;
                 raw.ProcessId = pid;
                 raw.ImagePath = L"owned-process.exe";
-                raw.Sequence = ++serial;
-                raw.Timestamp100ns = ObservationFileTime() + serial;
-                require(source.IngestKernelLive({raw}).Added == 1, "live-reset-ring");
+                raw.Sequence = ++sequence;
+                raw.Timestamp100ns = ObservationFileTime() + ++serial;
+                Batch batch(source);
+                require(batch.Read(io, status, [&](auto* rows, auto* sample)
+                {
+                    rows->push_back(raw);
+                    *sample = {0, 0, 0, drops, sequence + 1};
+                    return true;
+                }) && batch.Ingest().Added == 1, "live-reset-ring");
+                if (pid == 4) { require(!source.IngestKernelLive({raw}).Added, "live-duplicate-direct"); }
             };
             add(100);
             if (mixedOrigins) { ring(101); } else { add(101); }
             add(102);
+            if (mixedOrigins)
+            {
+                require(carry->Read(io, status, [&](auto* rows, auto* sample)
+                {
+                    rows->resize(2);
+                    for (auto& row : *rows) { row.Sequence = ++sequence; }
+                    *sample = {0, 0, 2, drops, sequence + 3};
+                    return true;
+                }), "live-read-before-arm");
+                sequence += 2;
+                drops += 3;
+            }
             run.LiveCursor = source.LiveTail();
+            carry.reset();
             run.ResetPipeline();
             run.NextPipelineStatusMs = UINT64_MAX;
             run.WatchPids.insert(71);
@@ -4093,6 +4119,31 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             source.Clear();
             if (mixedOrigins) { add(206, L"PrOcEsS-CrEaTe", L"Kernel-Live"); ring(207); }
             else { add(206); add(207); }
+            Batch empty(source), last(source);
+            require(empty.Read(io, status, [&](auto*, auto* sample)
+            {
+                *sample = {0, 0, 0, drops, mixedOrigins ? sequence + 1 : 10};
+                return true;
+            }) && empty.Ingest().SourceRecords == 0, "live-empty-sample");
+            if (mixedOrigins)
+            {
+                require(!last.Read(io, status, [](auto*, auto*) { return false; }), "live-failed-sample");
+                require(pending.Read(io, status, [&](auto* events, auto* sample)
+                {
+                    events->resize(1);
+                    events->front().Sequence = ++sequence;
+                    *sample = {0, 0, 2, drops, sequence + 3};
+                    return true;
+                }), "live-pending-at-fence");
+            }
+            else
+            {
+                require(last.Read(io, status, [](auto*, auto* sample)
+                {
+                    *sample = {0, 0, 0, 0, 1};
+                    return true;
+                }) && last.Ingest().SourceRecords == 0, "live-driver-counter-reset");
+            }
             // Rows already copied out of the old generation must survive.
             run.IngestLiveTimeline();
             require(run.LiveIngested.load() == queued, "live-reset-queued");
@@ -4115,6 +4166,10 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                 hints.find(mixedOrigins ? L"\"pending\":{\"count\":4,\"with_exit_hint\":2," :
                     L"\"pending\":{\"count\":4,\"with_exit_hint\":1,") != std::wstring::npos, "live-reset-hints");
             const auto& groups = end.at(L"live_source_groups_json");
+            const auto& admission = end.at(L"live_source_admission_json");
+            require(admission.find(L"\"balanced\":true") != std::wstring::npos &&
+                admission.find(mixedOrigins ? L"\"dropped_change\":3,\"sequence_gaps\":2" :
+                    L"\"dropped_change\":null,\"sequence_gaps\":null") != std::wstring::npos, "live-admission-window");
             require(groups.find(L"\"balanced\":true") != std::wstring::npos, "live-reset-balanced");
             const auto saved = root / (mixedOrigins ? L"live-origins.jsonl" : L"live-reset.jsonl");
             std::wstring error;
@@ -4122,14 +4177,16 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             require(run.SaveTo(saved.wstring(), &error) && read(saved) == bytes &&
                 bytes.find("\"live_source_missing\":\"4\"") != std::string::npos, "live-reset-saved");
             require(bytes.find("\"live_source_groups_json\":" + mcpjson::WideToUtf8(mcpjson::Quote(groups))) != std::string::npos &&
+                bytes.find("\"live_source_admission_json\":" + mcpjson::WideToUtf8(mcpjson::Quote(admission))) != std::string::npos &&
                 bytes.find("\"hints_json\":" + mcpjson::WideToUtf8(mcpjson::Quote(hints))) != std::string::npos,
                 "live-reset-serialized");
             if (!liveSourceCases.empty()) { liveSourceCases += L","; }
-            liveSourceCases += L"{\"flow\":" + groups + L",\"hints\":" + hints + L"}";
+            liveSourceCases += L"{\"flow\":" + groups + L",\"hints\":" + hints + L",\"admission\":" + admission + L"}";
             require(run.Stop(nullptr) && read(file) == bytes, "live-reset-repeat");
             const auto repeated = run.Recent(0, false);
             require(repeated.size() == rows.size() + 1 && repeated.back().Kind == L"coverage.pipeline" &&
                 !repeated.back().Evidence.count(L"live_source_assigned") &&
+                !repeated.back().Evidence.count(L"live_source_admission_json") &&
                 !repeated.back().Evidence.count(L"live_source_groups_json"), "live-reset-no-replay");
         }
         // Reopen both representations after shutdown. A second Stop cannot

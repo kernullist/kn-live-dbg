@@ -22008,27 +22008,19 @@ static bool ControlTimelineLive(
 static bool DrainTimelineLiveEvents(
     DeviceClient* device,
     uint32_t maxEvents,
-    std::vector<TimelineLiveEvent>* events,
+    TimelineStore::LiveDrain* batch,
     TimelineLiveStatus* status,
     std::wstring* error)
 {
-    bool ok = false;
-    std::lock_guard<std::mutex> lock(g_TimelineLiveIoMutex);
-
-    do
+    return batch->Read(g_TimelineLiveIoMutex, *status, [&](auto* events, auto* sample)
     {
         if (device == nullptr || !device->IsOpen())
         {
-            if (error != nullptr)
-            {
-                *error = L"driver device is not open";
-            }
-            break;
+            if (error != nullptr) { *error = L"driver device is not open"; }
+            return false;
         }
-        ok = device->DrainTimelineEvents(maxEvents, events, status, error);
-    } while (false);
-
-    return ok;
+        return device->DrainTimelineEvents(maxEvents, events, sample, error);
+    });
 }
 
 class TimelineAutoDrainWorker
@@ -22140,7 +22132,7 @@ private:
                 bool busy = false;
                 try
                 {
-                    std::vector<TimelineLiveEvent> liveEvents;
+                    TimelineStore::LiveDrain liveEvents(state->Timeline);
                     TimelineLiveStatus drainStatus = {};
                     std::wstring error;
                     if (!DrainTimelineLiveEvents(device, 1024, &liveEvents, &drainStatus, &error))
@@ -22153,10 +22145,10 @@ private:
                         continue;
                     }
 
-                    TimelineIngestResult result = state->Timeline.IngestKernelLive(liveEvents);
-                    RecordDrain(liveEvents.size(), result.Added);
+                    TimelineIngestResult result = liveEvents.Ingest();
+                    RecordDrain(static_cast<size_t>(result.SourceRecords), result.Added);
 
-                    busy = liveEvents.size() >= 1024 || drainStatus.Count > 0;
+                    busy = result.SourceRecords >= 1024 || drainStatus.Count > 0;
                 }
                 catch (...)
                 {
@@ -22957,7 +22949,7 @@ static void RefreshTimelineDashboardEvidence(
             bool currentLiveActive = (currentStatus.Flags & KNDBG_TIMELINE_STATUS_ACTIVE) != 0;
             if (currentLiveActive || currentStatus.Count != 0)
             {
-                std::vector<TimelineLiveEvent> liveEvents;
+                TimelineStore::LiveDrain liveEvents(state.Timeline);
                 TimelineLiveStatus drainStatus = {};
                 if (DrainTimelineLiveEvents(
                         device,
@@ -22966,17 +22958,17 @@ static void RefreshTimelineDashboardEvidence(
                         &drainStatus,
                         &liveError))
                 {
-                    TimelineIngestResult liveResult = state.Timeline.IngestKernelLive(liveEvents);
+                    TimelineIngestResult liveResult = liveEvents.Ingest();
                     bool liveActive = (drainStatus.Flags & KNDBG_TIMELINE_STATUS_ACTIVE) != 0;
                     if (liveActive ||
                         drainStatus.Count != 0 ||
-                        liveEvents.size() != 0 ||
+                        liveResult.SourceRecords != 0 ||
                         liveResult.Added != 0 ||
                         liveResult.Dropped != 0)
                     {
                         PrintColoredText(L"[timeline.dashboard]", KNDBG_COLOR_DIM);
                         std::wcout << L" kernel_live active=" << (liveActive ? L"yes" : L"no")
-                                   << L" drained=" << liveEvents.size()
+                                   << L" drained=" << liveResult.SourceRecords
                                    << L" added=" << liveResult.Added
                                    << L" dropped=" << liveResult.Dropped
                                    << L" queued=" << drainStatus.Count
@@ -25481,7 +25473,7 @@ static void HandleTimelineCommand(
                 else
                 {
                     size_t liveLimit = std::min<size_t>(update.Limit, 1024);
-                    std::vector<TimelineLiveEvent> liveEvents;
+                    TimelineStore::LiveDrain liveEvents(state.Timeline);
                     TimelineLiveStatus drainStatus = {};
                     std::wstring liveError;
                     if (!DrainTimelineLiveEvents(
@@ -25496,7 +25488,7 @@ static void HandleTimelineCommand(
                     }
                     else
                     {
-                        TimelineIngestResult liveResult = state.Timeline.IngestKernelLive(liveEvents);
+                        TimelineIngestResult liveResult = liveEvents.Ingest();
                         PrintTimelineIngestResult(L"kernel-live", liveResult);
                         TimelineLiveStatus live = {};
                         if (QueryTimelineLiveStatus(device, &live, &liveError))
@@ -25822,7 +25814,7 @@ static void HandleTimelineCommand(
                     break;
                 }
 
-                std::vector<TimelineLiveEvent> liveEvents;
+                TimelineStore::LiveDrain liveEvents(state.Timeline);
                 TimelineLiveStatus drainStatus = {};
                 std::wstring liveError;
                 if (!DrainTimelineLiveEvents(device, static_cast<uint32_t>(limit), &liveEvents, &drainStatus, &liveError))
@@ -25831,7 +25823,7 @@ static void HandleTimelineCommand(
                     break;
                 }
 
-                TimelineIngestResult result = state.Timeline.IngestKernelLive(liveEvents);
+                TimelineIngestResult result = liveEvents.Ingest();
                 PrintTimelineIngestResult(L"kernel-live", result);
                 TimelineLiveStatus live = {};
                 if (QueryTimelineLiveStatus(device, &live, &liveError))

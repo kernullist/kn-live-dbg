@@ -36257,3 +36257,67 @@ from the current tree does not erase their Git history or raw local artifacts.
 | 2026-10-25 621d16e 대상 종료 감시 경합 리뷰 | [PENDING_WATCH_REVIEW_20261025.md](https://github.com/kernullist/kn-live-dbg/blob/v0.0.36/docs/PENDING_WATCH_REVIEW_20261025.md) |
 | Evasion research ledger refresh - 2026-09-20 | [RESEARCH_REFRESH_20260920.md](https://github.com/kernullist/kn-live-dbg/blob/v0.0.36/docs/RESEARCH_REFRESH_20260920.md) |
 | 2026-10-23 CI/HVCI 및 메모리 탐지 검토 | [RESEARCH_REFRESH_20261023.md](https://github.com/kernullist/kn-live-dbg/blob/v0.0.36/docs/RESEARCH_REFRESH_20261023.md) |
+
+## KMON timeline admission on 2026-12-28
+
+On development main, [LiveDrain](../user/TimelineStore.cpp) records
+the result of a read before assigning IDs. The previous
+[source counts](#kmon-timeline-source-groups-on-2026-12-28) started
+at assignment. The [controller fixture](../user/KmonImageReadSelfTest.cpp)
+supplied controlled responses to the same batch reader used for automatic
+and explicit drains. It closed each log, compared its bytes with the
+saved events and checked that a second stop did not repeat the evidence.
+The [offline reader](COMMAND_REFERENCE.md#kmon-timeline-admission)
+reopened both files in a separate run and reproduced the file digests,
+admission fields and source groups.
+
+| Observation | Two empty reads | Mixed input |
+| --- | ---: | ---: |
+| Successful reads / failed attempts | 2 / 0 | 8 / 1 |
+| Pending at arm / returned / direct | 0 / 0 / 0 | 2 / 7 / 1 |
+| Assigned ring IDs / ring duplicates | 0 / 0 | 6 / 1 |
+| Abandoned / pending at stop | 0 / 0 | 2 / 1 |
+| Label duplicates | 0 | 1 |
+| Driver counter increase / sequence gaps | unknown / unknown | 3 / 2 |
+
+In the mixed run the last reading at arm reported next sequence 6
+and two remaining. The last response reported 15 and two remaining.
+The unread position advanced by nine, while seven rows arrived.
+The driver counter rose from five to eight. These figures cannot
+identify the missing rows or the effect of the failed read. In the
+empty run the next sequence fell from ten to one and the counter fell
+from five to zero. The reader rejected a zero delta for that interval.
+
+[Store tests](../user/TimelineSelfTest.cpp) completed a later batch on
+another thread before committing the earlier one, cleared the store
+between commits, retried a batch, and exercised malformed sequences,
+a failed read with partial output, an exception and rejected reuse.
+The separate [allocation test](../tools/timeline-admission-selftest.cpp)
+failed one allocation at a time and retried all three rows each time.
+
+| Committed prefix at failure | Allocation points | Abandoned suffix | IDs added by retry |
+| ---: | ---: | ---: | ---: |
+| 0 | 2,649 | 3 | 3 |
+| 1 | 2,596 | 2 | 2 |
+| 2 | 2,596 | 1 | 1 |
+
+Two runs and the [documented procedure](MANUAL_TEST_CHECKLIST.md#timeline-admission-allocation-test)
+gave the same 7,841 points. Counts depend on the compiler and library.
+The retry restored IDs 1 through 3 with their original PIDs. The
+[analysis controls](../tools/test-record-events.py) checked 2,849
+conditions with three fixture versions. A counterexample exposed a
+reader that accepted pending rows before the very first successful read.
+The reader now rejects that combination even if the sums agree.
+Older reports without admission still replay by default.
+
+The isolated x64 Release build recompiled 19 affected translation units
+and checked 187 reused objects. Five timeline runs passed all 103 checks,
+including the previous 99 in order. The twelve recording workloads
+provided complete receipts. The full offline self-test exited successfully.
+Its unrelated cross-process copy-on-write check was skipped because the
+separate target executable was absent.
+
+No driver was loaded. Device counters came from controlled replies.
+This does not measure sustained host pressure, sampling latency, hidden
+resets between readings or which records a failed device operation
+consumed. [Scope and limitations](ARCHITECTURE.md#kmon-timeline-admission)

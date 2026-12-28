@@ -10111,6 +10111,56 @@ Use `drain_hints` for `drain_received`. The offline reader checks the
 terminal source event alone. It does not infer a session join between
 adjacent rows. See the [source rules](ARCHITECTURE.md#kmon-timeline-source-groups).
 
+<a id="kmon-timeline-admission"></a>
+
+**KMON timeline admission**
+
+On development main, `coverage.pipeline` carries
+`evidence.live_source_admission_json` at shutdown. To require this
+evidence in a closed private log or both schedules of the offline test,
+run the corresponding command.
+
+```powershell
+python tools/analyze-record-events.py --live-log $log --require-admission
+python tools/analyze-record-events.py --exe $exe --require-complete --require-admission
+```
+
+The reader checks admission whenever present. Older source reports can
+omit it unless requested. With the option, missing evidence returns 1
+and no report. For log size and rotation rules see
+[source groups](#kmon-timeline-source-groups).
+
+| Field under `admission` | Meaning |
+| --- | --- |
+| `samples`, `failures` | Successful responses including empty reads, and attempts with no reliable response |
+| `rows` | Decoded rows returned by successful reads |
+| `pending_begin`, `pending_end` | Returned rows still awaiting a store decision at each boundary |
+| `abandoned` | Rows left uncommitted when a batch was released |
+| `direct` | Completed ring inputs outside the drain reader |
+| `duplicates` | Suppressed inserts by the same seven groups as the ID report |
+| `invalid`, `regressions` | Inconsistent response sequences and backward transitions between valid responses |
+| `baseline` | `prior` uses the last response at arm, `first` uses the first response in this window, `none` means no successful read in the window |
+| `begin`, `end` | Baseline and last response with next sequence, remaining depth, cumulative drops, rows returned and validity |
+| `dropped_change`, `sequence_gaps` | Observed increase in the driver drop counter and sequences absent from these responses |
+
+Add `pending_begin`, `rows` and `direct`. The result must equal
+`pending_end` plus `abandoned` plus assignments and duplicates in
+the three ring groups. Label duplicates are outside this sum. If the
+balance fails the controller reports `balanced: false` and the reader
+rejects the admission record.
+
+For each endpoint subtract `remaining` from `next`. Subtract the
+baseline result from the final result and then subtract the rows
+returned **after** the baseline to obtain the gap count. With
+`baseline=first`, exclude the first response's rows from that last
+subtraction. Both interval values are null without two comparable
+samples, on malformed sequences or after a counter regression.
+
+The baseline can predate arming. An unseen reset or another consumer
+can change the result. Never add driver drops, sequence gaps, duplicate
+counts and missing IDs to estimate total loss. See the
+[observation boundaries](ARCHITECTURE.md#kmon-timeline-admission).
+
 <a id="kmon-process-creation-hints"></a>
 
 **KMON process creation hints**

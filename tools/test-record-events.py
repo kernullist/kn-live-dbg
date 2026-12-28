@@ -240,6 +240,52 @@ def controls(oracle):
                          result.stderr.startswith(b"record event analysis failed ("), "malformed CLI input")
 
 
+def admission_controls(oracle, groups):
+    read = M["admission"]
+    zeros = dict.fromkeys(groups, 0)
+    empty = dict(scope="timeline_admission", balanced=True, samples=0, failures=1, rows=0, pending_begin=0,
+                 pending_end=0, abandoned=0, direct=9, invalid=0, regressions=0, duplicates=zeros,
+                 baseline="none", begin=None, end=None, dropped_change=None, sequence_gaps=None)
+    oracle.check(read(oracle, empty, groups) == empty, "no successful IO is not a zero driver delta")
+    first = dict(next=14, remaining=2, rows=4, dropped=100, valid=True)
+    last = dict(next=23, remaining=3, rows=6, dropped=109, valid=True)
+    sample = dict(empty, samples=2, rows=10, direct=0, baseline="first", begin=first, end=last,
+                  duplicates=dict(zeros, ring_create=1, label_other=7), dropped_change=9, sequence_gaps=2)
+    oracle.check(read(oracle, sample, groups) == sample, "first reading excludes its own rows")
+    single = dict(sample, samples=1, rows=4, direct=6, end=first, dropped_change=None, sequence_gaps=None)
+    oracle.check(read(oracle, single, groups) == single, "one drain alone gives no interval")
+    prior = dict(sample, baseline="prior", samples=1, rows=6, pending_begin=5, pending_end=1)
+    oracle.check(read(oracle, prior, groups) == prior, "prior pending and final pending need not match")
+    reset = dict(prior, end=dict(last, dropped=1), regressions=1, dropped_change=None, sequence_gaps=None)
+    malformed = dict(reset, end=dict(last, valid=False), invalid=1, regressions=0)
+    oracle.check(read(oracle, reset, groups) == reset and read(oracle, malformed, groups) == malformed,
+                 "resets and uninterpretable sequences keep the received rows visible")
+    for key in sample:
+        bad = sample.copy()
+        del bad[key]
+        reject(oracle, lambda: read(Oracle(), bad, groups), "incomplete admission")
+    for key in ("samples", "failures", "rows", "pending_begin", "pending_end", "direct", "abandoned",
+                "invalid", "regressions", "dropped_change", "sequence_gaps"):
+        for value in (True, 1.0, -1, str(sample[key]), 1 << 64):
+            reject(oracle, lambda: read(Oracle(), dict(sample, **{key: value}), groups), "unsigned admission counter")
+    for key in zeros:
+        reject(oracle, lambda: read(Oracle(), dict(sample, duplicates=dict(zeros, **{key: False})), groups),
+               "typed duplicate counts")
+    for wrong in (dict(sample, extra=0), dict(sample, balanced=1), dict(sample, scope="timeline_ids"),
+                  dict(sample, dropped_change=109), dict(sample, sequence_gaps=9), dict(sample, pending_end=1),
+                  dict(sample, duplicates=zeros), dict(sample, direct=1), dict(sample, regressions=1),
+                  dict(sample, invalid=1), dict(sample, pending_begin=1, abandoned=1),
+                  dict(sample, end=dict(last, next=0)), dict(sample, end=dict(last, remaining=1 << 32)),
+                  dict(sample, begin=dict(first, valid=1)), dict(sample, begin=dict(first, rows=2)),
+                  dict(single, end=last), dict(single, sequence_gaps=0), dict(reset, regressions=0),
+                  dict(prior, regressions=1, dropped_change=None, sequence_gaps=None),
+                  dict(reset, dropped_change=0), dict(malformed, sequence_gaps=2),
+                  dict(empty, end=first), dict(empty, rows=1, pending_end=1),
+                  dict(empty, pending_begin=(1 << 64) - 1, pending_end=(1 << 64) - 1)):
+        reject(oracle, lambda: read(Oracle(), wrong, groups), "unsubstantiated admission balance or driver interval")
+    return sample
+
+
 def live_controls(oracle):
     row = dict(assigned=0, read=0, missing=0, deferred=0, queued=0, ingested=0,
                drain_ingested=0, hints=0, drain_hints=0)
@@ -248,6 +294,7 @@ def live_controls(oracle):
                                  drain_ingested=2, hints=3, drain_hints=1)
     groups["label_exit"].update(assigned=2, read=2, queued=2, ingested=1)
     groups["other_source"].update(assigned=3, read=2, deferred=1)
+    admission = admission_controls(oracle, groups)
     flow = dict(scope="timeline_ids", balanced=True, groups=groups)
     totals = M["live_flow"](oracle, flow)["totals"]
     oracle.check(totals == dict(assigned=14, read=10, missing=2, deferred=2, queued=7, ingested=5,
@@ -287,6 +334,17 @@ def live_controls(oracle):
                      report["receipt_sha256"] == hashlib.sha256(raw).hexdigest() and
                      report["groups"] == groups and report["totals"] == totals and report["clears"] == 1,
                      "read a private final row without adding any periodic samples")
+        strict = cmd + ["--require-admission"]
+        result = subprocess.run(strict, capture_output=True, timeout=60)
+        oracle.check(result.returncode == 1 and not result.stdout, "legacy rows fail when admission is mandatory")
+        joined = dict(fields, live_source_admission_json=json.dumps(admission))
+        path.write_bytes(prefix + line(joined))
+        result = subprocess.run(strict, capture_output=True, timeout=60)
+        oracle.check(result.returncode == 0 and json.loads(result.stdout)["admission"] == admission,
+                     "terminal log reader joins admission with ring-assigned IDs")
+        for broken in ('{"rows":0,"rows":1}', json.dumps(dict(admission, rows=9)), json.dumps(None)):
+            path.write_bytes(line(dict(fields, live_source_admission_json=broken)))
+            reject(oracle, lambda: M["live_log"](path), "no silent downgrade for malformed admission")
         for key in ("assigned", "read", "missing", "deferred", "clears"):
             wrong = dict(fields)
             wrong["live_source_" + key] = "01" if key == "clears" else "0"
@@ -324,6 +382,18 @@ def check_live_fixture(oracle, data, report):
     for bad in ([], list(reversed(cases)), cases * 2, [cases[0]]):
         reject(oracle, lambda: M["live_cases"](Oracle(), bad), "wrong source schedule sequence")
     for i, case in enumerate(cases):
+        if "admission" in case:
+            wrong = deepcopy(cases)
+            del wrong[i]["admission"]
+            reject(oracle, lambda: M["live_cases"](Oracle(), wrong), "mixed admission versions")
+            for key, value in case["admission"].items():
+                for sub in list(value) if isinstance(value, dict) else [None]:
+                    wrong = deepcopy(cases)
+                    where = wrong[i]["admission"] if sub is None else wrong[i]["admission"][key]
+                    field = key if sub is None else sub
+                    old = where[field]
+                    where[field] = old + 1 if type(old) is int else 0
+                    reject(oracle, lambda: M["live_cases"](Oracle(), wrong), "mutated admission evidence")
         for key, group in case["flow"]["groups"].items():
             for column in group:
                 wrong = deepcopy(cases)

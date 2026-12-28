@@ -81,6 +81,20 @@ An older fixture without these schedules is still readable without
 swapping equal-looking ring and supplied labels fails even when the
 overall counts still agree. See the [recording results](VALIDATION.md#kmon-timeline-source-groups-on-2026-12-28).
 
+Require [admission evidence](COMMAND_REFERENCE.md#kmon-timeline-admission)
+on the same controller. In the mixed schedule, check two pending rows at
+arm, seven received rows, one direct input and one pending row at stop.
+Two were abandoned, one ring key was already present and six received
+IDs. Verify that the label duplicate stays outside this sum. The driver
+counter increases by three and two sequences are absent. In the other
+schedule the counter resets and neither interval estimate is available.
+Repeat with a legacy recording. Only the default reader accepts an older
+recording without admission data.
+
+Run the [standalone allocation test](../tools/timeline-admission-selftest.cpp)
+in a separate executable. Check the [retry and partial insertion results](VALIDATION.md#kmon-timeline-admission-on-2026-12-28).
+Keep the replacement allocator out of every controller build.
+
 Exercise the [creation hint accounting](COMMAND_REFERENCE.md#kmon-process-creation-hints)
 with the standalone `--hints-json` fixture. Keep a separate denominator
 for repeated notifications. Compare the ordered PID list at the 120,000 ms
@@ -513,3 +527,34 @@ the exact invocation matrix.
 - Compare boot time and only events/dumps created during this test interval.
   Preserve earlier crashes separately. A reboot, unbalanced final ledger,
   unexpected cleanup error or remaining callback/service fails the test.
+
+### Timeline admission allocation test
+
+Run in x64 Developer PowerShell from the repository root. Set
+`$objDir` to the absolute intermediate directory of a clean matching
+Release controller build with /MT and function-level linking. Use
+the same compiler. The archive excludes the controller entry point.
+The replacement allocator belongs only to this disposable test.
+
+```powershell
+$probe = Join-Path $PWD ('.build\admission-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $probe -ErrorAction Stop | Out-Null
+$units = Select-Xml -Path user\KnLiveDbg.vcxproj -XPath "//*[local-name()='ClCompile'][@Include]"
+$objects = foreach ($unit in $units) {
+    $name = [IO.Path]::GetFileNameWithoutExtension($unit.Node.Include)
+    if ($name -ne 'main') { Join-Path $objDir ($name + '.obj') }
+}
+lib.exe /nologo "/out:$probe\modules.lib" @objects
+if ($LASTEXITCODE) { throw 'Archive failed' }
+cl.exe /nologo /std:c++17 /EHsc /W4 /WX /O2 /MT /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /Ishared /c "/Fo$probe\probe.obj" tools\timeline-admission-selftest.cpp
+if ($LASTEXITCODE) { throw 'Compile failed' }
+link.exe /nologo /incremental:no /opt:ref /opt:icf "/out:$probe\test.exe" "$probe\probe.obj" "$probe\modules.lib" kernel32.lib user32.lib advapi32.lib ole32.lib crypt32.lib bcrypt.lib version.lib psapi.lib shell32.lib ws2_32.lib wintrust.lib tdh.lib
+if ($LASTEXITCODE) { throw 'Link failed' }
+& "$probe\test.exe"
+if ($LASTEXITCODE) { throw 'Admission test failed' }
+```
+
+The test must reach failures after zero, one and two committed rows.
+Each retry must restore the same three IDs. The exact allocation count
+can vary by build. Return to the [admission results](VALIDATION.md#kmon-timeline-admission-on-2026-12-28)
+for the tested configuration.

@@ -3721,7 +3721,7 @@ the second. Clear copies the first array to the second. No per-event
 history is needed after removal.
 
 The store distinguishes creates, exits and other rows for two paths
-with a `kernel-live` label. `IngestKernelLive` assigns the ring origin.
+with a `kernel-live` label. The live row insertion path assigns the ring origin.
 An imported row keeps its supplied origin even when it claims the same
 label and origin as a ring record. The seventh group covers other
 sources. The source and action comparisons use the complete ASCII
@@ -3743,6 +3743,50 @@ The remaining interval is deferred. Invalid stage ordering or a
 disagreement with the independent scalar counters suppresses the
 breakdown. The [tests](VALIDATION.md#kmon-timeline-source-groups-on-2026-12-28)
 exercise identical labels on different acquisition paths.
+
+### KMON timeline admission
+
+On development main all four [controller drains](../user/main.cpp)
+use [LiveDrain](../user/TimelineStore.cpp). The automatic worker,
+dashboard refresh, timeline update and explicit live drain serialize
+their reads on the same IO mutex. A successful read records its sample
+and adds its decoded rows to the store's pending count under the store
+mutex. A failed read or exception counts one failure. A rejected
+response may already have consumed records in the driver, so there is
+no row count for that failure.
+
+Conversion happens after releasing both locks. Another reader can
+finish ingestion first. Under the store mutex, each insert or duplicate
+retires one pending row. Destroying the batch accounts for any uncommitted
+suffix as abandoned. A duplicate means that the store's deduplication
+key was already retained. Clearing or evicting that key allows a later
+insert. No duplicate spends an ID. Clear preserves the cumulative
+admission counts, including pending rows from other threads.
+
+Only the arm and frozen tail snapshots provide the admission boundary.
+A row cursor cannot capture an empty drain or a batch that produced no
+IDs. The [terminal evidence](COMMAND_REFERENCE.md#kmon-timeline-admission)
+reconciles these snapshots against the three ring groups. A direct
+call to `IngestKernelLive` contributes completed input rows separately,
+without manufacturing a device reading. The label groups use the same
+duplicate classification but cannot increase the ring row count.
+
+The [driver](../driver/Driver.cpp) assigns consecutive sequence numbers
+to records entering the ring. Under pressure it can skip a thread event
+before assignment or overwrite the oldest slot. Both increment the same
+drop counter. Each successful response gives the next sequence and the
+remaining depth after removal. Their difference is the next unread
+sequence. Returned rows must be consecutive immediately before it.
+Sequence gaps may include other consumers or rows from rejected reads.
+An overwrite can contribute both a gap and a counter increment.
+
+A decrease in either cumulative driver counter or reuse of an already
+consumed sequence breaks comparison. A malformed sample keeps the
+row counts but invalidates interval arithmetic. A reset that catches up
+between readings can remain invisible. There is no driver generation
+or exclusive-reader guarantee in these replies. The
+[controlled tests](VALIDATION.md#kmon-timeline-admission-on-2026-12-28)
+establish what the controller recorded at this boundary.
 
 ### KMON process creation hints
 

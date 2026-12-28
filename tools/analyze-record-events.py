@@ -404,6 +404,87 @@ def live_flow(oracle, flow):
     return dict(totals=totals, groups=groups)
 
 
+def admission(oracle, data, groups):
+    counters = ("samples", "failures", "rows", "pending_begin", "pending_end",
+                "abandoned", "direct", "invalid", "regressions")
+    fields = {"scope", "balanced", "duplicates", "baseline", "begin", "end",
+              "dropped_change", "sequence_gaps", *counters}
+    oracle.check(type(data) is dict and set(data) == fields and data["scope"] == "timeline_admission"
+                 and data["balanced"] is True and all(live_count(data[k]) for k in counters),
+                 "balanced live admission counters")
+    duplicates = data["duplicates"]
+    oracle.check(type(duplicates) is dict and set(duplicates) == set(LIVE_KINDS)
+                 and all(map(live_count, duplicates.values())), "duplicates by stored origin")
+    available = data["pending_begin"] + data["rows"] + data["direct"]
+    used = sum(groups[k]["assigned"] + duplicates[k] for k in LIVE_KINDS if k.startswith("ring_"))
+    oracle.check(live_count(available) and available == used + data["abandoned"] + data["pending_end"],
+                 "account for returned rows crossing both boundaries")
+    samples, rows = data["samples"], data["rows"]
+    baseline, first, last = data["baseline"], data["begin"], data["end"]
+    invalid, resets = data["invalid"], data["regressions"]
+    oracle.check(rows <= 1024 * samples and invalid + resets <= samples, "bounded successful drains")
+    change = gaps = None
+    if not samples:
+        oracle.check(baseline == "none" and first is None and last is None, "no fresh driver readings")
+    else:
+        oracle.check(baseline in ("prior", "first"), "driver baseline origin")
+        for point in (first, last):
+            oracle.check(type(point) is dict and set(point) == {"next", "remaining", "dropped", "rows", "valid"}
+                         and type(point["valid"]) is bool and all(live_count(point[k]) for k in point if k != "valid")
+                         and point["rows"] <= 1024 and point["remaining"] < 1 << 32
+                         and (not point["valid"] or point["next"] > point["remaining"] + point["rows"])
+                         and (point["valid"] or point["rows"] or point["next"] <= point["remaining"]),
+                         "bounded response and nonzero first sequence")
+        within = baseline == "first"
+        oracle.check(not within or data["pending_begin"] == 0, "no pending rows before the first successful read")
+        pairs = samples - int(within)
+        known = [last] + ([first] if within and pairs else [])
+        unknown = samples - len(known)
+        known_bad = sum(not p["valid"] for p in known)
+        known_rows = sum(p["rows"] for p in known)
+        oracle.check((pairs or first == last) and known_rows <= rows <= known_rows + 1024 * unknown
+                     and known_bad <= invalid <= known_bad + unknown, "endpoint samples contribute once")
+        valid_points = samples - invalid + int(not within and first["valid"])
+        oracle.check(resets <= max(0, valid_points - 1), "only adjacent valid readings can regress")
+        if pairs and first["valid"] and not invalid:
+            start = first["next"] - first["remaining"]
+            stop = last["next"] - last["remaining"]
+            observed = rows - (first["rows"] if within else 0)
+            regression = (last["next"] < first["next"] or last["dropped"] < first["dropped"]
+                          or stop - start < observed)
+            oracle.check((not regression or resets) and (pairs != 1 or resets == int(regression)),
+                         "a counter restart cannot certify an interval")
+            if not resets:
+                change = last["dropped"] - first["dropped"]
+                gaps = stop - start - observed
+    for key, value in (("dropped_change", change), ("sequence_gaps", gaps)):
+        oracle.check((data[key] is None or live_count(data[key])) and data[key] == value,
+                     "driver counter and sequence observations are separate and nullable")
+    return data
+
+
+def fixture_admission(oracle, mixed, data, groups):
+    # Fixed device replies at the read boundary, independent of the ID ledger.
+    actual = admission(oracle, data, groups)
+    duplicates = dict.fromkeys(LIVE_KINDS, 0)
+    if mixed:
+        duplicates.update(ring_other=1, label_other=1)
+        expected = dict(samples=8, failures=1, rows=7, pending_begin=2, pending_end=1,
+                        abandoned=2, direct=1, invalid=0, regressions=0, baseline="prior",
+                        begin=dict(next=6, remaining=2, dropped=5, rows=2, valid=True),
+                        end=dict(next=15, remaining=2, dropped=8, rows=1, valid=True),
+                        dropped_change=3, sequence_gaps=2)
+    else:
+        expected = dict(samples=2, failures=0, rows=0, pending_begin=0, pending_end=0,
+                        abandoned=0, direct=0, invalid=0, regressions=1, baseline="first",
+                        begin=dict(next=10, remaining=0, dropped=5, rows=0, valid=True),
+                        end=dict(next=1, remaining=0, dropped=0, rows=0, valid=True),
+                        dropped_change=None, sequence_gaps=None)
+    oracle.check(actual == dict(expected, scope="timeline_admission", balanced=True, duplicates=duplicates),
+                 "known read, abandonment, deduplication and reset schedule")
+    return actual
+
+
 def live_cases(oracle, cases):
     # Independent counts from the two linked reset schedules. Each triple
     # gives assignments, rows read and rows ingested during the stop drain.
@@ -414,9 +495,14 @@ def live_cases(oracle, cases):
     ]
     oracle.check(type(cases) is list and len(cases) == len(expected), "both reset schedules")
     reports = []
+    keys = {"flow", "hints"}
+    if "admission" in cases[0]:
+        keys.add("admission")
     for index, case in enumerate(cases):
-        oracle.check(type(case) is dict and set(case) == {"flow", "hints"}, "source and hint pair")
+        oracle.check(type(case) is dict and set(case) == keys, "source and hint pair with consistent admission")
         report = live_flow(oracle, case["flow"])
+        if "admission" in keys:
+            report["admission"] = fixture_admission(oracle, index, case["admission"], report["groups"])
         for key, row in report["groups"].items():
             assigned, read, late = expected[index].get(key, (0, 0, 0))
             queued = 0 if key == "other_source" else read
@@ -484,6 +570,10 @@ def live_log(path):
             flow = json.loads(fields["live_source_groups_json"], object_pairs_hook=LOAD["unique_object"],
                               parse_constant=invalid_constant)
             report = live_flow(oracle, flow)
+            if "live_source_admission_json" in fields:
+                data = json.loads(fields["live_source_admission_json"], object_pairs_hook=LOAD["unique_object"],
+                                  parse_constant=invalid_constant)
+                report["admission"] = admission(oracle, data, report["groups"])
             for column in ("assigned", "read", "missing", "deferred"):
                 oracle.check(unsigned(fields["live_source_" + column]) == report["totals"][column],
                              "source groups match the independent pipeline total")
@@ -530,6 +620,8 @@ def main():
     source.add_argument("--input", type=Path, help="private UTF-8 JSON from record-events, page-reporting or publication-load")
     source.add_argument("--exe", type=Path, help="run an owned KnLiveDbg executable")
     source.add_argument("--live-log", type=Path, help="check a private KMON JSONL file with one terminal pipeline row")
+    parser.add_argument("--require-admission", action="store_true",
+                        help="require drain and admission counts in both fixture schedules or the terminal log row")
     parser.add_argument("--require-live-sources", action="store_true",
                         help="require both timeline source controls in a record-events fixture")
     parser.add_argument("--require-complete", action="store_true",
@@ -538,7 +630,10 @@ def main():
     if args.live_log:
         if args.require_live_sources or args.require_complete:
             parser.error("fixture requirements cannot be used with --live-log")
-        print(json.dumps(live_log(args.live_log), separators=(",", ":")))
+        report = live_log(args.live_log)
+        if args.require_admission and "admission" not in report:
+            raise ValueError("admission evidence unavailable")
+        print(json.dumps(report, separators=(",", ":")))
         return 0
     binary = None
     if args.exe:
@@ -550,6 +645,9 @@ def main():
     else:
         raw = args.input.read_bytes()
     result = analyze(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=LOAD["unique_object"]))
+    if args.require_admission and ("live_sources" not in result or
+                                   not all("admission" in item for item in result["live_sources"])):
+        raise ValueError("admission controls unavailable")
     if args.require_live_sources and "live_sources" not in result:
         raise ValueError("timeline controls unavailable")
     result.update(receipt_sha256=hashlib.sha256(raw).hexdigest(), binary_sha256=binary)

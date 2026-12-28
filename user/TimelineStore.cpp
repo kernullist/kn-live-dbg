@@ -3619,7 +3619,85 @@ TimelineIngestResult TimelineStore::IngestProcessHandleActions(const ProcessHand
     return result;
 }
 
+TimelineStore::LiveDrain::LiveDrain(TimelineStore& owner) : Store(owner) {}
+
+TimelineStore::LiveDrain::~LiveDrain()
+{
+    if (Pending)
+    {
+        // Includes conversion failures and the uncommitted suffix if a
+        // store operation threw. Already assigned IDs stay accounted for.
+        std::lock_guard<std::mutex> lock(Store.Mutex);
+        Store.Admission.Pending -= Pending;
+        Store.Admission.Abandoned += Pending;
+    }
+}
+
+bool TimelineStore::LiveDrain::Read(std::mutex& io, TimelineLiveStatus& status, const Reader& reader)
+{
+    if (Started) { throw std::logic_error("timeline drain already attempted"); }
+    Started = true;
+    std::lock_guard<std::mutex> serial(io);
+    bool ok = false;
+    try { ok = reader(&Rows, &status); }
+    catch (...)
+    {
+        std::lock_guard<std::mutex> lock(Store.Mutex);
+        ++Store.Admission.Failures;
+        throw;
+    }
+    std::lock_guard<std::mutex> lock(Store.Mutex);
+    auto& state = Store.Admission;
+    if (!ok)
+    {
+        // The driver may already have consumed rows. No reliable length
+        // is available when the IO or response decoder fails.
+        ++state.Failures;
+        return false;
+    }
+
+    const DrainSample& prior = state.Last;
+    DrainSample sample{status.NextSequence, status.Count, status.Dropped, Rows.size()};
+    // A response returns the oldest consecutive rows and the number left.
+    // Reject arithmetic underflow, including a first sequence of zero.
+    sample.Valid = sample.Next > sample.Remaining && sample.Next - sample.Remaining > sample.Rows;
+    if (sample.Valid)
+    {
+        const auto first = sample.Next - sample.Remaining - sample.Rows;
+        for (size_t i = 0; i < Rows.size(); ++i)
+        {
+            if (Rows[i].Sequence != first + i) { sample.Valid = false; break; }
+        }
+        if (sample.Valid && prior.Valid &&
+            (sample.Dropped < prior.Dropped || sample.Next < prior.Next || first < prior.Next - prior.Remaining))
+        {
+            ++state.Regressions;
+        }
+    }
+    if (!sample.Valid) { ++state.Invalid; }
+    if (!state.Samples) { state.First = sample; }
+    state.Last = sample;
+    ++state.Samples;
+    state.Rows += sample.Rows;
+    state.Pending += sample.Rows;
+    Pending = sample.Rows;
+    Ready = true;
+    return true;
+}
+
+TimelineIngestResult TimelineStore::LiveDrain::Ingest()
+{
+    if (!Ready) { throw std::logic_error("timeline drain unavailable"); }
+    Ready = false;
+    return Store.IngestKernelRows(Rows, &Pending);
+}
+
 TimelineIngestResult TimelineStore::IngestKernelLive(const std::vector<TimelineLiveEvent>& events)
+{
+    return IngestKernelRows(events, nullptr);
+}
+
+TimelineIngestResult TimelineStore::IngestKernelRows(const std::vector<TimelineLiveEvent>& events, uint64_t* pending)
 {
     TimelineIngestResult result = {};
     result.SourceRecords = events.size();
@@ -3631,6 +3709,12 @@ TimelineIngestResult TimelineStore::IngestKernelLive(const std::vector<TimelineL
     for (auto& row : rows)
     {
         if (AddEventLocked(std::move(row), TimelineOrigin::KernelRing)) { ++result.Added; }
+        if (pending)
+        {
+            --*pending;
+            --Admission.Pending;
+        }
+        else { ++Admission.Direct; }
     }
     result.Dropped = DroppedEvents - before;
     return result;
@@ -3800,7 +3884,7 @@ TimelineStore::LiveKind TimelineStore::ClassifyLive(const TimelineEvent& event) 
 TimelineStore::LivePosition TimelineStore::LiveTail() const
 {
     std::lock_guard<std::mutex> lock(Mutex);
-    return {LiveGeneration, LiveBase, NextEventId - 1, LiveAssigned};
+    return {LiveGeneration, LiveBase, NextEventId - 1, LiveAssigned, Admission};
 }
 
 TimelineStore::LivePage TimelineStore::ReadLivePage(
@@ -4613,7 +4697,11 @@ bool TimelineStore::AddEventLocked(TimelineEvent event, TimelineOrigin origin, c
         key = L"header-lifetime.v1|" + target->BootId + L"|" + std::to_wstring(target->CreateTime) + L"|" + key;
     }
     const auto inserted = EventKeys.insert(std::move(key));
-    if (!inserted.second) { return false; }
+    if (!inserted.second)
+    {
+        ++Admission.Duplicates[ClassifyLive(event)];
+        return false;
+    }
 
     // Publish the dedup key and source pointer together with the retained row.
     const size_t before = Events.size();

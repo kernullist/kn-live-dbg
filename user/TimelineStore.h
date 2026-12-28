@@ -25,6 +25,7 @@
 
 struct SnapshotDiffResult;
 struct TimelineLiveEvent;
+struct TimelineLiveStatus;
 struct ProcessLoggingSnapshot;
 
 TimelineEvent BuildTimelineEventFromLiveEvent(const TimelineLiveEvent& live);
@@ -177,6 +178,38 @@ public:
     using LiveCounts = std::array<uint64_t, LiveKindCount>;
     static LiveKind ClassifyLive(const TimelineEvent& event) noexcept;
 
+    struct DrainSample
+    {
+        uint64_t Next = 0, Remaining = 0, Dropped = 0, Rows = 0;
+        bool Valid = false;
+    };
+    struct LiveAdmission
+    {
+        LiveCounts Duplicates{};
+        uint64_t Samples = 0, Failures = 0, Rows = 0;
+        uint64_t Pending = 0, Abandoned = 0, Direct = 0;
+        uint64_t Invalid = 0, Regressions = 0;
+        DrainSample First, Last;
+    };
+    // Read under the controller's IO lock, then convert without holding
+    // it. A batch can be overtaken by a clear, another reader or Stop.
+    class LiveDrain
+    {
+    public:
+        explicit LiveDrain(TimelineStore& owner);
+        ~LiveDrain();
+        LiveDrain(const LiveDrain&) = delete;
+        LiveDrain& operator=(const LiveDrain&) = delete;
+        using Reader = std::function<bool(std::vector<TimelineLiveEvent>*, TimelineLiveStatus*)>;
+        bool Read(std::mutex& io, TimelineLiveStatus& status, const Reader& reader);
+        TimelineIngestResult Ingest();
+    private:
+        TimelineStore& Store;
+        std::vector<TimelineLiveEvent> Rows;
+        uint64_t Pending = 0;
+        bool Started = false, Ready = false;
+    };
+
     // Positions are local to this store. The public EventId starts at 1
     // after Clear. Base counts all assigned IDs in earlier generations.
     struct LivePosition
@@ -185,6 +218,9 @@ public:
         uint64_t Base = 0;
         uint64_t EventId = 0;
         LiveCounts Counts{};
+        // Only a LiveTail snapshot carries the admission boundary.
+        // A row cursor cannot represent a drain that assigned no IDs.
+        LiveAdmission Admission{};
 
         LiveKind Advance(const TimelineEvent& event) noexcept
         {
@@ -256,6 +292,8 @@ private:
     uint64_t LiveBase = 0;
     // Cumulative prefixes at the tail and just before the oldest row.
     LiveCounts LiveAssigned{}, LiveRemoved{};
+    LiveAdmission Admission;
+    TimelineIngestResult IngestKernelRows(const std::vector<TimelineLiveEvent>& events, uint64_t* pending);
     uint64_t TiObserverCursor = 0;
     uint64_t LiveObserverCursor = 0;
     uint64_t ProcessHandleCursor = 0;

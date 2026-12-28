@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <future>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -258,6 +259,88 @@ namespace
             }
         }
         return found;
+    }
+
+    void CheckLiveAdmission(SelfTestContext* context)
+    {
+        TimelineStore source(1024);
+        std::mutex io;
+        TimelineLiveStatus status{};
+        using Batch = TimelineStore::LiveDrain;
+        const auto read = [&](Batch& batch, uint64_t first, uint64_t next, uint32_t remaining, uint64_t drops)
+        {
+            return batch.Read(io, status, [&](auto* rows, auto* sample)
+            {
+                TimelineLiveEvent event{};
+                event.Type = KNDBG_TIMELINE_EVENT_PROCESS_CREATE;
+                event.ProcessId = 500;
+                event.Timestamp100ns = 133700000000000000;
+                event.Sequence = first;
+                rows->push_back(event);
+                event.Sequence = first + 1;
+                rows->push_back(event);
+                *sample = {0, 0, remaining, drops, next};
+                return true;
+            });
+        };
+        Batch first(source);
+        const bool accepted = read(first, 10, 15, 3, 4);
+        const auto arm = source.LiveTail();
+        auto overtook = std::async(std::launch::async, [&]()
+        {
+            Batch next(source);
+            TimelineLiveStatus local{};
+            return next.Read(io, local, [](auto* rows, auto* sample)
+            {
+                TimelineLiveEvent event{};
+                event.Sequence = 12;
+                event.ProcessId = 4;
+                rows->push_back(event);
+                *sample = {0, 0, 2, 4, 15};
+                return true;
+            }) && next.Ingest().Added == 1;
+        });
+        const bool earlier = overtook.get();
+        source.Clear();
+        const auto fence = source.LiveTail();
+        const auto result = first.Ingest();
+        const auto done = source.LiveTail();
+        Check(context, accepted && earlier && arm.Admission.Pending == 2 && arm.Admission.Rows == 2 &&
+            fence.Admission.Pending == 2 && fence.Admission.Samples == 2 && !fence.Admission.Regressions &&
+            result.Added == 2 && done.Assigned() == 3 && done.Admission.Pending == 0 &&
+            done.Admission.Last.Remaining == 2 && done.Admission.Last.Rows == 1 && !done.Admission.Invalid,
+            L"live-admission-ordered-reads-out-of-order-ingest-across-clear");
+        bool reused = false, twice = false;
+        try { first.Ingest(); } catch (const std::logic_error&) { reused = true; }
+        try { read(first, 10, 15, 3, 4); } catch (const std::logic_error&) { twice = true; }
+        {
+            Batch abandoned(source);
+            read(abandoned, 13, 15, 0, 4);
+        }
+        Batch replay(source);
+        read(replay, 10, 12, 0, 0);
+        const auto duplicate = replay.Ingest();
+        const auto reset = source.LiveTail();
+        Check(context, reused && twice && reset.Admission.Abandoned == 2 && !reset.Admission.Pending &&
+            reset.Admission.Samples == 4 && reset.Admission.Rows == 7 && reset.Admission.Regressions == 1 &&
+            reset.Admission.Duplicates[TimelineStore::RingCreate] == 2 && !duplicate.Added &&
+            reset.Assigned() == 3, L"live-admission-cancel-reuse-and-replay");
+        Batch failed(source), threw(source);
+        const bool rejected = !failed.Read(io, status, [](auto* rows, auto*) { rows->resize(4); return false; });
+        bool unavailable = false, propagated = false;
+        try { failed.Ingest(); } catch (const std::logic_error&) { unavailable = true; }
+        try { threw.Read(io, status, [](auto*, auto*) -> bool { throw std::runtime_error("owned read"); }); }
+        catch (const std::runtime_error&) { propagated = true; }
+        const auto errors = source.LiveTail().Admission;
+        Check(context, rejected && unavailable && propagated && errors.Failures == 2 &&
+            errors.Samples == 4 && errors.Rows == 7 && !errors.Pending && errors.Abandoned == 2,
+            L"live-admission-failed-reads-have-unknown-row-counts");
+        Batch invalid(source), underflow(source);
+        read(invalid, 15, 18, 0, 0);
+        read(underflow, 1, 1, UINT32_MAX, 0);
+        const auto bad = source.LiveTail().Admission;
+        Check(context, !bad.Last.Valid && bad.Invalid == 2 && bad.Regressions == 1 && bad.Pending == 4,
+            L"live-admission-does-not-trust-malformed-sequences");
     }
 
     void CheckLiveSourceCounts(SelfTestContext* context)
@@ -817,6 +900,7 @@ int RunTimelineSelfTest()
     SelfTestContext context = {};
     CheckLiveCursor(&context);
     CheckLiveSourceCounts(&context);
+    CheckLiveAdmission(&context);
     CheckReviewedTimeline(&context);
 
     do
