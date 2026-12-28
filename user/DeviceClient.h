@@ -96,6 +96,10 @@ struct TimelineLiveStatus
     uint32_t Count;
     uint64_t Dropped;
     uint64_t NextSequence;
+    // Available only on a negotiated drain. A separate status query
+    // cannot establish the epoch that produced any returned rows.
+    uint64_t Connection = 0;
+    KNDBG_TIMELINE_DRAIN_COUNTERS Counters{};
 };
 
 struct TimelineLiveEvent

@@ -36321,3 +36321,73 @@ No driver was loaded. Device counters came from controlled replies.
 This does not measure sustained host pressure, sampling latency, hidden
 resets between readings or which records a failed device operation
 consumed. [Scope and limitations](ARCHITECTURE.md#kmon-timeline-admission)
+
+## KMON timeline driver counters on 2026-12-28
+
+The [previous admission run](#kmon-timeline-admission-on-2026-12-28)
+detected a visible counter decrease. A reset can also leave both
+counters higher at the next read. The development branch now compares
+[connection and generation](ARCHITECTURE.md#kmon-timeline-driver-counters)
+as well as the original counters.
+
+### Response and compatibility checks
+
+The [memory transport test](../tools/test-timeline-drain-counters.py)
+compiled the production ring insertion, clear, request header check,
+drain handler, event decoder and controller drain routine.
+The [fixture](../tools/timeline-drain-counters-fixture.cpp) supplied
+process, file, lock and completion stand-ins. It ran the ordinary,
+file and reference layouts. The following results held in all three.
+
+- At depth 96 of 128 the next three thread events were shed. Another
+  35 process events overwrote three slots. The first three rows read
+  through the legacy format began at sequence 4. A five-row extended
+  read began at 7. It reported three shed, three overwritten, eight
+  drained and 120 remaining.
+- A denied read, a malformed opt-in, and a reply buffer one byte short
+  left the queued row untouched. The exact size returned the row and
+  40 bytes of counters. The returned length stayed within the output
+  extent and the guard bytes remained intact.
+- A truncated response and a corrupted trailer each consumed one row.
+  The controller rejected each reply after a single call. The next empty
+  read showed a drain total of 130. A legacy read after a negotiated
+  read did not inherit the earlier counters.
+
+For both image layouts a simulated file query cleared the ring after
+the driver released the lock. The outstanding response kept the old
+generation and the next read returned a fresh generation. The test
+checked completion count, reference balance and release of the file
+query gate.
+
+Separate in-memory cross-version runs substituted the handler or the
+controller routine from the preceding commit. Both pairings used the
+legacy lengths in all three layouts, including on empty reads. These
+runs exercised source routines with simulated services, not two running
+kernel versions. The x64 WDM Release build with WDK 10.0.26100.0
+completed without signing. The same signedness warning in callback
+status conversion occurred on the preceding revision.
+
+### Interval checks
+
+The [reader controls](../tools/test-record-events.py) replayed 900
+deterministic queue histories. They counted actions as they happened
+and checked the resulting [interval report](COMMAND_REFERENCE.md#kmon-timeline-driver-counters).
+
+| History | Windows | Expected result |
+| --- | ---: | --- |
+| Comparable samples in one generation | 657 | Separate shedding, overwrite and unseen row totals |
+| Generation changed | 216 | No interval totals, including four cases with no scalar regression |
+| Only one reading | 27 | No baseline pair |
+
+The linked [recording schedules](../user/KmonImageReadSelfTest.cpp)
+include two empty responses whose next sequence advances from 10 to 21
+and whose drop counter rises from five to eight. Generation 4 changes
+to 5. The other schedule stays in generation 4. It supplies seven rows
+while the drain total advances by eight. One overwrite and two thread
+events account for the increase of three. The overwrite and the unseen
+drained row account for the two missing sequences.
+
+No device was opened by the memory transport fixture. It cannot establish
+actual callback timing, kernel IRQL, hardware load, delivery under
+concurrency or unload behavior. The previous ABI remains readable without
+the optional counters. It cannot detect every intervening reset.

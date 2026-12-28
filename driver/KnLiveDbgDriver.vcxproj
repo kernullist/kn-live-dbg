@@ -113,6 +113,7 @@
     <ClInclude Include="..\shared\KnLiveDbgPaging.h" />
     <ClInclude Include="..\shared\TimelineCallbackControl.h" />
     <ClInclude Include="..\shared\TimelineImageFilePins.h" />
+    <ClInclude Include="..\shared\TimelineDrainCounters.h" />
     <ClInclude Include="..\shared\KnLiveDbgVersion.h" />
   </ItemGroup>
   <ItemGroup>

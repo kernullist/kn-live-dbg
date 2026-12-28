@@ -3782,11 +3782,62 @@ An overwrite can contribute both a gap and a counter increment.
 
 A decrease in either cumulative driver counter or reuse of an already
 consumed sequence breaks comparison. A malformed sample keeps the
-row counts but invalidates interval arithmetic. A reset that catches up
-between readings can remain invisible. There is no driver generation
-or exclusive-reader guarantee in these replies. The
+row counts but invalidates interval arithmetic. In legacy replies a
+reset that catches up between readings can remain invisible. No reply
+guarantees an exclusive reader. The
 [controlled tests](VALIDATION.md#kmon-timeline-admission-on-2026-12-28)
 establish what the controller recorded at this boundary.
+
+### KMON timeline driver counters
+
+On development main the [ABI 17 header](../shared/KnLiveDbgIoctl.h)
+adds the optional `KNDBG_VERSION_FLAG_TIMELINE_DRAIN_COUNTERS` bit
+(`0x80`). The three drain operations keep their codes, access checks,
+legacy request layouts, 32-byte response header and event strides.
+The [controller](../user/DeviceClient.cpp) only requests counters when
+the device advertised them. The [driver](../driver/Driver.cpp) continues
+to return the old layout for ordinary 8-byte requests and the 16-byte
+reference request.
+
+The opt-in request occupies 24 bytes. It starts with the size and row
+limit, then the existing reference handle slot, version 1 and a zero
+reserved word. The handle slot must be zero outside the reference
+operation. The driver checks the request and captures the limit and any
+reference before clearing the shared buffered I/O storage. It reserves
+40 bytes for the trailer before calculating how many rows fit. At least
+one row must fit even when the ring is empty. A successful read returns
+the header, the actual rows and the trailer, with no unused slots
+between them. An empty success still carries the trailer.
+
+The ring lock protects the generation, both loss counters and the
+number of rows removed by reads. Starting a new ring, reusing its
+allocation for a new capture or clearing the ring advances the generation
+and resets these counters. The generation starts at one for the driver
+instance. Zero after exhaustion is invalid. The controller pairs this
+number with the connection epoch assigned by `DeviceClient::Open`.
+Neither number identifies a boot or a process lifetime.
+
+Thread events rejected under pressure increase `ThreadShed` before
+sequence assignment. Replacing the oldest slot increases `Overwritten`.
+Every successful removal increases `Drained`, including reads that did
+not request counters. The trailer is copied while the same lock still
+protects the prefix and remaining depth. File queries run after release.
+A clear during a query cannot change the captured sample.
+
+The [shared checks](../shared/TimelineDrainCounters.h) require a complete
+response, consecutive sequences and two equalities for a counter sample.
+
+- `Dropped = ThreadShed + Overwritten`
+- `NextSequence = 1 + Remaining + Drained + Overwritten`
+
+The reader rejects a malformed extension without retrying the consuming
+request. KMON checks every adjacent observation. A change of connection,
+generation or receipt availability breaks continuity. So does a decrease
+in either component or a drain advance smaller than the current batch.
+A single break suppresses the interval values even when the original
+counters have caught up at the final reading. A fully legacy window
+retains its original estimates. See the [report](COMMAND_REFERENCE.md#kmon-timeline-driver-counters)
+and the [offline evidence](VALIDATION.md#kmon-timeline-driver-counters-on-2026-12-28).
 
 ### KMON process creation hints
 

@@ -8,10 +8,12 @@
 
 #include "../shared/KnLiveDbgIoctl.h"
 #include "../shared/TimelineImageFilePins.h"
+#include "../shared/TimelineDrainCounters.h"
 
 #include <limits>
 #include <sstream>
 #include <fltUser.h>
+#include <cstring>
 
 static std::wstring DeviceErrorText(const wchar_t* prefix, DWORD error)
 {
@@ -730,16 +732,19 @@ bool DeviceClient::DrainTimelineEvents(
         }
 
         DWORD headerLength = FIELD_OFFSET(KNDBG_TIMELINE_DRAIN_RESPONSE, Events);
-        const bool imageFiles = (versionFlags_.load() & KNDBG_VERSION_FLAG_TIMELINE_IMAGE_FILE_ID) != 0;
+        const auto capabilities = versionFlags_.load();
+        const bool counters = (capabilities & KNDBG_VERSION_FLAG_TIMELINE_DRAIN_COUNTERS) != 0;
+        const bool imageFiles = (capabilities & KNDBG_VERSION_FLAG_TIMELINE_IMAGE_FILE_ID) != 0;
         const auto* reference = timelineReference_.get();
-        if (reference && (!imageFiles || !(versionFlags_.load() & KNDBG_VERSION_FLAG_TIMELINE_IMAGE_STREAM)))
+        if (reference && (!imageFiles || !(capabilities & KNDBG_VERSION_FLAG_TIMELINE_IMAGE_STREAM)))
         {
             if (error) { *error = L"Image stream comparison capability unavailable"; }
             break;
         }
         const DWORD stride = reference ? sizeof(KNDBG_TIMELINE_REFERENCE_EVENT) :
             imageFiles ? sizeof(KNDBG_TIMELINE_FILE_EVENT) : sizeof(KNDBG_TIMELINE_EVENT_RECORD);
-        DWORD bufferLength = headerLength + maxEvents * stride;
+        const DWORD bufferLength = headerLength + maxEvents * stride +
+            (counters ? static_cast<DWORD>(sizeof(KNDBG_TIMELINE_DRAIN_COUNTERS)) : 0);
         if (bufferLength > KNDBG_MAX_TRANSFER_SIZE)
         {
             if (error != nullptr)
@@ -750,21 +755,16 @@ bool DeviceClient::DrainTimelineEvents(
         }
 
         std::vector<uint8_t> buffer(bufferLength);
-        KNDBG_TIMELINE_DRAIN_REQUEST* request = reinterpret_cast<KNDBG_TIMELINE_DRAIN_REQUEST*>(buffer.data());
-        request->Size = reference ? sizeof(KNDBG_TIMELINE_REFERENCE_DRAIN_REQUEST) : sizeof(*request);
-        request->MaxEvents = maxEvents;
-        if (reference)
-        {
-            reinterpret_cast<KNDBG_TIMELINE_REFERENCE_DRAIN_REQUEST*>(request)->ReferenceHandle =
-                reinterpret_cast<ULONG_PTR>(reference->File.Handle());
-        }
+        const auto request = timeline_drain::MakeRequest(maxEvents, reference != nullptr,
+            reference ? reinterpret_cast<ULONG_PTR>(reference->File.Handle()) : 0, counters);
+        std::memcpy(buffer.data(), &request, request.Drain.Size);
 
         DWORD returned = 0;
         if (!Ioctl(
                 reference ? IOCTL_KNDBG_TIMELINE_DRAIN_IMAGE_REFERENCE :
                     imageFiles ? IOCTL_KNDBG_TIMELINE_DRAIN_IMAGE_FILES : IOCTL_KNDBG_TIMELINE_DRAIN,
                 buffer.data(),
-                request->Size,
+                request.Drain.Size,
                 bufferLength,
                 &returned,
                 error))
@@ -782,13 +782,16 @@ bool DeviceClient::DrainTimelineEvents(
 
         KNDBG_TIMELINE_DRAIN_RESPONSE* response =
             reinterpret_cast<KNDBG_TIMELINE_DRAIN_RESPONSE*>(buffer.data());
-        const bool valid = imageFiles ? timeline_image_files::ValidDrain(*response, returned, maxEvents, reference != nullptr) :
-            response->Count <= maxEvents && returned >= headerLength + response->Count * stride;
+        KNDBG_TIMELINE_DRAIN_COUNTERS detail{};
+        const bool valid = returned <= bufferLength && (counters ?
+            timeline_drain::ReadCounters(buffer.data(), returned, maxEvents, stride, detail) :
+            imageFiles ? timeline_image_files::ValidDrain(*response, returned, maxEvents, reference != nullptr) :
+            response->Count <= maxEvents && returned >= headerLength + response->Count * stride);
         if (!valid)
         {
             if (error != nullptr)
             {
-                *error = L"Invalid timeline drain count";
+                *error = counters ? L"Invalid timeline drain counters or extent" : L"Invalid timeline drain count";
             }
             break;
         }
@@ -814,6 +817,8 @@ bool DeviceClient::DrainTimelineEvents(
             status->Count = response->Remaining;
             status->Dropped = response->Dropped;
             status->NextSequence = response->NextSequence;
+            status->Connection = counters ? observationEpoch_.load() : 0;
+            status->Counters = detail;
         }
         ok = true;
     } while (false);

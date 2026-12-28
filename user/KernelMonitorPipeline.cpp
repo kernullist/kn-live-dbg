@@ -42,17 +42,31 @@ namespace
             L",\"valid\":" + (sample.Valid ? L"true}" : L"false}");
     }
 
+    std::wstring DriverCountersJson(const TimelineStore::DrainSample& sample)
+    {
+        if (!sample.Connection) { return L"null"; }
+        const auto& c = sample.Counters;
+        return L"{\"connection\":" + std::to_wstring(sample.Connection) +
+            L",\"generation\":" + std::to_wstring(c.Generation) +
+            L",\"thread_shed\":" + std::to_wstring(c.ThreadShed) +
+            L",\"overwritten\":" + std::to_wstring(c.Overwritten) +
+            L",\"drained\":" + std::to_wstring(c.Drained) + L"}";
+    }
+
     std::wstring LiveAdmissionJson(const TimelineStore::LivePosition& arm, const TimelineStore::LivePosition& fence)
     {
         constexpr auto bad = L"{\"scope\":\"timeline_admission\",\"balanced\":false}";
         const auto& a = arm.Admission;
         const auto& b = fence.Admission;
         if (b.Samples < a.Samples || b.Failures < a.Failures || b.Rows < a.Rows ||
+            b.CounterSamples < a.CounterSamples || b.CounterBreaks < a.CounterBreaks ||
             b.Abandoned < a.Abandoned || b.Direct < a.Direct || b.Invalid < a.Invalid ||
             b.Regressions < a.Regressions) { return bad; }
         const auto samples = b.Samples - a.Samples, rows = b.Rows - a.Rows;
         const auto abandoned = b.Abandoned - a.Abandoned, direct = b.Direct - a.Direct;
         const auto invalid = b.Invalid - a.Invalid, regressions = b.Regressions - a.Regressions;
+        const auto covered = b.CounterSamples - a.CounterSamples, breaks = b.CounterBreaks - a.CounterBreaks;
+        if (covered > samples || breaks > samples) { return bad; }
         if (invalid > samples || regressions > samples - invalid ||
             rows > UINT64_MAX - a.Pending || direct > UINT64_MAX - a.Pending - rows) { return bad; }
         uint64_t left = a.Pending + rows + direct;
@@ -80,13 +94,31 @@ namespace
         const auto& begin = a.Samples ? a.Last : b.First;
         const auto& end = b.Last;
         std::wstring dropped = L"null", gaps = L"null";
-        if (samples && (a.Samples || samples > 1) && begin.Valid && end.Valid && !invalid && !regressions)
+        std::wstring shed = L"null", overwritten = L"null", unseen = L"null";
+        if (samples && (a.Samples || samples > 1) && begin.Valid && end.Valid && !invalid && !regressions && !breaks)
         {
             const auto omit = a.Samples ? 0 : begin.Rows;
             const auto from = begin.Next - begin.Remaining, to = end.Next - end.Remaining;
             if (omit > rows || to < from || to - from < rows - omit || end.Dropped < begin.Dropped) { return bad; }
             dropped = std::to_wstring(end.Dropped - begin.Dropped);
             gaps = std::to_wstring(to - from - (rows - omit));
+            if (covered)
+            {
+                const auto& first = begin.Counters;
+                const auto& last = end.Counters;
+                if (covered != samples || !begin.Connection || begin.Connection != end.Connection ||
+                    first.Generation != last.Generation || last.Drained < first.Drained ||
+                    last.Drained - first.Drained < rows - omit || last.Overwritten < first.Overwritten ||
+                    last.ThreadShed < first.ThreadShed) { return bad; }
+                const auto other = last.Drained - first.Drained - (rows - omit);
+                const auto lost = last.Overwritten - first.Overwritten;
+                if (other > to - from - (rows - omit) || lost != to - from - (rows - omit) - other ||
+                    lost > end.Dropped - begin.Dropped ||
+                    last.ThreadShed - first.ThreadShed != end.Dropped - begin.Dropped - lost) { return bad; }
+                shed = std::to_wstring(last.ThreadShed - first.ThreadShed);
+                overwritten = std::to_wstring(lost);
+                unseen = std::to_wstring(other);
+            }
         }
         return L"{\"scope\":\"timeline_admission\",\"balanced\":true,\"samples\":" + std::to_wstring(samples) +
             L",\"failures\":" + std::to_wstring(b.Failures - a.Failures) +
@@ -101,7 +133,13 @@ namespace
             L",\"baseline\":\"" + (!samples ? L"none" : a.Samples ? L"prior" : L"first") +
             L"\",\"begin\":" + (samples ? DrainSampleJson(begin) : L"null") +
             L",\"end\":" + (samples ? DrainSampleJson(end) : L"null") +
-            L",\"dropped_change\":" + dropped + L",\"sequence_gaps\":" + gaps + L"}";
+            L",\"dropped_change\":" + dropped + L",\"sequence_gaps\":" + gaps +
+            L",\"driver\":{\"samples\":" + std::to_wstring(covered) +
+            L",\"discontinuities\":" + std::to_wstring(breaks) +
+            L",\"begin\":" + (samples ? DriverCountersJson(begin) : L"null") +
+            L",\"end\":" + (samples ? DriverCountersJson(end) : L"null") +
+            L",\"thread_shed\":" + shed + L",\"overwritten\":" + overwritten +
+            L",\"unseen_rows\":" + unseen + L"}}";
     }
 
     // Only requested by a private drain trace. Query both endpoints on

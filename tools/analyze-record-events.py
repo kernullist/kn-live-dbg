@@ -404,11 +404,78 @@ def live_flow(oracle, flow):
     return dict(totals=totals, groups=groups)
 
 
+def driver_interval(oracle, data, change, gaps):
+    # Counter snapshots cover the same rows as each drain header. A
+    # missing receipt inside the window invalidates cross-epoch arithmetic
+    # even when both endpoints and the two old scalar counters look fine.
+    driver = data["driver"]
+    names = {"samples", "discontinuities", "begin", "end", "thread_shed", "overwritten", "unseen_rows"}
+    oracle.check(type(driver) is dict and set(driver) == names and live_count(driver["samples"])
+                 and live_count(driver["discontinuities"]), "driver counter coverage")
+    samples, covered, breaks = data["samples"], driver["samples"], driver["discontinuities"]
+    prior = data["baseline"] == "prior"
+    first, last = driver["begin"], driver["end"]
+    points = samples + int(prior)
+    receipts = covered + int(prior and first is not None)
+    oracle.check(covered <= samples - data["invalid"], "valid driver observations only")
+    for key in ("begin", "end"):
+        point, header = driver[key], data[key]
+        if point is None:
+            continue
+        oracle.check(header is not None and header["valid"] and type(point) is dict
+                     and set(point) == {"connection", "generation", "thread_shed", "overwritten", "drained"}
+                     and all(map(live_count, point.values())) and point["connection"] and point["generation"],
+                     "a driver observation requires its connection and generation")
+        oracle.check(header["remaining"] <= 16384 and point["drained"] >= header["rows"]
+                     and point["thread_shed"] + point["overwritten"] == header["dropped"]
+                     and point["drained"] + point["overwritten"] + header["remaining"] + 1 == header["next"],
+                     "driver counters reconcile with the same response")
+    shed = overwritten = unseen = None
+    if points < 2:
+        oracle.check(first == last and not breaks and receipts == int(last is not None),
+                     "at most one driver reading")
+    else:
+        ends = int(first is not None) + int(last is not None)
+        oracle.check(ends <= receipts <= points - 2 + ends, "endpoint receipt population")
+        # A transition into or out of legacy mode always breaks the
+        # interval. Two adjacent legacy samples never cause a break.
+        minimum = 0 if receipts in (0, points) else 1 if ends == 1 else 2
+        maximum = min(points - 1, 2 * receipts - ends)
+        oracle.check(minimum <= breaks <= maximum, "driver continuity transitions")
+        if first is not None and last is not None:
+            rows = data["rows"] - (0 if prior else data["begin"]["rows"])
+            other = last["drained"] - first["drained"] - rows
+            removed = last["overwritten"] - first["overwritten"]
+            skipped = last["thread_shed"] - first["thread_shed"]
+            interrupted = (first["connection"] != last["connection"] or first["generation"] != last["generation"]
+                           or min(other, removed, skipped) < 0)
+            oracle.check((not interrupted or breaks) and (points != 2 or breaks == int(interrupted)),
+                         "reported discontinuities must include observed driver restarts")
+            if not breaks and change is not None:
+                oracle.check(receipts == points and skipped + removed == change and removed + other == gaps,
+                             "thread shedding and unobserved drains overlap only through overwrites")
+                shed, overwritten, unseen = skipped, removed, other
+    for key, expected in (("thread_shed", shed), ("overwritten", overwritten), ("unseen_rows", unseen)):
+        value = driver[key]
+        oracle.check((value is None or live_count(value)) and value == expected,
+                     "inconsistent driver loss breakdown")
+    return (None, None) if breaks else (change, gaps)
+
+
+def has_driver_counters(report):
+    data = report.get("admission", {})
+    driver = data.get("driver", {})
+    return (driver.get("samples", 0) > 0 and driver["samples"] == data["samples"]
+            and driver["begin"] is not None and driver["end"] is not None)
+
+
 def admission(oracle, data, groups):
     counters = ("samples", "failures", "rows", "pending_begin", "pending_end",
                 "abandoned", "direct", "invalid", "regressions")
     fields = {"scope", "balanced", "duplicates", "baseline", "begin", "end",
               "dropped_change", "sequence_gaps", *counters}
+    if type(data) is dict and "driver" in data:
+        fields.add("driver")
     oracle.check(type(data) is dict and set(data) == fields and data["scope"] == "timeline_admission"
                  and data["balanced"] is True and all(live_count(data[k]) for k in counters),
                  "balanced live admission counters")
@@ -457,6 +524,8 @@ def admission(oracle, data, groups):
             if not resets:
                 change = last["dropped"] - first["dropped"]
                 gaps = stop - start - observed
+    if "driver" in data:
+        change, gaps = driver_interval(oracle, data, change, gaps)
     for key, value in (("dropped_change", change), ("sequence_gaps", gaps)):
         oracle.check((data[key] is None or live_count(data[key])) and data[key] == value,
                      "driver counter and sequence observations are separate and nullable")
@@ -480,6 +549,18 @@ def fixture_admission(oracle, mixed, data, groups):
                         begin=dict(next=10, remaining=0, dropped=5, rows=0, valid=True),
                         end=dict(next=1, remaining=0, dropped=0, rows=0, valid=True),
                         dropped_change=None, sequence_gaps=None)
+    if "driver" in data:
+        def snapshot(generation, shed, overwritten, drained):
+            return dict(connection=17, generation=generation, thread_shed=shed,
+                        overwritten=overwritten, drained=drained)
+
+        if mixed:
+            expected["driver"] = dict(samples=8, discontinuities=0, begin=snapshot(4, 5, 0, 3),
+                                      end=snapshot(4, 7, 1, 11), thread_shed=2, overwritten=1, unseen_rows=1)
+        else:
+            expected.update(regressions=0, end=dict(next=21, remaining=0, dropped=8, rows=0, valid=True))
+            expected["driver"] = dict(samples=2, discontinuities=1, begin=snapshot(4, 4, 1, 8),
+                                      end=snapshot(5, 6, 2, 18), thread_shed=None, overwritten=None, unseen_rows=None)
     oracle.check(actual == dict(expected, scope="timeline_admission", balanced=True, duplicates=duplicates),
                  "known read, abandonment, deduplication and reset schedule")
     return actual
@@ -503,6 +584,8 @@ def live_cases(oracle, cases):
         report = live_flow(oracle, case["flow"])
         if "admission" in keys:
             report["admission"] = fixture_admission(oracle, index, case["admission"], report["groups"])
+            oracle.check(("driver" in report["admission"]) == ("driver" in cases[0]["admission"]),
+                         "both fixture schedules use the same driver receipt format")
         for key, row in report["groups"].items():
             assigned, read, late = expected[index].get(key, (0, 0, 0))
             queued = 0 if key == "other_source" else read
@@ -620,6 +703,8 @@ def main():
     source.add_argument("--input", type=Path, help="private UTF-8 JSON from record-events, page-reporting or publication-load")
     source.add_argument("--exe", type=Path, help="run an owned KnLiveDbg executable")
     source.add_argument("--live-log", type=Path, help="check a private KMON JSONL file with one terminal pipeline row")
+    parser.add_argument("--require-driver-counters", action="store_true",
+                        help="require driver counters for every successful sample and the baseline")
     parser.add_argument("--require-admission", action="store_true",
                         help="require drain and admission counts in both fixture schedules or the terminal log row")
     parser.add_argument("--require-live-sources", action="store_true",
@@ -631,6 +716,8 @@ def main():
         if args.require_live_sources or args.require_complete:
             parser.error("fixture requirements cannot be used with --live-log")
         report = live_log(args.live_log)
+        if args.require_driver_counters and not has_driver_counters(report):
+            raise ValueError("driver counters unavailable")
         if args.require_admission and "admission" not in report:
             raise ValueError("admission evidence unavailable")
         print(json.dumps(report, separators=(",", ":")))
@@ -645,6 +732,9 @@ def main():
     else:
         raw = args.input.read_bytes()
     result = analyze(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=LOAD["unique_object"]))
+    if args.require_driver_counters and ("live_sources" not in result or
+                                         not all(map(has_driver_counters, result["live_sources"]))):
+        raise ValueError("driver counter controls unavailable")
     if args.require_admission and ("live_sources" not in result or
                                    not all("admission" in item for item in result["live_sources"])):
         raise ValueError("admission controls unavailable")

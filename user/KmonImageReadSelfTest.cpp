@@ -4036,6 +4036,13 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             run.Options.LogDirectory = (root / (mixedOrigins ? L"live-origins" : L"live-reset")).wstring();
             run.Timeline = &source;
             uint64_t serial = 0, sequence = 0, drops = 5;
+            const auto counters = [](TimelineLiveStatus& sample, uint64_t generation, uint64_t overwritten)
+            {
+                sample.Connection = 17;
+                sample.Counters = {sizeof(KNDBG_TIMELINE_DRAIN_COUNTERS), KNDBG_TIMELINE_DRAIN_COUNTERS_VERSION,
+                    generation, sample.Dropped - overwritten, overwritten,
+                    sample.NextSequence - 1 - sample.Count - overwritten};
+            };
             std::mutex io;
             TimelineLiveStatus status{};
             using Batch = TimelineStore::LiveDrain;
@@ -4068,6 +4075,7 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                 {
                     rows->push_back(raw);
                     *sample = {0, 0, 0, drops, sequence + 1};
+                    counters(*sample, 4, drops == 5 ? 0 : 1);
                     return true;
                 }) && batch.Ingest().Added == 1, "live-reset-ring");
                 if (pid == 4) { require(!source.IngestKernelLive({raw}).Added, "live-duplicate-direct"); }
@@ -4082,6 +4090,7 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                     rows->resize(2);
                     for (auto& row : *rows) { row.Sequence = ++sequence; }
                     *sample = {0, 0, 2, drops, sequence + 3};
+                    counters(*sample, 4, drops == 5 ? 0 : 1);
                     return true;
                 }), "live-read-before-arm");
                 sequence += 2;
@@ -4123,6 +4132,7 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             require(empty.Read(io, status, [&](auto*, auto* sample)
             {
                 *sample = {0, 0, 0, drops, mixedOrigins ? sequence + 1 : 10};
+                counters(*sample, 4, 1);
                 return true;
             }) && empty.Ingest().SourceRecords == 0, "live-empty-sample");
             if (mixedOrigins)
@@ -4133,14 +4143,17 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                     events->resize(1);
                     events->front().Sequence = ++sequence;
                     *sample = {0, 0, 2, drops, sequence + 3};
+                    counters(*sample, 4, drops == 5 ? 0 : 1);
                     return true;
                 }), "live-pending-at-fence");
             }
             else
             {
-                require(last.Read(io, status, [](auto*, auto* sample)
+                // Both legacy counters caught up after the reset.
+                require(last.Read(io, status, [&](auto*, auto* sample)
                 {
-                    *sample = {0, 0, 0, 0, 1};
+                    *sample = {0, 0, 0, 8, 21};
+                    counters(*sample, 5, 2);
                     return true;
                 }) && last.Ingest().SourceRecords == 0, "live-driver-counter-reset");
             }
@@ -4170,6 +4183,10 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             require(admission.find(L"\"balanced\":true") != std::wstring::npos &&
                 admission.find(mixedOrigins ? L"\"dropped_change\":3,\"sequence_gaps\":2" :
                     L"\"dropped_change\":null,\"sequence_gaps\":null") != std::wstring::npos, "live-admission-window");
+            require(admission.find(mixedOrigins ? L"\"thread_shed\":2,\"overwritten\":1,\"unseen_rows\":1" :
+                L"\"thread_shed\":null,\"overwritten\":null,\"unseen_rows\":null") != std::wstring::npos &&
+                admission.find(mixedOrigins ? L"\"discontinuities\":0" : L"\"discontinuities\":1") != std::wstring::npos,
+                "live-driver-counter-split");
             require(groups.find(L"\"balanced\":true") != std::wstring::npos, "live-reset-balanced");
             const auto saved = root / (mixedOrigins ? L"live-origins.jsonl" : L"live-reset.jsonl");
             std::wstring error;

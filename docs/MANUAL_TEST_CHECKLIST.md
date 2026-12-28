@@ -86,10 +86,27 @@ on the same controller. In the mixed schedule, check two pending rows at
 arm, seven received rows, one direct input and one pending row at stop.
 Two were abandoned, one ring key was already present and six received
 IDs. Verify that the label duplicate stays outside this sum. The driver
-counter increases by three and two sequences are absent. In the other
-schedule the counter resets and neither interval estimate is available.
-Repeat with a legacy recording. Only the default reader accepts an older
-recording without admission data.
+counter increases by three and two sequences are absent. With driver
+counters the split must be two shed, one overwritten and one unseen.
+In the other schedule the generation changes while both old counters
+increase. Both interval estimates must be null. Repeat with a legacy
+recording. An older admission report without driver counters must pass
+the admission check and fail the stricter driver check.
+
+Run the [memory transport test](../tools/test-timeline-drain-counters.py)
+from x64 Developer PowerShell. It compiles the queue, drain and reader
+function bodies in a temporary directory with simulated OS services.
+It opens no device. Test the [counter report](COMMAND_REFERENCE.md#kmon-timeline-driver-counters)
+on a matching controller build.
+
+```powershell
+python tools/test-timeline-drain-counters.py
+python tools/analyze-record-events.py --exe $exe --require-complete --require-driver-counters
+```
+
+The fixture checks legacy and negotiated reads, output extents, failures,
+reference cleanup and a clear during file work. It cannot test kernel
+IRQL or callback teardown. See the [validation record](VALIDATION.md#kmon-timeline-driver-counters-on-2026-12-28).
 
 Run the [standalone allocation test](../tools/timeline-admission-selftest.cpp)
 in a separate executable. Check the [retry and partial insertion results](VALIDATION.md#kmon-timeline-admission-on-2026-12-28).

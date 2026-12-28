@@ -6,6 +6,7 @@
 #include "ProcessHandleObservation.h"
 #include "TimelineModel.h"
 #include "ObservationModel.h"
+#include "../shared/KnLiveDbgIoctl.h"
 
 #include <array>
 #include <atomic>
@@ -182,6 +183,8 @@ public:
     {
         uint64_t Next = 0, Remaining = 0, Dropped = 0, Rows = 0;
         bool Valid = false;
+        uint64_t Connection = 0;
+        KNDBG_TIMELINE_DRAIN_COUNTERS Counters{};
     };
     struct LiveAdmission
     {
@@ -189,6 +192,7 @@ public:
         uint64_t Samples = 0, Failures = 0, Rows = 0;
         uint64_t Pending = 0, Abandoned = 0, Direct = 0;
         uint64_t Invalid = 0, Regressions = 0;
+        uint64_t CounterSamples = 0, CounterBreaks = 0;
         DrainSample First, Last;
     };
     // Read under the controller's IO lock, then convert without holding

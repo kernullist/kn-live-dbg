@@ -1042,7 +1042,9 @@ P09·P16의 [네 가지 읽기 상한 비교](ARCHITECTURE.md#comparing-four-rea
 
 개발 브랜치에서 [출처별 누계](ARCHITECTURE.md#kmon-timeline-source-groups)를 발급·퇴출 시점에 기록한다. `kernel-live`라는 표시가 같아도 커널 링 입력 경로와 같은 이름을 사용한 다른 입력 경로를 구분한다. 두 경로에서 각각 PID가 4보다 큰 프로세스 생성·종료와 그 외 항목을 센다. 나머지 출처는 별도 그룹에 둔다. [종료 보고서](COMMAND_REFERENCE.md#kmon-timeline-source-groups)에서는 그룹별 유실과 대기를 계산하고 분석 큐 접수, 분석 진입, 생성 알림 등록까지 대조한다. [모의 시험](VALIDATION.md#kmon-timeline-source-groups-on-2026-12-28)은 외부 입력이 커널 링 출처를 주장한 경우도 포함한다. 이 집계만으로 개별 유실 항목의 PID와 발급 전 상태를 알 수 없다.
 
-개발 브랜치에서 [커널 링 읽기와 번호 발급 사이](ARCHITECTURE.md#kmon-timeline-admission)를 별도로 기록한다. 반환된 행 수에 시작 시 대기와 직접 입력을 더한 값은 커널 링 경로의 번호 발급, 중복 제거, 저장 전 중단, 종료 시 대기의 합과 같아야 한다. [종료 기록](COMMAND_REFERENCE.md#kmon-timeline-admission)에서 드라이버 유실 누계의 증가량과 응답 순번의 공백을 각각 확인한다. 덮어쓴 행은 두 값에 모두 포함될 수 있다. 비교할 응답이 부족하거나 순번이 맞지 않거나 누계가 감소한 구간의 증가량은 미확정으로 둔다. [검증](VALIDATION.md#kmon-timeline-admission-on-2026-12-28)은 모의 응답을 사용했다. 읽기 실패 때 소비된 행 수와 응답 사이에 일어난 모든 초기화를 알아낼 수는 없다.
+개발 브랜치에서 [커널 링 읽기와 번호 발급 사이](ARCHITECTURE.md#kmon-timeline-admission)를 별도로 기록한다. 반환된 행 수에 시작 시 대기와 직접 입력을 더한 값은 커널 링 경로의 번호 발급, 중복 제거, 저장 전 중단, 종료 시 대기의 합과 같아야 한다. [종료 기록](COMMAND_REFERENCE.md#kmon-timeline-admission)에서 드라이버 유실 누계의 증가량과 응답 순번의 공백을 각각 확인한다. 덮어쓴 행은 두 값에 모두 포함될 수 있다. 비교할 응답이 부족하거나 순번이 맞지 않거나 누계가 감소한 구간의 증가량은 미확정으로 둔다. [검증](VALIDATION.md#kmon-timeline-admission-on-2026-12-28)은 모의 응답을 사용했다. 기존 응답만으로는 실패한 읽기가 소비한 행 수와 응답 사이의 모든 초기화를 확인하기 어렵다.
+
+개발 브랜치에서는 [선택형 드라이버 카운터](ARCHITECTURE.md#kmon-timeline-driver-counters)로 연결 번호와 링 세대를 대조한다. 누계와 순번이 초기화 전 값을 넘더라도 세대가 바뀌면 구간 증가량은 미확정이다. 같은 잠금 구간에서 혼잡으로 순번을 부여하지 않은 스레드 이벤트, 덮어쓴 행과 전체 읽기가 소비한 행을 따로 기록한다. [종료 보고서](COMMAND_REFERENCE.md#kmon-timeline-driver-counters)에서 유실 누계 증가량은 앞의 두 항목을 더한 값이다. 순번 공백은 덮어쓴 행과 이번 응답에서 확인할 수 없는 소비 행을 더한 값이다. [오프라인 시험](VALIDATION.md#kmon-timeline-driver-counters-on-2026-12-28)은 응답 손상과 다른 읽기가 섞이는 경우를 다룬다. 개별 읽기의 책임과 실제 호스트 부하는 별도 확인이 필요하다.
 
 ### 13.5. sensor flooding과 정상 대형 부하
 

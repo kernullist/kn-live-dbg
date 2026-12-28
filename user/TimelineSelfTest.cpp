@@ -7,6 +7,7 @@
 #include "TimelineStore.h"
 
 #include "../shared/KnLiveDbgIoctl.h"
+#include "../shared/TimelineDrainCounters.h"
 
 #include <algorithm>
 #include <future>
@@ -259,6 +260,147 @@ namespace
             }
         }
         return found;
+    }
+
+    void CheckDrainCounters(SelfTestContext* context)
+    {
+        using namespace timeline_drain;
+        bool requests = Header == offsetof(Response, Events);
+        for (bool compare : {false, true})
+        {
+            for (bool detail : {false, true})
+            {
+                auto request = MakeRequest(11, compare, 42, detail);
+                bool actual = !detail;
+                requests = requests && request.Drain.MaxEvents == 11 &&
+                    request.Drain.Size == (detail ? 24u : compare ? 16u : 8u) &&
+                    request.ReferenceHandle == (compare ? 42u : 0u) &&
+                    ParseRequest(&request, request.Drain.Size, compare, actual) && actual == detail &&
+                    !ParseRequest(&request, request.Drain.Size - 1, compare, actual);
+                if (detail)
+                {
+                    requests = requests && !ParseRequest(&request, 25, compare, actual);
+                    ++request.Version;
+                    requests = requests && !ParseRequest(&request, 24, compare, actual);
+                    --request.Version;
+                    request.Reserved = 1;
+                    requests = requests && !ParseRequest(&request, 24, compare, actual);
+                    request.Reserved = 0;
+                    request.ReferenceHandle = 42;
+                    requests = requests && !ParseRequest(&request, 24, false, actual);
+                }
+            }
+        }
+        Check(context, requests, L"live-driver-negotiated-and-legacy-request-sizes");
+
+        bool bounds = true, malformed = true;
+        for (unsigned stride : {static_cast<unsigned>(sizeof(KNDBG_TIMELINE_EVENT_RECORD)),
+            static_cast<unsigned>(sizeof(KNDBG_TIMELINE_FILE_EVENT)),
+            static_cast<unsigned>(sizeof(KNDBG_TIMELINE_REFERENCE_EVENT))})
+        {
+            for (unsigned n : {0u, 1u, 1024u})
+            {
+                const unsigned length = Header + n * stride + static_cast<unsigned>(sizeof(Counters));
+                bounds = bounds && length <= KNDBG_MAX_TRANSFER_SIZE && Capacity(length, stride, true) == n &&
+                    Capacity(Header + n * stride, stride, false) == n &&
+                    (!n || Capacity(length - 1, stride, true) == n - 1);
+                std::vector<uint64_t> storage(length / 8 + 1);
+                auto* buffer = reinterpret_cast<uint8_t*>(storage.data());
+                auto& response = *reinterpret_cast<Response*>(buffer);
+                response.Size = length;
+                response.Count = n;
+                response.Remaining = 3;
+                response.NextSequence = 8 + n;
+                response.Dropped = 5;
+                auto* rows = buffer + Header;
+                for (unsigned i = 0; i < n; ++i)
+                {
+                    auto& event = *reinterpret_cast<KNDBG_TIMELINE_EVENT_RECORD*>(rows + i * stride);
+                    event.Size = sizeof(event);
+                    event.Sequence = 5 + i;
+                }
+                auto& c = *reinterpret_cast<Counters*>(rows + n * stride);
+                c = Start(6);
+                c.ThreadShed = 3;
+                c.Overwritten = 2;
+                c.Drained = 2 + n;
+                Counters decoded{};
+                const auto valid = [&]() { return ReadCounters(buffer, length, n, stride, decoded); };
+                bounds = bounds && valid() && decoded.Generation == 6 && decoded.Drained == 2 + n &&
+                    decoded.Overwritten == 2 && decoded.ThreadShed == 3;
+                malformed = malformed && !ReadCounters(buffer, length - 1, n, stride, decoded) &&
+                    !ReadCounters(buffer, length + 1, n, stride, decoded) &&
+                    !ReadCounters(buffer, length, n, 0, decoded);
+                if (n)
+                {
+                    ++reinterpret_cast<KNDBG_TIMELINE_EVENT_RECORD*>(rows)->Sequence;
+                    malformed = malformed && !valid() && !ReadCounters(buffer, length, n - 1, stride, decoded);
+                    --reinterpret_cast<KNDBG_TIMELINE_EVENT_RECORD*>(rows)->Sequence;
+                }
+                const auto original = c;
+                for (unsigned i = 0; i < sizeof(Counters); ++i)
+                {
+                    // Generation has no independent expected value on a single reply.
+                    if (i >= 8 && i < 16) { continue; }
+                    reinterpret_cast<uint8_t*>(&c)[i] ^= 1;
+                    malformed = malformed && !valid();
+                    c = original;
+                }
+                c.Generation = 0;
+                malformed = malformed && !valid();
+                c = original;
+                response.Reserved = 1;
+                malformed = malformed && !valid();
+                response.Reserved = 0;
+                response.Count = UINT32_MAX;
+                malformed = malformed && !valid();
+                response.Count = n;
+                --response.Size;
+                malformed = malformed && !valid();
+                ++response.Size;
+                malformed = malformed && valid();
+            }
+        }
+        Check(context, bounds, L"live-driver-counts-after-all-three-row-layouts");
+        Check(context, malformed, L"live-driver-rejects-invalid-counter-and-row-extents");
+
+        auto state = Start(8);
+        state.ThreadShed = 3;
+        state.Overwritten = 2;
+        state.Drained = 1;
+        Reset(state);
+        const bool cleared = state.Generation == 9 && Consistent(state, 1, 0, 0, 0);
+        state = Start(UINT64_MAX);
+        Reset(state);
+        Reset(state);
+        Check(context, cleared && !Consistent(state, 1, 0, 0, 0), L"live-driver-reset-generation-does-not-wrap");
+
+        TimelineStore source(1024);
+        TimelineLiveStatus status{};
+        std::mutex io;
+        const auto sample = [&](uint64_t connection, uint64_t generation, uint64_t overwritten)
+        {
+            TimelineStore::LiveDrain batch(source);
+            return batch.Read(io, status, [&](auto*, auto* current)
+            {
+                *current = {0, 0, 0, 8, 21};
+                if (connection)
+                {
+                    current->Connection = connection;
+                    current->Counters = Start(generation);
+                    current->Counters.Drained = 20 - overwritten;
+                    current->Counters.Overwritten = overwritten;
+                    current->Counters.ThreadShed = 8 - overwritten;
+                }
+                return true;
+            }) && !batch.Ingest().Added;
+        };
+        const bool series = sample(0, 0, 0) && sample(2, 1, 2) && sample(2, 1, 2) &&
+            sample(2, 2, 2) && sample(3, 2, 2) && sample(3, 2, 1) && sample(0, 0, 0) && sample(3, 2, 1);
+        const auto tail = source.LiveTail().Admission;
+        Check(context, series && tail.CounterSamples == 6 && tail.CounterBreaks == 6 &&
+            !tail.Regressions && !tail.Invalid && tail.Samples == 8,
+            L"live-driver-reopen-reset-downgrade-and-hidden-counter-breaks");
     }
 
     void CheckLiveAdmission(SelfTestContext* context)
@@ -901,6 +1043,7 @@ int RunTimelineSelfTest()
     CheckLiveCursor(&context);
     CheckLiveSourceCounts(&context);
     CheckLiveAdmission(&context);
+    CheckDrainCounters(&context);
     CheckReviewedTimeline(&context);
 
     do

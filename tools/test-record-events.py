@@ -3,6 +3,7 @@ import argparse
 from copy import deepcopy
 import hashlib
 import json
+import random
 from pathlib import Path
 import runpy
 import subprocess
@@ -240,6 +241,115 @@ def controls(oracle):
                          result.stderr.startswith(b"record event analysis failed ("), "malformed CLI input")
 
 
+def driver_controls(oracle, groups, sample):
+    read = M["admission"]
+    before = dict(connection=7, generation=2, thread_shed=98, overwritten=2, drained=9)
+    after = dict(connection=7, generation=2, thread_shed=106, overwritten=3, drained=16)
+    detail = dict(samples=2, discontinuities=0, begin=before, end=after, thread_shed=8, overwritten=1, unseen_rows=1)
+    current = dict(sample, driver=detail)
+    oracle.check(read(oracle, current, groups) == current, "one overwrite contributes to both observations")
+    broken = dict(detail, discontinuities=1, thread_shed=None, overwritten=None, unseen_rows=None)
+    for end in (dict(after, generation=3), dict(after, connection=8)):
+        reset = dict(current, dropped_change=None, sequence_gaps=None, driver=dict(broken, end=end))
+        oracle.check(read(oracle, reset, groups) == reset, "reset or reconnect with monotone counters")
+        reject(oracle, lambda: read(Oracle(), dict(reset, dropped_change=9), groups), "restart with a claimed delta")
+        reject(oracle, lambda: read(Oracle(), dict(current, driver=dict(detail, end=end)), groups),
+               "missing reported restart")
+    mixed = dict(current, samples=3, driver=dict(broken, discontinuities=2), dropped_change=None, sequence_gaps=None)
+    oracle.check(read(oracle, mixed, groups) == mixed and not M["has_driver_counters"](dict(admission=mixed)),
+                 "an intermediate legacy sample breaks both adjacent intervals")
+    for key in detail:
+        bad = detail.copy()
+        del bad[key]
+        reject(oracle, lambda: read(Oracle(), dict(current, driver=bad), groups), "incomplete counters")
+    for point in ("begin", "end"):
+        for key in before:
+            for value in (0, False, "1", -1, 1 << 64):
+                bad = deepcopy(current)
+                bad["driver"][point][key] = value
+                reject(oracle, lambda: read(Oracle(), bad, groups), "inconsistent driver reading")
+    for bad in (None, {}, dict(detail, samples=1), dict(detail, samples=True), dict(detail, end=None),
+                dict(detail, discontinuities=1), dict(detail, discontinuities=False), dict(detail, overwritten=True),
+                dict(detail, thread_shed=9), dict(detail, unseen_rows=2), dict(detail, unseen_rows=None),
+                dict(detail, extra=1), dict(detail, begin=dict(before, generation=0))):
+        reject(oracle, lambda: read(Oracle(), dict(current, driver=bad), groups), "invalid driver breakdown")
+    # Both old scalar differences are still valid if the split changes.
+    # Only the driver fields identify how many of the two gaps were overwrites.
+    alternate = dict(detail, end=dict(after, thread_shed=105, overwritten=4, drained=15),
+                     thread_shed=7, overwritten=2, unseen_rows=0)
+    oracle.check(read(oracle, dict(current, driver=alternate), groups)["driver"] == alternate,
+                 "same aggregate gap with no unobserved drain")
+    return current
+
+
+def driver_schedules(oracle):
+    # Replay a deterministic set of small queues. Count each action as it
+    # happens without deriving losses from the endpoint counter equations.
+    rng = random.Random(210212)
+    resets = caught_up = comparable = 0
+    for prior in (False, True):
+        for _ in range(450):
+            sequence = generation = 1
+            shed = overwritten = drained = returned = regressions = 0
+            missing = skipped = unseen = 0
+            queue = []
+            points = rng.randint(1 + int(prior), 13)
+            for t in range(points):
+                if t > 1 and rng.randrange(17) == 0:
+                    generation += 1
+                    sequence = 1
+                    queue.clear()
+                    shed = overwritten = drained = 0
+                for _ in range(rng.randrange(10)):
+                    if rng.randrange(6) == 0:
+                        shed += 1
+                        skipped += int(t > 0)
+                        continue
+                    queue.append(sequence)
+                    sequence += 1
+                    if len(queue) > 6:
+                        queue.pop(0)
+                        overwritten += 1
+                        missing += int(t > 0)
+                for _ in range(rng.randrange(3)):
+                    if queue:
+                        queue.pop(0)
+                        drained += 1
+                        unseen += int(t > 0)
+                count = min(len(queue), rng.randint(1, 6))
+                del queue[:count]
+                drained += count
+                end = dict(next=sequence, remaining=len(queue), dropped=shed + overwritten, rows=count, valid=True)
+                counters = dict(connection=1, generation=generation, thread_shed=shed,
+                                overwritten=overwritten, drained=drained)
+                if t == 0:
+                    begin, first = end, counters
+                elif (sequence < previous["next"] or end["dropped"] < previous["dropped"]
+                      or sequence - len(queue) - count < previous["next"] - previous["remaining"]):
+                    regressions += 1
+                if t or not prior:
+                    returned += count
+                previous = end
+            known = points > 1 and generation == 1
+            resets += int(generation > 1)
+            caught_up += int(generation > 1 and not regressions)
+            comparable += int(known)
+            samples = points - int(prior)
+            driver = dict(samples=samples, discontinuities=generation - 1, begin=first, end=counters,
+                          thread_shed=skipped if known else None, overwritten=missing if known else None,
+                          unseen_rows=unseen if known else None)
+            groups = {kind: dict(assigned=0) for kind in M["LIVE_KINDS"]}
+            groups["ring_other"]["assigned"] = returned
+            value = dict(scope="timeline_admission", balanced=True, duplicates=dict.fromkeys(groups, 0),
+                         baseline="prior" if prior else "first", begin=begin, end=end, driver=driver,
+                         dropped_change=skipped + missing if known else None,
+                         sequence_gaps=missing + unseen if known else None, samples=samples, failures=0,
+                         rows=returned, pending_begin=0, pending_end=0, abandoned=0, direct=0,
+                         invalid=0, regressions=regressions)
+            oracle.check(M["admission"](oracle, value, groups) == value, "independent queue history")
+    oracle.check((comparable, resets, caught_up) == (657, 216, 4), "exercise resets with and without a regression")
+
+
 def admission_controls(oracle, groups):
     read = M["admission"]
     zeros = dict.fromkeys(groups, 0)
@@ -342,6 +452,15 @@ def live_controls(oracle):
         result = subprocess.run(strict, capture_output=True, timeout=60)
         oracle.check(result.returncode == 0 and json.loads(result.stdout)["admission"] == admission,
                      "terminal log reader joins admission with ring-assigned IDs")
+        current = driver_controls(oracle, groups, admission)
+        strict_driver = cmd + ["--require-driver-counters"]
+        result = subprocess.run(strict_driver, capture_output=True, timeout=60)
+        oracle.check(result.returncode == 1 and not result.stdout, "no legacy downgrade in strict driver mode")
+        joined["live_source_admission_json"] = json.dumps(current)
+        path.write_bytes(prefix + line(joined))
+        result = subprocess.run(strict_driver, capture_output=True, timeout=60)
+        oracle.check(result.returncode == 0 and json.loads(result.stdout)["admission"] == current,
+                     "strict driver log with complete observations")
         for broken in ('{"rows":0,"rows":1}', json.dumps(dict(admission, rows=9)), json.dumps(None)):
             path.write_bytes(line(dict(fields, live_source_admission_json=broken)))
             reject(oracle, lambda: M["live_log"](path), "no silent downgrade for malformed admission")
@@ -394,6 +513,15 @@ def check_live_fixture(oracle, data, report):
                     old = where[field]
                     where[field] = old + 1 if type(old) is int else 0
                     reject(oracle, lambda: M["live_cases"](Oracle(), wrong), "mutated admission evidence")
+        if "driver" in case.get("admission", {}):
+            wrong = deepcopy(cases)
+            del wrong[i]["admission"]["driver"]
+            reject(oracle, lambda: M["live_cases"](Oracle(), wrong), "mixed driver receipt versions")
+            for point in ("begin", "end"):
+                for key in case["admission"]["driver"][point]:
+                    wrong = deepcopy(cases)
+                    wrong[i]["admission"]["driver"][point][key] += 1
+                    reject(oracle, lambda: M["live_cases"](Oracle(), wrong), "changed driver endpoint")
         for key, group in case["flow"]["groups"].items():
             for column in group:
                 wrong = deepcopy(cases)
@@ -654,6 +782,7 @@ def main():
     oracle = Oracle()
     controls(oracle)
     live_controls(oracle)
+    driver_schedules(oracle)
     extra = sum(replay(oracle, path) for path in args.input)
     print(f"record-events controls={oracle.checks} replay_checks={extra} files={len(args.input)}")
 

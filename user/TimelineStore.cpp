@@ -1,6 +1,7 @@
 #include "TimelineStore.h"
 #include "TimelineImageBacking.h"
 #include "DeviceClient.h"
+#include "../shared/TimelineDrainCounters.h"
 #include "../shared/KnLiveDbgIoctl.h"
 #include "ObservationWindows.h"
 #include "ProcessLoggingObservation.h"
@@ -3658,9 +3659,24 @@ bool TimelineStore::LiveDrain::Read(std::mutex& io, TimelineLiveStatus& status, 
 
     const DrainSample& prior = state.Last;
     DrainSample sample{status.NextSequence, status.Count, status.Dropped, Rows.size()};
+    sample.Connection = status.Connection;
+    sample.Counters = status.Counters;
+    const auto& now = sample.Counters;
+    const auto& before = prior.Counters;
+    if (sample.Connection) { ++state.CounterSamples; }
+    // Check every transition, including the first since arm. Equal end
+    // points cannot conceal a missing receipt in the middle of a run.
+    if (state.Samples && (prior.Connection != sample.Connection ||
+        (sample.Connection && (now.Generation != before.Generation ||
+            now.Overwritten < before.Overwritten || now.ThreadShed < before.ThreadShed ||
+            now.Drained < before.Drained || now.Drained - before.Drained < sample.Rows))))
+    {
+        ++state.CounterBreaks;
+    }
     // A response returns the oldest consecutive rows and the number left.
     // Reject arithmetic underflow, including a first sequence of zero.
-    sample.Valid = sample.Next > sample.Remaining && sample.Next - sample.Remaining > sample.Rows;
+    sample.Valid = sample.Next > sample.Remaining && sample.Next - sample.Remaining > sample.Rows
+        && (!sample.Connection || timeline_drain::Consistent(now, sample.Next, sample.Remaining, sample.Dropped, sample.Rows));
     if (sample.Valid)
     {
         const auto first = sample.Next - sample.Remaining - sample.Rows;

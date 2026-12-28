@@ -4,6 +4,7 @@
 #include "../shared/KnLiveDbgIoctl.h"
 #include "../shared/TimelineCallbackControl.h"
 #include "../shared/TimelineImageFilePins.h"
+#include "../shared/TimelineDrainCounters.h"
 #include "../shared/KnLiveDbgReadObservation.h"
 #include "../shared/KnLiveDbgPaging.h"
 
@@ -76,6 +77,8 @@ static ULONG g_KnDbgTimelineHead = 0;
 static ULONG g_KnDbgTimelineCount = 0;
 static ULONGLONG g_KnDbgTimelineDropped = 0;
 static ULONGLONG g_KnDbgTimelineNextSequence = 1;
+// Protected by the timeline lock, including generation changes.
+static KNDBG_TIMELINE_DRAIN_COUNTERS g_KnDbgTimelineCounters{};
 // The ring lock protects capture mode and queued references.
 struct KnDbgPinnedImage
 {
@@ -477,6 +480,7 @@ static void KnDbgTimelinePushEvent(const KNDBG_TIMELINE_EVENT_RECORD* Event, PFI
         if (threadNoise != FALSE &&
             g_KnDbgTimelineCount * 4ul >= g_KnDbgTimelineCapacity * 3ul)
         {
+            ++g_KnDbgTimelineCounters.ThreadShed;
             ++g_KnDbgTimelineDropped;
         }
         else
@@ -512,6 +516,7 @@ static void KnDbgTimelinePushEvent(const KNDBG_TIMELINE_EVENT_RECORD* Event, PFI
             }
             else
             {
+                ++g_KnDbgTimelineCounters.Overwritten;
                 ++g_KnDbgTimelineDropped;
             }
         }
@@ -528,6 +533,7 @@ static void KnDbgTimelineClearLocked()
     g_KnDbgTimelineCount = 0;
     g_KnDbgTimelineDropped = 0;
     g_KnDbgTimelineNextSequence = 1;
+    timeline_drain::Reset(g_KnDbgTimelineCounters);
 }
 
 static NTSTATUS KnDbgTimelineEnsureRing(ULONG Capacity, bool imageFiles)
@@ -1544,7 +1550,8 @@ static NTSTATUS KnDbgHandleGetVersion(PIRP Irp, PIO_STACK_LOCATION Stack, PVOID 
         response->MaxTransferSize = KNDBG_MAX_TRANSFER_SIZE;
         response->Flags = KNDBG_VERSION_FLAG_SINGLE_CONTROLLER | KNDBG_VERSION_FLAG_DEFAULT_WRITE_DENIED |
             KNDBG_VERSION_FLAG_READ_OBSERVATION | KNDBG_VERSION_FLAG_TIMELINE_CONTROL_RECEIPT |
-            KNDBG_VERSION_FLAG_TIMELINE_IMAGE_FILE_ID | KNDBG_VERSION_FLAG_TIMELINE_IMAGE_STREAM;
+            KNDBG_VERSION_FLAG_TIMELINE_IMAGE_FILE_ID | KNDBG_VERSION_FLAG_TIMELINE_IMAGE_STREAM |
+            KNDBG_VERSION_FLAG_TIMELINE_DRAIN_COUNTERS;
         if (KnDbgIsLa57Active())
         {
             response->Flags |= KNDBG_VERSION_FLAG_LA57_ACTIVE;
@@ -1782,12 +1789,22 @@ static NTSTATUS KnDbgHandleTimelineDrain(PIRP Irp, PIO_STACK_LOCATION Stack, PVO
             break;
         }
 
-        KNDBG_TIMELINE_DRAIN_REQUEST request = {};
-        RtlCopyMemory(&request, Buffer, sizeof(request));
+        bool counters = false;
+        const auto& request = *static_cast<const KNDBG_TIMELINE_DRAIN_REQUEST*>(Buffer);
+        if (!timeline_drain::ParseRequest(Buffer, inputLength, compare, counters))
+        {
+            status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        if (counters && outputLength > KNDBG_MAX_TRANSFER_SIZE)
+        {
+            status = STATUS_INVALID_BUFFER_SIZE;
+            break;
+        }
 
         const ULONG stride = compare ? sizeof(KNDBG_TIMELINE_REFERENCE_EVENT) :
             imageFiles ? sizeof(KNDBG_TIMELINE_FILE_EVENT) : sizeof(KNDBG_TIMELINE_EVENT_RECORD);
-        ULONG maxByOutput = (outputLength - headerLength) / stride;
+        const ULONG maxByOutput = timeline_drain::Capacity(outputLength, stride, counters);
         ULONG maxEvents = request.MaxEvents;
         if (maxEvents == 0 || maxEvents > maxByOutput)
         {
@@ -1802,13 +1819,12 @@ static NTSTATUS KnDbgHandleTimelineDrain(PIRP Irp, PIO_STACK_LOCATION Stack, PVO
             !KeAreAllApcsDisabled() && !IoGetTopLevelIrp();
         if (compare)
         {
-            if (inputLength != sizeof(KNDBG_TIMELINE_REFERENCE_DRAIN_REQUEST) || request.Size != inputLength)
-                { status = STATUS_INVALID_PARAMETER; break; }
             if (!canQuery || Irp->RequestorMode != UserMode || IoGetRequestorProcess(Irp) != PsGetCurrentProcess())
                 { status = STATUS_INVALID_DEVICE_STATE; break; }
             if (!fileContext->OwnsController || fileContext->OwnerPid != HandleToULong(PsGetCurrentProcessId()))
                 { status = STATUS_ACCESS_DENIED; break; }
-            const auto value = static_cast<KNDBG_TIMELINE_REFERENCE_DRAIN_REQUEST*>(Buffer)->ReferenceHandle;
+            const auto value = counters ? static_cast<KNDBG_TIMELINE_COUNTER_DRAIN_REQUEST*>(Buffer)->ReferenceHandle :
+                static_cast<KNDBG_TIMELINE_REFERENCE_DRAIN_REQUEST*>(Buffer)->ReferenceHandle;
             PVOID object = nullptr;
             status = ObReferenceObjectByHandle(reinterpret_cast<HANDLE>(value), FILE_READ_DATA | FILE_READ_ATTRIBUTES,
                 *IoFileObjectType, UserMode, &object, nullptr);
@@ -1865,10 +1881,17 @@ static NTSTATUS KnDbgHandleTimelineDrain(PIRP Irp, PIO_STACK_LOCATION Stack, PVO
             }
             g_KnDbgTimelineCount -= toCopy;
         }
+        // Include legacy consumers. Publish one snapshot before any
+        // unlocked image work can overlap another drain or a clear.
+        g_KnDbgTimelineCounters.Drained += toCopy;
         response->Count = toCopy;
         response->Remaining = g_KnDbgTimelineCount;
         response->Dropped = g_KnDbgTimelineDropped;
         response->NextSequence = g_KnDbgTimelineNextSequence;
+        if (counters)
+        {
+            RtlCopyMemory(rowAt(toCopy), &g_KnDbgTimelineCounters, sizeof(g_KnDbgTimelineCounters));
+        }
         KeReleaseSpinLock(&g_KnDbgTimelineLock, oldIrql);
 
         for (ULONG i = 0; i < queries; ++i)
@@ -1879,7 +1902,8 @@ static NTSTATUS KnDbgHandleTimelineDrain(PIRP Irp, PIO_STACK_LOCATION Stack, PVO
             KnDbgQueryImageFile(item.File.File, reinterpret_cast<KNDBG_TIMELINE_FILE_EVENT*>(row)->File);
             KnDbgReleaseImageFile(item.File);
         }
-        information = headerLength + static_cast<ULONG_PTR>(toCopy) * stride;
+        information = headerLength + static_cast<ULONG_PTR>(toCopy) * stride +
+            (counters ? sizeof(g_KnDbgTimelineCounters) : 0);
         response->Size = static_cast<KNDBG_UINT32>(information);
         status = STATUS_SUCCESS;
     } while (false);
@@ -3644,6 +3668,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
         g_KnDbgTimelineCount = 0;
         g_KnDbgTimelineDropped = 0;
         g_KnDbgTimelineNextSequence = 1;
+        g_KnDbgTimelineCounters = timeline_drain::Start(1);
 
         ExInitializeFastMutex(&g_KnDbgIotraceControlLock);
         KeInitializeSpinLock(&g_KnDbgIotraceLock);

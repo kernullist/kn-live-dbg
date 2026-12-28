@@ -164,6 +164,11 @@ layout 후보의 이미지 비교는 방문당 최대 8페이지로 순회한다
 드라이버의 누적 유실 증가량과 응답에서 빠진 순번은 한 사건을 함께 가리킬 수 있으므로 합산하지 않는다.
 비교할 수 없는 구간은 두 값이 모두 null이다. [모의 검증](VALIDATION.md#kmon-timeline-admission-on-2026-12-28)에서는 중간에 누계가 감소한 경우를 포함한다.
 
+개발 브랜치에서 [드라이버 카운터](COMMAND_REFERENCE.md#kmon-timeline-driver-counters)를 요구하려면 분석기에 `--require-driver-counters`를 지정한다.
+시작과 끝의 번호만 보지 말고 연결과 링 세대가 이어졌는지 확인한다. 중간에 기존 형식의 응답이 끼어도 비교가 끊긴다.
+혼잡으로 순번을 받지 못한 스레드 이벤트는 유실 누계에만 포함되고, 덮어쓴 항목은 순번 공백에도 들어간다.
+[검증 사례](VALIDATION.md#kmon-timeline-driver-counters-on-2026-12-28)처럼 응답 순번과 누계가 모두 증가했어도 세대가 바뀌면 구간 수치를 사용할 수 없다.
+
 `coverage.pipeline`은 원본 연속성 손실, TI/라이브 분석 큐 손실·최대 점유,
 layout 병합 및 참조 접수·처리·만료를 구분한다. `execution_references_peak`와
 `execution_references_max_queue_wait_ms`는 참조 큐의 최대 점유와 처리·만료까지의

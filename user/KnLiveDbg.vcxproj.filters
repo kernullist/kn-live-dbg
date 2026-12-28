@@ -1032,6 +1032,9 @@
     <ClInclude Include="..\shared\KnLiveDbgIoctl.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="..\shared\TimelineDrainCounters.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="NativeReadObservation.h">
       <Filter>Header Files</Filter>
     </ClInclude>

@@ -10156,10 +10156,54 @@ returned **after** the baseline to obtain the gap count. With
 subtraction. Both interval values are null without two comparable
 samples, on malformed sequences or after a counter regression.
 
-The baseline can predate arming. An unseen reset or another consumer
+The baseline can predate arming. An unseen legacy reset or another consumer
 can change the result. Never add driver drops, sequence gaps, duplicate
 counts and missing IDs to estimate total loss. See the
 [observation boundaries](ARCHITECTURE.md#kmon-timeline-admission).
+
+<a id="kmon-timeline-driver-counters"></a>
+
+**KMON timeline driver counters**
+
+On development main, `admission.driver` gives the counter evidence for
+the [admission interval](#kmon-timeline-admission). To require a covered
+baseline and counters on every successful drain, including at least one
+success, use the corresponding command.
+
+```powershell
+python tools/analyze-record-events.py --live-log $log --require-driver-counters
+python tools/analyze-record-events.py --exe $exe --require-complete --require-driver-counters
+```
+
+The second command runs controlled replies. Neither command starts a
+driver. A required but missing observation gives exit 1 without a report.
+A reset can be fully documented and still have no comparable interval.
+The option accepts that case. Older source and admission records
+remain readable without the new option. A malformed counter object
+always fails validation.
+
+| Field under `admission.driver` | Meaning |
+| --- | --- |
+| `samples` | Successful reads with a validated counter trailer inside this window |
+| `begin`, `end` | Counter snapshot at each corresponding admission endpoint, or null when unavailable |
+| `discontinuities` | Adjacent pairs with changed receipt coverage, connection, generation or inconsistent component progress |
+| `thread_shed` | Thread events skipped before sequence assignment during the comparable interval |
+| `overwritten` | Ring slots replaced before a reader removed their rows |
+| `unseen_rows` | Rows drained from the ring but absent from the successful responses **after** the baseline |
+
+Each snapshot contains `connection`, `generation` and three cumulative
+counts named `thread_shed`, `overwritten` and `drained`. The interval
+breakdown is null without comparable counter samples. A discontinuity
+also invalidates the parent `dropped_change` and `sequence_gaps` values.
+If all readings are legacy, those parent estimates can still miss resets.
+
+For a continuous interval, `dropped_change` equals `thread_shed` plus
+`overwritten`. The sequence gap equals `overwritten` plus `unseen_rows`.
+For example, two skipped events, one overwritten slot and one unseen
+row give an increase of three and a gap of two. The single overwritten
+slot contributes to both values. An unseen row could reflect a different
+reader or a failed reply. These counters cannot distinguish those causes
+or identify a lost PID. See the [wire contract](ARCHITECTURE.md#kmon-timeline-driver-counters).
 
 <a id="kmon-process-creation-hints"></a>
 
