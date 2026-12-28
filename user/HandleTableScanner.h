@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DeviceClient.h"
+#include "ProcessInventoryMemory.h"
 #include "SymbolEngine.h"
 
 #include <cstdint>
@@ -86,6 +87,8 @@ public:
     HandleTableScanner(DeviceClient& device, SymbolEngine& symbols);
 
     bool Scan(const HandleTableScanOptions& options, HandleTableScanResult* result, std::wstring* error);
+    bool Scan(const HandleTableScanOptions& options, HandleTableScanResult* result, std::wstring* error,
+        ProcessInventoryMemory memory);
 
 private:
     DeviceClient& device_;

@@ -2300,7 +2300,7 @@ namespace
     }
 
     bool ReadKernelBytes(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         uint64_t address,
         uint32_t length,
         std::vector<uint8_t>* bytes,
@@ -2340,7 +2340,7 @@ namespace
     }
 
     bool ReadKernelInteger(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         uint64_t address,
         size_t width,
         uint64_t* value,
@@ -2372,7 +2372,7 @@ namespace
         return ok;
     }
 
-    bool ReadKernelPointer(DeviceClient& device, uint64_t address, uint64_t* value, std::wstring* error)
+    bool ReadKernelPointer(ProcessInventoryMemory device, uint64_t address, uint64_t* value, std::wstring* error)
     {
         return ReadKernelInteger(device, address, sizeof(uint64_t), value, error);
     }
@@ -2410,7 +2410,7 @@ namespace
     }
 
     bool ReadFieldInteger(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         uint64_t base,
         const TypeFieldInfo& field,
         size_t fallbackWidth,
@@ -8993,7 +8993,7 @@ namespace
     }
 
     bool ReadCidPointerPage(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         uint64_t address,
         std::vector<uint64_t>* pointers)
     {
@@ -9061,7 +9061,7 @@ namespace
     }
 
     bool ResolveCidAllocatedLeafPages(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         uint64_t tableBase,
         uint32_t tableLevel,
         uint64_t entrySize,
@@ -9283,7 +9283,7 @@ namespace
     }
 
     bool ReadCidTableSnapshot(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         const CidTableLayout& layout,
         uint64_t anchorAddress,
         uint32_t highestKnownPid,
@@ -9446,7 +9446,7 @@ namespace
     }
 
     bool ResolveCidTableAnchor(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         SymbolEngine& symbols,
         const CidTableLayout& layout,
         uint32_t highestKnownPid,
@@ -9595,7 +9595,7 @@ namespace
     }
 
     bool ReadCidProcessField(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         uint64_t eprocess,
         const TypeFieldInfo& field,
         size_t fallbackWidth,
@@ -9615,7 +9615,7 @@ namespace
     }
 
     std::wstring ReadCidProcessImageName(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         uint64_t eprocess,
         const TypeFieldInfo& field)
     {
@@ -9809,7 +9809,7 @@ namespace
     }
 
     bool CaptureCidEnumeratedProcess(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         const CidEprocessLayout& layout,
         uint32_t processId,
         const ProcessAddressContext& context,
@@ -10219,7 +10219,7 @@ namespace
     }
 
     bool ReadCidPointerBitSnapshot(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         const CidTableLayout& tableLayout,
         const CidDirectLayout& directLayout,
         const CidTableSnapshot& snapshot,
@@ -10323,7 +10323,7 @@ namespace
     }
 
     bool ReadCidEntryObjectPointerBits(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         const CidTableLayout& tableLayout,
         const CidDirectLayout& directLayout,
         const CidTableSnapshot& snapshot,
@@ -10399,7 +10399,7 @@ namespace
     };
 
     bool ResolveCidDirectObjectType(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         const CidDirectLayout& layout,
         uint8_t headerCookie,
         uint64_t processType,
@@ -10526,7 +10526,7 @@ namespace
     }
 
     bool CaptureCidDirectThread(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         const CidDirectLayout& layout,
         const CidEprocessLayout& processLayout,
         uint32_t threadId,
@@ -10644,7 +10644,7 @@ namespace
     }
 
     bool CaptureCidProcessAtAddress(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         const CidEprocessLayout& processLayout,
         uint32_t directoryTableBaseOffset,
         uint32_t userDirectoryTableBaseOffset,
@@ -10728,7 +10728,7 @@ namespace
     }
 
     bool CaptureCidDirectProcess(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         const CidEprocessLayout& processLayout,
         uint32_t directoryTableBaseOffset,
         uint32_t userDirectoryTableBaseOffset,
@@ -10763,7 +10763,7 @@ namespace
     }
 
     bool ApplyCidTableDirectObjectView(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         SymbolEngine& symbols,
         uint32_t directoryTableBaseOffset,
         uint32_t userDirectoryTableBaseOffset,
@@ -24623,7 +24623,7 @@ bool HuntInProcessHookSelfTest()
 }
 
 bool EnumerateCidProcessIds(
-    DeviceClient& device,
+    ProcessInventoryMemory device,
     SymbolEngine& symbols,
     std::vector<uint32_t>* processIds,
     std::wstring* warning,

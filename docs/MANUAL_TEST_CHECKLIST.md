@@ -41,6 +41,14 @@ stalls yields one turn without completing a pair. Check the two recovery
 periods, zero budget, cancellation and a complete change of candidates.
 After building, `--self-test all` includes the linked scheduler controls.
 
+Run `--supplement-json` on the standalone hidden-process test executable.
+Check the [two collectors](COMMAND_REFERENCE.md#process-inventory-memory-reads)
+against the same call and byte limits. Verify the first rejected request
+and the subsequent refusal count. A stale final result must withhold
+its list. A scalar lifetime read must still work after the supplementary
+allowance runs out. On an authorized test host, record the driver
+contract, source epoch, peak storage and deferred work separately.
+
 Run the standalone `--inventory-json` control. Compare the
 [inventory summary](COMMAND_REFERENCE.md#process-inventory-queries)
 with the detailed report. Check that size failures retain their raw

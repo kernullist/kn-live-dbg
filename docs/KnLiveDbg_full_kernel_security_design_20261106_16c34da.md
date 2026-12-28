@@ -162,6 +162,8 @@
 
 2026-12-28 개발 브랜치에서 [프로세스 목록 조회](ARCHITECTURE.md#process-inventory-calls)도 같은 작업 ID에 연결했다. 시스템 정보 조회는 버퍼 크기 관련 실패만 재시도하며 각 NTSTATUS와 요청 크기, 반환 길이를 보존한다. Toolhelp 열거의 마지막 Win32 오류와 핸들 종료 결과는 별도로 남긴다. 취소·기한 초과·연결 변경 뒤에는 해당 목록을 반영하지 않는다. 핸들 소유자와 CID는 수집 함수의 반환값과 완전성, 관측·반영 건수까지 기록한다. [검증](VALIDATION.md#process-inventory-calls-on-2026-12-28)은 모의 API를 사용했다. 두 수집 함수 내부의 개별 읽기와 실제 장치 부하는 별도 과제다.
 
+2026-12-28 개발 브랜치에서 프로세스 교차 비교에 사용하는 [핸들 소유자·CID 메모리 읽기](ARCHITECTURE.md#memory-reads-inside-process-inventories)도 회차의 작업 ID로 연결했다. 두 수집기가 호출 131,071회와 요청량 16MiB를 공유한다. 실패와 부분 읽기에도 요청량 전부를 부과한다. 한도를 넘기거나 연결이 바뀌면 해당 목록을 반영하지 않는다. 필드 읽기와 PID 조회의 기록 공간은 별도로 유지한다. [모의 검증](VALIDATION.md#supplementary-memory-reads-on-2026-12-28)은 두 한도와 실패 처리를 다뤘다. 다른 명령의 읽기 전환과 전체 수집기의 시간·대기열 예산, 실제 장치 시험은 남아 있다.
+
 ### F04. 이미지 재검증은 구현됐지만 라이브 판정과 아직 별개다 — P0
 
 현재 recipe는 정확한 참조 PE, 정규화, 순서가 있는 읽기를 보존하고 원정책 replay와 `/current` 재분석을 구분한다. 이는 중요한 진전이다. 다만 공개 경로는 dump source의 AMD64 direct-mapping 단일 범위 1..4,096바이트이며, native monitor sweep의 자동 publication과 secondary-view recipe는 남은 작업이다. [R13] [R14] [R03]

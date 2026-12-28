@@ -589,6 +589,84 @@ def check_windows(exe, option, interrupted):
           f"{totals[0]} batches, new/retry pairs {totals[1]}/{totals[2]}")
 
 
+def validate_supplement(data):
+    full, summary, event = [data[k] for k in ("full", "summary", "event")]
+    report = full["supplement_reads"]
+    assert report["schema"] == "kn.process_supplement_reads.v1"
+    assert report["scope"] == "handle_owners_and_cid" and not report["payload_exported"]
+    assert report["source_id"] == "owned-supplement" and report["connection_epoch"] == "9"
+    assert report["clock"] == "collector_steady_clock_ms" and report["address_space"]["domain"] == "virtual"
+    assert report["operation_id"] == full["read_operation_id"] == event["read_operation_id"]
+    assert report["operation_id"] == full["process_reads"]["operation_id"] == full["inventory_queries"]["operation_id"]
+    assert full["process_reads"]["recorded"] == 0
+    assert summary["supplement_reads"] == dict(report, receipts=None)
+    assert "supplement_reads" not in event and "inventory_queries" not in event
+    assert "bytes_hex" not in json.dumps(data) and "a0a0a0a0" not in json.dumps(data).lower()
+    addr = str(0xffff800000010000)
+    assert addr not in json.dumps([summary, event, data["calls"], data["bytes"]])
+    rows = report["receipts"]
+    assert len(rows) == report["recorded"] == 8 and report["refused"] == 0
+    assert report["charged_calls"] == report["invoked"] == 7 and report["accepted"] == 2
+    assert report["charged_bytes"] == 14360 and report["stopped"] == "source_changed"
+    assert [row["length"] for row in rows] == [8, 2048, 8, 4096, 4096, 4096, 4097, 8]
+    assert [row["phase"] for row in rows] == ["handle_owners"] * 3 + ["cid"] * 5
+    outcomes = {o["id"]: o for o in report["outcomes"]}
+    assert len(outcomes) == len(report["outcomes"]) and not report["undescribed"]
+    assert all(o["count"] == sum(r["outcome"] == i for r in rows) for i, o in outcomes.items())
+    selected = [outcomes[r["outcome"]] for r in rows]
+    assert [r["id"] for r, o in zip(rows, selected) if o["accepted"]] == [1, 4]
+    assert sum(r["length"] for r, o in zip(rows, selected) if o["invoked"]) == report["charged_bytes"]
+    last = 0
+    for i, (row, result) in enumerate(zip(rows, selected), 1):
+        assert row["id"] == i and row["phase"] == result["kind"]
+        assert row["pid"] is None and row["address"] == addr
+        assert last <= int(row["start_ms"]) <= int(row["end_ms"])
+        last = int(row["end_ms"])
+        if row["spans"]:
+            assert sum(s["length"] for s in row["spans"]) == row["length"]
+            assert all(set(s) == {"state", "length"} and s["length"] > 0 for s in row["spans"])
+    legacy, short, failure, complete, mismatch, malformed, invalid, changed = selected
+    assert legacy["status_domain"] == "unavailable" and legacy["status"] is None
+    assert short["state"] == "partial" and short["transferred_bytes"] == 17
+    assert short["status_domain"] == "ntstatus" and short["status"] == 0x8000000d
+    assert rows[1]["spans"] == [{"length": 17, "state": "complete"}, {"length": 2031, "state": "read_failed"}]
+    assert failure["status_domain"] == "win32" and failure["transport_win32"] == failure["status"] == 5
+    assert not failure["transport_succeeded"] and failure["transferred_bytes"] is None
+    assert complete["transferred_bytes"] == 4096 and rows[3]["spans"] == [{"length": 256, "state": "complete"}] * 16
+    assert mismatch["transferred_bytes"] == 4095 and mismatch["rejection"] == "inconsistent_completion"
+    assert malformed["validation_reason"] == "malformed_source_spans" and not rows[5]["spans"]
+    assert invalid["rejection"] == "invalid_request" and not invalid["invoked"]
+    assert changed["rejection"] == "source_changed" and changed["source_epoch"] == "10"
+    owners, cid = full["inventory_queries"]["collectors"]
+    assert owners["published"] == 1 and cid["collector_complete"] and cid["observed"] == 2
+    assert not cid["complete"] and cid["stopped"] == "source_changed" and not cid["published"]
+
+    cancelled = data["cancelled"]
+    assert cancelled["operation_id"] != report["operation_id"] and cancelled["stopped"] == "cancelled"
+    assert cancelled["recorded"] == cancelled["refused"] == 1 and not cancelled["accepted"]
+    assert cancelled["outcomes"][0]["cancellation_observed"]
+    for mode, limit, length in (("calls", 131071, 1), ("bytes", 4096, 4096)):
+        stopped = data[mode]
+        reason = "call_limit" if mode == "calls" else "byte_limit"
+        assert stopped["call_limit"] == 131071 and stopped["byte_limit"] == 16777216
+        assert stopped["stopped"] == reason and stopped["refused"] == 1
+        assert stopped["charged_calls"] == stopped["accepted"] == stopped["invoked"] == limit
+        assert stopped["charged_bytes"] == length * limit and stopped["recorded"] == limit + 1
+        assert not stopped["undescribed"] and stopped["receipts"] is None
+        assert len(stopped["outcomes"]) == 3
+        assert {(o["kind"], o["state"], o["count"]) for o in stopped["outcomes"]} == {
+            ("handle_owners", "complete", limit - 1), ("cid", "complete", 1), ("cid", "budget_deferred", 1)}
+        denial, = [o for o in stopped["outcomes"] if not o["accepted"]]
+        assert denial["rejection"] == reason and not denial["invoked"] and denial["status"] is None
+
+
+def check_supplement(exe):
+    run = subprocess.run([str(exe.resolve()), "--supplement-json"], check=True,
+                         capture_output=True, text=True, timeout=120)
+    validate_supplement(json.loads(run.stdout))
+    print("supplement reads passed for both collectors, source changes, cancellation and both shared limits")
+
+
 def validate_inventory(data):
     assert "private.exe" not in json.dumps(data)
     full, summary, event = (data[k] for k in ("full", "summary", "event"))
@@ -745,6 +823,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
     args = parser.parse_args()
+    check_supplement(args.exe)
     check_inventory(args.exe)
     check_reads(args.exe)
     run = subprocess.run([str(args.exe.resolve()), "--json"], check=True,

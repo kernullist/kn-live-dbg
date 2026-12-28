@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ProcessInventoryMemory.h"
+
 #include "DeviceClient.h"
 #include "ObservationWindows.h"
 #include "ProcessTriageScanner.h"
@@ -369,7 +371,7 @@ bool HuntInjectedModuleSelfTest();
 bool HuntInProcessHookSelfTest();
 bool HuntCidTableAnchorSelfTest();
 bool EnumerateCidProcessIds(
-    DeviceClient& device,
+    ProcessInventoryMemory device,
     SymbolEngine& symbols,
     std::vector<uint32_t>* processIds,
     std::wstring* warning,

@@ -49,7 +49,7 @@ JIT, 로더 동작도 메모리 차이를 만들 수 있다. 구체적인 수정
 | `coverage.image_cow` | 이미지 페이지의 COW 관측. 이 속성만으로 변조나 악성을 판정하지 않음 |
 | `coverage.image`, `coverage.kernel_pages` | 비교·실패·제외 범위, 순회 커서 및 완료 상태 |
 | `coverage.process_hints` | [처리된 생성 알림](COMMAND_REFERENCE.md#kmon-process-creation-hints)의 첫 PID 조회 결과와 조회 전 교체·퇴출·만료·대기 건수 |
-| `coverage.process_reads` | [한 회차의 필드 읽기와 PID 조회](COMMAND_REFERENCE.md#process-field-read-receipts) 결과와 [목록 조회 및 종료 결과](COMMAND_REFERENCE.md#process-inventory-queries). 후보 기록의 `read_operation_id`로 연결한다. |
+| `coverage.process_reads` | [한 회차의 필드 읽기와 PID 조회](COMMAND_REFERENCE.md#process-field-read-receipts) 결과, [목록 조회 및 종료 결과](COMMAND_REFERENCE.md#process-inventory-queries), [핸들 소유자·CID 읽기 요약](COMMAND_REFERENCE.md#process-inventory-memory-reads). 후보 기록의 `read_operation_id`로 연결한다. |
 | `coverage.process_candidates` | [연속 두 회차의 후보](COMMAND_REFERENCE.md#process-candidate-turnover) 중 이번 목록에서 빠진 PID 수 |
 | `coverage.process_session_end` | [마지막 후보 목록](COMMAND_REFERENCE.md#process-candidates-at-kmon-shutdown)과 [세션 전체](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)의 후보별 대기 시간 집계 |
 | `coverage.capture*`, `coverage.pipeline` | 캡처 예약·저장 결과, 첫 바이트 지연, 큐 초과 및 수집 손실 |

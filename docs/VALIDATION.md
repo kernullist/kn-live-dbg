@@ -36690,3 +36690,45 @@ They do not establish live timing, real snapshot cleanup under load
 or the coverage of individual reads inside the two supplementary
 collectors. See the [report fields](COMMAND_REFERENCE.md#process-inventory-queries)
 for the limits of a successful call.
+
+## Supplementary memory reads on 2026-12-28
+
+On Windows x64 the [standalone checks](../tools/validate-hidden-process.ps1)
+passed 229 policy and 1,484 scheduler controls. The
+[report checks](../tools/test-hidden-process-report.py) joined the
+handle-owner and CID outcomes to the original scan. Eight requests
+included a 17-byte prefix of a 2,048-byte request, a complete page in
+16 pieces, an unavailable status, a failed transport and a stale
+source. Seven calls charged 14,360 bytes. Two results supplied exact
+values. The stale source prevented the second list from contributing
+hints. Twelve altered reports failed the independent checks.
+
+A copied reader used the last permit in the second collector. With
+one-byte requests, 131,071 reached the source. With 4 KiB requests,
+4,096 reached it. In both cases the next attempt produced a budget
+rejection, another refusal only incremented the counter and a scalar
+qualification read still succeeded. These are simulated request costs.
+
+A separate build compared both production helpers with the parent
+against complete, partial and failed responses. All six direct cases
+agreed. Four calls through the new route checked complete scalar and
+page reads, a transport failure and a partial page. The scalar and list
+fixtures matched the parent after excluding operation ordinals and ticks.
+Ten earlier output modes were byte-identical. The new report matched
+across optimized MSVC, checked MSVC iterators and Clang 23.1.7 with
+UndefinedBehaviorSanitizer after excluding clock samples. The Clang
+run also passed the native and Python suites with recovery disabled.
+
+The incremental controller build compiled nine translation units and
+checked 197 reused objects by hash. The timeline, record-events and
+full self-tests passed. The KMON control checked summary retention and
+omission of request addresses. The optional cross-process copy-on-write
+case skipped because its companion executable was absent. The private
+schema marker initially passed the publication check. The new check
+rejected the marker and six reports. All 174 public-content tests passed.
+
+No driver was loaded for this validation. The [reader limits](ARCHITECTURE.md#memory-reads-inside-process-inventories)
+do not bound the whole scan's duration or memory use. Actual native
+responses, host latency and coverage under contention remain unverified.
+The preceding [AddressSanitizer investigation](#process-field-receipts-on-2026-12-28)
+remains open. These tests did not repeat that configuration.

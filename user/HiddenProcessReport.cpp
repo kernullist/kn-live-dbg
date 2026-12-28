@@ -334,21 +334,33 @@ std::wstring BuildHiddenProcessInventoryJson(const HiddenProcessReadLog& log, bo
     return json.str();
 }
 
-std::wstring BuildHiddenProcessReadsJson(const HiddenProcessReadLog& log, bool ranges)
+static std::wstring BuildReadSeries(const HiddenProcessReadLog& log, const ProcessReadSeries& series,
+    bool ranges, bool supplement)
 {
     std::wostringstream json;
     json.exceptions(std::ios::badbit | std::ios::failbit);
     const auto flag = [](bool value) { return value ? L"true" : L"false"; };
     const auto& space = log.Source.AddressSpace;
     uint64_t accepted = 0, lookups = 0, invoked = 0;
-    for (const auto& entry : log.Outcomes)
+    for (const auto& entry : series.Outcomes)
     {
         if (entry.first.Accepted) { accepted += entry.second.Count; }
         if (entry.first.Lookup) { lookups += entry.second.Count; }
         if (entry.first.Invoked) { invoked += entry.second.Count; }
     }
-    json << L"{\"schema\":\"kn.process_reads.v1\",\"scope\":\"scalar_fields_and_pid_lookups\""
-        << L",\"operation_id\":" << mcpjson::Quote(log.Operation)
+    if (supplement)
+    {
+        const auto& budget = log.Supplement;
+        json << L"{\"schema\":\"kn.process_supplement_reads.v1\",\"scope\":\"handle_owners_and_cid\""
+            << L",\"call_limit\":" << budget.CallLimit << L",\"byte_limit\":" << budget.ByteLimit
+            << L",\"charged_calls\":" << budget.ChargedCalls << L",\"charged_bytes\":" << budget.ChargedBytes
+            << L",\"stopped\":" << mcpjson::Quote(budget.Stopped ? budget.Stopped : L"");
+    }
+    else
+    {
+        json << L"{\"schema\":\"kn.process_reads.v1\",\"scope\":\"scalar_fields_and_pid_lookups\"";
+    }
+    json << L",\"operation_id\":" << mcpjson::Quote(log.Operation)
         << L",\"source_id\":" << mcpjson::Quote(log.Source.SourceId)
         << L",\"allow_residency_changes\":" << flag(log.AllowResidency)
         << L",\"consistency\":" << mcpjson::Quote(log.Source.Consistency)
@@ -358,20 +370,26 @@ std::wstring BuildHiddenProcessReadsJson(const HiddenProcessReadLog& log, bool r
         << L",\"physical_bits\":" << unsigned(space.PhysicalAddressBits)
         << L",\"legacy_assumed\":" << flag(space.LegacyAssumed)
         << L",\"user_maximum\":\"" << space.UserMaximum << L"\",\"kernel_minimum\":\"" << space.KernelMinimum
-        << L"\"},\"payload_exported\":false,\"recorded\":" << log.Rows.size()
-        << L",\"refused\":" << log.Refused << L",\"invoked\":" << invoked << L",\"accepted\":" << accepted
+        << L"\"},\"payload_exported\":false,\"recorded\":" << series.Rows.size()
+        << L",\"refused\":" << series.Refused << L",\"invoked\":" << invoked << L",\"accepted\":" << accepted
         << L",\"lookups\":" << lookups << L",\"outcomes\":[";
     uint64_t described = 0;
     size_t groups = 0;
-    for (const auto& [out, group] : log.Outcomes)
+    for (const auto& [out, group] : series.Outcomes)
     {
         // A repeated status is cheap even on a large list. Bound the
         // summary independently of the number of distinct status codes.
         if (!ranges && groups == 24) { break; }
         if (groups++) { json << L","; }
         described += group.Count;
+        const wchar_t* kind = out.Lookup ? L"pid_lookup" : L"scalar";
+        if (supplement)
+        {
+            kind = out.Origin == ProcessReadPhase::HandleOwners ? L"handle_owners" :
+                out.Origin == ProcessReadPhase::Cid ? L"cid" : L"invalid_collector";
+        }
         json << L"{\"id\":" << group.Id << L",\"count\":" << group.Count
-            << L",\"kind\":\"" << (out.Lookup ? L"pid_lookup" : L"scalar") << L"\""
+            << L",\"kind\":\"" << kind << L"\""
             << L",\"invoked\":" << flag(out.Invoked) << L",\"accepted\":" << flag(out.Accepted)
             << L",\"state\":" << mcpjson::Quote(ObservationReadStateName(out.State))
             << L",\"rejection\":" << mcpjson::Quote(out.Rejection)
@@ -390,16 +408,16 @@ std::wstring BuildHiddenProcessReadsJson(const HiddenProcessReadLog& log, bool r
             << L",\"source_epoch\":\"" << out.Epoch << L"\",\"backend_contract\":" << mcpjson::Quote(out.Contract)
             << L",\"validation_reason\":" << mcpjson::Quote(out.Validation) << L"}";
     }
-    json << L"],\"undescribed\":" << log.Rows.size() - described << L",\"receipts\":";
+    json << L"],\"undescribed\":" << series.Rows.size() - described << L",\"receipts\":";
     if (!ranges) { json << L"null}"; return json.str(); }
 
     // Only the explicit local JSON file carries ranges. Spans are
     // consecutive from the requested address, in source order.
     json << L"[";
     uint32_t id = 0;
-    for (const auto& row : log.Rows)
+    for (const auto& row : series.Rows)
     {
-        static constexpr const wchar_t* phases[] = {L"discovery", L"hint", L"before", L"comparison", L"after"};
+        static constexpr const wchar_t* phases[] = {L"discovery", L"hint", L"before", L"comparison", L"after", L"handle_owners", L"cid"};
         if (id) { json << L","; }
         json << L"{\"id\":" << ++id << L",\"outcome\":" << row.Outcome
             << L",\"phase\":\"" << phases[static_cast<size_t>(row.Phase)] << L"\",\"pid\":" << Measured(row.Pid != 0, row.Pid)
@@ -408,16 +426,26 @@ std::wstring BuildHiddenProcessReadsJson(const HiddenProcessReadLog& log, bool r
         else { json << L"null"; }
         json << L",\"length\":" << unsigned(row.Requested) << L",\"start_ms\":\"" << row.Started
             << L"\",\"end_ms\":\"" << row.Ended << L"\",\"spans\":[";
-        for (uint32_t i = 0; i < row.Spans; ++i)
+        for (size_t i = 0; i < row.Spans.size(); ++i)
         {
             if (i) { json << L","; }
-            json << L"{\"length\":" << unsigned(row.Lengths[i]) << L",\"state\":"
-                << mcpjson::Quote(ObservationReadStateName(row.States[i])) << L"}";
+            json << L"{\"length\":" << row.Spans[i].RequestedBytes << L",\"state\":"
+                << mcpjson::Quote(ObservationReadStateName(row.Spans[i].State)) << L"}";
         }
         json << L"]}";
     }
     json << L"]}";
     return json.str();
+}
+
+std::wstring BuildHiddenProcessReadsJson(const HiddenProcessReadLog& log, bool ranges)
+{
+    return BuildReadSeries(log, log, ranges, false);
+}
+
+std::wstring BuildProcessSupplementJson(const HiddenProcessReadLog& log, bool ranges)
+{
+    return BuildReadSeries(log, log.Supplement, ranges, true);
 }
 
 std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result, bool readRanges)
@@ -434,6 +462,10 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result, bool 
         if (!result.SingleRecord)
         {
             json << L",\"process_reads\":" << BuildHiddenProcessReadsJson(*result.ReadLog, readRanges);
+            if (!result.ReadLog->Supplement.Rows.empty())
+            {
+                json << L",\"supplement_reads\":" << BuildProcessSupplementJson(*result.ReadLog, readRanges);
+            }
             if (!result.ReadLog->Inventories.empty())
             {
                 json << L",\"inventory_queries\":" << BuildHiddenProcessInventoryJson(*result.ReadLog, readRanges);

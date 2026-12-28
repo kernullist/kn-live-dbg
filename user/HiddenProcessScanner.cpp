@@ -445,9 +445,11 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
         handleOptions.CollectRecords = false;
         HandleTableScanResult handleResult;
         warning.clear();
-        const bool handlesOk = CollectSupplement(*reads, ProcessInventoryKind::HandleOwners, stop, [&]()
+        const auto inventoryStop = [&]() { return reader.SupplementStop(); };
+        const bool handlesOk = CollectSupplement(*reads, ProcessInventoryKind::HandleOwners, inventoryStop, [&]()
         {
-            const bool ok = handles.Scan(handleOptions, &handleResult, &warning);
+            reader.Enter(ProcessReadPhase::HandleOwners);
+            const bool ok = handles.Scan(handleOptions, &handleResult, &warning, reader);
             return SupplementResult{ok, handleResult.CoverageComplete && !handleResult.Truncated,
                 handleResult.OwnerPids.size()};
         });
@@ -474,10 +476,11 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
 
         std::vector<uint32_t> cidPids;
         warning.clear();
-        const bool cidComplete = CollectSupplement(*reads, ProcessInventoryKind::Cid, stop, [&]()
+        const bool cidComplete = CollectSupplement(*reads, ProcessInventoryKind::Cid, inventoryStop, [&]()
         {
+            reader.Enter(ProcessReadPhase::Cid);
             bool complete = false;
-            const bool ok = EnumerateCidProcessIds(device_, symbols_, &cidPids, &warning, &complete);
+            const bool ok = EnumerateCidProcessIds(reader, symbols_, &cidPids, &warning, &complete);
             return SupplementResult{ok, complete, cidPids.size()};
         });
         if (!reads->Inventories.back().Stopped.empty())

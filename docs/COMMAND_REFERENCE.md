@@ -9827,6 +9827,38 @@ which does not measure successful revisits. Remaining candidates stay unverified
 zero suspicious records with incomplete coverage is not a clean bill of health.
 The report contains private process evidence and must not be committed.
 
+<a id="process-inventory-memory-reads"></a>
+
+**How to check handle-owner and CID memory reads**
+
+On development main, look for `supplement_reads` in `hiddenproc.list`
+or in the private file written by `!hiddenproc /json <path>`. For KMON,
+parse `evidence.supplement_reads_json` on `coverage.process_reads`.
+This field appears when the scan records supplementary reads. An absent
+field cannot establish that the collectors succeeded.
+
+The `kn.process_supplement_reads.v1` report shares the scan's
+`operation_id` with the [inventory calls](#process-inventory-queries)
+and [scalar reads](#process-field-read-receipts). Receipt and outcome
+numbers are local to each report. For an individual request, use the
+private file and match the receipt's `outcome` to the corresponding
+group ID. `handle_owners` and `cid` identify the collector. The `accepted` flag
+indicates whether a read supplied an exact value. Check the containing
+list separately.
+
+* `charged_bytes` and `charged_calls` include failed source calls.
+  Compare them to `byte_limit` and `call_limit`. The limits apply
+  across both collectors, including retries. They do not measure
+  physical device traffic.
+* `recorded` includes a budget rejection if space remained.
+  `refused` counts later requests without individual records.
+  `stopped` gives the reason. Check the affected inventory's
+  `observed` and `published` counts before interpreting a gap.
+* The [summary](ARCHITECTURE.md#memory-reads-inside-process-inventories)
+  describes up to 24 outcome groups and counts omitted rows in
+  `undescribed`. Only the private file contains request addresses,
+  timings and segment lengths. Neither form exports the bytes.
+
 <a id="process-inventory-queries"></a>
 
 **How to check a process list query**
@@ -9843,7 +9875,8 @@ and phase. `observed` counts parsed entries before publication.
 `published` counts entries admitted to this phase. Partial CID or
 handle-owner discovery can publish hints with `complete=false`.
 For `scope=collector_only`, the call count is zero because internal
-attempts are outside the recorded scope. An unstarted collector can
+calls are outside this table. Check [memory reads](#process-inventory-memory-reads)
+for the related transfers. An unstarted collector can
 have a null `collector_succeeded`. Check `stopped` and `reason`.
 
 * System process information records every query in `calls`, including

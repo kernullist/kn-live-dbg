@@ -1,5 +1,6 @@
 #include "HiddenProcessPolicy.h"
 #include "HiddenProcessInventory.h"
+#include "ProcessInventoryMemory.h"
 #include "HiddenProcessReport.h"
 
 #include <functional>
@@ -278,6 +279,176 @@ namespace
         return false;
     }
 
+    struct SupplementSource final : IObservationSource
+    {
+        enum class Mode { Normal, Split, Short, Transport, Count, Malformed, Cancel, Epoch, Legacy };
+        Mode Next = Mode::Normal;
+        ObservationSourceCapabilities Caps;
+        uint32_t Calls = 0;
+        uint64_t Bytes = 0;
+
+        SupplementSource()
+        {
+            Caps.SourceId = L"owned-supplement";
+            Caps.Consistency = L"single_read";
+            Caps.MayChangeResidency = Caps.KernelOnly = true;
+        }
+        const ObservationSourceCapabilities& Capabilities() const override { return Caps; }
+        ObservationReadResult ReadSpans(const ObservationReadRequest& request) override
+        {
+            ++Calls;
+            Bytes += request.Length;
+            ObservationReadResult result;
+            result.SourceEpoch = Next == Mode::Epoch ? 10 : 9;
+            result.BackendContract = L"fixture";
+            result.TransportAttempted = true;
+            if (Next == Mode::Transport)
+            {
+                result.NativeStatusDomain = L"win32";
+                result.NativeStatus = result.TransportStatus = 5;
+                return result;
+            }
+            result.TransportSucceeded = true;
+            result.BackendCopyAttemptKnown = result.BackendCopyAttempted = true;
+            if (Next != Mode::Legacy) { result.NativeStatusDomain = L"ntstatus"; }
+            result.NativeStatus = Next == Mode::Short ? 0x8000000du : 0;
+            result.TransferredBytesKnown = true;
+            result.TransferredBytes = Next == Mode::Short ? 17 : request.Length;
+            if (Next == Mode::Count) { --result.TransferredBytes; }
+            result.CancellationObserved = Next == Mode::Cancel;
+            for (uint32_t at = 0; at < request.Length;)
+            {
+                if (Next == Mode::Short && at)
+                {
+                    result.Spans.push_back({request.Address + at, request.Length - at, ObservationReadState::Failed, {}});
+                    break;
+                }
+                const auto length = Next == Mode::Split ? 256u : Next == Mode::Short ? 17u : request.Length;
+                result.Spans.push_back({request.Address + at, length, ObservationReadState::Complete,
+                    std::vector<uint8_t>(length, static_cast<uint8_t>(0xa0 + at / 256))});
+                at += length;
+            }
+            if (Next == Mode::Malformed) { ++result.Spans.back().Address; }
+            return result;
+        }
+    };
+
+    struct SupplementReader final : HiddenProcessObservedReader
+    {
+        SupplementReader(SupplementSource& source, HiddenProcessReadLog& log)
+            : HiddenProcessObservedReader(source, log, nullptr) {}
+        const wchar_t* StopReason() const override { return nullptr; }
+        void Lookup(uint32_t, uint64_t&, ProcessReadOutcome&) override {}
+    };
+
+    bool ExerciseSupplementLimit(bool bytes, std::wstring& json)
+    {
+        using namespace process_inventory;
+        SupplementSource source;
+        HiddenProcessReadLog log(source.Caps, 9, true);
+        SupplementReader reader(source, log);
+        const auto stop = [&]() { return reader.SupplementStop(); };
+        const auto& ledger = log.Supplement;
+        const uint32_t count = bytes ? static_cast<uint32_t>(ledger.ByteLimit / 4096) : ledger.CallLimit;
+        const uint32_t length = bytes ? 4096 : 1;
+        ProcessInventoryMemory first(reader);
+        std::vector<uint8_t> value;
+        reader.Enter(ProcessReadPhase::HandleOwners);
+        if (!CollectSupplement(log, ProcessInventoryKind::HandleOwners, stop, [&]()
+            {
+                for (uint32_t i = 0; i < count - 1; ++i)
+                {
+                    if (!first.ReadMemory(kObject, length, &value, nullptr)) { return SupplementResult{false, false, 0}; }
+                }
+                return SupplementResult{true, true, 1};
+            })) { return false; }
+        reader.Enter(ProcessReadPhase::Cid);
+        bool crossed = false;
+        // A copied channel and a different collector cannot reset either budget.
+        ProcessInventoryMemory second = first;
+        if (CollectSupplement(log, ProcessInventoryKind::Cid, stop, [&]()
+            {
+                crossed = second.ReadMemory(kObject, length, &value, nullptr) &&
+                    !second.ReadMemory(kObject, 1, &value, nullptr) && value.empty() &&
+                    !first.ReadMemory(kObject, 1, &value, nullptr);
+                return SupplementResult{true, true, 2};
+            }) || !crossed || ledger.Refused != 1 || ledger.Rows.size() != count + 1 ||
+            ledger.ChargedCalls != count || source.Calls != count || source.Bytes != ledger.ChargedBytes ||
+            log.Inventories.back().Published || log.Inventories.back().Observed != 2) { return false; }
+        const auto reason = bytes ? L"byte_limit" : L"call_limit";
+        if (log.Inventories.back().Stopped != reason || !ledger.Stopped || std::wstring(ledger.Stopped) != reason)
+        {
+            return false;
+        }
+        reader.Enter(ProcessReadPhase::Before, 100);
+        uint64_t scalar = 0;
+        if (!reader.Read(kObject, 8, &scalar) || scalar != 0xa0a0a0a0a0a0a0a0ull || log.Rows.size() != 1 ||
+            source.Calls != count + 1) { return false; }
+        json = BuildProcessSupplementJson(log, false);
+        return true;
+    }
+
+    bool ExerciseSupplementReads(std::wstring* json)
+    {
+        using namespace process_inventory;
+        using Mode = SupplementSource::Mode;
+        SupplementSource source;
+        auto log = std::make_shared<HiddenProcessReadLog>(source.Caps, 9, true);
+        SupplementReader reader(source, *log);
+        const auto stop = [&]() { return reader.SupplementStop(); };
+        std::vector<uint8_t> value;
+        const auto run = [&](ProcessInventoryMemory memory, Mode mode, uint32_t length, bool expected)
+        {
+            source.Next = mode;
+            value.assign(3, 0x55);
+            std::wstring error;
+            const bool ok = memory.ReadMemory(kObject, length, &value, &error);
+            return ok == expected && value.size() == (expected ? length : 0u) && error.empty() == expected;
+        };
+        reader.Enter(ProcessReadPhase::HandleOwners);
+        if (!CollectSupplement(*log, ProcessInventoryKind::HandleOwners, stop, [&]()
+            {
+                const bool ok = run(reader, Mode::Legacy, 8, true) &&
+                    run(reader, Mode::Short, 2048, false) && run(reader, Mode::Transport, 8, false);
+                return SupplementResult{ok, ok, 1};
+            })) { return false; }
+        const auto& rows = log->Supplement.Rows;
+        if (rows.size() != 3 || rows[1].Spans.size() != 2 || rows[1].Spans[0].Bytes.size() != 17 ||
+            !rows[1].Spans[1].Bytes.empty()) { return false; }
+        reader.Enter(ProcessReadPhase::Cid);
+        bool exercised = false;
+        if (CollectSupplement(*log, ProcessInventoryKind::Cid, stop, [&]()
+            {
+                exercised = run(reader, Mode::Split, 4096, true) && value.front() == 0xa0 && value.back() == 0xaf &&
+                    run(reader, Mode::Count, 4096, false) && run(reader, Mode::Malformed, 4096, false) &&
+                    run(reader, Mode::Normal, 4097, false) && run(reader, Mode::Epoch, 8, false);
+                return SupplementResult{true, true, 2};
+            }) || !exercised || source.Calls != 7 || rows.size() != 8 ||
+            log->Inventories.back().Stopped != L"source_changed" || log->Inventories.back().Published) { return false; }
+        if (json)
+        {
+            HiddenProcessScanResult batch;
+            batch.ReadLog = log;
+            *json = L"{\"full\":" + BuildHiddenProcessJson(batch, true) +
+                L",\"summary\":" + BuildHiddenProcessJson(batch) +
+                L",\"event\":" + BuildHiddenProcessEventJson(batch, {});
+        }
+        HiddenProcessReadLog next(source.Caps, 9, true);
+        SupplementReader other(source, next);
+        other.Enter(ProcessReadPhase::Cid);
+        if (!run(other, Mode::Cancel, 8, false) || !other.SupplementStop() ||
+            !run(other, Mode::Normal, 8, false) || !value.empty() || source.Calls != 8 ||
+            next.Supplement.Refused != 1 || next.Operation == log->Operation) { return false; }
+        if (json)
+        {
+            std::wstring calls, bytes;
+            if (!ExerciseSupplementLimit(false, calls) || !ExerciseSupplementLimit(true, bytes)) { return false; }
+            *json += L",\"cancelled\":" + BuildProcessSupplementJson(next, true) +
+                L",\"calls\":" + calls + L",\"bytes\":" + bytes + L"}";
+        }
+        return true;
+    }
+
     struct ScalarSource final : IObservationSource
     {
         enum class Mode { Normal, Partial, Error, Malformed, Short, BadTransport, Status, Late, Cancel, Epoch, Change };
@@ -357,7 +528,7 @@ namespace
         LoggedReader reader(source, *log);
         const auto field = kObject + 0x18;
         uint64_t value = 0;
-        if (!reader.Read(field, 8, &value) || value != 123456 || log->Rows.front().Spans != 8) { return false; }
+        if (!reader.Read(field, 8, &value) || value != 123456 || log->Rows.front().Spans.size() != 8) { return false; }
         reader.Enter(ProcessReadPhase::Hint);
         for (uint32_t pid : {101u, 102u, 103u})
         {
@@ -433,6 +604,12 @@ namespace
     }
 }
 
+std::wstring BuildProcessSupplementFixture()
+{
+    std::wstring json;
+    return ExerciseSupplementReads(&json) ? json : L"";
+}
+
 std::wstring BuildHiddenProcessInventoryFixture()
 {
     std::wstring json;
@@ -460,6 +637,7 @@ bool HiddenProcessPolicySelfTest(uint32_t* checks)
     };
     check(ExerciseProcessReads(nullptr));
     check(ExerciseInventories(nullptr));
+    check(ExerciseSupplementReads(nullptr));
     const auto base = ValidQualification();
     HiddenProcessMembership discovery;
     discovery.Cid = true;

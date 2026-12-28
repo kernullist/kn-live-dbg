@@ -3460,6 +3460,40 @@ raw EPROCESS capture is explicitly outside the qualification window and does not
 extend its lifetime guarantee.
 No state establishes deliberate hiding, execution, a writer or an actor.
 
+### Memory reads inside process inventories
+
+During the cross-view scan the handle-owner and CID collectors receive
+the same [synchronous reader](../user/ProcessInventoryMemory.h). It can
+only forward a request for bytes. Passing the reader through helper
+functions does not copy the scan state. Other callers keep their
+existing device read contract. This change adds no driver command.
+
+The scanner selects the handle-owner or CID phase before calling each
+collector. Its [observation reader](../user/HiddenProcessReads.h)
+uses the scan's original kernel source and connection. Each request
+keeps the returned spans even when an exact value is unavailable.
+The parser receives a new byte vector only when the entire result is
+consistent and complete. A failed request clears the output. No retry
+switches to an unrecorded device read.
+
+Both collectors draw from one allowance of 131,071 observation calls
+and 16 MiB of requested data per scan. A request can be at most 4 KiB.
+The reader charges the full request before source admission, including
+repeated ranges and calls that later fail or return a prefix. Locally
+invalid requests take a record slot without a source charge. The
+131,072 slots allow one recorded refusal after the final permitted
+call. If earlier rejections have already used every slot, the stop
+reason and refusal counter still survive. Further requests cannot
+restart the allowance.
+
+An exhausted budget, cancellation or a changed source stops these
+collectors. The current list then contributes no hints. A list already
+published by the other collector retains its own status. The scalar
+and PID lookup ledger remains available for qualification.
+[Supplementary read receipts](COMMAND_REFERENCE.md#process-inventory-memory-reads)
+describe memory requests only. They do not account for symbol lookup,
+OS list queries, queue age or total parser time.
+
 ### Process inventory calls
 
 During discovery and comparison the [inventory reader](../user/HiddenProcessInventory.h)
@@ -3486,8 +3520,9 @@ The scanner checks for a changed connection, cancellation or an expired
 comparison deadline before and after calls and before publishing the
 list. A call in progress can finish late. Partial handle-owner and CID
 lists can still supply positive discovery hints if the scan remains
-current. Their receipts describe the outer collectors only. They cannot
-establish complete membership or explain individual internal transfers.
+current. The inventory call records describe the outer collectors.
+[Memory read records](#memory-reads-inside-process-inventories) describe
+their kernel transfers. Neither establishes complete membership.
 The [report](COMMAND_REFERENCE.md#process-inventory-queries) keeps these
 distinctions separate from the later two-sample lifetime decision.
 
@@ -3519,9 +3554,9 @@ in-flight request. Collected bytes live only as long as the scan result. The
 failed transfer without exporting its payload. A failed scan or allocation
 does not guarantee delivery.
 
-Handle and CID enumeration, system process information and Toolhelp remain
-separate collectors. The receipt counts cannot establish their completeness
-or reconstruct a full process snapshot.
+The scalar counts exclude the [inventory calls](#process-inventory-calls)
+and [their memory transfers](#memory-reads-inside-process-inventories).
+They cannot establish complete membership or reconstruct a full snapshot.
 
 ### Budget for paired process reads
 

@@ -297,7 +297,7 @@ namespace
         return HandleRelationshipStatus::Resolved;
     }
 
-    bool ReadU64(DeviceClient& device, uint64_t address, uint64_t* value)
+    bool ReadU64(ProcessInventoryMemory device, uint64_t address, uint64_t* value)
     {
         std::vector<uint8_t> bytes;
         if (!device.ReadMemory(address, sizeof(uint64_t), &bytes, nullptr) ||
@@ -533,7 +533,7 @@ namespace
         return ok;
     }
 
-    bool ReadKernelUnicodeString(DeviceClient& device, uint64_t address, std::wstring* value)
+    bool ReadKernelUnicodeString(ProcessInventoryMemory device, uint64_t address, std::wstring* value)
     {
         return ReadHandleUnicodeString([&](uint64_t at, void* output, size_t length)
         {
@@ -549,7 +549,7 @@ namespace
     }
 
     bool ReadProcessImagePath(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         SymbolEngine& symbols,
         uint64_t eprocess,
         std::wstring* path)
@@ -963,7 +963,7 @@ namespace
     }
 
     bool EnumerateKernelProcesses(
-        DeviceClient& device,
+        ProcessInventoryMemory device,
         SymbolEngine& symbols,
         std::vector<ProcessIdentity>* processes,
         std::vector<std::wstring>* warnings)
@@ -1140,6 +1140,15 @@ bool HandleTableScanner::Scan(
     HandleTableScanResult* result,
     std::wstring* error)
 {
+    return Scan(options, result, error, device_);
+}
+
+bool HandleTableScanner::Scan(
+    const HandleTableScanOptions& options,
+    HandleTableScanResult* result,
+    std::wstring* error,
+    ProcessInventoryMemory memory)
+{
     bool ok = false;
 
     do
@@ -1188,7 +1197,7 @@ bool HandleTableScanner::Scan(
         result->ProcessInventoryRequested = !options.ContinueHandles;
         if (result->ProcessInventoryRequested)
         {
-            result->ProcessInventoryComplete = EnumerateKernelProcesses(device_, symbols_, &processes, &result->Warnings);
+            result->ProcessInventoryComplete = EnumerateKernelProcesses(memory, symbols_, &processes, &result->Warnings);
         }
         std::unordered_map<uint64_t, ProcessIdentity> byEprocess;
         std::unordered_map<uint32_t, ProcessIdentity> byPid;
@@ -1292,7 +1301,7 @@ bool HandleTableScanner::Scan(
             std::vector<uint8_t> bytes;
             if (!IsKernelAddress(address) || length > UINT32_MAX || address > UINT64_MAX - length ||
                 !relationshipBudget.Acquire() ||
-                !device_.ReadMemory(address, static_cast<uint32_t>(length), &bytes, nullptr) || bytes.size() != length)
+                !memory.ReadMemory(address, static_cast<uint32_t>(length), &bytes, nullptr) || bytes.size() != length)
             {
                 return false;
             }

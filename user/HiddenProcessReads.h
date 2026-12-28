@@ -8,13 +8,14 @@
 #include <deque>
 #include <tuple>
 
-// Serial, scan-local receipts. Keep the original (at most eight) bytes and
-// exact sparse boundaries in memory. Reports never export the payload.
-enum class ProcessReadPhase { Discovery, Hint, Before, Comparison, After };
+// Serial, scan-local receipts own validated spans, including the bytes of
+// partial reads. Reports never export the payload.
+enum class ProcessReadPhase { Discovery, Hint, Before, Comparison, After, HandleOwners, Cid };
 
 struct ProcessReadOutcome
 {
     bool Lookup = false;
+    ProcessReadPhase Origin = ProcessReadPhase::Discovery;
     bool Invoked = false;
     bool Accepted = false;
     ObservationReadState State = ObservationReadState::Skipped;
@@ -37,7 +38,7 @@ struct ProcessReadOutcome
 
     auto Key() const
     {
-        return std::tie(Lookup, Invoked, Accepted, State, Rejection, Domain, Code, Transferred,
+        return std::tie(Lookup, Origin, Invoked, Accepted, State, Rejection, Domain, Code, Transferred,
             Transport, TransportSucceeded, CopyAttempted, SideEffects, Cancelled, Late, Revalidated,
             Kind, Abi, Epoch, Contract, Validation);
     }
@@ -52,11 +53,8 @@ struct ProcessReadReceipt
     uint64_t Started = 0;
     uint64_t Ended = 0;
     uint32_t Outcome = 0;
-    uint8_t Requested = 0;
-    uint8_t Spans = 0;
-    std::array<uint8_t, 8> Lengths{};
-    std::array<ObservationReadState, 8> States{};
-    std::array<uint8_t, 8> Bytes{};
+    uint32_t Requested = 0;
+    std::vector<ObservationReadSpan> Spans;
 };
 
 // Inventory calls share the scan ID but have no scalar address or byte view.
@@ -96,26 +94,13 @@ struct ProcessInventoryReceipt
     }
 };
 
-struct HiddenProcessReadLog
+struct ProcessReadSeries
 {
-    // Two bounded list walks, 128 paired lifetimes and additional PID lookups.
     static constexpr size_t Limit = 131072;
     struct Group { uint32_t Id = 0; uint32_t Count = 0; };
-    ObservationSourceCapabilities Source;
-    uint64_t Epoch = 0;
-    const bool AllowResidency;
-    std::wstring Operation;
     uint64_t Refused = 0;
-    std::vector<ProcessInventoryReceipt> Inventories;
     std::deque<ProcessReadReceipt> Rows;
     std::map<ProcessReadOutcome, Group> Outcomes;
-
-    HiddenProcessReadLog(const ObservationSourceCapabilities& caps, uint64_t epoch, bool allowResidency)
-        : Source(caps), Epoch(epoch), AllowResidency(allowResidency)
-    {
-        static std::atomic<uint64_t> ordinal{0};
-        Operation = L"hiddenproc:" + Source.SourceId + L":" + std::to_wstring(++ordinal);
-    }
 
     ProcessReadReceipt* Reserve(ProcessReadPhase phase, uint32_t pid)
     {
@@ -136,10 +121,55 @@ struct HiddenProcessReadLog
     }
 };
 
+// Both supplementary collectors share a single admission ledger. Keep
+// space for one terminal refusal, then count later attempts without I/O.
+struct ProcessSupplementReads : ProcessReadSeries
+{
+    static constexpr uint64_t ByteLimit = 16ull * 1024 * 1024;
+    static constexpr uint32_t CallLimit = static_cast<uint32_t>(Limit - 1);
+    uint64_t ChargedBytes = 0;
+    uint32_t ChargedCalls = 0;
+    const wchar_t* Stopped = nullptr;
+
+    bool Admit(uint32_t bytes)
+    {
+        if (Stopped) { return false; }
+        if (ChargedCalls >= CallLimit) { Stopped = L"call_limit"; }
+        else if (bytes > ByteLimit - ChargedBytes) { Stopped = L"byte_limit"; }
+        else
+        {
+            ++ChargedCalls;
+            ChargedBytes += bytes;
+            return true;
+        }
+        return false;
+    }
+};
+
+struct HiddenProcessReadLog : ProcessReadSeries
+{
+    ObservationSourceCapabilities Source;
+    uint64_t Epoch = 0;
+    const bool AllowResidency;
+    std::wstring Operation;
+    std::vector<ProcessInventoryReceipt> Inventories;
+    ProcessSupplementReads Supplement;
+
+    HiddenProcessReadLog(const ObservationSourceCapabilities& caps, uint64_t epoch, bool allowResidency)
+        : Source(caps), Epoch(epoch), AllowResidency(allowResidency)
+    {
+        static std::atomic<uint64_t> ordinal{0};
+        Operation = L"hiddenproc:" + Source.SourceId + L":" + std::to_wstring(++ordinal);
+    }
+};
+
+std::wstring BuildProcessSupplementJson(const HiddenProcessReadLog& log, bool ranges);
+std::wstring BuildProcessSupplementFixture();
 std::wstring BuildHiddenProcessInventoryFixture();
 std::wstring BuildHiddenProcessInventoryJson(const HiddenProcessReadLog& log, bool details);
 
-// Only scalar fields and PID resolution cross this boundary.
+// Requests share a pinned source. Supplementary reads have separate storage
+// so an exhausted inventory cannot take the space reserved for qualification.
 class HiddenProcessObservedReader : public HiddenProcessReader
 {
 public:
@@ -157,17 +187,76 @@ public:
 
     bool Read(uint64_t address, uint8_t bytes, uint64_t* value) final
     {
-        auto* row = Log.Reserve(Phase, Pid);
+        const auto* row = ReadBlock(address, bytes, value != nullptr, false);
         if (!row) { return false; }
+        *value = 0;
+        Copy(*row, reinterpret_cast<uint8_t*>(value));
+        return true;
+    }
+
+    const wchar_t* SupplementStop() const
+    {
+        if (const auto* reason = StopReason()) { return reason; }
+        return Log.Supplement.Stopped;
+    }
+
+    bool ReadMemory(uint64_t address, uint32_t bytes, std::vector<uint8_t>* output, std::wstring* error)
+    {
+        if (output) { output->clear(); }
+        const auto* row = ReadBlock(address, bytes, output != nullptr, true);
+        if (!row)
+        {
+            if (error) { *error = L"inventory read unavailable or incomplete"; }
+            return false;
+        }
+        output->resize(bytes);
+        Copy(*row, output->data());
+        return true;
+    }
+
+private:
+    static void Copy(const ProcessReadReceipt& row, uint8_t* output)
+    {
+        for (const auto& span : row.Spans)
+        {
+            std::memcpy(output + (span.Address - row.Address), span.Bytes.data(), span.Bytes.size());
+        }
+    }
+
+    const ProcessReadReceipt* ReadBlock(uint64_t address, uint32_t bytes, bool hasOutput, bool supplement)
+    {
+        auto& budget = Log.Supplement;
+        ProcessReadSeries& series = supplement ? static_cast<ProcessReadSeries&>(budget) :
+            static_cast<ProcessReadSeries&>(Log);
+        if (supplement && budget.Stopped) { ++budget.Refused; return nullptr; }
+        auto* row = series.Reserve(Phase, Pid);
+        if (!row)
+        {
+            if (supplement) { budget.Stopped = L"receipt_limit"; }
+            return nullptr;
+        }
         row->Address = address;
         row->Requested = bytes;
         row->Started = Now();
         ProcessReadOutcome out;
+        if (supplement) { out.Origin = Phase; }
         if (const auto* stop = StopReason()) { out.Rejection = stop; }
-        else if (!value || !bytes || bytes > 8) { out.Rejection = L"invalid_scalar"; }
+        else if (supplement && Phase != ProcessReadPhase::HandleOwners && Phase != ProcessReadPhase::Cid)
+        {
+            out.Rejection = L"invalid_collector";
+        }
+        else if (!hasOutput || !bytes || bytes > (supplement ? 4096u : 8u))
+        {
+            out.Rejection = supplement ? L"invalid_request" : L"invalid_scalar";
+        }
         else if (!SameSource())
         {
             out.Rejection = L"source_changed";
+        }
+        else if (supplement && !budget.Admit(bytes))
+        {
+            out.State = ObservationReadState::BudgetDeferred;
+            out.Rejection = budget.Stopped;
         }
         else
         {
@@ -199,8 +288,9 @@ public:
             row->Started = result.StartedTick;
             row->Ended = result.EndedTick;
             // A recording scope can still modify a result after source validation.
-            // Check its final shape again at the fixed-size storage boundary.
-            const bool valid = StoreSpans(*row, result);
+            // Recheck the final shape before exposing any bytes to a parser.
+            const bool valid = ValidSpans(*row, result);
+            if (valid) { row->Spans = std::move(result.Spans); }
             if (const auto* stopped = StopReason()) { out.Rejection = stopped; }
             else if ((out.Epoch && out.Epoch != Log.Epoch) ||
                 !SameSource() || result.SourceId != Log.Source.SourceId) { out.Rejection = L"source_changed"; }
@@ -219,15 +309,20 @@ public:
         out.Cancelled = out.Cancelled || out.Rejection == L"cancelled";
         out.Late = out.Late || out.Rejection == L"deadline";
         const auto accepted = out.Accepted;
-        Log.Finish(*row, std::move(out));
-        if (accepted)
+        if (supplement && !budget.Stopped)
         {
-            *value = 0;
-            std::memcpy(value, row->Bytes.data(), bytes);
+            if (out.Cancelled || out.State == ObservationReadState::Cancelled) { budget.Stopped = L"cancelled"; }
+            else if (out.Late) { budget.Stopped = L"deadline"; }
+            else if (out.Rejection == L"source_changed" || out.State == ObservationReadState::IdentityChanged)
+            {
+                budget.Stopped = L"source_changed";
+            }
         }
-        return accepted;
+        series.Finish(*row, std::move(out));
+        return accepted ? row : nullptr;
     }
 
+public:
     bool Resolve(uint32_t pid, uint64_t* value) final
     {
         auto* row = Log.Reserve(Phase, pid);
@@ -289,7 +384,7 @@ private:
             SameObservationSourceContract(Source.Capabilities(), Log.Source);
     }
 
-    static bool StoreSpans(ProcessReadReceipt& row, const ObservationReadResult& result)
+    static bool ValidSpans(const ProcessReadReceipt& row, const ObservationReadResult& result)
     {
         size_t offset = 0;
         for (const auto& span : result.Spans)
@@ -298,9 +393,6 @@ private:
             if (!span.RequestedBytes || span.RequestedBytes > row.Requested - offset ||
                 span.Address != row.Address + offset || span.Bytes.size() != (complete ? span.RequestedBytes : 0) ||
                 (!complete && result.State == ObservationReadState::Complete)) { return false; }
-            row.Lengths[row.Spans] = static_cast<uint8_t>(span.RequestedBytes);
-            row.States[row.Spans++] = span.State;
-            if (complete) { std::memcpy(row.Bytes.data() + offset, span.Bytes.data(), span.Bytes.size()); }
             offset += span.RequestedBytes;
         }
         return offset == row.Requested;
