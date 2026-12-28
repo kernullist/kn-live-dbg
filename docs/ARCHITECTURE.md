@@ -3460,6 +3460,43 @@ raw EPROCESS capture is explicitly outside the qualification window and does not
 extend its lifetime guarantee.
 No state establishes deliberate hiding, execution, a writer or an actor.
 
+### Budget for paired process reads
+
+A first read cannot qualify a candidate if no time remains for its
+second read. In the [controlled workload](VALIDATION.md#paired-process-reads-on-2026-12-28),
+128 first reads cost 128 ms. The shared comparison took 4,839 ms.
+That left 33 ms of the five-second budget. Only 32 second reads
+finished strictly before the deadline.
+
+On development main, the [scheduler](../user/HiddenProcessScheduler.cpp)
+first computes its ordinary limit from the read cost and the comparison
+allowance capped at half the budget. It then checks for sustained
+comparison cost. Both of the preceding two comparisons must have taken
+more than half the current budget and less than the entire budget.
+Both must have used the same budget on the same connection. The
+scheduler times the call itself with the local monotonic clock.
+
+Let B be the budget in milliseconds, C the smaller of those two costs
+and R the recent estimate for one read, at least one millisecond. The
+largest predicted pair count is `floor((B - C - 1) / (2 R))`. Subtracting
+one tick excludes a pair that ends exactly at the deadline. A positive
+count can lower the ordinary limit. In the example, 80 candidates
+finish both reads in 4,999 ms. The cap remains 128 and the FIFO,
+priority, retry and deadline rules still apply to the shorter batch.
+
+An entire budget lost to one comparison breaks the sequence. When
+no pair is predicted to fit, the scheduler keeps the ordinary limit.
+Forcing a single first read can waste most of a periodic recovery and
+leave a candidate waiting indefinitely. A cheaper comparison at or below
+half the budget clears the extra reserve for the next scan. A skipped,
+failed or cancelled scan, no comparison, a connection or budget change,
+a clock conflict and a session restart also break the sequence.
+
+Only elapsed costs carry over for sizing. No comparison result or
+identity becomes evidence for a later scan. The [budget fields](COMMAND_REFERENCE.md#budget-for-paired-process-reads)
+describe a prediction. A sudden rise in cost, an incomplete inventory
+or an unreadable identity can still prevent a successful observation.
+
 ### Hidden-process boundary service
 
 The admission queue alone does not bound the wait for an after read.

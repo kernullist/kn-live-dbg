@@ -9,8 +9,11 @@ from pathlib import Path
 def check_boundary_rounds(exe):
     run = subprocess.run([str(exe), "--boundary-json"], check=True, capture_output=True, text=True, timeout=45)
     reports = json.loads(run.stdout)
-    expected = [(100, 101, 102), (102, 103, 104), (104, 105, 106), (106, 100, 107),
-                (), (107, 101, 102), (100, 101, 102), (102, 103)]
+    # Two comparisons leave 11 ticks each. Only five complete pairs
+    # fit. Rotate admitted PIDs separately from successful second reads.
+    expected = [(100, 101, 102), (102, 103, 104), (104, 100, 101, 102, 103),
+                (105, 106, 107, 100, 101), (), (104, 102, 103), (100, 101, 102), (102, 103)]
+    rotating = {2: {100, 101, 102, 103, 104}, 3: {105, 106, 107, 100, 101}, 4: {102, 103, 104, 105, 106}}
     assert len(reports) == len(expected)
     since = {}
     for index, (report, calls) in enumerate(zip(reports, expected)):
@@ -22,16 +25,20 @@ def check_boundary_rounds(exe):
             check_visit_totals(s, 0, [], [], [])
             assert not s["waiting_for_first"] and s["max_first_pending_ms"] is None
             assert not s["retry_completed"] and not s["new_priority_completed"]
-        assert s["candidates"] == s["attempted"] == len(report["records"]) == 8 and s["deferred"] == 0
+        admitted = rotating.get(index, set(range(100, 108)))
+        assert s["candidates"] == len(report["records"]) == 8 and s["deferred"] == 8 - len(admitted)
+        assert s["attempted"] == s["before_on_time"] == len(admitted)
         assert s["source_epoch"] == (1 if index < 6 else 2)
-        assert s["admission_offset"] == 0 and s["before_on_time"] == 8
-        assert s["after_offset"] == [0, 2, 4, 6, 0, 0, 0, 2][index]
-        assert s["completion_spacing"] == (8 if 2 <= index <= 5 else 0)
+        assert s["batch_limit"] == (5 if index in rotating else 128)
+        assert s["pair_budget"]["slow_comparison_ms"] == (4989 if index in rotating else None)
+        assert s["admission_offset"] == [0, 0, 0, 5, 2, 7, 0, 0][index]
+        assert s["after_offset"] == [0, 2, 4, 1, 6, 6, 0, 2][index]
+        assert s["completion_spacing"] == [0, 0, 8, 5, 5, 5, 0, 0][index]
         assert s["recover_boundary"] is (index == 5)
         assert report["coverage_complete"] is False
         if index in (0, 6):
             since = dict.fromkeys(range(100, 108), s["started_ms"])
-        completed = calls[:2] if index != 7 else ()
+        completed = calls if index in rotating else calls[:2] if index != 7 else ()
         assert s["completed_boundaries"] == len(completed) and s["after_attempted"] == len(calls)
         waits = []
         for offset, pid in enumerate(completed, 1):
@@ -44,7 +51,7 @@ def check_boundary_rounds(exe):
         assert [r["pid"] for r in report["records"]] == list(since)
         for r in report["records"]:
             pid, q = r["pid"], r["qualification"]
-            assert q["attempted"] and q["after_attempted"] == (pid in calls)
+            assert q["attempted"] == (pid in admitted) and q["after_attempted"] == (pid in calls)
             assert q["boundary_complete"] == (pid in completed)
             assert q["source_changed"] == (index == 7)
             if index == 7:
@@ -144,12 +151,12 @@ def check_service_order(calls, candidates, last_service, optional, offset=0, del
         served.add(pid)
 
 
-def check_priority_history(s, event, before, after, arrivals, due):
+def check_priority_history(s, event, before, done, arrivals, due):
     assert s["policy"] == "fair-fresh-batch-v3" and s["after_policy"] == "oldest-boundary-v3"
     assert s["retry_eligible"] == len(due)
     assert s["retry_attempted"] == len(due.intersection(before))
-    assert s["retry_completed"] == len(due.intersection(after[:-1]))
-    assert s["new_priority_completed"] == len(arrivals.intersection(after[:-1]))
+    assert s["retry_completed"] == len(due.intersection(done))
+    assert s["new_priority_completed"] == len(arrivals.intersection(done))
     visit = event["records"][0]["qualification_visit"]
     assert visit["retry_eligible"] is (100 in due) and visit["new_priority"] is False
     assert visit["first_wait_ms"] == s["finished_ms"] - 5100
@@ -342,7 +349,7 @@ def check_series_end(series, stable, current, success, last, start, finish, dela
               successful=[cutoff - last[pid] for pid in success])
 
 
-def check_visit_series(series, period=5):
+def check_visit_series(series, period=5, interrupted=False):
     size, arrivals, rounds = series["size"], series["arrivals"], series["rounds"]
     assert len(rounds) == 3 * ((size + 31) // 32)
     stable = set(range(100, 100 + size - arrivals))
@@ -355,55 +362,60 @@ def check_visit_series(series, period=5):
     retry_calls = fresh_calls = 0
     totals = [0, 0, 0]
     maxima = [0, 0, 0]
+    start = 5100
     for i, run in enumerate(rounds):
         current = stable.union(range(10000 + i * 100, 10000 + i * 100 + arrivals))
         previous = {pid: at for pid, at in previous.items() if pid in current}
         before, after, event = run["before"], run["after"], run["sample"]
-        assert len(before) == len(set(before)) == 128 and set(before) <= current
-        assert len(after) == len(set(after)) == 33 and set(after) <= set(before)
+        limited = not interrupted and i >= 2
+        count, pairs = (80, 80) if limited else (128, 32)
+        assert len(before) == len(set(before)) == count and set(before) <= current
+        assert len(after) == len(set(after)) == (80 if limited else 33) and set(after) <= set(before)
+        done = after[:pairs]
         s = event["scheduling"]
         assert s["scope"] == "parent_batch" and s["revisit_status"] == "measured"
-        assert (s["candidates"], s["attempted"], s["after_attempted"]) == (size, 128, 33)
-        assert s["completed_boundaries"] == 32
-        assert s["before_on_time"] == 128 and s["admission_offset"] == s["after_offset"] == 0
+        assert (s["candidates"], s["attempted"], s["after_attempted"]) == (size, count, len(after))
+        assert s["completed_boundaries"] == pairs and s["batch_limit"] == count
+        assert s["pair_budget"]["slow_comparison_ms"] == (4839 if limited else None)
+        assert s["before_on_time"] == count and s["admission_offset"] == s["after_offset"] == 0
         assert not s["recover_boundary"] and s["recovery_delay"] == 0
         assert [r["pid"] for r in event["records"]] == [100]
         assert event["records"][0]["qualification_visit"]["state"] == "without_success"
 
-        # Reconstruct the fixture clock from acquisition order. The last
-        # second read ends exactly at the deadline and cannot count.
-        start = 5100 + i * 10000
-        assert (s["started_ms"], s["finished_ms"]) == (start, start + 5000)
+        # The final call at 5,000 ms cannot count. With the reduced
+        # admission limit every pair fits and the batch ends at 4,999.
+        finish = start + (4999 if limited else 5000)
+        assert (s["started_ms"], s["finished_ms"]) == (start, finish)
         failed = {100}
         if i % period == 1:
             failed.update(range(105, 100 + size - arrivals, 7))
-        success = {pid: start + 128 + 4839 + n for n, pid in enumerate(after[:-1], 1) if pid not in failed}
+        success = {pid: start + count + 4839 + n for n, pid in enumerate(done, 1) if pid not in failed}
         check_churn(s, i, start, current, last_churn)
-        last_churn = current, before, set(success), start, start + 5000
+        last_churn = current, before, set(success), start, finish
         arrivals_now = current - stable
         due = {pid for pid, (_, next_round) in retry.items() if next_round <= i}
-        check_priority_history(s, event, before, after, arrivals_now, due)
+        check_priority_history(s, event, before, done, arrivals_now, due)
         for pid in arrivals_now:
             last_before[pid] = last_boundary[pid] = (i, -1, pid)
         check_service_order(before, current, last_before, due | arrivals_now)
         check_service_order(after, before, last_boundary, due | arrivals_now)
         for n, pid in enumerate(before):
             last_before[pid] = (i, n, pid)
-        for n, pid in enumerate(after[:-1]):
+        for n, pid in enumerate(done):
             last_boundary[pid] = (i, n, pid)
 
         # Compute due dates using absolute batch numbers. Only a retry
         # already due can back off on an overrun of the last second call.
         for pid in success:
             retry.pop(pid, None)
-        for pid in (failed.intersection(after[:-1]) | due.intersection(after[-1:])):
+        for pid in (failed.intersection(done) | due.intersection(after[pairs:])):
             failures = retry.get(pid, (0, 0))[0] + 1
             retry[pid] = (failures, i + retry_spacing(failures))
-        retry_calls += len(due.intersection(after[:-1]))
-        fresh_calls += len(arrivals_now.intersection(after[:-1]))
+        retry_calls += len(due.intersection(done))
+        fresh_calls += len(arrivals_now.intersection(done))
         starts = {pid: 5100 if pid in stable else start for pid in current - previous.keys()}
         first_waits = [success[pid] - starts[pid] for pid in starts.keys() & success.keys()]
-        waiting = [start + 5000 - starts[pid] for pid in starts.keys() - success.keys()]
+        waiting = [finish - starts[pid] for pid in starts.keys() - success.keys()]
         assert s["waiting_for_first"] == len(waiting)
         assert s["max_first_pending_ms"] == max(waiting, default=None)
         assert s["max_first_wait_ms"] == max(first_waits, default=None)
@@ -412,16 +424,21 @@ def check_visit_series(series, period=5):
         repeated = previous.keys() & success.keys()
         revisits = [success[pid] - previous[pid] for pid in repeated]
         gaps = [start + before.index(pid) - previous[pid] for pid in repeated]
-        ages = [start + 5000 - previous[pid] for pid in previous.keys() - success.keys()]
+        ages = [finish - previous[pid] for pid in previous.keys() - success.keys()]
         check_visit_totals(s, len(success), revisits, gaps, ages)
         for j, values in enumerate((revisits, gaps, ages)):
             maxima[j] = max(maxima[j], max(values, default=0))
         for j, count in enumerate((len(success), len(revisits), len(ages))):
             totals[j] += count
         previous.update(success)
-    check_series_end(series, stable, current, success, previous, start, start + 5000, 2500)
+        start = finish + 5000
+    check_series_end(series, stable, current, success, previous, last_churn[-2], finish, 2500)
     assert first_seen.keys() == stable - {100}
-    assert retry_calls > 0 and fresh_calls == (4 * len(rounds) if arrivals else 0)
+    assert retry_calls > 0
+    if not arrivals or interrupted:
+        assert fresh_calls == (4 * len(rounds) if arrivals else 0)
+    else:
+        assert fresh_calls >= 8 + (len(rounds) - 2) * 10
     print(f"{len(first_seen)}/{len(stable)} continuing candidates succeeded by batch "
           f"{max(first_seen.values())}, retry/new completions {retry_calls}/{fresh_calls}")
     print(f"visit oracle passed for {size}/{arrivals} period {period} in {len(rounds)} batches, "
@@ -438,9 +455,14 @@ def check_visits(exe):
     alternating = data["alternating"]
     assert (alternating["size"], alternating["arrivals"]) == (1025, 64)
     check_visit_series(alternating, period=2)
+    interrupted = data["interrupted"]
+    assert [(s["size"], s["arrivals"]) for s in interrupted] == [
+        (257, 0), (257, 64), (1025, 0), (1025, 64), (1025, 64)]
+    for i, series in enumerate(interrupted):
+        check_visit_series(series, period=2 if i == 4 else 5, interrupted=True)
 
 
-def check_short_series(series):
+def check_short_series(series, interrupted):
     width, mode, period = (series[key] for key in ("width", "mode", "period"))
     rounds = series["rounds"]
     churn = period == 1
@@ -464,12 +486,23 @@ def check_short_series(series):
         for pid in fresh:
             last_before[pid] = last_pair[pid] = (i, -1, pid)
         lost = i % period != 0
-        usable = len(current) if mode == 1 else width
+        # In mode 1 an uninterrupted comparison leaves len(current) +
+        # width + 1 ticks. Two one-tick reads must both end before that.
+        # A periodic outage must never turn the next recovery into a
+        # one-call probe, even after four or more consecutive timeouts.
+        adapted = not interrupted and mode == 1 and churn and i >= 2
+        capacity = (len(current) + width) // 2
+        usable = capacity if adapted else len(current) if mode == 1 else width
+        timely = capacity if adapted else width
+        reserve = 5000 - len(current) - width - 1 if adapted else None
+        assert s["pair_budget"]["slow_comparison_ms"] == reserve
+        if adapted:
+            assert s["batch_limit"] == capacity
         assert len(before) == len(set(before)) == usable + (mode == 2)
         assert set(before) <= current
-        assert len(after) == len(set(after)) == (0 if lost else width + (mode == 1))
+        assert len(after) == len(set(after)) == (0 if lost else timely + (mode == 1 and not adapted))
         assert set(after) <= set(before[:usable])
-        done = after[:width]
+        done = after[:timely]
         assert (s["candidates"], s["attempted"], s["before_on_time"]) == (len(current), len(before), usable)
         assert (s["after_attempted"], s["completed_boundaries"]) == (len(after), len(done))
         assert s["scope"] == "parent_batch" and s["revisit_status"] == "measured"
@@ -516,7 +549,7 @@ def check_short_series(series):
         assert s["new_priority_completed"] == len(fresh.intersection(done))
         for pid in success:
             due_at.pop(pid, None)
-        for pid in failed.intersection(done) | due.intersection(after[width:]):
+        for pid in failed.intersection(done) | due.intersection(after[timely:]):
             failures = due_at.get(pid, (0, 0))[0] + 1
             due_at[pid] = (failures, i + retry_spacing(failures))
         retries += len(due.intersection(done))
@@ -543,11 +576,16 @@ def check_short_series(series):
 
 
 def check_short_windows(exe):
-    groups = json.loads(subprocess.check_output([str(exe), "--service-json"], timeout=180))
+    check_windows(exe, "--service-json", False)
+    check_windows(exe, "--interrupted-service-json", True)
+
+
+def check_windows(exe, option, interrupted):
+    groups = json.loads(subprocess.check_output([str(exe), option], timeout=180))
     assert [(g["width"], g["mode"], g["period"]) for g in groups] == [
         (w, m, p) for w in (1, 2, 3) for m in range(3) for p in (1, 2, 5)]
-    totals = list(map(sum, zip(*(check_short_series(group) for group in groups))))
-    print(f"short-window JSON oracle passed for {len(groups)} cases, "
+    totals = list(map(sum, zip(*(check_short_series(group, interrupted) for group in groups))))
+    print(f"{option} short-window JSON oracle passed for {len(groups)} cases, "
           f"{totals[0]} batches, new/retry pairs {totals[1]}/{totals[2]}")
 
 

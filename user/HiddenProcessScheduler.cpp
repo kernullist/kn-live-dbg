@@ -216,6 +216,7 @@ void HiddenProcessGaps::CheckBalance()
 void HiddenProcessScheduler::NoteMiss(HiddenProcessHintScan scan)
 {
     std::lock_guard<std::mutex> lock(Mutex);
+    Slow = {};
     if (scan == HiddenProcessHintScan::NoDevice) { Gaps.Increment(Gaps.NoDevice); }
     if (scan == HiddenProcessHintScan::NoInventory) { Gaps.Increment(Gaps.NoInventory); }
     if (scan == HiddenProcessHintScan::Failed) { Gaps.Increment(Gaps.Failed); }
@@ -242,6 +243,7 @@ void HiddenProcessScheduler::ClearSessionLocked()
     BoundaryOrder.clear();
     ResetService();
     Gaps = {};
+    Slow = {};
     Batch = SourceEpoch = PreviousFinishMs = 0;
     PreviousReturned = PreviousClockValid = PreviousInventoryComplete = false;
     LifetimeCostMs = 1;
@@ -724,8 +726,22 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     budgetMs = (std::min)(budgetMs, uint64_t{5000});
     const uint64_t inventoryReserve = (std::min)(InventoryCostMs, budgetMs / 2);
     const uint64_t boundaryAllowance = (budgetMs - inventoryReserve) / 2;
-    stats.BatchLimit = static_cast<uint32_t>((std::min)(uint64_t{128},
+    stats.BudgetMs = budgetMs;
+    stats.ReadEstimateMs = LifetimeCostMs;
+    stats.BaseLimit = static_cast<uint32_t>((std::min)(uint64_t{128},
         (std::max)(uint64_t{1}, boundaryAllowance / LifetimeCostMs)));
+    stats.BatchLimit = stats.BaseLimit;
+    if (!comparable || Slow.BudgetMs != budgetMs) { Slow = {}; }
+    if (Slow.ReserveMs)
+    {
+        // Two consecutive comparisons took more than half the budget.
+        // Leave room for BOTH reads and finish strictly before the deadline.
+        // A window too short for even one pair gives no feasible smaller
+        // batch. Keep the ordinary rotation for the next recovery opportunity.
+        stats.ComparisonReserveMs = Slow.ReserveMs;
+        const auto pairs = (budgetMs - Slow.ReserveMs - 1) / 2 / LifetimeCostMs;
+        if (pairs && pairs < stats.BaseLimit) { stats.BatchLimit = static_cast<uint32_t>(pairs); }
+    }
     const uint64_t beforeDeadline = Deadline(stats.StartedMs, boundaryAllowance);
     const uint64_t deadline = Deadline(stats.StartedMs, budgetMs);
 
@@ -786,6 +802,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         // possible late before sample is the final one. It cannot qualify.
         afterOrder = Select(current, stats.Attempted, true);
     }
+    uint64_t comparisonMs = 0;
     HiddenProcessComparison comparison;
     if (!afterOrder.empty() && !source.Cancelled() && !sourceChanged() && now() < deadline)
     {
@@ -793,7 +810,8 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         comparison = source.Compare(deadline);
         observeTick(comparison.StartedMs);
         observeTick(comparison.FinishedMs);
-        InventoryCostMs = RecentCost(InventoryCostMs, Elapsed(begin, now()));
+        comparisonMs = Elapsed(begin, now());
+        InventoryCostMs = RecentCost(InventoryCostMs, comparisonMs);
         result.ComparisonStartedMs = comparison.StartedMs;
         result.ComparisonFinishedMs = comparison.FinishedMs;
         result.Warnings.insert(result.Warnings.end(), comparison.Warnings.begin(), comparison.Warnings.end());
@@ -916,6 +934,17 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         !PreviousClockValid ? L"prior_clock_conflict" :
         !PreviousInventoryComplete || !result.InventoryComplete ? L"incomplete_inventory" : L"compared";
     stats.Turnover = change;
+    // A comparison that alone consumed the entire budget is an outage.
+    // Treating an outage as a one-slot forecast can starve the same PID
+    // on every periodic recovery.
+    if (clockValid && !batchSourceChanged && comparisonMs > budgetMs / 2 &&
+        comparisonMs < budgetMs && !source.Cancelled())
+    {
+        // The cheaper of the last two calls bounds sustained cost. A single
+        // spike cannot force a smaller batch. A cheap call immediately clears it.
+        Slow = {budgetMs, comparisonMs, (std::min)(Slow.LatestMs, comparisonMs)};
+    }
+    else { Slow = {}; }
     if (batchSourceChanged) { Gaps.Break(L"source_changed"); }
     if (!clockValid) { Gaps.Break(L"clock_conflict"); }
     if (!result.InventoryComplete) { Gaps.Increment(Gaps.Incomplete); }

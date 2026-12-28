@@ -54,13 +54,16 @@ def history(case):
         for pid in roster:
             enter.setdefault(pid, start)
         before, after = row["before"], row["after"]
-        assert len(before) == len(set(before)) == 128 and set(before) <= roster
-        assert len(after) == len(set(after)) == (33 if pressure else 128) and set(after) <= set(before)
+        limited = pressure and i >= 2
+        admitted = 80 if limited else 128
+        assert len(before) == len(set(before)) == admitted and set(before) <= roster
+        assert len(after) == len(set(after)) == (33 if pressure and not limited else admitted)
+        assert set(after) <= set(before)
         attempts.update(before)
         bad = {100} if pressure else set()
         if pressure and i % 5 == 1:
             bad.update(range(105, 100 + size - arrivals, 7))
-        comparison_end = start + 128 + (4839 if pressure else 10)
+        comparison_end = start + admitted + (4839 if pressure else 10)
         finish = comparison_end + len(after)
         success = 0
         for n, pid in enumerate(after, 1):
@@ -68,6 +71,10 @@ def history(case):
                 times[pid].append(comparison_end + n)
                 success += 1
         stats = row["sample"]["scheduling"]
+        same(stats["pair_budget"], dict(budget_ms=5000, read_estimate_ms=1, base_limit=128,
+                                        slow_comparison_ms=4839 if limited else None))
+        assert stats["batch_limit"] == admitted and stats["deferred"] == len(roster) - admitted
+        assert stats["completed_boundaries"] == (32 if pressure and not limited else admitted)
         assert (stats["started_ms"], stats["finished_ms"], stats["candidates"], stats["timed_successes"]) == (
             start, finish, len(roster), success)
         start = finish + 5000
@@ -90,6 +97,11 @@ def history(case):
             intervals[ending].append(leave.get(pid, cutoff) - (observed[-1] if observed else enter[pid]))
         expected = cohort(len(pids), len(pids - attempts), **intervals)
         same(actual[name], expected)
+    if arrivals:
+        # All one-batch arrivals leave after this single opportunity. In
+        # the adapted phase even competing retries leave one turn in eight.
+        minimum = 4 + 10 * (len(rounds) - 2) if pressure else 32 * (len(rounds) - 1)
+        assert actual["later"]["first"]["count"] >= minimum
     result = API["analyze"](case["end"], actual, (1 << 64) - 1)
     assert result["budget"]["passed"] == (not pressure and not arrivals)
     print(size, arrivals, "tight" if pressure else "normal", len(rounds), "batches",

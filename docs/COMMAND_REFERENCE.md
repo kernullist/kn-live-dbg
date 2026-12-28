@@ -9827,6 +9827,31 @@ which does not measure successful revisits. Remaining candidates stay unverified
 zero suspicious records with incomplete coverage is not a clean bill of health.
 The report contains private process evidence and must not be committed.
 
+<a id="budget-for-paired-process-reads"></a>
+
+**Budget for paired process reads**
+
+On development main, read `scheduling.pair_budget` in the `!hiddenproc`
+JSON report or in KMON's `cross_view_json` evidence. A single-record event repeats the
+parent batch's values. The object is null when sizing did not run.
+Older records may omit it.
+
+| Field inside `pair_budget` | Meaning |
+| --- | --- |
+| `budget_ms` | Cooperative qualification budget after the five-second cap |
+| `read_estimate_ms` | Estimated cost of one lifetime read at selection time |
+| `base_limit` | Candidate limit before accounting for consecutive slow comparisons |
+| `slow_comparison_ms` | Smaller elapsed time from two qualifying comparisons, or null without a usable pair of measurements |
+
+Compare `scheduling.batch_limit` with `pair_budget.base_limit` to see
+whether [the estimate](ARCHITECTURE.md#budget-for-paired-process-reads)
+reduced admission. A non-null estimate can leave the limit unchanged
+if the ordinary limit already fits or no complete pair is predicted.
+Check `attempted`, `completed_boundaries` and `timed_successes` separately.
+Only the last count requires a successful active observation.
+Compare [whole-session gaps](#candidate-gaps-across-a-kmon-session)
+when judging whether a smaller batch helped.
+
 <a id="hidden-process-comparison-coverage"></a>
 
 **Hidden-process comparison coverage**

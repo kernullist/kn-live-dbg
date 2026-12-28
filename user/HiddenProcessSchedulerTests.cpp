@@ -5,6 +5,7 @@
 #include <functional>
 #include <new>
 #include <sstream>
+#include <utility>
 
 namespace
 {
@@ -247,14 +248,16 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
         HiddenProcessScheduler scheduler;
         Source source;
         auto values = Candidates(256);
-        // Each batch admits 128, but only 32 after calls fit before the deadline.
-        // Looking at the first pass alone would report two full rotations in four scans.
+        // An unavailable scan between attempts breaks the comparison estimate.
+        // Each remaining batch admits 128, but only 32 after calls fit.
         source.ComparisonCost = 4839;
         std::set<uint32_t> finished;
         for (uint32_t round = 0; round < 8; ++round)
         {
+            if (round) { scheduler.NoteMiss(HiddenProcessHintScan::NoInventory); }
             auto result = Run(scheduler, source, values);
-            check(result.Scheduling.Attempted == 128 && result.Scheduling.CompletedBoundaries == 32 &&
+            check(!result.Scheduling.ComparisonReserveMs &&
+                result.Scheduling.Attempted == 128 && result.Scheduling.CompletedBoundaries == 32 &&
                 result.UnverifiedCount == 224 && source.After.size() == 33, "partial comparison denominators");
             for (const auto& record : result.Records)
             {
@@ -272,7 +275,8 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
     }
     for (uint32_t size : {257u, 1025u})
     {
-        for (uint32_t arrivals : {0u, 64u})
+        for (const auto& [arrivals, interrupted] : {std::make_pair(0u, false), std::make_pair(64u, false),
+            std::make_pair(0u, true), std::make_pair(64u, true)})
         {
             HiddenProcessScheduler scheduler;
             Source source;
@@ -296,10 +300,13 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
                 auto fresh = Candidates(arrivals, 10000 + round * 100);
                 values.insert(values.end(), fresh.begin(), fresh.end());
                 source.Generation += 100000;
+                if (interrupted && round > 1) { scheduler.NoteMiss(HiddenProcessHintScan::NoDevice); }
                 const auto result = Run(scheduler, source, values);
                 const auto& s = result.Scheduling;
-                valid = valid && s.Candidates == size && s.Attempted == 128 && s.AfterAttempted == 33 &&
-                    s.CompletedBoundaries == 32 && result.UnverifiedCount + result.SuspiciousCount == size;
+                const bool reduced = !interrupted && round > 2;
+                valid = valid && s.Candidates == size && s.Attempted == (reduced ? 80u : 128u) &&
+                    s.AfterAttempted == (reduced ? 80u : 33u) && s.CompletedBoundaries == (reduced ? 80u : 32u) &&
+                    result.UnverifiedCount + result.SuspiciousCount == size;
                 uint32_t completed = 0;
                 for (const auto& record : result.Records)
                 {
@@ -934,6 +941,94 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
             !next.Scheduling.AfterOffset && !next.Scheduling.CompletedBoundaries,
             "a stalled first admission yields to another candidate without using a second read");
     }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(257);
+        source.ComparisonCost = 4840;
+        auto scan = [&](uint64_t budget = 5000) { return Run(scheduler, source, values, budget).Scheduling; };
+        const auto first = scan();
+        source.ComparisonCost = 4872;
+        const auto second = scan();
+        source.ComparisonCost = 4840;
+        const auto limited = scan();
+        check(!first.ComparisonReserveMs && !second.ComparisonReserveMs && first.CompletedBoundaries == 31 &&
+            !second.CompletedBoundaries && limited.ComparisonReserveMs == 4840 &&
+            limited.BaseLimit == 128 && limited.BatchLimit == 79 && limited.CompletedBoundaries == 79 &&
+            limited.FinishedMs - limited.StartedMs == 4998 && limited.Deferred == 178,
+            "reserve the cheaper comparison and exclude a pair ending exactly at the deadline");
+        source.ComparisonCost = 10;
+        check(scan().BatchLimit == 79 && scan().BatchLimit == 128, "immediate recovery after one cheap comparison");
+        source.ComparisonCost = 4840;
+        scan();
+        scan();
+        check(!scan(4999).ComparisonReserveMs && !scan().ComparisonReserveMs, "changed budgets require new evidence");
+        scan();
+        ++source.Connection;
+        check(!scan().ComparisonReserveMs, "comparison cost cannot cross connections");
+        scan();
+        source.Now = 0;
+        check(!scan().ComparisonReserveMs && !scan().ComparisonReserveMs, "clock rollback clears the forecast");
+        scan();
+        scan();
+        source.OnRead = [&](uint32_t, bool after) { if (after) { source.Stop = true; } };
+        const auto stopped = scan();
+        source.OnRead = {};
+        check(stopped.BatchLimit == 79 && !stopped.CompletedBoundaries && !scan().ComparisonReserveMs,
+            "cancellation cannot train the next forecast");
+        scan();
+        scheduler.ResetSession();
+        check(scan().BatchLimit == 128, "stop forgets slow comparisons");
+        scan();
+        source.OnCompare = []() { throw std::bad_alloc(); };
+        bool threw = false;
+        try { scan(); } catch (const std::bad_alloc&) { threw = true; }
+        source.OnCompare = {};
+        check(threw && !scan().ComparisonReserveMs, "interrupted comparisons cannot train a later batch");
+    }
+    {
+        // Two per-pair reads take six ticks. Do not round a pair up
+        // when the comparison leaves an exact multiple of that cost.
+        HiddenProcessScheduler scheduler;
+        Source source;
+        source.Cost = 3;
+        source.ComparisonCost = 4520;
+        auto values = Candidates(257);
+        Run(scheduler, source, values);
+        Run(scheduler, source, values);
+        source.Generation += 100000;
+        const auto batch = Run(scheduler, source, values);
+        const auto& s = batch.Scheduling;
+        check(s.ReadEstimateMs == 3 && s.BatchLimit == 79 && s.TimedSuccesses == 79 &&
+            !s.SuccessRevisits && batch.UnverifiedCount == 178 && batch.SuspiciousCount == 79 &&
+            s.FinishedMs - s.StartedMs == 4994, "sizing preserves fresh generations and the unverified denominator");
+        source.ComparisonCost = 4999;
+        Run(scheduler, source, values);
+        Run(scheduler, source, values);
+        source.ComparisonCost = 10;
+        const auto recovered = Run(scheduler, source, values);
+        check(recovered.Scheduling.ComparisonReserveMs == 4999 && recovered.Scheduling.BatchLimit == 128 &&
+            recovered.Scheduling.CompletedBoundaries == 128, "an impossible pair cannot suppress recovery");
+    }
+    {
+        // Four full outages between recoveries used to restrict admission to
+        // one call and leave PID 115 without a pair in all 240 attempts.
+        HiddenProcessScheduler scheduler;
+        Source source;
+        source.Cost = 0;
+        auto values = Candidates(16);
+        for (auto& item : values) { item.InSystemProcessInfo = true; }
+        std::set<uint32_t> completed;
+        uint32_t pairs = 0;
+        for (uint32_t i = 0; i < 240; ++i)
+        {
+            source.ComparisonCost = i % 5 ? 12 : 6;
+            const auto batch = Run(scheduler, source, values, 12);
+            pairs += batch.Scheduling.CompletedBoundaries;
+            completed.insert(source.After.begin(), source.After.end());
+        }
+        check(pairs == 144 && completed.size() == 16, "full outages must not starve a periodic recovery");
+    }
     if (checks != nullptr)
     {
         *checks = count;
@@ -1003,7 +1098,8 @@ namespace
     }
 
     // Emit acquisition order separately from reported counts and intervals.
-    void WriteVisitSeries(std::wostream& json, uint32_t size, uint32_t arrivals, uint32_t period = 5)
+    void WriteVisitSeries(std::wostream& json, uint32_t size, uint32_t arrivals, uint32_t period = 5,
+        bool interrupted = false)
     {
         HiddenProcessScheduler scheduler;
         Source source;
@@ -1028,6 +1124,7 @@ namespace
             values.resize(stable);
             auto fresh = Candidates(arrivals, 10000 + round * 100);
             values.insert(values.end(), fresh.begin(), fresh.end());
+            if (interrupted && round) { scheduler.NoteMiss(HiddenProcessHintScan::NoInventory); }
             auto result = Run(scheduler, source, values);
             WriteServiceRound(json, round, source, result);
         }
@@ -1079,11 +1176,24 @@ std::wstring BuildHiddenProcessVisitFixture()
     }
     json << L"],\"alternating\":";
     WriteVisitSeries(json, 1025, 64, 2);
+    // The same faults with no consecutive comparison evidence must
+    // still exercise the original short suffix, including retry overruns.
+    json << L",\"interrupted\":[";
+    WriteVisitSeries(json, 257, 0, 5, true);
+    json << L",";
+    WriteVisitSeries(json, 257, 64, 5, true);
+    json << L",";
+    WriteVisitSeries(json, 1025, 0, 5, true);
+    json << L",";
+    WriteVisitSeries(json, 1025, 64, 5, true);
+    json << L",";
+    WriteVisitSeries(json, 1025, 64, 2, true);
+    json << L"]";
     json << L"}";
     return json.str();
 }
 
-std::wstring BuildHiddenProcessServiceFixture()
+std::wstring BuildHiddenProcessServiceFixture(bool interrupted)
 {
     // Small admission limit, short time after comparison, or a late final
     // admission as well. Only the first case uses zero-cost reads.
@@ -1129,6 +1239,7 @@ std::wstring BuildHiddenProcessServiceFixture()
                     {
                         source.ComparisonCost = budget;
                     }
+                    if (interrupted && i) { scheduler.NoteMiss(HiddenProcessHintScan::Failed); }
                     const auto result = Run(scheduler, source, values, budget);
                     WriteServiceRound(json, i, source, result);
                 }

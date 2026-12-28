@@ -135,12 +135,20 @@ private:
     std::map<uint32_t, Pending> Entries;
     uint64_t LifetimeCostMs = 1;
     uint64_t InventoryCostMs = 2000;
+
+    // Consecutive slow comparisons, independent of PID service order.
+    struct ComparisonHistory
+    {
+        uint64_t BudgetMs = 0;
+        uint64_t LatestMs = 0;
+        uint64_t ReserveMs = 0;
+    } Slow;
 };
 
 bool HiddenProcessSchedulerSelfTest(uint32_t* checks = nullptr);
 std::wstring BuildHiddenProcessSchedulingFixture(bool partial = false);
 std::wstring BuildHiddenProcessVisitFixture();
-std::wstring BuildHiddenProcessServiceFixture();
+std::wstring BuildHiddenProcessServiceFixture(bool interrupted = false);
 std::wstring BuildHiddenProcessTurnoverFixture();
 std::wstring BuildHiddenProcessSessionFixture();
 std::wstring BuildHiddenProcessGapFixture();

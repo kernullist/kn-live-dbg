@@ -293,7 +293,15 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result)
     json << L",\"scheduling\":{\"policy\":\"fair-fresh-batch-v3\",\"source_epoch\":" << s.SourceEpoch
         << L",\"started_ms\":" << s.StartedMs << L",\"finished_ms\":" << s.FinishedMs
         << L",\"candidates\":" << s.Candidates << L",\"batch_limit\":" << s.BatchLimit
-        << L",\"selected\":" << s.Selected << L",\"attempted\":" << s.Attempted
+        << L",\"pair_budget\":";
+    if (s.BaseLimit)
+    {
+        json << L"{\"budget_ms\":" << s.BudgetMs << L",\"read_estimate_ms\":" << s.ReadEstimateMs
+            << L",\"base_limit\":" << s.BaseLimit << L",\"slow_comparison_ms\":"
+            << Measured(s.ComparisonReserveMs != 0, s.ComparisonReserveMs) << L"}";
+    }
+    else { json << L"null"; }
+    json << L",\"selected\":" << s.Selected << L",\"attempted\":" << s.Attempted
         << L",\"deferred\":" << s.Deferred << L",\"completed_boundaries\":" << s.CompletedBoundaries
         << L",\"before_on_time\":" << s.BeforeOnTime
         << L",\"admission_offset\":" << s.AdmissionOffset

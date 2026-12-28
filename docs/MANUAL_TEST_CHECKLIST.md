@@ -41,6 +41,15 @@ stalls yields one turn without completing a pair. Check the two recovery
 periods, zero budget, cancellation and a complete change of candidates.
 After building, `--self-test all` includes the linked scheduler controls.
 
+Check the [paired-read budget](COMMAND_REFERENCE.md#budget-for-paired-process-reads)
+on the batch and its single-record events. In the 4,839 ms comparison
+test, expect 128 admissions and 32 timely pairs twice, then 80 admissions
+and 80 timely pairs. Compare `--service-json` with
+`--interrupted-service-json`. An intervening scan failure must discard
+the comparison estimate. Verify that all 16 continuing candidates
+finish a pair under periodic outages. Compare initial success, later
+arrivals and the longest revisit with the [dated results](VALIDATION.md#paired-process-reads-on-2026-12-28).
+
 Use the standalone `--turnover-json` control for
 [candidate departures](COMMAND_REFERENCE.md#process-candidate-turnover).
 The first empty batch must retain four departures. The next empty

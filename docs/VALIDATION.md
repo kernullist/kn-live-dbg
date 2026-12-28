@@ -36523,3 +36523,79 @@ No driver was loaded. These are controlled scheduling observations.
 They do not measure time from actual process creation, establish
 coverage for processes absent from every roster or bound gaps under
 sustained live load. See the [interval definitions](ARCHITECTURE.md#candidate-gaps-across-a-kmon-session).
+
+## Paired process reads on 2026-12-28
+
+On development main, the [admission limit](ARCHITECTURE.md#budget-for-paired-process-reads)
+accounts for two consecutive slow comparisons. This test used the same
+[rosters and costs](#candidate-gaps-across-a-kmon-session-on-2026-12-28)
+as the previous scheduler at `b615c689`. The Windows x64 test executable
+called the production scheduler and report writers with a controlled
+source. The [independent checks](../tools/test-candidate-gaps.py) rebuilt
+intervals from the call lists and compared them with both cohorts in
+the session report.
+
+Each read cost 1 ms and the comparison cost 4,839 ms. For the first
+two batches, 32 of 128 admitted candidates finished both reads.
+From batch three onward, 80 of 80 finished. Over 27 batches that
+raised the total from 864 to 2,064 timely pairs. Over 99 batches it
+rose from 3,168 to 7,824. An unreadable result can still count as
+a timely pair. The table counts successful observations separately.
+
+| Roster | New per batch | Continuing candidates observed | Later candidates observed before | Later candidates observed now | Longest completed revisit before (ms) | Now (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 257 | 0 | 256/257 | — | — | 109,984 | 59,960 |
+| 257 | 64 | 192/193 | 104/1,664 | 447/1,664 | 109,975 | 59,970 |
+| 1,025 | 0 | 1,024/1,025 | — | — | 429,992 | 159,944 |
+| 1,025 | 64 | 960/961 | 392/6,272 | 1,723/6,272 | 410,002 | 189,966 |
+
+In each changing roster the first batch held only the continuing
+candidates. From batch two, 64 new PIDs stayed for one batch each.
+The larger changing workload still missed 4,549 later candidates.
+The continuously failing PID also remained unobserved, with a wait
+of 987,403 ms at shutdown. The [session limit](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)
+therefore still fails. With the ordinary 10 ms comparison, all four
+runs matched the previous scheduling results. The larger changing
+roster still missed 3,136 of 6,272 arrivals at that cost.
+
+A review case exposed a regression in the first implementation.
+Four comparisons consumed the full budget between each recovery.
+Restricting the next attempt to one read left one of 16 candidates
+without a timely pair across 240 batches. Discarding those cost samples
+restored all 16 and raised the total from 50 to 144 pairs.
+[Short-window tests](../tools/test-hidden-process-report.py) checked
+27 schedules each with and without intervening skipped or failed
+scans, covering 7,200 batches. They reconstructed both service orders,
+offsets, retry due dates and terminal ages. Separate controls changed
+the connection, clock and budget, cancelled reads, threw during
+comparison and replaced candidate lifetimes.
+
+An additional local sweep used three batches per session and read
+costs of 1, 2, 3, 7, 44 and 150 ms. In 1,781 of 2,826 sessions the
+third batch reduced its limit. All 1,781 matched the largest feasible
+pair count obtained by checking every count from 1 through 128.
+Of those, 1,310 had no timely pair in the second batch.
+
+The MSVC x64 build passed 226 policy and 1,484 scheduler checks.
+The linked controller passed the timeline, record-events and full
+self-tests. Its optional cross-process copy-on-write check skipped
+because the companion executable was absent.
+
+Sanitizer results depended on the build. The installed MSVC 14.44
+AddressSanitizer stopped while initializing interceptors. With Clang
+23.1.7 and the static C runtime, the native and Python suites passed
+in one run across 11 instrumented processes. The runtime reported an
+unavailable `atol` interceptor. Clang with the dynamic C runtime had
+intermittent access violations. A write failure at the same instruction
+also occurred on the parent revision and in a standalone container
+allocation test with no project source. The candidate and standalone
+traces located the write in the sanitizer's high shadow region.
+A separate read failure did not produce a complete stack. The cause
+remains unresolved. These runs do not establish a clean result across
+sanitizer configurations.
+
+These offline tests did not load a driver. The comparison costs were
+controlled. They do not establish a live service bound, behavior during
+arbitrary load changes or detection of candidates absent from every
+scan. The [reported estimates](COMMAND_REFERENCE.md#budget-for-paired-process-reads)
+can be checked against the actual completed and successful counts.

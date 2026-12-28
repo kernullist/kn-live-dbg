@@ -184,6 +184,10 @@ struct HiddenProcessScheduling
     uint64_t MaxPendingBoundaryWaitMs = 0;
     uint32_t Candidates = 0;
     uint32_t BatchLimit = 0;
+    uint32_t BaseLimit = 0;
+    uint64_t BudgetMs = 0;
+    uint64_t ReadEstimateMs = 0;
+    uint64_t ComparisonReserveMs = 0;
     uint32_t Selected = 0;
     uint32_t Attempted = 0;
     uint32_t Deferred = 0;
