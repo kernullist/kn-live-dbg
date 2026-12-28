@@ -20,6 +20,7 @@
 #include <cwctype>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <memory>
 #include <Psapi.h>
 #include <cstdio>
@@ -182,6 +183,7 @@ void KernelMonitor::ResetPipeline()
     LiveArm = LiveCursor;
     LiveSourceRead = 0;
     LiveSourceMissing = 0;
+    LiveFlow = {};
     PriorityCaptures.Reset();
     ContinuedCaptures.Reset();
     CaptureTimings.Reset();
@@ -467,6 +469,58 @@ void KernelMonitor::CollectorLoop()
     }
 }
 
+std::wstring KernelMonitor::LiveSourceJson(const TimelineStore::LivePosition& fence) const
+{
+    // Only called after both owners have joined. Preserve the scalar
+    // totals if a stage is inconsistent, without inventing a breakdown.
+    constexpr auto invalid = L"{\"scope\":\"timeline_ids\",\"balanced\":false,\"groups\":null}";
+    constexpr const wchar_t* names[] = {
+        L"ring_create", L"ring_exit", L"ring_other",
+        L"label_create", L"label_exit", L"label_other", L"other_source"
+    };
+    static_assert(std::size(names) == TimelineStore::LiveKindCount);
+    std::wstring json = L"{\"scope\":\"timeline_ids\",\"balanced\":true,\"groups\":{";
+    uint64_t assignedTotal = 0, readTotal = 0, missingTotal = 0, ingestedTotal = 0;
+    for (size_t k = 0; k < std::size(names); ++k)
+    {
+        const auto start = LiveArm.Counts[k], current = LiveCursor.Counts[k], end = fence.Counts[k];
+        const auto read = LiveFlow.Read[k], queued = LiveFlow.Queued[k], ingested = LiveFlow.Ingested[k];
+        const auto drain = LiveFlow.DrainIngested[k], hints = LiveFlow.Hints[k], late = LiveFlow.DrainHints[k];
+        if (current < start || end < current || read > current - start ||
+            queued > read || ingested > queued || drain > ingested ||
+            late > hints || late > drain || hints - late > ingested - drain ||
+            (k == TimelineStore::OtherSource && queued) ||
+            (k != TimelineStore::RingCreate && k != TimelineStore::LabelCreate && hints))
+        {
+            return invalid;
+        }
+        const auto assigned = end - start, missing = current - start - read;
+        assignedTotal += assigned;
+        readTotal += read;
+        missingTotal += missing;
+        ingestedTotal += ingested;
+        if (k) { json += L","; }
+        json += L"\"";
+        json += names[k];
+        json += L"\":{\"assigned\":" + std::to_wstring(assigned) +
+            L",\"read\":" + std::to_wstring(read) +
+            L",\"missing\":" + std::to_wstring(missing) +
+            L",\"deferred\":" + std::to_wstring(end - current) +
+            L",\"queued\":" + std::to_wstring(queued) +
+            L",\"ingested\":" + std::to_wstring(ingested) +
+            L",\"drain_ingested\":" + std::to_wstring(drain) +
+            L",\"hints\":" + std::to_wstring(hints) +
+            L",\"drain_hints\":" + std::to_wstring(late) + L"}";
+    }
+    if (assignedTotal != fence.Assigned() - LiveArm.Assigned() || readTotal != LiveSourceRead ||
+        missingTotal != LiveSourceMissing || ingestedTotal != LiveIngested.load())
+    {
+        return invalid;
+    }
+    json += L"}}";
+    return json;
+}
+
 void KernelMonitor::CollectLivePage(TimelineStore* timeline, const TimelineStore::LivePosition* through)
 {
     if (timeline == nullptr) { return; }
@@ -484,9 +538,10 @@ void KernelMonitor::CollectLivePage(TimelineStore* timeline, const TimelineStore
     {
         // Commit only the row reached. If classification throws, later
         // rows remain eligible for the next collection.
-        LiveCursor.EventId = event.EventId;
+        const auto kind = LiveCursor.Advance(event);
         ++LiveSourceRead;
-        if (Lower(event.Source) != L"kernel-live") { continue; }
+        ++LiveFlow.Read[kind];
+        if (kind == TimelineStore::OtherSource) { continue; }
         KmonEvent classified;
         const bool known = KmonClassifyLiveEvent(event, &classified);
         if (known && (classified.Kind == L"process.create" || classified.Kind == L"process.masquerade"))
@@ -507,7 +562,7 @@ void KernelMonitor::CollectLivePage(TimelineStore* timeline, const TimelineStore
                 }
             }
         }
-        CollectedLive.Push(std::move(event));
+        if (CollectedLive.Push(std::move(event))) { ++LiveFlow.Queued[kind]; }
     }
 }
 
@@ -2565,6 +2620,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
             event.Evidence[L"live_source_missing"] = std::to_wstring(LiveSourceMissing);
             event.Evidence[L"live_source_deferred"] = std::to_wstring(liveFence->Assigned() - LiveCursor.Assigned());
             event.Evidence[L"live_source_clears"] = std::to_wstring(liveFence->Generation - LiveArm.Generation);
+            event.Evidence[L"live_source_groups_json"] = LiveSourceJson(*liveFence);
         }
         event.Evidence[L"ti_analysis_dropped"] = std::to_wstring(CollectedTi.Loss());
         event.Evidence[L"live_analysis_dropped"] = std::to_wstring(CollectedLive.Loss());
@@ -4589,7 +4645,13 @@ bool KmonPipelineSelfTest()
                     frozenSummary->Evidence.at(L"live_source_assigned") == L"3" &&
                     frozenSummary->Evidence.at(L"live_source_read") == L"1" &&
                     frozenSummary->Evidence.at(L"live_source_missing") == L"0" &&
-                    frozenSummary->Evidence.at(L"live_source_deferred") == L"2";
+                    frozenSummary->Evidence.at(L"live_source_deferred") == L"2" &&
+                    frozenSummary->Evidence.at(L"live_source_groups_json").find(
+                        L"\"label_other\":{\"assigned\":3,\"read\":1,\"missing\":0,\"deferred\":2,\"queued\":1,\"ingested\":0,")
+                        != std::wstring::npos;
+                ++run.LiveFlow.Queued[TimelineStore::LabelOther];
+                frozen = frozen && run.LiveSourceJson(fence) == L"{\"scope\":\"timeline_ids\",\"balanced\":false,\"groups\":null}";
+                --run.LiveFlow.Queued[TimelineStore::LabelOther];
                 fencedTimeline.Clear();
                 frozen = frozen && add(201) && add(202) && add(203) && add(204);
                 run.CollectLivePage(&fencedTimeline, &fence);
@@ -4643,7 +4705,9 @@ bool KmonPipelineSelfTest()
                     // The first retained event lies one past the shutdown
                     // fence: the single evicted event must count as lost.
                     pressure.LiveCursor.EventId = 1975;
-                    const TimelineStore::LivePosition fence{0, 0, 1976};
+                    pressure.LiveCursor.Counts[TimelineStore::LabelOther] = 1975;
+                    TimelineStore::LivePosition fence{0, 0, 1976};
+                    fence.Counts[TimelineStore::LabelOther] = 1976;
                     pressure.CollectLivePage(&upstream, &fence);
                     preserved = preserved && pressure.LiveCursor.EventId == 1976 &&
                         pressure.CollectionLost.load() == 1 && pressure.CollectedLive.Size() == 0;
@@ -4661,7 +4725,11 @@ bool KmonPipelineSelfTest()
                     pressure.LiveIngested.load() == retained && pressure.ShutdownEventsProcessed == retained &&
                     pressure.CollectedLive.Size() == 0 && pressure.CollectedLive.Loss() == 0 &&
                     pressure.CollectionLost.load() == missing + (liveCase.ClearWhenFull ? 1 : 0) &&
-                    pressure.ShutdownEventsUnanalyzed == 0;
+                    pressure.ShutdownEventsUnanalyzed == 0 &&
+                    pressure.LiveFlow.Read[TimelineStore::LabelOther] == retained &&
+                    pressure.LiveFlow.Queued[TimelineStore::LabelOther] == retained &&
+                    pressure.LiveFlow.DrainIngested[TimelineStore::LabelOther] == retained &&
+                    pressure.LiveSourceJson(upstream.LiveTail()).find(L"\"balanced\":true") != std::wstring::npos;
                 if (!preserved) { std::fprintf(stderr, "FAIL live source backpressure/shutdown capacity=%zu reset=%d\n", sourceCapacity, liveCase.ClearWhenFull); }
                 ok = preserved && ok;
                 for (const auto& path : pressure.SessionLogPaths()) { DeleteFileW(path.c_str()); }

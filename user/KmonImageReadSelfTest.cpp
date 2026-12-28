@@ -1,4 +1,5 @@
 #include "KernelMonitor.h"
+#include "../shared/KnLiveDbgIoctl.h"
 #include "KmonImageTestSupport.h"
 #include "KmonWriterRuntime.h"
 #include "KmonOwnedThreadState.h"
@@ -3732,6 +3733,7 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
     };
 
     bool passed = false;
+    std::wstring liveSourceCases;
     std::wstring results;
     try
     {
@@ -4026,11 +4028,12 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
         // Force both sides of the old scalar cursor bug. A refill past
         // the old ID used to hide its prefix, and a shorter refill at Stop
         // could leave the entire new generation unexamined.
+        for (const bool mixedOrigins : {false, true})
         {
             TimelineStore source(1024);
             const auto owner = std::make_unique<KernelMonitor>();
             auto& run = *owner;
-            run.Options.LogDirectory = (root / L"live-reset").wstring();
+            run.Options.LogDirectory = (root / (mixedOrigins ? L"live-origins" : L"live-reset")).wstring();
             run.Timeline = &source;
             uint64_t serial = 0;
             const auto add = [&](uint32_t pid, const wchar_t* action = L"process-create",
@@ -4038,13 +4041,27 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             {
                 TimelineEvent raw;
                 raw.Source = label;
+                // IngestEvents must discard this supplied acquisition claim.
+                if (mixedOrigins) { raw.Origin = TimelineOrigin::KernelRing; }
                 raw.Action = action;
                 raw.ProcessId = pid;
                 raw.Entity = L"owned-process.exe";
                 raw.TimestampFileTime = ObservationFileTime() + ++serial;
                 require(source.IngestEvents({raw}).Added == 1, "live-reset-add");
             };
-            add(100); add(101); add(102);
+            const auto ring = [&](uint32_t pid, uint32_t type = KNDBG_TIMELINE_EVENT_PROCESS_CREATE)
+            {
+                TimelineLiveEvent raw{};
+                raw.Type = type;
+                raw.ProcessId = pid;
+                raw.ImagePath = L"owned-process.exe";
+                raw.Sequence = ++serial;
+                raw.Timestamp100ns = ObservationFileTime() + serial;
+                require(source.IngestKernelLive({raw}).Added == 1, "live-reset-ring");
+            };
+            add(100);
+            if (mixedOrigins) { ring(101); } else { add(101); }
+            add(102);
             run.LiveCursor = source.LiveTail();
             run.ResetPipeline();
             run.NextPipelineStatusMs = UINT64_MAX;
@@ -4054,18 +4071,31 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                 require(run.EnsureLogOpenLocked(), "live-reset-open");
             }
             const std::filesystem::path file(run.LogActivePath);
-            add(103); add(104);
+            if (mixedOrigins) { ring(103); add(104, L"process-exit"); }
+            else { add(103); add(104); }
             source.Clear();
-            add(201); add(202); add(201, L"process-exit"); add(203, L"process-create", L"snapshot");
+            if (mixedOrigins)
+            {
+                ring(201); add(202); ring(201, KNDBG_TIMELINE_EVENT_PROCESS_EXIT);
+                add(203, L"process-create", L"snapshot");
+                ring(4); add(4); add(202, L"process-exit");
+            }
+            else
+            {
+                add(201); add(202); add(201, L"process-exit"); add(203, L"process-create", L"snapshot");
+            }
             run.CollectLivePage(&source);
-            require(run.CollectedLive.Size() == 3 && run.LiveCursor.EventId == 4, "live-reset-refill");
-            add(204); add(205);
+            const size_t queued = mixedOrigins ? 6 : 3;
+            require(run.CollectedLive.Size() == queued && run.LiveCursor.EventId == queued + 1, "live-reset-refill");
+            if (mixedOrigins) { ring(204, KNDBG_TIMELINE_EVENT_PROCESS_EXIT); } else { add(204); }
+            add(205);
             source.Clear();
             source.Clear();
-            add(206); add(207);
+            if (mixedOrigins) { add(206, L"PrOcEsS-CrEaTe", L"Kernel-Live"); ring(207); }
+            else { add(206); add(207); }
             // Rows already copied out of the old generation must survive.
             run.IngestLiveTimeline();
-            require(run.LiveIngested.load() == 3, "live-reset-queued");
+            require(run.LiveIngested.load() == queued, "live-reset-queued");
             require(run.Stop(nullptr) && run.LogHandle == INVALID_HANDLE_VALUE, "live-reset-close");
             const auto rows = run.Recent(0, false);
             const auto findOne = [&](const wchar_t* kind) -> const KmonEvent&
@@ -4075,23 +4105,32 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                 return *std::find_if(rows.begin(), rows.end(), match);
             };
             const auto& end = findOne(L"coverage.pipeline").Evidence;
-            require(end.at(L"final_drain") == L"true" && end.at(L"live_source_assigned") == L"10" &&
-                end.at(L"live_source_read") == L"6" && end.at(L"live_source_missing") == L"4" &&
+            require(end.at(L"final_drain") == L"true" && end.at(L"live_source_assigned") == (mixedOrigins ? L"13" : L"10") &&
+                end.at(L"live_source_read") == (mixedOrigins ? L"9" : L"6") && end.at(L"live_source_missing") == L"4" &&
                 end.at(L"live_source_deferred") == L"0" && end.at(L"live_source_clears") == L"3" &&
                 end.at(L"source_continuity_lost") == L"7" && end.at(L"shutdown_events_processed") == L"2" &&
-                run.LiveIngested.load() == 5, "live-reset-counts");
+                run.LiveIngested.load() == queued + 2, "live-reset-counts");
             const auto& hints = findOne(L"coverage.process_hints").Evidence.at(L"hints_json");
             require(hints.find(L"\"received\":4,\"drain_received\":2,") != std::wstring::npos &&
-                hints.find(L"\"pending\":{\"count\":4,\"with_exit_hint\":1,") != std::wstring::npos, "live-reset-hints");
-            const auto saved = root / L"live-reset.jsonl";
+                hints.find(mixedOrigins ? L"\"pending\":{\"count\":4,\"with_exit_hint\":2," :
+                    L"\"pending\":{\"count\":4,\"with_exit_hint\":1,") != std::wstring::npos, "live-reset-hints");
+            const auto& groups = end.at(L"live_source_groups_json");
+            require(groups.find(L"\"balanced\":true") != std::wstring::npos, "live-reset-balanced");
+            const auto saved = root / (mixedOrigins ? L"live-origins.jsonl" : L"live-reset.jsonl");
             std::wstring error;
             const auto bytes = read(file);
             require(run.SaveTo(saved.wstring(), &error) && read(saved) == bytes &&
                 bytes.find("\"live_source_missing\":\"4\"") != std::string::npos, "live-reset-saved");
+            require(bytes.find("\"live_source_groups_json\":" + mcpjson::WideToUtf8(mcpjson::Quote(groups))) != std::string::npos &&
+                bytes.find("\"hints_json\":" + mcpjson::WideToUtf8(mcpjson::Quote(hints))) != std::string::npos,
+                "live-reset-serialized");
+            if (!liveSourceCases.empty()) { liveSourceCases += L","; }
+            liveSourceCases += L"{\"flow\":" + groups + L",\"hints\":" + hints + L"}";
             require(run.Stop(nullptr) && read(file) == bytes, "live-reset-repeat");
             const auto repeated = run.Recent(0, false);
             require(repeated.size() == rows.size() + 1 && repeated.back().Kind == L"coverage.pipeline" &&
-                !repeated.back().Evidence.count(L"live_source_assigned"), "live-reset-no-replay");
+                !repeated.back().Evidence.count(L"live_source_assigned") &&
+                !repeated.back().Evidence.count(L"live_source_groups_json"), "live-reset-no-replay");
         }
         // Reopen both representations after shutdown. A second Stop cannot
         // append the old queue or reopen the closed log.
@@ -4364,6 +4403,7 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
     passed = passed && !ec && !std::filesystem::exists(root);
     *diagnostics = L"{\"schema\":\"kn.record_events_test.v1\",\"clock_domain\":\"collector_steady_us\","
         L"\"driver_loaded\":false,\"passed\":" + std::wstring(passed ? L"true" : L"false") +
+        L",\"live_sources\":[" + liveSourceCases + L"]" +
         L",\"trials\":[" + results + L"]}";
     return passed;
 }

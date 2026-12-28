@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -371,6 +372,128 @@ def fixture_trial(oracle, trial):
     return report
 
 
+LIVE_KINDS = ("ring_create", "ring_exit", "ring_other", "label_create", "label_exit", "label_other", "other_source")
+LIVE_COLUMNS = ("assigned", "read", "missing", "deferred", "queued", "ingested", "drain_ingested",
+                "hints", "drain_hints")
+
+
+def live_count(value):
+    return type(value) is int and 0 <= value < 1 << 64
+
+
+def live_flow(oracle, flow):
+    oracle.check(type(flow) is dict and set(flow) == {"scope", "balanced", "groups"} and
+                 flow["scope"] == "timeline_ids" and flow["balanced"] is True and
+                 type(flow["groups"]) is dict and set(flow["groups"]) == set(LIVE_KINDS),
+                 "one balanced breakdown of assigned timeline IDs")
+    groups = flow["groups"]
+    for key in LIVE_KINDS:
+        row = groups[key]
+        oracle.check(type(row) is dict and set(row) == set(LIVE_COLUMNS) and all(map(live_count, row.values())),
+                     "each source group has nine unsigned counts")
+        oracle.check(row["assigned"] == row["read"] + row["missing"] + row["deferred"] and
+                     row["drain_ingested"] <= row["ingested"] <= row["queued"] <= row["read"],
+                     "one disposition per ID and ordered analysis counts")
+        oracle.check((key != "other_source" or row["queued"] == 0) and
+                     (key.endswith("_create") or row["hints"] == 0) and
+                     row["drain_hints"] <= row["drain_ingested"] and
+                     0 <= row["hints"] - row["drain_hints"] <= row["ingested"] - row["drain_ingested"],
+                     "only eligible creates reach the matching hint phase")
+    totals = {name: sum(row[name] for row in groups.values()) for name in LIVE_COLUMNS}
+    oracle.check(live_count(totals["assigned"]), "aggregate assignment fits the source counter")
+    return dict(totals=totals, groups=groups)
+
+
+def live_cases(oracle, cases):
+    # Independent counts from the two linked reset schedules. Each triple
+    # gives assignments, rows read and rows ingested during the stop drain.
+    expected = [
+        dict(label_create=(8, 4, 2), label_exit=(1, 1, 0), other_source=(1, 1, 0)),
+        dict(ring_create=(3, 2, 1), ring_exit=(2, 1, 0), ring_other=(1, 1, 0),
+             label_create=(3, 2, 1), label_exit=(2, 1, 0), label_other=(1, 1, 0), other_source=(1, 1, 0)),
+    ]
+    oracle.check(type(cases) is list and len(cases) == len(expected), "both reset schedules")
+    reports = []
+    for index, case in enumerate(cases):
+        oracle.check(type(case) is dict and set(case) == {"flow", "hints"}, "source and hint pair")
+        report = live_flow(oracle, case["flow"])
+        for key, row in report["groups"].items():
+            assigned, read, late = expected[index].get(key, (0, 0, 0))
+            queued = 0 if key == "other_source" else read
+            create = key.endswith("_create")
+            oracle.check(row == dict(assigned=assigned, read=read, missing=assigned - read, deferred=0,
+                                      queued=queued, ingested=queued, drain_ingested=late,
+                                      hints=queued if create else 0, drain_hints=late if create else 0),
+                         "stored acquisition path and disposition agree with the arrival schedule")
+        hints = case["hints"]
+        oracle.check(type(hints) is dict and hints["scope"] == "ingested_create_hints" and
+                     hints["phase"] == "shutdown" and live_count(hints["received"]) and
+                     live_count(hints["drain_received"]) and hints["received"] == report["totals"]["hints"] and
+                     hints["drain_received"] == report["totals"]["drain_hints"],
+                     "source groups reconcile to the separate shutdown hint receipt")
+        for key in ("resolved", "unresolved", "replaced", "evicted", "expired", "pending"):
+            row = hints[key]
+            oracle.check(live_count(row["count"]) and live_count(row["with_exit_hint"]) and
+                         row["count"] == (4 if key == "pending" else 0) and
+                         row["with_exit_hint"] == (index + 1 if key == "pending" else 0),
+                         "unresolved session tail retains the expected exit hints")
+        reports.append(report)
+    return reports
+
+
+def invalid_constant(_):
+    raise ValueError("non-finite number")
+
+
+def live_log(path):
+    # A retained log can begin after rotation. Only the final row carries
+    # an arm-to-fence population. Never sum rows or join by proximity.
+    oracle = CHECK["Oracle"]()
+    digest = hashlib.sha256()
+    report = None
+    offset = number = 0
+    limit = 8 << 20
+    if not path.is_file():
+        raise ValueError("expected a closed log file")
+    def version(info):
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+    with path.open("rb") as stream:
+        original = version(os.fstat(stream.fileno()))
+        if original[2] > 256 << 20:
+            raise ValueError("log exceeds input limit")
+        while line := stream.readline(limit + 1):
+            number += 1
+            offset += len(line)
+            if len(line) > limit or offset > 256 << 20 or not line.endswith(b"\n"):
+                raise ValueError("oversized or torn log")
+            digest.update(line)
+            event = json.loads(line.decode("utf-8-sig" if number == 1 else "utf-8"),
+                               object_pairs_hook=LOAD["unique_object"], parse_constant=invalid_constant)
+            oracle.check(type(event) is dict and type(event["kind"]) is str and
+                         type(event.get("evidence", {})) is dict and live_count(event["seq"]) and event["seq"] > 0,
+                         "KMON event envelope")
+            if event["kind"] != "coverage.pipeline":
+                continue
+            fields = event["evidence"]
+            oracle.check(fields.get("final_drain") in ("true", "false"), "explicit pipeline phase")
+            if fields["final_drain"] == "false":
+                oracle.check(not any(k.startswith("live_source_") for k in fields),
+                             "source counts belong only to a terminal pipeline record")
+                continue
+            oracle.check(report is None, "a single terminal pipeline record")
+            flow = json.loads(fields["live_source_groups_json"], object_pairs_hook=LOAD["unique_object"],
+                              parse_constant=invalid_constant)
+            report = live_flow(oracle, flow)
+            for column in ("assigned", "read", "missing", "deferred"):
+                oracle.check(unsigned(fields["live_source_" + column]) == report["totals"][column],
+                             "source groups match the independent pipeline total")
+            report.update(line=number, sequence=event["seq"], clears=unsigned(fields["live_source_clears"]))
+        if offset != original[2] or original != version(os.fstat(stream.fileno())) or original != version(path.stat()):
+            raise ValueError("log changed during the read")
+    oracle.check(report is not None, "a terminal pipeline record is required")
+    return dict(schema="kn.kmon_live_sources.v1", receipt_sha256=digest.hexdigest(), checks=oracle.checks, **report)
+
+
 def analyze(data, *, analysis_budgets=None, mixed_page_limit=384, mixed_requests=1, writer_first=False):
     oracle = CHECK["Oracle"]()
     fixture = data["schema"] == "kn.record_events_test.v1"
@@ -380,6 +503,8 @@ def analyze(data, *, analysis_budgets=None, mixed_page_limit=384, mixed_requests
                      data["clock_domain"] == "collector_steady_us" and isinstance(trials, list) and
                      [t["name"] for t in trials] == list(FIXTURE), "complete set of ordered synthetic workloads")
         result = dict(checks=0, all_receipts_present=True, trials=[fixture_trial(oracle, t) for t in trials])
+        if "live_sources" in data:
+            result["live_sources"] = live_cases(oracle, data["live_sources"])
         oracle.check(trials[0]["saved_sha256"] == trials[1]["saved_sha256"] and
                      trials[2]["saved_sha256"] == trials[3]["saved_sha256"],
                      "same retained bytes with logging enabled and disabled")
@@ -404,9 +529,17 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--input", type=Path, help="private UTF-8 JSON from record-events, page-reporting or publication-load")
     source.add_argument("--exe", type=Path, help="run an owned KnLiveDbg executable")
+    source.add_argument("--live-log", type=Path, help="check a private KMON JSONL file with one terminal pipeline row")
+    parser.add_argument("--require-live-sources", action="store_true",
+                        help="require both timeline source controls in a record-events fixture")
     parser.add_argument("--require-complete", action="store_true",
                         help="exit 3 if any raw page receipts are missing")
     args = parser.parse_args()
+    if args.live_log:
+        if args.require_live_sources or args.require_complete:
+            parser.error("fixture requirements cannot be used with --live-log")
+        print(json.dumps(live_log(args.live_log), separators=(",", ":")))
+        return 0
     binary = None
     if args.exe:
         exe = args.exe.resolve(strict=True)
@@ -417,6 +550,8 @@ def main():
     else:
         raw = args.input.read_bytes()
     result = analyze(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=LOAD["unique_object"]))
+    if args.require_live_sources and "live_sources" not in result:
+        raise ValueError("timeline controls unavailable")
     result.update(receipt_sha256=hashlib.sha256(raw).hexdigest(), binary_sha256=binary)
     print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
     return 3 if args.require_complete and not result["all_receipts_present"] else 0

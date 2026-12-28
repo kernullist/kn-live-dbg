@@ -260,6 +260,61 @@ namespace
         return found;
     }
 
+    void CheckLiveSourceCounts(SelfTestContext* context)
+    {
+        TimelineStore store(1024);
+        auto label = MakeProcessEvent(101, L"label.exe");
+        label.Source = L"KeRnEl-LiVe";
+        label.Action = L"PrOcEsS-CrEaTe";
+        label.Origin = TimelineOrigin::KernelRing;
+        TimelineEvent truncated = label;
+        truncated.Source.push_back(0);
+        auto badAction = label;
+        badAction.Action.push_back(0);
+        auto low = label;
+        low.ProcessId = 4;
+        auto exit = label;
+        exit.Action = L"process-exit";
+        const auto supplied = store.IngestEvents({label, label, truncated, badAction, low, exit});
+        const auto first = store.LiveTail();
+        Check(context, supplied.Added == 5 && first.Assigned() == 5 && first.Counts[TimelineStore::LabelCreate] == 1 &&
+            first.Counts[TimelineStore::LabelExit] == 1 && first.Counts[TimelineStore::LabelOther] == 2 &&
+            first.Counts[TimelineStore::OtherSource] == 1 && !first.Counts[TimelineStore::RingCreate],
+            L"live-counts-use-stored-origin-and-full-tokens-after-dedup");
+
+        std::vector<TimelineLiveEvent> arrivals(1027);
+        for (size_t i = 0; i < arrivals.size(); ++i)
+        {
+            auto& raw = arrivals[i];
+            raw.Sequence = i + 1;
+            raw.ProcessId = static_cast<uint32_t>(500 + i);
+            raw.Type = i % 3 == 0 ? KNDBG_TIMELINE_EVENT_PROCESS_CREATE :
+                i % 3 == 1 ? KNDBG_TIMELINE_EVENT_PROCESS_EXIT : KNDBG_TIMELINE_EVENT_THREAD_CREATE;
+        }
+        const auto admitted = store.IngestKernelLive(arrivals);
+        const auto end = store.LiveTail();
+        const auto clipped = store.ReadLivePage({}, 2, &first);
+        const auto retained = store.ReadLivePage(first, 2, &end);
+        Check(context, admitted.Added == 1027 && admitted.Dropped == 8 &&
+            clipped.Rows.empty() && clipped.Before.At(first) && clipped.Before.Counts == first.Counts &&
+            retained.Before.Assigned() == 8 && retained.Before.Counts[TimelineStore::RingCreate] == 1 &&
+            retained.Before.Counts[TimelineStore::RingExit] == 1 && retained.Before.Counts[TimelineStore::RingOther] == 1 &&
+            retained.Rows.size() == 2 && retained.Rows.front().ProcessId == 503,
+            L"live-counts-clip-evicted-groups-to-frozen-position");
+        auto progress = retained.Before;
+        for (const auto& row : retained.Rows) { progress.Advance(row); }
+        store.Clear();
+        store.IngestEvents({label});
+        const auto lost = store.ReadLivePage(progress, 512, &end);
+        const auto next = store.ReadLivePage(end, 1);
+        Check(context, end.Counts[TimelineStore::RingCreate] == 343 &&
+            end.Counts[TimelineStore::RingExit] == 342 && end.Counts[TimelineStore::RingOther] == 342 &&
+            progress.Counts[TimelineStore::RingCreate] == 2 && progress.Counts[TimelineStore::RingExit] == 2 &&
+            lost.Rows.empty() && lost.Before.Counts == end.Counts && next.Before.Counts == end.Counts &&
+            next.Rows.size() == 1 && store.LiveTail().Counts[TimelineStore::LabelCreate] == 2,
+            L"live-counts-carry-forward-only-the-retired-prefix");
+    }
+
     void CheckLiveCursor(SelfTestContext* context)
     {
         TimelineStore store(1024);
@@ -282,7 +337,7 @@ namespace
             L"live-equal-refill-keeps-first-row-and-counts-unread-prefix");
 
         auto cursor = page.Before;
-        ++cursor.EventId;
+        if (!page.Rows.empty()) { cursor.Advance(page.Rows.front()); }
         store.IngestEvents({first});
         const auto bounded = store.ReadLivePage(cursor, 10, &equal);
         Check(context, bounded.Before.At(cursor) && bounded.Rows.size() == 1 &&
@@ -328,13 +383,14 @@ namespace
             const auto oldest = (std::max)(cleared, serial > 1024 ? serial - 1024 : uint64_t{0});
             consumed = (std::max)(consumed, oldest);
             matched = matched && next.Before.Assigned() - start.Assigned() == consumed &&
+                next.Before.Counts[TimelineStore::OtherSource] - start.Counts[TimelineStore::OtherSource] == consumed &&
                 next.Rows.size() == (std::min<uint64_t>)(limit, serial - consumed);
             cursor = next.Before;
             for (const auto& row : next.Rows)
             {
                 ++consumed;
                 matched = matched && row.ProcessId == 1000 + consumed && row.EventId == consumed - cleared;
-                cursor.EventId = row.EventId;
+                cursor.Advance(row);
             }
         }
         Check(context, matched, L"live-bounded-read-order-matches-independent-arrival-serials");
@@ -352,7 +408,7 @@ namespace
         const auto stop = shared.LiveTail();
         const auto prefix = shared.ReadLivePage({}, 17, &stop);
         auto position = prefix.Before;
-        position.EventId = 17;
+        for (const auto& row : prefix.Rows) { position.Advance(row); }
         const auto verify = [](const TimelineStore::LivePage& slice, size_t count, uint32_t firstPid)
         {
             if (slice.Rows.size() != count) { return false; }
@@ -375,7 +431,9 @@ namespace
         Check(context, added == 257 && verify(prefix, 17, 2000) && verify(before, 240, 2017) &&
             ((racing.Before.At(position) && verify(racing, 240, 2017)) ||
                 (racing.Before.At(stop) && racing.Rows.empty())) &&
-            after.Before.At(stop) && after.Rows.empty() && refill.Before.Generation == 1 &&
+            after.Before.At(stop) && after.Before.Counts == stop.Counts && after.Rows.empty() &&
+            racing.Before.Counts == (racing.Rows.empty() ? stop.Counts : position.Counts) &&
+            refill.Before.Generation == 1 && refill.Before.Counts == stop.Counts &&
             refill.Before.Assigned() == stop.Assigned() && verify(refill, 257, 3000),
             L"live-clear-on-another-thread-keeps-frozen-page-consistent");
     }
@@ -758,6 +816,7 @@ int RunTimelineSelfTest()
     int exitCode = 1;
     SelfTestContext context = {};
     CheckLiveCursor(&context);
+    CheckLiveSourceCounts(&context);
     CheckReviewedTimeline(&context);
 
     do

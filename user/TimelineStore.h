@@ -7,6 +7,7 @@
 #include "TimelineModel.h"
 #include "ObservationModel.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <deque>
@@ -165,6 +166,17 @@ public:
     std::vector<TimelineEvent> AllEvents() const;
     // Chronological events with EventId > minExclusive. maxCount 0 = unlimited.
     std::vector<TimelineEvent> RecentAfterEventId(uint64_t minExclusive, size_t maxCount) const;
+    // Fixed buckets follow the store-assigned origin. Reusing a source
+    // label, a PID or a serialized origin never promotes an imported row.
+    enum LiveKind : size_t
+    {
+        RingCreate, RingExit, RingOther,
+        LabelCreate, LabelExit, LabelOther,
+        OtherSource, LiveKindCount
+    };
+    using LiveCounts = std::array<uint64_t, LiveKindCount>;
+    static LiveKind ClassifyLive(const TimelineEvent& event) noexcept;
+
     // Positions are local to this store. The public EventId starts at 1
     // after Clear. Base counts all assigned IDs in earlier generations.
     struct LivePosition
@@ -172,7 +184,15 @@ public:
         uint64_t Generation = 0;
         uint64_t Base = 0;
         uint64_t EventId = 0;
+        LiveCounts Counts{};
 
+        LiveKind Advance(const TimelineEvent& event) noexcept
+        {
+            EventId = event.EventId;
+            const auto kind = ClassifyLive(event);
+            ++Counts[kind];
+            return kind;
+        }
         uint64_t Assigned() const { return Base + EventId; }
         bool At(const LivePosition& other) const
         {
@@ -234,6 +254,8 @@ private:
     uint64_t NextEventId = 1;
     uint64_t LiveGeneration = 0;
     uint64_t LiveBase = 0;
+    // Cumulative prefixes at the tail and just before the oldest row.
+    LiveCounts LiveAssigned{}, LiveRemoved{};
     uint64_t TiObserverCursor = 0;
     uint64_t LiveObserverCursor = 0;
     uint64_t ProcessHandleCursor = 0;

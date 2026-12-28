@@ -3707,10 +3707,42 @@ generation can fill a gap inside the range.
 
 The [source counts](COMMAND_REFERENCE.md#kmon-collection-across-timeline-clears)
 cover all timeline sources before filtering. The [creation hints](#kmon-process-creation-hints)
-count eligible notifications that reached analysis. A missing ID has no
-known source or action. These numbers cannot determine how many process
-creates were lost. The [controlled tests](VALIDATION.md#kmon-collection-across-timeline-clears-on-2026-12-28)
+count eligible notifications that reached analysis. The scalar counts
+alone cannot identify the types of missing rows. The [controlled tests](VALIDATION.md#kmon-collection-across-timeline-clears-on-2026-12-28)
 exercise equal, larger and smaller refills and clearing after the cutoff.
+
+### KMON timeline source groups
+
+On development main, the timeline store keeps two arrays of seven
+cumulative counts. One ends at the latest assignment. The other ends
+immediately before the oldest retained ID. An insert increments the
+first array after deduplication and ID assignment. Eviction increments
+the second. Clear copies the first array to the second. No per-event
+history is needed after removal.
+
+The store distinguishes creates, exits and other rows for two paths
+with a `kernel-live` label. `IngestKernelLive` assigns the ring origin.
+An imported row keeps its supplied origin even when it claims the same
+label and origin as a ring record. The seventh group covers other
+sources. The source and action comparisons use the complete ASCII
+tokens without regard to letter case. A process ID must exceed 4 to
+qualify as a create or exit in these counts.
+
+The arm, cursor and shutdown positions carry the same seven counts.
+A retained page supplies the prefix just before its first row. When
+eviction passes the shutdown boundary, KMON uses the frozen prefix
+instead of the newer removal totals. A collector advances the cursor
+one row at a time and counts successful queue insertions separately.
+The analysis worker counts ingestion and create registrations. Stop
+takes over after both threads join and tracks its own subsets.
+
+The [terminal report](COMMAND_REFERENCE.md#kmon-timeline-source-groups)
+subtracts the arm prefix from the frozen prefix. For each group it
+also subtracts reads from the consumed interval to get missing IDs.
+The remaining interval is deferred. Invalid stage ordering or a
+disagreement with the independent scalar counters suppresses the
+breakdown. The [tests](VALIDATION.md#kmon-timeline-source-groups-on-2026-12-28)
+exercise identical labels on different acquisition paths.
 
 ### KMON process creation hints
 

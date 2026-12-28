@@ -240,10 +240,112 @@ def controls(oracle):
                          result.stderr.startswith(b"record event analysis failed ("), "malformed CLI input")
 
 
+def live_controls(oracle):
+    row = dict(assigned=0, read=0, missing=0, deferred=0, queued=0, ingested=0,
+               drain_ingested=0, hints=0, drain_hints=0)
+    groups = {k: row.copy() for k in M["LIVE_KINDS"]}
+    groups["ring_create"].update(assigned=9, read=6, missing=2, deferred=1, queued=5, ingested=4,
+                                 drain_ingested=2, hints=3, drain_hints=1)
+    groups["label_exit"].update(assigned=2, read=2, queued=2, ingested=1)
+    groups["other_source"].update(assigned=3, read=2, deferred=1)
+    flow = dict(scope="timeline_ids", balanced=True, groups=groups)
+    totals = M["live_flow"](oracle, flow)["totals"]
+    oracle.check(totals == dict(assigned=14, read=10, missing=2, deferred=2, queued=7, ingested=5,
+                                drain_ingested=2, hints=3, drain_hints=1), "partial boundaries stay visible")
+    for invalid in (dict(flow, balanced=False), dict(flow, groups=None), dict(flow, balanced=1),
+                    dict(flow, groups=dict(groups, other={})), dict(flow, scope="process_ids")):
+        reject(oracle, lambda: M["live_flow"](Oracle(), invalid), "unsupported source breakdown")
+    for key in row:
+        for value in (True, 0.0, "1", -1, 1 << 64, None):
+            bad = deepcopy(flow)
+            bad["groups"]["ring_create"][key] = value
+            reject(oracle, lambda: M["live_flow"](Oracle(), bad), "wrong source counter type or range")
+    for kind, key, value in (("ring_create", "read", 7), ("ring_create", "queued", 7),
+                             ("ring_create", "ingested", 6), ("ring_create", "drain_ingested", 5),
+                             ("ring_create", "hints", 4), ("ring_create", "drain_hints", 3),
+                             ("label_exit", "hints", 1), ("other_source", "queued", 1)):
+        bad = deepcopy(flow)
+        bad["groups"][kind][key] = value
+        reject(oracle, lambda: M["live_flow"](Oracle(), bad), "impossible flow or drain split")
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "source.jsonl"
+        fields = dict(final_drain="true", live_source_assigned="14", live_source_read="10",
+                      live_source_missing="2", live_source_deferred="2", live_source_clears="1",
+                      live_source_groups_json=json.dumps(flow))
+        def line(evidence):
+            return json.dumps(dict(seq=5, kind="coverage.pipeline", evidence=evidence)).encode() + b"\n"
+
+        prefix = b'\xef\xbb\xbf' + line(dict(final_drain="false"))
+        prefix += json.dumps(dict(seq=4, kind="ordinary")).encode() + b"\n"
+        raw = prefix + line(fields)
+        path.write_bytes(raw)
+        cmd = [sys.executable, "-I", "-B", str(SCRIPT), "--live-log", str(path)]
+        result = subprocess.run(cmd, capture_output=True, timeout=60)
+        report = json.loads(result.stdout)
+        oracle.check(result.returncode == 0 and report["line"] == 3 and report["sequence"] == 5 and
+                     report["receipt_sha256"] == hashlib.sha256(raw).hexdigest() and
+                     report["groups"] == groups and report["totals"] == totals and report["clears"] == 1,
+                     "read a private final row without adding any periodic samples")
+        for key in ("assigned", "read", "missing", "deferred", "clears"):
+            wrong = dict(fields)
+            wrong["live_source_" + key] = "01" if key == "clears" else "0"
+            path.write_bytes(line(wrong))
+            reject(oracle, lambda: M["live_log"](path), "inconsistent terminal scalar")
+        for bad in (prefix, raw[:-1], raw + line(fields), line(dict(fields, final_drain="false")),
+                    line(dict(final_drain="true")), line(dict(fields, live_source_groups_json='{"a":0,"a":1}')),
+                    line(fields).replace(b'"seq": 5', b'"seq": 3,"seq": 5'), b"x" * (8 << 20) + b"\n"):
+            path.write_bytes(bad)
+            reject(oracle, lambda: M["live_log"](path), "missing, torn, duplicate or oversized record")
+        # Changing a bound pathname between parsing and the final stat
+        # cannot bless either set of bytes.
+        class ReplacedPath:
+            def is_file(self):
+                return path.is_file()
+
+            def open(self, mode):
+                return path.open(mode)
+
+            def stat(self):
+                return (path.parent / "different").stat()
+
+        path.write_bytes(raw)
+        (path.parent / "different").write_bytes(raw)
+        reject(oracle, lambda: M["live_log"](ReplacedPath()), "different file at end of read")
+        path.write_bytes(raw + line(fields))
+        result = subprocess.run(cmd, capture_output=True, timeout=60)
+        oracle.check(result.returncode == 1 and not result.stdout and b"record event analysis failed" in result.stderr,
+                     "ambiguous terminal rows have no CLI result")
+
+
+def check_live_fixture(oracle, data, report):
+    cases = data["live_sources"]
+    oracle.check(report["live_sources"] == M["live_cases"](Oracle(), cases), "replay both source schedules")
+    for bad in ([], list(reversed(cases)), cases * 2, [cases[0]]):
+        reject(oracle, lambda: M["live_cases"](Oracle(), bad), "wrong source schedule sequence")
+    for i, case in enumerate(cases):
+        for key, group in case["flow"]["groups"].items():
+            for column in group:
+                wrong = deepcopy(cases)
+                wrong[i]["flow"]["groups"][key][column] += 1
+                reject(oracle, lambda: M["live_cases"](Oracle(), wrong), "mutated source count")
+        for key in ("received", "drain_received"):
+            wrong = deepcopy(cases)
+            wrong[i]["hints"][key] += 1
+            reject(oracle, lambda: M["live_cases"](Oracle(), wrong), "disagreement with hint receipt")
+    # Internally balanced and same totals, but the acquisition paths are reversed.
+    wrong = deepcopy(cases)
+    groups = wrong[0]["flow"]["groups"]
+    groups["ring_create"], groups["label_create"] = groups["label_create"], groups["ring_create"]
+    reject(oracle, lambda: M["live_cases"](Oracle(), wrong), "source labels cannot grant ring provenance")
+
+
 def replay(oracle, path):
     raw = path.read_bytes()
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=M["LOAD"]["unique_object"])
     report = M["analyze"](data)
+    if "live_sources" in data:
+        check_live_fixture(oracle, data, report)
     fixture = data["schema"] == "kn.record_events_test.v1"
     trials = data.get("trials", data.get("runs"))
     result = subprocess.run([sys.executable, "-B", "-I", str(SCRIPT), "--input", str(path), "--require-complete"],
@@ -481,6 +583,7 @@ def main():
     args = parser.parse_args()
     oracle = Oracle()
     controls(oracle)
+    live_controls(oracle)
     extra = sum(replay(oracle, path) for path in args.input)
     print(f"record-events controls={oracle.checks} replay_checks={extra} files={len(args.input)}")
 

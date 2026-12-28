@@ -1349,6 +1349,14 @@ private:
     TimelineStore::LivePosition LiveArm, LiveCursor;
     uint64_t LiveSourceRead = 0;
     uint64_t LiveSourceMissing = 0;
+    struct LiveSourceFlow
+    {
+        // Collector and analysis update disjoint fields until Stop joins both.
+        TimelineStore::LiveCounts Read{}, Queued{};
+        TimelineStore::LiveCounts Ingested{}, DrainIngested{}, Hints{}, DrainHints{};
+        bool Draining = false;
+    } LiveFlow;
+    std::wstring LiveSourceJson(const TimelineStore::LivePosition& fence) const;
     uint64_t KpageRegionOffset = 0;
     OrphanKernelPageContinuation KpageContinuation;
     uint64_t PoolPeEntryOffset = 0;

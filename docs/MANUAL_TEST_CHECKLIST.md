@@ -68,6 +68,19 @@ In `--self-test record-events`, verify the [mixed-source reset case](VALIDATION.
 and the reopened log. Confirm that the [source counts](COMMAND_REFERENCE.md#kmon-collection-across-timeline-clears)
 exclude pre-arm records and cannot be replayed by an empty second stop.
 
+Run the two offline source schedules on the current controller at `$exe` and
+compare the [source breakdown](COMMAND_REFERENCE.md#kmon-timeline-source-groups)
+with the shutdown hint counts. Keep the output private.
+
+```powershell
+python tools/analyze-record-events.py --exe $exe --require-complete --require-live-sources
+```
+
+An older fixture without these schedules is still readable without
+`--require-live-sources`. With that switch it must fail. Check that
+swapping equal-looking ring and supplied labels fails even when the
+overall counts still agree. See the [recording results](VALIDATION.md#kmon-timeline-source-groups-on-2026-12-28).
+
 Exercise the [creation hint accounting](COMMAND_REFERENCE.md#kmon-process-creation-hints)
 with the standalone `--hints-json` fixture. Keep a separate denominator
 for repeated notifications. Compare the ordered PID list at the 120,000 ms

@@ -10066,6 +10066,51 @@ Use `deferred_source_events` across generations. Subtracting local IDs
 can give a negative value. See [cursor rules](ARCHITECTURE.md#kmon-collection-across-timeline-clears)
 before comparing with [process creation hints](#kmon-process-creation-hints).
 
+<a id="kmon-timeline-source-groups"></a>
+
+**KMON timeline source groups**
+
+On development main, read `evidence.live_source_groups_json` in the
+final `coverage.pipeline` event. For an offline check, point `$log` at
+one closed, private KMON JSONL file with a single final pipeline row.
+
+```powershell
+python tools/analyze-record-events.py --live-log $log
+```
+
+The reader requires UTF-8, newline-terminated records, at most 8 MiB
+per line and 256 MiB per file. It returns 0 with a private
+`kn.kmon_live_sources.v1` report or 1 without a report on invalid data.
+It rejects duplicate keys, a missing or repeated terminal row, an
+unbalanced breakdown and inconsistent totals. The digest identifies
+the bytes read. It cannot establish log authenticity or retention of
+earlier events. Use the file containing the final row after rotation.
+
+| Group in `groups` | Population |
+| --- | --- |
+| `ring_create`, `ring_exit`, `ring_other` | Rows from the kernel ring ingestion path |
+| `label_create`, `label_exit`, `label_other` | Other rows carrying the same `kernel-live` source label |
+| `other_source` | Rows with a different source |
+
+Create and exit require a PID above 4. Lower PIDs and other actions
+stay in the corresponding other group. A ring path describes how the
+store accepted the record. It does not prove that the driver was active
+or that a process lifetime was verified.
+
+Within each group, `assigned` equals `read` plus `missing` plus
+`deferred`. `queued` counts successful inserts. `ingested` counts
+entries to analysis. `hints` counts successful create registrations
+before watch filtering. `drain_ingested` and `drain_hints` are subsets
+after the worker stopped. A balanced report can still contain losses.
+If `balanced` is false, `groups` is null. The earlier scalar fields
+remain separate evidence.
+
+Compare the sum of the two create groups' `hints` with `received` on
+the same session's [last hint snapshot](#kmon-process-creation-hints).
+Use `drain_hints` for `drain_received`. The offline reader checks the
+terminal source event alone. It does not infer a session join between
+adjacent rows. See the [source rules](ARCHITECTURE.md#kmon-timeline-source-groups).
+
 <a id="kmon-process-creation-hints"></a>
 
 **KMON process creation hints**

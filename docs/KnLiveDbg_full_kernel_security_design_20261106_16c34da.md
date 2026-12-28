@@ -1038,7 +1038,9 @@ P09·P16의 [네 가지 읽기 상한 비교](ARCHITECTURE.md#comparing-four-rea
 
 개발 브랜치의 KMON은 [생성 알림을 처리한 뒤 첫 PID 조회까지](ARCHITECTURE.md#kmon-process-creation-hints)의 구간을 집계한다. 같은 PID의 새 알림이 앞선 알림을 교체해도 최초 대기 시각을 유지한다. [누적 기록](COMMAND_REFERENCE.md#kmon-process-creation-hints)은 조회 성공·미확인, 교체·용량 초과·보관 기한 만료, 남은 대기를 나눈다. 대기 중 같은 PID의 종료 알림을 처리한 건수와 종료 과정에서야 처리한 생성 알림 수도 표시한다. 이 순서만으로 같은 수명을 확인할 수 없다. [모의 검증](VALIDATION.md#kmon-process-creation-hints-on-2026-12-24)의 분모에는 KMON에 전달되기 전 유실된 알림이 들어가지 않는다.
 
-2026-12-28 개발 브랜치에서 [타임라인 수집 위치](ARCHITECTURE.md#kmon-collection-across-timeline-clears)에 초기화 세대와 이전 세대의 발급 건수를 포함한다. 사용자가 타임라인을 비운 뒤 새 항목이 이전 번호까지 쌓여도 첫 항목부터 읽는다. [종료 기록](COMMAND_REFERENCE.md#kmon-collection-across-timeline-clears)은 수집을 시작한 뒤 발급된 전체 번호를 읽음·유실·미처리로 나눈다. 종료 기준을 정한 뒤 타임라인을 비우면 이전 번호의 빈자리를 새 항목으로 채우지 않는다. [검증](VALIDATION.md#kmon-collection-across-timeline-clears-on-2026-12-28)은 여러 출처가 섞인 저장소를 다룬다. 없어진 항목의 종류와 타임라인에 도달하기 전의 유실은 알 수 없다.
+2026-12-28 개발 브랜치에서 [타임라인 수집 위치](ARCHITECTURE.md#kmon-collection-across-timeline-clears)에 초기화 세대와 이전 세대의 발급 건수를 포함한다. 사용자가 타임라인을 비운 뒤 새 항목이 이전 번호까지 쌓여도 첫 항목부터 읽는다. [종료 기록](COMMAND_REFERENCE.md#kmon-collection-across-timeline-clears)은 수집을 시작한 뒤 발급된 전체 번호를 읽음·유실·미처리로 나눈다. 종료 기준을 정한 뒤 타임라인을 비우면 이전 번호의 빈자리를 새 항목으로 채우지 않는다. [검증](VALIDATION.md#kmon-collection-across-timeline-clears-on-2026-12-28)은 여러 출처가 섞인 저장소를 다룬다. 전체 건수만으로는 없어진 항목의 종류를 알 수 없다.
+
+개발 브랜치에서 [출처별 누계](ARCHITECTURE.md#kmon-timeline-source-groups)를 발급·퇴출 시점에 기록한다. `kernel-live`라는 표시가 같아도 커널 링 입력 경로와 같은 이름을 사용한 다른 입력 경로를 구분한다. 두 경로에서 각각 PID가 4보다 큰 프로세스 생성·종료와 그 외 항목을 센다. 나머지 출처는 별도 그룹에 둔다. [종료 보고서](COMMAND_REFERENCE.md#kmon-timeline-source-groups)에서는 그룹별 유실과 대기를 계산하고 분석 큐 접수, 분석 진입, 생성 알림 등록까지 대조한다. [모의 시험](VALIDATION.md#kmon-timeline-source-groups-on-2026-12-28)은 외부 입력이 커널 링 출처를 주장한 경우도 포함한다. 개별 유실 항목의 PID와 발급 전 유실은 복구할 수 없다.
 
 ### 13.5. sensor flooding과 정상 대형 부하
 

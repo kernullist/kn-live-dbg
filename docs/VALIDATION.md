@@ -33977,6 +33977,58 @@ evidence, and connection handles close before output. Native raw error domains
 and operation-wide deadlines were outside this checkpoint; selected operation
 budgets are covered above. Signing trust remains unvalidated.
 
+## KMON timeline source groups on 2026-12-28
+
+The previous [scalar report](#kmon-collection-across-timeline-clears-on-2026-12-28)
+could not distinguish these two sets of four missing IDs. On development
+main the [store](ARCHITECTURE.md#kmon-timeline-source-groups) tracks
+seven fixed populations. The [linked recording test](../user/KmonImageReadSelfTest.cpp)
+sent synthetic rows through the ring ingestion API and through ordinary
+event import. Imported rows in the second schedule claimed a ring origin.
+The store assigned their actual input path.
+
+| Reset schedule | Assigned | Read | Missing | Deferred | Queued | Ingested | Creates registered | During drain |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Supplied records | 10 | 6 | 4 | 0 | 5 | 5 | 4 | 2 |
+| Mixed input paths | 13 | 9 | 4 | 0 | 8 | 8 | 4 | 2 |
+
+The first schedule lost four supplied creates. The second lost a create
+and an exit from each path. Each schedule included one read from a
+different source and excluded three pre-arm IDs. The last column is a
+subset of registered creates. The separate shutdown hint report counted
+one pending create with an exit hint in the first case and two in the
+second.
+
+The [timeline test](../user/TimelineSelfTest.cpp) exercised duplicate
+input, mixed case, embedded nulls, PID 4 and a supplied origin claim.
+Adding 1,027 ring rows to a store containing five rows with capacity
+1,024 evicted those five and the first three ring rows. A frozen cutoff
+before the ring batch counted only the earlier five. Another clear after
+a partial read preserved the captured counts. The collector test also
+forced a queued count larger than the number read. The terminal encoder
+reported an imbalance and suppressed the breakdown.
+
+The [offline reader](../tools/analyze-record-events.py) checked each
+schedule against independent expected counts. A separate controller run
+produced two closed JSONL files. The [log reader](COMMAND_REFERENCE.md#kmon-timeline-source-groups)
+returned the same group values and file digests computed from those
+bytes. The [reader controls](../tools/test-record-events.py) rejected
+changes to each of 126 fixture group values, a swap that preserved
+totals, disagreements with hint counts, duplicate and incomplete logs,
+a changed file identity and invalid numeric types. An earlier fixture
+still replayed by default and failed with `--require-live-sources`.
+
+The x64 build recompiled 19 affected translation units and verified
+187 reused objects. All 99 timeline checks and the full offline
+controller test passed. All 12 prior recording workloads had complete
+receipts. The publication tests passed all 174 cases, including the new
+private report format.
+
+No driver was loaded. Ring ingestion here exercised an API with
+controlled inputs. These results do not establish actual acquisition
+before ID assignment, exact identity of lost rows, performance under
+sustained host load or durability on a crash.
+
 ## KMON collection across timeline clears on 2026-12-28
 
 On the prior main branch, clearing a store containing IDs 1 and 2 and

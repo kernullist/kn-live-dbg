@@ -9335,6 +9335,7 @@ bool KernelMonitor::Stop(std::wstring* error, bool finalShutdown)
     }
     const auto hiddenEnd = HiddenScheduler.FinishSession(GetTickCount64());
     ProcessHints.BeginDrain();
+    LiveFlow.Draining = true;
     CancelUserInventory(); // The worker no longer owns an open snapshot or a pending batch.
     CancelUserDeep();
     ImageReferences->Join();
@@ -10292,17 +10293,16 @@ void KernelMonitor::IngestLiveTimeline(size_t maxCount, uint64_t budgetMs)
     TimelineEvent event;
     for (size_t count = 0; count < maxCount && GetTickCount64() - begin < budgetMs && CollectedLive.Pop(&event); ++count)
     {
-        if (ToLowerCopy(event.Source) != L"kernel-live")
-        {
-            continue;
-        }
+        const auto kind = TimelineStore::ClassifyLive(event);
+        if (kind == TimelineStore::OtherSource) { continue; }
+        ++LiveFlow.Ingested[kind];
+        if (LiveFlow.Draining) { ++LiveFlow.DrainIngested[kind]; }
         LiveIngested.fetch_add(1);
 
         KmonEvent classified = {};
         if (!KmonClassifyLiveEvent(event, &classified))
         {
-            if (event.ProcessId > 4 && event.Action.size() == std::wstring_view(L"process-exit").size() &&
-                _wcsicmp(event.Action.c_str(), L"process-exit") == 0)
+            if (kind == TimelineStore::RingExit || kind == TimelineStore::LabelExit)
             {
                 ProcessHints.NoteExit(event.ProcessId);
             }
@@ -10330,6 +10330,11 @@ void KernelMonitor::IngestLiveTimeline(size_t maxCount, uint64_t budgetMs)
                 std::lock_guard<std::mutex> watchLock(WatchMutex);
                 matchWatch();
                 ProcessHints.Create(classified.ProcessId, GetTickCount64());
+                if (classified.ProcessId > 4)
+                {
+                    ++LiveFlow.Hints[kind];
+                    if (LiveFlow.Draining) { ++LiveFlow.DrainHints[kind]; }
+                }
             }
             if (nameWatch || childWatch)
             {

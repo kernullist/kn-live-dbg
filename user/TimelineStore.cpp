@@ -17,6 +17,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace
@@ -2829,6 +2830,7 @@ void TimelineStore::Clear()
     Events.clear();
     EventKeysInOrder.clear();
     EventKeys.clear();
+    LiveRemoved = LiveAssigned;
     LiveBase += NextEventId - 1;
     ++LiveGeneration;
     NextEventId = 1;
@@ -3770,10 +3772,35 @@ std::vector<ObservationIdentity> TimelineStore::RetainedTargets(const std::wstri
     return result;
 }
 
+TimelineStore::LiveKind TimelineStore::ClassifyLive(const TimelineEvent& event) noexcept
+{
+    // Match the analysis worker's ASCII tokens, including their full
+    // length. No allocations after the dedup key and ID have committed.
+    const auto matches = [](std::wstring_view value, std::wstring_view token) noexcept
+    {
+        if (value.size() != token.size()) { return false; }
+        for (size_t i = 0; i < value.size(); ++i)
+        {
+            const auto c = value[i];
+            const auto lower = c >= L'A' && c <= L'Z' ? c + (L'a' - L'A') : c;
+            if (lower != token[i]) { return false; }
+        }
+        return true;
+    };
+    if (!matches(event.Source, L"kernel-live")) { return OtherSource; }
+    const bool ring = event.Origin == TimelineOrigin::KernelRing;
+    if (event.ProcessId > 4)
+    {
+        if (matches(event.Action, L"process-create")) { return ring ? RingCreate : LabelCreate; }
+        if (matches(event.Action, L"process-exit")) { return ring ? RingExit : LabelExit; }
+    }
+    return ring ? RingOther : LabelOther;
+}
+
 TimelineStore::LivePosition TimelineStore::LiveTail() const
 {
     std::lock_guard<std::mutex> lock(Mutex);
-    return {LiveGeneration, LiveBase, NextEventId - 1};
+    return {LiveGeneration, LiveBase, NextEventId - 1, LiveAssigned};
 }
 
 TimelineStore::LivePage TimelineStore::ReadLivePage(
@@ -3801,7 +3828,17 @@ TimelineStore::LivePage TimelineStore::ReadLivePage(
     const uint64_t last = through ? through->EventId : NextEventId - 1;
     const uint64_t consumed = after.Generation == LiveGeneration ? after.EventId : 0;
     const uint64_t evicted = Events.empty() ? last : (std::min)(last, Events.front().EventId - 1);
-    page.Before = {LiveGeneration, LiveBase, (std::max)(consumed, evicted)};
+    if (through && evicted == last)
+    {
+        // Retention may have advanced even beyond the frozen end. Using
+        // LiveRemoved here would charge later arrivals to this window.
+        page.Before = *through;
+        return page;
+    }
+    if (after.Generation != LiveGeneration || consumed < evicted)
+    {
+        page.Before = {LiveGeneration, LiveBase, evicted, LiveRemoved};
+    }
     // IDs are consecutive within a generation. Only front eviction and
     // clear remove rows. Copy the bounded slice under the same lock.
     if (page.Before.EventId < last)
@@ -4608,6 +4645,7 @@ bool TimelineStore::AddEventLocked(TimelineEvent event, TimelineOrigin origin, c
         throw;
     }
     Events.back().EventId = NextEventIdLocked();
+    ++LiveAssigned[ClassifyLive(Events.back())];
     while (Events.size() > MaxEvents)
     {
         DropOldestEventLocked();
@@ -4630,6 +4668,7 @@ void TimelineStore::DropOldestEventLocked()
     }
     EventKeys.erase(keys.Dedup);
     EventKeysInOrder.pop_front();
+    ++LiveRemoved[ClassifyLive(Events.front())];
     Events.pop_front();
 }
 
