@@ -4275,6 +4275,11 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             const auto isEnd = [](const KmonEvent& item) { return item.Kind == L"coverage.process_session_end"; };
             const auto it = std::find_if(rows.begin(), rows.end(), isEnd);
             require(it != rows.end() && std::count_if(rows.begin(), rows.end(), isEnd) == 1, "end-one");
+            const auto& gaps = it->Evidence.at(L"candidate_gaps_json");
+            require(gaps.find(L"\"status\":\"partial\"") != std::wstring::npos &&
+                gaps.find(L"\"no_device\":1,") != std::wstring::npos &&
+                gaps.find(L"\"initial\":{\"entered\":3,") != std::wstring::npos &&
+                gaps.find(L"\"revisit\":{\"count\":1,") != std::wstring::npos, "end-gaps");
             uint64_t oldUs = 0, newUs = 0;
             std::string line;
             require(KmonCompareEventFormat(*it, true, &oldUs, &newUs, &line) &&

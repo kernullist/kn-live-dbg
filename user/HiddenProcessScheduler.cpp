@@ -156,12 +156,92 @@ void HiddenProcessTailGroup::Add(uint64_t ageMs)
     MaxMs = (std::max)(MaxMs, ageMs);
 }
 
+void HiddenProcessGaps::Increment(uint64_t& value)
+{
+    if (value == UINT64_MAX) { Break(L"overflow"); }
+    else { ++value; }
+}
+
+void HiddenProcessGaps::Add(HiddenProcessGapGroup& group, uint64_t start, uint64_t end)
+{
+    if (end < start) { Break(L"clock_conflict"); return; }
+    const auto elapsed = end - start;
+    if (group.TotalMs > UINT64_MAX - elapsed) { Break(L"overflow"); return; }
+    Increment(group.Count);
+    group.TotalMs += elapsed;
+    group.MaxMs = (std::max)(group.MaxMs, elapsed);
+}
+
+void HiddenProcessGaps::Advance(uint64_t now, uint64_t size)
+{
+    // Independent time integral of candidate population. The previous
+    // roster applies until the next discovery boundary, including idle time.
+    if (now < LastStartMs) { Break(L"clock_conflict"); return; }
+    const auto elapsed = now - LastStartMs;
+    if (LastSize && elapsed > (UINT64_MAX - RosterMs) / LastSize) { Break(L"overflow"); return; }
+    RosterMs += LastSize * elapsed;
+    LastStartMs = now;
+    LastSize = size;
+}
+
+void HiddenProcessGaps::CheckBalance()
+{
+    uint64_t remaining = RosterMs;
+    for (const auto* cohort : {&Initial, &Later})
+    {
+        const auto& c = *cohort;
+        const auto consume = [](uint64_t& available, uint64_t count)
+        {
+            if (count > available) { return false; }
+            available -= count;
+            return true;
+        };
+        auto waiting = c.Entered, observed = c.First.Count;
+        if (!consume(waiting, c.First.Count) || c.Unattempted > waiting ||
+            !consume(waiting, c.LeftWaiting.Count) || waiting != c.TailWaiting.Count ||
+            !consume(observed, c.LeftObserved.Count) || !consume(observed, c.Invalidated.Count) ||
+            observed != c.TailObserved.Count)
+        {
+            Break(L"inconsistent");
+        }
+        for (const auto* group : {&c.First, &c.Revisit, &c.LeftWaiting, &c.LeftObserved,
+            &c.Invalidated, &c.TailWaiting, &c.TailObserved})
+        {
+            if (!consume(remaining, group->TotalMs)) { Break(L"inconsistent"); }
+        }
+    }
+    if (remaining) { Break(L"inconsistent"); }
+}
+
+void HiddenProcessScheduler::NoteMiss(HiddenProcessHintScan scan)
+{
+    std::lock_guard<std::mutex> lock(Mutex);
+    if (scan == HiddenProcessHintScan::NoDevice) { Gaps.Increment(Gaps.NoDevice); }
+    if (scan == HiddenProcessHintScan::NoInventory) { Gaps.Increment(Gaps.NoInventory); }
+    if (scan == HiddenProcessHintScan::Failed) { Gaps.Increment(Gaps.Failed); }
+}
+
+void HiddenProcessScheduler::CloseGap(const Pending& pending, uint64_t at, bool final)
+{
+    auto& c = pending.Initial ? Gaps.Initial : Gaps.Later;
+    if (pending.WaitingForFirst)
+    {
+        Gaps.Add(final ? c.TailWaiting : c.LeftWaiting, pending.FirstSinceMs, at);
+        if (!pending.FirstAttempted) { Gaps.Increment(c.Unattempted); }
+    }
+    else
+    {
+        Gaps.Add(final ? c.TailObserved : c.LeftObserved, pending.Success.FinishedMs, at);
+    }
+}
+
 void HiddenProcessScheduler::ClearSessionLocked()
 {
     Entries.clear();
     Order.clear();
     BoundaryOrder.clear();
     ResetService();
+    Gaps = {};
     Batch = SourceEpoch = PreviousFinishMs = 0;
     PreviousReturned = PreviousClockValid = PreviousInventoryComplete = false;
     LifetimeCostMs = 1;
@@ -198,11 +278,15 @@ HiddenProcessSessionEnd HiddenProcessScheduler::FinishSession(uint64_t cutoffMs)
         tail.Status = L"interrupted";
     }
 
+    if (Gaps.Returned != Batch) { Gaps.Break(L"interrupted"); }
+    if (Batch && !tail.Timed) { Gaps.Break(tail.Status); }
     if (tail.Timed)
     {
+        Gaps.Advance(cutoffMs, 0);
         for (const auto& entry : Entries)
         {
             const auto& pending = entry.second;
+            CloseGap(pending, cutoffMs, true);
             if (pending.WaitingForFirst)
             {
                 tail.Waiting.Add(cutoffMs - pending.FirstSinceMs);
@@ -215,6 +299,8 @@ HiddenProcessSessionEnd HiddenProcessScheduler::FinishSession(uint64_t cutoffMs)
             }
         }
     }
+    if (!Gaps.Error) { Gaps.CheckBalance(); }
+    tail.Gaps = Gaps;
     ClearSessionLocked();
     return tail;
 }
@@ -389,6 +475,12 @@ void HiddenProcessScheduler::MeasureVisit(HiddenProcessRecord& record, const Hid
             (found != comparison.Kernel.Entries.end() && conflicts(found->second.Eprocess,
                 found->second.HasCreateTime ? found->second.CreateTime : 0)))
         {
+            auto& retired = pending.Initial ? Gaps.Initial : Gaps.Later;
+            Gaps.Add(retired.Invalidated, previous.FinishedMs, stats.StartedMs);
+            // This batch starts a new PID wait. Never bridge a changed
+            // lifetime with a revisit or assign the old wait to the new one.
+            pending.Initial = false;
+            Gaps.Increment(Gaps.Later.Entered);
             previous = {};
             visit.PriorInvalidated = true;
         }
@@ -476,6 +568,9 @@ void HiddenProcessScheduler::MeasureVisit(HiddenProcessRecord& record, const Hid
         }
         return;
     }
+    auto& cohort = pending.Initial ? Gaps.Initial : Gaps.Later;
+    if (previous.Object) { Gaps.Add(cohort.Revisit, previous.FinishedMs, visit.AfterFinishedMs); }
+    else { Gaps.Add(cohort.First, pending.FirstSinceMs, visit.AfterFinishedMs); }
     ++stats.TimedSuccesses;
     visit.State = HiddenProcessVisitState::First;
     if (previous.Object != 0)
@@ -502,10 +597,13 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     PreviousReturned = false;
     auto& stats = result.Scheduling;
     stats = {};
+    if (Gaps.Returned != Batch) { Gaps.Break(L"interrupted"); }
     stats.Batch = ++Batch;
     result.ComparisonStartedMs = result.ComparisonFinishedMs = 0;
     stats.SourceEpoch = source.Epoch();
     stats.StartedMs = source.NowMs();
+    if (Batch == 1) { Gaps.StartMs = stats.StartedMs; }
+    else if (priorEpoch != stats.SourceEpoch) { Gaps.Break(L"source_changed"); }
     stats.Candidates = static_cast<uint32_t>(candidates.size());
     if (priorEpoch != stats.SourceEpoch || stats.SourceEpoch == 0)
     {
@@ -535,6 +633,8 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         candidate->Qualification.BudgetExceeded = true;
         current.emplace(candidate->ProcessId, candidate);
     }
+    Gaps.Advance(stats.StartedMs, current.size());
+    if (current.size() != candidates.size()) { Gaps.Break(L"inconsistent"); }
     // Compute the outgoing partition before pruning. Only publish it once
     // this batch has a valid end. An empty previous inventory is a baseline.
     HiddenProcessTurnover change;
@@ -554,6 +654,7 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
             if (comparable)
             {
                 const auto& pending = it->second;
+                CloseGap(pending, stats.StartedMs, false);
                 if (pending.WaitingForFirst)
                 {
                     ++change.LeftWaiting;
@@ -595,8 +696,10 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
             try
             {
                 BoundaryOrder.push_back(item.first);
-                Entries.emplace(item.first, Pending{std::prev(Order.end()), std::prev(BoundaryOrder.end()),
+                const auto inserted = Entries.emplace(item.first, Pending{std::prev(Order.end()), std::prev(BoundaryOrder.end()),
                     stats.StartedMs, stats.StartedMs, priority});
+                inserted.first->second.Initial = Batch == 1;
+                Gaps.Increment(Batch == 1 ? Gaps.Initial.Entered : Gaps.Later.Entered);
             }
             catch (...)
             {
@@ -813,6 +916,10 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         !PreviousClockValid ? L"prior_clock_conflict" :
         !PreviousInventoryComplete || !result.InventoryComplete ? L"incomplete_inventory" : L"compared";
     stats.Turnover = change;
+    if (batchSourceChanged) { Gaps.Break(L"source_changed"); }
+    if (!clockValid) { Gaps.Break(L"clock_conflict"); }
+    if (!result.InventoryComplete) { Gaps.Increment(Gaps.Incomplete); }
+    Gaps.Increment(Gaps.Returned);
     PreviousReturned = true;
     PreviousClockValid = clockValid;
     PreviousInventoryComplete = result.InventoryComplete;

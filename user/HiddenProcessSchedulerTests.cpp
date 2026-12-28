@@ -148,6 +148,34 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
         }
     };
     {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        source.Now = source.Pause = source.Cost = source.ComparisonCost = 0;
+        auto values = Candidates(2);
+        source.Failed.insert(101);
+        Run(scheduler, source, values);
+        source.Now = 1000;
+        values.clear();
+        Run(scheduler, source, values);
+        source.Now = 3000;
+        values = Candidates(1);
+        Run(scheduler, source, values);
+        const auto tail = scheduler.FinishSession(3400);
+        const auto& g = tail.Gaps;
+        check(!g.Error && g.RosterMs == 2400 && g.Initial.Entered == 2 &&
+            g.Initial.LeftWaiting.MaxMs == 1000 && g.Initial.LeftObserved.TotalMs == 1000 &&
+            g.Later.Entered == 1 && g.Later.First.Count == 1 && g.Later.TailObserved.TotalMs == 400,
+            "a returning PID does not inherit coverage across an empty roster");
+        scheduler.NoteMiss(HiddenProcessHintScan::NoInventory);
+        const auto missed = scheduler.FinishSession(4100);
+        check(!missed.Batch && missed.Gaps.NoInventory == 1 && !scheduler.FinishSession(4200).Gaps.HasMisses(),
+            "skipped attempts survive once without a qualifying batch");
+        HiddenProcessGaps broken = g;
+        ++broken.RosterMs;
+        broken.CheckBalance();
+        check(broken.Error != nullptr, "independent roster time rejects a missing millisecond");
+    }
+    {
         HiddenProcessHints hints;
         HintReader reader;
         hints.Create(12, 10);
@@ -1170,6 +1198,118 @@ bool SeedHiddenProcessSessionFixture(HiddenProcessScheduler& scheduler)
         !first.Scheduling.SuccessRevisits && first.Scheduling.TimedSuccesses == 2 &&
         last.Scheduling.OpenHistories == 1 && last.Scheduling.WaitingForFirst == 1 &&
         last.Scheduling.SuccessRevisits == 1;
+}
+
+std::wstring BuildHiddenProcessGapFixture()
+{
+    std::wostringstream json;
+    json << L"{\"schema\":\"kn.candidate_gap_test.v1\",\"driver_loaded\":false,\"series\":[";
+    bool first = true;
+    for (const uint32_t size : {257u, 1025u})
+    {
+        for (const uint32_t arrivals : {0u, 64u})
+        {
+            for (const bool pressure : {false, true})
+            {
+                HiddenProcessScheduler scheduler;
+                Source source;
+                source.ComparisonCost = pressure ? 4839 : 10;
+                auto values = Candidates(size - arrivals);
+                for (auto& record : values) { record.InSystemProcessInfo = true; }
+                json << (first ? L"" : L",") << L"{\"size\":" << size << L",\"arrivals\":" << arrivals
+                    << L",\"pressure\":" << (pressure ? L"true" : L"false") << L",\"rounds\":[";
+                first = false;
+                const auto limit = 3 * ((size + 31) / 32);
+                for (uint32_t round = 0; round < limit; ++round)
+                {
+                    // The first roster contains just the fixed cohort. All
+                    // later arrivals last exactly one discovery interval.
+                    values.resize(size - arrivals);
+                    if (round && arrivals)
+                    {
+                        auto fresh = Candidates(arrivals, 10000 + round * 100);
+                        values.insert(values.end(), fresh.begin(), fresh.end());
+                    }
+                    source.Failed.clear();
+                    if (pressure)
+                    {
+                        source.Failed.insert(100);
+                        if (round % 5 == 1)
+                        {
+                            for (uint32_t pid = 105; pid < 100 + size - arrivals; pid += 7)
+                                { source.Failed.insert(pid); }
+                        }
+                    }
+                    const auto result = Run(scheduler, source, values);
+                    WriteServiceRound(json, round, source, result);
+                }
+                const auto tail = scheduler.FinishSession(source.Now + 2500);
+                json << L"],\"end\":" << BuildHiddenProcessSessionEndJson(tail)
+                    << L",\"gaps\":" << BuildHiddenProcessGapsJson(tail) << L"}";
+            }
+        }
+    }
+
+    json << L"],\"examples\":[";
+    HiddenProcessScheduler scheduler;
+    Source source;
+    source.Pause = 0;
+    first = true;
+    const auto emit = [&](const wchar_t* name, uint64_t cutoff)
+    {
+        const auto tail = scheduler.FinishSession(cutoff);
+        json << (first ? L"" : L",") << L"{\"name\":\"" << name << L"\",\"end\":"
+            << BuildHiddenProcessSessionEndJson(tail) << L",\"gaps\":" << BuildHiddenProcessGapsJson(tail) << L"}";
+        first = false;
+    };
+
+    auto values = Candidates(3);
+    source.Failed.insert(102);
+    Run(scheduler, source, values);
+    source.Now = 500;
+    values = Candidates(3, 101);
+    values[0].ProcessId = 100;
+    values[0].DiscoveryCreateTime = 200100;
+    Run(scheduler, source, values, 0);
+    source.Now = 900;
+    source.Generation = 200000;
+    values = Candidates(2);
+    values[1].ProcessId = 104;
+    Run(scheduler, source, values);
+    emit(L"changed_and_departed", 1100);
+    emit(L"repeated_stop", 1100);
+    scheduler.NoteMiss(HiddenProcessHintScan::NoDevice);
+    scheduler.NoteMiss(HiddenProcessHintScan::NoInventory);
+    emit(L"skipped_only", 1100);
+    scheduler.NoteMiss(HiddenProcessHintScan::Failed);
+    Run(scheduler, source, values, 5000, false);
+    Run(scheduler, source, values);
+    emit(L"partial_then_complete", source.Now);
+    Run(scheduler, source, values);
+    ++source.Connection;
+    Run(scheduler, source, values);
+    emit(L"reconnected", source.Now);
+    Run(scheduler, source, values);
+    source.Now = 0;
+    Run(scheduler, source, values);
+    Run(scheduler, source, values);
+    emit(L"clock_recovered", source.Now);
+    source.OnCompare = [] { throw std::bad_alloc(); };
+    try { Run(scheduler, source, values); } catch (const std::bad_alloc&) {}
+    source.OnCompare = {};
+    Run(scheduler, source, values);
+    emit(L"interrupted_then_complete", source.Now);
+    source.Now = 0;
+    Run(scheduler, source, values, 0);
+    emit(L"overflow", UINT64_MAX);
+    values.clear();
+    Run(scheduler, source, values);
+    emit(L"empty", 1);
+    values = Candidates(1);
+    Run(scheduler, source, values, 0);
+    emit(L"maximum", UINT64_MAX);
+    json << L"]}";
+    return json.str();
 }
 
 std::wstring BuildHiddenProcessSessionFixture()

@@ -10003,8 +10003,10 @@ See [membership and timing](ARCHITECTURE.md#process-candidate-turnover).
 On development main, look for `coverage.process_session_end` after
 `!kmon stop` in the retained events or session log. KMON submits one
 aggregate if the scheduler received at least one batch, including an
-empty batch. Repeating stop adds no second aggregate. Live display is
-suppressed. Read the JSON string in `evidence.session_end_json`.
+empty batch, or recorded a skipped or failed scan. A session with only
+misses has a `not_run` final queue. Repeating stop adds no second
+aggregate. Live display is suppressed. Read the JSON string in
+`evidence.session_end_json`.
 
 The scope is `last_candidate_queue`. The session-local `batch` ordinal
 includes an interrupted attempt. `source_epoch` identifies the last
@@ -10034,6 +10036,55 @@ and clock reading. Missing events cannot establish a zero count.
 These [intervals](ARCHITECTURE.md#process-candidates-at-kmon-shutdown)
 do not establish a process lifetime. Keep the final queue separate from
 [departures](#process-candidate-turnover) and repeated per-record totals.
+
+<a id="candidate-gaps-across-a-kmon-session"></a>
+
+**Candidate gaps across a KMON session**
+
+On development main, use a closed private KMON JSONL log containing
+one `coverage.process_session_end` event. The [reader](../tools/analyze-candidate-gaps.py)
+checks `candidate_gaps_json` and `session_end_json` on the same event.
+No device is opened. Set the limit before measuring a workload. The
+60,000 ms value here illustrates the command syntax.
+
+```powershell
+python tools/analyze-candidate-gaps.py --live-log $log
+python tools/analyze-candidate-gaps.py --live-log $log --max-candidate-gap-ms 60000
+```
+
+Exit 1 with no report indicates unusable input, including an older
+event without the second aggregate, conflicting totals, multiple end
+events or a torn log. A readable result includes the file digest and
+the event's line and sequence. Without a limit, inspect `gaps.status`
+before interpreting any counts. The optional limit requires a measured
+session, at least one candidate, a first success for every residence
+and no interval longer than the limit. Exit 3 keeps the report with
+`budget.passed=false` if any of these conditions fails.
+
+| Field in the session report | Meaning |
+| --- | --- |
+| `gaps.returned`, `gaps.incomplete` | Scheduler returns and the subset with incomplete discovery |
+| `gaps.no_device`, `gaps.no_inventory`, `gaps.failed` | Skipped or failed scanner calls. A scanner can fail after qualification returns |
+| `gaps.candidate_ms` | Sum over batch intervals of elapsed milliseconds multiplied by candidate count |
+| `cohorts.initial`, `cohorts.later` | Waits opened in the first batch and those opened later, including replacements |
+| `entered`, `observed`, `unobserved` | Residences started, with a first success and without any success |
+| `unattempted` | Subset of unobserved residences that never received a first read |
+| `max_gap_ms` | Largest interval across the cohort or the session, including departures and the stop boundary |
+
+Each interval group in `gaps.initial` and `gaps.later` has a count,
+a total and a maximum in milliseconds. The groups are `first`,
+`revisit`, `left_waiting`, `left_observed`, `invalidated`,
+`tail_waiting` and `tail_observed`. An empty group has a null maximum.
+The last two groups cover the same population as the final queue.
+
+A `partial` report retains timings for the observed rosters.
+`not_run`, `source_changed`, `interrupted`, `clock_conflict`,
+`overflow` and `inconsistent` withhold the session durations and cohorts.
+A final queue can be valid while the session is incomplete. These
+[intervals](ARCHITECTURE.md#candidate-gaps-across-a-kmon-session) cover
+discovered candidates only. They cannot establish that every process
+was discovered or that every scheduled scan was invoked.
+
 
 <a id="kmon-collection-across-timeline-clears"></a>
 

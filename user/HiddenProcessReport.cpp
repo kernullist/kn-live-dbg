@@ -154,6 +154,47 @@ std::wstring BuildHiddenProcessHintJson(const HiddenProcessHintSummary& s)
     return json.str();
 }
 
+std::wstring BuildHiddenProcessGapsJson(const HiddenProcessSessionEnd& tail)
+{
+    const auto& g = tail.Gaps;
+    const bool timed = tail.Timed && !g.Error;
+    const auto* status = g.Error ? g.Error : !tail.Batch ? L"not_run" :
+        g.HasMisses() || g.Incomplete ? L"partial" : L"measured";
+    std::wostringstream json;
+    json.exceptions(std::ios::failbit | std::ios::badbit);
+    json << L"{\"scope\":\"candidate_residence\",\"status\":\"" << status << L"\""
+        << L",\"batch\":" << tail.Batch << L",\"cutoff_ms\":" << tail.CutoffMs
+        << L",\"source_epoch\":" << Measured(timed, tail.Epoch)
+        << L",\"started_ms\":" << Measured(timed, g.StartMs)
+        << L",\"candidate_ms\":" << Measured(timed, g.RosterMs)
+        << L",\"returned\":" << g.Returned << L",\"incomplete\":" << g.Incomplete
+        << L",\"no_device\":" << g.NoDevice << L",\"no_inventory\":" << g.NoInventory
+        << L",\"failed\":" << g.Failed;
+    const auto interval = [&](const wchar_t* name, const HiddenProcessGapGroup& group)
+    {
+        json << L",\"" << name << L"\":{\"count\":" << group.Count << L",\"total_ms\":" << group.TotalMs
+            << L",\"max_ms\":" << Measured(group.Count != 0, group.MaxMs) << L"}";
+    };
+    const auto cohort = [&](const wchar_t* name, const HiddenProcessGapCohort& c)
+    {
+        json << L",\"" << name << L"\":";
+        if (!timed) { json << L"null"; return; }
+        json << L"{\"entered\":" << c.Entered << L",\"unattempted\":" << c.Unattempted;
+        interval(L"first", c.First);
+        interval(L"revisit", c.Revisit);
+        interval(L"left_waiting", c.LeftWaiting);
+        interval(L"left_observed", c.LeftObserved);
+        interval(L"invalidated", c.Invalidated);
+        interval(L"tail_waiting", c.TailWaiting);
+        interval(L"tail_observed", c.TailObserved);
+        json << L"}";
+    };
+    cohort(L"initial", g.Initial);
+    cohort(L"later", g.Later);
+    json << L"}";
+    return json.str();
+}
+
 std::wstring BuildHiddenProcessSessionEndJson(const HiddenProcessSessionEnd& tail)
 {
     std::wostringstream json;

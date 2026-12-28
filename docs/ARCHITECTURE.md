@@ -3681,6 +3681,44 @@ call is issued to compute the final queue.
 [Offline checks](VALIDATION.md#process-candidates-at-kmon-shutdown-on-2026-12-24)
 exercise the ring, the file writer and same-connection reuse.
 
+### Candidate gaps across a KMON session
+
+The [last queue](#process-candidates-at-kmon-shutdown) omits candidates
+that left earlier. On development main, the same event carries a second
+aggregate for the entire scheduler session. If an attempted scan had
+no device, no module inventory or a scanner failure, KMON records that
+outcome even when no batch ran and no create hint arrived.
+
+The [scheduler](../user/HiddenProcessScheduler.cpp) starts a wait at
+the first batch containing a PID. The roster stays in effect until
+the next batch starts or the worker joins. The initial cohort consists
+of the waits opened by batch one. A PID entering a later batch after
+an absence starts a later wait. Repeated failures before a first
+success preserve the PID wait without establishing a lifetime.
+
+A successful second read ends the first wait or a revisit interval.
+A deferred read or an unusable comparison closes neither. If current
+evidence contradicts a prior success, the earlier interval ends at
+the start of the conflicting batch. The new wait starts at that same
+boundary in the later cohort. Neither an exit time nor the instant of
+PID reuse can be inferred from this accounting boundary.
+
+Each wait ends in a first success, a departure before success or a
+pending wait at shutdown. Each first success leads to zero or more
+revisits, then to departure, invalidation or the shutdown cutoff.
+The last interval counts even if the candidate succeeded in its final
+batch. The scheduler also multiplies each roster size by the time it
+held that roster. The sum of all interval durations must equal this
+independent total. Concurrent candidates contribute separately.
+
+The extra state consists of fixed counters and a cohort flag per
+pending PID. No earlier sample is reused for qualification. Connection
+changes, clock regressions, interrupted batches and arithmetic overflow
+invalidate accumulated durations even after a good final batch.
+An incomplete inventory or a skipped or failed scan leaves the observed
+intervals visible with partial status. See the [reader](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)
+and [controlled schedules](VALIDATION.md#candidate-gaps-across-a-kmon-session-on-2026-12-28).
+
 ### KMON collection across timeline clears
 
 On development main, a timeline position used by KMON consists of

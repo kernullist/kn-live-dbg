@@ -1,0 +1,260 @@
+"""Rebuild cross-view candidate intervals from controlled acquisitions and test the closed-log reader."""
+
+import argparse
+from collections import defaultdict
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+
+
+SCRIPT = Path(__file__).with_name("analyze-candidate-gaps.py")
+API = runpy.run_path(str(SCRIPT))
+
+
+def same(actual, expected):
+    assert json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True), (actual, expected)
+
+
+def reject(fn):
+    try:
+        fn()
+    except (KeyError, ValueError, TypeError):
+        return
+    raise AssertionError("accepted inconsistent session coverage")
+
+
+def group(times):
+    return dict(count=len(times), total_ms=sum(times), max_ms=max(times, default=None))
+
+
+def cohort(entered, unattempted, **values):
+    return dict(entered=entered, unattempted=unattempted,
+                **{k: group(values.get(k, [])) for k in ("first", "revisit", "left_waiting",
+                   "left_observed", "invalidated", "tail_waiting", "tail_observed")})
+
+
+def history(case):
+    size, arrivals, pressure = case["size"], case["arrivals"], case["pressure"]
+    fixed = set(range(100, 100 + size - arrivals))
+    rounds = case["rounds"]
+    assert len(rounds) == 3 * ((size + 31) // 32)
+    # Preserve all successful times. Use each PID's complete list and
+    # its independent entry/exit bounds, not the scheduler's gap counters.
+    enter, leave, attempts, times = {}, {}, set(), defaultdict(list)
+    start = 5100
+    finish = None
+    for i, row in enumerate(rounds):
+        fresh = set(range(10000 + i * 100, 10000 + i * 100 + arrivals)) if i else set()
+        roster = fresh | fixed
+        for pid in roster:
+            enter.setdefault(pid, start)
+        before, after = row["before"], row["after"]
+        assert len(before) == len(set(before)) == 128 and set(before) <= roster
+        assert len(after) == len(set(after)) == (33 if pressure else 128) and set(after) <= set(before)
+        attempts.update(before)
+        bad = {100} if pressure else set()
+        if pressure and i % 5 == 1:
+            bad.update(range(105, 100 + size - arrivals, 7))
+        comparison_end = start + 128 + (4839 if pressure else 10)
+        finish = comparison_end + len(after)
+        success = 0
+        for n, pid in enumerate(after, 1):
+            if pid not in bad and comparison_end + n < start + 5000:
+                times[pid].append(comparison_end + n)
+                success += 1
+        stats = row["sample"]["scheduling"]
+        assert (stats["started_ms"], stats["finished_ms"], stats["candidates"], stats["timed_successes"]) == (
+            start, finish, len(roster), success)
+        start = finish + 5000
+        if i + 1 < len(rounds):
+            leave.update(dict.fromkeys(fresh, start))
+    cutoff = finish + 2500
+    actual = case["gaps"]
+    assert (actual["started_ms"], actual["batch"], actual["cutoff_ms"]) == (5100, len(rounds), cutoff)
+    assert actual["candidate_ms"] == sum(leave.get(pid, cutoff) - at for pid, at in enter.items())
+    assert actual["status"] == "measured" and not (fixed - times.keys() - ({100} if pressure else set()))
+    for name, pids in (("initial", fixed), ("later", enter.keys() - fixed)):
+        intervals = defaultdict(list)
+        for pid in pids:
+            observed = times.get(pid, [])
+            if observed:
+                intervals["first"].append(observed[0] - enter[pid])
+                intervals["revisit"].extend(b - a for a, b in zip(observed, observed[1:]))
+            ending = "left_" if pid in leave else "tail_"
+            ending += "observed" if observed else "waiting"
+            intervals[ending].append(leave.get(pid, cutoff) - (observed[-1] if observed else enter[pid]))
+        expected = cohort(len(pids), len(pids - attempts), **intervals)
+        same(actual[name], expected)
+    result = API["analyze"](case["end"], actual, (1 << 64) - 1)
+    assert result["budget"]["passed"] == (not pressure and not arrivals)
+    print(size, arrivals, "tight" if pressure else "normal", len(rounds), "batches",
+          result["max_gap_ms"], "ms", sum(v["unobserved"] for v in result["cohorts"].values()), "unobserved")
+
+
+def examples(rows):
+    expected = dict(changed_and_departed="measured", repeated_stop="not_run", skipped_only="not_run",
+                    partial_then_complete="partial", reconnected="source_changed", clock_recovered="clock_conflict",
+                    interrupted_then_complete="interrupted", overflow="overflow", empty="measured", maximum="measured")
+    assert [r["name"] for r in rows] == list(expected)
+    for row in rows:
+        gaps = row["gaps"]
+        assert expected[row["name"]] == gaps["status"]
+        report = API["analyze"](row["end"], gaps, (1 << 64) - 1)
+        assert not report["budget"]["passed"]
+    changed = rows[0]["gaps"]
+    # Original 100 conflicts and immediately starts a new wait at 500.
+    # 101 left after a success. 102 left after failure. 103 was never tried.
+    same(changed["initial"], cohort(3, 0, first=[14, 15], left_waiting=[800],
+                                   left_observed=[385], invalidated=[386]))
+    same(changed["later"], cohort(3, 1, first=[413, 14], left_waiting=[400], tail_observed=[187, 186]))
+    assert changed["candidate_ms"] == 3 * 400 + 3 * 400 + 2 * 200
+    assert rows[2]["gaps"]["no_device"] == rows[2]["gaps"]["no_inventory"] == 1
+    assert rows[3]["gaps"]["incomplete"] == rows[3]["gaps"]["failed"] == 1
+    assert rows[3]["end"]["inventory_complete"] and rows[4]["end"]["status"] == "measured"
+    assert rows[6]["gaps"]["returned"] == 1 and rows[6]["gaps"]["batch"] == 2
+    assert rows[-1]["gaps"]["candidate_ms"] == (1 << 64) - 1
+    assert rows[-1]["gaps"]["initial"]["tail_waiting"]["total_ms"] == (1 << 64) - 1
+
+
+def corruptions(case):
+    root = {key: case[key] for key in ("end", "gaps")}
+
+    def check(path, value):
+        bad = deepcopy(root)
+        target = bad
+        for k in path[:-1]:
+            target = target[k]
+        target[path[-1]] = value
+        reject(lambda: API["analyze"](bad["end"], bad["gaps"], 0))
+
+    def walk(obj, path):
+        if type(obj) is dict:
+            check(path, dict(obj, extra=0))
+            for key, value in obj.items():
+                count[0] += 1
+                check(path + [key], [])
+                walk(value, path + [key])
+        elif type(obj) is int:
+            for bad in (True, -1, 1 << 64, "1"):
+                check(path, bad)
+        elif type(obj) is list:
+            for i in range(len(obj)):
+                check(path + [i], False)
+    count = [0]
+    for key in root:
+        walk(root[key], [key])
+    assert count[0] > 85
+    gaps = case["gaps"]
+    for path in (("batch",), ("candidate_ms",), ("cutoff_ms",), ("source_epoch",), ("incomplete",),
+                 ("initial", "entered"), ("later", "first", "count"), ("initial", "revisit", "total_ms"),
+                 ("later", "left_waiting", "total_ms"), ("initial", "tail_observed", "max_ms")):
+        value = gaps
+        for key in path:
+            value = value[key]
+        check(["gaps", *path], value + 1)
+    check(["end", "finished_ms"], gaps["started_ms"] + 1)
+    check(["gaps", "initial", "revisit", "max_ms"], 0)
+    check(["gaps", "later", "unattempted"], gaps["later"]["entered"])
+    check(["gaps", "initial", "first", "max_ms"], gaps["cutoff_ms"] + 1)
+    print("typed fields checked", count[0])
+
+
+def cli(steady, churn, controls):
+    def line(case, **extra):
+        fields = dict(session_end_json=json.dumps(case["end"]), candidate_gaps_json=json.dumps(case["gaps"]))
+        fields.update(extra)
+        return json.dumps(dict(seq=12, kind="coverage.process_session_end", evidence=fields)).encode() + b"\n"
+
+    with tempfile.TemporaryDirectory(prefix="candidate-gaps-") as directory:
+        path = Path(directory) / "closed.jsonl"
+        prefix = b'\xef\xbb\xbf{"seq":7,"kind":"other"}\n'
+        def run(raw, code, limit=None):
+            path.write_bytes(raw)
+            args = [sys.executable, "-I", "-B", str(SCRIPT), "--live-log", str(path)]
+            if limit is not None:
+                args += ["--max-candidate-gap-ms", str(limit)]
+            p = subprocess.run(args, capture_output=True, timeout=60)
+            assert p.returncode == code and bool(p.stdout) == (code in (0, 3)), (p.returncode, p.stderr)
+            if p.stdout:
+                data = json.loads(p.stdout)
+                assert data["receipt_sha256"] == hashlib.sha256(raw).hexdigest()
+                return data
+        # Both candidates succeeded initially. Only one succeeded in
+        # batch two. A second zero-duration revisit cannot fit either batch.
+        pair = dict(end=dict(scope="last_candidate_queue", status="measured", batch=2, source_epoch=1,
+                             finished_ms=0, cutoff_ms=1, inventory_complete=True, candidates=2, unattempted=0,
+                             bin_upper_ms=[0, 999, 4999, 29999, 59999],
+                             waiting_for_first=dict(count=0, max_ms=None, bins=[0] * 6),
+                             open_histories=dict(count=1, max_ms=1, bins=[0, 1, 0, 0, 0, 0]),
+                             last_successful=dict(count=1, max_ms=1, bins=[0, 1, 0, 0, 0, 0])),
+                    gaps=dict(scope="candidate_residence", status="measured", batch=2, source_epoch=1,
+                              started_ms=0, cutoff_ms=1, candidate_ms=2, returned=2, incomplete=0,
+                              no_device=0, no_inventory=0, failed=0, later=cohort(0, 0),
+                              initial=cohort(2, 0, first=[0, 0], revisit=[0], tail_observed=[1, 1])))
+        assert run(line(pair), 0, 1)["budget"]["passed"]
+        pair["gaps"]["initial"]["revisit"]["count"] = 2
+        run(line(pair), 1, 1)
+        body = line(steady)
+        predated = deepcopy(steady)
+        predated["end"]["finished_ms"] = steady["gaps"]["started_ms"] + 1
+        run(line(predated), 1, (1 << 64) - 1)
+        ok = run(prefix + body, 0)
+        assert ok["line"] == 2 and ok["sequence"] == 12
+        peak = ok["max_gap_ms"]
+        assert run(body, 0, peak)["budget"]["passed"]
+        assert not run(body, 3, peak - 1)["budget"]["passed"]
+        assert not run(line(churn), 3, (1 << 64) - 1)["budget"]["passed"]
+        for row in controls:
+            if row["name"] == "repeated_stop":
+                run(line(row), 1)
+            else:
+                assert not run(line(row), 3, (1 << 64) - 1)["budget"]["passed"]
+        run(body, 2, -1)
+        run(body, 2, 1 << 64)
+        legacy = json.loads(body)
+        del legacy["evidence"]["candidate_gaps_json"]
+        for raw in (body + body, prefix, body[:-1], body + b"{", line(steady, candidate_gaps_json='{"x":1,"x":0}'),
+                    line(steady, candidate_gaps_json=None), json.dumps(legacy).encode() + b"\n",
+                    line(steady, session_end_json=json.dumps(churn["end"])), b"x" * (8 << 20) + b"\n"):
+            run(raw, 1)
+        path.write_bytes(body)
+        (path.parent / "other").write_bytes(body)
+
+        class Changed:
+            def is_file(self):
+                return path.is_file()
+
+            def open(self, mode):
+                return path.open(mode)
+
+            def stat(self):
+                return (path.parent / "other").stat()
+        reject(lambda: API["live_log"](Changed()))
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("assertions required")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--exe", type=Path, required=True, help="standalone hidden-process self-test")
+    args = parser.parse_args()
+    payload = API["decode"](subprocess.check_output([args.exe.resolve(), "--gaps-json"], timeout=180).decode())
+    assert payload["driver_loaded"] is False and payload["schema"] == "kn.candidate_gap_test.v1"
+    series = payload["series"]
+    assert [(r["size"], r["arrivals"], r["pressure"]) for r in series] == [
+        (size, arrivals, pressure) for size in (257, 1025) for arrivals in (0, 64) for pressure in (False, True)]
+    for case in series:
+        history(case)
+    examples(payload["examples"])
+    corruptions(series[-1])
+    cli(series[4], series[6], payload["examples"])
+    print("candidate residence and closed-log controls passed")
+
+
+if __name__ == "__main__":
+    main()

@@ -75,6 +75,7 @@ public:
     // Finish after the last caller returns. A second finish has no batch.
     HiddenProcessSessionEnd FinishSession(uint64_t cutoffMs);
     void ResetSession();
+    void NoteMiss(HiddenProcessHintScan scan);
 
 private:
     // A timing and ordering reference. It cannot supply either boundary or
@@ -100,6 +101,7 @@ private:
         uint32_t Cooldown = 0;
         bool WaitingForFirst = false;
         bool FirstAttempted = false;
+        bool Initial = false;
     };
 
     std::vector<HiddenProcessRecord*> Select(const std::map<uint32_t, HiddenProcessRecord*>& current,
@@ -107,7 +109,9 @@ private:
     void ClearSessionLocked();
     void ResetService();
     void AdvanceService(const HiddenProcessScheduling& stats);
-    static void MeasureVisit(HiddenProcessRecord& record, const HiddenProcessComparison& comparison,
+    HiddenProcessGaps Gaps;
+    void CloseGap(const Pending& pending, uint64_t at, bool final);
+    void MeasureVisit(HiddenProcessRecord& record, const HiddenProcessComparison& comparison,
         Pending& pending, HiddenProcessScheduling& stats);
 
     // Queue membership is only a scheduling hint, never a process identity or a
@@ -139,5 +143,6 @@ std::wstring BuildHiddenProcessVisitFixture();
 std::wstring BuildHiddenProcessServiceFixture();
 std::wstring BuildHiddenProcessTurnoverFixture();
 std::wstring BuildHiddenProcessSessionFixture();
+std::wstring BuildHiddenProcessGapFixture();
 std::wstring BuildHiddenProcessHintFixture();
 bool SeedHiddenProcessSessionFixture(HiddenProcessScheduler& scheduler);

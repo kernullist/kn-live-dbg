@@ -38,3 +38,8 @@ if ($LASTEXITCODE -ne 0)
 {
     throw "hidden-process JSON oracle failed: $LASTEXITCODE"
 }
+& python -I -B (Join-Path $PSScriptRoot 'test-candidate-gaps.py') --exe $exe
+if ($LASTEXITCODE -ne 0)
+{
+    throw "candidate gap controls failed: $LASTEXITCODE"
+}

@@ -61,6 +61,20 @@ reused scheduler with identical inputs after stop. The
 in `--self-test all` and `--self-test record-events` exercise a final
 worker batch, repeated stop, the event ring and reopening the written log.
 
+Run `tools\validate-hidden-process.ps1` from the repository root.
+The [gap checks](../tools/test-candidate-gaps.py) use `--gaps-json`
+on the standalone executable. For 257 and 1,025 candidates compare
+fixed and changing rosters under both budgets. Reconstruct durations
+from the call lists including first waits, departed candidates and
+the last interval. Check for a first success for every continuing
+candidate except the intentionally failing PID in the tight schedules.
+
+Reopen a closed test log with the [session reader](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session).
+A fully observed session must pass at its measured maximum and fail
+one millisecond below it when positive. With unobserved candidates,
+a skipped scan or a prior disconnect, require exit 3 even with a high
+limit. Reject inconsistent terminal times. Compare [results and limits](VALIDATION.md#candidate-gaps-across-a-kmon-session-on-2026-12-28).
+
 Run the offline controller with `--self-test timeline` for equal IDs after
 clear, short pages and the frozen tail. In `--self-test console`, check
 `kmon-lifecycle-regression` for full queues and eviction at the fence.

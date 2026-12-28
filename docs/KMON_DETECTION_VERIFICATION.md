@@ -50,7 +50,7 @@ JIT, 로더 동작도 메모리 차이를 만들 수 있다. 구체적인 수정
 | `coverage.image`, `coverage.kernel_pages` | 비교·실패·제외 범위, 순회 커서 및 완료 상태 |
 | `coverage.process_hints` | [처리된 생성 알림](COMMAND_REFERENCE.md#kmon-process-creation-hints)의 첫 PID 조회 결과와 조회 전 교체·퇴출·만료·대기 건수 |
 | `coverage.process_candidates` | [연속 두 회차의 후보](COMMAND_REFERENCE.md#process-candidate-turnover) 중 이번 목록에서 빠진 PID 수 |
-| `coverage.process_session_end` | [마지막 후보 목록](COMMAND_REFERENCE.md#process-candidates-at-kmon-shutdown)의 그룹별 대기 시간과 건수 |
+| `coverage.process_session_end` | [마지막 후보 목록](COMMAND_REFERENCE.md#process-candidates-at-kmon-shutdown)과 [세션 전체](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)의 후보별 대기 시간 집계 |
 | `coverage.capture*`, `coverage.pipeline` | 캡처 예약·저장 결과, 첫 바이트 지연, 큐 초과 및 수집 손실 |
 | `coverage.channel`, `coverage.user_references` | firmware/hive/ETW 등록 및 프로세스 실행 참조의 관측 범위 |
 | `coverage.page_candidates`, `coverage.user_pages`, `coverage.image_permissions` | 전체 범위 예약·퇴출, 사용자 PTE 재개·실패, PE/PTE 권한 검사 커서 |

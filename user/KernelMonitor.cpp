@@ -9277,7 +9277,7 @@ bool KmonWindowsModulePathLooksInbox(const std::wstring& path)
 template<typename Submit>
 static bool TrySubmitHiddenProcessEnd(const HiddenProcessSessionEnd& tail, Submit&& submit)
 {
-    if (!tail.Batch)
+    if (!tail.Batch && !tail.Gaps.HasMisses())
     {
         return true;
     }
@@ -9288,6 +9288,7 @@ static bool TrySubmitHiddenProcessEnd(const HiddenProcessSessionEnd& tail, Submi
         event.Task = tail.Status;
         event.Summary = L"Last cross-view candidate queue at worker shutdown";
         event.Evidence[L"session_end_json"] = BuildHiddenProcessSessionEndJson(tail);
+        event.Evidence[L"candidate_gaps_json"] = BuildHiddenProcessGapsJson(tail);
         submit(std::move(event));
         return true;
     }
@@ -10392,6 +10393,8 @@ static std::optional<KmonEvent> KmonCandidateTurnover(const HiddenProcessSchedul
 
 void KernelMonitor::ReportProcessHints(HiddenProcessHintScan scan)
 {
+    if (scan == HiddenProcessHintScan::NoDevice || scan == HiddenProcessHintScan::NoInventory ||
+        scan == HiddenProcessHintScan::Failed) { HiddenScheduler.NoteMiss(scan); }
     const auto snapshot = ProcessHints.Report(scan, GetTickCount64());
     if (!snapshot.Publish) { return; }
     try
@@ -25356,6 +25359,7 @@ bool KernelMonitorLifecycleSelfTest()
         const auto end = std::find_if(rows.begin(), rows.end(), isEnd);
         if (!lastScan || end == rows.end() || std::count_if(rows.begin(), rows.end(), isEnd) != 1 ||
             end->Task != L"measured" || end->ProcessId || end->Evidence.at(L"display_suppressed") != L"true" ||
+            end->Evidence.at(L"candidate_gaps_json").find(L"\"status\":\"measured\"") == std::wstring::npos ||
             end->Evidence.at(L"session_end_json").find(L"\"batch\":2,") == std::wstring::npos ||
             end->Evidence.at(L"session_end_json").find(L"\"candidates\":3,") == std::wstring::npos)
         {

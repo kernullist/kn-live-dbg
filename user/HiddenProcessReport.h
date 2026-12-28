@@ -88,6 +88,40 @@ struct HiddenProcessTailGroup
     void Add(uint64_t ageMs);
 };
 
+// Closed intervals across one scheduler session. A residence starts at
+// discovery by PID, not at process creation. A contradiction retires a
+// successful lifetime at the start of the conflicting batch.
+struct HiddenProcessGapGroup
+{
+    uint64_t Count = 0;
+    uint64_t TotalMs = 0;
+    uint64_t MaxMs = 0;
+};
+
+struct HiddenProcessGapCohort
+{
+    uint64_t Entered = 0, Unattempted = 0;
+    HiddenProcessGapGroup First, Revisit;
+    HiddenProcessGapGroup LeftWaiting, LeftObserved, Invalidated;
+    HiddenProcessGapGroup TailWaiting, TailObserved;
+};
+
+struct HiddenProcessGaps
+{
+    HiddenProcessGapCohort Initial, Later;
+    uint64_t NoDevice = 0, NoInventory = 0, Failed = 0, Incomplete = 0;
+    uint64_t Returned = 0, StartMs = 0, RosterMs = 0;
+    uint64_t LastStartMs = 0, LastSize = 0;
+    const wchar_t* Error = nullptr;
+
+    bool HasMisses() const { return NoDevice || NoInventory || Failed; }
+    void Break(const wchar_t* reason) { if (!Error) { Error = reason; } }
+    void Increment(uint64_t& value);
+    void Add(HiddenProcessGapGroup& group, uint64_t start, uint64_t end);
+    void Advance(uint64_t now, uint64_t size);
+    void CheckBalance();
+};
+
 struct HiddenProcessSessionEnd
 {
     const wchar_t* Status = L"not_run";
@@ -103,6 +137,7 @@ struct HiddenProcessSessionEnd
     HiddenProcessTailGroup Waiting;
     HiddenProcessTailGroup Open;
     HiddenProcessTailGroup Successful;
+    HiddenProcessGaps Gaps;
 };
 
 struct HiddenProcessHintGroup
@@ -202,6 +237,7 @@ struct HiddenProcessScanResult
 
 void AddHiddenProcessDecision(HiddenProcessScanResult& result, HiddenProcessRecord record);
 std::wstring BuildHiddenProcessHintJson(const HiddenProcessHintSummary& summary);
+std::wstring BuildHiddenProcessGapsJson(const HiddenProcessSessionEnd& tail);
 std::wstring BuildHiddenProcessSessionEndJson(const HiddenProcessSessionEnd& tail);
 std::wstring BuildHiddenProcessTurnoverJson(const HiddenProcessScheduling& scheduling);
 std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result);

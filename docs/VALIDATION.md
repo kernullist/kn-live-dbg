@@ -36461,3 +36461,65 @@ timing or driver fields in 20 copies caused exit 1 without a report.
 These short controlled runs do not measure
 device or callback latency, establish a production budget, exercise
 sustained kernel load or establish per-process coverage.
+
+## Candidate gaps across a KMON session on 2026-12-28
+
+On development main, the [session reader](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)
+accounts for candidates that leave before the final batch. A limit
+of 60 seconds would admit the fixed 1,025-candidate run at normal
+cost. Replacing 64 candidates per batch would fail that same check
+even though the longest measured interval was below 60 seconds.
+Half of the later candidates left without a first successful pair.
+
+The [offline test](../tools/test-candidate-gaps.py) reconstructed each
+PID's intervals from call order, injected times and roster membership.
+It compared their sum with the time integral of roster size. The two
+success columns count residences with at least one successful pair
+over all residences in the cohort. The maximum includes waits that
+ended in departure or shutdown.
+
+| Roster size | New per batch | Cost | Initial successes | Later successes | Never observed | Maximum (ms) |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 257 | 0 | Normal | 257/257 | — | 0 | 15,671 |
+| 257 | 64 | Normal | 193/193 | 832/1,664 | 832 | 15,690 |
+| 257 | 0 | Tight | 256/257 | — | 1 | 267,500 |
+| 257 | 64 | Tight | 192/193 | 104/1,664 | 1,561 | 267,500 |
+| 1,025 | 0 | Normal | 1,025/1,025 | — | 0 | 47,267 |
+| 1,025 | 64 | Normal | 961/961 | 3,136/6,272 | 3,136 | 57,818 |
+| 1,025 | 0 | Tight | 1,024/1,025 | — | 1 | 987,500 |
+| 1,025 | 64 | Tight | 960/961 | 392/6,272 | 5,881 | 987,500 |
+
+There were 27 batches per smaller run and 99 per larger run, 504 in
+total. Changing rosters started with just the continuing candidates.
+From batch two onward, 64 new PIDs stayed for one batch each. The
+fixture allowed five seconds per batch, five seconds between batches
+and 2,500 ms after the last batch. Each read took one millisecond.
+A 10 ms comparison allowed all 128 pairs to finish. With a 4,839 ms
+comparison, the second read for pair 33 hit the deadline and did not count.
+The tight cases also included one persistent failure and intermittent
+failures every fifth batch. The largest completed revisit on the tight
+fixed 1,025 run was 429,992 ms. The never-successful candidate waited
+987,500 ms through shutdown.
+
+The standalone Windows x64 validation also exercised ten boundary
+histories including replacement after a lifetime conflict, an empty
+queue, a skipped scan, interruption, reconnect, reversed time and
+overflow. Separate generated schedules covered 400 sessions with
+5,078 batches and 8,151 invalidated histories. The reader rejected a
+terminal time incompatible with the youngest possible wait and an
+extra zero-duration revisit that could not fit before the last batch.
+It accepted a fully observed control at its exact maximum and rejected
+a limit one millisecond lower.
+
+The x64 controller passed `--self-test timeline`, `--self-test record-events`
+and `--self-test all`. The optional cross-process copy-on-write test
+skipped because its companion executable was absent. On a saved
+controller fixture the final queue was measured but an earlier
+simulated device miss made the session partial. Both a 60-second limit
+and the largest unsigned 64-bit limit returned exit 3. Eight inconsistent
+variants of that saved record returned exit 1.
+
+No driver was loaded. These are controlled scheduling observations.
+They do not measure time from actual process creation, establish
+coverage for processes absent from every roster or bound gaps under
+sustained live load. See the [interval definitions](ARCHITECTURE.md#candidate-gaps-across-a-kmon-session).

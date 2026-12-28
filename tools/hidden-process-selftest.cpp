@@ -39,6 +39,11 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << BuildHiddenProcessHintFixture() << L"\n";
         return 0;
     }
+    if (argc == 2 && std::wstring(argv[1]) == L"--gaps-json")
+    {
+        std::wcout << BuildHiddenProcessGapFixture() << L"\n";
+        return 0;
+    }
     if (argc == 2 && std::wstring(argv[1]) == L"--session-json")
     {
         std::wcout << BuildHiddenProcessSessionFixture() << L"\n";

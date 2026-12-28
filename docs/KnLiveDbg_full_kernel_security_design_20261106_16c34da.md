@@ -784,6 +784,8 @@ P06·P07의 이미지 로드 보관 경로는 원본 JSONL에서 선택한 행, 
 
 KMON은 분석 작업자가 끝난 시각을 기준으로 [마지막 후보 목록](ARCHITECTURE.md#process-candidates-at-kmon-shutdown)을 집계한다. 최초 확인 대기는 이번 대기가 시작된 시각부터, 이전에 성공한 후보는 마지막 성공 시각부터 잰다. [종료 기록](COMMAND_REFERENCE.md#process-candidates-at-kmon-shutdown)에는 최장 간격과 구간별 건수가 남는다. 이 간격은 관측을 끝낸 시점에서 잘리며 PID가 계속 살아 있었다는 근거로 쓸 수 없다. [모의 검증](VALIDATION.md#process-candidates-at-kmon-shutdown-on-2026-12-24)에서는 같은 장치 연결로 다시 시작해도 이전 회차의 대기가 섞이지 않는지 확인한다.
 
+2026-12-28 개발 브랜치에서는 [세션 전체의 후보 대기](ARCHITECTURE.md#candidate-gaps-across-a-kmon-session)를 첫 회차와 이후 진입 집합으로 구분한다. 최초 성공 전 대기, 재방문, 목록 이탈, 이전 수명과의 불일치 및 종료까지의 시간을 합산한다. 각 후보 목록의 크기에 유지 시간을 곱한 값의 합과 대조한다. [분석기](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)에서 최대 공백 한도를 지정하면 최초 성공이 없는 후보가 하나라도 있을 때 통과하지 않는다. [고정·변동 집합 검증](VALIDATION.md#candidate-gaps-across-a-kmon-session-on-2026-12-28)에서 매회 교체되는 후보가 검사 전에 사라지는 경우를 따로 확인했다. 후보 목록에 오르지 않은 프로세스의 수명은 이 측정의 범위 밖이다.
+
 [자체 프로세스 모듈의 반복 측정](BENCHMARK_CORPUS.md#measure-gaps-between-module-observations)에서는 수집 전에 세대별 최장 미관측 시간의 한도를 등록할 수 있다. 준비부터 첫 조사 대상 편입까지, 편입부터 첫 관측까지, 성공한 관측 사이의 간격을 나눈다. 종료 전에 관측하지 못한 대상은 측정 구간 전체를 분모에 남긴다. 측정 종료 뒤에도 살아 있는 대상은 마지막 구간이 잘렸음을 표시한다. 등록한 실행을 모두 검증하지 못하면 한도 충족 판정을 보류하고, 이미 확인한 초과는 유지한다.
 
 [Windows 실측](VALIDATION.md#module-observation-gaps-on-2026-12-16)에서 고정 부하와 프로세스 교체 부하의 초기 12개 세대를 비교했다. 한도 1,000ms는 이 시험의 비교 기준이다. [시작 방식과 조사 간격 대조](BENCHMARK_CORPUS.md#compare-child-startup-and-census-spacing)에서는 자식을 하나씩 시작하고 확인하는 방식과 모두 시작한 뒤 순서대로 확인하는 방식을 각각 25ms와 100ms 간격으로 시험한다. 초기 대기는 자식별 준비부터 마지막 자식 확인까지로 정의한다. 이후 첫 조사 요청과 대상 편입, 첫 관측까지의 시간은 따로 기록한다. 두 번째 조사부터는 직전 편입 이후 처리 시간, 주기를 맞추는 대기, 대기 종료부터 다음 편입까지를 나눈다.
