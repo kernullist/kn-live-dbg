@@ -609,6 +609,9 @@
     <ClInclude Include="ProcessInventoryMemory.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="ProcessResolveObservation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="ProcessScanBudget.h">
       <Filter>Header Files</Filter>
     </ClInclude>

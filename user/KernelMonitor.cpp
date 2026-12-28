@@ -25475,6 +25475,18 @@ bool KernelMonitorSelfTest()
             receipt->Address = 123456789;
             receipt->Requested = 8;
             log.Finish(*receipt, {});
+            auto* lookup = log.Reserve(ProcessReadPhase::Hint, 123456789);
+            ProcessReadOutcome shortReply;
+            shortReply.Lookup = shortReply.Invoked = shortReply.TransportSucceeded = true;
+            shortReply.Contract = L"abi17_resolve_process";
+            shortReply.Epoch = 1;
+            shortReply.Abi = KNDBG_ABI_VERSION;
+            shortReply.State = ObservationReadState::Conflict;
+            shortReply.Transport = 0;
+            shortReply.LookupReturned = 39;
+            shortReply.LookupSize = 40;
+            shortReply.Rejection = shortReply.Validation = L"lookup_reply_short";
+            log.Finish(*lookup, std::move(shortReply));
             auto* supplement = log.Supplement.Reserve(ProcessReadPhase::Cid, 0);
             supplement->Address = 123456789;
             supplement->Requested = 4096;
@@ -25495,6 +25507,7 @@ bool KernelMonitorSelfTest()
                 tick += 5;
                 log.Budget.Begin([&]() { return tick; }, nullptr, step.CycleDue, step.Dispatched);
                 log.Budget.Charge(ProcessScanWork::Scalar, 8);
+                log.Budget.Charge(ProcessScanWork::Lookup, sizeof(KNDBG_PROCESS_RESOLVE_RESPONSE));
                 log.Budget.Charge(ProcessScanWork::Supplement, 4096);
                 tick = 10100;
                 log.Budget.Finish();
@@ -25512,6 +25525,8 @@ bool KernelMonitorSelfTest()
             if (summaries.size() != 1 || summaries[0].Kind != L"coverage.process_reads" ||
                 summaries[0].Evidence.at(L"display_suppressed") != L"true" ||
                 summaries[0].Evidence.at(L"process_reads_json") != BuildHiddenProcessReadsJson(log, false) ||
+                summaries[0].Evidence.at(L"process_reads_json").find(L"\"lookup_returned_bytes\":39") == std::wstring::npos ||
+                FormatKmonJsonLine(summaries[0]).find(L"lookup_reply_short") == std::wstring::npos ||
                 summaries[0].Evidence.at(L"supplement_reads_json") != BuildProcessSupplementJson(log, false) ||
                 summaries[0].Evidence.at(L"supplement_reads_json").find(L"123456789") != std::wstring::npos ||
                 FormatKmonJsonLine(summaries[0]).find(L"kn.process_supplement_reads.v1") == std::wstring::npos ||

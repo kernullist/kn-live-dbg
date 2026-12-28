@@ -9,6 +9,7 @@
 #include <atomic>
 #include "AddressSpaceDescriptor.h"
 #include "NativeReadObservation.h"
+#include "ProcessResolveObservation.h"
 #include "../shared/KnLiveDbgManagedCallbacks.h"
 
 struct ProcessLoggingAction;
@@ -55,15 +56,6 @@ struct AddressQueryInfo
     uint32_t ProbedLength = 0;
     bool IsReadable = false;
     bool WriteGateEnabled = false;
-};
-
-struct ProcessAddressContext
-{
-    uint32_t Flags;
-    uint32_t ProcessId;
-    uint64_t Eprocess;
-    uint64_t DirectoryTableBase;
-    uint64_t UserDirectoryTableBase;
 };
 
 struct ControlRegisters
@@ -198,7 +190,9 @@ public:
         uint32_t userDirectoryTableBaseOffset,
         ProcessAddressContext* context,
         std::wstring* error,
-        DWORD* deviceError = nullptr);
+        DWORD* deviceError = nullptr,
+        ProcessResolveObservation* observation = nullptr,
+        uint64_t expectedEpoch = 0);
     bool SetWriteMode(bool enabled, std::wstring* error);
     bool ReadMemory(
         uint64_t address,

@@ -205,9 +205,9 @@ namespace
         {
             if (!DtbOffset) { out.Rejection = L"layout_unavailable"; return; }
             ProcessAddressContext context = {};
-            DWORD status = ERROR_SUCCESS;
-            const bool ok = Device.ResolveProcess(pid, DtbOffset, 0, &context, nullptr, &status);
-            CompleteLookup(pid, ok, status, context.ProcessId, context.Eprocess, object, out);
+            ProcessResolveObservation reply;
+            const bool ok = Device.ResolveProcess(pid, DtbOffset, 0, &context, nullptr, nullptr, &reply, Epoch);
+            CompleteLookup(pid, ok, reply, context, object, out);
         }
 
         DeviceClient& Device;

@@ -589,6 +589,69 @@ def check_windows(exe, option, interrupted):
           f"{totals[0]} batches, new/retry pairs {totals[1]}/{totals[2]}")
 
 
+def validate_lookup(data):
+    full, summary, event = (data[name] for name in ("full", "summary", "event"))
+    reads = full["process_reads"]
+    op = reads["operation_id"]
+    assert op and all(r["read_operation_id"] == op for r in (full, summary, event))
+    assert "process_reads" not in event and "process_budget" not in event
+    assert reads["schema"] == "kn.process_reads.v1" and reads["connection_epoch"] == "9"
+    assert reads["lookups"] == reads["recorded"] == 24 and reads["invoked"] == 21
+    assert reads["accepted"] == 2 and reads["refused"] == reads["undescribed"] == 0
+    assert reads["payload_exported"] is False
+    assert summary["process_reads"] == dict(reads, receipts=None)
+    budget = full["process_budget"]
+    assert budget == summary["process_budget"] and budget["operation_id"] == op
+    assert budget["total_calls"] == 24 and budget["charged_bytes"] == 960
+    assert [r for r in budget["groups"] if r["calls"] or r["bytes"]] == [
+        dict(kind="lookup", calls=24, bytes=960)]
+    # Row numbers are independent of the order of the deduplicated groups.
+    rows = reads["receipts"]
+    groups = {row["id"]: row for row in reads["outcomes"]}
+    assert len(groups) == len(reads["outcomes"]) == 14
+    assert len(rows) == 24 and all(v["count"] == sum(q["outcome"] == k for q in rows)
+                                   for k, v in groups.items())
+    errors = ["", "lookup_failed", "lookup_reply_short", "lookup_reply_short", "lookup_reply_length",
+              "lookup_reply_size", "lookup_reply_flags", "lookup_reply_flags",
+              *(["lookup_identity"] * 4), *(["lookup_root"] * 6), "", "lookup_closed",
+              "lookup_unqualified", "source_changed", "deadline", "cancelled"]
+    for i, row in enumerate(rows):
+        assert row["id"] == i + 1 and row["phase"] == "hint" and row["pid"] == 100 + i
+        assert row["address"] is None and row["length"] == 0 and row["spans"] == []
+        r = groups[row["outcome"]]
+        local = i in (19, 20, 21)
+        assert r["kind"] == "pid_lookup" and r["accepted"] is (i in (0, 18))
+        assert r["invoked"] is (not local) and r["identity_revalidated"] is False
+        assert r["source_epoch"] == {19: "0", 21: "10"}.get(i, "9")
+        assert r["driver_abi"] == (None if i in (19, 20) else 17)
+        assert r["backend_contract"] == ("" if i in (19, 20) else "abi17_resolve_process")
+        assert r["rejection"] == errors[i]
+        assert r["validation_reason"] == (errors[i] if 2 <= i <= 21 else "")
+        assert r["status_domain"] == ("win32" if i == 1 else "unavailable")
+        assert r["status"] == (5 if i == 1 else None)
+        assert r["transferred_bytes"] is None and r["backend_copy_attempted"] is None
+        assert r["transport_succeeded"] is (None if local else i != 1)
+        assert r["transport_win32"] == (None if local else 5 if i == 1 else 0)
+        assert r["operation_deadline_exceeded"] is (i == 22) and r["cancellation_observed"] is (i == 23)
+        assert r["state"] == ({1: "read_failed", 19: "skipped", 20: "skipped", 21: "identity_changed"}.get(
+            i, "conflict" if 2 <= i <= 17 else "complete"))
+        if local:
+            assert "lookup_returned_bytes" not in r and "lookup_reply_size" not in r
+        else:
+            assert r["lookup_returned_bytes"] == {1: 12, 2: 39, 3: 3, 4: 41}.get(i, 40)
+            assert r["lookup_reply_size"] == {1: None, 3: None, 4: None, 5: 24}.get(i, 40)
+    body = json.dumps(data).lower()
+    for value in (0xffff800000010000, 0x12345000, 0x12346000):
+        assert str(value) not in body and hex(value) not in body
+
+
+def check_lookup(exe):
+    run = subprocess.run([str(exe.resolve()), "--lookup-json"], check=True,
+                         capture_output=True, text=True, timeout=45)
+    validate_lookup(json.loads(run.stdout))
+    print("process lookup report passed for 24 requests including 21 device submissions")
+
+
 def validate_budget(data):
     mib = 1 << 20
 
@@ -644,7 +707,7 @@ def validate_budget(data):
         row = report["process_budget"]
         assert [row[key] for key in ("due_ms", "dispatched_ms", "started_ms", "ended_ms")] == [
             "100", "150", "175", "10100"]
-        costs(row, "deadline", dict(scalar=(1, 8), lookup=(1, 0), supplement=(1, 8),
+        costs(row, "deadline", dict(scalar=(1, 8), lookup=(1, 40), supplement=(1, 8),
                                     system=(3, mib // 4), toolhelp=(4, 3 * 568), handles=(4, 3 * mib)), 1, True)
         spi, walk, owners = report["inventory_queries"]["collectors"]
         assert spi["call_count"] == 3 and walk["call_count"] == 5 and walk["close"]["succeeded"] is True
@@ -884,7 +947,11 @@ def check_reads(exe):
     assert rows[0]["phase"] == "discovery" and rows[0]["pid"] is None and rows[0]["address"] == address
     assert rows[0]["spans"] == [{"length": 1, "state": "complete"}] * 8
     assert rows[1]["phase"] == "hint" and not out[2]["invoked"] and out[2]["rejection"] == "layout_unavailable"
-    assert out[3]["status_domain"] == "win32" and out[3]["status"] == 5 and out[3]["transport_win32"] is None
+    assert out[3]["status_domain"] == "win32" and out[3]["status"] == out[3]["transport_win32"] == 5
+    assert out[3]["transport_succeeded"] is False and out[3]["lookup_returned_bytes"] == 0
+    assert out[3]["lookup_reply_size"] is None and out[3]["transferred_bytes"] is None
+    assert out[4]["transport_succeeded"] is True and out[4]["lookup_reply_size"] == 40
+    assert out[4]["status"] is None and out[4]["lookup_returned_bytes"] == 40
     assert out[4]["state"] == "conflict" and out[4]["rejection"] == "lookup_identity"
     assert all(r["phase"] == "before" and r["pid"] == 100 for r in rows[4:16])
     assert out[5]["status"] is None and out[5]["status_domain"] == "unavailable"
@@ -914,6 +981,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
     args = parser.parse_args()
+    check_lookup(args.exe)
     check_budget(args.exe)
     check_supplement(args.exe)
     check_inventory(args.exe)

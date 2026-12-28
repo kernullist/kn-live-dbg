@@ -3460,6 +3460,35 @@ raw EPROCESS capture is explicitly outside the qualification window and does not
 extend its lifetime guarantee.
 No state establishes deliberate hiding, execution, a writer or an actor.
 
+### Process lookup replies
+
+The [device client](../user/DeviceClient.cpp) holds its connection lock
+from sampling the session through validation and assignment of a process
+context. Open, close and version negotiation use the same lock. A caller
+that already holds a reviewed session can resolve a PID without taking the
+session lock again. No wire format or driver entry point changes.
+
+The [ABI 17 decoder](../user/ProcessResolveObservation.h) accepts a 40-byte
+reply only when the embedded size agrees, reserved bits are clear and the
+PID matches the request. It checks object alignment, the kernel range when
+the address descriptor is available, and the driver's masked directory
+bases. A user root must be requested and agree with the availability flag.
+No rejected reply updates the caller's context. These checks apply to
+existing device-client callers as well as process scans.
+
+The cross-view scanner also supplies its original nonzero connection
+epoch. A changed or unqualified connection blocks submission. The scanner
+checks again for a stop or connection change on return. A completed call
+can therefore leave usable transport evidence without supplying the
+candidate object. PID agreement at lookup does not prove object lifetime.
+
+The [lookup outcome](COMMAND_REFERENCE.md#process-lookup-replies) separates
+the device result from local structure checks. On transport failure it
+keeps the Win32 status and reported length without interpreting the
+shared request and reply buffer. On success it can describe a malformed
+reply even when the compatibility API returns a local error code. No
+lookup output includes the object address or either root in the receipt.
+
 ### Process scan limits
 
 On development main, one [budget](../user/ProcessScanBudget.h) covers
@@ -3475,8 +3504,9 @@ defaults for this path. They have no live latency guarantee.
 | 262,144 admissions | Scalar fields, PID lookups, supplementary memory reads, system process queries, Toolhelp and handle snapshot calls. |
 | 256 MiB requested | Full memory requests, every native query capacity and each Toolhelp entry buffer, including retries and failures. |
 
-A PID lookup or an API resolution consumes one admission with no byte
-charge. Reservations precede allocation and invocation. A stop between
+A PID lookup reserves one admission and the 40-byte reply capacity.
+Resolving an API consumes one admission with no byte charge.
+Reservations precede allocation and invocation. A stop between
 reservation and dispatch can leave a charge without an API call. Closing
 a Toolhelp snapshot remains mandatory after a stop, with a separate
 cleanup count. These totals exclude symbol resolution, module setup,
@@ -3583,8 +3613,8 @@ legacy response can supply a length without an NTSTATUS. The reader stores
 the result, including any validated segments, before releasing an exact value.
 An inconsistent transfer count, failed transport, source change, cancellation
 or expired deadline withholds the value even if the spans appear complete.
-PID resolution uses a separate receipt with an optional Win32 error. It has no
-field range. Layout checks that prevent a request from reaching the reader
+[PID resolution](#process-lookup-replies) has a separate control response
+and no field range. Layout checks that prevent a request from reaching the reader
 generate no synthetic read.
 
 A single scan is serial. Each row holds up to eight bytes in memory, eight span

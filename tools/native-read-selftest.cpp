@@ -291,6 +291,31 @@ int main()
     Check(closed.BackendContract == L"unavailable" && !closed.BackendCopyAttemptKnown && !closed.TransportAttempted,
         "unqualified-source-does-not-claim-negotiated-contract-or-no-backend-work");
     std::wstring error;
+    ProcessResolveObservation lookup;
+    ProcessAddressContext context{7, 11, 13, 17, 19};
+    DWORD lookupError = ERROR_SUCCESS;
+    const auto untouched = [&]()
+    {
+        return context.Flags == 7 && context.ProcessId == 11 && context.Eprocess == 13 &&
+            context.DirectoryTableBase == 17 && context.UserDirectoryTableBase == 19;
+    };
+    const auto localFailure = [&](const wchar_t* reason, DWORD expected)
+    {
+        return untouched() && lookupError == expected && lookup.Rejection && std::wstring(lookup.Rejection) == reason &&
+            !lookup.Attempted && !lookup.Succeeded && !lookup.Win32 && !lookup.Returned && !lookup.ReportedSize;
+    };
+    Check(!device.ResolveProcess(100, 0x28, 0, &context, &error, &lookupError, &lookup, 1) &&
+        localFailure(L"lookup_closed", ERROR_INVALID_HANDLE) && !lookup.Epoch, "lookup-closed-no-submission");
+    Check(!device.ResolveProcess(0, 0x28, 0, &context, &error, &lookupError) &&
+        lookupError == ERROR_INVALID_PARAMETER && untouched(), "lookup-legacy-invalid-pid");
+    Check(!device.ResolveProcess(100, 0x28, 0, nullptr, &error, &lookupError, &lookup) &&
+        localFailure(L"lookup_request", ERROR_INVALID_PARAMETER), "lookup-no-output");
+    Check(!device.ResolveProcess(100, 0, 0, &context, nullptr, &lookupError, &lookup) &&
+        localFailure(L"lookup_request", ERROR_INVALID_PARAMETER), "lookup-missing-layout");
+    Check(!device.ResolveProcess(100, 0x4001, 0, &context, nullptr, &lookupError, &lookup) &&
+        localFailure(L"lookup_request", ERROR_INVALID_PARAMETER), "lookup-offset-limit");
+    Check(!device.ResolveProcess(100, 0x4000, 0x4001, &context, nullptr, &lookupError, &lookup) &&
+        localFailure(L"lookup_request", ERROR_INVALID_PARAMETER), "lookup-user-offset-limit");
     const auto closedSession = device.CaptureSession();
     DeviceClient other;
     Check(closedSession && *closedSession == 0 && !other.TryPinSession(closedSession) &&
@@ -311,11 +336,23 @@ int main()
         std::thread contender([&] { contended = !device.TryPinSession(session); });
         contender.join();
         Check(pin.owns_lock() && contended, "session-second-dispatch-refused-during-pin");
+        Check(!device.ResolveProcess(100, 0x4000, 0x4000, &context, &error, &lookupError, &lookup, *session) &&
+            localFailure(L"lookup_unqualified", ERROR_INVALID_DATA) && lookup.Epoch == *session && !lookup.Abi,
+            "lookup-checked-during-pin-without-reacquiring-session");
+        Check(!device.ResolveProcess(100, 0x28, 0, &context, &error, &lookupError, &lookup) &&
+            lookup.Attempted && !lookup.Succeeded && !lookup.Rejection && lookupError != ERROR_SUCCESS &&
+            lookupError == lookup.Win32 && !lookup.ReportedSize && untouched(), "lookup-legacy-null-device-error");
     }
     Check(device.TryPinSession(session).owns_lock(), "session-pin-released");
     device.Close();
     Check(!device.TryPinSession(session), "session-close-expires-review");
     Check(device.ObservationEpoch() == 0 && !device.HasReadObservationContract(), "close-revokes-source-epoch-and-contract");
+    Check(device.Open(L"NUL", &error) && device.ObservationEpoch() != *session &&
+        !device.ResolveProcess(100, 0x28, 0, &context, &error, &lookupError, &lookup, *session) &&
+        localFailure(L"source_changed", ERROR_INVALID_HANDLE) && lookup.Epoch == device.ObservationEpoch(),
+        "lookup-replacement-rejects-old-epoch-and-clears-transport");
+    device.Close();
+    Check(!device.IsOpen(), "lookup-replacement-closed");
     std::cerr << "native read controls: " << Checks << " checks, " << Failures << " failures\n";
     return Failures == 0 ? 0 : 1;
 }

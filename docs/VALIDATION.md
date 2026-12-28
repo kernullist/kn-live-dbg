@@ -36775,3 +36775,46 @@ apply at admission and publication boundaries. The controls did not
 measure live driver traffic, real queue delays, peak memory or Windows
 snapshot latency. The earlier [AddressSanitizer investigation](#process-field-receipts-on-2026-12-28)
 remains open. These tests did not repeat that configuration.
+
+## Process lookup replies on 2026-12-28
+
+On Windows x64 the [process controls](../tools/validate-hidden-process.ps1)
+passed 231 policy and 1,490 scheduler checks. The [independent reader](../tools/test-hidden-process-report.py)
+joined 24 lookup receipts to their scan. They reserved 960 control bytes,
+reached the simulated transport 21 times and supplied two objects.
+All 22 deliberately altered reports failed the independent checks.
+The publication filter rejected six representative private outputs.
+
+* A denied call reported 12 bytes. No reply header was interpreted. A
+  successful 39-byte response with a size field of 40 retained both
+  lengths. The local short-buffer error did not become a transport error.
+  A late success and a cancelled success both withheld the object.
+* An isolated comparison ran the parent and candidate device-client
+  methods against the same ten simulated responses. Both accepted two
+  valid contexts and kept the caller's previous context on denial and a
+  short reply. The parent accepted six malformed replies covering size,
+  PID, returned length, reserved field, missing root and object range.
+  The new decoder withheld all six through both calling forms.
+* In 32 paired tests a lock probe ran after the simulated transport
+  signalled entry. The earlier method allowed connection replacement at
+  that point. The new method held the connection lock and released it on
+  return. A separate injected exception also released the lock. This used
+  extracted methods and a simulated connection. It did not exercise a
+  kernel close callback.
+* The [native tests](../tools/validate-native-read.ps1) passed 155 checks
+  and 14 status observations. The real client used the Windows null device
+  to test local errors, a failed call, a reviewed session and a stale
+  epoch after reopening. An additional 21 simulated cases covered missing,
+  four-level and five-level paging descriptors and the upper layout offset.
+* Optimized MSVC, checked iterators and nonrecovering Clang 23.1.7
+  UndefinedBehaviorSanitizer agreed on the lookup report after omitting
+  call timestamps. Ten earlier report modes matched byte for byte. Four
+  retained their previous data after accounting for the new lookup evidence,
+  40 bytes of reply capacity, fresh scan IDs and call timestamps.
+
+The [reply checks](ARCHITECTURE.md#process-lookup-replies) validate a
+control response. No driver was loaded for these tests. They do not
+prove object lifetime, the actual mapping, live five-level paging,
+device latency, or cleanup during a real driver unload. The earlier
+[AddressSanitizer investigation](#process-field-receipts-on-2026-12-28)
+remains open.

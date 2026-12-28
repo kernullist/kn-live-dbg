@@ -9923,6 +9923,30 @@ have a null `collector_succeeded`. Check `stopped` and `reason`.
   Start and end ticks use the same collector clock as the
   [process field receipts](#process-field-read-receipts).
 
+<a id="process-lookup-replies"></a>
+
+**How to distinguish PID lookup failures**
+
+On development main, find `kind=pid_lookup` in the [process read
+outcomes](#process-field-read-receipts). The `abi17_resolve_process`
+contract identifies the negotiated lookup protocol. Check `source_epoch`
+against `connection_epoch`. Older files may lack these details.
+
+| Observation | Interpretation |
+| --- | --- |
+| `invoked=false` | The lookup did not reach device submission. Check for a missing layout, a changed connection or an exhausted budget. |
+| `transport_succeeded=false` | `status_domain=win32` and `status` record the failed call. Ignore the reply contents. |
+| `transport_succeeded=true` with `lookup_reply_short` | The device call succeeded but the returned buffer was short. The compatibility error 122 is local. The native status stays null. |
+| `state=complete` with `accepted=false` | Check cancellation, deadline and source changes before using the observation. |
+
+`lookup_returned_bytes` counts control bytes reported by the call.
+`lookup_reply_size` records the first four bytes as a size only when a
+successful call reports between 4 and 40 bytes. It is null when the
+header cannot be trusted. Both fields are omitted before submission.
+`transferred_bytes` stays null for a lookup. The [budget](#process-scan-limits)
+reserves 40 bytes per admitted lookup even when fewer bytes return.
+A valid reply still needs the later lifetime checks.
+
 <a id="process-field-read-receipts"></a>
 
 **How to trace a process field read**
@@ -9940,8 +9964,9 @@ The scan's `read_operation_id` matches `process_reads.operation_id` in
   address. Missing bytes have no payload. A lookup has a null address, length
   zero and no spans. Start and end ticks use the collector's steady clock in
   milliseconds, independent of the wall clock used for KMON events.
-* `invoked` counts calls to the observation source or PID resolver, including
-  source admission failures. Inspect `transport_win32`, `status_domain` and
+* `invoked` counts calls to the observation source, including source
+  admission failures, and [PID lookups](#process-lookup-replies) submitted
+  to the device. Inspect `transport_win32`, `status_domain` and
   `status` separately. A null status is unknown. Only `accepted` results reached
   the parser. A late complete read can still have a rejection reason.
   `refused` counts requests beyond the [scan limit](ARCHITECTURE.md#process-field-read-receipts)

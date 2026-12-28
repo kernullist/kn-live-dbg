@@ -449,7 +449,13 @@ static std::wstring BuildReadSeries(const HiddenProcessReadLog& log, const Proce
             << L",\"native_read_kind\":" << Measured(out.Kind != 0, out.Kind)
             << L",\"driver_abi\":" << Measured(out.Abi != 0, out.Abi)
             << L",\"source_epoch\":\"" << out.Epoch << L"\",\"backend_contract\":" << mcpjson::Quote(out.Contract)
-            << L",\"validation_reason\":" << mcpjson::Quote(out.Validation) << L"}";
+            << L",\"validation_reason\":" << mcpjson::Quote(out.Validation);
+        if (out.Lookup && out.LookupReturned)
+        {
+            json << L",\"lookup_returned_bytes\":" << *out.LookupReturned
+                << L",\"lookup_reply_size\":" << Measured(out.LookupSize.has_value(), out.LookupSize.value_or(0));
+        }
+        json << L"}";
     }
     json << L"],\"undescribed\":" << series.Rows.size() - described << L",\"receipts\":";
     if (!ranges) { json << L"null}"; return json.str(); }

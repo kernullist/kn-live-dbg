@@ -3,6 +3,7 @@
 #include "HiddenProcessPolicy.h"
 #include "ObservationSource.h"
 #include "ProcessScanBudget.h"
+#include "ProcessResolveObservation.h"
 
 #include <array>
 #include <cstring>
@@ -26,6 +27,8 @@ struct ProcessReadOutcome
     std::optional<uint32_t> Transferred;
     std::optional<uint32_t> Transport;
     bool TransportSucceeded = false;
+    std::optional<uint32_t> LookupReturned;
+    std::optional<uint32_t> LookupSize;
     std::optional<bool> CopyAttempted;
     bool SideEffects = false;
     bool Cancelled = false;
@@ -40,7 +43,8 @@ struct ProcessReadOutcome
     auto Key() const
     {
         return std::tie(Lookup, Origin, Invoked, Accepted, State, Rejection, Domain, Code, Transferred,
-            Transport, TransportSucceeded, CopyAttempted, SideEffects, Cancelled, Late, Revalidated,
+            Transport, TransportSucceeded, LookupReturned, LookupSize, CopyAttempted,
+            SideEffects, Cancelled, Late, Revalidated,
             Kind, Abi, Epoch, Contract, Validation);
     }
     bool operator<(const ProcessReadOutcome& other) const { return Key() < other.Key(); }
@@ -172,6 +176,7 @@ struct HiddenProcessReadLog : ProcessReadSeries
 
 std::wstring BuildProcessBudgetJson(const HiddenProcessReadLog& log);
 std::wstring BuildProcessBudgetFixture();
+std::wstring BuildProcessLookupFixture();
 std::wstring BuildProcessSupplementJson(const HiddenProcessReadLog& log, bool ranges);
 std::wstring BuildProcessSupplementFixture();
 std::wstring BuildHiddenProcessInventoryFixture();
@@ -349,7 +354,7 @@ public:
         if (const auto* stop = ScanStop()) { out.Rejection = stop; }
         else if (!value) { out.Rejection = L"invalid_output"; }
         else if (!SameSource()) { out.Rejection = L"source_changed"; }
-        else if (!Log.Budget.Charge(ProcessScanWork::Lookup, 0))
+        else if (!Log.Budget.Charge(ProcessScanWork::Lookup, sizeof(KNDBG_PROCESS_RESOLVE_RESPONSE)))
         {
             out.State = ObservationReadState::BudgetDeferred;
             out.Rejection = Log.Budget.Check();
@@ -358,7 +363,7 @@ public:
         {
             Lookup(pid, object, out);
             if (const auto* stopped = ScanStop()) { out.Rejection = stopped; }
-            else if (!SameSource()) { out.Rejection = L"source_changed"; }
+            else if (!SameSource() || (out.Epoch && out.Epoch != Log.Epoch)) { out.Rejection = L"source_changed"; }
             out.Accepted = out.Rejection.empty() && out.State == ObservationReadState::Complete && object;
         }
         row->Ended = Now();
@@ -374,17 +379,37 @@ protected:
     virtual const wchar_t* StopReason() const = 0;
     virtual void Lookup(uint32_t pid, uint64_t& object, ProcessReadOutcome& out) = 0;
 
-    static void CompleteLookup(uint32_t pid, bool ok, uint32_t status, uint32_t actualPid,
-        uint64_t address, uint64_t& object, ProcessReadOutcome& out)
+    static void CompleteLookup(uint32_t pid, bool ok, const ProcessResolveObservation& reply,
+        const ProcessAddressContext& context, uint64_t& object, ProcessReadOutcome& out)
     {
-        out.Invoked = true;
-        if (!ok)
+        out.Invoked = reply.Attempted;
+        out.Epoch = reply.Epoch;
+        out.Abi = reply.Abi;
+        if (reply.Abi) { out.Contract = L"abi17_resolve_process"; }
+        if (reply.Attempted)
+        {
+            out.Transport = reply.Win32;
+            out.TransportSucceeded = reply.Succeeded;
+            out.LookupReturned = reply.Returned;
+            out.LookupSize = reply.ReportedSize;
+        }
+        if (reply.Rejection)
+        {
+            out.Validation = out.Rejection = reply.Rejection;
+            if (out.Rejection == L"source_changed") { out.State = ObservationReadState::IdentityChanged; }
+            else if (reply.Attempted) { out.State = ObservationReadState::Conflict; }
+        }
+        else if (!ok || !reply.Attempted || !reply.Succeeded)
         {
             out.State = ObservationReadState::Failed;
             out.Rejection = L"lookup_failed";
-            if (status) { out.Domain = L"win32"; out.Code = status; }
+            if (reply.Attempted && !reply.Succeeded)
+            {
+                out.Domain = L"win32";
+                out.Code = reply.Win32;
+            }
         }
-        else if (actualPid != pid || !address)
+        else if (context.ProcessId != pid || !context.Eprocess)
         {
             out.State = ObservationReadState::Conflict;
             out.Rejection = L"lookup_identity";
@@ -392,7 +417,7 @@ protected:
         else
         {
             out.State = ObservationReadState::Complete;
-            object = address;
+            object = context.Eprocess;
         }
     }
 

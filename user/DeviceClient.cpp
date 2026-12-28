@@ -832,76 +832,21 @@ bool DeviceClient::ResolveProcess(
     uint32_t userDirectoryTableBaseOffset,
     ProcessAddressContext* context,
     std::wstring* error,
-    DWORD* deviceError)
+    DWORD* deviceError,
+    ProcessResolveObservation* observation,
+    uint64_t expectedEpoch)
 {
-    bool ok = false;
-
-    do
-    {
-        if (deviceError != nullptr)
+    // Open, Close and QueryVersion also hold this lock. A reviewed command
+    // may already hold sessionMutex_, so do not acquire that lock here.
+    std::lock_guard<std::mutex> connection(managedCallbackMutex_);
+    ProcessResolveObservation local;
+    return ObserveProcessResolve(processId, directoryTableBaseOffset, userDirectoryTableBaseOffset,
+        context, error, deviceError, observation ? *observation : local, expectedEpoch, ObservationEpoch(),
+        (versionFlags_.load() & KNDBG_VERSION_FLAG_DEFAULT_WRITE_DENIED) != 0, AddressSpace(),
+        [&](DWORD code, void* buffer, DWORD input, DWORD output, DWORD* returned, DWORD* status)
         {
-            *deviceError = ERROR_SUCCESS;
-        }
-
-        if (context == nullptr || processId == 0 || directoryTableBaseOffset == 0)
-        {
-            if (deviceError != nullptr)
-            {
-                *deviceError = ERROR_INVALID_PARAMETER;
-            }
-            if (error != nullptr)
-            {
-                *error = L"Invalid process resolve request";
-            }
-            break;
-        }
-
-        union
-        {
-            KNDBG_PROCESS_RESOLVE_REQUEST Request;
-            KNDBG_PROCESS_RESOLVE_RESPONSE Response;
-        } buffer = {};
-
-        buffer.Request.Size = sizeof(KNDBG_PROCESS_RESOLVE_REQUEST);
-        buffer.Request.ProcessId = processId;
-        buffer.Request.DirectoryTableBaseOffset = directoryTableBaseOffset;
-        buffer.Request.UserDirectoryTableBaseOffset = userDirectoryTableBaseOffset;
-
-        DWORD returned = 0;
-        if (!Ioctl(
-                IOCTL_KNDBG_RESOLVE_PROCESS,
-                &buffer,
-                sizeof(KNDBG_PROCESS_RESOLVE_REQUEST),
-                sizeof(KNDBG_PROCESS_RESOLVE_RESPONSE),
-                &returned,
-                error,
-                deviceError))
-        {
-            break;
-        }
-
-        if (returned < sizeof(KNDBG_PROCESS_RESOLVE_RESPONSE))
-        {
-            if (deviceError != nullptr)
-            {
-                *deviceError = ERROR_INSUFFICIENT_BUFFER;
-            }
-            if (error != nullptr)
-            {
-                *error = L"Short process resolve response";
-            }
-            break;
-        }
-
-        context->Flags = buffer.Response.Flags;
-        context->ProcessId = buffer.Response.ProcessId;
-        context->Eprocess = buffer.Response.Eprocess;
-        context->DirectoryTableBase = buffer.Response.DirectoryTableBase;
-        context->UserDirectoryTableBase = buffer.Response.UserDirectoryTableBase;
-        ok = true;
-    } while (false);
-
-    return ok;
+            return Ioctl(code, buffer, input, output, returned, error, status, true);
+        });
 }
 
 bool DeviceClient::SetWriteMode(bool enabled, std::wstring* error)

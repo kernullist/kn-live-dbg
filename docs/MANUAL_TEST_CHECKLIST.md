@@ -41,9 +41,17 @@ stalls yields one turn without completing a pair. Check the two recovery
 periods, zero budget, cancellation and a complete change of candidates.
 After building, `--self-test all` includes the linked scheduler controls.
 
+Run `--lookup-json` on the standalone hidden-process test executable.
+Expect 24 [lookup admissions](COMMAND_REFERENCE.md#process-lookup-replies),
+960 charged bytes, 21 submissions and two accepted objects. Check that
+a denial with 12 returned bytes has no interpreted size. The 39-byte
+success must retain its reported size of 40, fail validation and have
+no native error. Run `tools/validate-native-read.ps1` to check closed,
+unqualified and replaced connections using the Windows null device.
+
 Run `--budget-json` on the standalone hidden-process test executable.
 Match [the shared counters](COMMAND_REFERENCE.md#process-scan-limits)
-to 14 admissions, 3,409,592 requested bytes and one close. Verify the
+to 14 admissions, 3,409,632 requested bytes and one close. Verify the
 50 ms queue wait and 25 ms preparation leave 9,925 ms for execution.
 The extra scalar read at expiry has no invocation. Check that denial
 has one attempt and a retry without a length cannot reuse a prior

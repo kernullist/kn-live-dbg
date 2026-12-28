@@ -516,10 +516,146 @@ namespace
         void Lookup(uint32_t pid, uint64_t& object, ProcessReadOutcome& out) override
         {
             if (pid == 101) { out.Rejection = L"layout_unavailable"; return; }
-            CompleteLookup(pid, pid != 102, 5, 100, kObject, object, out);
+            ProcessResolveObservation receipt;
+            ProcessAddressContext context{};
+            const bool ok = ObserveProcessResolve(pid, 0x28, 0, &context, nullptr, nullptr, receipt,
+                9, 9, true, AddressSpaceDescriptor::FromPagingLevels(4),
+                [&](DWORD, void* data, DWORD, DWORD, DWORD* returned, DWORD* status)
+            {
+                if (pid == 102) { *status = ERROR_ACCESS_DENIED; return false; }
+                *static_cast<KNDBG_PROCESS_RESOLVE_RESPONSE*>(data) = {
+                    sizeof(KNDBG_PROCESS_RESOLVE_RESPONSE), 0, 100, 0, kObject, 0x4000, 0};
+                *returned = sizeof(KNDBG_PROCESS_RESOLVE_RESPONSE);
+                return true;
+            });
+            CompleteLookup(pid, ok, receipt, context, object, out);
             if (StopAfterLookup) { Stop = L"deadline"; }
         }
     };
+
+    // All replies here come from the owned responder below. Never open a
+    // device or enumerate real processes for a protocol regression test.
+    struct LookupReader final : HiddenProcessObservedReader
+    {
+        enum class Mode
+        {
+            Good, Denied, Short, NoHeader, Long, Size, Reserved, Flags, WrongPid, MissingObject,
+            UnalignedObject, UserObject, NoRoot, BadRoot, UserUnexpected, UserMissingFlag, UserNoRoot,
+            UserBadRoot, UserValid, Closed, Unqualified, Replaced, Late, Cancelled, Count
+        };
+        Mode Test = Mode::Good;
+        bool Valid = true;
+        unsigned Sent = 0;
+        const wchar_t* Stop = nullptr;
+        ProcessResolveObservation Reply;
+
+        LookupReader(ScalarSource& source, HiddenProcessReadLog& log)
+            : HiddenProcessObservedReader(source, log, nullptr) {}
+        const wchar_t* StopReason() const override { return Stop; }
+        void Lookup(uint32_t pid, uint64_t& object, ProcessReadOutcome& out) override
+        {
+            constexpr auto userFlag = KNDBG_PROCESS_FLAG_USER_DTB_AVAILABLE;
+            const bool requestUser = Test >= Mode::UserMissingFlag && Test <= Mode::UserValid;
+            const uint32_t userOffset = requestUser ? 0x80u : 0u;
+            const uint64_t epoch = Test == Mode::Closed ? 0 : Test == Mode::Replaced ? 10 : 9;
+            const unsigned previous = Sent;
+            DWORD status = ERROR_SUCCESS;
+            ProcessAddressContext context{7, 11, 13, 17, 19};
+            const bool ok = ObserveProcessResolve(pid, 0x28, userOffset, &context, nullptr, &status, Reply,
+                9, epoch, Test != Mode::Unqualified, AddressSpaceDescriptor::FromPagingLevels(4),
+                [&](DWORD code, void* buffer, DWORD input, DWORD output, DWORD* returned, DWORD* error)
+            {
+                ++Sent;
+                KNDBG_PROCESS_RESOLVE_REQUEST request{};
+                std::memcpy(&request, buffer, sizeof(request));
+                Valid = Valid && code == IOCTL_KNDBG_RESOLVE_PROCESS && input == 24 && output == 40 &&
+                    request.Size == input && !request.Flags && !request.Reserved && request.ProcessId == pid &&
+                    request.DirectoryTableBaseOffset == 0x28 && request.UserDirectoryTableBaseOffset == userOffset &&
+                    !*returned && !*error;
+                auto& r = *static_cast<KNDBG_PROCESS_RESOLVE_RESPONSE*>(buffer);
+                r = {40, 0, pid, 0, kObject, 0x12345000, 0};
+                *returned = 40;
+                switch (Test)
+                {
+                case Mode::Denied: *returned = 12; *error = ERROR_ACCESS_DENIED; return false;
+                case Mode::Short: *returned = 39; break;
+                case Mode::NoHeader: *returned = 3; break;
+                case Mode::Long: *returned = 41; break;
+                case Mode::Size: r.Size = 24; break;
+                case Mode::Reserved: r.Reserved = 1; break;
+                case Mode::Flags: r.Flags = 2; break;
+                case Mode::WrongPid: ++r.ProcessId; break;
+                case Mode::MissingObject: r.Eprocess = 0; break;
+                case Mode::UnalignedObject: ++r.Eprocess; break;
+                case Mode::UserObject: r.Eprocess = 0x4000; break;
+                case Mode::NoRoot: r.DirectoryTableBase = 0; break;
+                case Mode::BadRoot: r.DirectoryTableBase |= 1; break;
+                case Mode::UserUnexpected:
+                case Mode::UserValid: r.Flags = userFlag; r.UserDirectoryTableBase = 0x12346000; break;
+                case Mode::UserMissingFlag: r.UserDirectoryTableBase = 0x12346000; break;
+                case Mode::UserNoRoot: r.Flags = userFlag; break;
+                case Mode::UserBadRoot: r.Flags = userFlag; r.UserDirectoryTableBase = 1ull << 60; break;
+                case Mode::Late: Stop = L"deadline"; break;
+                case Mode::Cancelled: Stop = L"cancelled"; break;
+                default: break;
+                }
+                return true;
+            });
+            const bool submitted = Test != Mode::Closed && Test != Mode::Unqualified && Test != Mode::Replaced;
+            const bool validReply = Test == Mode::Good || Test == Mode::UserValid ||
+                Test == Mode::Late || Test == Mode::Cancelled;
+            Valid = Valid && Reply.Attempted == submitted && Sent - previous == (submitted ? 1u : 0u) &&
+                Reply.Epoch == epoch && validReply == ok;
+            if (ok)
+            {
+                Valid = Valid && !status && context.ProcessId == pid && context.Eprocess == kObject &&
+                    context.DirectoryTableBase == 0x12345000 && context.Flags == (requestUser ? userFlag : 0) &&
+                    context.UserDirectoryTableBase == (requestUser ? 0x12346000ull : 0ull);
+            }
+            else
+            {
+                const DWORD expected = Test == Mode::Denied ? ERROR_ACCESS_DENIED :
+                    Test == Mode::Short || Test == Mode::NoHeader ? ERROR_INSUFFICIENT_BUFFER :
+                    Test == Mode::Closed || Test == Mode::Replaced ? ERROR_INVALID_HANDLE : ERROR_INVALID_DATA;
+                Valid = Valid && status == expected && context.Flags == 7 && context.ProcessId == 11 &&
+                    context.Eprocess == 13 && context.DirectoryTableBase == 17 && context.UserDirectoryTableBase == 19;
+            }
+            CompleteLookup(pid, ok, Reply, context, object, out);
+        }
+    };
+
+    bool ExerciseProcessLookups(std::wstring* json)
+    {
+        using Mode = LookupReader::Mode;
+        ScalarSource source;
+        auto log = std::make_shared<HiddenProcessReadLog>(source.Caps, 9, true);
+        log->Budget.Begin([]() { return 50ull; }, nullptr);
+        LookupReader reader(source, *log);
+        reader.Enter(ProcessReadPhase::Hint);
+        for (unsigned i = 0; i < static_cast<unsigned>(Mode::Count); ++i)
+        {
+            reader.Test = static_cast<Mode>(i);
+            reader.Stop = nullptr;
+            uint64_t object = 71;
+            const bool good = reader.Test == Mode::Good || reader.Test == Mode::UserValid;
+            if (reader.Resolve(100 + i, &object) != good || object != (good ? kObject : 71) || !reader.Valid)
+            {
+                return false;
+            }
+        }
+        log->Budget.Finish();
+        if (reader.Sent != 21 || source.Calls || log->Rows.size() != 24 ||
+            log->Budget.Total.Calls != 24 || log->Budget.Total.Bytes != 24 * 40) { return false; }
+        if (json)
+        {
+            HiddenProcessScanResult batch;
+            batch.ReadLog = log;
+            *json = L"{\"full\":" + BuildHiddenProcessJson(batch, true) +
+                L",\"summary\":" + BuildHiddenProcessJson(batch) +
+                L",\"event\":" + BuildHiddenProcessEventJson(batch, {}) + L"}";
+        }
+        return true;
+    }
 
     bool ExerciseHandleFailures(std::wstring* json)
     {
@@ -628,7 +764,7 @@ namespace
                 }, entries, &warning) && entries.size() == 1 && reader.ReadMemory(kObject, 8, &bytes, &warning);
             return SupplementResult{ok, ok, entries.size()};
         })) { return false; }
-        if (budget.Total.Calls != 14 || budget.Total.Bytes != 16 + 0x40000 + 3 * sizeof(PROCESSENTRY32W) + 3 * 1024 * 1024 ||
+        if (budget.Total.Calls != 14 || budget.Total.Bytes != 16 + sizeof(KNDBG_PROCESS_RESOLVE_RESPONSE) + 0x40000 + 3 * sizeof(PROCESSENTRY32W) + 3 * 1024 * 1024 ||
             budget.CleanupCalls != 1 || budget.QualificationMs() != 5000) { return false; }
         reader.Enter(ProcessReadPhase::Before, 100);
         now = 10099;
@@ -794,6 +930,12 @@ namespace
     }
 }
 
+std::wstring BuildProcessLookupFixture()
+{
+    std::wstring json;
+    return ExerciseProcessLookups(&json) ? json : L"";
+}
+
 std::wstring BuildProcessBudgetFixture()
 {
     std::wstring json;
@@ -835,6 +977,7 @@ bool HiddenProcessPolicySelfTest(uint32_t* checks)
     check(ExerciseInventories(nullptr));
     check(ExerciseSupplementReads(nullptr));
     check(ExerciseProcessBudget(nullptr));
+    check(ExerciseProcessLookups(nullptr));
     const auto base = ValidQualification();
     HiddenProcessMembership discovery;
     discovery.Cid = true;
