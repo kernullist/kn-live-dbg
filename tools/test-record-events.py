@@ -396,6 +396,95 @@ def admission_controls(oracle, groups):
     return sample
 
 
+def timing_controls(oracle, groups, sample, cmd, path, prefix, fields, line):
+    def dist(values):
+        bins = [0] * 15
+        for n in values:
+            bins[0 if not n else 1 if n == 1 else 2 if n <= 4 else 3 if n <= 16 else 4] += 1
+        return dict(count=len(values), sum=sum(values), max=max(values, default=None), bins=bins)
+
+    def run(data, options, code, message):
+        path.write_bytes(prefix + line(dict(fields, live_source_admission_json=json.dumps(data))))
+        proc = subprocess.run(cmd + options, timeout=60, capture_output=True)
+        oracle.check(proc.returncode == code and bool(proc.stdout) == (code in (0, 3)), message)
+        if proc.stdout:
+            report = json.loads(proc.stdout)
+            oracle.check(report["admission"] == data and report["receipt_sha256"] ==
+                         hashlib.sha256(path.read_bytes()).hexdigest(), "closed log replay and input digest")
+            return report
+
+    read = M["admission"]
+    timing = dict(clock="store_steady_us", duration=50, before_arm=0, valid=2, empty=0, first=4, last=30,
+                  longest_start=4, longest_failures=1, longest_invalid=0, wait=dist([0, 2, 1]),
+                  read=dist([2, 1]), failed_read=dist([7]), publish=dist([1, 0, 2]), gaps=dist([4, 26, 20]))
+    current = dict(sample, timing=timing)
+    strict = ["--require-drain-timing"]
+    budget = ["--max-drain-gap-us"]
+    run(sample, strict, 1, "legacy timing unavailable")
+    run(sample, budget + ["30"], 1, "no SLO claim for an earlier format")
+    output = run(current, strict + ["--require-driver-counters"] + budget + ["26"], 0, "inclusive gap limit")
+    bounds = output["drain_percentile_upper_us"]
+    oracle.check(bounds["gaps"] == dict(p50=26, p95=26, p99=26) and bounds["wait"]["p50"] == 1
+                 and output["drain_gap_budget"] == dict(limit_us=26, passed=True), "bounded ranks and threshold")
+    output = run(current, budget + ["25"], 3, "measured gap beyond budget")
+    oracle.check(output["drain_gap_budget"] == dict(limit_us=25, passed=False), "failed SLO retains evidence")
+    for value in ("-1", "0.5", str(1 << 64)):
+        run(current, budget + [value], 2, "invalid limit")
+    run(dict(current, timing=dict(timing, longest_start=5)), [], 1, "gap overlapping a valid reply")
+
+    no_reads = dict(sample, samples=0, rows=0, direct=9, duplicates=dict.fromkeys(groups, 0),
+                    baseline="none", begin=None, end=None, dropped_change=None, sequence_gaps=None)
+    del no_reads["driver"]
+    miss = dict(timing, valid=0, first=None, last=None, longest_start=0, wait=dist([0]), read=dist([]),
+                publish=dist([1]), gaps=dist([50]))
+    failed = dict(no_reads, timing=miss)
+    output = run(failed, strict + budget + ["1000"], 3, "no valid reply is never a met target")
+    oracle.check(output["drain_percentile_upper_us"]["read"] == dict.fromkeys(("p50", "p95", "p99"), None)
+                 and not output["drain_gap_budget"]["passed"], "no observations do not become zero read time")
+    quiet = dict(failed, failures=0, timing=dict(miss, longest_failures=0, wait=dist([]),
+                 failed_read=dist([]), publish=dist([])))
+    run(quiet, strict, 0, "no requests still yields a measured gap")
+    for field, value in (("first", 0), ("last", 0), ("longest_failures", 0), ("longest_start", 1)):
+        reject(oracle, lambda: read(Oracle(), dict(failed, timing=dict(miss, **{field: value})), groups),
+               "impossible all-failed window")
+    alone = dict(timing, last=4, first=4, valid=1, longest_start=4, longest_invalid=1, gaps=dist([4, 46]))
+    malformed = dict(sample, end=dict(sample["end"], valid=False), invalid=1, timing=alone,
+                     dropped_change=None, sequence_gaps=None)
+    del malformed["driver"]
+    oracle.check(read(oracle, malformed, groups) == malformed, "unusable reply cannot split the last gap")
+    run(malformed, budget + ["45"], 3, "trailing gap participates in limit")
+    reject(oracle, lambda: read(Oracle(), dict(malformed, timing=dict(alone, longest_invalid=0)), groups),
+           "invalid last reply missing from the trailing maximum")
+    reject(oracle, lambda: read(Oracle(), dict(current, timing=dict(timing, before_arm=1,
+           wait=dist([0] * 3), read=dist([0] * 2), failed_read=dist([0]), publish=dist([0] * 3))), groups),
+           "a call spanning arm cannot have all zero durations")
+    leading = dict(alone, first=46, last=46, longest_start=0, longest_invalid=0)
+    run(dict(malformed, timing=leading), budget + ["45"], 3, "first response delay participates in limit")
+    from_before = dict(current, timing=dict(timing, before_arm=1, wait=dist([61, 2, 1])))
+    oracle.check(read(oracle, from_before, groups) == from_before, "keep whole wait on a call spanning arm")
+    for invalid in (dict(timing, valid=1), dict(timing, before_arm=4), dict(timing, empty=1),
+                    dict(timing, wait=from_before["timing"]["wait"]), dict(timing, longest_invalid=1),
+                    dict(timing, longest_failures=2), dict(timing, longest_start=0), dict(timing, first=3),
+                    dict(timing, clock="wall_clock"), dict(timing, last=None), dict(timing, duration=49),
+                    dict(timing, read=timing["failed_read"]), {}, None):
+        reject(oracle, lambda: read(Oracle(), dict(current, timing=invalid), groups), "inconsistent drain timing")
+    for key in timing:
+        bad = deepcopy(current)
+        del bad["timing"][key]
+        reject(oracle, lambda: read(Oracle(), bad, groups), "partial timing record")
+        for value in (True, -1, 1 << 64, 0.0, "0", None):
+            bad["timing"][key] = value
+            reject(oracle, lambda: read(Oracle(), bad, groups), "mistyped drain timing")
+    for stage in M["DRAIN_STAGES"]:
+        d = timing[stage]
+        for altered in (dict(d, bins=d["bins"][:-1]), dict(d, count=True), dict(d, sum=False),
+                        dict(d, max=None), dict(d, max=d["max"] - 1, sum=0),
+                        dict(d, bins=[False] + d["bins"][1:]), dict(d, sum=1 << 63),
+                        dict(d, bins=[d["count"]] + [0] * 14)):
+            invalid = dict(timing, **{stage: altered})
+            reject(oracle, lambda: read(Oracle(), dict(current, timing=invalid), groups), "impossible histogram")
+
+
 def live_controls(oracle):
     row = dict(assigned=0, read=0, missing=0, deferred=0, queued=0, ingested=0,
                drain_ingested=0, hints=0, drain_hints=0)
@@ -461,6 +550,7 @@ def live_controls(oracle):
         result = subprocess.run(strict_driver, capture_output=True, timeout=60)
         oracle.check(result.returncode == 0 and json.loads(result.stdout)["admission"] == current,
                      "strict driver log with complete observations")
+        timing_controls(oracle, groups, current, cmd, path, prefix, fields, line)
         for broken in ('{"rows":0,"rows":1}', json.dumps(dict(admission, rows=9)), json.dumps(None)):
             path.write_bytes(line(dict(fields, live_source_admission_json=broken)))
             reject(oracle, lambda: M["live_log"](path), "no silent downgrade for malformed admission")
@@ -511,8 +601,30 @@ def check_live_fixture(oracle, data, report):
                     where = wrong[i]["admission"] if sub is None else wrong[i]["admission"][key]
                     field = key if sub is None else sub
                     old = where[field]
-                    where[field] = old + 1 if type(old) is int else 0
+                    if key == "timing" and sub in ("first", "last", "longest_start", "longest_failures"):
+                        # These vary by execution. A nearby value can be another valid clock history.
+                        where[field] = (1 << 64) - 1
+                    else:
+                        where[field] = old + 1 if type(old) is int else 0
                     reject(oracle, lambda: M["live_cases"](Oracle(), wrong), "mutated admission evidence")
+        if "timing" in case.get("admission", {}):
+            if i == 1:
+                # A known leading maximum with only the last two replies
+                # straddling the failed call. Move that failure to the front.
+                pair = deepcopy(cases)
+                t = pair[i]["admission"]["timing"]
+                n = max(10, t["duration"])
+                buckets = [0] * 15
+                buckets[1] = 8
+                buckets[next(k for k, cap in enumerate(M["DRAIN_LIMITS"]) if n <= cap)] += 1
+                t.update(duration=n + 8, first=n, last=n + 7, longest_start=0, longest_failures=0,
+                         gaps=dict(count=9, sum=n + 8, max=n, bins=buckets))
+                M["live_cases"](oracle, pair)
+                t["longest_failures"] = 1
+                reject(oracle, lambda: M["live_cases"](Oracle(), pair), "failure moved to the leading gap")
+            wrong = deepcopy(cases)
+            del wrong[i]["admission"]["timing"]
+            reject(oracle, lambda: M["live_cases"](Oracle(), wrong), "mixed timing receipt versions")
         if "driver" in case.get("admission", {}):
             wrong = deepcopy(cases)
             del wrong[i]["admission"]["driver"]

@@ -8797,6 +8797,7 @@ bool KernelMonitor::Start(
     std::lock_guard<std::recursive_mutex> lifecycleLock(LifecycleMutex);
     bool ok = false;
     bool initialLogAttempt = false;
+    bool timingStarted = false;
 
     do
     {
@@ -9007,7 +9008,8 @@ bool KernelMonitor::Start(
                 CapturedBytes = 0;
                 CapturedFiles.clear();
             }
-            LiveCursor = timeline->LiveTail();
+            LiveCursor = timeline->BeginLive(LiveTiming);
+            timingStarted = true;
             WatchedUserPidCursor = 0;
             ChannelScanCursor = 0;
             WfpCalloutCursor = 0;
@@ -9192,6 +9194,7 @@ bool KernelMonitor::Start(
             CaptureWriter.join();
         }
     }
+    if (!ok && timingStarted) { timeline->EndLive(LiveTiming); }
     if (!ok && initialLogAttempt)
     {
         std::lock_guard<std::mutex> logLock(LogMutex);
@@ -9352,7 +9355,7 @@ bool KernelMonitor::Stop(std::wstring* error, bool finalShutdown)
 
     // Freeze the upstream tail now; backpressure can leave events there.
     // Do not chase events emitted by shutdown itself beyond this boundary.
-    const auto liveFence = timeline ? timeline->LiveTail() : LiveCursor;
+    const auto liveFence = timeline ? timeline->EndLive(LiveTiming) : LiveCursor;
     const TiSequenceSnapshot tiFence = ti == nullptr ? TiSequenceSnapshot{} : ti->RecentAfterSequenceWithStatus(TiCursorSequence, 1);
     // No queue producer can append now. Classify the admitted/deferred events
     // through the normal identity-fenced paths before draining their work.

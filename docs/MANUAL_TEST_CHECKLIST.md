@@ -108,6 +108,24 @@ The fixture checks legacy and negotiated reads, output extents, failures,
 reference cleanup and a clear during file work. It cannot test kernel
 IRQL or callback teardown. See the [validation record](VALIDATION.md#kmon-timeline-driver-counters-on-2026-12-28).
 
+Check the [drain timing record](COMMAND_REFERENCE.md#kmon-timeline-drain-timing)
+in both controlled schedules. Run the independent clock histories
+from x64 Developer PowerShell.
+
+```powershell
+python tools/test-timeline-drain-time.py
+python tools/analyze-record-events.py --exe $exe --require-complete --require-drain-timing
+```
+
+For a closed test log, require timing and compare the longest gap with
+a limit set before the run. Retest with the observed maximum and one
+microsecond below it when positive. With valid replies the first
+comparison must pass and the second must exit 3 with the report.
+A window without any valid reply must fail even with a generous limit.
+Check that an older record succeeds by default and fails the timing
+requirement. Verify that gaps sum to the window through the stop fence.
+See the [controlled results](VALIDATION.md#kmon-timeline-drain-timing-on-2026-12-28).
+
 Run the [standalone allocation test](../tools/timeline-admission-selftest.cpp)
 in a separate executable. Check the [retry and partial insertion results](VALIDATION.md#kmon-timeline-admission-on-2026-12-28).
 Keep the replacement allocator out of every controller build.
@@ -570,6 +588,13 @@ if ($LASTEXITCODE) { throw 'Link failed' }
 & "$probe\test.exe"
 if ($LASTEXITCODE) { throw 'Admission test failed' }
 ```
+
+To measure controller timings, repeat the build in a new directory,
+substituting [timeline-drain-load.cpp](../tools/timeline-drain-load.cpp)
+for the allocation test source. Use separate executables. For each pair
+expect 100,000 valid empty replies and then 60,000 valid replies with
+10,000 assigned rows. Repeat three times. Keep every maximum and record
+competing workloads. The two callers share one I/O mutex.
 
 The test must reach failures after zero, one and two committed rows.
 Each retry must restore the same three IDs. The exact allocation count

@@ -404,6 +404,164 @@ def live_flow(oracle, flow):
     return dict(totals=totals, groups=groups)
 
 
+# Each nonempty bucket includes its right endpoint. No allocation or
+# iteration in the reader depends on an untrusted observation count.
+DRAIN_LIMITS = (0, *(4 ** k for k in range(13)), (1 << 64) - 1)
+DRAIN_STAGES = ("wait", "read", "failed_read", "publish", "gaps")
+
+
+def drain_distribution(oracle, group, count, known=()):
+    oracle.check(type(group) is dict and set(group) == {"count", "sum", "max", "bins"}
+                 and live_count(group["count"]) and group["count"] == count and live_count(group["sum"]),
+                 "timing population and total")
+    buckets = group["bins"]
+    maximum = group["max"]
+    oracle.check(type(buckets) is list and len(buckets) == len(DRAIN_LIMITS)
+                 and all(map(live_count, buckets)) and sum(buckets) == count, "complete timing histogram")
+    if not count:
+        oracle.check(maximum is None and group["sum"] == 0 and not known, "no measured durations")
+        return
+    oracle.check(live_count(maximum), "measured maximum")
+    # Reserve each independently known observation once, then bound
+    # the attainable sum of all remaining observations by their bins.
+    fixed = list(known)
+    if maximum not in fixed:
+        fixed.append(maximum)
+    remaining = buckets.copy()
+    for value in fixed:
+        oracle.check(live_count(value) and value <= maximum, "known timing must fit maximum")
+        index = next(i for i, cap in enumerate(DRAIN_LIMITS) if value <= cap)
+        remaining[index] -= 1
+        oracle.check(remaining[index] >= 0, "timing histogram must contain known observations")
+    low = high = sum(fixed)
+    floor = 0
+    for cap, amount in zip(DRAIN_LIMITS, remaining):
+        oracle.check(not amount or floor <= maximum, "maximum must occupy the highest nonempty bin")
+        low += amount * floor
+        high += amount * min(cap, maximum)
+        floor = cap + 1
+    oracle.check(low <= group["sum"] <= high, "timing sum must fit bucket counts and observed maximum")
+
+
+def drain_timing(oracle, data):
+    t = data["timing"]
+    scalar = {"duration", "before_arm", "valid", "empty", "longest_start", "longest_failures", "longest_invalid"}
+    oracle.check(type(t) is dict and set(t) == scalar | {"clock", "first", "last", *DRAIN_STAGES}
+                 and t["clock"] == "store_steady_us" and all(live_count(t[k]) for k in scalar),
+                 "closed controller timing window")
+    samples, failed, invalid = data["samples"], data["failures"], data["invalid"]
+    valid, attempts = samples - invalid, samples + failed
+    duration, start, first, last = t["duration"], t["longest_start"], t["first"], t["last"]
+    oracle.check(t["valid"] == valid and t["empty"] <= valid and t["before_arm"] <= attempts
+                 and t["longest_failures"] <= failed and t["longest_invalid"] <= invalid,
+                 "timing observations match read outcomes")
+    points = []
+    if samples:
+        points.append(data["end"])
+        if samples > 1 and data["baseline"] == "first":
+            points.append(data["begin"])
+    known = [p for p in points if p["valid"]]
+    empty = sum(p["rows"] == 0 for p in known)
+    other_rows = data["rows"] - sum(p["rows"] for p in points)
+    other_nonempty = valid - t["empty"] - (len(known) - empty)
+    unknown_invalid = invalid - (len(points) - len(known))
+    oracle.check(empty <= t["empty"] and 0 <= other_nonempty <= other_rows
+                 <= 1024 * (other_nonempty + unknown_invalid), "empty replies match row population")
+    for key, count in (("wait", attempts), ("publish", attempts), ("read", samples), ("failed_read", failed)):
+        drain_distribution(oracle, t[key], count)
+        if count and not t["before_arm"]:
+            oracle.check(t[key]["max"] <= duration, "in-window calls fit observation time")
+    oracle.check(t["before_arm"] <= sum(t[k]["sum"] for k in DRAIN_STAGES[:-1]),
+                 "a call queued before arm spans at least one clock tick")
+    gaps = t["gaps"]
+    oracle.check(type(gaps) is dict and live_count(gaps["max"]) and gaps["sum"] == duration,
+                 "gaps exactly cover the measured window")
+    maximum = gaps["max"]
+    finish = start + maximum
+    if not valid:
+        oracle.check(first is None and last is None and start == 0 and maximum == duration
+                     and t["longest_failures"] == failed and t["longest_invalid"] == invalid,
+                     "no valid reply leaves the whole interval unobserved")
+        fixed = [duration]
+    else:
+        oracle.check(live_count(first) and live_count(last) and first <= last <= duration
+                     and (valid > 1 or first == last), "ordered reply boundaries")
+        tail = duration - last
+        # The first maximum wins, even if several publications shared a
+        # clock tick. Invalid endpoint replies belong to the outer gaps.
+        leading = first == maximum
+        trailing = not leading and start == last
+        initial = data["begin"] if data["baseline"] == "first" else None
+        left_bad = int(initial is not None and not initial["valid"])
+        right_bad = int(not data["end"]["valid"])
+        inside = t["longest_invalid"]
+        minimum = left_bad if leading else right_bad if trailing else 0
+        outside = left_bad + right_bad - minimum
+        oracle.check(minimum <= inside <= invalid - outside
+                     and (not leading or initial is None or left_bad or not inside)
+                     and (not trailing or right_bad or not inside), "invalid replies respect the known endpoints")
+        if valid == 1 and (not right_bad or (initial is not None and not left_bad)):
+            # With just one usable reply and one end fixed at that reply,
+            # all invalid samples are known to be on its other side.
+            oracle.check(inside == (invalid if leading == (not right_bad) else 0),
+                         "one usable response splits the invalid samples")
+        fixed = [first, tail]
+        if first == maximum:
+            oracle.check(start == 0, "earliest maximum includes the leading gap")
+        elif start == last:
+            oracle.check(tail == maximum and last - first <= (valid - 1) * (maximum - 1),
+                         "trailing maximum follows shorter internal gaps")
+        else:
+            oracle.check(valid >= 2 and first <= start and finish <= last and maximum > 0,
+                         "longest interval cannot straddle a known reply")
+            before, after = start - first, last - finish
+            oracle.check(not before or maximum > 1, "only strictly shorter gaps precede the first maximum")
+            left = (before + maximum - 2) // (maximum - 1) if before else 0
+            right = (after + maximum - 1) // maximum
+            oracle.check(left + right <= valid - 2, "enough observations around the longest internal gap")
+            fixed.append(maximum)
+            if valid == 3:
+                fixed.append(before + after)
+        if valid == 2 and len(fixed) == 2:
+            fixed.append(last - first)
+    drain_distribution(oracle, gaps, valid + 1, fixed)
+
+
+def drain_percentiles(timing):
+    # Nearest-rank upper bounds, never point estimates within a bucket.
+    result = {}
+    for name in DRAIN_STAGES:
+        dist = timing[name]
+        summary = {}
+        for rank in (50, 95, 99):
+            target = (dist["count"] * rank + 99) // 100
+            value = None
+            if target:
+                for cap, amount in zip(DRAIN_LIMITS, dist["bins"]):
+                    target -= amount
+                    if target <= 0:
+                        value = min(cap, dist["max"])
+                        break
+            summary[f"p{rank}"] = value
+        result[name] = summary
+    return result
+
+
+def apply_drain_budget(reports, require, limit):
+    if not require and limit is None:
+        return True
+    if not reports or any("timing" not in r.get("admission", {}) for r in reports):
+        raise ValueError("drain timing unavailable")
+    passed = True
+    if limit is not None:
+        for report in reports:
+            timing = report["admission"]["timing"]
+            met = timing["valid"] > 0 and timing["gaps"]["max"] <= limit
+            report["drain_gap_budget"] = dict(limit_us=limit, passed=met)
+            passed &= met
+    return passed
+
+
 def driver_interval(oracle, data, change, gaps):
     # Counter snapshots cover the same rows as each drain header. A
     # missing receipt inside the window invalidates cross-epoch arithmetic
@@ -476,6 +634,8 @@ def admission(oracle, data, groups):
               "dropped_change", "sequence_gaps", *counters}
     if type(data) is dict and "driver" in data:
         fields.add("driver")
+    if type(data) is dict and "timing" in data:
+        fields.add("timing")
     oracle.check(type(data) is dict and set(data) == fields and data["scope"] == "timeline_admission"
                  and data["balanced"] is True and all(live_count(data[k]) for k in counters),
                  "balanced live admission counters")
@@ -529,6 +689,8 @@ def admission(oracle, data, groups):
     for key, value in (("dropped_change", change), ("sequence_gaps", gaps)):
         oracle.check((data[key] is None or live_count(data[key])) and data[key] == value,
                      "driver counter and sequence observations are separate and nullable")
+    if "timing" in data:
+        drain_timing(oracle, data)
     return data
 
 
@@ -561,6 +723,20 @@ def fixture_admission(oracle, mixed, data, groups):
             expected.update(regressions=0, end=dict(next=21, remaining=0, dropped=8, rows=0, valid=True))
             expected["driver"] = dict(samples=2, discontinuities=1, begin=snapshot(4, 4, 1, 8),
                                       end=snapshot(5, 6, 2, 18), thread_shed=None, overwritten=None, unseen_rows=None)
+    if "timing" in data:
+        t = data["timing"]
+        oracle.check("driver" in data and t["before_arm"] == 0 and t["empty"] == (1 if mixed else 2),
+                     "native timing covers only calls after arming")
+        if mixed:
+            # The only failure is between the penultimate and final valid
+            # replies. Equal publication times can hide a zero-length gap.
+            gaps = t["gaps"]
+            eligible = (t["first"] != gaps["max"] and t["longest_start"] < t["last"] and
+                        t["longest_start"] + gaps["max"] == t["last"])
+            oracle.check((eligible or not t["longest_failures"]) and
+                         (not eligible or gaps["bins"][0] or t["longest_failures"]),
+                         "scripted failure immediately precedes the last reply")
+        expected["timing"] = t
     oracle.check(actual == dict(expected, scope="timeline_admission", balanced=True, duplicates=duplicates),
                  "known read, abandonment, deduplication and reset schedule")
     return actual
@@ -586,6 +762,10 @@ def live_cases(oracle, cases):
             report["admission"] = fixture_admission(oracle, index, case["admission"], report["groups"])
             oracle.check(("driver" in report["admission"]) == ("driver" in cases[0]["admission"]),
                          "both fixture schedules use the same driver receipt format")
+            oracle.check(("timing" in report["admission"]) == ("timing" in cases[0]["admission"]),
+                         "both fixture schedules use the same timing format")
+            if "timing" in report["admission"]:
+                report["drain_percentile_upper_us"] = drain_percentiles(report["admission"]["timing"])
         for key, row in report["groups"].items():
             assigned, read, late = expected[index].get(key, (0, 0, 0))
             queued = 0 if key == "other_source" else read
@@ -657,6 +837,8 @@ def live_log(path):
                 data = json.loads(fields["live_source_admission_json"], object_pairs_hook=LOAD["unique_object"],
                                   parse_constant=invalid_constant)
                 report["admission"] = admission(oracle, data, report["groups"])
+                if "timing" in data:
+                    report["drain_percentile_upper_us"] = drain_percentiles(data["timing"])
             for column in ("assigned", "read", "missing", "deferred"):
                 oracle.check(unsigned(fields["live_source_" + column]) == report["totals"][column],
                              "source groups match the independent pipeline total")
@@ -703,6 +885,10 @@ def main():
     source.add_argument("--input", type=Path, help="private UTF-8 JSON from record-events, page-reporting or publication-load")
     source.add_argument("--exe", type=Path, help="run an owned KnLiveDbg executable")
     source.add_argument("--live-log", type=Path, help="check a private KMON JSONL file with one terminal pipeline row")
+    parser.add_argument("--require-drain-timing", action="store_true",
+                        help="require arm-to-fence latency and observation gap measurements")
+    parser.add_argument("--max-drain-gap-us", type=int, metavar="N",
+                        help="require measured gaps and exit 3 above N microseconds or without a valid reply")
     parser.add_argument("--require-driver-counters", action="store_true",
                         help="require driver counters for every successful sample and the baseline")
     parser.add_argument("--require-admission", action="store_true",
@@ -712,6 +898,8 @@ def main():
     parser.add_argument("--require-complete", action="store_true",
                         help="exit 3 if any raw page receipts are missing")
     args = parser.parse_args()
+    if args.max_drain_gap_us is not None and not live_count(args.max_drain_gap_us):
+        parser.error("--max-drain-gap-us requires an unsigned 64-bit value")
     if args.live_log:
         if args.require_live_sources or args.require_complete:
             parser.error("fixture requirements cannot be used with --live-log")
@@ -720,8 +908,9 @@ def main():
             raise ValueError("driver counters unavailable")
         if args.require_admission and "admission" not in report:
             raise ValueError("admission evidence unavailable")
+        met = apply_drain_budget([report], args.require_drain_timing, args.max_drain_gap_us)
         print(json.dumps(report, separators=(",", ":")))
-        return 0
+        return 0 if met else 3
     binary = None
     if args.exe:
         exe = args.exe.resolve(strict=True)
@@ -740,9 +929,10 @@ def main():
         raise ValueError("admission controls unavailable")
     if args.require_live_sources and "live_sources" not in result:
         raise ValueError("timeline controls unavailable")
+    met = apply_drain_budget(result.get("live_sources"), args.require_drain_timing, args.max_drain_gap_us)
     result.update(receipt_sha256=hashlib.sha256(raw).hexdigest(), binary_sha256=binary)
     print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
-    return 3 if args.require_complete and not result["all_receipts_present"] else 0
+    return 3 if not met or (args.require_complete and not result["all_receipts_present"]) else 0
 
 
 if __name__ == "__main__":

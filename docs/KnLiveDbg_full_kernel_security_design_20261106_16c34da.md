@@ -1046,6 +1046,8 @@ P09·P16의 [네 가지 읽기 상한 비교](ARCHITECTURE.md#comparing-four-rea
 
 개발 브랜치에서는 [선택형 드라이버 카운터](ARCHITECTURE.md#kmon-timeline-driver-counters)로 연결 번호와 링 세대를 대조한다. 누계와 순번이 초기화 전 값을 넘더라도 세대가 바뀌면 구간 증가량은 미확정이다. 같은 잠금 구간에서 혼잡으로 순번을 부여하지 않은 스레드 이벤트, 덮어쓴 행과 전체 읽기가 소비한 행을 따로 기록한다. [종료 보고서](COMMAND_REFERENCE.md#kmon-timeline-driver-counters)에서 유실 누계 증가량은 앞의 두 항목을 더한 값이다. 순번 공백은 덮어쓴 행과 이번 응답에서 확인할 수 없는 소비 행을 더한 값이다. [오프라인 시험](VALIDATION.md#kmon-timeline-driver-counters-on-2026-12-28)은 응답 손상과 다른 읽기가 섞이는 경우를 다룬다. 개별 읽기의 책임과 실제 호스트 부하는 별도 확인이 필요하다.
 
+개발 브랜치의 [링 읽기 시간 측정](ARCHITECTURE.md#kmon-timeline-drain-timing)은 수집 시작부터 종료 기준을 고정할 때까지의 시간을 유효 응답 사이의 간격과 양쪽 끝의 공백으로 나눈다. 빈 응답도 링을 확인한 시점이다. 실패하거나 순번이 잘못된 응답은 공백을 끝내지 않는다. [분석기](COMMAND_REFERENCE.md#kmon-timeline-drain-timing)에서 최장 공백 한도를 지정하면 유효 응답이 없는 구간과 한도를 넘은 구간이 모두 실패로 남는다. [모의 부하 검증](VALIDATION.md#kmon-timeline-drain-timing-on-2026-12-28)은 컨트롤러의 대기·읽기·결과 반영 시간을 구분한다. 개별 콜백 전달과 PID별 관측 여부는 별도 증거가 필요하다.
+
 ### 13.5. sensor flooding과 정상 대형 부하
 
 소스·프로세스·규칙 계열별 quota를 두어 한 대상이 많은 후보를 만들어 전체 스케줄러를 점유하지 못하게 한다. 제한에 걸린 후보는 숨기지 말고 `admission_deferred`와 정확한 대상 범위를 기록한다. 같은 slot의 빠른 변화는 최신값으로 coalesce할 수 있지만, 최초/마지막값·변화 횟수·보존되지 않은 중간 상태를 구분한다.

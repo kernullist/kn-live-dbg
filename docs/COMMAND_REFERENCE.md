@@ -10205,6 +10205,54 @@ slot contributes to both values. An unseen row could reflect a different
 reader or a failed reply. These counters cannot distinguish those causes
 or identify a lost PID. See the [wire contract](ARCHITECTURE.md#kmon-timeline-driver-counters).
 
+<a id="kmon-timeline-drain-timing"></a>
+
+**KMON timeline drain timing**
+
+On development main, use a closed private log with one final
+`coverage.pipeline` row. The example threshold of 250,000 microseconds
+is illustrative. Set a limit for the intended workload before measuring.
+
+```powershell
+python tools/analyze-record-events.py --live-log $log --require-drain-timing
+python tools/analyze-record-events.py --live-log $log --max-drain-gap-us 250000
+python tools/analyze-record-events.py --exe $exe --require-complete --require-drain-timing
+```
+
+The executable runs two controlled schedules. For saved fixture JSON
+use `--input` with the same options. Timing applies to both schedules.
+The reader accepts older records by default. Either timing option
+requires measurements. Missing required evidence or malformed data
+gives exit 1 without a report. A measured window can contain no calls.
+
+`--max-drain-gap-us N` accepts an inclusive unsigned 64-bit limit.
+It returns the report with `drain_gap_budget.limit_us` and `passed`.
+Exit 3 means a maximum exceeded the limit or a window had no valid
+reply. Check completeness separately when also using `--require-complete`.
+A valid empty reply counts as an observation of the ring.
+
+| Under `admission.timing` | Meaning |
+| --- | --- |
+| `clock`, `duration` | Controller steady clock in microseconds and time from arm to the stop fence |
+| `before_arm` | Calls queued before arm whose outcomes arrived inside this window. Durations include the full call |
+| `valid`, `empty` | Usable replies and the subset returning zero rows |
+| `first`, `last` | Offsets of the first and last usable replies, both null without a reply |
+| `wait`, `publish` | All attempts. Time before entering the reader and time from return or exception through admission accounting |
+| `read`, `failed_read` | Reader times for success, including invalid sequences, and for failure or exception |
+| `gaps` | Arm to first valid reply, between replies and last reply to fence |
+| `longest_start`, `longest_failures`, `longest_invalid` | Earliest maximum gap's start offset and counts of failures and unusable responses in it |
+
+Each distribution contains `count`, `sum`, `max` and 15 `bins`.
+The inclusive upper bounds are zero, the powers of four from 1
+through 16,777,216, then all larger values. The report gives
+`drain_percentile_upper_us` for P50, P95 and P99. Each value is the
+upper edge of the nearest-rank bucket capped at the measured maximum.
+A distribution with no samples has a null maximum and null percentiles.
+
+These [measurements](ARCHITECTURE.md#kmon-timeline-drain-timing) end at
+publication in the store. They cannot establish callback delivery,
+per-process visibility, or the latency of an individual device request.
+
 <a id="kmon-process-creation-hints"></a>
 
 **KMON process creation hints**

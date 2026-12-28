@@ -981,6 +981,9 @@
     <ClInclude Include="TimelineStore.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="TimelineDrainTiming.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="TimelineControlObservation.h">
       <Filter>Header Files</Filter>
     </ClInclude>

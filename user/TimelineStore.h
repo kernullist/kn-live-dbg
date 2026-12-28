@@ -27,6 +27,7 @@
 struct SnapshotDiffResult;
 struct TimelineLiveEvent;
 struct TimelineLiveStatus;
+struct TimelineDrainTiming;
 struct ProcessLoggingSnapshot;
 
 TimelineEvent BuildTimelineEventFromLiveEvent(const TimelineLiveEvent& live);
@@ -225,6 +226,8 @@ public:
         // Only a LiveTail snapshot carries the admission boundary.
         // A row cursor cannot represent a drain that assigned no IDs.
         LiveAdmission Admission{};
+        // Populated only at the same fence that freezes the admission counts.
+        std::shared_ptr<const TimelineDrainTiming> Timing;
 
         LiveKind Advance(const TimelineEvent& event) noexcept
         {
@@ -246,6 +249,17 @@ public:
         LivePosition Before;
         std::vector<TimelineEvent> Rows;
     };
+    class DrainWatch
+    {
+        friend class TimelineStore;
+        std::shared_ptr<TimelineDrainTiming> Window;
+    public:
+        DrainWatch() = default;
+        DrainWatch(const DrainWatch&) = delete;
+        DrainWatch& operator=(const DrainWatch&) = delete;
+    };
+    LivePosition BeginLive(DrainWatch& watch);
+    LivePosition EndLive(DrainWatch& watch);
     LivePosition LiveTail() const;
     LivePage ReadLivePage(LivePosition after, size_t limit, const LivePosition* through = nullptr) const;
     // Current generation only. Neither this scalar nor a separate read
@@ -297,6 +311,10 @@ private:
     // Cumulative prefixes at the tail and just before the oldest row.
     LiveCounts LiveAssigned{}, LiveRemoved{};
     LiveAdmission Admission;
+    std::vector<std::weak_ptr<TimelineDrainTiming>> DrainWindows;
+    void TimeDrainLocked(uint64_t queued, uint64_t entered, uint64_t returned,
+        bool success, bool usable, uint64_t rows) noexcept;
+    LivePosition LiveTailLocked() const;
     TimelineIngestResult IngestKernelRows(const std::vector<TimelineLiveEvent>& events, uint64_t* pending);
     uint64_t TiObserverCursor = 0;
     uint64_t LiveObserverCursor = 0;

@@ -36391,3 +36391,73 @@ No device was opened by the memory transport fixture. It cannot establish
 actual callback timing, kernel IRQL, hardware load, delivery under
 concurrency or unload behavior. The previous ABI remains readable without
 the optional counters. It cannot detect every intervening reset.
+
+## KMON timeline drain timing on 2026-12-28
+
+On development main, these tests covered the [controller window](ARCHITECTURE.md#kmon-timeline-drain-timing)
+and [offline reader](COMMAND_REFERENCE.md#kmon-timeline-drain-timing).
+No driver was installed or loaded.
+
+### Independent clocks
+
+The [clock test](../tools/test-timeline-drain-time.py) compiled the
+production accumulator and JSON writer with MSVC x64. It compared
+the results with full request histories retained in Python. All 546
+windows agreed on counts, totals, extrema, histograms, first and last
+valid replies, first maximum gap and the outcomes in that gap. For
+218,184 attempts the offline reader's P50, P95 and P99 bounds matched
+the buckets containing the independently sorted nearest ranks.
+
+The histories include empty and failed windows, simultaneous timestamps,
+a request already in progress at arm and both sides of every finite
+positive bucket limit. At 100,000 attempts with fixed spacing the
+maximum simulated gap was 1,000,164 microseconds. At 100,000 attempts
+with changing delays and outcomes it was the trailing gap of 5,000,001
+microseconds. These were synthetic clock values.
+
+### Controller load
+
+The [load test](../tools/timeline-drain-load.cpp) linked the matching
+Release x64 controller objects without its entry point. It called
+`LiveDrain::Read` with a simulated reader, then ingested successful
+responses. A final call after the fence could not change its counts.
+The test used a real steady clock. Each pair ran during a controller
+build on one host.
+
+| Run | Calls | Valid replies | Stored rows | Window (µs) | Longest gap (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| One caller, empty, 1 | 100,000 | 100,000 | 0 | 20,043 | 1,542 |
+| Two callers, mixed, 1 | 100,000 | 60,000 | 10,000 | 4,159,646 | 103,547 |
+| One caller, empty, 2 | 100,000 | 100,000 | 0 | 16,550 | 120 |
+| Two callers, mixed, 2 | 100,000 | 60,000 | 10,000 | 3,481,846 | 48,705 |
+| One caller, empty, 3 | 100,000 | 100,000 | 0 | 16,493 | 224 |
+| Two callers, mixed, 3 | 100,000 | 60,000 | 10,000 | 3,020,290 | 46,594 |
+
+Each mixed run included 20,000 failures and 20,000 invalid replies.
+Every stored row received an ID. This count includes subsequently
+evicted rows. The two callers shared the I/O mutex. The schedule did
+not prescribe an ordering between callers. The [allocation test](../tools/timeline-admission-selftest.cpp)
+also covered 7,841 failed allocations and their retries.
+
+The [reader controls](../tools/test-record-events.py) checked inclusion
+at a 26 µs limit, failure at 25 µs, no valid replies, missing timing,
+inconsistent populations and impossible bucket totals. They replayed
+four earlier fixture formats.
+
+An initial reader accepted a modified fixture that moved the failed
+request from immediately before the last response into the leading
+gap. The revised reader rejects this change. Generic logs have no such
+scripted ordering. It checks their known endpoints without assuming
+which other requests belong to the longest gap.
+
+The controller passed 114 timeline cases, including a reader held
+across two overlapping windows. The full self-test exited successfully.
+The separate cross-process copy-on-write fixture was absent and that
+portion was skipped. Two closed native fixture logs had maximum gaps
+of 2,918 and 925 microseconds in one run. Each passed at its observed
+limit and returned exit 3 at one microsecond less. Altering individual
+timing or driver fields in 20 copies caused exit 1 without a report.
+
+These short controlled runs do not measure
+device or callback latency, establish a production budget, exercise
+sustained kernel load or establish per-process coverage.

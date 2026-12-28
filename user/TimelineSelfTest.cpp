@@ -5,6 +5,7 @@
 #include "DeviceClient.h"
 #include "TimelineDashboard.h"
 #include "TimelineStore.h"
+#include "TimelineDrainTiming.h"
 
 #include "../shared/KnLiveDbgIoctl.h"
 #include "../shared/TimelineDrainCounters.h"
@@ -401,6 +402,104 @@ namespace
         Check(context, series && tail.CounterSamples == 6 && tail.CounterBreaks == 6 &&
             !tail.Regressions && !tail.Invalid && tail.Samples == 8,
             L"live-driver-reopen-reset-downgrade-and-hidden-counter-breaks");
+    }
+
+    void CheckDrainWindows(SelfTestContext* context)
+    {
+        TimelineDrainTiming time;
+        time.Begin(100);
+        time.Observe(90, 99, 101, 105, true, true, 0);
+        time.Observe(105, 106, 111, 113, false, false, 0);
+        time.Observe(114, 114, 119, 120, true, false, 1);
+        time.Observe(121, 125, 141, 142, true, true, 2);
+        time.Finish(179); // Leading gap 5, then 37 twice. Keep the first tie.
+        Check(context, time.Valid && time.ValidReplies == 2 && time.First == 5 && time.Last == 42 &&
+            time.Empty == 1 && time.BeforeArm == 1 && time.Duration == 79 && time.Gaps.Count == 3 &&
+            time.Gaps.Max == 37 && time.Gaps.Total == 79 && time.LongestStart == 5 &&
+            time.LongestFailures == 1 && time.LongestInvalid == 1, L"live-timing-whole-gaps-and-earliest-tie");
+        Check(context, time.Wait.Count == 4 && time.Wait.Total == 14 && time.Wait.Bins[0] == 1 &&
+            time.Wait.Bins[1] == 1 && time.Wait.Bins[2] == 1 && time.Wait.Bins[3] == 1 &&
+            time.Read.Count == 3 && time.Read.Total == 23 && time.Read.Bins[3] == 2 &&
+            time.FailedRead.Count == 1 && time.FailedRead.Max == 5 && time.Publish.Total == 8,
+            L"live-timing-separate-wait-reader-and-publication");
+
+        TimelineDrainTiming bad;
+        bad.Begin(10);
+        bad.Observe(11, 13, 12, 14, true, true, 0);
+        TimelineDrainTiming::Distribution wide;
+        bool sound = true;
+        wide.Add(16777216, sound);
+        wide.Add(16777217, sound);
+        const bool range = sound && wide.Bins[13] == 1 && wide.Bins[14] == 1;
+        wide.Add(UINT64_MAX, sound);
+        Check(context, !bad.Valid && !sound && range, L"live-timing-clock-order-and-overflow");
+
+        TimelineStore source(1024), unrelated(1024);
+        TimelineStore::DrainWatch first, second;
+        std::mutex io;
+        using Batch = TimelineStore::LiveDrain;
+        const auto read = [&](unsigned mode)
+        {
+            Batch batch(source);
+            TimelineLiveStatus status{};
+            return batch.Read(io, status, [&](auto*, auto* sample)
+            {
+                if (!mode) { throw std::runtime_error("expected read failure"); }
+                if (mode == 1) { return false; }
+                sample->NextSequence = mode == 2 ? 0 : 1;
+                return true;
+            });
+        };
+        source.BeginLive(first);
+        bool caught = false;
+        try { read(0); } catch (const std::runtime_error&) { caught = true; }
+        source.BeginLive(second);
+        const bool actions = !read(1) && read(2);
+        source.Clear();
+        const auto foreign = unrelated.EndLive(first);
+        const auto stopped = source.EndLive(first);
+        const auto& a = stopped.Timing;
+        Check(context, caught && actions && !foreign.Timing && a && a->Valid && !a->ValidReplies &&
+            a->Wait.Count == 3 && a->FailedRead.Count == 2 && a->Read.Count == 1 && a->Gaps.Count == 1 &&
+            a->Gaps.Max == a->Duration && a->LongestFailures == 2 && a->LongestInvalid == 1,
+            L"live-timing-failures-invalid-and-clear-do-not-close-gap");
+        const bool next = read(3);
+        const auto b = source.EndLive(second).Timing;
+        Check(context, next && b && b->Valid && b->Wait.Count == 3 && b->FailedRead.Count == 1 &&
+            b->Read.Count == 2 && b->Empty == 1 && b->Gaps.Count == 2 && b->Gaps.Total == b->Duration &&
+            a && a->Read.Count == 1 && !source.EndLive(second).Timing, L"live-timing-disjoint-fences");
+
+        std::promise<void> entered, release;
+        auto ready = entered.get_future();
+        auto gate = release.get_future();
+        auto outstanding = std::async(std::launch::async, [&]
+        {
+            Batch batch(source);
+            TimelineLiveStatus status{};
+            return batch.Read(io, status, [&](auto*, auto* sample)
+            {
+                entered.set_value();
+                gate.wait();
+                sample->NextSequence = 1;
+                return true;
+            });
+        });
+        ready.wait();
+        TimelineStore::LivePosition arm, cut;
+        try
+        {
+            arm = source.BeginLive(first);
+            source.BeginLive(second);
+            cut = source.EndLive(second);
+        }
+        catch (...) { release.set_value(); throw; }
+        release.set_value();
+        const bool replied = outstanding.get();
+        const auto done = source.EndLive(first);
+        Check(context, replied && cut.Timing && !cut.Timing->Wait.Count && cut.Timing->Gaps.Count == 1 &&
+            cut.Admission.Samples == arm.Admission.Samples && done.Admission.Samples == arm.Admission.Samples + 1 &&
+            done.Timing && done.Timing->Valid && done.Timing->Read.Count == 1 && done.Timing->ValidReplies == 1,
+            L"live-timing-inflight-reader-counted-at-publication");
     }
 
     void CheckLiveAdmission(SelfTestContext* context)
@@ -1042,6 +1141,7 @@ int RunTimelineSelfTest()
     SelfTestContext context = {};
     CheckLiveCursor(&context);
     CheckLiveSourceCounts(&context);
+    CheckDrainWindows(&context);
     CheckLiveAdmission(&context);
     CheckDrainCounters(&context);
     CheckReviewedTimeline(&context);

@@ -4096,7 +4096,7 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                 sequence += 2;
                 drops += 3;
             }
-            run.LiveCursor = source.LiveTail();
+            run.LiveCursor = source.BeginLive(run.LiveTiming);
             carry.reset();
             run.ResetPipeline();
             run.NextPipelineStatusMs = UINT64_MAX;
@@ -4187,6 +4187,8 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                 L"\"thread_shed\":null,\"overwritten\":null,\"unseen_rows\":null") != std::wstring::npos &&
                 admission.find(mixedOrigins ? L"\"discontinuities\":0" : L"\"discontinuities\":1") != std::wstring::npos,
                 "live-driver-counter-split");
+            require(admission.find(L"\"timing\":{\"clock\":\"store_steady_us\"") != std::wstring::npos,
+                "live-drain-timing");
             require(groups.find(L"\"balanced\":true") != std::wstring::npos, "live-reset-balanced");
             const auto saved = root / (mixedOrigins ? L"live-origins.jsonl" : L"live-reset.jsonl");
             std::wstring error;

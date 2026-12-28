@@ -1347,6 +1347,7 @@ private:
     KmonRegionHistory RegionHistory;
     // The collector owns this cursor until join. Only Stop publishes the final counts.
     TimelineStore::LivePosition LiveArm, LiveCursor;
+    TimelineStore::DrainWatch LiveTiming;
     uint64_t LiveSourceRead = 0;
     uint64_t LiveSourceMissing = 0;
     struct LiveSourceFlow

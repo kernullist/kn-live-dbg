@@ -1,4 +1,5 @@
 #include "KernelMonitor.h"
+#include "TimelineDrainTiming.h"
 #include "KmonImageTestSupport.h"
 #include "KmonWriterRuntime.h"
 #include "KmonOwnedPagePacing.h"
@@ -53,6 +54,37 @@ namespace
             L",\"drained\":" + std::to_wstring(c.Drained) + L"}";
     }
 
+    std::wstring DrainDistributionJson(const TimelineDrainTiming::Distribution& d)
+    {
+        std::wstring result = L"{\"count\":" + std::to_wstring(d.Count) +
+            L",\"sum\":" + std::to_wstring(d.Total) +
+            L",\"max\":" + (d.Count ? std::to_wstring(d.Max) : L"null") + L",\"bins\":[";
+        for (size_t i = 0; i < d.Bins.size(); ++i)
+        {
+            if (i) { result += L","; }
+            result += std::to_wstring(d.Bins[i]);
+        }
+        return result + L"]}";
+    }
+
+    std::wstring DrainTimingJson(const TimelineDrainTiming& t)
+    {
+        return L"{\"clock\":\"store_steady_us\",\"duration\":" + std::to_wstring(t.Duration) +
+            L",\"before_arm\":" + std::to_wstring(t.BeforeArm) +
+            L",\"valid\":" + std::to_wstring(t.ValidReplies) +
+            L",\"empty\":" + std::to_wstring(t.Empty) +
+            L",\"first\":" + (t.ValidReplies ? std::to_wstring(t.First) : L"null") +
+            L",\"last\":" + (t.ValidReplies ? std::to_wstring(t.Last) : L"null") +
+            L",\"longest_start\":" + std::to_wstring(t.LongestStart) +
+            L",\"longest_failures\":" + std::to_wstring(t.LongestFailures) +
+            L",\"longest_invalid\":" + std::to_wstring(t.LongestInvalid) +
+            L",\"wait\":" + DrainDistributionJson(t.Wait) +
+            L",\"read\":" + DrainDistributionJson(t.Read) +
+            L",\"failed_read\":" + DrainDistributionJson(t.FailedRead) +
+            L",\"publish\":" + DrainDistributionJson(t.Publish) +
+            L",\"gaps\":" + DrainDistributionJson(t.Gaps) + L"}";
+    }
+
     std::wstring LiveAdmissionJson(const TimelineStore::LivePosition& arm, const TimelineStore::LivePosition& fence)
     {
         constexpr auto bad = L"{\"scope\":\"timeline_admission\",\"balanced\":false}";
@@ -67,6 +99,15 @@ namespace
         const auto invalid = b.Invalid - a.Invalid, regressions = b.Regressions - a.Regressions;
         const auto covered = b.CounterSamples - a.CounterSamples, breaks = b.CounterBreaks - a.CounterBreaks;
         if (covered > samples || breaks > samples) { return bad; }
+        if (fence.Timing)
+        {
+            const auto& t = *fence.Timing;
+            const auto failed = b.Failures - a.Failures;
+            if (!t.Valid || samples > UINT64_MAX - failed || invalid > samples ||
+                t.Wait.Count != samples + failed || t.Publish.Count != t.Wait.Count ||
+                t.Read.Count != samples || t.FailedRead.Count != failed || t.ValidReplies != samples - invalid ||
+                t.Gaps.Count != t.ValidReplies + 1 || t.Gaps.Total != t.Duration) { return bad; }
+        }
         if (invalid > samples || regressions > samples - invalid ||
             rows > UINT64_MAX - a.Pending || direct > UINT64_MAX - a.Pending - rows) { return bad; }
         uint64_t left = a.Pending + rows + direct;
@@ -139,7 +180,8 @@ namespace
             L",\"begin\":" + (samples ? DriverCountersJson(begin) : L"null") +
             L",\"end\":" + (samples ? DriverCountersJson(end) : L"null") +
             L",\"thread_shed\":" + shed + L",\"overwritten\":" + overwritten +
-            L",\"unseen_rows\":" + unseen + L"}}";
+            L",\"unseen_rows\":" + unseen + L"}" +
+            (fence.Timing ? L",\"timing\":" + DrainTimingJson(*fence.Timing) : L"") + L"}";
     }
 
     // Only requested by a private drain trace. Query both endpoints on

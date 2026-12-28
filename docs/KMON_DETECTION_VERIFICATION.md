@@ -169,6 +169,11 @@ layout 후보의 이미지 비교는 방문당 최대 8페이지로 순회한다
 혼잡으로 순번을 받지 못한 스레드 이벤트는 유실 누계에만 포함되고, 덮어쓴 항목은 순번 공백에도 들어간다.
 [검증 사례](VALIDATION.md#kmon-timeline-driver-counters-on-2026-12-28)처럼 응답 순번과 누계가 모두 증가했어도 세대가 바뀌면 구간 수치를 사용할 수 없다.
 
+[링 읽기 시간](COMMAND_REFERENCE.md#kmon-timeline-drain-timing)은 `--require-drain-timing`으로 요구한다.
+`--max-drain-gap-us`에 미리 정한 한도를 주면 시작·종료 경계를 포함한 최장 공백을 판정한다.
+한도를 넘거나 유효한 응답이 없으면 보고서를 출력하고 종료 코드 3을 반환한다.
+대기, 읽기와 저장소 반영 시간의 분포를 따로 확인한다. [모의 부하 결과](VALIDATION.md#kmon-timeline-drain-timing-on-2026-12-28)만으로 실제 콜백의 지연을 추정하지 않는다.
+
 `coverage.pipeline`은 원본 연속성 손실, TI/라이브 분석 큐 손실·최대 점유,
 layout 병합 및 참조 접수·처리·만료를 구분한다. `execution_references_peak`와
 `execution_references_max_queue_wait_ms`는 참조 큐의 최대 점유와 처리·만료까지의

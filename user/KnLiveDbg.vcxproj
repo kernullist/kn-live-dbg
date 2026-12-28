@@ -543,6 +543,7 @@
     <ClInclude Include="TimelineImageReference.h" />
     <ClInclude Include="TimelineSelfTest.h" />
     <ClInclude Include="TimelineStore.h" />
+    <ClInclude Include="TimelineDrainTiming.h" />
     <ClInclude Include="TimelineControlObservation.h" />
     <ClInclude Include="ProcessHandleObservation.h" />
     <ClInclude Include="ProcessLoggingObservation.h" />

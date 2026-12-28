@@ -1,4 +1,5 @@
 #include "TimelineStore.h"
+#include "TimelineDrainTiming.h"
 #include "TimelineImageBacking.h"
 #include "DeviceClient.h"
 #include "../shared/TimelineDrainCounters.h"
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cwchar>
 #include <iterator>
@@ -23,6 +25,12 @@
 
 namespace
 {
+    uint64_t DrainClockUs() noexcept
+    {
+        using namespace std::chrono;
+        return static_cast<uint64_t>(duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count());
+    }
+
     constexpr size_t kMinTimelineCapacity = 1024;
     constexpr size_t kMaxTimelineCapacity = 1u << 22;
 
@@ -3638,15 +3646,20 @@ bool TimelineStore::LiveDrain::Read(std::mutex& io, TimelineLiveStatus& status, 
 {
     if (Started) { throw std::logic_error("timeline drain already attempted"); }
     Started = true;
+    const auto queued = DrainClockUs();
     std::lock_guard<std::mutex> serial(io);
+    const auto entered = DrainClockUs();
     bool ok = false;
     try { ok = reader(&Rows, &status); }
     catch (...)
     {
+        const auto returned = DrainClockUs();
         std::lock_guard<std::mutex> lock(Store.Mutex);
         ++Store.Admission.Failures;
+        Store.TimeDrainLocked(queued, entered, returned, false, false, 0);
         throw;
     }
+    const auto returned = DrainClockUs();
     std::lock_guard<std::mutex> lock(Store.Mutex);
     auto& state = Store.Admission;
     if (!ok)
@@ -3654,6 +3667,7 @@ bool TimelineStore::LiveDrain::Read(std::mutex& io, TimelineLiveStatus& status, 
         // The driver may already have consumed rows. No reliable length
         // is available when the IO or response decoder fails.
         ++state.Failures;
+        Store.TimeDrainLocked(queued, entered, returned, false, false, 0);
         return false;
     }
 
@@ -3697,6 +3711,7 @@ bool TimelineStore::LiveDrain::Read(std::mutex& io, TimelineLiveStatus& status, 
     state.Rows += sample.Rows;
     state.Pending += sample.Rows;
     Pending = sample.Rows;
+    Store.TimeDrainLocked(queued, entered, returned, true, sample.Valid, sample.Rows);
     Ready = true;
     return true;
 }
@@ -3897,10 +3912,55 @@ TimelineStore::LiveKind TimelineStore::ClassifyLive(const TimelineEvent& event) 
     return ring ? RingOther : LabelOther;
 }
 
+void TimelineStore::TimeDrainLocked(uint64_t queued, uint64_t entered, uint64_t returned,
+    bool success, bool usable, uint64_t rows) noexcept
+{
+    if (DrainWindows.empty()) { return; }
+    const auto published = DrainClockUs();
+    for (const auto& slot : DrainWindows)
+    {
+        if (auto observer = slot.lock())
+            { observer->Observe(queued, entered, returned, published, success, usable, rows); }
+    }
+}
+
+TimelineStore::LivePosition TimelineStore::LiveTailLocked() const
+{
+    return {LiveGeneration, LiveBase, NextEventId - 1, LiveAssigned, Admission, {}};
+}
+
+TimelineStore::LivePosition TimelineStore::BeginLive(DrainWatch& watch)
+{
+    auto observer = std::make_shared<TimelineDrainTiming>();
+    std::lock_guard<std::mutex> lock(Mutex);
+    DrainWindows.erase(std::remove_if(DrainWindows.begin(), DrainWindows.end(),
+        [](const auto& slot) { return slot.expired(); }), DrainWindows.end());
+    DrainWindows.emplace_back(observer);
+    watch.Window = std::move(observer);
+    watch.Window->Begin(DrainClockUs());
+    return LiveTailLocked();
+}
+
+TimelineStore::LivePosition TimelineStore::EndLive(DrainWatch& watch)
+{
+    std::lock_guard<std::mutex> lock(Mutex);
+    auto fence = LiveTailLocked();
+    if (!watch.Window) { return fence; }
+    for (auto slot = DrainWindows.begin(); slot != DrainWindows.end(); ++slot)
+    {
+        if (slot->lock() != watch.Window) { continue; }
+        watch.Window->Finish(DrainClockUs());
+        DrainWindows.erase(slot);
+        fence.Timing = std::move(watch.Window);
+        break;
+    }
+    return fence;
+}
+
 TimelineStore::LivePosition TimelineStore::LiveTail() const
 {
     std::lock_guard<std::mutex> lock(Mutex);
-    return {LiveGeneration, LiveBase, NextEventId - 1, LiveAssigned, Admission};
+    return LiveTailLocked();
 }
 
 TimelineStore::LivePage TimelineStore::ReadLivePage(

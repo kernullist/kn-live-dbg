@@ -3839,6 +3839,41 @@ counters have caught up at the final reading. A fully legacy window
 retains its original estimates. See the [report](COMMAND_REFERENCE.md#kmon-timeline-driver-counters)
 and the [offline evidence](VALIDATION.md#kmon-timeline-driver-counters-on-2026-12-28).
 
+### KMON timeline drain timing
+
+On development main, the controller opens a timing window under the same
+store mutex as the admission snapshot. Stop closes it when it freezes
+the upstream tail. A timeline clear does not restart the clock. Each
+monitor holds its own window. The store keeps weak references and removes
+a window before publishing its final snapshot. Two overlapping monitors
+can therefore measure different intervals on one store. A reader running
+at stop can finish after the fence without changing the report.
+
+The [read path](../user/TimelineStore.cpp) samples a steady clock before
+waiting for the controller I/O mutex, on entering the reader, on return
+or exception and when publishing the outcome under the store mutex.
+A request belongs to the window containing that last step. This keeps
+timing counts aligned with admission even for calls spanning arm or
+stop. The measured time includes scheduling delays. The reader may
+decode results or do other work. Conversion, deduplication and insertion
+after publication are outside these three spans.
+
+A structurally valid reply, including an empty one, closes a gap.
+Failures and invalid sequences leave the gap open. A driver restart
+can invalidate a loss estimate while still producing a valid reply.
+The last gap ends at the fence. With no valid response there is exactly
+one gap covering the whole interval. The longest gap retains the first
+tie, its start offset and the failed and invalid attempts inside it.
+
+The [accumulator](../user/TimelineDrainTiming.h) keeps five fixed
+histograms per window, without a per-request log or per-read allocation
+for timing. It rejects reversed clocks and sum overflow. At the fence,
+the count of each stage must reconcile with the admission ledger.
+Gap durations must sum to the entire window. The [reader](COMMAND_REFERENCE.md#kmon-timeline-drain-timing)
+checks bucket counts, maxima, feasible sums and known endpoints.
+Aggregates cannot recover every intermediate timestamp or identify
+the thread that delayed publication. See the [controlled runs](VALIDATION.md#kmon-timeline-drain-timing-on-2026-12-28).
+
 ### KMON process creation hints
 
 On development main, KMON tracks the first extra PID lookup prompted by
