@@ -41,6 +41,16 @@ stalls yields one turn without completing a pair. Check the two recovery
 periods, zero budget, cancellation and a complete change of candidates.
 After building, `--self-test all` includes the linked scheduler controls.
 
+Run the standalone `--inventory-json` control. Compare the
+[inventory summary](COMMAND_REFERENCE.md#process-inventory-queries)
+with the detailed report. Check that size failures retain their raw
+codes before success and access denial stops immediately. Check that
+a failed next entry retains its error after close. A late close or
+changed source must publish zero rows. Confirm that a partial CID
+collection can keep positive hints without establishing completeness.
+On a separate authorized host, check the discovery and comparison
+intervals and handle counts across normal completion and cancellation.
+
 Run the standalone hidden-process fixture with `--reads-json` and check
 [process read receipts](COMMAND_REFERENCE.md#process-field-read-receipts).
 Verify that the local report alone lists requests, that a partial field

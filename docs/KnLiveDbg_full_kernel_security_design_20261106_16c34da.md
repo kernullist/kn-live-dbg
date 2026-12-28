@@ -160,6 +160,8 @@
 
 2026-12-28 개발 브랜치에서는 [프로세스 필드 읽기와 PID 조회](ARCHITECTURE.md#process-field-read-receipts)를 검사 회차별로 기록한다. 값이 완전해도 전송 길이나 상태가 모순되거나 기한을 넘기면 판정에 쓰지 않는다. 명시적으로 저장한 로컬 JSON에만 요청 범위와 구간을 남긴다. 원래 상태를 모르는 응답은 성공 코드로 바꾸지 않는다. [모의 검증](VALIDATION.md#process-field-receipts-on-2026-12-28)의 범위는 이 읽기 경로까지다. 핸들·CID 목록 수집, 실제 장치에서의 비용과 다른 수집기의 전환은 남아 있다.
 
+2026-12-28 개발 브랜치에서 [프로세스 목록 조회](ARCHITECTURE.md#process-inventory-calls)도 같은 작업 ID에 연결했다. 시스템 정보 조회는 버퍼 크기 관련 실패만 재시도하며 각 NTSTATUS와 요청 크기, 반환 길이를 보존한다. Toolhelp 열거의 마지막 Win32 오류와 핸들 종료 결과는 별도로 남긴다. 취소·기한 초과·연결 변경 뒤에는 해당 목록을 반영하지 않는다. 핸들 소유자와 CID는 수집 함수의 반환값과 완전성, 관측·반영 건수까지 기록한다. [검증](VALIDATION.md#process-inventory-calls-on-2026-12-28)은 모의 API를 사용했다. 두 수집 함수 내부의 개별 읽기와 실제 장치 부하는 별도 과제다.
+
 ### F04. 이미지 재검증은 구현됐지만 라이브 판정과 아직 별개다 — P0
 
 현재 recipe는 정확한 참조 PE, 정규화, 순서가 있는 읽기를 보존하고 원정책 replay와 `/current` 재분석을 구분한다. 이는 중요한 진전이다. 다만 공개 경로는 dump source의 AMD64 direct-mapping 단일 범위 1..4,096바이트이며, native monitor sweep의 자동 publication과 secondary-view recipe는 남은 작업이다. [R13] [R14] [R03]

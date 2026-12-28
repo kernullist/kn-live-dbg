@@ -1,7 +1,7 @@
 #include "HiddenProcessScanner.h"
 
 #include "HandleTableScanner.h"
-#include "HiddenProcessReads.h"
+#include "HiddenProcessInventory.h"
 #include "NativeObservationSource.h"
 #include "UserModeHunter.h"
 
@@ -18,172 +18,35 @@
 
 namespace
 {
-    constexpr ULONG kSystemProcessInformation = 5;
-    constexpr uint32_t kMaxProcesses = 8192;
-    constexpr uint32_t kMaxInfoBytes = 32u * 1024u * 1024u;
-    constexpr size_t kSystemProcessInfoPrefix = 0x100;
-    constexpr size_t kSystemThreadInformationSize = 0x50;
+    using namespace process_inventory;
 
-    typedef LONG NTSTATUS_LOCAL;
-    typedef NTSTATUS_LOCAL (NTAPI* PfnNtQuerySystemInformation)(
-        ULONG SystemInformationClass,
-        PVOID SystemInformation,
-        ULONG SystemInformationLength,
-        PULONG ReturnLength);
-
-    struct UnicodeStringLocal
+    struct WindowsInventoryApi
     {
-        USHORT Length;
-        USHORT MaximumLength;
-        PWSTR Buffer;
+        HMODULE Library = nullptr;
+        PfnNtQuerySystemInformation Function = nullptr;
+
+        bool Module()
+        {
+            Library = GetModuleHandleW(L"ntdll.dll");
+            return Library != nullptr;
+        }
+        bool Procedure()
+        {
+            Function = reinterpret_cast<PfnNtQuerySystemInformation>(
+                GetProcAddress(Library, "NtQuerySystemInformation"));
+            return Function != nullptr;
+        }
+        LONG Query(void* buffer, ULONG size, ULONG* needed)
+        {
+            return Function(kSystemProcessInformation, buffer, size, needed);
+        }
+        HANDLE Snapshot() { return CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); }
+        bool Entry(HANDLE snap, PROCESSENTRY32W* entry, bool first)
+        {
+            return (first ? Process32FirstW(snap, entry) : Process32NextW(snap, entry)) != FALSE;
+        }
+        bool Close(HANDLE snap) { return CloseHandle(snap) != FALSE; }
     };
-
-    struct SystemProcessInfoHeader
-    {
-        ULONG NextEntryOffset;
-        ULONG NumberOfThreads;
-        BYTE Reserved1[48];
-        UnicodeStringLocal ImageName;
-        LONG BasePriority;
-        HANDLE UniqueProcessId;
-        HANDLE InheritedFromUniqueProcessId;
-    };
-
-    static_assert(
-        sizeof(SystemProcessInfoHeader) <= kSystemProcessInfoPrefix,
-        "SYSTEM_PROCESS_INFORMATION header must fit in the documented x64 prefix");
-    static_assert(
-        offsetof(SystemProcessInfoHeader, ImageName) == 0x38,
-        "x64 SYSTEM_PROCESS_INFORMATION ImageName offset");
-    static_assert(
-        offsetof(SystemProcessInfoHeader, UniqueProcessId) == 0x50,
-        "x64 SYSTEM_PROCESS_INFORMATION UniqueProcessId offset");
-
-    struct UserInventory
-    {
-        std::map<uint32_t, std::wstring> Images;
-        uint32_t Count = 0;
-    };
-
-    bool ParseSystemProcessInformationBuffer(
-        const uint8_t* data,
-        size_t validLength,
-        UserInventory* inventory,
-        std::wstring* warning)
-    {
-        if (inventory == nullptr)
-        {
-            return false;
-        }
-        *inventory = UserInventory{};
-
-        if (data == nullptr || validLength < kSystemProcessInfoPrefix)
-        {
-            if (warning != nullptr)
-            {
-                *warning = L"SystemProcessInformation returned an invalid buffer length";
-            }
-            return false;
-        }
-
-        const uintptr_t bufferStart = reinterpret_cast<uintptr_t>(data);
-        if (validLength > (std::numeric_limits<uintptr_t>::max)() - bufferStart)
-        {
-            if (warning != nullptr)
-            {
-                *warning = L"SystemProcessInformation buffer address overflow";
-            }
-            return false;
-        }
-        const uintptr_t bufferEnd = bufferStart + validLength;
-
-        size_t offset = 0;
-        uint32_t spiCount = 0;
-        bool malformed = false;
-        bool terminalEntrySeen = false;
-        UserInventory parsed = {};
-        while (offset <= validLength &&
-            kSystemProcessInfoPrefix <= validLength - offset &&
-            spiCount < kMaxProcesses)
-        {
-            const SystemProcessInfoHeader* info =
-                reinterpret_cast<const SystemProcessInfoHeader*>(data + offset);
-            const size_t entryLength = info->NextEntryOffset != 0
-                ? static_cast<size_t>(info->NextEntryOffset)
-                : validLength - offset;
-            if (entryLength < kSystemProcessInfoPrefix ||
-                entryLength > validLength - offset ||
-                (info->NextEntryOffset != 0 &&
-                    ((info->NextEntryOffset % alignof(void*)) != 0 ||
-                        offset + info->NextEntryOffset < offset)) ||
-                info->NumberOfThreads >
-                    (entryLength - kSystemProcessInfoPrefix) / kSystemThreadInformationSize)
-            {
-                malformed = true;
-                break;
-            }
-
-            const uintptr_t processId = reinterpret_cast<uintptr_t>(info->UniqueProcessId);
-            if (processId > (std::numeric_limits<uint32_t>::max)())
-            {
-                malformed = true;
-                break;
-            }
-            const uint32_t pid = static_cast<uint32_t>(processId);
-            std::wstring image;
-            if ((info->ImageName.Length % sizeof(wchar_t)) != 0 ||
-                info->ImageName.MaximumLength < info->ImageName.Length ||
-                (info->ImageName.Length != 0 && info->ImageName.Buffer == nullptr))
-            {
-                malformed = true;
-                break;
-            }
-            if (info->ImageName.Buffer != nullptr && info->ImageName.Length > 0)
-            {
-                const uintptr_t nameStart =
-                    reinterpret_cast<uintptr_t>(info->ImageName.Buffer);
-                const size_t nameBytes = info->ImageName.Length;
-                if (nameStart < bufferStart ||
-                    nameStart > bufferEnd ||
-                    nameBytes > static_cast<size_t>(bufferEnd - nameStart))
-                {
-                    malformed = true;
-                    break;
-                }
-                image.assign(
-                    info->ImageName.Buffer,
-                    nameBytes / sizeof(wchar_t));
-            }
-            if (!parsed.Images.emplace(pid, std::move(image)).second)
-            {
-                malformed = true;
-                break;
-            }
-            ++spiCount;
-
-            if (info->NextEntryOffset == 0)
-            {
-                terminalEntrySeen = true;
-                break;
-            }
-            offset += info->NextEntryOffset;
-        }
-
-        if (malformed || !terminalEntrySeen || spiCount == 0)
-        {
-            if (warning != nullptr)
-            {
-                *warning = malformed
-                    ? L"SystemProcessInformation snapshot was malformed"
-                    : L"SystemProcessInformation snapshot was incomplete";
-            }
-            return false;
-        }
-
-        parsed.Count = spiCount;
-        *inventory = std::move(parsed);
-        return true;
-    }
 
     bool HiddenProcessSpiParseSelfTest()
     {
@@ -317,177 +180,6 @@ namespace
         return ok;
     }
 
-    bool CollectSystemProcessInformation(UserInventory* inventory, std::wstring* warning)
-    {
-        if (inventory == nullptr)
-        {
-            return false;
-        }
-        *inventory = UserInventory{};
-
-        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-        auto query = ntdll == nullptr ? nullptr : reinterpret_cast<PfnNtQuerySystemInformation>(
-            GetProcAddress(ntdll, "NtQuerySystemInformation"));
-        if (query == nullptr)
-        {
-            if (warning != nullptr)
-            {
-                *warning = L"SystemProcessInformation query was unavailable";
-            }
-            return false;
-        }
-
-        size_t cap = 0x40000;
-        std::vector<uint8_t> buffer(cap);
-        ULONG needed = 0;
-        NTSTATUS_LOCAL status = query(
-            kSystemProcessInformation,
-            buffer.data(),
-            static_cast<ULONG>(buffer.size()),
-            &needed);
-        while (status < 0 && cap < kMaxInfoBytes)
-        {
-            if (needed > cap && needed <= kMaxInfoBytes)
-            {
-                cap = static_cast<size_t>(needed) + 0x10000;
-            }
-            else
-            {
-                cap *= 2;
-            }
-            if (cap > kMaxInfoBytes)
-            {
-                cap = kMaxInfoBytes;
-            }
-            buffer.resize(cap);
-            status = query(
-                kSystemProcessInformation,
-                buffer.data(),
-                static_cast<ULONG>(buffer.size()),
-                &needed);
-        }
-        if (status < 0)
-        {
-            if (warning != nullptr)
-            {
-                *warning = L"SystemProcessInformation query failed";
-            }
-            return false;
-        }
-        if (needed == 0 || needed > buffer.size())
-        {
-            if (warning != nullptr)
-            {
-                *warning = L"SystemProcessInformation returned an invalid buffer length";
-            }
-            return false;
-        }
-
-        return ParseSystemProcessInformationBuffer(
-            buffer.data(),
-            static_cast<size_t>(needed),
-            inventory,
-            warning);
-    }
-
-    bool ToolhelpProcessWalkComplete(size_t count, bool more, DWORD terminalError)
-    {
-        return count > 0 && count < kMaxProcesses && !more &&
-            terminalError == ERROR_NO_MORE_FILES;
-    }
-
-    bool CollectToolhelpProcesses(UserInventory* inventory, std::wstring* warning)
-    {
-        if (inventory == nullptr)
-        {
-            return false;
-        }
-        *inventory = UserInventory{};
-
-        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if (snap == INVALID_HANDLE_VALUE)
-        {
-            if (warning != nullptr)
-            {
-                *warning = L"CreateToolhelp32Snapshot failed";
-            }
-            return false;
-        }
-
-        PROCESSENTRY32W entry = {};
-        struct SnapshotOwner
-        {
-            HANDLE Value;
-            ~SnapshotOwner()
-            {
-                CloseHandle(Value);
-            }
-        };
-        SnapshotOwner owner{snap};
-        entry.dwSize = sizeof(entry);
-        UserInventory parsed = {};
-        bool ok = false;
-        if (Process32FirstW(snap, &entry))
-        {
-            BOOL more = TRUE;
-            DWORD nextError = ERROR_SUCCESS;
-            do
-            {
-                if (!parsed.Images.emplace(entry.th32ProcessID, entry.szExeFile).second)
-                {
-                    more = TRUE;
-                    if (warning != nullptr)
-                    {
-                        *warning = L"CreateToolhelp32Snapshot contained a duplicate PID";
-                    }
-                    break;
-                }
-                if (parsed.Images.size() >= kMaxProcesses)
-                {
-                    more = TRUE;
-                    break;
-                }
-                entry.dwSize = sizeof(entry);
-                more = Process32NextW(snap, &entry);
-                if (!more)
-                {
-                    nextError = GetLastError();
-                }
-            } while (more);
-            parsed.Count = static_cast<uint32_t>(parsed.Images.size());
-            if (parsed.Count >= kMaxProcesses)
-            {
-                if (warning != nullptr)
-                {
-                    *warning = L"CreateToolhelp32Snapshot was truncated";
-                }
-            }
-            else if (!ToolhelpProcessWalkComplete(parsed.Count, more != FALSE, nextError))
-            {
-                if (warning != nullptr)
-                {
-                    *warning = L"CreateToolhelp32Snapshot enumeration failed";
-                }
-            }
-            else
-            {
-                ok = true;
-            }
-        }
-        if (!ok)
-        {
-            if (warning != nullptr && warning->empty())
-            {
-                *warning = L"CreateToolhelp32Snapshot returned no processes";
-            }
-            return false;
-        }
-
-        *inventory = std::move(parsed);
-        return true;
-    }
-
-
     class DeviceProcessReader final : public HiddenProcessObservedReader
     {
     public:
@@ -499,7 +191,6 @@ namespace
 
         uint64_t Deadline = 0;
 
-    private:
         const wchar_t* StopReason() const override
         {
             if (!Epoch || Device.ObservationEpoch() != Epoch) { return L"source_changed"; }
@@ -508,6 +199,7 @@ namespace
             return nullptr;
         }
 
+    private:
         void Lookup(uint32_t pid, uint64_t& object, ProcessReadOutcome& out) override
         {
             if (!DtbOffset) { out.Rejection = L"layout_unavailable"; return; }
@@ -526,10 +218,10 @@ namespace
     class DeviceQualificationSource final : public HiddenProcessQualificationSource
     {
     public:
-        DeviceQualificationSource(DeviceClient& device, DeviceProcessReader& reader,
+        DeviceQualificationSource(DeviceClient& device, DeviceProcessReader& reader, HiddenProcessReadLog& log,
             const AddressSpaceDescriptor& space, const HiddenProcessLayout& layout,
             const std::atomic<bool>* cancelled) :
-            Device(device), Reader(reader), Space(space), Layout(layout), Cancellation(cancelled)
+            Device(device), Reader(reader), Log(log), Space(space), Layout(layout), Cancellation(cancelled)
         {
         }
 
@@ -559,13 +251,17 @@ namespace
             UserInventory spi;
             UserInventory toolhelp;
             std::wstring warning;
-            result.SpiComplete = !Reader.Stopped() && CollectSystemProcessInformation(&spi, &warning);
+            WindowsInventoryApi api;
+            const auto stop = [&]() { return Reader.StopReason(); };
+            result.SpiComplete = CollectSystemProcessInformation(api, Log, ProcessReadPhase::Comparison,
+                stop, spi, warning);
             if (!result.SpiComplete && !warning.empty())
             {
                 result.Warnings.push_back(L"comparison: " + warning);
             }
             warning.clear();
-            result.ToolhelpComplete = !Reader.Stopped() && CollectToolhelpProcesses(&toolhelp, &warning);
+            result.ToolhelpComplete = CollectToolhelpProcesses(api, Log, ProcessReadPhase::Comparison,
+                stop, toolhelp, warning);
             if (!result.ToolhelpComplete && !warning.empty())
             {
                 result.Warnings.push_back(L"comparison: " + warning);
@@ -585,6 +281,7 @@ namespace
     private:
         DeviceClient& Device;
         DeviceProcessReader& Reader;
+        HiddenProcessReadLog& Log;
         const AddressSpaceDescriptor& Space;
         const HiddenProcessLayout& Layout;
         bool Compared = false;
@@ -709,7 +406,10 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
         UserInventory spi;
         UserInventory toolhelp;
         std::wstring warning;
-        const bool spiOk = CollectSystemProcessInformation(&spi, &warning);
+        WindowsInventoryApi api;
+        const auto stop = [&]() { return reader.StopReason(); };
+        const bool spiOk = CollectSystemProcessInformation(api, *reads, ProcessReadPhase::Discovery,
+            stop, spi, warning);
         if (!spiOk)
         {
             result->Warnings.push_back(warning);
@@ -717,7 +417,8 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
         MergeUserInventory(views, spi, true);
         result->SystemProcessInfoCount = spi.Count;
         warning.clear();
-        const bool toolhelpOk = CollectToolhelpProcesses(&toolhelp, &warning);
+        const bool toolhelpOk = CollectToolhelpProcesses(api, *reads, ProcessReadPhase::Discovery,
+            stop, toolhelp, warning);
         if (!toolhelpOk)
         {
             result->Warnings.push_back(warning);
@@ -744,8 +445,18 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
         handleOptions.CollectRecords = false;
         HandleTableScanResult handleResult;
         warning.clear();
-        const bool handlesOk = handles.Scan(handleOptions, &handleResult, &warning);
-        if (!handlesOk || !handleResult.CoverageComplete || handleResult.Truncated)
+        const bool handlesOk = CollectSupplement(*reads, ProcessInventoryKind::HandleOwners, stop, [&]()
+        {
+            const bool ok = handles.Scan(handleOptions, &handleResult, &warning);
+            return SupplementResult{ok, handleResult.CoverageComplete && !handleResult.Truncated,
+                handleResult.OwnerPids.size()};
+        });
+        if (!reads->Inventories.back().Stopped.empty())
+        {
+            handleResult.OwnerPids.clear();
+            warning = reads->Inventories.back().Stopped;
+        }
+        if (!handlesOk)
         {
             result->Warnings.push_back(L"handle-owner discovery was incomplete: " + warning);
         }
@@ -762,9 +473,18 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
         result->HandleOwnerCount = static_cast<uint32_t>(handleResult.OwnerPids.size());
 
         std::vector<uint32_t> cidPids;
-        bool cidComplete = false;
         warning.clear();
-        EnumerateCidProcessIds(device_, symbols_, &cidPids, &warning, &cidComplete);
+        const bool cidComplete = CollectSupplement(*reads, ProcessInventoryKind::Cid, stop, [&]()
+        {
+            bool complete = false;
+            const bool ok = EnumerateCidProcessIds(device_, symbols_, &cidPids, &warning, &complete);
+            return SupplementResult{ok, complete, cidPids.size()};
+        });
+        if (!reads->Inventories.back().Stopped.empty())
+        {
+            cidPids.clear();
+            warning = reads->Inventories.back().Stopped;
+        }
         if (!cidComplete)
         {
             result->Warnings.push_back(L"CID discovery was incomplete: " + warning);
@@ -805,11 +525,11 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
         }
 
         result->InventoryComplete = kernel.Complete && spiOk && toolhelpOk && cidComplete &&
-            handlesOk && handleResult.CoverageComplete && !handleResult.Truncated && !reads->Refused;
+            handlesOk && !reads->Refused;
         result->CoverageComplete = result->InventoryComplete;
         // Discovery is only a PID-based hint. Bind fresh observations to a
         // sampled lifetime before drawing any absence conclusion.
-        DeviceQualificationSource source(device_, reader, addressSpace, layout, cancelled_);
+        DeviceQualificationSource source(device_, reader, *reads, addressSpace, layout, cancelled_);
         scheduler_.Qualify(source, candidates, *result);
         for (auto* candidate : candidates)
         {

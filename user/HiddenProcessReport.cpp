@@ -268,6 +268,72 @@ std::wstring BuildHiddenProcessTurnoverJson(const HiddenProcessScheduling& s)
     return json.str();
 }
 
+std::wstring BuildHiddenProcessInventoryJson(const HiddenProcessReadLog& log, bool details)
+{
+    static constexpr const wchar_t* sources[] = {L"system_process_information", L"toolhelp", L"handle_owners", L"cid"};
+    static constexpr const wchar_t* steps[] = {L"module", L"procedure", L"query", L"snapshot", L"first", L"next", L"close"};
+    const auto flag = [](std::optional<bool> value)
+    {
+        return value ? (*value ? L"true" : L"false") : L"null";
+    };
+    std::wostringstream json;
+    json.exceptions(std::ios::badbit | std::ios::failbit);
+    const auto call = [&](const ProcessInventoryCall& c)
+    {
+        const bool query = c.Step == ProcessInventoryStep::Query;
+        json << L"{\"step\":\"" << steps[static_cast<size_t>(c.Step)] << L"\""
+            << L",\"start_ms\":\"" << c.Start << L"\",\"end_ms\":\"" << c.End << L"\""
+            << L",\"succeeded\":" << flag(c.Succeeded)
+            << L",\"status_domain\":\"" << (query ? L"ntstatus" : L"win32") << L"\""
+            << L",\"status\":" << Measured(c.Status.has_value(), c.Status.value_or(0))
+            << L",\"capacity_bytes\":" << Measured(query, c.Capacity)
+            << L",\"reported_bytes\":" << Measured(query, c.Reported) << L"}";
+    };
+    json << L"{\"schema\":\"kn.process_inventory_reads.v1\",\"operation_id\":" << mcpjson::Quote(log.Operation)
+        << L",\"clock\":\"collector_steady_clock_ms\",\"consistency\":\"live_non_atomic\",\"collectors\":[";
+    size_t ordinal = 0;
+    for (const auto& row : log.Inventories)
+    {
+        if (ordinal) { json << L","; }
+        const auto count = row.Calls.size();
+        const bool closed = count && row.Calls.back().Step == ProcessInventoryStep::Close;
+        const size_t dataCalls = count - (closed ? 1 : 0);
+        json << L"{\"id\":" << ++ordinal << L",\"source\":\"" << sources[static_cast<size_t>(row.Kind)]
+            << L"\",\"phase\":\"" << (row.Phase == ProcessReadPhase::Comparison ? L"comparison" : L"discovery")
+            << L"\",\"scope\":\"" << (row.Kind == ProcessInventoryKind::Cid ||
+                row.Kind == ProcessInventoryKind::HandleOwners ? L"collector_only" : L"api_calls")
+            << L"\",\"start_ms\":\"" << row.Start << L"\",\"end_ms\":\"" << row.End << L"\""
+            << L",\"collector_succeeded\":" << flag(row.CollectorSucceeded)
+            << L",\"collector_complete\":" << flag(row.CollectorComplete)
+            << L",\"complete\":" << flag(row.Complete()) << L",\"observed\":" << row.Observed
+            << L",\"published\":" << row.Published << L",\"reason\":" << mcpjson::Quote(row.Reason)
+            << L",\"stopped\":" << mcpjson::Quote(row.Stopped)
+            << L",\"call_count\":" << count << L",\"last_call\":";
+        if (dataCalls) { call(row.Calls[dataCalls - 1]); }
+        else { json << L"null"; }
+        json << L",\"close\":";
+        if (closed) { call(row.Calls.back()); }
+        else { json << L"null"; }
+        json << L",\"calls\":";
+        // SPI retries can fail before a successful terminal query. They fit
+        // in the summary. Long Toolhelp walks keep the final call and close.
+        if (!details && row.Kind != ProcessInventoryKind::SystemInformation) { json << L"null"; }
+        else
+        {
+            json << L"[";
+            for (size_t i = 0; i < count; ++i)
+            {
+                if (i) { json << L","; }
+                call(row.Calls[i]);
+            }
+            json << L"]";
+        }
+        json << L"}";
+    }
+    json << L"]}";
+    return json.str();
+}
+
 std::wstring BuildHiddenProcessReadsJson(const HiddenProcessReadLog& log, bool ranges)
 {
     std::wostringstream json;
@@ -368,6 +434,10 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result, bool 
         if (!result.SingleRecord)
         {
             json << L",\"process_reads\":" << BuildHiddenProcessReadsJson(*result.ReadLog, readRanges);
+            if (!result.ReadLog->Inventories.empty())
+            {
+                json << L",\"inventory_queries\":" << BuildHiddenProcessInventoryJson(*result.ReadLog, readRanges);
+            }
         }
     }
     json << L",\"kernel_list\":" << result.KernelListCount;

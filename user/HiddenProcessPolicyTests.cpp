@@ -1,5 +1,5 @@
 #include "HiddenProcessPolicy.h"
-#include "HiddenProcessReads.h"
+#include "HiddenProcessInventory.h"
 #include "HiddenProcessReport.h"
 
 #include <functional>
@@ -91,6 +91,192 @@ namespace
         bool ResolveFailure = false;
         bool ReplacedOnResolve = false;
     };
+
+    struct InventoryApiFixture
+    {
+        enum class Mode
+        {
+            Normal, Module, Procedure, Resize, Denied, Oversize, NoLength, NoProgress, Broken,
+            Snapshot, First, Walk, Duplicate, NoTerminator, Limit, Close, CancelQuery, LateEntry, InvalidSize, LateClose, Throw
+        };
+        Mode Test = Mode::Normal;
+        const wchar_t* Stop = nullptr;
+        unsigned Queries = 0;
+        unsigned Entries = 0;
+        unsigned Closed = 0;
+
+        bool Module()
+        {
+            SetLastError(ERROR_MOD_NOT_FOUND);
+            return Test != Mode::Module;
+        }
+        bool Procedure()
+        {
+            SetLastError(ERROR_PROC_NOT_FOUND);
+            return Test != Mode::Procedure;
+        }
+        LONG Query(void* buffer, ULONG size, ULONG* needed)
+        {
+            using namespace process_inventory;
+            ++Queries;
+            if (Test == Mode::Denied) { return static_cast<LONG>(0xc0000022u); }
+            if (Test == Mode::Oversize || Test == Mode::NoProgress)
+            {
+                *needed = Test == Mode::Oversize ? kMaxInfoBytes + 1 : 0;
+                return static_cast<LONG>(0xc0000004u);
+            }
+            if (Test == Mode::Resize && Queries < 4)
+            {
+                *needed = size + 1;
+                const uint32_t codes[] = {0xc0000004u, 0xc0000023u, 0x80000005u};
+                return static_cast<LONG>(codes[Queries - 1]);
+            }
+            if (Test == Mode::CancelQuery) { Stop = L"cancelled"; }
+            if (Test == Mode::InvalidSize) { *needed = size + 1; return 0; }
+            if (Test == Mode::NoLength) { return 0; }
+            *needed = static_cast<ULONG>(kSystemProcessInfoPrefix);
+            auto* info = static_cast<SystemProcessInfoHeader*>(buffer);
+            info->UniqueProcessId = ULongToHandle(100);
+            if (Test == Mode::Broken) { info->NextEntryOffset = 3; }
+            return 0;
+        }
+        HANDLE Snapshot()
+        {
+            SetLastError(ERROR_ACCESS_DENIED);
+            return Test == Mode::Snapshot ? INVALID_HANDLE_VALUE : ULongToHandle(1);
+        }
+        bool Entry(HANDLE, PROCESSENTRY32W* entry, bool first)
+        {
+            if (Test == Mode::Throw) { throw std::bad_alloc(); }
+            ++Entries;
+            if (first != (Entries == 1) || entry->dwSize != sizeof(*entry))
+            {
+                SetLastError(ERROR_INVALID_PARAMETER);
+                return false;
+            }
+            if (Test == Mode::First || (!first && Test == Mode::Walk))
+            {
+                SetLastError(first ? ERROR_NO_MORE_FILES : ERROR_ACCESS_DENIED);
+                return false;
+            }
+            if (Entries > 2 && Test != Mode::Limit)
+            {
+                SetLastError(ERROR_NO_MORE_FILES);
+                return false;
+            }
+            if (Test == Mode::LateEntry) { Stop = L"deadline"; }
+            entry->th32ProcessID = Test == Mode::Duplicate ? 100 : 99 + Entries;
+            if (Test == Mode::NoTerminator) { std::fill_n(entry->szExeFile, MAX_PATH, L'x'); }
+            else { std::copy_n(L"private.exe", 12, entry->szExeFile); }
+            SetLastError(ERROR_BAD_LENGTH);
+            return true;
+        }
+        bool Close(HANDLE)
+        {
+            ++Closed;
+            if (Test == Mode::LateClose) { Stop = L"deadline"; }
+            SetLastError(ERROR_INVALID_HANDLE);
+            return Test != Mode::Close;
+        }
+    };
+
+    bool ExerciseInventories(std::wstring* json)
+    {
+        using namespace process_inventory;
+        using Mode = InventoryApiFixture::Mode;
+        struct RestoreLastError
+        {
+            DWORD Saved;
+            ~RestoreLastError() { SetLastError(Saved); }
+        };
+        const RestoreLastError restore{GetLastError()};
+        ObservationSourceCapabilities caps;
+        caps.SourceId = L"owned-fixture";
+        auto log = std::make_shared<HiddenProcessReadLog>(caps, 9, true);
+        InventoryApiFixture api;
+        const auto stop = [&]() { return api.Stop; };
+        UserInventory output;
+        std::wstring warning;
+        const auto run = [&](Mode mode, ProcessReadPhase phase, bool spi, bool expected)
+        {
+            api = {};
+            api.Test = mode;
+            output.Images[555] = L"old";
+            output.Count = 1;
+            const bool ok = spi ? CollectSystemProcessInformation(api, *log, phase, stop, output, warning) :
+                CollectToolhelpProcesses(api, *log, phase, stop, output, warning);
+            const auto& receipt = log->Inventories.back();
+            return ok == expected && receipt.Complete() == expected && warning.empty() == expected &&
+                output.Count == (expected ? (spi ? 1u : 2u) : 0u) && receipt.Published == output.Count &&
+                output.Images.size() == output.Count && !output.Images.count(555) &&
+                api.Closed == (spi || mode == Mode::Snapshot ? 0u : 1u);
+        };
+        constexpr auto discovery = ProcessReadPhase::Discovery;
+        constexpr auto comparison = ProcessReadPhase::Comparison;
+        if (!run(Mode::Resize, discovery, true, true) || api.Queries != 4 ||
+            !run(Mode::Normal, discovery, false, true) || api.Entries != 3 ||
+            !CollectSupplement(*log, ProcessInventoryKind::HandleOwners, stop,
+                []() { return SupplementResult{true, true, 3}; }) ||
+            CollectSupplement(*log, ProcessInventoryKind::Cid, stop,
+                []() { return SupplementResult{true, false, 2}; }) ||
+            log->Inventories.back().Published != 2 ||
+            !run(Mode::Broken, comparison, true, false) ||
+            !run(Mode::Walk, comparison, false, false) || api.Entries != 2) { return false; }
+        if (json)
+        {
+            HiddenProcessScanResult batch;
+            batch.ReadLog = log;
+            *json = L"{\"full\":" + BuildHiddenProcessJson(batch, true) +
+                L",\"summary\":" + BuildHiddenProcessJson(batch) +
+                L",\"event\":" + BuildHiddenProcessEventJson(batch, {}) + L",\"cases\":";
+        }
+        log = std::make_shared<HiddenProcessReadLog>(caps, 9, true);
+        for (const auto mode : {Mode::Module, Mode::Procedure, Mode::Denied, Mode::Oversize,
+            Mode::NoLength, Mode::CancelQuery, Mode::Snapshot, Mode::First, Mode::Duplicate,
+            Mode::NoTerminator, Mode::Close, Mode::LateEntry, Mode::InvalidSize, Mode::LateClose})
+        {
+            const bool spi = mode == Mode::Module || mode == Mode::Procedure || mode == Mode::Denied ||
+                mode == Mode::Oversize || mode == Mode::NoLength || mode == Mode::CancelQuery || mode == Mode::InvalidSize;
+            if (!run(mode, comparison, spi, false)) { return false; }
+            if (mode == Mode::Denied && api.Queries != 1) { return false; }
+        }
+        const auto calls = api.Entries;
+        if (CollectToolhelpProcesses(api, *log, comparison, stop, output, warning) ||
+            CollectSystemProcessInformation(api, *log, comparison, stop, output, warning) ||
+            api.Entries != calls || api.Queries != 0 || api.Closed != 1) { return false; }
+        api.Stop = nullptr;
+        if (CollectSupplement(*log, ProcessInventoryKind::Cid, stop, [&]()
+            {
+                api.Stop = L"source_changed";
+                return SupplementResult{true, true, 4};
+            }) || log->Inventories.back().Published != 0) { return false; }
+        bool reached = false;
+        if (CollectSupplement(*log, ProcessInventoryKind::HandleOwners, stop, [&]()
+            {
+                reached = true;
+                return SupplementResult{true, true, 1};
+            }) || reached) { return false; }
+        if (json)
+        {
+            *json += BuildHiddenProcessInventoryJson(*log, true) + L",\"limits\":";
+            log = std::make_shared<HiddenProcessReadLog>(caps, 9, true);
+            if (!run(Mode::NoProgress, comparison, true, false) || api.Queries != 8 ||
+                !run(Mode::Limit, comparison, false, false) || api.Entries != kMaxProcesses)
+            {
+                return false;
+            }
+            *json += BuildHiddenProcessInventoryJson(*log, false) + L"}";
+        }
+        try
+        {
+            run(Mode::Throw, comparison, false, false);
+        }
+        catch (const std::bad_alloc&)
+        {
+            return api.Closed == 1;
+        }
+        return false;
+    }
 
     struct ScalarSource final : IObservationSource
     {
@@ -247,6 +433,12 @@ namespace
     }
 }
 
+std::wstring BuildHiddenProcessInventoryFixture()
+{
+    std::wstring json;
+    return ExerciseInventories(&json) ? json : L"";
+}
+
 std::wstring BuildHiddenProcessReadsFixture()
 {
     std::wstring json;
@@ -267,6 +459,7 @@ bool HiddenProcessPolicySelfTest(uint32_t* checks)
         }
     };
     check(ExerciseProcessReads(nullptr));
+    check(ExerciseInventories(nullptr));
     const auto base = ValidQualification();
     HiddenProcessMembership discovery;
     discovery.Cid = true;

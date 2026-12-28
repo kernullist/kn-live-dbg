@@ -10382,6 +10382,10 @@ static KmonEvent KmonProcessReads(const HiddenProcessReadLog& log, uint64_t time
     event.Kind = L"coverage.process_reads";
     event.Summary = L"Cross-view scalar reads and PID lookups";
     event.Evidence[L"process_reads_json"] = BuildHiddenProcessReadsJson(log, false);
+    if (!log.Inventories.empty())
+    {
+        event.Evidence[L"inventory_queries_json"] = BuildHiddenProcessInventoryJson(log, false);
+    }
     return event;
 }
 
@@ -25457,6 +25461,9 @@ bool KernelMonitorSelfTest()
             receipt->Address = 123456789;
             receipt->Requested = 8;
             log.Finish(*receipt, {});
+            auto& inventory = log.Inventories.emplace_back();
+            inventory.Kind = ProcessInventoryKind::Toolhelp;
+            inventory.Stopped = L"deadline";
             auto reads = KmonProcessReads(log, stamp);
             if (!KmonWatchUnconditional(reads)) { break; }
             owner->RecordEvent(std::move(reads));
@@ -25464,6 +25471,8 @@ bool KernelMonitorSelfTest()
             if (summaries.size() != 1 || summaries[0].Kind != L"coverage.process_reads" ||
                 summaries[0].Evidence.at(L"display_suppressed") != L"true" ||
                 summaries[0].Evidence.at(L"process_reads_json") != BuildHiddenProcessReadsJson(log, false) ||
+                summaries[0].Evidence.at(L"inventory_queries_json") != BuildHiddenProcessInventoryJson(log, false) ||
+                FormatKmonJsonLine(summaries[0]).find(L"kn.process_inventory_reads.v1") == std::wstring::npos ||
                 FormatKmonJsonLine(summaries[0]).find(log.Operation) == std::wstring::npos ||
                 summaries[0].Evidence.at(L"process_reads_json").find(L"123456789") != std::wstring::npos)
             {

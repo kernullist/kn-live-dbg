@@ -3460,6 +3460,37 @@ raw EPROCESS capture is explicitly outside the qualification window and does not
 extend its lifetime guarantee.
 No state establishes deliberate hiding, execution, a writer or an actor.
 
+### Process inventory calls
+
+During discovery and comparison the [inventory reader](../user/HiddenProcessInventory.h)
+records the Windows calls that supply the two user-mode process lists.
+Each list has its own interval within the operation described by the
+[scalar receipts](#process-field-read-receipts). No PID, name, snapshot
+handle or buffer content goes into an inventory receipt.
+
+A system information request starts at 256 KiB. Only a length mismatch,
+a short buffer or a buffer overflow can trigger another attempt. Each
+attempt uses a fresh buffer and return length. The capacity at least
+doubles up to 32 MiB. A larger requirement stops the query. A success
+status still needs a valid reported length and a fully parsed list.
+A Win32 failure resolving the query function is distinct from the
+NTSTATUS of an actual query.
+
+A Toolhelp walk needs at least one entry, unique PIDs, terminated names
+and an end-of-list result before 8,192 entries. Each snapshot has one
+owner. It releases the handle on cancellation and exception paths too.
+A failed close withholds the inventory even after a normal end of list.
+The last enumeration outcome is retained separately from cleanup.
+
+The scanner checks for a changed connection, cancellation or an expired
+comparison deadline before and after calls and before publishing the
+list. A call in progress can finish late. Partial handle-owner and CID
+lists can still supply positive discovery hints if the scan remains
+current. Their receipts describe the outer collectors only. They cannot
+establish complete membership or explain individual internal transfers.
+The [report](COMMAND_REFERENCE.md#process-inventory-queries) keeps these
+distinctions separate from the later two-sample lifetime decision.
+
 ### Process field read receipts
 
 The live cross-view scanner creates one [read log](../user/HiddenProcessReads.h)

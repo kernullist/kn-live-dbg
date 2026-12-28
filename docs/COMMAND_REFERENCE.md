@@ -9827,6 +9827,40 @@ which does not measure successful revisits. Remaining candidates stay unverified
 zero suspicious records with incomplete coverage is not a clean bill of health.
 The report contains private process evidence and must not be committed.
 
+<a id="process-inventory-queries"></a>
+
+**How to check a process list query**
+
+On development main, the `hiddenproc.list` response and the private
+`!hiddenproc /json <path>` file can include `inventory_queries`.
+KMON stores the summary in `evidence.inventory_queries_json` on the
+`coverage.process_reads` event. Parse this JSON string and match its
+`operation_id` to the candidate's `read_operation_id`. Separate command
+runs have different IDs.
+
+Each `kn.process_inventory_reads.v1` collector row names the source
+and phase. `observed` counts parsed entries before publication.
+`published` counts entries admitted to this phase. Partial CID or
+handle-owner discovery can publish hints with `complete=false`.
+For `scope=collector_only`, the call count is zero because internal
+attempts are outside the recorded scope. An unstarted collector can
+have a null `collector_succeeded`. Check `stopped` and `reason`.
+
+* System process information records every query in `calls`, including
+  retries. `capacity_bytes` is the allocated size and `reported_bytes`
+  is the return-length field. An error can report a required size.
+  Only the parser decides whether a successful response forms a list.
+* For Toolhelp, `collector_succeeded` describes snapshot creation and
+  `collector_complete` describes the walk. `last_call` excludes `close`.
+  Win32 error 18 on `next` after accepted entries can signal normal
+  completion. The same code on `first` cannot establish an empty list.
+  Successful Win32 calls have a null status. A failed close, cancellation
+  or timeout can still prevent publication.
+* The private file lists every Toolhelp call. The summary keeps the count
+  including cleanup, the last non-cleanup call and the close result.
+  Start and end ticks use the same collector clock as the
+  [process field receipts](#process-field-read-receipts).
+
 <a id="process-field-read-receipts"></a>
 
 **How to trace a process field read**

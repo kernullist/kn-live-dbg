@@ -59,6 +59,43 @@ struct ProcessReadReceipt
     std::array<uint8_t, 8> Bytes{};
 };
 
+// Inventory calls share the scan ID but have no scalar address or byte view.
+// The two supplementary scanners expose only their outer return contracts.
+enum class ProcessInventoryKind { SystemInformation, Toolhelp, HandleOwners, Cid };
+enum class ProcessInventoryStep { Module, Procedure, Query, Snapshot, First, Next, Close };
+
+struct ProcessInventoryCall
+{
+    ProcessInventoryStep Step{};
+    uint64_t Start = 0;
+    uint64_t End = 0;
+    bool Succeeded = false;
+    std::optional<uint32_t> Status;
+    uint32_t Capacity = 0;
+    uint32_t Reported = 0;
+};
+
+struct ProcessInventoryReceipt
+{
+    ProcessInventoryKind Kind{};
+    ProcessReadPhase Phase{};
+    uint64_t Start = 0;
+    uint64_t End = 0;
+    std::optional<bool> CollectorSucceeded;
+    std::optional<bool> CollectorComplete;
+    uint64_t Observed = 0;
+    uint64_t Published = 0;
+    std::wstring Reason;
+    std::wstring Stopped;
+    std::vector<ProcessInventoryCall> Calls;
+
+    bool Complete() const
+    {
+        return CollectorSucceeded.value_or(false) && CollectorComplete.value_or(false) &&
+            Reason.empty() && Stopped.empty();
+    }
+};
+
 struct HiddenProcessReadLog
 {
     // Two bounded list walks, 128 paired lifetimes and additional PID lookups.
@@ -69,6 +106,7 @@ struct HiddenProcessReadLog
     const bool AllowResidency;
     std::wstring Operation;
     uint64_t Refused = 0;
+    std::vector<ProcessInventoryReceipt> Inventories;
     std::deque<ProcessReadReceipt> Rows;
     std::map<ProcessReadOutcome, Group> Outcomes;
 
@@ -98,8 +136,10 @@ struct HiddenProcessReadLog
     }
 };
 
-// Only scalar fields and PID resolution cross this boundary. The handle,
-// CID enumeration, SPI and Toolhelp collectors have separate contracts.
+std::wstring BuildHiddenProcessInventoryFixture();
+std::wstring BuildHiddenProcessInventoryJson(const HiddenProcessReadLog& log, bool details);
+
+// Only scalar fields and PID resolution cross this boundary.
 class HiddenProcessObservedReader : public HiddenProcessReader
 {
 public:

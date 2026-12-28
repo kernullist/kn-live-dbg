@@ -1,4 +1,5 @@
 #include "../user/HiddenProcessReport.h"
+#include "../user/HiddenProcessReads.h"
 #include "../user/HiddenProcessScheduler.h"
 
 #include <iostream>
@@ -17,6 +18,11 @@ int wmain(int argc, wchar_t** argv)
     {
         std::wcout << L"hidden-process policy controls passed: " << checks
             << L"; scheduler controls: " << schedulerChecks << L"\n";
+        return 0;
+    }
+    if (argc == 2 && std::wstring(argv[1]) == L"--inventory-json")
+    {
+        std::wcout << BuildHiddenProcessInventoryFixture() << L"\n";
         return 0;
     }
     if (argc == 2 && std::wstring(argv[1]) == L"--reads-json")

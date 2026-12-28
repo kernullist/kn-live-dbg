@@ -36649,3 +36649,44 @@ They do not establish the response of a live driver, performance on a
 large host, delivery after allocation failure or complete coverage of
 other collectors. The [receipt format](COMMAND_REFERENCE.md#process-field-read-receipts)
 omits payloads and cannot replay a scan.
+
+## Process inventory calls on 2026-12-28
+
+The Windows x64 [standalone suite](../tools/validate-hidden-process.ps1)
+passed 228 policy checks and 1,484 scheduler checks. The
+[inventory control](../tools/test-hidden-process-report.py) checked
+six collector results across discovery and comparison, 18 failure
+cases and two limits. The 32 MiB stop followed eight queries. The
+8,192-entry Toolhelp walk published no list and closed its snapshot.
+The controls also checked failed cleanup, cancellation, a changed source
+and release on an exception. A separate run rejected 12 changed reports.
+
+A comparison compiled the parent collector and the new reader against
+the same simulated query. After one access denial followed by success,
+the parent published the second result. The new reader stopped at the
+denial. A persistent denial took eight calls on the parent and one on
+the new reader. A valid list, a successful size retry and
+an invalid returned length gave matching outcomes. The parser body
+was unchanged. Ten earlier JSON modes were byte-identical. The scalar
+receipt fixture matched apart from fresh operation ordinals and ticks.
+
+Optimized MSVC, checked MSVC iterators and Clang 23.1.7 with
+UndefinedBehaviorSanitizer and recovery disabled produced matching
+inventory reports after excluding clock samples. The latter also
+passed the native suite and both Python checks. The [earlier
+AddressSanitizer failures](#process-field-receipts-on-2026-12-28)
+remain unresolved. This run did not repeat that configuration.
+
+The incremental controller build recompiled four translation units
+and verified 202 reused object hashes. Its timeline, record-events and
+full self-tests passed, including KMON summary retention and formatting.
+The optional cross-process copy-on-write case skipped because the
+companion was absent. A schema-only inventory file passed the old
+publication check. The revised check rejected that input and five report
+examples. All 174 public-content tests passed.
+
+These tests used simulated inventory APIs and did not load a driver.
+They do not establish live timing, real snapshot cleanup under load
+or the coverage of individual reads inside the two supplementary
+collectors. See the [report fields](COMMAND_REFERENCE.md#process-inventory-queries)
+for the limits of a successful call.

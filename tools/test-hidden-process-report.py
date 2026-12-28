@@ -589,6 +589,94 @@ def check_windows(exe, option, interrupted):
           f"{totals[0]} batches, new/retry pairs {totals[1]}/{totals[2]}")
 
 
+def validate_inventory(data):
+    assert "private.exe" not in json.dumps(data)
+    full, summary, event = (data[k] for k in ("full", "summary", "event"))
+    inv = full["inventory_queries"]
+    assert inv["schema"] == "kn.process_inventory_reads.v1"
+    assert inv["clock"] == "collector_steady_clock_ms" and inv["consistency"] == "live_non_atomic"
+    assert inv["operation_id"] == full["process_reads"]["operation_id"] == event["read_operation_id"]
+    assert "inventory_queries" not in event and "process_reads" not in event
+    rows = inv["collectors"]
+    assert [r["source"] for r in rows] == [
+        "system_process_information", "toolhelp", "handle_owners", "cid", "system_process_information", "toolhelp"]
+    assert [r["phase"] for r in rows] == ["discovery"] * 4 + ["comparison"] * 2
+    assert [r["published"] for r in rows] == [1, 2, 3, 2, 0, 0]
+    assert [r["complete"] for r in rows] == [True, True, True, False, False, False]
+    limited = [r if r["source"] == "system_process_information" else dict(r, calls=None) for r in rows]
+    assert summary["inventory_queries"] == dict(inv, collectors=limited)
+    assert data["cases"]["operation_id"] != inv["operation_id"]
+    for batch in (inv, data["cases"]):
+        prev = 0
+        for ordinal, row in enumerate(batch["collectors"], 1):
+            assert row["id"] == ordinal and prev <= int(row["start_ms"]) <= int(row["end_ms"])
+            prev = int(row["end_ms"])
+            calls = row["calls"]
+            assert len(calls) == row["call_count"]
+            if row["scope"] == "collector_only":
+                assert not calls and row["source"] in ("handle_owners", "cid")
+            else:
+                assert row["scope"] == "api_calls"
+            last = int(row["start_ms"])
+            for c in calls:
+                assert last <= int(c["start_ms"]) <= int(c["end_ms"]) <= prev
+                last = int(c["end_ms"])
+                assert set(c) == {"step", "succeeded", "status_domain", "status", "capacity_bytes",
+                                  "reported_bytes", "start_ms", "end_ms"}
+                if c["step"] == "query":
+                    assert c["status_domain"] == "ntstatus" and c["succeeded"] == (c["status"] < 2**31)
+                else:
+                    assert c["status_domain"] == "win32" and c["succeeded"] == (c["status"] is None)
+                    assert c["capacity_bytes"] is None and c["reported_bytes"] is None
+            closed = calls and calls[-1]["step"] == "close"
+            assert row["close"] == (calls[-1] if closed else None)
+            assert row["last_call"] == (calls[-2 if closed else -1] if calls else None)
+
+    spi, tool, owners, cid, invalid, failed = rows
+    assert [c["step"] for c in spi["calls"]] == ["module", "procedure"] + ["query"] * 4
+    queries = spi["calls"][2:]
+    assert [c["status"] for c in queries] == [0xc0000004, 0xc0000023, 0x80000005, 0]
+    assert [c["capacity_bytes"] for c in queries] == [262144, 524288, 1048576, 2097152]
+    assert [c["reported_bytes"] for c in queries] == [262145, 524289, 1048577, 256]
+    assert [c["step"] for c in tool["calls"]] == ["snapshot", "first", "next", "next", "close"]
+    assert tool["last_call"]["status"] == 18 and tool["close"]["succeeded"]
+    assert owners["collector_complete"] and cid["collector_succeeded"] and not cid["collector_complete"]
+    assert cid["reason"] == "partial" and cid["published"] == cid["observed"]
+    assert invalid["collector_succeeded"] and invalid["last_call"]["status"] == 0
+    assert invalid["reason"] == "invalid_snapshot" and not invalid["collector_complete"]
+    assert failed["last_call"]["status"] == 5 and failed["observed"] == 1 and failed["reason"] == "walk_failed"
+
+    cases = data["cases"]["collectors"]
+    assert len(cases) == 18 and all(not r["published"] and not r["complete"] for r in cases)
+    assert [r["reason"] for r in cases[:14]] == [
+        "module_unavailable", "query_unavailable", "query_failed", "size_limit", "invalid_length", "",
+        "snapshot_failed", "first_failed", "duplicate_pid", "invalid_name", "close_failed", "",
+        "invalid_length", ""]
+    assert [r["last_call"]["status"] for r in cases[:8]] == [126, 127, 0xc0000022, 0xc0000004, 0, 0, 5, 18]
+    assert cases[2]["call_count"] == 3 and cases[3]["last_call"]["reported_bytes"] == 33554433
+    assert cases[4]["last_call"]["reported_bytes"] == 0 and cases[5]["stopped"] == "cancelled"
+    assert cases[6]["close"] is None and cases[7]["last_call"]["step"] == "first"
+    assert cases[10]["collector_complete"] and cases[10]["close"]["status"] == 6
+    assert cases[11]["stopped"] == "deadline" and cases[11]["close"]["succeeded"]
+    assert cases[12]["last_call"]["reported_bytes"] == 262145
+    assert cases[13]["collector_complete"] and cases[13]["stopped"] == "deadline"
+    assert all(r["stopped"] == "deadline" and not r["calls"] for r in cases[14:16])
+    assert all(r["stopped"] == "source_changed" for r in cases[16:])
+    assert cases[16]["observed"] == 4 and cases[17]["collector_succeeded"] is None
+    size, count = data["limits"]["collectors"]
+    assert size["reason"] == "size_limit" and size["call_count"] == 10
+    assert [c["capacity_bytes"] for c in size["calls"][2:]] == [262144 << i for i in range(8)]
+    assert count["reason"] == "row_limit" and count["observed"] == 8192 and count["published"] == 0
+    assert count["call_count"] == 8194 and count["calls"] is None and count["close"]["succeeded"]
+
+
+def check_inventory(exe):
+    run = subprocess.run([str(exe.resolve()), "--inventory-json"], check=True,
+                         capture_output=True, text=True, timeout=45)
+    validate_inventory(json.loads(run.stdout))
+    print("inventory JSON checks passed for 6 scan sources and phases, 18 failure cases and 2 limits")
+
+
 def check_reads(exe):
     run = subprocess.run([str(exe.resolve()), "--reads-json"], check=True,
                          capture_output=True, text=True, timeout=30)
@@ -657,6 +745,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
     args = parser.parse_args()
+    check_inventory(args.exe)
     check_reads(args.exe)
     run = subprocess.run([str(args.exe.resolve()), "--json"], check=True,
                          capture_output=True, text=True, timeout=30)
