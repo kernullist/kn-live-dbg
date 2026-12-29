@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <iostream>
+#include <string_view>
+#include <utility>
 
 namespace
 {
@@ -406,6 +408,8 @@ int RunExecutionTraceCommand(const std::vector<std::wstring>& args, const std::a
     bool seenLimit = false;
     bool seenCursor = false;
     bool seenJson = false;
+    ResidentReadReceipt measurement;
+    ResidentReadReceipt* receipt = nullptr;
     const bool inherited = input == ExecutionTraceInput::LocalStandardInput;
     bool arguments = !args.empty() && (inherited ? args[0] == L"-" : !args[0].empty());
     for (size_t i = 1; arguments && i < args.size(); ++i)
@@ -425,6 +429,10 @@ int RunExecutionTraceCommand(const std::vector<std::wstring>& args, const std::a
         {
             seenJson = true;
         }
+        else if (inherited && args[i] == L"/input-reads" && !receipt)
+        {
+            receipt = &measurement;
+        }
         else
         {
             arguments = false;
@@ -433,7 +441,7 @@ int RunExecutionTraceCommand(const std::vector<std::wstring>& args, const std::a
     if (!arguments)
     {
         return TraceDiagnostic(STD_ERROR_HANDLE, args, inherited, [&] {
-            std::wcerr << (inherited ? L"usage: --mode offline|observe trace -" : L"usage: --offline !kmon trace <file>")
+            std::wcerr << (inherited ? L"usage: --mode offline|observe trace - [/input-reads]" : L"usage: --offline !kmon trace <file>")
                 << L" [/limit 1..128] [/cursor token] [/json]\n";
             return 2;
         });
@@ -443,15 +451,19 @@ int RunExecutionTraceCommand(const std::vector<std::wstring>& args, const std::a
         return !inherited || IsLocalReportOutput(GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_INPUT_HANDLE));
     };
     if (!reportAllowed()) { return 2; }
+    ReferenceArtifact file;
+    const auto report = [&](std::wstring json)
+    {
+        return mcpjson::WideToUtf8(WithInheritedRead(std::move(json), receipt, ExecutionTraceMaxBytes, file.Sha256()));
+    };
     try
     {
-        ReferenceArtifact file;
         ExecutionTrace trace;
         if (cancellation != nullptr && cancellation->load())
         {
             error = L"execution trace import cancelled";
         }
-        else if (inherited ? file.OpenResidentLocalHandle(GetStdHandle(STD_INPUT_HANDLE), &error, ExecutionTraceMaxBytes) :
+        else if (inherited ? file.OpenResidentLocalHandle(GetStdHandle(STD_INPUT_HANDLE), &error, ExecutionTraceMaxBytes, receipt, cancellation) :
             file.Open(args[0], &error, ExecutionTraceMaxBytes))
         {
             const auto& bytes = file.Bytes();
@@ -484,12 +496,22 @@ int RunExecutionTraceCommand(const std::vector<std::wstring>& args, const std::a
                 }
                 else
                 {
-                    const auto page = mcpjson::WideToUtf8(ExecutionTracePageJson(trace,
+                    const auto page = report(ExecutionTracePageJson(trace,
                         static_cast<size_t>(offset), static_cast<size_t>(limit)));
-                    if (!reportAllowed()) { return 2; }
-                    std::cout << page << "\n";
-                    std::cout.flush();
-                    return std::cout && !(trace.Etl && trace.Etl->Partial) ? 0 : 1;
+                    if (!reportAllowed())
+                    {
+                        return 2;
+                    }
+                    if (receipt && cancellation && cancellation->load())
+                    {
+                        error = L"execution trace import cancelled";
+                    }
+                    else
+                    {
+                        std::cout << page << "\n";
+                        std::cout.flush();
+                        return std::cout && !(trace.Etl && trace.Etl->Partial) ? 0 : 1;
+                    }
                 }
             }
         }
@@ -498,8 +520,12 @@ int RunExecutionTraceCommand(const std::vector<std::wstring>& args, const std::a
     {
         error = L"execution trace import could not materialize bounded input";
     }
+    if (receipt && std::wstring_view(receipt->Status) == L"cancelled")
+    {
+        error = L"execution trace import cancelled";
+    }
     return TraceDiagnostic(STD_OUTPUT_HANDLE, args, inherited, [&] {
-        std::cout << mcpjson::WideToUtf8(unavailable + L",\"error\":" + mcpjson::Quote(error) + L"}") << "\n";
+        std::cout << report(unavailable + L",\"error\":" + mcpjson::Quote(error) + L"}") << "\n";
         return 1;
     });
 }

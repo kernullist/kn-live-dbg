@@ -1002,16 +1002,19 @@ static void PreserveAiSessionSettings(AiPlanState& target, const AiPlanState& so
 
 static bool WriteUtf8TextFile(const std::wstring& path, const std::wstring& text, std::wstring* error);
 
-static BOOL WINAPI ImageCaptureInterruptHandler(DWORD controlType)
+static BOOL WINAPI OneShotInterruptHandler(DWORD controlType)
 {
-    if (controlType != CTRL_C_EVENT && controlType != CTRL_BREAK_EVENT) { return FALSE; }
+    if (controlType != CTRL_C_EVENT && controlType != CTRL_BREAK_EVENT)
+    {
+        return FALSE;
+    }
     g_StopRequested.store(true);
     return TRUE;
 }
 
-static bool InstallImageCaptureInterruptHandler()
+static bool InstallOneShotInterruptHandler()
 {
-    if (SetConsoleCtrlHandler(ImageCaptureInterruptHandler, TRUE))
+    if (SetConsoleCtrlHandler(OneShotInterruptHandler, TRUE))
     {
         return true;
     }
@@ -23848,7 +23851,7 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
             std::wcerr << usage;
             return 2;
         }
-        if (receipts && directJsonOutput && !InstallImageCaptureInterruptHandler())
+        if (receipts && directJsonOutput && !InstallOneShotInterruptHandler())
         {
             return 1;
         }
@@ -55950,6 +55953,15 @@ static std::optional<int> RunRestrictedLaunch(int argc, wchar_t** argv)
     }
     if (operation == L"trace" && argc >= 5 && std::wstring(argv[4]) == L"-")
     {
+        // Restricted launches return before normal console initialization.
+        const auto requestsReads = [](const wchar_t* argument)
+        {
+            return std::wstring_view(argument) == L"/input-reads";
+        };
+        if (std::any_of(argv + 5, argv + argc, requestsReads) && !InstallOneShotInterruptHandler())
+        {
+            return 1;
+        }
         return RunExecutionTraceCommand(std::vector<std::wstring>(argv + 4, argv + argc),
             &g_StopRequested, ExecutionTraceInput::LocalStandardInput);
     }
@@ -56091,8 +56103,8 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"  KnLiveDbg.exe --mode collect --wait-objects sample <1..8> <spacing-ms 0..5000> --allow-capture --max-observations <1..128> (--inherited-event|--inherited-semaphore <decimal query-only handle>){1..16}\n";
         std::wcout << L"  KnLiveDbg.exe --mode lab --wait-objects any|all <timeout-ms 0..30000> --allow-capture --allow-consume --max-satisfied <1..16> (--inherited-event|--inherited-semaphore <decimal query+sync handle>){1..16}\n";
         std::wcout << L"    Unnamed lab objects only. Review wait_offer on a dedicated local pipe. Reply approve <challenge> followed by LF on a second pipe within 5000 ms.\n";
-        std::wcout << L"    --capabilities | trace - [/limit N] [/cursor token] (redirect a local trace file to stdin)\n";
-        std::wcout << L"    trace - /v8 <sha256> [/limit N] [/cursor token] (redirect a V8 profiler log to stdin)\n";
+        std::wcout << L"    --capabilities | trace - [/input-reads] [/limit N] [/cursor token] (redirect a local trace file to stdin)\n";
+        std::wcout << L"    trace - /v8 <sha256> [/input-reads] [/limit N] [/cursor token] (redirect a V8 profiler log to stdin)\n";
         std::wcout << L"    offline also accepts --capabilities --probe-crash - --sha256 <digest> (redirect a local kernel dump to stdin)\n";
         std::wcout << L"    offline also accepts --crash-diagnose - --sha256 <digest> [--fault-site | --exception-context | --whea | --whea-driver]\n";
         std::wcout << L"    offline also accepts --crash-diagnose - --sha256 <digest> --whea --event-xml-handle <handle> --event-sha256 <digest>\n";
@@ -56309,7 +56321,7 @@ int wmain(int argc, wchar_t** argv)
     {
         // This one-shot route runs before the interactive handler. Let the
         // collector finish publishing its original observations on interruption.
-        if (!InstallImageCaptureInterruptHandler())
+        if (!InstallOneShotInterruptHandler())
         {
             return 1;
         }

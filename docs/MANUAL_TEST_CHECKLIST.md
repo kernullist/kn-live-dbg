@@ -449,6 +449,24 @@ it does not replace these live kernel integration checks.
 
 ## Driver-free gates
 
+### Inherited trace reads
+
+Run `tools/validate-execution-trace.ps1 -Cli $exe` to include the
+[restricted CLI checks](../tools/test-restricted-launch.py). Use the
+[read comparison](../tools/test-inherited-trace-inputs.py) directly
+with `--exe`, `--previous` and `--interrupts` for old-output comparisons
+and two private console trials. The interrupt checks require a real
+transfer observed before signalling and a partial byte count in the
+report. Keep a missed interval as a failed trial.
+
+Exercise both inherited formats. With a 131,109-byte file, lock the last
+byte of each of its three blocks separately. Check the attempted request,
+previously transferred prefix and lock error. Check the parent's position
+after the child exits. A writer must prevent the lease. A metadata-only
+handle, alternate stream or silent pipe must never transfer bytes. A
+hard link to the input as output must stay unchanged. Separately verify
+a fully read file with a bad digest or an invalid cursor.
+
 ### Temporal input reads
 
 Run `tools/validate-temporal-facts.ps1 -Cli $exe -OpenSsl $openssl` with

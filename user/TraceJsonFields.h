@@ -1,14 +1,50 @@
 #pragma once
 
 #include "McpJson.h"
+#include "ResidentRead.h"
 #include <algorithm>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 namespace trace_json
 {
     using Object = std::map<std::wstring, std::wstring>;
+
+    // Attach only to a complete report built by one of the two local readers.
+    inline std::wstring WithInheritedRead(std::wstring report, const ResidentReadReceipt* receipt,
+        size_t limit, const std::wstring& digest)
+    {
+        if (!receipt)
+        {
+            return report;
+        }
+        if (report.empty() || report.back() != L'}')
+        {
+            throw std::logic_error("invalid trace report");
+        }
+        using mcpjson::Quote;
+        const auto number = [](uint64_t value)
+        {
+            return mcpjson::Quote(std::to_wstring(value));
+        };
+        const auto measured = [&](const auto& value)
+        {
+            return value ? number(*value) : std::wstring(L"null");
+        };
+        const auto& r = *receipt;
+        report.pop_back();
+        report += L",\"input_reads\":{\"schema\":\"kn.inherited_trace_input.v1\",\"scope\":\"standard_input\","
+            L"\"stage\":" + Quote(r.Stage) + L",\"status\":" + Quote(r.Status) +
+            L",\"limit_bytes\":" + number(limit) + L",\"file_bytes\":" + measured(r.FileBytes) +
+            L",\"final_file_bytes\":" + measured(r.FinalFileBytes) + L",\"read_calls\":" + number(r.ReadCalls) +
+            L",\"requested_bytes\":" + number(r.RequestedBytes) + L",\"bytes_read\":" + number(r.BytesRead) +
+            L",\"bytes_sha256\":" + (digest.empty() ? L"null" : Quote(digest)) +
+            L",\"reopen_ntstatus\":" + measured(r.ReopenStatus) + L",\"failed_query_ntstatus\":" + measured(r.FailedQueryStatus) +
+            L",\"win32_error\":" + (r.Win32Error ? number(r.Win32Error) : L"null") + L"}}";
+        return report;
+    }
 
     inline bool ReadObject(const std::wstring& json, Object* out)
     {

@@ -14,6 +14,7 @@
 #include <optional>
 #include <sstream>
 #include <string_view>
+#include <utility>
 
 namespace
 {
@@ -429,6 +430,7 @@ namespace
     {
         std::wstring pin, path, bytesPin, cursor;
         uint32_t limit = 64, offset = 0;
+        bool inputReads = false;
     };
 
     bool Pin(const std::wstring& value, std::wstring& out)
@@ -464,6 +466,10 @@ namespace
                 if (o.cursor.empty() || o.cursor.size() > 170) { return false; }
             }
             else if (args[i] == L"/json" && !json) { json = true; }
+            else if (inherited && args[i] == L"/input-reads" && !o.inputReads)
+            {
+                o.inputReads = true;
+            }
             else { return false; }
         }
         return true;
@@ -575,10 +581,19 @@ namespace
     {
         const std::wstring head = L"{\"schema\":\"kn.v8_profile_query.v1\",\"status\":";
         ReferenceArtifact text, bytes;
+        ResidentReadReceipt measurement;
+        auto* receipt = o.inputReads ? &measurement : nullptr;
+        const auto report = [&](std::wstring json, int result)
+        {
+            return Write(trace_json::WithInheritedRead(std::move(json), receipt, ReferenceArtifactMaxBytes,
+                text.Sha256()), result, inherited);
+        };
         try
         {
             Running(stop);
-            Need(inherited ? text.OpenResidentLocalHandle(GetStdHandle(STD_INPUT_HANDLE), nullptr, ReferenceArtifactMaxBytes) : OpenNamed(args[0], text), L"profile_unavailable");
+            const bool loaded = inherited ? text.OpenResidentLocalHandle(GetStdHandle(STD_INPUT_HANDLE), nullptr,
+                ReferenceArtifactMaxBytes, receipt, stop) : OpenNamed(args[0], text);
+            Need(loaded, receipt && std::wstring_view(receipt->Status) == L"cancelled" ? L"cancelled" : L"profile_unavailable");
             Need(text.Sha256() == o.pin, L"profile_digest_mismatch");
             if (!o.path.empty())
             {
@@ -623,13 +638,13 @@ namespace
                 out += Row(p, t, side, bytes.Bytes());
             }
             Running(stop);
-            return Write(out + L"]}", partial ? 1 : 0, inherited);
+            return report(out + L"]}", partial ? 1 : 0);
         }
         catch (const Failure& error)
         {
-            return Write(head + L"\"unavailable\",\"error\":" + Quote(error.reason) + L",\"profile_sha256\":" +
+            return report(head + L"\"unavailable\",\"error\":" + Quote(error.reason) + L",\"profile_sha256\":" +
                 (text.Sha256().empty() ? L"null" : Quote(text.Sha256())) + L",\"code_log_sha256\":" +
-                (bytes.Sha256().empty() ? L"null" : Quote(bytes.Sha256())) + L",\"execution_independently_verified\":false}", 1, inherited);
+                (bytes.Sha256().empty() ? L"null" : Quote(bytes.Sha256())) + L",\"execution_independently_verified\":false}", 1);
         }
     }
 }
@@ -660,7 +675,7 @@ int RunV8ProfileQuery(const std::vector<std::wstring>& args, const std::atomic<b
         if (!valid)
         {
             std::wcerr << L"usage: trace " << (inherited ? L"-" : L"<local.log>") << L" /v8 <sha256>"
-                << (inherited ? L"" : L" [/code-log <local.log.ll> <sha256>]") << L" [/limit 1..128] [/cursor token] [/json]\n";
+                << (inherited ? L" [/input-reads]" : L" [/code-log <local.log.ll> <sha256>]") << L" [/limit 1..128] [/cursor token] [/json]\n";
             return 2;
         }
         return Query(args, o, stop, inherited);

@@ -7979,6 +7979,37 @@ requests. Valid requests can write a report to the default stream of a
 resident file on a fixed local volume. When standard input is a file,
 the volume and file IDs must establish that the output is separate.
 
+<a id="inherited-trace-reads"></a>
+
+**Inherited trace reads.** For a [detailed request](COMMAND_REFERENCE.md#inspect-inherited-trace-reads),
+the JSON and V8 readers attach `kn.inherited_trace_input.v1` to the
+same query report. The file reader records the original input check,
+reopen, lease check, metadata, transfer, final size and hash stages.
+It uses the existing lease, leaving the parent's file offset unchanged.
+The report contains no file name or handle value. A policy rejection,
+invalid command or unsafe output can prevent a report entirely.
+
+The counters cover synchronous file reads in blocks of up to 65,536
+bytes. Numeric measurements are decimal strings. The initial and final
+sizes are independent. An empty file is rejected at size zero before a
+read. A short transfer, error, changed size, allocation failure or stop
+during the read leaves the whole-input digest null. The reader records
+the raw unsigned 32-bit reopen status and any failed native access or
+device query status separately. A Win32 error can come from a failed
+Win32 operation or from translating a failed reopen. A local refusal
+does not invent an OS error. Successful loading remains distinguishable
+from a later parse, digest check or cursor failure.
+
+Restricted launches precede normal console setup. Detailed requests
+install the one-shot Ctrl+C and Ctrl+Break handler when attached to a
+console. The read loop checks cancellation between blocks and before
+hash updates. The 30-second transfer guard runs before each call.
+Neither mechanism interrupts a synchronous call already in progress.
+A completed read can survive a later analysis cancellation. The
+reader provides no durable outcome for process termination or a lost
+output pipe. [Host and simulated checks](VALIDATION.md#inherited-trace-reads-on-2026-12-29)
+cover the boundaries separately.
+
 Offline AI replies add a check for an empty file with one link and a zero
 offset. The broker repeats the check after a worker returns. Package
 operations also verify that the destination is outside the private root.

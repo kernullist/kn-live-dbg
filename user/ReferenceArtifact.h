@@ -9,6 +9,7 @@
 #include <vector>
 
 constexpr size_t ReferenceArtifactMaxBytes = 64 * 1024 * 1024;
+struct ResidentReadReceipt;
 
 struct RetainedReferenceArtifact
 {
@@ -43,7 +44,8 @@ public:
     bool OpenHandle(HANDLE file, std::wstring* error, size_t maximumBytes = ReferenceArtifactMaxBytes);
     // Restricted offline input. Require a resident regular file on a fixed
     // local volume before reopening it, and again under the read lease.
-    bool OpenResidentLocalHandle(HANDLE file, std::wstring* error, size_t maximumBytes);
+    bool OpenResidentLocalHandle(HANDLE file, std::wstring* error, size_t maximumBytes,
+        ResidentReadReceipt* receipt = nullptr, const std::atomic<bool>* stop = nullptr);
     bool OpenHandleCancelable(HANDLE file, std::wstring* error, const std::atomic<bool>& stop,
         size_t maximumBytes = ReferenceArtifactMaxBytes);
     bool Unchanged();
@@ -58,7 +60,8 @@ public:
     // observation to the published recipe. No pathname or target address is used.
     std::wstring CapturePrimaryImageFileReceipt(HANDLE process, const std::wstring& recipeSha256) const;
 private:
-    bool Initialize(std::wstring* error, size_t maximumBytes, const std::atomic<bool>* stop = nullptr);
+    bool Initialize(std::wstring* error, size_t maximumBytes, const std::atomic<bool>* stop = nullptr,
+        ResidentReadReceipt* receipt = nullptr);
     bool OpenHandleImpl(HANDLE file, std::wstring* error, size_t maximumBytes, const std::atomic<bool>* stop);
     HANDLE File = INVALID_HANDLE_VALUE;
     FILE_ID_INFO Identity{};

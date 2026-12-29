@@ -175,6 +175,8 @@ def main():
         launch = next(c for c in legacy_caps["capabilities"]
                       if (c["domain"], c["operation"], c["backend"]) == ("session", "restricted_launch", "local_cli"))
         assert launch["availability"] == "not_probed" and launch["consistency"] == "one_shot"
+        assert {"inherited_trace_input_reads_optional", "inherited_trace_json_2_mib",
+                "inherited_v8_log_64_mib"}.issubset(launch["limits"].split(";"))
         assert "offline_inherited_pinned_crash_dump" in launch["requirements"]
         assert "offline_inherited_pinned_crash_events" in launch["requirements"]
         assert "offline_inherited_wer_pair" in launch["requirements"]
@@ -359,6 +361,7 @@ def main():
                 assert call(trace_args, 1, stream)["status"] == "unavailable"
         assert set(root.iterdir()) == {trace}
     print(f"restricted launch: {checks} CLI results checked; zero remote accepts; owned fixtures removed")
+    runpy.run_path(str(Path(__file__).with_name("test-inherited-trace-inputs.py")))["exercise"](exe)
 
 
 if __name__ == "__main__":

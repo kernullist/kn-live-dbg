@@ -38221,3 +38221,70 @@ tests and 185 public-content tests passed. These host results do not
 establish mapping continuity, remote clock correspondence, provider
 coverage, or real event loss. The separate witness file is outside the
 bundle and companion read list.
+
+## Inherited trace reads on 2026-12-29
+
+The x64 Release binary with SHA-256 prefix `E561C47A09015292` ran on
+Windows 11 build 28000.3782. The [optional detail](COMMAND_REFERENCE.md#inspect-inherited-trace-reads)
+covers the original inherited file on the existing offline and observe
+routes. No driver was installed for this stage.
+
+**Actual Windows file and console tests.** The restricted suite passed
+362 existing CLI checks, including 169 output checks. The new
+[reader comparison](../tools/test-inherited-trace-inputs.py) verified
+46 receipts, 12 real byte-range locks and 18 grammar or output checks.
+With `--previous` the 44 comparable default responses matched
+`33491c05` byte for byte. An extra silent-pipe check in each mode
+returned without consuming data. A metadata-only handle and an alternate
+stream failed before the reopen. A writer produced reopen status
+`0xC0000043` and Windows error 32. Parent offsets and hard-linked
+inputs were unchanged.
+
+For each mode and format, a lock on the last byte of a block produced
+Windows error 33. The terminal request counted even on failure.
+
+| Locked block | Calls | Requested bytes | Transferred bytes |
+|---|---:|---:|---:|
+| First | 1 | 65,536 | 0 |
+| Second | 2 | 131,072 | 65,536 |
+| Final 37 bytes | 3 | 131,109 | 131,072 |
+
+The two isolated `--interrupts` trials delivered Ctrl+C and Ctrl+Break
+after detecting file I/O in the child. The final build reported 3,538,944
+and 4,915,200 bytes respectively before stopping. Neither response
+provided a whole-file digest or samples. An earlier build reported
+3,342,336 and 4,915,200 bytes. These counts depend on scheduling.
+
+Both modes read the exact 2 MiB JSON input. In a separate size control
+the V8 reader loaded all 64 MiB in 1,024 calls, then rejected the
+deliberately incorrect expected hash. Both readers rejected one byte
+over their limits. A retained 8,192-byte ETL of three owned records
+yielded a 1,033-byte profile page with zero CPU samples. Both modes
+imported it and matched the previous response without reopening the ETL.
+This checks empty-page handling only.
+
+**Simulation and review.** A separate local build varied the transfer
+and allocation outcomes. Before the fix a simulated allocation failure
+left the JSON reader at `interrupted` and the V8 reader without a report.
+After correction both preserved the size and returned
+`allocation_failed`. Twelve controlled failures across the two readers
+covered allocation, a short second block, expiry after one block,
+changed final size, missing final digest and a pre-set cancellation flag.
+All 12 and two ordinary read controls matched the expected records. These
+fixtures do not establish actual memory exhaustion or storage failure.
+
+**Regression checks.** Run `tools/validate-execution-trace.ps1 -Cli $exe`
+and the [additional trials](MANUAL_TEST_CHECKLIST.md#inherited-trace-reads).
+The normalized suite checked 93 synthetic inputs. Both V8 format suites
+passed. The first capability assertion treated a delimited string as a
+set of entries. After splitting it, the full suite passed. The regenerated
+matrix matched 83 contracts and 261 routes. The independent matrix reader
+detected 345 changes, rejected 99 inventories and preserved nine outputs.
+The approved-file suite passed 27 parent and two sets of ten child checks.
+
+The product passed 581 console, 114 timeline, 127 image-read and 3,116
+command checks. The owned COW page was private. Twelve event trials passed
+27,147 replay checks. Eight image coverage tests and 185 public-content
+tests passed. The wider build still emitted C4244, C4456 and C4457 warnings.
+Other machines, nonempty CPU profile pages and failure of an already
+blocked synchronous call were outside these trials.

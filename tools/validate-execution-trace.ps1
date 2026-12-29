@@ -1,4 +1,4 @@
-param([switch]$Sanitize)
+param([switch]$Sanitize, [string]$Cli)
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -47,4 +47,12 @@ if ($LASTEXITCODE -ne 0)
 if ($LASTEXITCODE -ne 0)
 {
     throw "V8 profile controls failed with exit $LASTEXITCODE"
+}
+if ($Cli)
+{
+    & python -I -B (Join-Path $PSScriptRoot 'test-restricted-launch.py') --exe $Cli
+    if ($LASTEXITCODE -ne 0)
+    {
+        throw "Restricted launch validation failed with exit $LASTEXITCODE"
+    }
 }

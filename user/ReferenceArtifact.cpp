@@ -6,6 +6,7 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <new>
 #include <winternl.h>
 
 namespace
@@ -35,44 +36,124 @@ namespace
             absolute.find(L':', 2) == std::wstring::npos ? absolute : L"";
     }
 
-    bool OnLocalDevice(HANDLE file)
+    void Stage(ResidentReadReceipt* receipt, const wchar_t* stage)
     {
-        if (file == nullptr || file == INVALID_HANDLE_VALUE) { return false; }
+        if (receipt)
+        {
+            receipt->Stage = stage;
+            receipt->Status = L"interrupted";
+        }
+    }
+
+    bool Failed(ResidentReadReceipt* receipt, const wchar_t* status, DWORD error = ERROR_SUCCESS)
+    {
+        if (receipt)
+        {
+            receipt->Status = status;
+            receipt->Win32Error = error;
+        }
+        return false;
+    }
+
+    bool FailedQuery(ResidentReadReceipt* receipt, const wchar_t* status, NTSTATUS result)
+    {
+        if (receipt)
+        {
+            receipt->FailedQueryStatus = static_cast<ULONG>(result);
+        }
+        return Failed(receipt, status);
+    }
+
+    bool OnLocalDevice(HANDLE file, ResidentReadReceipt* receipt = nullptr)
+    {
+        if (file == nullptr || file == INVALID_HANDLE_VALUE)
+        {
+            return Failed(receipt, L"invalid_handle");
+        }
         using QueryFile = NTSTATUS (NTAPI*)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, ULONG);
         const auto queryFile = NativeFileFunction<QueryFile>("NtQueryInformationFile");
         constexpr ULONG fileIsRemoteDeviceInformation = 51; // WDK FILE_INFORMATION_CLASS, answered by the I/O manager.
         IO_STATUS_BLOCK result{};
         BOOLEAN remote = TRUE;
-        return queryFile && queryFile(file, &result, &remote, sizeof(remote), fileIsRemoteDeviceInformation) == 0 &&
-            result.Information == sizeof(remote) && !remote;
+        if (!queryFile)
+        {
+            return Failed(receipt, L"device_query_unavailable");
+        }
+        const auto status = queryFile(file, &result, &remote, sizeof(remote), fileIsRemoteDeviceInformation);
+        if (status != 0)
+        {
+            return FailedQuery(receipt, L"device_query_failed", status);
+        }
+        if (result.Information != sizeof(remote))
+        {
+            return Failed(receipt, L"device_query_incomplete");
+        }
+        return !remote || Failed(receipt, L"remote_device");
     }
 
-    bool ResidentLocalDiskFile(HANDLE file, bool requireReadAccess = true)
+    bool ResidentLocalDiskFile(HANDLE file, bool requireReadAccess = true, ResidentReadReceipt* receipt = nullptr)
     {
-        if (file == nullptr || file == INVALID_HANDLE_VALUE) { return false; }
+        if (file == nullptr || file == INVALID_HANDLE_VALUE)
+        {
+            return Failed(receipt, L"invalid_handle");
+        }
         // Only the input reader reopens a handle. Never upgrade its access.
         if (requireReadAccess)
         {
             const auto query = NativeFileFunction<decltype(&NtQueryObject)>("NtQueryObject");
             PUBLIC_OBJECT_BASIC_INFORMATION access{};
-            if (!query || query(file, ObjectBasicInformation, &access, sizeof(access), nullptr) != 0 ||
-                (access.GrantedAccess & ResidentFileAccess) != ResidentFileAccess) { return false; }
+            if (!query)
+            {
+                return Failed(receipt, L"access_query_unavailable");
+            }
+            const auto status = query(file, ObjectBasicInformation, &access, sizeof(access), nullptr);
+            if (status != 0)
+            {
+                return FailedQuery(receipt, L"access_query_failed", status);
+            }
+            if ((access.GrantedAccess & ResidentFileAccess) != ResidentFileAccess)
+            {
+                return Failed(receipt, L"read_access_missing");
+            }
         }
-        if (!OnLocalDevice(file) || GetFileType(file) != FILE_TYPE_DISK) { return false; }
+        if (!OnLocalDevice(file, receipt))
+        {
+            return false;
+        }
+        if (GetFileType(file) != FILE_TYPE_DISK)
+        {
+            return Failed(receipt, L"not_disk_file");
+        }
         std::wstring path(32768, L'\0');
         const DWORD size = GetFinalPathNameByHandleW(file, path.data(), static_cast<DWORD>(path.size()),
             FILE_NAME_OPENED | VOLUME_NAME_GUID);
-        if (size == 0 || size >= path.size()) { return false; }
+        if (!size)
+        {
+            return Failed(receipt, L"volume_path_failed", GetLastError());
+        }
+        if (size >= path.size())
+        {
+            return Failed(receipt, L"volume_path_too_long");
+        }
         path.resize(size);
         const auto volumeEnd = path.find(L"}\\");
         if (path.rfind(L"\\\\?\\Volume{", 0) != 0 || volumeEnd == std::wstring::npos ||
-            volumeEnd + 2 >= path.size() || path.find(L':') != std::wstring::npos ||
-            GetDriveTypeW(path.substr(0, volumeEnd + 2).c_str()) != DRIVE_FIXED) { return false; }
+            volumeEnd + 2 >= path.size() || path.find(L':') != std::wstring::npos)
+        {
+            return Failed(receipt, L"volume_path_rejected");
+        }
+        if (GetDriveTypeW(path.substr(0, volumeEnd + 2).c_str()) != DRIVE_FIXED)
+        {
+            return Failed(receipt, L"fixed_volume_required");
+        }
         FILE_ATTRIBUTE_TAG_INFO tag{};
         constexpr DWORD excluded = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT |
             FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
-        return GetFileInformationByHandleEx(file, FileAttributeTagInfo, &tag, sizeof(tag)) &&
-            (tag.FileAttributes & excluded) == 0;
+        if (!GetFileInformationByHandleEx(file, FileAttributeTagInfo, &tag, sizeof(tag)))
+        {
+            return Failed(receipt, L"attributes_failed", GetLastError());
+        }
+        return (tag.FileAttributes & excluded) == 0 || Failed(receipt, L"attributes_rejected");
     }
 
     std::wstring Hex(const uint8_t* bytes, size_t size)
@@ -86,43 +167,106 @@ namespace
         return text;
     }
 
-    bool Read(HANDLE file, std::vector<uint8_t>* bytes, size_t maximumBytes, const std::atomic<bool>* stop = nullptr,
-        ContentHash* hash = nullptr)
+    bool Cancelled(const std::atomic<bool>* stop, ResidentReadReceipt* receipt)
     {
-        if (stop != nullptr && stop->load()) { SetLastError(ERROR_OPERATION_ABORTED); return false; }
-        LARGE_INTEGER size{}, zero{};
-        if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 ||
-            static_cast<uint64_t>(size.QuadPart) > (std::min)(maximumBytes, ReferenceArtifactMaxBytes) ||
-            !SetFilePointerEx(file, zero, nullptr, FILE_BEGIN))
+        if (!stop || !stop->load())
         {
             return false;
+        }
+        Failed(receipt, L"cancelled");
+        SetLastError(ERROR_OPERATION_ABORTED);
+        return true;
+    }
+
+    bool Read(HANDLE file, std::vector<uint8_t>* bytes, size_t maximumBytes, const std::atomic<bool>* stop = nullptr,
+        ContentHash* hash = nullptr, ResidentReadReceipt* receipt = nullptr)
+    {
+        Stage(receipt, L"read");
+        if (Cancelled(stop, receipt))
+        {
+            return false;
+        }
+        LARGE_INTEGER size{}, zero{};
+        if (!GetFileSizeEx(file, &size))
+        {
+            return Failed(receipt, L"size_failed", GetLastError());
+        }
+        if (size.QuadPart < 0)
+        {
+            return Failed(receipt, L"invalid_size");
+        }
+        if (receipt)
+        {
+            receipt->FileBytes = static_cast<uint64_t>(size.QuadPart);
+        }
+        if (!size.QuadPart)
+        {
+            return Failed(receipt, L"empty_file");
+        }
+        if (static_cast<uint64_t>(size.QuadPart) > (std::min)(maximumBytes, ReferenceArtifactMaxBytes))
+        {
+            return Failed(receipt, L"size_limit_exceeded");
+        }
+        if (!SetFilePointerEx(file, zero, nullptr, FILE_BEGIN))
+        {
+            return Failed(receipt, L"seek_failed", GetLastError());
         }
         bytes->resize(static_cast<size_t>(size.QuadPart));
         size_t offset = 0;
         const uint64_t started = GetTickCount64();
         while (offset < bytes->size())
         {
-            if (stop != nullptr && stop->load())
-            { bytes->clear(); SetLastError(ERROR_OPERATION_ABORTED); return false; }
-            DWORD received = 0;
-            const DWORD count = static_cast<DWORD>((std::min)(bytes->size() - offset, size_t{65536}));
-            if (GetTickCount64() - started > 30000 || !ReadFile(file, bytes->data() + offset, count, &received, nullptr) ||
-                received != count)
+            if (Cancelled(stop, receipt))
             {
                 bytes->clear();
                 return false;
+            }
+            DWORD received = 0;
+            const DWORD count = static_cast<DWORD>((std::min)(bytes->size() - offset, size_t{65536}));
+            if (GetTickCount64() - started > 30000)
+            {
+                bytes->clear();
+                return Failed(receipt, L"read_deadline");
+            }
+            const BOOL success = ReadFile(file, bytes->data() + offset, count, &received, nullptr);
+            const DWORD error = success ? ERROR_SUCCESS : GetLastError();
+            if (receipt)
+            {
+                ++receipt->ReadCalls;
+                receipt->RequestedBytes += count;
+                receipt->BytesRead += received;
+            }
+            if (!success || received != count)
+            {
+                bytes->clear();
+                return Failed(receipt, success ? L"short_read" : L"read_failed", error);
             }
             // Hash only a complete block. Unchanged() needs a fresh byte
             // comparison, so its reread does not create or update a hash.
             if (hash)
             {
-                if (stop && stop->load()) { SetLastError(ERROR_OPERATION_ABORTED); return false; }
-                if (!hash->Add(bytes->data() + offset, received)) { return false; }
+                if (Cancelled(stop, receipt))
+                {
+                    return false;
+                }
+                if (!hash->Add(bytes->data() + offset, received))
+                {
+                    return Failed(receipt, L"hash_update_failed");
+                }
             }
             offset += received;
         }
         LARGE_INTEGER finalSize{};
-        return GetFileSizeEx(file, &finalSize) && finalSize.QuadPart == size.QuadPart;
+        Stage(receipt, L"final_size");
+        if (!GetFileSizeEx(file, &finalSize))
+        {
+            return Failed(receipt, L"size_failed", GetLastError());
+        }
+        if (receipt && finalSize.QuadPart >= 0)
+        {
+            receipt->FinalFileBytes = static_cast<uint64_t>(finalSize.QuadPart);
+        }
+        return finalSize.QuadPart == size.QuadPart || Failed(receipt, L"size_changed");
     }
 }
 
@@ -187,9 +331,15 @@ bool ReferenceArtifact::OpenHandle(HANDLE file, std::wstring* error, size_t maxi
     return OpenHandleImpl(file, error, maximumBytes, nullptr);
 }
 
-HANDLE ReopenResidentReadFile(HANDLE file)
+static HANDLE OpenResidentLease(HANDLE file, ResidentReadReceipt* receipt)
 {
-    if (!ResidentLocalDiskFile(file)) { SetLastError(ERROR_FILE_INVALID); return INVALID_HANDLE_VALUE; }
+    Stage(receipt, L"input_check");
+    if (!ResidentLocalDiskFile(file, true, receipt))
+    {
+        SetLastError(ERROR_FILE_INVALID);
+        return INVALID_HANDLE_VALUE;
+    }
+    Stage(receipt, L"lease_open");
     // Empty relative name reopens the supplied object with its own cursor.
     // The Win32 ReOpenFile flag set does not support no-recall.
     const auto open = NativeFileFunction<decltype(&NtOpenFile)>("NtOpenFile");
@@ -198,31 +348,75 @@ HANDLE ReopenResidentReadFile(HANDLE file)
     InitializeObjectAttributes(&attributes, &empty, 0, file, nullptr);
     IO_STATUS_BLOCK result{};
     HANDLE lease = nullptr;
-    if (!open) { SetLastError(ERROR_PROC_NOT_FOUND); return INVALID_HANDLE_VALUE; }
+    if (!open)
+    {
+        Failed(receipt, L"reopen_unavailable");
+        SetLastError(ERROR_PROC_NOT_FOUND);
+        return INVALID_HANDLE_VALUE;
+    }
     const auto status = open(&lease, ResidentFileAccess, &attributes, &result, FILE_SHARE_READ,
         FILE_OPEN_NO_RECALL | FILE_OPEN_REPARSE_POINT | FILE_NON_DIRECTORY_FILE |
         FILE_SYNCHRONOUS_IO_NONALERT | FILE_SEQUENTIAL_ONLY);
+    if (receipt)
+    {
+        receipt->ReopenStatus = static_cast<ULONG>(status);
+    }
     if (status != 0)
     {
         const auto convert = NativeFileFunction<ULONG (WINAPI*)(NTSTATUS)>("RtlNtStatusToDosError");
-        SetLastError(convert ? convert(status) : ERROR_OPEN_FAILED);
+        const DWORD error = convert ? convert(status) : ERROR_OPEN_FAILED;
+        Failed(receipt, L"reopen_failed", convert ? error : ERROR_SUCCESS);
+        SetLastError(error);
         return INVALID_HANDLE_VALUE;
     }
-    if (!ResidentLocalDiskFile(lease))
+    std::unique_ptr<void, decltype(&CloseHandle)> held(lease, &CloseHandle);
+    Stage(receipt, L"lease_check");
+    if (!ResidentLocalDiskFile(lease, true, receipt))
     {
-        CloseHandle(lease);
+        held.reset();
         SetLastError(ERROR_FILE_INVALID);
         return INVALID_HANDLE_VALUE;
     }
-    return lease;
+    return held.release();
 }
 
-bool ReferenceArtifact::OpenResidentLocalHandle(HANDLE file, std::wstring* error, size_t maximumBytes)
+HANDLE ReopenResidentReadFile(HANDLE file)
 {
-    if (error != nullptr) { *error = L"standard input must be a resident regular file on a fixed local volume within the byte limit"; }
-    if (File != INVALID_HANDLE_VALUE) { return false; }
-    File = ReopenResidentReadFile(file);
-    return File != INVALID_HANDLE_VALUE && Initialize(error, maximumBytes);
+    return OpenResidentLease(file, nullptr);
+}
+
+bool ReferenceArtifact::OpenResidentLocalHandle(HANDLE file, std::wstring* error, size_t maximumBytes,
+    ResidentReadReceipt* receipt, const std::atomic<bool>* stop)
+{
+    if (receipt)
+    {
+        *receipt = {};
+    }
+    if (error)
+    {
+        *error = L"standard input must be a resident regular file on a fixed local volume within the byte limit";
+    }
+    if (File != INVALID_HANDLE_VALUE)
+    {
+        return Failed(receipt, L"already_open");
+    }
+    if (Cancelled(stop, receipt))
+    {
+        return false;
+    }
+    try
+    {
+        File = OpenResidentLease(file, receipt);
+        return File != INVALID_HANDLE_VALUE && Initialize(error, maximumBytes, stop, receipt);
+    }
+    catch (const std::bad_alloc&)
+    {
+        if (!receipt)
+        {
+            throw;
+        }
+        return Failed(receipt, L"allocation_failed");
+    }
 }
 
 bool ReferenceArtifact::OpenHandleCancelable(HANDLE file, std::wstring* error, const std::atomic<bool>& stop, size_t maximumBytes)
@@ -242,42 +436,69 @@ bool ReferenceArtifact::OpenHandleImpl(HANDLE file, std::wstring* error, size_t 
     return Initialize(error, maximumBytes, stop);
 }
 
-bool ReferenceArtifact::Initialize(std::wstring* error, size_t maximumBytes, const std::atomic<bool>* stop)
+bool ReferenceArtifact::Initialize(std::wstring* error, size_t maximumBytes, const std::atomic<bool>* stop,
+    ResidentReadReceipt* receipt)
 {
+    Stage(receipt, L"metadata");
     auto content = std::make_shared<RetainedReferenceArtifact>();
     FILE_ATTRIBUTE_TAG_INFO attributes{};
-    if (File == INVALID_HANDLE_VALUE || GetFileType(File) != FILE_TYPE_DISK ||
-        !GetFileInformationByHandleEx(File, FileAttributeTagInfo, &attributes, sizeof(attributes)) ||
-        (attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
-        !GetFileInformationByHandleEx(File, FileIdInfo, &Identity, sizeof(Identity)))
+    if (File == INVALID_HANDLE_VALUE || GetFileType(File) != FILE_TYPE_DISK)
+    {
+        return Failed(receipt, L"not_disk_file");
+    }
+    if (!GetFileInformationByHandleEx(File, FileAttributeTagInfo, &attributes, sizeof(attributes)))
+    {
+        return Failed(receipt, L"attributes_failed", GetLastError());
+    }
+    if ((attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0)
+    {
+        return Failed(receipt, L"attributes_rejected");
+    }
+    if (!GetFileInformationByHandleEx(File, FileIdInfo, &Identity, sizeof(Identity)))
+    {
+        return Failed(receipt, L"identity_failed", GetLastError());
+    }
+    ContentHash hash;
+    if (!Read(File, &content->Bytes, maximumBytes, stop, &hash, receipt))
     {
         return false;
     }
-    ContentHash hash;
-    if (!Read(File, &content->Bytes, maximumBytes, stop, &hash)) { return false; }
+    Stage(receipt, L"final_path");
     std::vector<wchar_t> pathBuffer(32768);
     const DWORD length = GetFinalPathNameByHandleW(File, pathBuffer.data(), static_cast<DWORD>(pathBuffer.size()), 0);
     if (length < 7 || length >= pathBuffer.size())
     {
-        return false;
+        return Failed(receipt, L"final_path_unavailable", length ? ERROR_SUCCESS : GetLastError());
     }
     content->OriginalPath.assign(pathBuffer.data(), length);
     // Keep a local DOS path for callers that reject device namespaces.
     if (content->OriginalPath.rfind(L"\\\\?\\", 0) != 0 || content->OriginalPath[5] != L':')
     {
-        return false;
+        return Failed(receipt, L"final_path_rejected");
     }
     content->OriginalPath.erase(0, 4);
-    if (stop != nullptr && stop->load()) { SetLastError(ERROR_OPERATION_ABORTED); return false; }
-    content->Sha256 = hash.Finish();
-    if (stop != nullptr && stop->load()) { SetLastError(ERROR_OPERATION_ABORTED); return false; }
-    if (content->Sha256.empty())
+    Stage(receipt, L"final_hash");
+    if (Cancelled(stop, receipt))
     {
         return false;
+    }
+    content->Sha256 = hash.Finish();
+    if (Cancelled(stop, receipt))
+    {
+        return false;
+    }
+    if (content->Sha256.empty())
+    {
+        return Failed(receipt, L"hash_unavailable");
     }
     content->OriginalFileIdentity = std::to_wstring(Identity.VolumeSerialNumber) + L":" +
         Hex(Identity.FileId.Identifier, sizeof(Identity.FileId.Identifier));
     Content = std::move(content);
+    if (receipt)
+    {
+        receipt->Stage = L"complete";
+        receipt->Status = L"complete";
+    }
     if (error != nullptr)
     {
         error->clear();

@@ -75,6 +75,31 @@ exits 2. A misplaced or repeated selector fails before other launch options
 can run. Controller sessions, evidence-store writes, MCP and remote connections
 require a separate launch.
 
+### Inspect inherited trace reads
+
+For `--mode offline` and `--mode observe`, add `/input-reads` after
+`trace -` or after the V8 digest. In **cmd.exe** use
+
+```bat
+KnLiveDbg.exe --mode offline trace - /input-reads /limit 2 < "saved trace.kntrace"
+KnLiveDbg.exe --mode observe trace - /v8 %PROFILE_SHA256% /input-reads < "profile.log"
+```
+
+The private `input_reads` report covers only the file on standard input.
+The limit is 2 MiB for JSON and 64 MiB for the V8 text log. These modes
+accept no named code log. The same query and cursor work with the option
+on or off. A complete file read can accompany an invalid cursor, malformed
+input, a partial source or a V8 digest mismatch. Check the outer status
+before using any samples.
+
+Check `stage` and `status` first. Null file size means no measurement.
+`requested_bytes` includes the last attempted block even if it failed.
+`bytes_read` reports actual transfer, including a prefix before an error.
+`reopen_ntstatus` is null when the reader never tried to reopen the handle.
+A decimal string of zero means the reopen succeeded. Keep all results
+private. The [reader contract](ARCHITECTURE.md#inherited-trace-reads)
+describes error domains, output checks and cancellation limits.
+
 ### Collect approved event and semaphore samples
 
 `--mode collect` allows one passive capture on current `main`. The parent
