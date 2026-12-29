@@ -36914,3 +36914,62 @@ scenarios. The image coverage suite passed eight tests. No driver
 was loaded for these runs. They do not establish delivery from a live
 monitor, real page-table permissions or the cause of a private page
 in an unrelated process.
+
+## Native connection tests on 2026-12-29
+
+On Windows 11 x64 build 28000.3782, the [connection probe](../tools/native-connection-selftest.h)
+observed four-level paging with test signing and memory integrity active.
+The unmodified driver from `e590c059` was built for x64 Release with MSVC
+14.44 and the verified WDK and SDK 26100.6584 packages. The build retained
+C4245 at `driver/Driver.cpp:612`. The local WDK test signer matched the
+file. Offline `signtool verify /kp` failed on the untrusted test root.
+The Windows loader accepted the signed image under the existing test
+configuration. No trust store or boot setting changed.
+
+| Local artifact | SHA-256 |
+| --- | --- |
+| Signed driver | `dc8ed8b99a8d02bc56c8f2b21d91fb86a66835b21661bd51b2370d1b08bb4c71` |
+| Probe for saved reports | `d971383503bd1b3132ec4820137fcf71ea3ff73421685c34ce47f78d828a4d7d` |
+| Probe for direct Python runs | `ceeb182b79a36ec3442bd303802c338639d51ca6a1da296206635e3b6901dd1f` |
+| Probe rebuilt by PowerShell | `cf7f2e325160506d4a77711c0bb8a0a6d0a858fa6e725cce91b8d2a2dee6ed5c` |
+
+Each run checked the negotiated default write denial, the read contract,
+exclusive owner PID, one open handle and the clear write-enabled bit
+after each open. It requested no writes. Two committed and locked data
+pages returned writable user mappings with NX. A reserved third page
+returned Win32 998 with zero bytes. The scanner retained a valid reply
+when the connection changed before use. It withheld the decision, resumed
+at offset 4,096 and wrapped after visiting the missing page. A valid
+reply followed by cancellation kept offset zero. A stale session could
+neither be pinned nor submit a translation on the new connection.
+
+| Final probe path | Runs | Completed | Closed before submission | Overlapping caller intervals |
+| --- | ---: | ---: | ---: | ---: |
+| Device reports captured and replayed offline | 5 | 79 | 1 | 80 |
+| Live Python checks | 3 | 47 | 1 | 48 |
+| [Full PowerShell command](MANUAL_TEST_CHECKLIST.md#native-connection-lab) | 1 | 16 | 0 | 14 |
+
+Each run used 16 pairs of calls. The client serializes device access.
+The overlap count measures time at the calling threads. The first trial
+build without per-round results is excluded. Each batch used a new
+demand-start service with a checked path and image hash. Start, stop,
+stopped state, deletion and absence were verified. After removal the
+probe returned 1, emitted no report and logged device open error 2.
+With no service the full command passed the simulated checks then failed
+the requested live check.
+
+**Review and negative controls.** The reviewed probe waits for the
+worker even on exceptions and publishes only after close, unlock and
+release. The reader recomputes both outcomes and overlap from the trials
+and independently checks every slice field. Each report rejected 25
+mutations. A separate disposable check rejected 240 single deletions or
+unexpected keys, a consistent zero-overlap result and a backwards clock
+between slices. A synthetic five-level report passed the reader. The
+public-content suite passed 176 tests and the scanner flagged an actual
+report. The default simulated suite retained 460 checks, 14 read reports,
+11 permission reports and 51 rejected changes.
+
+These measurements cover [client synchronization](ARCHITECTURE.md#kmon-image-permission-observations)
+and a scanner over the caller's allocation. They do not establish live
+image collection, kernel concurrency, process-root revalidation, individual
+entry statuses, continuous mapping identity, real LA57 or production trust.

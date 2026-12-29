@@ -9953,7 +9953,12 @@ on the operation ID alone.
   next visit. Paging attributes alone cannot show that code ran.
 
 The [fixture checks](VALIDATION.md#image-permission-reports-on-2026-12-29)
-exercise this report without inspecting host mappings.
+exercise this report without inspecting host mappings. The
+[optional device check](MANUAL_TEST_CHECKLIST.md#native-connection-lab)
+wraps three scans in a private `kn.native_connection_test.v1` document.
+The `trials` array records independent close attempts. A false `completed`
+marks a local refusal before submission. An `overlap` records intersecting
+caller intervals. One can occur without the other.
 
 <a id="process-lookup-replies"></a>
 

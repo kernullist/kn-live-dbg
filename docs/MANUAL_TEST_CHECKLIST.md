@@ -59,6 +59,28 @@ after cancellation has no candidate decision and preserves its cursor.
 The [permission controls](VALIDATION.md#image-permission-reports-on-2026-12-29)
 simulate device calls. Record driver lifecycle and live mappings separately.
 
+<a id="native-connection-lab"></a>
+
+**Optional native connection lab**
+
+Use an isolated Windows AMD64 test host with 4 KiB pages. Verify the
+test image, boot policy, signer and service ownership. Leave any existing
+owner and registration alone. With the reviewed ABI 17 test driver already
+running and no other controller, run `tools/validate-native-read.ps1 -LiveConnection`
+as an administrator. The command builds the probe. It never installs a
+service, enables writes or changes boot policy. Check the explicit
+`Live connection oracle passed` line, the level count and overlapping
+caller intervals. Record both possible race outcomes even when one is
+absent. No overlap, a failed page lock or a missing device fails this test.
+
+For offline replay, capture the probe's `--live-connection-json` output
+privately as UTF-8 and check its exit code before running
+`python -I -B tools/test-native-read.py --connection-report <path>`.
+The offline check cannot verify the originating host, service or clock
+window. Stop and remove only the service created for this test. Verify
+the registration is absent and the probe now fails with empty stdout.
+See the [observed limits](VALIDATION.md#native-connection-tests-on-2026-12-29).
+
 Run `--budget-json` on the standalone hidden-process test executable.
 Match [the shared counters](COMMAND_REFERENCE.md#process-scan-limits)
 to 14 admissions, 3,409,632 requested bytes and one close. Verify the

@@ -3,6 +3,7 @@ import argparse
 import copy
 import ctypes
 import json
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -106,19 +107,20 @@ def page(rva, candidate, *, reply=None, user=True, writable=True, nx=False):
                 any_nx=nx if valid else None)
 
 
+def case(visited, cursor, *pages, start=0, finished=False, stopped="", lookup=None, read=None, epoch="9"):
+    return dict(schema="kn.image_permission_queries.v1", connection_epoch=epoch,
+                clock="windows_tick_count_ms", root_source="process" if lookup else "current_per_call",
+                root_revalidated=False, entry_read_status_available=False, cpu_access_verified=False,
+                initial_cursor_rva=start, cursor_rva=cursor, cycle_finished=finished,
+                visited=visited, stopped=stopped, lookup=lookup, creation_read=read,
+                pages_checked=len(pages), translations_unavailable=sum(not p["used"] for p in pages),
+                candidates=sum(p["candidate"] is True for p in pages),
+                pages=[dict(p, id=i, source_epoch=epoch) for i, p in enumerate(pages, 1)])
+
+
 def permission_cases():
     # Model the ordered fixture inputs and expected decisions independently of
     # the emitted summaries. RVAs are byte offsets, including the skipped page.
-    def case(visited, cursor, *pages, start=0, finished=False, stopped="", lookup=None, read=None):
-        return dict(schema="kn.image_permission_queries.v1", connection_epoch="9",
-                    clock="windows_tick_count_ms", root_source="process" if lookup else "current_per_call",
-                    root_revalidated=False, entry_read_status_available=False, cpu_access_verified=False,
-                    initial_cursor_rva=start, cursor_rva=cursor, cycle_finished=finished,
-                    visited=visited, stopped=stopped, lookup=lookup, creation_read=read,
-                    pages_checked=len(pages), translations_unavailable=sum(not p["used"] for p in pages),
-                    candidates=sum(p["candidate"] is True for p in pages),
-                    pages=[dict(p, id=i) for i, p in enumerate(pages, 1)])
-
     return {
         "mixed": case(5, 20480, page(4096, None, reply=control(12, None, win32=5)),
                       page(8192, None, reply=control(152, 152, reason="translation_physical_mismatch")),
@@ -161,13 +163,12 @@ def tick(value, earliest, latest):
     return current
 
 
-def validate_permissions(rows, earliest, latest):
-    cases = permission_cases()
-    assert len(rows) == len(cases) == 11, "permission report count"
+def validate_slices(rows, cases, earliest, latest):
+    assert type(rows) is list and len(rows) == len(cases), "permission report count"
     for ordinal, (name, expected) in enumerate(cases.items(), 1):
         row = rows[ordinal - 1]
         assert isinstance(row, dict) and isinstance(row.get("pages"), list), name
-        expected["operation_id"] = f"image_permissions:9:{ordinal}"
+        expected["operation_id"] = f"image_permissions:{expected['connection_epoch']}:{ordinal}"
         expected["started_ms"] = row.get("started_ms")
         earliest = tick(expected["started_ms"], earliest, latest)
         for actual, want in zip(row["pages"], expected["pages"]):
@@ -176,6 +177,12 @@ def validate_permissions(rows, earliest, latest):
                 want[key] = actual.get(key)
                 earliest = tick(want[key], earliest, latest)
         compare(row, expected, name)
+
+
+def validate_permissions(rows, earliest, latest):
+    cases = permission_cases()
+    assert len(cases) == 11
+    validate_slices(rows, cases, earliest, latest)
 
 
 def exercise_rejections(rows, earliest, latest):
@@ -265,12 +272,85 @@ def exercise_rejections(rows, earliest, latest):
     raise AssertionError("accepted duplicate JSON member")
 
 
+def validate_connection(rows, earliest, latest):
+    assert len(rows) == 1 and type(rows[0]) is dict, "one connection report required"
+    row = rows[0]
+    levels = row.get("levels")
+    assert type(levels) is int and levels in (4, 5), "paging levels"
+    trials = row.get("trials")
+    assert type(trials) is list and len(trials) == 16, "close trials"
+    for trial in trials:
+        assert type(trial) is dict and trial.keys() == {"completed", "overlap"}, "trial fields"
+        assert all(type(item) is bool for item in trial.values()), "trial outcomes"
+    completed = sum(t["completed"] for t in trials)
+    overlap = sum(t["overlap"] for t in trials)
+    assert overlap, "no overlapping caller intervals observed"
+    expected = dict(schema="kn.native_connection_test.v1", levels=levels, rounds=16, completed=completed,
+                    closed_before_submission=16 - completed, call_intervals_overlap=overlap)
+    compare({k: v for k, v in row.items() if k not in ("trials", "slices")}, expected, "connection")
+
+    def data(rva, used):
+        return dict(page(rva, False if used else None, nx=True), levels=levels, entries=levels)
+
+    # Error 998 is the observed ERROR_NOACCESS for the reserved third page.
+    # Reject an unrelated transport failure even if its byte count is zero.
+    cases = {
+        "reconnect": case(2, 4096, data(0, True), data(4096, False), stopped="source_changed", epoch="1"),
+        "resume": case(2, 0, data(4096, True), page(8192, None, reply=control(0, None, win32=998)),
+                       start=4096, finished=True, epoch="2"),
+        "cancel": case(1, 0, data(0, False), stopped="cancelled", epoch="2"),
+    }
+    validate_slices(row.get("slices"), cases, earliest, latest)
+    return expected
+
+
+def check_connection(rows, earliest, latest, label):
+    expected = validate_connection(rows, earliest, latest)
+    changes = [
+        ("levels", 9), ("rounds", 15), ("trials", []), ("trials.0.overlap", 1),
+        ("trials.1.completed", None), ("trials.0.address", 1234),
+        ("completed", 17), ("closed_before_submission", -1), ("call_intervals_overlap", 0),
+        ("slices.0.pages.1.used", True), ("slices.0.pages.1.source_epoch", "2"),
+        ("slices.0.pages.1.reply_valid", False), ("slices.0.cursor_rva", 8192),
+        ("slices.1.initial_cursor_rva", 0), ("slices.1.connection_epoch", "1"),
+        ("slices.1.pages.1.transport_win32", 5), ("slices.1.pages.1.reply_size", 0),
+        ("slices.1.pages.0.driver_abi", 16), ("slices.1.pages.0.all_user", False),
+        ("slices.1.pages.0.any_nx", False), ("slices.2.pages.0.candidate", False),
+        ("slices.2.stopped", ""), ("slices.2.started_ms", str(1 << 64)),
+        ("slices.2.pages.0.root", 1234), ("slices.2.root_revalidated", True),
+    ]
+    for path, value in changes:
+        altered = copy.deepcopy(rows)
+        target = altered[0]
+        *parents, field = path.split(".")
+        for key in parents:
+            target = target[int(key) if key.isdigit() else key]
+        target[field] = value
+        try:
+            validate_connection(altered, earliest, latest)
+        except AssertionError:
+            continue
+        raise AssertionError(f"accepted altered connection {path}")
+    print(f"{label} connection oracle passed: {expected['levels']} levels, {expected['completed']} completed, "
+          f"{expected['closed_before_submission']} closed, {expected['call_intervals_overlap']} overlapping "
+          f"caller intervals, {len(changes)} alterations rejected")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("The JSON checks require Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--exe", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--exe")
+    source.add_argument("--connection-report", type=Path, help="Replay one private report offline")
+    parser.add_argument("--live-connection", action="store_true", help="Also use an already loaded test driver")
     args = parser.parse_args()
+    if args.connection_report:
+        if args.live_connection:
+            parser.error("--live-connection requires --exe")
+        rows = load_rows(args.connection_report.read_text(encoding="utf-8"))
+        check_connection(rows, 0, (1 << 64) - 1, "Offline")
+        return
     validate_reads(run_controls(args.exe))
     # Bound all dynamic fields using the same host clock as the child.
     now = ctypes.windll.kernel32.GetTickCount64 if sys.platform == "win32" else None
@@ -282,6 +362,12 @@ def main():
     validate_permissions(rows, earliest, latest)
     rejected = exercise_rejections(rows, earliest, latest)
     print(f"Image permission JSON oracle passed: {len(rows)} reports, {rejected} alterations rejected")
+    if args.live_connection:
+        if now is None:
+            parser.error("--live-connection requires Windows")
+        earliest = now()
+        rows = run_controls(args.exe, "--live-connection-json")
+        check_connection(rows, earliest, now(), "Live")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,19 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-29 · Gate 0 진행 중 · F03/P02 실제 장치 연결 시험
+
+**[이미지 권한 독립 검사](tools/test-native-read.py)는 `8017fd5f`, [자식 COW 판정](docs/KMON_TEST_TARGET.md#automated-primitives)은 `e590c059`까지 원격 `main`에 반영했다.** 이어서 이 PC에서 시험 서명한 ABI 17 드라이버를 로드하고 [실제 연결 시험](docs/VALIDATION.md#native-connection-tests-on-2026-12-29)을 수행했다. 최종 시험 코드로 9회 실행해 동시 시도 144회 중 142회는 조회 완료, 2회는 제출 전 종료를 확인했다. 임시 서비스를 중지·삭제했고 재조회에서 등록과 장치가 없었다.
+
+기본 검증은 모의 응답으로 실행한다. [선택 시험](docs/MANUAL_TEST_CHECKLIST.md#native-connection-lab)은 기존 시험용 드라이버가 실행 중일 때만 `-LiveConnection`을 지정한다. 현재 프로세스가 할당한 데이터 페이지로 조사했다. 실제 이미지 수집 전체, 커널 내부 경합, 매핑의 연속성, LA57과 운영 서명은 미검증이다.
+
+### 재개 순서
+
+1. 작업 트리와 장치 상태를 확인한다. 설계 원문과 다른 변경을 보존한다. WDK와 SDK는 26100.6584, MSVC는 14.44로 시험했다. 기존 신뢰 저장소와 부팅 정책은 변경하지 않았다.
+2. [P02](docs/FEATURE_PLAN.md#full-kernel-integration-design-2026-11-06)의 루트 재확인과 장치 내부 읽기별 원래 상태를 구현·검증한다. 기존 ABI 17의 상태 미제공 응답과 구분하고, 대상·연결이 바뀌었거나 재확인이 실패한 경우를 별도로 시험한다. 다른 수집기 전환도 남아 있다.
+3. 257명과 1,025명의 고정·변동 집합에서 대기와 누락을 확인한다. 실제 LA57, 부하 시 지연, 매핑 수명과 AddressSanitizer 실패 원인은 미확인이다. [Gate 0부터 4까지](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#24-우선-실행-순서와-완료-조건) 종료 조건은 아직 충족하지 못했다.
+
+---
+
 ## 2026-12-29 · Gate 0 진행 중 · F03/P02 및 COW 검증
 
 **이미지 권한 보고서 독립 검사는 `8017fd5f`로 원격 `main`까지 확인했다.** 이어서 [COW 검사](docs/KMON_TEST_TARGET.md#automated-primitives)가 유효한 자식 페이지를 얻지 못해도 성공으로 보이던 경우를 수정했다. [Windows 사용자 모드 검증](docs/VALIDATION.md#cross-process-cow-samples-on-2026-12-29)에서 실제 자식의 비공유 이미지 페이지를 두 번 확인했다. 보조 실행 파일을 제외한 경우에는 명시적으로 건너뛰었다. 8,841개 조회 순서 비교는 모의 시험이다.

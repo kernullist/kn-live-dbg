@@ -1,4 +1,4 @@
-param([switch]$Sanitize)
+param([switch]$Sanitize, [switch]$LiveConnection)
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -21,5 +21,10 @@ $batch = Join-Path $output 'compile.cmd'
 Set-Content -LiteralPath $batch -Value ("@echo off`r`n" + $command + "`r`nexit /b %errorlevel%") -Encoding ascii
 & $batch
 if ($LASTEXITCODE -ne 0) { throw "Native read compilation failed: $LASTEXITCODE" }
-& python (Join-Path $PSScriptRoot 'test-native-read.py') --exe $exe
+$options = @('--exe', $exe)
+if ($LiveConnection)
+{
+    $options += '--live-connection'
+}
+& python -I -B (Join-Path $PSScriptRoot 'test-native-read.py') @options
 if ($LASTEXITCODE -ne 0) { throw "Native read validation failed: $LASTEXITCODE" }

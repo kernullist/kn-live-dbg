@@ -3383,7 +3383,12 @@ single reply. The driver exposes no individual entry status here. The
 controller neither rereads the root nor establishes continuous mapping
 identity, effective CPU access or execution. The
 [independent checks](VALIDATION.md#image-permission-reports-on-2026-12-29)
-use controlled replies.
+use controlled replies. A [separate live test](VALIDATION.md#native-connection-tests-on-2026-12-29)
+uses the same scanner and the production client with an owned allocation.
+It replaces the connection after a successful call, checks the stale
+session token and resumes on the new epoch. The test races close with
+translation separately. Caller intervals include time waiting on the
+client mutex. They cannot establish overlap inside the driver.
 
 ## Native read status transport
 

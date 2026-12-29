@@ -129,9 +129,14 @@ namespace
 }
 
 #include "image-permission-selftest.h"
+#include "native-connection-selftest.h"
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--live-connection-json")
+    {
+        return native_connection_tests::Run();
+    }
     const bool permissionJson = argc == 2 && std::string(argv[1]) == "--permission-json";
     if (argc != 1 && !permissionJson) { return 2; }
     // Always exercise the permission checks in validate-native-read.ps1.

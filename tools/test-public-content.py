@@ -1638,6 +1638,17 @@ class PublicContentTests(unittest.TestCase):
                            json.dumps([dict(all_user=False, any_nx=True), dict(translated_bytes=1, reply_valid=True)])):
                 self.assertEqual(AUDIT.inspect("notes.txt", public.encode(encoding)), [])
 
+    def test_connection_reports_stay_private_without_slices(self):
+        record = dict(schema="kn.native_connection_test.v1", levels=4, rounds=16)
+        totals = dict(closed_before_submission=1, call_intervals_overlap=15)
+        for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+            for sample in (json.dumps(record), json.dumps(totals), json.dumps([record]),
+                           "log\n" + json.dumps(record)[:-1], json.dumps(totals, indent=2)):
+                rules = {f["rule"] for f in AUDIT.inspect("trace.txt", sample.encode(encoding))}
+                self.assertIn("private-evidence-bundle", rules)
+            for note in (record["schema"], json.dumps(dict(call_intervals_overlap=1))):
+                self.assertEqual(AUDIT.inspect("notes.txt", note.encode(encoding)), [])
+
     def test_renamed_evidence_stays_private(self):
         for schema in ("kmon.bundle.v1", "kmon.bundle.v2", "kmon.evidence.v1", "kmon.evidence.v2", "kn.temporal_facts.v1", "kn.evidence_publication.v1", "kn.evidence_arrival.v1", "kn.evidence_mapping.v1", "kn.evidence_allocation.v1", "kn.evidence_event_time.v1", "kn.evidence_etw_delivery.v1", "kmon.evidence_session.v1",
                        "kn.evidence_inventory.v1", "kn.evidence_inventory_chunk.v1", "kn.observation_read.v1", "kn.read_set.v1", "kn.type_schema.v1",
@@ -1648,7 +1659,7 @@ class PublicContentTests(unittest.TestCase):
                        "kn.irp_capture.v1", "kn.irp_capture.v2", "kn.irp_replay.v1", "kn.irp_capture_session.v1", "kn.irp_retention.v1", "kn.irp_retention_keys.v1", "kn.irp_claim_report.v1", "kn.irp_claim_publication.v1", "kn.routed_reads.v1", "kn.image_reads.v1", "kn.image_reads.v2", "kn.image_reads.v3", "kn.image_read_session.v1",
                        "kn.image_slice.v1", "kn.image_slice.v2", "kn.image_slice_proof.v1", "kn.image_slice_inputs.v1", "kn.image_slice_replay.v1",
                        "kn.image_sweep.v1", "kn.image_sweep_replay.v1", "kn.image_sweep_proof.v1", "kn.image_sweep_graph.v1",
-                       "kn.translation_receipt.v1", "kn.image_permission_queries.v1", "kn.dump_read.v1", "kn.dump_read.v2", "kn.dump_initialization.v1",
+                       "kn.translation_receipt.v1", "kn.image_permission_queries.v1", "kn.native_connection_test.v1", "kn.dump_read.v1", "kn.dump_read.v2", "kn.dump_initialization.v1",
                        "kn.authorized_image_changes.v1", "kn.image_approval_policy.v1", "kn.image_change_assessment.v1", "kn.image_scope_change_assessment.v1", "kn.image_scope_approval_publication.v1", "kn.image_scope_approval_collection.v1", "kn.image_scope_approval_replay.v1", "kn.image_scope_approval_session.v1", "kn.image_approval_publication.v1", "kn.image_approval_replay.v1", "kn.image_approval_collection.v1", "kn.image_approval_session.v1", "kn.image_recipe.v1", "kn.image_recipe.v2", "kn.image_recipe.v3", "kn.process_image_mappings.v1", "kn.process_image_mapping_assessment.v1", "kn.image_replay.v1", "kn.image_capture.v1", "kn.image_capture.v2", "kn.image_capture.v3", "kn.image_capture_collection.v1", "kn.image_capture_session.v1", "kn.image_proof.v1", "kn.image_claim_report.v1", "kn.image_claim_publication.v1", "kn.image_scope_claim_publication.v1", "kn.capture_scheduling.v1", "kn.reference_scheduling.v1", "kn.reference_scheduler_test.v1", "kn.image_scheduling.v1", "kn.image_scheduler_test.v1", "kn.discovery_scheduling.v1", "kn.discovery_scheduler_test.v1", "kn.discovery_scheduler_fixtures.v1", "kn.user_inventory.v1", "kn.user_module_observation_debt.v1", "kn.owned_module_workload.v1", "kn.user_inventory_test.v1", "kn.user_inventory_fixtures.v1", "kn.user_deep_scheduling.v1", "kn.user_deep_test.v1", "kn.user_deep_fixtures.v1", "kn.analysis_scheduling.v1", "kn.analysis_scheduler_test.v1", "kn.analysis_scheduler_fixtures.v1", "kn.publication_scheduling.v1", "kn.publication_timing.v1", "kn.collection_timing.v1", "kn.page_io.v1", "kn.page_publication.v1", "kn.artifact_io.v1", "kn.artifact_publication.v1",
                     "kn.sweep_io.v1", "kn.sweep_publication.v1",
                     "kn.publication_load_test.v1", "kn.publication_load_analysis.v1",
