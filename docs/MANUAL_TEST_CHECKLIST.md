@@ -648,6 +648,26 @@ interruption boundaries and run `tools/validate-evidence-privacy.ps1`
 for admitted, uninitialized and mismatched root names. Record EFS
 results separately. [Windows results](VALIDATION.md#private-image-member-paths-on-2026-12-29)
 
+## Parser startup
+
+Run `tools/validate-parser-worker.ps1`, `tools/validate-schema-broker.ps1`
+and `tools/validate-symbol-index.ps1` without a device. Record each fresh
+fixture path. Run `parser-worker-selftest.exe --streams` from that first
+Release directory under an ordinary account and, for an authorized
+elevated controller, under the same elevation. The fixture compares NUL
+and pipe input, end of input, output and error handles, and checks the
+child lifetime. Missing or wrong executable digests and an oversized frame
+must stop before a child is assigned. The ASan worker can require an
+adjacent DLL. Its checks omit the standalone binary frame block.
+
+Use the actual controller to run `--schema create` into distinct new paths
+with identical approved local PE/PDB inputs and type names. Compare package
+bytes and check the provider and input identities. Run
+`tools/test-type-schema-cli.py --exe <controller> --fixtures <broker-run>`
+and `tools/symbol-index-oracle.py <index-run>`. Record any skipped link
+tests. A verified sandbox with a failed worker is still a failed parse.
+See [tested contexts and limits](VALIDATION.md#detached-parser-startup-on-2026-12-29).
+
 ## Live-host prerequisites
 
 - Use a Windows x64 lab host/VM with the required signing configuration and

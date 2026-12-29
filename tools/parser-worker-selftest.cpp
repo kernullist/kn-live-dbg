@@ -6,6 +6,7 @@
 #include <TlHelp32.h>
 #include <sddl.h>
 #include <objbase.h>
+#include <array>
 #include <iostream>
 #include <thread>
 
@@ -76,6 +77,109 @@ namespace
         return valid && count == 5 && !local.empty() && temp == local + L"\\Temp" && tmp == temp;
     }
 
+    int CheckWorkerStreams(bool piped)
+    {
+        const auto input = GetStdHandle(STD_INPUT_HANDLE);
+        const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
+        const auto diagnostic = GetStdHandle(STD_ERROR_HANDLE);
+        const DWORD inputType = piped ? FILE_TYPE_PIPE : FILE_TYPE_CHAR;
+        if (GetConsoleWindow() || GetFileType(output) != FILE_TYPE_PIPE ||
+            GetFileType(diagnostic) != FILE_TYPE_PIPE || GetFileType(input) != inputType)
+        {
+            return 121;
+        }
+        std::array<char, ParserWorkerRequest::MaxInputBytes> frame{};
+        size_t count = 0;
+        while (piped && count < frame.size())
+        {
+            DWORD received = 0;
+            const auto capacity = static_cast<DWORD>(frame.size() - count);
+            if (!ReadFile(input, frame.data() + count, capacity, &received, nullptr) ||
+                !received || received > capacity)
+            {
+                return 122;
+            }
+            count += received;
+        }
+        DWORD remaining = 0;
+        char extra = 0;
+        if (ReadFile(input, &extra, 1, &remaining, nullptr))
+        {
+            if (remaining != 0)
+            {
+                return 123;
+            }
+        }
+        else if (!piped || GetLastError() != ERROR_BROKEN_PIPE)
+        {
+            return 124;
+        }
+        DWORD written = 0;
+        if ((count && !Write(frame.data(), count)) ||
+            !WriteFile(diagnostic, "end", 3, &written, nullptr) || written != 3)
+        {
+            return 125;
+        }
+        return 0;
+    }
+
+    void CheckStreamTransport(const std::wstring& executable)
+    {
+        ParserWorkerRequest request;
+        request.Executable = executable;
+        request.Arguments = {L"--child", L"null-input"};
+        request.WitnessProcess = true;
+        request.TimeoutMs = 10000;
+        const auto verify = [](const ParserWorkerResult& result, const std::string& expected, const char* name)
+        {
+            const bool ok = result.Status == L"exited" && result.SandboxVerified && result.ExitCode == 0 &&
+                result.ProcessId && result.Created100ns && result.Exited100ns >= result.Created100ns &&
+                result.Output == expected;
+            if (!ok)
+            {
+                std::wcerr << L"[parser.streams] status=" << result.Status << L" error=" << result.Error
+                    << L" exit=" << result.ExitCode << L" elapsed_ms=" << result.ElapsedMs
+                    << L" sandbox_verified=" << result.SandboxVerified << L" output_bytes=" << result.Output.size()
+                    << L" expected_bytes=" << expected.size() << L"\n";
+            }
+            Check(ok, name);
+        };
+        const auto empty = RunParserWorker(request);
+        verify(empty, "end", "detached worker reads NUL and writes diagnostics");
+#ifndef KN_PARSER_WORKER_ASAN
+        // A pinned standalone worker cannot load an adjacent ASan runtime.
+        SchemaArtifact image;
+        if (!image.Open(executable, 512ull * 1024 * 1024) || image.Sha256.size() != 64)
+        {
+            Check(false, "pinned stream worker");
+            return;
+        }
+        std::string bytes(ParserWorkerRequest::MaxInputBytes, '\0');
+        for (size_t index = 0; index < bytes.size(); ++index)
+        {
+            bytes[index] = static_cast<char>(index & 255u);
+        }
+        request.Arguments = {L"--child", L"pipe-input"};
+        request.StandardInput = bytes;
+        const auto missing = RunParserWorker(request);
+        Check(missing.Status == L"invalid_request" && !missing.ProcessId && missing.Output.empty(),
+            "missing worker digest refused before pipe delivery");
+        request.ExpectedExecutableSha256 = image.Sha256;
+        request.ExpectedExecutableSha256.front() = image.Sha256.front() == L'0' ? L'1' : L'0';
+        const auto mismatch = RunParserWorker(request);
+        Check(mismatch.Status == L"runtime_configuration_failed" && !mismatch.ProcessId && mismatch.Output.empty(),
+            "wrong worker digest refused before pipe delivery");
+        request.ExpectedExecutableSha256 = image.Sha256;
+        const auto full = RunParserWorker(request);
+        verify(full, bytes + "end", "binary input, EOF and both output handles");
+        bytes.push_back('x');
+        request.StandardInput = bytes;
+        const auto oversize = RunParserWorker(request);
+        Check(oversize.Status == L"invalid_request" && !oversize.ProcessId && oversize.Output.empty(),
+            "oversized worker input refused before launch");
+#endif
+    }
+
     int Child(int argc, wchar_t** argv)
     {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -84,6 +188,10 @@ namespace
             return 90;
         }
         const std::wstring mode(argv[2]);
+        if (argc == 3 && (mode == L"null-input" || mode == L"pipe-input"))
+        {
+            return CheckWorkerStreams(mode == L"pipe-input");
+        }
         if (mode == L"network") { return worker_network::Child(argc, argv); }
         if (mode == L"runtime-write")
         {
@@ -313,6 +421,12 @@ int wmain(int argc, wchar_t** argv)
         return 0;
     }
     Check(!IsRestrictedParserWorker(), "ordinary parent is not an internal worker");
+    CheckStreamTransport(request.Executable);
+    if (argc == 2 && std::wstring(argv[1]) == L"--streams")
+    {
+        std::cout << "[parser.streams] passed=" << Passed << " failed=" << Failed << "\n";
+        return Failed == 0 ? 0 : 1;
+    }
     {
         worker_profile::Handle token;
         Check(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.Value) &&

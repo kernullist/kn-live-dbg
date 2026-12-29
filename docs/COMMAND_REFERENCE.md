@@ -1827,6 +1827,12 @@ bounded field relationships without loading DIA or requiring the original files.
 Both return canonical `kn.type_schema.v1` JSON on success (exit 0); invalid input,
 missing identity, unsafe paths, budget failure or output collisions exit 1.
 
+If symbol startup fails under elevation, compare the same local artifacts
+and worker binary in the intended controller context. A worker timeout
+or exit before its response leaves the layout unverified. The development
+build uses a [detached parser](ARCHITECTURE.md#detached-parser-worker) with
+explicit standard handles. See the [comparison procedure](MANUAL_TEST_CHECKLIST.md#parser-startup).
+
 The package hash identifies the canonical payload; it does not authenticate the
 publisher. Fields have explicit path arrays, root-relative offsets, storage byte
 widths, and separate bit widths. Embedded objects expand to a bounded depth;

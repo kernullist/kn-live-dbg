@@ -471,8 +471,10 @@ ParserWorkerResult RunParserWorker(const ParserWorkerRequest& request)
             break;
         }
         result.Status = L"spawn_failed";
+        // Use the explicit standard handles without a console association.
+        // CREATE_NO_WINDOW failed at startup with an elevated broker on Windows 11.
         if (!CreateProcessAsUserW(token.Value, runtime.Executable.c_str(), command.data(), nullptr, nullptr, TRUE,
-            CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+            DETACHED_PROCESS | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
             environment.data(), system, &startup.StartupInfo, &info))
         {
             result.Error = GetLastError();

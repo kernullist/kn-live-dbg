@@ -8816,6 +8816,28 @@ See [coverage](KMON_DETECTION_COVERAGE.md), [verification](KMON_DETECTION_VERIFI
 
 ## PDB identity boundary
 
+<a id="detached-parser-worker"></a>
+
+**Parser startup from elevated and ordinary controllers**
+
+The [shared worker launcher](../user/ParserWorkerProcess.cpp) uses
+`DETACHED_PROCESS` to avoid inheriting the parent console. The approved
+standard handles are still supplied through `STARTF_USESTDHANDLES`.
+Empty requests use NUL. A nonempty frame requires a pinned standalone
+executable and at most 8,192 bytes. The parent closes the input writer
+after delivery and consumes a single bounded pipe for output and errors.
+See the Windows [process creation flags](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags)
+and [startup handles](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/ns-processthreadsapi-startupinfow).
+
+The child is created suspended on a private desktop and still has to pass
+the token, AppContainer, job, network policy and identity checks before
+resume. Process creation can succeed before initialization completes.
+[Windows startup semantics](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessasuserw)
+and the [elevation comparison](VALIDATION.md#detached-parser-startup-on-2026-12-29)
+explain why a broker needs the exit status and a validated reply even
+after verifying the sandbox. Failure discards output. The launch change
+introduces no retry with weaker isolation.
+
 `SymbolEngine` obtains the expected GUID/age from the local image's bounded RSDS
 record and checks its size against the module inventory. The restricted worker
 opens DIA over approved read-only PDB handles and compares the opened global
