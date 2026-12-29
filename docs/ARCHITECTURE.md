@@ -14347,11 +14347,11 @@ a separate count and contribute no stage duration.
 | `watch_lock`, `watch_copy` | When needed, acquire the watch lock, copy the live lists and release both locks |
 | `filter` | Release the state lock on the direct path or match the snapshot on the other path, then account for retained events and attach any watch ID |
 | `ring_prepare` | Prepare the existing owner for publication after filtering. With drain v1 this included allocating and moving the event |
-| `ring_lock`, `ring_publish` | Acquire the ring lock, then assign the sequence and append a read-only reference |
+| `ring_lock`, `ring_publish` | Acquire the ring lock, then assign the sequence, append a read-only reference and reserve the file turn |
 | `ring_detach` | Remove the oldest reference if over capacity |
 | `ring_unlock`, `ring_retire` | Release the lock, then release the displaced reference if present |
 | `log_probe` | Check for a usable file under the log lock when inactive or stopping |
-| `encode`, `log_lock`, `log_open` | Build and encode one JSON line, acquire the log lock, check or open the file and rotate if needed |
+| `encode`, `log_lock`, `log_open` | Build and encode one JSON line, acquire the log lock and wait for the publication turn, check or open the file and rotate if needed |
 | `write`, `flush`, `log_return` | File write, any scheduled flush, accounting and return from the logging call |
 | `output`, `return` | Optional print queue attempt and remaining work through return to the consumer |
 
@@ -14593,6 +14593,26 @@ filter mark and ends at unlock or, if the ring was full, after the
 writer releases the displaced reference. Both spans include any
 scheduling delays between marks. Neither is a measurement of thread
 CPU time. Neither should be added to the component intervals.
+
+### Order of concurrent KMON file writes
+
+Each successful append reserves one file turn under the ring lock.
+The turn is independent of event IDs, which may wrap, be supplied by
+a caller or restart at one. Clearing the ring leaves outstanding turns
+intact. A filtered event or a failed append reserves nothing.
+
+Writers release the ring lock before encoding. They can encode in
+parallel. Before opening, rotating or writing the file, each writer
+waits under the log mutex for its turn. Waiting releases that mutex.
+The turn guard advances even on inactive logging, failure or exception
+unwinding. It wakes all waiting writers because the next one may have
+finished encoding last. The display queue remains independent.
+
+A slow encoder can delay later file writes. The recording cost includes
+this wait in `log_lock` for encoded lines and in `log_return` if the
+writer skipped encoding. The ordering guarantee covers successful file
+writes within a monitor. Missing writes, dropped ring entries and reused
+file slots still need [independent checks](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session).
 
 ## Time between diagnostic drains
 

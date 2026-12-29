@@ -38871,3 +38871,62 @@ console checks with an observed child copy-on-write page, 114 timeline
 checks, 127 image read checks, 3,116 command checks and 27,194 recording
 replay checks. All 186 public-content tests passed. Wider workloads,
 production signing, physical five-level paging and ASan remain open.
+
+## Concurrent KMON file order on 2026-12-29
+
+**Device runs.** A local test runner linked the Release x64 product
+objects and called `KernelMonitor::Start` on Windows 11 x64 28000.3782
+with VBS and memory integrity. It used the test driver, a single owner
+handle with writes disabled, local symbols, a fresh EFS store and a
+5,000 ms post-return interval. The timeline was empty and the threat
+intelligence subscriber was inactive. An unused watch name kept process
+logging off. Ten discovery groups started work. The runner requested stop
+after three scan submissions or the time limit. It retained the closed
+file and the ring export with separate digests. The four private stores
+passed the ACL and encryption checks. Three temporary services stopped
+and were removed. No KMON CLR session or test process remained. The WDK
+test signer matched, with Authenticode status `UnknownError`.
+
+| Runner SHA-256 prefix and time limit | Active / stop ms | Rows | File bytes | Dispatches / batches | Recording / timing exit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `9124F82B8CCE32D5`, before, 45 s | 45,156 / 3,390 | 487 | 2,036,146 | 1 / 1 | 1 / 1 |
+| `36036FE9DEAF29BC`, after, 45 s | 45,094 / 2,109 | 490 | 2,045,824 | 1 / 1 | 0 / 3 |
+| `1791D2A9F4B7F01A`, after, 120 s | 84,844 / 4,312 | 1,085 | 3,813,502 | 3 / 1 | 3 / 3 |
+| Same runner, repeat | 85,625 / 4,984 | 981 | 3,642,159 | 3 / 1 | 3 / 3 |
+
+**Order.** On `d2c5510f` the file started with sequences 1, 3, 2.
+The 1,246-byte third event preceded the 109,920-byte second event,
+including line endings. Exchanging those two lines in memory accounted
+for the entire difference. The unmodified file failed strict replay.
+The ring export passed the recording check. Neither session with a
+single dispatch established the [period](COMMAND_REFERENCE.md#candidate-discovery-timing).
+
+With [ordered writes](ARCHITECTURE.md#order-of-concurrent-kmon-file-writes),
+all three files matched their exports in original order. The 2,556 rows
+totaled 9,501,485 bytes with no ring drops or rotations. All recording
+contexts matched. The reader rejected 25 adjacent swaps on in-memory
+copies with recomputed digests. The reader and driver were unchanged.
+
+**Unserved work.** Both longer sessions matched the scheduling
+statistics. The second and third dispatches waited 36,734 and 27,938 ms
+in one session and 37,109 and 29,047 ms in the other. All four exceeded
+the 10,000 ms age limit before starting. Each reported `deadline`, zero
+charged reads and no inventory. The group recorded ten budget deferrals
+in each run. The longest intervals between dispatches were 47,187 and
+47,047 ms. CPU integrity service peaked at 25,015 and 25,313 ms.
+These observations do not attribute all delay to one phase. The three
+post-change sessions completed 32 pairs, all with termination and zero
+threads. The initial revisit and 60,000 ms candidate checks failed.
+A matching schedule alone cannot establish successful observations.
+
+**Controlled checks.** In `--self-test record-events` an unused turn
+blocked two publishers across counter wrap and a clear. The closed file
+matched two exports including 32 subsequent writes with unequal payloads.
+All 12 trials retired every reserved turn, including inactive, failure
+and rotation cases. Release x64 passed 27,173 recording replay checks,
+581 console checks with a private COW observation, 114 timeline checks,
+127 image read checks, 3,116 command checks and eight image controls.
+The candidate suite covered 1,253 simulated batches, 1,792 residence
+schedules and 30 file partitions. All 186 public-content tests passed.
+Existing C4244 and C4457 warnings remain. These runs did not reach a
+100 MiB rotation or demonstrate a bound on background revisits.

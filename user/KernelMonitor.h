@@ -50,12 +50,14 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -711,7 +713,22 @@ private:
     bool ResolveKernelImageName(uint32_t pid, std::wstring* name);
     void RecordEvent(KmonEvent&& event);
     void RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent> pending, KmonRecordCost* cost);
-    bool WriteLogLine(const KmonEvent& event, KmonRecordCost* cost = nullptr);
+    // Reserve under RingMutex after append. Wait only after releasing it.
+    class LogTurn
+    {
+    public:
+        explicit LogTurn(KernelMonitor& owner) noexcept;
+        LogTurn(const LogTurn&) = delete;
+        LogTurn& operator=(const LogTurn&) = delete;
+        ~LogTurn();
+        void Acquire();
+
+    private:
+        KernelMonitor& Owner;
+        const uint64_t Position;
+        std::unique_lock<std::mutex> Lock;
+    };
+    bool WriteLogLine(const KmonEvent& event, LogTurn& turn, KmonRecordCost* cost = nullptr);
     bool EnqueuePrint(const KmonEvent& event);
     using StoredEvent = std::shared_ptr<const KmonEvent>;
     std::vector<StoredEvent> RingSnapshot(size_t maxCount) const;
@@ -1278,6 +1295,7 @@ private:
     mutable std::mutex RingMutex;
     KmonEventStorage<KmonEvent> Ring;
     uint64_t NextSequence = 1;
+    uint64_t NextLogTurn = 0;
 
     mutable std::mutex PrintMutex;
     std::deque<KmonEvent> PrintQueue;
@@ -1287,6 +1305,9 @@ private:
     std::atomic<uint64_t> ThrottleSuppressed{0};
 
     mutable std::mutex LogMutex;
+    std::condition_variable LogReady;
+    uint64_t ServingLogTurn = 0;
+    size_t WaitingLogTurns = 0;
     std::unique_ptr<EvidencePrivacyGuard> LogPrivacy;
     std::wstring LogPrivacyError;
     HANDLE LogHandle = INVALID_HANDLE_VALUE;

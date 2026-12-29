@@ -370,9 +370,14 @@ bool KmonImageReadIntegrationSelfTest()
                 "rejected-start-preserves-existing-private-session-guard");
             secure.Active.store(false);
             KmonEvent event; event.Kind = L"privacy.fixture"; event.Summary = L"owned test event";
-            check(secure.WriteLogLine(event), "actual-private-JSONL-writer");
+            const auto writePrivate = [&]()
+            {
+                KernelMonitor::LogTurn turn(secure);
+                return secure.WriteLogLine(event, turn);
+            };
+            check(writePrivate(), "actual-private-JSONL-writer");
             secure.RotateLogLocked();
-            check(secure.LogPrivacy && secure.EnsureLogOpenLocked() && secure.WriteLogLine(event), "rotation-retains-private-root-guard");
+            check(secure.LogPrivacy && secure.EnsureLogOpenLocked() && writePrivate(), "rotation-retains-private-root-guard");
             Source owned(L"synthetic:kmon:privacy");
             const auto ownedDisk = Fixture(&owned.Bytes); owned.Bytes[0x1050] ^= 1;
             const auto ownedReference = folder / L"fixture.exe";
@@ -4064,6 +4069,78 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             run.ClearRing(true);
             require(run.NextSequence == 1 && run.RingSnapshot(1).empty(), "restart-sequence");
         }
+        // Hold a predecessor before encoding. Both real publishers must be
+        // visible to readers yet unable to write until that turn is released.
+        {
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            const auto path = KmonCandidateLogTest::Open(run, (root / L"ordered").wstring(), false);
+            require(!path.empty(), "ordered-open");
+            run.NextSequence = UINT64_MAX;
+            run.NextLogTurn = run.ServingLogTurn = UINT64_MAX - 1;
+            const auto publish = [&](uint64_t sequence, size_t size)
+            {
+                KmonEvent item;
+                item.Kind = L"coverage.capture";
+                item.Sequence = sequence;
+                item.Evidence[L"payload"] = std::wstring(size, L'a');
+                run.RecordEvent(std::move(item));
+            };
+            const auto waitForWriters = [&](size_t count)
+            {
+                const auto deadline = GetTickCount64() + 15000;
+                while (GetTickCount64() < deadline)
+                {
+                    {
+                        std::lock_guard<std::mutex> lock(run.LogMutex);
+                        if (run.WaitingLogTurns == count)
+                        {
+                            return true;
+                        }
+                    }
+                    std::this_thread::yield();
+                }
+                return false;
+            };
+            const auto saved = root / L"ordered.jsonl";
+            std::wstring error;
+            std::future<void> first, second;
+            {
+                // Unwind the abandoned turn before any future joins.
+                KernelMonitor::LogTurn abandoned(run);
+                first = std::async(std::launch::async, publish, 0, 110000);
+                require(waitForWriters(1), "ordered-first-wait");
+                second = std::async(std::launch::async, publish, 73, 1);
+                require(waitForWriters(2), "ordered-second-wait");
+                const auto rows = run.Recent(0, false);
+                require(rows.size() == 2 && rows.front().Sequence == UINT64_MAX &&
+                    rows.back().Sequence == 73 && run.EventsLogged.load() == 0 &&
+                    run.SaveTo(saved.wstring(), &error), "ordered-snapshot-before-write");
+                run.ClearRing(true);
+            }
+            first.get();
+            second.get();
+            require(run.NextLogTurn == 1 && run.ServingLogTurn == 1 && !run.WaitingLogTurns &&
+                run.EventsLogged.load() == 2 && run.Recent(0, false).empty(), "ordered-wrap-and-clear");
+
+            const auto burst = [&](size_t size)
+            {
+                for (size_t i = 0; i < 16; ++i)
+                {
+                    publish(0, size);
+                }
+            };
+            first = std::async(std::launch::async, burst, 110000);
+            second = std::async(std::launch::async, burst, 1);
+            first.get();
+            second.get();
+            const auto tail = root / L"burst.jsonl";
+            require(run.SaveTo(tail.wstring(), &error) && run.EventsKept.load() == 34 &&
+                run.EventsLogged.load() == 34 && !run.EventsDropped.load() &&
+                run.NextLogTurn == run.ServingLogTurn && !run.WaitingLogTurns, "ordered-burst");
+            run.CloseLogLocked();
+            require(read(path) == read(saved) + read(tail), "ordered-file-equals-snapshots");
+        }
         // Cross two front block boundaries with a non-aligned capacity.
         // Compare the public suffix and JSONL readers after the first block
         // has been released and the oldest retained slot has a nonzero offset.
@@ -4543,6 +4620,8 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             const size_t kept = filtered ? 0 : count, first = evict ? count - 4 : 0;
             const size_t written = logged ? count : 0, rotations = rotate ? count : 0;
             const auto printed = run.DrainPrintQueue(0);
+            require(run.NextLogTurn == kept && run.ServingLogTurn == kept && !run.WaitingLogTurns,
+                "record-log-turns-retired");
             require(!run.PipelineEvents.Loss() && run.DiagnosticCursor.Pops == count &&
                 run.EventsWatchMatched.load() == kept && run.EventsKept.load() == kept &&
                 run.EventsDropped.load() == first && run.Ring.size() == kept - first &&

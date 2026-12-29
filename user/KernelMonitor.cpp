@@ -21668,6 +21668,43 @@ bool KmonCompareEventFormat(const KmonEvent& event, bool currentFirst, uint64_t*
     return !original.empty() && original == *line;
 }
 
+KernelMonitor::LogTurn::LogTurn(KernelMonitor& owner) noexcept
+    : Owner(owner), Position(owner.NextLogTurn++), Lock(owner.LogMutex, std::defer_lock)
+{
+}
+
+void KernelMonitor::LogTurn::Acquire()
+{
+    if (Lock.owns_lock())
+    {
+        return;
+    }
+    Lock.lock();
+    if (Position != Owner.ServingLogTurn)
+    {
+        ++Owner.WaitingLogTurns;
+        Owner.LogReady.wait(Lock, [this]()
+        {
+            return Position == Owner.ServingLogTurn;
+        });
+        --Owner.WaitingLogTurns;
+    }
+}
+
+KernelMonitor::LogTurn::~LogTurn()
+{
+    // Even an inactive writer or a failed encoding must release its successor.
+    Acquire();
+    ++Owner.ServingLogTurn;
+    const bool waiting = Owner.WaitingLogTurns != 0;
+    Lock.unlock();
+    if (waiting)
+    {
+        // The next publisher may be any one of the waiting threads.
+        Owner.LogReady.notify_all();
+    }
+}
+
 void KernelMonitor::RecordEvent(KmonEvent&& event)
 {
     RecordEventImpl(event, {}, nullptr);
@@ -21777,6 +21814,7 @@ void KernelMonitor::RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent>
     // with their owner ready. Keep a read-only pin through logging and display.
     if (!pending) { pending = std::make_shared<KmonEvent>(std::move(event)); }
     StoredEvent stored, retired;
+    std::optional<LogTurn> turn;
     if (cost) { cost->Mark(Cost::RingPrepare); }
     {
         std::lock_guard<std::mutex> ringLock(RingMutex);
@@ -21790,6 +21828,8 @@ void KernelMonitor::RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent>
 #else
         Ring.push_back(stored);
 #endif
+        // Event IDs may be supplied by callers or reset while a writer waits.
+        turn.emplace(*this);
         if (assign && ++NextSequence == 0) { NextSequence = 1; }
         EventsKept.fetch_add(1);
         if (cost) { cost->Mark(Cost::RingPublish); }
@@ -21813,7 +21853,8 @@ void KernelMonitor::RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent>
     }
 
     if (cost) { cost->Sequence = stored->Sequence; }
-    WriteLogLine(*stored, cost);
+    WriteLogLine(*stored, *turn, cost);
+    turn.reset();
     if (cost) { cost->Mark(Cost::LogReturn); }
 
     if (LiveOutput.load() && !quietOverlay && !quietFile && !quietCoverage)
@@ -21827,7 +21868,7 @@ void KernelMonitor::RecordEventImpl(KmonEvent& event, std::shared_ptr<KmonEvent>
     }
 }
 
-bool KernelMonitor::WriteLogLine(const KmonEvent& event, KmonRecordCost* cost)
+bool KernelMonitor::WriteLogLine(const KmonEvent& event, LogTurn& turn, KmonRecordCost* cost)
 {
     using Cost = KmonRecordCost;
     if (cost) { cost->Outcome = Cost::Failed; }
@@ -21853,7 +21894,7 @@ bool KernelMonitor::WriteLogLine(const KmonEvent& event, KmonRecordCost* cost)
     if (cost) { cost->Mark(Cost::Encode); }
     if (utf8.empty()) { return false; }
 
-    std::lock_guard<std::mutex> logLock(LogMutex);
+    turn.Acquire();
     if (cost) { cost->Mark(Cost::LogLock); }
     if (LogHandle == INVALID_HANDLE_VALUE && (!Active.load() || StopRequested.load()))
     {

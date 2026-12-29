@@ -378,6 +378,14 @@ file digest and source evidence for that case.
   require a mismatch. Use a direct invocation with supplied due
   ticks as a negative control. Distinguish a dedicated scheduler
   thread from a full background KMON run.
+- Run the [concurrent publication test](COMMAND_REFERENCE.md#measure-event-recording)
+  through `--self-test record-events`. Check both blocked publishers,
+  the abandoned turn, counter wrap, clear and the final file comparison.
+  In a separate [device run](VALIDATION.md#concurrent-kmon-file-order-on-2026-12-29),
+  retain the original file and export digests after stop. With no drops,
+  clears or rotation, compare bytes in their original order. Reject
+  an adjacent row swap even with its updated digest. Check recording
+  order, source completeness and scan timing separately.
 
 Run the offline controller with `--self-test timeline` for equal IDs after
 clear, short pages and the frozen tail. In `--self-test console`, check

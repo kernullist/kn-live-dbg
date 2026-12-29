@@ -2153,6 +2153,14 @@ pause before logging. The test evicts one event and clears the ring
 before allowing both publishers to finish. The analyzer regenerates
 the lines from the first synthetic row and checks hashes and file sizes.
 
+The same native test holds an earlier [file turn](ARCHITECTURE.md#order-of-concurrent-kmon-file-writes)
+until two later writers are waiting. It saves both rows, clears the ring,
+releases the unused turn and sends 32 more events from two threads.
+The closed file must equal the two consecutive exports byte for byte.
+These test rows stay outside the 12 timed trials. For a background run,
+compare the private file with the ring export after stop, before any
+sorting or deduplication. Check ring drops and rotation first.
+
 `page-reporting` and `publication-load` exercise the workers. Their reports
 also retain the [drain checks](#replay-diagnostic-drains). Read
 `record_stage_metrics` separately for normal and shutdown work. Each
