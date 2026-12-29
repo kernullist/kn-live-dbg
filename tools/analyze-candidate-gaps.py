@@ -596,9 +596,139 @@ class BatchCheck:
         return r
 
 
-def read_session(stream, size, limit=None, require_initial_revisit=False, require_batches=False, require_outcomes=False):
+def hex_field(value, length):
+    return type(value) is str and len(value) == length and all(c in "0123456789abcdef" for c in value)
+
+
+class RecordingCheck:
+    """Check a single closed native recording against a separately retained file digest."""
+
+    def __init__(self):
+        self.boot = self.collector = self.epoch = None
+        self.contract = None
+        self.sequence = self.ordinal = 0
+        self.result = dict(missing_sequences=0, missing_context=0, operations=0, supplement_rows=0,
+                           missing_supplements=0, supplement_refused=0, connection_changes=0, final_drain=False)
+
+    def add(self, row):
+        r = self.result
+        require(self.sequence < row["seq"])
+        r["missing_sequences"] += row["seq"] - self.sequence - 1
+        self.sequence = row["seq"]
+        kind = row["kind"]
+        if kind not in ("coverage.process_reads", "coverage.process_session_end", "coverage.process_candidates",
+                        "coverage.process_hints", "coverage.pipeline"):
+            return
+        fields = row["evidence"]
+        require(type(fields) is dict)
+        # session_id describes an observed process. Aggregate rows have no
+        # process subject. This field cannot identify the recorder.
+        missing = False
+        for key, expected in (("observation_schema", "kmon.observation.v1"), ("session_id", "unknown"),
+                              ("display_suppressed", "true")):
+            if key in fields:
+                require(fields[key] == expected)
+            else:
+                missing = True
+        boot = fields.get("boot_id", "")
+        if boot == "":
+            missing = True
+        else:
+            require(hex_field(boot, 32) and boot != "0" * 32 and self.boot in (None, boot))
+            self.boot = boot
+        if kind == "coverage.pipeline":
+            require(not r["final_drain"])
+            if "final_drain" in fields:
+                require(fields["final_drain"] in ("true", "false"))
+                r["final_drain"] = fields["final_drain"] == "true"
+            else:
+                missing = True
+        if kind in ("coverage.process_reads", "coverage.process_candidates"):
+            require(not r["final_drain"])
+        if kind == "coverage.process_reads":
+            if "process_reads_json" in fields and "process_budget_json" in fields:
+                self.operation(fields)
+            else:
+                missing = True
+        r["missing_context"] += int(missing)
+
+    @staticmethod
+    def contract_for(series):
+        space = series["address_space"]
+        require(series["clock"] == "collector_steady_clock_ms" and series["consistency"] == "single_read"
+                and series["payload_exported"] is False and series["receipts"] is None
+                and type(series["allow_residency_changes"]) is bool and type(space) is dict
+                and space["domain"] == "virtual" and type(space["legacy_assumed"]) is bool
+                and all(count(space[k]) for k in ("virtual_bits", "pointer_bytes", "physical_bits"))
+                and all(decimal_count(space[k]) for k in ("user_maximum", "kernel_minimum")))
+        bits, physical = space["virtual_bits"], space["physical_bits"]
+        require(bits in (48, 57) and space["pointer_bytes"] == 8 and (not physical or 32 <= physical <= 52)
+                and (not space["legacy_assumed"] or bits == 48))
+        sign = 1 << (bits - 1)
+        minimum = int(space["kernel_minimum"])
+        require(int(space["user_maximum"]) < sign and (not minimum or minimum >= (1 << 64) - sign))
+        return series["allow_residency_changes"], space
+
+    def operation(self, fields):
+        r = self.result
+        reads = evidence(fields, "process_reads_json")
+        budget = evidence(fields, "process_budget_json")
+        check_budget(budget)
+        source = reads["source_id"]
+        require(reads["schema"] == "kn.process_reads.v1" and reads["scope"] == "scalar_fields_and_pid_lookups"
+                and type(source) is str)
+        domain, pid, created, epoch = source.split(":", 3)
+        require(domain == "native_kernel" and all(decimal_count(n) and n != "0" for n in (pid, created, epoch))
+                and int(pid) < 1 << 32 and epoch == reads["connection_epoch"])
+        require(self.collector in (None, (pid, created)))
+        self.collector = pid, created
+        contract = self.contract_for(reads)
+        if self.epoch == epoch:
+            require(self.contract == contract)
+        self.contract = contract
+        r["connection_changes"] += int(self.epoch not in (None, epoch))
+        self.epoch = epoch
+        op = reads["operation_id"]
+        prefix = "hiddenproc:" + source + ":"
+        require(type(op) is str and op.startswith(prefix) and op == budget["operation_id"])
+        ordinal = op[len(prefix):]
+        require(decimal_count(ordinal) and self.ordinal < int(ordinal))
+        self.ordinal = int(ordinal)
+        if "inventory_queries_json" in fields:
+            inventory = evidence(fields, "inventory_queries_json")
+            require(inventory["operation_id"] == op and inventory["consistency"] == "live_non_atomic"
+                    and inventory["clock"] == "collector_steady_clock_ms")
+        r["operations"] += 1
+        charged = budget["groups"][2]
+        if "supplement_reads_json" not in fields:
+            r["missing_supplements"] += int(bool(charged["calls"] or charged["bytes"]))
+            return
+        extra = evidence(fields, "supplement_reads_json")
+        require(extra["schema"] == "kn.process_supplement_reads.v1" and extra["scope"] == "handle_owners_and_cid"
+                and self.contract_for(extra) == contract and count(extra["charged_bytes"]) and count(extra["refused"])
+                and count(extra["charged_calls"]) and count(extra["invoked"]) and extra["invoked"] == extra["charged_calls"]
+                and (extra["charged_calls"], extra["charged_bytes"]) == (charged["calls"], charged["bytes"])
+                and all(extra[k] == reads[k] for k in ("operation_id", "source_id", "connection_epoch")))
+        r["supplement_refused"] += extra["refused"]
+        r["supplement_rows"] += 1
+
+    def finish(self, batches):
+        r = self.result
+        r["matched"] = (r["final_drain"] and not r["missing_context"] and not r["missing_sequences"]
+                        and not r["connection_changes"] and not r["missing_supplements"] and r["operations"] > 0
+                        and r["operations"] == batches["batch_rows"] + batches["not_run"]
+                        and not batches["missing_evidence"] and not batches["missing_batches"] and not batches["epoch_changes"])
+        r["passed"] = r["matched"] and not r["supplement_refused"] and batches["outcomes"]["passed"]
+        return r
+
+
+def read_session(stream, size, limit=None, require_initial_revisit=False, require_batches=False, require_outcomes=False,
+                 recording_sha256=None):
     require(count(size) and size <= 256 << 20)
     receipt = None
+    recording = RecordingCheck() if recording_sha256 is not None else None
+    if recording:
+        require_outcomes = True
     batches = BatchCheck(require_outcomes) if require_batches or require_outcomes else None
     digest = hashlib.sha256()
     offset = line = 0
@@ -609,6 +739,9 @@ def read_session(stream, size, limit=None, require_initial_revisit=False, requir
         digest.update(raw)
         row = decode(raw.decode("utf-8-sig" if line == 1 else "utf-8"))
         require(type(row) is dict and type(row["kind"]) is str and count(row["seq"]) and row["seq"] > 0)
+        if recording:
+            require(receipt is None)
+            recording.add(row)
         if batches and row["kind"] == "coverage.process_reads":
             require(receipt is None)
             batches.add(row)
@@ -633,17 +766,22 @@ def read_session(stream, size, limit=None, require_initial_revisit=False, requir
     if batches:
         receipt["batches"] = batches.finish(receipt)
     receipt["receipt_sha256"] = digest.hexdigest()
+    if recording:
+        require(receipt["receipt_sha256"] == recording_sha256)
+        receipt["recording"] = recording.finish(receipt["batches"])
     return receipt
 
 
-def live_log(path, limit=None, require_initial_revisit=False, require_batches=False, require_outcomes=False):
+def live_log(path, limit=None, require_initial_revisit=False, require_batches=False, require_outcomes=False,
+             recording_sha256=None):
     def version(stat):
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
     require(path.is_file())
     with path.open("rb") as stream:
         before = version(os.fstat(stream.fileno()))
-        receipt = read_session(stream, before[2], limit, require_initial_revisit, require_batches, require_outcomes)
+        receipt = read_session(stream, before[2], limit, require_initial_revisit, require_batches, require_outcomes,
+                               recording_sha256)
         require(before == version(os.fstat(stream.fileno())) == version(path.stat()))
     return receipt
 
@@ -662,15 +800,20 @@ def main():
     parser.add_argument("--require-outcomes", action="store_true",
                         help="also require batch evidence and a classification for every completed boundary, "
                              "with at least one such boundary")
+    parser.add_argument("--require-recording", type=str.lower, metavar="SHA256",
+                        help="also require outcomes and one ordered native recording with the saved file SHA-256")
     args = parser.parse_args()
+    if args.require_recording is not None and not hex_field(args.require_recording, 64):
+        parser.error("--require-recording requires a 64-digit hexadecimal file SHA-256")
     if args.max_candidate_gap_ms is not None and not count(args.max_candidate_gap_ms):
         parser.error("limit must be an unsigned 64-bit integer")
     result = live_log(args.live_log, args.max_candidate_gap_ms, args.require_initial_revisit,
-                      args.require_batches, args.require_outcomes)
+                      args.require_batches, args.require_outcomes, args.require_recording)
     print(json.dumps(result, separators=(",", ":")))
     missed = (("budget" in result and not result["budget"]["passed"]) or
               (args.require_initial_revisit and not result["initial_revisit"]["passed"]) or
               (args.require_batches and not result["batches"]["passed"]) or
+              (args.require_recording and not result["recording"]["passed"]) or
               (args.require_outcomes and not result["batches"]["outcomes"]["passed"]))
     return 3 if missed else 0
 

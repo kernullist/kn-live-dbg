@@ -1680,6 +1680,7 @@ class PublicContentTests(unittest.TestCase):
             for item in (batch, dict(candidate_batch_json="{}"), fields, summary,
                          dict(schema="kn.candidate_outcomes.v1"), dict(candidate_outcomes_json="{}"),
                          dict(candidate_sessions=[]), dict(faults=False, events=4, jsonl_hex="7b7d0a"),
+                         dict(missing_context=0, supplement_rows=2, missing_supplements=0),
                          dict(exit_and_zero_threads=1, zero_threads=0),
                          dict(reconciled_flags_unavailable=0, reconciled_transition=1)):
                 sample = json.dumps(item, indent=2)

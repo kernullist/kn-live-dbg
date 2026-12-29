@@ -10624,6 +10624,31 @@ latency. Older fixtures without `candidate_sessions` remain readable
 by default. Requesting missing controls returns 1 without a report.
 Use `analyze-candidate-gaps.py --live-log` for a closed device file.
 
+To check one complete native file, use the SHA-256 kept separately
+when recording closed. Do not derive the expected digest from the
+copy under review.
+
+```powershell
+python tools/analyze-candidate-gaps.py --live-log $log --require-recording $savedSha256
+```
+
+`--require-recording` accepts 64 hexadecimal digits and includes the
+batch and outcome requirements. It is intended for a single ordered
+native recording starting at event one. Rotated fragments, partial
+ring exports and synthetic writer controls cannot establish this
+result. See the [file contract](ARCHITECTURE.md#binding-a-closed-candidate-recording).
+
+Inspect `recording.matched` for sequence, boot, source, operation and
+shutdown continuity. `recording.passed` also requires complete outcomes
+and no refused supplemental requests. A matched file can have partial
+discovery. Add `--require-initial-revisit` to check actual revisits.
+Missing sequences, context, charged supplement summaries or a final
+drain prevent a match and return 3 with the available evidence. A
+changed digest, malformed evidence, conflicting collectors, duplicate
+or reversed sequence, or a row after the end returns 1 without a
+report. An invalid digest argument returns 2. Without this option the
+existing modes keep their prior file requirements.
+
 A balanced overall time sum can still fail validation. For example,
 if an initial candidate waits for the entire session, that wait must
 account for the full interval from `started_ms` to `cutoff_ms`. The

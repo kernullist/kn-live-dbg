@@ -319,6 +319,13 @@ file digest and source evidence for that case.
   Check the [independent gates](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)
   separately. A complete set of terminating outcomes can pass the outcome
   check with zero active visits. Track worker and rotation tests separately.
+- Compare the private log and its ring copy with `--require-recording`
+  and the original file SHA-256. Check `recording.matched` separately
+  from `recording.passed` and the initial revisit result. In memory,
+  change a collector or replay an operation and update the digest.
+  Require rejection. Remove a charged supplement and require a report
+  of missing evidence. Preserve the original digest for the balanced
+  termination-reason control.
 
 Run the offline controller with `--self-test timeline` for equal IDs after
 clear, short pages and the frozen tail. In `--self-test console`, check

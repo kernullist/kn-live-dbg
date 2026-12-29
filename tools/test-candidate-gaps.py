@@ -4,6 +4,7 @@ import argparse
 from collections import defaultdict
 from copy import deepcopy
 import hashlib
+import io
 import json
 from pathlib import Path
 import runpy
@@ -514,6 +515,157 @@ def check_batches(cases):
     print("Candidate batches", total, "in", len(cases), "simulated sessions")
 
 
+def recording_controls(run, case, end):
+    # Simulate the native envelope around three known scheduler returns.
+    context = dict(boot_id="ab" * 16, session_id="unknown", observation_schema="kmon.observation.v1",
+                   display_suppressed="true")
+    rows = []
+    for i, sample in enumerate(case["rounds"], 1):
+        parts = batch_parts(sample)
+        epoch = parts["process_reads_json"]["connection_epoch"]
+        source = "native_kernel:501:123456:" + epoch
+        op = f"hiddenproc:{source}:{2 * i}"
+        clock = "collector_steady_clock_ms"
+        common = dict(source_id=source, connection_epoch=epoch, operation_id=op, clock=clock,
+                      consistency="single_read", receipts=None, payload_exported=False, allow_residency_changes=False,
+                      address_space=dict(domain="virtual", virtual_bits=48, physical_bits=48, pointer_bytes=8,
+                                         legacy_assumed=True, user_maximum="140737488355327",
+                                         kernel_minimum="18446603336221196288"))
+        parts["process_reads_json"].update(common, scope="scalar_fields_and_pid_lookups")
+        parts["process_budget_json"].update(operation_id=op)
+        parts["inventory_queries_json"].update(operation_id=op, clock=clock, consistency="live_non_atomic")
+        parts["supplement_reads_json"] = dict(common, schema="kn.process_supplement_reads.v1",
+                                             scope="handle_owners_and_cid", invoked=1, refused=0,
+                                             charged_calls=1, charged_bytes=8)
+        rows.append(read_row(i, parts))
+    rows += [dict(kind="coverage.pipeline", evidence=dict(final_drain="true")),
+             dict(kind="coverage.process_hints", evidence={}), json.loads(end)]
+    for i, row in enumerate(rows, 1):
+        row["seq"] = i
+        row["evidence"].update(context)
+
+    def encode(items):
+        return b"".join(json.dumps(row).encode() + b"\n" for row in items)
+
+    def digest(data):
+        return hashlib.sha256(data).hexdigest()
+
+    def read(items):
+        raw = encode(items)
+        return API["read_session"](io.BytesIO(raw), len(raw), recording_sha256=digest(raw))["recording"]
+
+    def edit(section, **updates):
+        result = deepcopy(rows)
+        fields = result[1]["evidence"]
+        value = json.loads(fields[section])
+        value.update(updates)
+        fields[section] = json.dumps(value)
+        return result
+
+    raw = encode(rows)
+    expected = dict(missing_sequences=0, missing_context=0, operations=3, supplement_rows=3,
+                    missing_supplements=0, supplement_refused=0, connection_changes=0,
+                    final_drain=True, matched=True, passed=True)
+    same(run(raw, 0, recording=digest(raw).upper())["recording"], expected)
+    assert "recording" not in run(raw, 0, outcomes=True)
+    run(raw, 1, recording="0" * 64)
+    run(raw, 2, recording="g" * 64)
+    run(raw, 2, recording="1" * 63)
+    run(raw[:-1] + b" \n", 1, recording=digest(raw))
+    run(end, 3, recording=digest(end))
+    # An unrelated process has its own session. Ordinal gaps are legal.
+    other = deepcopy(rows)
+    other.insert(1, dict(kind="other", evidence=dict(session_id="4")))
+    other.insert(3, dict(kind="coverage.pipeline", evidence=dict(context, final_drain="false")))
+    for i, row in enumerate(other, 1):
+        row["seq"] = i
+    same(read(other), expected)
+    for i, row in enumerate(rows):
+        for key, wrong in (("boot_id", "cd" * 16), ("boot_id", "0" * 32), ("session_id", "5"),
+                           ("display_suppressed", True), ("observation_schema", "unknown")):
+            changed = deepcopy(rows)
+            changed[i]["evidence"][key] = wrong
+            reject(lambda: read(changed))
+            del changed[i]["evidence"][key]
+            same(read(changed), dict(expected, missing_context=1, matched=False, passed=False))
+    for section, key, wrong in (
+            ("process_reads_json", "source_id", "synthetic-candidate-recording"),
+            ("process_reads_json", "allow_residency_changes", 0), ("process_reads_json", "receipts", []),
+            ("process_reads_json", "scope", "other"), ("inventory_queries_json", "consistency", "single_read"),
+            ("inventory_queries_json", "clock", "windows_tick_count_ms"),
+            ("supplement_reads_json", "operation_id", "different"), ("supplement_reads_json", "source_id", "other"),
+            ("supplement_reads_json", "connection_epoch", "01"), ("supplement_reads_json", "charged_calls", True),
+            ("supplement_reads_json", "charged_bytes", 9), ("supplement_reads_json", "payload_exported", 0),
+            ("supplement_reads_json", "invoked", 0), ("supplement_reads_json", "address_space", {}),
+            ("supplement_reads_json", "allow_residency_changes", True), ("supplement_reads_json", "refused", False)):
+        reject(lambda: read(edit(section, **{key: wrong})))
+    for pid, created, suffix in (("502", "123456", "4"), ("501", "123457", "4"), ("0501", "123456", "4"),
+                                 ("0", "123456", "4"), ("501", "123456", "2"), ("501", "123456", "03"),
+                                 ("501", "123456", "7"), ("501", "123456", str(1 << 64))):
+        changed = deepcopy(rows)
+        for section in ("process_reads_json", "process_budget_json", "inventory_queries_json", "supplement_reads_json"):
+            fields = changed[1]["evidence"]
+            value = json.loads(fields[section])
+            source = f"native_kernel:{pid}:{created}:{epoch}"
+            value["operation_id"] = f"hiddenproc:{source}:{suffix}"
+            if "source_id" in value:
+                value["source_id"] = source
+            fields[section] = json.dumps(value)
+        reject(lambda: read(changed))
+    for i, seq in ((2, 2), (4, 1)):
+        changed = deepcopy(rows)
+        changed[i]["seq"] = seq
+        reject(lambda: read(changed))
+    reject(lambda: read(rows + [dict(kind="other", seq=7)]))
+    changed = deepcopy(rows)
+    changed[3]["evidence"]["final_drain"] = "false"
+    same(read(changed), dict(expected, final_drain=False, matched=False, passed=False))
+    changed = deepcopy(rows)
+    changed[1], changed[3] = changed[3], changed[1]
+    changed[1]["seq"], changed[3]["seq"] = 2, 4
+    reject(lambda: read(changed))
+    same(read(rows[:4] + rows[5:]), dict(expected, missing_sequences=1, matched=False, passed=False))
+    changed = deepcopy(rows)
+    for section in ("process_reads_json", "process_budget_json", "inventory_queries_json", "supplement_reads_json"):
+        fields = changed[1]["evidence"]
+        value = json.loads(fields[section])
+        source = "native_kernel:501:123456:987"
+        value["operation_id"] = f"hiddenproc:{source}:4"
+        if "source_id" in value:
+            value.update(source_id=source, connection_epoch="987")
+        fields[section] = json.dumps(value)
+    same(read(changed), dict(expected, connection_changes=2, matched=False, passed=False))
+
+    def spaces(**changes):
+        result = deepcopy(rows)
+        for row in result[:3]:
+            for section in ("process_reads_json", "supplement_reads_json"):
+                item = json.loads(row["evidence"][section])
+                item["address_space"].update(changes)
+                row["evidence"][section] = json.dumps(item)
+        return result
+
+    same(read(spaces(virtual_bits=57, physical_bits=52, legacy_assumed=False)), expected)
+    same(read(spaces(physical_bits=0, kernel_minimum="0", user_maximum="0")), expected)
+    for key, bad in (("physical_bits", True), ("physical_bits", 31), ("physical_bits", 53),
+                     ("pointer_bytes", 4), ("legacy_assumed", 1), ("virtual_bits", 57), ("virtual_bits", 9999),
+                     ("kernel_minimum", str((1 << 64) - (1 << 47) - 1)), ("user_maximum", str(1 << 47))):
+        reject(lambda: read(spaces(**{key: bad})))
+    changed = deepcopy(rows)
+    del changed[1]["evidence"]["supplement_reads_json"]
+    missing = encode(changed)
+    same(run(missing, 3, recording=digest(missing))["recording"],
+         dict(expected, supplement_rows=2, missing_supplements=1, matched=False, passed=False))
+    budget = json.loads(changed[1]["evidence"]["process_budget_json"])
+    budget["groups"][2].update(calls=0, bytes=0)
+    budget.update(total_calls=5, charged_bytes=40)
+    changed[1]["evidence"]["process_budget_json"] = json.dumps(budget)
+    same(read(changed), dict(expected, supplement_rows=2))
+    refused = encode(edit("supplement_reads_json", refused=1))
+    same(run(refused, 3, recording=digest(refused))["recording"], dict(expected, supplement_refused=1, passed=False))
+    print("Simulated native recording, separately retained digest, collector and shutdown checks passed")
+
+
 def cli(steady, churn, failed, controls, distribution):
     def line(case, **extra):
         fields = dict(session_end_json=json.dumps(case["end"]), candidate_gaps_json=json.dumps(case["gaps"]))
@@ -525,7 +677,7 @@ def cli(steady, churn, failed, controls, distribution):
     with tempfile.TemporaryDirectory(prefix="candidate-gaps-") as directory:
         path = Path(directory) / "closed.jsonl"
         prefix = b'\xef\xbb\xbf{"seq":7,"kind":"other"}\n'
-        def run(raw, code, limit=None, require_revisit=False, batches=False, outcomes=False):
+        def run(raw, code, limit=None, require_revisit=False, batches=False, outcomes=False, recording=None):
             path.write_bytes(raw)
             args = [sys.executable, "-I", "-B", str(SCRIPT), "--live-log", str(path)]
             if limit is not None:
@@ -536,6 +688,8 @@ def cli(steady, churn, failed, controls, distribution):
                 args.append("--require-batches")
             if outcomes:
                 args.append("--require-outcomes")
+            if recording is not None:
+                args += ["--require-recording", recording]
             p = subprocess.run(args, capture_output=True, timeout=60)
             assert p.returncode == code and bool(p.stdout) == (code in (0, 3)), (p.returncode, p.stderr)
             if p.stdout:
@@ -549,6 +703,7 @@ def cli(steady, churn, failed, controls, distribution):
         def journal(case):
             return [encode_row(i, batch_parts(r)) for i, r in enumerate(case["rounds"], 1)] + [line(case)]
 
+        recording_controls(run, distributed, line(distributed))
         events = journal(distributed)
         full = b"".join(events)
         assert "batches" not in run(full, 0)

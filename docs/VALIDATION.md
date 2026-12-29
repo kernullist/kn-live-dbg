@@ -38532,3 +38532,40 @@ fixture requirements. Consumer replay passed 2,059 controls and 27,959
 checks. The separate hidden-process suite passed 455 policy and 1,552
 scheduler checks, 1,253 simulated batches and 1,792 residence schedules.
 All 186 public-content tests passed. ASan remains unverified.
+
+## Native recording consistency on 2026-12-29
+
+**Replay of device evidence.** The [new check](ARCHITECTURE.md#binding-a-closed-candidate-recording)
+used the SHA-256 saved separately by the runners for each of the
+[two closed recordings](#candidate-recording-through-shutdown-on-2026-12-29).
+No new device run was counted. Both originals and their two EFS ring
+copies matched their expected bytes and contexts. Each had three distinct
+operations, three matched supplemental read summaries and a final drain.
+The process-session field was `unknown` throughout.
+
+The baseline returned 0. The turnover recording returned 3 with
+`recording.matched=true` and `recording.passed=false` because discovery
+was partial. Requiring revisits or a 60,000 ms gap bound returned 3
+for both. Five CLI combinations per original produced identical results
+on its copy. Wrong digests returned 1 without a report. Across the two
+originals, all 32 comparisons without the option reproduced the report
+serialization at `9d5cb72b`.
+
+**Changes to in-memory copies.** With digests recomputed after editing,
+the reader rejected 868 changes to context, source, operation, time
+domain or supplemental evidence and six exchanges of collector IDs
+between files. It retained reports for 46 omissions with no match.
+Six changes moving a count between termination reasons preserved all
+aggregate constraints. The independently saved digest detected every
+one. Replacing the expected digest along with the bytes lost that check.
+
+**Simulation and regression.** Synthetic native fields around known
+scheduler results covered skipped ordinals, a changed epoch, missing
+and duplicate sequences, refused calls, an uncharged supplement, a
+shutdown hint and unrelated process sessions. Address tests included
+48-bit and simulated 57-bit shapes. The Release hidden-process suite
+passed 455 policy and 1,552 scheduler checks plus 1,253 simulated
+batches and 1,792 residence schedules. Two saved writer fixtures passed
+28,137 controls and 54,339 replay checks. The public-content suite
+passed 186 tests. Ordered background collection, rotation, physical
+LA57 and ASan remain unverified.

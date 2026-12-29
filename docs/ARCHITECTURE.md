@@ -4317,8 +4317,8 @@ events. The fixture compares its bytes with a saved ring snapshot and
 checks that stopping again leaves those bytes intact.
 
 The [fixture reader](../tools/analyze-record-events.py) checks a fixed
-four-event order, a consistent boot and session, distinct operations
-and known inputs. It feeds the decoded file bytes through the same
+four-event order, consistent boot and process-session fields, distinct
+operations and known inputs. It feeds the decoded file bytes through the same
 bounded [session reader](../tools/analyze-candidate-gaps.py) used with
 closed on-disk logs. The file reader also compares file identity, size
 and modification time before and after the read. The synthetic schedule
@@ -4328,6 +4328,34 @@ resulting candidate time has no performance interpretation. The
 separately compared fields before publication with the private files.
 Worker scheduling, concurrent producers and file rotation remain outside
 these controls.
+
+### Binding a closed candidate recording
+
+The [strict file check](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)
+compares the original byte stream with a digest retained separately at
+collection. It counts missing event sequences from one and requires a
+single final pipeline drain before the last row, the candidate session
+end. A shutdown hint can intervene. Candidate reads and departures
+cannot follow that drain. Unrelated events count toward sequence
+continuity and can describe processes in other Windows sessions.
+
+Candidate coverage and pipeline rows must agree on a known boot. Their
+`session_id` describes a process in the [observation model](../user/ObservationModel.h).
+It is `unknown` on these aggregates. There is no recorder identifier
+in this field. The native [source](../user/NativeObservationSource.h)
+provides the collector PID, creation time and connection epoch. The
+[operation](../user/HiddenProcessReads.h) adds a process-wide increasing
+ordinal. Other work can consume intermediate ordinals.
+
+The reader reconciles each operation across scalar reads, discovery
+queries, scan budget and any supplement. It compares the address
+descriptor and residency policy within an epoch and applies the
+[address bounds](../user/AddressSpaceDescriptor.h) to both read series.
+The supplement's invoked count and charged calls must agree. The same
+calls and byte count must appear in the scan budget. A charged supplement
+without its summary prevents a match. This can establish consistency
+with a saved recording. Trust in the original writer and the independent
+digest still depends on how they were obtained and retained.
 
 ### KMON collection across timeline clears
 
