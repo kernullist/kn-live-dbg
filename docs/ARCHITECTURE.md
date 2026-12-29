@@ -13022,8 +13022,7 @@ stated cooperative policy, not measured native workload SLOs or completion of P0
 ## Resumable discovery scheduling
 
 The analysis worker schedules 26 scanner phases in ten groups. It preserves
-each group's phase order and rotates eligible groups after each scanner, rather
-than running a whole mapper/user group before considering other due work.
+each group's phase order and checks readiness again after each scanner.
 Readiness uses current local due clocks and cheap native-binding checks. The
 runtime subscription needs an open device; other groups also require the symbol
 binding. These checks do not qualify a loaded module, layout or target. Each
@@ -13041,6 +13040,26 @@ scanner retains its existing source, identity and evidence checks.
 | Channels | Communication surfaces |
 | Kernel images | Executable image discovery |
 | Page candidates | Admitted executable-page candidates |
+
+With `persistent_group_and_phase_rotation.v2` a due periodic process
+check can run at the next selection. If the last selection was also a
+process check, a ready peer goes first. With no ready peer, the check
+can run alone. The other nine groups keep their shared cursor across
+these checks. An interval of zero retains ordinary rotation for all
+groups. The product uses a positive process interval of at least 1 s.
+
+`next_group` marks where the rotating search resumes. The separate
+`last_was_hidden` flag records the most recent dispatch, including a
+cancelled or failed one. Both persist across turns and reset with the
+session. An empty turn changes neither. Eligibility still depends on
+the binding, due time, turn budget, stop check and whether the group
+already finished a cycle in the turn. A cancelled entry keeps the
+original due time. No dispatch resets the [age limit](#candidate-scan-deadlines).
+
+A ready peer may wait for a process check between successive peer
+phases. A single slow phase or analysis boundary can still delay the
+next process check past its deadline. The policy governs dispatch
+opportunities and gives no wall-clock guarantee.
 
 The user discovery phase shares one process observation per PID across name
 watches, child watches and logging records during a pruning pass. A recorded

@@ -9,6 +9,8 @@ GROUPS = ["runtime", "hidden", "mapper", "kernel_pages", "user", "inline", "thre
 FIRST = [0, 1, 2, 14, 16, 21, 22, 23, 24, 25]
 COUNT = [1, 1, 12, 2, 5, 1, 1, 1, 1, 1]
 DELAY = [0, 1000, 1000, 2000, 1500, 2000, 2000, 0, 0, 0]
+ROTATION = "persistent_group_and_phase_rotation.v1"
+PERIODIC = "persistent_group_and_phase_rotation.v2"
 PHASES = ["runtime_provider", "hidden_processes", "mapper_remnants", "pool_images", "unbacked_drivers", "module_inventory",
           "image_integrity", "driver_tamper", "hook_callbacks", "callback_lifecycle", "platform_evidence", "hook_input",
           "graphics_dispatch", "graphics_references", "cpu_integrity", "orphan_pages", "user_prune", "user_logging",
@@ -40,8 +42,10 @@ def run_json(exe, *args):
 
 
 def contract(o, report):
-    o.check(report["schema"] == "kn.discovery_scheduling.v1" and report["policy"] == "persistent_group_and_phase_rotation.v1",
+    o.check(report["schema"] == "kn.discovery_scheduling.v1" and report["policy"] in (ROTATION, PERIODIC),
             "discovery schema and policy")
+    o.check(type(report.get("last_was_hidden")) is bool if report["policy"] == PERIODIC
+            else "last_was_hidden" not in report, "selection state matches the policy")
     o.check(report["turn_budget_ms"] == "250" and report["debt_scope"] == "scheduled_discovery_cycle_due", "cooperative scope")
     o.check(all(report[k] is False for k in ("target_success_reported", "hard_deadline_enforced", "individual_scanner_preemption",
                                             "shutdown_drain_included")) and report["interleaved_analysis_in_turn_service"] is True,
@@ -53,10 +57,22 @@ def contract(o, report):
 def deterministic(o, data):
     names = {"fixed", "flood", "churn", "blocked", "slow", "head_fault", "midcycle_request", "yield_fault", "stop",
              "reentrant", "backward_between", "backward_inside", "last_phase_overrun", "depletion", "cancel", "continued", "continued_slow"}
+    current = data["scenarios"][0]["final"]["policy"] == PERIODIC
+    if current:
+        names.update(("periodic", "periodic_spike", "periodic_cancel", "periodic_alone", "periodic_busy"))
     o.check(data["schema"] == "kn.discovery_scheduler_fixtures.v1" and data["synthetic_clock"] is True and
+            len(data["scenarios"]) == len(names) and
             {s["name"] for s in data["scenarios"]} == names, "explicit complete synthetic corpus")
     for scenario in data["scenarios"]:
         name = scenario["name"]
+        load = name.startswith("periodic")
+        turns = 240 if load else 160
+        interval = 4000 if name == "flood" else 100000 if name in ("midcycle_request", "last_phase_overrun", "depletion") else 0
+        reserve = current and (load or interval > 0)
+        last_hidden = spike = False
+        dispatch_order = []
+        o.check(len(scenario["turns"]) == turns and (scenario["final"]["policy"] == PERIODIC) == current,
+                "fixed turn count and policy")
         groups = [dict(due=None, request=None, next=0, active=False, fault=False, invalid=False, started=0, returned=0,
                        faulted=0, invalid_cycles=0, requests=0, coalesced=0, consumed=0, deferrals=0,
                        wait=[], service=[], failed=[], due_return=[], due_fault=[]) for _ in GROUPS]
@@ -87,7 +103,8 @@ def deterministic(o, data):
             request(turn["requests"])
             begin, now, enabled = turn["begin"], turn["begin"], turn["enabled"]
             expected_enabled = [(index + i) % 5 < 3 if name == "churn" else False if name == "blocked" and i == 2 and index < 12
-                                else i == 2 if name == "midcycle_request" else True for i in range(10)]
+                                else i == 2 if name == "midcycle_request" else i == 1 if name == "periodic_alone"
+                                else True for i in range(10)]
             o.check(enabled == expected_enabled, "actual configured binding changes")
             if last_clock is not None and begin < last_clock:
                 invalid += 1
@@ -98,15 +115,21 @@ def deterministic(o, data):
                 for i, g in enumerate(groups):
                     g["due"] = begin + DELAY[i]
             completed, valid = set(), True
-            interval = 4000 if name == "flood" else 100000 if name in ("midcycle_request", "last_phase_overrun", "depletion") else 0
             for position, call in enumerate(turn["trace"]):
-                selected = next((i for i in ring if ready(i, now, completed, enabled)), None)
+                eligible = [i for i in ring if ready(i, now, completed, enabled)]
+                if reserve and 1 in eligible:
+                    eligible.remove(1)
+                    eligible.insert(len(eligible) if last_hidden else 0, 1)
+                selected = eligible[0] if eligible else None
                 group, phase = call["group"], call["phase"]
                 o.check(selected == group and now == call["begin"] and now - begin < 250,
                         f"{name}: ready group rotation and shared budget")
-                while ring[0] != group:
+                last_hidden = group == 1
+                dispatch_order.append(group)
+                if not (reserve and last_hidden):
+                    while ring[0] != group:
+                        ring.rotate(-1)
                     ring.rotate(-1)
-                ring.rotate(-1)
                 g, p = groups[group], phases[phase]
                 first = not g["active"]
                 o.check(phase == FIRST[group] + g["next"] and call["first"] == (g["next"] == 0), "partial cycle preserves phase order after wait or failure")
@@ -117,6 +140,8 @@ def deterministic(o, data):
                     if g["request"] is not None and g["request"] <= now:
                         g["request"] = None
                         g["consumed"] += 1
+                if current:
+                    o.check(call["due"] == g["cycle_due"] and call["dispatch"] == now, "preserve cycle debt and dispatch")
                 request(call["requests"])
                 g["next"] += 1
                 p["attempts"] += 1
@@ -128,13 +153,25 @@ def deterministic(o, data):
                 continued = call["continued"]
                 o.check(continued == (name in ("continued", "continued_slow") and phase == 18 and index < 30), "only injected continuation")
                 o.check(fault == (name == "head_fault" and phase == 2), "only injected scanner faults")
-                o.check(cancelled == (name == "cancel" and index == 0), "only injected pre-entry cancellation")
+                o.check(cancelled == (name == "cancel" and index == 0 or
+                                      name == "periodic_cancel" and last_hidden and not cancelled_turns),
+                        "only injected pre-entry cancellation")
                 p["faults"] += fault
                 p["cancelled"] += cancelled
                 p["continued"] += continued
                 p["returned"] += not fault and not cancelled and not continued
                 g["fault"] |= fault
                 end = call["end"]
+                if load:
+                    if cancelled:
+                        duration = 0
+                    elif last_hidden:
+                        duration = 5000 if now - g["cycle_due"] < 10000 else 0
+                    elif name == "periodic_spike" and phase == 14 and not spike:
+                        duration, spike = 25000, True
+                    else:
+                        duration = 6000 if name == "periodic_busy" else 4000
+                    o.check(end == now + duration, "known synthetic service or stale dispatch")
                 if end < last_clock:
                     invalid += 1
                     valid = False
@@ -157,7 +194,8 @@ def deterministic(o, data):
                     o.check(g["active"], "continued phase keeps original cycle debt")
                 if g["next"] == COUNT[group]:
                     completed.add(group)
-                    g.update(active=False, next=0, due=(end if valid else now) + interval)
+                    delay = 5000 if load and last_hidden else interval
+                    g.update(active=False, next=0, due=(end if valid else now) + delay)
                     g["faulted" if g["fault"] else "returned"] += 1
                     if g["invalid"]:
                         g["invalid_cycles"] += 1
@@ -193,9 +231,11 @@ def deterministic(o, data):
                         o.check(not any(ready(i, now, completed, enabled) for i in range(10)), "no unaccounted eligible scanner skipped")
         final, snapshot = scenario["final"], scenario["snapshot_ms"]
         contract(o, final)
+        if current:
+            o.check(final["last_was_hidden"] is last_hidden, "candidate eligibility survives turn boundaries")
         o.check(final["active_phase"] is None and final["active_service_ms"] is None and final["next_group"] == GROUPS[ring[0]], "active state released and cursor retained")
         o.check([int(final[k]) for k in ("turns", "exhausted_turns", "overrunning_turns", "stopped_turns", "invalid_clocks", "analysis_yield_faults", "reentrant_calls")] ==
-                [160, exhausted, overrun, stopped, invalid, yield_faults, int(name == "reentrant")], f"{name}: actual turn outcomes")
+                [turns, exhausted, overrun, stopped, invalid, yield_faults, int(name == "reentrant")], f"{name}: actual turn outcomes")
         o.histogram(final["turn_service"], turn_service)
         o.check(int(final["cancelled_turns"]) == cancelled_turns, "pre-entry cancellations are separate from completed and stopped turns")
         o.check(int(final["requests"]) == sum(g["requests"] for g in groups), "all request admissions counted")
@@ -220,7 +260,9 @@ def deterministic(o, data):
                     actual["last_return_ms"] == (str(p["last_return"]) if p["last_return"] is not None else None), "return clocks exclude fault and invalid clock")
             for key, model in (("service", "service"), ("failed_service", "failed"), ("cancelled_service", "cancelled_service"), ("continued_service", "continued_service"), ("attempt_gap", "gap")):
                 o.histogram(actual[key], p[model])
-        if name == "midcycle_request":
+        if name == "periodic_alone":
+            o.check(len(dispatch_order) > 1 and set(dispatch_order) == {1}, "no dependency on disabled peers")
+        elif name == "midcycle_request":
             o.check(groups[2]["returned"] == 2 and groups[2]["consumed"] == 2 and groups[2]["request"] is None,
                     "request admitted during active cycle causes a distinct later cycle")
         elif name in ("last_phase_overrun", "depletion"):
@@ -229,6 +271,14 @@ def deterministic(o, data):
             o.check(all(p["attempts"] > 0 for p in phases), f"{name}: long tails and all independent scanners receive service")
         if name == "head_fault":
             o.check(groups[2]["faulted"] > 0 and phases[13]["returned"] > 0, "repeated failing head cannot starve its own group tail")
+        if load and name != "periodic_alone":
+            peers = [g for g in dispatch_order if g != 1]
+            order = [g for g in range(10) if g != 1]
+            o.check(all(g == order[i % 9] for i, g in enumerate(peers)), "ordered peer progress under load")
+            o.check(not any(a == b == 1 for a, b in zip(dispatch_order, dispatch_order[1:])), "no consecutive priority")
+            late = sum(value >= 10000 for value in groups[1]["wait"])
+            o.check(late == int(name == "periodic_spike"), "retain the nonpreemptible delay without repeated expiry")
+            print(name, "candidate cycles", groups[1]["started"], "late", late, "peer phases", len(peers))
 
 
 def integration(o, data):

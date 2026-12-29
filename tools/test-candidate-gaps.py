@@ -862,6 +862,33 @@ def schedule_controls(run, case, end, skipped):
     same(check(), expected)
     raw = encode()
     deadline_controls(run, rows, skipped, deepcopy(schedule), histogram)
+    schedule["policy"] = "persistent_group_and_phase_rotation.v2"
+    reject(check)
+    schedule["last_was_hidden"] = 1
+    reject(check)
+    schedule["last_was_hidden"] = True
+    same(check(), expected)
+    peer = dict(phase="runtime_provider", attempts="1", last_attempt_ms=str(attempts[-1]))
+    schedule["phases"].append(peer)
+    begin, returned = attempts[-1], last[1]
+    assert begin + 1 < returned < cutoff
+    for last_hidden in (True, False):
+        schedule["last_was_hidden"] = last_hidden
+        for tick in (begin - 1, begin, begin + 1, returned - 1, returned, cutoff, cutoff + 1):
+            peer["last_attempt_ms"] = str(tick)
+            allowed = (begin - 1, begin) if last_hidden else (returned, cutoff)
+            same(check()["matched"], tick in allowed)
+    peer["attempts"] = "0"
+    reject(check)
+    peer["last_attempt_ms"] = None
+    assert not check()["matched"]
+    schedule["last_was_hidden"] = True
+    same(check(), expected)
+    schedule["phases"].pop()
+    schedule["policy"] = "persistent_group_and_phase_rotation.v1"
+    reject(check)
+    del schedule["last_was_hidden"]
+    same(check(), expected)
     same(run(raw, 0, recording=digest(raw), period=period)["scan_schedule"], expected)
     assert "scan_schedule" not in run(raw, 0, recording=digest(raw))
     split = raw.index(b"\n") + 1

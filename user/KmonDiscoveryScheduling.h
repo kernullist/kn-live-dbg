@@ -123,10 +123,28 @@ public:
                     return;
                 }
                 size_t selected = KmonDiscoveryGroups;
+                constexpr size_t candidate = static_cast<size_t>(KmonDiscoveryGroup::Hidden);
+                const bool periodic = config[candidate].IntervalMs != 0;
+                const bool candidateDue = periodic && config[candidate].Enabled && !completed[candidate] &&
+                    Ready(candidate, now);
                 for (size_t n = 0; n < KmonDiscoveryGroups; ++n)
                 {
                     const auto i = (s.Next + n) % KmonDiscoveryGroups;
-                    if (!completed[i] && config[i].Enabled && Ready(i, now)) { selected = i; break; }
+                    if (i == candidate && periodic)
+                    {
+                        continue;
+                    }
+                    if (!completed[i] && config[i].Enabled && Ready(i, now))
+                    {
+                        selected = i;
+                        break;
+                    }
+                }
+                // A due scan may go first once. Keep the peer cursor intact so
+                // another ready phase always progresses before a second scan.
+                if (candidateDue && (!s.LastWasHidden || selected == KmonDiscoveryGroups))
+                {
+                    selected = candidate;
                 }
                 if (selected == KmonDiscoveryGroups) { return; }
                 auto& g = s.Groups[selected];
@@ -142,7 +160,11 @@ public:
                 const bool firstPhase = g.NextPhase == 0;
                 const auto phase = definition.First + g.NextPhase++;
                 const bool finalPhase = g.NextPhase == definition.Count;
-                s.Next = (selected + 1) % KmonDiscoveryGroups;
+                s.LastWasHidden = selected == candidate;
+                if (!periodic || !s.LastWasHidden)
+                {
+                    s.Next = (selected + 1) % KmonDiscoveryGroups;
+                }
                 s.Active = static_cast<KmonDiscoveryPhase>(phase); s.ActiveSince = now;
                 auto& p = s.Phases[phase];
                 if (p.Attempts && now >= p.LastAttempt) { p.Gap.Add(now - p.LastAttempt); }
@@ -247,7 +269,7 @@ public:
                 L",\"service\":" + h(p.Service) + L",\"failed_service\":" + h(p.FailedService) + L",\"cancelled_service\":" + h(p.CancelledService) + L",\"continued_service\":" + h(p.ContinuedService) +
                 L",\"attempt_gap\":" + h(p.Gap) + L"}";
         }
-        return L"{\"schema\":\"kn.discovery_scheduling.v1\",\"policy\":\"persistent_group_and_phase_rotation.v1\","
+        return L"{\"schema\":\"kn.discovery_scheduling.v1\",\"policy\":\"persistent_group_and_phase_rotation.v2\","
             L"\"clock_domain\":\"GetTickCount64_ms\",\"debt_scope\":\"scheduled_discovery_cycle_due\","
             L"\"target_success_reported\":false,\"hard_deadline_enforced\":false,\"individual_scanner_preemption\":false,"
             L"\"shutdown_drain_included\":false,\"interleaved_analysis_in_turn_service\":true,"
@@ -256,6 +278,7 @@ public:
             L",\"stopped_turns\":" + n(s.Stopped) + L",\"cancelled_turns\":" + n(s.Cancelled) + L",\"invalid_clocks\":" + n(s.InvalidClocks) +
             L",\"reentrant_calls\":" + n(s.Reentrant) + L",\"analysis_yield_faults\":" + n(s.YieldFaults) +
             L",\"requests\":" + n(s.Requests) + L",\"next_group\":" + mcpjson::Quote(KmonDiscoveryDefinitions[s.Next].Name) +
+            L",\"last_was_hidden\":" + b(s.LastWasHidden) +
             L",\"active_phase\":" + (s.Active == KmonDiscoveryPhase::None ? L"null" : mcpjson::Quote(KmonDiscoveryPhaseNames[static_cast<size_t>(s.Active)])) +
             L",\"active_service_ms\":" + (s.Active != KmonDiscoveryPhase::None && now >= s.ActiveSince ? n(now - s.ActiveSince) : L"null") +
             L",\"turn_service\":" + h(s.TurnService) + L",\"groups\":[" + groups + L"],\"phases\":[" + phases + L"]}";
@@ -282,6 +305,7 @@ private:
         std::array<Phase, KmonDiscoveryPhases> Phases;
         std::array<KmonDiscoveryConfig, KmonDiscoveryGroups> Config{};
         size_t Next = 0;
+        bool LastWasHidden = false;
         uint64_t Turns = 0, Requests = 0, Exhausted = 0, Overruns = 0, Stopped = 0, Cancelled = 0, InvalidClocks = 0, Reentrant = 0, YieldFaults = 0;
         bool Initialized = false, Running = false, ClockKnown = false;
         uint64_t LastClock = 0;

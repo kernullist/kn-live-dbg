@@ -10752,6 +10752,14 @@ A count of `timed_scans` only shows that budgets had scheduled ticks.
 Compare it with `attempts`. A direct caller can supply ticks without
 advancing the discovery scheduler.
 
+Replay accepts the original rotation policy and
+[the second policy](ARCHITECTURE.md#resumable-discovery-scheduling).
+The latter records `last_was_hidden`. A peer cannot start inside
+the last process scan's dispatch-to-return interval or after cutoff.
+If a peer went last, its latest dispatch must be at or after that
+return. Equal ticks can describe adjacent callbacks. The final
+statistics alone cannot establish every intermediate dispatch.
+
 `scan_schedule.matched` reports timing agreement. `passed` also
 requires the recording and outcomes checks. Missing schedule evidence
 or a mismatch leaves durations null and returns 3. Malformed input

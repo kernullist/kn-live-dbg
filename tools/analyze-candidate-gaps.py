@@ -731,8 +731,10 @@ class ScanSchedule:
         scheduler = self.final
         if scheduler is None:
             return result
+        current = scheduler["policy"] == "persistent_group_and_phase_rotation.v2"
         require(scheduler["schema"] == "kn.discovery_scheduling.v1"
-                and scheduler["policy"] == "persistent_group_and_phase_rotation.v1"
+                and (current or scheduler["policy"] == "persistent_group_and_phase_rotation.v1")
+                and (type(scheduler.get("last_was_hidden")) is bool if current else "last_was_hidden" not in scheduler)
                 and scheduler["clock_domain"] == "GetTickCount64_ms"
                 and scheduler["debt_scope"] == "scheduled_discovery_cycle_due"
                 and scheduler["turn_budget_ms"] == "250" and scheduler["shutdown_drain_included"] is False
@@ -770,6 +772,26 @@ class ScanSchedule:
         require(decimal_count(phase["last_return_ms"]) and decimal_count(group["periodic_due_ms"]))
         returned, next_due = int(phase["last_return_ms"]), int(group["periodic_due_ms"])
         cutoff = receipt["gaps"]["cutoff_ms"]
+        if current:
+            # A peer can start on either boundary, but never inside the
+            # final candidate callback. Equal ticks alone cannot order calls.
+            latest_peer = -1
+            for peer in scheduler["phases"]:
+                if peer is phase:
+                    continue
+                require(decimal_count(peer["attempts"]))
+                if peer["attempts"] == "0":
+                    require(peer["last_attempt_ms"] is None)
+                else:
+                    require(decimal_count(peer["last_attempt_ms"]))
+                    at = int(peer["last_attempt_ms"])
+                    if at > cutoff or self.last[1] < at < returned:
+                        return result
+                    latest_peer = max(latest_peer, at)
+            if scheduler["last_was_hidden"] and latest_peer > self.last[1]:
+                return result
+            if not scheduler["last_was_hidden"] and latest_peer < returned:
+                return result
         # The drain observes pending work at or after the candidate cutoff.
         # A later observation can include additional shutdown delay.
         pending, age = group["pending_since_ms"], group["pending_age_ms"]

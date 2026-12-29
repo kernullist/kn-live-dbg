@@ -393,6 +393,15 @@ file digest and source evidence for that case.
   schedule can still return 3 for incomplete collection. Retain all
   timed budgets when removing an arrival record. Reject work on an
   expired start, even after recalculating the digest.
+- Run the [discovery oracle](../tools/test-discovery-scheduling.py)
+  with the core and controller executables. Verify the periodic group
+  can run alone, alternates under sustained demand and retains the
+  original due tick on cancellation. Check the ordered subsequence
+  of all nine other groups and the last dispatch flag. Inject one
+  25-second delay and keep its missed deadline in the totals.
+  Compare [device sessions](VALIDATION.md#periodic-candidate-dispatch-on-2026-12-29)
+  at a fixed number of dispatches and a similar observation time.
+  Report the number of peer phases alongside candidate coverage.
 
 Run the offline controller with `--self-test timeline` for equal IDs after
 clear, short pages and the frozen tail. In `--self-test console`, check

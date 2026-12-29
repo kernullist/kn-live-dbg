@@ -7,14 +7,16 @@ inline std::wstring DiscoverySchedulingFixturesJson()
 {
     std::wstring scenarios;
     for (const std::wstring name : {L"fixed", L"flood", L"churn", L"blocked", L"slow", L"head_fault", L"midcycle_request",
-        L"yield_fault", L"stop", L"reentrant", L"backward_between", L"backward_inside", L"last_phase_overrun", L"depletion", L"cancel", L"continued", L"continued_slow"})
+        L"yield_fault", L"stop", L"reentrant", L"backward_between", L"backward_inside", L"last_phase_overrun", L"depletion", L"cancel", L"continued", L"continued_slow",
+        L"periodic", L"periodic_spike", L"periodic_cancel", L"periodic_alone", L"periodic_busy"})
     {
+        const bool periodic = name.rfind(L"periodic", 0) == 0;
         KmonDiscoveryScheduling scheduler;
         std::array<KmonDiscoveryConfig, KmonDiscoveryGroups> config{};
         uint64_t now = name == L"backward_inside" ? 1000 : 0;
         bool special = false, stopping = false;
         std::wstring turns;
-        for (unsigned turn = 0; turn < 160; ++turn)
+        for (unsigned turn = 0; turn < (periodic ? 240u : 160u); ++turn)
         {
             stopping = false;
             for (size_t i = 0; i < config.size(); ++i)
@@ -24,6 +26,12 @@ inline std::wstring DiscoverySchedulingFixturesJson()
                 if (name == L"churn") { config[i].Enabled = (turn + i) % 5 < 3; }
                 if (name == L"blocked" && i == 2 && turn < 12) { config[i].Enabled = false; }
                 if (name == L"midcycle_request") { config[i].Enabled = i == 2; }
+                if (periodic)
+                {
+                    const bool candidate = i == static_cast<size_t>(KmonDiscoveryGroup::Hidden);
+                    config[i].Enabled = candidate || name != L"periodic_alone";
+                    config[i].IntervalMs = candidate ? 5000 : 0;
+                }
             }
             if (name == L"backward_between" && turn == 4) { now -= 20; }
             std::wstring beforeRequests, trace, enabled;
@@ -55,16 +63,34 @@ inline std::wstring DiscoverySchedulingFixturesJson()
                         scheduler.Run([&]() { return now; }, [&]() { return config; },
                             [](KmonDiscoveryStep) -> KmonDiscoveryDispatch { throw std::runtime_error("recursive dispatch"); }, []() {}, []() { return false; });
                     }
-                    const bool cancelled = name == L"cancel" && !special;
+                    const bool candidate = step.Group == KmonDiscoveryGroup::Hidden;
+                    const bool cancelled = !special && (name == L"cancel" || (name == L"periodic_cancel" && candidate));
                     const bool continued = (name == L"continued" || name == L"continued_slow") && phase == 18 && turn < 30;
                     if (cancelled) { special = true; }
                     else if (name == L"backward_inside" && !special) { --now; special = true; }
+                    else if (periodic)
+                    {
+                        if (candidate)
+                        {
+                            now += started - step.CycleDue >= 10000 ? 0 : 5000;
+                        }
+                        else if (name == L"periodic_spike" && !special && step.Phase == KmonDiscoveryPhase::CpuIntegrity)
+                        {
+                            special = true;
+                            now += 25000;
+                        }
+                        else
+                        {
+                            now += name == L"periodic_busy" ? 6000 : 4000;
+                        }
+                    }
                     else { now += (name == L"slow" && phase == 2) || (name == L"last_phase_overrun" && phase == 13) || (name == L"continued_slow" && continued) ? 350 :
                         name == L"last_phase_overrun" ? 1 : (name == L"depletion" || name == L"continued" || name == L"continued_slow") ? 10 : 100; }
                     const bool fault = name == L"head_fault" && phase == 2;
                     if (!trace.empty()) { trace += L","; }
                     trace += L"{\"group\":" + std::to_wstring(group) + L",\"phase\":" + std::to_wstring(phase) +
                         L",\"first\":" + std::wstring(step.First ? L"true" : L"false") + L",\"begin\":" + std::to_wstring(started) +
+                        L",\"due\":" + std::to_wstring(step.CycleDue) + L",\"dispatch\":" + std::to_wstring(step.Dispatched) +
                         L",\"end\":" + std::to_wstring(now) + L",\"fault\":" + (fault ? L"true" : L"false") +
                         L",\"cancelled\":" + (cancelled ? L"true" : L"false") + L",\"continued\":" + (continued ? L"true" : L"false") + L",\"requests\":[" + requests + L"]}";
                     if (name == L"stop") { stopping = true; }
@@ -82,7 +108,7 @@ inline std::wstring DiscoverySchedulingFixturesJson()
             turns += L"{\"begin\":" + std::to_wstring(begin) + L",\"end\":" + std::to_wstring(now) +
                 L",\"enabled\":[" + enabled + L"],\"requests\":[" + beforeRequests + L"],\"threw\":" +
                 std::wstring(threw ? L"true" : L"false") + L",\"trace\":[" + trace + L"]}";
-            now += 10;
+            now += name == L"periodic_alone" ? 100 : 10;
         }
         if (!scenarios.empty()) { scenarios += L","; }
         scenarios += L"{\"name\":" + mcpjson::Quote(name) + L",\"snapshot_ms\":" + std::to_wstring(now) +

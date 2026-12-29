@@ -38971,3 +38971,81 @@ counts null while preserving all five timed scans. Regression covered
 Only expiry by dispatch was observed in the background sessions.
 The remaining stages and cancellation were controlled cases. Timely
 collection under competing work remains open.
+
+## Periodic candidate dispatch on 2026-12-29
+
+The [new policy](ARCHITECTURE.md#resumable-discovery-scheduling) changes
+user-mode dispatch order. The candidate period remained 5,000 ms and
+the age limit remained 10,000 ms. Neither bound includes a new grace
+period. These tests used Release x64 on Windows 11 build 28000.3782
+with VBS and HVCI. The pinned driver matched the expected test signer.
+Authenticode returned `UnknownError` with an untrusted root. There is
+no production signing result.
+
+**Live background worker.** The local runner started the full KMON
+worker with the [same setup](#concurrent-kmon-file-order-on-2026-12-29).
+The first two rows reuse the previous observations. Both three-dispatch
+runners polled every 200 ms with a 120 s limit. The last two runs used
+an 85 s limit and never reached the 12-dispatch safety stop. All times
+are in milliseconds. Phase kinds include the process phase. Peers count
+dispatches in the other nine groups.
+
+| Policy and runner SHA-256 prefix | Active / stop | Dispatches / batches | Max queue / dispatch gap | Peers / phase kinds |
+| --- | ---: | ---: | ---: | ---: |
+| v1 `1791D2A9F4B7F01A` | 84,844 / 4,312 | 3 / 1 | 36,734 / 47,187 | 30 / 16 |
+| v1 repeat | 85,625 / 4,984 | 3 / 1 | 37,109 / 47,047 | 30 / 16 |
+| v2 `A1F22D59713F8D0E` | 53,438 / 937 | 3 / 2 | 24,281 / 34,953 | 10 / 10 |
+| v2 repeat | 52,016 / 953 | 3 / 2 | 23,609 / 33,875 | 10 / 10 |
+| v2 `71EAF5C5B8E5F522` | 85,156 / 13,531 | 5 / 4 | 23,469 / 33,906 | 24 / 14 |
+| v2 repeat | 85,047 / 11,859 | 5 / 4 | 23,094 / 33,078 | 24 / 14 |
+
+All ten groups started work in every run. At similar observation
+times the two v2 runs each collected three more batches and dispatched
+six fewer peer phases than the v1 runs. Stop conditions differed.
+These samples establish neither a latency guarantee nor full peer
+coverage. In each v2 run CPU integrity took 24,203 to 25,188 ms and
+the second process check had already expired at dispatch. It charged
+zero reads and reported `deadline`. Recording and scheduling evidence
+matched, but all four replays exited 3. All 131 completed boundary
+pairs showed termination and zero threads. There were no successful
+active first observations or revisits.
+
+In the two 85 s runs the next process check was already overdue by
+13,422 and 13,344 ms at cutoff. The last `unbacked_drivers` phase
+started 1,328 and 3,188 ms before the stop request and returned
+12,219 and 10,344 ms after it. In the reused v1 runs the last CPU
+integrity callback returned 3,344 and 4,047 ms after the request.
+The two short v2 runs stopped after the process callback returned.
+Stop latency depends on the work in flight.
+
+All 4,035 new rows (14,385,231 bytes) matched the in-memory exports
+in order on EFS. There were no drops or rotations. Both temporary
+driver registrations were removed. No matching driver, test process
+or CLR trace remained. Separate edits with recomputed digests on
+copies of these records produced 324 rejected controls.
+
+**Controlled checks.** The core covered 17 original schedules of
+160 turns and five periodic schedules of 240 turns. With 4 s peers
+there were 80 candidate cycles and 160 peer dispatches. With one 25 s
+delay, one of 80 cycles was late and 161 peers ran. With 6 s peers,
+120 candidate and 120 peer dispatches alternated. Cancellation left
+79 cycles and 160 peers. The isolated group progressed alone. Across
+the loaded schedules all 26 phases progressed in the expected order.
+The independent oracle passed 93,620 checks and 93,642 with unopened
+controller checks. Replay of the old executable passed 70,185 checks.
+
+Candidate replay covered 1,253 simulated batches, 1,792 residence
+schedules, 30 partitions, 87 deadline disagreements, 99 timed scans,
+47 scheduling disagreements and 14 last-dispatch boundary cases.
+Release x64 passed 581 console, 114 timeline, 127 image read and
+3,116 command checks. The recording suite passed 12 trials, 27,176
+replay checks and eight image controls. All 186 public-content tests
+passed.
+
+**Separate pressure limitation.** The default core run skipped two
+optional saved-input controls. Five native synthetic pressure runs and
+one with process affinity limited to one CPU all reported zero writer
+wait samples. Replay of the first and affinity records passed nine of
+ten checks each. The equality control required a measured
+`writer_wait.max_us` and received null. The writer wait threshold
+boundary remains unverified.
