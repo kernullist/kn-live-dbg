@@ -14803,6 +14803,50 @@ The [independent fixture reader](VALIDATION.md#dump-image-capture-receipts-on-20
 checks the report against the original file bytes and expected file errors.
 Ordinary `replay-image` verifies the retained virtual recipe and claims.
 
+<a id="dump-image-source-replay"></a>
+
+**Replaying a dump image report**
+
+[`replay-image-source /dump`](COMMAND_REFERENCE.md#replay-a-dump-image-report)
+requires the exact report digest and an explicit case directory. The
+controller pins local inputs, checks the entire report before parsing
+and reproduces the original claim with the retained reference. It
+checks that the case contains an offline v2 recipe. The regenerated
+report must match the saved JSON, including the virtual read set.
+The report can end in LF, CRLF or no line terminator. The pin covers
+the actual terminator. Unknown, duplicate and reordered fields fail.
+
+The virtual parser retains its single-domain contract. An explicit
+physical parser reads the second ledger. Both ledgers must balance
+against the capture limits, identifiers and intervals. Each physical
+read must fit inside the owning virtual read's steady-clock interval.
+The opening sequence uses its own GetTickCount64 order.
+
+The [replay cursor](../user/DumpImageReplay.cpp) supplies only the next
+recorded physical request to the same translation evaluator used by
+capture. It checks entry reads, rechecks, terminal failures, page sizes
+and payload positions, including cancellation during a walk. Each file
+call must agree with its seek result, transfer count, identity checks
+and original byte spans. The derived virtual spans must reproduce the
+recorded observer result. No physical receipt may be left over.
+
+The [opening checks](../user/DumpImageOpening.cpp) reconstruct the
+depth decision from the recorded context and probe outcomes. Where
+subsequent addresses reveal list pointers, those values must agree
+with the saved digests. Physical frames and observed file pages must
+map one-to-one. `opening_physical_digests` counts nonempty digests of
+opening reads at physical addresses. `opening_digests_checked_against_reads`
+counts how many have a complete covering span in the comparison ledger.
+Every such observation must agree. The replay never assembles a digest
+input across separate attempts.
+
+The opening report retains a header digest without the full header.
+The root, unobserved file runs and any digest without sufficient saved
+bytes cannot be independently established from these inputs. A consistent
+report does not prove the collector's identity, mapping lifetime,
+instruction execution or the authenticity of a caller-supplied pin.
+See [replay controls and limits](VALIDATION.md#dump-image-source-replay-on-2026-12-29).
+
 `--verify-process-image` adds a handle-based live transaction, now written as
 `kn.image_recipe.v3`. It uses a duplicated handle bound to the requested PID and
 creation FILETIME, explicit residency consent and one shared operation budget.

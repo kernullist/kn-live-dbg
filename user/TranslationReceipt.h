@@ -67,9 +67,12 @@ struct TranslationReceipt
 // The root callback reads retained provider metadata; acquisition needed to
 // establish that metadata belongs in the provider's own recorded operation.
 // Equal before/after values are a bounded observation, not an ABA/lifetime proof.
-inline TranslationReceipt TranslateObservedAddress(RecordingObservationSource& physical,
+// Acquisition supplies the recorder below. Offline replay supplies a cursor
+// over the exact original requests. Both evaluate the same ordered walk.
+template<class PhysicalReads>
+inline TranslationReceipt EvaluateRecordedTranslation(PhysicalReads& physical,
     const TranslationRootIdentity& root, const std::function<TranslationRootIdentity()>& currentRoot,
-    uint64_t address, uint32_t length, const std::atomic<bool>* cancellation = nullptr)
+    uint64_t address, uint32_t length, const std::atomic<bool>* cancellation)
 {
     constexpr uint64_t FrameMask52 = 0x000ffffffffff000ull;
     TranslationReceipt receipt;
@@ -229,4 +232,11 @@ inline TranslationReceipt TranslateObservedAddress(RecordingObservationSource& p
     receipt.State = ObservationReadState::Complete;
     receipt.Reason = receipt.PagingPermissionsKnown ? L"page_table_chain_rechecked" : L"architecture_context_incomplete";
     return receipt;
+}
+
+inline TranslationReceipt TranslateObservedAddress(RecordingObservationSource& physical,
+    const TranslationRootIdentity& root, const std::function<TranslationRootIdentity()>& currentRoot,
+    uint64_t address, uint32_t length, const std::atomic<bool>* cancellation = nullptr)
+{
+    return EvaluateRecordedTranslation(physical, root, currentRoot, address, length, cancellation);
 }

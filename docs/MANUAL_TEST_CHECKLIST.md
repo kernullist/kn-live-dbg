@@ -623,6 +623,16 @@ widths, counts, offsets, bytes and source IDs. Check both isolated console
 events and a failed stdout write with a replayable case. These controls
 use constructed dumps. Record real crash files and hardware separately.
 
+The product run also [replays pinned source reports](COMMAND_REFERENCE.md#replay-a-dump-image-report).
+Require the nested replay to match ordinary case replay after removing
+the source copies. Include list-head splits, depth conflicts, file errors,
+large pages and interruptions. Change the report and supply a new pin
+to test internal consistency independently of file integrity. A rejected
+report must withhold the image result. Check hard-link aliases of the
+report, publication and reference. Both the report and the case must
+survive an output failure. Verify that the old process form and one-line
+usage diagnostics still work.
+
 For live image receipts, use the resulting fixture directory and run
 `python tools/test-live-image-recipe.py --exe x64/Release/KnLiveDbg.exe --fixtures
 <image-recipe-run-directory>`. Require canonical v3 recipes, exact original-policy

@@ -145,6 +145,8 @@
     <ClCompile Include="HvPostureScanner.cpp" />
     <ClCompile Include="DumpAnalyzer.cpp" />
     <ClCompile Include="DumpImageCapture.cpp" />
+    <ClCompile Include="DumpImageOpening.cpp" />
+    <ClCompile Include="DumpImageReplay.cpp" />
     <ClCompile Include="DumpObservationSource.cpp" />
     <ClCompile Include="SavedDumpCapability.cpp" />
     <ClCompile Include="DmaPostureScanner.cpp" />
@@ -441,6 +443,9 @@
     <ClInclude Include="HvPostureScanner.h" />
     <ClInclude Include="DumpAnalyzer.h" />
     <ClInclude Include="DumpImageCapture.h" />
+    <ClInclude Include="DumpImageOpening.h" />
+    <ClInclude Include="DumpImageReceipt.h" />
+    <ClInclude Include="DumpImageReplay.h" />
     <ClInclude Include="ReviewedDumpInput.h" />
     <ClInclude Include="DumpObservationSource.h" />
     <ClInclude Include="DmaPostureScanner.h" />

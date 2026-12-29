@@ -1360,7 +1360,7 @@ TRACE_CPU_FIELDS = ("trace_processors", "trace_cpuid", "cpuid_check_passed", "cp
                     "cpu_masks_before", "cpu_masks_after", "leaf_1_ecx", "leaf_7_ebx", "leaf_14_ecx",
                     "leaf_80000001_ecx", "leaf_8000001b_eax")
 DUMP_EVIDENCE_SCHEMAS = (*REBOOT_REPORT_SCHEMAS, "kn.crash_image.v1", "kn.crash_image.v2", "kn.crash_image.v3", "kn.crash_image.v4", "kn.crash_image.v5", "kn.crash_image.v6", "kn.crash_image.v7", "kn.dump_read.v2", "kn.dump_initialization.v1", "kn.dump_capability_probe.v1", "kn.crash_capability_probe.v1",
-                         "kn.dump_image_capture.v1")
+                         "kn.dump_image_capture.v1", "kn.dump_image_replay.v1")
 ETL_COMPARISON_MARKERS = (*ETL_COMPARISON_SCHEMAS, '"retained_sha256"', '"before_sha256"', '"supported_descriptors"',
                           '"verdict"', '"process_state"', '"started_ns"', '"unresolved_opcode_names"', '"admission_id"',
                           '"admission_sha256"', '"planned_slots"', '"distinct_source_hashes"', '"agreement_per_planned"', '"acquisition"', '"prefix_sha256"', '"observed_sha256"',
@@ -1397,6 +1397,8 @@ DUMP_EVIDENCE_MARKERS = (*DUMP_EVIDENCE_SCHEMAS, *(f'"{field}"' for field in REB
                          '"candidate_levels"', '"seek_win32_status"', '"first_file_sequence"', "saved_dump_probe", "saved_crash_probe",
                          '"physical_receipt"', '"payload_receipts"', '"before_identity_win32_status"', '"after_identity_win32_status"',
                          '"virtual_receipt"', '"read_set_confirmed"', '"virtual_read_set"', '"physical_links"',
+                         '"recomputed_translations"', '"file_offsets_recomputed_from_header"',
+                         '"opening_physical_digests"', '"opening_digests_checked_against_reads"',
                          '"expected_header_sha256"', '"range_evidence"', '"range_state"', '"span_sha256"', '"physical_read_sequence"', '"translation_reason"')
 DISK_IO_MARKERS = (DISK_IO_SCHEMA, DISK_REQUEST_SCHEMA, *FILE_OPERATION_SCHEMAS, '"disk_event_ordinal"', '"high_res_response_ticks"', '"longest_response_ties"',
                    '"response_ticks_per_second"', '"decoded_disk_records"', '"cross_provider_join"', '"packet_first_ordinal"',
@@ -1635,6 +1637,9 @@ DUMP_EVIDENCE_FIELDS = tuple(frozenset(fields) for fields in (
     ("after_identity_matched", "after_identity_win32_status"),
     ("virtual_receipt", "physical_links"), ("virtual_read_set", "physical_read_set"),
     ("read_set_confirmed", "final_identity_matched"),
+    ("recomputed_translations", "file_checks"), ("header_reparsed", "file_offsets_recomputed_from_header"),
+    ("virtual_attempts", "physical_attempts"), ("original_dump_opened", "image_replay"),
+    ("opening_physical_digests", "opening_digests_checked_against_reads"),
 ))
 ETL_ROTATION_FIELDS = tuple(frozenset(fields) for fields in (
     ("expected_inventory_sha256", "trusted_key_sha256"), ("ordinal", "etl_bytes", "etl_sha256"),
@@ -3302,7 +3307,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                     "kn.irp_capture.v1", "kn.irp_capture.v2", "kn.irp_replay.v1", "kn.irp_capture_session.v1", "kn.irp_retention.v1", "kn.irp_retention_keys.v1", "kn.irp_claim_report.v1", "kn.irp_claim_publication.v1", "kn.routed_reads.v1", "kn.image_reads.v1", "kn.image_reads.v2", "kn.image_reads.v3", "kn.image_read_session.v1",
                     "kn.image_slice.v1", "kn.image_slice.v2", "kn.image_slice_proof.v1", "kn.image_slice_inputs.v1", "kn.image_slice_replay.v1",
                     "kn.image_sweep.v1", "kn.image_sweep_replay.v1", "kn.image_sweep_proof.v1", "kn.image_sweep_graph.v1",
-                    "kn.translation_receipt.v1", *IMAGE_PERMISSION_SCHEMAS, "kn.dump_read.v1", "kn.dump_read.v2", "kn.dump_initialization.v1", "kn.dump_image_capture.v1", *CRASH_SCHEMAS,
+                    "kn.translation_receipt.v1", *IMAGE_PERMISSION_SCHEMAS, "kn.dump_read.v1", "kn.dump_read.v2", "kn.dump_initialization.v1", "kn.dump_image_capture.v1", "kn.dump_image_replay.v1", *CRASH_SCHEMAS,
                     "kn.authorized_image_changes.v1", "kn.image_approval_policy.v1", "kn.image_change_assessment.v1", "kn.image_scope_change_assessment.v1", "kn.image_scope_approval_publication.v1", "kn.image_scope_approval_collection.v1", "kn.image_scope_approval_replay.v1", "kn.image_scope_approval_session.v1", "kn.image_approval_publication.v1", "kn.image_approval_replay.v1", "kn.image_approval_collection.v1", "kn.image_approval_session.v1", "kn.image_recipe.v1", "kn.image_recipe.v2", "kn.image_recipe.v3", "kn.process_image_mappings.v1", "kn.process_image_mapping_assessment.v1", "kn.image_replay.v1", "kn.image_capture.v1", "kn.image_capture.v2", "kn.image_capture.v3", "kn.image_capture_collection.v1", "kn.image_capture_session.v1", "kn.image_proof.v1", "kn.image_claim_report.v1", "kn.image_claim_publication.v1", "kn.image_scope_claim_publication.v1", "kn.capture_scheduling.v1", "kn.reference_scheduling.v1", "kn.reference_scheduler_test.v1", "kn.image_scheduling.v1", "kn.image_scheduler_test.v1", "kn.discovery_scheduling.v1", "kn.discovery_scheduler_test.v1", "kn.discovery_scheduler_fixtures.v1", "kn.user_inventory.v1", "kn.user_module_observation_debt.v1", "kn.owned_module_workload.v1", "kn.user_inventory_test.v1", "kn.user_inventory_fixtures.v1", "kn.user_deep_scheduling.v1", "kn.user_deep_test.v1", "kn.user_deep_fixtures.v1", "kn.analysis_scheduling.v1", "kn.analysis_scheduler_test.v1", "kn.analysis_scheduler_fixtures.v1", "kn.publication_scheduling.v1", "kn.publication_timing.v1", "kn.collection_timing.v1", "kn.page_io.v1", "kn.page_publication.v1", "kn.artifact_io.v1", "kn.artifact_publication.v1",
                     "kn.sweep_io.v1", "kn.sweep_publication.v1",
                     "kn.publication_load_test.v1", "kn.publication_load_analysis.v1",

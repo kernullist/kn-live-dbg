@@ -1,4 +1,6 @@
 #include "ImageSourceCollection.h"
+#include "DumpImageReplay.h"
+#include "ReferenceArtifact.h"
 #include "ProcessImageSourceReceipt.h"
 #include "ProcessImageCapture.h"
 #include "ArtifactOutput.h"
@@ -163,6 +165,11 @@ int RunImageSourceCommand(const std::vector<std::wstring>& args, bool directJson
     size_t queryOption = 0, next = caseIndex + (hasCase ? 1 : 0);
     KmonProcessQueryInput query;
     bool optionsValid = fields >= caseIndex;
+    const bool dump = !archive && hasCase && fields == next + 1 && !_wcsicmp(args[next].c_str(), L"/dump");
+    if (dump)
+    {
+        ++next;
+    }
     while (optionsValid && next < fields)
     {
         const auto& option = args[next++];
@@ -188,10 +195,17 @@ int RunImageSourceCommand(const std::vector<std::wstring>& args, bool directJson
         (!archive || (pathArg(args[4]) && ValidId(args[5])));
     const auto sink = GetStdHandle(valid ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
     std::vector<DistinctArtifactInput> leases;
+    const bool dumpUsage = fields > caseIndex && std::any_of(args.begin() + caseIndex, args.end(),
+        [](const std::wstring& field)
+        {
+            return _wcsicmp(field.c_str(), L"/dump") == 0;
+        });
     const wchar_t* usage = archive ?
         L"usage: !kmon journal-image-source <capture-report> <report-sha256> <private-store> <collection-id> [directory|capture.kncapture] [/json]\n" :
+        dumpUsage ? L"usage: !kmon replay-image-source <dump-image-report> <report-sha256> <directory> /dump [/json]\n" :
         L"usage: !kmon replay-image-source <capture-report> <report-sha256> [directory|capture.kncapture] [/iat:export-name] [/kmon-query|/kmon-query-inputs file.kncase receipt-directory] [/json]\n";
-    if (!ProtectOutput(sink, args, valid, archive, hasCase, queryOption, leases))
+    if ((dump && valid && !IsLocalReportOutput(sink, nullptr)) ||
+        !ProtectOutput(sink, args, valid, archive, hasCase, queryOption, leases))
     {
         return WithholdArtifactOutput(transcriptError, valid ? nullptr : usage);
     }
@@ -210,6 +224,17 @@ int RunImageSourceCommand(const std::vector<std::wstring>& args, bool directJson
         const auto result = JournalProcessImageSource(args[2], pin, imageCase, args[4], args[5]);
         output = ImageSourceCollectionJson(result);
         ok = result.Status == L"archived";
+    }
+    else if (dump)
+    {
+        try
+        {
+            ok = ReplayDumpImageSource(args[2], pin, imageCase, output);
+        }
+        catch (const std::exception&)
+        {
+            output = L"{\"schema\":\"kn.dump_image_replay.v1\",\"status\":\"replay_failed\"}";
+        }
     }
     else
     {

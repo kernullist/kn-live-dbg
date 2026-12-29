@@ -232,6 +232,12 @@
     <ClCompile Include="DumpImageCapture.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="DumpImageOpening.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="DumpImageReplay.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="DmaPostureScanner.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -859,6 +865,15 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="DumpImageCapture.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="DumpImageOpening.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="DumpImageReceipt.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="DumpImageReplay.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="DmaPostureScanner.h">

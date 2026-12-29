@@ -4073,6 +4073,17 @@ class PublicContentTests(unittest.TestCase):
                     self.assertTrue(AUDIT.inspect("capture.log", text.encode(encoding)))
         self.assertFalse(AUDIT.inspect("guide.md", b"Inspect kn.dump_image_capture.v1 and read_set_confirmed."))
 
+    def test_dump_image_replay(self):
+        for obj in (dict(schema="kn.dump_image_replay.v1"), dict(recomputed_translations="0", file_checks="0"),
+                    dict(header_reparsed=False, file_offsets_recomputed_from_header=False),
+                    dict(opening_physical_digests="4", opening_digests_checked_against_reads="3"),
+                    dict(virtual_attempts="2", physical_attempts="3"), dict(original_dump_opened=False, image_replay={})):
+            for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+                for indent in (None, 2):
+                    text = "log\n" + json.dumps(dict(content=[obj]), indent=indent)[:-2]
+                    self.assertTrue(AUDIT.inspect("replay.log", text.encode(encoding)))
+        self.assertFalse(AUDIT.inspect("guide.md", b"Read kn.dump_image_replay.v1 and recomputed_translations."))
+
     def test_saved_etl_capability_exports(self):
         nested = dict(schema="kn.etl_capability_probe.v1", expected_sha256="a" * 64)
         report = dict(schema="kn.capabilities.v1", target_probed=False, scope="saved_etl_probe", probe=nested)

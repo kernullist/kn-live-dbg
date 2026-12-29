@@ -37930,3 +37930,76 @@ The separate live Win32 controls passed 380 checks on five owned children,
 DLL cases. No owned children remained. These controls do not establish
 physical LA57, real crash file support across Windows builds, an atomic
 mapping lifetime, report authenticity or a complete VS1 result.
+
+## Dump image source replay on 2026-12-29
+
+The [pinned replay command](COMMAND_REFERENCE.md#replay-a-dump-image-report)
+reads a saved report and a direct case directory on this Windows x64 host.
+The previous controller returned syntax exit 2 for `/dump`. The first
+replay build accepted the six earlier capture fixtures, including
+one confirmed modification and four unverified outcomes.
+
+**Adversarial review.** The first build accepted a changed digest of
+an opening table read when the caller recomputed the report pin. The
+four-level report had nine of 16 opening physical digests covered by
+later bytes, and the five-level report had 15 of 18. The changed digest
+was covered in both cases. Recomputing it from saved bytes rejected both
+changes. A second review found six list-pointer digests that could be
+checked from subsequent requests. The corrected reader verifies them,
+including both halves of a split list head. A repeated opening read at
+the same position and length must agree even before the physical ledger
+is checked. The tests also change all copies of an overlapping digest
+together. Those cases now fail with `opening_content_conflict`.
+
+**Constructed inputs and Windows file operations.** The tests used
+`tools/validate-image-recipe.ps1 -Product` with private local fixtures.
+They included the following controls.
+
+* [The capture reader](../tools/test-dump-image-receipts.py) replayed
+  all 60 cases by digest after removal of the input copies. It checked
+  366 virtual and 3,782 physical attempts, 30 real Windows file locks
+  and 162 independent mutations. Both real console events cancelled
+  before the first source call. Ordinary case replay and pinned report
+  replay agreed on the interrupted outcomes.
+* [The replay controls](../tools/test-dump-image-replay.py) exercised
+  22 opening cases with 296 initialization attempts. Two conflicts
+  between the saved context and the probe withheld publication. Four
+  additional constructed cases covered 2 MiB and 1 GiB walks at both
+  depths. All 210 independently repinned changes were rejected by the
+  product. Separate controls covered input aliases, missing and changed
+  case members, a wrong case, output failure, encoding and size limits.
+* A local test build injected cancellation into a temporary copy of the
+  file adapter while using the product comparison and replay paths.
+  All 72 positions after a file read and eight positions before a
+  payload request replayed as interrupted and unverified. The latter
+  recorded one more physical attempt than file calls. These 80 trials
+  used synthetic signalling and real fixture reads. This timing was
+  not achieved with console events.
+
+An intermediate rerun returned exit 1 during acquisition without a saved
+reason. The test now reports the opening decision, attempt counts,
+deadline and cancellation flags on unexpected exits. Its cause remains
+unconfirmed. The original one-line usage checks also found five failures
+after the command gained a second form. Selecting a single diagnostic for
+the requested syntax fixed those failures. Four additional command checks
+cover the offline path and invalid combinations.
+
+**Final host checks.** The Windows x64 Release controller with SHA-256
+prefix `6D86EF642E031CC9` passed the full self-test on the host,
+including 3,116 command, 581 console, 114 timeline and 127 image-read
+checks. The cross-process private-page sample was observed. Twelve
+record-event trials passed 27,151 replay checks and eight image controls
+passed. The same binary in a restricted sandbox failed the private-store
+and file mapping controls. A sandbox run of the image harness also stopped
+at private policy publication. Those runs remain failures in that
+environment. The shared walk passed 65 checks and 13 independent reports.
+IRP controls passed 151 binding, 53 replay and 641 publication checks.
+The public-content suite passed 183 tests.
+
+On the host the complete image harness passed, including the 361 existing
+CLI checks, 60 paired replays and all the mutation controls above. The
+separate Win32 runs passed 380 checks with five owned children, 591 harness
+and 614 product journal checks, and 244 checks across four owned DLL
+cases. No owned child remained. No driver was loaded for this change.
+These tests do not establish header recovery, hardware LA57 or large
+page behavior, cross-build crash file support or collector authenticity.

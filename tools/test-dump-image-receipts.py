@@ -29,12 +29,23 @@ def parse(data):
     return json.loads(data, object_pairs_hook=distinct)
 
 
-def run(exe, *args, code=0, **streams):
+def run(exe, *args, code=0, retain=None, **streams):
     command = [exe, "--offline", "!kmon", *map(str, args)]
     result = subprocess.run(command, timeout=60, **{"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **streams})
     if result.returncode != code or (code != 2 and result.stderr):
-        raise ValueError(f"unexpected {args[0]} outcome {result.returncode}, expected {code}: {(result.stderr or b'')[:120]!r}")
+        summary = {}
+        if result.stdout:
+            doc = parse(result.stdout)
+            summary["status"] = doc.get("status")
+            summary["decision"] = (doc.get("initialization") or {}).get("decision")
+            for name in ("virtual_read_set", "physical_read_set"):
+                group = doc.get(name) or {}
+                summary[name] = {key: group.get(key) for key in ("attempts", "deadline_exceeded", "cancelled")}
+        raise ValueError(f"unexpected {args[0]} outcome {result.returncode}, expected {code}: {summary!r} "
+                         f"{(result.stderr or b'')[:120]!r}")
     if result.stdout:
+        if retain is not None:
+            retain.write_bytes(result.stdout)
         return parse(result.stdout)
     return None
 
@@ -232,6 +243,41 @@ def negative_controls(doc, recipe, reference, raw, levels, base):
     return len(changes)
 
 
+def check_source(exe, case, path, doc, replay):
+    raw = path.read_bytes()
+    digest = sha(raw)
+    restored = run(exe, "replay-image-source", path, digest.upper(), case, "/dump", "/json")
+    walks = sum(len(r["translations"] or []) for r in doc["ranges"])
+    files = sum(len((r["physical_links"] or {}).get("file_checks", [])) for r in doc["ranges"])
+    digests = [r for r in doc["initialization"]["reads"] if r["physical_address"] is not None and r["sha256"]]
+    checked = 0
+    for opening in digests:
+        matched = False
+        length = opening["hash_input_bytes"]
+        for receipt in doc["physical_read_set"]["reads"]:
+            for span in receipt["read"]["spans"]:
+                delta = int(opening["physical_address"]) - int(span["address"])
+                if delta >= 0 and span["state"] == "complete" and delta + length <= span["requested_bytes"]:
+                    exact(sha(bytes.fromhex(span["bytes_hex"])[delta:delta + length]), opening["sha256"],
+                          "overlapping opening and physical read")
+                    matched = True
+        checked += int(matched)
+    if doc["status"] == "interrupted":
+        replay = dict(replay, capture_interrupted=True)
+    exact(restored, dict(schema="kn.dump_image_replay.v1", status="replayed", report_sha256=digest,
+                         collector_authenticated=False, execution_observed=False, mapping_lifetime_bound=False,
+                         original_dump_opened=False, header_reparsed=False, file_offsets_recomputed_from_header=False,
+                         capture_status=doc["status"], reference_sha256=doc["reference_sha256"],
+                         initialization_decision=doc["initialization"]["decision"],
+                         selected_levels=doc["initialization"]["selected_levels"],
+                         virtual_attempts=doc["virtual_read_set"]["attempts"],
+                         opening_physical_digests=str(len(digests)), opening_digests_checked_against_reads=str(checked),
+                         physical_attempts=doc["physical_read_set"]["attempts"], recomputed_translations=str(walks),
+                         file_checks=str(files), image_replay=replay), "full pinned report replay")
+    if path.read_bytes() != raw:
+        raise ValueError("report changed during replay")
+
+
 def captures(exe, fixtures, root):
     cases = logical = physical = rejected = locked = repeated = partial = 0
     for prefix, pe in (("owned", "owned-image.exe"), ("highlow", "highlow.exe")):
@@ -256,11 +302,12 @@ def captures(exe, fixtures, root):
                 face = root / f"selected reference {cases}.exe"
                 path = root / f"selected dump {cases}.dmp"
                 case = root / f"new case {cases}"
+                report = root / f"report {cases}.json"
                 face.write_bytes(reference)
                 path.write_bytes(raw)
                 flags = (["/receipts"], ["/json", "/RECEIPTS"], ["/receipts", "/json"])[cases % 3]
                 with links["lock_range"](path, offset) if offset is not None else nullcontext():
-                    doc = run(exe, "verify-image", face, path, f"{base:x}", f"{rva:x}", size, case, *flags)
+                    doc = run(exe, "verify-image", face, path, f"{base:x}", f"{rva:x}", size, case, *flags, retain=report)
                 if path.read_bytes() != raw or face.read_bytes() != reference:
                     raise ValueError("capture changed input bytes")
                 face.unlink()
@@ -271,6 +318,7 @@ def captures(exe, fixtures, root):
                 if mode == "clean":
                     rejected += negative_controls(doc, recipe, reference, raw, levels, base)
                 replay = run(exe, "replay-image", case, "/json")
+                check_source(exe, case, report, doc, replay)
                 check_original_claim(publication, replay)
                 check_report(recipe, reference, replay)
                 exact([replay["status"], replay["result"]], ["replayed", doc["result"]], "retained original claim")
@@ -291,7 +339,7 @@ def captures(exe, fixtures, root):
                 locked += int(offset is not None)
                 logical += len(reads)
                 physical += len(doc["physical_read_set"]["reads"])
-    print(f"Dump image receipts: {cases} replays, {logical} virtual, {physical} physical, "
+    print(f"Dump image receipts: {cases} case and pinned source replays, {logical} virtual, {physical} physical, "
           f"{locked} locks, {repeated} confirmations, {partial} partial, {rejected} corruptions rejected")
 
 
@@ -404,6 +452,9 @@ def interrupt(exe, fixtures, root):
         exact(reads, recipe["payload"]["read_set"], "interruption kept the original virtual attempts")
         replay = run(exe, "replay-image", case, "/json")
         exact([replay["status"], replay["result"]], ["replayed", doc["result"]], "interrupted claim replay")
+        report = root / f"stopped-report-{event}.json"
+        report.write_bytes(outcome["stdout"].encode("utf-8"))
+        check_source(exe, case, report, doc, replay)
         print(f"Console event {event} passed: {reads['attempts']} virtual attempts, "
               f"{reads['charged_source_calls']} invoked, {physical['attempts']} physical attempts")
 

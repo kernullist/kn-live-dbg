@@ -1282,6 +1282,31 @@ the case before retrying in a new directory. Disk aliases of the reference,
 dump or case members are rejected. Never redirect over an input. The
 calling shell can truncate it before the command starts.
 
+<a id="replay-a-dump-image-report"></a>
+
+**Replay a dump image report**
+
+`KnLiveDbg.exe --offline !kmon replay-image-source <dump-image-report> <report-sha256> <directory> /dump [/json]`
+
+Use a separately retained SHA-256 of the complete `verify-image /receipts`
+output and its published case directory. Supply the 64 hexadecimal
+digits without a prefix. The command reads the local report, publication
+and retained PE. It does not open the original dump or reference. Keep
+the private `kn.dump_image_replay.v1` result separate from the inputs.
+The `/dump` form excludes the process-image options and the managed
+process journal. Without `/dump` the original process-image syntax applies.
+
+Exit 0 with `status=replayed` confirms that the saved observations
+reproduced the case. Check `capture_status` and `image_replay.result`
+for interruption and actual byte coverage. An unverified comparison
+can replay successfully. Inspect the [opening digest counts and
+limitations](ARCHITECTURE.md#dump-image-source-replay) before drawing
+conclusions about the file. Exit 1 includes an unpublished capture,
+a bad digest, a missing case or an inconsistent observation. Exit 2
+covers invalid arguments and unsafe output. Exit 3 indicates a delivery
+failure. If only the case remains, use `replay-image` to verify its
+virtual observations and original claim.
+
 `KnLiveDbg.exe --verify-process-image <pid> <creation-filetime> <reference> <hex-base> <hex-rva> <length> <new-directory> --allow-residency [--trace-loader]`
 captures the same direct comparison from a live process into a v3 case. PID,
 creation FILETIME and length are decimal; base and RVA are hexadecimal. The

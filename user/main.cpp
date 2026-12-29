@@ -23258,6 +23258,7 @@ static void PrintKmonHelp()
     std::wcout << L"  !kmon dump-image-iat <user-minidump> <dump-sha256> <reference-pe> <pe-sha256> <export-name> [/declaration] [/json]\n";
     std::wcout << L"  !kmon verify-image <reference> <dump> <hex-base> <hex-rva> <length 1..4096> <new-directory> [/receipts] [/json]\n";
     std::wcout << L"  !kmon replay-image-source <capture-report> <report-sha256> [directory|capture.kncapture] [/iat:export-name] [/kmon-query|/kmon-query-inputs file.kncase receipt-directory] [/json]\n";
+    std::wcout << L"  !kmon replay-image-source <dump-image-report> <report-sha256> <directory> /dump [/json]\n";
     std::wcout << L"  !kmon replay-image <directory|capture.kncapture|slice.knslice|sweep.knsweep> [/current] [/json]\n";
     std::wcout << L"  !kmon journal-image-approval <directory|capture.kncapture|slice.knslice|sweep.knsweep|assessment.knscopeapproval> <changes.knchange> <policy.knapproval> <policy-sha256> <private-store> <collection-id> [/json]\n";
     std::wcout << L"  !kmon replay-image-approval <assessment.knapprovalcase|assessment.knscopeapproval> <policy-sha256> [/current] [/json]\n";

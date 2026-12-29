@@ -534,6 +534,14 @@ static int RunCommandAuditSelfTest()
         !device.IsOpen(), L"source receipt replay stays read only in the interactive transcript");
     for (const auto& suffix : {L" /bad", L" /json /json"})
     { check(recordedUsage(sourceReplay + suffix, L"replay-image-source"), L"source receipt replay rejects malformed case options"); }
+    const auto dumpReplay = sourceReplay + L" missing-image-case /dump";
+    check(!IsWriteLikeCommandLine(dumpReplay) && run(dumpReplay + L" /json").Output.find(L"kn.dump_image_replay.v1") !=
+        std::wstring::npos && !device.IsOpen(), L"dump image source replay stays offline and read only");
+    for (const auto& suffix : {L" /dump", L" missing-image-case /dump /dump", L" missing-image-case /dump /iat:Fixture"})
+    {
+        check(recordedUsage(sourceReplay + suffix, L"replay-image-source"),
+            L"dump image source replay records one diagnostic for malformed operands");
+    }
     check(run(sourceReplay + L" /kmon-query missing.kncase missing-receipts /json").Output.find(L"kn.kmon_process_image_context.v1") !=
         std::wstring::npos && !device.IsOpen(), L"KMON query target comparison works offline with missing originals");
     for (const auto& suffix : {L" /kmon-query", L" /kmon-query missing.kncase", L" /kmon-query wrong.txt receipts"})

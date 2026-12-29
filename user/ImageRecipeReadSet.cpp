@@ -177,7 +177,8 @@ bool ValidImageRecipeReadSet(const ImageVerificationRecipe& p)
     return bytes == set.ChargedBytes && calls == set.ChargedSourceCalls && spans == set.StoredSpans;
 }
 
-bool ParseObservationReadSet(const std::wstring& json, size_t maximumReceipts, ObservationReadSet* resultSet, size_t maximumCharacters)
+static bool ParseReadSet(const std::wstring& json, size_t maximumReceipts, ObservationReadSet* resultSet,
+    size_t maximumCharacters, ObservationAddressDomain expected)
 {
     bounded_observation_json::IndexedObject object;
     if (resultSet == nullptr || maximumReceipts > 4096 || maximumCharacters > 16 * 1024 * 1024 ||
@@ -205,20 +206,23 @@ bool ParseObservationReadSet(const std::wstring& json, size_t maximumReceipts, O
         ObservationReadReceipt receipt;
         auto& q = receipt.Request;
         auto& s = receipt.Source;
+        s.AddressDomain = expected;
         auto& a = s.AddressSpace;
         Object contract, shape;
         std::wstring domain, result, fallback;
+        const bool physical = expected == ObservationAddressDomain::Physical;
         if (!Number(row, L"sequence", &receipt.Sequence) || !Boolean(row, L"completed", &receipt.Completed) ||
             !Boolean(row, L"abandoned", &receipt.Abandoned) || !Boolean(row, L"source_invoked", &receipt.SourceInvoked) ||
             !Boolean(row, L"deadline_exceeded", &receipt.DeadlineExceeded) || !String(row, L"admission_reason", &receipt.AdmissionReason) ||
             !String(row, L"requested_source_id", &q.SourceId) || !String(row, L"source_id_at_admission", &s.SourceId) ||
             !Number(row, L"address", &q.Address) || !Number(row, L"requested_bytes", &q.Length) ||
             !Number(row, L"per_read_byte_budget", &q.ByteBudget) || !Boolean(row, L"residency_consent", &q.AllowResidencyChanges) ||
-            !String(row, L"address_domain", &domain) || domain != L"virtual" || !Raw(row, L"source_contract", &contract) ||
+            !String(row, L"address_domain", &domain) || domain != (physical ? L"physical" : L"virtual") ||
+            !Raw(row, L"source_contract", &contract) ||
             !String(contract, L"consistency", &s.Consistency) || !Number(contract, L"maximum_read_bytes", &s.MaximumReadBytes) ||
             !Boolean(contract, L"kernel_only", &s.KernelOnly) || !Boolean(contract, L"user_only", &s.UserOnly) ||
             !Boolean(contract, L"may_change_residency", &s.MayChangeResidency) || !Raw(row, L"address_shape", &shape) ||
-            !Number(shape, L"virtual_bits", &a.VirtualAddressBits) || !Number(shape, L"pointer_bytes", &a.PointerBytes) ||
+            (!physical && !Number(shape, L"virtual_bits", &a.VirtualAddressBits)) || !Number(shape, L"pointer_bytes", &a.PointerBytes) ||
             !Number(shape, L"physical_bits", &a.PhysicalAddressBits, true, true) || !Boolean(shape, L"legacy_assumed", &a.LegacyAssumed) ||
             !Number(shape, L"user_maximum", &a.UserMaximum) || !Number(shape, L"kernel_minimum", &a.KernelMinimum) ||
             !Raw(row, L"fallback", &fallback) || !Raw(row, L"read", &result) || !Result(result, &receipt.Result)) { return false; }
@@ -231,6 +235,18 @@ bool ParseObservationReadSet(const std::wstring& json, size_t maximumReceipts, O
     if (ObservationReadSetJson(set) != json) { return false; }
     *resultSet = std::move(set);
     return true;
+}
+
+bool ParseObservationReadSet(const std::wstring& json, size_t maximumReceipts, ObservationReadSet* resultSet,
+    size_t maximumCharacters)
+{
+    return ParseReadSet(json, maximumReceipts, resultSet, maximumCharacters, ObservationAddressDomain::Virtual);
+}
+
+bool ParsePhysicalObservationReadSet(const std::wstring& json, size_t maximumReceipts, ObservationReadSet* resultSet,
+    size_t maximumCharacters)
+{
+    return ParseReadSet(json, maximumReceipts, resultSet, maximumCharacters, ObservationAddressDomain::Physical);
 }
 
 bool ParseImageRecipeReadSet(const std::wstring& json, ImageVerificationRecipe* p)
