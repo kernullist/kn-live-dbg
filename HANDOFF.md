@@ -1,5 +1,32 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-29 인계 · Gate 0 진행 중 · F03/P02
+
+**마지막 구현 커밋은 `a0304d33`이다. 다음 작업은 KMON 이미지 페이지 권한 검사에서 주소 변환 응답을 검증하고, 결과를 사용하지 않은 이유까지 보존하는 것이다.** 이 인계 커밋에는 문서만 포함한다. 아래의 완료 범위는 개발 브랜치 `main` 기준이다.
+
+### main에서 완료한 항목
+
+- KMON에서 [타임라인 수집과 손실](docs/VALIDATION.md#kmon-timeline-admission-on-2026-12-28), [읽기 지연](docs/VALIDATION.md#kmon-timeline-drain-timing-on-2026-12-28), [세션 전체의 후보 관측 공백](docs/VALIDATION.md#candidate-gaps-across-a-kmon-session-on-2026-12-28)을 구분해 기록한다. 느린 비교 이후에도 [두 종류의 프로세스 읽기](docs/VALIDATION.md#paired-process-reads-on-2026-12-28)에 시간을 배정한다.
+- 프로세스 교차 비교에서 [필드 읽기](docs/VALIDATION.md#process-field-receipts-on-2026-12-28), [목록 조회와 정리](docs/VALIDATION.md#process-inventory-calls-on-2026-12-28), [핸들 소유자와 CID 읽기](docs/VALIDATION.md#supplementary-memory-reads-on-2026-12-28)를 같은 검사 회차에 연결했다. [검사 한도와 재시도](docs/VALIDATION.md#process-scan-limits-on-2026-12-28)에는 대기 시간과 반환 길이도 남긴다.
+- [PID 조회 응답 검증](docs/VALIDATION.md#process-lookup-replies-on-2026-12-28)은 장치 오류와 응답 형식 오류를 구분한다. 모의 조회 24건을 대조하고 변형한 보고서 22건을 모두 거부했다. 실제 드라이버 종료 중의 동작은 확인하지 않았다.
+
+### 같은 작업 폴더에만 남은 초안
+
+- 추적 파일 9개를 수정하고 `user/NativeTranslationObservation.h`, `user/ImagePermissionObservations.h`, `tools/image-permission-selftest.h`를 추가했다. 세 파일은 아직 Git에서 추적하지 않는다. 새로 복제한 저장소에는 초안이 없다. 재개 전에 `git status --short --branch`와 `git diff`를 확인하고 세 파일도 직접 검토한다.
+- `DeviceClient`의 주소 변환 응답 검사와 `KernelMonitorVerification.cpp`의 이미지 권한 검사를 연결했다. 한 회차에 최대 4,096개 페이지를 방문하고 최대 4개를 변환한다. 조회 실패, 생성 시각 불일치, 취소 또는 연결 변경 시 해당 결과를 후보 판정에서 제외하는 것이 검증 목표다.
+- 재부팅 직전 빌드 기록에는 컴파일 단위 206개 중 203개만 등록돼 있었다. `main.cpp`, `KernelMonitorVerification.cpp`, `KmonImageReadSelfTest.cpp`가 빠졌고 일부 소스와 프로젝트 파일도 빌드 입력과 달라졌다. 이 기록으로 빌드나 테스트 성공을 판정할 수 없다.
+
+### 재개 순서와 남은 검증
+
+1. 반복된 비정상 종료 이후 개발 환경의 안정성과 가용 자원을 확인한다. 현재 소스 전체를 반영한 새 입력으로 x64 Release를 빌드한다. 중단된 빌드의 빈 객체 파일이나 이전 실행 파일을 검증에 쓰지 않는다.
+2. `tools/test-native-read.py`에 초안의 `--permission-json` 출력 11건을 독립적으로 확인하는 검사를 추가한다. 정상·거부·부분 응답, 연결 변경, 취소, 범위 초과, 다음 회차 시작 위치를 검증한다. 집계나 상태값을 변조한 출력과 원시 주소가 섞인 출력도 거부해야 한다.
+3. 네이티브 읽기와 주소 변환 회귀 시험, KMON 이미지 읽기와 이벤트 기록의 통합 시험을 실행한다. 공개 자료 검사와 문서 갱신을 마친 뒤 변경 범위를 다시 검토하고 검증된 구현만 별도로 커밋한다.
+4. 실제 장치에서 주소 변환의 각 읽기와 원래 상태, 연결 종료·재연결, 5단계 페이징, 관측 지연과 누락을 검증한다. 다른 수집기로의 적용과 [기존 AddressSanitizer 오류](docs/VALIDATION.md#process-field-receipts-on-2026-12-28) 조사도 남았다.
+
+[전체 설계 24절](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#24-우선-실행-순서와-완료-조건)과 [패키지별 진행표](docs/FEATURE_PLAN.md#full-kernel-integration-design-2026-11-06)를 함께 확인한다. Gate 0은 고정·변동 후보 257개와 1,025개에서 장기간 검사되지 않는 후보가 없는지, 누락·거부·실패의 이유를 모두 설명할 수 있는지 확인해야 한다. 이후 Gate 1의 라이브 판정 재현, Gate 2의 객체 관계와 I/O 진단, Gate 3의 실행 증거 검증, Gate 4의 독립 평가와 운영 준비도 각각 종료 조건을 충족해야 한다.
+
+---
+
 2026-12-28 KST · `main` · Gate 0 · F03/P02 · PID 조회 응답과 장치 호출 결과
 
 **PID 조회가 실패하면 원래 장치 오류와 컨트롤러가 응답을 거부한 사유를 구분한다.** 호출에 성공해도 검증을 통과하기 전에는 후보 객체를 사용하지 않는다.
