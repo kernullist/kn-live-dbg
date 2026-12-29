@@ -1255,6 +1255,14 @@ when it reproduces that case, including from a managed archive. A signal
 received after the final observation leaves the completed verdict intact. Capture
 stdout also includes the original handle actions. [Replay a process image source receipt](#replay-a-process-image-source-receipt)
 
+The `capture_interrupted` key is present only for an observed stop in
+standalone replay. The replay embedded in a v1 approval keeps its
+historical encoding without this key. Check `comparison_complete` and
+the rule state in the approval. Use the original acquisition or standalone
+replay to distinguish a stop from a read failure. The
+[loaded-image trial](VALIDATION.md#owned-image-replay-on-2026-12-29)
+checks both outcomes after the target exits.
+
 V3 also retains `VirtualQueryEx` calls before and after each read and a final
 query of each distinct read range. `result.mapping` separates consistent
 observations, unavailable queries and `inconsistent_capture`; conflicts or

@@ -540,6 +540,34 @@ LA57, mapping lifetime or background KMON publication. The ASan harness separate
 tests shared budgets, source changes, receipt gaps and v1/v2 interrupted publication.
 Keep the legacy `test-image-recipe-cli.py` gate to verify v1 compatibility.
 
+<a id="owned-image-replay"></a>
+
+**Owned image replay**
+
+On x64 Windows run `tools/validate-image-recipe.ps1` and
+`tools/validate-evidence-journal.ps1` first. Use the recipe run directory
+printed by the first command. Supply the Release application with its
+runtime files. The product path exercises live process handles without
+starting a driver.
+
+```powershell
+pwsh -NoProfile -File tools/validate-image-capture-journal.ps1 `
+    -ImageHarness "$recipeRun\image-recipe-selftest.exe" `
+    -JournalHarness ".build\evidence-journal\Release\evidence-journal-selftest.exe" `
+    -Fixtures $recipeRun -Product $product -Mode all
+```
+
+Check all four `image.mapped.observation` rows and the final
+`image.mapped.journal` line. Compare the original DLL and padded
+reference digests separately. Verify that the relocated clean pointer
+matches, only the planned byte is approved, the denied read has a
+nonzero Win32 error and the interrupted acquisition retains its actual
+source-call count. Both incomplete cases must stay gaps after replay.
+The test sends Ctrl+Break inside an isolated console after observing
+case creation. A missed stop or unexpected console member fails the
+trial. Verify child cleanup and retain only private test output.
+[Observed results](VALIDATION.md#owned-image-replay-on-2026-12-29)
+
 ## Live-host prerequisites
 
 - Use a Windows x64 lab host/VM with the required signing configuration and

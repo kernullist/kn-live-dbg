@@ -14958,6 +14958,28 @@ original-policy replay and private original-hash linkage; archival alone does
 not authorize disclosure. Neither operation authenticates the collector or establishes
 execution, lifetime continuity, complete capture coverage or approved changes.
 
+### Replaying one loaded image after exit
+
+The [Windows test](../tools/test-mapped-image-journal.py) follows the
+same 64 bytes of a private, entry-point-free DLL through four acquisitions.
+It pins a one-byte change from the unmodified file before launching any
+child. A DIR64 self pointer at offset zero must point to the loaded
+object after relocation. Only byte 32 can qualify under the rule.
+
+The process handle, observed mapping, comparison and approval have
+separate checks. An operation must match its source report even when
+two acquisitions share an identical PE. Before unload the test closes
+both direct and source journals and replays the original comparison.
+After exit it removes the loaded copy, direct case and stdout, then
+replays from the managed store. It also removes the external policy
+and manifest after journaling the assessment. A different policy pin
+must fail. Read denial and cooperative interruption both remain gaps
+under the matching policy.
+
+The [procedure](MANUAL_TEST_CHECKLIST.md#owned-image-replay) runs through
+the Win32 process reader. The test does not require a driver, establish
+execution or authenticate a production publisher.
+
 ### Approved image changes
 
 `!kmon assess-image` evaluates a direct case, managed `.kncapture`, KMON `.knslice`

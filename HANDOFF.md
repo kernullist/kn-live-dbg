@@ -1,5 +1,17 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-29 · VS1 자체 DLL의 원본 종료 후 판정 재생
+
+**P02는 `b09e561f`까지 원격 `main`과 일치했다.** [P03·P06 실제 Windows 시험](docs/VALIDATION.md#owned-image-replay-on-2026-12-29)에서 동일한 DLL의 정상 재배치, 사전 승인한 1바이트 변경, 읽기 거부와 Ctrl+Break를 대조했다. 원본 파일과 프로세스, 직접 수집본 및 외부 승인 자료를 제거한 뒤 저장소에서 원래 범위의 판정을 재현했다. 미검증 두 건은 여전히 공백으로 분류된다. 프로세스 핸들 경로만 검증했으며 커널 읽기와 실행·파일 수명은 별도다.
+
+### 재개 순서
+
+1. [승인 저널 검사](tools/validate-image-approval-journal.ps1)의 긴 경로 문제를 우선 수정한다. 실제 CLI와 시험 도구에서 최종 235자, 임시 260자일 때 `capture_publication_failed`가 발생했다. 짧은 경로 통과는 원인 비교용이다. 기존 파일 보존과 게시 전 권한 검사를 유지하고 원래 경로로 재검증한다.
+2. [4가지 자체 DLL 시험](docs/MANUAL_TEST_CHECKLIST.md#owned-image-replay)을 반복한다. 일반 탐색과 거부·실패 분모, P04·P14 지원 범위, P16 부하 측정 및 [VS1](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)의 추가 참조 관계를 점검한다.
+3. Gate 0부터 4까지 전체 종료 판정은 보류한다. 실제 LA57·큰 페이지·물리 복사 오류, 장기 관측과 AddressSanitizer 한계는 계속 기록한다.
+
+---
+
 ## 2026-12-29 · Gate 0 진행 중 · P02 엔트리별 읽기 결과
 
 **[P01 장치 시험](docs/VALIDATION.md#owned-process-candidates-on-2026-12-29)은 `9f7fde40`까지 원격 `main`과 일치했다.** 이번 [P02 확장](docs/ARCHITECTURE.md#native-translation-read-status)은 지원 드라이버에 한해 기존 변환에서 읽은 각 엔트리의 원래 NTSTATUS와 복사 바이트 수를 보존한다. ABI 17의 접근 권한과 쓰기 기본 거부를 유지한다. [보고서](docs/COMMAND_REFERENCE.md#image-permission-queries)에서 호출 전달, 변환 성공, 루트 재확인 뒤의 판정 사용을 따로 확인한다.

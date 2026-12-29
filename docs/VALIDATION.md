@@ -37310,3 +37310,52 @@ Timings cover normal slices before serialization, with nearest-rank
 tail percentiles. These short blocks under varying load cannot establish
 a speedup or a deployment bound. Atomic entry lifetime, hardware LA57,
 large leaves, physical copy failures and production signing remain open.
+
+## Owned image replay on 2026-12-29
+
+[The product-mode procedure](MANUAL_TEST_CHECKLIST.md#owned-image-replay)
+used four real Windows children, a freshly linked x64 DLL with no
+entry point, and the actual `--verify-process-image` controller.
+All four copies shared a 32 MiB file with an unmapped overlay to allow
+a stop during reference publication. The [test](../tools/test-mapped-image-journal.py)
+computed the policy pin, rule and expected byte hashes before any child
+started. The Windows loader relocated each image away from its preferred
+base. The self pointer moved as expected. The probe data was never invoked.
+
+| Mode | Read attempts | Source calls | Compared bytes | Failed bytes | Approval result after exit |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Clean | 5 | 5 | 64 | 0 | No observed change |
+| Changed | 6 | 6 | 64 | 0 | One authorized byte, zero unexplained |
+| No access | 5 | 5 | 0 | 64 | Incomplete, Win32 299 on the data read |
+| Ctrl+Break | 1 | 0 | 0 | 64 | Incomplete, interrupted before source invocation |
+
+Before unload the direct and source journals closed and the original
+case replayed. Each child then released its module and exited. The
+test removed the loaded file, stdout and original case. Managed replay
+reproduced the same comparison, original claim and source outcome.
+Removing the external approval inputs after archival preserved the
+pinned historical assessment. Wrong case bindings and policy digests
+were rejected. Both incomplete acquisitions retained `observation_gap`.
+
+Review caught two differences between CLI replay and historical output.
+The standalone stop flag is absent for normal captures. The embedded v1
+approval replay omits the flag even on cancellation. The check now
+requires the exact [historical encoding](COMMAND_REFERENCE.md#replay-a-process-image-source-receipt)
+and independently verifies the saved interruption. The final run passed
+234 mapped-image checks and left no owned child. Another run rejected
+181 controlled alterations and malformed JSON inputs. The direct
+collection suites passed 591 harness and 614 product checks.
+
+Separate controls passed 266 live process checks using a synthetic PE
+buffer, 127 source checks and 541 source archive checks. The synthetic
+recipe suite passed 121 checks, the mapping suite 148 plus 653 independent
+checks, and the journal suite 116 plus 2,174 independent checks. This
+exercise used Win32 process handles. It does not establish driver read
+behavior, continuous mapping lifetime, real code execution or publisher
+authentication.
+
+An additional approval journal test exposed an independent publication
+failure. A 235-character capture path produced a 260-character pending
+path and failed before the requested commit boundary in both harness and
+product. A shorter copy of the same 109 input files passed 676 harness
+and 690 product checks. The short-root control does not close the issue.
