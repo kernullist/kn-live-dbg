@@ -4,19 +4,38 @@
 #include "TranslationReceipt.h"
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string_view>
 
 using DumpPhysicalReader = std::function<ObservationReadState(uint64_t, uint32_t, std::vector<uint8_t>*)>;
 using DumpObservedPhysicalReader = std::function<ObservationReadResult(uint64_t, uint32_t)>;
 
-struct DumpReadObservation
+struct DumpFileReadChecks
 {
-    ObservationSourceCapabilities Source;
+    uint64_t PhysicalReceipt = 0;
+    std::optional<uint64_t> FileOffset;
+    uint32_t BeforeStatus = 0;
+    bool BeforeMatched = false;
+    std::optional<uint32_t> SeekStatus, ReadStatus, AfterStatus;
+    std::optional<bool> AfterMatched;
+};
+
+struct DumpRangeObservation
+{
     ObservationReadRequest Request;
     ObservationReadResult Result;
-    ObservationReadSet PhysicalReads;
     std::vector<TranslationReceipt> Translations;
+    // One slot per translation. Null means no payload request. Zero means
+    // an attempted request could not obtain a physical receipt.
+    std::vector<std::optional<uint64_t>> PayloadReceipts;
+    std::vector<DumpFileReadChecks> FileChecks;
+};
+
+struct DumpReadObservation : DumpRangeObservation
+{
+    ObservationSourceCapabilities Source;
+    ObservationReadSet PhysicalReads;
 };
 
 // File offsets and digests describe the existing initialization reads. The
@@ -100,13 +119,37 @@ protected:
     ObservationReadResult ReadSpans(const ObservationReadRequest& request) override;
 
 private:
+    friend class DumpReadSession;
     friend std::unique_ptr<DumpObservationSource> OpenDumpObservationSource(const std::wstring&, std::wstring*, DumpInitializationObservation*, std::wstring_view);
+    std::shared_ptr<ObservationReadOperation> BeginPhysicalReads(ObservationOperationBudget budget) const;
+    DumpRangeObservation ReadRange(const ObservationReadRequest& request,
+        const std::shared_ptr<ObservationReadOperation>& operation);
     ObservationSourceCapabilities Caps;
     uint64_t Root;
     uint32_t PagingLevels;
     DumpPhysicalReader Reader;
     DumpObservedPhysicalReader ObservedReader;
+    std::function<ObservationReadResult(uint64_t, uint32_t, DumpFileReadChecks&)> FileReader;
     std::function<bool(uint32_t&)> FileIdentityMatches;
+};
+
+// Own the open source for the entire comparison. Physical attempts are
+// charged once across all virtual ranges. Callers retain their range results.
+class DumpReadSession final
+{
+public:
+    explicit DumpReadSession(std::unique_ptr<DumpObservationSource> source,
+        ObservationOperationBudget physicalBudget = {});
+    const ObservationSourceCapabilities& Capabilities() const;
+    DumpRangeObservation Read(const ObservationReadRequest& request);
+    ObservationReadSet Snapshot() const;
+
+private:
+    const std::unique_ptr<DumpObservationSource> Source;
+    const std::shared_ptr<ObservationReadOperation> Physical;
+    const std::wstring OperationId;
+    mutable std::mutex Mutex;
+    bool IdentityLost = false;
 };
 
 // Opens a bounded PAGE/DU64 full-dump run layout; never opens a live device.

@@ -16052,6 +16052,34 @@ no extra reads to populate the log. The depth decision distinguishes a usable
 context, a unique list match, disagreement and ambiguity. Collector ticks measure
 local access time. Verifying a digest later requires the original saved file.
 
+### Physical reads across dump ranges
+
+A [dump read session](../user/DumpObservationSource.h) owns one source
+and serializes virtual requests across one physical operation. Its
+budgets for bytes, calls, receipts, stored spans and elapsed time
+continue across ranges. Opening the source has its own initialization
+record. The same typed reader handles one-shot `dump-read /receipts`.
+It records each range's payload links and file checks without taking
+a cumulative copy of all previous reads after every page.
+
+Each [physical link](COMMAND_REFERENCE.md#dump-physical-links) joins
+one payload or page-table entry to a sequence in the physical read set.
+A file check describes the original handle queries before and after the
+lookup. A successful identity query can still report a mismatch. A hole
+in the physical runs can have two matching checks and no seek or transfer.
+A byte-range lock can allow the seek and reject the transfer. The
+physical result's `identity_revalidated` applies only to file metadata.
+The virtual result makes no general assertion about identity or lifetime.
+
+Cancellation and deadline flags propagate from walk, recheck and
+payload requests. A terminal stop prevents later pages in the range.
+An identity change in any span invalidates the whole virtual range
+and stops further file reads in the session. The original physical
+results remain available, including the bytes of earlier requests.
+A mismatched input token before admission does not invalidate a valid
+session. The [controlled checks](VALIDATION.md#physical-reads-across-dump-ranges-on-2026-12-29)
+distinguish these cases.
+
 ### Inherited kernel dump input
 
 The [restricted offline launch](COMMAND_REFERENCE.md#diagnose-a-kernel-dump-in-restricted-offline-mode)

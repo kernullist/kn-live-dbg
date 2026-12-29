@@ -1394,6 +1394,7 @@ DUMP_EVIDENCE_MARKERS = (*DUMP_EVIDENCE_SCHEMAS, *(f'"{field}"' for field in REB
                          '"reader"', '"leaf"', '"base"', "whea_driver_range_in_referenced_returns", "projected_code_matches_saved_bytes", "recorded_stack_matches_calculation", "recorded_stack_stable_across_image_sets", "recorded_stack_stable_across_pdb_sets", "same_signed_positions_to_zero_slots", "calculated_stack_transitions_match_reader", "calculated_return_positions_match_reader", "saved_window_matches_signed_reference", "reported_ip_bytes_in_saved_blocks", "saved_context_at_reported_instruction",
                          *(f'"{field}"' for field in EXCEPTION_CONTEXT_FIELDS), "exception_context_at_reported_instruction",
                          '"candidate_levels"', '"seek_win32_status"', '"first_file_sequence"', "saved_dump_probe", "saved_crash_probe",
+                         '"physical_receipt"', '"payload_receipts"', '"before_identity_win32_status"', '"after_identity_win32_status"',
                          '"expected_header_sha256"', '"range_evidence"', '"range_state"', '"span_sha256"', '"physical_read_sequence"', '"translation_reason"')
 DISK_IO_MARKERS = (DISK_IO_SCHEMA, DISK_REQUEST_SCHEMA, *FILE_OPERATION_SCHEMAS, '"disk_event_ordinal"', '"high_res_response_ticks"', '"longest_response_ties"',
                    '"response_ticks_per_second"', '"decoded_disk_records"', '"cross_provider_join"', '"packet_first_ordinal"',
@@ -1627,6 +1628,9 @@ DUMP_EVIDENCE_FIELDS = tuple(frozenset(fields) for fields in (
     ("purpose", "candidate_levels", "virtual_address", "requested_bytes"),
     ("parser_accepted", "first_file_sequence", "file_read_count"),
     ("seek_win32_status", "read_win32_status", "hash_input_bytes"),
+    ("payload_receipts", "file_checks"), ("physical_receipt", "file_offset"),
+    ("before_identity_matched", "before_identity_win32_status"),
+    ("after_identity_matched", "after_identity_win32_status"),
 ))
 ETL_ROTATION_FIELDS = tuple(frozenset(fields) for fields in (
     ("expected_inventory_sha256", "trusted_key_sha256"), ("ordinal", "etl_bytes", "etl_sha256"),

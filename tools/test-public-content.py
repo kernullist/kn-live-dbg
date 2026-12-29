@@ -4050,6 +4050,19 @@ class PublicContentTests(unittest.TestCase):
                 text = "private report\n" + json.dumps(obj, indent=2)[:-1]
                 self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("log.txt", text.encode(encoding))})
 
+    def test_dump_physical_links(self):
+        checks = dict(physical_receipt="3", file_offset="4096", before_identity_matched=True,
+                      before_identity_win32_status=0, seek_win32_status=0, read_win32_status=33,
+                      after_identity_matched=True, after_identity_win32_status=0)
+        for obj in (checks, dict(payload_receipts=["3", None], file_checks=[]),
+                    dict(physical_receipt="0", file_offset=None), dict(before_identity_matched=False,
+                    before_identity_win32_status=5), dict(after_identity_matched=False, after_identity_win32_status=0)):
+            for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+                for indent in (None, 2):
+                    text = "log\n" + json.dumps(dict(nested=[obj]), indent=indent)[:-2]
+                    self.assertTrue(AUDIT.inspect("export.log", text.encode(encoding)))
+        self.assertFalse(AUDIT.inspect("guide.md", b"Compare payload_receipts with file_checks for the same read."))
+
     def test_saved_etl_capability_exports(self):
         nested = dict(schema="kn.etl_capability_probe.v1", expected_sha256="a" * 64)
         report = dict(schema="kn.capabilities.v1", target_probed=False, scope="saved_etl_probe", probe=nested)

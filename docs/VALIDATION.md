@@ -37825,3 +37825,53 @@ charged calls. Only six of nine scans reported complete coverage.
 Temporary services stopped, were deleted and were absent afterward.
 Child exit was checked. These intervals cannot establish a deployment
 wait bound, a timing improvement or the absence of hidden processes.
+
+## Physical reads across dump ranges on 2026-12-29
+
+The [shared physical operation](ARCHITECTURE.md#physical-reads-across-dump-ranges)
+and [file links](COMMAND_REFERENCE.md#dump-physical-links) were exercised
+on Windows 11 x64 build 28000.3782. The files contained constructed
+AMD64 PAGE/DU64 layouts. All target addresses and bytes came from
+fixtures. No live device, kernel crash or target execution was involved.
+
+**Fault injection and budgets.** Seven of nine new callback tests failed
+on the preceding implementation. Cancellation or deadline flags could
+disappear at an initial entry or a recheck. A changed source reported
+in a nonfinal span could be missed in any of the three phases. The
+updated code passed these tests and their cross-page variants. Losing
+identity in the second page discarded the entire virtual result while
+retaining the original physical reads. Admission with a stale request
+spent no physical budget. Starting a new range did not reset the limits.
+The six four/five-level and 4 KiB, 2 MiB and 1 GiB fixture combinations
+covered byte, call, receipt, span and deadline exhaustion. The test
+distinguished an unissued payload from one with no saved receipt.
+
+**File and product checks.** `tools/validate-dump-source.ps1 -Product`
+with controller `B3028649989C23F1` and harness `B63966A1370AB8CB` passed
+246 C++ checks, 227 CLI controls with one symlink scenario skipped,
+initialization checks, the independent physical reader and 66 saved
+dump capability launches. Running the CLI controls under an administrator
+token separately passed 231 checks with no symlink skip.
+
+* The [independent reader](../tools/test-dump-physical-links.py) checked
+  41 cases with 246 physical attempts. It matched the original table
+  bytes, decoded entries, data spans, offsets and status domains.
+  Review corrected an initial expectation that reused the first 4 KiB
+  frame on the next page. The saved entries were `0x9003` and `0xa003`.
+  The final test rejected 2,092 field, count and byte changes.
+* Actual exclusive byte-range locks on the constructed files produced
+  Win32 error 33 on 21 table reads and six payload reads. A failed
+  table read had no payload link. Each locked payload retained the
+  successful recheck and a zero-byte transfer. Uncaptured data had
+  neither a seek nor a read status. Identity-change callbacks above
+  do not demonstrate a real replacement of the deny-write file.
+* Translation controls passed 65 checks and 13 independent reports.
+  The existing image recipe CLI passed 361 controls. The controller
+  passed the complete self-test including 581 console, 114 timeline,
+  127 image-read and 3,112 command checks. Twelve record-event trials
+  passed 27,186 replay checks and eight image tests passed. Public
+  content controls passed 181 tests, including private link fragments.
+
+The session is available to multi-range callers. This check did not
+connect the image comparator to that session. Real crash files, hardware
+LA57, mapping lifetime and production deployment remain unqualified.

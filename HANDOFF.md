@@ -1,5 +1,17 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-29 · Gate 0 P02 덤프 물리 읽기와 중단 전파
+
+**핸들 소유 PID 변경은 `005be7c7`까지 원격 `main`과 일치했다.** [덤프 읽기 세션](docs/ARCHITECTURE.md#physical-reads-across-dump-ranges)은 여러 가상 범위의 물리 읽기 한도를 공유한다. [검증 기록](docs/VALIDATION.md#physical-reads-across-dump-ranges-on-2026-12-29)에서 수정 전 실패한 모의 중단 7건과 실제 Windows 파일 잠금 27건을 구분했다. 합성 덤프에서 C++ 246건, 별도 판독 41개 사례·변조 2,092건, 기존 이미지 CLI 361건이 통과했다. 이번 단계는 실제 장애 덤프와 장치 시험을 포함하지 않는다.
+
+### 재개 순서
+
+1. `!kmon verify-image`의 비교에 [덤프 세션](user/DumpObservationSource.h)을 연결한다. `CaptureObservedImageRecipe`의 가상 읽기 원본과 같은 작업의 초기화·변환·물리 읽기·파일 결과를 연결하고, 기존 `kn.image_recipe.v1`과 현재 재생을 보존한다. 비교가 수행되지 않거나 원본을 읽지 못한 경우도 기록한다.
+2. 고정한 원본·변경·부분 읽기·잠금·오염 입력에서 주소 폭과 바이트 범위를 별도 판독한다. 실제 Windows 입출력, 합성 페이지, 실제 덤프와 장치 관측을 분리한다.
+3. P01·P16의 CID 부분 수집 원인과 고부하 대기시간, P07의 시계·세대, P14 실행 범위를 이어간다. ASan, 운영 서명, 물리 LA57·큰 페이지·물리 읽기 오류, WOW64 및 전체 Gate 0~4는 미완료다.
+
+---
+
 ## 2026-12-29 · Gate 0 P01·P16 핸들 소유 PID 수집
 
 **파서 시작 수정은 `66a989a1`까지 원격 `main`과 일치했다.** [핸들 스냅숏의 소유 PID](docs/ARCHITECTURE.md#process-handle-owners)를 직접 사용한다. 상세 핸들 명령과 드라이버는 그대로다. [모의·실기기 결과](docs/VALIDATION.md#process-handle-owners-on-2026-12-29)에서 검토 후 코드로 측정한 9회 모두 소유자 목록은 완전했고 이 단계의 보조 장치 읽기는 0회였다. CID 완전 수집은 6회다. 2회는 부분 목록을 반영했고 1회는 호출 한도로 205건을 반영하지 않았다. 후보 385건을 모두 시도했고 그중 1건은 미검증이다. 임시 서비스와 자식은 정리했다.

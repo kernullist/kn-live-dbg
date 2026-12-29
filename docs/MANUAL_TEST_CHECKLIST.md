@@ -391,6 +391,16 @@ domain separation. Compare `/receipts` with the original dump-read bytes and
 count every table, recheck and payload attempt. These synthetic dump controls do
 not establish real LA57, target MAXPHYADDR/NXE, live root lifetime or CPU access.
 
+Run `tools/validate-dump-source.ps1 -Product <controller>` for the C++
+session checks plus the CLI, initialization, [physical links](COMMAND_REFERENCE.md#dump-physical-links)
+and capability readers on the same fixture set. Confirm that locking
+one entry prevents a payload call, while locking the data page leaves
+the walk intact. Compare table offsets and data bytes with the file.
+Keep a skipped symlink separate from a tested rejection. Check a stop on
+the second page and a later request that would exceed the shared budget.
+[Recorded results](VALIDATION.md#physical-reads-across-dump-ranges-on-2026-12-29)
+separate callback faults from Windows file locks.
+
 Run `tools/validate-native-read.ps1 -Sanitize` for the production transport's
 versioned/legacy responses, request binding, raw NTSTATUS/Win32 separation,
 partial prefixes, count/status contradictions, malformed/truncated replies and

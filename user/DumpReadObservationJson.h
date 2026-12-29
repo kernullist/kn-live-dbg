@@ -3,12 +3,51 @@
 #include "DumpObservationSource.h"
 #include "TranslationReceiptJson.h"
 
+inline std::wstring DumpPhysicalLinksJson(const DumpRangeObservation& range)
+{
+    const auto id = [](uint64_t value)
+    {
+        return mcpjson::Quote(std::to_wstring(value));
+    };
+    const auto status = [](std::optional<uint32_t> value)
+    {
+        return value ? std::to_wstring(*value) : L"null";
+    };
+    std::wstring json = L"{\"payload_receipts\":[";
+    for (const auto& payload : range.PayloadReceipts)
+    {
+        if (&payload != &range.PayloadReceipts.front())
+        {
+            json += L",";
+        }
+        json += payload ? id(*payload) : L"null";
+    }
+    json += L"],\"file_checks\":[";
+    for (const auto& file : range.FileChecks)
+    {
+        if (&file != &range.FileChecks.front())
+        {
+            json += L",";
+        }
+        json += L"{\"physical_receipt\":" + id(file.PhysicalReceipt) +
+            L",\"file_offset\":" + (file.FileOffset ? id(*file.FileOffset) : L"null") +
+            L",\"before_identity_matched\":" + (file.BeforeMatched ? L"true" : L"false") +
+            L",\"before_identity_win32_status\":" + status(file.BeforeStatus) +
+            L",\"seek_win32_status\":" + status(file.SeekStatus) +
+            L",\"read_win32_status\":" + status(file.ReadStatus) +
+            L",\"after_identity_matched\":" + (!file.AfterMatched ? L"null" : *file.AfterMatched ? L"true" : L"false") +
+            L",\"after_identity_win32_status\":" + status(file.AfterStatus) + L"}";
+    }
+    return json + L"]}";
+}
+
 inline std::wstring DumpReadObservationJson(const DumpReadObservation& observed)
 {
     std::wstring json = L"{\"schema\":\"kn.dump_read.v1\",\"scope\":\"requested_range_after_source_initialization\","
         L"\"initialization_reads_included\":false,\"collector_authenticated\":false,\"read\":" +
         ObservationReadJson(observed.Source, observed.Request, observed.Result) +
-        L",\"physical_read_set\":" + ObservationReadSetJson(observed.PhysicalReads) + L",\"translations\":[";
+        L",\"physical_read_set\":" + ObservationReadSetJson(observed.PhysicalReads) +
+        L",\"physical_links\":" + DumpPhysicalLinksJson(observed) + L",\"translations\":[";
     for (const auto& translation : observed.Translations)
     {
         if (&translation != &observed.Translations.front()) { json += L","; }

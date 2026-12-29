@@ -1217,6 +1217,20 @@ opening; initialization probes are not included. Unknown dump CPU features leave
 paging permissions null, and matching rechecks do not establish mapping lifetime
 or execution. The existing command without `/receipts` keeps its original schema.
 
+<a id="dump-physical-links"></a>
+
+In current reports, `physical_links.payload_receipts` has one entry per
+translation. A string identifies the payload in `physical_read_set.reads`.
+Null means no payload request and `"0"` means a request lacked a saved
+receipt. Check `recording_complete`. Each `file_checks` row identifies
+its physical receipt and file offset. A missing run has a null offset.
+A request denied before the file reader has no such row. Check the
+Win32 seek and read statuses separately from both identity queries.
+A null status marks an unattempted call. Match the identity booleans
+even when the query returned zero. [Scope and stop rules](ARCHITECTURE.md#physical-reads-across-dump-ranges)
+also apply to the range nested under `/init-receipts`. Earlier reports
+can lack `physical_links`.
+
 Use `/init-receipts` for the evidence used to open the dump. For example, the
 four-level fixture from `tools/validate-dump-source.ps1` can be read from its fixture directory:
 

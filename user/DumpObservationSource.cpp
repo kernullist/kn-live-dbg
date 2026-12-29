@@ -197,37 +197,48 @@ namespace
             return SameReadIdentity(receipt) ? ObservationReadState::NotCaptured : ObservationReadState::IdentityChanged;
         }
 
-        ObservationReadResult PhysicalObserved(uint64_t address, uint32_t length)
+        ObservationReadResult PhysicalObserved(uint64_t address, uint32_t length, DumpFileReadChecks& checks)
         {
             ObservationReadResult result;
+            result.BackendContract = L"win32_dump_file_read";
+            result.BackendCopyAttemptKnown = true;
             ObservationReadSpan span{address, length, ObservationReadState::NotCaptured, {}};
             std::lock_guard<std::mutex> lock(Mutex);
-            if (!Unchanged())
+            DWORD status = ERROR_SUCCESS;
+            checks.BeforeMatched = Unchanged(&status);
+            checks.BeforeStatus = status;
+            if (!checks.BeforeMatched)
             {
                 result.State = ObservationReadState::IdentityChanged;
+                result.ValidationReason = L"dump_identity_changed_before_read";
                 return result;
             }
             for (const auto& run : Runs)
             {
-                if (address < run.Base || address - run.Base >= run.Bytes || length > run.Bytes - (address - run.Base)) { continue; }
+                if (address < run.Base || address - run.Base >= run.Bytes || length > run.Bytes - (address - run.Base))
+                {
+                    continue;
+                }
                 const uint64_t offset = run.Offset + address - run.Base;
+                checks.FileOffset = offset;
                 LARGE_INTEGER position{};
                 position.QuadPart = static_cast<LONGLONG>(offset);
                 result.NativeStatusDomain = L"win32";
-                result.TransferredBytesKnown = true;
-                result.BackendContract = L"win32_dump_file_read";
-                result.BackendCopyAttemptKnown = true;
                 span.State = ObservationReadState::Failed;
                 if (!SetFilePointerEx(Handle, position, nullptr, FILE_BEGIN))
                 {
                     result.NativeStatus = GetLastError();
+                    checks.SeekStatus = result.NativeStatus;
                     break;
                 }
+                checks.SeekStatus = ERROR_SUCCESS;
                 DWORD copied = 0;
                 std::vector<uint8_t> bytes(length);
                 result.BackendCopyAttempted = true;
                 const bool read = ReadFile(Handle, bytes.data(), length, &copied, nullptr) != FALSE;
                 result.NativeStatus = read ? ERROR_SUCCESS : GetLastError();
+                checks.ReadStatus = result.NativeStatus;
+                result.TransferredBytesKnown = true;
                 result.TransferredBytes = copied;
                 if (copied > length)
                 {
@@ -253,13 +264,16 @@ namespace
                 }
                 break;
             }
-            if (!Unchanged())
+            checks.AfterMatched = Unchanged(&status);
+            checks.AfterStatus = status;
+            if (!*checks.AfterMatched)
             {
                 result.Spans.clear();
                 result.State = ObservationReadState::IdentityChanged;
                 result.ValidationReason = L"dump_identity_changed";
                 return result;
             }
+            result.IdentityRevalidated = true;
             result.Spans.push_back(std::move(span));
             return result;
         }
@@ -439,22 +453,31 @@ ObservationReadResult DumpObservationSource::ReadSpans(const ObservationReadRequ
     return result;
 }
 
-DumpReadObservation DumpObservationSource::ReadWithReceipts(const ObservationReadRequest& request, ObservationOperationBudget budget)
+std::shared_ptr<ObservationReadOperation> DumpObservationSource::BeginPhysicalReads(
+    ObservationOperationBudget budget) const
 {
-    DumpReadObservation observed;
-    observed.Source = Caps;
+    if (Caps.SourceId.empty() || Caps.SourceId.size() > 1900)
+    {
+        return {};
+    }
+    static std::atomic<uint64_t> serial{0};
+    return std::make_shared<ObservationReadOperation>(L"dump_read:" + std::to_wstring(++serial),
+        Caps.SourceId, Caps.SourceId + L":virtual", budget);
+}
+
+DumpRangeObservation DumpObservationSource::ReadRange(const ObservationReadRequest& request,
+    const std::shared_ptr<ObservationReadOperation>& operation)
+{
+    DumpRangeObservation observed;
     observed.Request = request;
     observed.Request.Cancellation = nullptr;
-    if (Caps.SourceId.empty() || Caps.SourceId.size() > 1900)
+    if (!operation)
     {
         observed.Result.SourceId = Caps.SourceId;
         observed.Result.State = ObservationReadState::IdentityChanged;
         observed.Result.ValidationReason = L"invalid_dump_source_identity";
         return observed;
     }
-    static std::atomic<uint64_t> serial{0};
-    auto operation = std::make_shared<ObservationReadOperation>(L"dump_read:" + std::to_wstring(++serial),
-        Caps.SourceId, Caps.SourceId + L":virtual", budget);
     CallbackObservationSource physical;
     physical.Caps.SourceId = Caps.SourceId + L":physical";
     physical.Caps.Consistency = L"offline_dump";
@@ -463,11 +486,21 @@ DumpReadObservation DumpObservationSource::ReadWithReceipts(const ObservationRea
     physical.Caps.AddressSpace.PhysicalAddressBits = 52;
     physical.Reader = [&](const ObservationReadRequest& item)
     {
-        if (ObservedReader) { return ObservedReader(item.Address, item.Length); }
+        if (FileReader)
+        {
+            return FileReader(item.Address, item.Length, observed.FileChecks.emplace_back());
+        }
+        if (ObservedReader)
+        {
+            return ObservedReader(item.Address, item.Length);
+        }
         ObservationReadResult read;
         ObservationReadSpan span{item.Address, item.Length, ObservationReadState::Failed, {}};
         span.State = Reader(item.Address, item.Length, &span.Bytes);
-        if (span.State != ObservationReadState::Complete) { span.Bytes.clear(); }
+        if (span.State != ObservationReadState::Complete)
+        {
+            span.Bytes.clear();
+        }
         read.Spans.push_back(std::move(span));
         return read;
     };
@@ -486,47 +519,89 @@ DumpReadObservation DumpObservationSource::ReadWithReceipts(const ObservationRea
     virtualSource.Reader = [&](const ObservationReadRequest& item)
     {
         ObservationReadResult result;
+        bool identityLost = false;
+        size_t nextFile = 0;
+        const auto observe = [&](const ObservationReadResult& read)
+        {
+            // A denied or cancelled admission never entered the file reader.
+            if (FileReader && read.BackendContract == L"win32_dump_file_read")
+            {
+                observed.FileChecks.at(nextFile++).PhysicalReceipt = read.ReadReceiptId;
+            }
+            result.CancellationObserved = result.CancellationObserved || read.CancellationObserved ||
+                read.State == ObservationReadState::Cancelled;
+            result.OperationDeadlineExceeded = result.OperationDeadlineExceeded || read.OperationDeadlineExceeded;
+            identityLost = identityLost || read.State == ObservationReadState::IdentityChanged;
+            for (const auto& span : read.Spans)
+            {
+                identityLost = identityLost || span.State == ObservationReadState::IdentityChanged;
+                result.CancellationObserved = result.CancellationObserved || span.State == ObservationReadState::Cancelled;
+            }
+        };
         uint32_t done = 0;
         while (done < item.Length)
         {
             const uint64_t current = item.Address + done;
             const auto chunk = (std::min)(item.Length - done, static_cast<uint32_t>(PageBytes - (current & (PageBytes - 1))));
-            auto translated = TranslateObservedAddress(recorded, root, [&]() { return root; }, current, chunk, item.Cancellation);
-            const auto state = translated.State;
-            const auto translatedAddress = translated.PhysicalAddress;
-            observed.Translations.push_back(std::move(translated));
-            if (state == ObservationReadState::Complete)
+            auto& translation = observed.Translations.emplace_back(
+                TranslateObservedAddress(recorded, root, [&]()
+                {
+                    return root;
+                }, current, chunk, item.Cancellation));
+            auto& payload = observed.PayloadReceipts.emplace_back();
+            for (const auto& entry : translation.Entries)
             {
-                ObservationReadRequest physicalRequest;
-                physicalRequest.SourceId = physical.Caps.SourceId;
-                physicalRequest.Address = translatedAddress;
-                physicalRequest.Length = chunk;
-                physicalRequest.ByteBudget = chunk;
-                physicalRequest.Cancellation = item.Cancellation;
-                const auto data = recorded.Read(physicalRequest);
-                result.CancellationObserved = result.CancellationObserved || data.CancellationObserved;
-                result.OperationDeadlineExceeded = result.OperationDeadlineExceeded || data.OperationDeadlineExceeded;
-                if (data.CancellationObserved || data.OperationDeadlineExceeded || data.Spans.empty())
+                observe(entry.Read);
+            }
+            if (identityLost)
+            {
+                translation.State = ObservationReadState::IdentityChanged;
+                translation.Reason = L"page_table_source_changed";
+            }
+            if (translation.State == ObservationReadState::Complete)
+            {
+                ObservationReadRequest dataRequest;
+                dataRequest.SourceId = physical.Caps.SourceId;
+                dataRequest.Address = translation.PhysicalAddress;
+                dataRequest.Length = chunk;
+                dataRequest.ByteBudget = chunk;
+                dataRequest.Cancellation = item.Cancellation;
+                auto data = recorded.Read(dataRequest);
+                payload = data.ReadReceiptId;
+                observe(data);
+                if (!identityLost && !result.CancellationObserved && !result.OperationDeadlineExceeded)
                 {
-                    result.Spans.push_back({current, chunk, data.CancellationObserved ? ObservationReadState::Cancelled :
-                        data.OperationDeadlineExceeded ? ObservationReadState::BudgetDeferred : data.State, {}});
-                }
-                else
-                {
-                    for (auto span : data.Spans)
+                    if (data.Spans.empty())
                     {
-                        span.Address = current + span.Address - translatedAddress;
+                        result.Spans.push_back({current, chunk, data.State, {}});
+                    }
+                    for (auto& span : data.Spans)
+                    {
+                        span.Address = current + (span.Address - translation.PhysicalAddress);
                         result.Spans.push_back(std::move(span));
                     }
                 }
             }
             else
             {
-                result.Spans.push_back({current, chunk, state, {}});
+                identityLost = identityLost || translation.State == ObservationReadState::IdentityChanged;
+                result.CancellationObserved = result.CancellationObserved || translation.State == ObservationReadState::Cancelled;
+                if (!result.CancellationObserved && !result.OperationDeadlineExceeded)
+                {
+                    result.Spans.push_back({current, chunk, translation.State, {}});
+                }
             }
-            if (result.Spans.back().State == ObservationReadState::IdentityChanged)
+            // Preserve the physical receipts, but never return bytes from a
+            // changed source or attempt a later page after a terminal stop.
+            if (identityLost)
             {
                 result.Spans = {{item.Address, item.Length, ObservationReadState::IdentityChanged, {}}};
+                break;
+            }
+            if (result.CancellationObserved || result.OperationDeadlineExceeded)
+            {
+                result.Spans.push_back({current, item.Length - done, result.CancellationObserved ?
+                    ObservationReadState::Cancelled : ObservationReadState::BudgetDeferred, {}});
                 break;
             }
             done += chunk;
@@ -534,9 +609,70 @@ DumpReadObservation DumpObservationSource::ReadWithReceipts(const ObservationRea
         return result;
     };
     observed.Result = virtualSource.Read(request);
-    observed.PhysicalReads = operation->Snapshot();
-    observed.Result.OperationId = observed.PhysicalReads.OperationId;
     return observed;
+}
+
+DumpReadObservation DumpObservationSource::ReadWithReceipts(const ObservationReadRequest& request,
+    ObservationOperationBudget budget)
+{
+    const auto physical = BeginPhysicalReads(budget);
+    DumpReadObservation observed;
+    observed.Source = Caps;
+    static_cast<DumpRangeObservation&>(observed) = ReadRange(request, physical);
+    if (physical)
+    {
+        observed.PhysicalReads = physical->Snapshot();
+        observed.Result.OperationId = observed.PhysicalReads.OperationId;
+    }
+    return observed;
+}
+
+DumpReadSession::DumpReadSession(std::unique_ptr<DumpObservationSource> source, ObservationOperationBudget physicalBudget)
+    : Source(std::move(source)), Physical(Source ? Source->BeginPhysicalReads(physicalBudget) : nullptr),
+      OperationId(Physical ? Physical->Snapshot().OperationId : L"")
+{
+    if (!Physical)
+    {
+        throw std::invalid_argument("a qualified dump source is required");
+    }
+}
+
+const ObservationSourceCapabilities& DumpReadSession::Capabilities() const
+{
+    return Source->Capabilities();
+}
+
+DumpRangeObservation DumpReadSession::Read(const ObservationReadRequest& request)
+{
+    std::lock_guard<std::mutex> lock(Mutex);
+    if (IdentityLost)
+    {
+        DumpRangeObservation denied;
+        denied.Request = request;
+        denied.Request.Cancellation = nullptr;
+        CallbackObservationSource stopped;
+        stopped.Caps = Capabilities();
+        stopped.Reader = [](const ObservationReadRequest&)
+        {
+            ObservationReadResult result;
+            result.State = ObservationReadState::IdentityChanged;
+            result.ValidationReason = L"dump_identity_previously_lost";
+            return result;
+        };
+        denied.Result = stopped.Read(request);
+        denied.Result.OperationId = OperationId;
+        return denied;
+    }
+    auto range = Source->ReadRange(request, Physical);
+    range.Result.OperationId = OperationId;
+    IdentityLost = range.Result.State == ObservationReadState::IdentityChanged && !range.Translations.empty();
+    return range;
+}
+
+ObservationReadSet DumpReadSession::Snapshot() const
+{
+    std::lock_guard<std::mutex> lock(Mutex);
+    return Physical->Snapshot();
 }
 
 std::unique_ptr<DumpObservationSource> OpenDumpObservationSource(const std::wstring& path, std::wstring* error,
@@ -695,8 +831,11 @@ std::unique_ptr<DumpObservationSource> OpenDumpObservationSource(const std::wstr
         initialization->Decision = validCr4 ? L"context_depth" : L"unique_probe";
     }
     error->clear();
-    auto source = std::make_unique<DumpObservationSource>(file->Id, header.DirectoryTableBase, levels, reader,
-        [file](uint64_t address, uint32_t length) { return file->PhysicalObserved(address, length); });
+    auto source = std::make_unique<DumpObservationSource>(file->Id, header.DirectoryTableBase, levels, reader);
+    source->FileReader = [file](uint64_t address, uint32_t length, DumpFileReadChecks& checks)
+    {
+        return file->PhysicalObserved(address, length, checks);
+    };
     source->FileIdentityMatches = [file](uint32_t& status) {
         DWORD win32 = ERROR_SUCCESS;
         const bool matched = file->Unchanged(&win32);

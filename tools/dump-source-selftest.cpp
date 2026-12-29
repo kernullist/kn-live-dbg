@@ -81,6 +81,85 @@ namespace
             return !file.fail();
         }
     };
+
+    void CheckSession(const std::filesystem::path& path, const Fixture& fixture, uint32_t levels, uint32_t leaf)
+    {
+        const uint32_t entries = 2 * (levels - leaf + 1);
+        const uint32_t calls = entries + 1;
+        ObservationOperationBudget budget;
+        budget.MaximumBytes = 3 * (8 * entries + 8);
+        DumpReadSession session(OpenDumpObservationSource(path.wstring(), nullptr), budget);
+        ObservationReadRequest request{session.Capabilities().SourceId, fixture.Virtual, 8, 8};
+        auto stale = request;
+        stale.SourceId += L"_changed";
+        std::atomic<bool> cancelled{true};
+        request.Cancellation = &cancelled;
+        const auto rejected = session.Read(request);
+        Check(rejected.Result.State == ObservationReadState::Cancelled && !rejected.Request.Cancellation &&
+            session.Read(stale).Result.State == ObservationReadState::IdentityChanged &&
+            session.Snapshot().TotalAttempts == 0, "virtual admission failures spend no physical calls");
+        cancelled = false;
+        const auto first = session.Read(request);
+        Check(first.Result.State == ObservationReadState::Complete && !first.Request.Cancellation &&
+            first.PayloadReceipts.size() == 1 && first.PayloadReceipts[0] == calls &&
+            first.FileChecks.size() == calls && first.FileChecks.back().FileOffset == 0x7000,
+            "first range links the payload to the mapped run");
+        request.Address += 0xff8;
+        request.Length = 16;
+        request.ByteBudget = 16;
+        const auto second = session.Read(request);
+        Check(second.Result.State == ObservationReadState::Partial && second.PayloadReceipts.size() == 2 &&
+            second.PayloadReceipts[0] == 2 * calls && second.PayloadReceipts[1] == 3 * calls &&
+            second.FileChecks.size() == 2 * calls && second.FileChecks.front().PhysicalReceipt == calls + 1 &&
+            second.FileChecks.back().PhysicalReceipt == 3 * calls && !second.FileChecks.back().FileOffset &&
+            !second.FileChecks.back().SeekStatus && !second.FileChecks.back().ReadStatus &&
+            second.FileChecks.back().BeforeMatched && second.FileChecks.back().AfterMatched == true,
+            "cross-page hole has identity checks and no file transfer");
+        request.Address = fixture.Virtual;
+        request.Length = 8;
+        const auto denied = session.Read(request);
+        const auto set = session.Snapshot();
+        Check(denied.Result.State == ObservationReadState::BudgetDeferred && denied.FileChecks.empty() &&
+            denied.PayloadReceipts.size() == 1 && !denied.PayloadReceipts[0] &&
+            set.TotalAttempts == 3 * calls + 1 && set.ChargedSourceCalls == 3 * calls &&
+            set.ChargedBytes == budget.MaximumBytes && set.Reads.back().AdmissionReason == L"operation_read_budget" &&
+            first.Result.OperationId == set.OperationId && second.Result.OperationId == set.OperationId &&
+            denied.Result.OperationId == set.OperationId && first.Result.Spans.front().Bytes.size() == 8,
+            "next range cannot reset the byte budget or replace earlier evidence");
+        for (unsigned mode = 0; mode < 4; ++mode)
+        {
+            ObservationOperationBudget limit;
+            if (mode == 0)
+            {
+                limit.MaximumSourceCalls = entries;
+            }
+            else if (mode == 1)
+            {
+                limit.MaximumReceipts = entries;
+            }
+            else if (mode == 2)
+            {
+                limit.MaximumStoredSpans = entries + 7;
+            }
+            else
+            {
+                limit.MaximumElapsedMs = 0;
+            }
+            DumpReadSession limited(OpenDumpObservationSource(path.wstring(), nullptr), limit);
+            request.SourceId = limited.Capabilities().SourceId;
+            const auto range = limited.Read(request);
+            const auto snapshot = limited.Snapshot();
+            const std::optional<uint64_t> link = mode == 3 ? std::nullopt :
+                std::optional<uint64_t>(mode == 1 ? 0 : calls);
+            Check(range.Result.State == ObservationReadState::BudgetDeferred && range.Result.Spans.size() == 1 &&
+                range.Result.Spans.front().Bytes.empty() && range.PayloadReceipts.size() == 1 &&
+                range.PayloadReceipts.front() == link && range.FileChecks.size() == (mode == 3 ? 0 : entries) &&
+                snapshot.TotalAttempts == (mode == 3 ? 1 : calls) && snapshot.UnrecordedAttempts == (mode == 1 ? 1u : 0u) &&
+                snapshot.ChargedSourceCalls == range.FileChecks.size() &&
+                range.Result.OperationDeadlineExceeded == (mode == 3) && snapshot.ReservedSpanSlots == 0 &&
+                snapshot.OperationId != set.OperationId, "call, receipt, span and deadline stops retain separate payload links");
+        }
+    }
 }
 
 int wmain(int argc, wchar_t** argv)
@@ -143,6 +222,20 @@ int wmain(int argc, wchar_t** argv)
     callbackCalls = 0;
     Check(invalid.ReadWithReceipts(declaredRequest).Result.State == ObservationReadState::IdentityChanged && callbackCalls == 0,
         "unqualified recorded source fails before allocating an operation or reading");
+    for (const bool absentSource : {true, false})
+    {
+        bool rejected = false;
+        try
+        {
+            DumpReadSession session(absentSource ? nullptr : std::make_unique<DumpObservationSource>(invalid));
+            static_cast<void>(session.Snapshot());
+        }
+        catch (const std::invalid_argument&)
+        {
+            rejected = true;
+        }
+        Check(rejected && !callbackCalls, "session requires an initialized source before physical admission");
+    }
     for (uint32_t levels : {4u, 5u})
     {
         for (uint32_t leaf : {1u, 2u, 3u})
@@ -235,6 +328,7 @@ int wmain(int argc, wchar_t** argv)
                 "original physical and virtual bytes outlive the dump handle");
             source = OpenDumpObservationSource(path.wstring(), &error);
             Check(source && source->Capabilities().SourceId != oldId, "reopened source receives a new connection identity");
+            CheckSession(path, fixture, levels, leaf);
         }
     }
     Fixture fixture(4, 1);
@@ -418,6 +512,83 @@ int wmain(int argc, wchar_t** argv)
     const auto invalidated = replaced.Read(changedRequest);
     Check(invalidated.State == ObservationReadState::IdentityChanged && invalidated.Spans.size() == 1 &&
         invalidated.Spans[0].Bytes.empty(), "source replacement discards bytes already collected in the same read");
+    for (const unsigned at : {1u, 8u, 9u})
+    {
+        for (const auto fault : {ObservationReadState::Cancelled, ObservationReadState::BudgetDeferred,
+            ObservationReadState::IdentityChanged})
+        {
+            unsigned calls = 0;
+            unsigned faultAt = at;
+            const auto read = [&](uint64_t address, uint32_t length)
+            {
+                ObservationReadResult result;
+                ObservationReadSpan span{address, length, ObservationReadState::Complete, {}};
+                if (address < 0x6000)
+                {
+                    const size_t offset = static_cast<size_t>(0x2000 + address - 0x1000);
+                    span.Bytes.assign(changed.Bytes.begin() + offset, changed.Bytes.begin() + offset + length);
+                }
+                else
+                {
+                    span.Bytes.assign(length, 0x42);
+                }
+                if (++calls == faultAt)
+                {
+                    result.CancellationObserved = fault == ObservationReadState::Cancelled;
+                    result.OperationDeadlineExceeded = fault == ObservationReadState::BudgetDeferred;
+                    if (fault == ObservationReadState::IdentityChanged)
+                    {
+                        result.Spans.push_back({address, 1, fault, {}});
+                        ++span.Address;
+                        --span.RequestedBytes;
+                        span.Bytes.erase(span.Bytes.begin());
+                    }
+                }
+                result.Spans.push_back(std::move(span));
+                return result;
+            };
+            DumpObservationSource injected(declaredRequest.SourceId, 0x1000, 4, failed, read);
+            const auto trace = injected.ReadWithReceipts(declaredRequest);
+            const auto& result = trace.Result;
+            Check(calls == at && trace.PhysicalReads.Reads.size() == at &&
+                result.State == fault && result.Spans.size() == 1 && result.Spans.front().Bytes.empty() &&
+                result.CancellationObserved == (fault == ObservationReadState::Cancelled) &&
+                result.OperationDeadlineExceeded == (fault == ObservationReadState::BudgetDeferred),
+                "walk, recheck and payload interruptions reach the virtual result");
+            calls = 0;
+            DumpReadSession session(std::make_unique<DumpObservationSource>(declaredRequest.SourceId, 0x1000, 4, failed, read));
+            auto cross = declaredRequest;
+            cross.Address += 0xff8;
+            cross.Length = 16;
+            cross.ByteBudget = 16;
+            auto range = session.Read(cross);
+            Check(range.Result.State == fault && range.Translations.size() == 1 && range.FileChecks.empty() &&
+                range.Result.Spans.size() == 1 && range.Result.Spans.front().RequestedBytes == cross.Length &&
+                session.Snapshot().TotalAttempts == at && calls == at, "terminal faults suppress the unvisited second page");
+            if (fault == ObservationReadState::IdentityChanged)
+            {
+                const auto later = session.Read(declaredRequest);
+                Check(later.Result.State == fault && later.Result.Spans.empty() && later.Translations.empty() &&
+                    later.Result.ValidationReason == L"dump_identity_previously_lost" && calls == at,
+                    "later ranges do not restart a session after a physical identity change");
+            }
+            calls = 0;
+            faultAt += 9;
+            DumpReadSession late(std::make_unique<DumpObservationSource>(declaredRequest.SourceId, 0x1000, 4, failed, read));
+            const auto suffix = late.Read(cross);
+            const auto physical = late.Snapshot();
+            const bool lost = fault == ObservationReadState::IdentityChanged;
+            Check(calls == faultAt && physical.TotalAttempts == faultAt && suffix.Translations.size() == 2 &&
+                physical.Reads[8].Result.Spans.front().Bytes == std::vector<uint8_t>(8, 0x42) &&
+                suffix.Result.State == (lost ? fault : ObservationReadState::Partial) &&
+                suffix.Result.Spans.size() == (lost ? 1u : 2u) &&
+                suffix.Result.Spans.back().State == fault && suffix.Result.Spans.back().Bytes.empty() &&
+                suffix.Result.Spans.front().Bytes.size() == (lost ? 0u : 8u) &&
+                suffix.Result.CancellationObserved == (fault == ObservationReadState::Cancelled) &&
+                suffix.Result.OperationDeadlineExceeded == (fault == ObservationReadState::BudgetDeferred),
+                "second-page identity loss removes the virtual prefix but preserves physical evidence");
+        }
+    }
     std::cout << "[dump.source] passed=" << Passed << " failed=" << Failed << " corpus=synthetic\n";
     return Failed == 0 ? 0 : 1;
 }
