@@ -572,7 +572,8 @@ private:
     void ScanGraphicsReferences();
     void ScanPlatformEvidence();
     void ScanHookInput();
-    void ScanCpuIntegrityHooks();
+    KmonDiscoveryDispatch ScanCpuIntegrityHooks();
+    void RunCpuSection(KmonCpuSection section, DeviceClient* device, SymbolEngine* symbols);
     void ScanHookDataPointers();
     KmonDiscoveryDispatch ScanUserModeHostility();
     struct UserInventoryWork;

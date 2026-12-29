@@ -13145,10 +13145,30 @@ tick is committed after the attempt, including an ordinary failed or
 withheld attempt. Neither cursor implies that the whole phase succeeded.
 No in-flight system or scanner call is forcibly interrupted.
 
-A scanner can also return `Continued`: its phase and original cycle due time
-remain pending, but that group cannot dispatch again in the same turn. Other
-groups and interleaved analysis can run. Continuations have separate service
-samples and counters; they do not count as returned phases or completed cycles.
+A scanner can also return `Continued`. Its phase and original cycle
+due time remain pending, and the group cannot dispatch again in the
+same turn. Other groups and interleaved analysis can run. Continuations
+have separate service samples and counters. They do not count as
+returned phases or completed cycles.
+
+The CPU integrity phase runs its existing twelve checks in order.
+After a section returns, the worker checks whether the periodic
+process group is due. It repeats this check after any interleaved
+analysis. If the group is ready and another section remains, the
+CPU phase yields with `Continued`. A newly entered slice executes at
+least one section when binding succeeds and no stop intervenes.
+A single long call can still delay the process check beyond its
+age limit. A pending slice waits for normal peer rotation.
+
+Only the ordinal `cpu_next_section` survives between slices. Each
+entry reacquires the device and refreshes the module inventory.
+Scanner-local results and reference windows live within their
+own section. A resume does not add a second CPU pass start. A
+failed binding publishes the existing unavailable evidence and
+ends the pass. An exception clears the ordinal before the scheduler
+records a fault. Cancellation keeps the interrupted section pending.
+Reset after join discards that position. No single point-in-time
+snapshot or successful observation of every source is implied.
 
 `coverage.pipeline.discovery_scheduling_json` carries private
 `kn.discovery_scheduling.v1` diagnostics: phase attempts, returns, faults,

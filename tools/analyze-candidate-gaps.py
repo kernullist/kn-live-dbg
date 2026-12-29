@@ -659,6 +659,42 @@ def check_unstarted_scan(fields, reads, budget, discovery):
         require(row["status"] == "not_run" and count(row["batch"]) and not row["batch"])
 
 
+def cpu_cursor_matches(scheduler):
+    """Compare the local section cursor with final, idle worker accounting."""
+    cursor = scheduler["cpu_next_section"]
+    require(decimal_count(cursor) and int(cursor) < 12)
+    groups = [row for row in scheduler["groups"] if row["group"] == "kernel_pages"]
+    phases = [row for row in scheduler["phases"] if row["phase"] == "cpu_integrity"]
+    require(len(groups) == len(phases) == 1)
+    group, phase = groups[0], phases[0]
+    require(type(group["cycle_active"]) is bool and decimal_count(phase["attempts"]))
+    outcomes = (("returned", "service"), ("cancelled", "cancelled_service"),
+                ("continued", "continued_service"), ("faults", "failed_service"))
+    attempts = 0
+    for key, histogram in outcomes:
+        require(decimal_count(phase[key]))
+        if phase[histogram]["samples"] != phase[key]:
+            return False
+        attempts += int(phase[key])
+    if attempts != int(phase["attempts"]):
+        return False
+    pending = group["cycle_active"] and group["next_phase"] == "cpu_integrity"
+    require(all(decimal_count(group[k]) for k in ("started_cycles", "returned_cycles", "faulted_cycles")))
+    started = int(group["started_cycles"])
+    if (started != int(group["returned_cycles"]) + int(group["faulted_cycles"]) + group["cycle_active"]
+            or started != int(phase["returned"]) + int(phase["faults"]) + pending):
+        return False
+    if not pending:
+        return cursor == "0"
+    # The CPU callback opens the group. A cancellation may precede
+    # section zero or interrupt the first callback after some progress.
+    if (group["remaining_phases"] != "2" or not decimal_count(group["pending_since_ms"])
+            or not decimal_count(phase["last_attempt_ms"])
+            or int(group["pending_since_ms"]) > int(phase["last_attempt_ms"])):
+        return False
+    return phase["cancelled"] != "0" or (cursor != "0" and phase["continued"] != "0")
+
+
 class ScanSchedule:
     """Compare serial scan budgets with the final one-phase discovery group."""
 
@@ -735,6 +771,7 @@ class ScanSchedule:
         require(scheduler["schema"] == "kn.discovery_scheduling.v1"
                 and (current or scheduler["policy"] == "persistent_group_and_phase_rotation.v1")
                 and (type(scheduler.get("last_was_hidden")) is bool if current else "last_was_hidden" not in scheduler)
+                and (current or "cpu_next_section" not in scheduler)
                 and scheduler["clock_domain"] == "GetTickCount64_ms"
                 and scheduler["debt_scope"] == "scheduled_discovery_cycle_due"
                 and scheduler["turn_budget_ms"] == "250" and scheduler["shutdown_drain_included"] is False
@@ -773,6 +810,8 @@ class ScanSchedule:
         returned, next_due = int(phase["last_return_ms"]), int(group["periodic_due_ms"])
         cutoff = receipt["gaps"]["cutoff_ms"]
         if current:
+            if "cpu_next_section" in scheduler and not cpu_cursor_matches(scheduler):
+                return result
             # A peer can start on either boundary, but never inside the
             # final candidate callback. Equal ticks alone cannot order calls.
             latest_peer = -1

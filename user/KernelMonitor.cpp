@@ -9603,7 +9603,7 @@ KmonDiscoveryDispatch KernelMonitor::DispatchDiscovery(KmonDiscoveryStep step)
     case KmonDiscoveryPhase::HookInput: ScanHookInput(); break;
     case KmonDiscoveryPhase::GraphicsDispatch: ScanGraphicsDispatchTables(); break;
     case KmonDiscoveryPhase::GraphicsReferences: ScanGraphicsReferences(); break;
-    case KmonDiscoveryPhase::CpuIntegrity: ScanCpuIntegrityHooks(); break;
+    case KmonDiscoveryPhase::CpuIntegrity: return ScanCpuIntegrityHooks();
     case KmonDiscoveryPhase::OrphanPages: ScanOrphanMappedPages(); break;
     case KmonDiscoveryPhase::UserPrune: PruneStalePromotedWatches(); break;
     case KmonDiscoveryPhase::UserLogging: EnableLoggingForWatchTargets(); break;
@@ -16236,45 +16236,72 @@ void KernelMonitor::ScanHookInput()
     }
 }
 
-void KernelMonitor::ScanCpuIntegrityHooks()
+KmonDiscoveryDispatch KernelMonitor::ScanCpuIntegrityHooks()
 {
-    KmonReferenceWindow ssdtWindow(ReferenceScanCursors[L"kernel:ssdt"], 64);
-    KmonReferenceWindow idtWindow(ReferenceScanCursors[L"kernel:idt"], 64);
-    KmonReferenceWindow halWindow(ReferenceScanCursors[L"kernel:hal"], 64);
     DeviceClient* device = nullptr;
     SymbolEngine* symbols = nullptr;
+    const auto prepare = [&](bool first)
     {
-        std::lock_guard<std::mutex> lock(StateMutex);
-        device = Device;
-        symbols = Symbols;
-    }
-    if (device == nullptr || !device->IsOpen())
-    {
-        EmitUnique(
-            L"hook.unbacked",
-            L"scan_failed:cpu:device",
-            std::wstring(),
-            L"cpu",
-            L"cpu/integrity scan skipped; kernel device is not open",
-            L"Device is null or closed");
-        return;
-    }
-    ClearEmittedKey(L"scan_failed:cpu:device");
-    if (!GetLiveTargets(&device, &symbols) || symbols->CopyModules().empty())
-    {
-        EmitUnique(
-            L"hook.unbacked",
-            L"scan_failed:cpu:inventory",
-            std::wstring(),
-            L"cpu",
-            L"cpu/integrity scan skipped; kernel module inventory unavailable",
-            L"LoadKernelModules failed or empty");
-        return;
-    }
-    CpuHookScans.fetch_add(1);
-    ClearEmittedKey(L"scan_failed:cpu:inventory");
+        {
+            std::lock_guard<std::mutex> lock(StateMutex);
+            device = Device;
+        }
+        if (device == nullptr || !device->IsOpen())
+        {
+            EmitUnique(
+                L"hook.unbacked",
+                L"scan_failed:cpu:device",
+                std::wstring(),
+                L"cpu",
+                L"cpu/integrity scan skipped; kernel device is not open",
+                L"Device is null or closed");
+            return false;
+        }
+        ClearEmittedKey(L"scan_failed:cpu:device");
+        if (!GetLiveTargets(&device, &symbols) || symbols->CopyModules().empty())
+        {
+            EmitUnique(
+                L"hook.unbacked",
+                L"scan_failed:cpu:inventory",
+                std::wstring(),
+                L"cpu",
+                L"cpu/integrity scan skipped; kernel module inventory unavailable",
+                L"LoadKernelModules failed or empty");
+            return false;
+        }
+        if (first)
+        {
+            CpuHookScans.fetch_add(1);
+        }
+        ClearEmittedKey(L"scan_failed:cpu:inventory");
+        return true;
+    };
+    return DiscoveryScheduling.RunCpuSections(prepare,
+        [&](KmonCpuSection section)
+        {
+            RunCpuSection(section, device, symbols);
+        },
+        [&]()
+        {
+            ServicePendingAnalysis();
+        },
+        [&]()
+        {
+            return StopRequested.load();
+        },
+        []()
+        {
+            return GetTickCount64();
+        });
+}
 
+void KernelMonitor::RunCpuSection(KmonCpuSection section, DeviceClient* device, SymbolEngine* symbols)
+{
+    switch (section)
     {
+    case KmonCpuSection::Ssdt:
+    {
+        KmonReferenceWindow ssdtWindow(ReferenceScanCursors[L"kernel:ssdt"], 64);
         SsdtScanner scanner(*device, *symbols);
         SsdtScanResult result = {};
         std::wstring error;
@@ -16384,14 +16411,11 @@ void KernelMonitor::ScanCpuIntegrityHooks()
                 L"SSDT scan failed",
                 error.empty() ? L"Scan returned false" : error);
         }
+        break;
     }
-    ServicePendingAnalysis();
-    if (StopRequested.load())
+    case KmonCpuSection::Idt:
     {
-        return;
-    }
-
-    {
+        KmonReferenceWindow idtWindow(ReferenceScanCursors[L"kernel:idt"], 64);
         IdtScanner scanner(*device, *symbols);
         IdtScanResult result = {};
         std::wstring error;
@@ -16489,13 +16513,9 @@ void KernelMonitor::ScanCpuIntegrityHooks()
                 L"IDT scan failed",
                 error.empty() ? L"Scan returned false" : error);
         }
+        break;
     }
-    ServicePendingAnalysis();
-    if (StopRequested.load())
-    {
-        return;
-    }
-
+    case KmonCpuSection::Msr:
     {
         MsrScanner scanner(*device, *symbols);
         MsrScanResult result = {};
@@ -16549,13 +16569,9 @@ void KernelMonitor::ScanCpuIntegrityHooks()
                 L"MSR scan failed",
                 error.empty() ? L"Scan returned false" : error);
         }
+        break;
     }
-    ServicePendingAnalysis();
-    if (StopRequested.load())
-    {
-        return;
-    }
-
+    case KmonCpuSection::Cr:
     {
         CrScanner scanner(*device);
         CrScanResult result = {};
@@ -16606,14 +16622,11 @@ void KernelMonitor::ScanCpuIntegrityHooks()
                 L"CR scan failed",
                 error.empty() ? L"Scan returned false" : error);
         }
+        break;
     }
-    ServicePendingAnalysis();
-    if (StopRequested.load())
+    case KmonCpuSection::HalDispatch:
     {
-        return;
-    }
-
-    {
+        KmonReferenceWindow halWindow(ReferenceScanCursors[L"kernel:hal"], 64);
         HalDispatchScanner scanner(*device, *symbols);
         HalDispatchScanner::Options options;
         HalDispatchScanResult result = {};
@@ -16672,13 +16685,9 @@ void KernelMonitor::ScanCpuIntegrityHooks()
                 L"HAL dispatch scan failed",
                 error.empty() ? L"Scan returned false" : error);
         }
+        break;
     }
-    ServicePendingAnalysis();
-    if (StopRequested.load())
-    {
-        return;
-    }
-
+    case KmonCpuSection::Nmi:
     {
         NmiScanner scanner(*device, *symbols);
         NmiScanResult result = {};
@@ -16752,13 +16761,9 @@ void KernelMonitor::ScanCpuIntegrityHooks()
                 L"NMI callback scan failed",
                 error.empty() ? L"Scan returned false" : error);
         }
+        break;
     }
-    ServicePendingAnalysis();
-    if (StopRequested.load())
-    {
-        return;
-    }
-
+    case KmonCpuSection::DpcTimer:
     {
         DpcTimerScanner scanner(*device, *symbols);
         DpcTimerScanner::Options options;
@@ -16886,13 +16891,9 @@ void KernelMonitor::ScanCpuIntegrityHooks()
                 L"DPC/timer/work-item scan failed",
                 error.empty() ? L"Scan returned false" : error);
         }
+        break;
     }
-    ServicePendingAnalysis();
-    if (StopRequested.load())
-    {
-        return;
-    }
-
+    case KmonCpuSection::WfpCallout:
     {
         WfpCalloutScanner scanner(*device, *symbols);
         WfpCalloutScanResult result = {};
@@ -17006,13 +17007,9 @@ void KernelMonitor::ScanCpuIntegrityHooks()
                 L"WFP callout scan failed",
                 error.empty() ? L"Scan returned false" : error);
         }
+        break;
     }
-    ServicePendingAnalysis();
-    if (StopRequested.load())
-    {
-        return;
-    }
-
+    case KmonCpuSection::MinifilterIrp:
     {
         MinifilterIrpScanner scanner(*device, *symbols);
         MinifilterIrpScanResult result = {};
@@ -17117,13 +17114,9 @@ void KernelMonitor::ScanCpuIntegrityHooks()
                 L"minifilter scan failed",
                 error.empty() ? L"Scan returned false" : error);
         }
+        break;
     }
-    ServicePendingAnalysis();
-    if (StopRequested.load())
-    {
-        return;
-    }
-
+    case KmonCpuSection::Vbs:
     {
         VbsScanner scanner(*device, *symbols);
         VbsScanner::Options options;
@@ -17172,13 +17165,9 @@ void KernelMonitor::ScanCpuIntegrityHooks()
                 L"CI options scan failed or unresolved",
                 error.empty() ? L"CiOptions not resolved" : error);
         }
+        break;
     }
-    ServicePendingAnalysis();
-    if (StopRequested.load())
-    {
-        return;
-    }
-
+    case KmonCpuSection::Catalog:
     {
         // Under --cloak the process runs from a %TEMP% copy without the
         // data\byovd tree; Options.DataDirectory is anchored to the
@@ -17273,11 +17262,17 @@ void KernelMonitor::ScanCpuIntegrityHooks()
                 L"BYOVD catalog scan failed",
                 error.empty() ? L"Scan returned false" : error);
         }
+        break;
     }
-
-    if (!StopRequested.load())
+    case KmonCpuSection::DataPointers:
     {
         ScanHookDataPointers();
+        break;
+    }
+    case KmonCpuSection::Count:
+    {
+        break;
+    }
     }
 }
 

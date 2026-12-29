@@ -410,6 +410,14 @@ file digest and source evidence for that case.
   due time, the next session reset, file order and cleanup. Record
   stops in a different phase separately. Run the synthetic retry and
   cursor checks even if no live request lands in the target phase.
+- For [CPU continuation](VALIDATION.md#cpu-integrity-continuations-on-2026-12-29)
+  use the original 85 s workload and its period and age limits.
+  Compare dispatch and expiry counts, phase kinds, peer work and the
+  next section at stop. Report the CPU phase's continuations separately
+  from normal returns. In synthetic controls cross the due time inside
+  analysis as well as inside one section. Inject an indivisible delay,
+  loss of binding, exceptions and stop. Confirm the next session starts
+  at zero and the page phase following a completed pass can still run.
 
 Run the offline controller with `--self-test timeline` for equal IDs after
 clear, short pages and the frozen tail. In `--self-test console`, check

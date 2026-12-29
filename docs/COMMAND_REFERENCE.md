@@ -10768,6 +10768,15 @@ The last return clock excludes cancelled attempts and may refer to
 an earlier cycle. The candidate timing result only compares the
 process schedule and its ordering relative to peers.
 
+Newer v2 recordings include `cpu_next_section`, the zero-based
+ordinal for the next CPU integrity callback. Zero is also the idle
+value. Consult `kernel_pages.cycle_active` and `next_phase` in the
+group entry to distinguish a pending callback from an idle group.
+The reader checks the range 0 through 11, phase accounting and
+whether the reported continuation is possible at the final drain.
+Older recordings omit the ordinal. The field cannot reconstruct
+every intermediate section or prove that its source was available.
+
 `scan_schedule.matched` reports timing agreement. `passed` also
 requires the recording and outcomes checks. Missing schedule evidence
 or a mismatch leaves durations null and returns 3. Malformed input

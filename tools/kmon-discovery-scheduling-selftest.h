@@ -8,7 +8,8 @@ inline std::wstring DiscoverySchedulingFixturesJson()
     std::wstring scenarios;
     for (const std::wstring name : {L"fixed", L"flood", L"churn", L"blocked", L"slow", L"head_fault", L"midcycle_request",
         L"yield_fault", L"stop", L"reentrant", L"backward_between", L"backward_inside", L"last_phase_overrun", L"depletion", L"cancel", L"continued", L"continued_slow",
-        L"periodic", L"periodic_spike", L"periodic_cancel", L"periodic_alone", L"periodic_busy", L"driver_cancel"})
+        L"periodic", L"periodic_spike", L"periodic_cancel", L"periodic_alone", L"periodic_busy", L"driver_cancel",
+        L"periodic_cpu", L"periodic_cpu_stall", L"periodic_cpu_yield"})
     {
         const bool periodic = name.rfind(L"periodic", 0) == 0;
         KmonDiscoveryScheduling scheduler;
@@ -66,7 +67,8 @@ inline std::wstring DiscoverySchedulingFixturesJson()
                     const bool candidate = step.Group == KmonDiscoveryGroup::Hidden;
                     const bool driverStop = name == L"driver_cancel" && step.Phase == KmonDiscoveryPhase::UnbackedDrivers;
                     const bool cancelled = !special && (name == L"cancel" || (name == L"periodic_cancel" && candidate) || driverStop);
-                    const bool continued = (name == L"continued" || name == L"continued_slow") && phase == 18 && turn < 30;
+                    bool continued = (name == L"continued" || name == L"continued_slow") && phase == 18 && turn < 30;
+                    std::wstring cpu;
                     if (cancelled)
                     {
                         special = true;
@@ -83,6 +85,57 @@ inline std::wstring DiscoverySchedulingFixturesJson()
                         if (candidate)
                         {
                             now += started - step.CycleDue >= 10000 ? 0 : 5000;
+                        }
+                        else if (name.rfind(L"periodic_cpu", 0) == 0 && step.Phase == KmonDiscoveryPhase::CpuIntegrity)
+                        {
+                            bool head = false;
+                            std::wstring order;
+                            unsigned boundaries = 0;
+                            const bool slowYield = name == L"periodic_cpu_yield";
+                            const auto result = scheduler.RunCpuSections(
+                                [&](bool first)
+                                {
+                                    head = first;
+                                    now += 37;
+                                    return true;
+                                },
+                                [&](KmonCpuSection section)
+                                {
+                                    if (!order.empty())
+                                    {
+                                        order += L",";
+                                    }
+                                    order += std::to_wstring(static_cast<unsigned>(section));
+                                    if (!special && name == L"periodic_cpu_stall" && section == KmonCpuSection::HalDispatch)
+                                    {
+                                        now += 25000;
+                                        special = true;
+                                    }
+                                    else
+                                    {
+                                        now += slowYield ? 900 : 2000;
+                                    }
+                                },
+                                [&]()
+                                {
+                                    ++boundaries;
+                                    now += slowYield ? 1000 : 51;
+                                },
+                                [&]()
+                                {
+                                    return stopping;
+                                },
+                                [&]()
+                                {
+                                    return now;
+                                });
+                            continued = result == KmonDiscoveryDispatch::Continued;
+                            if (!continued && result != KmonDiscoveryDispatch::Returned)
+                            {
+                                throw std::runtime_error("unexpected CPU cancellation");
+                            }
+                            cpu = L",\"sections\":[" + order + L"],\"boundaries\":" + std::to_wstring(boundaries) +
+                                L",\"head\":" + (head ? L"true" : L"false");
                         }
                         else if (name == L"periodic_spike" && !special && step.Phase == KmonDiscoveryPhase::CpuIntegrity)
                         {
@@ -101,7 +154,7 @@ inline std::wstring DiscoverySchedulingFixturesJson()
                     trace += L"{\"group\":" + std::to_wstring(group) + L",\"phase\":" + std::to_wstring(phase) +
                         L",\"first\":" + std::wstring(step.First ? L"true" : L"false") + L",\"begin\":" + std::to_wstring(started) +
                         L",\"due\":" + std::to_wstring(step.CycleDue) + L",\"dispatch\":" + std::to_wstring(step.Dispatched) +
-                        L",\"end\":" + std::to_wstring(now) + L",\"fault\":" + (fault ? L"true" : L"false") +
+                        L",\"end\":" + std::to_wstring(now) + cpu + L",\"fault\":" + (fault ? L"true" : L"false") +
                         L",\"cancelled\":" + (cancelled ? L"true" : L"false") + L",\"continued\":" + (continued ? L"true" : L"false") + L",\"requests\":[" + requests + L"]}";
                     if (name == L"stop") { stopping = true; }
                     if (fault) { throw std::runtime_error("owned repeated head fault"); }
@@ -157,6 +210,114 @@ inline bool KmonDiscoverySchedulingSelfTest()
     check(scheduler.HasRequest(KmonDiscoveryGroup::Threads), "request retained");
     scheduler.Reset();
     check(!scheduler.HasRequest(KmonDiscoveryGroup::Threads), "new session removes prior request");
+    // Interrupt a resumed pass at each boundary. Only an ordinal may
+    // survive. A fault or unavailable source must discard it.
+    enum class Interrupt { Entry, Bind, Scan, Yield, NoBinding, BindFault, ScanFault, YieldFault, Reset };
+    for (auto mode : {Interrupt::Entry, Interrupt::Bind, Interrupt::Scan, Interrupt::Yield,
+        Interrupt::NoBinding, Interrupt::BindFault, Interrupt::ScanFault, Interrupt::YieldFault, Interrupt::Reset})
+    {
+        KmonDiscoveryScheduling test;
+        std::array<KmonDiscoveryConfig, KmonDiscoveryGroups> sources{};
+        sources[1] = {true, 5000};
+        sources[3] = {true, 8000};
+        test.Request(KmonDiscoveryGroup::KernelPages, 0);
+        uint64_t tick = 0;
+        bool stop = false;
+        unsigned entered = 0, sections = 0, yields = 0;
+        const auto clock = [&]()
+        {
+            return tick;
+        };
+        const auto stopping = [&]()
+        {
+            return stop;
+        };
+        const auto execute = [&](KmonDiscoveryStep step)
+        {
+            if (step.Phase == KmonDiscoveryPhase::Hidden)
+            {
+                return KmonDiscoveryDispatch::Returned;
+            }
+            if (step.Phase != KmonDiscoveryPhase::CpuIntegrity)
+            {
+                stop = true;
+                return KmonDiscoveryDispatch::Returned;
+            }
+            const bool resume = sections != 0;
+            if (resume && mode == Interrupt::Entry)
+            {
+                stop = true;
+            }
+            return test.RunCpuSections(
+                [&](bool first)
+                {
+                    ++entered;
+                    check(first == !resume, "CPU binding head marker");
+                    if (resume && mode == Interrupt::BindFault)
+                    {
+                        throw std::runtime_error("owned bind fault");
+                    }
+                    stop = resume && mode == Interrupt::Bind;
+                    return !resume || mode != Interrupt::NoBinding;
+                },
+                [&](KmonCpuSection section)
+                {
+                    check(static_cast<unsigned>(section) == sections, "CPU resume visits next section");
+                    ++sections;
+                    if (resume && mode == Interrupt::ScanFault)
+                    {
+                        throw std::runtime_error("owned section fault");
+                    }
+                    stop = resume && mode == Interrupt::Scan;
+                    tick += 1000;
+                },
+                [&]()
+                {
+                    ++yields;
+                    if (mode == Interrupt::YieldFault)
+                    {
+                        throw std::runtime_error("owned CPU boundary fault");
+                    }
+                    stop = mode == Interrupt::Yield;
+                }, stopping, clock);
+        };
+        const auto turn = [&]()
+        {
+            test.Run(clock, [&]()
+            {
+                return sources;
+            }, execute, []()
+            {
+            }, stopping);
+        };
+        const auto cursor = [&](unsigned value)
+        {
+            return test.Json(tick).find(L"\"cpu_next_section\":\"" + std::to_wstring(value) + L"\"") != std::wstring::npos;
+        };
+        turn();
+        check(entered == 1 && sections == 1 && !yields && cursor(1), "CPU yields exactly at candidate due");
+        if (mode != Interrupt::Reset)
+        {
+            bool threw = false;
+            try
+            {
+                turn();
+            }
+            catch (const std::runtime_error&)
+            {
+                threw = true;
+            }
+            const bool fault = mode == Interrupt::BindFault || mode == Interrupt::ScanFault || mode == Interrupt::YieldFault;
+            const bool scan = mode == Interrupt::Scan || mode == Interrupt::ScanFault;
+            const bool boundary = mode == Interrupt::Yield || mode == Interrupt::YieldFault;
+            check(threw == fault && cursor(fault || mode == Interrupt::NoBinding ? 0 : boundary ? 2 : 1),
+                "CPU exception and lost binding discard continuation, cancellation preserves it");
+            check(entered == (mode == Interrupt::Entry ? 1u : 2u) && sections == (scan || boundary ? 2u : 1u) &&
+                yields == (boundary ? 1u : 0u), "no work beyond the CPU stop or fault boundary");
+        }
+        test.Reset();
+        check(cursor(0), "CPU continuation never crosses sessions");
+    }
     unsigned analysis = 0, discovery = 0, errors = 0;
     check(!KmonRunWorkerBoundaries([]() { throw std::runtime_error("owned analysis failure"); }, [&]() { ++discovery; },
         [&](KmonWorkerBoundary boundary, const char*) { check(boundary == KmonWorkerBoundary::Analysis, "analysis failure provenance"); ++errors; }) &&

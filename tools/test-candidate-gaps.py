@@ -885,9 +885,53 @@ def schedule_controls(run, case, end, skipped):
     schedule["last_was_hidden"] = True
     same(check(), expected)
     schedule["phases"].pop()
+    schedule["cpu_next_section"] = "1"
+    reject(check)
+    cpu_group = dict(group="kernel_pages", cycle_active=True, started_cycles="1", returned_cycles="0",
+                     faulted_cycles="0", next_phase="cpu_integrity", remaining_phases="2",
+                     pending_since_ms=str(begin - 3))
+    cpu = dict(phase="cpu_integrity", attempts="1", returned="0", continued="1", faults="0", cancelled="0",
+               last_attempt_ms=str(begin - 2), service=histogram([]), continued_service=histogram([1]),
+               failed_service=histogram([]), cancelled_service=histogram([]))
+    schedule["groups"].append(cpu_group)
+    schedule["phases"].append(cpu)
+    for cursor in ("1", "11"):
+        schedule["cpu_next_section"] = cursor
+        same(check(), expected)
+    for cursor in (0, None, True, "00", "-1", "12"):
+        schedule["cpu_next_section"] = cursor
+        reject(check)
+    schedule["cpu_next_section"] = "7"
+    for row, key, change in (
+        (cpu_group, "cycle_active", False), (cpu_group, "remaining_phases", "1"),
+        (cpu_group, "next_phase", "orphan_pages"), (cpu_group, "started_cycles", "2"),
+        (cpu_group, "pending_since_ms", str(begin)), (cpu, "attempts", "2"),
+        (cpu, "continued", "0"), (cpu["continued_service"], "samples", "2"),
+        (schedule, "cpu_next_section", "0"),
+    ):
+        original = row[key]
+        row[key] = change
+        assert not check()["matched"]
+        row[key] = original
+    cpu.update(continued="0", continued_service=histogram([]), cancelled="1", cancelled_service=histogram([1]))
+    same(check(), expected)
+    schedule["cpu_next_section"] = "0"
+    same(check(), expected)
+    cpu.update(cancelled="0", cancelled_service=histogram([]), returned="1", service=histogram([1]))
+    assert not check()["matched"]
+    cpu_group.update(next_phase="orphan_pages", remaining_phases="1")
+    same(check(), expected)
+    schedule["cpu_next_section"] = "1"
+    assert not check()["matched"]
+    schedule["groups"].pop()
+    schedule["phases"].pop()
+    del schedule["cpu_next_section"]
     schedule["policy"] = "persistent_group_and_phase_rotation.v1"
     reject(check)
     del schedule["last_was_hidden"]
+    schedule["cpu_next_section"] = "0"
+    reject(check)
+    del schedule["cpu_next_section"]
     same(check(), expected)
     same(run(raw, 0, recording=digest(raw), period=period)["scan_schedule"], expected)
     assert "scan_schedule" not in run(raw, 0, recording=digest(raw))

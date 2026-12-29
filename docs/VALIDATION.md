@@ -39150,3 +39150,91 @@ No matching service, driver, test process or CLR trace remained.
 The private data and the interrupted run are excluded from source
 control. The default core suite passed with two optional pressure
 input checks skipped as in the prior run.
+
+## CPU integrity continuations on 2026-12-29
+
+The [scheduler](ARCHITECTURE.md#resumable-discovery-scheduling) now
+checks process readiness between CPU sections. A source comparison
+against `f97c6dc5` matched the eleven scanner bodies and final
+callback. The device and module bindings are obtained again on each
+entry. No driver or command changed.
+
+**Synthetic time.** Three schedules of 240 turns each ran with all
+groups enabled. The CPU phase charged 37 ms for binding and normally
+2,000 ms per section plus 51 ms for interleaved analysis. The stall
+case made one section take 25,000 ms. The analysis case used 900 ms
+and 1,000 ms respectively. The tests check the original cycle due
+tick, ordered sections, the service for each continuation and the
+subsequent page phase.
+
+| Schedule | Process cycles / late | Peer calls | CPU returns / continuations | Sections visited | Due during analysis |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Normal | 84 / 0 | 156 | 3 / 12 | 39 | 0 |
+| Stall | 84 / 1 | 157 | 3 / 12 | 36 | 0 |
+| Analysis | 84 / 0 | 156 | 3 / 12 | 42 | 12 |
+
+The first analysis fixture used 990 ms. A section crossed the due
+time before analysis began. The assertion for a crossing during
+analysis correctly failed. The revised fixture retained the assertion.
+The initial full run also rejected the old executable with the new
+input timings. Separate negative controls rejected 111 changes to
+the trace or the final state. The C++ checks cover stop before and
+during binding, inside a section and in analysis, binding loss, faults
+at each callback and reset after partial work.
+
+**Independent replay.** The reader checked the optional
+[CPU ordinal](COMMAND_REFERENCE.md#candidate-discovery-timing)
+against attempt, outcome, sample and group counts. Tests included
+1,253 simulated batches, 1,792 residence schedules, 30 file partitions
+and 99 timed scans. Replaying 12 prior closed device sessions without
+the ordinal (two v1, ten v2) retained their results. All 13,412 rows
+matched their exports. Among 56 process attempts, 16 expired before
+entry and three after start. All 12 replays still exited 3.
+
+The Release x64 controller SHA-256 starts with `2A46551794A4E5C7`.
+It passed 581 console checks including COW and EFS, 114 timeline,
+127 image read and 3,116 command checks. The recording suite passed
+12 trials, 27,194 replay checks and eight image controls. All 186
+public-content tests passed. The rebuilt default core suite passed
+with two optional saved pressure inputs skipped. The C++ scheduling
+suite passed 432 checks. The independent oracle passed 105,752 checks
+on the core and 105,777 including the unopened controller.
+
+**Live 85 s comparison.** The same runner source as the four
+[driver stop trials](#driver-pass-cancellation-on-2026-12-29) linked
+the new Release x64 objects (`673CFA687C6DD620`). The host, test
+driver, write restrictions, 5,000 ms period and 10,000 ms expiry
+were unchanged. Times are in milliseconds. The cursor is zero-based.
+
+| Active / stop | Rows | Attempts / batches | Max queue / dispatch gap | Peer calls | CPU continuations / cancellations | Next section |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 85,047 / 3,906 | 1,318 | 6 / 5 | 4,750 / 15,312 | 24 | 2 / 0 | 2 |
+| 85,047 / 3,266 | 1,389 | 6 / 5 | 13,078 / 22,953 | 25 | 2 / 1 | 4 |
+| 85,016 / 1,797 | 1,258 | 6 / 5 | 12,750 / 22,922 | 25 | 3 / 0 | 5 |
+| 85,157 / 1,828 | 1,468 | 7 / 5 | 11,625 / 21,406 | 25 | 3 / 0 | 5 |
+
+In all four sessions the second process check ran after a wait of
+1,891 to 2,891 ms. It had expired before dispatch in all four earlier
+85 s runs. The new runs completed 20 batches in 25 attempts. The
+earlier four completed 17 in 21. The first new session's fifth check
+expired after 1,458 charged calls. In the other three sessions the
+sixth check expired at dispatch. The single driver pass in each
+overlapped 12,860, 12,531 and 11,391 ms of the respective waits.
+The seventh check in the last session was cancelled after 1,453
+charged calls. Two sessions had incomplete CID coverage.
+
+All ten groups and 13 of 26 phase kinds ran in each session.
+The CPU group retained its due time. No CPU pass reached the end
+and the subsequent page phase did not start. One CPU attempt was
+cancelled after 6,750 ms. Live completion and the effect on long-run
+peer progress remain open. These samples establish no latency bound.
+
+All four recording and scheduling comparisons matched. Each still
+returned 3, including with the initial revisit and 60,000 ms checks.
+Each retained 12 initial candidates waiting for a first observation.
+The four sessions recorded 240 terminated pairs, four successful
+first observations and zero revisits. The 5,433 rows (18,274,637 bytes)
+matched their EFS exports with no drops or rotations. The reader
+rejected 51 independently rehashed edits of the first two recordings.
+Both temporary driver registrations were removed. No matching driver,
+test process or CLR session remained.

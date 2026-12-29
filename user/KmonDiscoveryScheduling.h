@@ -60,6 +60,11 @@ struct KmonDiscoveryStep
     uint64_t Dispatched = 0;
 };
 enum class KmonDiscoveryDispatch { Returned, Cancelled, Continued };
+enum class KmonCpuSection : unsigned
+{
+    Ssdt, Idt, Msr, Cr, HalDispatch, Nmi, DpcTimer, WfpCallout,
+    MinifilterIrp, Vbs, Catalog, DataPointers, Count
+};
 
 // Analysis-thread owned. Reset only after joining that worker. A completed
 // dispatch cycle says nothing about successful target observation; scanners
@@ -76,6 +81,68 @@ public:
         else { g.Requested = true; g.RequestDue = due; }
     }
     bool HasRequest(KmonDiscoveryGroup group) const { return State->Groups[static_cast<size_t>(group)].Requested; }
+    // Retain only an ordinal. Each entry must rebind before running a
+    // section. Failed setup and exceptions leave no cursor for a new cycle.
+    template<class Prepare, class Execute, class Yield, class Stopping, class Clock>
+    KmonDiscoveryDispatch RunCpuSections(Prepare prepare, Execute execute, Yield yield, Stopping stopping, Clock clock)
+    {
+        auto& s = *State;
+        auto next = s.CpuNext;
+        s.CpuNext = 0;
+        const auto cancel = [&]()
+        {
+            s.CpuNext = next;
+            return KmonDiscoveryDispatch::Cancelled;
+        };
+        if (stopping())
+        {
+            return cancel();
+        }
+        const bool ready = prepare(next == 0);
+        if (stopping())
+        {
+            return cancel();
+        }
+        if (!ready)
+        {
+            return KmonDiscoveryDispatch::Returned;
+        }
+        constexpr size_t candidate = static_cast<size_t>(KmonDiscoveryGroup::Hidden);
+        const auto due = [&]()
+        {
+            const auto& cfg = s.Config[candidate];
+            return cfg.Enabled && cfg.IntervalMs != 0 && Ready(candidate, clock());
+        };
+        for (;;)
+        {
+            execute(static_cast<KmonCpuSection>(next));
+            if (stopping())
+            {
+                return cancel();
+            }
+            ++next;
+            if (next == static_cast<unsigned>(KmonCpuSection::Count))
+            {
+                return KmonDiscoveryDispatch::Returned;
+            }
+            // A continuation already yields to analysis at the outer boundary.
+            bool pending = due();
+            if (!pending && next != static_cast<unsigned>(KmonCpuSection::DataPointers))
+            {
+                yield();
+                if (stopping())
+                {
+                    return cancel();
+                }
+                pending = due();
+            }
+            if (pending)
+            {
+                s.CpuNext = next;
+                return KmonDiscoveryDispatch::Continued;
+            }
+        }
+    }
     template<class Clock, class Configure, class Execute, class Yield, class Stopping>
     void Run(Clock clock, Configure configure, Execute execute, Yield yield, Stopping stopping)
     {
@@ -279,6 +346,7 @@ public:
             L",\"reentrant_calls\":" + n(s.Reentrant) + L",\"analysis_yield_faults\":" + n(s.YieldFaults) +
             L",\"requests\":" + n(s.Requests) + L",\"next_group\":" + mcpjson::Quote(KmonDiscoveryDefinitions[s.Next].Name) +
             L",\"last_was_hidden\":" + b(s.LastWasHidden) +
+            L",\"cpu_next_section\":" + n(s.CpuNext) +
             L",\"active_phase\":" + (s.Active == KmonDiscoveryPhase::None ? L"null" : mcpjson::Quote(KmonDiscoveryPhaseNames[static_cast<size_t>(s.Active)])) +
             L",\"active_service_ms\":" + (s.Active != KmonDiscoveryPhase::None && now >= s.ActiveSince ? n(now - s.ActiveSince) : L"null") +
             L",\"turn_service\":" + h(s.TurnService) + L",\"groups\":[" + groups + L"],\"phases\":[" + phases + L"]}";
@@ -306,6 +374,7 @@ private:
         std::array<KmonDiscoveryConfig, KmonDiscoveryGroups> Config{};
         size_t Next = 0;
         bool LastWasHidden = false;
+        unsigned CpuNext = 0;
         uint64_t Turns = 0, Requests = 0, Exhausted = 0, Overruns = 0, Stopped = 0, Cancelled = 0, InvalidClocks = 0, Reentrant = 0, YieldFaults = 0;
         bool Initialized = false, Running = false, ClockKnown = false;
         uint64_t LastClock = 0;
