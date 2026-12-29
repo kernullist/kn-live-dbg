@@ -241,6 +241,144 @@ def corruptions(case):
     print("typed fields checked", count[0])
 
 
+def shifted_times(steady, churn, failed):
+    # Preserve interval counts and peaks. A corresponding change in the
+    # claimed integral must never hide a lost millisecond of residence.
+    for case, field in ((steady, "first"), (steady, "revisit"), (churn, "first"),
+                        (churn, "revisit"), (failed, "first")):
+        bad = deepcopy(case["gaps"])
+        source = bad["initial"][field]
+        assert source["total_ms"] > source["max_ms"]
+        source["total_ms"] -= 1
+        bad["candidate_ms"] -= 1
+        yield dict(end=case["end"], gaps=bad)
+
+    # Even the claimed integral can remain unchanged if the missing
+    # duration is credited to an unrelated, later arrival.
+    bad = deepcopy(churn["gaps"])
+    bad["initial"]["first"]["total_ms"] -= 1
+    target = bad["later"]["first"]
+    assert target["total_ms"] < target["count"] * target["max_ms"]
+    target["total_ms"] += 1
+    yield dict(end=churn["end"], gaps=bad)
+
+
+def small_session(mask, *, same_tick=False, retire=False):
+    # Two initial residents stay. A third leaves or changes lifetime
+    # before the final batch. Independently select each successful pair.
+    starts = [0, 2400, 4200]
+    finish, cutoff = 4400, 5000
+    if same_tick:
+        starts = [0] * 3
+        finish = cutoff = 0
+    samples = defaultdict(list)
+    for batch, members in enumerate(((0, 1, 2), (0, 1, 2), (0, 1, 3))):
+        for slot, member in enumerate(members):
+            if mask & (1 << (3 * batch + slot)):
+                samples[member].append((batch, starts[batch] + (0 if same_tick else 100)))
+    intervals = {name: defaultdict(list) for name in ("initial", "later")}
+    counts = {name: {key: dict(revisited=0, repeat_successes=0) for key in ("tail", "left", "invalidated")}
+              for name in intervals}
+    pending, open_history, final = [], [], []
+    for member in range(4):
+        name = "later" if member == 3 else "initial"
+        start = starts[2] if member == 3 else 0
+        stop = starts[2] if member == 2 else cutoff
+        successes = samples[member]
+        group_name = "left" if member == 2 else "tail"
+        if not successes:
+            intervals[name][group_name + "_waiting"].append(stop - start)
+            if member != 2:
+                pending.append(stop - start)
+            continue
+        durations = intervals[name]
+        durations["first"].append(successes[0][1] - start)
+        durations["revisit"].extend(b[1] - a[1] for a, b in zip(successes, successes[1:]))
+        age = stop - successes[-1][1]
+        if member == 2 and retire:
+            group_name = "invalidated"
+            durations[group_name].append(age)
+        else:
+            durations[group_name + "_observed"].append(age)
+        if member != 2:
+            (final if successes[-1][0] == 2 else open_history).append(age)
+        if len(successes) > 1:
+            counts[name][group_name]["revisited"] += 1
+            counts[name][group_name]["repeat_successes"] += len(successes) - 1
+
+    def histogram(values):
+        bins = [0] * 6
+        for value in values:
+            bins[sum(value > limit for limit in (0, 999, 4999, 29999, 59999))] += 1
+        return dict(count=len(values), max_ms=max(values, default=None), bins=bins)
+
+    common = dict(status="measured", batch=3, source_epoch=1, cutoff_ms=cutoff)
+    end = dict(**common, scope="last_candidate_queue", finished_ms=finish, inventory_complete=True,
+               candidates=3, unattempted=0, bin_upper_ms=[0, 999, 4999, 29999, 59999],
+               waiting_for_first=histogram(pending), open_histories=histogram(open_history),
+               last_successful=histogram(final))
+    gaps = dict(**common, scope="candidate_residence", started_ms=0, candidate_ms=3 * cutoff, returned=3,
+                incomplete=0, no_device=0, no_inventory=0, failed=0,
+                initial=cohort(3, 0, **intervals["initial"]), later=cohort(1, 0, **intervals["later"]))
+    visits = dict(**common, schema="kn.candidate_revisits.v1", started_ms=0, **counts)
+    return end, gaps, visits
+
+
+def check_residence_times():
+    records = 0
+    for mask in range(1 << 9):
+        for same_tick in (False, True):
+            for retire in (False, True) if mask & 0b100100 else (False,):
+                end, gaps, visits = small_session(mask, same_tick=same_tick, retire=retire)
+                report = API["analyze"](end, gaps)
+                result = API["check_revisits"](report, visits)
+                expected = sum(sum(bool(mask & (1 << (i + b * 3))) for b in range(3)) >= 2 for i in (0, 1))
+                assert result["retained"] == 2 and result["revisited"] == expected
+                records += 1
+
+    # Two initial waits occupy the 5,000 ms bucket. The later one is
+    # 800 ms. A single maximum and the combined sum fit the wrong bins.
+    end, gaps, _ = small_session(0)
+    end["waiting_for_first"]["bins"] = [0, 1, 1, 1, 0, 0]
+    reject(lambda: API["analyze"](end, gaps))
+    end, gaps, _ = small_session(0)
+    gaps["initial"]["tail_waiting"]["total_ms"] -= 1
+    gaps["candidate_ms"] -= 1
+    reject(lambda: API["analyze"](end, gaps))
+    for retired, key in ((False, "left_observed"), (True, "invalidated")):
+        end, gaps, _ = small_session(0b100, retire=retired)
+        gaps["initial"][key] = group([4301])
+        gaps["candidate_ms"] += 201
+        reject(lambda: API["analyze"](end, gaps))
+    # A 200 ms first wait cannot fit either 100 ms prefix.
+    end, gaps, _ = small_session(0b101)
+    gaps["initial"]["first"] = group([0, 200])
+    reject(lambda: API["analyze"](end, gaps))
+    # Within one partition both tails are 4,900 ms, leaving exactly
+    # 100 ms per residence. Conversely two 100 ms first waits rule out
+    # a tail consuming all 5,000 ms. Both edits preserve all totals.
+    end, gaps, _ = small_session(0b011)
+    gaps["initial"]["first"] = group([0, 200])
+    reject(lambda: API["analyze"](end, gaps))
+    end, gaps, _ = small_session(0b011)
+    gaps["initial"]["tail_observed"] = group([4800, 5000])
+    end["open_histories"].update(max_ms=5000, bins=[0, 0, 1, 1, 0, 0])
+    reject(lambda: API["analyze"](end, gaps))
+    # A 2,500 ms revisit cannot consume the mandatory 100 ms first wait.
+    end, gaps, _ = small_session(0b011011)
+    gaps["initial"]["revisit"] = group([2300, 2500])
+    reject(lambda: API["analyze"](end, gaps))
+    # One revisit is moved between an earlier departure and a retained
+    # candidate. The counts fit either slot, the elapsed times do not.
+    for mask in (0b001101, 0b100101):
+        end, gaps, visits = small_session(mask)
+        report = API["analyze"](end, gaps)
+        selected = visits["initial"]
+        selected["tail"], selected["left"] = selected["left"], selected["tail"]
+        reject(lambda: API["check_revisits"](report, visits))
+    print("Three-batch residence schedules", records, "including equal ticks and retired lifetimes")
+
+
 def cli(steady, churn, failed, controls, distribution):
     def line(case, **extra):
         fields = dict(session_end_json=json.dumps(case["end"]), candidate_gaps_json=json.dumps(case["gaps"]))
@@ -336,6 +474,9 @@ def cli(steady, churn, failed, controls, distribution):
         pair["gaps"]["initial"]["revisit"]["count"] = 2
         run(line(pair), 1, 1)
         body = line(steady)
+        for changed in shifted_times(steady, churn, failed):
+            run(line(changed), 1)
+            run(line(changed), 1, (1 << 64) - 1, True)
         predated = deepcopy(steady)
         predated["end"]["finished_ms"] = steady["gaps"]["started_ms"] + 1
         run(line(predated), 1, (1 << 64) - 1)
@@ -401,6 +542,7 @@ def main():
     for case in returning:
         history(case, returning=True)
     examples(payload["examples"])
+    check_residence_times()
     corruptions(series[-1])
     cli(series[4], series[6], series[7], payload["examples"], payload["distribution"])
     print("candidate residence and closed-log controls passed")

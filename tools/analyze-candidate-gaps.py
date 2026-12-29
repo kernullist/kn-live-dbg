@@ -110,10 +110,76 @@ def check_cohort(c, duration, batches, tail_age):
     require(c["entered"] == seen + unseen and c["unattempted"] <= unseen)
     require(seen == sum(c[k]["count"] for k in ("left_observed", "invalidated", "tail_observed"))
             and c["revisit"]["count"] <= max(0, batches - 1) * seen)
+    # Successful residences closed by another batch cannot extend into
+    # the interval between the final batch finish and the cutoff.
+    active = c["first"]["total_ms"] + c["revisit"]["total_ms"]
+    closing = c["left_observed"]["total_ms"] + c["invalidated"]["total_ms"]
+    closed = seen - c["tail_observed"]["count"]
+    require(active + closing + c["tail_observed"]["total_ms"] <= seen * duration - closed * tail_age)
     total = sum(c[k]["total_ms"] for k in INTERVALS)
     require(total <= c["entered"] * duration)
     return dict(entered=c["entered"], observed=seen, unobserved=unseen, unattempted=c["unattempted"],
                 candidate_ms=total, max_gap_ms=max((c[k]["max_ms"] for k in INTERVALS if c[k]["count"]), default=None))
+
+
+def minimum_interval(group):
+    # Even if every other interval attains the peak, this much remains.
+    return max(0, group["total_ms"] - (group["count"] - 1) * (group["max_ms"] or 0))
+
+
+def check_initial_successes(end, gaps, visits=None):
+    # All continuing initial residences started together. Their final
+    # intervals determine exactly how much time preceded their last successes.
+    c = gaps["initial"]
+    first, repeat, tail = c["first"], c["revisit"], c["tail_observed"]
+    span = gaps["cutoff_ms"] - gaps["started_ms"]
+    retained = tail["count"]
+    closed = first["count"] - retained
+    before_tail = retained * span - tail["total_ms"]
+    before_close = first["total_ms"] + repeat["total_ms"] - before_tail
+    require(before_close >= 0)
+    if visits is None:
+        tail_repeats = retained * (gaps["batch"] - 1)
+        closed_repeats = closed * max(0, gaps["batch"] - 2)
+    else:
+        tail_repeats = visits["initial"]["tail"]["repeat_successes"]
+        closed_repeats = repeat["count"] - tail_repeats
+
+    # A whole interval must fit in one residence. Each successful
+    # residence must also have room for its first wait and final gap.
+    age = end["cutoff_ms"] - end["finished_ms"]
+    shortest_first = minimum_interval(first)
+    largest_prefix = 0
+    for group, limit, elapsed, floor in ((tail, span, before_tail, age),
+                                         (c["left_observed"], span - age, before_close, 0),
+                                         (c["invalidated"], span - age, before_close, 0)):
+        if not group["count"]:
+            continue
+        require(group["max_ms"] + shortest_first <= limit)
+        room = limit - max(floor, minimum_interval(group))
+        largest_prefix = max(largest_prefix, min(elapsed, room))
+    require((first["max_ms"] or 0) <= largest_prefix)
+    if repeat["count"]:
+        require(repeat["max_ms"] + shortest_first <= largest_prefix)
+    for n, repeats, elapsed in ((retained, tail_repeats, before_tail), (closed, closed_repeats, before_close)):
+        first_cap = min(first["total_ms"], n * (first["max_ms"] or 0))
+        repeat_cap = min(repeat["total_ms"], repeats * (repeat["max_ms"] or 0))
+        require(elapsed <= first_cap + repeat_cap)
+
+
+def check_initial_waits(end, gaps, duration, tail_age):
+    # Each pending original wait covers the entire session. Remove these
+    # exact entries before bounding the later waits from the remaining bins.
+    waiting = gaps["initial"]["tail_waiting"]
+    n = waiting["count"]
+    require(waiting["total_ms"] == n * duration)
+    if n:
+        require(waiting["max_ms"] == duration)
+        residual = end["waiting_for_first"]["bins"].copy()
+        residual[sum(duration > bound for bound in LIMITS)] -= n
+        later = gaps["later"]["tail_waiting"]
+        low, high = check_tail_group(dict(count=later["count"], max_ms=later["max_ms"], bins=residual), tail_age)
+        require(low <= later["total_ms"] <= high)
 
 
 def analyze(end, gaps, limit=None):
@@ -143,6 +209,8 @@ def analyze(end, gaps, limit=None):
         tail_age = gaps["cutoff_ms"] - end["finished_ms"]
         cohorts = {k: check_cohort(gaps[k], window, batch - int(k == "later"), tail_age)
                    for k in ("initial", "later")}
+        check_initial_waits(end, gaps, window, tail_age)
+        check_initial_successes(end, gaps)
         require(gaps["candidate_ms"] == sum(row["candidate_ms"] for row in cohorts.values()))
         require(gaps["candidate_ms"] >= tail_age * end["candidates"])
         # Each successful pair belongs to one batch. The last queue
@@ -216,6 +284,7 @@ def check_revisits(report, visits):
                 min_final += observed if slots == 1 else max(0, repeats - revisited * max(0, slots - 2))
         require(total == cohort["revisit"]["count"])
     require(min_final <= report["end"]["last_successful"]["count"])
+    check_initial_successes(report["end"], gaps, visits)
     waiting = gaps["initial"]["tail_waiting"]["count"]
     observed = gaps["initial"]["tail_observed"]["count"]
     repeated = visits["initial"]["tail"]["revisited"]

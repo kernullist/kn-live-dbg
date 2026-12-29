@@ -4180,6 +4180,30 @@ batch. The scheduler also multiplies each roster size by the time it
 held that roster. The sum of all interval durations must equal this
 independent total. Concurrent candidates contribute separately.
 
+**Checking elapsed time in a closed log.** The independent reader also
+uses the interval from the first roster to the worker cutoff. Every
+initial wait still pending at shutdown has that exact length. The
+reader reserves those entries in the final wait histogram and checks
+the remaining bins against later arrivals.
+
+For initial candidates that succeeded and stayed, subtract their final
+waits from their combined residence time. The difference is exactly the
+time from entry through their last successes. The remaining first-wait
+and revisit durations belong to departed or invalidated candidates.
+Those intervals must end by the final batch finish. The reader checks
+the available counts, totals and peaks separately for both groups.
+When the distinct revisit record is present it narrows the number of
+revisits each group can contribute. Without it the reader uses the
+maximum possible number of earlier batches.
+
+A peak must fit within a single residence alongside its other required
+intervals. A lower bound for one interval is the group total less the
+largest possible contribution of all other members, floored at zero.
+These checks can reject inconsistent aggregates even when the claimed
+population integral balances. They cannot reconstruct every individual
+timeline from aggregate measurements. [Replay results](VALIDATION.md#candidate-residence-time-on-2026-12-29)
+distinguish earlier device observations from generated schedules.
+
 The extra state consists of fixed counters and a cohort flag per
 pending PID. No earlier sample is reused for qualification. Connection
 changes, clock regressions, interrupted batches and arithmetic overflow

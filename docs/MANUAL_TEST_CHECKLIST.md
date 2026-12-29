@@ -266,6 +266,14 @@ one millisecond below it when positive. With unobserved candidates,
 a skipped scan or a prior disconnect, require exit 3 even with a high
 limit. Reject inconsistent terminal times. Compare [results and limits](VALIDATION.md#candidate-gaps-across-a-kmon-session-on-2026-12-28).
 
+Check [residence time](VALIDATION.md#candidate-residence-time-on-2026-12-29)
+in the same run. Shorten a continuing initial wait by one millisecond
+on a copy. Adjust the reported integral by the same amount or transfer
+that millisecond to a later arrival. Both should return 1 with no
+report. Include an initial departure, a retired lifetime, a pending
+wait and several successes on the same tick. Validate the original
+log separately and preserve any coverage failures.
+
 Run `--require-initial-revisit` separately and with the interval limit.
 Use the two `--gaps-json` distribution cases with identical interval and
 last-queue results. A single candidate receiving both revisits must

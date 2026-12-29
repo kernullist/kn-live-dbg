@@ -38288,3 +38288,61 @@ command checks. The owned COW page was private. Twelve event trials passed
 tests passed. The wider build still emitted C4244, C4456 and C4457 warnings.
 Other machines, nonempty CPU profile pages and failure of an already
 blocked synchronous call were outside these trials.
+
+## Candidate residence time on 2026-12-29
+
+The [reader](../tools/analyze-candidate-gaps.py) previously accepted
+a shorter wait if the reported population integral was reduced by the
+same amount. Transferring one millisecond from a continuing initial
+candidate to a later arrival could also preserve all totals. The new
+[checks](ARCHITECTURE.md#candidate-gaps-across-a-kmon-session) use the
+actual time available to each group. The wire format, scheduler, device
+code, quotas and success criteria are unchanged.
+
+**Replay of earlier Windows device measurements.** The roster and call
+records from [six owned sessions](#distinct-candidate-revisits-on-2026-12-29)
+were available locally. Each original cohort stayed until its cutoff.
+Recomputing the first roster size times elapsed milliseconds gave the
+following initial candidate time. The integral of the entire changing
+roster, calculated at every batch boundary, also matched each source.
+
+| Initial candidates | Batches | Elapsed ms | Initial candidate-ms | All continuing originals revisited |
+|---:|---:|---:|---:|---|
+| 193 | 2 | 140 | 27,020 | No |
+| 193 | 7 | 4,219 | 814,267 | Yes |
+| 1,017 | 8 | 1,297 | 1,319,049 | No |
+| 1,017 | 22 | 5,172 | 5,259,924 | Yes |
+| 257 | 7 | 1,078 | 277,046 | Yes |
+| 1,025 | 22 | 3,703 | 3,795,575 | Yes |
+
+A simulated terminal event wrapped each original set of aggregate
+fields. The current CLI and `c30275b0` produced identical output bytes
+on all six, including the two exit-3 outcomes. The two-batch run still
+had 130 initial candidates with only one success. The eight-batch run
+still had 19 unobserved. On 12 copies the test reduced one first wait,
+revisit or pending total and the reported integral by one millisecond.
+The previous reader accepted all 12. The revised reader returned 1
+without output on every copy. No new driver session ran for this check.
+
+**Controlled schedules.** The [regression suite](../tools/test-candidate-gaps.py)
+reconstructed the 15 existing 257 and 1,025 candidate scenarios.
+Six coordinated edits and ten smaller timing or distribution conflicts
+passed the earlier consistency checks and were rejected on review.
+These included three cases that passed an intermediate version because
+an interval peak could fit the group total but no individual residence.
+All 1,792 three-batch schedules passed, including coincident ticks,
+departure and lifetime replacement. A separate seeded check (216041)
+generated 12,000 schedules of one to twelve batches, with 5,923 partial
+sessions, 22,124 departures and 11,837 lifetime retirements. No partial
+session qualified for the revisit requirement. Aggregate consistency
+alone cannot prove the underlying acquisition order or a deployment
+wait bound.
+
+`tools/validate-hidden-process.ps1` passed 455 policy checks, 1,552
+scheduler checks and the independent readers on x64 Release. The
+optional `-Sanitize` build first selected a missing UCRT header.
+Adding the installed 22621 headers and libraries for that process
+allowed MSVC 14.29 to compile. Startup returned `0xC0000142`. A
+separate MSVC 14.44 build failed at `interception_win.cpp:193`.
+Neither ASan executable reached the controls. This repeats the
+[earlier startup problem](#process-field-receipts-on-2026-12-28).

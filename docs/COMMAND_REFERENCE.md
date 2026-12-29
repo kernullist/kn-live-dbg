@@ -10561,6 +10561,14 @@ report when the requested coverage is absent. Older events lacking
 report `initial_revisit.status=missing` and cannot pass. A malformed
 record or one that disagrees with the other aggregates gives exit 1.
 
+A balanced overall time sum can still fail validation. For example,
+if an initial candidate waits for the entire session, that wait must
+account for the full interval from `started_ms` to `cutoff_ms`. The
+reader also checks the time available for successful candidates before
+departure or shutdown. Changing the numerical gap limit cannot repair
+an inconsistent log. Keep the original event for comparison with the
+[recorded batch times](ARCHITECTURE.md#candidate-gaps-across-a-kmon-session).
+
 `initial_revisit.retained` counts first-batch residences still present
 without an intervening departure or invalidation. The partition is
 `waiting_for_first`, `observed_once` and `revisited`. On partial
