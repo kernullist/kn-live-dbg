@@ -3375,13 +3375,25 @@ over the returned entries. An eligible page has no NX bit and a process
 page also needs user access at every level. Writability is recorded
 independently. A candidate is a request for further inspection.
 
+For process images the [scanner](../user/ImagePermissionObservations.h)
+repeats the PID lookup after each accepted translation. It compares
+the process object to the first lookup even when discovery supplied
+only the PID and creation time. It checks the directory base used by
+the translation and reads the creation time again only if both values
+match. A full slice can issue five lookups, five creation reads and
+four translations. An ordinary translation failure needs no follow-up
+lookup. The [measured cost](VALIDATION.md#process-root-rechecks-on-2026-12-29)
+excludes serialization and queue processing.
+
 On an observed cancellation or connection change during translation, KMON
 keeps the result, withholds that page and restores the cursor to its RVA.
+It applies the same rule to an incomplete or conflicting process check.
 Earlier decisions remain in the [slice report](COMMAND_REFERENCE.md#image-permission-queries).
 An ordinary failed translation advances the cursor. Each call describes a
-single reply. The driver exposes no individual entry status here. The
-controller neither rereads the root nor establishes continuous mapping
-identity, effective CPU access or execution. The
+single reply. The driver exposes no individual entry status here.
+Matching process roots at the observation points cannot exclude a change
+and restoration in between. Entry stability, effective CPU access and
+execution remain unknown. The
 [independent checks](VALIDATION.md#image-permission-reports-on-2026-12-29)
 use controlled replies. A [separate live test](VALIDATION.md#native-connection-tests-on-2026-12-29)
 uses the same scanner and the production client with an owned allocation.

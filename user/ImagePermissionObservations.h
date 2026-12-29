@@ -3,6 +3,7 @@
 #include "NativeTranslationObservation.h"
 #include "ObservationSourceJson.h"
 #include <array>
+#include <functional>
 #include <map>
 #include <sstream>
 
@@ -10,12 +11,35 @@
 // replies only. Raw roots, object addresses and entry values stay local.
 struct ImagePermissionObservations
 {
+    // The producer supplies the same qualified process lookup and read
+    // source for the initial binding and all post-translation observations.
+    struct Process
+    {
+        uint32_t Pid;
+        uint64_t Object;
+        uint64_t CreationTime;
+        uint32_t CreateOffset;
+        IObservationSource& Source;
+        const std::atomic<bool>* Cancelled;
+        std::function<bool(ProcessAddressContext&, ProcessResolveObservation&)> Resolve;
+    };
+
+    struct Binding
+    {
+        std::optional<ProcessResolveObservation> Lookup;
+        std::optional<ObservationReadResult> Creation;
+        uint64_t Start = 0;
+        uint64_t End = 0;
+        const wchar_t* Failure = nullptr;
+    };
+
     struct Page
     {
         uint64_t Rva = 0;
         uint64_t Start = 0;
         uint64_t End = 0;
         NativeTranslationObservation Reply;
+        std::optional<Binding> Recheck;
         bool Used = false;
         bool Candidate = false;
     };
@@ -34,8 +58,7 @@ struct ImagePermissionObservations
     uint32_t Failed = 0;
     uint32_t Candidates = 0;
     bool CycleFinished = false;
-    std::optional<ProcessResolveObservation> Lookup;
-    std::optional<ObservationReadResult> Creation;
+    Binding Initial;
 
     ImagePermissionObservations(uint64_t epoch, uint64_t cursor, bool user)
         : Epoch(epoch), InitialCursor(cursor), Cursor(cursor), User(user)
@@ -44,54 +67,91 @@ struct ImagePermissionObservations
         Operation = L"image_permissions:" + std::to_wstring(Epoch) + L":" + std::to_wstring(++ordinal);
     }
 
-    // A process root needs both the original epoch-bound lookup and the
-    // creation time from the same connection. Do not expose a partial root.
-    template<class Resolve, class Stop>
-    void BindProcess(uint32_t pid, uint64_t expectedObject, uint64_t expectedCreation, uint32_t createOffset,
-        IObservationSource& source, const std::atomic<bool>* cancelled, Resolve resolve, Stop stop)
+private:
+    template<class Stop>
+    const wchar_t* CheckProcess(const Process& process, Binding& binding, ProcessAddressContext& context,
+        const ProcessAddressContext* initial, Stop& stop) const
     {
-        if (!User || Lookup || Stopped) { return; }
-        if ((Stopped = stop()) != nullptr) { return; }
-        ProcessAddressContext context{};
-        const bool ok = resolve(context, Lookup.emplace());
-        if ((Stopped = stop()) != nullptr) { return; }
-        if (!ok || !Lookup->Attempted || !Lookup->Succeeded || Lookup->Rejection || Lookup->Epoch != Epoch)
+        if (const auto reason = stop())
         {
-            Stopped = L"lookup_failed";
-            return;
+            return reason;
         }
-        const auto& caps = source.Capabilities();
-        if (!expectedCreation || !context.DirectoryTableBase || pid != context.ProcessId ||
-            (expectedObject && context.Eprocess != expectedObject) || !caps.KernelOnly ||
-            !caps.AddressSpace.KernelRange(context.Eprocess, uint64_t{createOffset} + 8))
+        auto& lookup = binding.Lookup.emplace();
+        const bool ok = process.Resolve(context, lookup);
+        if (const auto reason = stop())
         {
-            Stopped = L"lookup_identity";
-            return;
+            return reason;
+        }
+        if (!ok || !lookup.Attempted || !lookup.Succeeded || lookup.Rejection || lookup.Win32 ||
+            lookup.Epoch != Epoch || lookup.Abi != KNDBG_ABI_VERSION || lookup.Returned != sizeof(KNDBG_PROCESS_RESOLVE_RESPONSE) ||
+            lookup.ReportedSize != sizeof(KNDBG_PROCESS_RESOLVE_RESPONSE))
+        {
+            return L"lookup_failed";
+        }
+        const auto& caps = process.Source.Capabilities();
+        if (!process.CreationTime || !context.DirectoryTableBase || process.Pid != context.ProcessId ||
+            !caps.KernelOnly || !caps.AddressSpace.KernelRange(context.Eprocess, uint64_t{process.CreateOffset} + 8))
+        {
+            return L"lookup_identity";
+        }
+        // Some inventories supply a PID and creation time without an object.
+        // Still require the second lookup to agree with the first object.
+        if (initial && context.Eprocess != initial->Eprocess)
+        {
+            return L"object_changed";
+        }
+        if (process.Object && context.Eprocess != process.Object)
+        {
+            return L"lookup_identity";
+        }
+        if (initial && context.DirectoryTableBase != initial->DirectoryTableBase)
+        {
+            return L"root_changed";
         }
         std::vector<uint8_t> bytes;
-        const bool exact = ReadObservationExactWithReceipt(source, context.Eprocess + createOffset, 8,
-            &bytes, &Creation, true, cancelled);
-        if ((Stopped = stop()) != nullptr) { return; }
-        if (!exact || !Creation || Creation->SourceEpoch != Epoch || !Creation->ValidationReason.empty() ||
-            !Creation->TransportAttempted || !Creation->TransportSucceeded || Creation->TransportStatus ||
-            !Creation->TransferredBytesKnown || Creation->TransferredBytes != 8 ||
-            (Creation->BackendCopyAttemptKnown && !Creation->BackendCopyAttempted) ||
-            (Creation->NativeStatusDomain != L"unavailable" && Creation->NativeStatus != 0))
+        auto& read = binding.Creation;
+        const bool exact = ReadObservationExactWithReceipt(process.Source, context.Eprocess + process.CreateOffset,
+            8, &bytes, &read, true, process.Cancelled);
+        if (const auto reason = stop())
         {
-            Stopped = L"creation_unavailable";
-            return;
+            return reason;
+        }
+        if (!exact || !read || read->SourceEpoch != Epoch || !read->ValidationReason.empty() ||
+            !read->TransportAttempted || !read->TransportSucceeded || read->TransportStatus ||
+            !read->TransferredBytesKnown || read->TransferredBytes != 8 ||
+            (read->BackendCopyAttemptKnown && !read->BackendCopyAttempted) ||
+            (read->NativeStatusDomain != L"unavailable" && read->NativeStatus != 0))
+        {
+            return L"creation_unavailable";
         }
         uint64_t creation = 0;
         std::memcpy(&creation, bytes.data(), sizeof(creation));
-        if (creation != expectedCreation) { Stopped = L"creation_mismatch"; return; }
-        Root = context.DirectoryTableBase;
+        return creation == process.CreationTime ? nullptr : L"creation_mismatch";
     }
 
+public:
     template<class Declared, class Translate, class Queue, class Stop>
-    void Scan(uint64_t base, uint64_t size, Declared declared, Translate translate, Queue queue, Stop stop)
+    void Scan(uint64_t base, uint64_t size, Declared declared, Translate translate, Queue queue, Stop stop,
+        const Process* process = nullptr)
     {
-        if (Stopped || CycleFinished) { return; }
-        if (!Epoch || (User && !Root)) { Stopped = L"source_unavailable"; return; }
+        if (Stopped || CycleFinished || Visited >= VisitLimit || Checked >= Pages.size())
+        {
+            return;
+        }
+        if (!Epoch || (User && (!process || !process->Resolve)))
+        {
+            Stopped = L"source_unavailable";
+            return;
+        }
+        ProcessAddressContext initial{};
+        if (User)
+        {
+            Stopped = CheckProcess(*process, Initial, initial, nullptr, stop);
+            if (Stopped)
+            {
+                return;
+            }
+        }
         while (Visited < VisitLimit && Checked < Pages.size())
         {
             if ((Stopped = stop()) != nullptr) { break; }
@@ -115,7 +175,7 @@ struct ImagePermissionObservations
             item.Rva = rva;
             item.Start = GetTickCount64();
             auto& reply = item.Reply;
-            const bool ok = translate(Root, base + rva, reply);
+            const bool ok = translate(initial.DirectoryTableBase, base + rva, reply);
             item.End = GetTickCount64();
             Stopped = stop();
             if (!Stopped && reply.Epoch != Epoch) { Stopped = L"source_changed"; }
@@ -124,6 +184,21 @@ struct ImagePermissionObservations
                 ++Failed;
                 if (Stopped) { Cursor = rva; break; }
                 continue;
+            }
+            if (User)
+            {
+                auto& check = item.Recheck.emplace();
+                check.Start = GetTickCount64();
+                ProcessAddressContext current{};
+                check.Failure = CheckProcess(*process, check, current, &initial, stop);
+                check.End = GetTickCount64();
+                Stopped = check.Failure ? check.Failure : stop();
+                if (Stopped)
+                {
+                    ++Failed;
+                    Cursor = rva;
+                    break;
+                }
             }
             item.Used = true;
             // Match the existing hardware-entry predicate, including NX
@@ -153,32 +228,49 @@ struct ImagePermissionObservations
                 << L",\"reply_size\":" << number(result.ReportedSize.has_value(), result.ReportedSize.value_or(0))
                 << L",\"validation_reason\":" << mcpjson::Quote(result.Rejection ? result.Rejection : L"");
         };
-        json << L"{\"schema\":\"kn.image_permission_queries.v1\",\"operation_id\":" << mcpjson::Quote(Operation)
+        const auto fields = [&](const Binding& binding)
+        {
+            if (binding.Lookup)
+            {
+                json << L"{";
+                control(*binding.Lookup);
+                json << L"}";
+            }
+            else
+            {
+                json << L"null";
+            }
+            json << L",\"creation_read\":";
+            if (binding.Creation)
+            {
+                const auto& r = *binding.Creation;
+                json << L"{\"state\":" << mcpjson::Quote(ObservationReadStateName(r.State))
+                    << L",\"source_epoch\":\"" << r.SourceEpoch << L"\",\"contract\":" << mcpjson::Quote(r.BackendContract)
+                    << L",\"status_domain\":" << mcpjson::Quote(r.NativeStatusDomain)
+                    << L",\"status\":" << number(r.NativeStatusDomain != L"unavailable", r.NativeStatus)
+                    << L",\"transport_win32\":" << number(r.TransportAttempted, r.TransportStatus)
+                    << L",\"transport_succeeded\":" << (r.TransportAttempted ? flag(r.TransportSucceeded) : L"null")
+                    << L",\"requested_bytes\":8,\"transferred_bytes\":" << number(r.TransferredBytesKnown, r.TransferredBytes)
+                    << L",\"side_effects_possible\":" << flag(r.SideEffectsPossible)
+                    << L",\"validation_reason\":" << mcpjson::Quote(r.ValidationReason) << L"}";
+            }
+            else
+            {
+                json << L"null";
+            }
+        };
+        json << L"{\"schema\":\"kn.image_permission_queries." << (User ? L"v2" : L"v1")
+            << L"\",\"operation_id\":" << mcpjson::Quote(Operation)
             << L",\"connection_epoch\":\"" << Epoch << L"\",\"clock\":\"windows_tick_count_ms\""
             << L",\"started_ms\":\"" << Started << L"\",\"root_source\":\"" << (User ? L"process" : L"current_per_call")
-            << L"\",\"root_revalidated\":false,\"entry_read_status_available\":false,\"cpu_access_verified\":false"
+            << L"\",\"root_revalidated\":" << flag(User && Checked && !Failed && !Stopped)
+            << L",\"entry_read_status_available\":false,\"cpu_access_verified\":false"
             << L",\"initial_cursor_rva\":" << InitialCursor << L",\"cursor_rva\":" << Cursor
             << L",\"cycle_finished\":" << flag(CycleFinished) << L",\"visited\":" << Visited
             << L",\"pages_checked\":" << Checked << L",\"translations_unavailable\":" << Failed
             << L",\"candidates\":" << Candidates << L",\"stopped\":" << mcpjson::Quote(Stopped ? Stopped : L"")
             << L",\"lookup\":";
-        if (Lookup) { json << L"{"; control(*Lookup); json << L"}"; }
-        else { json << L"null"; }
-        json << L",\"creation_read\":";
-        if (Creation)
-        {
-            const auto& r = *Creation;
-            json << L"{\"state\":" << mcpjson::Quote(ObservationReadStateName(r.State))
-                << L",\"source_epoch\":\"" << r.SourceEpoch << L"\",\"contract\":" << mcpjson::Quote(r.BackendContract)
-                << L",\"status_domain\":" << mcpjson::Quote(r.NativeStatusDomain)
-                << L",\"status\":" << number(r.NativeStatusDomain != L"unavailable", r.NativeStatus)
-                << L",\"transport_win32\":" << number(r.TransportAttempted, r.TransportStatus)
-                << L",\"transport_succeeded\":" << (r.TransportAttempted ? flag(r.TransportSucceeded) : L"null")
-                << L",\"requested_bytes\":8,\"transferred_bytes\":" << number(r.TransferredBytesKnown, r.TransferredBytes)
-                << L",\"side_effects_possible\":" << flag(r.SideEffectsPossible)
-                << L",\"validation_reason\":" << mcpjson::Quote(r.ValidationReason) << L"}";
-        }
-        else { json << L"null"; }
+        fields(Initial);
         json << L",\"pages\":[";
         for (uint32_t i = 0; i < Checked; ++i)
         {
@@ -195,7 +287,25 @@ struct ImagePermissionObservations
                 << L",\"all_user\":" << (r.Accepted ? flag(r.AllUser) : L"null")
                 << L",\"all_writable\":" << (r.Accepted ? flag(r.AllWritable) : L"null")
                 << L",\"any_nx\":" << (r.Accepted ? flag(r.AnyNx) : L"null")
-                << L",\"candidate\":" << (item.Used ? flag(item.Candidate) : L"null") << L"}";
+                << L",\"candidate\":" << (item.Used ? flag(item.Candidate) : L"null");
+            if (User)
+            {
+                json << L",\"process_recheck\":";
+                if (item.Recheck)
+                {
+                    const auto& check = *item.Recheck;
+                    json << L"{\"start_ms\":\"" << check.Start << L"\",\"end_ms\":\"" << check.End
+                        << L"\",\"result\":" << mcpjson::Quote(check.Failure ? check.Failure : L"matched")
+                        << L",\"lookup\":";
+                    fields(check);
+                    json << L"}";
+                }
+                else
+                {
+                    json << L"null";
+                }
+            }
+            json << L"}";
         }
         json << L"]}";
         return json.str();
@@ -210,7 +320,4 @@ struct ImagePermissionObservations
         evidence[L"cycle_finished"] = CycleFinished ? L"true" : L"false";
         evidence[L"image_permission_queries_json"] = Json();
     }
-
-private:
-    uint64_t Root = 0;
 };

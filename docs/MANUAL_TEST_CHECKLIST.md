@@ -50,14 +50,20 @@ no native error. Run `tools/validate-native-read.ps1` to check closed,
 unqualified and replaced connections using the Windows null device.
 
 Run `tools/validate-native-read.ps1` with Python assertions enabled.
-The same test executable must pass both its default 14 read reports
-and the 11 separate `--permission-json` reports. Check that the
+The same test executable must pass its default 14 read reports,
+the 11 separate `--permission-json` reports and 14 simulated
+[process rechecks](VALIDATION.md#process-root-rechecks-on-2026-12-29)
+from `--permission-root-json`. Check that the
 [independent reader](../tools/test-native-read.py) rejects altered
 summaries and page decisions, duplicate IDs and JSON members, extra
 address fields and incomplete streams. Confirm a valid reply withheld
 after cancellation has no candidate decision and preserves its cursor.
 The [permission controls](VALIDATION.md#image-permission-reports-on-2026-12-29)
 simulate device calls. Record driver lifecycle and live mappings separately.
+For a changed root on the second page, keep the first candidate, retain
+the second valid reply without a decision and retry at 4,096. When the
+connection changes after a successful recheck, the page still cannot be
+used. Verify detached rechecks are classified as private.
 
 <a id="native-connection-lab"></a>
 

@@ -36973,3 +36973,72 @@ These measurements cover [client synchronization](ARCHITECTURE.md#kmon-image-per
 and a scanner over the caller's allocation. They do not establish live
 image collection, kernel concurrency, process-root revalidation, individual
 entry statuses, continuous mapping identity, real LA57 or production trust.
+
+## Process root rechecks on 2026-12-29
+
+The [scanner](ARCHITECTURE.md#kmon-image-permission-observations)
+now checks the owning process after each usable translation. The
+[v2 record](COMMAND_REFERENCE.md#image-permission-queries) separates
+the translation interval from the subsequent process check.
+
+**Simulated controls.** The standalone suite passed 643 checks,
+including 305 permission checks and 180 [root checks](../tools/image-root-selftest.h).
+The [reader](../tools/test-native-read.py) checked 14 read reports,
+11 permission reports and 14 new process reports. It rejected 51 and
+20 alterations in the latter two streams. Separate exhaustive single
+field removals and extra keys produced 676 and 1,440 rejections. Two
+reversed clocks between a recheck and the next translation failed.
+The publication suite passed 177 tests and every detached recheck
+from the 14 fixtures was classified as private.
+
+The fixtures varied a directory base, the object despite an absent
+inventory object, the creation value, the lookup and read epochs, short
+and denied replies, cancellation and a nonzero status on a complete
+read. On a second-page conflict the first candidate survived and the
+cursor stayed at 4,096. A separate change after a matching check still
+prevented a decision. A second call on the exhausted slice issued no
+more requests.
+
+**Actual test device.** A local, disposable x64 probe used the production
+scanner and client with the [same signed driver](#native-connection-tests-on-2026-12-29).
+The controller's isolated `--schema create` and `--schema inspect` commands
+agreed for both process structures. The two cached symbol identities
+did not match the on-disk kernel. A separate local cache held the matching
+public Microsoft PDB. The GUID matched and `symchk` verified DBI age 1.
+The PDB information stream age was 6. The
+[Microsoft PDB validation code](https://github.com/microsoft/microsoft-pdb/blob/master/PDB/dbi/pdb.cpp#L3474-L3502)
+compares these ages separately. The test verified the PE, PDB and DIA
+hashes, embedded field bounds and agreement with the independent type.
+This checks the file pair and the sampled process. It cannot attest all
+loaded kernel bytes.
+
+The probe used only its own PID, `GetProcessTimes` creation time and four
+aligned, locked, read-only `MEM_IMAGE` pages in its executable. Five runs
+covered 325 normal slices plus five cancellations and five actual
+close/reopen operations during the second lookup. The independent reader
+matched all 335 slices, including 1,310 page replies. Normal slices used
+four user-accessible NX pages with write permission clear. The ten
+interrupted slices retained a valid reply and withheld the decision at
+offset zero. Each run observed the new epoch on a final successful slice.
+The standard live connection test separately passed 16 trials and its
+25 negative controls. All test services were stopped, deleted and checked
+for absence.
+
+**Local timing.** The first run was exploratory. The paired run used the
+parent from `0aee6611` as A and the new scanner as B, ordered ABBA twice.
+The two executables used equivalent four-page fixtures. Each process
+contributed 65 normal slices. Times cover binding through the scan and
+exclude JSON, setup, interruption cases and monitor publication. Tail
+percentiles use the nearest rank. Size is median compact UTF-8 JSON.
+
+| Scanner | Slices | Median µs | p95 µs | p99 µs | Max µs | Bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A, six calls | 260 | 10.6 | 14.6 | 23.8 | 28.1 | 2,490 |
+| B, fourteen calls | 260 | 19.5 | 31.3 | 51.6 | 70.5 | 4,585 |
+
+The Release controller rebuilt both affected units. Its full self-test
+passed 114 timeline and 127 KMON image checks and observed the owned
+child's private image page. No real process-root replacement, page-table
+entry lifetime, LA57, whole-monitor latency or production deployment was
+established. The probe supplied its own image range and did not run
+normal KMON reference discovery.

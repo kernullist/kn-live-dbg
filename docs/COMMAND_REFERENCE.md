@@ -9928,8 +9928,10 @@ have a null `collector_succeeded`. Check `stopped` and `reason`.
 **How to read a KMON image permission scan**
 
 On development main, find `coverage.image_permissions` in private KMON
-events. Decode the evidence string `image_permission_queries_json` once
-as `kn.image_permission_queries.v1`. The [scan](ARCHITECTURE.md#kmon-image-permission-observations)
+events. Decode the evidence string `image_permission_queries_json` once.
+Process scans with a second lookup use `kn.image_permission_queries.v2`,
+including early stops. Current-root scans and older process reports use
+`kn.image_permission_queries.v1`. The [scan](ARCHITECTURE.md#kmon-image-permission-observations)
 reports relative offsets and Windows uptime in milliseconds. Page IDs
 start at one within each operation. Do not join events across sessions
 on the operation ID alone.
@@ -9937,6 +9939,15 @@ on the operation ID alone.
 * Check `root_source`, `connection_epoch`, `lookup`, `creation_read` and
   `stopped` first. A partial creation read cannot qualify the process.
   `current_per_call` uses no process lookup.
+* In v2, inspect each page's `process_recheck`. A null value means
+  there was no follow-up check. `object_changed` or `root_changed` stops
+  before another creation read. The lookup and creation receipts keep
+  their own status domains. Even `matched` can precede a late cancellation
+  or connection change. Check `used` before taking a decision.
+* `root_revalidated=true` requires at least one checked process page,
+  no unused page and no stop. It describes matching samples. It cannot
+  establish unchanged entries between samples. Prior v1 reports provide
+  no second observation.
 * `visited` includes offsets skipped because the image declares them
   executable. `pages_checked` counts the entries in `pages`. A failed
   transport preserves `transport_win32` and leaves `reply_size` null.

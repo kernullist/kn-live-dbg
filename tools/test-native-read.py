@@ -107,10 +107,21 @@ def page(rva, candidate, *, reply=None, user=True, writable=True, nx=False):
                 any_nx=nx if valid else None)
 
 
+def recheck(result="matched", *, lookup=None, read=True):
+    return dict(result=result, lookup=control(40, 40) if lookup is None else lookup,
+                creation_read=creation() if read is True else read)
+
+
 def case(visited, cursor, *pages, start=0, finished=False, stopped="", lookup=None, read=None, epoch="9"):
-    return dict(schema="kn.image_permission_queries.v1", connection_epoch=epoch,
+    if lookup:
+        for item in pages:
+            if "process_recheck" not in item:
+                item["process_recheck"] = recheck() if item["reply_valid"] else None
+    return dict(schema="kn.image_permission_queries.v2" if lookup else "kn.image_permission_queries.v1",
+                connection_epoch=epoch,
                 clock="windows_tick_count_ms", root_source="process" if lookup else "current_per_call",
-                root_revalidated=False, entry_read_status_available=False, cpu_access_verified=False,
+                root_revalidated=bool(lookup and pages and not stopped and all(p["used"] for p in pages)),
+                entry_read_status_available=False, cpu_access_verified=False,
                 initial_cursor_rva=start, cursor_rva=cursor, cycle_finished=finished,
                 visited=visited, stopped=stopped, lookup=lookup, creation_read=read,
                 pages_checked=len(pages), translations_unavailable=sum(not p["used"] for p in pages),
@@ -173,9 +184,14 @@ def validate_slices(rows, cases, earliest, latest):
         earliest = tick(expected["started_ms"], earliest, latest)
         for actual, want in zip(row["pages"], expected["pages"]):
             assert isinstance(actual, dict), name
-            for key in ("start_ms", "end_ms"):
-                want[key] = actual.get(key)
-                earliest = tick(want[key], earliest, latest)
+            intervals = [(actual, want)]
+            if want.get("process_recheck") is not None:
+                assert type(actual.get("process_recheck")) is dict, name
+                intervals.append((actual["process_recheck"], want["process_recheck"]))
+            for received, required in intervals:
+                for key in ("start_ms", "end_ms"):
+                    required[key] = received.get(key)
+                    earliest = tick(required[key], earliest, latest)
         compare(row, expected, name)
 
 
@@ -183,6 +199,16 @@ def validate_permissions(rows, earliest, latest):
     cases = permission_cases()
     assert len(cases) == 11
     validate_slices(rows, cases, earliest, latest)
+
+
+def replace_field(rows, index, path, value):
+    altered = copy.deepcopy(rows)
+    target = altered[index]
+    *parents, field = path.split(".")
+    for key in parents:
+        target = target[int(key) if key.isdigit() else key]
+    target[field] = value
+    return altered
 
 
 def exercise_rejections(rows, earliest, latest):
@@ -245,12 +271,7 @@ def exercise_rejections(rows, earliest, latest):
     ]
     names = list(permission_cases())
     for name, path, value in changes:
-        altered = copy.deepcopy(rows)
-        target = altered[names.index(name)]
-        *parents, field = path.split(".")
-        for key in parents:
-            target = target[int(key) if key.isdigit() else key]
-        target[field] = value
+        altered = replace_field(rows, names.index(name), path, value)
         reject(altered, f"{name}.{path}")
 
     reject(rows[:-1], "truncated stream")
@@ -270,6 +291,75 @@ def exercise_rejections(rows, earliest, latest):
     except AssertionError:
         return len(changes) + 4
     raise AssertionError("accepted duplicate JSON member")
+
+
+def root_cases():
+    def user(*pages, cursor=0, stopped=""):
+        return case(len(pages), cursor, *pages, stopped=stopped, lookup=control(40, 40), read=creation())
+
+    def withheld(reason, *, lookup=None, read=None, result=None):
+        probe = recheck(result or reason, lookup=lookup, read=read)
+        return user(dict(page(0, None), process_recheck=probe), stopped=reason)
+
+    revoked = dict(control(None, None, reason="source_changed"), source_epoch="10",
+                   attempted=False, transport_win32=None, transport_succeeded=None)
+    return {
+        "stable": user(*(page(i * 4096, True) for i in range(4)), cursor=16384),
+        "root": withheld("root_changed"),
+        "object": withheld("object_changed"),
+        "denied": withheld("lookup_failed", lookup=control(0, None, win32=5)),
+        "short": withheld("lookup_failed", lookup=control(39, 40, reason="lookup_reply_short")),
+        "lookup_cancel": withheld("cancelled"),
+        "epoch": withheld("source_changed", lookup=revoked),
+        "partial": withheld("creation_unavailable", read=creation(True)),
+        "creation": withheld("creation_mismatch", read=creation()),
+        "read_epoch": withheld("creation_unavailable", read=dict(creation(), source_epoch="10")),
+        "read_cancel": withheld("cancelled", read=creation()),
+        "late": withheld("source_changed", read=creation(), result="matched"),
+        "second": user(page(0, True), dict(page(4096, None), process_recheck=recheck("root_changed", read=None)),
+                       cursor=4096, stopped="root_changed"),
+        "status": withheld("creation_unavailable", read=dict(creation(), status=0xC0000005)),
+    }
+
+
+def check_roots(rows, earliest, latest):
+    cases = root_cases()
+    assert len(cases) == 14
+    validate_slices(rows, cases, earliest, latest)
+    names = list(cases)
+
+    def reject(altered, name):
+        try:
+            validate_slices(altered, root_cases(), earliest, latest)
+        except AssertionError:
+            return
+        raise AssertionError(f"accepted altered process recheck {name}")
+
+    changes = [
+        ("stable", "root_revalidated", False), ("stable", "pages.3.process_recheck", None),
+        ("stable", "pages.1.process_recheck.creation_read.status", 1),
+        ("stable", "pages.2.process_recheck.lookup.source_epoch", "8"),
+        ("stable", "pages.2.process_recheck.root", "1000"),
+        ("root", "root_revalidated", True), ("object", "pages.0.process_recheck.result", "matched"),
+        ("denied", "pages.0.process_recheck.lookup.transport_win32", 0),
+        ("short", "pages.0.process_recheck.lookup.validation_reason", ""),
+        ("lookup_cancel", "pages.0.process_recheck.creation_read", creation()),
+        ("epoch", "pages.0.process_recheck.lookup.attempted", True),
+        ("partial", "pages.0.process_recheck.creation_read.transferred_bytes", 8),
+        ("creation", "pages.0.reply_valid", False), ("read_epoch", "pages.0.used", True),
+        ("read_cancel", "pages.0.process_recheck.end_ms", "01"),
+        ("late", "pages.0.candidate", True), ("second", "cursor_rva", 8192),
+        ("second", "pages.0.used", False), ("status", "pages.0.process_recheck.creation_read.status", 0),
+    ]
+    for name, path, value in changes:
+        altered = replace_field(rows, names.index(name), path, value)
+        reject(altered, f"{name}.{path}")
+    altered = copy.deepcopy(rows)
+    second = altered[names.index("second")]
+    second["pages"][1].update(used=True, candidate=True)
+    second.update(stopped="", root_revalidated=True, translations_unavailable=0, candidates=2, cursor_rva=8192)
+    reject(altered, "changed root with consistent totals")
+    print(f"Process root JSON oracle passed: {len(rows)} reports, {len(changes) + 1} alterations rejected")
 
 
 def validate_connection(rows, earliest, latest):
@@ -320,12 +410,7 @@ def check_connection(rows, earliest, latest, label):
         ("slices.2.pages.0.root", 1234), ("slices.2.root_revalidated", True),
     ]
     for path, value in changes:
-        altered = copy.deepcopy(rows)
-        target = altered[0]
-        *parents, field = path.split(".")
-        for key in parents:
-            target = target[int(key) if key.isdigit() else key]
-        target[field] = value
+        altered = replace_field(rows, 0, path, value)
         try:
             validate_connection(altered, earliest, latest)
         except AssertionError:
@@ -362,6 +447,9 @@ def main():
     validate_permissions(rows, earliest, latest)
     rejected = exercise_rejections(rows, earliest, latest)
     print(f"Image permission JSON oracle passed: {len(rows)} reports, {rejected} alterations rejected")
+    earliest = now() if now is not None else 0
+    rows = run_controls(args.exe, "--permission-root-json")
+    check_roots(rows, earliest, now() if now is not None else (1 << 64) - 1)
     if args.live_connection:
         if now is None:
             parser.error("--live-connection requires Windows")

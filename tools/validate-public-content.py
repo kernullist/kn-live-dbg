@@ -2918,15 +2918,19 @@ DETACHED_FIELD_SETS = LOADER_WINDOW_FIELDS + RETAINED_FIELDS + READY_ORIGIN_FIEL
     ("record_ordinal", "header_process_id", "payload_pid", "image_base"),
 ))
 EVIDENCE_OBJECT_START = re.compile(r'(?m)^[ \t,]*(\{)\s*"')
-IMAGE_PERMISSION_SCHEMAS = ("kn.image_permission_queries.v1", "kn.native_connection_test.v1")
+IMAGE_PERMISSION_SCHEMAS = ("kn.image_permission_queries.v1", "kn.image_permission_queries.v2",
+                            "kn.native_connection_test.v1")
 IMAGE_PERMISSION_FIELDS = (
     frozenset(("image_permission_queries_json",)),
     frozenset(("root_revalidated", "entry_read_status_available")),
     frozenset(("reply_valid", "translated_bytes", "all_user", "any_nx")),
     frozenset(("closed_before_submission", "call_intervals_overlap")),
+    frozenset(("process_recheck",)),
+    frozenset(("result", "lookup", "creation_read", "start_ms", "end_ms")),
 )
 IMAGE_PERMISSION_MARKERS = (*IMAGE_PERMISSION_SCHEMAS, '"image_permission_queries_json"',
-                            '"entry_read_status_available"', '"reply_valid"', '"call_intervals_overlap"')
+                            '"entry_read_status_available"', '"reply_valid"', '"call_intervals_overlap"',
+                            '"process_recheck"', '"creation_read"')
 NESTED_EVIDENCE_OBJECT_START = re.compile(r'(\{)\s*"')
 JSON_SPACE = re.compile(r'[ \t\r\n]*')
 

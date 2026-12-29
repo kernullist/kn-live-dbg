@@ -129,6 +129,7 @@ namespace
 }
 
 #include "image-permission-selftest.h"
+#include "image-root-selftest.h"
 #include "native-connection-selftest.h"
 
 int main(int argc, char** argv)
@@ -138,7 +139,20 @@ int main(int argc, char** argv)
         return native_connection_tests::Run();
     }
     const bool permissionJson = argc == 2 && std::string(argv[1]) == "--permission-json";
-    if (argc != 1 && !permissionJson) { return 2; }
+    const bool rootJson = argc == 2 && std::string(argv[1]) == "--permission-root-json";
+    if (argc != 1 && !permissionJson && !rootJson)
+    {
+        return 2;
+    }
+    if (!permissionJson)
+    {
+        ImageRootSelfTest(rootJson);
+        if (rootJson)
+        {
+            std::cerr << "process root controls: " << Checks << " checks, " << Failures << " failures\n";
+            return Failures == 0 ? 0 : 1;
+        }
+    }
     // Always exercise the permission checks in validate-native-read.ps1.
     // Only the dedicated mode may change the original JSONL stream.
     ImagePermissionSelfTest(permissionJson);

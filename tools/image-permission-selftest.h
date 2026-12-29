@@ -178,6 +178,7 @@ namespace image_permission_tests
         Case Test;
         ObservationSourceCapabilities Caps;
         unsigned Calls = 0;
+        std::function<void(NativeReadObservation&)> OnRead;
         explicit CreationSource(Case test) : Test(test)
         {
             Caps.SourceId = L"owned-permission-test";
@@ -201,6 +202,10 @@ namespace image_permission_tests
             native.RawStatus = Test == Case::Partial ? 0x8000000du : 0;
             native.Bytes.resize(native.Transferred);
             std::memcpy(native.Bytes.data(), &Creation, native.Transferred);
+            if (OnRead)
+            {
+                OnRead(native);
+            }
             return NativeObservationReadResult(request.Address, request.Length, native);
         }
     };
@@ -252,21 +257,29 @@ namespace image_permission_tests
         ImagePermissionObservations scan(9, cursor, user);
         const wchar_t* stopped = nullptr;
         const auto stop = [&]() { return stopped; };
+        std::optional<ImagePermissionObservations::Process> process;
         if (user)
         {
-            scan.BindProcess(100, Object, test == Case::Mismatch ? Creation - 1 : Creation, 0x40,
-                source, nullptr, [&](ProcessAddressContext& context, ProcessResolveObservation& lookup)
+            process.emplace(ImagePermissionObservations::Process
             {
-                return ObserveProcessResolve(100, 0x28, 0, &context, nullptr, nullptr, lookup, 9, 9,
-                    true, AddressSpaceDescriptor::FromPagingLevels(4),
-                    [&](DWORD, void* data, DWORD, DWORD, DWORD* returned, DWORD* status)
+                100, Object, test == Case::Mismatch ? Creation - 1 : Creation, 0x40,
+                source, nullptr, [&](ProcessAddressContext& context, ProcessResolveObservation& lookup)
                 {
-                    if (test == Case::Denied) { *status = ERROR_ACCESS_DENIED; return false; }
-                    *static_cast<KNDBG_PROCESS_RESOLVE_RESPONSE*>(data) = {40, 0, 100, 0, Object, 0x1000, 0};
-                    *returned = 40;
-                    return true;
-                });
-            }, stop);
+                    return ObserveProcessResolve(100, 0x28, 0, &context, nullptr, nullptr, lookup, 9, 9,
+                        true, AddressSpaceDescriptor::FromPagingLevels(4),
+                        [&](DWORD, void* data, DWORD, DWORD, DWORD* returned, DWORD* status)
+                    {
+                        if (test == Case::Denied)
+                        {
+                            *status = ERROR_ACCESS_DENIED;
+                            return false;
+                        }
+                        *static_cast<KNDBG_PROCESS_RESOLVE_RESPONSE*>(data) = {40, 0, 100, 0, Object, 0x1000, 0};
+                        *returned = 40;
+                        return true;
+                    });
+                }
+            });
         }
         const uint64_t size = test == Case::Limit ? 4097ull * 4096 : test == Case::Empty ? 0ull :
             test == Case::User ? 4ull * 4096 : test == Case::Next ? 8192ull : 5ull * 4096;
@@ -299,9 +312,12 @@ namespace image_permission_tests
             if (test == Case::Cancelled) { stopped = L"cancelled"; }
             if (test == Case::Replaced && index == 1) { stopped = L"source_changed"; }
             return ok;
-        }, [&](uint64_t target) { queued.push_back(target); }, stop);
+        }, [&](uint64_t target)
+        {
+            queued.push_back(target);
+        }, stop, process ? &*process : nullptr);
         Check(translations == scan.Checked && queued.size() == scan.Candidates && scan.Checked <= 4 &&
-            source.Calls == (user && test != Case::Denied ? 1u : 0u), "exact-work-counts");
+            source.Calls == (test == Case::User ? 4u : user && test != Case::Denied ? 1u : 0u), "exact-work-counts");
         switch (test)
         {
         case Case::Mixed: Check(queued == std::vector<uint64_t>{Base + 16384}, "only-valid-kernel-page"); break;

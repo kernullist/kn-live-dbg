@@ -1207,18 +1207,24 @@ void KernelMonitor::ScanImagePermissionCandidates(const std::wstring& path, uint
         return epoch && epoch == device->ObservationEpoch() ? nullptr : L"source_changed";
     };
     scan.Stopped = stop();
+    std::optional<NativeObservationSource> source;
+    std::optional<ImagePermissionObservations::Process> process;
     if (user && !scan.Stopped)
     {
         uint32_t rootOffset = 0, createOffset = 0;
         if (!HuntAddressFields(*symbols, rootOffset, createOffset)) { scan.Stopped = L"layout_unavailable"; }
         else
         {
-            NativeObservationSource source(*device);
-            scan.BindProcess(identity.ProcessId, identity.Eprocess, identity.CreateTime, createOffset,
-                source, &StopRequested, [&](ProcessAddressContext& context, ProcessResolveObservation& lookup)
+            process.emplace(ImagePermissionObservations::Process
             {
-                return device->ResolveProcess(identity.ProcessId, rootOffset, 0, &context, nullptr, nullptr, &lookup, epoch);
-            }, stop);
+                identity.ProcessId, identity.Eprocess, identity.CreateTime, createOffset,
+                source.emplace(*device), &StopRequested,
+                [device, &identity, rootOffset, epoch](ProcessAddressContext& context, ProcessResolveObservation& lookup)
+                {
+                    return device->ResolveProcess(identity.ProcessId, rootOffset, 0, &context,
+                        nullptr, nullptr, &lookup, epoch);
+                }
+            });
         }
     }
     scan.Scan(base, work->Reference.SizeOfImage, [&](uint64_t rva)
@@ -1231,7 +1237,7 @@ void KernelMonitor::ScanImagePermissionCandidates(const std::wstring& path, uint
     }, [&](uint64_t address)
     {
         QueueExecutionReference(address, 0, L"image_page_candidate", identity);
-    }, stop);
+    }, stop, process ? &*process : nullptr);
     work->PermissionCursor = scan.Cursor;
 
     KmonEvent event;

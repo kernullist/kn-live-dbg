@@ -1,5 +1,19 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-29 · Gate 0 진행 중 · F03/P02 사용자 이미지 루트 재확인
+
+**[실제 연결 시험](docs/VALIDATION.md#native-connection-tests-on-2026-12-29)은 `0aee6611`로 원격 `main`까지 확인했다.** 그 위에 사용자 이미지 권한 판정 직전의 PID·프로세스 객체·루트·생성 시각 재확인을 추가했다. [v2 기록](docs/COMMAND_REFERENCE.md#image-permission-queries)은 최초 조회와 페이지별 재확인, 판정 사용 여부를 구분한다. 루트가 바뀌거나 재확인에 실패하면 그 페이지에서 멈춘다.
+
+[이 PC의 시험](docs/VALIDATION.md#process-root-rechecks-on-2026-12-29)에서는 자체 실행 파일의 읽기 전용 이미지 네 페이지를 사용했다. 수정 코드로 정상 구간 325개와 취소 5개, 실제 연결 교체 5개를 확인했다. **루트 자체의 교체는 모의 시험이다.** 네 페이지 검사 중앙값은 10.6µs에서 19.5µs로 늘었다. 전체 수집기 부하와 매핑 수명은 아직 확인하지 못했다. 시험 서비스는 중지·삭제했다.
+
+### 재개 순서
+
+1. 작업 트리와 잔여 장치를 확인한다. [기본 검증](tools/validate-native-read.ps1)은 기존 두 출력 외에 `--permission-root-json` 14건도 검사한다. `-LiveConnection`은 기존 시험용 장치가 필요하며, 이번에 별도 실행한 자체 이미지 실험과 범위가 다르다.
+2. [Gate 0](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#24-우선-실행-순서와-완료-조건)의 257명·1,025명 고정 및 변동 집합에서 최초 방문, 비교 대기, 정책 거부와 이탈을 구분하고 기아 여부를 검증한다. [읽기 기록](docs/FEATURE_PLAN.md#full-kernel-integration-design-2026-11-06)은 장치 내부 개별 읽기의 상태와 다른 수집기 전환이 남아 있다.
+3. 실제 LA57, 엔트리 변화, 부하 시험과 AddressSanitizer 오류는 미확인이다. 수집한 심벌·형식 패키지와 장치 출력은 비공개로 둔다. Gate 0부터 4까지 종료 조건은 모두 열려 있다.
+
+---
+
 ## 2026-12-29 · Gate 0 진행 중 · F03/P02 실제 장치 연결 시험
 
 **[이미지 권한 독립 검사](tools/test-native-read.py)는 `8017fd5f`, [자식 COW 판정](docs/KMON_TEST_TARGET.md#automated-primitives)은 `e590c059`까지 원격 `main`에 반영했다.** 이어서 이 PC에서 시험 서명한 ABI 17 드라이버를 로드하고 [실제 연결 시험](docs/VALIDATION.md#native-connection-tests-on-2026-12-29)을 수행했다. 최종 시험 코드로 9회 실행해 동시 시도 144회 중 142회는 조회 완료, 2회는 제출 전 종료를 확인했다. 임시 서비스를 중지·삭제했고 재조회에서 등록과 장치가 없었다.
