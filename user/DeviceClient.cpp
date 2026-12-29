@@ -4,6 +4,7 @@
 #include "ProcessLoggingObservation.h"
 #include "CommandInput.h"
 #include "NativeHandleSnapshot.h"
+#include "NativeTranslationObservation.h"
 #include "SessionWritePolicy.h"
 
 #include "../shared/KnLiveDbgIoctl.h"
@@ -366,6 +367,8 @@ bool DeviceClient::HasReadObservationContract() const
 
 NativeReadObservation DeviceClient::ReadObservation(KNDBG_OBSERVATION_READ_REQUEST request, std::wstring* error)
 {
+    // Pin the negotiated contract and handle through the synchronous call.
+    std::lock_guard<std::mutex> connection(managedCallbackMutex_);
     const auto epoch = ObservationEpoch();
     const auto flags = versionFlags_.load();
     if (epoch == 0 || request.SourceEpoch != epoch || (flags & KNDBG_VERSION_FLAG_DEFAULT_WRITE_DENIED) == 0)
@@ -1240,87 +1243,19 @@ bool DeviceClient::TranslateVirtual(
     uint64_t virtualAddress,
     uint32_t length,
     PhysicalTranslationInfo* info,
-    std::wstring* error)
+    std::wstring* error,
+    NativeTranslationObservation* observation,
+    uint64_t expectedEpoch)
 {
-    bool ok = false;
-
-    do
-    {
-        if (!commandinput::IsValidAddressRange(virtualAddress, length))
+    std::lock_guard<std::mutex> connection(managedCallbackMutex_);
+    NativeTranslationObservation local;
+    return ObserveNativeTranslation(directoryTableBase, virtualAddress, length, info, error,
+        observation ? *observation : local, expectedEpoch, ObservationEpoch(),
+        (versionFlags_.load() & KNDBG_VERSION_FLAG_DEFAULT_WRITE_DENIED) != 0, AddressSpace(),
+        [&](DWORD code, void* buffer, DWORD input, DWORD output, DWORD* returned, DWORD* status)
         {
-            if (error != nullptr)
-            {
-                *error = L"Invalid memory range: zero length or address overflow";
-            }
-            break;
-        }
-
-        if (info == nullptr || length == 0 || length > KNDBG_MAX_TRANSFER_SIZE)
-        {
-            if (error != nullptr)
-            {
-                *error = L"Invalid translation request";
-            }
-            break;
-        }
-
-        union
-        {
-            KNDBG_TRANSLATE_VIRTUAL_REQUEST Request;
-            KNDBG_TRANSLATE_VIRTUAL_RESPONSE Response;
-        } buffer = {};
-
-        buffer.Request.Size = sizeof(KNDBG_TRANSLATE_VIRTUAL_REQUEST);
-        buffer.Request.DirectoryTableBase = directoryTableBase;
-        buffer.Request.VirtualAddress = virtualAddress;
-        buffer.Request.Length = length;
-
-        DWORD returned = 0;
-        if (!Ioctl(
-                IOCTL_KNDBG_TRANSLATE_VIRTUAL,
-                &buffer,
-                sizeof(KNDBG_TRANSLATE_VIRTUAL_REQUEST),
-                sizeof(KNDBG_TRANSLATE_VIRTUAL_RESPONSE),
-                &returned,
-                error))
-        {
-            break;
-        }
-
-        if (returned < sizeof(KNDBG_TRANSLATE_VIRTUAL_RESPONSE))
-        {
-            if (error != nullptr)
-            {
-                *error = L"Short translation response";
-            }
-            break;
-        }
-
-        info->Flags = buffer.Response.Flags;
-        info->DirectoryTableBase = buffer.Response.DirectoryTableBase;
-        info->VirtualAddress = buffer.Response.VirtualAddress;
-        info->PhysicalAddress = buffer.Response.PhysicalAddress;
-        info->PageSize = buffer.Response.PageSize;
-        info->PageOffset = buffer.Response.PageOffset;
-        info->PageBytes = buffer.Response.PageBytes;
-        info->RequestedLength = buffer.Response.RequestedLength;
-        info->TranslatedLength = buffer.Response.TranslatedLength;
-        info->PagingLevels = buffer.Response.PagingLevels;
-        info->Pml4e = buffer.Response.Pml4e;
-        info->Pml5e = buffer.Response.Pml5e;
-        info->Pdpte = buffer.Response.Pdpte;
-        info->Pde = buffer.Response.Pde;
-        info->Pte = buffer.Response.Pte;
-        info->Pml5eAddress = buffer.Response.Pml5eAddress;
-        info->Pml4eAddress = buffer.Response.Pml4eAddress;
-        info->PdpteAddress = buffer.Response.PdpteAddress;
-        info->PdeAddress = buffer.Response.PdeAddress;
-        info->PteAddress = buffer.Response.PteAddress;
-
-        ok = true;
-    } while (false);
-
-    return ok;
+            return Ioctl(code, buffer, input, output, returned, error, status, true);
+        });
 }
 
 bool DeviceClient::FlushVirtual(uint64_t virtualAddress, uint32_t length, std::wstring* error)

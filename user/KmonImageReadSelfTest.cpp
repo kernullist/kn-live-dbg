@@ -1,6 +1,7 @@
 #include "KernelMonitor.h"
 #include "../shared/KnLiveDbgIoctl.h"
 #include "KmonImageTestSupport.h"
+#include "ImagePermissionObservations.h"
 #include "KmonWriterRuntime.h"
 #include "KmonOwnedThreadState.h"
 #include "KmonOwnedFlushObserver.h"
@@ -160,6 +161,46 @@ bool KmonImageReadIntegrationSelfTest()
     const std::filesystem::path root = std::filesystem::absolute(unique);
     try
     {
+        {
+            // Exercise the same coverage event and evidence map as a live
+            // image scan, without using the host's page tables.
+            const auto owner = std::make_unique<KernelMonitor>();
+            ImagePermissionObservations permissions(9, 0, false);
+            unsigned queued = 0;
+            permissions.Scan(0x10000, 8192, [](uint64_t) { return false; },
+                [](uint64_t pageRoot, uint64_t address, NativeTranslationObservation& reply)
+            {
+                PhysicalTranslationInfo result{};
+                return ObserveNativeTranslation(pageRoot, address, 1, &result, nullptr, reply, 9, 9, true,
+                    AddressSpaceDescriptor::FromPagingLevels(4),
+                    [&](DWORD, void* data, DWORD, DWORD, DWORD* returned, DWORD* status)
+                {
+                    if (address == 0x10000)
+                    {
+                        *returned = 7;
+                        *status = ERROR_ACCESS_DENIED;
+                        return false;
+                    }
+                    *returned = 4;
+                    static_cast<KNDBG_TRANSLATE_VIRTUAL_RESPONSE*>(data)->Size = 152;
+                    return true;
+                });
+            }, [&](uint64_t) { ++queued; }, []() -> const wchar_t* { return nullptr; });
+            KmonEvent coverage{};
+            coverage.Kind = L"coverage.image_permissions";
+            coverage.Observation.Source = L"image_pte_permissions";
+            permissions.Attach(coverage.Evidence);
+            owner->RecordEvent(std::move(coverage));
+            const auto rows = owner->Recent(1, false);
+            check(!queued && rows.size() == 1 && rows[0].Kind == L"coverage.image_permissions" &&
+                rows[0].Evidence.at(L"pages_checked") == L"2" &&
+                rows[0].Evidence.at(L"translations_unavailable") == L"2" &&
+                rows[0].Evidence.at(L"cycle_finished") == L"true" &&
+                rows[0].Evidence.at(L"image_permission_queries_json") == permissions.Json() &&
+                permissions.Json().find(L"\"transport_win32\":5") != std::wstring::npos &&
+                permissions.Json().find(L"translation_short") != std::wstring::npos,
+                "permission-receipts-survive-event-retention-without-false-candidates");
+        }
         const auto reference = root / L"fixture.exe";
         Source primary(L"synthetic:kmon:primary"), secondary(L"synthetic:kmon:secondary");
         primary.Partial = true;

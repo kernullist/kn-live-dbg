@@ -3,6 +3,7 @@
 #include "ContentHash.h"
 #include "KmonHuntingJson.h"
 #include "ExecutableImagePermissions.h"
+#include "ImagePermissionObservations.h"
 #include "ExecutionSurfaceScanner.h"
 #include "NativeObservationSource.h"
 #include "ObservationPublicationClock.h"
@@ -100,8 +101,7 @@ namespace
         return modules;
     }
 
-    bool ResolveHuntAddressSpace(DeviceClient& device, SymbolEngine& symbols,
-        const ObservationIdentity& identity, ProcessAddressContext* context)
+    bool HuntAddressFields(SymbolEngine& symbols, uint32_t& rootOffset, uint32_t& createOffset)
     {
         TypeFieldInfo pcb = {}, dtb = {}, create = {};
         if (!symbols.FindField(L"nt!_EPROCESS", L"Pcb", &pcb, nullptr) ||
@@ -109,16 +109,29 @@ namespace
             !symbols.FindField(L"nt!_EPROCESS", L"CreateTime", &create, nullptr) ||
             pcb.IsBitField || dtb.IsBitField || create.IsBitField || dtb.Length != 8 || create.Length != 8 ||
             pcb.Offset >= 0x10000 || dtb.Offset >= 0x10000 || create.Offset >= 0x10000 ||
-            pcb.Offset + dtb.Offset > 0x10000 - 8 ||
-            !device.ResolveProcess(identity.ProcessId, static_cast<uint32_t>(pcb.Offset + dtb.Offset), 0, context, nullptr) ||
-            !device.AddressSpace().KernelRange(context->Eprocess, create.Offset + 8) ||
+            pcb.Offset + dtb.Offset > 0x10000 - 8)
+        {
+            return false;
+        }
+        rootOffset = static_cast<uint32_t>(pcb.Offset + dtb.Offset);
+        createOffset = static_cast<uint32_t>(create.Offset);
+        return true;
+    }
+
+    bool ResolveHuntAddressSpace(DeviceClient& device, SymbolEngine& symbols,
+        const ObservationIdentity& identity, ProcessAddressContext* context)
+    {
+        uint32_t rootOffset = 0, createOffset = 0;
+        if (!HuntAddressFields(symbols, rootOffset, createOffset) ||
+            !device.ResolveProcess(identity.ProcessId, rootOffset, 0, context, nullptr) ||
+            !device.AddressSpace().KernelRange(context->Eprocess, createOffset + 8) ||
             (identity.Eprocess != 0 && identity.Eprocess != context->Eprocess))
         {
             return false;
         }
         std::vector<uint8_t> bytes;
         uint64_t creation = 0;
-        if (!device.ReadMemory(context->Eprocess + create.Offset, 8, &bytes, nullptr) || bytes.size() != 8)
+        if (!device.ReadMemory(context->Eprocess + createOffset, 8, &bytes, nullptr) || bytes.size() != 8)
         {
             return false;
         }
@@ -1180,62 +1193,56 @@ void KernelMonitor::ScanImagePermissionCandidates(const std::wstring& path, uint
     {
         return;
     }
+    const auto epoch = device->ObservationEpoch();
     auto work = FindImageWork(path, base, identity);
     if (work == nullptr || !QualifyExecutableReference(work->Reference, base, reader, nullptr))
     {
         return;
     }
-    ProcessAddressContext context = {};
-    if (identity.ProcessId != 0 && !ResolveHuntAddressSpace(*device, *symbols, identity, &context))
+    const bool user = identity.ProcessId != 0;
+    ImagePermissionObservations scan(epoch, work->PermissionCursor, user);
+    const auto stop = [&]() -> const wchar_t*
     {
-        EmitUnique(L"coverage.image_permissions", L"image:permissions:identity:" + ImageKey(path, base, identity),
-            path, L"image", L"image permission scan unavailable", L"process address-space identity unavailable", identity);
-        return;
-    }
-    uint32_t checked = 0;
-    uint32_t failed = 0;
-    uint32_t candidates = 0;
-    bool complete = false;
-    for (uint32_t visited = 0; visited < 4096 && checked < 4 && !StopRequested.load(); ++visited)
+        if (StopRequested.load()) { return L"cancelled"; }
+        return epoch && epoch == device->ObservationEpoch() ? nullptr : L"source_changed";
+    };
+    scan.Stopped = stop();
+    if (user && !scan.Stopped)
     {
-        const uint64_t rva = work->PermissionCursor;
-        if (rva >= work->Reference.SizeOfImage || base > UINT64_MAX - rva)
+        uint32_t rootOffset = 0, createOffset = 0;
+        if (!HuntAddressFields(*symbols, rootOffset, createOffset)) { scan.Stopped = L"layout_unavailable"; }
+        else
         {
-            work->PermissionCursor = 0;
-            complete = true;
-            break;
-        }
-        work->PermissionCursor += 4096;
-        if (DeclaredExecutableImagePage(work->Reference, rva))
-        {
-            continue;
-        }
-        ++checked;
-        PhysicalTranslationInfo mapping = {};
-        if (!device->TranslateVirtual(identity.ProcessId == 0 ? 0 : context.DirectoryTableBase, base + rva, 1, &mapping, nullptr))
-        {
-            ++failed;
-            continue;
-        }
-        if (KmonHardwareExecutable(mapping.Pml5e, mapping.Pml4e, mapping.Pdpte, mapping.Pde,
-            mapping.Pte, mapping.PageSize, mapping.PagingLevels, identity.ProcessId != 0))
-        {
-            QueueExecutionReference(base + rva, 0, L"image_page_candidate", identity);
-            ++candidates;
+            NativeObservationSource source(*device);
+            scan.BindProcess(identity.ProcessId, identity.Eprocess, identity.CreateTime, createOffset,
+                source, &StopRequested, [&](ProcessAddressContext& context, ProcessResolveObservation& lookup)
+            {
+                return device->ResolveProcess(identity.ProcessId, rootOffset, 0, &context, nullptr, nullptr, &lookup, epoch);
+            }, stop);
         }
     }
+    scan.Scan(base, work->Reference.SizeOfImage, [&](uint64_t rva)
+    {
+        return DeclaredExecutableImagePage(work->Reference, rva);
+    }, [&](uint64_t root, uint64_t address, NativeTranslationObservation& reply)
+    {
+        PhysicalTranslationInfo mapping{};
+        return device->TranslateVirtual(root, address, 1, &mapping, nullptr, &reply, epoch);
+    }, [&](uint64_t address)
+    {
+        QueueExecutionReference(address, 0, L"image_page_candidate", identity);
+    }, stop);
+    work->PermissionCursor = scan.Cursor;
+
     KmonEvent event;
     event.Kind = L"coverage.image_permissions";
     event.ProcessId = identity.ProcessId;
     event.Image = path;
     event.Observation.Identity = identity;
     event.Observation.Source = L"image_pte_permissions";
-    event.Summary = L"non-executable PE pages checked against current hardware permissions";
-    event.Evidence[L"pages_checked"] = std::to_wstring(checked);
-    event.Evidence[L"translations_unavailable"] = std::to_wstring(failed);
-    event.Evidence[L"candidates"] = std::to_wstring(candidates);
-    event.Evidence[L"cursor_rva"] = std::to_wstring(work->PermissionCursor);
-    event.Evidence[L"cycle_finished"] = complete ? L"true" : L"false";
+    event.Summary = scan.Stopped || scan.Failed ? L"image permission scan incomplete" :
+        L"non-executable PE pages checked against current hardware permissions";
+    scan.Attach(event.Evidence);
     RecordEvent(std::move(event));
 }
 

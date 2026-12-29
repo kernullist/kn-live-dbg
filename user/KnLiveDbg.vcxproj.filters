@@ -609,6 +609,12 @@
     <ClInclude Include="ProcessInventoryMemory.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="ImagePermissionObservations.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="NativeTranslationObservation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="ProcessResolveObservation.h">
       <Filter>Header Files</Filter>
     </ClInclude>

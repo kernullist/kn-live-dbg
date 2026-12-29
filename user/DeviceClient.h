@@ -12,6 +12,7 @@
 #include "ProcessResolveObservation.h"
 #include "../shared/KnLiveDbgManagedCallbacks.h"
 
+struct NativeTranslationObservation;
 struct ProcessLoggingAction;
 struct TimelineImageReference;
 struct TimelineReferenceRetention;
@@ -216,7 +217,9 @@ public:
         uint64_t virtualAddress,
         uint32_t length,
         PhysicalTranslationInfo* info,
-        std::wstring* error);
+        std::wstring* error,
+        NativeTranslationObservation* observation = nullptr,
+        uint64_t expectedEpoch = 0);
     // Flush VA translations. When processId/directoryTableBase are supplied the
     // driver switches each CPU to that DTB before invlpg (ABI v13+).
     bool FlushVirtual(uint64_t virtualAddress, uint32_t length, std::wstring* error);

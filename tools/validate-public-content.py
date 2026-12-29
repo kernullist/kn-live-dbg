@@ -2918,6 +2918,14 @@ DETACHED_FIELD_SETS = LOADER_WINDOW_FIELDS + RETAINED_FIELDS + READY_ORIGIN_FIEL
     ("record_ordinal", "header_process_id", "payload_pid", "image_base"),
 ))
 EVIDENCE_OBJECT_START = re.compile(r'(?m)^[ \t,]*(\{)\s*"')
+IMAGE_PERMISSION_SCHEMAS = ("kn.image_permission_queries.v1",)
+IMAGE_PERMISSION_FIELDS = (
+    frozenset(("image_permission_queries_json",)),
+    frozenset(("root_revalidated", "entry_read_status_available")),
+    frozenset(("reply_valid", "translated_bytes", "all_user", "any_nx")),
+)
+IMAGE_PERMISSION_MARKERS = (*IMAGE_PERMISSION_SCHEMAS, '"image_permission_queries_json"',
+                            '"entry_read_status_available"', '"reply_valid"')
 NESTED_EVIDENCE_OBJECT_START = re.compile(r'(\{)\s*"')
 JSON_SPACE = re.compile(r'[ \t\r\n]*')
 
@@ -3003,6 +3011,8 @@ def detached_evidence_line(text: str) -> int | None:
         if value:
             return text.count("\n", 0, value.start()) + 1
     patterns = [(EVIDENCE_OBJECT_START, DETACHED_FIELD_SETS, DETACHED_SCHEMAS)]
+    if any(tag in text for tag in IMAGE_PERMISSION_MARKERS):
+        patterns.append((NESTED_EVIDENCE_OBJECT_START, IMAGE_PERMISSION_FIELDS, IMAGE_PERMISSION_SCHEMAS))
     if any(schema in text for schema in LOADER_SCHEMAS) or any(tag in text for tag in LOADER_WINDOW_MARKERS):
         patterns.append((NESTED_EVIDENCE_OBJECT_START, LOADER_WINDOW_FIELDS, LOADER_SCHEMAS))
     if any(tag in text for tag in STORE_RETENTION_MARKERS):
@@ -3127,7 +3137,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                      any(tag.encode(encoding) in data for tag in (*CLR_WINDOW_TAGS, "kn.etl_clr_windows.v", "kn.paired_idle_plan.",
                                                                   "kn.mcp_query_reservation.v1", '"timeline.query"',
                                                                   EVENT_XML_NAMESPACE, *CRASH_SCHEMAS, *PENDING_TRACE_MARKERS, "kn.etl_profile.v", "kn.etl_switches.v",
-                                                                  "kn.wait_", "ey", "ew", "Files Processed:", *IO_TIMING_MARKERS, *STORE_REPORT_MARKERS, *STORE_RETENTION_MARKERS, *DISCLOSURE_MARKERS, *ETL_COMPARISON_MARKERS, *ETL_ROW_MARKERS, *DUMP_EVIDENCE_MARKERS, *WAIT_PLAN_MARKERS, *RETAINED_MARKERS, '"snapshot_sha256"', '"target_created"', '"begin_qpc"',
+                                                                  "kn.wait_", "ey", "ew", "Files Processed:", *IO_TIMING_MARKERS, *STORE_REPORT_MARKERS, *STORE_RETENTION_MARKERS, *DISCLOSURE_MARKERS, *ETL_COMPARISON_MARKERS, *ETL_ROW_MARKERS, *DUMP_EVIDENCE_MARKERS, *IMAGE_PERMISSION_MARKERS, *WAIT_PLAN_MARKERS, *RETAINED_MARKERS, '"snapshot_sha256"', '"target_created"', '"begin_qpc"',
                                                                  "KNDBG_GAME_MANIFEST", "game_reported_registry_slot_v1", "v8-version,", "code-creation,", "tick,0x", "code-move,", "code-delete,", "code-source-info,", "code-disassemble,", "Provider", "Data", "ReportId", "AttachedFiles", "StorePath", "param1", "param2", "param3", '"system_time_utc"', '"requested_record_id"', '"virtual"', '"captured_sha256"', '"type_guid"',
                                                                   '"notify_type"', '"matches_stop_status"', '"physical_address_mask"')))):
                 view = bom + data
@@ -3260,7 +3270,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                     "kn.irp_capture.v1", "kn.irp_capture.v2", "kn.irp_replay.v1", "kn.irp_capture_session.v1", "kn.irp_retention.v1", "kn.irp_retention_keys.v1", "kn.irp_claim_report.v1", "kn.irp_claim_publication.v1", "kn.routed_reads.v1", "kn.image_reads.v1", "kn.image_reads.v2", "kn.image_reads.v3", "kn.image_read_session.v1",
                     "kn.image_slice.v1", "kn.image_slice.v2", "kn.image_slice_proof.v1", "kn.image_slice_inputs.v1", "kn.image_slice_replay.v1",
                     "kn.image_sweep.v1", "kn.image_sweep_replay.v1", "kn.image_sweep_proof.v1", "kn.image_sweep_graph.v1",
-                    "kn.translation_receipt.v1", "kn.dump_read.v1", "kn.dump_read.v2", "kn.dump_initialization.v1", *CRASH_SCHEMAS,
+                    "kn.translation_receipt.v1", *IMAGE_PERMISSION_SCHEMAS, "kn.dump_read.v1", "kn.dump_read.v2", "kn.dump_initialization.v1", *CRASH_SCHEMAS,
                     "kn.authorized_image_changes.v1", "kn.image_approval_policy.v1", "kn.image_change_assessment.v1", "kn.image_scope_change_assessment.v1", "kn.image_scope_approval_publication.v1", "kn.image_scope_approval_collection.v1", "kn.image_scope_approval_replay.v1", "kn.image_scope_approval_session.v1", "kn.image_approval_publication.v1", "kn.image_approval_replay.v1", "kn.image_approval_collection.v1", "kn.image_approval_session.v1", "kn.image_recipe.v1", "kn.image_recipe.v2", "kn.image_recipe.v3", "kn.process_image_mappings.v1", "kn.process_image_mapping_assessment.v1", "kn.image_replay.v1", "kn.image_capture.v1", "kn.image_capture.v2", "kn.image_capture.v3", "kn.image_capture_collection.v1", "kn.image_capture_session.v1", "kn.image_proof.v1", "kn.image_claim_report.v1", "kn.image_claim_publication.v1", "kn.image_scope_claim_publication.v1", "kn.capture_scheduling.v1", "kn.reference_scheduling.v1", "kn.reference_scheduler_test.v1", "kn.image_scheduling.v1", "kn.image_scheduler_test.v1", "kn.discovery_scheduling.v1", "kn.discovery_scheduler_test.v1", "kn.discovery_scheduler_fixtures.v1", "kn.user_inventory.v1", "kn.user_module_observation_debt.v1", "kn.owned_module_workload.v1", "kn.user_inventory_test.v1", "kn.user_inventory_fixtures.v1", "kn.user_deep_scheduling.v1", "kn.user_deep_test.v1", "kn.user_deep_fixtures.v1", "kn.analysis_scheduling.v1", "kn.analysis_scheduler_test.v1", "kn.analysis_scheduler_fixtures.v1", "kn.publication_scheduling.v1", "kn.publication_timing.v1", "kn.collection_timing.v1", "kn.page_io.v1", "kn.page_publication.v1", "kn.artifact_io.v1", "kn.artifact_publication.v1",
                     "kn.sweep_io.v1", "kn.sweep_publication.v1",
                     "kn.publication_load_test.v1", "kn.publication_load_analysis.v1",
@@ -3363,7 +3373,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
             if frame:
                 add("private-evidence-bundle", text.count("\n", 0, frame.start()) + 1)
         if (not binary or view is not data) and any(key in text for key in
-                ('"captured_sha256"', '"type_guid"', '"notify_type"', '"matches_stop_status"', '"physical_address_mask"', '"system_time_utc"', '"requested_record_id"', '"target_created"', *ETL_ROW_MARKERS, *DUMP_EVIDENCE_MARKERS, *WAIT_PLAN_MARKERS, *RETAINED_MARKERS, *ETL_COMPARISON_MARKERS, *IO_TIMING_MARKERS, *STORE_RETENTION_MARKERS, *DISCLOSURE_MARKERS)):
+                ('"captured_sha256"', '"type_guid"', '"notify_type"', '"matches_stop_status"', '"physical_address_mask"', '"system_time_utc"', '"requested_record_id"', '"target_created"', *ETL_ROW_MARKERS, *DUMP_EVIDENCE_MARKERS, *IMAGE_PERMISSION_MARKERS, *WAIT_PLAN_MARKERS, *RETAINED_MARKERS, *ETL_COMPARISON_MARKERS, *IO_TIMING_MARKERS, *STORE_RETENTION_MARKERS, *DISCLOSURE_MARKERS)):
             line = detached_evidence_line(text)
             if line is not None:
                 add("private-evidence-bundle", line)

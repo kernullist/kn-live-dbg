@@ -128,8 +128,20 @@ namespace
     }
 }
 
-int main()
+#include "image-permission-selftest.h"
+
+int main(int argc, char** argv)
 {
+    const bool permissionJson = argc == 2 && std::string(argv[1]) == "--permission-json";
+    if (argc != 1 && !permissionJson) { return 2; }
+    // Always exercise the permission checks in validate-native-read.ps1.
+    // Only the dedicated mode may change the original JSONL stream.
+    ImagePermissionSelfTest(permissionJson);
+    if (permissionJson)
+    {
+        std::cerr << "permission controls: " << Checks << " checks, " << Failures << " failures\n";
+        return Failures == 0 ? 0 : 1;
+    }
     static_assert(KNDBG_ABI_VERSION == 17 && offsetof(KNDBG_READ_REQUEST, Data) == 24 &&
         offsetof(KNDBG_PROCESS_VIRTUAL_READ_REQUEST, Data) == 48, "legacy ABI preserved");
     auto request = Request();
@@ -316,6 +328,12 @@ int main()
         localFailure(L"lookup_request", ERROR_INVALID_PARAMETER), "lookup-offset-limit");
     Check(!device.ResolveProcess(100, 0x4000, 0x4001, &context, nullptr, &lookupError, &lookup) &&
         localFailure(L"lookup_request", ERROR_INVALID_PARAMETER), "lookup-user-offset-limit");
+    NativeTranslationObservation record;
+    PhysicalTranslationInfo prior{};
+    prior.PhysicalAddress = 77;
+    Check(!device.TranslateVirtual(0, 0x1000, 1, &prior, &error, &record, 42) &&
+        !record.Attempted && record.Rejection && std::wstring(record.Rejection) == L"translation_closed" &&
+        prior.PhysicalAddress == 77, "translation-no-closed-call");
     const auto closedSession = device.CaptureSession();
     DeviceClient other;
     Check(closedSession && *closedSession == 0 && !other.TryPinSession(closedSession) &&
@@ -327,6 +345,9 @@ int main()
     auto unqualified = Request();
     unqualified.SourceEpoch = device.ObservationEpoch();
     Check(device.ReadObservation(unqualified).Rejection == L"native_source_not_qualified", "open-alone-does-not-authorize-legacy-fallback");
+    Check(!device.TranslateVirtual(0, 0x1000, 1, &prior, &error, &record, unqualified.SourceEpoch) &&
+        !record.Attempted && record.Rejection && std::wstring(record.Rejection) == L"translation_unqualified" &&
+        prior.PhysicalAddress == 77, "translation-no-unqualified-call");
     const auto session = device.CaptureSession();
     Check(*session != 0 && *session == unqualified.SourceEpoch && session == device.CaptureSession(),
         "session-repeated-capture-stable");
@@ -353,6 +374,10 @@ int main()
         "lookup-replacement-rejects-old-epoch-and-clears-transport");
     device.Close();
     Check(!device.IsOpen(), "lookup-replacement-closed");
+    Check(device.Open(L"NUL", &error) && !device.TranslateVirtual(0, 0x1000, 1, &prior, &error, &record, *session) &&
+        !record.Attempted && record.Rejection && std::wstring(record.Rejection) == L"source_changed" &&
+        prior.PhysicalAddress == 77, "translation-stale-connection");
+    device.Close();
     std::cerr << "native read controls: " << Checks << " checks, " << Failures << " failures\n";
     return Failures == 0 ? 0 : 1;
 }
