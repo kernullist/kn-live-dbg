@@ -2918,6 +2918,11 @@ DETACHED_FIELD_SETS = LOADER_WINDOW_FIELDS + RETAINED_FIELDS + READY_ORIGIN_FIEL
     ("record_ordinal", "header_process_id", "payload_pid", "image_base"),
 ))
 EVIDENCE_OBJECT_START = re.compile(r'(?m)^[ \t,]*(\{)\s*"')
+CANDIDATE_ARRIVAL_MARKERS = ('"arrival_reservation"', '"arrival_reservation_json"', '"single_cost"')
+CANDIDATE_ARRIVAL_FIELDS = (
+    frozenset(("arrival_reservation_json",)), frozenset(("arrival_reservation",)),
+    frozenset(("entered", "reserved", "paired", "single_cost")),
+)
 IMAGE_PERMISSION_SCHEMAS = ("kn.image_permission_queries.v1", "kn.image_permission_queries.v2",
                             "kn.native_connection_test.v1")
 IMAGE_PERMISSION_FIELDS = (
@@ -3016,6 +3021,8 @@ def detached_evidence_line(text: str) -> int | None:
         if value:
             return text.count("\n", 0, value.start()) + 1
     patterns = [(EVIDENCE_OBJECT_START, DETACHED_FIELD_SETS, DETACHED_SCHEMAS)]
+    if any(tag in text for tag in CANDIDATE_ARRIVAL_MARKERS):
+        patterns.append((NESTED_EVIDENCE_OBJECT_START, CANDIDATE_ARRIVAL_FIELDS, ()))
     if any(tag in text for tag in IMAGE_PERMISSION_MARKERS):
         patterns.append((NESTED_EVIDENCE_OBJECT_START, IMAGE_PERMISSION_FIELDS, IMAGE_PERMISSION_SCHEMAS))
     if any(schema in text for schema in LOADER_SCHEMAS) or any(tag in text for tag in LOADER_WINDOW_MARKERS):
@@ -3142,7 +3149,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                      any(tag.encode(encoding) in data for tag in (*CLR_WINDOW_TAGS, "kn.etl_clr_windows.v", "kn.paired_idle_plan.",
                                                                   "kn.mcp_query_reservation.v1", '"timeline.query"',
                                                                   EVENT_XML_NAMESPACE, *CRASH_SCHEMAS, *PENDING_TRACE_MARKERS, "kn.etl_profile.v", "kn.etl_switches.v",
-                                                                  "kn.wait_", "ey", "ew", "Files Processed:", *IO_TIMING_MARKERS, *STORE_REPORT_MARKERS, *STORE_RETENTION_MARKERS, *DISCLOSURE_MARKERS, *ETL_COMPARISON_MARKERS, *ETL_ROW_MARKERS, *DUMP_EVIDENCE_MARKERS, *IMAGE_PERMISSION_MARKERS, *WAIT_PLAN_MARKERS, *RETAINED_MARKERS, '"snapshot_sha256"', '"target_created"', '"begin_qpc"',
+                                                                  "kn.wait_", "ey", "ew", "Files Processed:", *IO_TIMING_MARKERS, *STORE_REPORT_MARKERS, *STORE_RETENTION_MARKERS, *DISCLOSURE_MARKERS, *ETL_COMPARISON_MARKERS, *ETL_ROW_MARKERS, *DUMP_EVIDENCE_MARKERS, *IMAGE_PERMISSION_MARKERS, *CANDIDATE_ARRIVAL_MARKERS, *WAIT_PLAN_MARKERS, *RETAINED_MARKERS, '"snapshot_sha256"', '"target_created"', '"begin_qpc"',
                                                                  "KNDBG_GAME_MANIFEST", "game_reported_registry_slot_v1", "v8-version,", "code-creation,", "tick,0x", "code-move,", "code-delete,", "code-source-info,", "code-disassemble,", "Provider", "Data", "ReportId", "AttachedFiles", "StorePath", "param1", "param2", "param3", '"system_time_utc"', '"requested_record_id"', '"virtual"', '"captured_sha256"', '"type_guid"',
                                                                   '"notify_type"', '"matches_stop_status"', '"physical_address_mask"')))):
                 view = bom + data
@@ -3378,7 +3385,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
             if frame:
                 add("private-evidence-bundle", text.count("\n", 0, frame.start()) + 1)
         if (not binary or view is not data) and any(key in text for key in
-                ('"captured_sha256"', '"type_guid"', '"notify_type"', '"matches_stop_status"', '"physical_address_mask"', '"system_time_utc"', '"requested_record_id"', '"target_created"', *ETL_ROW_MARKERS, *DUMP_EVIDENCE_MARKERS, *IMAGE_PERMISSION_MARKERS, *WAIT_PLAN_MARKERS, *RETAINED_MARKERS, *ETL_COMPARISON_MARKERS, *IO_TIMING_MARKERS, *STORE_RETENTION_MARKERS, *DISCLOSURE_MARKERS)):
+                ('"captured_sha256"', '"type_guid"', '"notify_type"', '"matches_stop_status"', '"physical_address_mask"', '"system_time_utc"', '"requested_record_id"', '"target_created"', *ETL_ROW_MARKERS, *DUMP_EVIDENCE_MARKERS, *IMAGE_PERMISSION_MARKERS, *CANDIDATE_ARRIVAL_MARKERS, *WAIT_PLAN_MARKERS, *RETAINED_MARKERS, *ETL_COMPARISON_MARKERS, *IO_TIMING_MARKERS, *STORE_RETENTION_MARKERS, *DISCLOSURE_MARKERS)):
             line = detached_evidence_line(text)
             if line is not None:
                 add("private-evidence-bundle", line)

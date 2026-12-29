@@ -20003,6 +20003,12 @@ static void HandleHiddenProcCommand(
                        std::to_wstring(result.Scheduling.MaxFirstPendingMs) : L"n/a")
                    << L" retry_completed=" << result.Scheduling.RetryCompleted
                    << L" new_priority_completed=" << result.Scheduling.NewPriorityCompleted
+                   << L" arrivals=" << (result.Scheduling.ArrivalBaseline ?
+                       std::to_wstring(result.Scheduling.ArrivalCount) : L"n/a")
+                   << L" reserved_arrivals=" << result.Scheduling.ReservedArrivals
+                   << L" arrivals_attempted=" << result.Scheduling.ArrivalAttempts
+                   << L" arrivals_paired=" << result.Scheduling.ArrivalPairs
+                   << L" arrivals_succeeded=" << result.Scheduling.ArrivalSuccesses
                    << L" max_revisit_ms=" << (result.Scheduling.SuccessRevisits ?
                        std::to_wstring(result.Scheduling.MaxRevisitMs) : L"n/a")
                    << L" max_pending_boundary_ms=" << result.Scheduling.MaxPendingBoundaryWaitMs

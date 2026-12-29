@@ -1,5 +1,19 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-29 · Gate 0 진행 중 · P01 신규 후보의 첫 관측
+
+**[사용자 이미지 루트 재확인](docs/VALIDATION.md#process-root-rechecks-on-2026-12-29)은 `d9d040b9`까지 원격 `main`에서 확인했다.** 이어서 한 회만 보이는 PID 집합 전체가 예상 예산 안에 들어오고 기존 후보 차례도 남을 때 첫 읽기의 뒷부분을 [예약](docs/ARCHITECTURE.md#process-candidate-arrivals)하도록 바꿨다. [보고서](docs/COMMAND_REFERENCE.md#process-candidate-arrivals)는 진입·예약·시도·기한 내 두 호출·성공을 구분한다.
+
+[모의 시험](docs/VALIDATION.md#process-candidate-arrivals-on-2026-12-29)에서 첫 회 뒤 매번 64명씩 교체한 1,025명 일반 조건의 신규 미관측은 3,136명에서 0명으로 줄고 최대 공백은 57,818ms에서 84,184ms로 늘었다. 느린 비교와 정상 읽기 198회에서는 최대 614,860ms였다. 첫 회부터 들어온 단기 후보, 중간에 끊긴 비교와 영구 읽기 실패는 여전히 누락될 수 있다. 장치 부하나 모든 입력의 기아 방지를 입증하지 않았다.
+
+### 재개 순서
+
+1. 작업 트리·장치와 자원 여유를 확인한다. [기본 검사](tools/validate-hidden-process.ps1)를 유지하고 이 PC에서 직접 소유한 프로세스만으로 실제 조회 비용·시도·성공·이탈을 구분한다. 257명과 1,025명의 고정·변동 집합에서 인위적인 명단 구성, 실측한 원본과 누락을 각각 기록한다.
+2. [Gate 0과 1](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#24-우선-실행-순서와-완료-조건)의 정책 거부·분모·지원 범위, 장치 내부 읽기별 상태와 나머지 수집기 전환을 확인한다. 승인된 자체 이미지 한 종류를 원본 종료 후에도 재생하는 경로가 남아 있다.
+3. 실제 LA57, 엔트리 수명과 AddressSanitizer 오류는 미검증이다. 실험용 심벌·장치 출력·실제 PID 및 개별 증거는 비공개로 둔다. Gate 0부터 4까지 종료 조건은 열려 있다.
+
+---
+
 ## 2026-12-29 · Gate 0 진행 중 · F03/P02 사용자 이미지 루트 재확인
 
 **[실제 연결 시험](docs/VALIDATION.md#native-connection-tests-on-2026-12-29)은 `0aee6611`로 원격 `main`까지 확인했다.** 그 위에 사용자 이미지 권한 판정 직전의 PID·프로세스 객체·루트·생성 시각 재확인을 추가했다. [v2 기록](docs/COMMAND_REFERENCE.md#image-permission-queries)은 최초 조회와 페이지별 재확인, 판정 사용 여부를 구분한다. 루트가 바뀌거나 재확인에 실패하면 그 페이지에서 멈춘다.

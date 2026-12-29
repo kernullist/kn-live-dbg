@@ -37042,3 +37042,82 @@ child's private image page. No real process-root replacement, page-table
 entry lifetime, LA57, whole-monitor latency or production deployment was
 established. The probe supplied its own image range and did not run
 normal KMON reference discovery.
+
+## Process candidate arrivals on 2026-12-29
+
+**Controlled schedules on Windows x64.** The PID sets, clock, lifetime
+reads, shared comparisons and failures in this section were simulated.
+The [scheduler](../user/HiddenProcessScheduler.cpp) ran in the standalone
+executable built by `tools\validate-hidden-process.ps1`. Compare the
+executable from `d9d040b9` with the revised one using `--gaps-json`.
+Both used a five-second qualification budget, 1 ms per lifetime call,
+10 or 4,839 ms for the comparison and a five-second interval after each
+batch. A changing series began with the continuing cohort alone. Every
+subsequent batch introduced 64 PIDs for one batch each.
+
+The [independent check](../tools/test-candidate-gaps.py) reconstructed
+success times and gaps from the ordered calls, including entry to first
+success, departure before a success and the final interval through stop.
+Both call lists, the end object and the gap object agreed across builds
+in all four fixed runs. Here the later successes count only the changing
+cohort. The maximum covers **both** cohorts. A dash denotes no arrivals.
+
+| Roster | Batches | Cost and failures | Later successes, prior → revised | Max gap ms, prior → revised | Still unobserved |
+| --- | ---: | --- | ---: | ---: | ---: |
+| 257 fixed | 27 | 10 ms | — | 15,671 → 15,671 | 0 |
+| 257 changing | 27 | 10 ms | 832 → 1,664 / 1,664 | 15,690 → 20,992 | 0 |
+| 1,025 fixed | 99 | 10 ms | — | 47,267 → 47,267 | 0 |
+| 1,025 changing | 99 | 10 ms | 3,136 → 6,272 / 6,272 | 57,818 → 84,184 | 0 |
+| 257 fixed | 27 | 4,839 ms with faults | — | 267,475 → 267,475 | 1 |
+| 257 changing | 27 | 4,839 ms with faults | 447 → 1,664 / 1,664 | 267,475 → 267,474 | 1 |
+| 1,025 fixed | 99 | 4,839 ms with faults | — | 987,403 → 987,403 | 1 |
+| 1,025 changing | 99 | 4,839 ms with faults | 1,723 → 6,272 / 6,272 | 987,403 → 987,402 | 1 |
+
+The fault series kept one continuing PID unreadable and failed selected
+others every fifth batch. The session reader still rejected the missing
+observation even at its largest limit. For fully observed normal sessions
+it accepted the measured maximum and rejected one millisecond less.
+The larger changing run now exceeds an illustrative 60,000 ms limit.
+
+The [reservation](ARCHITECTURE.md#process-candidate-arrivals) leaves 16
+continuing places when 80 pairs fit and 64 arrivals take the suffix.
+In the 99-batch fault run the least served continuing PID received one
+timely pair. Even counting all 32 first-batch pairs, at most 1,600
+continuing pairs fit, short of the 1,922 required for two per PID.
+The repeated-turn test now checks first coverage at the original horizon
+and two pairs across twice that span for sustained turnover. It retains
+the original bound on the gap in batches. The following additional
+`healthy_tight` series used the same slow cost without injected failures.
+
+| Roster | Batches | Later successes | Fewest successes per continuing PID | Max gap ms |
+| --- | ---: | ---: | ---: | ---: |
+| 257 fixed | 54 | — | 16 | 54,933 |
+| 257 changing | 54 | 3,392 / 3,392 | 4 | 134,908 |
+| 1,025 fixed | 198 | — | 15 | 144,972 |
+| 1,025 changing | 198 | 12,608 / 12,608 | 3 | 614,860 |
+
+The separate `--revisit-json` run started **with** the transient cohort.
+There was no baseline for its first 64 PIDs and only four finished a pair.
+Interrupted comparisons also left four arrival pairs per productive
+fallback batch in the corresponding control. With 1,025 changing candidates,
+960 of 961 continuing PIDs succeeded by batch 64 with fifth-batch failures
+and by batch 75 with alternating failures. The permanently unreadable
+candidate stayed in the denominator. These are finite observations.
+
+Review reproduced an incorrect reservation after two 4,999 ms comparisons
+when each read measured zero ticks. The 1 ms estimate predicted zero
+pairs. The corrected code retained ordinary recovery capacity and reserved
+zero. Tests also covered 65 arrivals at the 80-pair boundary, mixed API
+membership, reversed input, a partial roster, a missed scan, changed
+budgets, cancellation, source replacement and completion at the deadline.
+The latter produced 63 timely arrival pairs for 64 places. A separate
+negative run rejected 76 changes to [arrival fields](COMMAND_REFERENCE.md#process-candidate-arrivals).
+The publication check caught both standalone and embedded summaries.
+
+Final results included 231 policy and 1,546 scheduler checks, 7,200
+short-window batches, 96 gap type changes and 178 publication tests.
+The Release controller passed `--self-test all` including 581 console,
+114 timeline and 127 KMON image checks. The event test and closed-file
+analysis covered 12 trials and 27,187 analysis checks. This verifies
+reporting and controlled workloads. Real device cost, actual PID churn,
+host pressure and a deployment gap bound remain unverified here.

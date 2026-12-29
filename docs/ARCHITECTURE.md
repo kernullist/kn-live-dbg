@@ -3475,7 +3475,9 @@ five-second budget. CLI and KMON each retain a session scheduler across scanner
 instances, bound to the device connection epoch. A timely call rotates the
 candidate even if it fails. Unattempted selections and a late suffix keep
 their place. A stalled first call yields a turn.
-At least three of four selection slots serve the oldest queue entries.
+In ordinary selection at least three of four slots serve the oldest queue
+entries. A [reservation for arrivals](#process-candidate-arrivals) can
+append a cohort after these first-read slots.
 New API-unlisted candidates and [retries](#hidden-process-retry-scheduling)
 share the remaining slots. Departed candidates are pruned.
 The queues use PID scheduling hints. A separate timing record tracks
@@ -3715,6 +3717,36 @@ identity becomes evidence for a later scan. The [budget fields](COMMAND_REFERENC
 describe a prediction. A sudden rise in cost, an incomplete inventory
 or an unreadable identity can still prevent a successful observation.
 
+### Process candidate arrivals
+
+A candidate present for one batch can leave before reaching the head
+of the queue. In the [controlled comparison](VALIDATION.md#process-candidate-arrivals-on-2026-12-29)
+the ordinary schedule missed half of these candidates at low cost.
+The scheduler now compares PID membership at batch start on a continuous
+clock and device epoch. The first roster has no baseline. Reappearance
+after absence counts as an arrival even when the PID owner never changed.
+All API dispositions participate. A new PID at discovery says nothing
+about its creation time.
+
+A reservation requires complete current and previous discovery, a
+complete previous comparison with at least 16 timely pairs, a continuing
+queue and the same positive time budget. A missed scan, recovery delay,
+missed after phase or cancelled or exhausted previous batch disarms it.
+Let L be the ordinary limit capped by the predicted pair count when
+a slow comparison was measured. Two measurements use the cheaper one.
+For this decision alone the first slow measurement can also reduce L.
+If the roster exceeds L and **all** arrivals fit while leaving at least
+`max(16, ceil(L / 5))` places, the scheduler fills the ordinary prefix
+without arrivals, then appends them once in PID order. A zero prediction
+leaves the ordinary recovery limit in force and reserves nothing.
+The second-read order and the rules for deciding success are unchanged.
+
+The [arrival report](COMMAND_REFERENCE.md#process-candidate-arrivals)
+records attempted work even on fallback. A reserved place cannot assure
+a successful pair. With 80 pairs and 64 arrivals, only 16 places remain
+for continuing candidates. Measure the longer waits in both cohorts,
+including departures before a first success and the final open interval.
+
 ### Hidden-process boundary service
 
 The admission queue alone does not bound the wait for an after read.
@@ -3782,8 +3814,9 @@ one candidate completed both reads in batches 2, 32, 62 and 92. Each
 coincided with an intermittent failure injected every fifth batch.
 
 On development main, [the scheduler](../user/HiddenProcessScheduler.cpp)
-uses the first three slots of every four in queue order, separately for
-first and second reads. The fourth can bring forward a retry. The eighth
+uses the first three ordinary slots of every four in queue order, separately for
+first and second reads. A [reserved suffix](#process-candidate-arrivals)
+applies only to first reads. The fourth ordinary slot can bring forward a retry. The eighth
 prefers a new candidate missing from both API views. An unused retry
 slot can also serve a new candidate on admission. An unused new slot
 can serve a retry in either phase. Recovery from a missed comparison

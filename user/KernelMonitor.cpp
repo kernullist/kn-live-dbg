@@ -10375,13 +10375,14 @@ void KernelMonitor::IngestLiveTimeline(size_t maxCount, uint64_t budgetMs)
     }
 }
 
-static KmonEvent KmonProcessReads(const HiddenProcessReadLog& log, uint64_t timestamp)
+static KmonEvent KmonProcessReads(const HiddenProcessReadLog& log, const HiddenProcessScheduling& stats, uint64_t timestamp)
 {
     KmonEvent event = {};
     event.Timestamp = timestamp;
     event.Kind = L"coverage.process_reads";
     event.Summary = L"Cross-view scalar reads and PID lookups";
     event.Evidence[L"process_reads_json"] = BuildHiddenProcessReadsJson(log, false);
+    event.Evidence[L"arrival_reservation_json"] = BuildHiddenProcessArrivalJson(stats);
     if (log.Budget.Enabled)
     {
         event.Evidence[L"process_budget_json"] = BuildProcessBudgetJson(log);
@@ -10557,7 +10558,7 @@ void KernelMonitor::ScanHiddenProcesses(const KmonDiscoveryStep* step)
 
     if (result.ReadLog)
     {
-        RecordEvent(KmonProcessReads(*result.ReadLog, ts));
+        RecordEvent(KmonProcessReads(*result.ReadLog, result.Scheduling, ts));
     }
     if (auto change = KmonCandidateTurnover(result.Scheduling, ts))
     {
@@ -25572,13 +25573,19 @@ bool KernelMonitorSelfTest()
             {
                 break;
             }
-            auto reads = KmonProcessReads(log, stamp);
+            stats.ArrivalBaseline = true;
+            stats.ArrivalCount = stats.ReservedArrivals = stats.ArrivalAttempts = 3;
+            stats.ArrivalPairs = 2;
+            stats.ArrivalSuccesses = 1;
+            auto reads = KmonProcessReads(log, stats, stamp);
             if (!KmonWatchUnconditional(reads)) { break; }
             owner->RecordEvent(std::move(reads));
             const auto summaries = owner->Recent(1, false);
             if (summaries.size() != 1 || summaries[0].Kind != L"coverage.process_reads" ||
                 summaries[0].Evidence.at(L"display_suppressed") != L"true" ||
                 summaries[0].Evidence.at(L"process_reads_json") != BuildHiddenProcessReadsJson(log, false) ||
+                summaries[0].Evidence.at(L"arrival_reservation_json") != BuildHiddenProcessArrivalJson(stats) ||
+                summaries[0].Evidence.at(L"arrival_reservation_json").find(L"\"succeeded\":1") == std::wstring::npos ||
                 summaries[0].Evidence.at(L"process_reads_json").find(L"\"lookup_returned_bytes\":39") == std::wstring::npos ||
                 FormatKmonJsonLine(summaries[0]).find(L"lookup_reply_short") == std::wstring::npos ||
                 summaries[0].Evidence.at(L"supplement_reads_json") != BuildProcessSupplementJson(log, false) ||

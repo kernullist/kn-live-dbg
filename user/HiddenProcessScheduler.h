@@ -106,7 +106,7 @@ private:
     };
 
     std::vector<HiddenProcessRecord*> Select(const std::map<uint32_t, HiddenProcessRecord*>& current,
-        uint32_t limit, bool after) const;
+        uint32_t limit, bool after, bool skipArrivals = false) const;
     void ClearSessionLocked();
     void ResetService();
     void AdvanceService(const HiddenProcessScheduling& stats);
@@ -136,6 +136,7 @@ private:
     std::map<uint32_t, Pending> Entries;
     uint64_t LifetimeCostMs = 1;
     uint64_t InventoryCostMs = 2000;
+    uint64_t ArrivalBudgetMs = 0;
 
     // Consecutive slow comparisons, independent of PID service order.
     struct ComparisonHistory

@@ -151,8 +151,17 @@ def check_service_order(calls, candidates, last_service, optional, offset=0, del
         served.add(pid)
 
 
-def check_priority_history(s, event, before, done, arrivals, due):
-    assert s["policy"] == "fair-fresh-batch-v3" and s["after_policy"] == "oldest-boundary-v3"
+def check_priority_history(s, event, before, done, arrivals, due, reserved, index):
+    assert s["policy"] == ("fair-fresh-batch-v4" if reserved else "fair-fresh-batch-v3")
+    assert s["after_policy"] == "oldest-boundary-v3"
+    count = len(arrivals) if reserved else 0
+    attempted = len(arrivals.intersection(before)) if index else 0
+    paired = len(arrivals.intersection(done)) if index else 0
+    expected = dict(scope="candidate_arrivals", batch=index + 1, source_epoch=1,
+                    entered=len(arrivals) if index else None, reserved=count, attempted=attempted,
+                    paired=paired, succeeded=paired, single_cost=reserved and index == 1)
+    actual = s["arrival_reservation"]
+    assert actual == expected and all(type(actual[k]) is type(v) for k, v in expected.items())
     assert s["retry_eligible"] == len(due)
     assert s["retry_attempted"] == len(due.intersection(before))
     assert s["retry_completed"] == len(due.intersection(done))
@@ -367,7 +376,8 @@ def check_visit_series(series, period=5, interrupted=False):
         current = stable.union(range(10000 + i * 100, 10000 + i * 100 + arrivals))
         previous = {pid: at for pid, at in previous.items() if pid in current}
         before, after, event = run["before"], run["after"], run["sample"]
-        limited = not interrupted and i >= 2
+        reserved = bool(arrivals and i and not interrupted)
+        limited = reserved or (not interrupted and i >= 2)
         count, pairs = (80, 80) if limited else (128, 32)
         assert len(before) == len(set(before)) == count and set(before) <= current
         assert len(after) == len(set(after)) == (80 if limited else 33) and set(after) <= set(before)
@@ -394,10 +404,16 @@ def check_visit_series(series, period=5, interrupted=False):
         last_churn = current, before, set(success), start, finish
         arrivals_now = current - stable
         due = {pid for pid, (_, next_round) in retry.items() if next_round <= i}
-        check_priority_history(s, event, before, done, arrivals_now, due)
+        check_priority_history(s, event, before, done, arrivals_now, due, reserved, i)
         for pid in arrivals_now:
             last_before[pid] = last_boundary[pid] = (i, -1, pid)
-        check_service_order(before, current, last_before, due | arrivals_now)
+        if reserved:
+            assert before[-arrivals:] == sorted(arrivals_now)
+            assert arrivals_now <= set(done)
+            assert len(before) - arrivals >= max(16, (count + 4) // 5)
+            check_service_order(before[:-arrivals], stable, last_before, due)
+        else:
+            check_service_order(before, current, last_before, due | arrivals_now)
         check_service_order(after, before, last_boundary, due | arrivals_now)
         for n, pid in enumerate(before):
             last_before[pid] = (i, n, pid)
@@ -438,7 +454,7 @@ def check_visit_series(series, period=5, interrupted=False):
     if not arrivals or interrupted:
         assert fresh_calls == (4 * len(rounds) if arrivals else 0)
     else:
-        assert fresh_calls >= 8 + (len(rounds) - 2) * 10
+        assert fresh_calls == 4 + arrivals * (len(rounds) - 1)
     print(f"{len(first_seen)}/{len(stable)} continuing candidates succeeded by batch "
           f"{max(first_seen.values())}, retry/new completions {retry_calls}/{fresh_calls}")
     print(f"visit oracle passed for {size}/{arrivals} period {period} in {len(rounds)} batches, "

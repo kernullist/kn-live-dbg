@@ -10041,7 +10041,7 @@ Older records may omit it.
 | `budget_ms` | Cooperative qualification budget after the five-second cap |
 | `read_estimate_ms` | Estimated cost of one lifetime read at selection time |
 | `base_limit` | Candidate limit before accounting for consecutive slow comparisons |
-| `slow_comparison_ms` | Smaller elapsed time from two qualifying comparisons, or null without a usable pair of measurements |
+| `slow_comparison_ms` | Smaller of two qualifying elapsed times, the first measurement when `single_cost` is true, or null without an applied estimate |
 
 Compare `scheduling.batch_limit` with `pair_budget.base_limit` to see
 whether [the estimate](ARCHITECTURE.md#budget-for-paired-process-reads)
@@ -10051,6 +10051,35 @@ Check `attempted`, `completed_boundaries` and `timed_successes` separately.
 Only the last count requires a successful active observation.
 Compare [whole-session gaps](#candidate-gaps-across-a-kmon-session)
 when judging whether a smaller batch helped.
+
+<a id="process-candidate-arrivals"></a>
+
+**Process candidate arrivals**
+
+Read `scheduling.arrival_reservation` in the batch or an individual
+`cross_view_json` report. KMON also writes it as the JSON string
+`evidence.arrival_reservation_json` on `coverage.process_reads` when the
+scan has a read log. Older reports can omit it. Join on `batch` and
+`source_epoch` within the same session. The scope is `candidate_arrivals`.
+Each copy covers the entire batch. Count it only once.
+
+| Field | Meaning |
+| --- | --- |
+| `entered` | PIDs absent from the preceding comparable roster, null when no baseline was available at selection |
+| `reserved` | Places in the first-read suffix, either zero or the full arrival count |
+| `attempted` | Arrivals whose first call started, including ordinary service |
+| `paired` | Arrivals with two timely calls that survive source checks, including unsuccessful reads |
+| `succeeded` | Arrivals credited with a first successful active observation |
+| `single_cost` | One slow comparison reduced this batch specifically for the reservation |
+
+For a measured roster check `succeeded <= paired <= attempted <= entered`.
+When `entered` is null the service counts are zero. A partial roster
+can change the PID difference even when no places are reserved. A
+missing PID can return with the same owner. The console shows `arrivals`
+or `n/a`, `reserved_arrivals`, `arrivals_attempted`, `arrivals_paired`
+and `arrivals_succeeded`. Use the
+[eligibility rules](ARCHITECTURE.md#process-candidate-arrivals) and the
+[gap report](#candidate-gaps-across-a-kmon-session) together.
 
 <a id="hidden-process-comparison-coverage"></a>
 
@@ -10125,7 +10154,9 @@ retires the prior key sets `prior_invalidated` on that record.
 **Hidden-process retry scheduling**
 
 On development main, look for `scheduling.policy` set to
-`fair-fresh-batch-v3` and `after_policy` set to `oldest-boundary-v3`.
+`fair-fresh-batch-v3` for ordinary selection or `fair-fresh-batch-v4`
+with [reserved arrivals](#process-candidate-arrivals). Both use
+`oldest-boundary-v3` for `after_policy`.
 The v2 pair also reports these retry counts. An absent field gives
 no measurement. The [retry order](ARCHITECTURE.md#hidden-process-retry-scheduling)
 affects both phases. The existing disposition rules still apply.

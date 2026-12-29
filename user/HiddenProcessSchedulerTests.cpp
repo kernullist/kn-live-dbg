@@ -316,8 +316,13 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
             uint32_t fewest = UINT32_MAX;
             std::vector<uint32_t> visits(stable, 0);
             const uint32_t rounds = 3 * ((size + 31) / 32);
+            // Preserve the original horizon. Under steady churn only 16
+            // continuing pairs fit with the 64 arrivals in an 80-pair window.
+            // Also observe a second visit for every PID across two horizons.
+            const bool rolling = arrivals != 0 && !interrupted;
+            const uint32_t proofRounds = rolling ? 2 * rounds : rounds;
             bool valid = true;
-            for (uint32_t round = 1; round <= rounds; ++round)
+            for (uint32_t round = 1; round <= proofRounds; ++round)
             {
                 values.resize(stable);
                 auto fresh = Candidates(arrivals, 10000 + round * 100);
@@ -326,9 +331,21 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
                 if (interrupted && round > 1) { scheduler.NoteMiss(HiddenProcessHintScan::NoDevice); }
                 const auto result = Run(scheduler, source, values);
                 const auto& s = result.Scheduling;
-                const bool reduced = !interrupted && round > 2;
+                const bool reduced = !interrupted && round > (rolling ? 1u : 2u);
+                const auto added = [](uint32_t pid)
+                {
+                    return pid >= 10000;
+                };
+                const uint32_t attempted = round == 1 ? 0u :
+                    static_cast<uint32_t>(std::count_if(source.Before.begin(), source.Before.end(), added));
+                const uint32_t timely = reduced ? 80u : 32u;
+                const uint32_t paired = round == 1 || source.After.size() < timely ? 0u :
+                    static_cast<uint32_t>(std::count_if(source.After.begin(), source.After.begin() + timely, added));
                 valid = valid && s.Candidates == size && s.Attempted == (reduced ? 80u : 128u) &&
-                    s.AfterAttempted == (reduced ? 80u : 33u) && s.CompletedBoundaries == (reduced ? 80u : 32u) &&
+                    s.AfterAttempted == (reduced ? 80u : 33u) && s.CompletedBoundaries == timely &&
+                    s.ReservedArrivals == (rolling && reduced ? arrivals : 0u) &&
+                    s.ArrivalAttempts == attempted && s.ArrivalPairs == paired && s.ArrivalSuccesses == paired &&
+                    paired == (round == 1 || !arrivals ? 0u : interrupted ? 4u : arrivals) &&
                     result.UnverifiedCount + result.SuspiciousCount == size;
                 uint32_t completed = 0;
                 for (const auto& record : result.Records)
@@ -353,11 +370,19 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
                     }
                 }
                 valid = valid && completed == s.CompletedBoundaries;
+                if (round == rounds)
+                {
+                    const auto minimum = *std::min_element(visits.begin(), visits.end());
+                    const auto perRound = rolling ? 16u : 32u;
+                    const auto possible = (perRound * (rounds - 1)) / stable;
+                    check(minimum >= (std::min)(2u, possible) && minimum != 0,
+                        "first horizon covers the continuing roster within pair capacity");
+                }
             }
             for (uint32_t i = 0; i < stable; ++i)
             {
                 fewest = (std::min)(fewest, visits[i]);
-                longest = (std::max)(longest, rounds - last[i]);
+                longest = (std::max)(longest, proofRounds - last[i]);
             }
             check(valid, "partial batches preserve fresh generations and failed reads");
             check(fewest >= 2 && longest <= 2 * ((size + 31) / 32),
@@ -1052,6 +1077,125 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
         }
         check(pairs == 144 && completed.size() == 16, "full outages must not starve a periodic recovery");
     }
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        source.Cost = 0;
+        source.ComparisonCost = 4999;
+        auto values = Candidates(193);
+        Run(scheduler, source, values);
+        Run(scheduler, source, values);
+        auto fresh = Candidates(64, 12000);
+        values.insert(values.end(), fresh.begin(), fresh.end());
+        const auto s = Run(scheduler, source, values).Scheduling;
+        check(s.ComparisonReserveMs == 4999 && s.BatchLimit == 128 && !s.ReservedArrivals &&
+            s.ArrivalCount == 64, "zero predicted pairs leave recovery open without an arrival reservation");
+    }
+    {
+        // Exactly 80 pairs fit at 4,839 ticks. The last 64 slots may
+        // protect arrivals only after a comparable, productive batch.
+        enum class Scenario
+        {
+            Ordinary, Mixed, NoBaseline, PreviousIncomplete, CurrentIncomplete, NoInventory,
+            NewEpoch, NewBudget, Outage, TooSlow, Excess, Cancel, Replace, Late, Count
+        };
+        for (unsigned test = 0; test < static_cast<unsigned>(Scenario::Count); ++test)
+        {
+            const auto mode = static_cast<Scenario>(test);
+            HiddenProcessScheduler scheduler;
+            Source source;
+            source.ComparisonCost = mode == Scenario::Outage ? 5000 :
+                mode == Scenario::TooSlow ? 4840 : 4839;
+            auto values = Candidates(193);
+            for (auto& item : values)
+            {
+                item.InSystemProcessInfo = true;
+            }
+            if (mode != Scenario::NoBaseline)
+            {
+                Run(scheduler, source, values, 5000, mode != Scenario::PreviousIncomplete);
+            }
+            if (mode == Scenario::NoInventory)
+            {
+                scheduler.NoteMiss(HiddenProcessHintScan::NoInventory);
+            }
+            if (mode == Scenario::NewEpoch)
+            {
+                ++source.Connection;
+            }
+            const uint32_t countNew = mode == Scenario::Excess ? 65 : 64;
+            auto added = Candidates(countNew, 12000);
+            if (mode == Scenario::Mixed)
+            {
+                added.front().InToolhelp = true;
+                source.Failed.insert(12001);
+            }
+            values.insert(values.end(), added.begin(), added.end());
+            std::reverse(values.begin(), values.end());
+            source.OnRead = [&](uint32_t pid, bool after)
+            {
+                if (!after && pid == 12000 && mode == Scenario::Cancel)
+                {
+                    source.Stop = true;
+                }
+                if (after && pid == 12000 && mode == Scenario::Replace)
+                {
+                    ++source.Connection;
+                }
+            };
+            if (mode == Scenario::Late)
+            {
+                source.ComparisonCost = 4840;
+            }
+            const auto result = Run(scheduler, source, values, mode == Scenario::NewBudget ? 4999 : 5000,
+                mode != Scenario::CurrentIncomplete);
+            const auto& s = result.Scheduling;
+            const bool baseline = mode != Scenario::NoBaseline && mode != Scenario::NewEpoch;
+            const bool reserve = mode == Scenario::Ordinary || mode == Scenario::Mixed ||
+                mode == Scenario::Cancel || mode == Scenario::Replace || mode == Scenario::Late;
+            check(s.ArrivalBaseline == baseline && s.ArrivalCount == (baseline ? countNew : 0u) &&
+                s.SingleCostReserve == reserve && s.ReservedArrivals == (reserve ? countNew : 0u),
+                "arrival eligibility uses the current source, inventories, prior work, cost and budget");
+            uint32_t attempted = 0, paired = 0, successful = 0;
+            for (const auto& item : result.Records)
+            {
+                if (baseline && item.ProcessId >= 12000)
+                {
+                    attempted += item.Qualification.Attempted;
+                    paired += item.Qualification.BoundaryComplete;
+                    successful += item.Visit.State == HiddenProcessVisitState::First;
+                }
+            }
+            check(s.ArrivalAttempts == attempted && s.ArrivalPairs == paired && s.ArrivalSuccesses == successful &&
+                successful <= paired && paired <= attempted && attempted <= s.ArrivalCount,
+                "actual service remains separate from reserved seats and qualified successes");
+            if (!reserve)
+            {
+                check(s.BatchLimit == 128 && !s.ComparisonReserveMs, "fallback leaves ordinary service intact");
+                continue;
+            }
+            check(s.BatchLimit == 80 && s.ComparisonReserveMs == 4839 && source.Before.size() >= 16 &&
+                std::all_of(source.Before.begin(), source.Before.begin() + 16, [](uint32_t pid)
+                {
+                    return pid < 12000;
+                }), "preserve ordinary service before the arrival suffix");
+            if (mode == Scenario::Cancel || mode == Scenario::Replace)
+            {
+                check(attempted == (mode == Scenario::Cancel ? 1u : 64u) && !paired && !successful &&
+                    result.UnverifiedCount == values.size(), "interrupted arrival work does not become evidence");
+            }
+            else if (mode == Scenario::Late)
+            {
+                check(s.CompletedBoundaries == 79 && attempted == 64 && paired == 63 && successful == 63,
+                    "a reserved turn finishing at the deadline cannot earn a pair");
+            }
+            else
+            {
+                check(attempted == 64 && paired == 64 && successful == (mode == Scenario::Mixed ? 63u : 64u),
+                    "mixed priority and unreadable arrivals retain their full denominator");
+            }
+        }
+    }
     if (checks != nullptr)
     {
         *checks = count;
@@ -1339,48 +1483,64 @@ std::wstring BuildHiddenProcessGapFixture()
     std::wostringstream json;
     json << L"{\"schema\":\"kn.candidate_gap_test.v1\",\"driver_loaded\":false,\"series\":[";
     bool first = true;
+    const auto writeSeries = [&](uint32_t size, uint32_t arrivals, bool pressure, bool injectFailures)
+    {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        source.ComparisonCost = pressure ? 4839 : 10;
+        auto values = Candidates(size - arrivals);
+        for (auto& record : values)
+        {
+            record.InSystemProcessInfo = true;
+        }
+        json << (first ? L"" : L",") << L"{\"size\":" << size << L",\"arrivals\":" << arrivals
+            << L",\"pressure\":" << (pressure ? L"true" : L"false") << L",\"rounds\":[";
+        first = false;
+        const auto limit = (pressure && !injectFailures ? 6 : 3) * ((size + 31) / 32);
+        for (uint32_t round = 0; round < limit; ++round)
+        {
+            // The first roster contains just the fixed cohort. All
+            // later arrivals last exactly one discovery interval.
+            values.resize(size - arrivals);
+            if (round && arrivals)
+            {
+                auto fresh = Candidates(arrivals, 10000 + round * 100);
+                values.insert(values.end(), fresh.begin(), fresh.end());
+            }
+            source.Failed.clear();
+            if (pressure && injectFailures)
+            {
+                source.Failed.insert(100);
+                if (round % 5 == 1)
+                {
+                    for (uint32_t pid = 105; pid < 100 + size - arrivals; pid += 7)
+                    {
+                        source.Failed.insert(pid);
+                    }
+                }
+            }
+            const auto result = Run(scheduler, source, values);
+            WriteServiceRound(json, round, source, result);
+        }
+        const auto tail = scheduler.FinishSession(source.Now + 2500);
+        json << L"],\"end\":" << BuildHiddenProcessSessionEndJson(tail)
+            << L",\"gaps\":" << BuildHiddenProcessGapsJson(tail) << L"}";
+    };
     for (const uint32_t size : {257u, 1025u})
     {
         for (const uint32_t arrivals : {0u, 64u})
         {
-            for (const bool pressure : {false, true})
-            {
-                HiddenProcessScheduler scheduler;
-                Source source;
-                source.ComparisonCost = pressure ? 4839 : 10;
-                auto values = Candidates(size - arrivals);
-                for (auto& record : values) { record.InSystemProcessInfo = true; }
-                json << (first ? L"" : L",") << L"{\"size\":" << size << L",\"arrivals\":" << arrivals
-                    << L",\"pressure\":" << (pressure ? L"true" : L"false") << L",\"rounds\":[";
-                first = false;
-                const auto limit = 3 * ((size + 31) / 32);
-                for (uint32_t round = 0; round < limit; ++round)
-                {
-                    // The first roster contains just the fixed cohort. All
-                    // later arrivals last exactly one discovery interval.
-                    values.resize(size - arrivals);
-                    if (round && arrivals)
-                    {
-                        auto fresh = Candidates(arrivals, 10000 + round * 100);
-                        values.insert(values.end(), fresh.begin(), fresh.end());
-                    }
-                    source.Failed.clear();
-                    if (pressure)
-                    {
-                        source.Failed.insert(100);
-                        if (round % 5 == 1)
-                        {
-                            for (uint32_t pid = 105; pid < 100 + size - arrivals; pid += 7)
-                                { source.Failed.insert(pid); }
-                        }
-                    }
-                    const auto result = Run(scheduler, source, values);
-                    WriteServiceRound(json, round, source, result);
-                }
-                const auto tail = scheduler.FinishSession(source.Now + 2500);
-                json << L"],\"end\":" << BuildHiddenProcessSessionEndJson(tail)
-                    << L",\"gaps\":" << BuildHiddenProcessGapsJson(tail) << L"}";
-            }
+            writeSeries(size, arrivals, false, false);
+            writeSeries(size, arrivals, true, true);
+        }
+    }
+    json << L"],\"healthy_tight\":[";
+    first = true;
+    for (const uint32_t size : {257u, 1025u})
+    {
+        for (const uint32_t arrivals : {0u, 64u})
+        {
+            writeSeries(size, arrivals, true, false);
         }
     }
 

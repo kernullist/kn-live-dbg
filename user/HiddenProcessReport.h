@@ -26,6 +26,7 @@ struct HiddenProcessVisit
     bool PriorInvalidated = false;
     bool RetryEligible = false;
     bool NewPriority = false;
+    bool Entered = false;
     uint64_t FirstWaitMs = 0;
 };
 
@@ -191,6 +192,13 @@ struct HiddenProcessScheduling
     uint64_t BudgetMs = 0;
     uint64_t ReadEstimateMs = 0;
     uint64_t ComparisonReserveMs = 0;
+    bool ArrivalBaseline = false;
+    uint32_t ArrivalCount = 0;
+    uint32_t ReservedArrivals = 0;
+    uint32_t ArrivalAttempts = 0;
+    uint32_t ArrivalPairs = 0;
+    uint32_t ArrivalSuccesses = 0;
+    bool SingleCostReserve = false;
     uint32_t Selected = 0;
     uint32_t Attempted = 0;
     uint32_t Deferred = 0;
@@ -248,6 +256,7 @@ std::wstring BuildHiddenProcessHintJson(const HiddenProcessHintSummary& summary)
 std::wstring BuildHiddenProcessGapsJson(const HiddenProcessSessionEnd& tail);
 std::wstring BuildHiddenProcessSessionEndJson(const HiddenProcessSessionEnd& tail);
 std::wstring BuildHiddenProcessTurnoverJson(const HiddenProcessScheduling& scheduling);
+std::wstring BuildHiddenProcessArrivalJson(const HiddenProcessScheduling& scheduling);
 std::wstring BuildHiddenProcessReadsFixture();
 std::wstring BuildHiddenProcessReadsJson(const HiddenProcessReadLog& log, bool ranges);
 std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result, bool readRanges = false);

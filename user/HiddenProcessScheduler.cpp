@@ -7,6 +7,9 @@
 
 namespace
 {
+    constexpr uint32_t MaxAdmissions = 128;
+    constexpr uint32_t MinContinuing = 16;
+
     uint64_t Elapsed(uint64_t begin, uint64_t end)
     {
         return end >= begin ? end - begin : 0;
@@ -217,6 +220,7 @@ void HiddenProcessScheduler::NoteMiss(HiddenProcessHintScan scan)
 {
     std::lock_guard<std::mutex> lock(Mutex);
     Slow = {};
+    ArrivalBudgetMs = 0;
     if (scan == HiddenProcessHintScan::NoDevice) { Gaps.Increment(Gaps.NoDevice); }
     if (scan == HiddenProcessHintScan::NoInventory) { Gaps.Increment(Gaps.NoInventory); }
     if (scan == HiddenProcessHintScan::Failed) { Gaps.Increment(Gaps.Failed); }
@@ -309,6 +313,7 @@ HiddenProcessSessionEnd HiddenProcessScheduler::FinishSession(uint64_t cutoffMs)
 
 void HiddenProcessScheduler::ResetService()
 {
+    ArrivalBudgetMs = 0;
     AdmissionOffset = AfterOffset = RecoveryDelay = 0;
     SinceCompletion = CompletionSpacing = 0;
     HaveCompletion = MissedAfterPhase = false;
@@ -360,14 +365,20 @@ void HiddenProcessScheduler::AdvanceService(const HiddenProcessScheduling& stats
 }
 
 std::vector<HiddenProcessRecord*> HiddenProcessScheduler::Select(
-    const std::map<uint32_t, HiddenProcessRecord*>& current, uint32_t limit, bool after) const
+    const std::map<uint32_t, HiddenProcessRecord*>& current, uint32_t limit, bool after,
+    bool skipArrivals) const
 {
     const auto& queue = after ? BoundaryOrder : Order;
     const uint32_t offset = after ? AfterOffset : AdmissionOffset;
     const uint32_t delay = after ? 0 : RecoveryDelay;
     const auto ready = [&](uint32_t pid)
     {
-        const auto& q = current.at(pid)->Qualification;
+        const auto& record = *current.at(pid);
+        if (skipArrivals && record.Visit.Entered)
+        {
+            return false;
+        }
+        const auto& q = record.Qualification;
         return !after || (q.Attempted && !q.BudgetExceeded);
     };
 
@@ -688,10 +699,23 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     {
         ResetService();
     }
+    // A PID new to a comparable roster gets at most one reserved turn.
+    // Never save a sample or infer that the process was just created.
+    stats.ArrivalBaseline = comparable;
+    std::vector<HiddenProcessRecord*> arrivals;
     for (const auto& item : current)
     {
         if (Entries.count(item.first) == 0)
         {
+            if (comparable)
+            {
+                ++stats.ArrivalCount;
+                item.second->Visit.Entered = true;
+                if (stats.ArrivalCount <= MaxAdmissions)
+                {
+                    arrivals.push_back(item.second);
+                }
+            }
             const auto& candidate = *item.second;
             const bool priority = !candidate.InSystemProcessInfo && !candidate.InToolhelp;
             Order.push_back(item.first);
@@ -728,10 +752,17 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     const uint64_t boundaryAllowance = (budgetMs - inventoryReserve) / 2;
     stats.BudgetMs = budgetMs;
     stats.ReadEstimateMs = LifetimeCostMs;
-    stats.BaseLimit = static_cast<uint32_t>((std::min)(uint64_t{128},
+    stats.BaseLimit = static_cast<uint32_t>((std::min)(uint64_t{MaxAdmissions},
         (std::max)(uint64_t{1}, boundaryAllowance / LifetimeCostMs)));
     stats.BatchLimit = stats.BaseLimit;
     if (!comparable || Slow.BudgetMs != budgetMs) { Slow = {}; }
+    const uint64_t cost = Slow.ReserveMs ? Slow.ReserveMs : Slow.LatestMs;
+    uint32_t predicted = stats.BaseLimit;
+    if (cost)
+    {
+        const auto pairs = (budgetMs - cost - 1) / 2 / LifetimeCostMs;
+        predicted = static_cast<uint32_t>((std::min)(uint64_t{stats.BaseLimit}, pairs));
+    }
     if (Slow.ReserveMs)
     {
         // Two consecutive comparisons took more than half the budget.
@@ -739,8 +770,32 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         // A window too short for even one pair gives no feasible smaller
         // batch. Keep the ordinary rotation for the next recovery opportunity.
         stats.ComparisonReserveMs = Slow.ReserveMs;
-        const auto pairs = (budgetMs - Slow.ReserveMs - 1) / 2 / LifetimeCostMs;
-        if (pairs && pairs < stats.BaseLimit) { stats.BatchLimit = static_cast<uint32_t>(pairs); }
+        if (predicted)
+        {
+            stats.BatchLimit = predicted;
+        }
+    }
+    // Only reserve the suffix if the entire arrival cohort fits. Keep an
+    // ordinary FIFO/retry prefix of at least 16 and at least one fifth.
+    // A single measured slow comparison can protect the first turnover
+    // batch. It must still leave room for the prefix and all new pairs.
+    if (comparable && PreviousInventoryComplete && result.InventoryComplete &&
+        budgetMs && ArrivalBudgetMs == budgetMs && !MissedAfterPhase && !RecoveryDelay &&
+        !arrivals.empty() && arrivals.size() == stats.ArrivalCount)
+    {
+        // A zero forecast preserves ordinary recovery capacity. It cannot
+        // justify reserving any of those recovery turns for arrivals.
+        const auto keep = (std::max)(MinContinuing, (predicted + 4) / 5);
+        if (current.size() > predicted && stats.ArrivalCount + keep <= predicted)
+        {
+            stats.ReservedArrivals = stats.ArrivalCount;
+            if (!Slow.ReserveMs && predicted < stats.BatchLimit)
+            {
+                stats.BatchLimit = predicted;
+                stats.SingleCostReserve = true;
+                stats.ComparisonReserveMs = Slow.LatestMs;
+            }
+        }
     }
     const uint64_t beforeDeadline = Deadline(stats.StartedMs, boundaryAllowance);
     const uint64_t deadline = Deadline(stats.StartedMs, budgetMs);
@@ -756,7 +811,11 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
         record.Visit.RetryEligible = clockValid && !changed && pending.RetryPeriod && !pending.Cooldown;
         stats.RetryEligible += record.Visit.RetryEligible ? 1 : 0;
     }
-    const auto selected = Select(current, stats.BatchLimit, false);
+    auto selected = Select(current, stats.BatchLimit - stats.ReservedArrivals, false, stats.ReservedArrivals != 0);
+    if (stats.ReservedArrivals)
+    {
+        selected.insert(selected.end(), arrivals.begin(), arrivals.end());
+    }
     stats.Selected = static_cast<uint32_t>(selected.size());
 
     bool invalidated = stats.SourceEpoch == 0;
@@ -891,10 +950,16 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     for (auto* candidate : candidates)
     {
         auto& pending = Entries.at(candidate->ProcessId);
+        const bool entered = candidate->Visit.Entered;
         if (candidate->Qualification.BoundaryComplete)
         {
+            stats.ArrivalPairs += entered ? 1 : 0;
             stats.RetryCompleted += candidate->Visit.RetryEligible ? 1 : 0;
             stats.NewPriorityCompleted += candidate->Visit.NewPriority ? 1 : 0;
+        }
+        if (entered && candidate->Qualification.Attempted)
+        {
+            ++stats.ArrivalAttempts;
         }
         if (batchSourceChanged || !clockValid)
         {
@@ -904,6 +969,10 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
             continue;
         }
         MeasureVisit(*candidate, comparison, pending, stats);
+        if (entered && candidate->Visit.State == HiddenProcessVisitState::First)
+        {
+            ++stats.ArrivalSuccesses;
+        }
     }
     for (const auto& entry : Entries)
     {
@@ -940,11 +1009,14 @@ void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
     if (clockValid && !batchSourceChanged && comparisonMs > budgetMs / 2 &&
         comparisonMs < budgetMs && !source.Cancelled() && !source.BudgetExhausted())
     {
-        // The cheaper of the last two calls bounds sustained cost. A single
-        // spike cannot force a smaller batch. A cheap call immediately clears it.
+        // The ordinary rotation needs two slow samples. A reserved cohort
+        // can use the latest measurement. A cheap call clears both.
         Slow = {budgetMs, comparisonMs, (std::min)(Slow.LatestMs, comparisonMs)};
     }
     else { Slow = {}; }
+    ArrivalBudgetMs = clockValid && !batchSourceChanged && result.InventoryComplete &&
+        comparison.Kernel.Complete && comparison.SpiComplete && comparison.ToolhelpComplete &&
+        stats.CompletedBoundaries >= MinContinuing && !source.Cancelled() && !source.BudgetExhausted() ? budgetMs : 0;
     if (batchSourceChanged) { Gaps.Break(L"source_changed"); }
     if (!clockValid) { Gaps.Break(L"clock_conflict"); }
     if (!result.InventoryComplete) { Gaps.Increment(Gaps.Incomplete); }

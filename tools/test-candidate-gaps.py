@@ -38,11 +38,13 @@ def cohort(entered, unattempted, **values):
                    "left_observed", "invalidated", "tail_waiting", "tail_observed")})
 
 
-def history(case):
+def history(case, *, healthy_tight=False):
     size, arrivals, pressure = case["size"], case["arrivals"], case["pressure"]
     fixed = set(range(100, 100 + size - arrivals))
     rounds = case["rounds"]
-    assert len(rounds) == 3 * ((size + 31) // 32)
+    assert len(rounds) == (6 if healthy_tight else 3) * ((size + 31) // 32)
+    assert not healthy_tight or pressure
+    faults = pressure and not healthy_tight
     # Preserve all successful times. Use each PID's complete list and
     # its independent entry/exit bounds, not the scheduler's gap counters.
     enter, leave, attempts, times = {}, {}, set(), defaultdict(list)
@@ -54,14 +56,14 @@ def history(case):
         for pid in roster:
             enter.setdefault(pid, start)
         before, after = row["before"], row["after"]
-        limited = pressure and i >= 2
+        limited = pressure and i >= (1 if arrivals else 2)
         admitted = 80 if limited else 128
         assert len(before) == len(set(before)) == admitted and set(before) <= roster
         assert len(after) == len(set(after)) == (33 if pressure and not limited else admitted)
         assert set(after) <= set(before)
         attempts.update(before)
-        bad = {100} if pressure else set()
-        if pressure and i % 5 == 1:
+        bad = {100} if faults else set()
+        if faults and i % 5 == 1:
             bad.update(range(105, 100 + size - arrivals, 7))
         comparison_end = start + admitted + (4839 if pressure else 10)
         finish = comparison_end + len(after)
@@ -71,6 +73,14 @@ def history(case):
                 times[pid].append(comparison_end + n)
                 success += 1
         stats = row["sample"]["scheduling"]
+        reserved = len(fresh)
+        same(stats["arrival_reservation"], dict(
+            scope="candidate_arrivals", batch=i + 1, source_epoch=1, entered=reserved if i else None,
+            reserved=reserved, attempted=reserved, paired=reserved, succeeded=reserved,
+            single_cost=bool(pressure and arrivals and i == 1)))
+        if fresh:
+            assert before[-reserved:] == sorted(fresh) and set(before[:-reserved]) <= fixed
+            assert fresh <= set(after) and fresh <= times.keys()
         same(stats["pair_budget"], dict(budget_ms=5000, read_estimate_ms=1, base_limit=128,
                                         slow_comparison_ms=4839 if limited else None))
         assert stats["batch_limit"] == admitted and stats["deferred"] == len(roster) - admitted
@@ -84,7 +94,10 @@ def history(case):
     actual = case["gaps"]
     assert (actual["started_ms"], actual["batch"], actual["cutoff_ms"]) == (5100, len(rounds), cutoff)
     assert actual["candidate_ms"] == sum(leave.get(pid, cutoff) - at for pid, at in enter.items())
-    assert actual["status"] == "measured" and not (fixed - times.keys() - ({100} if pressure else set()))
+    assert actual["status"] == "measured" and fixed - times.keys() == ({100} if faults else set())
+    if healthy_tight:
+        assert min(len(times[pid]) for pid in fixed) >= 2
+        assert all(len(times[pid]) == 1 for pid in enter.keys() - fixed)
     for name, pids in (("initial", fixed), ("later", enter.keys() - fixed)):
         intervals = defaultdict(list)
         for pid in pids:
@@ -98,13 +111,12 @@ def history(case):
         expected = cohort(len(pids), len(pids - attempts), **intervals)
         same(actual[name], expected)
     if arrivals:
-        # All one-batch arrivals leave after this single opportunity. In
-        # the adapted phase even competing retries leave one turn in eight.
-        minimum = 4 + 10 * (len(rounds) - 2) if pressure else 32 * (len(rounds) - 1)
-        assert actual["later"]["first"]["count"] >= minimum
+        assert actual["later"]["first"]["count"] == arrivals * (len(rounds) - 1)
+        assert actual["later"]["unattempted"] == 0
     result = API["analyze"](case["end"], actual, (1 << 64) - 1)
-    assert result["budget"]["passed"] == (not pressure and not arrivals)
-    print(size, arrivals, "tight" if pressure else "normal", len(rounds), "batches",
+    assert result["budget"]["passed"] == (not faults)
+    label = "tight-readable" if healthy_tight else "tight-faults" if pressure else "normal"
+    print(size, arrivals, label, len(rounds), "batches",
           result["max_gap_ms"], "ms", sum(v["unobserved"] for v in result["cohorts"].values()), "unobserved")
 
 
@@ -176,7 +188,7 @@ def corruptions(case):
     print("typed fields checked", count[0])
 
 
-def cli(steady, churn, controls):
+def cli(steady, churn, failed, controls):
     def line(case, **extra):
         fields = dict(session_end_json=json.dumps(case["end"]), candidate_gaps_json=json.dumps(case["gaps"]))
         fields.update(extra)
@@ -220,7 +232,10 @@ def cli(steady, churn, controls):
         peak = ok["max_gap_ms"]
         assert run(body, 0, peak)["budget"]["passed"]
         assert not run(body, 3, peak - 1)["budget"]["passed"]
-        assert not run(line(churn), 3, (1 << 64) - 1)["budget"]["passed"]
+        churn_peak = run(line(churn), 0, (1 << 64) - 1)["max_gap_ms"]
+        assert run(line(churn), 0, churn_peak)["budget"]["passed"]
+        assert not run(line(churn), 3, churn_peak - 1)["budget"]["passed"]
+        assert not run(line(failed), 3, (1 << 64) - 1)["budget"]["passed"]
         for row in controls:
             if row["name"] == "repeated_stop":
                 run(line(row), 1)
@@ -262,9 +277,14 @@ def main():
         (size, arrivals, pressure) for size in (257, 1025) for arrivals in (0, 64) for pressure in (False, True)]
     for case in series:
         history(case)
+    healthy = payload["healthy_tight"]
+    assert [(r["size"], r["arrivals"]) for r in healthy] == [
+        (size, arrivals) for size in (257, 1025) for arrivals in (0, 64)]
+    for case in healthy:
+        history(case, healthy_tight=True)
     examples(payload["examples"])
     corruptions(series[-1])
-    cli(series[4], series[6], payload["examples"])
+    cli(series[4], series[6], series[7], payload["examples"])
     print("candidate residence and closed-log controls passed")
 
 

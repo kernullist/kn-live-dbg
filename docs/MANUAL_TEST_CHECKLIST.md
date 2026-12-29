@@ -25,8 +25,8 @@ Check that a new lifetime starts fresh and a clock conflict suppresses
 timing. Match each KMON example to one CLI row and its full batch totals.
 For [retry scheduling](COMMAND_REFERENCE.md#hidden-process-retry-scheduling),
 check the [current comparison](VALIDATION.md#hidden-process-retry-scheduling-on-2026-12-24).
-Reconstruct the oldest three of every four turns across batches in
-each phase. Count calls separately from turns. Confirm
+Reconstruct the oldest three of every four ordinary turns across batches in
+each phase. Separate the reserved first-read suffix. Count calls separately from turns. Confirm
 that a failed prefix leaves the next batch intact and that ordinary
 service continues during backoff. Count the candidates still waiting for
 a first success separately from those with a previous one. Verify
@@ -161,6 +161,16 @@ fixed and changing rosters under both budgets. Reconstruct durations
 from the call lists including first waits, departed candidates and
 the last interval. Check for a first success for every continuing
 candidate except the intentionally failing PID in the tight schedules.
+
+Cross-check [arrival counts](COMMAND_REFERENCE.md#process-candidate-arrivals)
+against each pair of PID lists. In the changing gap workloads require
+all 64 later arrivals to succeed once apiece. With a readable slow
+comparison use 54 and 198 batches and require at least two successes
+per continuing PID. Keep the shorter horizon visible as well. Verify
+the first roster, excess arrivals, partial discovery, a missed scan,
+clock and source changes, a zero-pair prediction and the exact deadline.
+Compare [waits and misses](VALIDATION.md#process-candidate-arrivals-on-2026-12-29)
+for fixed and changing rosters separately.
 
 Reopen a closed test log with the [session reader](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session).
 A fully observed session must pass at its measured maximum and fail

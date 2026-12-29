@@ -1638,6 +1638,18 @@ class PublicContentTests(unittest.TestCase):
                            json.dumps([dict(all_user=False, any_nx=True), dict(translated_bytes=1, reply_valid=True)])):
                 self.assertEqual(AUDIT.inspect("notes.txt", public.encode(encoding)), [])
 
+    def test_private_arrival_counts(self):
+        counts = dict(scope="candidate_arrivals", entered=4, reserved=4, paired=3, single_cost=False)
+        report = dict(arrival_reservation=counts)
+        event = dict(evidence=dict(arrival_reservation_json=json.dumps(counts)))
+        for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+            for item in (counts, report, event, [report]):
+                sample = json.dumps(item, indent=2)
+                for fragment in (sample, sample[:-1]):
+                    findings = AUDIT.inspect("copy.txt", fragment.encode(encoding))
+                    self.assertIn("private-evidence-bundle", {f["rule"] for f in findings})
+            self.assertFalse(AUDIT.inspect("note.txt", json.dumps(dict(reserved=4, paired=3)).encode(encoding)))
+
     def test_process_root_rechecks(self):
         binding = dict(start_ms="1", end_ms="2", result="root_changed", lookup={}, creation_read=None)
         page = dict(process_recheck=binding)

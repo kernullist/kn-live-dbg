@@ -268,6 +268,17 @@ std::wstring BuildHiddenProcessTurnoverJson(const HiddenProcessScheduling& s)
     return json.str();
 }
 
+std::wstring BuildHiddenProcessArrivalJson(const HiddenProcessScheduling& s)
+{
+    std::wostringstream json;
+    json << L"{\"scope\":\"candidate_arrivals\",\"batch\":" << s.Batch << L",\"source_epoch\":" << s.SourceEpoch
+        << L",\"entered\":" << Measured(s.ArrivalBaseline, s.ArrivalCount)
+        << L",\"reserved\":" << s.ReservedArrivals << L",\"attempted\":" << s.ArrivalAttempts
+        << L",\"paired\":" << s.ArrivalPairs << L",\"succeeded\":" << s.ArrivalSuccesses
+        << L",\"single_cost\":" << (s.SingleCostReserve ? L"true" : L"false") << L"}";
+    return json.str();
+}
+
 std::wstring BuildProcessBudgetJson(const HiddenProcessReadLog& log)
 {
     const auto& b = log.Budget;
@@ -542,7 +553,8 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result, bool 
     json << L",\"comparison_started_ms\":" << result.ComparisonStartedMs;
     json << L",\"comparison_finished_ms\":" << result.ComparisonFinishedMs;
     const auto& s = result.Scheduling;
-    json << L",\"scheduling\":{\"policy\":\"fair-fresh-batch-v3\",\"source_epoch\":" << s.SourceEpoch
+    json << L",\"scheduling\":{\"policy\":\"" << (s.ReservedArrivals ? L"fair-fresh-batch-v4" : L"fair-fresh-batch-v3")
+        << L"\",\"source_epoch\":" << s.SourceEpoch
         << L",\"started_ms\":" << s.StartedMs << L",\"finished_ms\":" << s.FinishedMs
         << L",\"candidates\":" << s.Candidates << L",\"batch_limit\":" << s.BatchLimit
         << L",\"pair_budget\":";
@@ -553,6 +565,7 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result, bool 
             << Measured(s.ComparisonReserveMs != 0, s.ComparisonReserveMs) << L"}";
     }
     else { json << L"null"; }
+    json << L",\"arrival_reservation\":" << BuildHiddenProcessArrivalJson(s);
     json << L",\"selected\":" << s.Selected << L",\"attempted\":" << s.Attempted
         << L",\"deferred\":" << s.Deferred << L",\"completed_boundaries\":" << s.CompletedBoundaries
         << L",\"before_on_time\":" << s.BeforeOnTime
