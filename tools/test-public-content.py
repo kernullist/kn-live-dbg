@@ -1672,6 +1672,20 @@ class PublicContentTests(unittest.TestCase):
                          json.dumps([dict(repeat_successes=1), dict(revisited=1)])):
                 self.assertFalse(AUDIT.inspect("note.txt", note.encode(encoding)))
 
+    def test_private_candidate_batches(self):
+        batch = dict(schema="kn.candidate_batch.v1", batch=1, status="measured")
+        fields = dict(timed_successes=0, success_revisits=0, left_observed=None)
+        summary = dict(candidate_slots=12, batch_rows=3, inventory_incomplete=1)
+        for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+            for item in (batch, dict(candidate_batch_json="{}"), fields, summary):
+                sample = json.dumps(item, indent=2)
+                for fragment in (sample, "log " + sample[:-1], json.dumps([item])):
+                    rules = {f["rule"] for f in AUDIT.inspect("copy.txt", fragment.encode(encoding))}
+                    self.assertIn("private-evidence-bundle", rules)
+            for note in (batch["schema"], json.dumps(dict(success_revisits=0)),
+                         json.dumps([dict(candidate_slots=2), dict(batch_rows=1, inventory_incomplete=0)])):
+                self.assertFalse(AUDIT.inspect("note.txt", note.encode(encoding)))
+
     def test_private_arrival_counts(self):
         counts = dict(scope="candidate_arrivals", entered=4, reserved=4, paired=3, single_cost=False)
         report = dict(arrival_reservation=counts)
@@ -1823,7 +1837,7 @@ class PublicContentTests(unittest.TestCase):
                     "kn.image_content_handoff.v1",
                     "kn.preparation_delivery.v1", "kn.preparation_worker_signals.v1", "kn.preparation_dispatch.v1",
                     "kn.analysis_idle.v1", "kn.analysis_idle_test.v1", "kn.analysis_idle_report.v1", "kn.publication_picker_test.v1", "kn.publication_writer_test.v1", "kn.layout_collection_scheduling.v1", "kn.layout_verification_scheduling.v1", "kn.layout_scheduler_test.v1", "kn.layout_scheduling_fixture.v1", "kn.image_reference_preparation.v1", "kn.image_preparation_test.v1", "kn.image_preparation_core.v1",
-                       "kn.evidence_graph.v1", "kn-live-dbg.hidden-process.v1", "kn.process_reads.v1", "kn.process_inventory_reads.v1", "kn.process_cid_attempts.v1", "kn.process_discovery.v1", "kn.candidate_revisits.v1", "kn.candidate_gaps.v1", "kn.process_supplement_reads.v1", "kn.process_scan_budget.v1", "kn.execution_evidence.v1", "kn.irp_observation.v1",
+                       "kn.evidence_graph.v1", "kn-live-dbg.hidden-process.v1", "kn.process_reads.v1", "kn.process_inventory_reads.v1", "kn.process_cid_attempts.v1", "kn.process_discovery.v1", "kn.candidate_revisits.v1", "kn.candidate_gaps.v1", "kn.candidate_batch.v1", "kn.process_supplement_reads.v1", "kn.process_scan_budget.v1", "kn.execution_evidence.v1", "kn.irp_observation.v1",
                        "kn.execution_trace.v1", "kn.execution_trace_query.v1", "kn.mcp_operation.v1",
                        "kn.benchmark_corpus.v1", "kn.benchmark_results.v1", "kn.benchmark_report.v1",
                        "kn.owned_module_benchmark.v1", "kn.owned_module_truth.v1", "kn.owned_module_evaluation.v1"):

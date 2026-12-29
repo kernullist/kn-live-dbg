@@ -5,6 +5,7 @@
 
 #include <locale>
 #include <sstream>
+#include <string_view>
 #include <utility>
 
 void AddHiddenProcessDecision(HiddenProcessScanResult& result, HiddenProcessRecord record)
@@ -320,6 +321,34 @@ std::wstring BuildHiddenProcessArrivalJson(const HiddenProcessScheduling& s)
         << L",\"reserved\":" << s.ReservedArrivals << L",\"attempted\":" << s.ArrivalAttempts
         << L",\"paired\":" << s.ArrivalPairs << L",\"succeeded\":" << s.ArrivalSuccesses
         << L",\"single_cost\":" << (s.SingleCostReserve ? L"true" : L"false") << L"}";
+    return json.str();
+}
+
+std::wstring BuildHiddenProcessBatchJson(const HiddenProcessScheduling& s)
+{
+    std::wostringstream json;
+    json.exceptions(std::ios::badbit | std::ios::failbit);
+    json.imbue(std::locale::classic());
+    json << L"{\"schema\":\"kn.candidate_batch.v1\",\"batch\":" << s.Batch
+        << L",\"status\":\"" << s.RevisitStatus << L"\"";
+    // The session cannot bridge a clock or source change. Do not turn
+    // the cleared counters of such a batch into measured zeroes.
+    if (std::wstring_view(s.RevisitStatus) == L"measured")
+    {
+        const auto& change = s.Turnover;
+        json << L",\"source_epoch\":" << s.SourceEpoch
+            << L",\"started_ms\":" << s.StartedMs << L",\"finished_ms\":" << s.FinishedMs
+            << L",\"inventory_complete\":" << std::boolalpha << change.InventoryComplete
+            << L",\"candidates\":" << s.Candidates << L",\"batch_limit\":" << s.BatchLimit
+            << L",\"attempted\":" << s.Attempted << L",\"deferred\":" << s.Deferred
+            << L",\"completed_boundaries\":" << s.CompletedBoundaries
+            << L",\"timed_successes\":" << s.TimedSuccesses << L",\"success_revisits\":" << s.SuccessRevisits
+            << L",\"waiting_for_first\":" << s.WaitingForFirst << L",\"open_histories\":" << s.OpenHistories
+            << L",\"left_waiting\":" << Measured(change.Compared, change.LeftWaiting)
+            << L",\"left_unattempted\":" << Measured(change.Compared, change.LeftUnattempted)
+            << L",\"left_observed\":" << Measured(change.Compared, change.LeftOpen + change.LeftSuccessful);
+    }
+    json << L"}";
     return json.str();
 }
 

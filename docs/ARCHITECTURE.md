@@ -4233,6 +4233,44 @@ lifetime contradiction. A return after absence enters the later cohort.
 Continuous queue membership alone cannot establish continuity of life
 between sampled boundaries.
 
+### Reconciling candidate batches
+
+The [monitor](../user/KernelMonitor.cpp) stores a private
+`kn.candidate_batch.v1` object in `coverage.process_reads` beside the
+existing inventory, discovery, arrival, budget and scalar read records.
+It uses the scheduler's completed statistics without additional device
+calls, PID lists or cached samples. A skipped call has batch zero.
+A clock conflict or source change carries a status and ordinal only.
+Departure counts are null when no adjacent comparison exists.
+
+The [optional replay](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)
+retains one preceding queue and fixed totals. For each measured batch
+it sums both 64-bin source masks, including reserved PIDs in the source
+totals. Among eligible PIDs it counts each nonempty mask once, excluding
+those with both kernel membership and either API. The resulting count
+must match discovery and scheduling. It compares publication with the
+four discovery collectors in the same operation. The second API pair
+belongs to qualification and cannot fill a gap in discovery. An
+incomplete owner or CID collector can contribute positive hints. A
+stopped collector contributes zero published entries. Scan budget
+stops and individual collector stops have separate counts.
+
+For adjacent queues, prior size plus arrivals equals current size plus
+departures. Subtract observed departures, current open histories and
+revisits from the previous observed population to obtain retired
+lifetimes. Each retirement opens one additional later residence.
+Summing queue size times the interval between batch starts, with the
+final interval ending at shutdown, must yield the reported candidate
+time. A missed scan never inserts an empty queue. Missing batches leave
+the reconstructed time unavailable. The final queue and cumulative
+first successes, revisits, retirements, departures and unattempted
+counts must agree with the shutdown event.
+
+This verifies consistency among recorded aggregates. It cannot detect
+a population absent from all sources, establish atomic snapshots or
+authenticate the file. A session can pass this check with zero successful
+visits. See the [two device runs](VALIDATION.md#candidate-batch-replay-on-2026-12-29).
+
 ### KMON collection across timeline clears
 
 On development main, a timeline position used by KMON consists of

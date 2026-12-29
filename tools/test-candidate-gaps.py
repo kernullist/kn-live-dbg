@@ -105,6 +105,16 @@ def history(case, *, healthy_tight=False, returning=False):
                 times[key].append(comparison_end + n)
                 success += 1
         stats = row["sample"]["scheduling"]
+        batch = row["batch"]
+        same(batch, dict(schema="kn.candidate_batch.v1", status="measured", batch=i + 1, source_epoch=1,
+                         started_ms=start, finished_ms=finish, candidates=len(roster), batch_limit=admitted,
+                         attempted=len(before), deferred=len(roster) - len(before), inventory_complete=True,
+                         completed_boundaries=32 if pressure and not limited else admitted,
+                         timed_successes=success, success_revisits=revisits,
+                         waiting_for_first=sum(k not in times for k in keys.values()),
+                         open_histories=sum(k in times for k in keys.values()) - success,
+                         left_waiting=0 if i else None, left_unattempted=0 if i else None,
+                         left_observed=(arrivals if i > 1 else 0) if i else None))
         same(stats["success_revisits"], revisits)
         same(stats["waiting_for_first"], sum(key not in times for key in keys.values()))
         reserved = len(fresh)
@@ -379,6 +389,73 @@ def check_residence_times():
     print("Three-batch residence schedules", records, "including equal ticks and retired lifetimes")
 
 
+def batch_parts(row):
+    # The batch and arrivals come from the production writers. Only
+    # the surrounding scanner inputs and JSONL envelope are simulated.
+    b = row["batch"]
+    if b["status"] != "measured":
+        return dict(candidate_batch_json=b)
+    a = row["arrival"] if "arrival" in row else row["sample"]["scheduling"]["arrival_reservation"]
+    n = b["candidates"]
+    bins, reserved = [0] * 64, [0] * 64
+    bins[2], bins[63], reserved[6] = n, 1, 1
+    complete = dict(kernel=True, spi=True, toolhelp=True, cid_table=b["inventory_complete"], handle_owners=True)
+    d = dict(schema="kn.process_discovery.v1", measured=True, unit="unique_pid", complete=complete,
+             hint_inputs=dict(offered=2, accepted=2, filtered=0, unresolved=0, unvisited=0),
+             observed=n + 2, reserved=1, candidates=n, cid_table=1, resolved_hint=1, cid_and_hint=1,
+             eligible_by_mask=bins, reserved_by_mask=reserved,
+             bits=["kernel", "spi", "toolhelp", "cid_table", "handle_owner", "resolved_hint"])
+    op = "synthetic-" + str(b["batch"])
+    collectors = [dict(phase="discovery", source=source, observed=value, published=value, complete=complete[name],
+                       collector_succeeded=True, collector_complete=complete[name], stopped="",
+                       reason="" if complete[name] else "partial")
+                  for name, source, value in (("spi", "system_process_information", n + 2), ("toolhelp", "toolhelp", 2),
+                                              ("handle_owners", "handle_owners", 1), ("cid_table", "cid", 1))]
+    if b["completed_boundaries"]:
+        collectors += [dict(phase="comparison", source=c["source"], published=3, complete=True) for c in collectors[:2]]
+    work = [dict(kind=k, calls=1, bytes=8) for k in ("scalar", "lookup", "supplement", "system", "toolhelp", "handles")]
+    elapsed = b["finished_ms"] - b["started_ms"]
+    return dict(candidate_batch_json=b, arrival_reservation_json=a, discovery_json=d,
+                process_reads_json=dict(schema="kn.process_reads.v1", operation_id=op, refused=0,
+                                        connection_epoch=str(b["source_epoch"])),
+                inventory_queries_json=dict(schema="kn.process_inventory_reads.v1", operation_id=op, collectors=collectors),
+                process_budget_json=dict(schema="kn.process_scan_budget.v1", operation_id=op, clock="windows_tick_count_ms",
+                                         due_ms=str(b["started_ms"]), dispatched_ms=str(b["started_ms"]),
+                                         started_ms=str(b["started_ms"]), ended_ms=str(b["finished_ms"]),
+                                         finished=True, clock_valid=True, stopped="", groups=work,
+                                         preparation_ms=0, queue_ms=0, age_ms=elapsed, execution_ms=elapsed,
+                                         parse_ms=0, max_parse_ms=1000, max_age_ms=10000,
+                                         total_calls=6, charged_bytes=48, max_calls=6, max_bytes=512))
+
+
+def read_row(seq, parts):
+    return dict(seq=seq, kind="coverage.process_reads", evidence={k: json.dumps(v) for k, v in parts.items()})
+
+
+def check_batches(cases):
+    total = 0
+    for case in cases:
+        check = API["BatchCheck"]()
+        rows, g = case["rounds"], case["gaps"]
+        report = API["analyze"](case["end"], g)
+        report["sequence"] = len(rows) + 1
+        for i, row in enumerate(rows, 1):
+            check.add(read_row(i, batch_parts(row)))
+            total += 1
+        result = check.finish(report)
+        expected = "empty" if case.get("name") == "empty" else g["status"]
+        same(result["status"], expected)
+        same(result["passed"], expected == "measured")
+        same(result["batch_rows"], g["returned"])
+        same(result["candidate_ms"], g["candidate_ms"])
+        if g["status"] in ("measured", "partial"):
+            same(result["candidate_slots"], sum(r["batch"]["candidates"] for r in rows))
+            same(result["inventory_incomplete"], g["incomplete"])
+            same(result["incomplete_sources"]["cid_table"], g["incomplete"])
+            same(result["invalidated"], sum(g[k]["invalidated"]["count"] for k in ("initial", "later")))
+    print("Candidate batches", total, "in", len(cases), "simulated sessions")
+
+
 def cli(steady, churn, failed, controls, distribution):
     def line(case, **extra):
         fields = dict(session_end_json=json.dumps(case["end"]), candidate_gaps_json=json.dumps(case["gaps"]))
@@ -390,13 +467,15 @@ def cli(steady, churn, failed, controls, distribution):
     with tempfile.TemporaryDirectory(prefix="candidate-gaps-") as directory:
         path = Path(directory) / "closed.jsonl"
         prefix = b'\xef\xbb\xbf{"seq":7,"kind":"other"}\n'
-        def run(raw, code, limit=None, require_revisit=False):
+        def run(raw, code, limit=None, require_revisit=False, batches=False):
             path.write_bytes(raw)
             args = [sys.executable, "-I", "-B", str(SCRIPT), "--live-log", str(path)]
             if limit is not None:
                 args += ["--max-candidate-gap-ms", str(limit)]
             if require_revisit:
                 args.append("--require-initial-revisit")
+            if batches:
+                args.append("--require-batches")
             p = subprocess.run(args, capture_output=True, timeout=60)
             assert p.returncode == code and bool(p.stdout) == (code in (0, 3)), (p.returncode, p.stderr)
             if p.stdout:
@@ -404,6 +483,107 @@ def cli(steady, churn, failed, controls, distribution):
                 assert data["receipt_sha256"] == hashlib.sha256(raw).hexdigest()
                 return data
         concentrated, distributed = distribution
+        def encode_row(i, parts):
+            return json.dumps(read_row(i, parts)).encode() + b"\n"
+
+        def journal(case):
+            return [encode_row(i, batch_parts(r)) for i, r in enumerate(case["rounds"], 1)] + [line(case)]
+
+        events = journal(distributed)
+        full = b"".join(events)
+        assert "batches" not in run(full, 0)
+        assert run(full, 0, 1, True, True)["batches"]["passed"]
+        assert run(b"".join(journal(concentrated)), 3, 1, True, True)["batches"]["passed"]
+        for example in controls:
+            if example["name"] == "repeated_stop":
+                continue
+            expected = example["name"] in ("changed_and_departed", "maximum")
+            result = run(b"".join(journal(example)), 0 if expected else 3, batches=True)
+            same(result["batches"]["passed"], expected)
+        for i in range(3):
+            shortened = b"".join(events[:i] + events[i + 1:])
+            missing = run(shortened, 3, batches=True)["batches"]
+            same((missing["status"], missing["missing_batches"], missing["candidate_ms"]), ("missing", 1, None))
+        older = encode_row(2, {}) + events[-1]
+        same(run(older, 3, batches=True)["batches"]["missing_evidence"], 1)
+        for bad in (events[0] + full, events[1] + events[0] + b"".join(events[2:]), full + events[0],
+                    events[0] + encode_row(1, batch_parts(distributed["rounds"][1])) + b"".join(events[2:])):
+            run(bad, 1, batches=True)
+        parts = batch_parts(distributed["rounds"][1])
+        skipped = deepcopy(parts)
+        skipped["candidate_batch_json"] = dict(schema="kn.candidate_batch.v1", batch=0, status="not_run")
+        skipped["process_budget_json"]["stopped"] = "deadline"
+        skipped["inventory_queries_json"]["collectors"] = skipped["inventory_queries_json"]["collectors"][:4]
+        for started in (True, False):
+            if not started:
+                skipped["discovery_json"] = dict(schema="kn.process_discovery.v1", measured=False)
+                del skipped["inventory_queries_json"]
+            info = run(encode_row(1, skipped) + line(controls[2]), 3, batches=True)["batches"]
+            same((info["not_run"], info["budget_stops"]["deadline"], info["candidate_slots"]), (1, 1, 0))
+            same(info["collectors"]["cid"]["observed"], int(started))
+        def replace(parts):
+            return events[0] + encode_row(2, parts) + b"".join(events[2:])
+        for section, key, value in (
+                ("candidate_batch_json", "inventory_complete", 1), ("candidate_batch_json", "left_waiting", 1),
+                ("candidate_batch_json", "source_epoch", 2), ("candidate_batch_json", "started_ms", 1),
+                ("candidate_batch_json", "batch", True), ("candidate_batch_json", "open_histories", 3),
+                ("candidate_batch_json", "success_revisits", 0), ("candidate_batch_json", "left_unattempted", 1),
+                ("candidate_batch_json", "batch_limit", 129), ("arrival_reservation_json", "entered", 1),
+                ("discovery_json", "candidates", 1), ("discovery_json", "cid_and_hint", 0),
+                ("inventory_queries_json", "operation_id", "other"), ("process_budget_json", "finished", 1),
+                ("process_budget_json", "stopped", "other"), ("process_reads_json", "refused", False),
+                ("process_budget_json", "charged_bytes", 49), ("process_budget_json", "max_calls", 5),
+                ("process_budget_json", "age_ms", 9), ("process_budget_json", "parse_ms", 1000),
+                ("process_reads_json", "connection_epoch", 1)):
+            bad = deepcopy(parts)
+            bad[section][key] = value
+            run(replace(bad), 1, batches=True)
+        for k in parts:
+            bad = deepcopy(parts)
+            del bad[k]
+            run(replace(bad), 3 if k == "candidate_batch_json" else 1, batches=True)
+        for k in ("eligible_by_mask", "reserved_by_mask"):
+            for i in range(64):
+                bad = deepcopy(parts)
+                bad["discovery_json"][k][i] += 1
+                reject(lambda: API["BatchCheck"]().add(read_row(2, bad)))
+        for i in range(4):
+            bad = deepcopy(parts)
+            collectors = bad["inventory_queries_json"]["collectors"]
+            collectors[i]["published"] += 1
+            if i < 2:
+                collectors[i + 4]["published"] -= 1
+            run(replace(bad), 1, batches=True)
+        partial = controls[3]
+        stopped = batch_parts(partial["rounds"][0])
+        inventory = stopped["inventory_queries_json"]["collectors"]
+        inventory[3].update(stopped="call_limit", observed=7, published=0)
+        d = stopped["discovery_json"]
+        d.update(cid_and_hint=0, cid_table=0)
+        d["eligible_by_mask"][63], d["eligible_by_mask"][55] = 0, 1
+        def combined():
+            return encode_row(1, stopped) + b"".join(journal(partial)[1:])
+        info = run(combined(), 3, batches=True)["batches"]
+        same(info["collectors"]["cid"], dict(observed=8, published=1, withheld=7, stops=dict(call_limit=1)))
+        same(info["budget_stops"]["call_limit"], 0)
+        for reason in ("", "unknown", False):
+            inventory[3]["stopped"] = reason
+            run(combined(), 1, batches=True)
+        for section, key, value in (("process_reads_json", "refused", 1), ("process_reads_json", "connection_epoch", "2"),
+                                    ("process_budget_json", "stopped", "call_limit")):
+            changed = deepcopy(parts)
+            changed[section][key] = value
+            result = run(replace(changed), 3, 1, True, True)
+            assert result["batches"]["status"] == "partial" and result["initial_revisit"]["passed"]
+            assert result["budget"]["passed"]
+        # The aggregate remains valid on its own. The event order and
+        # both end ticks also match. Only the roster-time integral differs.
+        first = batch_parts(controls[0]["rounds"][0])
+        changed = batch_parts(controls[0]["rounds"][2])
+        changed["candidate_batch_json"]["started_ms"] += 1
+        wrong = encode_row(1, first) + journal(controls[0])[1] + encode_row(3, changed) + line(controls[0])
+        run(wrong, 0)
+        run(wrong, 1, batches=True)
         same(concentrated["gaps"], distributed["gaps"])
         same(concentrated["end"], distributed["end"])
         assert concentrated["gaps"]["initial"]["revisit"]["count"] == 2
@@ -542,6 +722,7 @@ def main():
     for case in returning:
         history(case, returning=True)
     examples(payload["examples"])
+    check_batches(series + healthy + returning + payload["examples"] + payload["distribution"])
     check_residence_times()
     corruptions(series[-1])
     cli(series[4], series[6], series[7], payload["examples"], payload["distribution"])

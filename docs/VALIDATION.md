@@ -38346,3 +38346,74 @@ allowed MSVC 14.29 to compile. Startup returned `0xC0000142`. A
 separate MSVC 14.44 build failed at `interception_win.cpp:193`.
 Neither ASan executable reached the controls. This repeats the
 [earlier startup problem](#process-field-receipts-on-2026-12-28).
+
+## Candidate batch replay on 2026-12-29
+
+The [opt-in check](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)
+uses process read events to [recompute the session](ARCHITECTURE.md#reconciling-candidate-batches).
+The default reader still works on earlier logs containing just the
+terminal aggregate.
+
+**Device runs.** On this Windows 11 x64 test host, the ordinary token
+could not validate local kernel metadata (1300). The elevated metadata
+check succeeded for both builds. Two temporary services loaded the same
+test-signed ABI 17 driver under VBS and memory integrity. The WDK signer
+matched the test certificate. Authenticode reported `UnknownError`.
+This run gives no production signing result. Each service stopped and
+was removed before the next test. Driver and harness hashes matched
+their preflight values. No driver or boot configuration changed.
+
+The local lab used the product scanner, scheduler and event builders.
+A lab writer supplied the sequence and JSONL envelope. This exercised
+actual device reads and the new evidence fields. It did not run a full
+background KMON logging, rotation and shutdown cycle. The only supplied
+hints referred to reserved IDs, the test process and its exited child.
+The second test also cycled a thread in the test process 83 times.
+
+| Actual scanner measurement | Baseline | Thread turnover |
+|---|---:|---:|
+| Returned batches / incomplete discoveries | 3 / 0 | 3 / 3 |
+| Charged scan calls | 248,004 | 375,553 |
+| SPI / Toolhelp / handle-owner publications | 861 / 861 / 846 | 864 / 864 / 849 |
+| CID observed / published / withheld | 891 / 891 / 0 | 578 / 117 / 461 |
+| CID call limit / whole-scan call limit | 0 / 0 | 2 / 0 |
+| Candidate appearances / attempts / completed boundaries | 36 / 36 / 36 | 36 / 36 / 36 |
+| Initial candidates still waiting / retained | 12 / 12 | 12 / 12 |
+| Timed first successes / revisits | 0 / 0 | 0 / 0 |
+| Elapsed ms / candidate-ms | 719 / 8,628 | 1,063 / 12,756 |
+| Exit with batch check alone / with revisit check | 0 / 3 | 3 / 3 |
+
+Counts are sums across the three scans. The first turnover scan published
+117 partial CID hints. Two later scans withheld 268 and 193 respectively.
+The initial check of whole-scan stop reasons alone missed both local
+limits. Review added per-collector publication, withholding and stop
+totals. All 72 appearances remained in the time calculation. Neither
+session demonstrated a successful revisit. These results do not establish
+coverage of every running process, sustained service for more than 128
+eligible candidates or a deployment time bound.
+
+The separate lab counters agreed with the source mask sums, roster
+sizes, attempts, deferrals, inventory status and budget calls on all
+six scans. The reader independently recovered both integrals. Nine
+[earlier scans](#cid-collection-attempts-on-2026-12-29) also passed the
+discovery and budget checks alone. They lack the new batch records.
+
+**Replay and simulation.** The [test suite](../tools/test-candidate-gaps.py)
+replayed 1,253 scheduler returns in 27 simulated sessions. The fixtures
+used the production batch and arrival writers, simulated discovery and
+budget records, and a test envelope. They cover empty lists, repeated
+ticks, PID replacement, source changes, interruption, skipped discovery,
+partial inputs and the maximum 64-bit integral. Changing a batch start
+can invalidate the integral while both original end records still agree.
+Dropping a row withheld the result. Reordering rows or assigning missing
+discovery counts to later comparison calls was rejected.
+
+On private copies of the two device logs, 1,122 malformed changes were
+rejected and six missing batch fields failed the requirement. Removing
+each of the six events in turn also withheld the integral. Eight CLI
+runs without the new option matched `04b2ea60` byte for byte, including
+the original failure exits. The x64 Release validation passed 455 policy
+and 1,552 scheduler checks. The product passed 581 console, 114 timeline,
+127 image read and 3,116 command checks. Event replay passed 27,151
+checks over 12 trials. The public-content suite passed 186 tests.
+The [ASan startup issue](#candidate-residence-time-on-2026-12-29) is open.

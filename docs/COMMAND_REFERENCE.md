@@ -10541,6 +10541,7 @@ No device is opened. Set the limit before measuring a workload. The
 python tools/analyze-candidate-gaps.py --live-log $log
 python tools/analyze-candidate-gaps.py --live-log $log --max-candidate-gap-ms 60000
 python tools/analyze-candidate-gaps.py --live-log $log --max-candidate-gap-ms 60000 --require-initial-revisit
+python tools/analyze-candidate-gaps.py --live-log $log --require-batches --require-initial-revisit
 ```
 
 Exit 1 with no report indicates unusable input, including an older
@@ -10560,6 +10561,32 @@ report when the requested coverage is absent. Older events lacking
 `candidate_revisits_json` remain readable. With the new option they
 report `initial_revisit.status=missing` and cannot pass. A malformed
 record or one that disagrees with the other aggregates gives exit 1.
+
+Use `--require-batches` to [rebuild the session](ARCHITECTURE.md#reconciling-candidate-batches)
+from the earlier `coverage.process_reads` events in file order. Keep the
+entire private log. Each event needs the new `candidate_batch_json`
+and the original companion evidence. Completed discovery, a nonempty
+series of candidates, continuous batches, matching totals and no scan
+budget stop, refused request or connection change are required.
+Unrelated event sequence numbers can intervene. Contradictions return
+1 without a report. A missing older field, omitted batch or partial
+session returns 3. Omitting this option preserves end-only analysis.
+
+Inspect `batches.batch_rows`, `missing_batches`, `missing_evidence` and
+`not_run` before using the counts. An event lacking the new field may
+also account for a missing batch. `candidate_slots` counts all candidate
+appearances, including deferred ones. `candidate_ms` is null if the
+integral cannot be reconstructed. `incomplete_sources` counts incomplete
+discovery inputs on measured batches. `collectors` reports observed,
+published and withheld rows, including any discovery before a skipped
+qualification. Its stop counts are local to each collector.
+`budget_stops` counts whole-scan stops separately. Counts can overlap.
+No process identity is inferred from aggregate totals.
+
+A passing batch check alone gives no minimum number of successful
+visits. Add the revisit and time options when those conditions matter.
+Each requested check must pass. The [device example](VALIDATION.md#candidate-batch-replay-on-2026-12-29)
+includes a complete discovery with zero qualifying successes.
 
 A balanced overall time sum can still fail validation. For example,
 if an initial candidate waits for the entire session, that wait must

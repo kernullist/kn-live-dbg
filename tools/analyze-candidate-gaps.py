@@ -293,12 +293,270 @@ def check_revisits(report, visits):
     return result
 
 
-def live_log(path, limit=None, require_initial_revisit=False):
+SOURCES = ("kernel", "spi", "toolhelp", "cid_table", "handle_owners")
+COLLECTORS = ("system_process_information", "toolhelp", "handle_owners", "cid")
+STOP_REASONS = ("clock_conflict", "cancelled", "deadline", "parse_limit", "call_limit", "byte_limit")
+COLLECTOR_STOPS = (*STOP_REASONS, "source_changed", "receipt_limit")
+DEPARTURES = ("left_waiting", "left_unattempted", "left_observed")
+
+
+def evidence(fields, key):
+    require(type(fields[key]) is str)
+    value = decode(fields[key])
+    require(type(value) is dict)
+    return value
+
+
+def check_discovery(d, inventory):
+    require(d["schema"] == "kn.process_discovery.v1" and d["measured"] is True and d["unit"] == "unique_pid"
+            and d["bits"] == ["kernel", "spi", "toolhelp", "cid_table", "handle_owner", "resolved_hint"])
+    flags = d["complete"]
+    require(type(flags) is dict and set(flags) == set(SOURCES) and all(type(v) is bool for v in flags.values()))
+    hints = d["hint_inputs"]
+    require(type(hints) is dict and set(hints) == {"offered", "filtered", "accepted", "unresolved", "unvisited"}
+            and all(map(count, hints.values())) and hints["offered"] ==
+            sum(hints[k] for k in ("filtered", "accepted", "unresolved", "unvisited")))
+    eligible, reserved = d["eligible_by_mask"], d["reserved_by_mask"]
+    for bins in (eligible, reserved):
+        require(type(bins) is list and len(bins) == 64 and all(map(count, bins)) and not bins[0])
+    # Reserved PID values never become candidates. A nonempty mask
+    # qualifies unless both kernel and at least one API saw the PID.
+    selected = sum(n for i, n in enumerate(eligible) if not (i & 1 and i & 6))
+    combined = [a + b for a, b in zip(eligible, reserved)]
+    totals = [sum(n for i, n in enumerate(combined) if i & bit) for bit in (1, 2, 4, 8, 16, 32)]
+    both = sum(n for i, n in enumerate(combined) if i & 40 == 40)
+    require(all(count(d[k]) for k in ("observed", "reserved", "candidates", "cid_table", "resolved_hint", "cid_and_hint"))
+            and sum(combined) == d["observed"] and sum(reserved) == d["reserved"] <= 5 and not any(reserved[32:])
+            and selected == d["candidates"] and totals[3] == d["cid_table"] and both == d["cid_and_hint"]
+            and totals[5] == d["resolved_hint"] <= hints["accepted"] and bool(totals[5]) == bool(hints["accepted"]))
+    rows = inventory["collectors"]
+    require(inventory["schema"] == "kn.process_inventory_reads.v1" and type(rows) is list
+            and len(rows) in (4, 6) and all(type(row) is dict for row in rows))
+    # Only discovery built these masks. An optional fresh comparison
+    # has its own two API queries and must never supply missing counts.
+    for i, row in enumerate(rows):
+        require(row["source"] == COLLECTORS[i % 4] and row["phase"] == ("discovery" if i < 4 else "comparison"))
+        if i < 4:
+            index = (1, 2, 4, 3)[i]
+            require(row["stopped"] in ("", *COLLECTOR_STOPS) and type(row["reason"]) is str
+                    and all(row[k] is None or type(row[k]) is bool for k in ("collector_succeeded", "collector_complete")))
+            complete = (row["collector_succeeded"] is True and row["collector_complete"] is True
+                        and not row["reason"] and not row["stopped"])
+            # SPI and Toolhelp publish only a complete list. Owners and
+            # CID can publish partial hints unless the collector stopped.
+            publish = complete or (i >= 2 and not row["stopped"])
+            require(row["complete"] is flags[SOURCES[index]] is complete and count(row["observed"])
+                    and count(row["published"]) and row["published"] == totals[index]
+                    and row["published"] == (row["observed"] if publish else 0))
+    return all(flags.values()) and not hints["unvisited"]
+
+
+def check_arrivals(b, a):
+    require(set(a) == {"scope", "batch", "source_epoch", "entered", "reserved", "attempted", "paired",
+                       "succeeded", "single_cost"} and a["scope"] == "candidate_arrivals"
+            and all(count(a[k]) for k in ("batch", "source_epoch", "reserved", "attempted", "paired", "succeeded"))
+            and a["batch"] == b["batch"] and a["source_epoch"] == b["source_epoch"]
+            and type(a["single_cost"]) is bool and (not a["single_cost"] or a["reserved"]))
+    entered = a["entered"]
+    require(entered is None or (count(entered) and entered <= b["candidates"]))
+    require(all(b[k] is None for k in DEPARTURES) if entered is None else all(count(b[k]) for k in DEPARTURES))
+    require(a["reserved"] in (0, entered) and a["reserved"] <= b["batch_limit"]
+            and a["succeeded"] <= a["paired"] <= a["attempted"] <= (entered or 0)
+            and a["succeeded"] <= b["timed_successes"] - b["success_revisits"]
+            and a["paired"] <= b["completed_boundaries"] and a["attempted"] <= b["attempted"])
+    if b["batch"] == 1:
+        require(entered is None and not b["open_histories"] and not b["success_revisits"])
+
+
+def decimal_count(s):
+    return type(s) is str and 1 <= len(s) <= 20 and s.isascii() and s.isdecimal() and count(int(s)) and str(int(s)) == s
+
+
+def check_budget(budget):
+    require(budget["schema"] == "kn.process_scan_budget.v1" and budget["clock"] == "windows_tick_count_ms"
+            and budget["finished"] is True and type(budget["clock_valid"]) is bool
+            and budget["stopped"] in ("", *STOP_REASONS) and (budget["clock_valid"] or budget["stopped"]))
+    groups = budget["groups"]
+    require(type(groups) is list and len(groups) == 6 and all(type(row) is dict for row in groups)
+            and [row["kind"] for row in groups] == ["scalar", "lookup", "supplement", "system", "toolhelp", "handles"])
+    for unit, key in (("calls", "total_calls"), ("bytes", "charged_bytes")):
+        cap = budget["max_" + unit]
+        require(count(cap) and cap and count(budget[key]) and all(count(row[unit]) for row in groups)
+                and sum(row[unit] for row in groups) == budget[key] <= cap)
+    if budget["stopped"] == "call_limit":
+        require(budget["total_calls"] == budget["max_calls"])
+    if budget["clock_valid"]:
+        ticks = [budget[k] for k in ("due_ms", "dispatched_ms", "started_ms", "ended_ms")]
+        require(all(map(decimal_count, ticks)))
+        due, dispatch, begin, end = map(int, ticks)
+        times = [budget[k] for k in ("queue_ms", "preparation_ms", "execution_ms", "age_ms")]
+        require(all(map(count, times)) and times == [dispatch - due, begin - dispatch, end - begin, end - due])
+        require(all(count(budget[k]) for k in ("max_age_ms", "max_parse_ms", "parse_ms"))
+                and (budget["stopped"] or (end - due < budget["max_age_ms"] and budget["parse_ms"] < budget["max_parse_ms"])))
+
+
+def check_batch(b, fields):
+    require(b["schema"] == "kn.candidate_batch.v1" and count(b["batch"]))
+    common = {"schema", "batch", "status"}
+    if b["status"] != "measured":
+        require(set(b) == common and b["status"] in ("clock_conflict", "source_changed", "not_run")
+                and (b["batch"] == 0) == (b["status"] == "not_run"))
+        return None
+    counters = {"source_epoch", "started_ms", "finished_ms", "candidates", "batch_limit", "attempted", "deferred",
+                "completed_boundaries", "timed_successes", "success_revisits", "waiting_for_first", "open_histories"}
+    require(set(b) == common | counters | set(DEPARTURES) | {"inventory_complete"}
+            and all(count(b[k]) for k in counters) and type(b["inventory_complete"]) is bool and b["batch"]
+            and b["source_epoch"] and b["started_ms"] <= b["finished_ms"] and 1 <= b["batch_limit"] <= 128
+            and b["success_revisits"] <= b["timed_successes"] <= b["completed_boundaries"]
+            <= b["attempted"] <= b["batch_limit"] and b["attempted"] + b["deferred"] == b["candidates"]
+            == b["timed_successes"] + b["waiting_for_first"] + b["open_histories"])
+    a = evidence(fields, "arrival_reservation_json")
+    check_arrivals(b, a)
+    d = evidence(fields, "discovery_json")
+    inventory = evidence(fields, "inventory_queries_json")
+    complete = check_discovery(d, inventory)
+    require(d["candidates"] == b["candidates"] and (complete or not b["inventory_complete"])
+            and (not b["completed_boundaries"] or len(inventory["collectors"]) == 6))
+    reads = evidence(fields, "process_reads_json")
+    budget = evidence(fields, "process_budget_json")
+    check_budget(budget)
+    require(reads["schema"] == "kn.process_reads.v1" and count(reads["refused"]) and decimal_count(reads["connection_epoch"])
+            and type(reads["operation_id"]) is str and reads["operation_id"]
+            and reads["operation_id"] == budget["operation_id"] == inventory["operation_id"])
+    if budget["clock_valid"]:
+        require(int(budget["started_ms"]) <= b["started_ms"] <= b["finished_ms"] <= int(budget["ended_ms"]))
+    return a, d, reads, budget, inventory["collectors"][:4]
+
+
+class BatchCheck:
+    """Rebuild session totals in file order, holding only the previous queue."""
+
+    def __init__(self):
+        self.seq = self.last = self.area = self.initial = 0
+        self.previous = self.start = None
+        self.broken = False
+        self.result = dict(status="missing", passed=False, batch_rows=0, missing_evidence=0, missing_batches=0, not_run=0,
+                           inventory_incomplete=0, incomplete_sources=dict.fromkeys(SOURCES, 0),
+                           collectors={k: dict(observed=0, published=0, withheld=0, stops={}) for k in COLLECTORS},
+                           budget_stops=dict.fromkeys(STOP_REASONS, 0), unvisited=0, refused=0, epoch_changes=0,
+                           candidate_slots=0, attempted=0, deferred=0, first=0, revisit=0, added=0, invalidated=0,
+                           left_waiting=0, left_observed=0, left_unattempted=0, candidate_ms=None)
+
+    def record_collectors(self, collectors):
+        for row in collectors:
+            totals = self.result["collectors"][row["source"]]
+            totals["observed"] += row["observed"]
+            totals["published"] += row["published"]
+            totals["withheld"] += row["observed"] - row["published"]
+            if reason := row["stopped"]:
+                stops = totals["stops"]
+                stops[reason] = stops.get(reason, 0) + 1
+
+    def add(self, row):
+        r = self.result
+        require(self.seq < row["seq"] and type(row["evidence"]) is dict)
+        self.seq = row["seq"]
+        fields = row["evidence"]
+        if "candidate_batch_json" not in fields:
+            r["missing_evidence"] += 1
+            return
+        b = evidence(fields, "candidate_batch_json")
+        data = check_batch(b, fields)
+        if not b["batch"]:
+            # Expiry before qualification leaves the previous queue
+            # intact. Account for any actual discovery work separately.
+            budget = evidence(fields, "process_budget_json")
+            check_budget(budget)
+            require(budget["stopped"])
+            r["budget_stops"][budget["stopped"]] += 1
+            d = evidence(fields, "discovery_json")
+            require(d["schema"] == "kn.process_discovery.v1" and type(d["measured"]) is bool)
+            if d["measured"]:
+                inventory = evidence(fields, "inventory_queries_json")
+                check_discovery(d, inventory)
+                require(len(inventory["collectors"]) == 4 and inventory["operation_id"] == budget["operation_id"])
+                self.record_collectors(inventory["collectors"])
+                r["unvisited"] += d["hint_inputs"]["unvisited"]
+            r["not_run"] += 1
+            return
+        require(b["batch"] > self.last)
+        self.last = b["batch"]
+        r["batch_rows"] += 1
+        if data is None:
+            self.broken = True
+            self.previous = None
+            return
+        a, d, reads, budget, collectors = data
+        self.record_collectors(collectors)
+        for source in SOURCES:
+            r["incomplete_sources"][source] += int(not d["complete"][source])
+        r["unvisited"] += d["hint_inputs"]["unvisited"]
+        if budget["stopped"]:
+            r["budget_stops"][budget["stopped"]] += 1
+        r["refused"] += reads["refused"]
+        r["epoch_changes"] += int(reads["connection_epoch"] != str(b["source_epoch"]))
+        r["inventory_incomplete"] += int(not b["inventory_complete"])
+        r["candidate_slots"] += b["candidates"]
+        r["attempted"] += b["attempted"]
+        r["deferred"] += b["deferred"]
+        r["first"] += b["timed_successes"] - b["success_revisits"]
+        r["revisit"] += b["success_revisits"]
+        if b["batch"] == 1:
+            self.start, self.initial = b["started_ms"], b["candidates"]
+        p, self.previous = self.previous, b
+        if p and p["batch"] + 1 == b["batch"]:
+            if p["source_epoch"] != b["source_epoch"]:
+                self.broken = True
+                return
+            require(p["finished_ms"] <= b["started_ms"] and a["entered"] is not None)
+            self.area += p["candidates"] * (b["started_ms"] - p["started_ms"])
+            require(b["left_unattempted"] <= b["left_waiting"] <= p["waiting_for_first"]
+                    and p["candidates"] + a["entered"] == b["candidates"] + b["left_waiting"] + b["left_observed"])
+            # A retained success either reappears, stays open, or loses
+            # its old lifetime. Only the latter starts a new residence.
+            retired = (p["timed_successes"] + p["open_histories"] - b["left_observed"]
+                       - b["open_histories"] - b["success_revisits"])
+            require(retired >= 0 and a["entered"] - a["succeeded"] <= b["waiting_for_first"])
+            r["added"] += a["entered"]
+            r["invalidated"] += retired
+            for k in DEPARTURES:
+                r[k] += b[k]
+
+    def finish(self, report):
+        r, g, end, p = self.result, report["gaps"], report["end"], self.previous
+        require(self.seq < report["sequence"] and self.last <= g["batch"] and r["batch_rows"] <= g["returned"]
+                and r["not_run"] <= g["no_inventory"])
+        r["missing_batches"] = g["returned"] - r["batch_rows"]
+        if r["missing_evidence"] or r["missing_batches"]:
+            return r
+        if report["cohorts"] is None:
+            r["status"] = g["status"]
+            return r
+        require(not self.broken and self.start == g["started_ms"] and self.initial == g["initial"]["entered"]
+                and p is not None and all(p[k] == end[k] for k in ("source_epoch", "finished_ms", "candidates",
+                                                                    "inventory_complete"))
+                and p["waiting_for_first"] == end["waiting_for_first"]["count"]
+                and p["open_histories"] == end["open_histories"]["count"]
+                and p["timed_successes"] == end["last_successful"]["count"])
+        r["candidate_ms"] = self.area + p["candidates"] * (g["cutoff_ms"] - p["started_ms"])
+        require(r["candidate_ms"] == g["candidate_ms"] and r["inventory_incomplete"] == g["incomplete"]
+                and r["added"] + r["invalidated"] == g["later"]["entered"]
+                and r["left_unattempted"] + end["unattempted"] == g["initial"]["unattempted"] + g["later"]["unattempted"])
+        for k in ("first", "revisit", "left_waiting", "left_observed", "invalidated"):
+            require(r[k] == g["initial"][k]["count"] + g["later"][k]["count"])
+        partial = g["status"] != "measured" or r["refused"] or r["epoch_changes"] or any(r["budget_stops"].values())
+        r["status"] = "partial" if partial else "measured" if r["candidate_slots"] else "empty"
+        r["passed"] = r["status"] == "measured"
+        return r
+
+
+def live_log(path, limit=None, require_initial_revisit=False, require_batches=False):
     def version(stat):
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
     require(path.is_file())
     receipt = None
+    batches = BatchCheck() if require_batches else None
     digest = hashlib.sha256()
     offset = line = 0
     with path.open("rb") as stream:
@@ -311,6 +569,9 @@ def live_log(path, limit=None, require_initial_revisit=False):
             digest.update(raw)
             row = decode(raw.decode("utf-8-sig" if line == 1 else "utf-8"))
             require(type(row) is dict and type(row["kind"]) is str and count(row["seq"]) and row["seq"] > 0)
+            if batches and row["kind"] == "coverage.process_reads":
+                require(receipt is None)
+                batches.add(row)
             if row["kind"] != "coverage.process_session_end":
                 continue
             fields = row["evidence"]
@@ -329,6 +590,8 @@ def live_log(path, limit=None, require_initial_revisit=False):
             receipt.update(line=line, sequence=row["seq"])
         require(offset == before[2] and before == version(os.fstat(stream.fileno())) == version(path.stat()))
     require(receipt is not None)
+    if batches:
+        receipt["batches"] = batches.finish(receipt)
     receipt["receipt_sha256"] = digest.hexdigest()
     return receipt
 
@@ -341,13 +604,17 @@ def main():
     parser.add_argument("--require-initial-revisit", action="store_true",
                         help="require a measured session with at least one continuing initial candidate "
                              "and a successful revisit for every such candidate")
+    parser.add_argument("--require-batches", action="store_true",
+                        help="require a continuous, nonempty series of process read events with complete discovery "
+                             "and matching candidate, time and visit totals")
     args = parser.parse_args()
     if args.max_candidate_gap_ms is not None and not count(args.max_candidate_gap_ms):
         parser.error("limit must be an unsigned 64-bit integer")
-    result = live_log(args.live_log, args.max_candidate_gap_ms, args.require_initial_revisit)
+    result = live_log(args.live_log, args.max_candidate_gap_ms, args.require_initial_revisit, args.require_batches)
     print(json.dumps(result, separators=(",", ":")))
     missed = (("budget" in result and not result["budget"]["passed"]) or
-              (args.require_initial_revisit and not result["initial_revisit"]["passed"]))
+              (args.require_initial_revisit and not result["initial_revisit"]["passed"]) or
+              (args.require_batches and not result["batches"]["passed"]))
     return 3 if missed else 0
 
 

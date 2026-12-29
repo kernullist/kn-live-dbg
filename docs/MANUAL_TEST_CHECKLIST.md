@@ -284,6 +284,17 @@ rebuild each residence from the roster, boundary outcomes and creation
 checks. Retain every unattempted candidate even when all attempted
 pairs succeeded. Record the actual batch limits and host population.
 
+Run the same log with `--require-batches` alone and together with
+`--require-initial-revisit`. Reconcile the four discovery publications
+against the source masks. Keep the second API pair separate. Compare
+the sum of queue sizes times their elapsed intervals with the terminal
+integral. Retain skipped calls, incomplete lists and withheld CID rows.
+A complete roster with no qualifying success can pass the first check
+and must fail the combination. On separate copies omit one batch,
+reverse two, or change a start tick to alter the integral. Expect 3 for
+the omission and 1 for each inconsistency. Compare [controlled and device
+results](VALIDATION.md#candidate-batch-replay-on-2026-12-29).
+
 Run the offline controller with `--self-test timeline` for equal IDs after
 clear, short pages and the frozen tail. In `--self-test console`, check
 `kmon-lifecycle-regression` for full queues and eviction at the fence.

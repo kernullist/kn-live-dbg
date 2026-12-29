@@ -10386,6 +10386,7 @@ static KmonEvent KmonProcessReads(const HiddenProcessReadLog& log, const HiddenP
     event.Evidence[L"process_reads_json"] = BuildHiddenProcessReadsJson(log, false);
     event.Evidence[L"discovery_json"] = BuildHiddenProcessDiscoveryJson(discovery);
     event.Evidence[L"arrival_reservation_json"] = BuildHiddenProcessArrivalJson(stats);
+    event.Evidence[L"candidate_batch_json"] = BuildHiddenProcessBatchJson(stats);
     if (log.Budget.Enabled)
     {
         event.Evidence[L"process_budget_json"] = BuildProcessBudgetJson(log);
@@ -25583,6 +25584,13 @@ bool KernelMonitorSelfTest()
             stats.ArrivalCount = stats.ReservedArrivals = stats.ArrivalAttempts = 3;
             stats.ArrivalPairs = 2;
             stats.ArrivalSuccesses = 1;
+            const auto unmeasured = BuildHiddenProcessBatchJson(stats);
+            if (unmeasured.find(L"\"timed_successes\"") != std::wstring::npos)
+            {
+                break;
+            }
+            stats.RevisitStatus = L"measured";
+            stats.TimedSuccesses = 1;
             HiddenProcessDiscovery discovery;
             discovery.Measured = true;
             discovery.Offered = discovery.Accepted = 2;
@@ -25599,6 +25607,9 @@ bool KernelMonitorSelfTest()
                 summaries[0].Evidence.at(L"discovery_json").find(L"\"resolved_hint\":1") == std::wstring::npos ||
                 FormatKmonJsonLine(summaries[0]).find(L"kn.process_discovery.v1") == std::wstring::npos ||
                 summaries[0].Evidence.at(L"arrival_reservation_json") != BuildHiddenProcessArrivalJson(stats) ||
+                summaries[0].Evidence.at(L"candidate_batch_json") != BuildHiddenProcessBatchJson(stats) ||
+                summaries[0].Evidence.at(L"candidate_batch_json").find(L"\"timed_successes\":1") == std::wstring::npos ||
+                FormatKmonJsonLine(summaries[0]).find(L"kn.candidate_batch.v1") == std::wstring::npos ||
                 summaries[0].Evidence.at(L"arrival_reservation_json").find(L"\"succeeded\":1") == std::wstring::npos ||
                 summaries[0].Evidence.at(L"process_reads_json").find(L"\"lookup_returned_bytes\":39") == std::wstring::npos ||
                 FormatKmonJsonLine(summaries[0]).find(L"lookup_reply_short") == std::wstring::npos ||

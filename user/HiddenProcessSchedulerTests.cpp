@@ -1323,7 +1323,7 @@ std::wstring BuildHiddenProcessSchedulingFixture(bool partial)
 namespace
 {
     void WriteServiceRound(std::wostream& json, uint32_t round, const Source& source,
-        const HiddenProcessScanResult& result, size_t sample = 0)
+        const HiddenProcessScanResult& result, size_t sample = 0, bool reportBatch = false)
     {
         const auto writePids = [&](const std::vector<uint32_t>& pids)
         {
@@ -1340,6 +1340,10 @@ namespace
         writePids(source.After);
         // Exercise the production summary writer without emitting hundreds
         // of thousands of synthetic process records.
+        if (reportBatch)
+        {
+            json << L",\"batch\":" << BuildHiddenProcessBatchJson(result.Scheduling);
+        }
         json << L",\"sample\":" << BuildHiddenProcessEventJson(result, result.Records.at(sample)) << L"}";
     }
 
@@ -1638,7 +1642,7 @@ std::wstring BuildHiddenProcessGapFixture()
             }
             const auto result = Run(scheduler, source, values);
             const auto sample = returning && round ? size - arrivals + (round / 2) % 2 : 0;
-            WriteServiceRound(json, round, source, result, sample);
+            WriteServiceRound(json, round, source, result, sample, true);
         }
         const auto tail = scheduler.FinishSession(source.Now + 2500);
         json << L"],\"end\":" << BuildHiddenProcessSessionEndJson(tail)
@@ -1673,59 +1677,70 @@ std::wstring BuildHiddenProcessGapFixture()
     Source source;
     source.Pause = 0;
     first = true;
+    std::wostringstream rounds;
+    const auto record = [&](const HiddenProcessScanResult& result)
+    {
+        if (rounds.tellp() > 0)
+        {
+            rounds << L",";
+        }
+        rounds << L"{\"batch\":" << BuildHiddenProcessBatchJson(result.Scheduling)
+            << L",\"arrival\":" << BuildHiddenProcessArrivalJson(result.Scheduling) << L"}";
+    };
     const auto emit = [&](const wchar_t* name, uint64_t cutoff)
     {
         const auto tail = scheduler.FinishSession(cutoff);
-        json << (first ? L"" : L",") << L"{\"name\":\"" << name << L"\",\"end\":"
+        json << (first ? L"" : L",") << L"{\"name\":\"" << name << L"\",\"rounds\":[" << rounds.str() << L"],\"end\":"
             << BuildHiddenProcessSessionEndJson(tail) << L",\"gaps\":" << BuildHiddenProcessGapsJson(tail)
             << L",\"revisits\":" << BuildHiddenProcessRevisitsJson(tail) << L"}";
+        rounds.str(L"");
         first = false;
     };
 
     auto values = Candidates(3);
     source.Failed.insert(102);
-    Run(scheduler, source, values);
+    record(Run(scheduler, source, values));
     source.Now = 500;
     values = Candidates(3, 101);
     values[0].ProcessId = 100;
     values[0].DiscoveryCreateTime = 200100;
-    Run(scheduler, source, values, 0);
+    record(Run(scheduler, source, values, 0));
     source.Now = 900;
     source.Generation = 200000;
     values = Candidates(2);
     values[1].ProcessId = 104;
-    Run(scheduler, source, values);
+    record(Run(scheduler, source, values));
     emit(L"changed_and_departed", 1100);
     emit(L"repeated_stop", 1100);
     scheduler.NoteMiss(HiddenProcessHintScan::NoDevice);
     scheduler.NoteMiss(HiddenProcessHintScan::NoInventory);
     emit(L"skipped_only", 1100);
     scheduler.NoteMiss(HiddenProcessHintScan::Failed);
-    Run(scheduler, source, values, 5000, false);
-    Run(scheduler, source, values);
+    record(Run(scheduler, source, values, 5000, false));
+    record(Run(scheduler, source, values));
     emit(L"partial_then_complete", source.Now);
-    Run(scheduler, source, values);
+    record(Run(scheduler, source, values));
     ++source.Connection;
-    Run(scheduler, source, values);
+    record(Run(scheduler, source, values));
     emit(L"reconnected", source.Now);
-    Run(scheduler, source, values);
+    record(Run(scheduler, source, values));
     source.Now = 0;
-    Run(scheduler, source, values);
-    Run(scheduler, source, values);
+    record(Run(scheduler, source, values));
+    record(Run(scheduler, source, values));
     emit(L"clock_recovered", source.Now);
     source.OnCompare = [] { throw std::bad_alloc(); };
     try { Run(scheduler, source, values); } catch (const std::bad_alloc&) {}
     source.OnCompare = {};
-    Run(scheduler, source, values);
+    record(Run(scheduler, source, values));
     emit(L"interrupted_then_complete", source.Now);
     source.Now = 0;
-    Run(scheduler, source, values, 0);
+    record(Run(scheduler, source, values, 0));
     emit(L"overflow", UINT64_MAX);
     values.clear();
-    Run(scheduler, source, values);
+    record(Run(scheduler, source, values));
     emit(L"empty", 1);
     values = Candidates(1);
-    Run(scheduler, source, values, 0);
+    record(Run(scheduler, source, values, 0));
     emit(L"maximum", UINT64_MAX);
     // Hold every timestamp and aggregate interval fixed. Change only
     // which residence receives the second successful revisit.
@@ -1736,14 +1751,14 @@ std::wstring BuildHiddenProcessGapFixture()
         Source fixture;
         fixture.Now = fixture.Pause = fixture.Cost = fixture.ComparisonCost = 0;
         auto pair = Candidates(2);
-        Run(scheduler, fixture, pair);
+        record(Run(scheduler, fixture, pair));
         fixture.Failed.insert(101);
-        Run(scheduler, fixture, pair);
+        record(Run(scheduler, fixture, pair));
         if (shared)
         {
             fixture.Failed = {100};
         }
-        Run(scheduler, fixture, pair);
+        record(Run(scheduler, fixture, pair));
         emit(shared ? L"distributed" : L"concentrated", 1);
     }
     json << L"]}";
