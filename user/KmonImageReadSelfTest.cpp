@@ -4403,16 +4403,38 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             {
                 SetCandidateRecordingInputs(batch);
                 KmonCandidateLogTest::Publish(run, batch);
+                if (faults && &batch == &batches.front())
+                {
+                    require(KmonCandidateLogTest::RotateFollowingEvents(run), "candidate-enable-rotation");
+                }
             }
             require(run.Stop(nullptr) && run.LogHandle == INVALID_HANDLE_VALUE, "candidate-stop");
-            const auto bytes = read(path);
+            const auto rows = run.Recent(0, false);
+            require(rows.size() == 4 && run.EventsLogged.load() == rows.size() &&
+                run.LogRotations.load() == (faults ? 3u : 0u), "candidate-counts");
+            const auto readFiles = [&]()
+            {
+                if (!faults)
+                {
+                    return read(path);
+                }
+                std::string joined;
+                for (size_t i = 0; i < rows.size(); ++i)
+                {
+                    const auto file = run.BuildLogFilePath(static_cast<int>(i));
+                    const auto part = read(file);
+                    require(!part.empty() && part.back() == '\n' && part.find('\n') == part.size() - 1,
+                        "candidate-one-row-per-rotation");
+                    joined += part;
+                }
+                return joined;
+            };
+            const auto bytes = readFiles();
             const auto saved = directory / L"saved.jsonl";
             std::wstring error;
             require(!bytes.empty() && bytes.size() <= 256 * 1024 &&
                 run.SaveTo(saved.wstring(), &error) && read(saved) == bytes, "candidate-save");
-            const auto rows = run.Recent(0, false);
-            require(rows.size() >= 3 && run.EventsLogged.load() == rows.size() &&
-                run.LogBytesWritten.load() == bytes.size() && !run.LogRotations.load(), "candidate-counts");
+            require(run.LogBytesWritten.load() == bytes.size(), "candidate-file-bytes");
             for (size_t i = 0; i < batches.size(); ++i)
             {
                 const auto& row = rows[i];
@@ -4423,7 +4445,7 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
                     row.Evidence.at(L"candidate_outcomes_json") == BuildHiddenProcessOutcomesJson(batch),
                     "candidate-published");
             }
-            require(run.Stop(nullptr) && read(path) == bytes, "candidate-second-stop");
+            require(run.Stop(nullptr) && readFiles() == bytes, "candidate-second-stop");
             if (!candidateSessions.empty())
             {
                 candidateSessions += L",";

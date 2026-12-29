@@ -38747,3 +38747,62 @@ image read checks and 3,116 command checks. Recording replay passed
 public-content tests passed. Full background image discovery, physical
 five-level paging, large pages, actual page-table read errors and ASan
 remain unverified.
+
+## Rotated candidate recordings on 2026-12-29
+
+**Actual device and writer.** On Windows 11 x64 build 28000.3782 with
+VBS and memory integrity, the read-only ABI 17 scanner supplied 15
+batches to the [private writer](ARCHITECTURE.md#reading-a-rotated-candidate-recording).
+The two local runners used Release x64 product objects. They reduced
+the rotation threshold to one byte after the first event on each
+inactive test monitor. This forced a new file for each later event.
+Each session ended with a pipeline drain and a candidate summary.
+The ACL and EFS audit passed. The second stop preserved every file.
+Three temporary driver services stopped and were removed. Authenticode
+reported `UnknownError` with the matching WDK test signer.
+
+The independent check reconstructed 120 prepublication fields from
+the four ring snapshots. It verified each snapshot hash and the 20
+surviving file digests against the runners' separate records. It
+compared every retained row to its original bytes and sequence.
+The exit codes below include `--require-recording` without a revisit
+or time requirement.
+
+| Session | Incomplete scans / total | Snapshot bytes | Retained bytes | Retained / original boundaries | Snapshot / files exit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Five events | 0 / 3 | 166,870 | 166,870 | 36 / 36 | 0 / 0 |
+| Six events, first trial | 1 / 4 | 186,136 | 166,853 | 36 / 48 | 3 / 3 |
+| Six events, repeat 1 | 0 / 4 | 184,498 | 166,039 | 36 / 48 | 0 / 3 |
+| Six events, repeat 2 | 0 / 4 | 183,687 | 166,040 | 36 / 48 | 0 / 3 |
+
+Slots 0 through 4 reproduced the entire first recording. The next three
+sessions each retained slots 1 through 4 followed by 0. All three
+lost one sequence and the first batch. The reader reported both losses
+and withheld the match. The first six-event snapshot itself had
+incomplete CID discovery in the first scan. Its recording matched
+but the outcome requirement failed. The other two snapshots passed,
+isolating the effect of slot reuse. All 180 original boundary pairs
+showed termination with zero active threads. There were no first
+successes or revisits. Requiring initial revisits or the 60,000 ms
+bound returned 3 for all four retained sets.
+
+**Offline checks.** Dropping a surviving file, reversing adjacent files
+or changing a stored digest prevented a pass. The reader rejected
+malformed order or hash mismatches without output. Across eight
+single-file recordings and copies, all 256 comparisons under 32
+option combinations reproduced the serialized results at `6092749b`.
+
+**Simulation.** Thirty ways of placing six synthetic events in two
+to five files agreed with their single-file control. Tests covered
+an absent first row, a moved boundary with unchanged combined bytes,
+an incomplete line, a second BOM, duplicate files, changed file
+identity at final verification and size limits. The writer test used
+one file for the measured schedule and four files for the partial one.
+Both matched their ring snapshots. The scheduler suite passed 455
+policy checks, 1,552 scheduler checks, 1,253 simulated batches and
+1,792 residence schedules. The two writer fixtures passed 27,163
+and 27,172 replay checks. All 186 public-content tests passed.
+
+The direct trials did not start the background worker, fill a 100 MiB
+log, measure concurrent producers or demonstrate a deployment wait
+bound. Production signing and ASan remain unverified.

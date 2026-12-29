@@ -28,6 +28,20 @@ struct KmonCandidateLogTest
         return run.HiddenScheduler;
     }
 
+    // Keep the first row in slot zero and the normal five-slot retention.
+    // Only the byte threshold changes on this inactive test instance.
+    static bool RotateFollowingEvents(KernelMonitor& run)
+    {
+        std::lock_guard<std::mutex> guard(run.LogMutex);
+        if (run.IsActive() || run.LogHandle == INVALID_HANDLE_VALUE || !run.Options.PrivateLogRequired ||
+            !run.LogCurrentBytes || run.EventsLogged.load() != 1 || run.LogRotations.load() || run.LogRotateCount != 5)
+        {
+            return false;
+        }
+        run.LogRotateBytes = 1;
+        return true;
+    }
+
     static void Publish(KernelMonitor& run, const HiddenProcessScanResult& result)
     {
         FILETIME now{};

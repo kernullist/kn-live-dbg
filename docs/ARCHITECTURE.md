@@ -4373,7 +4373,8 @@ starts at tick zero. Its stop time comes from the host clock, so the
 resulting candidate time has no performance interpretation. The
 [device trials](VALIDATION.md#candidate-recording-through-shutdown-on-2026-12-29)
 separately compared fields before publication with the private files.
-Worker scheduling, concurrent producers and file rotation remain outside
+The partial fixture now [rotates](#reading-a-rotated-candidate-recording)
+between rows. Worker scheduling and concurrent producers remain outside
 these controls.
 
 ### Binding a closed candidate recording
@@ -4403,6 +4404,32 @@ calls and byte count must appear in the scan budget. A charged supplement
 without its summary prevents a match. This can establish consistency
 with a saved recording. Trust in the original writer and the independent
 digest still depends on how they were obtained and retained.
+
+### Reading a rotated candidate recording
+
+The KMON writer rotates before an event would reach its 100 MiB limit.
+It reuses five numbered slots. After slot four the next file is slot
+zero. File names and modification times alone cannot recover the order.
+The [reader](../tools/analyze-candidate-gaps.py) takes an explicit
+oldest-to-newest list with independently saved SHA-256 values. It
+holds every file open, rejects duplicate file identities and compares
+each handle and path again after the last file. The device and file
+number, size and modification time must remain consistent.
+
+The reader streams whole JSONL rows. It hashes each file separately
+and the entire ordered stream without inserting separators or writing
+a combined file. Moving a row to an adjacent file can preserve the
+overall hash while violating both file hashes. Sequence, source, batch
+and shutdown checks span file boundaries. Missing early rows remain
+missing even when the session end contains totals for the entire run.
+An independent ring snapshot can show what was lost. The reader never
+fills gaps from that copy. Trust in the pairing of files and saved
+hashes still rests on the collection record.
+
+The [rotation trial](VALIDATION.md#rotated-candidate-recordings-on-2026-12-29)
+lowers the byte threshold after the first event on a private, inactive
+test monitor. It exercises the production rotation and shutdown paths
+with the usual five slots. The operational threshold is unchanged.
 
 ### KMON collection across timeline clears
 

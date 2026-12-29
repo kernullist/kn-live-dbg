@@ -2941,7 +2941,7 @@ PROCESS_SCAN_MARKERS = (*PROCESS_SCAN_SCHEMAS, '"arrival_reservation"', '"arriva
                         '"candidate_gaps_json"', '"repeat_successes"', '"observed_once"', '"candidate_batch_json"',
                         '"success_revisits"', '"candidate_slots"', '"candidate_outcomes_json"',
                         '"exit_and_zero_threads"', '"reconciled_flags_unavailable"', '"candidate_sessions"', '"jsonl_hex"',
-                        '"missing_supplements"', '"supplement_rows"')
+                        '"missing_supplements"', '"supplement_rows"', '"rotation_sha256"')
 PROCESS_SCAN_FIELDS = (
     frozenset(("arrival_reservation_json",)), frozenset(("arrival_reservation",)),
     frozenset(("entered", "reserved", "paired", "single_cost")),
@@ -2956,6 +2956,7 @@ PROCESS_SCAN_FIELDS = (
     frozenset(("reconciled_flags_unavailable", "reconciled_transition")),
     frozenset(("candidate_sessions",)), frozenset(("faults", "events", "jsonl_hex")),
     frozenset(("missing_supplements", "supplement_rows", "missing_context")),
+    frozenset(("rotation_sha256",)),
     frozenset(("revisited", "repeat_successes")),
     frozenset(("retained", "waiting_for_first", "observed_once", "revisited")),
 )

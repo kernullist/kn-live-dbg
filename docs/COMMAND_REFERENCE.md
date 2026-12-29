@@ -10688,9 +10688,31 @@ python tools/analyze-candidate-gaps.py --live-log $log --require-recording $save
 
 `--require-recording` accepts 64 hexadecimal digits and includes the
 batch and outcome requirements. It is intended for a single ordered
-native recording starting at event one. Rotated fragments, partial
-ring exports and synthetic writer controls cannot establish this
-result. See the [file contract](ARCHITECTURE.md#binding-a-closed-candidate-recording).
+native recording starting at event one. Partial ring exports and
+synthetic writer controls cannot establish this result. See the
+[file contract](ARCHITECTURE.md#binding-a-closed-candidate-recording).
+
+For a [rotated recording](ARCHITECTURE.md#reading-a-rotated-candidate-recording),
+start with the oldest retained file and its saved digest. Repeat
+`--next-log` for each later file with its own digest. Follow event
+order even when slot four is followed by slot zero.
+
+```powershell
+python tools/analyze-candidate-gaps.py --live-log $first --require-recording $firstHash `
+    --next-log $second $secondHash --next-log $third $thirdHash
+```
+
+This mode accepts two to five distinct, nonempty files up to 100 MiB
+each. The one-file limit remains 256 MiB. Each line must fit in 8 MiB
+and end with LF in its original file. Only the first row may have a
+UTF-8 BOM. Keep the output private. `recording.rotations` lists each
+file's digest, byte count, row count and first and last sequence.
+`receipt_sha256` covers all input bytes in the order supplied.
+`line` counts rows across the files. Compare the result with a
+separately retained ring copy only if both cover the same events.
+If a file has been overwritten, supply the remaining files in order
+and check for missing sequences and batches. The session end must
+still be present.
 
 Inspect `recording.matched` for sequence, boot, source, operation and
 shutdown continuity. `recording.passed` also requires complete outcomes

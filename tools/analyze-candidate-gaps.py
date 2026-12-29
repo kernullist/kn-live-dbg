@@ -1,6 +1,7 @@
-"""Check the candidate scheduling intervals in one closed, private KMON log."""
+"""Check candidate scheduling intervals in one closed, private KMON recording."""
 
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -12,6 +13,8 @@ INTERVALS = ("first", "revisit", "left_waiting", "left_observed", "invalidated",
 TAIL_GROUPS = ("waiting_for_first", "open_histories", "last_successful")
 LIMITS = [0, 999, 4999, 29999, 59999]
 UNAVAILABLE = ("source_changed", "clock_conflict", "interrupted", "overflow", "inconsistent", "not_run")
+ROTATION_COUNT = 5
+ROTATION_BYTES = 100 << 20
 
 
 def require(condition):
@@ -601,7 +604,7 @@ def hex_field(value, length):
 
 
 class RecordingCheck:
-    """Check a single closed native recording against a separately retained file digest."""
+    """Check a single closed native recording across all supplied files."""
 
     def __init__(self):
         self.boot = self.collector = self.epoch = None
@@ -724,21 +727,54 @@ class RecordingCheck:
 
 def read_session(stream, size, limit=None, require_initial_revisit=False, require_batches=False, require_outcomes=False,
                  recording_sha256=None):
-    require(count(size) and size <= 256 << 20)
+    return read_parts([(stream, size, recording_sha256)], limit, require_initial_revisit, require_batches,
+                      require_outcomes)
+
+
+def recording_rows(parts, digest, rotations):
+    # A rotation occurs between records. Never join two partial lines or
+    # accept another BOM after the start of a recording.
+    line = 0
+    for stream, size, expected in parts:
+        part = hashlib.sha256() if len(parts) > 1 else digest
+        offset = rows = 0
+        first = last = None
+        while raw := stream.readline((8 << 20) + 1):
+            offset += len(raw)
+            require(offset <= size and len(raw) <= 8 << 20 and raw.endswith(b"\n"))
+            digest.update(raw)
+            if part is not digest:
+                part.update(raw)
+            row = decode(raw.decode("utf-8-sig" if line == 0 else "utf-8"))
+            require(type(row) is dict and type(row["kind"]) is str and count(row["seq"]) and row["seq"] > 0)
+            last = row["seq"]
+            if rows == 0:
+                first = last
+            line += 1
+            rows += 1
+            yield line, row
+        require(offset == size and rows > 0)
+        if expected is not None:
+            require(part.hexdigest() == expected)
+        if len(parts) > 1:
+            rotations.append(dict(rotation_sha256=expected, bytes=size, rows=rows, first_seq=first, last_seq=last))
+
+
+def read_parts(parts, limit, require_initial_revisit, require_batches, require_outcomes):
+    require(1 <= len(parts) <= ROTATION_COUNT)
+    maximum = ROTATION_BYTES if len(parts) > 1 else 256 << 20
+    for _, size, expected in parts:
+        require(count(size) and 0 < size <= maximum)
+        if len(parts) > 1 or expected is not None:
+            require(hex_field(expected, 64))
     receipt = None
-    recording = RecordingCheck() if recording_sha256 is not None else None
+    recording = RecordingCheck() if parts[0][2] is not None else None
     if recording:
         require_outcomes = True
     batches = BatchCheck(require_outcomes) if require_batches or require_outcomes else None
     digest = hashlib.sha256()
-    offset = line = 0
-    while raw := stream.readline((8 << 20) + 1):
-        offset += len(raw)
-        line += 1
-        require(offset <= 256 << 20 and len(raw) <= 8 << 20 and raw.endswith(b"\n"))
-        digest.update(raw)
-        row = decode(raw.decode("utf-8-sig" if line == 1 else "utf-8"))
-        require(type(row) is dict and type(row["kind"]) is str and count(row["seq"]) and row["seq"] > 0)
+    rotations = []
+    for line, row in recording_rows(parts, digest, rotations):
         if recording:
             require(receipt is None)
             recording.add(row)
@@ -761,29 +797,39 @@ def read_session(stream, size, limit=None, require_initial_revisit=False, requir
                                               observed_once=None, revisited=None, passed=False)
         require(receipt["end"]["batch"] or any(receipt["gaps"][k] for k in ("no_device", "no_inventory", "failed")))
         receipt.update(line=line, sequence=row["seq"])
-    require(offset == size)
     require(receipt is not None)
     if batches:
         receipt["batches"] = batches.finish(receipt)
     receipt["receipt_sha256"] = digest.hexdigest()
     if recording:
-        require(receipt["receipt_sha256"] == recording_sha256)
         receipt["recording"] = recording.finish(receipt["batches"])
+        if rotations:
+            receipt["recording"]["rotations"] = rotations
     return receipt
 
 
 def live_log(path, limit=None, require_initial_revisit=False, require_batches=False, require_outcomes=False,
-             recording_sha256=None):
+             recording_sha256=None, *, next_logs=()):
     def version(stat):
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
-    require(path.is_file())
-    with path.open("rb") as stream:
-        before = version(os.fstat(stream.fileno()))
-        receipt = read_session(stream, before[2], limit, require_initial_revisit, require_batches, require_outcomes,
-                               recording_sha256)
-        require(before == version(os.fstat(stream.fileno())) == version(path.stat()))
-    return receipt
+    require(len(next_logs) < ROTATION_COUNT)
+    with ExitStack() as stack:
+        sources = []
+        parts = []
+        identities = set()
+        for file, expected in [(path, recording_sha256), *next_logs]:
+            require(file.is_file())
+            stream = stack.enter_context(file.open("rb"))
+            before = version(os.fstat(stream.fileno()))
+            require(before[:2] not in identities and before == version(file.stat()))
+            identities.add(before[:2])
+            sources.append((file, stream, before))
+            parts.append((stream, before[2], expected))
+        receipt = read_parts(parts, limit, require_initial_revisit, require_batches, require_outcomes)
+        for file, stream, before in sources:
+            require(before == version(os.fstat(stream.fileno())) == version(file.stat()))
+        return receipt
 
 
 def main():
@@ -802,13 +848,20 @@ def main():
                              "with at least one such boundary")
     parser.add_argument("--require-recording", type=str.lower, metavar="SHA256",
                         help="also require outcomes and one ordered native recording with the saved file SHA-256")
+    parser.add_argument("--next-log", action="append", nargs=2, metavar=("PATH", "SHA256"), default=[],
+                        help="next closed rotation and its saved SHA-256, in event order after --live-log")
     args = parser.parse_args()
     if args.require_recording is not None and not hex_field(args.require_recording, 64):
         parser.error("--require-recording requires a 64-digit hexadecimal file SHA-256")
+    if args.next_log and (not args.require_recording or len(args.next_log) >= ROTATION_COUNT):
+        parser.error("--next-log requires --require-recording and at most five files in total")
+    if any(not hex_field(value.lower(), 64) for _, value in args.next_log):
+        parser.error("--next-log requires a path and a 64-digit hexadecimal file SHA-256")
     if args.max_candidate_gap_ms is not None and not count(args.max_candidate_gap_ms):
         parser.error("limit must be an unsigned 64-bit integer")
     result = live_log(args.live_log, args.max_candidate_gap_ms, args.require_initial_revisit,
-                      args.require_batches, args.require_outcomes, args.require_recording)
+                      args.require_batches, args.require_outcomes, args.require_recording,
+                      next_logs=[(Path(name), value.lower()) for name, value in args.next_log])
     print(json.dumps(result, separators=(",", ":")))
     missed = (("budget" in result and not result["budget"]["passed"]) or
               (args.require_initial_revisit and not result["initial_revisit"]["passed"]) or

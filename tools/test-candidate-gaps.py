@@ -5,6 +5,7 @@ from collections import defaultdict
 from copy import deepcopy
 import hashlib
 import io
+from itertools import combinations
 import json
 from pathlib import Path
 import runpy
@@ -515,6 +516,116 @@ def check_batches(cases):
     print("Candidate batches", total, "in", len(cases), "simulated sessions")
 
 
+def rotation_controls(run, raw):
+    def digest(data):
+        return hashlib.sha256(data).hexdigest()
+
+    def parts(files):
+        return [(io.BytesIO(data), len(data), digest(data)) for data in files]
+
+    def read(sources):
+        return API["read_parts"](sources, None, False, False, False)
+
+    lines = raw.splitlines(keepends=True)
+    assert len(lines) == 6
+    full = run(raw, 0, recording=digest(raw))
+    checked = 0
+    for extra in range(1, 5):
+        for cuts in combinations(range(1, len(lines)), extra):
+            spans = list(zip((0, *cuts), (*cuts, len(lines))))
+            files = [b"".join(lines[start:end]) for start, end in spans]
+            result = read(parts(files))
+            expected = [dict(rotation_sha256=digest(data), bytes=len(data), rows=end - start,
+                             first_seq=start + 1, last_seq=end) for (start, end), data in zip(spans, files)]
+            same(result["recording"].pop("rotations"), expected)
+            same(result, full)
+            checked += 1
+    assert checked == 30
+
+    def replay(files, code=0, **options):
+        return run(files[0], code, recording=digest(files[0]),
+                   next_logs=[(data, digest(data).upper()) for data in files[1:]], **options)
+
+    files = [*lines[:4], b"".join(lines[4:])]
+    same(replay(files), read(parts(files)))
+    assert replay(files, require_revisit=True, limit=1)["initial_revisit"]["passed"]
+    assert replay([b"\xef\xbb\xbf" + files[0], *files[1:]])["recording"]["matched"]
+    for lost in range(4):
+        partial = replay(files[:lost] + files[lost + 1:], 3)
+        assert not partial["recording"]["matched"] and partial["recording"]["missing_sequences"] == 1
+    replay(files[:-1], 1)
+    replay([files[1], files[0], *files[2:]], 1)
+    replay([files[0], files[0], *files[2:]], 1)
+    replay([files[0], b"", *files[2:]], 1)
+    replay([files[0], b"\xef\xbb\xbf" + files[1], *files[2:]], 1)
+    replay([raw[:19], raw[19:]], 1)
+    replay([lines[0][:-1], b"\n" + b"".join(lines[1:])], 1)
+    replay(lines, 2)
+    run(files[0], 2, next_logs=[(files[1], digest(files[1]))])
+    run(files[0], 2, recording=digest(files[0]), next_logs=[(files[1], "x" * 64)])
+    run(files[0], 1, recording=digest(files[0]), next_logs=[(None, digest(files[0]))])
+    # The combined bytes still match if one whole row moves across a
+    # boundary. Neither file should match its independently saved digest.
+    run(b"".join(lines[:3]), 1, recording=digest(b"".join(lines[:2])),
+        next_logs=[(b"".join(lines[3:]), digest(b"".join(lines[2:])))])
+    for index in range(len(files)):
+        changed = [(data, "0" * 64 if i == index else digest(data)) for i, data in enumerate(files)]
+        run(files[0], 1, recording=changed[0][1], next_logs=changed[1:])
+    for invalid in (0, True, (100 << 20) + 1):
+        reject(lambda: read([(None, invalid, digest(files[0])), *parts(files[1:])]))
+    for invalid in (len(files[0]) - 1, len(files[0]) + 1):
+        first = io.BytesIO(files[0]), invalid, digest(files[0])
+        reject(lambda: read([first, *parts(files[1:])]))
+    reject(lambda: read(parts(lines)))
+    reject(lambda: read([]))
+    # A path can change after its file has been consumed, while a later
+    # rotation is still being read. Check every open handle at the end.
+    with tempfile.TemporaryDirectory(prefix="candidate-rotations-") as directory:
+        base = Path(directory)
+        split = len(lines[0])
+        (base / "first").write_bytes(raw[:split])
+        (base / "second").write_bytes(raw[split:])
+        (base / "copy").write_bytes(raw[:split])
+
+        class CheckedPath:
+            def __init__(self, file, replaced=False):
+                self.file = file
+                self.replaced = replaced
+                self.stats = 0
+
+            def is_file(self):
+                return self.file.is_file()
+
+            def open(self, mode):
+                self.stream = self.file.open(mode)
+                return self.stream
+
+            def stat(self):
+                self.stats += 1
+                if self.replaced and self.stats == 2:
+                    return (base / "copy").stat()
+                return self.file.stat()
+
+        for replaced in (False, True):
+            first = CheckedPath(base / "first", replaced)
+            second = CheckedPath(base / "second")
+
+            def check():
+                return API["live_log"](first, recording_sha256=digest(raw[:split]),
+                                       next_logs=[(second, digest(raw[split:]))])
+
+            if replaced:
+                reject(check)
+            else:
+                same(check(), read(parts([raw[:split], raw[split:]])))
+            assert first.stats == 2 and first.stream.closed and second.stream.closed
+        alias = CheckedPath(base / "first")
+        reject(lambda: API["live_log"](base / "first", recording_sha256=digest(raw[:split]),
+                                       next_logs=[(alias, digest(raw[:split]))]))
+        assert alias.stream.closed
+    print(f"Simulated rotations passed: {checked} partitions, lost rows, order, bounds and file digests checked")
+
+
 def recording_controls(run, case, end):
     # Simulate the native envelope around three known scheduler returns.
     context = dict(boot_id="ab" * 16, session_id="unknown", observation_schema="kmon.observation.v1",
@@ -567,6 +678,7 @@ def recording_controls(run, case, end):
                     missing_supplements=0, supplement_refused=0, connection_changes=0,
                     final_drain=True, matched=True, passed=True)
     same(run(raw, 0, recording=digest(raw).upper())["recording"], expected)
+    rotation_controls(run, raw)
     assert "recording" not in run(raw, 0, outcomes=True)
     run(raw, 1, recording="0" * 64)
     run(raw, 2, recording="g" * 64)
@@ -677,7 +789,8 @@ def cli(steady, churn, failed, controls, distribution):
     with tempfile.TemporaryDirectory(prefix="candidate-gaps-") as directory:
         path = Path(directory) / "closed.jsonl"
         prefix = b'\xef\xbb\xbf{"seq":7,"kind":"other"}\n'
-        def run(raw, code, limit=None, require_revisit=False, batches=False, outcomes=False, recording=None):
+        def run(raw, code, limit=None, require_revisit=False, batches=False, outcomes=False, recording=None,
+                next_logs=()):
             path.write_bytes(raw)
             args = [sys.executable, "-I", "-B", str(SCRIPT), "--live-log", str(path)]
             if limit is not None:
@@ -690,11 +803,19 @@ def cli(steady, churn, failed, controls, distribution):
                 args.append("--require-outcomes")
             if recording is not None:
                 args += ["--require-recording", recording]
+            whole = hashlib.sha256(raw)
+            for i, (data, expected) in enumerate(next_logs):
+                other = path
+                if data is not None:
+                    other = path.parent / f"part-{i}.jsonl"
+                    other.write_bytes(data)
+                    whole.update(data)
+                args += ["--next-log", str(other), expected]
             p = subprocess.run(args, capture_output=True, timeout=60)
             assert p.returncode == code and bool(p.stdout) == (code in (0, 3)), (p.returncode, p.stderr)
             if p.stdout:
                 data = json.loads(p.stdout)
-                assert data["receipt_sha256"] == hashlib.sha256(raw).hexdigest()
+                assert data["receipt_sha256"] == whole.hexdigest()
                 return data
         concentrated, distributed = distribution
         def encode_row(i, parts):

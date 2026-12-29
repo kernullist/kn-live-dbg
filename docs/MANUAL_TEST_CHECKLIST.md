@@ -343,7 +343,9 @@ file digest and source evidence for that case.
 - Run `tools/analyze-record-events.py --exe $exe --require-complete --require-candidate-sessions`.
   Replay the original private fixture with `tools/test-record-events.py --input`.
   Require two suppressed read rows, a final pipeline row and a single
-  candidate end per file. Check three initial revisits in the measured
+  candidate end per session. Compare the single file in the measured
+  control and the four rotated files in the partial control with their
+  respective ring copies. Check three initial revisits in the measured
   control and one in the partial control. Verify that changing a reason
   and updating the digest still fails the known schedule.
 - For a separate device trial, save the eight input fields per scan
@@ -359,6 +361,15 @@ file digest and source evidence for that case.
   Require rejection. Remove a charged supplement and require a report
   of missing evidence. Preserve the original digest for the balanced
   termination-reason control.
+- For [rotated logs](VALIDATION.md#rotated-candidate-recordings-on-2026-12-29),
+  save the file order and each SHA-256 separately at close. Replay with
+  `--next-log`. Compare all rows and the combined digest with the ring
+  snapshot. Then exercise actual slot reuse in a fresh test store.
+  Check the surviving suffix against the snapshot, preserve missing
+  sequence and batch counts and require exit 3. Reversing files,
+  changing one digest or splitting a row must fail without a report.
+  Record the rotation threshold, source completeness and actual
+  revisit counts independently.
 
 Run the offline controller with `--self-test timeline` for equal IDs after
 clear, short pages and the frozen tail. In `--self-test console`, check
