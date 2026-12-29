@@ -370,7 +370,8 @@ class PublicContentTests(unittest.TestCase):
                 self.assertEqual(size, len(data) + (2 << 20))
                 self.assertEqual([item["rule"] for item in findings], [rule])
         for row in (dict(schema="kn.kmon_query_archive.v1"), dict(recipe_file_sha256="a"*64),
-                    dict(schema="kn.kmon_query_input_reads.v1"), dict(input_reads={}), dict(retained_unread_sha256={}),
+                    dict(schema="kn.kmon_query_input_reads.v1"), dict(schema="kn.temporal_input_reads.v1"),
+                    dict(input_reads={}), dict(retained_unread_sha256={}),
                     dict(different_input_reads=["mapping"]), dict(limit_bytes="12288", file_bytes=None, bytes_read="0", win32_error="2"),
                     dict(read_gap={}), dict(historical_observation={}), dict(historical_read={}), dict(replay_read={}),
                     dict(replay_stdout_sha256="c"*64), dict(matching_input_roles=["mapping", "allocation"]),

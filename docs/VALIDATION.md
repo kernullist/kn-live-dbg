@@ -38164,3 +38164,60 @@ was untrusted. Service stop, deletion and absence checks passed. No
 harness process remained. Candidate selection was controlled. These
 sessions do not establish complete system discovery under CID churn,
 a sustained operational latency bound or cross-build behavior.
+
+## Temporal input reads on 2026-12-29
+
+The Release x64 CLI (SHA-256 prefix `D63A1E60FD1A51B6`) ran on Windows
+11 build 28000.3782. The [optional read view](COMMAND_REFERENCE.md#temporal-input-reads)
+uses the original load attempts. This stage used no kernel driver.
+Run `tools/validate-temporal-facts.ps1 -Cli $exe -OpenSsl $openssl` for
+the 147 base checks, companion suites, witness controls and the new
+[independent reader](../tools/test-temporal-input-reads.py).
+
+**Windows observations.** The new reader checked 1,286 file results
+across reports, including repeated pages and unattempted slots.
+It reconstructed 20 store and query digest pairs using the fixture
+bytes, expected reads and reported receipt verdicts. The reader
+recomputed relation IDs and compared the 33 decisions with the default
+mode. A separate run with `--previous-cli` compared five default JSON
+reports with `0a091de7` (binary prefix `E65F067C56E28BD6`). All matched.
+At the 32-input limit each of four pages retained 224 slots. Rotating
+arguments preserved the cursor chain and all 496 pairs in canonical order.
+
+Exclusive opens before the query returned Windows error 32 for each
+of seven roles in turn. With nine files locked after loading, the
+materialized page matched the unlocked output. This host recorded three
+owned ETW markers and decoded them independently with `tracerpt`.
+The regular delivery suite checked 26 bound references, conflicts across
+pages and 496 comparisons. The witness checks included three owned
+process captures with two ordered pairs and one unresolved pair.
+The separate `test-kmon-query-inputs.py --require-efs` run exercised
+the shared serializer. It compared 27 legacy outputs byte for byte,
+replayed 14 archives after removing sources, recovered three oversized
+members and checked six redirected outputs.
+
+**Controlled inputs and failure simulation.** The fixture supplies
+subscription generations, rollover and conflicting headers. Different
+generations or epochs left ring order unestablished. An empty parent
+clock withheld delivery evidence. A BOM-only change and a switch from
+oversized to missing invalidated the detailed cursor. The reader checked
+partial loads, duplicate observations, a pre-set cancellation flag
+and a zero load budget. These are controlled cases.
+
+Review found that a missing digest on a completed read could have left a
+cursor bound only to the transfer characteristics. A separate local test
+build returned an empty digest from `SnapshotDigest` for a BOM-prefixed
+bundle, an empty mapping or allocation file, and either companion with a
+fixed test payload. In all three input positions (15 cases) the store
+returned `identity_hash_unavailable`, kept the measured read, and issued
+no accepted observations, decisions or cursor. The normal product returned
+the independently calculated hash on the same 15 inputs. The isolated
+simulation changed no product source and did not reproduce an OS failure.
+
+The full self-test included 581 console checks, 3,116 command checks,
+127 image read checks and an observed private copy-on-write page.
+The 12 event trials passed 27,142 replay checks. Eight image coverage
+tests and 185 public-content tests passed. These host results do not
+establish mapping continuity, remote clock correspondence, provider
+coverage, or real event loss. The separate witness file is outside the
+bundle and companion read list.

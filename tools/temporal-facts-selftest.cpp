@@ -148,16 +148,18 @@ int wmain(int argc, wchar_t** argv)
     if (argc == 3 && (mode == L"--write-mappings" || mode == L"--write-page-content" ||
         mode == L"--write-allocation-bases" || mode == L"--write-mapping-history" || mode == L"--write-allocation-order"))
         { return WriteMappingFixtures(argv[2], argv[1]); }
-    const bool readAllocations = mode == L"--read-allocation-bases" || mode == L"--read-locked-allocation-bases";
+    const bool lockedInputs = mode == L"--read-locked-inputs";
+    const bool readAllocations = mode == L"--read-allocation-bases" || mode == L"--read-locked-allocation-bases" || lockedInputs;
     if (argc >= 5 && (readAllocations || mode == L"--read-page-content" || mode == L"--read-locked-page-content"))
     {
         TemporalFactReceiptDirectories directories;
         directories.Mapping = argv[2];
         directories.AllocationBases = readAllocations;
+        directories.InputReads = lockedInputs;
         const std::vector<std::wstring> paths(argv + 3, argv + argc);
         const auto store = LoadTemporalFactStoreWithReceipts(paths, nullptr, 5000, directories);
         std::vector<std::unique_ptr<void, decltype(&CloseHandle)>> locks;
-        if (mode == L"--read-locked-page-content" || mode == L"--read-locked-allocation-bases")
+        if (mode == L"--read-locked-page-content" || mode == L"--read-locked-allocation-bases" || lockedInputs)
         {
             for (const auto& original : paths)
             {
@@ -269,13 +271,16 @@ int wmain(int argc, wchar_t** argv)
         EvidenceBundle b;
         return LoadEvidenceBundle(argv[2], &b, nullptr) ? 0 : 1;
     }
-    if (argc >= 4 && (std::wstring(argv[1]) == L"--cancel-load" || std::wstring(argv[1]) == L"--cancel-query" ||
-        std::wstring(argv[1]) == L"--zero-load-budget"))
+    if (argc >= 4 && (mode == L"--cancel-load" || mode == L"--cancel-query" || mode == L"--zero-load-budget" ||
+        mode == L"--cancel-inputs" || mode == L"--zero-inputs"))
     {
         const std::wstring action = argv[1];
         std::atomic<bool> cancel{true};
-        const auto store = LoadTemporalFactStore(std::vector<std::wstring>(argv + 2, argv + argc),
-            action == L"--cancel-load" ? &cancel : nullptr, action == L"--zero-load-budget" ? 0 : 5000);
+        TemporalFactReceiptDirectories directories;
+        directories.InputReads = mode == L"--cancel-inputs" || mode == L"--zero-inputs";
+        const auto store = LoadTemporalFactStoreWithReceipts(std::vector<std::wstring>(argv + 2, argv + argc),
+            mode == L"--cancel-load" || mode == L"--cancel-inputs" ? &cancel : nullptr,
+            mode == L"--zero-load-budget" || mode == L"--zero-inputs" ? 0 : 5000, directories);
         TemporalFactQuery query;
         if (action == L"--cancel-query") { query.Cancellation = &cancel; query.TimeBudgetMs = 0; }
         const auto page = QueryTemporalFacts(store, query);

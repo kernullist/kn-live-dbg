@@ -5,6 +5,7 @@
 
 struct KmonHuntReceipt;
 struct TiEventRecord;
+struct SnapshotFileRead;
 
 // The QPC bracket encloses both local API reads. FILETIME is a wall-clock
 // reading and can step between two otherwise ordered observations.
@@ -69,9 +70,9 @@ struct EvidenceEventTime
 };
 
 EvidenceEventTime ReadEvidenceEventTime(const std::wstring& directory, const std::wstring& bundlePath,
-    const std::wstring& originalHash, const KmonHuntReceipt& receipt);
+    const std::wstring& originalHash, const KmonHuntReceipt& receipt, SnapshotFileRead* observation = nullptr);
 std::wstring EvidenceEventOrderJson(const EvidenceEventTime& left, const EvidenceEventTime& right);
 EvidenceEtwDelivery ReadEvidenceEtwDelivery(const std::wstring& directory, const std::wstring& bundlePath,
-    const std::wstring& originalHash, const EvidenceEventTime& time);
+    const std::wstring& originalHash, const EvidenceEventTime& time, SnapshotFileRead* observation = nullptr);
 bool EtwDeliveryHeadersConflict(const EvidenceEventTime& left, const EvidenceEventTime& right);
 std::wstring EvidenceEtwDeliveryRelationJson(const EvidenceEventTime& left, const EvidenceEventTime& right);

@@ -1,8 +1,10 @@
 #include "TemporalFactStore.h"
 #include "BoundedObservationJson.h"
+#include "EvidenceTimeReceipt.h"
 #include "KmonHuntingJson.h"
 #include "ObservedByteDifferences.h"
 #include <set>
+#include <string_view>
 #include <tuple>
 
 using namespace bounded_observation_json;
@@ -13,6 +15,7 @@ namespace
     constexpr const wchar_t* AllocationHistoryPolicy = L"kn.intervening_allocation.v1";
     constexpr const wchar_t* AllocationAssignmentPolicy = L"kn.allocation_read_assignment.v3";
     constexpr size_t MaximumBundles = 32;
+    constexpr auto InputReadSchema = L"kn.temporal_input_reads.v1";
 
     std::wstring Hash(const std::wstring& value)
     {
@@ -261,6 +264,22 @@ TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>& paths,
     return LoadTemporalFactStoreWithReceipts(paths, cancellation, timeBudgetMs, {receiptDirectory, arrivalDirectory, {}});
 }
 
+std::wstring TemporalFactStore::ReadSetJson(const ReadSet& reads) const
+{
+    const auto companion = [](bool requested, const FileRead& file)
+    {
+        return requested ? evidence_time_receipt::InputReadJson(file.Read, evidence_time_receipt::MaximumBytes, file.Sha256)
+                         : std::wstring(L"null");
+    };
+    return L"{\"bundle\":" + evidence_time_receipt::InputReadJson(reads.Bundle.Read, EvidenceBundleMaxJsonBytes, reads.Bundle.Sha256) +
+        L",\"publication\":" + companion(PublicationTimes, reads.Publication) +
+        L",\"arrival\":" + companion(ArrivalTimes, reads.Arrival) +
+        L",\"event_clock\":" + companion(EventTimes, reads.Event) +
+        L",\"etw_delivery\":" + companion(EtwDeliveries, reads.Delivery) +
+        L",\"mapping\":" + companion(MappingGenerations, reads.Mapping) +
+        L",\"allocation\":" + companion(AllocationBases, reads.Allocation) + L"}";
+}
+
 TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstring>& paths,
     const std::atomic<bool>* cancellation, uint64_t timeBudgetMs, const TemporalFactReceiptDirectories& directories)
 {
@@ -276,6 +295,10 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
     if (paths.size() < 2 || paths.size() > MaximumBundles || timeBudgetMs > 120000 ||
         (out.EtwDeliveries && !out.EventTimes) || (out.AllocationBases && !out.MappingGenerations))
     { out.State = L"invalid_input_scope"; return out; }
+    if (directories.InputReads)
+    {
+        out.Reads.resize(paths.size());
+    }
     const auto started = GetTickCount64();
     const auto stop = [&]()
     {
@@ -291,11 +314,14 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
         TemporalFactStore::Observation row;
         size_t read = 0;
         row.Path = path;
-        std::wstring byteDigest;
+        row.InputIndex = out.Rows.size();
+        auto* reads = directories.InputReads ? &out.Reads.at(row.InputIndex) : nullptr;
+        std::wstring legacyDigest;
+        auto& byteDigest = reads ? reads->Bundle.Sha256 : legacyDigest;
         FILE_ID_INFO fileId{};
         if (!LoadEvidenceBundle(path, &row.Bundle, nullptr, &row.Digest, EvidenceBundleMaxJsonBytes, &read,
-            publicationTimes || out.ArrivalTimes || out.EventTimes || out.MappingGenerations ? &byteDigest : nullptr,
-            publicationTimes ? &fileId : nullptr) || !Digest(row.Digest))
+            reads || publicationTimes || out.ArrivalTimes || out.EventTimes || out.MappingGenerations ? &byteDigest : nullptr,
+            publicationTimes ? &fileId : nullptr, reads ? &reads->Bundle.Read : nullptr) || !Digest(row.Digest))
         { out.State = L"input_unavailable_or_corrupt"; out.Issue = L"input:" + std::to_wstring(out.Rows.size()); out.Rows.clear(); return out; }
         bytes += read;
         if (bytes > MaximumBundles * EvidenceBundleMaxJsonBytes)
@@ -309,29 +335,56 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
         if (row.Id.size() != 76) { out.State = L"identity_hash_unavailable"; out.Rows.clear(); return out; }
         if (!observed.insert(row.Id).second)
         { out.State = L"duplicate_observation"; out.Rows.clear(); return out; }
+        const auto loadReceipt = [](auto& result, TemporalFactStore::FileRead* file, auto load)
+        {
+            try
+            {
+                result = load(file ? &file->Read : nullptr);
+            }
+            catch (const std::exception&)
+            {
+                result.Status = L"receipt_unavailable";
+                if (file && std::wstring_view(file->Read.Status) == L"not_attempted")
+                {
+                    file->Read.Fail(L"receipt_exception");
+                }
+            }
+            if (file)
+            {
+                file->Sha256 = result.ReceiptSha256;
+            }
+        };
         if (publicationTimes)
         {
             if (stop()) { out.Rows.clear(); return out; }
-            try { row.Publication = ReadEvidencePublication(directories.Publication, path, byteDigest, fileId); }
-            catch (const std::exception&) { row.Publication.Status = L"receipt_unavailable"; }
+            loadReceipt(row.Publication, reads ? &reads->Publication : nullptr, [&](SnapshotFileRead* observation)
+            {
+                return ReadEvidencePublication(directories.Publication, path, byteDigest, fileId, observation);
+            });
         }
         if (out.ArrivalTimes)
         {
             if (stop()) { out.Rows.clear(); return out; }
-            try { row.Arrival = ReadEvidenceArrival(directories.Arrival, path, byteDigest, row.Bundle.Receipt); }
-            catch (const std::exception&) { row.Arrival.Status = L"receipt_unavailable"; }
+            loadReceipt(row.Arrival, reads ? &reads->Arrival : nullptr, [&](SnapshotFileRead* observation)
+            {
+                return ReadEvidenceArrival(directories.Arrival, path, byteDigest, row.Bundle.Receipt, observation);
+            });
         }
         if (out.EventTimes)
         {
             if (stop()) { out.Rows.clear(); return out; }
-            try { row.Event = ReadEvidenceEventTime(directories.Event, path, byteDigest, row.Bundle.Receipt); }
-            catch (const std::exception&) { row.Event.Status = L"receipt_unavailable"; }
+            loadReceipt(row.Event, reads ? &reads->Event : nullptr, [&](SnapshotFileRead* observation)
+            {
+                return ReadEvidenceEventTime(directories.Event, path, byteDigest, row.Bundle.Receipt, observation);
+            });
         }
         if (out.EtwDeliveries)
         {
             if (stop()) { out.Rows.clear(); return out; }
-            try { row.Event.Delivery = ReadEvidenceEtwDelivery(directories.Event, path, byteDigest, row.Event); }
-            catch (const std::exception&) { row.Event.Delivery.Status = L"receipt_unavailable"; }
+            loadReceipt(row.Event.Delivery, reads ? &reads->Delivery : nullptr, [&](SnapshotFileRead* observation)
+            {
+                return ReadEvidenceEtwDelivery(directories.Event, path, byteDigest, row.Event, observation);
+            });
             // A contradictory native header affects every use of this delivery
             // key in the input, including comparisons displayed on other pages.
             for (auto& prior : out.Rows)
@@ -343,20 +396,45 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
         if (out.MappingGenerations)
         {
             if (stop()) { out.Rows.clear(); return out; }
-            try { row.Mapping = ReadEvidenceMapping(directories.Mapping, path, byteDigest, row.Bundle); }
-            catch (const std::exception&) { row.Mapping.Status = L"receipt_unavailable"; }
+            loadReceipt(row.Mapping, reads ? &reads->Mapping : nullptr, [&](SnapshotFileRead* observation)
+            {
+                return ReadEvidenceMapping(directories.Mapping, path, byteDigest, row.Bundle, observation);
+            });
         }
         if (out.AllocationBases)
         {
             if (stop()) { out.Rows.clear(); return out; }
-            try { row.Mapping.Allocation = ReadEvidenceAllocation(directories.Mapping, path, byteDigest, row.Bundle, row.Mapping); }
-            catch (const std::exception&) { row.Mapping.Allocation.Status = L"receipt_unavailable"; }
+            loadReceipt(row.Mapping.Allocation, reads ? &reads->Allocation : nullptr, [&](SnapshotFileRead* observation)
+            {
+                return ReadEvidenceAllocation(directories.Mapping, path, byteDigest, row.Bundle, row.Mapping, observation);
+            });
+        }
+        // A successful byte transfer without its digest must not give a
+        // cursor the same identity as a different stream of equal size.
+        if (reads)
+        {
+            for (const auto* file : {&reads->Bundle, &reads->Publication, &reads->Arrival, &reads->Event,
+                &reads->Delivery, &reads->Mapping, &reads->Allocation})
+            {
+                const std::wstring_view status(file->Read.Status);
+                if ((status == L"complete" || status == L"empty_file") && !Digest(file->Sha256))
+                {
+                    out.State = L"identity_hash_unavailable";
+                    out.Issue = L"input:" + std::to_wstring(row.InputIndex);
+                    out.Rows.clear();
+                    return out;
+                }
+            }
         }
         out.Rows.push_back(std::move(row));
     }
     if (stop()) { out.Rows.clear(); return out; }
     std::sort(out.Rows.begin(), out.Rows.end(), [](const auto& a, const auto& b) { return a.Id < b.Id; });
     std::wstring identity = std::wstring(Policy) + L":";
+    if (!out.Reads.empty())
+    {
+        identity += std::wstring(InputReadSchema) + L":";
+    }
     if (publicationTimes) { identity += L"kn.evidence_publication.v1:"; }
     if (out.ArrivalTimes) { identity += L"kn.evidence_arrival.v1:"; }
     if (out.EventTimes) { identity += L"kn.evidence_event_time.v1:"; }
@@ -394,6 +472,11 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
     for (const auto& row : out.Rows)
     {
         identity += row.Id + L":" + row.Digest + L";";
+        if (!out.Reads.empty())
+        {
+            // Canonical row order makes the cursor independent of argument order.
+            identity += out.ReadSetJson(out.Reads.at(row.InputIndex)) + L";";
+        }
         if (publicationTimes) { identity += row.Publication.Status + L":" + row.Publication.ReceiptSha256 + L";"; }
         if (out.ArrivalTimes) { identity += row.Arrival.Status + L":" + row.Arrival.ReceiptSha256 + L";"; }
         if (out.EventTimes) { identity += row.Event.Status + L":" + row.Event.ReceiptSha256 + L";"; }
@@ -542,6 +625,21 @@ std::wstring TemporalFactsJson(const TemporalFactStore& store, const TemporalFac
             L",\"all_captures_bound\":" + B(page.ClockWitnessBound) +
             L",\"claims\":" + (w.ClaimsJson.empty() ? L"null" : w.ClaimsJson) + L"}";
     }
+    std::wstring inputReads;
+    if (!store.Reads.empty())
+    {
+        inputReads = L",\"input_reads\":{\"schema\":" + mcpjson::Quote(InputReadSchema) +
+            L",\"scope\":\"bundles_and_companions\",\"inputs\":[";
+        for (size_t index = 0; index < store.Reads.size(); ++index)
+        {
+            if (index)
+            {
+                inputReads += L",";
+            }
+            inputReads += store.ReadSetJson(store.Reads[index]);
+        }
+        inputReads += L"]}";
+    }
     std::wstring observations = L"[";
     for (const auto& row : store.Rows)
     {
@@ -555,6 +653,7 @@ std::wstring TemporalFactsJson(const TemporalFactStore& store, const TemporalFac
                 L",\"latest_qpc\":" + N(bracket.After.Latest()) + L"}";
         }
         observations += L"{\"id\":" + mcpjson::Quote(row.Id) + L",\"evidence_id\":" + mcpjson::Quote(L"bundle_payload:" + row.Digest) + interval +
+            (store.Reads.empty() ? L"" : L",\"input_index\":" + N(row.InputIndex)) +
             L",\"source_path\":" + mcpjson::Quote(row.Path) + L",\"origin\":" + row.OriginJson +
             L",\"collection_id\":" + mcpjson::Quote(row.Bundle.CollectionId) + L",\"reference\":" + row.ReferenceJson +
             L",\"reference_representation\":\"normalized_legacy_compatible\"" +
@@ -599,7 +698,7 @@ std::wstring TemporalFactsJson(const TemporalFactStore& store, const TemporalFac
         L",\"accepted_inputs\":" + N(store.Rows.size()) + L",\"maximum_recorded_gap_ms\":" + N(query.MaximumGapMs) +
         L",\"offset\":" + N(page.Offset) + L",\"total_pairs\":" + N(page.TotalPairs) + L",\"returned_pairs\":" + N(page.Returned) +
         L",\"supported_candidates_in_page\":" + N(page.Supported) + L",\"next_cursor\":" + mcpjson::Quote(page.NextCursor) +
-        L",\"observations\":" + observations + L",\"decisions\":" + page.Decisions + witness +
+        inputReads + L",\"observations\":" + observations + L",\"decisions\":" + page.Decisions + witness +
         L",\"collector_authenticated\":false,\"target_coverage_established\":false,\"cross_collector_bridge_established\":false,"
         L"\"mapping_lifetime_bound\":false,\"causality_established\":false,\"current_state_established\":false,\"continuous_observation_established\":false,"
         L"\"query_scope\":\"explicit_bundle_membership\",\"time_scope\":\"historical_recorded_api_ticks\"}";

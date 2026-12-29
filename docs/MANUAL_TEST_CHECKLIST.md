@@ -449,6 +449,24 @@ it does not replace these live kernel integration checks.
 
 ## Driver-free gates
 
+### Temporal input reads
+
+Run `tools/validate-temporal-facts.ps1 -Cli $exe -OpenSsl $openssl` with
+the local x64 build. The [input check](../tools/test-temporal-input-reads.py)
+requires the CLI. Check 32 inputs over four pages, rotating arguments,
+then compare all 496 unordered pairs and both identities. Use owned ETW
+markers. Keep modeled delivery generations separate from native events.
+Try a missing, empty, oversized, malformed and exclusively opened file.
+Check the prior attempts and the unattempted suffix on a rejected bundle.
+Lock original files after materialization and compare the serialized page.
+
+Pass `--previous-cli` to the input check alongside `--cli`, `--fixture` and
+`--recorder` for a separate old-output comparison. Use the two fixtures
+from the same temporal build. Verify that a changed stream or failed read
+invalidates the detailed cursor. Keep raw results private.
+
+### Other driver-free checks
+
 Run `tools/validate-read-routing.ps1 -Sanitize` for parser selection, retained
 failed/partial primary reads, explicit fallback, shared budgets, descriptor and
 source changes, guard rejection and cancellation/deadline during guards. Its

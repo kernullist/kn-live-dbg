@@ -15783,6 +15783,34 @@ A supported edge means the two recorded observations satisfy this target/clock
 policy and are close in that recorded scope. It does not mean they share an object or
 mapping lifetime, or that one caused the other.
 
+<a id="temporal-input-reads"></a>
+
+**Temporal input reads.** The optional [`/input-reads`](COMMAND_REFERENCE.md#temporal-input-reads)
+view captures the original file attempt before JSON validation. Each
+`kn.temporal_input_reads.v1` entry holds the bundle (2 MiB limit), then
+publication, arrival, event clock, ETW delivery, mapping and allocation
+companions (12 KiB each). A full request has 32 entries and 224 slots.
+The store retains measurements and digests. Serialization opens no files.
+The clock witness has a separate validation path outside this scope.
+
+The store keeps requested order even if a duplicate, an invalid bundle,
+cancellation or a load deadline clears all observations. Unrequested roles
+are null. An unopened file has no measured size. An unsuccessful or short
+read has no whole-file hash. A complete transfer can still fail parsing,
+local protection, parent binding or generation checks. Only verified
+receipts contribute their corresponding facts. A measured complete or
+empty stream without a valid digest prevents issuing a cursor.
+
+For materialized inputs the store hashes the read schema before the other
+enabled policies. Each canonical observation ID and payload digest is
+followed by the compact, fixed-order JSON of that observation's seven
+slots and then the selected receipt statuses and hashes. Argument indices
+and paths are excluded. Reordering inputs preserves membership. A changed
+byte stream, including a UTF-8 BOM, or a changed file error can alter the
+store, query and relation IDs. The default mode keeps the previous identity
+format. [Validation](VALIDATION.md#temporal-input-reads-on-2026-12-29)
+reconstructs both digests from the original fixture bytes and read outcomes.
+
 New KMON reference captures can publish `kmon.bundle.v2` / `kmon.evidence.v2`.
 Their original hashed payload includes a random collector namespace, collection
 ID, read-session ID, locally observed boot ID, native connection epoch and the

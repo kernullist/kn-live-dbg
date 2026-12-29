@@ -77,14 +77,15 @@ const wchar_t* SaveEvidencePublication(const std::wstring& directory, const std:
 }
 
 EvidencePublicationTime ReadEvidencePublication(const std::wstring& directory, const std::wstring& bundlePath,
-    const std::wstring& bytesSha256, const FILE_ID_INFO& fileId)
+    const std::wstring& bytesSha256, const FILE_ID_INFO& fileId, SnapshotFileRead* observation)
 {
     using bounded_observation_json::Number;
     EvidencePublicationTime time;
     std::wstring json, raw, protection, hash, id;
     uint64_t volume = 0;
     size_t receiptBytes = 0;
-    if (directory.empty() || !evidence_time_receipt::Read(EvidencePublicationPath(directory, bundlePath), json, receiptBytes, time.ReceiptSha256))
+    if (directory.empty() || !evidence_time_receipt::Read(EvidencePublicationPath(directory, bundlePath),
+        json, receiptBytes, time.ReceiptSha256, observation))
         { return time; }
     time.Status = L"invalid_receipt";
     if (receiptBytes != json.size() || !Hex(time.ReceiptSha256, 64) || !mcpjson::FindRawValue(json, L"statement", &raw) ||

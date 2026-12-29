@@ -1704,7 +1704,8 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.windows_file_read_observation.v1", "kn.windows_file_read_observer_plan.v1", "kn.benchmark_publisher_report.v6",
                     "kn.image_approval_provision.v1", "kn.saved_snapshot_diff.v1", "kn-live-dbg.timeline-reconcile.v1",
                     "kn.image_approval_policy.v2", "kn.image_approval_provision.v2", "kn.image_approval_archive_result.v1",
-                    "kn.kmon_process_image_context.v1", "kn.kmon_query_input_reads.v1", "kn.timeline_publisher_assessment.v1",
+                    "kn.kmon_process_image_context.v1", "kn.kmon_query_input_reads.v1", "kn.temporal_input_reads.v1",
+                    "kn.timeline_publisher_assessment.v1",
                     "kn.timeline_deployment_assessment.v1", "kn.image_deployment_rule.v1", "kn.timeline_windows_signature.v1")
 RETAINED_SCHEMAS += ("kn.hunt_workload_costs.v1", "kn.hunt_workload_coverage.v1",
                      "kn.hunt_workload_coverage.v2", "kn.hunt_workload_costs.v2",

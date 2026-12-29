@@ -279,12 +279,13 @@ const wchar_t* SaveEvidenceEventTime(const std::wstring& directory, const std::w
 }
 
 EvidenceEventTime ReadEvidenceEventTime(const std::wstring& directory, const std::wstring& bundlePath,
-    const std::wstring& hash, const KmonHuntReceipt& receipt)
+    const std::wstring& hash, const KmonHuntReceipt& receipt, SnapshotFileRead* observation)
 {
     EvidenceEventTime time;
     std::wstring json, raw, protection, recordedHash;
     size_t bytes = 0;
-    if (directory.empty() || !evidence_time_receipt::Read(EvidenceEventTimePath(directory, bundlePath), json, bytes, time.ReceiptSha256))
+    if (directory.empty() || !evidence_time_receipt::Read(EvidenceEventTimePath(directory, bundlePath),
+        json, bytes, time.ReceiptSha256, observation))
         { return time; }
     KmonEventClocks c;
     time.Status = L"invalid_receipt";
@@ -301,12 +302,13 @@ EvidenceEventTime ReadEvidenceEventTime(const std::wstring& directory, const std
 }
 
 EvidenceEtwDelivery ReadEvidenceEtwDelivery(const std::wstring& directory, const std::wstring& bundlePath,
-    const std::wstring& originalHash, const EvidenceEventTime& time)
+    const std::wstring& originalHash, const EvidenceEventTime& time, SnapshotFileRead* observation)
 {
     EvidenceEtwDelivery delivery;
     std::wstring json, raw, seal, epoch, recordedHash, clockHash;
     size_t bytes = 0;
-    if (directory.empty() || !evidence_time_receipt::Read(EvidenceEtwDeliveryPath(directory, bundlePath), json, bytes, delivery.ReceiptSha256))
+    if (directory.empty() || !evidence_time_receipt::Read(EvidenceEtwDeliveryPath(directory, bundlePath),
+        json, bytes, delivery.ReceiptSha256, observation))
         { return delivery; }
     delivery.Status = L"invalid_receipt";
     uint64_t generation = 0, sequence = 0;

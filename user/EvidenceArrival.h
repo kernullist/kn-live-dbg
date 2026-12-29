@@ -34,6 +34,7 @@ struct EvidenceArrivalTime
     std::wstring Status = L"receipt_unavailable", ReceiptSha256, Statement;
 };
 
+struct SnapshotFileRead;
 EvidenceArrivalTime ReadEvidenceArrival(const std::wstring& directory, const std::wstring& bundlePath,
-    const std::wstring& originalHash, const KmonHuntReceipt& receipt);
+    const std::wstring& originalHash, const KmonHuntReceipt& receipt, SnapshotFileRead* observation = nullptr);
 std::wstring EvidenceArrivalOrderJson(const EvidenceArrivalTime& left, const EvidenceArrivalTime& right);

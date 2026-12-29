@@ -36,6 +36,11 @@ if ($Cli) {
     if ($LASTEXITCODE -ne 0) { throw "Evidence event clock validation failed: $LASTEXITCODE" }
     & python (Join-Path $PSScriptRoot 'test-etw-deliveries.py') --cli $Cli --fixture $program --recorder $recorder
     if ($LASTEXITCODE -ne 0) { throw "Evidence ETW delivery validation failed: $LASTEXITCODE" }
+    & python -I -B (Join-Path $PSScriptRoot 'test-temporal-input-reads.py') --cli $Cli --fixture $program --recorder $recorder
+    if ($LASTEXITCODE -ne 0)
+    {
+        throw "Temporal input read validation failed: $LASTEXITCODE"
+    }
     & python (Join-Path $PSScriptRoot 'test-evidence-arrival.py') --cli $Cli --fixture $program
     if ($LASTEXITCODE -ne 0) { throw "Evidence arrival validation failed: $LASTEXITCODE" }
     & python (Join-Path $PSScriptRoot 'test-evidence-mapping.py') --cli $Cli --fixture $program

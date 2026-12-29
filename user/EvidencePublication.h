@@ -15,6 +15,7 @@ struct EvidencePublicationTime
     uint64_t Begin = 0, End = 0, Frequency = 0;
 };
 
+struct SnapshotFileRead;
 EvidencePublicationTime ReadEvidencePublication(const std::wstring& directory, const std::wstring& bundlePath, const std::wstring& bytesSha256,
-    const FILE_ID_INFO& fileId);
+    const FILE_ID_INFO& fileId, SnapshotFileRead* observation = nullptr);
 std::wstring EvidencePublicationOrder(const EvidencePublicationTime& left, const EvidencePublicationTime& right);

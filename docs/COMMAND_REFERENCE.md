@@ -1117,7 +1117,7 @@ intent. Receipt reuse never deletes a later replacement. This command is
 offline-only and does not remove committed roots or failure ledgers. See
 [GC policy, audit and interruption semantics](ARCHITECTURE.md#explicit-uncommitted-artifact-gc).
 
-`KnLiveDbg.exe --offline !kmon relate <2..32 file.kncase paths> [/event-times receipt-directory [/etw-deliveries]] [/arrival-times receipt-directory] [/publication-times receipt-directory] [/clock-witness file.jws trusted-p256-point] [/gap-ms 0..300000]
+`KnLiveDbg.exe --offline !kmon relate <2..32 file.kncase paths> [/input-reads] [/event-times receipt-directory [/etw-deliveries]] [/mapping-generations receipt-directory [/page-content] [/allocation-bases]] [/arrival-times receipt-directory] [/publication-times receipt-directory] [/clock-witness file.jws trusted-p256-point] [/gap-ms 0..300000]
 [/limit 1..128] [/cursor token] [/budget-ms 0..5000] [/json]` evaluates temporal
 candidates across explicit retained observations. Defaults are a 30,000 ms
 recorded gap, 64 pair decisions and a 1,000 ms query budget. The separate input
@@ -1133,6 +1133,30 @@ limit; a zero query budget defers the query. Output is private
 even when no pair is supported; 1 means invalid/unavailable input or cursor,
 cancellation or budget deferral; 2 invalid grammar; 3 output failure. This command
 is offline-only. See [cross-bundle temporal candidates](ARCHITECTURE.md#cross-bundle-temporal-candidates).
+
+<a id="temporal-input-reads"></a>
+
+**Check the original files in a temporal query**
+
+```powershell
+KnLiveDbg.exe --offline !kmon relate 1.kncase 2.kncase /input-reads /event-times case-event-times /etw-deliveries /json
+```
+
+With `/input-reads`, the private `input_reads.inputs` list follows the command
+line. Use the zero-based decimal string `input_index` on each sorted observation
+to find its entry. The bundle and up to six selected companions report their
+read status, byte limit, measured file size, bytes transferred, Win32 error
+and SHA-256 when available. The scope excludes the separate clock witness.
+
+An unselected file has a null entry. A requested file skipped after an earlier
+stop has status `not_attempted`. A missing file has no measured size. An empty
+file has size zero and normally carries the empty-stream hash. A `complete`
+transfer can still contain an invalid receipt. Check the corresponding
+`*_receipt_status` and the decision before using a time or generation.
+If a bundle fails, the query can retain read diagnostics with zero accepted
+observations. Keep the option unchanged across pages. A changed read result
+can invalidate a cursor even if both versions of the receipt were unusable.
+See the [read contract](ARCHITECTURE.md#temporal-input-reads).
 
 `KnLiveDbg.exe --capture-clock-sample <request-id>` echoes a fresh nonzero
 32-character lowercase hexadecimal request ID with `source_ms` and the local

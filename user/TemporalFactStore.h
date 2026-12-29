@@ -6,6 +6,7 @@
 #include "EvidenceMapping.h"
 #include "EvidenceEventTime.h"
 #include "CaptureClockWitness.h"
+#include "SnapshotFileRead.h"
 #include <atomic>
 
 struct TemporalFactQuery
@@ -31,6 +32,7 @@ struct TemporalFactReceiptDirectories
     bool EtwDeliveries = false;
     std::wstring Mapping;
     bool AllocationBases = false;
+    bool InputReads = false;
 };
 
 class TemporalFactStore
@@ -38,6 +40,15 @@ class TemporalFactStore
 public:
     const std::wstring& Status() const { return State; }
 private:
+    struct FileRead
+    {
+        SnapshotFileRead Read;
+        std::wstring Sha256;
+    };
+    struct ReadSet
+    {
+        FileRead Bundle, Publication, Arrival, Event, Delivery, Mapping, Allocation;
+    };
     struct Observation
     {
         EvidenceBundle Bundle;
@@ -47,6 +58,7 @@ private:
         EvidenceMappingReceipt Mapping;
         std::wstring Path, Digest, Id, OriginJson, ReferenceJson;
         bool CaptureConflict = false;
+        size_t InputIndex = 0;
     };
     std::wstring State = L"unavailable", Issue, Digest;
     size_t Requested = 0;
@@ -57,6 +69,9 @@ private:
     bool AllocationBases = false;
     bool EtwDeliveries = false;
     std::vector<Observation> Rows;
+    // Keep the input order and unread suffix even when validation clears Rows.
+    std::vector<ReadSet> Reads;
+    std::wstring ReadSetJson(const ReadSet& reads) const;
     std::vector<size_t> AllocationQueries;
     void CheckCaptureConflicts();
     static bool AllocationBasesConflict(const std::vector<Observation*>& members);

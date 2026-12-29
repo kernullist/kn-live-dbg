@@ -309,20 +309,12 @@ EvidenceAllocationReceipt ReadEvidenceAllocation(const std::wstring& directory, 
     return result;
 }
 
-static std::wstring InputReadJson(const SnapshotFileRead& read, size_t limit, const std::wstring& sha)
-{
-    using bounded_observation_json::N;
-    return L"{\"status\":" + mcpjson::Quote(read.Status) + L",\"limit_bytes\":" + N(limit) +
-        L",\"file_bytes\":" + (read.FileBytes ? N(*read.FileBytes) : L"null") + L",\"bytes_read\":" + N(read.BytesRead) +
-        L",\"win32_error\":" + (read.Win32Error ? N(read.Win32Error) : L"null") +
-        L",\"bytes_sha256\":" + (sha.empty() ? L"null" : mcpjson::Quote(sha)) + L"}";
-}
-
 std::wstring KmonProcessImageContext(const KmonProcessQueryInput& input,
     const ReplayedProcessCreationImage& image, const std::wstring& reportSha256)
 {
     using mcpjson::Quote;
     using bounded_observation_json::N;
+    using evidence_time_receipt::InputReadJson;
     std::wstring bundleHash, query = L"null";
     EvidenceMappingReceipt mapping;
     EvidenceAllocationReceipt allocation;

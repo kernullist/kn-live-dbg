@@ -1,12 +1,22 @@
 #pragma once
 
 #include "AnalystSnapshot.h"
+#include "BoundedObservationJson.h"
 #include "SnapshotFileRead.h"
 #include "SymbolArtifactCache.h"
 
 namespace evidence_time_receipt
 {
     constexpr size_t MaximumBytes = 12 * 1024;
+
+    inline std::wstring InputReadJson(const SnapshotFileRead& read, size_t limit, const std::wstring& sha)
+    {
+        using bounded_observation_json::N;
+        return L"{\"status\":" + mcpjson::Quote(read.Status) + L",\"limit_bytes\":" + N(limit) +
+            L",\"file_bytes\":" + (read.FileBytes ? N(*read.FileBytes) : L"null") + L",\"bytes_read\":" + N(read.BytesRead) +
+            L",\"win32_error\":" + (read.Win32Error ? N(read.Win32Error) : L"null") +
+            L",\"bytes_sha256\":" + (sha.empty() ? L"null" : mcpjson::Quote(sha)) + L"}";
+    }
 
     inline const wchar_t* Write(const std::wstring& path, const std::wstring& json, size_t budget, size_t& written,
         ObservationFilePublication* publication = nullptr)

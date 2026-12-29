@@ -91,13 +91,14 @@ const wchar_t* SaveEvidenceArrival(const std::wstring& directory, const std::wst
 }
 
 EvidenceArrivalTime ReadEvidenceArrival(const std::wstring& directory, const std::wstring& bundlePath,
-    const std::wstring& originalHash, const KmonHuntReceipt& receipt)
+    const std::wstring& originalHash, const KmonHuntReceipt& receipt, SnapshotFileRead* observation)
 {
     using bounded_observation_json::Number;
     EvidenceArrivalTime time;
     std::wstring json, raw, protection, hash;
     size_t bytes = 0;
-    if (directory.empty() || !evidence_time_receipt::Read(EvidenceArrivalPath(directory, bundlePath), json, bytes, time.ReceiptSha256))
+    if (directory.empty() || !evidence_time_receipt::Read(EvidenceArrivalPath(directory, bundlePath),
+        json, bytes, time.ReceiptSha256, observation))
         { return time; }
     EvidenceArrivalSample s;
     time.Status = L"invalid_receipt";
