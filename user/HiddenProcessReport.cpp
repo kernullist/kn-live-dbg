@@ -368,6 +368,15 @@ std::wstring BuildHiddenProcessInventoryJson(const HiddenProcessReadLog& log, bo
             json << L",\"snapshot_parsed\":" << flag(row.SnapshotParsed)
                 << L",\"snapshot_entries\":" << Measured(row.SnapshotParsed.value_or(false), row.SnapshotEntries)
                 << L",\"snapshot_reason\":" << mcpjson::Quote(row.SnapshotReason);
+            if (row.OwnerProjection)
+            {
+                const auto& owners = *row.OwnerProjection;
+                json << L",\"owner_projection\":{\"source\":\"snapshot_pid\",\"examined\":" << owners.Examined
+                    << L",\"trailing_bytes\":" << Measured(owners.TrailingBytes.has_value(), owners.TrailingBytes.value_or(0))
+                    << L",\"out_of_range\":" << owners.OutOfRange
+                    << L",\"duplicates\":" << Measured(owners.Finished, owners.Duplicates)
+                    << L",\"finished\":" << flag(owners.Finished) << L"}";
+            }
         }
         json << L",\"calls\":";
         // SPI and handle retries can precede a successful query. They fit

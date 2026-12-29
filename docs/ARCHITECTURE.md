@@ -3699,7 +3699,7 @@ unverified. Earlier completed boundaries retain their results unless
 the source changes. An in-flight synchronous call or parser may finish
 late. The scanner checks again before publishing the list and marks
 incomplete coverage. A smaller [supplementary limit](#memory-reads-inside-process-inventories)
-can still stop the two supplementary collectors first.
+can still stop CID collection first.
 
 The [handle query](../user/ProcessHandleQuery.h) starts at 1 MiB and
 grows to at most 64 MiB in at most seven attempts. Only a length
@@ -3710,23 +3710,44 @@ handle scans use the same retry policy. The shared process budget and
 [scan report](COMMAND_REFERENCE.md#process-scan-limits) apply to the
 cross-view caller only.
 
+### Process handle owners
+
+The [cross-view scanner](../user/HiddenProcessScanner.cpp) needs only
+the owner PID already in the native handle snapshot. Its
+[projection](../user/ProcessHandleQuery.h) checks each pointer-sized
+PID before narrowing, sorts the representable values and removes
+duplicates. It retains reserved PIDs for membership totals. The
+standalone handle scanner still performs its detailed relationship
+checks. The discovery path no longer spends memory observations on
+these checks or a second kernel process inventory.
+
+The native call and parser keep their original statuses. A zero count
+in a header-only response measures an empty list. Extra returned bytes
+or PIDs above `UINT32_MAX` make the owner set partial. Only valid PIDs
+in the declared prefix can contribute positive hints. An incomplete
+prefix fails parsing. The projection runs within the scan's cumulative
+parser budget and checks for a stop every 256 entries, before sorting,
+after parsing and before publication. A stop withholds the entire set.
+The [inventory report](COMMAND_REFERENCE.md#process-inventory-queries)
+separates snapshot entries, distinct PIDs, duplicates and publication.
+
 ### Memory reads inside process inventories
 
-During the cross-view scan the handle-owner and CID collectors receive
-the same [synchronous reader](../user/ProcessInventoryMemory.h). It can
-only forward a request for bytes. Passing the reader through helper
+During the cross-view scan the CID collector receives the
+[synchronous reader](../user/ProcessInventoryMemory.h). It can only
+forward a request for bytes. Passing the reader through helper
 functions does not copy the scan state. Other callers keep their
 existing device read contract. This change adds no driver command.
 
-The scanner selects the handle-owner or CID phase before calling each
-collector. Its [observation reader](../user/HiddenProcessReads.h)
+The scanner selects the CID phase before calling the collector.
+Its [observation reader](../user/HiddenProcessReads.h)
 uses the scan's original kernel source and connection. Each request
 keeps the returned spans even when an exact value is unavailable.
 The parser receives a new byte vector only when the entire result is
 consistent and complete. A failed request clears the output. No retry
 switches to an unrecorded device read.
 
-Both collectors draw from one allowance of 131,071 observation calls
+Supplementary reads draw from one allowance of 131,071 observation calls
 and 16 MiB of requested data per scan. A request can be at most 4 KiB.
 The reader charges the full request before source admission, including
 repeated ranges and calls that later fail or return a prefix. Locally
@@ -3736,8 +3757,8 @@ call. If earlier rejections have already used every slot, the stop
 reason and refusal counter still survive. Further requests cannot
 restart the allowance.
 
-An exhausted budget, cancellation or a changed source stops these
-collectors. The current list then contributes no hints. A list already
+An exhausted budget, cancellation or a changed source stops further
+reads. The current list then contributes no hints. A list already
 published by the other collector retains its own status. The scalar
 and PID lookup ledger remains available for qualification.
 [Supplementary read receipts](COMMAND_REFERENCE.md#process-inventory-memory-reads)

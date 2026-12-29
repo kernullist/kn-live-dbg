@@ -9934,7 +9934,7 @@ A single candidate does not repeat the scan totals.
 
 <a id="process-inventory-memory-reads"></a>
 
-**How to check handle-owner and CID memory reads**
+**How to check supplementary memory reads**
 
 On development main, look for `supplement_reads` in `hiddenproc.list`
 or in the private file written by `!hiddenproc /json <path>`. For KMON,
@@ -9947,13 +9947,15 @@ The `kn.process_supplement_reads.v1` report shares the scan's
 and [scalar reads](#process-field-read-receipts). Receipt and outcome
 numbers are local to each report. For an individual request, use the
 private file and match the receipt's `outcome` to the corresponding
-group ID. `handle_owners` and `cid` identify the collector. The `accepted` flag
+group ID. Current discovery reads owner PIDs from the handle snapshot.
+Expect `cid` for supplementary reads. Earlier reports can also contain
+`handle_owners`. The `accepted` flag
 indicates whether a read supplied an exact value. Check the containing
 list separately.
 
 * `charged_bytes` and `charged_calls` include failed source calls.
   Compare them to `byte_limit` and `call_limit`. The limits apply
-  across both collectors, including retries. They do not measure
+  across the scan, including retries. They do not measure
   physical device traffic.
 * `recorded` includes a budget rejection if space remained.
   `refused` counts later requests without individual records.
@@ -9988,7 +9990,13 @@ have a null `collector_succeeded`. Check `stopped` and `reason`.
   procedure resolution and every native query even in the summary.
   Check `snapshot_parsed`, `snapshot_entries` and `snapshot_reason`
   separately from `published`. A null parse result means no parser ran.
-  A valid entry count measures handles, not distinct owner PIDs.
+  With `owner_projection.source=snapshot_pid`, a finished pass has
+  `examined = observed + duplicates + out_of_range`. Check
+  `trailing_bytes` for data beyond the declared entries. A nonzero
+  value or an out-of-range PID makes the set partial. An unfinished
+  pass has null `duplicates`. A stopped pass can publish zero PIDs
+  even after finishing the projection. An older report may lack
+  [projection counts](ARCHITECTURE.md#process-handle-owners).
 * System process information records every query in `calls`, including
   retries. `capacity_bytes` is the allocated size and `reported_bytes`
   is the return-length field. An error can report a required size.

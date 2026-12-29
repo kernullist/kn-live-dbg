@@ -37754,3 +37754,74 @@ observations. It does not qualify other hosts, Server or ASan startup,
 production signing, a live KMON session, a model inference result or
 an Intel PT decoding pass. Use the [repeat procedure](MANUAL_TEST_CHECKLIST.md#parser-startup)
 with the actual host and token.
+
+## Process handle owners on 2026-12-29
+
+The [discovery projection](ARCHITECTURE.md#process-handle-owners) uses
+the PID in the native snapshot. The previous path also repeated the
+kernel inventory and read object details for a list used only as hints.
+The detailed handle command, driver and scan limits stayed unchanged.
+
+### Controlled checks
+
+* `tools/validate-hidden-process.ps1` passed 455 policy and 1,548
+  scheduler checks. The independent reader rejected 937 changes in
+  the five batches and skipped scan. Its [owner cases](../tools/handle-owner-selftest.h)
+  passed 17 inputs and rejected 643 changes to summary or detail fields.
+  The simulated CID collector only records whether it was reached.
+* The large response forced a retry and reduced 131,089 entries to
+  1,025 PIDs. Other inputs covered reserved and duplicate PIDs, a
+  header-only result, high bits, lookup and query failures, short
+  buffers, cancellation, expiry, source changes and a parser stop.
+  Review added a response with one undeclared entry and one with
+  an extra byte. Both retained only the valid prefix with partial
+  coverage. A stop after deduplication retained six observed PIDs and
+  published none.
+* The Release x64 controller `F56E8B5C60DC992B` passed `--self-test all`,
+  including 581 console, 114 timeline, 127 image-read and 3,112
+  command checks and the cross-process private-page control. Twelve
+  record-event trials passed 27,242 replay checks and eight image
+  tests passed. Existing C4457 and C4244 diagnostics remain.
+
+### Real device and process observations
+
+The [local symbol and worker checks](#detached-parser-startup-on-2026-12-29)
+preceded the elevated runs on Windows 11 x64 build 28000.3782. Each
+private harness linked the corresponding product objects and retained
+aggregate data. Each repetition had a deliberately expired input
+followed by three real scans. Two scans also supplied reserved PIDs,
+a repeated owned PID and an exited child with its handle held open.
+Expired inputs admitted zero calls and are excluded below. Each row
+uses a separate host interval with changing background work.
+
+| Start UTC | Scanner and test-signed ABI 17 device | Scans | Complete owner sets | Complete CID sets | Supplementary calls | Candidates attempted | Unverified |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 09:04:00 | Prior scanner, current device | 3 | 0 | 0 | 393,213 | 36 | 0 |
+| 09:02:41 and 09:04:18 | Initial projection, current device | 9 | 9 | 7 | 793,415 | 105 | 0 |
+| 09:12:11 | Reviewed projection, current device | 6 | 6 | 4 | 406,560 | 218 | 1 |
+| 09:12:34 | Reviewed projection, earlier device | 3 | 3 | 2 | 299,924 | 167 | 0 |
+
+The prior harness `F523E6DEC92BC90B` reported a call limit in all three
+scans with zero published owners and no observed CID PIDs. It did not
+export separate per-collector memory totals. The initial projection
+`DDCA568AA6F23F70` made zero owner memory reads. Two CID stops withheld
+194 and 274 observed PIDs. These runs preceded the trailing-byte check.
+
+For `41E7A3F799626D47` the independent count check matched the operation
+IDs, query capacities, returned lengths and collector totals. All
+1,139,531 declared handles were accounted for by 1,136,977 duplicates
+and 2,554 distinct PID positions summed across scans. There were no
+extra bytes, out-of-range PIDs or supplementary owner memory requests.
+The nine scans covered 2,986 observed PID positions. All 385 candidates
+received an attempt. One remained unverified. The six extra-input scans
+accepted 18 lookups for 12 distinct PID positions, also present in CID.
+The held child was terminating in all nine comparisons.
+
+Two partial CID lists published 266 and 214 hints without a recorded
+stop. The reports establish no more specific cause. The earlier device
+also had one call limit with 205 CID observations withheld. The 706,485
+CID memory records include that last refusal in addition to 706,484
+charged calls. Only six of nine scans reported complete coverage.
+Temporary services stopped, were deleted and were absent afterward.
+Child exit was checked. These intervals cannot establish a deployment
+wait bound, a timing improvement or the absence of hidden processes.

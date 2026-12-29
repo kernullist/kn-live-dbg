@@ -3,6 +3,9 @@
 #include "HiddenProcessInventory.h"
 #include "NativeHandleSnapshot.h"
 
+#include <algorithm>
+#include <utility>
+
 // The outer collector result and the native snapshot result are independent.
 // A structurally valid snapshot can still be too late to publish.
 struct ProcessHandleQuery
@@ -106,3 +109,99 @@ struct ProcessHandleQuery
         return false;
     }
 };
+
+namespace process_inventory
+{
+    // Discovery needs only the PID already present in each native entry.
+    // Keep the detailed handle scanner and its object reads out of this path.
+    template<class Api, class Stop>
+    bool CollectHandleOwners(Api& api, HiddenProcessReadLog& log, Stop stop,
+        std::vector<uint32_t>& owners, std::wstring& warning)
+    {
+        owners.clear();
+        warning.clear();
+        const auto collect = [&]() -> SupplementResult
+        {
+            auto& row = log.Inventories.back();
+            auto& projection = row.OwnerProjection.emplace();
+            ProcessHandleQuery trace{row, log.Budget, stop};
+            const auto module = [&]()
+            {
+                return api.Module();
+            };
+            const auto procedure = [&]()
+            {
+                return api.Procedure();
+            };
+            if (!trace.Resolve(ProcessInventoryStep::Module, module) ||
+                !trace.Resolve(ProcessInventoryStep::Procedure, procedure))
+            {
+                warning = row.SnapshotReason;
+                return {false, false, 0};
+            }
+            std::vector<NativeHandleEntry> entries;
+            const auto query = [&](void* buffer, ULONG size, ULONG* needed)
+            {
+                return api.QueryHandles(buffer, size, needed);
+            };
+            if (!trace.Read(query, entries, &warning))
+            {
+                return {false, false, 0};
+            }
+
+            // The native parser has already bounded this prefix by the final return length.
+            // Future extensions or an underreported count cannot establish full coverage.
+            const auto prefix = sizeof(NativeHandleHeader) + entries.size() * sizeof(NativeHandleEntry);
+            const auto extra = static_cast<uint32_t>(row.Calls.back().Reported - prefix);
+            projection.TrailingBytes = extra;
+            std::vector<uint32_t> selected;
+            const bool parsed = log.Budget.ParseSnapshot([&]()
+            {
+                selected.reserve(entries.size());
+                for (const auto& entry : entries)
+                {
+                    if ((projection.Examined % 256 == 0) && trace.Halted())
+                    {
+                        return false;
+                    }
+                    ++projection.Examined;
+                    if (entry.UniqueProcessId > UINT32_MAX)
+                    {
+                        ++projection.OutOfRange;
+                        continue;
+                    }
+                    selected.push_back(static_cast<uint32_t>(entry.UniqueProcessId));
+                }
+                if (trace.Halted())
+                {
+                    return false;
+                }
+                std::sort(selected.begin(), selected.end());
+                const auto firstDuplicate = std::unique(selected.begin(), selected.end());
+                projection.Duplicates = static_cast<uint64_t>(selected.end() - firstDuplicate);
+                selected.erase(firstDuplicate, selected.end());
+                projection.Finished = true;
+                return true;
+            });
+            if (trace.Halted() || !parsed)
+            {
+                return {false, false, projection.Finished ? selected.size() : 0};
+            }
+            const bool exact = !extra && !projection.OutOfRange;
+            if (!exact)
+            {
+                warning = L"snapshot contained unaccounted bytes or out-of-range owner PIDs";
+            }
+            owners = std::move(selected);
+            return {true, exact, owners.size()};
+        };
+        const bool complete = CollectSupplement(log, ProcessInventoryKind::HandleOwners, stop, collect);
+        const auto& row = log.Inventories.back();
+        if (!row.Stopped.empty())
+        {
+            owners.clear();
+            warning = row.Stopped;
+        }
+        return complete;
+    }
+}

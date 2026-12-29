@@ -1,6 +1,5 @@
 #include "HiddenProcessScanner.h"
 
-#include "HandleTableScanner.h"
 #include "ProcessHandleQuery.h"
 #include "HiddenProcessInventory.h"
 #include "NativeObservationSource.h"
@@ -40,6 +39,11 @@ namespace
         LONG Query(void* buffer, ULONG size, ULONG* needed)
         {
             return Function(kSystemProcessInformation, buffer, size, needed);
+        }
+        LONG QueryHandles(void* buffer, ULONG size, ULONG* needed)
+        {
+            constexpr ULONG kSystemExtendedHandleInformation = 64;
+            return Function(kSystemExtendedHandleInformation, buffer, size, needed);
         }
         HANDLE Snapshot() { return CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); }
         bool Entry(HANDLE snap, PROCESSENTRY32W* entry, bool first)
@@ -459,40 +463,21 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
             view.DiscoveryCreateTime = item.second.HasCreateTime ? item.second.CreateTime : 0;
         }
 
-        HandleTableScanner handles(device_, symbols_);
-        HandleTableScanOptions handleOptions;
-        handleOptions.CollectRecords = false;
-        HandleTableScanResult handleResult;
+        std::vector<uint32_t> owners;
         warning.clear();
         const auto inventoryStop = [&]() { return reader.SupplementStop(); };
-        const bool handlesOk = CollectSupplement(*reads, ProcessInventoryKind::HandleOwners, inventoryStop, [&]()
-        {
-            reader.Enter(ProcessReadPhase::HandleOwners);
-            ProcessHandleQuery trace{reads->Inventories.back(), reads->Budget, inventoryStop};
-            const bool ok = handles.Scan(handleOptions, &handleResult, &warning, reader, &trace);
-            return SupplementResult{ok, handleResult.CoverageComplete && !handleResult.Truncated,
-                handleResult.OwnerPids.size()};
-        });
-        if (!reads->Inventories.back().Stopped.empty())
-        {
-            handleResult.OwnerPids.clear();
-            warning = reads->Inventories.back().Stopped;
-        }
+        const bool handlesOk = CollectHandleOwners(api, *reads, inventoryStop, owners, warning);
         if (!handlesOk)
         {
             result->Warnings.push_back(L"handle-owner discovery was incomplete: " + warning);
         }
-        for (const auto& handleWarning : handleResult.Warnings)
-        {
-            result->Warnings.push_back(L"handle-owner view: " + handleWarning);
-        }
-        for (uint32_t pid : handleResult.OwnerPids)
+        for (uint32_t pid : owners)
         {
             auto& view = views[pid];
             view.ProcessId = pid;
             view.InHandleOwners = true;
         }
-        result->HandleOwnerCount = static_cast<uint32_t>(handleResult.OwnerPids.size());
+        result->HandleOwnerCount = static_cast<uint32_t>(owners.size());
 
         std::vector<uint32_t> cidPids;
         warning.clear();

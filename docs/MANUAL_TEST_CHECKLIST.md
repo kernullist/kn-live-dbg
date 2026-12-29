@@ -15,6 +15,15 @@ duplicate and unresolved inputs, an interrupted suffix, measured empty
 and not-started scans. A single-record event must retain the parent
 schedule and give the source counts of its own row.
 
+Use the same run's `--owners-json` results to check empty, duplicate,
+unrepresentable and interrupted [owner sets](ARCHITECTURE.md#process-handle-owners).
+Try a short response, an uncounted entry and a trailing byte. Check the
+native result separately from the number of distinct PIDs published.
+On the [live path](VALIDATION.md#process-handle-owners-on-2026-12-29)
+match each budget to its inventory by operation ID. Reconcile query
+capacities, projected counts, supplementary reads and CID stops.
+An owner snapshot must consume zero supplementary device reads.
+
 For an authorized live run, first verify the local symbol worker in the
 same execution context as the controller. Use owned extra PIDs including
 one repeated live PID and a child whose handle remains open after exit.

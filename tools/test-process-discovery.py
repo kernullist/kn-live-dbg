@@ -133,12 +133,118 @@ def corruptions(report):
     return rejected
 
 
+def check_owners(item, index):
+    large, absent = index == 4, index == 14
+    succeeded = index in (0, 1, 2, 3, 4, 13, 15, 16)
+    complete = index in (0, 1, 4)
+    interrupted = 9 <= index <= 14
+    normal = [0, 4, 44, 99, 100, 2**32 - 1]
+    owners = normal if index in (0, 2, 16) else list(range(100, 1125)) if large else []
+    if index == 15:
+        owners = normal[:-1]
+    exact(item["pids"], owners, "projected IDs")
+    exact([item[k] for k in ("complete", "warn", "cid_called", "cid_result", "ordinary_rows", "supplement_rows")],
+          [complete, not complete, not interrupted, not interrupted, 0, 0], "collector outcomes")
+    inventory, budget = item["inventory"], item["budget"]
+    require(inventory["operation_id"] == budget["operation_id"] == item["detail"]["operation_id"], "scan")
+    row, cid = inventory["collectors"]
+    detail = item["detail"]["collectors"][0]
+    require(cid["source"] == "cid" and cid["complete"] is (not interrupted), "CID marker")
+    exact([row["id"], cid["id"]], [1, 2], "collector order")
+    require(row["source"] == "handle_owners" and row["phase"] == "discovery", "handle scope")
+    require(row["complete"] is complete and row["close"] is None, "coverage")
+    stopped = {9: "cancelled", 10: "deadline", 11: "source_changed", 12: "parse_limit",
+               13: "source_changed", 14: "cancelled"}.get(index, "")
+    require(row["stopped"] == stopped, "stop")
+    observed = {12: 513, 13: 6}.get(index, len(owners))
+    exact([row["observed"], row["published"]], [observed, len(owners)], "published count")
+    partial = index in (2, 3, 15, 16)
+    exact([row["collector_succeeded"], row["collector_complete"]],
+          [None, None] if absent else [succeeded, succeeded and not partial], "collector status")
+    reason = "partial" if partial else "" if succeeded or absent else "collector_failed"
+    require(row["reason"] == reason, "source reason")
+    records = {1: 0, 2: 12, 3: 3, 4: 131089, 11: 513, 12: 513, 15: 8}.get(index, 9)
+    extra = {15: 40, 16: 1}.get(index, 0)
+    parsed = True if succeeded or index in (11, 12) else False if index == 8 else None
+    if absent:
+        require("owner_projection" not in row and "snapshot_parsed" not in row and
+                row["scope"] == "collector_only" and row["calls"] is None, "unmeasured owner data")
+    else:
+        exact(row, detail, "preserve native calls in summary")
+        require(row["scope"] == "handle_snapshot" and row["snapshot_parsed"] is parsed, "snapshot status")
+        exact(row["snapshot_entries"], records if parsed else None, "snapshot size")
+        require(row["snapshot_reason"] == {5: "module_unavailable", 6: "query_unavailable",
+                7: "query_failed", 8: "invalid_snapshot"}.get(index, ""), "snapshot reason")
+        finished = bool(parsed) and index != 11
+        invalid = 3 if index in (2, 3) else 0
+        expected = {"source": "snapshot_pid", "finished": finished, "out_of_range": invalid,
+                    "trailing_bytes": extra if parsed else None,
+                    "examined": 256 if index == 11 else records if finished else 0,
+                    "duplicates": records - invalid - observed if finished else None}
+        exact(row["owner_projection"], expected, "owner totals")
+
+    calls = detail["calls"]
+    expected_steps = [] if absent else ["module"]
+    if not absent and index != 5:
+        expected_steps.append("procedure")
+        if index != 6:
+            expected_steps += ["query"] * (2 if large else 1)
+    exact([c["step"] for c in calls], expected_steps, "ordered source calls")
+    exact(row["call_count"], len(calls), "calls")
+    exact(row["last_call"], calls[-1] if calls else None, "last call")
+    charged = 0
+    needed = 16 + 40 * records + extra
+    for i, call in enumerate(calls):
+        if i < 2:
+            code = 126 if (i, index) == (0, 5) else 127 if (i, index) == (1, 6) else None
+            domain, capacity, reported = "win32", None, None
+        else:
+            code = 0xc0000022 if index == 7 else 0xc0000004 if large and i == 2 else 0
+            domain, capacity, reported = "ntstatus", (1 << 20) if i == 2 else needed + 65536, 0 if index == 7 else needed
+            charged += capacity
+        exact([call[k] for k in ("succeeded", "status_domain", "status", "capacity_bytes", "reported_bytes")],
+              [not code, domain, code, capacity, reported], "original status and cost")
+    exact([budget["total_calls"], budget["charged_bytes"]], [len(calls), charged], "total cost")
+    require(budget["stopped"] == (stopped if index in (9, 10, 12) else ""), "budget reason")
+    for group in budget["groups"]:
+        exact([group["calls"], group["bytes"]], [len(calls), charged] if group["kind"] == "handles"
+              else [0, 0], "only snapshot work")
+
+
+def owner_cases(exe):
+    raw = subprocess.check_output([str(exe.resolve()), "--owners-json"], timeout=45)
+    items = json.loads(raw, object_pairs_hook=distinct)
+    require(len(items) == 17, "owner case count")
+    rejected = 0
+    for index, item in enumerate(items):
+        check_owners(item, index)
+        row = item["inventory"]["collectors"][0]
+        for obj in (row, row.get("owner_projection", {}), *item["detail"]["collectors"][0]["calls"]):
+            for key, value in obj.items():
+                if type(value) not in (bool, int, str, type(None)):
+                    continue
+                if key in ("start_ms", "end_ms"):
+                    continue
+                obj[key] = "altered" if value is None else None
+                try:
+                    check_owners(item, index)
+                except ValueError:
+                    rejected += 1
+                else:
+                    raise ValueError(f"accepted owner mutation {index} {key}")
+                finally:
+                    obj[key] = value
+        check_owners(item, index)
+    print(f"handle owner snapshots passed: {len(items)} cases, {rejected} corruptions rejected")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, required=True)
     args = parser.parse_args()
     raw = subprocess.check_output([str(args.exe.resolve()), "--discovery-json"], timeout=45)
     report = json.loads(raw, object_pairs_hook=distinct)
+    owner_cases(args.exe)
     verify(report)
     print(f"process discovery passed: five batches and one skipped, {corruptions(report)} corruptions rejected")
 

@@ -78,6 +78,15 @@ struct ProcessInventoryCall
     uint32_t Reported = 0;
 };
 
+struct ProcessOwnerProjection
+{
+    std::optional<uint32_t> TrailingBytes;
+    uint64_t Examined = 0;
+    uint64_t OutOfRange = 0;
+    uint64_t Duplicates = 0;
+    bool Finished = false;
+};
+
 struct ProcessInventoryReceipt
 {
     ProcessInventoryKind Kind{};
@@ -95,6 +104,7 @@ struct ProcessInventoryReceipt
     std::optional<bool> SnapshotParsed;
     uint64_t SnapshotEntries = 0;
     std::wstring SnapshotReason;
+    std::optional<ProcessOwnerProjection> OwnerProjection;
 
     bool Complete() const
     {
