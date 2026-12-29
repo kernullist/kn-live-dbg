@@ -49,6 +49,16 @@ success must retain its reported size of 40, fail validation and have
 no native error. Run `tools/validate-native-read.ps1` to check closed,
 unqualified and replaced connections using the Windows null device.
 
+Run `tools/validate-native-read.ps1` with Python assertions enabled.
+The same test executable must pass both its default 14 read reports
+and the 11 separate `--permission-json` reports. Check that the
+[independent reader](../tools/test-native-read.py) rejects altered
+summaries and page decisions, duplicate IDs and JSON members, extra
+address fields and incomplete streams. Confirm a valid reply withheld
+after cancellation has no candidate decision and preserves its cursor.
+The [permission controls](VALIDATION.md#image-permission-reports-on-2026-12-29)
+simulate device calls. Record driver lifecycle and live mappings separately.
+
 Run `--budget-json` on the standalone hidden-process test executable.
 Match [the shared counters](COMMAND_REFERENCE.md#process-scan-limits)
 to 14 admissions, 3,409,632 requested bytes and one close. Verify the

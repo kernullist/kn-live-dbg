@@ -1,5 +1,20 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-29 · Gate 0 진행 중 · F03/P02 이미지 권한 보고서 독립 검사
+
+**[기본 검증](tools/validate-native-read.ps1)에 [독립 검사](tools/test-native-read.py)를 통합했다.** 기존 읽기 14건과 같은 실행 파일의 권한 보고서 11건을 별도 스트림으로 대조한다. 사용자 모드 검사만 바뀌었으며 장치 응답은 모의 자료다.
+
+- [검증 기록](docs/VALIDATION.md#image-permission-reports-on-2026-12-29)에 반례 51건, 이전 검사기와 비교한 네 가지 출력 결함, 반복 실행 결과를 기록했다. [판정 기준](docs/ARCHITECTURE.md#kmon-image-permission-observations)과 [커서 및 후보 해석](docs/COMMAND_REFERENCE.md#image-permission-queries)을 함께 확인한다.
+- 이 PC에서 두 MSVC AddressSanitizer 런타임이 검사 시작 전에 종료됐다. 프로젝트 코드가 없는 대조 프로그램에서도 재현했다. 앞서 관측한 간헐적인 쓰기 오류의 원인은 아직 확인하지 못했다.
+
+### 다음 작업
+
+1. 작업 트리와 가용 자원을 확인한다. 별도 설계 초안은 변경하거나 스테이징하지 않는다. 컨트롤러와 `KnLiveDbgKmonTarget.exe`를 함께 준비해 COW 검사를 실행하고, 자식의 유효한 페이지를 관측하지 못한 경우가 성공으로 남지 않는지 확인한다.
+2. F03/P02에서 실제 연결의 종료·재연결, 루트 재확인, 장치 내부 읽기별 원래 상태, 다른 수집기의 기록을 이어간다. 실제 LA57, 매핑 수명과 관측 비용은 별도 근거가 필요하다.
+3. [진행표](docs/FEATURE_PLAN.md#full-kernel-integration-design-2026-11-06)와 [종료 조건](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#24-우선-실행-순서와-완료-조건)에 따라 257명과 1,025명의 고정·변동 집합에서 대기와 누락을 확인한다. Gate 0부터 4까지 모두 종료 조건을 충족하지 못했다.
+
+---
+
 ## 2026-12-29 인계 · Gate 0 진행 중 · F03/P02
 
 **개발 브랜치 `main`에 `6f0c854f`로 KMON 이미지 권한 검사를 반영했다.** 이전 인계의 로컬 초안 12개 파일은 모두 커밋하고 푸시했다. 다음 작업은 [네이티브 읽기 검증기](tools/test-native-read.py)에 이미지 권한 보고서의 독립 검사를 추가하는 것이다.

@@ -3354,6 +3354,37 @@ contract change or deadline overrun. The v1 recipe format refuses an overrun
 flag it cannot preserve. Runtime sample availability also requires a completed,
 identity-qualified read without cancellation or an observed overrun.
 
+## KMON image permission observations
+
+After qualifying an image reference, [KMON](../user/KernelMonitorVerification.cpp)
+resumes at the image's saved RVA. A [slice](../user/ImagePermissionObservations.h)
+visits up to 4,096 offsets in 4 KiB steps and requests translations of one
+byte at up to four offsets outside declared executable pages. A process
+image needs a [PID lookup](#process-lookup-replies) and an exact eight-byte
+creation time matching the expected lifetime on the same connection. A
+kernel image uses the current root for each request. An unavailable layout,
+failed lookup, missing creation time or identity conflict stops the slice.
+
+The [ABI 17 decoder](../user/NativeTranslationObservation.h) checks the
+152-byte reply against the 32-byte request, negotiated address width,
+reported root, page extent, flags, entry locations and final physical
+offset and frame. Failed calls preserve the transport error and length
+without interpreting the buffer. Rejected replies leave the caller's
+previous mapping intact. The decoder reduces user, writable and NX bits
+over the returned entries. An eligible page has no NX bit and a process
+page also needs user access at every level. Writability is recorded
+independently. A candidate is a request for further inspection.
+
+On an observed cancellation or connection change during translation, KMON
+keeps the result, withholds that page and restores the cursor to its RVA.
+Earlier decisions remain in the [slice report](COMMAND_REFERENCE.md#image-permission-queries).
+An ordinary failed translation advances the cursor. Each call describes a
+single reply. The driver exposes no individual entry status here. The
+controller neither rereads the root nor establishes continuous mapping
+identity, effective CPU access or execution. The
+[independent checks](VALIDATION.md#image-permission-reports-on-2026-12-29)
+use controlled replies.
+
 ## Native read status transport
 
 ABI 17 retains all existing IOCTLs and layouts. The optional

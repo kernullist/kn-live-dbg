@@ -1,17 +1,32 @@
-"""Independent JSON assertions for raw native read status and compatibility."""
+"""Independent checks for native read status and KMON image permission reports."""
 import argparse
+import copy
+import ctypes
 import json
+import re
 import subprocess
+import sys
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--exe", required=True)
-    args = parser.parse_args()
-    run = subprocess.run([args.exe], capture_output=True, text=True, encoding="utf-8", timeout=60)
+def unique_object(pairs):
+    obj = dict(pairs)
+    assert len(obj) == len(pairs), "duplicate JSON member"
+    return obj
+
+
+def load_rows(text):
+    return [json.loads(line, object_pairs_hook=unique_object) for line in text.splitlines()]
+
+
+def run_controls(exe, *options):
+    run = subprocess.run([exe, *options], capture_output=True, text=True, encoding="utf-8", timeout=60)
     print(run.stderr, end="")
-    assert run.returncode == 0, "native read controls failed"
-    rows = [json.loads(line) for line in run.stdout.splitlines()]
+    mode = options[0] if options else "native read"
+    assert run.returncode == 0, f"{mode} controls failed ({run.returncode})"
+    return load_rows(run.stdout)
+
+
+def validate_reads(rows):
     assert len(rows) == 14
     reads = {}
     for row in rows:
@@ -20,6 +35,7 @@ def main():
         read = row["reads"][0]["read"]
         assert read["source_epoch"] == "42" and read["requested_bytes"] == 32
         assert read["collector_authenticated"] is False
+        assert row["operation_id"] not in reads
         reads[row["operation_id"]] = read
         assert read["transport_status_domain"] == "win32"
     for name in ("kernel", "process", "physical"):
@@ -63,6 +79,209 @@ def main():
     assert reads["legacy-failed"]["native_status_domain"] == "win32"
     assert reads["legacy-failed"]["native_status"] == 299
     print(f"Native read JSON oracle passed: {len(rows)} status/source observations")
+
+
+def control(returned, size, *, win32=0, reason=""):
+    return dict(source_epoch="9", driver_abi=17, attempted=True,
+                transport_succeeded=not win32, transport_win32=win32,
+                returned_bytes=returned, reply_size=size, validation_reason=reason)
+
+
+def creation(partial=False):
+    return dict(state="partial" if partial else "complete", source_epoch="9",
+                contract="abi17_read_observation_v1", status_domain="ntstatus",
+                status=0x8000000D if partial else 0, transport_win32=0, transport_succeeded=True,
+                requested_bytes=8, transferred_bytes=4 if partial else 8,
+                side_effects_possible=True, validation_reason="")
+
+
+def page(rva, candidate, *, reply=None, user=True, writable=True, nx=False):
+    # A valid reply can arrive too late to contribute a candidate decision.
+    valid = reply is None
+    return dict(control(152, 152) if valid else reply, rva=rva, requested_bytes=1,
+                reply_valid=valid, used=candidate is not None, candidate=candidate,
+                levels=4 if valid else None, entries=4 if valid else None,
+                page_size=4096 if valid else None, translated_bytes=1 if valid else None,
+                all_user=user if valid else None, all_writable=writable if valid else None,
+                any_nx=nx if valid else None)
+
+
+def permission_cases():
+    # Model the ordered fixture inputs and expected decisions independently of
+    # the emitted summaries. RVAs are byte offsets, including the skipped page.
+    def case(visited, cursor, *pages, start=0, finished=False, stopped="", lookup=None, read=None):
+        return dict(schema="kn.image_permission_queries.v1", connection_epoch="9",
+                    clock="windows_tick_count_ms", root_source="process" if lookup else "current_per_call",
+                    root_revalidated=False, entry_read_status_available=False, cpu_access_verified=False,
+                    initial_cursor_rva=start, cursor_rva=cursor, cycle_finished=finished,
+                    visited=visited, stopped=stopped, lookup=lookup, creation_read=read,
+                    pages_checked=len(pages), translations_unavailable=sum(not p["used"] for p in pages),
+                    candidates=sum(p["candidate"] is True for p in pages),
+                    pages=[dict(p, id=i) for i, p in enumerate(pages, 1)])
+
+    return {
+        "mixed": case(5, 20480, page(4096, None, reply=control(12, None, win32=5)),
+                      page(8192, None, reply=control(152, 152, reason="translation_physical_mismatch")),
+                      page(12288, False, nx=True), page(16384, True)),
+        "user": case(4, 16384, page(0, False, user=False), page(4096, True, writable=False),
+                     page(8192, None, reply=control(151, 152, reason="translation_short")),
+                     page(12288, False, nx=True), lookup=control(40, 40), read=creation()),
+        "denied": case(0, 0, stopped="lookup_failed", lookup=control(0, None, win32=5)),
+        "mismatch": case(0, 0, stopped="creation_mismatch", lookup=control(40, 40), read=creation()),
+        "partial": case(0, 0, stopped="creation_unavailable", lookup=control(40, 40), read=creation(True)),
+        "replaced": case(2, 4096, page(0, True), page(4096, None), stopped="source_changed"),
+        "cancelled": case(1, 0, page(0, None), stopped="cancelled"),
+        "overflow": case(1, 4096, stopped="range_overflow"),
+        "next": case(1, 0, page(4096, True), start=4096, finished=True),
+        "limit": case(4096, 16777216),
+        "empty": case(0, 0, finished=True),
+    }
+
+
+def compare(actual, expected, path):
+    # Python equality alone treats true, 1 and 1.0 as equal. Reject extra
+    # fields at every depth, without printing any unexpected private values.
+    assert type(actual) is type(expected), f"{path}: type"
+    if isinstance(expected, dict):
+        assert actual.keys() == expected.keys(), f"{path}: fields"
+        for key, value in expected.items():
+            compare(actual[key], value, f"{path}.{key}")
+    elif isinstance(expected, list):
+        assert len(actual) == len(expected), f"{path}: length"
+        for i, value in enumerate(expected):
+            compare(actual[i], value, f"{path}.{i}")
+    else:
+        assert actual == expected, path
+
+
+def tick(value, earliest, latest):
+    assert isinstance(value, str) and re.fullmatch(r"0|[1-9][0-9]{0,19}", value), "tick format"
+    current = int(value)
+    assert earliest <= current <= latest, "tick order or range"
+    return current
+
+
+def validate_permissions(rows, earliest, latest):
+    cases = permission_cases()
+    assert len(rows) == len(cases) == 11, "permission report count"
+    for ordinal, (name, expected) in enumerate(cases.items(), 1):
+        row = rows[ordinal - 1]
+        assert isinstance(row, dict) and isinstance(row.get("pages"), list), name
+        expected["operation_id"] = f"image_permissions:9:{ordinal}"
+        expected["started_ms"] = row.get("started_ms")
+        earliest = tick(expected["started_ms"], earliest, latest)
+        for actual, want in zip(row["pages"], expected["pages"]):
+            assert isinstance(actual, dict), name
+            for key in ("start_ms", "end_ms"):
+                want[key] = actual.get(key)
+                earliest = tick(want[key], earliest, latest)
+        compare(row, expected, name)
+
+
+def exercise_rejections(rows, earliest, latest):
+    # Each mutation starts from the independently verified positive control.
+    def reject(altered, label):
+        try:
+            validate_permissions(altered, earliest, latest)
+        except AssertionError:
+            return
+        raise AssertionError(f"accepted altered {label}")
+
+    changes = [
+        ("mixed", "operation_id", rows[1]["operation_id"]),
+        ("mixed", "pages.1.id", 1),
+        ("mixed", "pages.0.transport_succeeded", True),
+        ("mixed", "pages.0.transport_win32", 0),
+        ("mixed", "pages.0.reply_size", 152),
+        ("mixed", "pages.1.validation_reason", ""),
+        ("mixed", "pages.1.levels", 4),
+        ("mixed", "pages.2.any_nx", False),
+        ("mixed", "pages.3.candidate", 1),
+        ("mixed", "pages.3.rva", 12288),
+        ("mixed", "pages.3.source_epoch", "8"),
+        ("mixed", "pages_checked", 3),
+        ("mixed", "translations_unavailable", 1),
+        ("mixed", "candidates", 2),
+        ("mixed", "visited", 4),
+        ("mixed", "cpu_access_verified", True),
+        ("mixed", "entry_read_status_available", True),
+        ("mixed", "root_revalidated", True),
+        ("user", "lookup.source_epoch", "10"),
+        ("user", "pages.0.all_user", True),
+        ("user", "pages.1.all_writable", True),
+        ("user", "pages.2.returned_bytes", 152),
+        ("user", "pages.2.reply_size", 151),
+        ("user", "pages.2.driver_abi", 17.0),
+        ("denied", "lookup.transport_win32", 0),
+        ("denied", "creation_read", creation()),
+        ("mismatch", "stopped", ""),
+        ("partial", "creation_read.status", 0),
+        ("partial", "creation_read.transferred_bytes", 8),
+        ("partial", "creation_read.state", "complete"),
+        ("replaced", "pages.0.candidate", False),
+        ("replaced", "pages.1.candidate", True),
+        ("replaced", "cursor_rva", 8192),
+        ("cancelled", "pages.0.reply_valid", False),
+        ("cancelled", "pages.0.used", True),
+        ("cancelled", "cursor_rva", 4096),
+        ("cancelled", "stopped", "source_changed"),
+        ("overflow", "cycle_finished", True),
+        ("next", "initial_cursor_rva", 0),
+        ("limit", "visited", 4097),
+        ("empty", "cycle_finished", False),
+        ("mixed", "started_ms", "00"),
+        ("user", "pages.0.end_ms", str(1 << 64)),
+        ("mixed", "root", "0x1000"),
+        ("user", "lookup.eprocess", str(0xffff800000010000)),
+        ("user", "creation_read.bytes_hex", "01020304"),
+        ("next", "pages.0.physical_address", 0x87654000),
+    ]
+    names = list(permission_cases())
+    for name, path, value in changes:
+        altered = copy.deepcopy(rows)
+        target = altered[names.index(name)]
+        *parents, field = path.split(".")
+        for key in parents:
+            target = target[int(key) if key.isdigit() else key]
+        target[field] = value
+        reject(altered, f"{name}.{path}")
+
+    reject(rows[:-1], "truncated stream")
+    reject(rows + [rows[-1]], "extra report")
+    altered = copy.deepcopy(rows)
+    replaced = altered[names.index("replaced")]
+    replaced["pages"][1].update(used=True, candidate=True)
+    replaced.update(candidates=2, translations_unavailable=0, cursor_rva=8192)
+    reject(altered, "stale candidate with matching totals")
+
+    # A last-key-wins decoder would leave a valid document here.
+    line = json.dumps(rows[0])
+    duplicate = line.replace('"id": 1', '"id": 2, "id": 1', 1)
+    assert json.loads(duplicate) == rows[0] and duplicate != line
+    try:
+        load_rows(duplicate)
+    except AssertionError:
+        return len(changes) + 4
+    raise AssertionError("accepted duplicate JSON member")
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("The JSON checks require Python assertions")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--exe", required=True)
+    args = parser.parse_args()
+    validate_reads(run_controls(args.exe))
+    # Bound all dynamic fields using the same host clock as the child.
+    now = ctypes.windll.kernel32.GetTickCount64 if sys.platform == "win32" else None
+    if now is not None:
+        now.restype = ctypes.c_uint64
+    earliest = now() if now is not None else 0
+    rows = run_controls(args.exe, "--permission-json")
+    latest = now() if now is not None else (1 << 64) - 1
+    validate_permissions(rows, earliest, latest)
+    rejected = exercise_rejections(rows, earliest, latest)
+    print(f"Image permission JSON oracle passed: {len(rows)} reports, {rejected} alterations rejected")
 
 
 if __name__ == "__main__":

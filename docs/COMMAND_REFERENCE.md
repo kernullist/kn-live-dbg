@@ -9923,6 +9923,38 @@ have a null `collector_succeeded`. Check `stopped` and `reason`.
   Start and end ticks use the same collector clock as the
   [process field receipts](#process-field-read-receipts).
 
+<a id="image-permission-queries"></a>
+
+**How to read a KMON image permission scan**
+
+On development main, find `coverage.image_permissions` in private KMON
+events. Decode the evidence string `image_permission_queries_json` once
+as `kn.image_permission_queries.v1`. The [scan](ARCHITECTURE.md#kmon-image-permission-observations)
+reports relative offsets and Windows uptime in milliseconds. Page IDs
+start at one within each operation. Do not join events across sessions
+on the operation ID alone.
+
+* Check `root_source`, `connection_epoch`, `lookup`, `creation_read` and
+  `stopped` first. A partial creation read cannot qualify the process.
+  `current_per_call` uses no process lookup.
+* `visited` includes offsets skipped because the image declares them
+  executable. `pages_checked` counts the entries in `pages`. A failed
+  transport preserves `transport_win32` and leaves `reply_size` null.
+  A successful call with a short reply can retain both `returned_bytes`
+  and a different `reply_size`. Check `validation_reason`.
+* `reply_valid=true` can coincide with `used=false`. A cancelled or
+  replaced connection can leave the cursor at that page for retry.
+  `candidate=null` means no decision. `false` records a negative decision.
+  `translations_unavailable` counts unused entries. `candidates` counts
+  positive decisions before queue admission or later verification.
+* `cycle_finished` means the scan reached the image end and reset the
+  cursor. Check unavailable translations even when it is true. A slice
+  can reach a work limit exactly at the end and detect the wrap on its
+  next visit. Paging attributes alone cannot show that code ran.
+
+The [fixture checks](VALIDATION.md#image-permission-reports-on-2026-12-29)
+exercise this report without inspecting host mappings.
+
 <a id="process-lookup-replies"></a>
 
 **How to distinguish PID lookup failures**

@@ -36818,3 +36818,51 @@ prove object lifetime, the actual mapping, live five-level paging,
 device latency, or cleanup during a real driver unload. The earlier
 [AddressSanitizer investigation](#process-field-receipts-on-2026-12-28)
 remains open.
+
+## Image permission reports on 2026-12-29
+
+On Windows 11 x64 build 28000, the Release
+[native read check](../tools/validate-native-read.ps1) built the standalone
+MSVC 14.44 test against the code in `6f0c854f`. Its SHA-256 was
+`d4a4bd5187806201c9c8215ac493fa58b46f03c9cf72fd3b9c94f581875cf32b`.
+The default run passed 460 checks including the 302 permission checks.
+The [Python reader](../tools/test-native-read.py) examined 14 default
+read reports and then ran the same executable with `--permission-json`
+for 11 reports. The second run repeats those 302 checks. All 25 reports
+matched the pre-change build after removing clock readings. Ten more
+isolated Python runs passed on the same binary. Python `-O` refused to
+run the checks with assertions disabled.
+
+The [fixture](../tools/image-permission-selftest.h) issued 12 simulated
+translations across the 11 reports. Seven were used, including four
+positive decisions. Two valid replies arrived at cancellation or a
+connection change and retained a retry offset. The other three unused
+replies covered a denied transport, an inconsistent physical address
+and a 151-byte return with a 152-byte header. Four simulated PID lookups
+led to three creation reads. One read retained four of eight bytes and
+status `0x8000000D`. It supplied no root for translation.
+
+The independent reader compared the complete field sets, JSON types,
+ordered IDs, host tick bounds, page outcomes, counts and cursor state.
+It rejected 51 alterations, including a stale decision with corresponding
+changes to the totals and cursor. A separate check removed one object
+member or array entry at a time. All 584 deletions failed validation.
+In a disposable copy, four producer
+faults affected only the dedicated mode. An extra root field, duplicate
+member, omitted report and nonzero exit all passed the parent reader,
+which never requested that mode. The revised reader failed all four.
+The PowerShell entry point propagated the extra-field failure. The
+unaltered control passed. The separate translation test passed 65 checks
+and 13 reports. The public-content suite passed 175 tests.
+
+The optional AddressSanitizer runs did not reach the checks. MSVC 14.29
+first selected missing UCRT headers. With the installed 22621 UCRT paths
+it exited with `0xC0000142`. A separate MSVC 14.44 build stopped in
+`interception_win.cpp`. A program with a small vector and no project
+code reproduced both startup failures. The cause of the
+[earlier write faults](#process-field-receipts-on-2026-12-28) remains open.
+
+These [permission results](COMMAND_REFERENCE.md#image-permission-queries)
+use controlled data. No driver was loaded for this check. Real device
+disconnects, internal read statuses, mapping lifetime, live five-level
+paging, CPU access, queue delivery and host latency remain unverified.
