@@ -106,10 +106,16 @@ def history(case, *, healthy_tight=False, returning=False):
                 success += 1
         stats = row["sample"]["scheduling"]
         batch = row["batch"]
+        completed = 32 if pressure and not limited else admitted
+        expected = dict.fromkeys(API["OUTCOMES"], 0)
+        expected["reconciled" if returning else "discrepancy"] = success
+        expected["identity_unavailable"] = completed - success
+        same(row["outcomes"], dict(schema="kn.candidate_outcomes.v1", batch=i + 1, status="measured",
+                                   source_epoch=1, completed=expected))
         same(batch, dict(schema="kn.candidate_batch.v1", status="measured", batch=i + 1, source_epoch=1,
                          started_ms=start, finished_ms=finish, candidates=len(roster), batch_limit=admitted,
                          attempted=len(before), deferred=len(roster) - len(before), inventory_complete=True,
-                         completed_boundaries=32 if pressure and not limited else admitted,
+                         completed_boundaries=completed,
                          timed_successes=success, success_revisits=revisits,
                          waiting_for_first=sum(k not in times for k in keys.values()),
                          open_histories=sum(k in times for k in keys.values()) - success,
@@ -389,12 +395,60 @@ def check_residence_times():
     print("Three-batch residence schedules", records, "including equal ticks and retired lifetimes")
 
 
+def decision_controls(rows):
+    same([row["batch"]["status"] for row in rows], ["not_run"] + ["measured"] * 4 + ["source_changed"])
+    completed = ("reconciled", "auxiliary", "discrepancy", "exit_time", "zero_threads", "exit_and_zero_threads",
+                 "reconciled_flags_unavailable", "reconciled_transition", "identity_unavailable", "identity_changed",
+                 "lifecycle_unavailable", "lifecycle_transition", "auxiliary_unavailable", "lifecycle_unavailable")
+    for i, row in enumerate(rows):
+        b, value = row["batch"], row["outcomes"]
+        actual = API["check_outcomes"](b, value)
+        if i in (0, 5):
+            same(value, dict(schema="kn.candidate_outcomes.v1", batch=i, status=b["status"]))
+            assert actual is None
+            continue
+        records = row["detail"]["records"]
+        same([r["pid"] for r in records], list(range(100, 114)))
+        summary = dict.fromkeys(API["OUTCOMES"], 0)
+        for record in records:
+            q = record["qualification"]
+            if not q["boundary_complete"]:
+                assert i == 4
+                continue
+            reason = record["reason"]
+            ends = q["before"], q["after"]
+            if reason == "terminating":
+                exit_seen = any(int(s["exit_time"], 16) for s in ends)
+                empty = any(s["active_threads"] == 0 for s in ends)
+                assert exit_seen or empty
+                reason = "exit_and_zero_threads" if exit_seen and empty else "exit_time" if exit_seen else "zero_threads"
+            elif reason == "reconciled":
+                states = [s["state_transition"] for s in ends]
+                if None in states:
+                    reason = "reconciled_flags_unavailable"
+                elif any(states):
+                    reason = "reconciled_transition"
+            elif record["suspicious"]:
+                reason = "discrepancy"
+            same(reason, "incomplete_comparison" if i == 3 else completed[record["pid"] - 100])
+            summary[reason] += 1
+        same(actual, summary)
+        same(b["timed_successes"], 3 if i < 3 else 0)
+        same(b["success_revisits"], 3 if i == 2 else 0)
+        for k in actual:
+            for change in (True, -1, actual[k] + 1):
+                bad = deepcopy(value)
+                bad["completed"][k] = change
+                reject(lambda: API["check_outcomes"](b, bad))
+    print("Boundary outcomes from both samples, active visits, incomplete comparison and source change passed")
+
+
 def batch_parts(row):
     # The batch and arrivals come from the production writers. Only
     # the surrounding scanner inputs and JSONL envelope are simulated.
     b = row["batch"]
     if b["status"] != "measured":
-        return dict(candidate_batch_json=b)
+        return dict(candidate_batch_json=b, candidate_outcomes_json=row["outcomes"])
     a = row["arrival"] if "arrival" in row else row["sample"]["scheduling"]["arrival_reservation"]
     n = b["candidates"]
     bins, reserved = [0] * 64, [0] * 64
@@ -415,7 +469,7 @@ def batch_parts(row):
         collectors += [dict(phase="comparison", source=c["source"], published=3, complete=True) for c in collectors[:2]]
     work = [dict(kind=k, calls=1, bytes=8) for k in ("scalar", "lookup", "supplement", "system", "toolhelp", "handles")]
     elapsed = b["finished_ms"] - b["started_ms"]
-    return dict(candidate_batch_json=b, arrival_reservation_json=a, discovery_json=d,
+    return dict(candidate_batch_json=b, candidate_outcomes_json=row["outcomes"], arrival_reservation_json=a, discovery_json=d,
                 process_reads_json=dict(schema="kn.process_reads.v1", operation_id=op, refused=0,
                                         connection_epoch=str(b["source_epoch"])),
                 inventory_queries_json=dict(schema="kn.process_inventory_reads.v1", operation_id=op, collectors=collectors),
@@ -449,6 +503,10 @@ def check_batches(cases):
         same(result["batch_rows"], g["returned"])
         same(result["candidate_ms"], g["candidate_ms"])
         if g["status"] in ("measured", "partial"):
+            outcomes = result["outcomes"]
+            completed = sum(r["batch"]["completed_boundaries"] for r in rows)
+            same(outcomes["boundaries"], completed)
+            same(outcomes["passed"], expected == "measured" and completed > 0)
             same(result["candidate_slots"], sum(r["batch"]["candidates"] for r in rows))
             same(result["inventory_incomplete"], g["incomplete"])
             same(result["incomplete_sources"]["cid_table"], g["incomplete"])
@@ -467,7 +525,7 @@ def cli(steady, churn, failed, controls, distribution):
     with tempfile.TemporaryDirectory(prefix="candidate-gaps-") as directory:
         path = Path(directory) / "closed.jsonl"
         prefix = b'\xef\xbb\xbf{"seq":7,"kind":"other"}\n'
-        def run(raw, code, limit=None, require_revisit=False, batches=False):
+        def run(raw, code, limit=None, require_revisit=False, batches=False, outcomes=False):
             path.write_bytes(raw)
             args = [sys.executable, "-I", "-B", str(SCRIPT), "--live-log", str(path)]
             if limit is not None:
@@ -476,6 +534,8 @@ def cli(steady, churn, failed, controls, distribution):
                 args.append("--require-initial-revisit")
             if batches:
                 args.append("--require-batches")
+            if outcomes:
+                args.append("--require-outcomes")
             p = subprocess.run(args, capture_output=True, timeout=60)
             assert p.returncode == code and bool(p.stdout) == (code in (0, 3)), (p.returncode, p.stderr)
             if p.stdout:
@@ -493,6 +553,9 @@ def cli(steady, churn, failed, controls, distribution):
         full = b"".join(events)
         assert "batches" not in run(full, 0)
         assert run(full, 0, 1, True, True)["batches"]["passed"]
+        same(run(full, 0, outcomes=True)["batches"]["outcomes"]["boundaries"], 6)
+        assert run(full, 0, 1, True, True, True)["batches"]["outcomes"]["passed"]
+        assert not run(b"".join(journal(controls[-1])), 3, outcomes=True)["batches"]["outcomes"]["passed"]
         assert run(b"".join(journal(concentrated)), 3, 1, True, True)["batches"]["passed"]
         for example in controls:
             if example["name"] == "repeated_stop":
@@ -512,6 +575,7 @@ def cli(steady, churn, failed, controls, distribution):
         parts = batch_parts(distributed["rounds"][1])
         skipped = deepcopy(parts)
         skipped["candidate_batch_json"] = dict(schema="kn.candidate_batch.v1", batch=0, status="not_run")
+        skipped["candidate_outcomes_json"] = dict(schema="kn.candidate_outcomes.v1", batch=0, status="not_run")
         skipped["process_budget_json"]["stopped"] = "deadline"
         skipped["inventory_queries_json"]["collectors"] = skipped["inventory_queries_json"]["collectors"][:4]
         for started in (True, False):
@@ -541,7 +605,28 @@ def cli(steady, churn, failed, controls, distribution):
         for k in parts:
             bad = deepcopy(parts)
             del bad[k]
+            if k == "candidate_outcomes_json":
+                assert run(replace(bad), 0, batches=True)["batches"]["passed"]
+                same(run(replace(bad), 3, outcomes=True)["batches"]["outcomes"]["missing"], 1)
+                continue
             run(replace(bad), 3 if k == "candidate_batch_json" else 1, batches=True)
+        for key, value in (("batch", 1), ("status", "source_changed"), ("source_epoch", True), ("schema", "")):
+            bad = deepcopy(parts)
+            bad["candidate_outcomes_json"][key] = value
+            run(replace(bad), 1, outcomes=True)
+        for index in (4, 5):
+            bad = deepcopy(parts)
+            bad["inventory_queries_json"]["collectors"][index]["complete"] = False
+            run(replace(bad), 1, outcomes=True)
+        bad = deepcopy(parts)
+        counts = bad["candidate_outcomes_json"]["completed"]
+        counts.update(discrepancy=0, identity_unavailable=2)
+        run(replace(bad), 1, batches=True)
+        counts.update(discrepancy=1, identity_unavailable=0, incomplete_comparison=1)
+        run(replace(bad), 1, outcomes=True)
+        counts.update(incomplete_comparison=0, unclassified=1)
+        summary = run(replace(bad), 3, outcomes=True)["batches"]
+        assert summary["passed"] and not summary["outcomes"]["passed"]
         for k in ("eligible_by_mask", "reserved_by_mask"):
             for i in range(64):
                 bad = deepcopy(parts)
@@ -722,6 +807,7 @@ def main():
     for case in returning:
         history(case, returning=True)
     examples(payload["examples"])
+    decision_controls(payload["decisions"])
     check_batches(series + healthy + returning + payload["examples"] + payload["distribution"])
     check_residence_times()
     corruptions(series[-1])

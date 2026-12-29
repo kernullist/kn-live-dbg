@@ -2933,12 +2933,14 @@ DETACHED_FIELD_SETS = LOADER_WINDOW_FIELDS + RETAINED_FIELDS + READY_ORIGIN_FIEL
 ))
 EVIDENCE_OBJECT_START = re.compile(r'(?m)^[ \t,]*(\{)\s*"')
 PROCESS_SCAN_SCHEMAS = ("kn.process_cid_attempts.v1", "kn.process_discovery.v1", "kn.candidate_batch.v1",
+                        "kn.candidate_outcomes.v1",
                         "kn.candidate_revisits.v1", "kn.candidate_gaps.v1")
 PROCESS_SCAN_MARKERS = (*PROCESS_SCAN_SCHEMAS, '"arrival_reservation"', '"arrival_reservation_json"', '"single_cost"',
                         '"cid_attempts"', '"setup_reads"', '"nonempty_visited"', '"classification"',
                         '"owner_projection"', '"eligible_by_mask"', '"candidate_revisits_json"',
                         '"candidate_gaps_json"', '"repeat_successes"', '"observed_once"', '"candidate_batch_json"',
-                        '"success_revisits"', '"candidate_slots"')
+                        '"success_revisits"', '"candidate_slots"', '"candidate_outcomes_json"',
+                        '"exit_and_zero_threads"', '"reconciled_flags_unavailable"')
 PROCESS_SCAN_FIELDS = (
     frozenset(("arrival_reservation_json",)), frozenset(("arrival_reservation",)),
     frozenset(("entered", "reserved", "paired", "single_cost")),
@@ -2949,6 +2951,8 @@ PROCESS_SCAN_FIELDS = (
     frozenset(("candidate_revisits_json",)), frozenset(("candidate_gaps_json",)),
     frozenset(("candidate_batch_json",)), frozenset(("timed_successes", "success_revisits", "left_observed")),
     frozenset(("candidate_slots", "batch_rows", "inventory_incomplete")),
+    frozenset(("candidate_outcomes_json",)), frozenset(("exit_and_zero_threads", "zero_threads")),
+    frozenset(("reconciled_flags_unavailable", "reconciled_transition")),
     frozenset(("revisited", "repeat_successes")),
     frozenset(("retained", "waiting_for_first", "observed_once", "revisited")),
 )

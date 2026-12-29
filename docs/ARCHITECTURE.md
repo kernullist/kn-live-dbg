@@ -4271,6 +4271,39 @@ a population absent from all sources, establish atomic snapshots or
 authenticate the file. A session can pass this check with zero successful
 visits. See the [two device runs](VALIDATION.md#candidate-batch-replay-on-2026-12-29).
 
+### Outcomes at completed candidate boundaries
+
+A boundary completes when the scheduled before and after calls finish
+within their time and source constraints. Either call can still return
+an unusable identity. The [report writer](../user/HiddenProcessReport.cpp)
+classifies existing decisions for these completed boundaries once per
+scan, before record filtering. It records only fixed counts in
+`candidate_outcomes_json` on `coverage.process_reads`. A skipped batch,
+a clock conflict or a changed source carries the ordinal and status
+without any counts. No additional samples, identities or memory ranges
+are recorded by this aggregate.
+
+The [policy](../user/HiddenProcessPolicy.cpp) tests membership after
+checking both lifetime samples and their exit and thread fields. A
+matched lifetime can show an exit time, zero threads, or both. The two
+signs can occur on different sides of the comparison. A membership
+reconciliation can occur before the state flags have been checked. The
+aggregate separates unreadable flags and transitions from active
+reconciliations. The sum of active reconciliations, auxiliary outcomes
+and discrepancies must equal the scheduler's timed successes. Each
+unverified completed pair contributes its original reason or a fixed
+`unclassified` count. The shared comparison either fails for every
+completed pair or for none.
+
+The [reader](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)
+checks ordinal, status, source epoch, total completions and timed
+successes. It compares the two API completion flags with the reasons.
+A complete API pair can still coincide with an incomplete kernel
+comparison. Missing counts cannot establish which candidates were
+active. Even a matching sum cannot distinguish every reassignment
+between [non-success reasons](VALIDATION.md#candidate-boundary-outcomes-on-2026-12-29).
+Each residence keeps its wait and its place in the time denominator.
+
 ### KMON collection across timeline clears
 
 On development main, a timeline position used by KMON consists of

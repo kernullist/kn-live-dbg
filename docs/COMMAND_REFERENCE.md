@@ -10542,6 +10542,7 @@ python tools/analyze-candidate-gaps.py --live-log $log
 python tools/analyze-candidate-gaps.py --live-log $log --max-candidate-gap-ms 60000
 python tools/analyze-candidate-gaps.py --live-log $log --max-candidate-gap-ms 60000 --require-initial-revisit
 python tools/analyze-candidate-gaps.py --live-log $log --require-batches --require-initial-revisit
+python tools/analyze-candidate-gaps.py --live-log $log --require-outcomes --require-initial-revisit
 ```
 
 Exit 1 with no report indicates unusable input, including an older
@@ -10587,6 +10588,25 @@ A passing batch check alone gives no minimum number of successful
 visits. Add the revisit and time options when those conditions matter.
 Each requested check must pass. The [device example](VALIDATION.md#candidate-batch-replay-on-2026-12-29)
 includes a complete discovery with zero qualifying successes.
+
+Use `--require-outcomes` to require the batch check plus at least one
+completed boundary and a known classification for every completed
+pair. This reads `candidate_outcomes_json` (`kn.candidate_outcomes.v1`).
+It can pass with zero successful visits. Add `--require-initial-revisit`
+to test successful returns. Inspect `batches.outcomes.passed` separately
+from `batches.passed`. An earlier log can still pass the batch check
+alone. Missing classifications, an empty set of completions or a
+partial session prevent the outcome requirement from passing (exit 3).
+Inconsistent evidence fails either batch option with exit 1.
+
+In `batches.outcomes`, `rows` counts measured batches with a breakdown
+and `missing` counts measured rows without one. `boundaries` counts
+completed pairs in the available breakdowns. `completed` partitions
+them by [decision](ARCHITECTURE.md#outcomes-at-completed-candidate-boundaries).
+`exit_time` and `zero_threads` each count a single sign.
+`exit_and_zero_threads` counts both signs once. Incomplete calls and
+deferrals stay outside this partition. Do not use a later run to fill
+missing reasons in an earlier log.
 
 A balanced overall time sum can still fail validation. For example,
 if an initial candidate waits for the entire session, that wait must

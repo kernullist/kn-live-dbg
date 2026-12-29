@@ -38417,3 +38417,65 @@ and 1,552 scheduler checks. The product passed 581 console, 114 timeline,
 127 image read and 3,116 command checks. Event replay passed 27,151
 checks over 12 trials. The public-content suite passed 186 tests.
 The [ASan startup issue](#candidate-residence-time-on-2026-12-29) is open.
+
+## Candidate boundary outcomes on 2026-12-29
+
+The [outcome check](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)
+reconciles completed pairs with their [recorded decisions](ARCHITECTURE.md#outcomes-at-completed-candidate-boundaries).
+It does not change which candidates succeed. The previous two sessions
+did not store the reasons needed for this check.
+
+**New device measurements.** The [same lab method](#candidate-batch-replay-on-2026-12-29)
+ran one baseline and one test with thread turnover, then repeated both
+conditions once. The local writer used the production event builders
+with a lab JSONL envelope. The four temporary services used the same
+test-signed ABI 17 image under VBS and memory integrity. All stopped
+and were removed. The test certificate matched. The signature status
+remained `UnknownError`. This is separate from production signing and
+a complete background KMON log.
+
+| Session in order | Incomplete discovery / batches | Scan calls | CID published / withheld | CID call limit | Candidate-ms |
+|---|---:|---:|---:|---:|---:|
+| Baseline 1 | 1 / 3 | 251,668 | 588 / 192 | 1 | 6,936 |
+| Turnover 1, 83 thread cycles | 3 / 3 | 403,059 | 0 / 620 | 3 | 12,384 |
+| Baseline 2 | 1 / 3 | 305,056 | 588 / 263 | 1 | 8,628 |
+| Turnover 2, 78 thread cycles | 2 / 3 | 361,152 | 573 / 228 | 1 | 10,500 |
+
+All 12 scans completed both calls for 12 candidates each. Separate
+counters checked the raw before and after exit times, active thread
+counts, matched identities, visit states and final dispositions.
+Every pair showed both an exit time and zero threads. All 144 were
+classified as terminating, including the retained exited test child
+on each scan. The aggregate counts appearances across repeated scans.
+It cannot identify 144 different processes. First successes and
+revisits were zero. Every session kept 12 initial candidates waiting.
+
+The first scan in each session had incomplete CID discovery. All four
+returned 3 with `--require-outcomes` and with the revisit requirement
+added. The counts matched but none established complete coverage.
+A positive outcome gate on a complete device session and a real
+high-load revisit bound remain unverified.
+
+**Independent replay and controls.** On copies of all 12 scan events,
+648 malformed changes failed and 12 missing outcome records were
+reported as missing. Moving one count from both termination signs to
+exit time alone left both checked totals unchanged in all 12 cases.
+The aggregate reader could not detect those changes. Retain the
+original file digest and independent source observations. The digest
+computed from an edited file alone cannot establish its origin.
+Across these and the two earlier sessions, 26 CLI results matched
+`d8029cd1` byte for byte. Four batch reports added the breakdown while
+preserving the previous fields and exits.
+
+The [simulated fixture](../tools/test-candidate-gaps.py) exercised
+14 candidates through first and repeat passes. Both passes gave three
+active outcomes, three terminating outcomes, two reconciliations with
+insufficient active-state evidence and six unverified pairs. A failed
+shared comparison affected all 14. A zero budget produced no completed
+pairs and a source change withheld the counts. The reader rejected a
+failed API comparison paired with a reported success. The 27 synthetic
+sessions covered 1,253 returns. Positive outcome checks here used
+simulation. The x64 Release suite passed 455 policy, 1,552 scheduler,
+581 console, 114 timeline, 127 image read and 3,116 command checks.
+Event replay passed 27,147 checks in 12 trials and the public-content
+suite passed 186 tests. ASan remains unverified.

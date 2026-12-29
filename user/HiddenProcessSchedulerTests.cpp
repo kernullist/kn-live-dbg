@@ -1342,7 +1342,8 @@ namespace
         // of thousands of synthetic process records.
         if (reportBatch)
         {
-            json << L",\"batch\":" << BuildHiddenProcessBatchJson(result.Scheduling);
+            json << L",\"batch\":" << BuildHiddenProcessBatchJson(result.Scheduling)
+                << L",\"outcomes\":" << BuildHiddenProcessOutcomesJson(result);
         }
         json << L",\"sample\":" << BuildHiddenProcessEventJson(result, result.Records.at(sample)) << L"}";
     }
@@ -1685,6 +1686,7 @@ std::wstring BuildHiddenProcessGapFixture()
             rounds << L",";
         }
         rounds << L"{\"batch\":" << BuildHiddenProcessBatchJson(result.Scheduling)
+            << L",\"outcomes\":" << BuildHiddenProcessOutcomesJson(result)
             << L",\"arrival\":" << BuildHiddenProcessArrivalJson(result.Scheduling) << L"}";
     };
     const auto emit = [&](const wchar_t* name, uint64_t cutoff)
@@ -1761,6 +1763,79 @@ std::wstring BuildHiddenProcessGapFixture()
         record(Run(scheduler, fixture, pair));
         emit(shared ? L"distributed" : L"concentrated", 1);
     }
+    json << L"],\"decisions\":[";
+    first = true;
+    const auto writeDecisions = [&](const HiddenProcessScanResult& result)
+    {
+        json << (first ? L"" : L",") << L"{\"batch\":" << BuildHiddenProcessBatchJson(result.Scheduling)
+            << L",\"outcomes\":" << BuildHiddenProcessOutcomesJson(result)
+            << L",\"detail\":" << BuildHiddenProcessJson(result) << L"}";
+        first = false;
+    };
+    writeDecisions({});
+    Source fixture;
+    values = Candidates(14);
+    fixture.Failed.insert(108);
+    fixture.OnSample = [](HiddenProcessLifetime& sample, bool after)
+    {
+        const auto pid = sample.Pid;
+        if (pid == 101)
+        {
+            sample.Auxiliary = true;
+        }
+        if (!after && (pid == 103 || pid == 105))
+        {
+            sample.ExitTime = 1;
+        }
+        if (after && (pid == 104 || pid == 105))
+        {
+            sample.ActiveThreads = 0;
+        }
+        if (!after && (pid == 106 || pid == 113))
+        {
+            sample.HasStateFlags = false;
+        }
+        if (after && (pid == 107 || pid == 111))
+        {
+            sample.StateTransition = true;
+        }
+        if (after && pid == 109)
+        {
+            ++sample.CreateTime;
+        }
+        if (after && pid == 110)
+        {
+            sample.HasExitTime = false;
+        }
+        if (!after && pid == 112)
+        {
+            sample.HasAuxiliary = false;
+        }
+    };
+    fixture.OnInventory = [](HiddenProcessComparison& views)
+    {
+        for (const auto pid : {100u, 101u, 106u, 107u, 112u})
+        {
+            views.Kernel.Entries[pid] = {0xffff800000000000ull + uint64_t{pid} * 4096, 100000 + pid, true};
+            if (pid != 101 && pid != 112)
+            {
+                views.Spi.insert(pid);
+            }
+        }
+    };
+    writeDecisions(Run(scheduler, fixture, values));
+    writeDecisions(Run(scheduler, fixture, values));
+    fixture.OnInventory = [](HiddenProcessComparison& views)
+    {
+        views.SpiComplete = false;
+    };
+    writeDecisions(Run(scheduler, fixture, values));
+    writeDecisions(Run(scheduler, fixture, values, 0));
+    fixture.OnCompare = [&fixture]()
+    {
+        ++fixture.Connection;
+    };
+    writeDecisions(Run(scheduler, fixture, values));
     json << L"]}";
     return json.str();
 }

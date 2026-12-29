@@ -352,6 +352,89 @@ std::wstring BuildHiddenProcessBatchJson(const HiddenProcessScheduling& s)
     return json.str();
 }
 
+namespace
+{
+    std::wstring_view BoundaryOutcome(const HiddenProcessRecord& record)
+    {
+        const auto& decision = record.Decision;
+        const auto& before = record.Qualification.Before;
+        const auto& after = record.Qualification.After;
+        switch (decision.Disposition)
+        {
+        case HiddenProcessDisposition::Terminating:
+        {
+            const bool exited = before.ExitTime || after.ExitTime;
+            const bool empty = !before.ActiveThreads || !after.ActiveThreads;
+            if (exited && empty)
+            {
+                return L"exit_and_zero_threads";
+            }
+            return exited ? L"exit_time" : empty ? L"zero_threads" : L"unclassified";
+        }
+        case HiddenProcessDisposition::Reconciled:
+            // The membership decision precedes the active-state check.
+            if (!before.HasStateFlags || !after.HasStateFlags)
+            {
+                return L"reconciled_flags_unavailable";
+            }
+            return before.StateTransition || after.StateTransition ? L"reconciled_transition" : L"reconciled";
+        case HiddenProcessDisposition::Auxiliary:
+            return L"auxiliary";
+        case HiddenProcessDisposition::CrossViewDiscrepancy:
+            return L"discrepancy";
+        case HiddenProcessDisposition::Unverified:
+            return decision.Reason ? decision.Reason : L"unclassified";
+        default:
+            return L"unclassified";
+        }
+    }
+}
+
+std::wstring BuildHiddenProcessOutcomesJson(const HiddenProcessScanResult& result)
+{
+    const auto& s = result.Scheduling;
+    std::wostringstream json;
+    json.exceptions(std::ios::badbit | std::ios::failbit);
+    json.imbue(std::locale::classic());
+    json << L"{\"schema\":\"kn.candidate_outcomes.v1\",\"batch\":" << s.Batch
+        << L",\"status\":\"" << s.RevisitStatus << L"\"";
+    if (std::wstring_view(s.RevisitStatus) == L"measured")
+    {
+        // Look up only completed decisions. Never print a free-form
+        // reason or use per-record KMON output as the denominator.
+        static constexpr std::wstring_view names[] =
+        {
+            L"reconciled", L"auxiliary", L"discrepancy", L"exit_time", L"zero_threads", L"exit_and_zero_threads",
+            L"reconciled_flags_unavailable", L"reconciled_transition", L"incomplete_comparison",
+            L"identity_unavailable", L"identity_changed", L"lifecycle_unavailable",
+            L"lifecycle_transition", L"auxiliary_unavailable", L"unclassified"
+        };
+        std::array<uint32_t, std::size(names)> counts{};
+        for (const auto& record : result.Records)
+        {
+            if (!record.Qualification.BoundaryComplete)
+            {
+                continue;
+            }
+            const auto reason = BoundaryOutcome(record);
+            size_t index = 0;
+            while (index + 1 < counts.size() && reason != names[index])
+            {
+                ++index;
+            }
+            ++counts[index];
+        }
+        json << L",\"source_epoch\":" << s.SourceEpoch << L",\"completed\":{";
+        for (size_t i = 0; i < counts.size(); ++i)
+        {
+            json << (i ? L"," : L"") << L"\"" << names[i] << L"\":" << counts[i];
+        }
+        json << L"}";
+    }
+    json << L"}";
+    return json.str();
+}
+
 std::wstring BuildProcessBudgetJson(const HiddenProcessReadLog& log)
 {
     const auto& b = log.Budget;

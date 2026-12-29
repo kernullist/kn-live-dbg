@@ -298,6 +298,11 @@ COLLECTORS = ("system_process_information", "toolhelp", "handle_owners", "cid")
 STOP_REASONS = ("clock_conflict", "cancelled", "deadline", "parse_limit", "call_limit", "byte_limit")
 COLLECTOR_STOPS = (*STOP_REASONS, "source_changed", "receipt_limit")
 DEPARTURES = ("left_waiting", "left_unattempted", "left_observed")
+ACTIVE = ("reconciled", "auxiliary", "discrepancy")
+OUTCOMES = (*ACTIVE, "exit_time", "zero_threads", "exit_and_zero_threads",
+            "reconciled_flags_unavailable", "reconciled_transition", "incomplete_comparison",
+            "identity_unavailable", "identity_changed", "lifecycle_unavailable",
+            "lifecycle_transition", "auxiliary_unavailable", "unclassified")
 
 
 def evidence(fields, key):
@@ -425,16 +430,36 @@ def check_batch(b, fields):
             and reads["operation_id"] == budget["operation_id"] == inventory["operation_id"])
     if budget["clock_valid"]:
         require(int(budget["started_ms"]) <= b["started_ms"] <= b["finished_ms"] <= int(budget["ended_ms"]))
-    return a, d, reads, budget, inventory["collectors"][:4]
+    return a, d, reads, budget, inventory["collectors"]
+
+
+def check_outcomes(b, value):
+    base = {"schema", "status", "batch"}
+    require(value["schema"] == "kn.candidate_outcomes.v1" and value["status"] == b["status"]
+            and count(value["batch"]) and value["batch"] == b["batch"])
+    if b["status"] != "measured":
+        require(set(value) == base)
+        return None
+    require(set(value) == base | {"source_epoch", "completed"} and count(value["source_epoch"])
+            and value["source_epoch"] == b["source_epoch"])
+    counts = value["completed"]
+    require(type(counts) is dict and set(counts) == set(OUTCOMES) and all(map(count, counts.values()))
+            and sum(counts.values()) == b["completed_boundaries"]
+            and sum(counts[k] for k in ACTIVE) == b["timed_successes"])
+    # One shared comparison serves the entire batch.
+    require(counts["incomplete_comparison"] in (0, b["completed_boundaries"]))
+    return counts
 
 
 class BatchCheck:
     """Rebuild session totals in file order, holding only the previous queue."""
 
-    def __init__(self):
+    def __init__(self, require_outcomes=False):
         self.seq = self.last = self.area = self.initial = 0
         self.previous = self.start = None
         self.broken = False
+        self.require_outcomes = require_outcomes
+        self.outcomes = dict(rows=0, missing=0, boundaries=0, completed=dict.fromkeys(OUTCOMES, 0), passed=False)
         self.result = dict(status="missing", passed=False, batch_rows=0, missing_evidence=0, missing_batches=0, not_run=0,
                            inventory_incomplete=0, incomplete_sources=dict.fromkeys(SOURCES, 0),
                            collectors={k: dict(observed=0, published=0, withheld=0, stops={}) for k in COLLECTORS},
@@ -462,6 +487,9 @@ class BatchCheck:
             return
         b = evidence(fields, "candidate_batch_json")
         data = check_batch(b, fields)
+        counts = None
+        if "candidate_outcomes_json" in fields:
+            counts = check_outcomes(b, evidence(fields, "candidate_outcomes_json"))
         if not b["batch"]:
             # Expiry before qualification leaves the previous queue
             # intact. Account for any actual discovery work separately.
@@ -487,7 +515,20 @@ class BatchCheck:
             self.previous = None
             return
         a, d, reads, budget, collectors = data
-        self.record_collectors(collectors)
+        if counts is not None:
+            # A missing kernel comparison can be the only failure,
+            # but either failed API must also preclude all successes.
+            comparison = collectors[len(COLLECTORS):]
+            require(all(type(c["complete"]) is bool for c in comparison))
+            if not all(c["complete"] for c in comparison):
+                require(counts["incomplete_comparison"] == b["completed_boundaries"])
+            self.outcomes["rows"] += 1
+            self.outcomes["boundaries"] += b["completed_boundaries"]
+            for key, n in counts.items():
+                self.outcomes["completed"][key] += n
+        else:
+            self.outcomes["missing"] += 1
+        self.record_collectors(collectors[:4])
         for source in SOURCES:
             r["incomplete_sources"][source] += int(not d["complete"][source])
         r["unvisited"] += d["hint_inputs"]["unvisited"]
@@ -524,6 +565,9 @@ class BatchCheck:
 
     def finish(self, report):
         r, g, end, p = self.result, report["gaps"], report["end"], self.previous
+        outcomes = self.outcomes
+        if self.require_outcomes or outcomes["rows"]:
+            r["outcomes"] = outcomes
         require(self.seq < report["sequence"] and self.last <= g["batch"] and r["batch_rows"] <= g["returned"]
                 and r["not_run"] <= g["no_inventory"])
         r["missing_batches"] = g["returned"] - r["batch_rows"]
@@ -547,16 +591,18 @@ class BatchCheck:
         partial = g["status"] != "measured" or r["refused"] or r["epoch_changes"] or any(r["budget_stops"].values())
         r["status"] = "partial" if partial else "measured" if r["candidate_slots"] else "empty"
         r["passed"] = r["status"] == "measured"
+        outcomes["passed"] = (r["passed"] and outcomes["rows"] == g["batch"] and outcomes["boundaries"] > 0
+                              and not outcomes["completed"]["unclassified"])
         return r
 
 
-def live_log(path, limit=None, require_initial_revisit=False, require_batches=False):
+def live_log(path, limit=None, require_initial_revisit=False, require_batches=False, require_outcomes=False):
     def version(stat):
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
     require(path.is_file())
     receipt = None
-    batches = BatchCheck() if require_batches else None
+    batches = BatchCheck(require_outcomes) if require_batches or require_outcomes else None
     digest = hashlib.sha256()
     offset = line = 0
     with path.open("rb") as stream:
@@ -607,14 +653,19 @@ def main():
     parser.add_argument("--require-batches", action="store_true",
                         help="require a continuous, nonempty series of process read events with complete discovery "
                              "and matching candidate, time and visit totals")
+    parser.add_argument("--require-outcomes", action="store_true",
+                        help="also require batch evidence and a classification for every completed boundary, "
+                             "with at least one such boundary")
     args = parser.parse_args()
     if args.max_candidate_gap_ms is not None and not count(args.max_candidate_gap_ms):
         parser.error("limit must be an unsigned 64-bit integer")
-    result = live_log(args.live_log, args.max_candidate_gap_ms, args.require_initial_revisit, args.require_batches)
+    result = live_log(args.live_log, args.max_candidate_gap_ms, args.require_initial_revisit,
+                      args.require_batches, args.require_outcomes)
     print(json.dumps(result, separators=(",", ":")))
     missed = (("budget" in result and not result["budget"]["passed"]) or
               (args.require_initial_revisit and not result["initial_revisit"]["passed"]) or
-              (args.require_batches and not result["batches"]["passed"]))
+              (args.require_batches and not result["batches"]["passed"]) or
+              (args.require_outcomes and not result["batches"]["outcomes"]["passed"]))
     return 3 if missed else 0
 
 

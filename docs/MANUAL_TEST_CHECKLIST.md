@@ -295,6 +295,18 @@ reverse two, or change a start tick to alter the integral. Expect 3 for
 the omission and 1 for each inconsistency. Compare [controlled and device
 results](VALIDATION.md#candidate-batch-replay-on-2026-12-29).
 
+Repeat with `--require-outcomes` alone and with the revisit requirement.
+Compare the [decision counts](VALIDATION.md#candidate-boundary-outcomes-on-2026-12-29)
+with both lifetime samples in the controlled fixture. Check exit time
+only, zero threads only, both signs across different samples, a
+reconciliation with unreadable flags and one with a transition. Check
+that an unfinished pair contributes nothing. Retain all completed
+pairs when the shared comparison fails. On copies, delete one reason,
+move a termination to an active outcome and contradict a comparison
+flag. Keep a separate control that moves one termination to another
+termination reason without changing either total. Check the original
+file digest and source evidence for that case.
+
 Run the offline controller with `--self-test timeline` for equal IDs after
 clear, short pages and the frozen tail. In `--self-test console`, check
 `kmon-lifecycle-regression` for full queues and eviction at the fence.

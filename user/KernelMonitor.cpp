@@ -10376,17 +10376,19 @@ void KernelMonitor::IngestLiveTimeline(size_t maxCount, uint64_t budgetMs)
     }
 }
 
-static KmonEvent KmonProcessReads(const HiddenProcessReadLog& log, const HiddenProcessScheduling& stats,
-    const HiddenProcessDiscovery& discovery, uint64_t timestamp)
+static KmonEvent KmonProcessReads(const HiddenProcessReadLog& log, const HiddenProcessScanResult& result,
+    uint64_t timestamp)
 {
+    const auto& stats = result.Scheduling;
     KmonEvent event = {};
     event.Timestamp = timestamp;
     event.Kind = L"coverage.process_reads";
     event.Summary = L"Cross-view scalar reads and PID lookups";
     event.Evidence[L"process_reads_json"] = BuildHiddenProcessReadsJson(log, false);
-    event.Evidence[L"discovery_json"] = BuildHiddenProcessDiscoveryJson(discovery);
+    event.Evidence[L"discovery_json"] = BuildHiddenProcessDiscoveryJson(result.Discovery);
     event.Evidence[L"arrival_reservation_json"] = BuildHiddenProcessArrivalJson(stats);
     event.Evidence[L"candidate_batch_json"] = BuildHiddenProcessBatchJson(stats);
+    event.Evidence[L"candidate_outcomes_json"] = BuildHiddenProcessOutcomesJson(result);
     if (log.Budget.Enabled)
     {
         event.Evidence[L"process_budget_json"] = BuildProcessBudgetJson(log);
@@ -10562,7 +10564,7 @@ void KernelMonitor::ScanHiddenProcesses(const KmonDiscoveryStep* step)
 
     if (result.ReadLog)
     {
-        RecordEvent(KmonProcessReads(*result.ReadLog, result.Scheduling, result.Discovery, ts));
+        RecordEvent(KmonProcessReads(*result.ReadLog, result, ts));
     }
     if (auto change = KmonCandidateTurnover(result.Scheduling, ts))
     {
@@ -25493,7 +25495,8 @@ bool KernelMonitorSelfTest()
     do
     {
         {
-            HiddenProcessScheduling stats;
+            HiddenProcessScanResult scan;
+            auto& stats = scan.Scheduling;
             if (KmonCandidateTurnover(stats, 0))
             {
                 break;
@@ -25591,12 +25594,17 @@ bool KernelMonitorSelfTest()
             }
             stats.RevisitStatus = L"measured";
             stats.TimedSuccesses = 1;
-            HiddenProcessDiscovery discovery;
+            auto& discovery = scan.Discovery;
             discovery.Measured = true;
             discovery.Offered = discovery.Accepted = 2;
             discovery.Observed = discovery.HintPids = discovery.Candidates = 1;
             discovery.EligibleByMask[32] = 1;
-            auto reads = KmonProcessReads(log, stats, discovery, stamp);
+            auto& active = scan.Records.emplace_back();
+            active.Qualification.BoundaryComplete = true;
+            active.Qualification.Before.HasStateFlags = active.Qualification.After.HasStateFlags = true;
+            active.Decision.Disposition = HiddenProcessDisposition::Reconciled;
+            active.Decision.StableLifetime = true;
+            auto reads = KmonProcessReads(log, scan, stamp);
             if (!KmonWatchUnconditional(reads)) { break; }
             owner->RecordEvent(std::move(reads));
             const auto summaries = owner->Recent(1, false);
@@ -25610,6 +25618,9 @@ bool KernelMonitorSelfTest()
                 summaries[0].Evidence.at(L"candidate_batch_json") != BuildHiddenProcessBatchJson(stats) ||
                 summaries[0].Evidence.at(L"candidate_batch_json").find(L"\"timed_successes\":1") == std::wstring::npos ||
                 FormatKmonJsonLine(summaries[0]).find(L"kn.candidate_batch.v1") == std::wstring::npos ||
+                summaries[0].Evidence.at(L"candidate_outcomes_json") != BuildHiddenProcessOutcomesJson(scan) ||
+                summaries[0].Evidence.at(L"candidate_outcomes_json").find(L"\"reconciled\":1") == std::wstring::npos ||
+                FormatKmonJsonLine(summaries[0]).find(L"kn.candidate_outcomes.v1") == std::wstring::npos ||
                 summaries[0].Evidence.at(L"arrival_reservation_json").find(L"\"succeeded\":1") == std::wstring::npos ||
                 summaries[0].Evidence.at(L"process_reads_json").find(L"\"lookup_returned_bytes\":39") == std::wstring::npos ||
                 FormatKmonJsonLine(summaries[0]).find(L"lookup_reply_short") == std::wstring::npos ||

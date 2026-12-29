@@ -300,6 +300,7 @@ std::wstring BuildHiddenProcessSessionEndJson(const HiddenProcessSessionEnd& tai
 std::wstring BuildHiddenProcessTurnoverJson(const HiddenProcessScheduling& scheduling);
 std::wstring BuildHiddenProcessArrivalJson(const HiddenProcessScheduling& scheduling);
 std::wstring BuildHiddenProcessBatchJson(const HiddenProcessScheduling& scheduling);
+std::wstring BuildHiddenProcessOutcomesJson(const HiddenProcessScanResult& result);
 std::wstring BuildHiddenProcessReadsFixture();
 std::wstring BuildHiddenProcessReadsJson(const HiddenProcessReadLog& log, bool ranges);
 std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result, bool readRanges = false);
