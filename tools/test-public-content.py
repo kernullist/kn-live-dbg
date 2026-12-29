@@ -1684,6 +1684,7 @@ class PublicContentTests(unittest.TestCase):
                          dict(rotation_sha256="a" * 64),
                          dict(scan_schedule=None),
                          dict(timed_scans=3, period_ms=5000, max_dispatch_gap_ms=None),
+                         dict(by_dispatch=1, during_preparation=1, after_start_without_calls=0, after_start_with_calls=2),
                          dict(bytes=1200, rows=4, first_seq=8, last_seq=11, rotation_sha256="b" * 64),
                          dict(exit_and_zero_threads=1, zero_threads=0),
                          dict(reconciled_flags_unavailable=0, reconciled_transition=1)):
@@ -1692,6 +1693,8 @@ class PublicContentTests(unittest.TestCase):
                     rules = {f["rule"] for f in AUDIT.inspect("copy.txt", fragment.encode(encoding))}
                     self.assertIn("private-evidence-bundle", rules)
             for note in (batch["schema"], json.dumps(dict(success_revisits=0)),
+                         json.dumps([dict(by_dispatch=1), dict(during_preparation=2),
+                                     dict(after_start_without_calls=3), dict(after_start_with_calls=4)]),
                          json.dumps([dict(exit_and_zero_threads=1), dict(zero_threads=1)]),
                          json.dumps([dict(candidate_slots=2), dict(batch_rows=1, inventory_incomplete=0)])):
                 self.assertFalse(AUDIT.inspect("note.txt", note.encode(encoding)))

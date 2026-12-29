@@ -10768,6 +10768,23 @@ to check coverage of individual candidates.
 | `last_end_to_cutoff_ms` | Time between the last budget end and the candidate cutoff |
 | `overdue_at_cutoff_ms` | Time beyond the next due tick at cutoff, zero if still on time |
 
+The same option reports `scan_schedule.deadlines` when timing matches.
+It is null if the schedule cannot be reconciled. Each count covers one
+stage of [expiry](ARCHITECTURE.md#candidate-scan-deadlines) under the
+10,000 ms budget. A zero is meaningful only in a matched schedule.
+
+| Counter | When the age reached the limit |
+| --- | --- |
+| `by_dispatch` | At or before dispatch |
+| `during_preparation` | After dispatch and at or before the scanner's first tick |
+| `after_start_without_calls` | Later, with no calls charged |
+| `after_start_with_calls` | Later, with at least one call charged |
+
+Only a recorded `deadline` counts. A cancellation can take precedence.
+Check `batches.budget_stops` for the other reasons. The budget can expire
+after work starts even if some observations succeeded. Compare the
+actual batch and outcome totals. See the [background replay](VALIDATION.md#candidate-scan-deadlines-on-2026-12-29).
+
 A balanced overall time sum can still fail validation. For example,
 if an initial candidate waits for the entire session, that wait must
 account for the full interval from `started_ms` to `cutoff_ms`. The

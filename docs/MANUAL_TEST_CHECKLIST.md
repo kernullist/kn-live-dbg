@@ -386,6 +386,13 @@ file digest and source evidence for that case.
   clears or rotation, compare bytes in their original order. Reject
   an adjacent row swap even with its updated digest. Check recording
   order, source completeness and scan timing separately.
+- Check [deadline accounting](ARCHITECTURE.md#candidate-scan-deadlines)
+  at 9,999 and 10,000 ms. Include a late dispatch, a late start after
+  an on-time dispatch and a deadline after entry with and without
+  charged work. Test simultaneous cancellation. Check that a matched
+  schedule can still return 3 for incomplete collection. Retain all
+  timed budgets when removing an arrival record. Reject work on an
+  expired start, even after recalculating the digest.
 
 Run the offline controller with `--self-test timeline` for equal IDs after
 clear, short pages and the frozen tail. In `--self-test console`, check

@@ -657,7 +657,127 @@ def native_rows(case, end):
     return rows
 
 
-def schedule_controls(run, case, end):
+def deadline_controls(run, source, skipped, schedule, histogram):
+    # All five dispatches return, but none reaches a candidate batch.
+    # The last cancellation has priority over an already expired budget.
+    waits = [10000, 9999, 9999, 0, 10002]
+    prep = [0, 1, 0, 0, 0]
+    work = [0, 0, 1, 10000, 0]
+    count = len(waits)
+    period = 5000
+    rows = deepcopy(source[:count] + source[-3:-1]) + [json.loads(skipped)]
+    rows[-1]["evidence"].update({k: source[-1]["evidence"][k] for k in
+                                 ("boot_id", "session_id", "observation_schema", "display_suppressed")})
+    due = 101
+    dispatches = []
+    for i, row in enumerate(rows, 1):
+        row["seq"] = i
+    for i in range(count):
+        fields = rows[i]["evidence"]
+        budget = json.loads(fields["process_budget_json"])
+        dispatch = due + waits[i]
+        dispatches.append(dispatch)
+        start = dispatch + prep[i]
+        end = start + work[i]
+        budget.update(due_ms=str(due), dispatched_ms=str(dispatch), started_ms=str(start), ended_ms=str(end),
+                      queue_ms=waits[i], preparation_ms=prep[i], execution_ms=work[i], age_ms=end - due,
+                      cleanup_calls=0, stopped="cancelled" if i == 4 else "deadline")
+        due = end + period
+        if i == 3:
+            inventory = json.loads(fields["inventory_queries_json"])
+            inventory["collectors"] = inventory["collectors"][:4]
+            fields["inventory_queries_json"] = json.dumps(inventory)
+        else:
+            budget.update(total_calls=0, charged_bytes=0)
+            for group in budget["groups"]:
+                group.update(calls=0, bytes=0)
+            for key in ("inventory_queries_json", "supplement_reads_json"):
+                del fields[key]
+            reads = json.loads(fields["process_reads_json"])
+            reads.update(recorded=0, invoked=0, accepted=0, lookups=0, undescribed=0, outcomes=[])
+            fields["process_reads_json"] = json.dumps(reads)
+            fields["discovery_json"] = json.dumps(dict(schema="kn.process_discovery.v1", measured=False))
+        fields["process_budget_json"] = json.dumps(budget)
+        fields["arrival_reservation_json"] = json.dumps(dict(scope="candidate_arrivals", batch=0,
+            source_epoch=0, entered=None, reserved=0, attempted=0, paired=0, succeeded=0, single_cost=False))
+        for key in ("candidate_batch", "candidate_outcomes"):
+            fields[key + "_json"] = json.dumps(dict(schema="kn." + key + ".v1", batch=0, status="not_run"))
+
+    for key in ("session_end_json", "candidate_gaps_json", "candidate_revisits_json"):
+        item = json.loads(rows[-1]["evidence"][key])
+        item["cutoff_ms"] = end
+        if key == "candidate_gaps_json":
+            item.update(no_device=0, no_inventory=count)
+        rows[-1]["evidence"][key] = json.dumps(item)
+    gaps = [b - a for a, b in zip(dispatches, dispatches[1:])]
+    service = histogram([0, 1, 1, 10000, 0])
+    schedule.update(turns=str(count), overrunning_turns="1")
+    schedule["groups"][0].update(started_cycles=str(count), returned_cycles=str(count),
+        periodic_due_ms=str(due), due_to_first_dispatch=histogram(waits), cycle_service=service,
+        due_to_returned_cycle=histogram([10000] * 4 + [10002]))
+    schedule["phases"][0].update(attempts=str(count), returned=str(count), last_attempt_ms=str(dispatches[-1]),
+        last_return_ms=str(end), service=service, overruns="1", attempt_gap=histogram(gaps))
+    rows[-3]["evidence"]["discovery_scheduling_json"] = json.dumps(schedule)
+
+    def encode():
+        return b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+
+    def check():
+        data = encode()
+        options = [(io.BytesIO(data), len(data), hashlib.sha256(data).hexdigest())]
+        return API["read_parts"](options, None, False, False, False, period)["scan_schedule"]
+
+    raw = encode()
+    report = run(raw, 3, recording=hashlib.sha256(raw).hexdigest(), period=period)
+    timing = report["scan_schedule"]
+    assert timing["matched"] and not timing["passed"] and report["batches"]["not_run"] == count
+    same(timing["deadlines"], dict(by_dispatch=1, during_preparation=1, after_start_without_calls=1,
+                                   after_start_with_calls=1))
+    same(report["batches"]["budget_stops"]["cancelled"], 1)
+    same(report["batches"]["budget_stops"]["deadline"], 4)
+    edits = 0
+    for row in rows[:3]:
+        fields = row["evidence"]
+        for section, keys in (("process_reads_json", ("recorded", "refused", "invoked", "accepted", "lookups",
+                                                      "undescribed", "outcomes", "extra")),
+                              ("arrival_reservation_json", ("batch", "source_epoch", "reserved", "attempted",
+                                                            "paired", "succeeded", "single_cost", "entered", "extra")),
+                              ("process_budget_json", ("cleanup_calls", "parse_ms", "max_age_ms", "stopped", "extra")),
+                              ("discovery_json", ("measured", "candidates"))):
+            original = fields[section]
+            for key in keys:
+                changed = json.loads(original)
+                changed[key] = {"outcomes": [0], "stopped": "byte_limit", "max_age_ms": 9999,
+                                "single_cost": True, "measured": True}.get(key, 1)
+                fields[section] = json.dumps(changed)
+                reject(check)
+                edits += 1
+            fields[section] = original
+        for key in ("inventory_queries_json", "supplement_reads_json"):
+            fields[key] = rows[3]["evidence"][key]
+            reject(check)
+            edits += 1
+            del fields[key]
+        original = fields["process_budget_json"]
+        for unit, total in (("calls", "total_calls"), ("bytes", "charged_bytes"), ("extra", None)):
+            changed = json.loads(original)
+            changed["groups"][0][unit] = 1
+            if total:
+                changed[total] = 1
+            fields["process_budget_json"] = json.dumps(changed)
+            reject(check)
+            edits += 1
+        fields["process_budget_json"] = original
+        for key in ("arrival_reservation_json", "candidate_outcomes_json", "candidate_batch_json"):
+            saved = fields.pop(key)
+            missing = check()
+            assert not missing["matched"] and missing["deadlines"] is None and missing["timed_scans"] == count
+            fields[key] = saved
+    same(check(), timing)
+    print(f"Simulated deadlines passed: four expiry stages, cancellation priority and {edits} disagreements")
+
+
+def schedule_controls(run, case, end, skipped):
     # Independent model with a nonzero queue delay and a variable interval
     # between the last budget sample and the discovery callback's return.
     rows = native_rows(case, end)
@@ -718,6 +838,8 @@ def schedule_controls(run, case, end):
                     invalid_clocks="0", active_phase=None, active_service_ms=None, groups=[group], phases=[phase],
                     turns=n, overrunning_turns=phase["overruns"])
     expected = dict(period_ms=period, timed_scans=len(scans), attempts=len(scans), matched=True, passed=True,
+                    deadlines=dict(by_dispatch=0, during_preparation=0, after_start_without_calls=0,
+                                   after_start_with_calls=0),
                     max_queue_ms=max(wait), max_dispatch_gap_ms=max(gaps), max_between_scans_ms=max(between),
                     max_end_to_return_ms=max(overhead), last_end_to_cutoff_ms=cutoff - last[1],
                     overdue_at_cutoff_ms=max(0, cutoff - last[1] - period))
@@ -739,6 +861,7 @@ def schedule_controls(run, case, end):
     assert not run(absent, 3, recording=digest(absent), period=period)["scan_schedule"]["matched"]
     same(check(), expected)
     raw = encode()
+    deadline_controls(run, rows, skipped, deepcopy(schedule), histogram)
     same(run(raw, 0, recording=digest(raw), period=period)["scan_schedule"], expected)
     assert "scan_schedule" not in run(raw, 0, recording=digest(raw))
     split = raw.index(b"\n") + 1
@@ -759,6 +882,9 @@ def schedule_controls(run, case, end):
     first["process_budget_json"] = json.dumps(moved)
     same(check(), expected)
     run(encode(), 1, recording=digest(raw), period=period)
+    first["process_budget_json"] = original
+    first["process_budget_json"] = json.dumps(dict(json.loads(original), stopped="deadline"))
+    reject(check)
     first["process_budget_json"] = original
 
     changes = [(schedule, "invalid_clocks", "1"), (schedule, "active_phase", "hidden_processes"),
@@ -982,7 +1108,7 @@ def cli(steady, churn, failed, controls, distribution):
             return [encode_row(i, batch_parts(r)) for i, r in enumerate(case["rounds"], 1)] + [line(case)]
 
         recording_controls(run, distributed, line(distributed))
-        schedule_controls(run, steady, line(steady))
+        schedule_controls(run, steady, line(steady), line(controls[2]))
         events = journal(distributed)
         full = b"".join(events)
         assert "batches" not in run(full, 0)

@@ -15,6 +15,7 @@ LIMITS = [0, 999, 4999, 29999, 59999]
 UNAVAILABLE = ("source_changed", "clock_conflict", "interrupted", "overflow", "inconsistent", "not_run")
 ROTATION_COUNT = 5
 ROTATION_BYTES = 100 << 20
+SCAN_MAX_AGE_MS = 10000
 
 
 def require(condition):
@@ -359,12 +360,16 @@ def check_discovery(d, inventory):
     return all(flags.values()) and not hints["unvisited"]
 
 
-def check_arrivals(b, a):
+def check_arrival_fields(a):
     require(set(a) == {"scope", "batch", "source_epoch", "entered", "reserved", "attempted", "paired",
                        "succeeded", "single_cost"} and a["scope"] == "candidate_arrivals"
             and all(count(a[k]) for k in ("batch", "source_epoch", "reserved", "attempted", "paired", "succeeded"))
-            and a["batch"] == b["batch"] and a["source_epoch"] == b["source_epoch"]
             and type(a["single_cost"]) is bool and (not a["single_cost"] or a["reserved"]))
+
+
+def check_arrivals(b, a):
+    check_arrival_fields(a)
+    require(a["batch"] == b["batch"] and a["source_epoch"] == b["source_epoch"])
     entered = a["entered"]
     require(entered is None or (count(entered) and entered <= b["candidates"]))
     require(all(b[k] is None for k in DEPARTURES) if entered is None else all(count(b[k]) for k in DEPARTURES))
@@ -626,6 +631,34 @@ class Latency:
         raise ValueError("inconsistent discovery histogram")
 
 
+def check_unstarted_scan(fields, reads, budget, discovery):
+    # The initial budget check runs before layout and inventory work.
+    # A cancellation can win at the same tick as the deadline.
+    require(set(budget) == {"schema", "operation_id", "clock", "scheduled", "clock_valid", "finished", "stopped",
+                            "due_ms", "dispatched_ms", "started_ms", "ended_ms", "queue_ms", "preparation_ms",
+                            "execution_ms", "age_ms", "parse_ms", "max_age_ms", "max_parse_ms", "max_calls",
+                            "max_bytes", "total_calls", "charged_bytes", "cleanup_calls", "groups"}
+            and all(set(group) == {"kind", "calls", "bytes"} for group in budget["groups"])
+            and budget["stopped"] in ("deadline", "cancelled")
+            and all(count(budget[k]) and not budget[k]
+                    for k in ("total_calls", "charged_bytes", "cleanup_calls", "parse_ms")))
+    require(set(reads) == {"schema", "scope", "operation_id", "source_id", "allow_residency_changes", "consistency",
+                           "connection_epoch", "clock", "address_space", "payload_exported", "recorded", "refused",
+                           "invoked", "accepted", "lookups", "outcomes", "undescribed", "receipts"}
+            and all(count(reads[k]) and not reads[k]
+                    for k in ("recorded", "refused", "invoked", "accepted", "lookups", "undescribed"))
+            and reads["outcomes"] == [] and "inventory_queries_json" not in fields
+            and "supplement_reads_json" not in fields)
+    arrivals = evidence(fields, "arrival_reservation_json")
+    check_arrival_fields(arrivals)
+    require(set(discovery) == {"schema", "measured"} and discovery["schema"] == "kn.process_discovery.v1"
+            and discovery["measured"] is False and arrivals["entered"] is None
+            and not any(arrivals[k] for k in ("batch", "source_epoch", "reserved", "attempted", "paired", "succeeded")))
+    for key in ("candidate_batch_json", "candidate_outcomes_json"):
+        row = evidence(fields, key)
+        require(row["status"] == "not_run" and count(row["batch"]) and not row["batch"])
+
+
 class ScanSchedule:
     """Compare serial scan budgets with the final one-phase discovery group."""
 
@@ -639,6 +672,8 @@ class ScanSchedule:
         self.last = self.final = None
         self.broken = False
         self.overruns = self.after_end = self.between = 0
+        self.deadlines = dict(by_dispatch=0, during_preparation=0, after_start_without_calls=0,
+                              after_start_with_calls=0)
 
     def complete(self, returned):
         due, dispatch, end = self.last
@@ -650,7 +685,7 @@ class ScanSchedule:
         self.overruns += int(returned - dispatch > 250)
         self.after_end = max(self.after_end, returned - end)
 
-    def add(self, budget):
+    def add(self, budget, fields, reads):
         # A directly invoked scan can also carry due and dispatch ticks.
         # The group and phase totals below are independent of that flag.
         if "scheduled" in budget:
@@ -659,6 +694,27 @@ class ScanSchedule:
             self.broken = True
             return
         due, dispatch, start, end = (int(budget[k]) for k in ("due_ms", "dispatched_ms", "started_ms", "ended_ms"))
+        require(budget["max_age_ms"] == SCAN_MAX_AGE_MS and budget["stopped"] != "clock_conflict")
+        require(all(group["calls"] or not group["bytes"] for group in budget["groups"]))
+        if budget["stopped"]:
+            required = ("candidate_batch_json", "candidate_outcomes_json", "arrival_reservation_json", "discovery_json")
+            if not all(key in fields for key in required):
+                # Preserve the denominator of timed budgets even without proof of work.
+                self.broken = True
+            else:
+                discovery = evidence(fields, "discovery_json")
+                if start - due >= SCAN_MAX_AGE_MS or discovery["measured"] is False:
+                    check_unstarted_scan(fields, reads, budget, discovery)
+        if budget["stopped"] == "deadline":
+            require(end - due >= SCAN_MAX_AGE_MS)
+            if dispatch - due >= SCAN_MAX_AGE_MS:
+                self.deadlines["by_dispatch"] += 1
+            elif start - due >= SCAN_MAX_AGE_MS:
+                self.deadlines["during_preparation"] += 1
+            elif budget["total_calls"]:
+                self.deadlines["after_start_with_calls"] += 1
+            else:
+                self.deadlines["after_start_without_calls"] += 1
         if self.last is not None:
             self.complete(due - self.period)
             if not self.broken:
@@ -670,7 +726,8 @@ class ScanSchedule:
     def finish(self, receipt):
         result = dict(period_ms=self.period, timed_scans=self.wait.samples, attempts=None, matched=False, passed=False,
                       max_queue_ms=None, max_dispatch_gap_ms=None, max_between_scans_ms=None,
-                      max_end_to_return_ms=None, last_end_to_cutoff_ms=None, overdue_at_cutoff_ms=None)
+                      max_end_to_return_ms=None, last_end_to_cutoff_ms=None, overdue_at_cutoff_ms=None,
+                      deadlines=None)
         scheduler = self.final
         if scheduler is None:
             return result
@@ -732,7 +789,8 @@ class ScanSchedule:
                 or any(group[k] != empty for k in ("failed_cycle_service", "due_to_faulted_cycle"))
                 or any(phase[k] != empty for k in ("failed_service", "cancelled_service", "continued_service"))):
             return result
-        result.update(matched=True, passed=recording["passed"], max_queue_ms=self.wait.maximum,
+        result.update(matched=True, passed=recording["passed"], deadlines=self.deadlines.copy(),
+                      max_queue_ms=self.wait.maximum,
                       max_dispatch_gap_ms=self.gap.maximum, max_between_scans_ms=self.between,
                       max_end_to_return_ms=self.after_end, last_end_to_cutoff_ms=cutoff - self.last[2],
                       overdue_at_cutoff_ms=max(0, cutoff - next_due))
@@ -817,7 +875,7 @@ class RecordingCheck:
         budget = evidence(fields, "process_budget_json")
         check_budget(budget)
         if self.schedule:
-            self.schedule.add(budget)
+            self.schedule.add(budget, fields, reads)
         source = reads["source_id"]
         require(reads["schema"] == "kn.process_reads.v1" and reads["scope"] == "scalar_fields_and_pid_lookups"
                 and type(source) is str)

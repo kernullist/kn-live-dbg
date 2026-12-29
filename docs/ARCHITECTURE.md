@@ -4468,6 +4468,27 @@ ran only this group in a dedicated thread. Matching aggregate timing
 does not identify the thread or independently authenticate every
 sample. Preserve the file digests and the test configuration separately.
 
+### Candidate scan deadlines
+
+The [scan budget](../user/ProcessScanBudget.h) measures age from the
+scheduled due tick. The first check runs before layout resolution
+and inventory queries. A cancellation observed on that check takes
+precedence over age. The first stop reason persists through cleanup.
+The [reader](../tools/analyze-candidate-gaps.py) checks the 10,000 ms
+contract only with the [schedule option](COMMAND_REFERENCE.md#candidate-discovery-timing).
+It compares differences between uptime ticks to avoid adding to a
+near-maximum timestamp.
+
+On an expired start, the version 1 budget and read summary must show
+zero work. There can be no collected inventories, supplemental reads,
+arrivals or candidate batch. An unmeasured discovery contains just its
+schema and flag. The same constraints apply if the initial check
+occurs after the start sample and leaves discovery unmeasured.
+For a later stop, the call count includes admitted requests even
+when they failed. The reader keeps four counters in constant space.
+A missing arrival, batch or outcome record on a stopped scan prevents
+a timing match without removing the timed budget from the denominator.
+
 ### KMON collection across timeline clears
 
 On development main, a timeline position used by KMON consists of

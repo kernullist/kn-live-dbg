@@ -2942,7 +2942,8 @@ PROCESS_SCAN_MARKERS = (*PROCESS_SCAN_SCHEMAS, '"arrival_reservation"', '"arriva
                         '"success_revisits"', '"candidate_slots"', '"candidate_outcomes_json"',
                         '"exit_and_zero_threads"', '"reconciled_flags_unavailable"', '"candidate_sessions"', '"jsonl_hex"',
                         '"missing_supplements"', '"supplement_rows"', '"rotation_sha256"',
-                        '"scan_schedule"', '"timed_scans"', '"max_dispatch_gap_ms"')
+                        '"scan_schedule"', '"timed_scans"', '"max_dispatch_gap_ms"', '"by_dispatch"',
+                        '"during_preparation"', '"after_start_without_calls"', '"after_start_with_calls"')
 PROCESS_SCAN_FIELDS = (
     frozenset(("arrival_reservation_json",)), frozenset(("arrival_reservation",)),
     frozenset(("entered", "reserved", "paired", "single_cost")),
@@ -2960,6 +2961,7 @@ PROCESS_SCAN_FIELDS = (
     frozenset(("rotation_sha256",)),
     frozenset(("scan_schedule",)),
     frozenset(("timed_scans", "period_ms", "max_dispatch_gap_ms")),
+    frozenset(("by_dispatch", "during_preparation", "after_start_without_calls", "after_start_with_calls")),
     frozenset(("revisited", "repeat_successes")),
     frozenset(("retained", "waiting_for_first", "observed_once", "revisited")),
 )

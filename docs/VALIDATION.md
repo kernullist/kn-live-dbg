@@ -38930,3 +38930,44 @@ The candidate suite covered 1,253 simulated batches, 1,792 residence
 schedules and 30 file partitions. All 186 public-content tests passed.
 Existing C4244 and C4457 warnings remain. These runs did not reach a
 100 MiB rotation or demonstrate a bound on background revisits.
+
+## Candidate scan deadlines on 2026-12-29
+
+**Replay of device data.** The [schedule check](COMMAND_REFERENCE.md#candidate-discovery-timing)
+used the saved digests for the [four background runs](#concurrent-kmon-file-order-on-2026-12-29)
+and [five dedicated runs](#candidate-discovery-timing-on-2026-12-29).
+Each run contributed the ring export and the original file or retained
+rotations. These are 18 inputs from nine sessions. No new driver load
+or scanner change was involved.
+
+The two longer background sessions each reported two expiries by
+dispatch. All four had zero charged calls and bytes, no inventory,
+no measured discovery and no candidate batch. Both CLI checks
+returned 3 with matching timing. Each export agreed with its file.
+Five dedicated exports and three retained rotation sets matched
+with zero expiries. Two sets had lost the first event. Three inputs
+had just one scan. The original inverted file still failed parsing.
+All 496 comparisons without the period option matched `d5c23cc3`.
+With the option, all previous fields and decisions were preserved.
+
+**Counterexamples.** Review found that adding a candidate count
+to an unmeasured discovery could pass the initial implementation.
+The [reader](ARCHITECTURE.md#candidate-scan-deadlines) now checks
+the empty version 1 records and the absence of inventory and supplement
+data. It rejected 100 single-field changes across the four real expiry
+rows with digests recalculated. Changing just the reported reason
+to cancellation on each row preserved the timing match and moved
+one count to cancellation. The result remained partial. The stored
+digest is still needed to detect such a substitution.
+
+**Simulation.** A five-dispatch schedule exercised all four deadline
+categories and cancellation priority, including a 9,999 ms wait with
+a one-millisecond preparation interval. None reached a candidate
+batch. The controlled reader rejected 87 disagreements and a separate
+premature deadline. Nine missing-field controls left the expiry
+counts null while preserving all five timed scans. Regression covered
+1,253 simulated batches, 1,792 residence schedules, 30 partitions,
+99 timed scans, 47 timing disagreements and 186 public-content tests.
+Only expiry by dispatch was observed in the background sessions.
+The remaining stages and cancellation were controlled cases. Timely
+collection under competing work remains open.
