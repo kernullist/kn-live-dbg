@@ -143,6 +143,12 @@ int main(int argc, char** argv)
     {
         return native_connection_tests::Run(true);
     }
+    if (argc == 2 && std::string(argv[1]) == "--permission-series-json")
+    {
+        ImageEntrySeriesSelfTest();
+        std::cerr << "image series controls: " << Checks << " checks, " << Failures << " failures\n";
+        return Failures == 0 ? 0 : 1;
+    }
     const bool permissionJson = argc == 2 && std::string(argv[1]) == "--permission-json";
     const bool rootJson = argc == 2 && std::string(argv[1]) == "--permission-root-json";
     const bool walkJson = argc == 2 && std::string(argv[1]) == "--translation-observation-json";

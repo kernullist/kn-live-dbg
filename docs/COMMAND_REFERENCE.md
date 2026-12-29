@@ -10221,6 +10221,34 @@ caller intervals. One can occur without the other.
 The same lab runs `--live-entry-json` separately. Replay those six
 private lines with `python -I -B tools/test-native-read.py --entry-report <path>`.
 
+<a id="process-image-timing-series"></a>
+
+**Replay the four-page process image timing series**
+
+Use a private, closed UTF-8 JSONL file from the
+[controlled image trial](VALIDATION.md#process-image-cycles-on-2026-12-29).
+
+```powershell
+python -I -B tools/test-native-read.py --image-series $series
+```
+
+Each of the 325 lines must contain `ns`, `lookups`, `translations` and
+one nested `slice` object. The reader accepts the detailed four-level
+ABI 17 test schedule only. It checks the complete sequence, bindings,
+page decisions and cursor, including the five final interruption and
+recovery slices. It excludes those five from timing. Files over 4 MiB,
+lines over 32 KiB, a missing final newline, contradictory reports and
+absent durations fail without a summary. The simulated
+`--permission-series-json` mode always supplies null durations.
+
+`kn.image_permission_series.v1` reports the file SHA-256 and separate
+`single` and `paired` distributions for 64 cycles each. A cycle includes
+the final cursor reset. Median nanoseconds round down. Tail values use
+the nearest rank. Times sum the individual scan durations and exclude
+inter-slice delays. The digest identifies the checked bytes. Keep a
+separate record of how the duration, boot, driver and test range were
+established. Offline replay alone cannot establish those facts.
+
 <a id="process-lookup-replies"></a>
 
 **How to distinguish PID lookup failures**

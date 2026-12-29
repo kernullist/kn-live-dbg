@@ -38635,3 +38635,59 @@ These tests do not establish production trust, continuous mapping
 stability, effective CPU access, execution, real five-level paging,
 large pages, physical read errors or the full KMON image workload.
 ASan remains unverified.
+
+## Process image cycles on 2026-12-29
+
+**Actual test device.** A local x64 probe linked the product scanner
+and client. It used its own PID, process creation time from
+`GetProcessTimes` and four aligned, locked, read-only `MEM_IMAGE` pages
+within its executable. The local PE, PDB and DIA hashes matched those
+from the [earlier process test](#process-root-rechecks-on-2026-12-29).
+Two isolated schema creations and inspections reproduced the earlier
+package hashes. Field widths and bounds agreed with the embedded and
+standalone process layouts. This verifies the local artifact pair and
+the sampled process only.
+
+The detailed ABI 17 test driver ran on Windows 11 build 28000.3782 with
+VBS and memory integrity. The WDK test signer matched and Authenticode
+still reported `UnknownError`. Both temporary services stopped and were
+removed. No driver or trust setting changed. The local timing probe
+SHA-256 was `f8c6a74a5a91517808236e47835773c567c1e7f812d2c06f14d4bb466f7bd14b`.
+Its layout constants and measurements stay private. The repository
+contains a simulated producer and the [replay checker](COMMAND_REFERENCE.md#process-image-timing-series).
+
+**Same-range comparison.** The probe alternated a single translation
+per page (A) with two translations per page (B), using 32 ABBA blocks
+per process. Every complete cycle accounted for all four page offsets,
+then reset the cursor. All four pages were user-accessible, NX and
+read-only in the returned mappings. No candidate was queued.
+
+The first run was exploratory. The following four processes contributed
+256 cycles per policy. The table sums time inside the scanner across
+the cycle, including binding on the final wrap. It excludes setup,
+serialization, interruption controls and waits between slices. Tail
+percentiles use the nearest rank.
+
+| Policy | Slices per cycle | Lookups / creation reads / translations | Median µs | p95 µs | p99 µs | Max µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Single reply | 2 | 6 / 6 / 4 | 22.4 | 36.8 | 49.3 | 140.5 |
+| Paired replies | 3 | 7 / 7 / 8 | 31.05 | 48.9 | 60.9 | 88.6 |
+
+The paired median was higher in all four processes. Each process also
+cancelled after the first matching pair's process lookup, resumed at
+offset zero, then closed and reopened the device during the follow-up
+lookup at 8,192. Both interrupted pages retained matching samples but
+no final decision. The new epoch resumed at 8,192 and wrapped after
+the final two pages. The checker matched 1,625 slices in five files
+against host launch and return ticks. A separate grouping of the rows
+reproduced all cycle counts and timing summaries. The five file digests
+were distinct. All rows and summaries triggered the private-data check.
+
+**Simulation.** The default native suite passed 5,975 new fixture
+checks with 325 untimed slices. The independent checker rejected
+19 altered fields and eight malformed streams. Artificial durations
+checked timing arithmetic separately. The prior 2,192 native checks,
+15 paired reports and 2,232 omission controls passed, as did all 186
+public-content tests. Full KMON discovery, latency between scheduled
+slices, actual process-root replacement, sustained load, real large
+pages and five-level paging, production signing and ASan remain open.

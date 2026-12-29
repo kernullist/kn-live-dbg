@@ -2,7 +2,9 @@
 import argparse
 import copy
 import ctypes
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -628,6 +630,156 @@ def check_live_entries(rows, earliest, latest, label):
           f"{len(rows)} reports, {len(changes)} alterations rejected")
 
 
+def image_series_cases():
+    # The fixed range consists of four read-only, non-executable image pages.
+    # A slice at the upper bound binds the process and wraps without a walk.
+    cases = {}
+
+    def add(two, start, *, stopped="", epoch="1"):
+        wrap = start == 16384
+        count = 0 if wrap else 1 if stopped else 2 if two else 4
+        lookup = dict(control(40, 40), source_epoch=epoch)
+        read = dict(creation(), source_epoch=epoch)
+        pages = []
+        for index in range(count):
+            entry = page(start + 4096 * index, None if stopped else False, writable=False, nx=True)
+            entry["source_epoch"] = epoch
+            with_walk(entry, walk_status())
+            if two:
+                pair_page(entry)
+            entry["process_recheck"] = recheck(stopped or "matched", lookup=lookup, read=None if stopped else read)
+            pages.append(entry)
+        cursor = start if stopped else 0 if wrap else start + 4096 * count
+        report = case(count, cursor, *pages, start=start, finished=wrap, stopped=stopped,
+                      lookup=lookup, read=read, epoch=epoch)
+        if two:
+            paired(report, count * 2, count, not wrap)
+        elif not wrap:
+            with_walks(report, True)
+        cases[f"slice-{len(cases) + 1}"] = report
+
+    for _ in range(32):
+        for two in (False, True, True, False):
+            for start in range(0, 16385, 8192 if two else 16384):
+                add(two, start)
+    add(True, 0, stopped="cancelled")
+    add(True, 0)
+    add(True, 8192, stopped="source_changed")
+    add(True, 8192, epoch="2")
+    add(True, 16384, epoch="2")
+    return cases
+
+
+def image_series(rows, earliest, latest, *, timed):
+    assert len(rows) == 325
+    for row in rows:
+        assert type(row) is dict and set(row) == {"ns", "lookups", "translations", "slice"}
+        if timed:
+            assert type(row["ns"]) is int and 0 < row["ns"] < 1 << 64
+        else:
+            assert row["ns"] is None
+    validate_slices([row["slice"] for row in rows], image_series_cases(), earliest, latest)
+    cycles = {"single": [], "paired": []}
+    cursor = elapsed = cost = 0
+    for index, row in enumerate(rows):
+        s = row["slice"]
+        pages = s["pages"]
+        assert s["initial_cursor_rva"] == cursor
+        cursor = s["cursor_rva"]
+        queries = len(pages) + sum(p.get("entry_recheck") is not None for p in pages)
+        bindings = [s] + [p["process_recheck"] for p in pages]
+        compare(row["lookups"], len(bindings), "lookup count")
+        compare(row["translations"], queries, "translation count")
+        reads = sum(b["creation_read"] is not None for b in bindings)
+        assert queries <= 4
+        if index >= 320:
+            continue
+        cost += queries + len(bindings) + reads
+        elapsed += row["ns"] or 0
+        assert elapsed < 1 << 64
+        if s["cycle_finished"]:
+            double = s["schema"] == "kn.image_permission_queries.v4"
+            assert cost == (22 if double else 16)
+            cycles["paired" if double else "single"].append(elapsed)
+            elapsed = cost = 0
+    assert cursor == cost == elapsed == 0 and all(len(v) == 64 for v in cycles.values())
+    return cycles
+
+
+def check_image_series(rows, earliest, latest):
+    image_series(rows, earliest, latest, timed=False)
+    changes = [
+        (0, "ns", 1), (0, "slice.pages.3.rva", 8192), (1, "lookups", True), (1, "slice.cycle_finished", False),
+        (2, "translations", 2), (3, "slice.initial_cursor_rva", 0), (4, "slice.cursor_rva", 16384),
+        (5, "slice.pages.1.entry_recheck.result", "entry_changed"), (7, "slice.lookup.source_epoch", "2"),
+        (8, "slice.pages.2.candidate", True), (10, "slice.operation_id", "image_permissions:1:1"),
+        (320, "slice.pages.0.process_recheck.creation_read", creation()), (320, "slice.pages.0.used", True),
+        (321, "slice.initial_cursor_rva", 4096), (322, "slice.cursor_rva", 12288),
+        (322, "slice.pages.0.process_recheck.result", "matched"), (323, "slice.connection_epoch", "1"),
+        (323, "slice.pages.0.entry_recheck.source_epoch", "1"), (324, "slice.root_revalidated", True),
+    ]
+    for index, field, value in changes:
+        altered = list(rows)
+        altered[index] = replace_field([rows[index]], 0, field, value)[0]
+        try:
+            image_series(altered, earliest, latest, timed=False)
+        except AssertionError:
+            continue
+        raise AssertionError(f"accepted changed image series {field}")
+    # Artificial unit steps exercise the statistics and the timing-file
+    # parser only. The interrupted tail must not enter either distribution.
+    lines = [json.dumps(dict(row, ns=i + 1 if i < 320 else 1000000), separators=(",", ":")).encode() + b"\n"
+             for i, row in enumerate(rows)]
+    raw = b"".join(lines)
+    summary = summarize_series(raw)
+    assert summary["receipt_sha256"] == hashlib.sha256(raw).hexdigest()
+    for name, cost, median, p95, maximum in (("single", 16, 321, 603, 639), ("paired", 22, 481, 912, 951)):
+        compare(summary[name], dict(cycles=64, calls_per_cycle=cost, median_ns=median,
+                                    p95_ns=p95, p99_ns=maximum, max_ns=maximum), name)
+    bad_files = [raw[:-1], raw[len(lines[0]):], raw + lines[0], b" " * 32768 + raw,
+                 b'{"ns":1,' + raw[1:], raw.replace(b'"ns":1,', b'"ns":null,', 1),
+                 raw.replace(b'"ns":1,', b'"ns":true,', 1),
+                 raw.replace(b'"ns":1,', b'"ns":18446744073709551615,', 1)]
+    for bad in bad_files:
+        try:
+            summarize_series(bad)
+        except (AssertionError, ValueError):
+            continue
+        raise AssertionError("accepted malformed timing series")
+    print(f"Simulated image series passed: {len(rows)} slices, {len(changes)} alterations and "
+          f"{len(bad_files)} malformed files rejected")
+
+
+def saved_image_series(path):
+    def identity(stat):
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    assert path.is_file()
+    limit = 4 << 20
+    with path.open("rb") as stream:
+        before = identity(os.fstat(stream.fileno()))
+        assert 0 < before[2] <= limit
+        raw = stream.read(limit + 1)
+        assert len(raw) == before[2] and before == identity(os.fstat(stream.fileno())) == identity(path.stat())
+    return summarize_series(raw)
+
+
+def summarize_series(raw):
+    assert raw.endswith(b"\n") and raw.count(b"\n") == 325
+    lines = raw.split(b"\n")[:-1]
+    assert all(0 < len(line) <= 32768 for line in lines)
+    rows = [json.loads(line.decode("utf-8"), object_pairs_hook=unique_object) for line in lines]
+    cycles = image_series(rows, 0, (1 << 64) - 1, timed=True)
+    report = dict(schema="kn.image_permission_series.v1", receipt_sha256=hashlib.sha256(raw).hexdigest(),
+                  slices=len(rows), interruptions=2)
+    for name, values in cycles.items():
+        values.sort()
+        report[name] = dict(cycles=len(values), calls_per_cycle=22 if name == "paired" else 16,
+                            median_ns=(values[31] + values[32]) // 2,
+                            p95_ns=values[60], p99_ns=values[63], max_ns=max(values))
+    return report
+
+
 def validate_connection(rows, earliest, latest):
     assert len(rows) == 1 and type(rows[0]) is dict, "one connection report required"
     row = rows[0]
@@ -713,8 +865,18 @@ def main():
     source.add_argument("--exe")
     source.add_argument("--connection-report", type=Path, help="Replay one private report offline")
     source.add_argument("--entry-report", type=Path, help="Replay six private paired translation reports offline")
+    source.add_argument("--image-series", type=Path, help="Replay a private four-page process-image timing series")
     parser.add_argument("--live-connection", action="store_true", help="Also use an already loaded test driver")
     args = parser.parse_args()
+    if args.image_series:
+        if args.live_connection:
+            parser.error("--live-connection requires --exe")
+        try:
+            report = saved_image_series(args.image_series)
+        except (OSError, ValueError, AssertionError, RecursionError, TypeError, KeyError):
+            sys.exit("invalid process image series")
+        print(json.dumps(report, separators=(",", ":")))
+        return
     if args.connection_report or args.entry_report:
         if args.live_connection:
             parser.error("--live-connection requires --exe")
@@ -742,6 +904,9 @@ def main():
     earliest = now() if now is not None else 0
     rows = run_controls(args.exe, "--permission-entry-json")
     check_entries(rows, earliest, now() if now is not None else (1 << 64) - 1)
+    earliest = now() if now is not None else 0
+    rows = run_controls(args.exe, "--permission-series-json")
+    check_image_series(rows, earliest, now() if now is not None else (1 << 64) - 1)
     if args.live_connection:
         if now is None:
             parser.error("--live-connection requires Windows")

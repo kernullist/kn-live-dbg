@@ -115,6 +115,15 @@ outputs, mismatched summaries and a changed process root after a
 matching pair. All must withhold the affected decision. The five-level
 and large-page cases here use simulated replies.
 
+Require the default `--permission-series-json` control to check 325
+simulated slices with null durations. The fixed artificial durations used
+to test the summary arithmetic must stay outside performance results.
+For the [separate recorded trial](COMMAND_REFERENCE.md#process-image-timing-series),
+verify the four read-only image pages, creation time, matched schemas,
+driver and measurement window independently. Check all four offsets
+once per successful cycle, including the extra binding on wrap. Confirm
+that interruption at RVAs 0 and 8,192 leaves both pages for retry.
+
 <a id="native-connection-lab"></a>
 
 **Optional native connection lab**

@@ -1726,6 +1726,9 @@ class PublicContentTests(unittest.TestCase):
             for content in (read, [read], receipt, page, bundle, dict(walk_receipt=None),
                             dict(entry_recheck=None), dict(entry_pairs_matched=1, translation_calls=2),
                             dict(schema="kn.image_permission_queries.v4", pages=[dict(entry_recheck=page)]),
+                            dict(ns=5, lookups=1, translations=0, slice={}),
+                            dict(cycles=1, calls_per_cycle=1, median_ns=1234, p95_ns=1234),
+                            dict(schema="kn.image_permission_series.v1"),
                             dict(schema="kn.native_connection_test.v2")):
                 text = json.dumps(content, indent=2)
                 for fragment in (text, text[:-1]):

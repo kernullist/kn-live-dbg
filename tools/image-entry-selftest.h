@@ -158,3 +158,129 @@ inline void ImageEntrySelfTest(bool emit)
         image_permission_tests::EntrySlice(static_cast<PairCase>(i), emit);
     }
 }
+
+// Four simulated image pages. Preserve the scanner's own cursor across
+// slices including the final wrap and two interrupted rechecks.
+inline void ImageEntrySeriesSelfTest()
+{
+    using namespace image_permission_tests;
+    enum class Stop
+    {
+        None, Cancel, Replace
+    };
+    uint64_t cursor = 0;
+    uint64_t connection = 1;
+    unsigned slices = 0;
+    const auto pass = [&](bool paired, Stop action)
+    {
+        const auto epoch = connection;
+        unsigned lookups = 0;
+        unsigned translations = 0;
+        unsigned queued = 0;
+        bool cancelled = false;
+        CreationSource source(Case::User);
+        source.OnRead = [&](NativeReadObservation& read)
+        {
+            read.SourceEpoch = epoch;
+        };
+        ImagePermissionObservations::Process target
+        {
+            100, 0, Creation, 0x40, source, nullptr,
+            [&](ProcessAddressContext& context, ProcessResolveObservation& lookup)
+            {
+                const bool ok = ObserveProcessResolve(100, 0x28, 0, &context, nullptr, nullptr, lookup,
+                    epoch, epoch, true, AddressSpaceDescriptor::FromPagingLevels(4),
+                    [&](DWORD, void* buffer, DWORD, DWORD, DWORD* returned, DWORD*)
+                {
+                    *static_cast<KNDBG_PROCESS_RESOLVE_RESPONSE*>(buffer) = {40, 0, 100, 0, Object, 0x1000, 0};
+                    *returned = 40;
+                    return true;
+                });
+                if (++lookups == 2)
+                {
+                    if (action == Stop::Replace)
+                    {
+                        ++connection;
+                    }
+                    cancelled = action == Stop::Cancel;
+                }
+                return ok;
+            }
+        };
+        const auto translate = [&](uint64_t root, uint64_t address, PhysicalTranslationInfo& mapping,
+            NativeTranslationObservation& receipt)
+        {
+            ++translations;
+            Check(root == 0x1000 && address >= Base && address < Base + 16384 && address % 4096 == 0,
+                "image-series-range");
+            auto page = Sample(false, 4096, false, static_cast<uint32_t>((address - Base) / 4096));
+            page.Pte = (page.Pte & ~2ull) | (1ull << 63);
+            auto response = Walk(page);
+            response.Request.SourceEpoch = epoch;
+            return ObserveNativeTranslation(root, address, 1, &mapping, nullptr, receipt,
+                epoch, connection, true, AddressSpaceDescriptor::FromPagingLevels(4),
+                [&](DWORD, void* buffer, DWORD input, DWORD output, DWORD* returned, DWORD*)
+            {
+                Check(input == sizeof(response.Request) && output == sizeof(response) &&
+                    std::memcmp(buffer, &response.Request, sizeof(response.Request)) == 0, "image-series-request");
+                *static_cast<WalkReply*>(buffer) = response;
+                *returned = output;
+                return true;
+            }, true);
+        };
+        const auto declared = [](uint64_t)
+        {
+            return false;
+        };
+        const auto queue = [&](uint64_t)
+        {
+            ++queued;
+        };
+        const auto stop = [&]() -> const wchar_t*
+        {
+            if (cancelled)
+            {
+                return L"cancelled";
+            }
+            return epoch == connection ? nullptr : L"source_changed";
+        };
+        ImagePermissionObservations scan(epoch, cursor, true);
+        if (paired)
+        {
+            scan.ScanPaired(Base, 16384, declared, translate, queue, stop, &target);
+        }
+        else
+        {
+            scan.Scan(Base, 16384, declared, [&](uint64_t root, uint64_t address, NativeTranslationObservation& receipt)
+            {
+                PhysicalTranslationInfo mapping{};
+                return translate(root, address, mapping, receipt);
+            }, queue, stop, &target);
+        }
+        Check(!queued && translations <= 4 && scan.TranslationCalls == translations &&
+            lookups == scan.Checked + 1 && source.Calls == lookups - (action == Stop::None ? 0u : 1u),
+            "image-series-calls");
+        cursor = scan.Cursor;
+        ++slices;
+        std::cout << "{\"ns\":null,\"lookups\":" << lookups << ",\"translations\":" << translations
+            << ",\"slice\":" << mcpjson::WideToUtf8(scan.Json()) << "}\n";
+        return scan.CycleFinished;
+    };
+    for (unsigned group = 0; group < 32; ++group)
+    {
+        for (bool paired : {false, true, true, false})
+        {
+            bool wrapped = false;
+            for (unsigned i = 0; i < 3 && !wrapped; ++i)
+            {
+                wrapped = pass(paired, Stop::None);
+            }
+            Check(wrapped && !cursor, "image-series-wrap");
+        }
+    }
+    for (const auto action : {Stop::Cancel, Stop::None, Stop::Replace, Stop::None, Stop::None})
+    {
+        pass(true, action);
+    }
+    Check(slices == 325 && !cursor && connection == 2 && std::cout.good(), "image-series-finish");
+}

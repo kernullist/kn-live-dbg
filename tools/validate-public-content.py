@@ -2960,7 +2960,8 @@ PROCESS_SCAN_FIELDS = (
     frozenset(("retained", "waiting_for_first", "observed_once", "revisited")),
 )
 IMAGE_PERMISSION_SCHEMAS = ("kn.image_permission_queries.v1", "kn.image_permission_queries.v2",
-                            "kn.image_permission_queries.v3", "kn.image_permission_queries.v4", "kn.native_connection_test.v1",
+                            "kn.image_permission_queries.v3", "kn.image_permission_queries.v4", "kn.image_permission_series.v1",
+                            "kn.native_connection_test.v1",
                             "kn.native_connection_test.v2", "kn.native_connection_probe.v1")
 IMAGE_PERMISSION_FIELDS = (
     frozenset(("native_connection",)),
@@ -2976,6 +2977,8 @@ IMAGE_PERMISSION_FIELDS = (
     frozenset(("process_recheck",)),
     frozenset(("entry_recheck",)),
     frozenset(("entry_pairs_matched", "translation_calls")),
+    frozenset(("ns", "lookups", "translations", "slice")),
+    frozenset(("cycles", "calls_per_cycle", "median_ns", "p95_ns")),
     frozenset(("walk_receipt",)),
     frozenset(("walk_status", "entry_reads")),
     frozenset(("level", "copy_attempted", "ntstatus", "transferred_bytes")),
@@ -2985,7 +2988,7 @@ IMAGE_PERMISSION_MARKERS = (*IMAGE_PERMISSION_SCHEMAS, '"image_permission_querie
                             '"native_connection"', '"open_win32_status"', '"session_query"',
                             '"returned_bytes"', '"max_transfer_bytes"', '"open_handle_count"',
                             '"entry_read_status_available"', '"reply_valid"', '"call_intervals_overlap"',
-                            '"process_recheck"', '"entry_recheck"', '"entry_pairs_matched"',
+                            '"process_recheck"', '"entry_recheck"', '"entry_pairs_matched"', '"translations"', '"calls_per_cycle"',
                             '"creation_read"', '"walk_receipt"', '"walk_status"', '"ntstatus"')
 NESTED_EVIDENCE_OBJECT_START = re.compile(r'(\{)\s*"')
 JSON_SPACE = re.compile(r'[ \t\r\n]*')

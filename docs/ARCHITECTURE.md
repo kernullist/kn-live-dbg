@@ -3456,9 +3456,9 @@ only the PID and creation time. It checks the directory base used by
 the translation and reads the creation time again only if both values
 match. A full slice can issue three lookups, three creation reads and
 four translations. A failed or conflicting pair needs no follow-up
-lookup. The [earlier measurement](VALIDATION.md#process-root-rechecks-on-2026-12-29)
-covered the single-translation policy. The new per-image latency under
-load remains unmeasured.
+lookup. The [four-page comparison](VALIDATION.md#process-image-cycles-on-2026-12-29)
+measured both policies on the same owned image range. The new per-image
+latency under load remains unmeasured.
 
 On an observed cancellation or connection change during translation, KMON
 keeps the result, withholds that page and restores the cursor to its RVA.
@@ -3479,6 +3479,26 @@ translation separately. Caller intervals include time waiting on the
 client mutex. They cannot establish overlap inside the driver.
 The [paired device trials](VALIDATION.md#paired-image-translations-on-2026-12-29)
 also covered an observed data-page protection change on both ABI 17 paths.
+
+### Following the image permission cursor
+
+When a slice spends its last translation slot on the last page, the
+next slice verifies the process before discovering that the cursor has
+reached the end. Its initial lookup and creation read count toward the
+cycle even though it translates zero pages. On the
+[four-page schedule](../tools/image-entry-selftest.h) the single-reply
+scanner uses 14 calls and two more to wrap. Paired scans use ten calls
+on each half of the range and two more to wrap. The count includes
+lookups, creation reads and translations. One translation can include
+several entry reads inside the driver.
+
+The [series checker](COMMAND_REFERENCE.md#process-image-timing-series)
+follows each cursor and operation number through a fixed sequence of
+cycles. Cancellation after the second lookup leaves the first page for
+retry. A connection replacement on the third page leaves its matching
+translation pair unused. The next slice needs the new epoch and must
+start at the third page. This local exercise checks caller-controlled
+resumption. A background scheduler can introduce additional delays.
 
 ### Native translation read status
 
