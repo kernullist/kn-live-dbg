@@ -10140,7 +10140,8 @@ have a null `collector_succeeded`. Check `stopped` and `reason`.
 
 On development main, find `coverage.image_permissions` in private KMON
 events. Decode the evidence string `image_permission_queries_json` once.
-Paired scans use `kn.image_permission_queries.v4` on both ABI 17 paths.
+Paired scans use `kn.image_permission_queries.v5` on both ABI 17 paths.
+Earlier pairs use `kn.image_permission_queries.v4`.
 Earlier single-response scans with a detailed walk use `kn.image_permission_queries.v3`.
 Without such a request, earlier process scans with the recheck policy use
 `kn.image_permission_queries.v2`, including early stops. Current-root
@@ -10153,7 +10154,7 @@ on the operation ID alone.
 * Check `root_source`, `connection_epoch`, `lookup`, `creation_read` and
   `stopped` first. A partial creation read cannot qualify the process.
   `current_per_call` uses no process lookup.
-* In v4, compare `translation_calls` with `translation_limit`. The limit
+* In v4 and v5, compare `translation_calls` with `translation_limit`. The limit
   is four calls per slice. A successful first call normally consumes two
   slots including the recheck. `entry_recheck=null` means the second
   call did not run. Inspect its own transport, walk and validation
@@ -10184,12 +10185,18 @@ on the operation ID alone.
   `candidate=null` means no decision. `false` records a negative decision.
   `translations_unavailable` counts unused entries. `candidates` counts
   positive decisions before queue admission or later verification.
+* In v5, count positions in `image_bytes` from `initial_cursor_rva` in
+  4 KiB steps, rounding up. `declared_executable` counts positions
+  skipped under the PE policy. Subtract `visited` and add one when
+  `retry_page` is true to obtain `positions_remaining`. A retry can
+  occur before the first translation or after a withheld decision.
 * `cycle_finished` means the scan reached the image end and reset the
-  cursor. Check unavailable translations even when it is true. A slice
-  can reach a work limit exactly at the end and detect the wrap on its
-  next visit. Paging attributes alone cannot show that code ran.
+  cursor. Check unavailable translations even when it is true. Older
+  slices could require a separate reset after reaching a work limit.
+  In v5 a late stop can leave zero positions and a pending reset.
+  Paging attributes alone cannot show that code ran.
 
-For v3 and v4, check `walk_receipt_requested` and `walk_receipt` on
+For v3 through v5, check `walk_receipt_requested` and `walk_receipt` on
 each translation, including any second call. A null receipt
 means the client lacks a usable status record. A valid record can still
 have no entries if the operation failed before reading. The slice flag
@@ -10232,11 +10239,14 @@ Use a private, closed UTF-8 JSONL file from the
 python -I -B tools/test-native-read.py --image-series $series
 ```
 
-Each of the 325 lines must contain `ns`, `lookups`, `translations` and
+Each of the 260 lines must contain `ns`, `lookups`, `translations` and
 one nested `slice` object. The reader accepts the detailed four-level
 ABI 17 test schedule only. It checks the complete sequence, bindings,
-page decisions and cursor, including the five final interruption and
-recovery slices. It excludes those five from timing. Files over 4 MiB,
+page decisions and cursor. The [v5 schedule](VALIDATION.md#image-cursor-bounds-on-2026-12-29)
+uses 20 calls per paired cycle and excludes four final interruption
+and recovery slices from timing. Earlier v4 files have 325 lines,
+22 calls per paired cycle and five excluded slices. Mixing formats
+or padding a shorter sequence to 325 lines fails. Files over 4 MiB,
 lines over 32 KiB, a missing final newline, contradictory reports and
 absent durations fail without a summary. The simulated
 `--permission-series-json` mode always supplies null durations.

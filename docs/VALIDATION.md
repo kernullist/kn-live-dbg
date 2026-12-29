@@ -38691,3 +38691,59 @@ checked timing arithmetic separately. The prior 2,192 native checks,
 public-content tests. Full KMON discovery, latency between scheduled
 slices, actual process-root replacement, sustained load, real large
 pages and five-level paging, production signing and ASan remain open.
+
+## Image cursor bounds on 2026-12-29
+
+**Device measurement.** The [same four-page trial](#process-image-cycles-on-2026-12-29)
+ran with the revised scanner on the same test host. The local probe
+SHA-256 was `ba14ec4b31d3f8162b3fa57f15e409e55d34896ed8f2f4046a7c12f2035329ea`.
+It kept the 32 ABBA blocks and used two slices for each policy. The
+second paired slice now covers the last two pages and resets the
+cursor. All 1,300 slices in five files matched the launch intervals,
+page order, read outcomes, process checks and connection epochs.
+All five runs withheld the interrupted decisions at 0 and 8,192
+and retried those offsets. Every completed cycle covered the four
+expected positions once. Each file had a distinct digest. Each row
+and summary was classified as private.
+
+The first run was exploratory. The four subsequent runs contributed
+256 cycles per policy. A separate grouping of the original rows
+reproduced both distributions. Each duration sums scanner time only.
+
+| Policy | Lookups / creation reads / translations | Median µs | p95 µs | p99 µs | Max µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Single reply | 6 / 6 / 4 | 23.2 | 41.4 | 69.7 | 81.3 |
+| Paired replies | 6 / 6 / 8 | 27.9 | 47.6 | 76.2 | 102.7 |
+
+The paired path saved two calls compared with v4. The earlier timings
+came from separate runs. Background scheduling, load and tail latency
+under deployment conditions remain open.
+
+**Device regression.** With the detailed and original ABI 17 test
+drivers, six sets of six [owned data page reports](#paired-image-translations-on-2026-12-29)
+passed the v5 checks. The six observed write-permission changes
+withheld the affected decisions. Only the detailed driver supplied
+the 156 entry read results. Both connection trials completed 16 calls
+with overlapping caller intervals and zero refusals before submission.
+All four temporary services stopped and were removed. Test signing
+remained enabled. Authenticode returned `UnknownError` with the matching
+WDK test signer. No production signing claim follows.
+
+**Offline replay and simulation.** The reader also accepted 1,625
+saved v4 trial slices and 36 older data page reports. The default
+native suite passed 341 paired checks and 5,845 series checks.
+The independent checker rejected 40 alterations and 3,530 individual
+field omissions across 27 reports. These included partial tails, a
+failed first call, a conflict at the last offset, cancellation on
+either side of a visit and ranges near the unsigned limit. The 260
+untimed slices rejected 25 changes. Artificial durations exercised
+the summary and 11 malformed inputs, including a padded file and a
+changed version. These controls supply no device timings.
+
+The Release x64 suite passed 581 console checks, including a private
+copy-on-write page in the child process, 114 timeline checks, 127
+image read checks and 3,116 command checks. Recording replay passed
+27,163 checks across 12 trials. The eight coverage tests and all 186
+public-content tests passed. Full background image discovery, physical
+five-level paging, large pages, actual page-table read errors and ASan
+remain unverified.

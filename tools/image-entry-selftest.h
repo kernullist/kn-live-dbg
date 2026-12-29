@@ -7,7 +7,8 @@ namespace image_permission_tests
     enum class PairCase
     {
         Stable, Upper, CurrentRoot, Partial, FirstFailure, Cancelled, Epoch, Interrupted,
-        FiveLarge, FiveHuge, Legacy, Process, ProcessRoot, MissingOutputs, ConflictingFlags, Count
+        FiveLarge, FiveHuge, Legacy, Process, ProcessRoot, MissingOutputs, ConflictingFlags,
+        PartialTail, FinalConflict, FinalStop, FailedThenMatched, Mixed, Count
     };
 
     inline void EntrySlice(PairCase mode, bool emit)
@@ -17,7 +18,11 @@ namespace image_permission_tests
         const uint64_t bytes = five ? (mode == PairCase::FiveLarge ? 1ull << 21 : 1ull << 30) : 4096;
         const auto base = Sample(five, bytes, !process).VirtualAddress;
         const bool several = mode == PairCase::Stable || mode == PairCase::Upper ||
-            mode == PairCase::FirstFailure || process;
+            mode == PairCase::FirstFailure || process || mode == PairCase::Mixed;
+        const bool endPair = mode == PairCase::FinalConflict || mode == PairCase::FinalStop ||
+            mode == PairCase::FailedThenMatched;
+        const bool missFirst = mode == PairCase::FirstFailure || mode == PairCase::FailedThenMatched;
+        const auto extent = several ? 12288u : endPair ? 8192u : mode == PairCase::PartialTail ? 4097u : 4096u;
         unsigned calls = 0;
         unsigned lookups = 0;
         std::vector<uint64_t> queued;
@@ -47,17 +52,17 @@ namespace image_permission_tests
         ImagePermissionObservations scan(9, 0, process);
         const auto run = [&]()
         {
-            scan.ScanPaired(base, several ? 3 * 4096 : 4096, [](uint64_t)
+            scan.ScanPaired(base, extent, [&](uint64_t offset)
             {
-                return false;
+                return mode == PairCase::Mixed && !offset;
             }, [&](uint64_t root, uint64_t address, PhysicalTranslationInfo& mapping, NativeTranslationObservation& receipt)
             {
                 ++calls;
-                const uint32_t index = mode == PairCase::FirstFailure ?
-                    (calls == 1 ? 0u : 1u) : (calls - 1) / 2;
+                const uint32_t index = missFirst ? (calls == 1 ? 0u : 1u) :
+                    (calls - 1) / 2 + (mode == PairCase::Mixed ? 1u : 0u);
                 Check(address == base + index * 4096ull && root == (process ? 0x1000u : 0u), "entry-pair-query");
                 auto value = Sample(five, bytes, !process, index);
-                if (mode == PairCase::Upper && calls == 2)
+                if ((mode == PairCase::Upper && calls == 2) || (mode == PairCase::FinalConflict && calls == 4))
                 {
                     value.Pte ^= 0x20;
                 }
@@ -75,7 +80,7 @@ namespace image_permission_tests
                     value.Pml5e &= ~2ull;
                 }
                 auto response = Walk(value);
-                if (mode == PairCase::FirstFailure && calls == 1)
+                if (missFirst && calls == 1)
                 {
                     WalkFailure(response, 4, AccessViolation);
                 }
@@ -99,7 +104,8 @@ namespace image_permission_tests
                     *returned = output;
                     return true;
                 }, detailed);
-                if ((mode == PairCase::Cancelled && calls == 2) || mode == PairCase::Interrupted)
+                if ((mode == PairCase::Cancelled && calls == 2) || mode == PairCase::Interrupted ||
+                    (mode == PairCase::FinalStop && calls == 4))
                 {
                     stop = L"cancelled";
                 }
@@ -130,15 +136,20 @@ namespace image_permission_tests
         Check(scan.Paired && calls == scan.TranslationCalls && calls <= 4 && report == scan.Json() &&
             mcpjson::ValidateDocument(report), "entry-pair-once-and-bounded");
         std::vector<uint64_t> expected;
-        if (mode == PairCase::Stable || mode == PairCase::Process)
+        if (mode == PairCase::Stable || mode == PairCase::Process || mode == PairCase::PartialTail)
         {
             expected = {base, base + 4096};
         }
-        else if (mode == PairCase::FirstFailure)
+        else if (mode == PairCase::Mixed)
+        {
+            expected = {base + 4096, base + 8192};
+        }
+        else if (missFirst)
         {
             expected = {base + 4096};
         }
-        else if (mode == PairCase::Legacy || mode == PairCase::FiveLarge || mode == PairCase::ProcessRoot)
+        else if (mode == PairCase::Legacy || mode == PairCase::FiveLarge || mode == PairCase::ProcessRoot ||
+            mode == PairCase::FinalConflict || mode == PairCase::FinalStop)
         {
             expected = {base};
         }
@@ -146,6 +157,39 @@ namespace image_permission_tests
         if (emit)
         {
             std::cout << mcpjson::WideToUtf8(report) << "\n";
+        }
+    }
+
+    inline void VisitBounds(bool emit)
+    {
+        constexpr uint64_t extent = 4096ull * 4096;
+        for (unsigned i = 0; i < 7; ++i)
+        {
+            const uint64_t bytes[] = {extent, extent + 1, 4096, extent, UINT64_MAX, UINT64_MAX, 0};
+            const uint64_t start = i == 4 ? UINT64_MAX - 4095 : 0;
+            bool cancel = i == 5;
+            ImagePermissionObservations scan(9, start, false);
+            scan.ScanPaired(0, bytes[i], [&](uint64_t offset)
+            {
+                cancel = i == 2 || (i == 3 && offset + 4096 == extent);
+                return i != 2;
+            }, [](uint64_t, uint64_t, PhysicalTranslationInfo&, NativeTranslationObservation&)
+            {
+                Check(false, "unexpected-boundary-call");
+                return false;
+            }, [](uint64_t)
+            {
+                Check(false, "unexpected-boundary-candidate");
+            }, [&]() -> const wchar_t*
+            {
+                return cancel ? L"cancelled" : nullptr;
+            });
+            Check(!scan.TranslationCalls && !scan.Checked && scan.RetryPage == (i == 2) &&
+                scan.CycleFinished == (i == 0 || i == 6), "image-visit-bounds");
+            if (emit)
+            {
+                std::cout << mcpjson::WideToUtf8(scan.Json()) << "\n";
+            }
         }
     }
 }
@@ -157,6 +201,7 @@ inline void ImageEntrySelfTest(bool emit)
     {
         image_permission_tests::EntrySlice(static_cast<PairCase>(i), emit);
     }
+    image_permission_tests::VisitBounds(emit);
 }
 
 // Four simulated image pages. Preserve the scanner's own cursor across
@@ -278,9 +323,9 @@ inline void ImageEntrySeriesSelfTest()
             Check(wrapped && !cursor, "image-series-wrap");
         }
     }
-    for (const auto action : {Stop::Cancel, Stop::None, Stop::Replace, Stop::None, Stop::None})
+    for (const auto action : {Stop::Cancel, Stop::None, Stop::Replace, Stop::None})
     {
         pass(true, action);
     }
-    Check(slices == 325 && !cursor && connection == 2 && std::cout.good(), "image-series-finish");
+    Check(slices == 260 && !cursor && connection == 2 && std::cout.good(), "image-series-finish");
 }

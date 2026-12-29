@@ -3445,7 +3445,7 @@ byte. The scanner compares root, flags, extent, resolved physical
 address and all paging entry locations and values locally. A change
 to an accessed or dirty bit alone suffices to withhold a decision.
 Neither a matching rights summary nor two empty outputs qualify.
-The [v4 report](COMMAND_REFERENCE.md#image-permission-queries) records
+The [paired report](COMMAND_REFERENCE.md#image-permission-queries) records
 both responses and the comparison without raw addresses or entry values.
 Matching samples leave changes between calls and subsequent reuse open.
 
@@ -3482,15 +3482,21 @@ also covered an observed data-page protection change on both ABI 17 paths.
 
 ### Following the image permission cursor
 
-When a slice spends its last translation slot on the last page, the
-next slice verifies the process before discovering that the cursor has
-reached the end. Its initial lookup and creation read count toward the
-cycle even though it translates zero pages. On the
-[four-page schedule](../tools/image-entry-selftest.h) the single-reply
-scanner uses 14 calls and two more to wrap. Paired scans use ten calls
-on each half of the range and two more to wrap. The count includes
+Paired scans check for cancellation or a changed connection before
+resetting the cursor, including when the last page consumes the last
+translation slot or the last of 4,096 visits. A partial final page
+counts once. If the scan stops after consuming every offset, zero
+positions remain but the cycle still needs a reset. A stop during a
+page leaves that position outstanding. A stop before the first
+translation can therefore count a visit without a checked page.
+
+The [four-page schedule](../tools/image-entry-selftest.h) uses ten
+calls on each half of the range. Earlier paired scans needed another
+lookup and creation read just to reset the cursor. The single-reply
+control still uses 14 calls and two more to reset. These counts include
 lookups, creation reads and translations. One translation can include
-several entry reads inside the driver.
+several entry reads inside the driver. The [device trial](VALIDATION.md#image-cursor-bounds-on-2026-12-29)
+measured both policies with the same four offsets.
 
 The [series checker](COMMAND_REFERENCE.md#process-image-timing-series)
 follows each cursor and operation number through a fixed sequence of

@@ -107,7 +107,7 @@ the second valid reply without a decision and retry at 4,096. When the
 connection changes after a successful recheck, the page still cannot be
 used. Verify detached rechecks are classified as private.
 
-The default suite also checks 15 `--permission-entry-json` reports
+The default suite also checks 27 `--permission-entry-json` reports
 through the [paired scanner](ARCHITECTURE.md#comparing-two-native-image-translations).
 Keep the four-call ceiling even when a first call fails. Check a
 changed raw entry with identical derived rights, missing mapping
@@ -115,13 +115,20 @@ outputs, mismatched summaries and a changed process root after a
 matching pair. All must withhold the affected decision. The five-level
 and large-page cases here use simulated replies.
 
-Require the default `--permission-series-json` control to check 325
+Check [cursor bounds](VALIDATION.md#image-cursor-bounds-on-2026-12-29)
+at the fourth translation, the 4,096th visit and a one-byte tail.
+Confirm a final conflict still counts as unavailable after reset.
+Cancellation before a query keeps the visited position for retry.
+Cancellation after the last declared page leaves a pending reset.
+
+Require the default `--permission-series-json` control to check 260
 simulated slices with null durations. The fixed artificial durations used
 to test the summary arithmetic must stay outside performance results.
 For the [separate recorded trial](COMMAND_REFERENCE.md#process-image-timing-series),
 verify the four read-only image pages, creation time, matched schemas,
 driver and measurement window independently. Check all four offsets
-once per successful cycle, including the extra binding on wrap. Confirm
+once per successful cycle. Count the extra binding on reset only
+for single replies and earlier v4 paired reports. Confirm
 that interruption at RVAs 0 and 8,192 leaves both pages for retry.
 
 <a id="native-connection-lab"></a>

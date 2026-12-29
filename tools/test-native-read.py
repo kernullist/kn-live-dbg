@@ -477,6 +477,22 @@ def paired(report, calls, matches, complete=True):
     return report
 
 
+def bounded(report, size, *, declared=0, retry=False):
+    # Derive remaining work from visits, independently of the emitted cursor.
+    start = report["initial_cursor_rva"]
+    advanced = report["visited"] - int(retry)
+    remaining = (max(0, size - start) + 4095) // 4096 - advanced
+    assert remaining >= 0 and (not retry or report["stopped"])
+    assert advanced <= declared + report["pages_checked"] <= report["visited"]
+    if report["cycle_finished"]:
+        assert remaining == report["cursor_rva"] == 0 and not report["stopped"]
+    else:
+        assert report["cursor_rva"] == start + advanced * 4096
+    report.update(schema="kn.image_permission_queries.v5", image_bytes=size,
+                  declared_executable=declared, retry_page=retry, positions_remaining=remaining)
+    return report
+
+
 def entry_cases():
     def good(offset=0, decision=True, **attributes):
         return with_walk(page(offset, decision, **attributes), walk_status())
@@ -494,7 +510,7 @@ def entry_cases():
     process = dict(lookup=control(40, 40), read=creation())
     changed = pair_page(good(4096, None))
     changed["process_recheck"] = recheck("root_changed", read=None)
-    return {
+    reports = {
         "stable": paired(case(2, 8192, *accepted()), 4, 2),
         "upper": paired(case(2, 8192, pair_page(good(0, None), "entry_changed"),
                              pair_page(good(4096, None), "entry_changed", good(4096, None, nx=True))), 4, 0),
@@ -514,6 +530,34 @@ def entry_cases():
         "absent-outputs": one(pair_page(good(0, None), "inconsistent_reply")),
         "flags": one(pair_page(good(0, None), "inconsistent_reply", good(0, None, user=False))),
     }
+    for name, report in reports.items():
+        size = 12288 if name in {"stable", "upper", "first", "process", "process-root"} else 4096
+        bounded(report, size, retry=bool(report["stopped"]))
+    reports["tail"] = bounded(paired(case(2, 0, *accepted(), finished=True), 4, 2), 4097)
+    conflict = pair_page(good(4096, None), "entry_changed")
+    reports["end-conflict"] = bounded(paired(case(2, 0, pair_page(good()), conflict, finished=True), 4, 1), 8192)
+    cancelled = pair_page(good(4096, None), "cancelled")
+    reports["end-stop"] = bounded(paired(case(2, 4096, pair_page(good()), cancelled, stopped="cancelled"),
+                                         4, 1), 8192, retry=True)
+    failed = pair_page(failed_walk(0, walk_status(4, 0xc0000005)), None)
+    reports["end-miss"] = bounded(paired(case(2, 0, failed, pair_page(good(4096)), finished=True), 3, 1), 8192)
+    mixed = case(3, 0, pair_page(good(4096)), pair_page(good(8192)), finished=True)
+    reports["mixed"] = bounded(paired(mixed, 4, 2), 12288, declared=1)
+
+    def empty(size, visited, cursor, *, start=0, done=False, stop="", retry=False):
+        report = case(visited, cursor, start=start, finished=done, stopped=stop)
+        return bounded(paired(report, 0, 0, False), size, declared=visited - int(retry), retry=retry)
+
+    extent = 4096 * 4096
+    maximum = (1 << 64) - 1
+    reports["visit-limit"] = empty(extent, 4096, 0, done=True)
+    reports["visit-tail"] = empty(extent + 1, 4096, extent)
+    reports["before-query"] = empty(4096, 1, 0, stop="cancelled", retry=True)
+    reports["after-declared"] = empty(extent, 4096, extent, stop="cancelled")
+    reports["overflow"] = empty(maximum, 0, maximum - 4095, start=maximum - 4095, stop="range_overflow")
+    reports["huge-stop"] = empty(maximum, 0, 0, stop="cancelled")
+    reports["empty"] = empty(0, 0, 0, done=True)
+    return reports
 
 
 def check_entries(rows, earliest, latest):
@@ -536,6 +580,13 @@ def check_entries(rows, earliest, latest):
         ("huge", "pages.0.entry_recheck.all_writable", True), ("legacy", "entry_read_status_available", True),
         ("process", "pages.0.process_recheck", None), ("process-root", "entry_pairs_matched", 1),
         ("absent-outputs", "pages.0.entry_recheck.result", "matched"), ("flags", "pages.0.used", True),
+        ("tail", "image_bytes", 8192), ("tail", "cursor_rva", 8192), ("tail", "cycle_finished", False),
+        ("end-conflict", "translations_unavailable", 0), ("end-stop", "retry_page", False),
+        ("end-miss", "positions_remaining", 1), ("mixed", "declared_executable", True),
+        ("visit-limit", "cycle_finished", False), ("visit-tail", "positions_remaining", 0),
+        ("before-query", "retry_page", False), ("after-declared", "cycle_finished", True),
+        ("overflow", "positions_remaining", 0), ("huge-stop", "positions_remaining", 0),
+        ("empty", "image_bytes", -1),
     ]
 
     def reject(altered):
@@ -555,6 +606,9 @@ def check_entries(rows, earliest, latest):
     conflict["pages"][0]["entry_recheck"]["result"] = "matched"
     conflict.update(entry_pairs_matched=1, translations_unavailable=1, candidates=1)
     reject(edited)
+    edited = copy.deepcopy(rows)
+    edited[names.index("end-stop")].update(cursor_rva=8192, retry_page=False, positions_remaining=0)
+    reject(edited)
     control = copy.deepcopy(rows)
 
     def omissions(item):
@@ -573,12 +627,13 @@ def check_entries(rows, earliest, latest):
 
     missing = omissions(control)
     verify(control)
-    print(f"Paired translation oracle passed: {len(rows)} reports, {len(changes) + 1} alterations and "
+    print(f"Paired translation oracle passed: {len(rows)} reports, {len(changes) + 2} alterations and "
           f"{missing} omissions rejected")
 
 
-def check_live_entries(rows, earliest, latest, label):
+def check_live_entries(rows, earliest, latest, label, *, allow_legacy=False):
     assert len(rows) == 6
+    legacy = allow_legacy and rows[0]["schema"] == "kn.image_permission_queries.v4"
     first = rows[0]["pages"][0]
     levels = first["levels"]
     detailed = first["walk_receipt_requested"]
@@ -599,8 +654,9 @@ def check_live_entries(rows, earliest, latest, label):
         else:
             missing = observed(page(8192, None, reply=control(0, None, win32=998)))
         protected = pair_page(data(4096, None), "entry_changed", data(4096, writable=False))
-        return {
-            "stable": paired(case(2, 8192, pair_page(data()), pair_page(data(4096)), epoch="1"), 4, 2, detailed),
+        reports = {
+            "stable": paired(case(2, 8192 if legacy else 0, pair_page(data()), pair_page(data(4096)),
+                                  finished=not legacy, epoch="1"), 4, 2, detailed),
             "reserved": paired(case(1, 0, pair_page(missing, None), start=8192, finished=True, epoch="1"),
                                1, 0, detailed),
             "protected": paired(case(1, 0, protected, start=4096, finished=True, epoch="1"), 2, 0, detailed),
@@ -610,6 +666,11 @@ def check_live_entries(rows, earliest, latest, label):
                                    stopped="source_changed", epoch="1"), 2, 0, detailed),
             "resumed": paired(case(1, 0, pair_page(data(epoch="2")), finished=True, epoch="2"), 2, 1, detailed),
         }
+        if not legacy:
+            for name, report in reports.items():
+                size = {"stable": 8192, "reserved": 12288, "protected": 8192}.get(name, 4096)
+                bounded(report, size, retry=name in {"cancelled", "replace"})
+        return reports
 
     validate_slices(rows, cases(), earliest, latest)
     changes = [
@@ -630,9 +691,9 @@ def check_live_entries(rows, earliest, latest, label):
           f"{len(rows)} reports, {len(changes)} alterations rejected")
 
 
-def image_series_cases():
+def image_series_cases(legacy=False):
     # The fixed range consists of four read-only, non-executable image pages.
-    # A slice at the upper bound binds the process and wraps without a walk.
+    # Only the single pass and v4 pairs need a separate wrap at the bound.
     cases = {}
 
     def add(two, start, *, stopped="", epoch="1"):
@@ -649,36 +710,46 @@ def image_series_cases():
                 pair_page(entry)
             entry["process_recheck"] = recheck(stopped or "matched", lookup=lookup, read=None if stopped else read)
             pages.append(entry)
-        cursor = start if stopped else 0 if wrap else start + 4096 * count
-        report = case(count, cursor, *pages, start=start, finished=wrap, stopped=stopped,
+        finished = wrap or (two and not legacy and not stopped and start == 8192)
+        cursor = start if stopped else 0 if finished else start + 4096 * count
+        report = case(count, cursor, *pages, start=start, finished=finished, stopped=stopped,
                       lookup=lookup, read=read, epoch=epoch)
         if two:
             paired(report, count * 2, count, not wrap)
+            if not legacy:
+                bounded(report, 16384, retry=bool(stopped))
         elif not wrap:
             with_walks(report, True)
         cases[f"slice-{len(cases) + 1}"] = report
 
     for _ in range(32):
         for two in (False, True, True, False):
-            for start in range(0, 16385, 8192 if two else 16384):
+            for start in range(0, 16384 if two and not legacy else 16385, 8192 if two else 16384):
                 add(two, start)
     add(True, 0, stopped="cancelled")
     add(True, 0)
     add(True, 8192, stopped="source_changed")
     add(True, 8192, epoch="2")
-    add(True, 16384, epoch="2")
+    if legacy:
+        add(True, 16384, epoch="2")
     return cases
 
 
+def cycle_calls(name, legacy):
+    return {"single": 16, "paired": 22 if legacy else 20}[name]
+
+
 def image_series(rows, earliest, latest, *, timed):
-    assert len(rows) == 325
+    legacy = timed and len(rows) == 325
+    assert legacy or len(rows) == 260
+    normal = len(rows) - (5 if legacy else 4)
     for row in rows:
         assert type(row) is dict and set(row) == {"ns", "lookups", "translations", "slice"}
         if timed:
             assert type(row["ns"]) is int and 0 < row["ns"] < 1 << 64
         else:
             assert row["ns"] is None
-    validate_slices([row["slice"] for row in rows], image_series_cases(), earliest, latest)
+    validate_slices([row["slice"] for row in rows], image_series_cases(legacy), earliest, latest)
     cycles = {"single": [], "paired": []}
     cursor = elapsed = cost = 0
     for index, row in enumerate(rows):
@@ -692,15 +763,16 @@ def image_series(rows, earliest, latest, *, timed):
         compare(row["translations"], queries, "translation count")
         reads = sum(b["creation_read"] is not None for b in bindings)
         assert queries <= 4
-        if index >= 320:
+        if index >= normal:
             continue
         cost += queries + len(bindings) + reads
         elapsed += row["ns"] or 0
         assert elapsed < 1 << 64
         if s["cycle_finished"]:
-            double = s["schema"] == "kn.image_permission_queries.v4"
-            assert cost == (22 if double else 16)
-            cycles["paired" if double else "single"].append(elapsed)
+            double = s["schema"] in ("kn.image_permission_queries.v4", "kn.image_permission_queries.v5")
+            name = "paired" if double else "single"
+            assert cost == cycle_calls(name, legacy)
+            cycles[name].append(elapsed)
             elapsed = cost = 0
     assert cursor == cost == elapsed == 0 and all(len(v) == 64 for v in cycles.values())
     return cycles
@@ -713,10 +785,13 @@ def check_image_series(rows, earliest, latest):
         (2, "translations", 2), (3, "slice.initial_cursor_rva", 0), (4, "slice.cursor_rva", 16384),
         (5, "slice.pages.1.entry_recheck.result", "entry_changed"), (7, "slice.lookup.source_epoch", "2"),
         (8, "slice.pages.2.candidate", True), (10, "slice.operation_id", "image_permissions:1:1"),
-        (320, "slice.pages.0.process_recheck.creation_read", creation()), (320, "slice.pages.0.used", True),
-        (321, "slice.initial_cursor_rva", 4096), (322, "slice.cursor_rva", 12288),
-        (322, "slice.pages.0.process_recheck.result", "matched"), (323, "slice.connection_epoch", "1"),
-        (323, "slice.pages.0.entry_recheck.source_epoch", "1"), (324, "slice.root_revalidated", True),
+        (2, "slice.positions_remaining", 0), (3, "slice.cycle_finished", False),
+        (3, "slice.schema", "kn.image_permission_queries.v4"), (5, "slice.declared_executable", 1),
+        (256, "slice.pages.0.process_recheck.creation_read", creation()), (256, "slice.pages.0.used", True),
+        (257, "slice.initial_cursor_rva", 4096), (258, "slice.cursor_rva", 12288),
+        (258, "slice.pages.0.process_recheck.result", "matched"), (259, "slice.connection_epoch", "1"),
+        (259, "slice.pages.0.entry_recheck.source_epoch", "1"), (259, "slice.root_revalidated", False),
+        (258, "slice.retry_page", False), (259, "slice.positions_remaining", 2),
     ]
     for index, field, value in changes:
         altered = list(rows)
@@ -728,15 +803,18 @@ def check_image_series(rows, earliest, latest):
         raise AssertionError(f"accepted changed image series {field}")
     # Artificial unit steps exercise the statistics and the timing-file
     # parser only. The interrupted tail must not enter either distribution.
-    lines = [json.dumps(dict(row, ns=i + 1 if i < 320 else 1000000), separators=(",", ":")).encode() + b"\n"
+    lines = [json.dumps(dict(row, ns=i + 1 if i < 256 else 1000000), separators=(",", ":")).encode() + b"\n"
              for i, row in enumerate(rows)]
     raw = b"".join(lines)
     summary = summarize_series(raw)
     assert summary["receipt_sha256"] == hashlib.sha256(raw).hexdigest()
-    for name, cost, median, p95, maximum in (("single", 16, 321, 603, 639), ("paired", 22, 481, 912, 951)):
+    assert summary["slices"] == 260 and summary["interruptions"] == 2
+    for name, cost, median, p95, maximum in (("single", 16, 257, 483, 511), ("paired", 20, 257, 487, 507)):
         compare(summary[name], dict(cycles=64, calls_per_cycle=cost, median_ns=median,
                                     p95_ns=p95, p99_ns=maximum, max_ns=maximum), name)
     bad_files = [raw[:-1], raw[len(lines[0]):], raw + lines[0], b" " * 32768 + raw,
+                 raw + b"".join(lines[:65]), raw.replace(b"permission_queries.v5", b"permission_queries.v4"),
+                 raw.replace(b'"ns":1000000,', b'"ns":18446744073709551616,', 1),
                  b'{"ns":1,' + raw[1:], raw.replace(b'"ns":1,', b'"ns":null,', 1),
                  raw.replace(b'"ns":1,', b'"ns":true,', 1),
                  raw.replace(b'"ns":1,', b'"ns":18446744073709551615,', 1)]
@@ -765,7 +843,7 @@ def saved_image_series(path):
 
 
 def summarize_series(raw):
-    assert raw.endswith(b"\n") and raw.count(b"\n") == 325
+    assert raw.endswith(b"\n") and raw.count(b"\n") in (260, 325)
     lines = raw.split(b"\n")[:-1]
     assert all(0 < len(line) <= 32768 for line in lines)
     rows = [json.loads(line.decode("utf-8"), object_pairs_hook=unique_object) for line in lines]
@@ -774,7 +852,7 @@ def summarize_series(raw):
                   slices=len(rows), interruptions=2)
     for name, values in cycles.items():
         values.sort()
-        report[name] = dict(cycles=len(values), calls_per_cycle=22 if name == "paired" else 16,
+        report[name] = dict(cycles=len(values), calls_per_cycle=cycle_calls(name, len(rows) == 325),
                             median_ns=(values[31] + values[32]) // 2,
                             p95_ns=values[60], p99_ns=values[63], max_ns=max(values))
     return report
@@ -881,8 +959,10 @@ def main():
         if args.live_connection:
             parser.error("--live-connection requires --exe")
         rows = load_rows((args.connection_report or args.entry_report).read_text(encoding="utf-8"))
-        check = check_connection if args.connection_report else check_live_entries
-        check(rows, 0, (1 << 64) - 1, "Offline")
+        if args.connection_report:
+            check_connection(rows, 0, (1 << 64) - 1, "Offline")
+        else:
+            check_live_entries(rows, 0, (1 << 64) - 1, "Offline", allow_legacy=True)
         return
     validate_reads(run_controls(args.exe))
     # Bound all dynamic fields using the same host clock as the child.

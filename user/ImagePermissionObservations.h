@@ -59,6 +59,9 @@ struct ImagePermissionObservations
     static constexpr uint32_t TranslationLimit = 4;
     std::array<Page, TranslationLimit> Pages{};
     bool Paired = false;
+    uint64_t ImageBytes = 0;
+    uint32_t DeclaredExecutable = 0;
+    bool RetryPage = false;
     uint32_t TranslationCalls = 0;
     uint32_t Matched = 0;
     uint64_t Epoch;
@@ -180,6 +183,7 @@ private:
         }
         Scanned = true;
         Paired = paired;
+        ImageBytes = size;
         if (Stopped)
         {
             return;
@@ -223,11 +227,13 @@ private:
             Cursor += 4096;
             if (declared(rva))
             {
+                ++DeclaredExecutable;
                 continue;
             }
             if ((Stopped = stop()) != nullptr)
             {
                 Cursor = rva;
+                RetryPage = true;
                 break;
             }
             auto& item = Pages[Checked++];
@@ -295,6 +301,7 @@ private:
                 if (Stopped)
                 {
                     Cursor = rva;
+                    RetryPage = true;
                     break;
                 }
                 continue;
@@ -311,6 +318,7 @@ private:
                 {
                     ++Failed;
                     Cursor = rva;
+                    RetryPage = true;
                     break;
                 }
             }
@@ -322,6 +330,17 @@ private:
             {
                 queue(base + rva);
                 ++Candidates;
+            }
+        }
+        // A limit can end the loop exactly at the image boundary. Do not
+        // spend another process binding solely to discover that boundary.
+        if (paired && !CycleFinished && !Stopped && Cursor >= size)
+        {
+            Stopped = stop();
+            if (!Stopped)
+            {
+                Cursor = 0;
+                CycleFinished = true;
             }
         }
     }
@@ -409,7 +428,7 @@ public:
                 note(Pages[i].Second->Reply);
             }
         }
-        json << L"{\"schema\":\"kn.image_permission_queries." << (Paired ? L"v4" : includeWalk ? L"v3" : User ? L"v2" : L"v1")
+        json << L"{\"schema\":\"kn.image_permission_queries." << (Paired ? L"v5" : includeWalk ? L"v3" : User ? L"v2" : L"v1")
             << L"\",\"operation_id\":" << mcpjson::Quote(Operation)
             << L",\"connection_epoch\":\"" << Epoch << L"\",\"clock\":\"windows_tick_count_ms\""
             << L",\"started_ms\":\"" << Started << L"\",\"root_source\":\"" << (User ? L"process" : L"current_per_call")
@@ -423,8 +442,11 @@ public:
         fields(Initial);
         if (Paired)
         {
+            const uint64_t remaining = CycleFinished || Cursor >= ImageBytes ? 0 : 1 + (ImageBytes - Cursor - 1) / 4096;
             json << L",\"translation_limit\":" << TranslationLimit << L",\"translation_calls\":" << TranslationCalls
-                << L",\"entry_pairs_matched\":" << Matched;
+                << L",\"entry_pairs_matched\":" << Matched << L",\"image_bytes\":" << ImageBytes
+                << L",\"declared_executable\":" << DeclaredExecutable << L",\"retry_page\":" << flag(RetryPage)
+                << L",\"positions_remaining\":" << remaining;
         }
         const auto translation = [&](const Translation& item, const Page* decision)
         {
