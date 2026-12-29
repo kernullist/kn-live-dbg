@@ -1,5 +1,19 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-29 · Gate 0 진행 중 · P01 실제 장치와 자체 자식 검증
+
+**[신규 후보 예약](docs/ARCHITECTURE.md#process-candidate-arrivals)은 `d0a62a96`까지 원격 `main`과 일치했다.** 이어서 [이 PC의 장치 시험 6회](docs/VALIDATION.md#owned-process-candidates-on-2026-12-29)에서 257명·1,025명 고정 집합, 살아 있는 자식 교대와 실제 생성·종료를 구분했다. 장치 조회와 SPI·Toolhelp는 실측했고, 후보는 직접 소유한 자식 중에서 시험 도구가 선택했다. **일반 KMON 탐색과 전체 커널 목록 검증은 남아 있다.**
+
+총 36,288쌍 중 36,136쌍은 성공했다. 정책 거부 144쌍과 비교 중 종료로 후속 조회를 차단한 8쌍은 미검증으로 남았다. 이전에 이탈한 자식 PID가 다른 생성 시각으로 12회 재사용됐고 모두 최초 관측으로 처리됐다. 한 비교 안의 PID 교체는 모의 시험이다. 여섯 시험의 자식 3,244개와 임시 서비스는 정리했다. [기본 검사](tools/validate-hidden-process.ps1)에 재진입 세 조건과 중단 후 교체를 추가했다.
+
+### 재개 순서
+
+1. 작업 트리와 잔여 장치를 확인한다. [Gate 0](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#24-우선-실행-순서와-완료-조건)의 지원 범위·분모·실패 기록과 [P02](docs/FEATURE_PLAN.md#full-kernel-integration-design-2026-11-06)의 장치 내부 읽기별 원래 상태를 우선 확인한다. 구형 ABI 17의 상태 미제공과 실제 실패를 구분하고 읽기 권한을 넓히지 않는다.
+2. [VS1](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#24-우선-실행-순서와-완료-조건)의 승인된 자체 이미지 한 종류를 읽기·참조·정규화·판정까지 연결한다. 원본 종료 후 오프라인 재생, 중단·부분 결과와 정상 로더 변화를 대조한다.
+3. [장치 시험](docs/MANUAL_TEST_CHECKLIST.md#owned-process-candidate-lab)의 개별 기록·심벌·형식 패키지는 비공개로 둔다. 실제 LA57, 엔트리 수명, 고부하 관측 기한과 AddressSanitizer 오류는 미검증이다. Gate 0부터 4까지 종료 조건은 열려 있다.
+
+---
+
 ## 2026-12-29 · Gate 0 진행 중 · P01 신규 후보의 첫 관측
 
 **[사용자 이미지 루트 재확인](docs/VALIDATION.md#process-root-rechecks-on-2026-12-29)은 `d9d040b9`까지 원격 `main`에서 확인했다.** 이어서 한 회만 보이는 PID 집합 전체가 예상 예산 안에 들어오고 기존 후보 차례도 남을 때 첫 읽기의 뒷부분을 [예약](docs/ARCHITECTURE.md#process-candidate-arrivals)하도록 바꿨다. [보고서](docs/COMMAND_REFERENCE.md#process-candidate-arrivals)는 진입·예약·시도·기한 내 두 호출·성공을 구분한다.

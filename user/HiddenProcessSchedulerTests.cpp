@@ -1092,6 +1092,45 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
             s.ArrivalCount == 64, "zero predicted pairs leave recovery open without an arrival reservation");
     }
     {
+        // The original PID owner disappears during the shared comparison.
+        // The acquisition guard refuses the second sample. The next owners
+        // must start with two fresh calls even when the PID is unchanged.
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(24);
+        Run(scheduler, source, values);
+        auto added = Candidates(8, 12000);
+        values.insert(values.end(), added.begin(), added.end());
+        source.OnSample = [](HiddenProcessLifetime& value, bool after)
+        {
+            if (after && value.Pid >= 12000)
+            {
+                value = {};
+            }
+        };
+        const auto loss = Run(scheduler, source, values);
+        const auto& absent = loss.Scheduling;
+        check(absent.ArrivalCount == 8 && !absent.ReservedArrivals && absent.ArrivalPairs == 8 &&
+            !absent.ArrivalSuccesses && absent.CompletedBoundaries == 32 && absent.TimedSuccesses == 24 &&
+            absent.WaitingForFirst == 8 && loss.UnverifiedCount == 8, "guarded second calls cannot establish success");
+        source.OnSample = [](HiddenProcessLifetime& value, bool)
+        {
+            if (value.Pid >= 12000)
+            {
+                value.CreateTime += 1000000;
+            }
+        };
+        const auto fresh = Run(scheduler, source, values);
+        check(fresh.Records.size() == 32 && !fresh.Scheduling.ArrivalCount && fresh.Scheduling.SuccessRevisits == 24 &&
+            fresh.Scheduling.TimedSuccesses == 32 && std::all_of(fresh.Records.begin() + 24, fresh.Records.end(),
+            [](const HiddenProcessRecord& record)
+            {
+                const auto& q = record.Qualification;
+                return record.Visit.State == HiddenProcessVisitState::First && !record.Visit.PreviousSuccessMs &&
+                    q.Before.CreateTime == 1100000 + record.ProcessId && q.After.CreateTime == q.Before.CreateTime;
+            }), "a failed first observation gives no revisit credit to a replacement");
+    }
+    {
         // Exactly 80 pairs fit at 4,839 ticks. The last 64 slots may
         // protect arrivals only after a comparable, productive batch.
         enum class Scenario
@@ -1244,7 +1283,7 @@ std::wstring BuildHiddenProcessSchedulingFixture(bool partial)
 namespace
 {
     void WriteServiceRound(std::wostream& json, uint32_t round, const Source& source,
-        const HiddenProcessScanResult& result)
+        const HiddenProcessScanResult& result, size_t sample = 0)
     {
         const auto writePids = [&](const std::vector<uint32_t>& pids)
         {
@@ -1261,7 +1300,7 @@ namespace
         writePids(source.After);
         // Exercise the production summary writer without emitting hundreds
         // of thousands of synthetic process records.
-        json << L",\"sample\":" << BuildHiddenProcessEventJson(result, result.Records.front()) << L"}";
+        json << L",\"sample\":" << BuildHiddenProcessEventJson(result, result.Records.at(sample)) << L"}";
     }
 
     // Emit acquisition order separately from reported counts and intervals.
@@ -1483,12 +1522,42 @@ std::wstring BuildHiddenProcessGapFixture()
     std::wostringstream json;
     json << L"{\"schema\":\"kn.candidate_gap_test.v1\",\"driver_loaded\":false,\"series\":[";
     bool first = true;
-    const auto writeSeries = [&](uint32_t size, uint32_t arrivals, bool pressure, bool injectFailures)
+    enum class Workload
     {
+        Ordinary, SlowWithFailures, SlowReadable, Returning
+    };
+    const auto writeSeries = [&](uint32_t size, uint32_t arrivals, Workload mode)
+    {
+        const bool pressure = mode == Workload::SlowWithFailures || mode == Workload::SlowReadable;
+        const bool returning = mode == Workload::Returning;
         HiddenProcessScheduler scheduler;
         Source source;
         source.ComparisonCost = pressure ? 4839 : 10;
         auto values = Candidates(size - arrivals);
+        uint32_t generation = 0;
+        if (returning)
+        {
+            // Two cohorts alternate. Reuse half the PID values for new
+            // lifetimes and keep the other half alive during their absence.
+            const auto created = [&generation](uint32_t pid)
+            {
+                return 100000ull + pid + (pid >= 10000 && pid % 2 ? 1000000ull * generation : 0);
+            };
+            source.OnSample = [created](HiddenProcessLifetime& value, bool)
+            {
+                value.CreateTime = created(value.Pid);
+            };
+            source.OnInventory = [&values, created](HiddenProcessComparison& views)
+            {
+                for (const auto& record : values)
+                {
+                    const auto pid = record.ProcessId;
+                    views.Spi.insert(pid);
+                    views.Toolhelp.insert(pid);
+                    views.Kernel.Entries[pid] = {0xffff800000000000ull + uint64_t{pid} * 4096, created(pid), true};
+                }
+            };
+        }
         for (auto& record : values)
         {
             record.InSystemProcessInfo = true;
@@ -1496,7 +1565,7 @@ std::wstring BuildHiddenProcessGapFixture()
         json << (first ? L"" : L",") << L"{\"size\":" << size << L",\"arrivals\":" << arrivals
             << L",\"pressure\":" << (pressure ? L"true" : L"false") << L",\"rounds\":[";
         first = false;
-        const auto limit = (pressure && !injectFailures ? 6 : 3) * ((size + 31) / 32);
+        const auto limit = (mode == Workload::SlowReadable ? 6 : 3) * ((size + 31) / 32);
         for (uint32_t round = 0; round < limit; ++round)
         {
             // The first roster contains just the fixed cohort. All
@@ -1504,11 +1573,19 @@ std::wstring BuildHiddenProcessGapFixture()
             values.resize(size - arrivals);
             if (round && arrivals)
             {
-                auto fresh = Candidates(arrivals, 10000 + round * 100);
+                generation = round;
+                auto fresh = Candidates(arrivals, 10000 + (returning ? round % 2 : round) * 100);
+                if (returning)
+                {
+                    for (auto& item : fresh)
+                    {
+                        item.InToolhelp = item.InSystemProcessInfo = true;
+                    }
+                }
                 values.insert(values.end(), fresh.begin(), fresh.end());
             }
             source.Failed.clear();
-            if (pressure && injectFailures)
+            if (mode == Workload::SlowWithFailures)
             {
                 source.Failed.insert(100);
                 if (round % 5 == 1)
@@ -1520,7 +1597,8 @@ std::wstring BuildHiddenProcessGapFixture()
                 }
             }
             const auto result = Run(scheduler, source, values);
-            WriteServiceRound(json, round, source, result);
+            const auto sample = returning && round ? size - arrivals + (round / 2) % 2 : 0;
+            WriteServiceRound(json, round, source, result, sample);
         }
         const auto tail = scheduler.FinishSession(source.Now + 2500);
         json << L"],\"end\":" << BuildHiddenProcessSessionEndJson(tail)
@@ -1530,8 +1608,8 @@ std::wstring BuildHiddenProcessGapFixture()
     {
         for (const uint32_t arrivals : {0u, 64u})
         {
-            writeSeries(size, arrivals, false, false);
-            writeSeries(size, arrivals, true, true);
+            writeSeries(size, arrivals, Workload::Ordinary);
+            writeSeries(size, arrivals, Workload::SlowWithFailures);
         }
     }
     json << L"],\"healthy_tight\":[";
@@ -1540,10 +1618,15 @@ std::wstring BuildHiddenProcessGapFixture()
     {
         for (const uint32_t arrivals : {0u, 64u})
         {
-            writeSeries(size, arrivals, true, false);
+            writeSeries(size, arrivals, Workload::SlowReadable);
         }
     }
 
+    json << L"],\"returning\":[";
+    first = true;
+    writeSeries(257, 64, Workload::Returning);
+    writeSeries(1025, 8, Workload::Returning);
+    writeSeries(1025, 64, Workload::Returning);
     json << L"],\"examples\":[";
     HiddenProcessScheduler scheduler;
     Source source;

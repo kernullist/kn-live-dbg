@@ -172,6 +172,43 @@ clock and source changes, a zero-pair prediction and the exact deadline.
 Compare [waits and misses](VALIDATION.md#process-candidate-arrivals-on-2026-12-29)
 for fixed and changing rosters separately.
 
+For `returning` in `--gaps-json`, alternate the two later PID groups.
+The same object value can recur with either the original creation time
+or a new one. Rebuild the residence intervals separately on each return.
+Check first-success timing, both lifetime samples and the shared
+comparison. A guarded second call after exit must leave the candidate
+unverified. These controls use simulated sources.
+
+<a id="owned-process-candidate-lab"></a>
+
+**Optional owned process candidate lab**
+
+The [Windows run](VALIDATION.md#owned-process-candidates-on-2026-12-29)
+used a separate local fixture. The default script creates no process
+farm and loads no driver. When repeating the lab, bound the child count,
+runtime, job commit and available system memory. Start with the small
+control. Use job assignment at launch, a private release event and
+kill-on-close. Check PID, job membership, handle state and creation time
+before acquiring an owned lifetime. Stop on an unexpected member or an
+identity mismatch.
+
+1. Qualify the signed lab driver, connection, selected kernel image and
+   matching type packages. Keep the default write policy. Save versions
+   and hashes privately. Run the same 24 children with residency changes
+   denied and then allowed. Count PID lookups separately from scalar reads.
+2. Verify both API inventories in each phase. Restrict the comparison
+   lookup set to the selected job members. Keep the roster selection,
+   call order, status counts, clock samples and terminal report together.
+   Compare actual replacement with alternating membership of live children.
+3. Rebuild every interval from the call order using a fresh key per
+   residence. Include the interval ending at the next discovery or stop.
+   Check the measured gap limit and a limit one millisecond lower. A
+   candidate leaving without success must keep the budget check failing.
+4. Check every child exit, zero job membership and removal of the
+   test-only service. Record missing host-wide inventories separately.
+
+**Closed sessions and controller tests**
+
 Reopen a closed test log with the [session reader](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session).
 A fully observed session must pass at its measured maximum and fail
 one millisecond below it when positive. With unobserved candidates,

@@ -38,7 +38,31 @@ def cohort(entered, unattempted, **values):
                    "left_observed", "invalidated", "tail_waiting", "tail_observed")})
 
 
-def history(case, *, healthy_tight=False):
+def returning_sample(sample, pid, i, start, before, after, comparison_end):
+    record, = sample["records"]
+    assert record["pid"] == pid and record["state"] == record["reason"] == "reconciled"
+    assert record["suspicious"] is False and record["unverified"] is False
+    assert record["spi"] is True and record["toolhelp"] is True
+    when = comparison_end + after.index(pid) + 1
+    same(record["qualification_visit"], dict(
+        state="first_success", before_started_ms=start + before.index(pid), after_finished_ms=when,
+        prior_invalidated=False, retry_eligible=False, new_priority=False, first_wait_ms=when - start,
+        previous_success_ms=None, missed_batches=None, revisit_ms=None, between_windows_ms=None, open_age_ms=None))
+    # The object value repeats. Odd arrivals have a new creation time at each entry.
+    created = hex(100000 + pid + (1000000 * i if pid % 2 else 0))
+    obj = hex(0xffff800000000000 + pid * 4096)
+    assert record["eprocess_scope"] == "qualification" and record["eprocess"] == obj
+    lifetime = dict(pid=pid, eprocess=obj, create_time=created, identity_valid=True,
+                    active_threads=3, exit_time="0x0", auxiliary=False, state_transition=False)
+    same(record["qualification"], dict(
+        attempted=True, after_attempted=True, boundary_complete=True, budget_exceeded=False,
+        cancelled=False, source_changed=False, stable_lifetime=True, kernel_complete=True,
+        spi_complete=True, toolhelp_complete=True, kernel=True, spi=True, toolhelp=True,
+        kernel_eprocess=obj, kernel_create_time=created, kernel_has_create_time=True,
+        before=lifetime, after=lifetime))
+
+
+def history(case, *, healthy_tight=False, returning=False):
     size, arrivals, pressure = case["size"], case["arrivals"], case["pressure"]
     fixed = set(range(100, 100 + size - arrivals))
     rounds = case["rounds"]
@@ -51,28 +75,36 @@ def history(case, *, healthy_tight=False):
     start = 5100
     finish = None
     for i, row in enumerate(rounds):
-        fresh = set(range(10000 + i * 100, 10000 + i * 100 + arrivals)) if i else set()
+        base = 10000 + (i % 2 if returning else i) * 100
+        fresh = set(range(base, base + arrivals)) if i else set()
         roster = fresh | fixed
-        for pid in roster:
-            enter.setdefault(pid, start)
+        # Each one-batch residence is independent even if this PID and its
+        # creation time return together two batches later.
+        keys = {pid: (i, pid) if pid in fresh else pid for pid in roster}
+        for key in keys.values():
+            enter.setdefault(key, start)
         before, after = row["before"], row["after"]
         limited = pressure and i >= (1 if arrivals else 2)
         admitted = 80 if limited else 128
         assert len(before) == len(set(before)) == admitted and set(before) <= roster
         assert len(after) == len(set(after)) == (33 if pressure and not limited else admitted)
         assert set(after) <= set(before)
-        attempts.update(before)
+        attempts.update(keys[pid] for pid in before)
         bad = {100} if faults else set()
         if faults and i % 5 == 1:
             bad.update(range(105, 100 + size - arrivals, 7))
         comparison_end = start + admitted + (4839 if pressure else 10)
         finish = comparison_end + len(after)
-        success = 0
+        success = revisits = 0
         for n, pid in enumerate(after, 1):
             if pid not in bad and comparison_end + n < start + 5000:
-                times[pid].append(comparison_end + n)
+                key = keys[pid]
+                revisits += int(key in times)
+                times[key].append(comparison_end + n)
                 success += 1
         stats = row["sample"]["scheduling"]
+        same(stats["success_revisits"], revisits)
+        same(stats["waiting_for_first"], sum(key not in times for key in keys.values()))
         reserved = len(fresh)
         same(stats["arrival_reservation"], dict(
             scope="candidate_arrivals", batch=i + 1, source_epoch=1, entered=reserved if i else None,
@@ -80,7 +112,9 @@ def history(case, *, healthy_tight=False):
             single_cost=bool(pressure and arrivals and i == 1)))
         if fresh:
             assert before[-reserved:] == sorted(fresh) and set(before[:-reserved]) <= fixed
-            assert fresh <= set(after) and fresh <= times.keys()
+            assert fresh <= set(after) and all(keys[pid] in times for pid in fresh)
+            if returning:
+                returning_sample(row["sample"], base + (i // 2) % 2, i, start, before, after, comparison_end)
         same(stats["pair_budget"], dict(budget_ms=5000, read_estimate_ms=1, base_limit=128,
                                         slow_comparison_ms=4839 if limited else None))
         assert stats["batch_limit"] == admitted and stats["deferred"] == len(roster) - admitted
@@ -89,13 +123,13 @@ def history(case, *, healthy_tight=False):
             start, finish, len(roster), success)
         start = finish + 5000
         if i + 1 < len(rounds):
-            leave.update(dict.fromkeys(fresh, start))
+            leave.update(dict.fromkeys((keys[pid] for pid in fresh), start))
     cutoff = finish + 2500
     actual = case["gaps"]
     assert (actual["started_ms"], actual["batch"], actual["cutoff_ms"]) == (5100, len(rounds), cutoff)
     assert actual["candidate_ms"] == sum(leave.get(pid, cutoff) - at for pid, at in enter.items())
     assert actual["status"] == "measured" and fixed - times.keys() == ({100} if faults else set())
-    if healthy_tight:
+    if healthy_tight or returning:
         assert min(len(times[pid]) for pid in fixed) >= 2
         assert all(len(times[pid]) == 1 for pid in enter.keys() - fixed)
     for name, pids in (("initial", fixed), ("later", enter.keys() - fixed)):
@@ -116,6 +150,8 @@ def history(case, *, healthy_tight=False):
     result = API["analyze"](case["end"], actual, (1 << 64) - 1)
     assert result["budget"]["passed"] == (not faults)
     label = "tight-readable" if healthy_tight else "tight-faults" if pressure else "normal"
+    if returning:
+        label = "returning"
     print(size, arrivals, label, len(rounds), "batches",
           result["max_gap_ms"], "ms", sum(v["unobserved"] for v in result["cohorts"].values()), "unobserved")
 
@@ -282,6 +318,11 @@ def main():
         (size, arrivals) for size in (257, 1025) for arrivals in (0, 64)]
     for case in healthy:
         history(case, healthy_tight=True)
+    returning = payload["returning"]
+    same([(c["size"], c["arrivals"], c["pressure"]) for c in returning],
+         [(257, 64, False), (1025, 8, False), (1025, 64, False)])
+    for case in returning:
+        history(case, returning=True)
     examples(payload["examples"])
     corruptions(series[-1])
     cli(series[4], series[6], series[7], payload["examples"])

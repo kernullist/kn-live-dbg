@@ -3747,6 +3747,15 @@ a successful pair. With 80 pairs and 64 arrivals, only 16 places remain
 for continuing candidates. Measure the longer waits in both cohorts,
 including departures before a first success and the final open interval.
 
+The scheduler drops a PID's visit history when it leaves the candidate
+set. If the same PID or even the same process returns, a new residence
+begins. Two consecutive rosters can also contain the same PID with
+different owners. The membership count then stays unchanged while a
+conflicting object or creation time retires the prior successful visit.
+Neither path carries an old boundary sample forward. The
+[owned-job controls](VALIDATION.md#owned-process-candidates-on-2026-12-29)
+separate these cases from an exit inside the comparison.
+
 ### Hidden-process boundary service
 
 The admission queue alone does not bound the wait for an after read.

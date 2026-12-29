@@ -37121,3 +37121,115 @@ The Release controller passed `--self-test all` including 581 console,
 analysis covered 12 trials and 27,187 analysis checks. This verifies
 reporting and controlled workloads. Real device cost, actual PID churn,
 host pressure and a deployment gap bound remain unverified here.
+
+## Owned process candidates on 2026-12-29
+
+**Live device, controlled candidate selection.** Six local x64 Release
+runs on Windows build 28000.3782 used the [ABI 17 lab driver](#native-connection-tests-on-2026-12-29),
+test signing, VBS and memory integrity. The driver and the selected
+[kernel type packages](#process-root-rechecks-on-2026-12-29) were
+unchanged. Production scheduling, policy and read code came from
+`d0a62a96`. The two private test executables used for the fixed/rotating
+and start/exit cases had SHA-256 prefixes `6e1fc3da02c6faec` and
+`63bbdd65effedb22`. The [lab procedure](MANUAL_TEST_CHECKLIST.md#owned-process-candidate-lab)
+is separate from the repository's driver-free controls.
+
+The parent admitted only its own waiting children. Job membership,
+process handles and `GetProcessTimes` were checked against the live PID
+and each valid device lifetime. The tests used the production
+`DeviceProcessReader`, `ReadHiddenProcessLifetime`, both Windows API
+inventory collectors, `HiddenProcessScheduler::Qualify` and
+`FinishSession`. The comparison universe was the selected job subset.
+Its kernel side used a fresh device lookup of each surviving member,
+with creation time from the retained handle. SPI and Toolhelp ran
+during discovery and comparison. All selected children were API-visible
+at discovery. The harness supplied the candidate list and never claimed
+an unexplained absence from the system's active list.
+
+Each scan had the normal cooperative five-second qualification cap.
+The harness paused 80 ms between calls and also spent time on discovery,
+process creation, cleanup and logging. In the rotating sets, the first
+batch contained only continuing candidates. Two disjoint groups of 64
+living children alternated thereafter. In the replacement sets, each
+later group consisted of new children and the preceding group had exited.
+The first-coverage column is the one-based batch of the last initial
+candidate's first success. The minimum counts successes per continuing
+candidate. Gap includes waits through departure and the terminal cutoff.
+
+| Selected roster | Batches | Successful pairs | Later first visits | First coverage | Minimum | Max gap ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 257 fixed | 27 | 3,437 | — | 3 | 13 | 406 |
+| 257 rotating 64 | 27 | 3,437 | 1,664 / 1,664 | 3 | 9 | 516 |
+| 1,025 fixed | 99 | 12,660 | — | 9 | 12 | 1,656 |
+| 1,025 rotating 64 | 99 | 12,653 | 6,272 / 6,272 | 15 | 6 | 2,531 |
+| 257 replacing 64 | 7 | 889 | 384 / 384 | 3 | 2 | 3,140 |
+| 1,025 replacing 8 | 22 | 2,804 | 168 / 168 | 9 | 2 | 3,735 |
+
+The 1,025 replacement run observed 12 PID repetitions among exited
+and newly created children. The parent required a different creation
+time for every reuse. Each new group had eight PID arrivals relative
+to its immediate predecessor. All 168 visits were first visits, with
+zero credited revisits for that cohort. No immediate reuse inside a
+single comparison was established.
+
+Times below use a steady clock and nearest-rank percentiles. The
+qualification measurement includes the shared comparison. The lifetime
+column times one complete before or after function call. The fixed and
+rotating runs shared a job of 321 or 1,089 children respectively for
+the two roster sizes.
+
+| Selected roster | Discovery p95 µs | Qualification median / p95 / max µs | Comparison p95 µs | Lifetime p95 µs |
+| --- | ---: | ---: | ---: | ---: |
+| 257 fixed | 19,175 | 25,565 / 29,767 / 34,530 | 19,056 | 52 |
+| 257 rotating 64 | 19,174 | 24,003 / 29,796 / 30,791 | 19,062 | 51 |
+| 1,025 fixed | 41,652 | 44,846 / 56,713 / 64,365 | 40,979 | 57 |
+| 1,025 rotating 64 | 30,665 | 33,372 / 40,423 / 60,895 | 31,209 | 45 |
+| 257 replacing 64 | 14,722 | 23,123 / 29,385 / 29,385 | 17,965 | 53 |
+| 1,025 replacing 8 | 42,514 | 56,741 / 68,503 / 71,089 | 47,620 | 91 |
+
+**Failure and denominator checks.** In three runs the parent first
+denied residency changes for two batches of 24 children each. All
+288 scalar requests were refused before transport. PID lookups still
+ran. None of the 144 timely call pairs qualified. The same children
+produced 144 successes with the read policy enabled. In a separate
+32-candidate run, eight children exited after their first sample.
+Both comparison APIs lost them. The fixture refused the second device
+access to each exited child. It returned eight unavailable after samples
+and the next roster closed eight waits without a success. These were
+ownership checks in the fixture, with no driver rejection of a stale PID.
+
+Across 297 batches, 241,385 roster positions yielded 205,097 deferrals
+and 36,288 timely pairs. Of those, 36,136 succeeded, 144 lacked identity
+under the denied policy and eight lost the owner. Of 1,109,313 receipt
+rows, 386,225 PID lookups and 722,800 scalar requests reached the device.
+The remaining 288 were the policy refusals. The inventory collectors
+recorded 1,188 separate operations.
+
+An independent reader rebuilt per-residence waits, all terminal bins,
+revisits and candidate time from the call lists, boundary ticks and
+actual outcomes. The session reader accepted each fully observed run
+at its measured maximum and failed one millisecond below it. The denied
+and exit sessions failed even with the largest limit. All six driver
+services reached stopped and then absent. All 3,244 child processes
+across the six runs exited with code zero and the jobs emptied. An
+earlier driver-free pilot stopped at low available memory. Another
+observed 48 job members for 24 requested children. Detached children
+restored exact membership before device testing.
+
+**Regression checks.** The new `returning` series in
+`tools\validate-hidden-process.ps1` are simulated. They alternate
+groups at sizes 257/64, 1,025/8 and 1,025/64. Even PIDs keep their
+creation time on return and odd ones change it at the same object
+value. The [independent checks](../tools/test-candidate-gaps.py)
+reconstruct separate residence intervals, admission and successful
+revisit counts, plus a sampled two-boundary decision. A guarded exit
+followed by immediate PID replacement is also simulated. The final
+run passed 231 policy and 1,548 scheduler checks. Previous gap output
+groups matched the prior executable. A separate mutation run rejected
+318 edits to sampled decisions. The rebuilt controller passed its full
+self-test including 581 console, 114 timeline and 127 KMON image checks.
+
+The live wait times apply to this cadence and these children. Ordinary
+KMON discovery, a full active-list walk, CID and handle-owner inventory
+coverage, unknown or protected processes, sustained host pressure and
+deployment latency remain open. No general starvation bound follows.
